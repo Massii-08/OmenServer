@@ -11,6 +11,7 @@ from backend.bots.paper.risk import (
     r_multiple,
     reward_risk_detail_text,
     suggested_qty,
+    thesis_risk_groups,
 )
 
 
@@ -514,3 +515,77 @@ def test_afc_tolerates_unreadable_dates_and_empty_input():
     out = afc_counters(broken, None, 10000.0, NOW)
     assert out["n_trades_year"] == 0 and out["volume_ratio"] == 0.0
     assert afc_counters([], [], 10000.0, "pas une date")["status"] == "prive"
+
+
+# --------------------------------------------------------------------------- #
+# weekly_improvement — risque cumulé des positions ouvertes regroupées par
+# facteur commun de thèse (ex. Fed/dollar)
+# --------------------------------------------------------------------------- #
+
+def test_thesis_risk_groups_sums_risk_for_a_shared_word():
+    positions = [
+        {"symbol": "NESN.SW", "thesis": "La Fed va soutenir le dollar", "risk_chf": 100.0},
+        {"symbol": "USD.X", "thesis": "Le dollar grimpe avec la Fed", "risk_chf": 50.0},
+    ]
+    by_factor = {g["factor"]: g for g in thesis_risk_groups(positions)}
+    assert by_factor["fed"]["symbols"] == ["NESN.SW", "USD.X"]
+    assert by_factor["fed"]["risk_chf"] == 150.0
+    assert by_factor["dollar"]["risk_chf"] == 150.0
+
+
+def test_thesis_risk_groups_ignores_a_word_used_by_only_one_position():
+    positions = [{"symbol": "NESN.SW", "thesis": "Cassure technique isolée",
+                 "risk_chf": 100.0}]
+    assert thesis_risk_groups(positions) == []
+
+
+def test_thesis_risk_groups_ignores_stopwords():
+    positions = [
+        {"symbol": "A", "thesis": "pour le reste", "risk_chf": 10.0},
+        {"symbol": "B", "thesis": "pour cette raison", "risk_chf": 10.0},
+    ]
+    assert thesis_risk_groups(positions) == []
+
+
+def test_thesis_risk_groups_treats_a_missing_risk_as_zero():
+    positions = [
+        {"symbol": "A", "thesis": "la Fed hausse les taux", "risk_chf": None},
+        {"symbol": "B", "thesis": "la Fed casse le marché", "risk_chf": 40.0},
+    ]
+    groups = thesis_risk_groups(positions)
+    assert groups[0]["factor"] == "fed"
+    assert groups[0]["risk_chf"] == 40.0
+    assert groups[0]["symbols"] == ["A", "B"]
+
+
+def test_thesis_risk_groups_is_case_insensitive():
+    positions = [
+        {"symbol": "A", "thesis": "FED hawkish", "risk_chf": 10.0},
+        {"symbol": "B", "thesis": "la fed recule", "risk_chf": 10.0},
+    ]
+    assert [g["factor"] for g in thesis_risk_groups(positions)] == ["fed"]
+
+
+def test_thesis_risk_groups_sorted_by_risk_descending():
+    positions = [
+        {"symbol": "A", "thesis": "dollar faible", "risk_chf": 10.0},
+        {"symbol": "B", "thesis": "dollar fort", "risk_chf": 10.0},
+        {"symbol": "C", "thesis": "chine ralentit", "risk_chf": 100.0},
+        {"symbol": "D", "thesis": "chine accelere", "risk_chf": 100.0},
+    ]
+    groups = thesis_risk_groups(positions)
+    assert groups[0]["factor"] == "chine"
+    assert groups[0]["risk_chf"] == 200.0
+
+
+def test_thesis_risk_groups_ignores_non_dict_entries():
+    positions = [{"symbol": "A", "thesis": "fed hausse", "risk_chf": 10.0},
+                "junk", None,
+                {"symbol": "B", "thesis": "fed recule", "risk_chf": 20.0}]
+    groups = thesis_risk_groups(positions)
+    assert groups[0]["risk_chf"] == 30.0
+
+
+def test_thesis_risk_groups_on_empty_or_missing_positions():
+    assert thesis_risk_groups([]) == []
+    assert thesis_risk_groups(None) == []

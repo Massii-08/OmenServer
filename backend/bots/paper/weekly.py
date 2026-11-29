@@ -194,17 +194,22 @@ def build_context(portfolio: Optional[Dict[str, Any]], now: Any,
 
     week = closed_this_week(trades, now)
     fees_summary = _fees_summary(week)
+    open_positions = _dicts(portfolio.get("positions"))
 
     return {
         "closed_this_week": week,
         "stats": risk.portfolio_stats(trades, initial_capital=capital),
         "discipline": tradestats.discipline_score(trades, capital, limit),
-        "open_positions": _dicts(portfolio.get("positions")),
+        "open_positions": open_positions,
         "top_biases": coach.detect_biases(trades, orders, capital,
                                        risk_limit_pct=limit)[:TOP_BIASES],
         "radar": radar_stats or {},
         "cash_chf": portfolio.get("cash_chf"),
         "initial_capital_chf": capital,
+        # weekly_improvement — le risque cumulé des positions ENCORE OUVERTES
+        # qui partagent un mot de thèse (ex. Fed/dollar) : des symboles
+        # différents peuvent porter le MÊME risque macro, non diversifié.
+        "risk_by_common_factor": risk.thesis_risk_groups(open_positions),
         # LOT 12 — la saignée des frais de la semaine (PUR, dérivée des
         # trades DÉJÀ dans ``closed_this_week`` — rien stocké en double).
         "fees_paid_chf": fees_summary["fees_paid_chf"],
@@ -259,6 +264,20 @@ def fallback_report(context: Optional[Dict[str, Any]]) -> str:
     score = discipline.get("score")
     lines.append("Score de discipline : %s." % (score if score is not None else "n/d (moins de 5 trades)"))
     lines.append("Positions encore ouvertes : %d." % len(positions))
+    # weekly_improvement — le risque cumulé des positions ouvertes qui
+    # partagent un facteur de thèse (ex. Fed/dollar) : affiché SEULEMENT s'il
+    # y a au moins un groupe (``risk.thesis_risk_groups`` rend [] sinon).
+    groups = ctx.get("risk_by_common_factor") or []
+    if groups:
+        capital = float(ctx.get("initial_capital_chf") or 0.0)
+        lines.append("Risque cumulé par facteur commun dans les thèses ouvertes :")
+        for group in groups:
+            risk_chf = float(group.get("risk_chf") or 0.0)
+            pct = (" (%.1f%% du capital)" % (risk_chf / capital * 100.0)
+                  if capital > 0 else "")
+            lines.append("- %s (%s) : %.2f CHF%s."
+                         % (group.get("factor"), ", ".join(group.get("symbols") or []),
+                            risk_chf, pct))
     # LOT 12 — la saignée des frais de la semaine, TOUJOURS affichée (même à
     # 0 CHF) : le P&L net seul la cache déjà.
     lines.append("Frais payés cette semaine : %.2f CHF (brut %.2f CHF, net %.2f CHF)."

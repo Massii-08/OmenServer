@@ -141,6 +141,47 @@ def test_build_context_defaults_radar_to_empty_dict():
 
 
 # --------------------------------------------------------------------------- #
+# weekly_improvement — risque cumulé des positions ouvertes regroupées par
+# facteur commun de thèse (ex. Fed/dollar)
+# --------------------------------------------------------------------------- #
+
+def _portfolio_with_shared_thesis_factor():
+    pf = _portfolio()
+    pf["positions"] = [
+        {"symbol": "NESN.SW", "thesis": "la Fed soutient le dollar",
+         "risk_chf": 100.0},
+        {"symbol": "USD.X", "thesis": "le dollar grimpe avec la Fed",
+         "risk_chf": 50.0},
+    ]
+    return pf
+
+
+def test_build_context_includes_risk_by_common_factor():
+    ctx = weekly.build_context(_portfolio_with_shared_thesis_factor(), SUNDAY_ON_TIME)
+    factors = {g["factor"] for g in ctx["risk_by_common_factor"]}
+    assert "fed" in factors
+    assert "dollar" in factors
+
+
+def test_build_context_risk_by_common_factor_empty_without_shared_words():
+    ctx = weekly.build_context(_portfolio(), SUNDAY_ON_TIME)
+    assert ctx["risk_by_common_factor"] == []
+
+
+def test_fallback_report_shows_the_cumulated_risk_by_factor():
+    ctx = weekly.build_context(_portfolio_with_shared_thesis_factor(), SUNDAY_ON_TIME)
+    text = weekly.fallback_report(ctx)
+    assert "fed" in text.lower()
+    assert "150.00 CHF" in text or "150,00 CHF" in text
+
+
+def test_fallback_report_has_no_factor_section_when_there_is_none():
+    ctx = weekly.build_context(_portfolio(), SUNDAY_ON_TIME)
+    text = weekly.fallback_report(ctx)
+    assert "facteur commun" not in text.lower()
+
+
+# --------------------------------------------------------------------------- #
 # PUR — LOT 12 : la conscience des frais dans le bilan hebdo
 # --------------------------------------------------------------------------- #
 

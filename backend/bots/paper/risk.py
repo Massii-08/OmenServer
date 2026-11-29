@@ -13,6 +13,7 @@ retire aussi (lecture « heure au mur ») : mélanger des ``datetime`` avec et s
 fuseau lève un TypeError au moindre calcul de durée.
 """
 import math
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -500,3 +501,70 @@ def afc_counters(trades: List[Dict[str, Any]],
         "uses_derivatives": False,
         "status": "prive" if ok else "a_risque",
     }
+
+
+# --------------------------------------------------------------------------- #
+# Risque cumulé par facteur commun de thèse (weekly_improvement — bilan
+# hebdomadaire) — PUR, aucun réseau, aucun LLM.
+# --------------------------------------------------------------------------- #
+
+# Mots trop fréquents pour signaler un facteur PARTAGÉ : ils se retrouveraient
+# dans n'importe quelle paire de thèses sans rien dire du risque commun.
+_THESIS_STOPWORDS = frozenset({
+    "le", "la", "les", "un", "une", "des", "de", "du", "et", "ou", "a", "à",
+    "au", "aux", "en", "sur", "sous", "dans", "pour", "par", "avec", "sans",
+    "ce", "cette", "ces", "cet", "son", "sa", "ses", "mon", "ma", "mes",
+    "que", "qui", "quoi", "est", "sont", "été", "être", "avoir", "plus",
+    "moins", "tout", "tous", "toute", "toutes", "vers", "the", "and", "for",
+    "with", "this", "that", "from", "into", "are", "was", "but",
+})
+
+_THESIS_WORD_RE = re.compile(r"[a-zàâäéèêëïîôöùûüç]+", re.IGNORECASE)
+
+# Un facteur n'est « commun » qu'à partir de 2 positions distinctes qui le
+# partagent -- un mot porté par une seule thèse n'est qu'un détail.
+MIN_THESIS_GROUP_SIZE = 2
+
+
+def _thesis_words(thesis: Any) -> set:
+    text = str(thesis or "").lower()
+    return {w for w in _THESIS_WORD_RE.findall(text)
+            if len(w) >= 3 and w not in _THESIS_STOPWORDS}
+
+
+def thesis_risk_groups(positions: List[Dict[str, Any]],
+                       min_group_size: int = MIN_THESIS_GROUP_SIZE) -> List[Dict[str, Any]]:
+    """Risque cumulé des positions OUVERTES regroupées par mot commun de
+    ``thesis`` (PUR) -- ex. deux positions dont la thèse cite « Fed » et
+    « dollar » partagent le même facteur macro et ne sont pas réellement
+    diversifiées, même sur des symboles différents.
+
+    Un facteur = un mot (hors mots-outils de ``_THESIS_STOPWORDS``, longueur
+    >= 3) présent dans AU MOINS ``min_group_size`` thèses distinctes. Chaque
+    groupe porte les symboles concernés et la somme de leurs ``risk_chf``
+    (``None``/absent compté comme 0 -- une position sans stop planifié reste
+    dans le groupe, son risque est juste inconnu). Triés par risque cumulé
+    décroissant, puis par nom de facteur (ordre stable).
+    """
+    rows = _dicts(positions)
+    by_word: Dict[str, List[Dict[str, Any]]] = {}
+    for pos in rows:
+        symbol = str(pos.get("symbol") or "").strip()
+        if not symbol:
+            continue
+        for word in _thesis_words(pos.get("thesis")):
+            by_word.setdefault(word, []).append(pos)
+
+    groups = []
+    for word, members in by_word.items():
+        if len(members) < min_group_size:
+            continue
+        risk_total = sum(_val(p.get("risk_chf")) or 0.0 for p in members)
+        groups.append({
+            "factor": word,
+            "symbols": [str(p.get("symbol") or "").strip() for p in members],
+            "n_positions": len(members),
+            "risk_chf": round(risk_total, 2),
+        })
+    groups.sort(key=lambda g: (-g["risk_chf"], g["factor"]))
+    return groups
