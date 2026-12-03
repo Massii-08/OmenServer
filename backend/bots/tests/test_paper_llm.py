@@ -1004,7 +1004,7 @@ def test_build_coach_trader_prompt_reprend_les_trois_interdits():
 def test_coach_book_of_porte_desormais_six_cles_dont_candidates_et_deploiement():
     book = llm._coach_book_of(CTX)
     assert set(book) == {"cash_chf", "equity_chf", "positions", "open_orders",
-                         "candidates", "deployment", "fees", "edge"}
+                         "candidates", "deployment", "fees", "edge", "sides"}
     assert book["edge"] == {}                       # idem (LOT 19)
     assert book["candidates"] == []                 # absent du contexte CTX
     assert book["deployment"] == {}                 # idem (LOT 9)

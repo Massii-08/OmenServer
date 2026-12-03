@@ -148,6 +148,18 @@ RADAR_RECORD_MIN_DECIDED = 15
 # (cf. tête de fichier) : :func:`gate_entry`. Interrupteur : ``False`` rend le
 # comportement d'avant.
 REPAIR_TIGHT_STOP = True
+# --- LOT 20 — limite PAR SENS : on n'empile pas cinq paris identiques ------- #
+# VÉCU 01-03/12/2026 : cinq ventes à découvert ouvertes en même temps (XOP,
+# HSY, GLE.PA, EWJ, IYT). Chacune respectait ``MAX_RISK_PCT`` pris seul, mais
+# toutes pariaient sur la MÊME chose (un marché qui baisse) : le marché est
+# monté, les cinq ont perdu ensemble (-367 CHF en 2 jours, pire cas stops
+# sautés ~ -990 CHF = 10 % du capital). Le coach n'avait jamais tenu plus de 2
+# positions du même sens. Deux plafonds par SENS (long/short), comptés sur les
+# positions ouvertes ET les entrées en attente : nombre de fronts, puis risque
+# cumulé. Interrupteur : ``False`` rend le comportement d'avant.
+SIDE_LIMITS = True
+MAX_SAME_SIDE = 3            # fronts du même sens au plus
+MAX_SIDE_RISK_PCT = 6.0      # risque cumulé d'un même sens, % de l'équité
 # Fenêtre du rachat-réflexe, en jours civils et INCLUSE (``<= 5``). Les quatre
 # re-entrées réelles du compte sont tombées à J+0 (FRO), J+3 (GM), J+3 (PINS)
 # et J+4 (WYNN) : un seuil plus court n'en attraperait qu'une, la règle serait
@@ -282,6 +294,9 @@ REJECT_CODES = (
     "unknown_action", "no_symbol", "bad_qty", "no_quote",
     "no_thesis", "no_stop", "risk_high", "too_small", "oversize",
     "too_many_positions", "too_many_crypto", "cash_floor",
+    # LOT 20 — la limite par sens : trop de fronts du même sens, ou risque
+    # cumulé de ce sens au-dessus du plafond.
+    "side_crowded", "side_risk_high",
     "no_position", "qty_over_position",
     "wrong_side", "stop_widen", "market_closed", "out_of_scope",
     # LOT 9 — les embuscades : forme de l'ordre, niveau d'armement, cap,
@@ -912,6 +927,73 @@ def _pending_entries(portfolio: Any) -> List[Dict[str, Any]]:
     entries = [q for q in queued_orders(portfolio)
                if _text(q.get("side")).lower() in ENTRY_ACTIONS]
     return pending_ambushes(portfolio) + entries
+
+
+def _entry_side(order: Dict[str, Any]) -> str:
+    """Le sens (``long``/``short``) qu'ouvrira une entrée en attente."""
+    return "short" if _text(order.get("side")).lower() == "short" else "long"
+
+
+def _position_risk_chf(pos: Dict[str, Any]) -> float:
+    """Risque planifié d'une position ouverte, en CHF : ``risk_chf`` s'il est
+    un nombre >= 0, sinon repli ``|prix moyen - stop| x qté x taux``, sinon 0."""
+    risk = _val(pos.get("risk_chf"))
+    if risk is not None and risk >= 0:
+        return risk
+    avg, stop = _val(pos.get("avg_price")), _val(pos.get("stop_loss"))
+    qty = _val(pos.get("qty"))
+    if avg is None or stop is None or qty is None:
+        return 0.0
+    fx = _val(pos.get("fx_rate"))
+    return abs(avg - stop) * abs(qty) * (fx if fx is not None and fx > 0
+                                         else 1.0)
+
+
+def _side_exposure(positions: List[Dict[str, Any]],
+                   pending: List[Dict[str, Any]], side: str,
+                   symbol: str = "", skip_queued_same: bool = False):
+    """(fronts, risque CHF) déjà engagés dans ce sens (PUR — LOT 20) : positions
+    ouvertes + entrées en attente de ce sens. ``fronts`` est l'ensemble des
+    symboles. ``skip_queued_same`` ignore, pour le RISQUE seulement, une entrée
+    en file du même titre et même sens (la nouvelle décision la remplace)."""
+    fronts = set()
+    risk = 0.0
+    for pos in positions:
+        if _pos_side(pos) != side:
+            continue
+        fronts.add(_symbol(pos.get("symbol")))
+        risk += _position_risk_chf(pos)
+    for order in pending:
+        if _entry_side(order) != side:
+            continue
+        sym = _symbol(order.get("symbol"))
+        fronts.add(sym)
+        if (skip_queued_same and sym == symbol
+                and _text(order.get("kind")).lower() == AT_OPEN_KIND):
+            continue
+        risk += abs(_val(order.get("risk_chf")) or 0.0)
+    fronts.discard("")
+    return fronts, risk
+
+
+def side_view(portfolio: Any) -> Dict[str, Dict[str, Any]]:
+    """``{"long": {"fronts": n, "risk_pct": x}, "short": {...}}`` (PUR, jamais
+    d'exception — LOT 20) : ce que le coach a déjà engagé dans chaque sens."""
+    out = {"long": {"fronts": 0, "risk_pct": 0.0},
+           "short": {"fronts": 0, "risk_pct": 0.0}}
+    try:
+        book = portfolio if isinstance(portfolio, dict) else {}
+        positions = _dicts(book.get("positions"))
+        pending = _pending_entries(book)
+        equity = _equity_chf(book.get("cash_chf"), positions)
+        for side in ("long", "short"):
+            fronts, risk = _side_exposure(positions, pending, side)
+            out[side] = {"fronts": len(fronts),
+                         "risk_pct": round(risk / equity * 100.0, 2)
+                         if equity and equity > 0 else 0.0}
+    except Exception:  # noqa: BLE001 — best-effort, jamais bloquant
+        pass
+    return out
 
 
 # Le sens de position et le SIGNE (+1 ouvre, -1 réduit) de chaque côté d'ordre
@@ -1922,6 +2004,19 @@ def gate_decision(decision: Any, portfolio: Any, quote: Any,
     if n_crypto > MAX_CRYPTO:
         return _reject("too_many_crypto")
 
+    # LOT 20 — la limite PAR SENS, juste après les plafonds de lignes. Le sens
+    # opposé n'est jamais compté ; renforcer une ligne déjà tenue dans ce sens
+    # n'ouvre pas de front (ensemble de symboles).
+    if SIDE_LIMITS:
+        side_fronts, side_risk = _side_exposure(
+            positions, pending, wanted, symbol, skip_queued_same=at_open)
+        side_fronts.add(symbol)
+        if len(side_fronts) > MAX_SAME_SIDE:
+            return _reject("side_crowded")
+        if side_risk + abs(level_chf - stop_chf) * qty \
+                > equity * MAX_SIDE_RISK_PCT / 100.0:
+            return _reject("side_risk_high")
+
     # ⚠️ Les FRAIS ne sont pas déduits ici : ce module est PUR, il n'a pas le
     # barème (``fees.py`` le porte). Le plancher est donc CONSERVATEUR — le
     # moteur d'ordres refusera de toute façon une trésorerie réellement
@@ -2620,6 +2715,31 @@ def _too_many_positions_detail(portfolio: Dict[str, Any],
             % (n_lines, n_armed, symbol or "?", total, MAX_POSITIONS))
 
 
+def _side_detail(code: str, decision: Dict[str, Any],
+                 portfolio: Dict[str, Any]) -> str:
+    """Phrase de ``side_crowded`` / ``side_risk_high`` (LOT 20) : ce qui est
+    déjà engagé dans le même sens, chiffré comme la porte le compte."""
+    positions = _dicts(portfolio.get("positions"))
+    pending = _pending_entries(portfolio)
+    side = "short" if _text(decision.get("action")).lower() == "short" \
+        else "long"
+    label = "ventes à découvert" if side == "short" else "achats"
+    fronts, risk = _side_exposure(positions, pending, side)
+    equity = _equity_chf(portfolio.get("cash_chf"), positions)
+    pct = risk / equity * 100.0 if equity and equity > 0 else 0.0
+    if code == "side_crowded":
+        return ("%d fronts déjà engagés côté %s (%s, positions ouvertes et "
+                "ordres en attente) : un de plus dépasserait le plafond de "
+                "%d fronts du même sens — ils parient tous sur la même "
+                "chose ; cherche plutôt l'autre sens ou attends une sortie"
+                % (len(fronts), label, ", ".join(sorted(fronts)) or "—",
+                   MAX_SAME_SIDE))
+    return ("risque cumulé déjà engagé côté %s : %s %% de l'équité (plafond "
+            "%s %% pour un même sens) — cette entrée le ferait dépasser ; "
+            "réduis la taille, resserre le stop ou attends une sortie"
+            % (label, _fr(pct, 1), _fr(MAX_SIDE_RISK_PCT, 1)))
+
+
 def _market_closed_detail(symbol: str, now: Any) -> Optional[str]:
     """La VRAIE raison d'un ``market_closed`` — les trois cas où
     :func:`tradable_now` rend ``False`` : place inconnue, week-end, ou hors
@@ -2742,6 +2862,7 @@ def reject_detail(code: Any, decision: Any, portfolio: Any, quote: Any,
         code = _text(code)
         if code not in ("no_target", "edge_thin", "whipsaw",
                         "too_many_positions", "market_closed",
+                        "side_crowded", "side_risk_high",
                         "no_horizon", "thesis_expiring", "stop_in_noise"):
             return None
 
@@ -2779,6 +2900,8 @@ def reject_detail(code: Any, decision: Any, portfolio: Any, quote: Any,
 
         if code == "too_many_positions":
             return _too_many_positions_detail(portfolio, symbol)
+        if code in ("side_crowded", "side_risk_high"):
+            return _side_detail(code, decision, portfolio)
         if code == "market_closed":
             return _market_closed_detail(symbol, now)
 

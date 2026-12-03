@@ -3738,6 +3738,8 @@ def _coach_pass_context(portfolio: models.Portfolio,
         # LOT 19 — le seuil de rapport net exigé par sens, et le bilan du
         # radar qui le justifie (``coach_trader.edge_view``).
         "edge": coach_trader.edge_view(_radar_hypotheses()),
+        # LOT 20 — fronts et risque déjà engagés par sens.
+        "sides": coach_trader.side_view(portfolio.to_dict()),
     }
     try:
         context["market_mood"] = mood.get() or {}
@@ -4010,6 +4012,8 @@ def coach_book() -> Dict[str, Any]:
             "fees": coach_trader.fees_view(portfolio.to_dict(), _now_iso()),
             # LOT 19 — même geste pour le bloc ``edge`` (seuils par sens).
             "edge": coach_trader.edge_view(_radar_hypotheses()),
+            # LOT 20 — même geste pour la limite par sens.
+            "sides": coach_trader.side_view(portfolio.to_dict()),
         }
     except Exception as e:                  # noqa: BLE001 — jamais fatal
         logger.warning("paper coach: livre indisponible pour le digest (%s)",

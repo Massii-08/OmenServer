@@ -148,13 +148,15 @@ def test_every_reject_code_is_declared():
         "no_horizon", "thesis_expiring",
         # LOT 17 — la file « à l'ouverture » : l'ouverture a déjà joué le trade.
         "open_gap",
+        # LOT 20 — la limite par sens.
+        "side_crowded", "side_risk_high",
         # LOT 15 avait ajouté ``no_exit_reason`` (une sortie qui ne dit pas
         # pourquoi) ; LOT 16 l'a RETIRÉ — inversion DÉLIBÉRÉE, doctrine
         # Massii « Menace = tire seul » : une sortie ne se refuse plus pour
         # un défaut de forme, elle se MESURE (cf. coach_trader.py).
     }
     assert set(coach_trader.REJECT_CODES) == expected
-    assert len(coach_trader.REJECT_CODES) == 31            # LOT 17 : open_gap
+    assert len(coach_trader.REJECT_CODES) == 33            # LOT 20 : side_crowded, side_risk_high
 
 
 def test_coach_username_survives_the_store_allowlist():
@@ -282,7 +284,8 @@ def test_gate_rejects_a_seventh_front():
     assert out["reason"] == "too_many_positions"
 
 
-def test_reinforcing_an_existing_line_is_not_a_new_front():
+def test_reinforcing_an_existing_line_is_not_a_new_front(monkeypatch):
+    monkeypatch.setattr(coach_trader, "SIDE_LIMITS", False)   # LOT 20 : hors sujet ici
     held = [_pos("SYM%d" % i) for i in range(5)] + [_pos("NESN.SW", qty=1, avg_price=1.0)]
     out = coach_trader.gate_decision(_buy(symbol="NESN.SW", qty=20, stop=95.0),
                                      _pf(positions=held), _quote(100.0))
@@ -2543,7 +2546,8 @@ def test_le_cinquieme_piege_est_refuse():
     assert verdict["reason"] == "too_many_pending"
 
 
-def test_quatre_pieges_armes_laissent_passer_le_quatrieme():
+def test_quatre_pieges_armes_laissent_passer_le_quatrieme(monkeypatch):
+    monkeypatch.setattr(coach_trader, "SIDE_LIMITS", False)   # LOT 20 : hors sujet ici
     pf = _pf()
     pf["open_orders"] = [_armee("A"), _armee("B"), _armee("C")]
     assert coach_trader.gate_decision(_piege(), pf, _quote(100.0))["accepted"]
@@ -2559,7 +2563,8 @@ def test_un_ordre_LIMITE_en_attente_n_est_pas_une_embuscade():
     assert coach_trader.gate_decision(_piege(), pf, _quote(100.0))["accepted"]
 
 
-def test_le_risque_des_pieges_armes_est_CUMULE():
+def test_le_risque_des_pieges_armes_est_CUMULE(monkeypatch):
+    monkeypatch.setattr(coach_trader, "SIDE_LIMITS", False)   # LOT 20 : hors sujet ici
     """Si les pièges partaient tous, le livre doit rester dans les règles :
     3 x 200 CHF déjà armés + 120 CHF de plus = 720 CHF > 6 % de 10 000."""
     pf = _pf()
@@ -2585,7 +2590,8 @@ def test_les_pieges_armes_comptent_comme_des_FRONTS_ouverts():
     assert verdict["reason"] == "too_many_positions"
 
 
-def test_re_armer_le_MEME_symbole_ne_cree_pas_un_front_de_plus():
+def test_re_armer_le_MEME_symbole_ne_cree_pas_un_front_de_plus(monkeypatch):
+    monkeypatch.setattr(coach_trader, "SIDE_LIMITS", False)   # LOT 20 : hors sujet ici
     pf = _pf(positions=[_pos("P%d" % i, qty=1, avg_price=1.0) for i in range(5)])
     pf["open_orders"] = [_armee("NESN.SW")]
     assert coach_trader.gate_decision(_piege(), pf, _quote(100.0))["accepted"]

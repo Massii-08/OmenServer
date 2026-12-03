@@ -1026,6 +1026,9 @@ def _coach_book_of(context: Any) -> Dict[str, Any]:
         # justifie (``coach_trader.edge_view``) : le seuil de ``edge_thin`` n'est
         # plus une constante, il se lit ici.
         "edge": ctx.get("edge") or {},
+        # LOT 20 — ce qui est déjà engagé dans chaque sens
+        # (``coach_trader.side_view``) : la limite par sens se lit ici.
+        "sides": ctx.get("sides") or {},
     }
 
 
@@ -1233,6 +1236,13 @@ def coach_actions_block(book: Any) -> str:
             coach_trader.MAX_POSITIONS,
             coach_trader.MAX_CRYPTO,
             _pct(coach_trader.MIN_CASH_PCT)),
+        # LOT 20 — la limite par sens (vécu 01-03/12 : 5 shorts ensemble).
+        "LIMITE PAR SENS : au plus %d positions (ou ordres en attente) dans "
+        "le MÊME sens, et un risque cumulé d'un même sens <= %s de ton "
+        "équité ; au-delà, une nouvelle entrée de ce sens est refusée "
+        "(side_crowded / side_risk_high) — cherche plutôt l'autre sens, ou "
+        "attends une sortie." % (coach_trader.MAX_SAME_SIDE,
+                                 _pct(coach_trader.MAX_SIDE_RISK_PCT)),
         "Une SORTIE (%s) n'a besoin ni de thèse ni de stop — mais d'une "
         "RAISON (ci-dessous). Une ENTRÉE (%s) exige une thèse écrite d'au "
         "moins %d caractères et un stop du BON CÔTÉ du prix — sous lui pour "

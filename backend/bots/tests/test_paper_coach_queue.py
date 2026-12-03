@@ -170,7 +170,8 @@ def test_un_ordre_en_file_compte_comme_un_front():
     assert out["reason"] == "too_many_positions"
 
 
-def test_le_risque_d_un_ordre_en_file_compte_dans_le_cumul_des_embuscades():
+def test_le_risque_d_un_ordre_en_file_compte_dans_le_cumul_des_embuscades(monkeypatch):
+    monkeypatch.setattr(coach_trader, "SIDE_LIMITS", False)   # LOT 20 : hors sujet ici
     pf = _pf(orders=[_queued(symbol="ROG.SW", risk=500.0)])
     piege = _buy(kind="stop", trigger=105.0, stop=95.0, qty=15)   # 150 CHF
     assert coach_trader.gate_decision(piege, _pf(), _quote())["accepted"]
@@ -178,7 +179,8 @@ def test_le_risque_d_un_ordre_en_file_compte_dans_le_cumul_des_embuscades():
     assert out["reason"] == "pending_risk_high"
 
 
-def test_une_mise_en_file_est_soumise_au_cumul_des_ordres_en_attente():
+def test_une_mise_en_file_est_soumise_au_cumul_des_ordres_en_attente(monkeypatch):
+    monkeypatch.setattr(coach_trader, "SIDE_LIMITS", False)   # LOT 20 : hors sujet ici
     pf = _pf(orders=[_queued(symbol="ROG.SW", risk=500.0)])
     out = coach_trader.gate_decision(_buy(), pf, _quote(), now=SUNDAY)
     assert out["reason"] == "pending_risk_high"

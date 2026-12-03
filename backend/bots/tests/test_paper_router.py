@@ -6760,7 +6760,7 @@ def test_coach_book_rend_les_cinq_cles_sur_un_compte_neuf(tmp_path, monkeypatch)
     market.prices.clear()
     book = pr.coach_book()
     assert set(book) == {"cash_chf", "equity_chf", "positions", "open_orders",
-                         "candidates", "deployment", "fees", "edge"}
+                         "candidates", "deployment", "fees", "edge", "sides"}
     # LOT 9 — un compte neuf est à 100 % en trésorerie : c'est EXACTEMENT le
     # cas que le mandat déployé vise, et le chiffre doit lui arriver.
     assert book["deployment"] == {"cash_pct": 100.0, "n_positions": 0,
@@ -8490,6 +8490,7 @@ def test_un_piege_mal_arme_est_refuse_avec_un_detail_lisible(tmp_path, monkeypat
 
 
 def test_le_cinquieme_piege_est_refuse_avec_son_detail(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr.coach_trader, "SIDE_LIMITS", False)   # LOT 20 : hors sujet ici
     c, market = make_client(tmp_path, monkeypatch)
     for extra in ("AAA.SW", "BBB.SW", "CCC.SW", "DDD.SW"):
         market.prices[extra] = (100.0, "CHF", extra)
