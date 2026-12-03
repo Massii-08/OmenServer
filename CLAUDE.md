@@ -27,7 +27,7 @@ Le contenu propre à un module vit dans `docs/context/*.md`. Il est chargé auto
 | Fichier | Quand le lire | Pièges |
 |---|---|---|
 | `docs/context/mc-agent.md` | MC Agent (`mc-agent/`, `backend/bots/mc_agent_*`), mod de capture (`mc-capture-mod/`, `mc_capture_*`), runs MC | #35-45, #42b, #47-63, #52b, #66, #72, #73 |
-| `docs/context/trading-coach.md` | Extension Chrome coach TradingView, simulateur Paper Trading (`backend/bots/paper/`) | #69b, #74, #75 |
+| `docs/context/trading-coach.md` | Extension Chrome coach TradingView, simulateur Paper Trading (`backend/bots/paper/`) | #69b, #74, #75, #76 |
 | `docs/context/stockscan.md` | Scanner d'actions (`backend/bots/stockscan/`) | #71 |
 | `docs/context/market-pulse.md` | Market Pulse (`market-pulse/`, `backend/bots/market_*`) | #67, #68 |
 | `docs/context/bonds-yield.md` | Bond Scanner, Yield Bot, notations Fitch | #4, #29-33, #70 |
