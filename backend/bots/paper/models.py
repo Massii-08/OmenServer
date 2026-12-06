@@ -33,6 +33,15 @@ ORDER_STATUSES = ("open", "filled", "cancelled")
 SETUPS = ("breakout", "pullback", "news", "coach_idea", "trend", "contrarian", "other")
 EMOTIONS = ("calme", "fomo", "revanche", "doute", "euphorie")
 
+# weekly_improvement — le THÈME MACRO d'une thèse, whitelist FERMÉE comme
+# ``SETUPS``/``EMOTIONS``, saisie À L'OUVERTURE du trade. Remplace la
+# détection par mot-clé dans ``thesis`` (qui faisait ressortir des mots sans
+# valeur comme « hausse »/« avant ») : seul un thème EXPLICITEMENT déclaré
+# compte pour mesurer le risque corrélé entre positions (cf.
+# ``risk.macro_theme_risk_groups``).
+MACRO_THEMES = ("fed", "bce", "boj", "taux", "inflation", "tarifs",
+               "energie", "chine", "recession", "autre")
+
 
 # --------------------------------------------------------------------------- #
 # Coercitions tolérantes (un JSON abîmé ne doit jamais faire planter la lecture)
@@ -180,6 +189,11 @@ class Position:
     # tel que demandé (et tout ce qui précède ce lot). Posé sur l'ordre, porté
     # à la position puis au ``Trade`` clos ; un RENFORT ne le change pas.
     repair: str = ""
+    # weekly_improvement — le THÈME MACRO (cf. ``MACRO_THEMES``) déclaré à
+    # l'ouverture -- même geste que ``setup``/``emotion`` : posé sur l'ordre,
+    # porté à la position, repris par un renfort qui en déclare un, puis
+    # recopié sur le ``Trade`` clos. ``""`` = aucun thème déclaré.
+    macro_theme: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -209,6 +223,7 @@ class Position:
             thesis_deadline=_as_opt_text(data.get("thesis_deadline")),
             initial_stop=_as_opt_float(data.get("initial_stop")),
             repair=_as_str(data.get("repair")),
+            macro_theme=_as_str(data.get("macro_theme")),
         )
 
 
@@ -292,6 +307,9 @@ class Order:
     # LOT 19 — cf. ``Position.repair`` : le stop de cette ENTRÉE a été corrigé
     # par la porte du coach (``""`` = tel que demandé).
     repair: str = ""
+    # weekly_improvement — cf. ``Position.macro_theme`` : déclaré sur l'ordre,
+    # porté à la position puis au ``Trade`` clos.
+    macro_theme: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -330,6 +348,7 @@ class Order:
             exit_reason=_as_str(data.get("exit_reason")),
             sell_all=data.get("sell_all") is True,
             repair=_as_str(data.get("repair")),
+            macro_theme=_as_str(data.get("macro_theme")),
         )
 
 
@@ -407,6 +426,8 @@ class Trade:
     target: Optional[float] = None
     # LOT 19 — cf. ``Position.repair`` (recopié à la clôture).
     repair: str = ""
+    # weekly_improvement — cf. ``Position.macro_theme`` (recopié à la clôture).
+    macro_theme: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -448,6 +469,7 @@ class Trade:
             risk_chf=_as_opt_float(data.get("risk_chf")),
             target=_as_opt_float(data.get("target")),
             repair=_as_str(data.get("repair")),
+            macro_theme=_as_str(data.get("macro_theme")),
         )
 
 

@@ -623,7 +623,9 @@ def _open_long(portfolio, order, price, fx_rate, notional, fee, now_iso) -> None
             invalidation=order.invalidation,
             thesis_deadline=order.thesis_deadline,
             # LOT 19 — la ligne naît corrigée ou non ; un renfort n'y change rien.
-            repair=order.repair))
+            repair=order.repair,
+            # weekly_improvement — même geste que setup/emotion.
+            macro_theme=order.macro_theme))
     else:
         _average_into(position, order, price, fx_rate)
     portfolio.cash_chf = round(portfolio.cash_chf - cost, 2)
@@ -666,7 +668,9 @@ def _open_short(portfolio, order, price, fx_rate, notional, fee, now_iso) -> Non
             invalidation=order.invalidation,
             thesis_deadline=order.thesis_deadline,
             # LOT 19 — cf. :func:`_open_long`.
-            repair=order.repair))
+            repair=order.repair,
+            # weekly_improvement — même geste que setup/emotion.
+            macro_theme=order.macro_theme))
     else:
         _average_into(position, order, price, fx_rate)
     portfolio.cash_chf = round(portfolio.cash_chf + notional - fee["total_chf"], 2)
@@ -705,6 +709,8 @@ def _average_into(position: models.Position, order: models.Order,
         position.setup = order.setup
     if order.emotion:
         position.emotion = order.emotion
+    if order.macro_theme:
+        position.macro_theme = order.macro_theme
     if order.forced_warnings:
         # LOT 3, C3 — même geste que setup/emotion : le renfort le plus
         # récent qui a forcé des avertissements est celui qui compte.
@@ -928,6 +934,8 @@ def _close_leg(portfolio, order, price, fx_rate, notional, fee,
         thesis_deadline=position.thesis_deadline,
         # LOT 19 — la correction de stop de l'ouverture, pour la mesure.
         repair=position.repair,
+        # weekly_improvement — recopié de la position (même geste que setup/emotion).
+        macro_theme=position.macro_theme,
     )
     portfolio.trades.append(trade)
 
@@ -2713,6 +2721,8 @@ def _coach_fill_market(portfolio: models.Portfolio, plan: Dict[str, Any],
         fee_profile=portfolio.fee_profile,
         setup=str(plan.get("setup") or ""),
         emotion=str(plan.get("emotion") or ""),
+        # weekly_improvement — même geste que setup/emotion.
+        macro_theme=str(plan.get("macro_theme") or ""),
         candidate_source=origin_source,
         hypothesis_id=origin_hyp,
         # LOT 15 — le contrat de thèse (``None`` pour une sortie).
@@ -2827,6 +2837,8 @@ def _coach_queue_at_open(portfolio: models.Portfolio, plan: Dict[str, Any],
         fee_profile=portfolio.fee_profile,
         setup=str(plan.get("setup") or ""),
         emotion=str(plan.get("emotion") or ""),
+        # weekly_improvement — même geste que setup/emotion.
+        macro_theme=str(plan.get("macro_theme") or ""),
         expires_at=coach_trader.at_open_expiry(symbol, now_iso),
         source=source,
         candidate_source=origin[0],
@@ -2924,6 +2936,8 @@ def _coach_arm_ambush(portfolio: models.Portfolio, plan: Dict[str, Any],
         fee_profile=portfolio.fee_profile,
         setup=str(plan.get("setup") or ""),
         emotion=str(plan.get("emotion") or ""),
+        # weekly_improvement — même geste que setup/emotion.
+        macro_theme=str(plan.get("macro_theme") or ""),
         expires_at=coach_trader.market_days_after(now_iso),
         source=source,
         # LOT 14b — la provenance de l'idée, que la position héritera au
@@ -4510,6 +4524,11 @@ class OrderPayload(BaseModel):
     # LOT 2 (B2/B3) — whitelists FERMÉES, cf. ``_clean_choice``.
     setup: Optional[str] = None
     emotion: Optional[str] = None
+    # weekly_improvement — le THÈME MACRO (cf. ``models.MACRO_THEMES``),
+    # même whitelist FERMÉE que ``setup``/``emotion`` : remplace la détection
+    # par mot-clé dans ``thesis`` pour mesurer le risque VRAIMENT corrélé
+    # entre positions (cf. ``risk.macro_theme_risk_groups``).
+    macro_theme: Optional[str] = None
     # LOT 3, C3 — la porte de confirmation : ``False`` (le défaut) = « laisse
     # le serveur prévenir avant d'exécuter s'il y a un avertissement pré-ordre » ;
     # ``True`` = « je sais, exécute quand même ». Ignoré silencieusement pour
@@ -4874,6 +4893,7 @@ def paper_place_order(data: OrderPayload,
         raise HTTPException(status_code=400, detail="Profil de frais inconnu: %s" % fee_profile)
     setup = _clean_choice(data.setup, models.SETUPS, "Setup")
     emotion = _clean_choice(data.emotion, models.EMOTIONS, "Émotion")
+    macro_theme = _clean_choice(data.macro_theme, models.MACRO_THEMES, "Thème macro")
 
     try:
         quote = quotes.get_quote(symbol)
@@ -4910,6 +4930,7 @@ def paper_place_order(data: OrderPayload,
         fee_profile=fee_profile,
         setup=setup,
         emotion=emotion,
+        macro_theme=macro_theme,
     )
 
     # Avertissements calculés sur la PROJECTION (avant exécution) : une position

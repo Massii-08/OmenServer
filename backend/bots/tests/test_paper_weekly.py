@@ -142,34 +142,32 @@ def test_build_context_defaults_radar_to_empty_dict():
 
 # --------------------------------------------------------------------------- #
 # weekly_improvement — risque cumulé des positions ouvertes regroupées par
-# facteur commun de thèse (ex. Fed/dollar)
+# THÈME MACRO déclaré à l'ouverture (ex. Fed, tarifs) -- plus de détection
+# par mot-clé dans la thèse.
 # --------------------------------------------------------------------------- #
 
-def _portfolio_with_shared_thesis_factor():
+def _portfolio_with_shared_macro_theme():
     pf = _portfolio()
     pf["positions"] = [
-        {"symbol": "NESN.SW", "thesis": "la Fed soutient le dollar",
-         "risk_chf": 100.0},
-        {"symbol": "USD.X", "thesis": "le dollar grimpe avec la Fed",
-         "risk_chf": 50.0},
+        {"symbol": "NESN.SW", "macro_theme": "fed", "risk_chf": 100.0},
+        {"symbol": "USD.X", "macro_theme": "fed", "risk_chf": 50.0},
     ]
     return pf
 
 
-def test_build_context_includes_risk_by_common_factor():
-    ctx = weekly.build_context(_portfolio_with_shared_thesis_factor(), SUNDAY_ON_TIME)
-    factors = {g["factor"] for g in ctx["risk_by_common_factor"]}
-    assert "fed" in factors
-    assert "dollar" in factors
+def test_build_context_includes_risk_by_macro_theme():
+    ctx = weekly.build_context(_portfolio_with_shared_macro_theme(), SUNDAY_ON_TIME)
+    themes = {g["theme"] for g in ctx["risk_by_macro_theme"]}
+    assert themes == {"fed"}
 
 
-def test_build_context_risk_by_common_factor_empty_without_shared_words():
+def test_build_context_risk_by_macro_theme_empty_without_a_shared_theme():
     ctx = weekly.build_context(_portfolio(), SUNDAY_ON_TIME)
-    assert ctx["risk_by_common_factor"] == []
+    assert ctx["risk_by_macro_theme"] == []
 
 
-def test_fallback_report_shows_the_cumulated_risk_by_factor():
-    ctx = weekly.build_context(_portfolio_with_shared_thesis_factor(), SUNDAY_ON_TIME)
+def test_fallback_report_shows_the_cumulated_risk_by_macro_theme():
+    ctx = weekly.build_context(_portfolio_with_shared_macro_theme(), SUNDAY_ON_TIME)
     text = weekly.fallback_report(ctx)
     assert "fed" in text.lower()
     assert "150.00 CHF" in text or "150,00 CHF" in text

@@ -715,6 +715,45 @@ def test_setup_and_emotion_survive_from_entry_to_the_closed_trade(tmp_path, monk
     assert trade["emotion_close"] == ""
 
 
+# --- weekly_improvement : thème macro, whitelist fermée, porté jusqu'au trade
+
+def test_macro_theme_is_optional_and_validated_against_a_closed_whitelist(
+        tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    body = buy(c, macro_theme="fed",
+              thesis="Cassure nette du plus haut du mois sur fort volume")
+    assert body["order"]["macro_theme"] == "fed"
+    position = portfolio_of(c)["portfolio"]["positions"][0]
+    assert position["macro_theme"] == "fed"
+
+    assert order(c, macro_theme="n-existe-pas").status_code == 400
+
+
+def test_macro_theme_defaults_to_empty_when_not_given(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    body = buy(c)
+    assert body["order"]["macro_theme"] == ""
+
+
+def test_macro_theme_survives_from_entry_to_the_closed_trade(tmp_path, monkeypatch):
+    c, market = make_client(tmp_path, monkeypatch)
+    buy(c, macro_theme="tarifs",
+       thesis="Tendance de fond haussière confirmée sur plusieurs unités de temps")
+    market.prices["NESN.SW"] = (120.0, "CHF", "Nestle SA")
+    body = buy(c, side="sell", qty=10)
+    trade = body["fill"]["trade"]
+    assert trade["macro_theme"] == "tarifs"
+
+
+def test_averaging_into_a_position_updates_macro_theme(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    buy(c, qty=2, macro_theme="fed",
+       thesis="Thèse suffisamment longue pour passer le seuil du coach")
+    buy(c, qty=2, macro_theme="tarifs", thesis="")   # renfort forcé
+    positions = portfolio_of(c)["portfolio"]["positions"]
+    assert positions[0]["macro_theme"] == "tarifs"
+
+
 def test_emotion_close_is_accepted_only_by_the_close_endpoint(tmp_path, monkeypatch):
     c, _ = make_client(tmp_path, monkeypatch)
     buy(c, thesis="Une thèse suffisamment longue pour passer le seuil du coach")
