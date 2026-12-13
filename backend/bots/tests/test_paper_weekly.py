@@ -180,6 +180,47 @@ def test_fallback_report_has_no_factor_section_when_there_is_none():
 
 
 # --------------------------------------------------------------------------- #
+# weekly_improvement — concentration directionnelle (long vs short) : ``side``
+# est TOUJOURS renseigné, contrairement à ``macro_theme`` (optionnel, en
+# pratique jamais saisi -- ``risk_by_macro_theme`` reste vide).
+# --------------------------------------------------------------------------- #
+
+def _portfolio_with_sides():
+    pf = _portfolio()
+    pf["positions"] = [
+        {"symbol": "NESN.SW", "side": "short", "risk_chf": 100.0},
+        {"symbol": "USD.X", "side": "short", "risk_chf": 50.0},
+    ]
+    pf["trades"] = [
+        {"symbol": "AAPL", "side": "long", "qty": 3, "entry_price": 200.0,
+         "exit_price": 210.0, "entry_at": "2026-08-20T09:00:00",
+         "exit_at": "2026-08-28T09:00:00", "pnl_chf": 30.0, "pnl_pct": 5.0,
+         "r_multiple": 1.5, "thesis": "cassure", "planned_stop": 195.0},
+    ]
+    return pf
+
+
+def test_build_context_includes_side_concentration():
+    ctx = weekly.build_context(_portfolio_with_sides(), SUNDAY_ON_TIME)
+    assert ctx["side_concentration"]["n_open"] == {"long": 0, "short": 2}
+    assert ctx["side_concentration"]["n_closed"] == {"long": 1, "short": 0}
+    assert ctx["side_concentration"]["risk_chf"] == {"long": 0.0, "short": 150.0}
+
+
+def test_fallback_report_shows_the_directional_concentration():
+    ctx = weekly.build_context(_portfolio_with_sides(), SUNDAY_ON_TIME)
+    text = weekly.fallback_report(ctx)
+    assert "short" in text.lower() and "long" in text.lower()
+    assert "150.00 CHF" in text or "150,00 CHF" in text
+
+
+def test_fallback_report_has_no_directional_section_without_any_position():
+    ctx = weekly.build_context({"initial_capital": 10000.0}, SUNDAY_ON_TIME)
+    text = weekly.fallback_report(ctx)
+    assert "concentration directionnelle" not in text.lower()
+
+
+# --------------------------------------------------------------------------- #
 # PUR — LOT 12 : la conscience des frais dans le bilan hebdo
 # --------------------------------------------------------------------------- #
 

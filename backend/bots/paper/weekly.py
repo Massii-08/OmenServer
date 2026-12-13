@@ -211,6 +211,11 @@ def build_context(portfolio: Optional[Dict[str, Any]], now: Any,
         # tarifs) : des symboles différents peuvent porter le MÊME risque
         # macro, non diversifié.
         "risk_by_macro_theme": risk.macro_theme_risk_groups(open_positions),
+        # weekly_improvement — concentration directionnelle (long vs short) :
+        # ``macro_theme`` est optionnel et en pratique jamais saisi
+        # (``risk_by_macro_theme`` reste vide) ; ``side`` est TOUJOURS
+        # renseigné, un indicateur fondé dessus l'est aussi.
+        "side_concentration": risk.side_concentration(open_positions, week),
         # LOT 12 — la saignée des frais de la semaine (PUR, dérivée des
         # trades DÉJÀ dans ``closed_this_week`` — rien stocké en double).
         "fees_paid_chf": fees_summary["fees_paid_chf"],
@@ -280,6 +285,23 @@ def fallback_report(context: Optional[Dict[str, Any]]) -> str:
             lines.append("- %s (%s) : %.2f CHF%s."
                          % (group.get("theme"), ", ".join(group.get("symbols") or []),
                             risk_chf, pct))
+    # weekly_improvement — concentration directionnelle (long vs short) :
+    # affichée seulement s'il y a au moins une position ouverte ou clôturée
+    # cette semaine (sinon rien à mesurer).
+    sides = ctx.get("side_concentration") or {}
+    n_open = sides.get("n_open") or {}
+    n_closed = sides.get("n_closed") or {}
+    pct = sides.get("pct_of_total") or {}
+    side_risk = sides.get("risk_chf") or {}
+    n_total = {s: n_open.get(s, 0) + n_closed.get(s, 0) for s in ("long", "short")}
+    if n_total.get("long", 0) + n_total.get("short", 0) > 0:
+        lines.append("Concentration directionnelle : long %.1f%% (%d position(s)), "
+                     "short %.1f%% (%d position(s))."
+                     % (pct.get("long", 0.0), n_total.get("long", 0),
+                        pct.get("short", 0.0), n_total.get("short", 0)))
+        lines.append("Risque cumulé par sens (positions ouvertes) : "
+                     "long %.2f CHF, short %.2f CHF."
+                     % (side_risk.get("long", 0.0), side_risk.get("short", 0.0)))
     # LOT 12 — la saignée des frais de la semaine, TOUJOURS affichée (même à
     # 0 CHF) : le P&L net seul la cache déjà.
     lines.append("Frais payés cette semaine : %.2f CHF (brut %.2f CHF, net %.2f CHF)."

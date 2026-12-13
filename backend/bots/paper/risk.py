@@ -558,3 +558,61 @@ def macro_theme_risk_groups(positions: List[Dict[str, Any]],
         })
     groups.sort(key=lambda g: (-g["risk_chf"], g["theme"]))
     return groups
+
+
+# --------------------------------------------------------------------------- #
+# Concentration directionnelle (weekly_improvement — bilan hebdomadaire) —
+# PUR, aucun réseau, aucun LLM.
+#
+# ``macro_theme_risk_groups`` ne regroupe que les positions dont un thème a
+# été EXPLICITEMENT déclaré à l'ouverture -- en pratique vide tant que ce
+# champ, optionnel, n'est jamais saisi. ``side`` (long/short), lui, est
+# TOUJOURS renseigné (défaut ``"long"``) : un indicateur fondé dessus ne
+# dépend d'aucune saisie volontaire du trader.
+# --------------------------------------------------------------------------- #
+
+def side_concentration(open_positions: List[Dict[str, Any]],
+                       closed_trades: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Concentration directionnelle de la semaine (PUR) : la part de long vs
+    short parmi les positions OUVERTES et les trades CLÔTURÉS, et le risque
+    cumulé par sens des positions ENCORE OUVERTES.
+
+    ``n_open``/``n_closed`` comptent les positions par sens. ``pct_of_total``
+    rapporte chaque sens au total ouvert+clôturé (``0.0`` pour les deux s'il
+    n'y a rien à mesurer -- jamais de division par zéro). ``risk_chf`` ne
+    porte que les positions ENCORE OUVERTES (même périmètre que
+    :func:`macro_theme_risk_groups` : le risque qui reste à courir, pas celui
+    déjà réalisé) -- ``None``/absent compté comme 0.
+    """
+    opens = _dicts(open_positions)
+    closed = _dicts(closed_trades)
+
+    n_open = {side: 0 for side in POSITION_SIDES}
+    risk_chf = {side: 0.0 for side in POSITION_SIDES}
+    for pos in opens:
+        side = str(pos.get("side") or "long").strip().lower()
+        if side not in POSITION_SIDES:
+            continue
+        n_open[side] += 1
+        risk_chf[side] += _val(pos.get("risk_chf")) or 0.0
+
+    n_closed = {side: 0 for side in POSITION_SIDES}
+    for trade in closed:
+        side = str(trade.get("side") or "long").strip().lower()
+        if side not in POSITION_SIDES:
+            continue
+        n_closed[side] += 1
+
+    total_by_side = {side: n_open[side] + n_closed[side] for side in POSITION_SIDES}
+    grand_total = sum(total_by_side.values())
+    pct_of_total = {
+        side: round(total_by_side[side] / grand_total * 100.0, 1) if grand_total else 0.0
+        for side in POSITION_SIDES
+    }
+
+    return {
+        "n_open": n_open,
+        "n_closed": n_closed,
+        "pct_of_total": pct_of_total,
+        "risk_chf": {side: round(v, 2) for side, v in risk_chf.items()},
+    }

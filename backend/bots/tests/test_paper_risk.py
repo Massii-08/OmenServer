@@ -11,6 +11,7 @@ from backend.bots.paper.risk import (
     preorder_warnings,
     r_multiple,
     reward_risk_detail_text,
+    side_concentration,
     suggested_qty,
 )
 
@@ -594,3 +595,61 @@ def test_macro_theme_risk_groups_ignores_non_dict_entries():
 def test_macro_theme_risk_groups_on_empty_or_missing_positions():
     assert macro_theme_risk_groups([]) == []
     assert macro_theme_risk_groups(None) == []
+
+
+# --------------------------------------------------------------------------- #
+# weekly_improvement — concentration directionnelle (long vs short) du bilan
+# hebdomadaire. ``side`` est TOUJOURS renseigné (défaut "long"), contrairement
+# à ``macro_theme`` (optionnel, en pratique jamais saisi) : un indicateur fondé
+# dessus ne dépend d'aucune déclaration volontaire du trader.
+# --------------------------------------------------------------------------- #
+
+def test_side_concentration_counts_open_and_closed_positions_by_side():
+    opens = [{"symbol": "A", "side": "long"}, {"symbol": "B", "side": "short"}]
+    closed = [{"symbol": "C", "side": "short"}]
+    out = side_concentration(opens, closed)
+    assert out["n_open"] == {"long": 1, "short": 1}
+    assert out["n_closed"] == {"long": 0, "short": 1}
+
+
+def test_side_concentration_pct_of_total_across_open_and_closed():
+    opens = [{"symbol": "A", "side": "short"}, {"symbol": "B", "side": "short"}]
+    closed = [{"symbol": "C", "side": "short"}, {"symbol": "D", "side": "long"}]
+    out = side_concentration(opens, closed)
+    assert out["pct_of_total"] == {"long": 25.0, "short": 75.0}
+
+
+def test_side_concentration_risk_chf_only_covers_open_positions():
+    opens = [{"symbol": "A", "side": "long", "risk_chf": 100.0},
+             {"symbol": "B", "side": "short", "risk_chf": 40.0}]
+    closed = [{"symbol": "C", "side": "long", "risk_chf": 999.0}]
+    out = side_concentration(opens, closed)
+    assert out["risk_chf"] == {"long": 100.0, "short": 40.0}
+
+
+def test_side_concentration_defaults_missing_side_to_long():
+    opens = [{"symbol": "A", "risk_chf": 10.0}]
+    out = side_concentration(opens, [])
+    assert out["n_open"] == {"long": 1, "short": 0}
+    assert out["risk_chf"] == {"long": 10.0, "short": 0.0}
+
+
+def test_side_concentration_treats_a_missing_risk_as_zero():
+    opens = [{"symbol": "A", "side": "long", "risk_chf": None}]
+    out = side_concentration(opens, [])
+    assert out["risk_chf"] == {"long": 0.0, "short": 0.0}
+
+
+def test_side_concentration_ignores_non_dict_entries():
+    opens = ["junk", None, {"symbol": "A", "side": "long"}]
+    out = side_concentration(opens, ["junk", None])
+    assert out["n_open"] == {"long": 1, "short": 0}
+
+
+def test_side_concentration_on_empty_or_missing_input():
+    out = side_concentration([], [])
+    assert out["n_open"] == {"long": 0, "short": 0}
+    assert out["n_closed"] == {"long": 0, "short": 0}
+    assert out["pct_of_total"] == {"long": 0.0, "short": 0.0}
+    assert out["risk_chf"] == {"long": 0.0, "short": 0.0}
+    assert side_concentration(None, None) == out
