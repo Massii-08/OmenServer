@@ -221,11 +221,20 @@ def build_context(portfolio: Optional[Dict[str, Any]], now: Any,
         "fees_paid_chf": fees_summary["fees_paid_chf"],
         "gross_pnl_chf": fees_summary["gross_pnl_chf"],
         "net_pnl_chf": fees_summary["net_pnl_chf"],
+        # weekly_improvement — les frais rapportés à l'espérance : en % du
+        # P&L BRUT (le net les cache déjà) et en R par trade (même unité que
+        # ``r_multiple`` -- ``None`` tant qu'aucun trade clos cette semaine
+        # n'a de ``risk_chf`` connu, jamais une supposition).
+        "fees_pct_of_gross_pnl": fees_summary["fees_pct_of_gross_pnl"],
+        "fees_r_per_trade": fees_summary["fees_r_per_trade"],
     }
 
 
-def _fees_summary(trades: List[Dict[str, Any]]) -> Dict[str, float]:
-    """Frais payés / P&L brut / P&L net de la semaine (PUR — LOT 12).
+def _fees_summary(trades: List[Dict[str, Any]]) -> Dict[str, Optional[float]]:
+    """Frais payés / P&L brut / P&L net de la semaine (PUR — LOT 12), plus
+    leur impact sur l'espérance (PUR — weekly_improvement) : rapportés au
+    P&L BRUT (pas le net, qui les cache déjà) et au R de chaque trade
+    (``risk_chf``, le risque planifié à l'ouverture -- cf. ``models.Trade``).
 
     Chaque ``Trade`` porte déjà ses frais AGRÉGÉS aller+retour (``fees_chf``
     + ``stamp_duty_chf``, cf. ``paper_router._close_leg``) et son ``pnl_chf``
@@ -233,13 +242,25 @@ def _fees_summary(trades: List[Dict[str, Any]]) -> Dict[str, float]:
     """
     fees_paid = 0.0
     net = 0.0
+    r_costs = []
     for trade in trades:
-        fees_paid += float(trade.get("fees_chf") or 0.0) \
+        fee = float(trade.get("fees_chf") or 0.0) \
             + float(trade.get("stamp_duty_chf") or 0.0)
+        fees_paid += fee
         net += float(trade.get("pnl_chf") or 0.0)
+        risk = trade.get("risk_chf")
+        if isinstance(risk, (int, float)) and risk > 0:
+            r_costs.append(fee / risk)
+    gross = net + fees_paid
+    fees_pct_of_gross_pnl = (round(fees_paid / abs(gross) * 100.0, 4)
+                             if abs(gross) > 1e-9 else None)
+    fees_r_per_trade = (round(sum(r_costs) / len(r_costs), 4)
+                        if r_costs else None)
     return {"fees_paid_chf": round(fees_paid, 2),
-            "gross_pnl_chf": round(net + fees_paid, 2),
-            "net_pnl_chf": round(net, 2)}
+            "gross_pnl_chf": round(gross, 2),
+            "net_pnl_chf": round(net, 2),
+            "fees_pct_of_gross_pnl": fees_pct_of_gross_pnl,
+            "fees_r_per_trade": fees_r_per_trade}
 
 
 def fallback_report(context: Optional[Dict[str, Any]]) -> str:
@@ -308,6 +329,14 @@ def fallback_report(context: Optional[Dict[str, Any]]) -> str:
                  % (float(ctx.get("fees_paid_chf") or 0.0),
                     float(ctx.get("gross_pnl_chf") or 0.0),
                     float(ctx.get("net_pnl_chf") or 0.0)))
+    # weekly_improvement — l'impact des frais sur l'espérance, directement
+    # comparable au ``r_multiple`` de chaque trade : TOUJOURS affiché (même
+    # "n/d"), jamais deviné quand le gros ou le risque planifié manque.
+    fees_pct = ctx.get("fees_pct_of_gross_pnl")
+    fees_r = ctx.get("fees_r_per_trade")
+    lines.append("Frais : %s du P&L brut, %s par trade en moyenne."
+                 % (("%.1f%%" % fees_pct) if fees_pct is not None else "n/d",
+                    ("%.2fR" % fees_r) if fees_r is not None else "n/d"))
     lines.append("")
     lines.append(FALLBACK_TAIL)
     return "\n".join(lines)

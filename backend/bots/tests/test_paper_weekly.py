@@ -247,6 +247,54 @@ def test_build_context_fees_summary_is_zero_without_trades():
 
 
 # --------------------------------------------------------------------------- #
+# weekly_improvement — les frais rapportés à l'espérance : en % du P&L BRUT
+# (pas net, qui les cache déjà) et en R par trade (même unité que
+# ``r_multiple`` -- ``risk_chf`` est le risque planifié à l'ouverture, cf.
+# ``models.Trade``).
+# --------------------------------------------------------------------------- #
+
+def _portfolio_with_fees_and_risk():
+    pf = _portfolio_with_fees()
+    pf["trades"][0]["risk_chf"] = 20.0
+    return pf
+
+
+def test_build_context_includes_fees_pct_of_gross_pnl_and_r_per_trade():
+    ctx = weekly.build_context(_portfolio_with_fees_and_risk(), SUNDAY_ON_TIME)
+    # fees 4.5 CHF / gross 34.5 CHF
+    assert ctx["fees_pct_of_gross_pnl"] == pytest.approx(13.04, abs=0.01)
+    # fees 4.5 CHF / risk 20.0 CHF (1R) du seul trade clos cette semaine
+    assert ctx["fees_r_per_trade"] == pytest.approx(0.225, abs=0.001)
+
+
+def test_build_context_fees_pct_is_none_without_trades():
+    ctx = weekly.build_context({"initial_capital": 10000.0}, SUNDAY_ON_TIME)
+    assert ctx["fees_pct_of_gross_pnl"] is None
+    assert ctx["fees_r_per_trade"] is None
+
+
+def test_build_context_fees_r_per_trade_is_none_without_a_planned_risk():
+    # Des frais existent (gross > 0) mais AUCUN trade clos n'a de
+    # ``risk_chf`` connu -- le R ne se devine jamais.
+    ctx = weekly.build_context(_portfolio_with_fees(), SUNDAY_ON_TIME)
+    assert ctx["fees_pct_of_gross_pnl"] is not None
+    assert ctx["fees_r_per_trade"] is None
+
+
+def test_fallback_report_shows_the_fees_pct_and_r_per_trade():
+    ctx = weekly.build_context(_portfolio_with_fees_and_risk(), SUNDAY_ON_TIME)
+    text = weekly.fallback_report(ctx)
+    assert "13.0%" in text or "13,0%" in text
+    assert "0.23R" in text or "0,23R" in text
+
+
+def test_fallback_report_shows_n_d_for_fees_r_per_trade_without_risk():
+    ctx = weekly.build_context(_portfolio_with_fees(), SUNDAY_ON_TIME)
+    text = weekly.fallback_report(ctx)
+    assert "n/d" in text
+
+
+# --------------------------------------------------------------------------- #
 # PUR — fallback_report / with_header
 # --------------------------------------------------------------------------- #
 
