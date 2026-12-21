@@ -183,6 +183,9 @@ def get_container_volumes(docker_id: str):
     volumes = []
     for mount in mounts:
         source = mount.get("Name") if mount.get("Type") == "volume" else mount.get("Source")
+        if not source and mount.get("Type") != "tmpfs":
+            # Volume sans nom : l'ignorer recréerait le serveur sur un monde vide.
+            raise RuntimeError(f"Volume non identifiable sur {mount.get('Destination')} : rien n'a été modifié.")
         if source and mount.get("Destination"):
             volumes.append(f"{source}:{mount['Destination']}:{'rw' if mount.get('RW', True) else 'ro'}")
     return volumes

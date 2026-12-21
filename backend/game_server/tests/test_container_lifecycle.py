@@ -384,3 +384,14 @@ def test_stats_du_conteneur_exigent_view_only(docker):
         client, _ = build_client(container_router.router, lambda: uid)
         codes[uid] = client.get("/api/servers/1/stats").status_code
     assert codes == {INTRUDER_ID: 403, OWNER_ID: 200, ADMIN_ID: 200}
+
+
+def test_volume_sans_nom_refuse_au_lieu_de_vider_le_monde(monkeypatch):
+    """Vu sur un vrai Docker (21/12) : Binds ["/data"] donne un montage de type
+    volume au Name vide ; l'ignorer recréait le serveur sur un /data vide."""
+    class _C:
+        attrs = {"Mounts": [{"Type": "volume", "Name": "", "Source": "", "Destination": "/data"}]}
+    client = type("D", (), {"containers": type("L", (), {"get": staticmethod(lambda _id: _C())})})()
+    monkeypatch.setattr(docker_manager, "_get_docker_client", lambda: client)
+    with pytest.raises(RuntimeError, match="/data"):
+        docker_manager.get_container_volumes("abc")
