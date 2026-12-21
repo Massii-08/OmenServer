@@ -45,7 +45,7 @@ def test_le_jeton_est_prioritaire_et_absent_de_l_url(load_agent):
 
 
 def test_repli_sur_l_ancien_secret(load_agent):
-    from jose import jwt
+    import jwt
     agent = load_agent(OMEN_JWT_SECRET="ancien-secret-de-test-assez-long-0123456789")
     token = json.loads(agent.auth_message())["token"]
     payload = jwt.decode(token, "ancien-secret-de-test-assez-long-0123456789", algorithms=["HS256"])

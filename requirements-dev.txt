@@ -1,0 +1,3 @@
+# Outils de test (CI et poste de dev), en plus de requirements-prod.txt.
+pytest==9.1.1
+pytest-xdist==3.8.0

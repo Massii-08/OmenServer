@@ -17,9 +17,9 @@ import sys
 import textwrap
 
 from fastapi import APIRouter, Depends
-from fastapi.routing import APIRoute
 from pydantic import BaseModel
-from starlette.routing import WebSocketRoute
+
+from backend.tests.routes_reelles import routes_a_plat
 
 MODULE_PREFIXES = (
     "backend.scheduler.",
@@ -83,7 +83,8 @@ def _resource_ids(route):
 
 def _targeted(routes):
     for route in routes:
-        if not isinstance(route, (APIRoute, WebSocketRoute)):
+        # Les montages de fichiers statiques n'ont pas de handler à analyser.
+        if not inspect.isfunction(getattr(route, "endpoint", None)):
             continue
         if not route.endpoint.__module__.startswith(MODULE_PREFIXES):
             continue
@@ -95,7 +96,7 @@ def _targeted(routes):
 def test_toute_route_prenant_une_ressource_a_un_garde():
     from backend.main import app
 
-    targeted = list(_targeted(app.routes))
+    targeted = list(_targeted(routes_a_plat(app)))
     # Le balayage voit bien l'application (sinon le test passerait à vide).
     assert len(targeted) > 50
     assert any(m == "WS" for m, _, _ in targeted)
@@ -108,7 +109,7 @@ def test_toute_route_prenant_une_ressource_a_un_garde():
 def test_les_exceptions_correspondent_a_des_routes_reelles():
     from backend.main import app
 
-    known = {(m, p) for m, p, _ in _targeted(app.routes)}
+    known = {(m, p) for m, p, _ in _targeted(routes_a_plat(app))}
     assert set(EXCEPTIONS) <= known
 
 
