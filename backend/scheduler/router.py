@@ -14,12 +14,14 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from typing import Optional
 
 from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
+from backend.auth.access_control import get_accessible_resource_ids, require_resource_access
 from backend.game_server.models import GameServer
 from backend.bots.models import Bot
 from backend.scheduler.models import ScheduledTask
@@ -59,6 +61,19 @@ class TaskResponse(BaseModel):
         from_attributes = True
 
 
+# --- Autorisation ---
+
+def _require_task_access(user, task, db, min_level="manage"):
+    """Garde d'une tâche existante : le droit se lit sur la ressource qu'elle vise.
+    Une tâche sans ressource (globale) est réservée aux admins."""
+    if task.server_id:
+        require_resource_access(user, "server", task.server_id, db, min_level=min_level)
+    elif task.bot_id:
+        require_resource_access(user, "bot", task.bot_id, db, min_level=min_level)
+    elif not user.is_admin:
+        raise HTTPException(status_code=403, detail="Tâche globale : administrateurs uniquement")
+
+
 # --- Routes ---
 
 @router.get("/")
@@ -66,8 +81,14 @@ def list_tasks(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Liste toutes les tâches planifiées."""
-    tasks = db.query(ScheduledTask).all()
+    """Liste les tâches des serveurs et bots accessibles (admin : toutes)."""
+    query = db.query(ScheduledTask)
+    if not current_user.is_admin:
+        query = query.filter(or_(
+            ScheduledTask.server_id.in_(get_accessible_resource_ids(current_user, "server", db)),
+            ScheduledTask.bot_id.in_(get_accessible_resource_ids(current_user, "bot", db)),
+        ))
+    tasks = query.all()
     result = []
     for task in tasks:
         entry = {
@@ -101,6 +122,7 @@ def list_server_tasks(
     db: Session = Depends(get_db),
 ):
     """Liste les tâches d'un serveur spécifique."""
+    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
     tasks = db.query(ScheduledTask).filter(ScheduledTask.server_id == server_id).all()
     return [{
         "id": t.id,
@@ -121,6 +143,7 @@ def list_bot_tasks(
     db: Session = Depends(get_db),
 ):
     """Liste les tâches d'un bot spécifique."""
+    require_resource_access(current_user, "bot", bot_id, db, min_level="view_only")
     tasks = db.query(ScheduledTask).filter(ScheduledTask.bot_id == bot_id).all()
     return [{
         "id": t.id,
@@ -154,6 +177,7 @@ def create_task(
     if request.task_type in valid_server_types:
         if not request.server_id:
             raise HTTPException(status_code=400, detail="server_id requis pour backup/restart")
+        require_resource_access(current_user, "server", request.server_id, db, min_level="manage")
         server = db.query(GameServer).filter(GameServer.id == request.server_id).first()
         if not server:
             raise HTTPException(status_code=404, detail="Serveur non trouvé")
@@ -168,6 +192,7 @@ def create_task(
     elif request.task_type in valid_bot_types:
         if not request.bot_id:
             raise HTTPException(status_code=400, detail="bot_id requis pour les tâches bot")
+        require_resource_access(current_user, "bot", request.bot_id, db, min_level="manage")
         bot = db.query(Bot).filter(Bot.id == request.bot_id).first()
         if not bot:
             raise HTTPException(status_code=404, detail="Bot non trouvé")
@@ -218,6 +243,7 @@ def update_task(
     task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Tâche non trouvée")
+    _require_task_access(current_user, task, db)
 
     if request.interval_hours is not None:
         if request.interval_hours < 1 or request.interval_hours > 168:
@@ -246,6 +272,7 @@ def delete_task(
     task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Tâche non trouvée")
+    _require_task_access(current_user, task, db)
 
     engine.remove_task(task.id)
 
@@ -264,6 +291,7 @@ def toggle_task(
     task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Tâche non trouvée")
+    _require_task_access(current_user, task, db)
 
     task.enabled = not task.enabled
     if task.enabled:

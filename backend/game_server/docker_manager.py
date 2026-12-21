@@ -5,8 +5,11 @@ Supporte tous les jeux définis dans games_config.py.
 Chaque jeu a sa propre image Docker, ses ports et ses variables d'environnement.
 """
 
+import copy
 import logging
 import os
+import re
+import secrets
 import socket
 
 from backend.config import settings
@@ -126,6 +129,228 @@ def mc_server_ping(port: int) -> dict:
         return None
 
 
+class ContainerNameConflict(RuntimeError):
+    """Docker refuse le nom : un autre conteneur le porte déjà."""
+
+
+# Une option = -XX:…, -X… ou -D…, sans espace, guillemet ni caractère de shell.
+_JVM_FLAG = re.compile(r"-(?:XX:|X|D)[A-Za-z0-9_.:+=,/%-]+")
+_JVM_FLAGS_MAX = 2000
+
+
+def parse_jvm_flags(raw) -> list:
+    """Découpe et valide une liste de flags JVM séparés par des espaces.
+
+    Lève ValueError au premier élément qui n'est pas une option -X… / -D….
+    """
+    text = (raw or "").strip()
+    if len(text) > _JVM_FLAGS_MAX:
+        raise ValueError(f"Flags JVM trop longs (maximum {_JVM_FLAGS_MAX} caractères).")
+    flags = text.split()
+    for flag in flags:
+        if not _JVM_FLAG.fullmatch(flag):
+            raise ValueError(
+                f"Flag JVM invalide : {flag[:60]!r}. Seules les options commençant par "
+                "-X ou -D sont acceptées, sans guillemet ni caractère spécial."
+            )
+    return flags
+
+
+def _unique_container_name(game_type: str, name: str) -> str:
+    """Nom lisible + suffixe aléatoire : deux serveurs homonymes ne se heurtent
+    jamais. Le nom n'est qu'une étiquette, tout le reste du code passe par docker_id."""
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{game_type}-{name}".lower()).strip("-")
+    return f"omen-{slug[:80]}-{secrets.token_hex(3)}"
+
+
+def get_container_volumes(docker_id: str):
+    """Montages d'un conteneur, au format ``volumes`` de docker-py.
+
+    Permet de recréer un conteneur sur les MÊMES données : l'image déclare
+    /data en volume anonyme, un conteneur neuf en recevrait un vide.
+    Retourne None si le conteneur n'existe plus ; toute autre panne lève une
+    RuntimeError (ne pas confondre « pas de données » et « illisible »).
+    """
+    client = _get_docker_client()
+    if not client:
+        raise RuntimeError("Docker non disponible")
+    try:
+        mounts = client.containers.get(docker_id).attrs.get("Mounts") or []
+    except Exception as e:
+        if getattr(e, "status_code", None) == 404:
+            return None
+        raise RuntimeError(f"Impossible de lire les volumes du serveur: {e}")
+    volumes = []
+    for mount in mounts:
+        source = mount.get("Name") if mount.get("Type") == "volume" else mount.get("Source")
+        if source and mount.get("Destination"):
+            volumes.append(f"{source}:{mount['Destination']}:{'rw' if mount.get('RW', True) else 'ro'}")
+    return volumes
+
+
+def replace_container(docker_id: str, create_new, *, stop_first: bool = False, start_new: bool = False) -> dict:
+    """Remplace un conteneur sans jamais laisser le serveur sans conteneur.
+
+    ``create_new()`` crée le remplaçant et retourne {"docker_id", "container_name", …}.
+    L'ancien n'est supprimé (volumes gardés) qu'une fois le nouveau créé, et
+    démarré si ``start_new`` et que l'ancien tournait. Au moindre échec : le
+    nouveau est supprimé, l'ancien relancé s'il tournait, et l'erreur remonte.
+    ``stop_first`` arrête l'ancien avant la création (état figé à copier).
+    """
+    client = _get_docker_client()
+    if not client:
+        raise RuntimeError("Docker non disponible")
+    try:
+        was_running = client.containers.get(docker_id).status in ("running", "restarting")
+    except Exception as e:
+        raise RuntimeError(f"Conteneur illisible: {e}")
+    new = None
+    try:
+        if stop_first and was_running:
+            stop_container(docker_id)
+        new = create_new()
+        if not stop_first and was_running:
+            stop_container(docker_id)
+        if start_new and was_running:
+            start_container(new["docker_id"])
+        try:
+            delete_container(docker_id)
+        except RuntimeError:
+            # Réponse perdue mais suppression faite : le nouveau est le seul restant.
+            if _container_exists(client, docker_id):
+                raise
+        return new
+    except Exception:
+        _rollback_replacement(client, docker_id, new, was_running)
+        raise
+
+
+def _container_exists(client, docker_id: str) -> bool:
+    """Faux seulement si Docker affirme que le conteneur n'existe pas."""
+    try:
+        client.containers.get(docker_id)
+        return True
+    except Exception as e:
+        return getattr(e, "status_code", None) != 404
+
+
+def _rollback_replacement(client, docker_id: str, new, was_running: bool):
+    """Retire le remplaçant et relance l'ancien. Ne lève pas : l'erreur d'origine prime."""
+    if new:
+        try:
+            delete_container(new["docker_id"])
+        except RuntimeError:
+            logger.error(f"Conteneur orphelin après échec: {new['container_name']}")
+            try:
+                stop_container(new["docker_id"])
+            except RuntimeError:
+                # Peut-être encore actif : deux serveurs sur les mêmes données = corruption.
+                logger.error(f"Ancien conteneur {docker_id[:12]} laissé arrêté par sécurité")
+                return
+    if was_running:
+        try:
+            if client.containers.get(docker_id).status != "running":
+                start_container(docker_id)
+        except Exception as e:
+            logger.error(f"Impossible de relancer l'ancien conteneur {docker_id[:12]}: {e}")
+
+
+def clone_container(docker_id: str, game_type: str, name: str, port_bindings: dict, repository: str) -> dict:
+    """Crée (sans le démarrer) une copie d'un conteneur, sur d'autres ports.
+
+    Reprend la configuration telle que Docker la rend (env, commande, limites,
+    redémarrage, labels, réseaux) et les MÊMES volumes ; l'état du système de
+    fichiers hors volumes passe par une image ``commit``.
+    """
+    client = _get_docker_client()
+    if not client:
+        raise RuntimeError("Docker non disponible")
+    old = client.containers.get(docker_id)
+    volumes = get_container_volumes(docker_id)
+    if volumes is None:
+        raise RuntimeError("Conteneur introuvable")
+    attrs = copy.deepcopy(old.attrs)
+    config, host = attrs.get("Config") or {}, attrs.get("HostConfig") or {}
+
+    # Docker donne l'id court comme hostname et alias par défaut : ne pas le figer.
+    if config.get("Hostname") == docker_id[:12]:
+        del config["Hostname"]
+    config["ExposedPorts"] = {**(config.get("ExposedPorts") or {}), **{p: {} for p in port_bindings}}
+    host["PortBindings"] = port_bindings
+    # Tous les montages passent par Binds ; seuls les tmpfs restent dans Mounts.
+    host["Binds"] = volumes
+    host["VolumesFrom"] = None
+    host["Mounts"] = [m for m in host.get("Mounts") or [] if m.get("Type") == "tmpfs"]
+
+    mode = host.get("NetworkMode") or "default"
+    primary, others = {}, {}
+    for net, settings_ in ((attrs.get("NetworkSettings") or {}).get("Networks") or {}).items():
+        endpoint = {}
+        aliases = [a for a in settings_.get("Aliases") or [] if a != docker_id[:12]]
+        if aliases:
+            endpoint["Aliases"] = aliases
+        if settings_.get("IPAMConfig"):
+            endpoint["IPAMConfig"] = settings_["IPAMConfig"]
+        is_primary = mode in (net, settings_.get("NetworkID")) or (mode == "default" and net == "bridge")
+        (primary if is_primary else others)[net] = endpoint
+    config["HostConfig"] = host
+    config["NetworkingConfig"] = {"EndpointsConfig": primary}
+
+    container_name = _unique_container_name(game_type, name)
+    image = new_id = None
+    try:
+        image = old.commit(repository=repository, tag="rebuild")
+        config["Image"] = image.id
+        new_id = client.api.create_container_from_config(config, container_name)["Id"]
+        for net, endpoint in others.items():
+            ipam = endpoint.get("IPAMConfig") or {}
+            client.api.connect_container_to_network(
+                new_id, net, aliases=endpoint.get("Aliases"),
+                ipv4_address=ipam.get("IPv4Address"), ipv6_address=ipam.get("IPv6Address"),
+            )
+    except Exception as e:
+        if new_id:
+            try:
+                delete_container(new_id)
+            except RuntimeError:
+                logger.error(f"Conteneur orphelin après échec: {container_name}")
+        if image:
+            try:
+                client.images.remove(image.id)
+            except Exception:
+                logger.warning(f"Image temporaire non supprimée: {image.id}")
+        raise RuntimeError(f"Impossible de recréer le conteneur: {e}")
+    return {"docker_id": new_id, "container_name": container_name, "status": "created"}
+
+
+def remove_anonymous_volumes(volumes: list) -> list:
+    """Supprime les volumes anonymes de la liste ; retourne ceux qui restent.
+
+    OmenServer ne crée que des volumes anonymes (ceux déclarés par l'image) :
+    un volume nommé ou un dossier de l'hôte vient d'ailleurs, on n'y touche pas.
+    Docker refuse de lui-même un volume encore monté par un autre conteneur.
+    """
+    client = _get_docker_client()
+    kept = []
+    for source in dict.fromkeys(v.split(":", 1)[0] for v in volumes):
+        if source.startswith("/"):
+            kept.append(source)
+            continue
+        try:
+            volume = client.volumes.get(source)
+            labels = volume.attrs.get("Labels") or {}
+            if not re.fullmatch(r"[0-9a-f]{64}", source) and "com.docker.volume.anonymous" not in labels:
+                kept.append(source)
+                continue
+            volume.remove()
+            logger.info(f"Volume supprimé: {source}")
+        except Exception as e:
+            if getattr(e, "status_code", None) != 404:
+                logger.warning(f"Volume {source} conservé: {e}")
+                kept.append(source)
+    return kept
+
+
 def create_game_server(
     name: str,
     game_type: str = "minecraft",
@@ -136,6 +361,8 @@ def create_game_server(
     server_type: str = "VANILLA",
     cf_page_url: str = None,
     cf_file_id: int = None,
+    jvm_flags: str = "",
+    volumes: list = None,
 ) -> dict:
     """
     Crée un conteneur Docker pour n'importe quel jeu supporté.
@@ -150,6 +377,11 @@ def create_game_server(
         server_type:  Variante du serveur (VANILLA, PAPER, FORGE, FABRIC, etc.)
         cf_page_url:  URL CurseForge du modpack
         cf_file_id:   ID fichier CurseForge (version précise)
+        jvm_flags:    Options JVM (Minecraft Java uniquement)
+        volumes:      Volumes à réutiliser (cf. get_container_volumes)
+
+    Ne supprime JAMAIS un conteneur existant ; un nom déjà pris lève
+    ContainerNameConflict.
     """
     client = _get_docker_client()
     if not client:
@@ -169,9 +401,7 @@ def create_game_server(
     if not image_name:
         raise RuntimeError("Aucune image Docker spécifiée pour ce jeu")
 
-    # Nom du conteneur Docker (pas d'espaces ni caractères spéciaux)
-    safe_name = name.lower().replace(' ', '-').replace('_', '-')
-    container_name = f"omen-{game_type}-{safe_name}"
+    container_name = _unique_container_name(game_type, name)
 
     # Variables d'environnement du jeu
     env = dict(game_config.get("env", {}))
@@ -197,6 +427,17 @@ def create_game_server(
         memory_str = f"{memory_mb // 1024}G" if memory_mb >= 1024 else f"{memory_mb}M"
         env[game_config["memory_env"]] = memory_str
 
+    # Flags JVM : la JVM veut les -XX avant les autres, l'image itzg a donc
+    # deux variables distinctes.
+    if game_type == "minecraft":
+        flags = parse_jvm_flags(jvm_flags)
+        xx_flags = [f for f in flags if f.startswith("-XX:")]
+        other_flags = [f for f in flags if not f.startswith("-XX:")]
+        if xx_flags:
+            env["JVM_XX_OPTS"] = " ".join(xx_flags)
+        if other_flags:
+            env["JVM_OPTS"] = " ".join(other_flags)
+
     # Configuration des ports
     protocol = game_config.get("port_protocol", "tcp")
     ports_config = {f"{game_config['default_port']}/{protocol}": port}
@@ -215,19 +456,12 @@ def create_game_server(
             client.images.pull(image_name)
             logger.info(f"Image {image_name} téléchargée")
 
-        # Supprimer un conteneur existant avec le même nom (cas de conflit)
-        try:
-            old = client.containers.get(container_name)
-            logger.warning(f"Conteneur '{container_name}' existe déjà, suppression...")
-            old.remove(force=True)
-        except Exception:
-            pass
-
         container = client.containers.create(
             image=image_name,
             name=container_name,
             ports=ports_config,
             environment=env,
+            volumes=volumes or [],
             mem_limit=f"{memory_mb + 512}m",
             detach=True,
             restart_policy={"Name": "unless-stopped"},
@@ -242,6 +476,10 @@ def create_game_server(
 
     except Exception as e:
         logger.error(f"Erreur création conteneur: {e}")
+        if getattr(e, "status_code", None) == 409:
+            raise ContainerNameConflict(
+                f"Un conteneur nommé '{container_name}' existe déjà. Rien n'a été supprimé : réessaie."
+            )
         raise RuntimeError(f"Impossible de créer le serveur: {e}")
 
 

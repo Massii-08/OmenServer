@@ -171,7 +171,14 @@ def download_mod(download_url: str, dest_dir: str, filename: str) -> str:
 
     Returns:
         Chemin complet du fichier téléchargé
+
+    Raises:
+        ValueError: nom de fichier invalide (il vient du client et le fichier
+        est écrit sur l'hôte : il ne doit pas pouvoir sortir de dest_dir)
     """
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename or "\0" in filename:
+        raise ValueError("Nom de fichier invalide")
+
     dest_path = Path(dest_dir)
     dest_path.mkdir(parents=True, exist_ok=True)
     filepath = dest_path / filename

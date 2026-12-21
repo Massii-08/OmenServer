@@ -11,11 +11,15 @@ Exemple:
                 db.add(user)
 """
 
-from sqlalchemy import create_engine
+import logging
+
+from sqlalchemy import create_engine, event
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
 from backend.config import settings
+
+logger = logging.getLogger("omenserver")
 
 # Crée le "moteur" de connexion à la base de données
 # check_same_thread=False est nécessaire pour SQLite avec FastAPI (multi-thread)
@@ -23,6 +27,34 @@ engine = create_engine(
     settings.DATABASE_URL,
     connect_args={"check_same_thread": False}
 )
+
+
+def configure_sqlite(target_engine):
+    """
+    Règle chaque nouvelle connexion SQLite (sans effet sur un autre moteur) :
+    - busy_timeout : attendre 5 s un verrou au lieu d'échouer « database is locked »
+    - WAL : les lectures ne bloquent plus les écritures, et inversement
+    - synchronous=NORMAL : sûr en WAL (une coupure peut perdre les toutes
+      dernières transactions, jamais corrompre la base)
+    """
+    if target_engine.dialect.name != "sqlite":
+        return
+
+    @event.listens_for(target_engine, "connect")
+    def _set_pragmas(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        try:
+            for pragma in ("busy_timeout=5000", "journal_mode=WAL", "synchronous=NORMAL"):
+                try:
+                    cursor.execute("PRAGMA " + pragma)
+                    cursor.fetchall()
+                except Exception as e:  # noqa: BLE001 — un réglage, pas une condition
+                    logger.warning("SQLite : PRAGMA %s refusé : %s", pragma, e)
+        finally:
+            cursor.close()
+
+
+configure_sqlite(engine)
 
 # SessionLocal = la "fabrique" de sessions de base de données
 # Chaque requête API utilisera sa propre session

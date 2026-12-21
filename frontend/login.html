@@ -20,7 +20,7 @@
     </style>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
     <link rel="stylesheet" href="/css/style.css?v=123">
-    <script src="/js/lang.js"></script>
+    <script src="/js/lang.js?v=315"></script>
 </head>
 <body>
     <div class="login-page">
@@ -91,6 +91,14 @@
                     <label class="form-label">Confirmer le mot de passe</label>
                     <input type="password" class="form-input" id="setup-password-confirm" placeholder="••••••••">
                 </div>
+                <div class="form-group">
+                    <label class="form-label" for="setup-token">Jeton d'installation</label>
+                    <input type="text" class="form-input" id="setup-token" autocomplete="off"
+                           autocapitalize="off" spellcheck="false" aria-describedby="setup-token-hint">
+                    <p id="setup-token-hint" style="font-size:12px;color:var(--text-muted);margin:6px 0 0;">
+                        Il se trouve sur le serveur : variable OMEN_SETUP_TOKEN, sinon fichier data/setup_token.txt.
+                    </p>
+                </div>
                 <button class="btn btn-primary login-btn" onclick="LoginPage.wizardNext(2)">
                     Créer le compte →
                 </button>
@@ -143,7 +151,7 @@
         </div>
     </div>
 
-    <script src="/js/auth.js"></script>
+    <script src="/js/auth.js?v=89"></script>
     <script>
         const LoginPage = {
             serverName: 'OmenServer',
@@ -266,6 +274,7 @@
                     const username = document.getElementById('setup-username').value.trim();
                     const password = document.getElementById('setup-password').value;
                     const passwordConfirm = document.getElementById('setup-password-confirm').value;
+                    const setupToken = document.getElementById('setup-token').value.trim();
 
                     if (!username) {
                         errorEl.textContent = Lang.t('login.enter_username');
@@ -283,11 +292,19 @@
                         return;
                     }
 
-                    const result = await Auth.register(username, password, this.serverName);
+                    if (!setupToken) {
+                        errorEl.textContent = Lang.t('login.setup_token_required');
+                        errorEl.classList.add('show');
+                        return;
+                    }
+
+                    const result = await Auth.register(username, password, this.serverName, setupToken);
                     if (result.success) {
                         window.location.href = '/';
                     } else {
-                        errorEl.textContent = result.error;
+                        // 403 = jeton refusé, sauf si un compte vient d'être créé entre-temps
+                        const badToken = result.status === 403 && await Auth.checkSetupNeeded();
+                        errorEl.textContent = badToken ? Lang.t('login.setup_token_invalid') : result.error;
                         errorEl.classList.add('show');
                     }
                 }
@@ -377,6 +394,9 @@
                 if (wizLabels_2[0]) wizLabels_2[0].textContent = t('login.username');
                 if (wizLabels_2[1]) wizLabels_2[1].textContent = t('login.password');
                 if (wizLabels_2[2]) wizLabels_2[2].textContent = t('login.setup_confirm_password');
+                if (wizLabels_2[3]) wizLabels_2[3].textContent = t('login.setup_token');
+                const wizTokenHint = document.getElementById('setup-token-hint');
+                if (wizTokenHint) wizTokenHint.textContent = t('login.setup_token_hint');
                 const wizBtn_2 = document.querySelector('#wizard-step-2 .login-btn');
                 if (wizBtn_2) wizBtn_2.textContent = t('login.setup_create');
             },

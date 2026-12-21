@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
+from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
 from backend.game_server import docker_manager
 
@@ -47,6 +48,7 @@ def get_stats(
     db: Session = Depends(get_db),
 ):
     """Retourne les stats complètes du conteneur."""
+    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")

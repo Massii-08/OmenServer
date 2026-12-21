@@ -152,3 +152,31 @@ def test_console_mauvais_token_premier_message_ferme_1008(monkeypatch):
         with pytest.raises(WebSocketDisconnect) as ei:
             ws.receive_json()
     assert ei.value.code == 1008
+
+
+# --- Aucun appel Docker sur la boucle asyncio ---------------------------------
+
+def test_les_appels_docker_ne_bloquent_pas_la_boucle(monkeypatch):
+    import asyncio
+
+    on_loop = []
+
+    def _spy(name):
+        real = getattr(_FakeContainer, name)
+
+        def wrapper(self, *a, **k):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(name)
+            except RuntimeError:
+                pass
+            return real(self, *a, **k)
+        monkeypatch.setattr(_FakeContainer, name, wrapper)
+
+    for name in ("logs", "reload", "exec_run"):
+        _spy(name)
+    client = _build_ws_app(monkeypatch, "manage")
+    with client.websocket_connect("/ws/servers/1/console?token=valid") as ws:
+        ws.send_json({"type": "command", "data": "say hi"})
+        assert ws.receive_json() == {"type": "info", "data": "[RCON] executed"}
+    assert on_loop == []

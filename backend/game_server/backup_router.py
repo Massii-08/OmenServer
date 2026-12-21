@@ -89,6 +89,8 @@ def list_backups(
 ):
     """Lister toutes les sauvegardes d'un serveur (auto + manual séparés)."""
     _get_server(server_id, db)  # Vérifier que le serveur existe
+    if not can_access_resource(current_user, "server", server_id, db, min_level="view_only"):
+        raise HTTPException(status_code=403, detail="Tu n'as pas accès à ce serveur.")
 
     auto_backups = backup_manager.list_backups(server_id, backup_type="auto")
     manual_backups = backup_manager.list_backups(server_id, backup_type="manual")

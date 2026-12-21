@@ -2,7 +2,8 @@
 Routes d'authentification — Login, Register, Setup.
 
 Sécurité :
-- Le premier compte créé est automatiquement admin
+- Le premier compte créé est automatiquement admin, et exige le jeton
+  d'installation (cf. setup_token.py : en-tête X-Setup-Token ou champ setup_token)
 - Après ça, SEUL un admin connecté peut créer de nouveaux comptes
 - Les mots de passe sont hashés avec bcrypt (jamais stockés en clair)
 - L'authentification utilise des tokens JWT
@@ -31,6 +32,7 @@ from backend.auth.utils import (
     create_access_token,
     get_current_user,
 )
+from backend.auth import setup_token
 from backend.auth.rate_limiter import check_rate_limit, reset_rate_limit
 
 router = APIRouter(prefix="/api/auth", tags=["Authentification"])
@@ -44,6 +46,7 @@ class RegisterRequest(BaseModel):
     password: str
     server_name: str = "OmenServer"
     is_admin: bool = False  # L'admin peut créer des comptes admin ou non
+    setup_token: Optional[str] = None  # Premier compte uniquement
 
 
 class UserResponse(BaseModel):
@@ -107,13 +110,14 @@ def check_setup_needed(db: Session = Depends(get_db)):
 @router.post("/register", response_model=TokenResponse)
 def register(
     request: RegisterRequest,
+    http_request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Créer un nouveau compte.
     
     Règles de sécurité :
-    - Si c'est le premier compte → autorisé sans authentification (setup wizard)
+    - Si c'est le premier compte → jeton d'installation obligatoire
     - Sinon → SEUL un admin connecté peut créer des comptes
     """
     # Validation du mot de passe (min 8 caractères)
@@ -135,6 +139,15 @@ def register(
             detail="Seul un administrateur peut créer de nouveaux comptes. Utilise /api/auth/admin/create-user."
         )
 
+    # Premier compte = admin d'un site public : jeton d'installation obligatoire
+    check_rate_limit(http_request, endpoint="setup")
+    if not setup_token.is_valid(request.setup_token or http_request.headers.get("X-Setup-Token")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Jeton d'installation manquant ou incorrect. Il se trouve sur le serveur : "
+                   "variable OMEN_SETUP_TOKEN, sinon fichier data/setup_token.txt.",
+        )
+
     # Vérifier si le nom d'utilisateur existe déjà
     existing_user = db.query(User).filter(User.username == request.username).first()
     if existing_user:
@@ -153,6 +166,7 @@ def register(
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+    setup_token.discard()
 
     # Créer et retourner le token
     access_token = create_access_token(data={"sub": new_user.username})

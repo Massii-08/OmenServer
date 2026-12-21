@@ -1504,7 +1504,11 @@ const ServerView = {
 
  if (r && r.ok) {
  const data = await r.json();
- if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = `${data.message}`; }
+ if (msg) {
+ const kept = data.kept_volumes || [];
+ msg.style.color = 'var(--accent)';
+ msg.textContent = data.message + (kept.length ? ` — ${Lang.t('sv.ver.kept_volumes')} ${kept.join(', ')}` : '');
+ }
  this._verPageUrl = null;
  this._verFileId = null;
  await this.refreshServer();

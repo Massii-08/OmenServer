@@ -18,6 +18,7 @@ Routes:
     DELETE /api/servers/{id}          → Supprimer
 """
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -36,7 +37,20 @@ from backend.game_server.models import GameServer
 from backend.game_server import docker_manager
 from backend.game_server.games_config import get_all_games, get_game_config
 
+logger = logging.getLogger("omenserver")
+
 router = APIRouter(prefix="/api/servers", tags=["Serveurs de jeux"])
+
+
+def _clean_jvm_flags(game_type: str, raw: Optional[str]) -> str:
+    """Flags JVM normalisés (un espace entre chaque), ou HTTPException(400)."""
+    try:
+        flags = docker_manager.parse_jvm_flags(raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if flags and game_type != "minecraft":
+        raise HTTPException(status_code=400, detail="Les flags JVM ne concernent que Minecraft Java.")
+    return " ".join(flags)
 
 
 # --- Schémas ---
@@ -50,6 +64,7 @@ class CreateServerRequest(BaseModel):
     port: Optional[int] = None
     memory_mb: Optional[int] = None
     custom_image: Optional[str] = None
+    jvm_flags: str = ""                 # Options JVM (Minecraft Java uniquement)
     cf_page_url: Optional[str] = None   # URL page CurseForge du modpack
     cf_file_id: Optional[int] = None    # ID fichier spécifique (version précise)
 
@@ -199,6 +214,8 @@ def create_server(
                 detail="Tu as atteint ta limite de 1 serveur. Supprime l'existant pour en créer un nouveau."
             )
 
+    jvm_flags = _clean_jvm_flags(request.game_type, request.jvm_flags)
+
     # Récupérer la config du jeu pour les valeurs par défaut
     game_config = get_game_config(request.game_type)
     actual_memory = request.memory_mb or game_config["default_memory_mb"]
@@ -227,7 +244,10 @@ def create_server(
             server_type=request.server_type,
             cf_page_url=request.cf_page_url,
             cf_file_id=request.cf_file_id,
+            jvm_flags=jvm_flags,
         )
+    except docker_manager.ContainerNameConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -240,6 +260,7 @@ def create_server(
         version=request.version,
         port=actual_port,
         memory_mb=actual_memory,
+        jvm_flags=jvm_flags,
         docker_id=result["docker_id"],
         status="stopped",
         owner_id=current_user.id,
@@ -400,8 +421,10 @@ def change_server_version(
 ):
     """
     Change la version et/ou le type de serveur (ex: VANILLA → PAPER).
-    Arrête le serveur, supprime le conteneur et en recrée un nouveau.
-    Si reset_data=True, supprime aussi les fichiers du serveur.
+    Crée le nouveau conteneur sur les volumes de l'ancien (mondes, configs et
+    plugins conservés), PUIS arrête et supprime l'ancien : un échec laisse le
+    serveur tel quel. Si reset_data=True, repart sur un volume vide ;
+    `kept_volumes` liste les anciens volumes qui n'ont pas été supprimés.
     """
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
@@ -411,20 +434,10 @@ def change_server_version(
     if not can_access_resource(current_user, "server", server_id, db, min_level="manage"):
         raise HTTPException(status_code=403, detail="Tu n'as pas le droit de modifier ce serveur.")
 
-    # 1. Arrêter et supprimer l'ancien conteneur
-    if server.docker_id:
-        try:
-            docker_manager.stop_container(server.docker_id)
-        except Exception:
-            pass
-        try:
-            docker_manager.remove_container(server.docker_id, delete_data=request.reset_data)
-        except Exception:
-            pass
+    jvm_flags = _clean_jvm_flags(server.game_type, server.jvm_flags)
 
-    # 2. Recréer le conteneur avec le nouveau type/version
-    try:
-        result = docker_manager.create_game_server(
+    def create_new():
+        return docker_manager.create_game_server(
             name=server.name,
             game_type=server.game_type,
             port=server.port,
@@ -433,11 +446,23 @@ def change_server_version(
             server_type=request.server_type,
             cf_page_url=request.cf_page_url,
             cf_file_id=request.cf_file_id,
+            jvm_flags=jvm_flags,
+            volumes=None if request.reset_data else volumes,
         )
+
+    # 1. Remplacer le conteneur (volumes None = l'ancien n'existe plus)
+    try:
+        volumes = docker_manager.get_container_volumes(server.docker_id) if server.docker_id else None
+        if volumes is None:
+            result = create_new()
+        else:
+            result = docker_manager.replace_container(server.docker_id, create_new)
+    except docker_manager.ContainerNameConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-    # 3. Mettre à jour la base de données
+    # 2. Mettre à jour la base de données
     server.server_type = request.server_type
     server.version = request.version
     server.docker_id = result["docker_id"]
@@ -445,8 +470,20 @@ def change_server_version(
     db.commit()
     db.refresh(server)
 
+    # 3. Reset réussi : supprimer l'ancien volume, sauf s'il ne vient pas de nous
+    kept_volumes = []
+    if request.reset_data and volumes:
+        # Le conteneur SFTP monte les volumes des serveurs : le recréer les libère.
+        from backend.game_server.sftp_manager import rebuild_sftp_container
+        try:
+            rebuild_sftp_container(db)
+        except Exception as e:
+            logger.warning(f"SFTP non reconstruit après reset: {e}")
+        kept_volumes = docker_manager.remove_anonymous_volumes(volumes)
+
     return {
         "message": f"Version changée → {request.server_type} {request.version}",
+        "kept_volumes": kept_volumes,
         "server": {
             "id": server.id,
             "server_type": server.server_type,
@@ -602,18 +639,24 @@ def update_jvm_flags(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Met à jour les flags JVM d'un serveur."""
+    """Enregistre les flags JVM d'un serveur.
+
+    L'environnement d'un conteneur Docker est figé à sa création : un simple
+    redémarrage ne peut pas les appliquer, ils partent à la prochaine
+    (re)création (changement de version)."""
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")
 
-    server.jvm_flags = request.jvm_flags
+    server.jvm_flags = _clean_jvm_flags(server.game_type, request.jvm_flags)
     db.commit()
 
     return {
         "message": f"Flags JVM de '{server.name}' mis à jour",
         "jvm_flags": server.jvm_flags,
-        "note": "Redémarrez le serveur pour appliquer les changements.",
+        "note": "Pris en compte à la prochaine création du conteneur (changement de version). "
+                "Un simple redémarrage ne suffit pas.",
     }
 
 

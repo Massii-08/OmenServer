@@ -161,8 +161,10 @@ const Auth = {
 
     /**
      * Register (premier compte uniquement — setup wizard).
+     * setupToken : jeton d'installation, exigé par le serveur. En cas de refus,
+     * `status` permet à la page d'afficher un message traduit.
      */
-    async register(username, password, serverName) {
+    async register(username, password, serverName, setupToken) {
         try {
             const response = await fetch('/api/auth/register', {
                 method: 'POST',
@@ -171,12 +173,13 @@ const Auth = {
                     username,
                     password,
                     server_name: serverName,
+                    setup_token: setupToken,
                 }),
             });
 
             if (!response.ok) {
-                const err = await response.json();
-                return { success: false, error: err.detail || 'Erreur lors de l\'inscription' };
+                const err = await response.json().catch(() => ({}));
+                return { success: false, status: response.status, error: err.detail || 'Erreur lors de l\'inscription' };
             }
 
             const data = await response.json();

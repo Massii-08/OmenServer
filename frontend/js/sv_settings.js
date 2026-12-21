@@ -346,7 +346,7 @@ const SvSettings = {
         </div>
 
         <div style="font-weight:600;margin-bottom:8px;">${Lang.t('sv.cfg.jvm_custom')}</div>
-        <textarea id="sv-jvm-textarea" class="form-input" rows="5" style="font-family:monospace;font-size:12px;resize:vertical;">${currentFlags}</textarea>
+        <textarea id="sv-jvm-textarea" class="form-input" rows="5" style="font-family:monospace;font-size:12px;resize:vertical;">${esc(currentFlags)}</textarea>
         <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">${Lang.t('sv.cfg.jvm_hint')}</div>
 
         <div style="margin-top:16px;display:flex;align-items:center;gap:12px;">
@@ -364,10 +364,11 @@ const SvSettings = {
         });
         if (r && r.ok) {
             const data = await r.json();
-            if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = `${data.message} ${data.note}`; }
-            this._serverData.jvm_flags = flags;
+            if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.cfg.jvm_saved'); }
+            this._serverData.jvm_flags = data.jvm_flags;
         } else {
-            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = 'Erreur'; }
+            const err = r ? await r.json().catch(() => ({})) : {};
+            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = err.detail || Lang.t('common.error'); }
         }
     },
 

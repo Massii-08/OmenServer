@@ -118,10 +118,13 @@ def _send_wol(mac_address, broadcast="255.255.255.255"):
     logger.info(f"📡 Magic packet envoyé à {mac_address}")
 
 
+# Les handlers sont des `def` (pas `async def`) : ils font des appels bloquants
+# (ping, urlopen) et FastAPI les exécute alors hors de la boucle asyncio.
+
 # === Routes — Monitoring ===
 
 @router.get("/status")
-async def get_network_status(user=Depends(get_current_user)):
+def get_network_status(user=Depends(get_current_user)):
     """Statut réseau actuel : latence, IP publique, IP locale."""
     latency = _ping()
     public_ip = _get_public_ip()
@@ -159,7 +162,7 @@ async def get_network_status(user=Depends(get_current_user)):
 
 
 @router.get("/history")
-async def get_history(hours: int = 24, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def get_history(hours: int = 24, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Historique des mesures réseau sur les dernières heures."""
     since = datetime.utcnow() - timedelta(hours=hours)
     logs = db.query(NetworkLog).filter(
@@ -183,7 +186,7 @@ async def get_history(hours: int = 24, db: Session = Depends(get_db), user=Depen
 
 
 @router.post("/ping")
-async def run_ping(db: Session = Depends(get_db), user=Depends(get_current_user)):
+def run_ping(db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Lance un test de latence et enregistre le résultat."""
     latency = _ping()
     public_ip = _get_public_ip()
@@ -204,7 +207,7 @@ async def run_ping(db: Session = Depends(get_db), user=Depends(get_current_user)
 
 
 @router.post("/speedtest")
-async def run_speedtest(db: Session = Depends(get_db), user=Depends(get_current_user)):
+def run_speedtest(db: Session = Depends(get_db), user=Depends(get_current_user)):
     """
     Lance un test de débit simple.
     Utilise un fichier de test pour mesurer le download, et un ping pour la latence.
@@ -245,7 +248,7 @@ async def run_speedtest(db: Session = Depends(get_db), user=Depends(get_current_
 # === Routes — Wake-on-LAN ===
 
 @router.get("/devices")
-async def list_devices(db: Session = Depends(get_db), user=Depends(get_current_user)):
+def list_devices(db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Liste les appareils Wake-on-LAN enregistrés."""
     devices = db.query(WolDevice).order_by(WolDevice.created_at.desc()).all()
     return [
@@ -261,7 +264,7 @@ async def list_devices(db: Session = Depends(get_db), user=Depends(get_current_u
 
 
 @router.post("/devices")
-async def add_device(req: WolDeviceCreate, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def add_device(req: WolDeviceCreate, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Ajouter un appareil Wake-on-LAN."""
     # Sécurité : admin uniquement
     if not user.is_admin:
@@ -289,7 +292,7 @@ async def add_device(req: WolDeviceCreate, db: Session = Depends(get_db), user=D
 
 
 @router.delete("/devices/{device_id}")
-async def delete_device(device_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def delete_device(device_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Supprimer un appareil WoL."""
     # Sécurité : admin uniquement
     if not user.is_admin:
@@ -306,7 +309,7 @@ async def delete_device(device_id: int, db: Session = Depends(get_db), user=Depe
 
 
 @router.post("/wake/{device_id}")
-async def wake_device(device_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def wake_device(device_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Envoyer un magic packet pour allumer un appareil."""
     device = db.query(WolDevice).filter(WolDevice.id == device_id).first()
     if not device:

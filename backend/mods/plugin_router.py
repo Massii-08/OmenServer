@@ -102,6 +102,7 @@ def list_installed_plugins(
     db: Session = Depends(get_db),
 ):
     """Liste les plugins installés sur un serveur."""
+    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")

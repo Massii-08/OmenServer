@@ -19,6 +19,8 @@ import os
 import logging
 import docker
 import subprocess
+import threading
+from collections import defaultdict
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
@@ -59,6 +61,20 @@ class CreateWebsite(BaseModel):
 
 
 # === Helpers ===
+
+# Les handlers tournent en parallèle dans des threads : ces verrous gardent la
+# sérialisation qu'assurait la boucle asyncio (deux créations ne prennent pas le
+# même port ni ne contournent le quota, un double clic sur « Démarrer » ne crée pas deux conteneurs).
+_create_lock = threading.Lock()
+_start_locks = defaultdict(threading.Lock)
+
+
+def _require_site_owner(user, site, detail):
+    """Un site n'est pas partageable : seuls son propriétaire et les admins y touchent."""
+    if not user.is_admin and getattr(site, 'owner_id', None) != user.id:
+        raise HTTPException(status_code=403, detail=detail)
+
+
 def _get_docker_client():
     try:
         client = docker.from_env()
@@ -97,10 +113,13 @@ def _sync_status(db, site, client=None):
     db.commit()
 
 
+# Les handlers sont des `def` (pas `async def`) : ils font des appels bloquants
+# (Docker, git clone) et FastAPI les exécute alors hors de la boucle asyncio.
+
 # === Routes ===
 
 @router.get("")
-async def list_websites(db: Session = Depends(get_db), user=Depends(get_current_user)):
+def list_websites(db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Liste tous les sites web."""
     sites = db.query(Website).order_by(Website.created_at.desc()).all()
 
@@ -130,7 +149,7 @@ async def list_websites(db: Session = Depends(get_db), user=Depends(get_current_
 
 
 @router.post("")
-async def create_website(req: CreateWebsite, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def create_website(req: CreateWebsite, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Créer un nouveau site web (réservé aux développeurs et admins)."""
     from backend.auth.permissions import has_permission
     from backend.game_server.models import GameServer
@@ -139,36 +158,37 @@ async def create_website(req: CreateWebsite, db: Session = Depends(get_db), user
     if not has_permission(user, "create_website"):
         raise HTTPException(status_code=403, detail="Tu n'as pas la permission de créer un site web.")
 
-    # Quota : developers = max 1 site web
-    if not user.is_admin and getattr(user, 'role', 'player') == 'developer':
-        owned_count = db.query(Website).filter(Website.owner_id == user.id).count()
-        if owned_count >= 1:
-            raise HTTPException(status_code=403, detail="Tu as atteint ta limite de 1 site web. Supprime l'existant pour en créer un nouveau.")
-
     if req.site_type not in SITE_IMAGES:
         raise HTTPException(status_code=400, detail=f"Type non supporté. Types : {', '.join(SITE_IMAGES.keys())}")
 
-    # Auto-assigner un port libre (range 3000-3099)
-    port = 3000
-    used_web_ports = {w.port for w in db.query(Website.port).all()}
-    used_game_ports = {g.port for g in db.query(GameServer.port).all()}
-    used_ports = used_web_ports | used_game_ports
-    while port in used_ports and port < 3100:
-        port += 1
-    if port >= 3100:
-        raise HTTPException(status_code=409, detail="Plus de ports disponibles (3000-3099). Supprime un site existant.")
+    with _create_lock:
+        # Quota : developers = max 1 site web
+        if not user.is_admin and getattr(user, 'role', 'player') == 'developer':
+            owned_count = db.query(Website).filter(Website.owner_id == user.id).count()
+            if owned_count >= 1:
+                raise HTTPException(status_code=403, detail="Tu as atteint ta limite de 1 site web. Supprime l'existant pour en créer un nouveau.")
 
-    # Créer le site en base avec owner_id
-    site = Website(
-        name=req.name,
-        site_type=req.site_type,
-        port=port,
-        description=req.description,
-        owner_id=user.id,
-    )
-    db.add(site)
-    db.commit()
-    db.refresh(site)
+        # Auto-assigner un port libre (range 3000-3099)
+        port = 3000
+        used_web_ports = {w.port for w in db.query(Website.port).all()}
+        used_game_ports = {g.port for g in db.query(GameServer.port).all()}
+        used_ports = used_web_ports | used_game_ports
+        while port in used_ports and port < 3100:
+            port += 1
+        if port >= 3100:
+            raise HTTPException(status_code=409, detail="Plus de ports disponibles (3000-3099). Supprime un site existant.")
+
+        # Créer le site en base avec owner_id
+        site = Website(
+            name=req.name,
+            site_type=req.site_type,
+            port=port,
+            description=req.description,
+            owner_id=user.id,
+        )
+        db.add(site)
+        db.commit()
+        db.refresh(site)
 
     # Créer le dossier source
     site_dir = os.path.join(WEBSITES_DIR, str(site.id))
@@ -253,15 +273,14 @@ HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
 
 
 @router.delete("/{site_id}")
-async def delete_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def delete_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Supprimer un site web et son conteneur."""
     site = db.query(Website).filter(Website.id == site_id).first()
     if not site:
         raise HTTPException(status_code=404, detail="Site non trouvé.")
 
     # RBAC : seul le propriétaire ou un admin peut supprimer
-    if not user.is_admin and getattr(site, 'owner_id', None) != user.id:
-        raise HTTPException(status_code=403, detail="Tu n'as pas le droit de supprimer ce site.")
+    _require_site_owner(user, site, "Tu n'as pas le droit de supprimer ce site.")
 
     # Arrêter et supprimer le conteneur Docker
     try:
@@ -283,16 +302,22 @@ async def delete_website(site_id: int, db: Session = Depends(get_db), user=Depen
 
 
 @router.post("/{site_id}/start")
-async def start_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def start_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Démarrer le site web dans un conteneur Docker."""
     site = db.query(Website).filter(Website.id == site_id).first()
     if not site:
         raise HTTPException(status_code=404, detail="Site non trouvé.")
 
     # RBAC : seul le propriétaire ou un admin peut démarrer
-    if not user.is_admin and getattr(site, 'owner_id', None) != user.id:
-        raise HTTPException(status_code=403, detail="Tu n'as pas le droit de gérer ce site.")
+    _require_site_owner(user, site, "Tu n'as pas le droit de gérer ce site.")
 
+    with _start_locks[site_id]:
+        return _start_site(site, db)
+
+
+def _start_site(site, db):
+    """Démarre le conteneur du site, en le créant au besoin (bloquant)."""
+    site_id = site.id
     client = _get_docker_client()
     container = _get_container(client, site_id)
 
@@ -369,15 +394,14 @@ async def start_website(site_id: int, db: Session = Depends(get_db), user=Depend
 
 
 @router.post("/{site_id}/stop")
-async def stop_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def stop_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Arrêter un site web."""
     site = db.query(Website).filter(Website.id == site_id).first()
     if not site:
         raise HTTPException(status_code=404, detail="Site non trouvé.")
 
     # RBAC : seul le propriétaire ou un admin peut arrêter
-    if not user.is_admin and getattr(site, 'owner_id', None) != user.id:
-        raise HTTPException(status_code=403, detail="Tu n'as pas le droit de gérer ce site.")
+    _require_site_owner(user, site, "Tu n'as pas le droit de gérer ce site.")
 
     client = _get_docker_client()
     container = _get_container(client, site_id)
@@ -393,11 +417,13 @@ async def stop_website(site_id: int, db: Session = Depends(get_db), user=Depends
 
 
 @router.get("/{site_id}/logs")
-async def get_logs(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def get_logs(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Récupérer les logs du conteneur."""
     site = db.query(Website).filter(Website.id == site_id).first()
     if not site:
         raise HTTPException(status_code=404, detail="Site non trouvé.")
+
+    _require_site_owner(user, site, "Tu n'as pas accès aux logs de ce site.")
 
     client = _get_docker_client()
     container = _get_container(client, site_id)

@@ -44,64 +44,23 @@ def _get_port_bindings(container) -> dict:
 
 
 def _rebuild_container_with_ports(server, new_bindings: dict, db: Session):
+    """Recrée le conteneur à l'identique (mêmes volumes) avec d'autres ports.
+
+    L'ancien n'est supprimé qu'une fois le nouveau prêt ; au moindre échec il
+    est relancé s'il tournait (cf. docker_manager.replace_container).
     """
-    Recréer un conteneur avec de nouveaux ports.
-    1. Commit le conteneur actuel en image temporaire
-    2. Supprime l'ancien conteneur
-    3. Recrée avec les nouveaux ports
-    """
-    client = docker_manager._get_docker_client()
-    if not client:
-        raise RuntimeError("Docker non disponible")
-
-    container = client.containers.get(server.docker_id)
-    was_running = container.status == "running"
-
-    # Récupérer les infos actuelles
-    old_config = container.attrs
-    env_list = old_config.get("Config", {}).get("Env", [])
-    image = old_config.get("Config", {}).get("Image", "")
-    name = old_config.get("Name", "").lstrip("/")
-    mem_limit = old_config.get("HostConfig", {}).get("Memory", 0)
-
-    # Arrêter si en cours
-    if was_running:
-        container.stop(timeout=30)
-
-    # Commit l'état actuel
-    temp_image = container.commit(repository=f"omen-temp-{server.id}", tag="rebuild")
-    logger.info(f"Image temporaire créée: {temp_image.short_id}")
-
-    # Supprimer l'ancien conteneur
-    container.remove(force=True)
-
-    # Recréer avec les nouveaux ports
-    new_container = client.containers.create(
-        image=temp_image.id,
-        name=name,
-        ports=new_bindings,
-        environment={e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e},
-        mem_limit=mem_limit if mem_limit > 0 else None,
-        detach=True,
-        restart_policy={"Name": "unless-stopped"},
+    result = docker_manager.replace_container(
+        server.docker_id,
+        lambda: docker_manager.clone_container(
+            server.docker_id, server.game_type, server.name,
+            new_bindings, repository=f"omen-temp-{server.id}",
+        ),
+        stop_first=True,
+        start_new=True,
     )
-
-    # Mettre à jour la DB
-    server.docker_id = new_container.id
+    server.docker_id = result["docker_id"]
     db.commit()
-
-    # Redémarrer si c'était en cours
-    if was_running:
-        new_container.start()
-
-    # Nettoyer l'image temporaire
-    try:
-        client.images.remove(temp_image.id, force=True)
-    except Exception:
-        pass
-
-    logger.info(f"Conteneur recréé avec nouveaux ports: {new_container.short_id}")
-    return new_container
+    logger.info(f"Conteneur recréé avec nouveaux ports: {result['container_name']}")
 
 
 # --- Routes ---
@@ -194,14 +153,9 @@ def add_port(
                     if int(b.get("HostPort", 0)) == request.host_port:
                         raise HTTPException(status_code=400, detail=f"Le port {request.host_port} est déjà utilisé")
 
-        # Convertir les bindings actuels au format ports_config pour containers.create
-        new_bindings = {}
-        for cp, binds in current_bindings.items():
-            if binds:
-                new_bindings[cp] = int(binds[0].get("HostPort", 0))
-
-        # Ajouter le nouveau port
-        new_bindings[key] = request.host_port
+        # Format de l'API Docker : garder tous les bindings, y compris l'IP d'écoute
+        new_bindings = {cp: list(binds) for cp, binds in current_bindings.items() if binds}
+        new_bindings.setdefault(key, []).append({"HostIp": "", "HostPort": str(request.host_port)})
 
         # Recréer le conteneur
         _rebuild_container_with_ports(server, new_bindings, db)
@@ -247,12 +201,10 @@ def remove_port(
         new_bindings = {}
         found = False
         for cp, binds in current_bindings.items():
-            if binds:
-                hp = int(binds[0].get("HostPort", 0))
-                if hp == host_port:
-                    found = True
-                    continue
-                new_bindings[cp] = hp
+            kept = [b for b in binds or [] if int(b.get("HostPort") or 0) != host_port]
+            found = found or len(kept) != len(binds or [])
+            if kept:
+                new_bindings[cp] = kept
 
         if not found:
             raise HTTPException(status_code=404, detail="Port non trouvé")

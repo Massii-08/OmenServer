@@ -85,24 +85,20 @@ def _execute_task(task_id: int):
                 from backend.bots.router import _start_bot_process, _stop_bot_process
 
                 if task.task_type == "bot_start":
-                    if bot.status != "running":
-                        _start_bot_process(bot, db)
+                    # L'état réel du process décide, pas la colonne status
+                    if _start_bot_process(bot, db):
                         logger.info(f"Bot '{bot.name}' démarré par scheduler")
                     else:
-                        logger.info(f"ℹ️ Bot '{bot.name}' déjà en cours")
+                        logger.info(f"ℹ️ Bot '{bot.name}' non lancé (déjà en cours ou script absent)")
 
                 elif task.task_type == "bot_stop":
-                    if bot.status == "running":
-                        _stop_bot_process(bot, db)
-                        logger.info(f"Bot '{bot.name}' arrêté par scheduler")
-                    else:
-                        logger.info(f"ℹ️ Bot '{bot.name}' déjà arrêté")
+                    _stop_bot_process(bot, db)
+                    logger.info(f"Bot '{bot.name}' arrêté par scheduler")
 
                 elif task.task_type == "bot_restart":
-                    if bot.status == "running":
-                        _stop_bot_process(bot, db)
-                    _start_bot_process(bot, db)
-                    logger.info(f"Bot '{bot.name}' redémarré par scheduler")
+                    _stop_bot_process(bot, db)
+                    if _start_bot_process(bot, db):
+                        logger.info(f"Bot '{bot.name}' redémarré par scheduler")
 
             except Exception as e:
                 logger.error(f"❌ Tâche bot échouée: {e}")
@@ -251,6 +247,14 @@ def start_scheduler():
 
     # Jobs planifiés du paper trading (Lot E : veille news + whales + radar)
     _arm_paper_jobs(_scheduler)
+
+    # Sauvegarde quotidienne de la base du panel (04:15 + rattrapage)
+    try:
+        from backend.scheduler import db_backup
+        db_backup.arm_jobs(_scheduler)
+        logger.info("💾 Sauvegarde quotidienne de la base activée (04:15)")
+    except Exception:
+        logger.error("💾 Sauvegarde quotidienne de la base NON armée", exc_info=True)
 
     # Auto-extinction programmée (Power Schedule)
     from backend.scheduler.power_manager import get_power_schedule

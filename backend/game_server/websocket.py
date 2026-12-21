@@ -73,6 +73,23 @@ def _stream_logs_thread(container, log_queue: Queue, stop_event: threading.Event
             log_queue.put(f"__ERROR__:Stream interrompu: {e}")
 
 
+def _open_container(docker_id: str):
+    """Bloquant : ouvre le client Docker et récupère le conteneur."""
+    import docker
+    return docker.from_env().containers.get(docker_id)
+
+
+def _run_rcon(container, cmd: str):
+    """Bloquant : envoie ``cmd`` via rcon-cli. Retourne (état, sortie) ; la sortie
+    est None si le conteneur ne tourne pas (restarting/paused…)."""
+    container.reload()
+    if container.status != "running":
+        return container.status, None
+    result = container.exec_run(f"rcon-cli {cmd}", detach=False)
+    output = result.output.decode("utf-8", errors="replace").strip() if result.output else ""
+    return container.status, output
+
+
 @router.websocket("/ws/servers/{server_id}/console")
 async def console_websocket(
     websocket: WebSocket,
@@ -123,9 +140,7 @@ async def console_websocket(
 
     # 4. Récupérer le conteneur Docker
     try:
-        import docker
-        client = docker.from_env()
-        container = client.containers.get(server.docker_id)
+        container = await asyncio.to_thread(_open_container, server.docker_id)
     except Exception as e:
         await websocket.send_json({
             "type": "error",
@@ -136,7 +151,8 @@ async def console_websocket(
 
     # 5. Envoyer les dernières lignes de logs existantes
     try:
-        existing_logs = container.logs(tail=50, timestamps=False).decode("utf-8", errors="replace")
+        raw_logs = await asyncio.to_thread(container.logs, tail=50, timestamps=False)
+        existing_logs = raw_logs.decode("utf-8", errors="replace")
         if existing_logs.strip():
             for line in existing_logs.strip().split("\n"):
                 await websocket.send_json({"type": "log", "data": line})
@@ -188,21 +204,15 @@ async def console_websocket(
                             })
                             continue
                         try:
-                            # Vérifier que le conteneur est bien running (pas restarting/paused)
-                            container.reload()
-                            state = container.status
-                            if state != "running":
+                            # Docker + RCON sont bloquants : hors de la boucle asyncio,
+                            # sinon une commande lente gèle tout le site.
+                            state, output = await asyncio.to_thread(_run_rcon, container, cmd)
+                            if output is None:
                                 await websocket.send_json({
                                     "type": "error",
                                     "message": f"Le conteneur n'est pas prêt (état: {state}). Attends qu'il soit running."
                                 })
                                 continue
-                            # Envoyer la commande au conteneur via rcon-cli
-                            result = container.exec_run(
-                                f"rcon-cli {cmd}",
-                                detach=False,
-                            )
-                            output = result.output.decode("utf-8", errors="replace").strip() if result.output else ""
                             if output:
                                 await websocket.send_json({
                                     "type": "info",

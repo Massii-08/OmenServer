@@ -16,10 +16,12 @@ Puis ouvrir http://localhost:8000 dans le navigateur.
 
 import os
 import logging
+import subprocess
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config import settings
@@ -53,6 +55,35 @@ logging.basicConfig(
 )
 logger = logging.getLogger("omenserver")
 
+
+def _read_git_sha() -> str:
+    """SHA court du code chargé ("unknown" hors dépôt git ou sans git)."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        return out.stdout.decode("ascii", "replace").strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+# Lu une seule fois, à l'import : c'est la version réellement en mémoire, même
+# si l'auto-deploy a déjà mis à jour les fichiers sur le disque.
+GIT_SHA = _read_git_sha()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Démarrage puis arrêt (fonctions définies plus bas)."""
+    await startup_event()
+    try:
+        yield
+    finally:
+        await shutdown_event()
+
+
 # --- Création de l'application FastAPI ---
 app = FastAPI(
     title="OmenServer",
@@ -61,6 +92,7 @@ app = FastAPI(
     docs_url=None,     # Désactiver Swagger en production (sécurité)
     redoc_url=None,    # Désactiver Redoc en production (sécurité)
     openapi_url=None,  # Sans ça, /openapi.json publie la carte complète de l'API
+    lifespan=lifespan,
 )
 
 # --- Middleware CORS ---
@@ -218,7 +250,6 @@ app.include_router(agentchat_mcp_router)
 
 
 # --- Événement de démarrage ---
-@app.on_event("startup")
 async def startup_event():
     """
     Exécuté au démarrage du serveur.
@@ -306,9 +337,29 @@ async def startup_event():
     finally:
         db.close()
 
+    # Base sans aucun compte : préparer le jeton d'installation et dire où il est
+    db = SessionLocal()
+    try:
+        if db.query(User).count() == 0:
+            from backend.auth import setup_token
+            setup_token.ensure_token()
+    except Exception as e:  # noqa: BLE001 — /register refusera, le reste démarre
+        logger.error(f"🔑 Jeton d'installation non préparé : {e}")
+    finally:
+        db.close()
+
     # Créer le dossier data/servers si nécessaire
     os.makedirs(settings.SERVERS_DATA_DIR, exist_ok=True)
     logger.info("📁 Dossiers de données créés")
+
+    # Bots Python : reprendre ceux qui ont survécu au redémarrage. AVANT le
+    # scheduler, pour qu'une tâche planifiée trouve un état juste.
+    try:
+        from backend.bots import bot_process
+        bot_process.adopt_all(SessionLocal)
+        bot_process.start_supervisor(SessionLocal)
+    except Exception as e:  # noqa: BLE001 — ne doit jamais bloquer le boot
+        logger.warning(f"🤖 Bots : reprise au démarrage échouée: {e}")
 
     # Démarrer le scheduler (tâches planifiées)
     from backend.scheduler.engine import start_scheduler
@@ -417,9 +468,10 @@ async def startup_event():
     logger.info(f"🚀 {settings.SERVER_NAME} est prêt ! → http://localhost:{settings.PORT}")
 
 
-@app.on_event("shutdown")
 async def shutdown_event():
-    """Arrêter proprement le scheduler."""
+    """Arrêter proprement le scheduler (les bots, détachés, continuent)."""
+    from backend.bots import bot_process
+    bot_process.stop_supervisor()
     from backend.scheduler.engine import stop_scheduler
     stop_scheduler()
 
@@ -512,14 +564,37 @@ async def serve_icon_512():
 
 
 # --- Route de santé ---
+def _database_ok() -> bool:
+    """Lecture minimale mais RÉELLE : un « SELECT 1 » nu n'ouvre pas le fichier
+    SQLite et réussirait sur une base illisible."""
+    from sqlalchemy import text
+    from backend.database import SessionLocal
+    try:
+        db = SessionLocal()
+        try:
+            db.execute(text("SELECT 1"))
+            if db.get_bind().dialect.name == "sqlite":
+                db.execute(text("SELECT 1 FROM sqlite_master LIMIT 1")).fetchall()
+        finally:
+            db.close()
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"Santé : la base ne répond pas : {e}")
+        return False
+
+
 @app.get("/api/health")
-async def health_check():
+def health_check():
     """
-    Route de vérification de santé.
-    Utilisée pour vérifier que le serveur fonctionne.
+    Route de vérification de santé : 200 si la base répond, 503 sinon.
+    Synchrone exprès : une base lente n'occupe qu'un fil, pas la boucle asyncio.
     """
-    return {
-        "status": "healthy",
+    ok = _database_ok()
+    body = {
+        "status": "healthy" if ok else "unhealthy",
         "server_name": settings.SERVER_NAME,
         "version": "1.0.0",
+        "database": "ok" if ok else "error",
+        "commit": GIT_SHA,
     }
+    return JSONResponse(body, status_code=200 if ok else 503)

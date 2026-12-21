@@ -31,6 +31,18 @@ STEAM_API_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFi
 WORKSHOP_BASE_PATH = "/home/steam/steamapps/workshop/content"
 
 
+# Chiffres ASCII uniquement : str.isdigit() et \d acceptent aussi « ² » ou « ١ ».
+_NUMERIC_ID = re.compile(r"[0-9]{1,20}")
+
+
+def _numeric_id(value, label: str) -> str:
+    """Valide un identifiant Steam AVANT qu'il entre dans un chemin ou une commande."""
+    text = str(value)
+    if not _NUMERIC_ID.fullmatch(text):
+        raise ValueError(f"{label} invalide : chiffres uniquement.")
+    return text
+
+
 def parse_workshop_id(input_str: str) -> Optional[str]:
     """
     Extrait l'ID Workshop depuis une URL Steam ou un identifiant direct.
@@ -46,11 +58,11 @@ def parse_workshop_id(input_str: str) -> Optional[str]:
     input_str = input_str.strip()
 
     # Vérifier si c'est un entier direct
-    if input_str.isdigit():
+    if _NUMERIC_ID.fullmatch(input_str):
         return input_str
 
     # Extraire depuis une URL Steam
-    match = re.search(r"[?&]id=(\d+)", input_str)
+    match = re.search(r"[?&]id=([0-9]{1,20})(?![0-9])", input_str)
     if match:
         return match.group(1)
 
@@ -135,6 +147,8 @@ def install_workshop_mod(container_id: str, app_id: int, workshop_id: str) -> di
     Raises:
         RuntimeError: Si SteamCMD échoue ou est absent du conteneur.
     """
+    app_id, workshop_id = _numeric_id(app_id, "app_id"), _numeric_id(workshop_id, "workshop_id")
+
     # Vérifier si steamcmd est disponible dans le conteneur
     check_cmd = [
         "docker", "exec", container_id,
@@ -203,7 +217,7 @@ def list_installed_workshop_mods(container_id: str, app_id: int) -> list:
     Returns:
         Liste de dicts avec 'workshop_id' et 'size_mb'
     """
-    workshop_path = f"{WORKSHOP_BASE_PATH}/{app_id}"
+    workshop_path = f"{WORKSHOP_BASE_PATH}/{_numeric_id(app_id, 'app_id')}"
 
     # Lister les sous-dossiers (chaque sous-dossier = un workshop_id)
     cmd = ["docker", "exec", container_id, "ls", "-1", workshop_path]
@@ -216,7 +230,7 @@ def list_installed_workshop_mods(container_id: str, app_id: int) -> list:
     mods = []
     for line in result.stdout.strip().split("\n"):
         workshop_id = line.strip()
-        if workshop_id.isdigit():
+        if _NUMERIC_ID.fullmatch(workshop_id):
             # Calculer la taille du dossier
             size_cmd = ["docker", "exec", container_id, "du", "-sm", f"{workshop_path}/{workshop_id}"]
             size_result = subprocess.run(size_cmd, capture_output=True, text=True, timeout=10)
@@ -252,6 +266,7 @@ def remove_workshop_mod(container_id: str, app_id: int, workshop_id: str) -> boo
         FileNotFoundError: Si le mod n'est pas installé.
         RuntimeError: Si la suppression échoue.
     """
+    app_id, workshop_id = _numeric_id(app_id, "app_id"), _numeric_id(workshop_id, "workshop_id")
     mod_path = f"{WORKSHOP_BASE_PATH}/{app_id}/{workshop_id}"
 
     # Vérifier que le dossier existe
