@@ -1,0 +1,113 @@
+# La prod ne déploie un commit de main que si CE workflow est vert pour lui
+# (tools/auto-deploy.sh lit son résultat : ne pas renommer ce fichier).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Une PR annule sa vérification précédente. Sur main, chaque commit va au bout :
+# la prod attend un résultat pour chacun.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Le simulateur de trading raisonne en heure locale : en UTC (défaut de
+      # GitHub), un de ses tests échoue.
+      TZ: Europe/Rome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      # Quelques tests du backend lancent de vrais scripts Node de mc-agent.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Dépendances figées (les mêmes que la prod)
+        run: |
+          pip install --require-hashes -r requirements-prod.txt
+          pip install -r requirements-dev.txt
+          pip check
+      - name: requirements-prod.txt couvre requirements.txt
+        run: |
+          pip install --dry-run -r requirements.txt | tee /tmp/ecart.txt
+          if grep -q '^Would install' /tmp/ecart.txt; then
+            echo "::error::requirements-prod.txt n'est pas à jour : bash tools/figer-dependances.sh"
+            exit 1
+          fi
+      - name: Import réel de l'application
+        run: python -c "import backend.main"
+      - name: Tests du backend
+        run: python -m pytest backend -q -n auto
+
+  bots-finance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: |
+          pip install --require-hashes -r requirements-prod.txt
+          pip install -r requirements-dev.txt
+      - name: Market Pulse
+        working-directory: market-pulse
+        run: python -m pytest -q
+      - name: Bond Scanner
+        working-directory: bond-scanner
+        run: python -m pytest -q
+
+  javascript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mc-agent/package-lock.json
+      - name: Syntaxe du frontend
+        run: find frontend -name '*.js' -print0 | xargs -0 -n 1 node --check
+      - name: Extension TradingView
+        run: node --test "tools/tv-coach-extension/tests/*.test.js"
+      - name: MC Agent
+        working-directory: mc-agent
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
+  deploiement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements-dev.txt
+      - run: shellcheck tools/auto-deploy.sh tools/figer-dependances.sh
+      - run: python -m pytest tools/tests -q -n auto

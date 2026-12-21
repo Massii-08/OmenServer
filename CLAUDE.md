@@ -91,7 +91,7 @@ Projet serveur/
 | **FastAPI** 0.115 | Framework API REST |
 | **SQLAlchemy** 2.0 | ORM — SQLite en local |
 | **bcrypt** | Hachage de mots de passe (direct, sans passlib) |
-| **python-jose** | JWT pour l'authentification |
+| **PyJWT** | JWT pour l'authentification (python-jose retiré : CVE sans correctif) |
 | **psutil** | Monitoring système (CPU, RAM, temp, multi-disques) |
 | **docker** (Python SDK) | Gestion conteneurs Docker |
 | **APScheduler** | Tâches planifiées (cron-like) |

@@ -1,16 +1,23 @@
-# OmenServer V2 - Dépendances Python
+# OmenServer V2 - Dépendances Python (Python >= 3.11 ; prod = 3.14)
+#
+# Ce fichier dit ce que le projet demande. La prod et la CI installent
+# requirements-prod.txt, qui fige TOUTES les versions (dépendances indirectes
+# comprises, avec empreintes). Après toute modification ici, le régénérer :
+#   bash tools/figer-dependances.sh
 
 # Framework web API
-fastapi==0.115.12
+fastapi==0.165.1
+# Épinglé à part : c'est lui qui porte les correctifs de sécurité (>= 1.3.1)
+starlette==1.10.0
 uvicorn[standard]==0.34.2
 
 # Base de données
 sqlalchemy==2.0.41
 
 # Authentification (JWT + hash passwords)
-python-jose[cryptography]==3.4.0
+# PyJWT, pas python-jose (CVE-2026-85394, sans correctif publié)
+PyJWT==2.15.1
 bcrypt>=4.0.0
-passlib[bcrypt]==1.7.4
 
 # Monitoring système (CPU, RAM, température)
 psutil==7.0.0
@@ -19,10 +26,10 @@ psutil==7.0.0
 docker==7.1.0
 
 # Variables d'environnement
-python-dotenv==1.1.0
+python-dotenv==1.2.2
 
 # Formulaires et multipart (pour le login)
-python-multipart==0.0.20
+python-multipart==0.0.34
 
 # WebSockets (pour les logs en temps réel)
 websockets==15.0.1
@@ -31,23 +38,25 @@ websockets==15.0.1
 APScheduler==3.10.4
 
 # Requêtes HTTP (API CurseForge)
-requests==2.32.3
+requests==2.34.2
 
 # Requêtes HTTP async (plugin manager)
 httpx==0.28.1
 
+# Classeurs Excel (scanner d'actions, Bond Scanner, Yield Bot, Market Pulse)
+openpyxl==3.1.5
+
 # Rating Fitch par ISIN (Bond Scanner + Yield Bot, 2026-05-29). Imite
 # l'empreinte TLS de Chrome → passe Cloudflare sur api.fitchratings.com
-# (httpx normal est refusé au handshake TLS). ⚠️ à pip-install sur l'Omen :
-# l'auto-deploy ne réinstalle pas les deps automatiquement.
-curl_cffi>=0.7
+# (httpx normal est refusé au handshake TLS).
+curl_cffi==0.15.0
 
 # Passerelle LLM (backend/llm_gateway.py) : API Anthropic d'abord, CLI Claude en
 # repli. Le SDK n'est importé que PARESSEUSEMENT, au moment de créer le client :
 # absent => le module s'importe quand même et tous les appels passent par le CLI
-# (repli sûr, rien ne casse). ⚠️ à pip-install sur l'Omen : l'auto-deploy ne
-# réinstalle PAS les dépendances => `pip install anthropic` à la main dans le venv.
-anthropic>=0.109
+# (repli sûr, rien ne casse). Version figée : c'est celle qui était à jour lors
+# de l'essai réel du 12/10 (LLM_GATEWAY, selftest --live).
+anthropic==1.13.0
 
 # Google Drive API (module File & Cloud)
 google-api-python-client>=2.100.0
