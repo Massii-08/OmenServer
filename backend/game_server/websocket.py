@@ -19,8 +19,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal
 from backend.auth.models import User
-from backend.auth.utils import decode_token
-from backend.auth.ws_auth import ws_authenticate
+from backend.auth.ws_auth import user_from_token, ws_authenticate
 from backend.game_server.models import GameServer
 
 logger = logging.getLogger(__name__)
@@ -30,19 +29,7 @@ router = APIRouter()
 
 def get_user_from_token(token: str) -> Optional[User]:
     """Vérifie le token JWT et retourne l'utilisateur."""
-    try:
-        payload = decode_token(token)
-        if not payload:
-            return None
-        username = payload.get("sub")
-        if not username:
-            return None
-        db = SessionLocal()
-        user = db.query(User).filter(User.username == username).first()
-        db.close()
-        return user
-    except Exception:
-        return None
+    return user_from_token(token)
 
 
 def get_server(server_id: int) -> Optional[GameServer]:
@@ -99,8 +86,7 @@ async def console_websocket(
     WebSocket pour la console live d'un serveur.
 
     - Authentification par PREMIER MESSAGE ``{"type":"auth","token":...}``
-      (``backend/auth/ws_auth.py``) ; ``?token=`` encore toléré (déprécié :
-      le JWT finit dans les journaux d'accès)
+      (``backend/auth/ws_auth.py``), jamais dans l'URL
     - Envoie les logs Docker en temps réel au client
     - Reçoit les commandes du client et les envoie au conteneur
     - Se déconnecte proprement si le conteneur s'arrête

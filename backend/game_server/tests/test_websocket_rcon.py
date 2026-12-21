@@ -88,7 +88,8 @@ def _build_ws_app(monkeypatch, viewer_role_level):
 
 def test_view_only_user_cannot_send_rcon_command(monkeypatch):
     client = _build_ws_app(monkeypatch, "view_only")
-    with client.websocket_connect("/ws/servers/1/console?token=valid") as ws:
+    with client.websocket_connect("/ws/servers/1/console") as ws:
+        ws.send_json({"type": "auth", "token": "valid"})
         ws.send_json({"type": "command", "data": "op Hacker"})
         # On doit recevoir un message d'erreur "lecture seule" (pas l'exécution).
         got_refusal = False
@@ -104,7 +105,8 @@ def test_view_only_user_cannot_send_rcon_command(monkeypatch):
 
 def test_manage_user_can_send_rcon_command(monkeypatch):
     client = _build_ws_app(monkeypatch, "manage")
-    with client.websocket_connect("/ws/servers/1/console?token=valid") as ws:
+    with client.websocket_connect("/ws/servers/1/console") as ws:
+        ws.send_json({"type": "auth", "token": "valid"})
         ws.send_json({"type": "command", "data": "say hi"})
         executed = False
         for _ in range(10):
@@ -176,7 +178,8 @@ def test_les_appels_docker_ne_bloquent_pas_la_boucle(monkeypatch):
     for name in ("logs", "reload", "exec_run"):
         _spy(name)
     client = _build_ws_app(monkeypatch, "manage")
-    with client.websocket_connect("/ws/servers/1/console?token=valid") as ws:
+    with client.websocket_connect("/ws/servers/1/console") as ws:
+        ws.send_json({"type": "auth", "token": "valid"})
         ws.send_json({"type": "command", "data": "say hi"})
         assert ws.receive_json() == {"type": "info", "data": "[RCON] executed"}
     assert on_loop == []

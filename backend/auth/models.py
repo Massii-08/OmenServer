@@ -33,6 +33,7 @@ class User(Base):
         role:            Rôle de l'utilisateur (admin, moderator, player, spectator)
         created_at:      Date de création du compte
         invited_by:      ID de l'utilisateur qui a envoyé l'invitation (null pour le 1er compte)
+        token_version:   Version des jetons de session (cf. auth/utils.py)
     """
     __tablename__ = "users"
 
@@ -44,6 +45,8 @@ class User(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     invited_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     allowed_modules = Column(String(500), nullable=True, default=None)  # JSON array, null = tous les modules
+    # Copié dans chaque JWT (champ « tv ») ; l'incrémenter invalide tous les anciens jetons
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class Invitation(Base):

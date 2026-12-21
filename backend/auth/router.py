@@ -29,11 +29,13 @@ from backend.auth.models import User
 from backend.auth.utils import (
     hash_password,
     verify_password,
-    create_access_token,
+    create_user_token,
+    revoke_user_tokens,
     get_current_user,
 )
 from backend.auth import setup_token
 from backend.auth.rate_limiter import check_rate_limit, reset_rate_limit
+from backend.sysdoc.agent_tokens import delete_for_user
 
 router = APIRouter(prefix="/api/auth", tags=["Authentification"])
 
@@ -169,7 +171,7 @@ def register(
     setup_token.discard()
 
     # Créer et retourner le token
-    access_token = create_access_token(data={"sub": new_user.username})
+    access_token = create_user_token(new_user)
     return TokenResponse(
         access_token=access_token,
         user=UserResponse.from_orm(new_user)
@@ -238,7 +240,7 @@ def login(
     # Login réussi → réinitialiser le compteur de tentatives
     reset_rate_limit(request, endpoint="login")
 
-    access_token = create_access_token(data={"sub": user.username})
+    access_token = create_user_token(user)
     return TokenResponse(
         access_token=access_token,
         user=UserResponse.from_orm(user)
@@ -290,9 +292,14 @@ def change_password(
 
     # Mettre à jour
     current_user.hashed_password = hash_password(request.new_password)
+    revoke_user_tokens(current_user)
     db.commit()
 
-    return {"message": "Mot de passe modifié avec succès"}
+    # Toutes les sessions tombent, sauf celle-ci : elle repart avec un jeton frais.
+    return {
+        "message": "Mot de passe modifié avec succès",
+        "access_token": create_user_token(current_user),
+    }
 
 
 @router.post("/logout")
@@ -417,6 +424,7 @@ def delete_user(
         raise HTTPException(status_code=400, detail="Tu ne peux pas te supprimer toi-même")
 
     username = user.username
+    delete_for_user(db, user.id)
     db.delete(user)
     db.commit()
 

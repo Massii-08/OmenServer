@@ -23,7 +23,7 @@ Le script :
 - Vérifie Python (3.9+ requis)
 - Crée un venv local
 - Installe les deps
-- Demande les 3 valeurs de config et les écrit dans `.env`
+- Demande les 4 valeurs de config (`configure.py`) et les écrit dans `.env`
 
 **3. Lancer l'agent** :
 ```cmd
@@ -61,7 +61,7 @@ cd "Projet serveur/tools/diagnostic_agent"
 Le script :
 - Vérifie Python 3
 - Crée `venv/` local + installe deps
-- Prompt interactif : username + hub URL + SECRET_KEY → écrit dans `.env` (mode 600)
+- Prompt interactif (`configure.py`) : username, hub, nom de la machine, jeton → `.env` (mode 600)
 - Génère `~/Library/LaunchAgents/org.omenserver.diagnostic-agent.plist`
 - Charge le LaunchAgent → l'agent tourne **dès maintenant** et à chaque login
 
@@ -82,62 +82,61 @@ cd "Projet serveur/tools/diagnostic_agent"
 python3 -m venv venv
 ./venv/bin/pip install -r requirements.txt
 
-# Config via .env local (recommandé — secret pas en cmdline)
-cat > .env <<EOF
-OMEN_AGENT_USERNAME=Massii08
-OMEN_HUB_URL=wss://omenserver.org/ws/sysdoc
-OMEN_JWT_SECRET=<copie depuis le .env du hub prod>
-EOF
-chmod 600 .env
+# Écrit .env (mode 600) ; marche aussi sous Linux
+./venv/bin/python configure.py
 
 ./venv/bin/python -u main.py
 ```
 
-Pour le dev local contre le hub local (port 8000), l'agent auto-charge le
-`SECRET_KEY` depuis `../../.env` du hub. Pas besoin de le mettre dans le `.env`
-local de l'agent.
+Dev local : créer le jeton sur le hub local et répondre `ws://localhost:8000/ws/sysdoc`
+à la question « URL hub ».
 
 ---
 
 ## 🔧 Configuration
 
-Trois variables sont lues par l'agent (par ordre de priorité) :
+Variables lues par l'agent (environnement système d'abord, puis `.env` à côté de `main.py`) :
 
 | Var | Description |
 |---|---|
 | `OMEN_AGENT_USERNAME` | Username OmenServer (ex: `Massii_08`). DOIT exister dans la DB du hub. |
 | `OMEN_HUB_URL` | URL WS de base du hub. `wss://omenserver.org/ws/sysdoc` (prod) ou `ws://localhost:8000/ws/sysdoc` (dev) |
-| `OMEN_JWT_SECRET` | Le `SECRET_KEY` de `backend/config.py` du hub. **DOIT matcher** sinon JWT invalide |
+| `OMEN_AGENT_MACHINE` | Nom de ce PC, **identique** à celui du jeton (défaut : hostname) |
+| `OMEN_AGENT_TOKEN` | Jeton de ce PC (`oma_…`, 47 caractères) |
+| `OMEN_JWT_SECRET` | **Déprécié** : clé du hub, utilisée seulement si `OMEN_AGENT_TOKEN` est absent |
 
-**Priorité de lecture** :
-1. Variable d'environnement système (`export OMEN_JWT_SECRET=...`)
-2. Fichier `.env` à côté de `main.py`
-3. (Dev macOS seulement) Auto-load depuis `../../.env` du hub
-
-⚠️ Le `.env` LOCAL de l'agent (`tools/diagnostic_agent/.env`) est dans `.gitignore`
-au niveau du repo OmenServer. **NE LE COMMIT JAMAIS** — il contient le secret JWT.
+⚠️ `tools/diagnostic_agent/.env` est dans `.gitignore`. **NE LE COMMIT JAMAIS.**
 
 ---
 
-## 🔑 Où trouver le SECRET_KEY du hub prod
+## 🔑 Le jeton de machine
 
-Sur la machine Omen (Ubuntu Server) :
-```bash
-ssh massii08@<ip-omen>
-grep ^SECRET_KEY= ~/omenserver/.env
-```
+OmenServer > **Diagnostic** > **Ajouter un PC** > **Créer un jeton pour ce PC** (admin).
 
-Copier la valeur **après le `=`** (sans guillemets) dans `OMEN_JWT_SECRET`.
+- Il ne permet QUE de connecter l'agent de ce compte et de cette machine : il n'ouvre ni
+  le site ni l'API.
+- Il est affiché une seule fois (le hub ne garde que son hachage). Perdu ? Recrées-en un :
+  l'ancien cesse aussitôt de marcher.
+- PC perdu ou compromis : **Révoquer** dans la même page, la connexion est coupée tout de suite.
 
-Si tu changes le `SECRET_KEY` sur le hub, tu dois aussi le mettre à jour sur **toutes**
-les machines qui ont un Diagnostic Agent installé, sinon leurs JWT seront refusés.
+### Migrer un PC déjà installé
+
+1. Mettre à jour le dossier de l'agent (`git pull`, ou recopier `tools/diagnostic_agent/`).
+2. Créer un jeton avec le nom de machine **déjà affiché** dans Diagnostic.
+3. Relancer `./setup_macos.sh` ou `.\setup_windows.bat` : les valeurs actuelles sont
+   proposées, il n'y a que le jeton à coller. L'ancienne clé du hub est retirée du `.env`.
+4. Redémarrer l'agent (`setup_macos.sh` le fait ; sous Windows, relancer la tâche planifiée).
+
+Quand le journal du hub ne montre plus « ancien JWT signé avec SECRET_KEY », mettre
+`OMEN_LEGACY_AGENT_JWT=0` sur le hub, puis changer sa `SECRET_KEY`.
 
 ---
 
 ## 🔌 URL WS
 
-L'agent se connecte à `{OMEN_HUB_URL}/agent/{username}?token={jwt}` où le JWT contient
-`sub = username`, `exp = now + 24h`, signé HS256 avec `OMEN_JWT_SECRET`.
+L'agent se connecte à `{OMEN_HUB_URL}/agent/{username}/{machine}` et envoie en premier
+message `{"type": "auth", "token": "<jeton>"}`. Refus → fermeture `1008`, nouvel essai
+toutes les 30 s.
 
 Le hub route les messages strict 1:1 par username :
 - Agent → Viewer du même username : `{type: "metrics"|"command_result"|...}`
@@ -155,5 +154,5 @@ Le hub route les messages strict 1:1 par username :
   système (`System32`, `SysWOW64`, 10 noms exacts). Sur macOS, les procs sous
   `/System/` `/usr/` `/Library/Frameworks/` sont groupés visuellement sous
   "Système" mais ne sont PAS protégés actuellement (à étendre).
-- **JWT expiration** 24h — l'agent re-génère un token à chaque reconnexion. Si le
-  hub est down longtemps, l'agent reste en boucle reconnect avec `MIN_BACKOFF=1s`.
+- **Jeton limité à un compte et une machine**, révocable ; aucune clé du hub sur le PC.
+  Si le hub est down longtemps, l'agent reste en boucle reconnect avec `MIN_BACKOFF=1s`.

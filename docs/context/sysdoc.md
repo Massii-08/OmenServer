@@ -22,13 +22,15 @@ Le **Diagnostic Bot** est intégré comme module SPA dans le hub. Permet de supe
 - **Mode idle/active** : l'agent ne pousse pas de metrics au boot. Reste en idle, écoute juste `START_MONITORING` / `STOP_MONITORING` / `QUERY_STATE` / `LIST_ACTIONS` / `RUN_ACTION` / `SUSPEND_PROCESS` / `RESUME_PROCESS` / `BULK_SUSPEND`. Économie CPU/réseau quand l'utilisateur n'est pas sur la page.
 - **Trousse 3 tiers** (safe/moderate/risky) : safe et moderate sont exécutées par l'agent, risky est REFUSÉE même si commandée (dead man's switch, le frontend affiche juste les instructions).
 - **Persistance machines en localStorage** : `sysdoc.machines.<user>` → les pills offline restent visibles même après reload.
-- **/api/sysdoc/me** : retourne `secret_key` UNIQUEMENT si `is_admin=true` → permet au panel install de pré-remplir le SECRET_KEY dans les commandes copy-pastables.
+- **Auth de l'agent** : un jeton par machine (`oma_…`, 256 bits, seul son SHA-256 est en base : table `sysdoc_agent_tokens`, `backend/sysdoc/agent_tokens.py`), créé/révoqué par un admin (panneau « Ajouter un PC » ou `/api/sysdoc/agent-tokens`), envoyé en PREMIER MESSAGE, valable pour UN compte et UNE machine. Révoquer ou recréer coupe la connexion (1008).
+- **Transition** : `OMEN_LEGACY_AGENT_JWT` (activé par défaut) accepte encore les anciens agents qui signent un JWT avec la SECRET_KEY, avec un WARNING par connexion. À mettre à `0` quand tous les PC sont migrés, PUIS changer la SECRET_KEY.
+- **/api/sysdoc/me** : `username`, `hub_url`, `is_admin`. Ne renvoie JAMAIS la SECRET_KEY (qui l'a fabrique un jeton admin).
 
 ## ⚠️ Pièges (numéro historique conservé)
 
 20. **Windows Task Scheduler + `python.exe` = `STATUS_CONTROL_C_EXIT`** : si on crée une tâche planifiée qui exécute `python.exe -u main.py`, Windows attache une console à la session interactive. Quand l'utilisateur ferme la PowerShell où il a fait `Start-ScheduledTask`, Windows propage `CTRL_CLOSE_EVENT` → le python reçoit SIGINT → exit avec code `3221225786` (`0xC000013A`). **Solution** : utiliser `pythonw.exe` (sans le `e`, le `w` = no console). Le venv Windows en contient un d'office. Bloc complet dans le panel install Windows du dashboard.
 
-21. **Triple-paste du SECRET_KEY au setup** : `setup_macos.sh` et `setup_windows.bat` utilisent `read -s` pour masquer l'input du SECRET_KEY. Si l'utilisateur appuie Cmd+V/Ctrl+V plusieurs fois sans s'en rendre compte (input masqué), la valeur est concaténée 2-3× dans le `.env` → JWT invalide → close code 1008 du hub → reconnect storm. Diagnostic : `python3 -c "print(len(open('.env').read().split('OMEN_JWT_SECRET=')[1].strip()))"`. Fix : remplacer la ligne via un Python script idempotent.
+21. **Collage multiple du jeton au setup** : la saisie est masquée, un Cmd+V/Ctrl+V répété concaténait la valeur 2-3× dans le `.env` → 1008 en boucle. `configure.py` (commun à macOS/Windows/Linux) retire espaces et retours et contrôle la longueur : un collage double est refusé avant d'écrire le `.env`.
 
 22. **macOS `killall mDNSResponder` sans sudo** : Catalina+ exige sudo. L'agent LaunchAgent tourne en user → ne peut pas exécuter sans password (un service ne peut pas prompt interactif). Solution : `setup_macos.sh enable-dns-flush` qui crée `/etc/sudoers.d/omen-diagnostic-agent` avec une règle ultra-restrictive (UNIQUEMENT cette commande sans password). One-shot, demande sudo une fois pour écrire le fichier sudoers.
 

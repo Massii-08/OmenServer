@@ -1011,14 +1011,24 @@ def test_natural_death_cleans_login_file(monkeypatch, tmp_path):
     Régression revue finale : le login-<sid>.txt contient le secret en clair — il ne doit pas
     s'accumuler dans RUNS_DIR quand un bot crashe/est kické (cas fréquent des cartographes)."""
     import os
+    import threading
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setattr(mgr, "RUNS_DIR", tmp_path / "runs")
-    monkeypatch.setattr(mgr.subprocess, "Popen", lambda cmd, **kw: _MapperProc())
+    mort = threading.Event()  # le « bot » ne meurt qu'une fois son fichier observé
+
+    def _stdout():
+        mort.wait(5)
+        yield from ()
+
+    proc = _MapperProc()
+    proc.stdout = _stdout()
+    monkeypatch.setattr(mgr.subprocess, "Popen", lambda cmd, **kw: proc)
     sid = mgr._spawn_bot("h", 25565, "U", login_command="/login abc")
     s = mgr._sessions[sid]
     lp = s["login_path"]
     assert os.path.exists(lp)
-    s["thread"].join(timeout=5)  # _MapperProc.stdout est fini → la pompe se termine seule
+    mort.set()
+    s["thread"].join(timeout=5)  # le flux est fini → la pompe se termine seule
     assert s["status"] == "stopped"
     assert not os.path.exists(lp)  # nettoyé par la pompe, sans stop_session
 

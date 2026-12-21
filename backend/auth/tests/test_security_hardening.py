@@ -299,20 +299,3 @@ def test_env_chmod_pattern_actually_restricts(tmp_path):
     os.chmod(env, 0o600)
     mode = stat.S_IMODE(os.stat(env).st_mode)
     assert mode == 0o600
-
-
-# ----------------------------------------------------------------------------
-# #5 — /api/sysdoc/me : secret_key INTENTIONNELLEMENT conservé (documenté)
-# ----------------------------------------------------------------------------
-
-def test_sysdoc_me_still_returns_secret_for_admin_by_design():
-    """L'agent sysdoc SIGNE son propre JWT avec ce secret (tools/diagnostic_agent
-    génère jwt.encode(payload, OMEN_JWT_SECRET)). Le retirer casserait l'auth agent.
-    → on le LAISSE en place (refonte secret-agent-dédié = hors scope). Ce test
-    documente la décision : non-admin ne reçoit JAMAIS le secret."""
-    import inspect
-    from backend.sysdoc import router as sysdoc_router
-    src = inspect.getsource(sysdoc_router.get_my_agent_config)
-    # Le secret n'est exposé QUE dans la branche admin.
-    assert "if current_user.is_admin" in src
-    assert 'response["secret_key"] = settings.SECRET_KEY' in src

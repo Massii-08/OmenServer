@@ -2,27 +2,27 @@
 Diagnostic Agent — version intégrée au hub OmenServer.
 
 Différences vs la version standalone (`bot problème/agent/`) :
-  - Le `client_id` n'est plus arbitraire ; c'est le USERNAME OmenServer (= sub du JWT)
-  - L'URL WS pointe sur `/ws/sysdoc/agent/{username}` (renommé pour éviter le conflit
-    avec backend/monitoring/diagnostic_router.py)
-  - Le SECRET_KEY DOIT matcher backend/config.py côté hub (sinon JWT invalide)
-  - Le token a une expiration (cohérent avec ACCESS_TOKEN_EXPIRE_MINUTES = 24h)
+  - Le `client_id` n'est plus arbitraire ; c'est le USERNAME OmenServer
+  - L'URL WS pointe sur `/ws/sysdoc/agent/{username}/{machine}`
+  - L'agent s'authentifie dans son PREMIER MESSAGE, jamais dans l'URL
 
-Config via variables d'environnement :
+Config via variables d'environnement (ou `.env`, écrit par configure.py) :
   OMEN_AGENT_USERNAME  → username OmenServer (ex: "massii_08")
   OMEN_HUB_URL         → ws://localhost:8000/ws/sysdoc  ou  wss://omenserver.org/ws/sysdoc
-  OMEN_JWT_SECRET      → SAME secret as hub (copy from backend/config.py SECRET_KEY)
+  OMEN_AGENT_MACHINE   → nom de ce PC, celui pour lequel le jeton a été créé
+  OMEN_AGENT_TOKEN     → jeton de ce PC (OmenServer > Diagnostic > Ajouter un PC)
+  OMEN_JWT_SECRET      → DÉPRÉCIÉ (clé du hub) : utilisé seulement sans jeton
 """
 
 import asyncio
 import websockets
 import json
-import jwt
 import os
 import re
 import socket
 import sys
 import time
+from urllib.parse import quote
 
 from modules.ram_detective import analyze_ram
 from modules.process_manager import get_suspensible_processes, suspend_process, resume_process, bulk_suspend
@@ -62,12 +62,13 @@ USERNAME = os.environ.get("OMEN_AGENT_USERNAME") or os.environ.get("OMEN_AGENT_I
 # Base de l'URL WS (sans le segment "agent/viewer" ni l'username).
 # L'agent connecte sur /ws/sysdoc/agent/{username}.
 SERVER_URL = os.environ.get("OMEN_HUB_URL", "ws://localhost:8000/ws/sysdoc")
-JWT_SECRET = os.environ.get("OMEN_JWT_SECRET", "")
+AGENT_TOKEN = "".join(os.environ.get("OMEN_AGENT_TOKEN", "").split())
+JWT_SECRET = os.environ.get("OMEN_JWT_SECRET", "")   # déprécié
 
 
 def _load_secret_from_hub_env() -> str:
     """
-    En dev local, l'agent tourne dans tools/diagnostic_agent/ — donc le `.env`
+    DÉPRÉCIÉ, comme OMEN_JWT_SECRET. En dev local, l'agent tourne dans tools/diagnostic_agent/ — donc le `.env`
     du hub est à `../../.env`. Si OMEN_JWT_SECRET n'est pas défini explicitement,
     on tente de le charger depuis ce fichier. En prod (agent installé sur un autre
     PC), OMEN_JWT_SECRET DOIT être passé en env var et ce fallback ne match pas.
@@ -92,12 +93,8 @@ def _load_secret_from_hub_env() -> str:
     return ""
 
 
-if not JWT_SECRET:
+if not AGENT_TOKEN and not JWT_SECRET:
     JWT_SECRET = _load_secret_from_hub_env()
-if not JWT_SECRET:
-    print("[Agent] WARN — pas de OMEN_JWT_SECRET défini et .env hub introuvable. "
-          "Le JWT sera invalide.")
-    JWT_SECRET = "super-secret-key-for-dev"
 
 # Renommée pour cohérence interne, l'ancien nom existe encore pour rétrocompat
 CLIENT_ID = USERNAME
@@ -111,13 +108,13 @@ MACHINE = re.sub(r"[^a-zA-Z0-9_-]", "-", _raw_machine).strip("-") or "unknown"
 
 
 # Dernier code de fermeture WS vu par `listen_commands_loop` (lu par `main` pour temporiser).
-# 1008 = JWT refusé par le hub → inutile de marteler à 1 tentative/seconde.
+# 1008 = jeton refusé par le hub → inutile de marteler à 1 tentative/seconde.
 _last_close = {"code": None}
 
 
 def generate_agent_token():
     """
-    Génère un JWT compatible avec OmenServer (sub=username, exp=+24h, HS256).
+    DÉPRÉCIÉ (agents sans OMEN_AGENT_TOKEN) : génère un JWT compatible avec OmenServer (sub=username, exp=+24h, HS256).
     Le hub décode via `python-jose` mais PyJWT et python-jose sont interoperables.
 
     ⚠️ À RE-FRAPPER À CHAQUE RECONNEXION (cf. `main`). Frappé une seule fois au
@@ -126,11 +123,23 @@ def generate_agent_token():
     (60 connexions/minute mesurées sur l'Omen le 2026-07-26, boucle infinie visible
     comme une pastille machine qui clignote dans le module Diagnostic).
     """
+    import jwt
     payload = {
         "sub": USERNAME,
         "exp": int(time.time()) + 24 * 3600,  # 24h d'expiration
     }
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+
+def agent_url():
+    return f"{SERVER_URL}/agent/{quote(USERNAME, safe='')}/{MACHINE}"
+
+
+def auth_message():
+    """Premier message envoyé au hub, ou None si aucun jeton n'est configuré."""
+    token = AGENT_TOKEN or (generate_agent_token() if JWT_SECRET else "")
+    return json.dumps({"type": "auth", "token": token}) if token else None
+
 
 async def send_metrics_loop(websocket):
     """
@@ -297,7 +306,15 @@ async def listen_commands_loop(websocket):
         print(f"[Agent] Connexion WebSocket fermée par le serveur — code={code} reason='{reason}'")
 
 async def main():
-    print(f"[Agent] Connexion à {SERVER_URL}/agent/{USERNAME}/{MACHINE} (machine: {MACHINE})...")
+    if auth_message() is None:
+        # Sortie normale (code 0) : le LaunchAgent ne relance pas en boucle.
+        print("[Agent] Aucun jeton configuré (OMEN_AGENT_TOKEN) — relance le script "
+              "d'installation. Arrêt.")
+        return
+    if not AGENT_TOKEN:
+        print("[Agent] WARN — OMEN_JWT_SECRET est déprécié : crée un jeton pour ce PC dans "
+              "OmenServer > Diagnostic, puis relance le script d'installation.")
+    print(f"[Agent] Connexion à {agent_url()} (machine: {MACHINE})...")
 
     # Floor de 1s entre 2 tentatives de connexion — empêche les reconnect storms quand
     # `listen_commands_loop` exit normalement (le `async with` referme la WS proprement
@@ -308,11 +325,10 @@ async def main():
     while True:
         cycle_start = asyncio.get_event_loop().time()
         _last_close["code"] = None
-        # Jeton frappé À CHAQUE tentative : il ne peut donc pas périmer en cours de vie
-        # du process (cf. docstring de generate_agent_token).
-        url = f"{SERVER_URL}/agent/{USERNAME}/{MACHINE}?token={generate_agent_token()}"
         try:
-            async with websockets.connect(url) as websocket:
+            async with websockets.connect(agent_url()) as websocket:
+                # Recalculé À CHAQUE tentative (cf. docstring de generate_agent_token).
+                await websocket.send(auth_message())
                 print("[Agent] Connecté au Hub avec succès (mode IDLE — attente START_MONITORING).")
                 # On démarre uniquement la boucle de commandes. send_metrics_loop
                 # est lancé/arrêté à la demande via START_MONITORING/STOP_MONITORING.
@@ -346,11 +362,12 @@ async def main():
         except Exception as e:
             print(f"[Agent] Erreur inattendue: {e.__class__.__name__}: {e}")
 
-        # Jeton refusé (secret qui ne matche pas le hub) : le retry serré ne sert à rien
+        # Jeton refusé : le retry serré ne sert à rien
         # et sature le journal de l'Omen → on espace franchement.
         if _last_close["code"] == 1008:
-            print(f"[Agent] JWT refusé par le hub (1008) — nouvelle tentative dans {AUTH_BACKOFF:.0f}s. "
-                  "Vérifier que OMEN_JWT_SECRET correspond au SECRET_KEY du hub.")
+            print(f"[Agent] Jeton refusé par le hub (1008) — nouvelle tentative dans {AUTH_BACKOFF:.0f}s. "
+                  f"Il est révoqué, ou créé pour un autre compte que '{USERNAME}' ou une autre "
+                  f"machine que '{MACHINE}'.")
             await asyncio.sleep(AUTH_BACKOFF)
             continue
 

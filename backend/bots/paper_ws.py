@@ -184,7 +184,8 @@ def _lookup_user(username: str) -> Optional[Dict[str, Any]]:
             return None
         return {"username": user.username,
                 "role": (getattr(user, "role", None) or "player"),
-                "is_admin": bool(getattr(user, "is_admin", False))}
+                "is_admin": bool(getattr(user, "is_admin", False)),
+                "token_version": user.token_version}
     except Exception:             # noqa: BLE001 — requête en panne
         logger.warning("[paper-ws] compte illisible pour %s", username)
         return None
@@ -207,7 +208,7 @@ def _resolve_user(token: Any) -> Optional[Dict[str, Any]]:
     if not raw:
         return None
     try:
-        from backend.auth.utils import decode_token
+        from backend.auth.utils import decode_token, token_is_current
         payload = decode_token(raw)
     except Exception:             # noqa: BLE001 — jeton tordu
         return None
@@ -217,7 +218,7 @@ def _resolve_user(token: Any) -> Optional[Dict[str, Any]]:
     if not username:
         return None
     user = _lookup_user(username)
-    if user is None:
+    if user is None or not token_is_current(payload, user.get("token_version")):
         return None
     if user.get("is_admin"):
         return user

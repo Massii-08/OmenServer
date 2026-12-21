@@ -270,6 +270,7 @@ async def startup_event():
             ("users", "role", "VARCHAR(20) DEFAULT 'player'"),
             ("users", "invited_by", "INTEGER"),
             ("users", "allowed_modules", "VARCHAR(500)"),
+            ("users", "token_version", "INTEGER NOT NULL DEFAULT 0"),
             ("scheduled_tasks", "bot_id", "INTEGER REFERENCES bots(id) ON DELETE CASCADE"),
             ("scheduled_tasks", "schedule_time", "VARCHAR(5)"),
             ("scheduled_tasks", "schedule_days", "VARCHAR(50)"),

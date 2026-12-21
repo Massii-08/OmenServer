@@ -3168,7 +3168,8 @@ def test_public_lesson_strips_the_answers():
 
 def test_router_is_mounted_in_main():
     from backend.main import app
-    paths = {getattr(route, "path", "") for route in app.routes}
+    from backend.tests.routes_reelles import routes_a_plat
+    paths = {getattr(route, "path", "") for route in routes_a_plat(app)}
     assert "/api/paper/portfolio" in paths
     assert "/api/paper/orders" in paths
     assert "/api/paper/tick" in paths

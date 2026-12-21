@@ -8,11 +8,14 @@ Mapping (v4 — multi-machine per user) :
     /ws/sysdoc/viewer/{username}             ← dashboard reçoit TOUTES les
                                               machines de <username>, sélecteur UI
 
-Auth : JWT classique OmenServer. Le viewer (frontend du site) l'envoie dans le
-PREMIER MESSAGE `{"type":"auth","token":...}` (cf. backend/auth/ws_auth.py ;
-`?token=` encore toléré, déprécié) ; l'agent (client externe) reste en
-`?token=...`. Le `sub` du JWT doit matcher le {username} de l'URL (sauf admin
-qui peut cross-user).
+Auth : toujours par PREMIER MESSAGE `{"type":"auth","token":...}` (cf.
+backend/auth/ws_auth.py), jamais dans l'URL.
+  - viewer (frontend) : JWT de session ; son `sub` doit matcher le {username} de
+    l'URL (sauf admin qui peut cross-user).
+  - agent : jeton propre à (compte, machine), cf. agent_tokens.py.
+  - TRANSITION : les agents installés avant ces jetons signent un JWT avec la
+    SECRET_KEY du hub et l'envoient en `?token=`. Acceptés avec un WARNING tant
+    que OMEN_LEGACY_AGENT_JWT n'est pas à 0.
 
 Multi-machine : un user peut avoir plusieurs machines (Mac perso + PC Windows
 gaming + serveur dev). Chaque agent s'identifie par un `machine_id` (default
@@ -29,14 +32,15 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Dict, Optional, Set, List
+from typing import Dict, Iterable, Optional, Set, List
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from backend.auth.utils import decode_token
-from backend.auth.ws_auth import ws_authenticate
-from backend.database import SessionLocal
+from backend import database
 from backend.auth.models import User
+from backend.auth.utils import decode_token, token_is_current
+from backend.auth.ws_auth import user_from_token, ws_authenticate
+from backend.sysdoc import agent_tokens
 
 logger = logging.getLogger("omenserver.sysdoc")
 
@@ -147,6 +151,17 @@ class ConnectionManager:
     def list_machines(self, username: str) -> List[str]:
         return sorted(self.agents.get(username, {}).keys())
 
+    async def close_agents(self, token_ids: Iterable[int]) -> None:
+        """Coupe les connexions ouvertes avec ces jetons (révoqués)."""
+        ids = set(token_ids)
+        for bucket in list(self.agents.values()):
+            for ws in list(bucket.values()):
+                if getattr(ws.state, "agent_token_id", None) in ids:
+                    try:
+                        await ws.close(code=1008, reason="Jeton révoqué")
+                    except Exception:  # noqa: BLE001 — socket déjà parti
+                        pass
+
     async def relay_to_agent(self, username: str, machine: str, message: str) -> bool:
         agent = self.agents.get(username, {}).get(machine)
         if agent is None:
@@ -207,16 +222,12 @@ manager = ConnectionManager()
 
 
 def _resolve_username(token: str) -> Optional[str]:
-    if not token:
-        return None
-    payload = decode_token(token)
-    if not payload:
-        return None
-    return payload.get("sub")
+    user = user_from_token(token)
+    return user.username if user else None
 
 
 def _is_admin(username: str) -> bool:
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         user = db.query(User).filter(User.username == username).first()
         return bool(user and user.is_admin)
@@ -224,34 +235,62 @@ def _is_admin(username: str) -> bool:
         db.close()
 
 
-async def _auth_and_accept(
-    websocket: WebSocket,
-    path_username: str,
-    *,
-    allow_admin_cross_user: bool = False,
-    first_message: bool = False,
-) -> Optional[str]:
-    """``first_message=False`` (agents externes) : JWT en ``?token=`` seulement,
-    comportement historique. ``first_message=True`` (viewer du site) : JWT dans
-    le premier message ``{"type":"auth","token":...}``, query toléré (déprécié)."""
-    if first_message:
-        # Lookup à l'appel : les tests surchargent ``_resolve_username``.
-        sub = await ws_authenticate(websocket, lambda t: _resolve_username(t),
-                                    label="sysdoc:viewer")
-        if not sub:
-            return None
-    else:
-        await websocket.accept()
-        token = websocket.query_params.get("token")
-        sub = _resolve_username(token)
-        if not sub:
-            await websocket.close(code=1008, reason="Missing or invalid JWT")
-            return None
-    if sub != path_username:
-        if not (allow_admin_cross_user and _is_admin(sub)):
-            await websocket.close(code=1008, reason="Username mismatch")
-            return None
+async def _authenticate_viewer(websocket: WebSocket, path_username: str) -> Optional[str]:
+    # Lookup à l'appel : les tests surchargent ``_resolve_username``.
+    sub = await ws_authenticate(websocket, lambda t: _resolve_username(t),
+                                label="sysdoc:viewer")
+    if not sub:
+        return None
+    if sub != path_username and not _is_admin(sub):
+        await websocket.close(code=1008, reason="Username mismatch")
+        return None
     return sub
+
+
+def _legacy_agent_ok(username: str, machine: str, token: str) -> bool:
+    """TRANSITION : JWT que l'agent a signé lui-même avec la SECRET_KEY du hub."""
+    if not agent_tokens.legacy_jwt_allowed():
+        return False
+    payload = decode_token(token)
+    if not payload or payload.get("sub") != username:
+        return False
+    db = database.SessionLocal()
+    try:
+        user = db.query(User).filter(User.username == username).first()
+    finally:
+        db.close()
+    if user is None:
+        return False
+    # L'agent ne connaît pas ``tv`` : son absence ne le coupe pas après un
+    # changement de mot de passe. Un jeton de session périmé, lui, est refusé.
+    if "tv" in payload and not token_is_current(payload, user.token_version):
+        return False
+    logger.warning("[sysdoc] agent %r/%r : ancien JWT signé avec SECRET_KEY, à "
+                   "remplacer par un jeton de machine (module Diagnostic)",
+                   username, machine)
+    return True
+
+
+async def _authenticate_agent(websocket: WebSocket, username: str, machine: str) -> bool:
+    """Accepte la connexion et authentifie l'agent, ou la ferme en 1008. Pose
+    ``websocket.state.agent_token_id`` (None pour un ancien agent)."""
+    websocket.state.agent_token_id = None
+
+    query_token = websocket.query_params.get("token")
+    if query_token:
+        # Seuls les anciens agents passent par l'URL ; un jeton de machine y est refusé.
+        await websocket.accept()
+        if _legacy_agent_ok(username, machine, query_token):
+            return True
+        await websocket.close(code=1008, reason="Jeton invalide")
+        return False
+
+    def _resolve(token: str) -> bool:
+        token_id = agent_tokens.authenticate(username, machine, token)
+        websocket.state.agent_token_id = token_id
+        return token_id is not None or _legacy_agent_ok(username, machine, token)
+
+    return bool(await ws_authenticate(websocket, _resolve, label="sysdoc:agent"))
 
 
 # ----------------------------------------------------------------------------
@@ -261,8 +300,11 @@ async def _auth_and_accept(
 @router.websocket("/ws/sysdoc/agent/{username}/{machine}")
 async def agent_endpoint(websocket: WebSocket, username: str, machine: str):
     """L'agent envoie ici. Messages enrichis avec machine_id et relayés au viewer."""
-    if await _auth_and_accept(websocket, username, allow_admin_cross_user=False) is None:
+    if not await _authenticate_agent(websocket, username, machine):
         return
+    token_id = websocket.state.agent_token_id
+    if token_id is not None:
+        agent_tokens.touch(token_id)
 
     await manager.register_agent(username, machine, websocket)
     # Persiste la machine pour qu'elle reste visible (offline rouge) même quand
@@ -301,6 +343,8 @@ async def agent_endpoint(websocket: WebSocket, username: str, machine: str):
             raise
     finally:
         manager.unregister_agent(username, machine, websocket)
+        if token_id is not None:
+            agent_tokens.touch(token_id)
         # Notifier les viewers que cette machine est partie
         if username not in manager.agents or machine not in manager.agents.get(username, {}):
             await manager.relay_to_viewer(
@@ -329,9 +373,7 @@ async def viewer_endpoint(websocket: WebSocket, username: str):
         {"command": "START_MONITORING", "target_machine": "macbook-air"}
     Le backend route vers l'agent de cette machine.
     """
-    sub = await _auth_and_accept(websocket, username, allow_admin_cross_user=True,
-                                 first_message=True)
-    if sub is None:
+    if await _authenticate_viewer(websocket, username) is None:
         return
 
     manager.register_viewer(username, websocket)

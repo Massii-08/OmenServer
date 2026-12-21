@@ -74,22 +74,19 @@ def test_message_illisible_ou_mauvais_type_ferme_1008(monkeypatch):
         assert ei.value.code == 1008
 
 
-def test_token_en_query_toujours_accepte(monkeypatch, caplog):
+def test_token_en_query_ignore(monkeypatch, caplog):
+    """Le jeton dans l'URL ne suffit plus, et n'empêche pas l'auth normale."""
     c = _app(monkeypatch)
-    with caplog.at_level("WARNING", logger="omenserver"):
+    with caplog.at_level("DEBUG", logger="omenserver"):
         with c.websocket_connect("/t?token=good") as ws:
-            assert ws.receive_json() == {"type": "hello", "user": "alice"}
-    assert any("déprécié" in r.getMessage() for r in caplog.records)
-    # le jeton ne doit jamais apparaître dans les journaux
-    assert not any("good" in r.getMessage() for r in caplog.records)
-
-
-def test_token_en_query_invalide_ferme_1008(monkeypatch):
-    c = _app(monkeypatch)
-    with c.websocket_connect("/t?token=bad") as ws:
-        with pytest.raises(WebSocketDisconnect) as ei:
-            ws.receive_json()
+            with pytest.raises(WebSocketDisconnect) as ei:
+                ws.receive_json()
     assert ei.value.code == 1008
+    assert "good" not in "".join(r.getMessage() for r in caplog.records
+                                 if r.name == "omenserver")
+    with c.websocket_connect("/t?token=bad") as ws:
+        ws.send_text(json.dumps({"type": "auth", "token": "good"}))
+        assert ws.receive_json() == {"type": "hello", "user": "alice"}
 
 
 # --------------------------------------------------------------------------- #
@@ -148,10 +145,12 @@ def test_sysdoc_viewer_premier_message(monkeypatch):
         assert ws.receive_json()["type"] == "machines_update"
 
 
-def test_sysdoc_viewer_query_legacy(monkeypatch):
+def test_sysdoc_viewer_query_refuse(monkeypatch):
     c = _sysdoc_client(monkeypatch)
     with c.websocket_connect("/ws/sysdoc/viewer/alice?token=good") as ws:
-        assert ws.receive_json()["type"] == "machines_update"
+        with pytest.raises(WebSocketDisconnect) as ei:
+            ws.receive_json()
+    assert ei.value.code == 1008
 
 
 def test_sysdoc_viewer_mauvais_token_et_mauvais_user(monkeypatch):
@@ -163,16 +162,6 @@ def test_sysdoc_viewer_mauvais_token_et_mauvais_user(monkeypatch):
     assert ei.value.code == 1008
     with c.websocket_connect("/ws/sysdoc/viewer/bob") as ws:
         ws.send_text(json.dumps({"type": "auth", "token": "good"}))
-        with pytest.raises(WebSocketDisconnect) as ei:
-            ws.receive_json()
-    assert ei.value.code == 1008
-
-
-def test_sysdoc_agent_reste_en_query(monkeypatch):
-    """L'endpoint AGENT (client externe) n'attend PAS de premier message :
-    sans ?token= il ferme aussitôt en 1008 (comportement inchangé)."""
-    c = _sysdoc_client(monkeypatch)
-    with c.websocket_connect("/ws/sysdoc/agent/alice/mac") as ws:
         with pytest.raises(WebSocketDisconnect) as ei:
             ws.receive_json()
     assert ei.value.code == 1008

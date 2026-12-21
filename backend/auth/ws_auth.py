@@ -12,9 +12,7 @@ Contrat :
   ``{"type": "auth", "token": "<jwt>"}`` pendant ``WS_AUTH_TIMEOUT_S`` secondes ;
 * jeton absent, invalide, expiré, compte inconnu, message illisible ou délai
   dépassé → ``close(1008)`` et ``None`` ;
-* **compatibilité** : si ``token`` est encore dans la query string (onglets
-  ouverts avec l'ancien JS, clients externes), il est accepté tel quel et un
-  WARNING « déprécié » est journalisé — sans jamais écrire le jeton.
+* un ``?token=`` dans l'URL est ignoré : seul le premier message compte.
 
 Le helper ne décide pas des DROITS (rôle, accès à un serveur, job en attente) :
 c'est le travail de ``resolve``, fourni par chaque endpoint.
@@ -34,12 +32,12 @@ CLOSE_POLICY = 1008          # « policy violation »
 
 def user_from_token(token: Any) -> Optional[Any]:
     """JWT -> ``User`` (même validation que ``get_current_user`` : signature,
-    expiration, ``sub`` présent, compte existant), ou ``None``. Ne lève jamais."""
+    expiration, ``sub`` présent, compte existant, version du jeton), ou ``None``. Ne lève jamais."""
     raw = str(token or "").strip()
     if not raw:
         return None
     try:
-        from backend.auth.utils import decode_token
+        from backend.auth.utils import decode_token, token_is_current
         from backend.auth.models import User
         from backend.database import SessionLocal
         payload = decode_token(raw)
@@ -50,7 +48,10 @@ def user_from_token(token: Any) -> Optional[Any]:
             return None
         db = SessionLocal()
         try:
-            return db.query(User).filter(User.username == username).first()
+            user = db.query(User).filter(User.username == username).first()
+            if user is None or not token_is_current(payload, user.token_version):
+                return None
+            return user
         finally:
             db.close()
     except Exception:            # noqa: BLE001 — refus sûr
@@ -105,24 +106,18 @@ async def ws_authenticate(
         resolve = user_from_token
     await websocket.accept()
 
-    token = websocket.query_params.get("token")
-    if token:
-        # Ne JAMAIS journaliser le jeton lui-même.
-        logger.warning("[%s] token en query, déprécié (passer à l'auth par "
-                       "premier message)", label)
-    else:
-        wait = WS_AUTH_TIMEOUT_S if timeout is None else timeout
-        try:
-            message = await asyncio.wait_for(websocket.receive(), timeout=wait)
-        except asyncio.TimeoutError:
-            await _close(websocket, CLOSE_POLICY, "auth timeout")
-            return None
-        except Exception:        # noqa: BLE001 — socket cassé
-            await _close(websocket, CLOSE_POLICY, "auth invalide")
-            return None
-        if message.get("type") == "websocket.disconnect":
-            return None
-        token = _token_from_message(message)
+    wait = WS_AUTH_TIMEOUT_S if timeout is None else timeout
+    try:
+        message = await asyncio.wait_for(websocket.receive(), timeout=wait)
+    except asyncio.TimeoutError:
+        await _close(websocket, CLOSE_POLICY, "auth timeout")
+        return None
+    except Exception:            # noqa: BLE001 — socket cassé
+        await _close(websocket, CLOSE_POLICY, "auth invalide")
+        return None
+    if message.get("type") == "websocket.disconnect":
+        return None
+    token = _token_from_message(message)
 
     if not token:
         await _close(websocket, CLOSE_POLICY, "auth requise")
@@ -132,6 +127,8 @@ async def ws_authenticate(
     except Exception:            # noqa: BLE001 — refus sûr
         who = None
     if not who:
+        # Ne JAMAIS journaliser le jeton lui-même.
+        logger.info("[%s] WebSocket refusé : jeton invalide", label)
         await _close(websocket, CLOSE_POLICY, "jeton invalide")
         return None
     return who
