@@ -14,6 +14,7 @@ Comment ça marche :
 """
 
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
@@ -75,11 +76,37 @@ def create_access_token(data: dict) -> str:
     return encoded_jwt
 
 
+def create_user_token(user: User) -> str:
+    """Jeton de session d'un compte. À préférer à ``create_access_token`` : il porte
+    la version ``tv`` qui permet de l'invalider."""
+    return create_access_token({"sub": user.username, "tv": user.token_version or 0})
+
+
+def token_is_current(payload: dict, version: Optional[int]) -> bool:
+    """Le jeton porte-t-il la version actuelle du compte (``User.token_version``) ?
+
+    TOUT code qui décode un JWT doit passer par ici (ou par ``get_current_user`` /
+    ``ws_auth.user_from_token``, qui le font). Un jeton sans ``tv`` (émis avant ce
+    mécanisme) vaut tant que le compte est à la version 0.
+    """
+    current = version or 0
+    if "tv" not in payload:
+        return current == 0
+    return type(payload["tv"]) is int and payload["tv"] == current
+
+
+def revoke_user_tokens(user: User) -> None:
+    """Invalide tous les jetons déjà émis (mot de passe changé ou réinitialisé,
+    compte désactivé). L'appelant fait le commit."""
+    user.token_version = (user.token_version or 0) + 1
+
+
 def decode_token(token: str) -> dict:
     """
     Décode un token JWT et retourne le payload.
-    Utilisé par les WebSockets (qui ne peuvent pas utiliser Depends).
     Retourne None si le token est invalide.
+    ⚠️ Ne vérifie NI l'existence du compte NI la version du jeton : pour
+    authentifier quelqu'un, utiliser ``ws_auth.user_from_token``.
     """
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
@@ -118,6 +145,6 @@ def get_current_user(
 
     # Cherche l'utilisateur dans la base de données
     user = db.query(User).filter(User.username == username).first()
-    if user is None:
+    if user is None or not token_is_current(payload, user.token_version):
         raise credentials_exception
     return user

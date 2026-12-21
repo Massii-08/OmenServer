@@ -58,36 +58,10 @@ prompt_config() {
     echo
     color "1" "═══════ Configuration ═══════"
     echo
-    echo "  1. Username OmenServer (sur prod c'est probablement Massii08)"
-    echo "  2. URL hub WebSocket (laisse défaut pour la prod omenserver.org)"
-    echo "  3. SECRET_KEY JWT (à récupérer depuis l'Omen — voir ci-dessous)"
+    echo "  Dans OmenServer : Diagnostic > Ajouter un PC > Créer un jeton pour ce PC."
+    echo "  Garde la page ouverte : elle affiche les 4 valeurs demandées ici."
     echo
-
-    read -rp "Username OmenServer : " OMEN_USER
-    if [ -z "$OMEN_USER" ]; then err "Username vide"; exit 1; fi
-
-    read -rp "URL hub [wss://omenserver.org/ws/sysdoc] : " OMEN_HUB
-    OMEN_HUB="${OMEN_HUB:-wss://omenserver.org/ws/sysdoc}"
-
-    echo
-    echo "Pour le SECRET_KEY, depuis ce terminal :"
-    color "33" "  ssh massii08@<ip-omen> \"grep '^SECRET_KEY=' '/home/massii08/Projet serveur/.env' | cut -d= -f2-\""
-    echo "  (IP de l'Omen visible dans le module Réseau d'omenserver.org)"
-    echo
-    read -rsp "SECRET_KEY : " OMEN_SECRET
-    echo
-    if [ -z "$OMEN_SECRET" ]; then err "SECRET_KEY vide"; exit 1; fi
-
-    # Écrire .env (avec permissions strictes)
-    cat > "$ENV_FILE" <<EOF
-# Diagnostic Agent config — généré par setup_macos.sh
-# NE PAS commiter (déjà dans .gitignore du repo OmenServer)
-OMEN_AGENT_USERNAME=$OMEN_USER
-OMEN_HUB_URL=$OMEN_HUB
-OMEN_JWT_SECRET=$OMEN_SECRET
-EOF
-    chmod 600 "$ENV_FILE"
-    ok "Config écrite dans .env (mode 600)"
+    ./venv/bin/python configure.py
 }
 
 generate_plist() {

@@ -359,7 +359,6 @@ async def get_yield_status(
 @router.get("/download/{job_id}")
 async def download_yield_result(
     job_id: str,
-    token: Optional[str] = None,
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Télécharge le fichier résultat _AGGIORNATO.xlsx."""
@@ -382,90 +381,6 @@ async def download_yield_result(
         path=output_path,
         filename=download_name,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-
-
-@router.get("/download-direct/{job_id}")
-async def download_yield_direct(
-    job_id: str,
-    token: str = "",
-):
-    """
-    Téléchargement direct — le token JWT est passé en query param.
-    Permet au navigateur de télécharger le fichier via window.open()
-    avec le bon nom (Content-Disposition) sans passer par un blob URL.
-    """
-    from backend.auth.utils import decode_token as _decode_token
-    from backend.database import SessionLocal
-
-    if not token:
-        raise HTTPException(401, "Token manquant")
-
-    payload = _decode_token(token)
-    if not payload or not payload.get("sub"):
-        raise HTTPException(401, "Token invalide")
-
-    if job_id not in _yield_jobs:
-        raise HTTPException(404, "Job non trouvé")
-
-    job = _yield_jobs[job_id]
-
-    if job["status"] != "completed":
-        raise HTTPException(400, "Le job n'est pas encore terminé")
-
-    output_path = job.get("output_path")
-    if not output_path or not os.path.exists(output_path):
-        raise HTTPException(404, "Fichier résultat introuvable")
-
-    download_name = os.path.basename(output_path)
-
-    return FileResponse(
-        path=output_path,
-        filename=download_name,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
-    )
-
-
-@router.get("/download-file/{job_id}/{filename}")
-async def download_yield_file(
-    job_id: str,
-    filename: str,
-    token: str = "",
-):
-    """
-    Téléchargement avec nom de fichier dans l'URL.
-    Le navigateur utilise le dernier segment de l'URL comme nom de fichier,
-    donc cette route garantit le bon nom même avec window.open().
-    """
-    from backend.auth.utils import decode_token as _decode_token
-
-    if not token:
-        raise HTTPException(401, "Token manquant")
-
-    payload = _decode_token(token)
-    if not payload or not payload.get("sub"):
-        raise HTTPException(401, "Token invalide")
-
-    if job_id not in _yield_jobs:
-        raise HTTPException(404, "Job non trouvé")
-
-    job = _yield_jobs[job_id]
-
-    if job["status"] != "completed":
-        raise HTTPException(400, "Le job n'est pas encore terminé")
-
-    output_path = job.get("output_path")
-    if not output_path or not os.path.exists(output_path):
-        raise HTTPException(404, "Fichier résultat introuvable")
-
-    download_name = os.path.basename(output_path)
-
-    return FileResponse(
-        path=output_path,
-        filename=download_name,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
     )
 
 

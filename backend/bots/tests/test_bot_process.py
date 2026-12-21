@@ -234,7 +234,8 @@ def test_log_borne_pendant_que_le_bot_ecrit(ctx, monkeypatch):
     assert path.stat().st_size < 20000
     assert wait_for(lambda: path.stat().st_size > 1000)
     assert b"\0" not in path.read_bytes()       # O_APPEND : pas de trou
-    assert os.path.getsize(str(path) + ".1") == 5000
+    # Le bot écrit pendant la copie : quelques octets de plus sont normaux.
+    assert 5000 <= os.path.getsize(str(path) + ".1") < 10000
     assert len(bp.tail(bot.id)) > 5
     bp.stop(bot, ctx.db)
 

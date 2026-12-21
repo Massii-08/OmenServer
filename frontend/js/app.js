@@ -984,6 +984,9 @@ const App = {
  });
 
  if (response && response.ok) {
+ // Le changement invalide tous les anciens jetons : reprendre le nouveau.
+ const data = await response.json();
+ Auth.setSession(data.access_token, Auth.getUser());
  msgEl.style.color = '#2ecc71';
  msgEl.textContent = Lang.t('settings.pwd_success');
  document.getElementById('current-password').value = '';

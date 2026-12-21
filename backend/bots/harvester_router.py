@@ -27,9 +27,8 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
 
 from backend.auth.models import User
-from backend.auth.utils import get_current_user, decode_token
-from backend.auth.ws_auth import ws_authenticate
-from backend.database import SessionLocal
+from backend.auth.utils import get_current_user
+from backend.auth.ws_auth import user_from_token, ws_authenticate
 from backend.bots.harvester.config import HarvestConfig
 from backend.bots.harvester.llm import _claude
 from backend.bots.harvester.policy import PII_FIELDS
@@ -77,25 +76,9 @@ HARVESTER_VNC_SOCK = os.environ.get(
 
 
 def _ws_admin_from_token(token):
-    """Décode le JWT (?token=) -> User admin, ou None. Réutilise le pattern WS du
-    projet (game_server/websocket.py). Toute erreur -> None (refus sûr)."""
-    try:
-        payload = decode_token(token)
-        if not payload:
-            return None
-        username = payload.get("sub")
-        if not username:
-            return None
-        db = SessionLocal()
-        try:
-            user = db.query(User).filter(User.username == username).first()
-        finally:
-            db.close()
-        if user and getattr(user, "is_admin", False):
-            return user
-        return None
-    except Exception:  # noqa: BLE001 — refus sûr
-        return None
+    """JWT -> User admin, ou None (toute erreur = refus)."""
+    user = user_from_token(token)
+    return user if user and user.is_admin else None
 
 
 def _vnc_authorize(token, job_id, admin_fn=None):
@@ -155,8 +138,8 @@ async def harvester_vnc(websocket: WebSocket, job_id: str):
     (close 1008) si non-admin / job_id invalide / job pas en `awaiting_solve`.
 
     Auth par PREMIER MESSAGE texte ``{"type":"auth","token":...}`` envoyé par le
-    client AVANT que noVNC prenne la main (``backend/auth/ws_auth.py``) ;
-    ``?token=`` encore toléré (déprécié). Le pont d'octets ne démarre qu'après."""
+    client AVANT que noVNC prenne la main (``backend/auth/ws_auth.py``).
+    Le pont d'octets ne démarre qu'après."""
     # Lookup de _vnc_authorize à l'appel : les tests le surchargent.
     ok = await ws_authenticate(
         websocket, lambda t: _vnc_authorize(t, job_id)[0], label="harvester:vnc")

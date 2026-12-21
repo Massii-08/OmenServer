@@ -4102,6 +4102,13 @@ select:-webkit-autofill {
 .install-intro  { margin: 0 0 var(--s-2); color: var(--text-muted); font-size: 13px; line-height: 1.55; }
 .install-hint   { color: var(--text-dim); font-size: 12px; font-family: var(--font-mono); }
 
+.install-token-form { display: grid; gap: var(--s-2); max-width: 420px; margin: 0 auto var(--s-4); text-align: left; }
+.install-token-form label { color: var(--text-muted); font-size: 13px; }
+.install-token-list { list-style: none; margin: var(--s-2) 0 0; padding: 0; }
+.install-token-row {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--s-3);
+    padding: var(--s-2) 0; border-top: 1px solid var(--border); text-align: left;
+}
 .install-tabs {
     display: flex;
     gap: var(--s-2);

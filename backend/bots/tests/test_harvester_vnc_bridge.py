@@ -55,6 +55,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from backend.auth import ws_auth
+
 
 def _ws_client(monkeypatch, tmp_path, admin_token=None):
     monkeypatch.setattr(hr, "HARVESTER_RUNS_DIR", tmp_path)
@@ -63,12 +65,14 @@ def _ws_client(monkeypatch, tmp_path, admin_token=None):
     return TestClient(app)
 
 
-def test_ws_bridge_rejects_unauthorized(monkeypatch, tmp_path):
-    monkeypatch.setattr(hr, "_ws_admin_from_token", lambda t: None)
+def test_ws_bridge_refuse_le_jeton_dans_l_url(monkeypatch, tmp_path):
+    # Même un jeton VALIDE : dans l'URL il n'est plus lu.
+    monkeypatch.setattr(ws_auth, "WS_AUTH_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(hr, "_vnc_authorize", lambda token, job_id: (True, "ok"))
     c = _ws_client(monkeypatch, tmp_path)
     with pytest.raises(WebSocketDisconnect) as ei:
         with c.websocket_connect(
-            "/api/bots/harvester/vnc/{0}?token=bad".format(_JOB)) as ws:
+            "/api/bots/harvester/vnc/{0}?token=good".format(_JOB)) as ws:
             ws.receive_bytes()
     assert ei.value.code == 1008
 
@@ -104,25 +108,3 @@ def test_ws_bridge_first_message_auth_then_closes_on_socket_unavailable(monkeypa
             ws.receive_bytes()
     assert ei.value.code == 1011
     assert seen == ["good"]
-
-
-def test_ws_bridge_accepts_authorized_then_closes_on_socket_unavailable(monkeypatch, tmp_path):
-    # DISCRIMINANT (compat ?token= déprécié) : avec un job autorisé (admin +
-    # awaiting) mais x11vnc indispo, le bridge passe l'auth PUIS ferme 1011 —
-    # distinct du rejet d'auth (1008) du cas non autorisé. Prouve que la route
-    # existe ET que la porte d'autorisation laisse bien passer le cas légitime.
-    monkeypatch.setattr(hr, "_vnc_authorize", lambda token, job_id: (True, "ok"))
-
-    async def _boom(path):
-        raise OSError("no x11vnc socket")
-    monkeypatch.setattr(hr.asyncio, "open_unix_connection", _boom)
-
-    c = _ws_client(monkeypatch, tmp_path)
-    accepted = False
-    with c.websocket_connect(
-            "/api/bots/harvester/vnc/{0}?token=good".format(_JOB)) as ws:
-        accepted = True                 # __enter__ réussi => accept() a eu lieu
-        with pytest.raises(WebSocketDisconnect) as ei:
-            ws.receive_bytes()
-    assert accepted
-    assert ei.value.code == 1011        # fermeture serveur (socket indispo)

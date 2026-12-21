@@ -33,9 +33,13 @@ const SysDocModule = {
     // _machines[id] = { agentOnline, monitoringActive }
     _machines: {},
     _selectedMachine: null,
-    // Config récupérée depuis /api/sysdoc/me (username, hub_url, is_admin, secret_key)
+    // Config récupérée depuis /api/sysdoc/me (username, hub_url, is_admin)
     _config: null,
     _showInstallPanel: false,
+    // Panneau d'install. Le panneau est re-rendu à chaque évènement WS : ce qui est
+    // saisi et le jeton (montré une seule fois par le serveur) vivent donc ici.
+    // created = { token, username, machine } ; tokens = null tant que non chargés
+    _install: { os: null, machine: '', username: '', created: null, tokens: null, busy: false },
     // Résultat de la dernière exécution par action_id (pour afficher
     // "Dernière exécution : ..." sous le bouton et éviter le doute UX
     // "j'ai cliqué, mais l'option est toujours là").
@@ -229,6 +233,8 @@ const SysDocModule = {
             const r = await Auth.apiCall('/api/sysdoc/me');
             if (r && r.ok) {
                 this._config = await r.json();
+                this._refreshOverlay();
+                this._loadTokens();
             }
         } catch (e) {
             console.warn('[sysdoc] fetch /api/sysdoc/me failed', e);
@@ -289,11 +295,8 @@ const SysDocModule = {
     },
 
     _renderInstallHTML() {
-        const os = this._detectOS();
-        const secret = (this._config && this._config.secret_key) || '<SECRET_KEY_DU_HUB>';
-        const username = (this._config && this._config.username) || this._username;
-        const hubUrl = (this._config && this._config.hub_url) || (location.origin.replace(/^http/, 'ws') + '/ws/sysdoc');
-        const isAdmin = !!(this._config && this._config.is_admin);
+        const os = this._install.os || this._detectOS();
+        const ctx = this._installContext();
         const hasMachines = Object.keys(this._machines).length > 0;
 
         const headline = hasMachines
@@ -307,18 +310,16 @@ const SysDocModule = {
             ? `<button class="btn" style="position:absolute;top:12px;right:12px;" onclick="SysDocModule._closeInstallPanel()">Fermer</button>`
             : '';
 
-        const secretNote = isAdmin
-            ? `<p class="install-hint">Tu es admin — le <strong>SECRET_KEY</strong> est pré-rempli ci-dessous.</p>`
-            : `<p class="install-hint">Tu n'es pas admin — demande à un admin de te transmettre le <strong>SECRET_KEY</strong> par canal sécurisé.</p>`;
-
         return `
             ${closeBtn}
             <div class="install-header">
                 <h2 class="install-title">📦 ${headline}</h2>
                 <p class="install-intro">${intro}</p>
-                ${secretNote}
             </div>
 
+            ${ctx.isAdmin ? this._renderTokenForm() : `<p class="install-note">${esc(Lang.t('sysdoc.token_ask_admin'))}</p>`}
+
+            ${ctx.isAdmin && !ctx.token ? '' : `
             <div class="install-tabs">
                 <button class="install-tab ${os === 'macos' ? 'active' : ''}" data-os="macos">🍎 macOS</button>
                 <button class="install-tab ${os === 'windows' ? 'active' : ''}" data-os="windows">🪟 Windows</button>
@@ -326,8 +327,137 @@ const SysDocModule = {
             </div>
 
             <div class="install-content">
-                ${this._renderInstallContent(os, { username, hubUrl, secret, isAdmin })}
+                ${this._renderInstallContent(os, ctx)}
+            </div>`}
+
+            ${ctx.isAdmin ? this._renderTokenList() : ''}
+        `;
+    },
+
+    _installContext() {
+        const created = this._install.created;
+        return {
+            isAdmin: !!(this._config && this._config.is_admin),
+            username: created ? created.username : ((this._config && this._config.username) || this._username),
+            machine: created ? created.machine : '',
+            token: created ? created.token : '',
+            // Adresse vue du navigateur : derrière le tunnel, le serveur ignore qu'il est en https.
+            hubUrl: location.origin.replace(/^http/, 'ws') + '/ws/sysdoc',
+        };
+    },
+
+    // ---------- Jetons de machine (admin) ----------
+    /** Même règle que l'agent : lettres sans accent, chiffres, - et _. */
+    _cleanMachine(name) {
+        return String(name || '').trim().replace(/[^a-zA-Z0-9_-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 128);
+    },
+
+    _renderTokenForm() {
+        const st = this._install;
+        const t = (k) => esc(Lang.t('sysdoc.' + k));
+        const created = st.created ? `
+            <div class="install-note" role="status">
+                <strong>${t('token_created')} ${esc(st.created.machine)}</strong><br>
+                ${t('token_once')}
+            </div>` : '';
+        const names = [...new Set([
+            ...Object.keys(this._machines),
+            ...(st.tokens || []).map(x => x.machine),
+        ])].sort();
+        return `
+            <div class="install-token-form">
+                <label for="sysdoc-token-machine">${t('token_machine')}</label>
+                <input id="sysdoc-token-machine" class="form-input" list="sysdoc-token-machines" maxlength="128"
+                       autocomplete="off" spellcheck="false" placeholder="PC-Salon" value="${esc(st.machine)}">
+                <datalist id="sysdoc-token-machines">${names.map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+                <label for="sysdoc-token-username">${t('token_username')}</label>
+                <input id="sysdoc-token-username" class="form-input" autocomplete="off" spellcheck="false"
+                       placeholder="${esc(this._config.username)}" value="${esc(st.username)}">
+                <button id="sysdoc-token-create" class="btn btn-primary" ${st.busy ? 'disabled' : ''}>${t('token_create')}</button>
+                <p class="install-hint">${t('token_existing_hint')}</p>
             </div>
+            ${created}
+        `;
+    },
+
+    _renderTokenList() {
+        const t = (k) => esc(Lang.t('sysdoc.' + k));
+        const tokens = this._install.tokens;
+        const when = (iso) => iso ? esc(new Date(iso).toLocaleString()) : t('token_never');
+        const rows = (tokens || []).map(x => `
+            <li class="install-token-row">
+                <span><strong>${esc(x.machine)}</strong> · ${esc(x.username)}
+                    ${x.online ? `<span class="badge online">${t('token_online')}</span>` : ''}<br>
+                    <small>${t('token_last_used')} ${when(x.last_used_at)}</small></span>
+                <button class="btn btn-sm btn-danger sysdoc-token-revoke" data-id="${esc(x.id)}" data-machine="${esc(x.machine)}">${t('token_revoke')}</button>
+            </li>`).join('');
+        return `
+            <details class="install-advanced" open>
+                <summary>${t('token_list')}</summary>
+                ${tokens && !tokens.length ? `<p>${t('token_none')}</p>` : `<ul class="install-token-list">${rows}</ul>`}
+            </details>
+        `;
+    },
+
+    async _loadTokens() {
+        if (!(this._config && this._config.is_admin)) return;
+        const r = await Auth.apiCall('/api/sysdoc/agent-tokens');
+        if (!r || !r.ok) return;
+        this._install.tokens = (await r.json()).tokens;
+        this._refreshOverlay();
+    },
+
+    async _createToken() {
+        const st = this._install;
+        const machine = this._cleanMachine(st.machine);
+        const username = st.username.trim() || this._config.username;
+        if (!machine) { Toast.error(Lang.t('sysdoc.token_machine_missing')); return; }
+        const exists = (st.tokens || []).some(x => x.machine === machine && x.username === username);
+        if (exists && !confirm(`${machine} : ${Lang.t('sysdoc.token_replace_confirm')}`)) return;
+        st.busy = true;
+        this._refreshOverlay();
+        try {
+            const r = await Auth.apiCall('/api/sysdoc/agent-tokens', {
+                method: 'POST',
+                body: JSON.stringify({ machine, username }),
+            });
+            const data = r ? await r.json() : {};
+            if (r && r.ok) {
+                st.created = { token: data.token, username: data.username, machine: data.machine };
+                st.machine = data.machine;
+            } else {
+                Toast.error(typeof data.detail === 'string' ? data.detail : Lang.t('common.error'));
+            }
+        } catch (e) {
+            Toast.error(Lang.t('common.error'));
+        }
+        st.busy = false;
+        this._refreshOverlay();
+        this._loadTokens();
+    },
+
+    async _revokeToken(id, machine) {
+        if (!confirm(`${machine} : ${Lang.t('sysdoc.token_revoke_confirm')}`)) return;
+        const r = await Auth.apiCall(`/api/sysdoc/agent-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (r && r.ok) Toast.success(Lang.t('sysdoc.token_revoked'));
+        else Toast.error(Lang.t('common.error'));
+        this._loadTokens();
+    },
+
+    /** Les 4 réponses attendues par configure.py, dans l'ordre des questions. */
+    _installPrompts(ctx) {
+        const t = (k) => esc(Lang.t('sysdoc.' + k));
+        const value = (v) => `<code class="copyable" data-copy="${esc(v)}">${esc(v)}</code> <button class="install-copy-btn" data-copy="${esc(v)}">${t('copy')}</button>`;
+        const asked = `<em>${t('token_from_admin')}</em>`;
+        return `
+            ${t('prompts_intro')}
+            <ul class="install-prompts">
+                <li><strong>Username OmenServer :</strong> ${value(ctx.username)}</li>
+                <li><strong>${t('prompt_hub')}</strong> ${value(ctx.hubUrl)}</li>
+                <li><strong>${t('prompt_machine')}</strong> ${ctx.machine ? value(ctx.machine) : asked}</li>
+                <li><strong>${t('prompt_token')}</strong> ${ctx.token ? value(ctx.token) : asked}
+                    <div class="install-note">${t('token_paste_note')}</div></li>
+            </ul>
         `;
     },
 
@@ -361,12 +491,7 @@ chmod +x setup_macos.sh
                     ${this._codeBlock(allInOne, 'install-macos-all')}
                 </li>
                 <li>
-                    Le script va te demander 3 valeurs :
-                    <ul class="install-prompts">
-                        <li><strong>Username OmenServer :</strong> <code class="copyable" data-copy="${this._escape(ctx.username)}">${this._escape(ctx.username)}</code> <button class="install-copy-btn" data-copy="${this._escape(ctx.username)}">Copier</button></li>
-                        <li><strong>URL hub :</strong> appuie juste Entrée pour le défaut (<code>${this._escape(ctx.hubUrl)}</code>)</li>
-                        <li><strong>SECRET_KEY :</strong> ${ctx.isAdmin ? `colle cette valeur :<br><code class="copyable" data-copy="${this._escape(ctx.secret)}">${this._escape(ctx.secret)}</code> <button class="install-copy-btn" data-copy="${this._escape(ctx.secret)}">Copier</button>` : `demande à un admin de te le transmettre`}</li>
-                    </ul>
+                    ${this._installPrompts(ctx)}
                 </li>
                 <li>
                     Fini ! L'agent s'installe comme <strong>LaunchAgent</strong> (auto-start au login). Cette page va se mettre à jour dans quelques secondes.
@@ -393,8 +518,9 @@ chmod +x setup_macos.sh
 # Aller dans ton dossier utilisateur (writable, contrairement à system32)
 cd ~
 
-# Cloner le repo
+# Cloner le repo (ou le mettre à jour s'il est déjà là)
 git clone https://github.com/Massii-08/OmenServer.git
+git -C OmenServer pull
 
 # Aller dans le dossier de l'agent et lancer le setup
 cd OmenServer\\tools\\diagnostic_agent
@@ -417,12 +543,7 @@ cd OmenServer\\tools\\diagnostic_agent
                     </div>
                 </li>
                 <li>
-                    Le script va demander 3 valeurs :
-                    <ul class="install-prompts">
-                        <li><strong>Username OmenServer :</strong> <code class="copyable" data-copy="${this._escape(ctx.username)}">${this._escape(ctx.username)}</code> <button class="install-copy-btn" data-copy="${this._escape(ctx.username)}">Copier</button></li>
-                        <li><strong>URL hub :</strong> appuie juste <strong>Entrée</strong> pour le défaut (<code>${this._escape(ctx.hubUrl)}</code>)</li>
-                        <li><strong>SECRET_KEY :</strong> ${ctx.isAdmin ? `colle cette valeur :<br><code class="copyable" data-copy="${this._escape(ctx.secret)}">${this._escape(ctx.secret)}</code> <button class="install-copy-btn" data-copy="${this._escape(ctx.secret)}">Copier</button><div class="install-note">⚠ L'input est masqué (read -s) — tu ne verras rien quand tu colles. Colle UNE seule fois (Cmd+V/Ctrl+V), puis Entrée. Ne re-presse pas Ctrl+V plusieurs fois.</div>` : `demande à un admin de te le transmettre par canal sécurisé`}</li>
-                    </ul>
+                    ${this._installPrompts(ctx)}
                 </li>
                 <li>
                     Lancer l'agent (toujours en PowerShell, dans le même dossier) :
@@ -543,13 +664,7 @@ cp -R ~/omenserver-clone/tools/diagnostic_agent/. ~/omenserver-diagnostic-agent/
 cd ~/omenserver-diagnostic-agent
 python3 -m venv venv
 ./venv/bin/pip install -r requirements.txt
-cat > .env <<EOF
-OMEN_AGENT_USERNAME=${ctx.username}
-OMEN_HUB_URL=${ctx.hubUrl}
-OMEN_JWT_SECRET=${ctx.secret}
-EOF
-chmod 600 .env
-./venv/bin/python -u main.py`;
+./venv/bin/python configure.py && ./venv/bin/python -u main.py`;
 
         return `
             <ol class="install-steps">
@@ -559,6 +674,9 @@ chmod 600 .env
                 <li>
                     Copier-coller ce bloc dans ton terminal :
                     ${this._codeBlock(cmd, 'install-linux')}
+                </li>
+                <li>
+                    ${this._installPrompts(ctx)}
                 </li>
                 <li>
                     L'agent tourne en foreground. Pour systemd (auto-start au boot), suis le pattern du <a href="https://github.com/Massii-08/OmenServer/blob/main/tools/diagnostic_agent/README.md" target="_blank">README</a> (création de <code>omen-diagnostic.service</code>).
@@ -583,15 +701,19 @@ chmod 600 .env
             tab.onclick = () => {
                 document.querySelectorAll('.install-tab').forEach(t => t.classList.remove('active'));
                 tab.classList.add('active');
-                const ctx = {
-                    username: (this._config && this._config.username) || this._username,
-                    hubUrl: (this._config && this._config.hub_url) || (location.origin.replace(/^http/, 'ws') + '/ws/sysdoc'),
-                    secret: (this._config && this._config.secret_key) || '<SECRET_KEY_DU_HUB>',
-                    isAdmin: !!(this._config && this._config.is_admin),
-                };
-                document.querySelector('.install-content').innerHTML = this._renderInstallContent(tab.dataset.os, ctx);
+                this._install.os = tab.dataset.os;
+                document.querySelector('.install-content').innerHTML = this._renderInstallContent(tab.dataset.os, this._installContext());
                 this._bindCopyButtons();
             };
+        });
+        const machine = document.getElementById('sysdoc-token-machine');
+        const username = document.getElementById('sysdoc-token-username');
+        const create = document.getElementById('sysdoc-token-create');
+        if (machine) machine.oninput = () => { this._install.machine = machine.value; };
+        if (username) username.oninput = () => { this._install.username = username.value; };
+        if (create) create.onclick = () => this._createToken();
+        document.querySelectorAll('.sysdoc-token-revoke').forEach(btn => {
+            btn.onclick = () => this._revokeToken(btn.dataset.id, btn.dataset.machine);
         });
         this._bindCopyButtons();
     },
@@ -622,10 +744,12 @@ chmod 600 .env
     _openInstallPanel() {
         this._showInstallPanel = true;
         this._refreshOverlay();
+        this._loadTokens();
     },
 
     _closeInstallPanel() {
         this._showInstallPanel = false;
+        this._install.created = null;
         this._refreshOverlay();
     },
 
@@ -660,7 +784,7 @@ chmod 600 .env
         const monitoringActive = state ? state.monitoringActive : false;
 
         // Cas 1 : monitoring actif → overlay caché, on affiche les données
-        if (monitoringActive) {
+        if (monitoringActive && !this._showInstallPanel) {
             overlay.style.display = 'none';
             return;
         }
@@ -669,8 +793,14 @@ chmod 600 .env
         // → afficher le panneau d'install avec commandes prêtes à copier-coller
         if (!machineId || !agentOnline || this._showInstallPanel) {
             overlay.style.display = 'flex';
+            // Un évènement WS peut tomber pendant la saisie : garder focus et curseur.
+            const active = document.activeElement;
+            const focus = active && card.contains(active) && active.tagName === 'INPUT'
+                ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
             card.innerHTML = this._renderInstallHTML();
             this._bindInstallPanel();
+            const input = focus && document.getElementById(focus.id);
+            if (input) { input.focus(); input.setSelectionRange(focus.start, focus.end); }
             return;
         }
 
@@ -719,6 +849,7 @@ chmod 600 .env
         this._openGroups.clear();
         this._machines = {};
         this._selectedMachine = null;
+        this._install = { os: null, machine: '', username: '', created: null, tokens: null, busy: false };
     },
 
     // ---------- Machine selection ----------

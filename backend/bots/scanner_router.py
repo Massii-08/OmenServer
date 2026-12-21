@@ -418,52 +418,6 @@ async def download_scanner_result(
     )
 
 
-@router.get("/download-file/{job_id}/{filename}")
-async def download_scanner_file(
-    job_id: str,
-    filename: str,
-    token: str = "",
-):
-    """Téléchargement avec token dans l'URL."""
-    from backend.auth.utils import decode_token as _decode_token
-
-    if not token:
-        raise HTTPException(401, "Token manquant")
-
-    payload = _decode_token(token)
-    if not payload or not payload.get("sub"):
-        raise HTTPException(401, "Token invalide")
-
-    output_path = None
-
-    # 1. Chercher dans les jobs en mémoire
-    if job_id in _scanner_jobs:
-        job = _scanner_jobs[job_id]
-        if job["status"] != "completed":
-            raise HTTPException(400, "La scansione non è ancora terminata")
-        output_path = job.get("output_path")
-
-    # 2. Fallback : chercher sur le disque
-    if not output_path or not os.path.exists(output_path):
-        job_dir = OUTPUTS_DIR / job_id
-        if job_dir.is_dir():
-            xlsx_files = list(job_dir.glob("*.xlsx"))
-            if xlsx_files:
-                output_path = str(xlsx_files[0])
-
-    if not output_path or not os.path.exists(output_path):
-        raise HTTPException(404, "File risultato non trovato")
-
-    download_name = os.path.basename(output_path)
-
-    return FileResponse(
-        path=output_path,
-        filename=download_name,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
-    )
-
-
 # ================================================================
 #  STOP
 # ================================================================

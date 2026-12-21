@@ -977,53 +977,35 @@ const BotsModule = {
  `;
  },
 
- async _downloadYieldResult() {
- const jobId = this._yieldState.jobId;
- if (!jobId) return;
-
- try {
- // Méthode 1: fetch + blob pour contrôler le nom du fichier
- const r = await Auth.apiCall(`/api/bots/yield/download/${jobId}`);
- if (!r || !r.ok) {
- throw new Error('Download failed');
+ /** Télécharge un Excel. Le jeton voyage dans l'en-tête (Auth.apiCall), jamais dans l'URL. */
+ async _downloadExcel(url, fallbackName) {
+ let r = null;
+ try { r = await Auth.apiCall(url); } catch (e) { r = null; }
+ if (!r) return; // 401 / réseau : Auth a déjà prévenu
+ let blob = null;
+ try { blob = r.ok ? await r.blob() : null; } catch (e) { blob = null; }
+ // Une page d'erreur (HTML/JSON) servie en 200 n'est pas un classeur.
+ if (!blob || /text|json/.test(blob.type)) {
+ Toast.error(Lang.t('bots.download_error'));
+ return;
  }
-
- // Déterminer le nom du fichier
- let filename = 'result.xlsx';
- const disposition = r.headers.get('Content-Disposition') || '';
- const match = disposition.match(/filename="?([^";\n]+)"?/i);
- if (match) {
- filename = decodeURIComponent(match[1].trim());
- } else if (this._yieldState.file?.name) {
- const base = this._yieldState.file.name.replace(/\.xlsx$/i, '');
- filename = `${base}_AGGIORNATO.xlsx`;
- }
-
- // Créer le blob et télécharger
- const blob = await r.blob();
- const url = URL.createObjectURL(blob);
+ const match = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/i);
+ const objectUrl = URL.createObjectURL(blob);
  const a = document.createElement('a');
- a.href = url;
- a.download = filename;
+ a.href = objectUrl;
+ a.download = match ? match[1] : fallbackName;
  a.style.display = 'none';
  document.body.appendChild(a);
  a.click();
- // Petit délai avant cleanup pour que le download se lance
- setTimeout(() => {
- document.body.removeChild(a);
- URL.revokeObjectURL(url);
- }, 100);
+ a.remove();
+ setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+ },
 
- } catch (e) {
- console.error('[YieldBot] Download error:', e);
- // Fallback: window.open avec le nom de fichier dans l'URL
- const token = Auth.getToken();
- const fname = this._yieldState.file?.name || 'result.xlsx';
- const outputName = fname.replace(/\.xlsx$/i, '_AGGIORNATO.xlsx');
- if (token) {
- window.open(`/api/bots/yield/download-file/${jobId}/${encodeURIComponent(outputName)}?token=${encodeURIComponent(token)}`, '_blank');
- }
- }
+ async _downloadYieldResult() {
+ const jobId = this._yieldState.jobId;
+ if (!jobId) return;
+ const base = (this._yieldState.file?.name || 'result').replace(/\.xlsx$/i, '');
+ await this._downloadExcel(`/api/bots/yield/download/${encodeURIComponent(jobId)}`, `${base}_AGGIORNATO.xlsx`);
  },
 
  async _stopYieldBot() {
@@ -3595,41 +3577,8 @@ const BotsModule = {
  async _downloadScannerResult() {
  const jobId = this._scannerState.jobId;
  if (!jobId) return;
- const token = Auth.getToken();
- if (!token) return;
  const today = new Date().toISOString().slice(0, 10);
- const filename = `Opportunita_Bond_${today}.xlsx`;
-
- try {
- // Méthode 1: fetch + blob (contrôle du nom de fichier)
- const r = await fetch(`/api/bots/scanner/download/${jobId}`, {
- headers: { 'Authorization': `Bearer ${token}` }
- });
- if (!r.ok) throw new Error('Download failed: ' + r.status);
-
- const blob = await r.blob();
-
- // Vérifier que c'est bien un fichier Excel (pas du HTML/JSON d'erreur)
- if (blob.size < 1000 || blob.type.includes('text') || blob.type.includes('json')) {
- throw new Error('Response is not a valid Excel file');
- }
-
- const url = URL.createObjectURL(blob);
- const a = document.createElement('a');
- a.href = url;
- a.download = filename;
- a.style.display = 'none';
- document.body.appendChild(a);
- a.click();
- setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 500);
- } catch (e) {
- console.error('[Scanner] Download blob error:', e);
- // Fallback: window.open avec le nom dans l'URL (contourne Cloudflare)
- window.open(
- `/api/bots/scanner/download-file/${jobId}/${encodeURIComponent(filename)}?token=${encodeURIComponent(token)}`,
- '_blank'
- );
- }
+ await this._downloadExcel(`/api/bots/scanner/download/${encodeURIComponent(jobId)}`, `Opportunita_Bond_${today}.xlsx`);
  },
 
  async _stopScanner() {
