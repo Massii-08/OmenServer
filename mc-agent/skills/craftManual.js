@@ -17,7 +17,10 @@
 // Puis shift-clic sur la case résultat (slot 0), et fermeture de la fenêtre (le serveur rend tout ce
 // qui resterait dans la grille). Chaque étape est bornée dans le temps. UNE fenêtre par exemplaire.
 
-const STEP_TIMEOUT_MS = 4000;     // une action fenêtre (clic, ouverture)
+const { withTableWindow } = require('./openTable');
+
+const STEP_TIMEOUT_MS = 4000;     // une action fenêtre (clic)
+const OPEN_TIMEOUT_MS = 9000;     // ouverture : withTableWindow re-clique et abandonne avant (8 s)
 const RESULT_TIMEOUT_MS = 2500;   // le serveur calcule la case résultat
 const POLL_MS = 50;
 
@@ -132,7 +135,7 @@ async function craftShapedManual(bot, recipe, table, count = 1, opts = {}) {
   const n = Math.max(1, Number(count) || 1);
   for (let k = 0; k < n; k++) {
     if (bot.currentWindow) { try { bot.closeWindow(bot.currentWindow); } catch (e) {} await sleep(150); }
-    const win = await _withTimeout(bot.openBlock(table), STEP_TIMEOUT_MS, 'open');
+    const win = await _withTimeout(withTableWindow(bot, table, () => bot.openBlock(table)), OPEN_TIMEOUT_MS, 'open');
     try {
       if (!win || !String(win.type || '').startsWith('minecraft:crafting')) throw new Error('not_a_crafting_table');
       await _fillAndTake(bot, win, groups, resultId, sleep);

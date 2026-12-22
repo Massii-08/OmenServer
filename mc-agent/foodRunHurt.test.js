@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const { foodRunNeeded, FOOD_RUN_HUNGER } = require('./caution');
 
-test('foodRunNeeded : blessé (< 16 PV) à faim 15-17 et ventre vide → quête prioritaire', () => {
+test('foodRunNeeded : blessé (≤ 10 PV) à faim 15-17 et ventre vide → quête prioritaire', () => {
   assert.strictEqual(foodRunNeeded({ food: 17, health: 2, foodItems: 0, now: 1e6, lastRunAt: 0 }), true);
   assert.strictEqual(foodRunNeeded({ food: 17, health: 20, foodItems: 0, now: 1e6, lastRunAt: 0 }), false, 'indemne : inchangé');
   assert.strictEqual(foodRunNeeded({ food: 17, health: 2, foodItems: 3, now: 1e6, lastRunAt: 0 }), false, 'il a à manger : au filet');

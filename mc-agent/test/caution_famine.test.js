@@ -158,10 +158,11 @@ test('stock inconnu -> traite comme VIDE (on prefere une chasse de trop a une mo
   assert.strictEqual(foodRunNeeded({ food: 8, foodItems: null, now: T0 }), true);
 });
 
-test('le declencheur est PRECOCE : bien au-dessus du filet d urgence (faim <= 8) et du critique (6)', () => {
-  // C est tout l objet du reglage : a 8 il est deja trop tard pour partir chasser/pecher — la
-  // regeneration est coupee (< 18) et le bot meurt en route.
+test('le declencheur : au-dessus du filet d urgence (faim <= 8), mais pas en plein travail a 14 (integ4, 23/12)', () => {
+  assert.strictEqual(foodRunNeeded({ food: 14, health: 20, foodItems: 0, now: T0 }), false);
+  assert.strictEqual(foodRunNeeded({ food: 12, health: 15, foodItems: 0, now: T0 }), false);
+  assert.strictEqual(foodRunNeeded({ food: 14, health: 10, foodItems: 0, now: T0 }), true, 'blesse : il faut regenerer');
   assert.ok(FOOD_RUN_HUNGER > 8, 'doit partir AVANT le filet d urgence, pas au meme moment');
-  assert.strictEqual(FOOD_RUN_HUNGER, 14);
+  assert.strictEqual(FOOD_RUN_HUNGER, 10);
   assert.strictEqual(FOOD_RUN_COOLDOWN_MS, 180000);
 });

@@ -1023,7 +1023,9 @@ function roofPlan(inv, ctx = {}) {
 /**
  * Décision PURE : faut-il se mettre à l'abri MAINTENANT ? Robuste au niveau de lumière inconnu
  * (mineflayer ne le livre pas toujours) : retombe sur la présence d'hostiles.
- * sig = { night, dusk, lightLevel (0-15|null), naked, lowHp, hostilesNear, proactive, underground }.
+ * sig = { night, dusk, lightLevel (0-15|null), naked, lowHp, hostilesNear, proactive, underground, daylight }.
+ * `daylight` (23/12) = heure CONNUE et plein jour : être nu à l'ombre, ou un mob de grotte sous les pieds, ne vaut
+ * pas 45 s sous terre en début de partie. Blessé : l'abri reste.
  * → { shelter: bool, reason }.
  */
 function shouldShelter(sig = {}) {
@@ -1036,6 +1038,7 @@ function shouldShelter(sig = {}) {
   if (sig.night && (sig.proactive || sig.naked || sig.lowHp)) return { shelter: true, reason: 'night' };
   // CRÉPUSCULE (25/10) : nu → se terrer avant la nuit, pas en plein dedans. Armé : rien ne change.
   if (sig.dusk && sig.naked) return { shelter: true, reason: 'dusk' };
+  if (sig.daylight && !sig.lowHp && !(dark && sig.hostilesNear)) return { shelter: false, reason: 'daylight' };
   if (dark && (sig.naked || sig.lowHp || sig.hostilesNear)) return { shelter: true, reason: 'dark' };
   if (sig.hostilesNear && (sig.naked || sig.lowHp)) return { shelter: true, reason: 'hostiles' };
   return { shelter: false, reason: 'safe' };

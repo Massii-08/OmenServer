@@ -355,9 +355,12 @@ function stringHuntNeeded(sig = {}) {
 // Partir chercher à manger AVANT le point de non-retour. Les filets existants ne se déclenchent
 // qu'en urgence (faim ≤ 8 pour « mange ce que tu as », ≤ 6 pour la prudence de combat) — beaucoup
 // trop tard pour une EXPÉDITION : à ce niveau la régénération est déjà coupée (< 18) et le bot
-// meurt en route. 14 = le seuil auquel un joueur mange (EAT_HUNGER de survival.js), donc celui
-// auquel un bot sans réserve doit se mettre en quête.
-const FOOD_RUN_HUNGER = 14;
+// meurt en route.
+// 14 → 10 (23/12, integ4 : 4 quêtes dans les 9 premières minutes, 534 s pour presque rien, le bois et la pierre
+// coupés à 14 et 12 de faim avec tous les PV). Entre 14 et 10, un bot indemne ne chasse qu'AU PASSAGE, entre deux
+// buts (hungerFirst.grazeNow) ; la quête, qui coupe le but en cours, attend que la faim gêne vraiment.
+const FOOD_RUN_HUNGER = 10;
+const FOOD_RUN_HURT_HP = 10;                 // blessé (même seuil que hungerFirst.HURT_HP) : il faut régénérer
 // Rationnement (même patron que le cooldown d'`equipRetryPlan`) : une quête de nourriture
 // mobilise le bot plusieurs minutes ; la relancer en boucle le ferait tourner en rond au lieu de
 // travailler — et une zone vidée de gibier ne se repeuple pas en trente secondes.
@@ -367,7 +370,7 @@ const FOOD_RUN_STARVING_COOLDOWN_MS = 60000;
 
 /**
  * PUR — faut-il lancer MAINTENANT une quête de nourriture (chasse/pêche/butin) ?
- * sig = { food: 0-20|inconnu, health (optionnel : blessé < 16 → seuil relevé à 17), foodItems: nb d'items comestibles en poche (FOODS ∪ EMERGENCY_FOODS),
+ * sig = { food: 0-20|inconnu, health (optionnel : blessé ≤ 10 → seuil relevé à 17), foodItems: nb d'items comestibles en poche (FOODS ∪ EMERGENCY_FOODS),
  *         now, lastRunAt, cooldownMs? }
  * → false si la faim est inconnue (`bot.food` n'est pas livré juste après une connexion : le lire
  *   via `Number(null) === 0` enverrait le bot chasser à chaque spawn), si elle est confortable, s'il
@@ -379,9 +382,9 @@ const FOOD_RUN_STARVING_COOLDOWN_MS = 60000;
 function foodRunNeeded(sig = {}) {
   if (!sig) return false;
   if (!(typeof sig.food === 'number' && Number.isFinite(sig.food))) return false;
-  // Blessé (< 16 PV) sous 18 de faim (24/10) : la régénération est coupée DÈS 17, pas à 14 — un bot à
+  // Blessé (≤ 10 PV ; < 16 jusqu'au 23/12 : une chute de 5 PV coupait le bois) sous 18 de faim (24/10) : la régénération est coupée DÈS 17, pas à 14 — un bot à
   // 2 PV et faim 17 sans rien en poche ne remonte jamais. La quête part (cooldown inchangé).
-  const hurtNoRegen = typeof sig.health === 'number' && sig.health > 0 && sig.health < 16 && sig.food < 18;
+  const hurtNoRegen = typeof sig.health === 'number' && sig.health > 0 && sig.health <= FOOD_RUN_HURT_HP && sig.food < 18;
   if (sig.food > FOOD_RUN_HUNGER && !hurtNoRegen) return false;
   const stock = Number(sig.foodItems);
   if (Number.isFinite(stock) && stock > 0) return false;

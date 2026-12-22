@@ -3,6 +3,7 @@
 
 const { planksPlan, plankNeed } = require('../planks');
 const { craftShapedManual, hasAlternatingRow } = require('./craftManual');
+const { withTableWindow } = require('./openTable');
 
 function _itemId(bot, name) {
   const def = bot.registry && bot.registry.itemsByName && bot.registry.itemsByName[String(name || '').toLowerCase()];
@@ -532,7 +533,7 @@ async function craftItem(bot, { name, count = 1, _fixPlanks = true, _sleep, _fre
     try {
       for (const step of plan) {
         if (useManual(step.recipe)) await craftShapedManual(bot, step.recipe, table, step.count, { sleep });
-        else await bot.craft(step.recipe, step.count, table || undefined);
+        else await withTableWindow(bot, table, () => bot.craft(step.recipe, step.count, table || undefined));
       }
     }
     catch (e) { return { ok: false, reason: 'craft_failed', err: String((e && e.message) || e).slice(0, 120) }; }

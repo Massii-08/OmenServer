@@ -361,7 +361,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
         const tool = bestToolFor(bot, head);
         if (tool) await bot.equip(tool, 'hand');
         await bot.dig(head);
-      } catch (e) { continue; }
+      } catch (e) { lastErr = e; continue; }
     } else if (!REPLACEABLE.has(head.name)) {
       continue;                                                    // torche, rail… : on n'y touche pas
     }

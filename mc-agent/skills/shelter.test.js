@@ -192,3 +192,13 @@ test('createSpotMemory : 2 échecs au même endroit (≤ 2 blocs) sont cumulés 
   m.clear();
   assert.strictEqual(m.fails(10, 10, T + 3000), 0);
 });
+
+test('shouldShelter : en plein jour, nu à l ombre ou un hostile à 8 blocs → on travaille ; blessé ou acculé dans le noir → abri', () => {
+  const day = { night: false, dusk: false, daylight: true, naked: true, lightLevel: 15 };
+  assert.strictEqual(shouldShelter(day).shelter, false);
+  assert.strictEqual(shouldShelter({ ...day, lightLevel: 0 }).shelter, false);
+  assert.strictEqual(shouldShelter({ ...day, hostilesNear: true }).shelter, false);
+  assert.strictEqual(shouldShelter({ ...day, lightLevel: 0, hostilesNear: true }).shelter, true);
+  assert.strictEqual(shouldShelter({ ...day, lowHp: true, hostilesNear: true }).shelter, true);
+  assert.strictEqual(shouldShelter({ ...day, night: true, daylight: false }).shelter, true);
+});

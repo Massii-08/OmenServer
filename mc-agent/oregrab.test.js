@@ -341,3 +341,9 @@ test('grabScope : pendant la CHASSE AU DIAMANT de grotte (rareHunt) → ni déto
   }
   assert.strictEqual(grabScope({ migrating: true, rareHunt: true }).run, false, 'la migration prime');
 });
+
+test('index.js : pas de ramassage pendant un craft (integ4 : table quittée 20 s, pose de table annulée ×4)', () => {
+  assert.match(_src, /const scopeNow = \(\) => _craftDepth > 0 \? oregrab\.grabScope\(\{ migrating: true \}\)/);
+  assert.match(_src, /busy: _imminentBusy[^\n]*\|\| _craftDepth > 0,/);
+  assert.strictEqual(grabScope({ migrating: true }).run, false);
+});

@@ -52,6 +52,10 @@ test('grazeNow : une bête à deux pas seulement, jamais un détour', () => {
   assert.strictEqual(H.grazeNow(s), true);
   for (const o of [{ points: 12 }, { y: 40 }, { isDay: false }, { isDay: null }, { preyDist: 40 }, { preyDist: null }, { hostileDist: 8 }, { armed: false },
     { lastAt: T0 - 60000, lastOk: false }]) assert.strictEqual(H.grazeNow({ ...s, ...o }), false, JSON.stringify(o));
+  // 23/12 : la quête longue n'interrompt plus le travail à 14 de faim, la chasse au passage va donc un peu plus loin
+  assert.strictEqual(H.grazeNow({ ...s, preyDist: 30, food: 20 }), false);
+  assert.strictEqual(H.grazeNow({ ...s, preyDist: 30, food: 14 }), true);
+  assert.strictEqual(H.grazeNow({ ...s, preyDist: 20, preyDy: 9, food: 14 }), false, 'sur la falaise : inaccessible');
 });
 
 test('foodRunCooldownAfter : troupeau connu → 45 s, 90 s, 3 min puis 15 min ; sans troupeau 15 min', () => {

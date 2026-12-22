@@ -25,6 +25,9 @@ const NOT_GIVEN = new Set(['rotten_flesh', 'suspicious_stew']);
 
 const GRAZE_POINTS = 12;              // = food.STOCK_POINTS : au-dessus, on ne s'arrête pas
 const GRAZE_DIST = 24;                // « au passage » : quelques secondes de détour
+const GRAZE_DIST_HUNGRY = 32;         // 14 de faim ou moins : un détour court vaut mieux qu'une expédition plus tard
+const GRAZE_HUNGER = 14;
+const GRAZE_CLIMB = 2.5;              // un bloc de dénivelé coûte 2,5 blocs de marche (= hunt.CLIMB_COST)
 const GRAZE_MIN_Y = 58;
 const GRAZE_EVERY_MS = 45000;
 const GRAZE_FAIL_MS = 3 * 60000;
@@ -109,10 +112,11 @@ function foodTossPlan(items, points) {
 }
 
 /** Une bête à deux pas, de jour, en surface, sans hostile : deux coups d'épée maintenant évitent une expédition. */
-function grazeNow({ points, y, isDay, preyDist, hostileDist, armed, lastAt, lastOk, now } = {}) {
+function grazeNow({ points, y, isDay, preyDist, preyDy, food, hostileDist, armed, lastAt, lastOk, now } = {}) {
   if (!_n(points) || points >= GRAZE_POINTS) return false;
   if (!_n(y) || y < GRAZE_MIN_Y || isDay !== true || armed !== true) return false;
-  if (!_n(preyDist) || preyDist > GRAZE_DIST) return false;
+  const reach = _n(food) && food <= GRAZE_HUNGER ? GRAZE_DIST_HUNGRY : GRAZE_DIST;
+  if (!_n(preyDist) || preyDist + (_n(preyDy) ? GRAZE_CLIMB * Math.abs(preyDy) : 0) > reach) return false;   // perchée = pas « à côté »
   if (_n(hostileDist) && hostileDist <= 12) return false;
   return !(lastAt > 0 && now - lastAt < (lastOk ? GRAZE_EVERY_MS : GRAZE_FAIL_MS));
 }

@@ -177,6 +177,7 @@ const {
 const { createSurvey } = require('./survey');   // cartographie en passant par les mineurs (24/10)
 const { deepSpotCheck, shouldRefreshDeepWork, deepWorkWarpPlan, deepWorkLanded, deepWorkLoad } = require('./deepWork');   // chantier de diamant persisté (24/10)
 const { mapperNightPlan } = require('./mapperNight');   // nuit du cartographe : rentrer au home ou se terrer ICI (21/10)
+const { installLightFix } = require('./lightFix');   // lumière du serveur lue en miroir par prismarine-chunk
 const { installVanillaHitbox } = require('./hitbox');   // largeur du joueur = celle du jeu (piège #82)
 const { installClientLoaded } = require('./clientLoaded');   // annonce « monde chargé », sinon les premiers coups de pioche sont ignorés (#82)
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
@@ -2520,7 +2521,7 @@ async function foodFirstStep(g, gen) {
   }
 }
 
-/** Au passage : une bête à ≤ 24 blocs, réserve basse, de jour, sans hostile → 2 prises au plus, ≤ 20 s. */
+/** Au passage : une bête à ≤ 24 blocs (32 à faim ≤ 14), réserve basse, de jour, sans hostile → 2 prises au plus, ≤ 30 s. */
 async function grazeStep(g) {
   try {
     if (!NO_GIVE || IS_MAPPER || (g && g.skill === 'huntCook') || _huntCookBusy > 0 || _foodRunBusy) return null;
@@ -2528,14 +2529,14 @@ async function grazeStep(g) {
     const prey = nearestPassive(bot, HUNT_SIGHT_RADIUS);
     if (!p || !prey) return null;
     if (!grazeNow({ points: foodPoints(buildCtxInv(bot)), y: p.y, isDay: (bot.time && bot.time.timeOfDay != null) ? !cautionNightNow() : null,
-      preyDist: prey.position.distanceTo(p), hostileDist: _nearestThreatDist(), armed: !!bestWeapon(bot), lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now() })) return null;
+      preyDist: prey.position.distanceTo(p), preyDy: prey.position.y - p.y, food: bot.food, hostileDist: _nearestThreatDist(), armed: !!bestWeapon(bot), lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now() })) return null;
     const t0 = Date.now();
     _grazeAt = t0;
     _huntCookBusy++;
     let r = null;
     try {
-      r = await boundedTask((tok) => huntPassive(bot, { count: 2, maxDistance: 32, ms: 20000 }, tok,
-        { graceMs: 0, onPrey: (o) => emit(Object.assign({ type: 'hunt_prey', by: 'graze' }, o)) }), 32000, { name: 'graze' });
+      r = await boundedTask((tok) => huntPassive(bot, { count: 2, maxDistance: 32, ms: 30000 }, tok,
+        { graceMs: 0, onPrey: (o) => emit(Object.assign({ type: 'hunt_prey', by: 'graze' }, o)) }), 42000, { name: 'graze' });
     } finally { _huntCookBusy--; }
     _grazeOk = !!(r && r.ok);
     emit({ type: 'graze_done', goal: g && g.name, kills: (r && r.kills) || 0, causes: (r && r.causes) || undefined, points: foodPoints(buildCtxInv(bot)), took_ms: Date.now() - t0 });
@@ -3858,7 +3859,7 @@ async function withCraftingTable(fn, opts = {}) {
     if (!place.ok) {
       // `no_table:no_space` seul ne dit rien du terrain : around/under = les 4 voisins et les 4 sols
       // voisins (cf. placeBlockNear) → on voit ENFIN ce qui bloque la pose dans les logs de session.
-      emit({ type: 'table_place_failed', reason: place.reason, around: place.around, under: place.under });
+      emit({ type: 'table_place_failed', reason: place.reason, around: place.around, under: place.under, error: place.error });
       return { ok: false, reason: 'no_table:' + (place.reason || '?') }; // sous-raison (diagnostic live)
     }
   }
@@ -4121,6 +4122,8 @@ async function craftSmart(args) {
   try {
     const t0 = Date.now();
     let deferred = false;
+    // Un minerai en train d'être cassé en passant : le laisser finir (le timer, lui, voit déjà `_craftDepth`).
+    while (typeof _oreGrabBusy !== 'undefined' && _oreGrabBusy && Date.now() - t0 < 1500) await sleep(100);
     while (craftCombatNow() && !homewarp.isCriticalHealth(bot.health) && Date.now() - t0 < CRAFT_COMBAT_WAIT_MS) {
       deferred = true; await sleep(500);
     }
@@ -6049,6 +6052,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
   let dusk = false;
   try { dusk = !!(bot.time && bot.time.timeOfDay != null && isDuskTime(bot.time.timeOfDay)); } catch (e) { dusk = false; }
   const sig = { night: isNight(bot), dusk, lightLevel, naked, lowHp: (bot.health != null && bot.health <= 10), hostilesNear, proactive, underground: nightUndergroundNow() };
+  sig.daylight = !!(bot.time && bot.time.timeOfDay != null && bot.time.timeOfDay < 12000) && !sig.night && !dusk;   // après 12000 le ciel baisse
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) { inWater = false; }
   const lockdown = !inWater && nightLockdownNow();
@@ -6064,6 +6068,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
   } catch (e) { /* best-effort : l'abri historique */ }
   if (shouldShelter(sig).shelter && Date.now() - lastShelterT > _shelterGap) {
     lastShelterT = Date.now();
+    emit({ type: 'shelter_why', reason: shouldShelter(sig).reason, light: lightLevel, hostile: hostilesNear, hp: bot.health, daylight: sig.daylight });
     // RÉ-ABRI (2e abri ou plus de la même nuit) = un abri INTERROMPU : le compteur à lire en live.
     if (lockdown) {
       const note = lockdownShelterNote(_lockdownShelters, { night: bot.time ? bot.time.day : null, now: lastShelterT });
@@ -15357,6 +15362,7 @@ if (authMode === 'microsoft') {
 const bot = mineflayer.createBot(botOpts);
 // Largeur du joueur = celle du jeu (0.6f/2) : sinon Paper 1.21.11 refuse chaque pas contre un mur (piège #82).
 installVanillaHitbox(bot, (ok) => emit({ type: 'vanilla_hitbox', ok }));
+installLightFix(bot, (state) => emit({ type: 'light_fix', state }));
 // Sans cette annonce, le serveur ignore les 3 premières secondes d'actions après chaque spawn : blocs fantômes (#82).
 installClientLoaded(bot, { onSent: (ms) => emit({ type: 'client_loaded', ms }) });
 // Garde d'oxygène : mineflayer écrit bot.oxygenLevel pour toute entité (zombie noyé…) → fausses noyades.
@@ -15783,7 +15789,9 @@ setInterval(async () => {
     if (!bot.entity || !bot.entity.position || !bot.registry) return;
     // Relu juste avant CHAQUE geste (marche, approche, dig) : entre deux `await` (equip, goto) le
     // planner a pu poser son but, une migration a pu démarrer — on décide sur l'état du moment.
-    const scopeNow = () => oregrab.grabScope({
+    // CRAFT EN COURS (23/12) = comme une migration : ce timer emmenait le bot loin de la table (20 s d'attente de
+    // la fenêtre) et creusait pendant la pose de la table, ce qui annule le creusage du planner (`no_space` ×4).
+    const scopeNow = () => _craftDepth > 0 ? oregrab.grabScope({ migrating: true }) : oregrab.grabScope({
       migrating: _migrating,
       goal: bot.pathfinder ? bot.pathfinder.goal : null,
       ownGoal: _oreGrabGoal,
@@ -15804,7 +15812,7 @@ setInterval(async () => {
       // `_shelterInFlight` (discipline de nuit, 19/10 soir) : terré, on ne marche pas vers un minerai et
       // on ne creuse pas la paroi de son propre abri pour un bloc de fer.
       // La chasse / l'expédition possèdent le pathfinder (23/10) : un détour vers un minerai annulait leur goto.
-      busy: _imminentBusy || panicInFlight || _armorBusy || _smeltOppBusy || _baseBusy || !!_shelterInFlight || _huntCookBusy > 0 || _foodTripBusy || _skelRushBusy,
+      busy: _imminentBusy || panicInFlight || _armorBusy || _smeltOppBusy || _baseBusy || !!_shelterInFlight || _huntCookBusy > 0 || _foodTripBusy || _skelRushBusy || _craftDepth > 0,
       digging: !!bot.targetDigBlock,
       inWater: (function () { try { return isInWater(bot); } catch (e) { return false; } })(),
       hostilesNear: hostile,
@@ -16158,7 +16166,7 @@ setInterval(() => { hungerNetTick().catch((e) => { swallow('tick:hungerNetTick',
 // en poche il se contente de sortir, et `ensureFood` (butin → chasse → pêche → ficelle) n'était
 // appelé qu'au montage du kit, jamais en cours de vie. Le déclencher au seuil d'urgence serait de
 // toute façon trop tard pour une EXPÉDITION : sous 18 la régénération est coupée, le bot part
-// chasser à moitié mort et meurt en route. On part donc dès 14 (FOOD_RUN_HUNGER) et le ventre
+// chasser à moitié mort et meurt en route. On part donc dès 10 (FOOD_RUN_HUNGER) et le ventre
 // vide, au plus une fois toutes les 3 minutes — une zone vidée de gibier ne se repeuple pas en
 // trente secondes, et une quête mobilise le bot plusieurs minutes.
 let _foodRunBusy = false;
