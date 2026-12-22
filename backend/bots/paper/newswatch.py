@@ -112,13 +112,13 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from backend.bots.paper import alerts, entities, store
+from backend.bots.paper import alerts, entities, sources_health, store
 
 logger = logging.getLogger("omenserver")
 
@@ -2720,8 +2720,17 @@ def recent_trends(now: Any = None) -> Dict[str, Dict[str, int]]:
 
     GLOBAL comme le sont les volets politique, crypto et X : la foule ne parle
     pas à un compte, elle parle au marché. Fichier absent -> dictionnaire vide.
+
+    ``prev`` vaut ``None`` quand la collecte vient de reprendre après une panne :
+    la veille n'est pas « zéro mention », elle n'a pas été MESURÉE (piège #81).
     """
-    return trends_view(_load_global_seen().get("reddit_trends"), now)
+    now_dt = now if isinstance(now, datetime) else datetime.now(timezone.utc)
+    view = trends_view(_load_global_seen().get("reddit_trends"), now_dt)
+    if view and sources_health.reddit_gap(
+            now_dt, timedelta(hours=2 * REDDIT_TREND_WINDOW_H)):
+        for row in view.values():
+            row["prev"] = None
+    return view
 
 
 # --- portefeuilles + watchlist (extension 25/08 -- "sans baisser le nombre
@@ -2874,7 +2883,8 @@ def _post_dt(published: Any, now_dt: datetime,
 def _run_reddit_volet(state: Dict[str, Any], now_dt: datetime,
                       anchor_extra: Dict[str, str], counters: Dict[str, Any],
                       reddit_fetch: Optional[Callable[[str], Any]] = None,
-                      reddit_parse: Optional[Callable[[Any], List[Dict[str, Any]]]] = None
+                      reddit_parse: Optional[Callable[[Any], List[Dict[str, Any]]]] = None,
+                      health: Optional[sources_health.Observer] = None
                       ) -> None:
     """Le volet « tendances de la foule » : UNE requête multireddit sur UN
     groupe de subs, deux produits, ZÉRO notification. MUTE ``state`` — la
@@ -2912,6 +2922,11 @@ def _run_reddit_volet(state: Dict[str, Any], now_dt: datetime,
     except (TypeError, ValueError):
         state["reddit_group_cycle"] = 1
 
+    health = health or sources_health.Observer(now_dt)
+    source = sources_health.reddit_key(subs)
+    if health.paused(source):
+        return
+
     url = _reddit_url(subs)
     if not url:
         return
@@ -2927,6 +2942,7 @@ def _run_reddit_volet(state: Dict[str, Any], now_dt: datetime,
         logger.warning("paper newswatch: Reddit injoignable sur [%s] (%s)",
                        "+".join(subs), type(exc).__name__)
         counters["errors"] += 1
+        health.note(source, False, sources_health.cause_of(exc))
         return
     counters["fetched"] += 1
 
@@ -2936,7 +2952,11 @@ def _run_reddit_volet(state: Dict[str, Any], now_dt: datetime,
         logger.warning("paper newswatch: Reddit illisible (%s)",
                        type(exc).__name__)
         counters["errors"] += 1
+        health.note(source, False, "flux illisible")
         return
+    # Ces forums publient en continu : une page sans aucun post est un refus
+    # déguisé, jamais un calme.
+    health.note(source, bool(posts), "page sans post")
 
     seen = state["seen"]
     events = state["events"]
@@ -3006,23 +3026,34 @@ def _pushback_error():
 def _x_try(fetch_fn: Callable[[str], str],
            parse_fn: Callable[[str, str], List[Dict[str, Any]]],
            handle: str, pacer: Any, counters: Dict[str, Any],
-           serial_error: Any) -> Tuple[Optional[List[Dict[str, Any]]], str]:
+           serial_error: Any,
+           health: Optional[sources_health.Observer] = None
+           ) -> Tuple[Optional[List[Dict[str, Any]]], str]:
     """UNE tentative de récupération d'un profil -> ``(posts|None, signal)``.
 
     ``signal`` vaut ``""`` (succès), ``"block"`` (refus FRANC : 403/429, donc
     escalade immédiate) ou ``"anomaly"`` (page vide, sérialisation cassée,
     panne — il en faut deux de suite avant de sortir le navigateur).
+
+    ``health`` reçoit le résultat, ``None`` pour un candidat en probation (son
+    échec ne dit rien de la source).
     """
+    def _note(ok: bool, cause: str = "") -> None:
+        if health is not None:
+            health.note(sources_health.X, ok, cause)
+
     try:
         page = fetch_fn(handle)
     except _pushback_error() as exc:
         pacer.penalize(getattr(exc, "retry_after", None))
         counters["errors"] += 1
+        _note(False, sources_health.cause_of(exc))
         return None, "block"
     except Exception as exc:      # noqa: BLE001 — réseau, TLS, module absent
         logger.warning("paper newswatch: X @%s injoignable (%s)",
                        handle, type(exc).__name__)
         counters["errors"] += 1
+        _note(False, sources_health.cause_of(exc))
         return None, "anomaly"
 
     counters["fetched"] += 1
@@ -3032,16 +3063,20 @@ def _x_try(fetch_fn: Callable[[str], str],
         # La page est GROSSE mais ne rend plus rien : format changé, ou mur.
         logger.warning("paper newswatch: X @%s ne rend plus de posts", handle)
         counters["errors"] += 1
+        _note(False, "page sans post")
         return None, "anomaly"
     except Exception as exc:      # noqa: BLE001
         logger.warning("paper newswatch: X @%s illisible (%s)",
                        handle, type(exc).__name__)
         counters["errors"] += 1
+        _note(False, "page illisible")
         return None, "anomaly"
 
     if not posts:
         # Petite page sans aucun post = page-challenge probable.
+        _note(False, "page sans post")
         return None, "anomaly"
+    _note(True)
     pacer.relax()
     return posts, ""
 
@@ -3052,7 +3087,9 @@ def _x_posts_for(handle: str, now_dt: datetime, tiers: Dict[str, Any],
                  parse_fn: Callable[[str, str], List[Dict[str, Any]]],
                  pacer: Any, counters: Dict[str, Any],
                  serial_error: Any,
-                 escalate: bool = True) -> List[Dict[str, Any]]:
+                 escalate: bool = True,
+                 health: Optional[sources_health.Observer] = None
+                 ) -> List[Dict[str, Any]]:
     """Les posts d'un compte, en montant d'un étage SEULEMENT si nécessaire.
 
     Le compteur d'anomalies est PERSISTÉ par compte : c'est lui qui distingue
@@ -3066,7 +3103,8 @@ def _x_posts_for(handle: str, now_dt: datetime, tiers: Dict[str, Any],
     pour lui, c'est payer le prix fort pour un 404, et le faire en boucle. Le
     furtif reste réservé aux comptes CHOISIS À LA MAIN, qui eux existent. Le
     compteur d'échecs monte quand même — c'est lui qui sort le candidat de la
-    file (cf. ``_poll_candidates``).
+    file (cf. ``_poll_candidates``). C'est aussi le régime de TOUS les comptes
+    quand X entier est en panne (cf. ``sources_health``).
     """
     # Un candidat reste sur le chemin léger même si ``tiers`` porte un étage
     # furtif hérité : l'interdiction est sur le CANAL, pas sur l'historique.
@@ -3075,7 +3113,7 @@ def _x_posts_for(handle: str, now_dt: datetime, tiers: Dict[str, Any],
 
     if tier == "light":
         posts, signal = _x_try(light, parse_fn, handle, pacer, counters,
-                               serial_error)
+                               serial_error, health)
         if not signal:
             fails.pop(handle, None)
             return posts or []
@@ -3090,7 +3128,7 @@ def _x_posts_for(handle: str, now_dt: datetime, tiers: Dict[str, Any],
         tier = "stealth"
 
     posts, signal = _x_try(heavy, parse_fn, handle, pacer, counters,
-                           serial_error)
+                           serial_error, health)
     if signal or posts is None:
         # Le furtif a échoué aussi (typiquement : patchright absent de la
         # machine). On n'inscrit PAS un étage qui ne marche pas — sinon le
@@ -3113,7 +3151,8 @@ def _run_x_volet(state: Dict[str, Any], now_dt: datetime, cfg: Dict[str, Any],
                  x_stealth: Optional[Callable[[str], str]] = None,
                  x_parse: Optional[Callable[[str, str], List[Dict[str, Any]]]] = None,
                  x_pacer: Any = None,
-                 anchor_extra: Optional[Dict[str, str]] = None) -> None:
+                 anchor_extra: Optional[Dict[str, str]] = None,
+                 health: Optional[sources_health.Observer] = None) -> None:
     """Le volet « comptes influents » : lit les profils suivis, ne garde que ce
     qui est IMPORTANT (``classify_x``), journalise, et n'envoie qu'en mode
     « tout ». MUTE ``state`` — la persistance est faite par l'appelant.
@@ -3126,7 +3165,15 @@ def _run_x_volet(state: Dict[str, Any], now_dt: datetime, cfg: Dict[str, Any],
     ``return`` en tête), et c'était le pire moment pour l'éteindre : sans compte
     choisi à la main, la découverte est le SEUL moyen d'en avoir un — et il y a
     dix places libres. La boucle ci-dessous ne fait simplement rien quand la
-    liste est vide."""
+    liste est vide.
+
+    X entier en panne -> un essai toutes les six heures, étage léger seulement,
+    et la file de probation attend : elle serait vidée pour une faute qui n'est
+    pas celle des candidats."""
+    health = health or sources_health.Observer(now_dt)
+    if health.paused(sources_health.X):
+        return
+    x_down = health.is_down(sources_health.X)
     handles = load_x_accounts()
 
     light = x_fetch if x_fetch is not None else _fetch_x_light
@@ -3151,7 +3198,8 @@ def _run_x_volet(state: Dict[str, Any], now_dt: datetime, cfg: Dict[str, Any],
         first = False
 
         posts = _x_posts_for(handle, now_dt, tiers, fails, light, heavy,
-                             parse_fn, pacer, counters, serial_error)
+                             parse_fn, pacer, counters, serial_error,
+                             escalate=not x_down, health=health)
         seed_key = "x:%s" % handle
         is_first_pass = seed_key not in seeded
 
@@ -3220,7 +3268,7 @@ def _run_x_volet(state: Dict[str, Any], now_dt: datetime, cfg: Dict[str, Any],
             seeded[seed_key] = True
 
     # --- la file de probation, à basse fréquence ---------------------------- #
-    if _counter_due(state, "x_cand_cycle", _X_CANDIDATE_EVERY):
+    if not x_down and _counter_due(state, "x_cand_cycle", _X_CANDIDATE_EVERY):
         _poll_candidates(state, now_dt, counters, light, heavy, parse_fn,
                          pacer, serial_error, sleep_fn, anchor_extra)
 
@@ -3798,7 +3846,8 @@ def _run_bsky_volet(state: Dict[str, Any], now_dt: datetime,
                     anchor_extra: Dict[str, str],
                     known_handles: Any = (),
                     bsky_fetch: Optional[Callable[[str], Any]] = None,
-                    bsky_parse: Optional[Callable[[Any], List[Dict[str, Any]]]] = None
+                    bsky_parse: Optional[Callable[[Any], List[Dict[str, Any]]]] = None,
+                    health: Optional[sources_health.Observer] = None
                     ) -> None:
     """Le social OUVERT — recherche Bluesky, une requête à la fois. MUTE
     ``state``.
@@ -3808,6 +3857,9 @@ def _run_bsky_volet(state: Dict[str, Any], now_dt: datetime,
     met à écouter ce qu'on en dit, sans qu'il ait rien à configurer. Et quand il
     le vend, on arrête — sans qu'une requête morte reste dans un fichier.
     """
+    health = health or sources_health.Observer(now_dt)
+    if health.paused(sources_health.BSKY):
+        return
     targets = _bsky_urls(bsky_queries(anchor_extra))
     if not targets:
         return
@@ -3835,6 +3887,7 @@ def _run_bsky_volet(state: Dict[str, Any], now_dt: datetime,
             logger.warning("paper newswatch: Bluesky injoignable (%s)",
                            type(exc).__name__)
             counters["errors"] += 1
+            health.note(sources_health.BSKY, False, sources_health.cause_of(exc))
             continue
         counters["fetched"] += 1
 
@@ -3844,7 +3897,11 @@ def _run_bsky_volet(state: Dict[str, Any], now_dt: datetime,
             logger.warning("paper newswatch: Bluesky illisible (%s)",
                            type(exc).__name__)
             counters["errors"] += 1
+            health.note(sources_health.BSKY, False, "réponse illisible")
             continue
+        health.note(sources_health.BSKY,
+                    bool(posts) or sources_health.bluesky_is_valid(raw),
+                    "réponse illisible")
 
         for post in posts[:_BSKY_MAX_POSTS_PER_QUERY]:
             if not isinstance(post, dict):
@@ -4205,7 +4262,10 @@ def run_once(now: Optional[datetime] = None,
     now_dt = now if now is not None else datetime.now(timezone.utc)
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
-    fetch_fn = fetch if fetch is not None else _fetch_rss
+    # La santé des sources : chaque volet y note ses essais, versés au fichier
+    # une seule fois en fin de cycle (cf. ``health.flush`` plus bas).
+    health = sources_health.Observer(now_dt)
+    fetch_fn = health.watch_feed(fetch if fetch is not None else _fetch_rss)
     notify_fn = notifier if notifier is not None else alerts.send
     sleep_fn = sleep if sleep is not None else time.sleep
     # UNE seule lecture du mode pour tout le cycle : deux lectures pourraient
@@ -4517,7 +4577,8 @@ def run_once(now: Optional[datetime] = None,
     if _counter_due(gov_state, "bsky_cycle", _BSKY_CYCLE_EVERY):
         _run_bsky_volet(gov_state, now_dt, cfg, notify_fn, sleep_fn, quiet,
                         counters, anchor_extra, known_handles=known_handles,
-                        bsky_fetch=bsky_fetch, bsky_parse=bsky_parse)
+                        bsky_fetch=bsky_fetch, bsky_parse=bsky_parse,
+                        health=health)
 
     # ----------------------------------------------------------------- #
     # Volet 1quater -- comptes X influents (26/08), UN CYCLE SUR DEUX.
@@ -4531,7 +4592,7 @@ def run_once(now: Optional[datetime] = None,
     if x_cycle_due(x_cycle):
         _run_x_volet(gov_state, now_dt, cfg, notify_fn, sleep_fn, quiet,
                      counters, x_fetch, x_stealth, x_parse, x_pacer,
-                     anchor_extra=anchor_extra)
+                     anchor_extra=anchor_extra, health=health)
 
     # ----------------------------------------------------------------- #
     # Volet 1quinquies -- tendances Reddit (26/08), UN CYCLE SUR TROIS.
@@ -4546,7 +4607,7 @@ def run_once(now: Optional[datetime] = None,
     gov_changed = True          # le compteur de cadence DOIT être persisté
     if reddit_cycle_due(reddit_cycle):
         _run_reddit_volet(gov_state, now_dt, anchor_extra, counters,
-                          reddit_fetch, reddit_parse)
+                          reddit_fetch, reddit_parse, health=health)
 
     # ----------------------------------------------------------------- #
     # Volet 1sexies -- le VERDICT DU JOUR J (27/08), UN CYCLE SUR TROIS.
@@ -4589,18 +4650,20 @@ def run_once(now: Optional[datetime] = None,
     # Try isolé — un service tiers ne fait jamais perdre un cycle de veille.
     # ----------------------------------------------------------------- #
     focus_rows = _focus_map(now_dt)
+    tv_watched = health.watch_client(
+        tv_client if tv_client is not None else _TvHttpClient())
     tv_events_by_user: Dict[str, List[Dict[str, Any]]] = {}
     try:
         tv_events_by_user = _run_tvnews_volet(
             gov_state, portfolios, now_dt, counters, focus_map=focus_rows,
-            client=tv_client, tv_run=tv_run, emit=tv_emit)
+            client=tv_watched, tv_run=tv_run, emit=tv_emit)
         gov_changed = True
     except Exception as exc:      # noqa: BLE001 — jamais fatal
         logger.warning("paper newswatch: volet TradingView en panne (%s)",
                        type(exc).__name__)
         counters["errors"] += 1
 
-    _run_tvcalendar_volet(now_dt, counters, client=tv_client, emit=tv_emit)
+    _run_tvcalendar_volet(now_dt, counters, client=tv_watched, emit=tv_emit)
 
     if gov_changed:
         gov_state["events"] = gov_events[:_MAX_EVENTS]
@@ -4746,6 +4809,9 @@ def run_once(now: Optional[datetime] = None,
             state["events"] = events[:_MAX_EVENTS]
             _purge_old_seen(state, now_dt)
             _save_seen(username, state)
+
+    # Avant la convergence : son digest doit savoir quelles sources sont muettes.
+    health.flush(notify_fn, cfg)
 
     # ----------------------------------------------------------------- #
     # Convergence ÉVÉNEMENTIELLE — après les sauvegardes d'état, jamais

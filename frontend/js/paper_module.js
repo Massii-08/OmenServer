@@ -32,6 +32,7 @@ const PaperModule = {
 
     _tab: 'portfolio',
     _p: null,                  // portefeuille normalisé
+    _sourcesDown: [],         // sources de la veille en panne : [{label,since,error}]
     _news: null,               // veille des positions : [{ts,symbol,title,link,sentiment}]
     _coach: null,              // {biases, summary}
     _notes: null,              // carnet PERSONNEL : [{name,size,modified}]
@@ -1175,6 +1176,8 @@ const PaperModule = {
     // Veille de presse sur les positions détenues. Les alertes partent déjà sur
     // Telegram côté backend : ici c'est l'HISTORIQUE, pas la notification.
     async _loadNews() {
+        const s = await this._get('/api/paper/sources');
+        this._sourcesDown = (s && Array.isArray(s.down)) ? s.down : [];
         const d = await this._get('/api/paper/news');
         if (!d) return;
         this._news = Array.isArray(d) ? d : (Array.isArray(d.events) ? d.events : []);
@@ -1699,11 +1702,30 @@ const PaperModule = {
         return { cls: 'online', color: 'var(--accent)', key: 'paper.news_pos' };
     },
 
+    // Une source en panne se DIT : sans ces lignes, son silence se lirait comme
+    // un calme. Rien à l'écran quand toutes répondent.
+    _sourcesDownNote() {
+        const rows = (Array.isArray(this._sourcesDown) ? this._sourcesDown : [])
+            .filter((s) => s && s.label);
+        if (!rows.length) return '';
+        return '<div class="row-list" style="margin-bottom:10px;">' + rows.map((s) =>
+            '<div class="row" style="display:flex;gap:10px;align-items:center;' +
+                 'flex-wrap:wrap;padding:9px 12px;">' +
+              '<span class="badge danger">' + esc(Lang.t('paper.source_down_badge')) + '</span>' +
+              '<span style="font-size:14px;">' +
+                esc(Lang.t('paper.source_down')
+                    .replace('{source}', () => String(s.label))
+                    .replace('{date}', () => this._date(s.since))) + '</span>' +
+              (s.error ? '<span style="' + this._mono + 'font-size:12px;color:var(--text-dim);">' +
+                esc(s.error) + '</span>' : '') +
+            '</div>').join('') + '</div>';
+    },
+
     _newsCard() {
         const rows = Array.isArray(this._news) ? this._news : [];
         if (!rows.length) {
             return this._card(this._head(Lang.t('paper.news_title')) +
-                this._muted(Lang.t('paper.news_empty')));
+                this._sourcesDownNote() + this._muted(Lang.t('paper.news_empty')));
         }
         const feed = rows.map((e) => {
             const s = this._sentiment(e && e.sentiment);
@@ -1743,6 +1765,7 @@ const PaperModule = {
             '</div>';
         }).join('');
         return this._card(this._head(Lang.t('paper.news_title'), Lang.t('paper.news_hint')) +
+            this._sourcesDownNote() +
             '<div class="row-list" style="max-height:340px;overflow:auto;">' + feed + '</div>');
     },
 

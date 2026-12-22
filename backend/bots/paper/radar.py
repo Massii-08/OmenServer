@@ -64,6 +64,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from backend.bots.paper import sources_health
+
 try:  # verrou inter-processus (POSIX) ; absent sous Windows -> verrou de thread seul
     import fcntl
 except ImportError:  # pragma: no cover - Windows
@@ -643,7 +645,8 @@ def _save_merged(state: Dict[str, Any]) -> None:
 
 def build_prompt(events: Any, filings: Any, open_hyps: Any, scored_hyps: Any,
                  stats: Any, now_iso: str, social: Any = None,
-                 whale_moves: Any = None, history: Any = None) -> str:
+                 whale_moves: Any = None, history: Any = None,
+                 missing: Any = None) -> str:
     """Le prompt du radar (PUR — aucune I/O, aucun appel).
 
     Il porte toute la doctrine : chercher le RICOCHET et pas le premier degré,
@@ -764,6 +767,12 @@ def build_prompt(events: Any, filings: Any, open_hyps: Any, scored_hyps: Any,
     else:
         lines.append("- (aucune)")
     lines.append("")
+
+    # Une source muette par PANNE ne doit pas se lire comme une foule calme.
+    silent = sources_health.sources_line(missing)
+    if silent:
+        lines.append(silent)
+        lines.append("")
 
     lines.append(
         "HISTORIQUE (12 derniers mois, collecté d'archives de presse) — c'est "
@@ -1888,7 +1897,8 @@ def _collect_filings(now: datetime) -> List[Dict[str, Any]]:
 
 
 def _collect_social(fetch: Optional[Callable[[str], Any]] = None,
-                    sleep: Optional[Callable[[float], None]] = None
+                    sleep: Optional[Callable[[float], None]] = None,
+                    health: Optional[sources_health.Observer] = None
                     ) -> Tuple[List[Dict[str, Any]], int]:
     """Les tendances sociales (spec §13) — ``(items, erreurs)``.
 
@@ -1906,7 +1916,11 @@ def _collect_social(fetch: Optional[Callable[[str], Any]] = None,
 
     Tout texte passe par ``clean_social_text`` (URL, grappes de hashtags et
     marqueurs de continuation retirés) avant d'entrer dans le prompt.
+
+    ``health`` : chaque réponse y est notée (contenu analysable ou non), et une
+    source en panne n'est réessayée que toutes les six heures.
     """
+    health = health or sources_health.Observer(_now())
     try:
         social = _social_module()
     except Exception:      # noqa: BLE001 — moteur absent
@@ -1918,22 +1932,26 @@ def _collect_social(fetch: Optional[Callable[[str], Any]] = None,
         import time as _time
         sleep = _time.sleep
 
-    jobs: List[Tuple[str, str, Callable[[Any], Any]]] = []
+    jobs: List[Tuple[str, str, str, Callable[[Any], Any]]] = []
     reddit_target = social.reddit_url(SOCIAL_SUBS, SOCIAL_REDDIT_LIMIT)
     if reddit_target:
-        jobs.append(("Reddit", reddit_target, lambda raw: social.parse_reddit(raw)))
+        jobs.append((sources_health.RADAR_REDDIT, "Reddit", reddit_target,
+                     lambda raw: social.parse_reddit(raw)))
     for query in SOCIAL_BLUESKY_QUERIES:
         label = "Bluesky « %s »" % query
-        jobs.append((label,
+        jobs.append((sources_health.RADAR_BSKY, label,
                      social.bluesky_search_url(query, SOCIAL_BLUESKY_LIMIT),
                      lambda raw, s=label: social.parse_bluesky(raw, s)))
     for handle in SOCIAL_X_HANDLES:
-        jobs.append(("X @%s" % handle, social.x_url(handle),
+        jobs.append((sources_health.RADAR_X, "X @%s" % handle,
+                     social.x_url(handle),
                      lambda raw, h=handle: social.parse_x(raw, h)))
+
+    jobs = [job for job in jobs if not health.paused(job[0])]
 
     by_source: List[List[Dict[str, Any]]] = []
     errors = 0
-    for index, (label, url, parser) in enumerate(jobs):
+    for index, (key, label, url, parser) in enumerate(jobs):
         if index and SOCIAL_PACING_S:
             try:
                 sleep(SOCIAL_PACING_S)
@@ -1942,9 +1960,13 @@ def _collect_social(fetch: Optional[Callable[[str], Any]] = None,
         try:
             raw = social._fetch_once(fetch, url, sleep)
             parsed = parser(raw) or []
-        except Exception:  # noqa: BLE001 — inclut XSerializationChanged
+        except Exception as exc:  # noqa: BLE001 — inclut XSerializationChanged
             errors += 1
+            health.note(key, False, sources_health.cause_of(exc))
             continue
+        health.note(key, bool(parsed) or (key == sources_health.RADAR_BSKY and
+                                          sources_health.bluesky_is_valid(raw)),
+                    "page sans post")
         mine = []
         for post in parsed:
             if not isinstance(post, dict):
@@ -2078,7 +2100,8 @@ def _score_and_generate(now_dt: datetime,
                         llm: Callable[[str], str],
                         fetch_candles: Callable[..., Any],
                         social_fetch: Optional[Callable[[str], Any]],
-                        sleep: Optional[Callable[[float], None]]) -> Dict[str, Any]:
+                        sleep: Optional[Callable[[float], None]],
+                        health: sources_health.Observer) -> Dict[str, Any]:
     """Le tour de radar proprement dit — scoring puis génération, EN SILENCE.
 
     Extrait de ``run_once`` pour une raison précise : la boucle sort tôt dans
@@ -2158,7 +2181,8 @@ def _score_and_generate(now_dt: datetime,
     events = _collect_events(users, now_dt)
     filings = _collect_filings(now_dt)
     whale_moves = _collect_whale_moves()
-    social_items, social_errors = _collect_social(social_fetch, sleep)
+    social_items, social_errors = _collect_social(social_fetch, sleep,
+                                                  health=health)
     counters["errors"] += social_errors
 
     if not events and not filings and not social_items:
@@ -2169,7 +2193,10 @@ def _score_and_generate(now_dt: datetime,
     scored_hyps = [h for h in hypotheses if h.get("status") == "scored"]
     prompt = build_prompt(events, filings, open_hyps, scored_hyps, stats,
                           now_iso, social_items, whale_moves,
-                          _collect_history())
+                          _collect_history(),
+                          missing=[sources_health.label_of(k) for k in health.failed()
+                                   if not health.is_down(k)]
+                          + sources_health.down_notes())
     try:
         raw = llm(prompt)
     except Exception:  # noqa: BLE001 — LLM muet = run dégradé, jamais perdu
@@ -2294,10 +2321,12 @@ def _run(now_dt: datetime,
          social_fetch: Optional[Callable[[str], Any]],
          sleep: Optional[Callable[[float], None]]) -> Dict[str, Any]:
     """Le passage lui-même (:func:`run_once`, verrou de passage tenu)."""
+    health = sources_health.Observer(now_dt)
     counters = _score_and_generate(now_dt,
                                    llm or _default_llm,
                                    fetch_candles or _default_fetch_candles,
-                                   social_fetch, sleep)
+                                   social_fetch, sleep, health)
+    health.flush(notifier, tg_cfg)
 
     outcome = _fire_convergence(now_dt, llm, notifier, tg_cfg)
     counters["errors"] += outcome["errors"]
