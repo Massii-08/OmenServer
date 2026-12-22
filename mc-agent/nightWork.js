@@ -27,6 +27,28 @@ const NIGHT_WORK_FLEE_DIST = 8;
 // surface (bois, chasse, pioche par expédition, livraison) + le lit (il faut un mouton et sa base).
 const NIGHT_DEFER_SKILLS = new Set([...NIGHT_SURFACE_SKILLS, 'ensureBed']);
 
+// PLUSIEURS DESCENTES PAR NUIT (22/12, 10 parties : ≈ 205 min-bot à attendre l'aube). L'essai unique était brûlé
+// en une seconde (deux boucles sur le même pathfinder), ou consommé par une descente RÉUSSIE dont le bot remontait.
+const NIGHT_TRY_MAX = 4;
+const NIGHT_TRY_GAP_MS = 40000;
+const NIGHT_DESCENT_TURNS = 3;            // caps essayés dans une même descente
+const NIGHT_RETRY_RE = /^(no_progress|dig_failed|water_ahead|drop_ahead|lava_ahead)$/;
+
+/** PUR — note un essai de descente cette nuit. state = { night, n, at } | null. */
+function nightTryNote(state, night, now) {
+  const same = !!state && state.night === night;
+  return { night, n: (same ? state.n : 0) + 1, at: now };
+}
+
+/** PUR — plus d'essai possible pour l'instant (nuit épuisée, ou dernier essai trop récent) ? */
+function nightTried(state, night, now) {
+  if (night == null || !state || state.night !== night) return false;
+  return state.n >= NIGHT_TRY_MAX || now - state.at < NIGHT_TRY_GAP_MS;
+}
+
+/** PUR — cet échec de descente mérite-t-il un autre cap tout de suite ? */
+function nightRetryable(reason) { return NIGHT_RETRY_RE.test(String(reason || '')); }
+
 /** PUR — altitude visée par la descente de nuit, depuis la surface relevée. */
 function nightWorkTargetY(surfaceY) {
   const s = Math.floor(Number(surfaceY));
@@ -45,7 +67,7 @@ function nightWorkPlan(sig = {}) {
   if (s.isMapper) return { action: 'shelter', why: 'mapper' };            // il ne mine pas
   if (s.isLumberjack) return { action: 'shelter', why: 'lumberjack' };    // tout son travail est en surface
   if (!s.hasPick) return { action: 'shelter', why: 'no_pick' };           // tout début : trou + attente
-  // Une descente ratée par nuit ET PAR POINT DE DÉPART (26/10) : l'échec de surface (no_progress, water_ahead,
+  // Essais comptés (nightTried) par nuit ET PAR POINT DE DÉPART (26/10) : l'échec de surface (no_progress, water_ahead,
   // dig_failed) est positionnel — le fond du puits, 3 blocs plus bas, est un départ neuf (`triedFromShelter`).
   if (s.fromShelter ? s.triedFromShelter : s.triedThisNight) return { action: 'shelter', why: 'tried' };
   if (s.inWater) return { action: 'shelter', why: 'water' };
@@ -217,6 +239,7 @@ function nightSealCells(feet, isOpen) {
 
 module.exports = {
   NIGHT_COVERED_Y, NIGHT_POCKET_CLIMB, NIGHT_WORK_DEPTH, NIGHT_WORK_SLACK, NIGHT_WORK_TTL_MS, NIGHT_WORK_FLEE_DIST, NIGHT_DEFER_SKILLS,
-  nightWorkTargetY, nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells,
+  NIGHT_TRY_MAX, NIGHT_TRY_GAP_MS, NIGHT_DESCENT_TURNS, nightTryNote, nightTried, nightRetryable,
+  nightWorkTargetY, nightWorkPlan,nightUnderground, nightDeferGoal, nightSealCells,
   shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET,
 };

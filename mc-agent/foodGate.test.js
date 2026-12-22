@@ -149,3 +149,17 @@ test('descentFoodGate : les refus persistés couvrent la fenêtre longue', () =>
     assert.strictEqual(G2.descentFoodGate(Object.assign({}, base, { points: 0, hunger: 8, herdNear: true })).reason, 'herd_known', 'inconnu = avant');
   });
 }
+
+// ─── REFUS EN RAFALE (22/12) ──────────────────────────────────────────────────────────────────────
+// ref5 B3 36,38 / comb3 B2 16,51 / perte1 B1 41,00 : 4 `herd_known` dans la même seconde (chasse finie en 1 ms,
+// `no_prey:no_passive`), planner calé, 90 s perdues, puis la même porte.
+test('herd_known 2 fois en moins de 60 s sans proie en vue → on descend ; affamé → toujours refusé', () => {
+  const T1 = 1_800_000_000_000;
+  const gate = (o) => G.descentFoodGate(Object.assign({ points: 0, y: 70, now: T1, herdNear: true, noPrey: true, hunger: 15, refusals: [T1 - 400] }, o));
+  assert.strictEqual(gate({ refusals: [] }).reason, 'herd_known', '1er refus : la chasse a sa chance');
+  assert.strictEqual(gate({}).allow, true);
+  assert.strictEqual(gate({}).reason, 'herd_idle');
+  assert.strictEqual(gate({ refusals: [T1 - 90000] }).reason, 'herd_known', 'refus ancien : on rechasse');
+  assert.strictEqual(gate({ noPrey: false }).reason, 'herd_known', 'gibier vu : on insiste');
+  assert.strictEqual(gate({ hunger: 5 }).reason, 'starving');
+});

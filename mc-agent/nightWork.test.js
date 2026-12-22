@@ -169,3 +169,25 @@ test('nightDeferGoal : caveIron différé la nuit sous terre quand la grappe est
   assert.strictEqual(N.nightDeferGoal(Object.assign({}, base, { targetY: 100, lockdown: false })), false);
   assert.strictEqual(N.nightDeferGoal(Object.assign({}, base, { targetY: 100, y: null })), false);
 });
+
+// ─── PLUSIEURS DESCENTES PAR NUIT (22/12) ─────────────────────────────────────────────────────────
+test('nightTryNote / nightTried : 4 descentes par nuit, espacées de 40 s, remises à zéro la nuit suivante', () => {
+  let st = null;
+  assert.strictEqual(N.nightTried(st, 7, 1000), false);
+  for (let i = 0; i < N.NIGHT_TRY_MAX; i++) {
+    const t = 1000 + i * N.NIGHT_TRY_GAP_MS;
+    assert.strictEqual(N.nightTried(st, 7, t), false, 'essai ' + (i + 1));
+    st = N.nightTryNote(st, 7, t);
+    assert.strictEqual(N.nightTried(st, 7, t + 1000), true, 'trop tôt');
+  }
+  assert.strictEqual(st.n, 4);
+  assert.strictEqual(N.nightTried(st, 7, 1000 + 60 * 60000), true, 'épuisé pour cette nuit');
+  assert.strictEqual(N.nightTried(st, 8, 1000 + 60 * 60000), false, 'nuit suivante');
+  assert.strictEqual(N.nightTryNote(st, 8, 5).n, 1);
+  assert.strictEqual(N.nightTried(st, null, 5000), false, 'nuit inconnue : jamais « tenté », comme avant');
+});
+
+test('nightRetryable : terrain ou bras interrompu → autre cap ; sans pioche, près de la base → non', () => {
+  for (const r of ['no_progress', 'dig_failed', 'water_ahead', 'drop_ahead', 'lava_ahead']) assert.strictEqual(N.nightRetryable(r), true, r);
+  for (const r of ['no_pickaxe', 'near_base', 'max_depth', undefined]) assert.strictEqual(N.nightRetryable(r), false, String(r));
+});

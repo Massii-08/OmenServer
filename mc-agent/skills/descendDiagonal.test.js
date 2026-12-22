@@ -325,3 +325,60 @@ test('jeton annulé pendant un dig → le bot n\'AVANCE plus (le pathfinder est 
     assert.strictEqual(calls.goto.length, gotos, 'dig n°' + at);
   }
 });
+
+// ─── L'ESCALIER TOURNE (22/12) ──────────────────────────────────────────────────────────────────
+// 17 `water_ahead` sur les parties mesurées ; ref1 B1 : 5 de suite en 7 min, chacun suivi d'une marche de 30-50 blocs.
+const EAST = -Math.PI / 2;
+test('maxTurns : eau devant (est) → l escalier tourne et atteint la cible', async () => {
+  const { bot, calls } = makeBot({ startY: 10, world: { '2,9,0': 'water' }, yaw: EAST });
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(r.turns, 1);
+  assert.ok(!calls.dig.some((p) => p.x > 0 && p.z === 0), 'jamais creusé vers l eau');
+});
+
+test('maxTurns absent : comportement d avant, water_ahead', async () => {
+  const { bot } = makeBot({ startY: 10, world: { '2,9,0': 'water' }, yaw: EAST });
+  assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 30 })).reason, 'water_ahead');
+});
+
+test('maxTurns : eau de tous les côtés → water_ahead, rien de creusé', async () => {
+  const world = { '1,9,0': 'water', '-1,9,0': 'water', '0,9,1': 'water', '0,9,-1': 'water' };
+  const { bot, calls } = makeBot({ startY: 10, world, yaw: EAST });
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 });
+  assert.strictEqual(r.reason, 'water_ahead');
+  assert.strictEqual(calls.dig.length, 0);
+});
+
+test('maxTurns : un côté dont la case à ouvrir TOUCHE de l eau n est pas choisi', async () => {
+  const { bot, calls } = makeBot({ startY: 10, world: { '2,9,0': 'water', '1,9,1': 'water' }, yaw: EAST });
+  const r = await descendDiagonal(bot, { targetY: 8, maxDepth: 30, maxTurns: 6 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(!calls.dig.some((p) => p.x === 0 && p.z === 1), 'la case voisine de l eau reste fermée');
+});
+
+test('maxTurns : vide profond devant, sans remblai → il tourne au lieu de drop_ahead', async () => {
+  const world = {};
+  for (let y = -30; y <= 8; y++) world['1,' + y + ',0'] = 'air';
+  const { bot } = makeBot({ startY: 10, world, yaw: EAST });
+  bot.inventory.items = () => [{ name: 'stone_pickaxe', count: 1 }];
+  bot.health = 20;
+  assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 30 })).reason, 'drop_ahead');
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+});
+
+test('maxTurns : lave devant → jamais de virage, on s arrête', async () => {
+  const { bot } = makeBot({ startY: 10, world: { '1,10,0': 'lava' }, yaw: EAST });
+  assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 })).reason, 'lava_ahead');
+});
+
+test('goto rejeté aussitôt (un autre a changé le but) : on souffle au lieu de brûler les paliers', async () => {
+  const { bot } = makeBot({ startY: 10 });
+  const real = bot.pathfinder.goto; let n = 0;
+  const t0 = Date.now();
+  bot.pathfinder.goto = async (g) => { if (++n <= 3) throw new Error('The goal was changed before it could be completed!'); return real(g); };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, digRetryMs: 30 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(Date.now() - t0 >= 80, 'trois pauses de 30 ms');
+});

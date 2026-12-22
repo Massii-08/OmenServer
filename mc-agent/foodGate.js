@@ -25,7 +25,8 @@ const GATE_MAX_REFUSALS = 2;
 const HERD_GATE_MAX_REFUSALS = 6;    // porte « troupeau connu » : au plus 6 refus / 10 min
 const LONG_WINDOW_MS = 30 * 60 * 1000;   // fenêtre longue des refus (24/10)
 const LONG_MAX_REFUSALS = 8;            // au-delà : on descend quand même
-const MEAL_MIN_POINTS = 2;              // « un repas » : 1 viande crue / 1 chair de zombie
+const HERD_IDLE_MS = 60 * 1000;         // refus `herd_known` répété si tôt, sans proie en vue : la chasse n'a rien pu faire
+const MEAL_MIN_POINTS = 2;            // « un repas » : 1 viande crue / 1 chair de zombie
 const SURFACE_Y = 45;                  // même plancher que caution.FOOD_SURFACE_Y
 const STARVING_HUNGER = 6;              // faim ≤ 6 et poche vide : sortie longue avant toute descente
 const STARVING_LONG_TRIP_MS = 15 * 60000;   // une longue tentée depuis < 15 min : on reprend les règles habituelles
@@ -52,7 +53,7 @@ function _times(arr, now, windowMs) {
  *       hunger: number (bot.food), longTripAt: ms (dernière sortie longue tentée, mémo de base),
  *       herdNear: bool (un troupeau connu à ≤ 200 blocs),
  *       herdTried: bool (ce troupeau est déjà marqué raté) }
- * → { allow, reason: 'stocked'|'underground'|'herd_known'|'herd_gate_spent'|'no_prey'|'gate'|'gate_spent', refusals: number[] (à persister), need }
+ * → { allow, reason: 'stocked'|'underground'|'herd_known'|'herd_idle'|'herd_gate_spent'|'no_prey'|'gate'|'gate_spent', refusals: number[] (à persister), need }
  * Sous la surface on ne bloque jamais (il n'y a plus rien à chasser : c'est la porte 2 qui s'en occupe).
  */
 // SURFACE STÉRILE (25/10, monde de 8 h) : 10 refus en 10 min (`herd_known` / `starving`) alors qu'il ne
@@ -107,6 +108,10 @@ function descentFoodGate(s = {}) {
   // descend avec ce qu'on a (sinon un bot devant une bête injoignable restait jusqu'à 1 h en surface).
   if (points <= 0 && s.herdNear === true) {
     if (s.herdTried === true || refusals.length >= HERD_GATE_MAX_REFUSALS) return { allow: true, reason: 'herd_gate_spent', refusals, need };
+    // RAFALE (22/12) : 4 refus dans la même seconde (chasse finie en 1 ms : nuit, ou expédition déjà en cours),
+    // planner calé 90 s, puis la même porte. Un 2e refus rapproché ne rapporte rien : on descend (faim > 6,
+    // sauf sortie longue déjà tentée — la porte 2 remonte à faim ≤ 8).
+    if (s.noPrey === true && refusals.some((t) => now - t < HERD_IDLE_MS)) return { allow: true, reason: 'herd_idle', refusals, need };
     return { allow: false, reason: 'herd_known', refusals: longRefusals.concat([now]), need };
   }
   if (s.noPrey === true) return { allow: true, reason: 'no_prey', refusals, need };
