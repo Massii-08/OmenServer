@@ -14,7 +14,7 @@
 #   nohup ./watchdog.sh &    ← Survit à la fermeture du terminal
 # ============================================================
 
-PROJECT_DIR="/Users/massimiliano/Projet serveur"
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLOUDFLARED_BIN="$PROJECT_DIR/cloudflared"
 LOG_FILE="$PROJECT_DIR/watchdog.log"
 CHECK_INTERVAL=30  # secondes entre chaque vérification
