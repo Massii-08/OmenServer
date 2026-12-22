@@ -88,7 +88,7 @@ Projet serveur/
 ### Backend
 | Technologie | Usage |
 |-------------|-------|
-| **FastAPI** 0.115 | Framework API REST |
+| **FastAPI** 0.165 | Framework API REST |
 | **SQLAlchemy** 2.0 | ORM — SQLite en local |
 | **bcrypt** | Hachage de mots de passe (direct, sans passlib) |
 | **PyJWT** | JWT pour l'authentification (python-jose retiré : CVE sans correctif) |
@@ -118,7 +118,7 @@ Projet serveur/
 | **Docker** | Conteneurs pour les serveurs de jeux |
 | **Cloudflared** | Tunnel Cloudflare → `omenserver.org` (service systemd) |
 | **Service** | `omenserver.service` (systemd, démarre au boot via `start-omen.sh`) |
-| **Auto-deploy** | Cron toutes les minutes → `auto-deploy.sh` (git pull + restart) |
+| **Auto-deploy** | Cron toutes les minutes → `~/auto-deploy.sh` : attend la CI verte de `main` (≈2-5 min), installe `requirements-prod.txt` s'il change, redémarre, contrôle `/api/health`, revient en arrière seul en cas d'échec. Voir `docs/deploiement.md` |
 | **Agents** | `omen_agent.py` sur chaque PC du réseau |
 
 ---
@@ -329,7 +329,7 @@ sudo systemctl status cloudflared
 
 > Ici seulement les pièges transverses. Les pièges propres à un module vivent dans `docs/context/*.md` (voir l'index « 📚 Contexte par module » plus haut) et gardent leur numéro historique.
 
-1. **Python 3.9** sur la machine de dev — attention aux syntaxes 3.10+ (`match`, `|` pour unions)
+1. **Python** : 3.14 en prod, en CI et dans le `venv/` du Mac (refait le 22/12/2026, ancien dans `venv-3.9-ancien/`). Le `python3` système du Mac reste en 3.9 : toujours passer par `venv/bin/python`
 
 2. **SQLite** ne supporte pas `ALTER TABLE ... IF NOT EXISTS` — les migrations utilisent try/except
 
