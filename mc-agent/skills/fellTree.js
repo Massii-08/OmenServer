@@ -84,6 +84,14 @@ function pickTrunk(trunks, ctx) {
   return best;
 }
 
+/** PUR — côte à côte (départ), chacun SON arbre : le 1er par nom prend le meilleur, le 2e le suivant… (integ1 : 3 bots sur le même tronc). */
+function pickSpread(trunks, ctx, self) {
+  const before = (ctx.mates || []).filter((m) => m && m.name < self && Math.hypot(m.x - ctx.pos.x, m.z - ctx.pos.z) <= 10).length;
+  let pool = trunks, t = pickTrunk(pool, ctx);
+  for (let k = 0; k < before && t; k++) { const o = t; pool = pool.filter((q) => q !== o); t = pickTrunk(pool, ctx) || o; }
+  return t;
+}
+
 function _logCount(bot) {
   try { return bot.inventory.items().reduce((s, i) => s + (i && /_log$/.test(i.name) ? i.count : 0), 0); } catch (e) { return 0; }
 }
@@ -121,11 +129,12 @@ async function fellNearestTree(bot, opts = {}, token = null) {
   const mates = [];
   try {
     for (const [name, pl] of Object.entries(bot.players || {})) {
-      if (name !== bot.username && pl && pl.entity && pl.entity.position) mates.push({ x: pl.entity.position.x, z: pl.entity.position.z });
+      if (name !== bot.username && pl && pl.entity && pl.entity.position) mates.push({ name, x: pl.entity.position.x, z: pl.entity.position.z });
     }
   } catch (e) { swallow('fell:mates', e); }
   const trunks = trunksOf(logs, (x, y, z) => { const b = at3(x, y, z); return b ? { name: b.name, solid: b.boundingBox === 'block' } : null; });
-  const tree = pickTrunk(trunks, { pos: { x: p0.x, y: p0.y, z: p0.z }, want, mates, skip: (t) => !!(isDead && isDead(t)) });
+  const left0 = trunks.filter((t) => !(isDead && isDead(t)));
+  const tree = pickSpread(left0, { pos: { x: p0.x, y: p0.y, z: p0.z }, want, mates }, bot.username);
   if (!tree) return { ok: false, reason: 'no_tree' };
 
   const t0 = Date.now();
@@ -185,4 +194,4 @@ async function fellNearestTree(bot, opts = {}, token = null) {
   return Object.assign(res, { ok: true });
 }
 
-module.exports = { trunksOf, trunkCost, pickTrunk, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
+module.exports = { trunksOf, trunkCost, pickTrunk, pickSpread, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };

@@ -113,3 +113,14 @@ test('gather sans fell : chemin historique inchangé', async () => {
   assert.strictEqual(calls.dig.length, 0);
   assert.ok(calls.collect >= 1);
 });
+
+test('départ : trois bots côte à côte prennent trois troncs différents ; seul ou trop peu d arbres → le meilleur restant', () => {
+  const { pickSpread } = require('./fellTree');
+  const trunks = [10, 14, 20].map((x) => ({ x, y: 64, z: 0, n: 5, name: 'oak_log' }));
+  const at = (n) => ({ name: n, x: 0, z: 0 });
+  const pick = (self, others, tr = trunks) => pickSpread(tr, { pos: { x: 0, y: 64, z: 0 }, want: 5, mates: others.map(at) }, self).x;
+  assert.deepStrictEqual([pick('B1', ['B2', 'B3']), pick('B2', ['B1', 'B3']), pick('B3', ['B1', 'B2'])], [10, 14, 20]);
+  assert.strictEqual(pick('B3', []), 10);
+  assert.strictEqual(pick('B3', ['B1', 'B2'], trunks.slice(0, 1)), 10);
+  assert.strictEqual(pickSpread([], { pos: { x: 0, y: 64, z: 0 }, mates: [] }, 'B1'), null);
+});
