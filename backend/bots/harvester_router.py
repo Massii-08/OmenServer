@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -195,18 +196,18 @@ def _is_running(run_dir, is_alive=None) -> bool:
     if is_alive is not None:
         pid = detached_run.read_pid(run_dir)
         return bool(pid and is_alive(pid))
-    return detached_run.live_pid(run_dir) is not None
+    return detached_run.is_active(run_dir)
 
 
 def _status_from_disk(run_dir, is_alive=None) -> str:
-    """Statut reconstruit depuis le disque. stop.flag prime (arrêt collant) ;
-    pid vivant -> running ; pid mort -> interrupted s'il reste du todo (tué par
+    """Statut reconstruit depuis le disque. Process vivant -> running, même arrêt
+    demandé (il n'est « stopped » qu'une fois mort) ; stop.flag -> stopped ; pid mort -> interrupted s'il reste du todo (tué par
     un restart ; repris au prochain boot s'il est récent, cf. RESUME_MAX_AGE_S),
     sinon completed (a fini de lui-même)."""
-    if (Path(run_dir) / "stop.flag").is_file():
-        return "stopped"
     if _is_running(run_dir, is_alive):
         return "running"
+    if (Path(run_dir) / "stop.flag").is_file():
+        return "stopped"
     return "interrupted" if _has_pending(run_dir) else "completed"
 
 
@@ -398,7 +399,6 @@ RUN_RETENTION_DAYS = 14  # purge des runs inactifs depuis > N jours (anti-accumu
 def purge_old_runs(now=None, max_age_days=RUN_RETENTION_DAYS, is_alive=None):
     """Supprime les run dirs inactifs depuis plus de ``max_age_days`` (ancre =
     mtime du store.json). Ne touche JAMAIS un run vivant. Appelé au démarrage."""
-    import shutil
     import time as _time
     if now is None:
         now = _time.time()
@@ -527,7 +527,12 @@ def run_harvester(data: RunRequest, current_user: User = Depends(get_current_use
         "user": getattr(current_user, "username", "?"),
     }
     _harvester_jobs[job_id] = job
-    _launch_subprocess(str(run_dir), job)
+    try:
+        _launch_subprocess(str(run_dir), job)
+    except Exception as e:  # noqa: BLE001 — rien ne tourne : ne rien laisser à reprendre
+        _harvester_jobs.pop(job_id, None)
+        shutil.rmtree(str(run_dir), ignore_errors=True)
+        raise HTTPException(status_code=500, detail="Lancement impossible : %s" % e)
 
     return {"job_id": job_id, "feed_key": feed_key}
 

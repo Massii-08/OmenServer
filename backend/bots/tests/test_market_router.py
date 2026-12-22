@@ -46,7 +46,8 @@ def make_client(tmp_path, monkeypatch, role="admin"):
     # signalerait le process de test (vrais process : test_detached_restart.py).
     monkeypatch.setattr(mr.detached_run, "live_pid", lambda d: (
         os.getpid() if mr.detached_run.read_pid(d) == os.getpid() else None))
-    monkeypatch.setattr(mr.detached_run, "stop", lambda d: True)
+    monkeypatch.setattr(mr.detached_run, "stop", lambda d: (
+        (Path(d) / "pid").unlink(), True)[1])
 
     app = FastAPI()
     app.include_router(mr.router)

@@ -12,6 +12,7 @@ import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import FastAPI
@@ -827,13 +828,17 @@ def test_a_market_sell_order_also_attaches_mae_mfe(tmp_path, monkeypatch):
 
 def test_tick_limit_sell_close_also_attaches_mae_mfe(tmp_path, monkeypatch):
     c, market = make_client(tmp_path, monkeypatch)
+    # Même fuseau pour les ordres et la bougie, quelle que soit la machine.
+    opening = datetime.fromisoformat(FIXED_NOW).replace(tzinfo=ZoneInfo("Europe/Rome"))
+    monkeypatch.setattr(pr, "_now_iso", lambda: opening.isoformat())
     buy(c, qty=10, thesis="Une thèse suffisamment longue pour passer le seuil du coach")
     buy(c, side="sell", kind="limit", limit_price=110.0, qty=10)
     market.candles["NESN.SW"] = [
-        {"ts": _ts(11), "open": 108.0, "high": 115.0, "low": 99.0, "close": 111.0}]
+        {"ts": opening.replace(hour=11).timestamp(), "open": 108.0,
+         "high": 115.0, "low": 99.0, "close": 111.0}]
     # LOT 18 — la clôture a lieu APRÈS la bougie de 11:00 qui la déclenche
     # (horloge figée à 10:00 sinon : détention de durée nulle).
-    monkeypatch.setattr(pr, "_now_iso", lambda: "2026-08-24T12:00:00")
+    monkeypatch.setattr(pr, "_now_iso", lambda: opening.replace(hour=12).isoformat())
 
     result = c.post("/api/paper/tick").json()
     trade = result["fills"][0]["trade"]

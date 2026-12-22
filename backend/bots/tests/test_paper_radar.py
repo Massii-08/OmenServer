@@ -1547,14 +1547,14 @@ def _evicted(**over):
 
 def test_move_pct_s_arrete_a_l_echeance():
     """Une hypothèse notée en RETARD ne doit pas s'offrir une fenêtre plus
-    longue que son horizon : la mesure s'arrête à la dernière clôture ≤
-    échéance, quel que soit le moment du calcul."""
+    longue que son horizon : la mesure s'arrête à la dernière séance CLÔTURÉE
+    avant l'échéance, quel que soit le moment du calcul."""
     created = NOW - timedelta(days=10)
-    # 100 à la naissance, 104 à J+5 (échéance), 130 ensuite
+    # 100 à la naissance, 103.5 à J+4 ; la séance de J+5 s'ouvre à l'échéance
     candles = _candles(created, [100.0, 101.0, 102.0, 103.0, 103.5, 104.0,
                                  120.0, 130.0])
     expiry = created + timedelta(days=5)
-    assert radar._move_pct(candles, created, until=expiry) == pytest.approx(4.0)
+    assert radar._move_pct(candles, created, until=expiry) == pytest.approx(3.5)
     # sans borne : l'ancien comportement (jusqu'à la dernière clôture)
     assert radar._move_pct(candles, created) == pytest.approx(30.0)
 
@@ -1562,7 +1562,7 @@ def test_move_pct_s_arrete_a_l_echeance():
 def test_score_hypothesis_mesure_a_l_echeance_meme_notee_en_retard():
     created = NOW - timedelta(days=10)
     hyp = _hyp(created_at=created.isoformat(), horizon_days=5)
-    candles = _candles(created, [100.0, 101.0, 101.0, 101.0, 101.0, 102.0,
+    candles = _candles(created, [100.0, 101.0, 101.0, 101.0, 102.0, 119.0,
                                  120.0, 130.0])
     out = radar.score_hypothesis(hyp, {"NESN.SW": candles}, NOW)
     assert out["move_pct"] == pytest.approx(2.0)
@@ -1606,8 +1606,8 @@ def test_une_evincee_est_jugee_a_sa_VRAIE_echeance(sources, alice):
     radar.save_state({"hypotheses": [_evicted(outcome=None, evicted_at=(
         NOW - timedelta(days=8)).isoformat())],
         "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
-    # +5 % à l'échéance (J+5), puis retombe : le verdict est « hit »
-    candles = _candles(created, [100.0, 101.0, 102.0, 103.0, 104.0, 105.0,
+    # +5 % à l'échéance (clôture de J+4), puis retombe : le verdict est « hit »
+    candles = _candles(created, [100.0, 101.0, 102.0, 103.0, 105.0, 100.0,
                                  99.0, 98.0])
     out = radar.run_once(now=NOW, llm=_llm('{"hypotheses": []}'), tg_cfg={},
                          fetch_candles=lambda *a: candles)
@@ -1640,7 +1640,7 @@ def test_rattrapage_des_anciennes_evictions_echues():
     created = NOW - timedelta(days=10)
     state = {"hypotheses": [_evicted(direction="down")],
              "stats": {"hits": 0, "misses": 1, "unclear": 22, "unmeasurable": 0}}
-    candles = _candles(created, [100.0, 99.0, 98.0, 97.0, 96.0, 95.0, 110.0])
+    candles = _candles(created, [100.0, 99.0, 98.0, 97.0, 95.0, 109.0, 110.0])
     counters = radar.judge_evicted(state, lambda *a: candles, NOW)
     hyp = state["hypotheses"][0]
     assert hyp["outcome"] == "hit"                          # baisse de 5 %

@@ -1,9 +1,14 @@
 """Un travail lancé survit au redémarrage du service — VRAIS process.
 
-Chaque « service » est un interpréteur Python distinct : le premier lance un faux
-travail puis meurt net (``os._exit``), le second doit le retrouver, le suivre
-jusqu'au bout ou l'arrêter. C'est ce qui se passe à chaque déploiement
-(KillMode=process : le service meurt, le travail reste).
+Chaque « service » est un process distinct : le premier lance un faux travail puis
+meurt net (``os._exit``), le second doit le retrouver, le suivre jusqu'au bout ou
+l'arrêter. C'est ce qui se passe à chaque déploiement (KillMode=process : le
+service meurt, le travail reste).
+
+Aucune durée supposée : le faux travail s'arrête à mi-chemin et attend le feu vert
+du service (fichier ``go``), si lente que soit la machine. Les services sont des
+forks d'un process qui a déjà importé les routeurs, sans y avoir touché : même
+état vierge qu'un interpréteur neuf, sans repayer l'import à chaque fois.
 """
 import json
 import os
@@ -19,8 +24,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 BOTS = ("market", "harvester", "scanner", "yield")
 
-# Le faux travail : 20 lignes en ~2 s, puis son résultat. Il reçoit les mêmes
-# arguments que le vrai moteur.
+# Le faux travail : 5 lignes, le feu vert, 15 lignes, puis son résultat. Il reçoit
+# les mêmes arguments que le vrai moteur.
 JOB = '''
 import json, os, sys, time
 a = sys.argv
@@ -30,7 +35,11 @@ if os.environ.get("FAUX_ECHEC"):
     sys.exit(3)
 for i in range(1, 21):
     print("[%d/20] [Foglio:%d] ligne %d" % (i, i, i))
-    time.sleep(0.1)
+    end = time.time() + 120             # jamais d'orphelin éternel
+    while i == 5 and not os.path.exists("go"):
+        if time.time() > end:
+            sys.exit(4)
+        time.sleep(0.02)
 if arg("--out"):
     open(os.path.join(arg("--out"), "snapshot.json"), "w").write("{}")
 elif arg("--output"):
@@ -50,12 +59,13 @@ print("FINI")
 '''
 
 SERVICE = '''
-import asyncio, inspect, json, os, sys, time
+import asyncio, inspect, json, os, sys, threading, time
 from pathlib import Path
 from types import SimpleNamespace
-bot, action, base, job_id = sys.argv[1], sys.argv[2], Path(sys.argv[3]), sys.argv[4]
+base = Path(base)
 user = SimpleNamespace(username="test", is_admin=True, role="admin")
 fake = base / "bot"
+go = fake / "go"
 
 def call(fn, *args):
     out = fn(*args, current_user=user)
@@ -90,7 +100,7 @@ else:
         return jid
     status, active, stop = r.get_yield_status, r.get_active_yield_job, r.stop_yield_bot
 
-def until(test, timeout=20):
+def until(test, timeout=60):
     end = time.time() + timeout
     while time.time() < end:
         s = call(status, job_id)
@@ -104,9 +114,19 @@ if action == "start":
     job_id = start()
     s = until(lambda s: len(s["logs"]) >= 3)
     out = {"job_id": job_id, "status": s["status"], "n": len(s["logs"])}
+elif action == "start-crash":
+    from backend.bots import detached_run
+    real = detached_run.subprocess.Popen
+    def crash(cmd, **kw):
+        proc = real(cmd, **kw)
+        print("RESULT " + json.dumps({"pid": proc.pid}), flush=True)
+        os._exit(0)                    # tué avant d'avoir noté le pid
+    detached_run.subprocess.Popen = crash
+    start()
 elif action == "finish":
     out["active"] = call(active)
     out["first"] = call(status, job_id)
+    go.touch()
     out["last"] = until(lambda s: s["status"] != "running")
 elif action == "stop":
     out["stop"] = call(stop, job_id)
@@ -115,26 +135,76 @@ elif action == "start-stop":
     job_id = start()
     until(lambda s: len(s["logs"]) >= 3)
     call(stop, job_id)
-    time.sleep(1)                      # le suivi voit la fin du process
+    end = time.time() + 60             # le suivi voit la fin du process
+    while time.time() < end and any(t.name == "detached-follow"
+                                    for t in threading.enumerate()):
+        time.sleep(0.02)
     out = {"job_id": job_id, "last": call(status, job_id)}
 elif action == "start-wait":
+    go.touch()
     job_id = start()
     out = {"job_id": job_id, "last": until(lambda s: s["status"] != "running")}
 elif action == "status":
     out["last"] = call(status, job_id)
 print("RESULT " + json.dumps(out, default=str))
 sys.stdout.flush()
-os._exit(0)          # mort nette du service : aucun nettoyage
+'''
+
+# Attend des demandes sur stdin ; un fork par service, qui écrit dans ``out``.
+NURSERY = '''
+import json, os, sys, threading, traceback
+from backend.bots import harvester_router, market_router, scanner_router, yield_router
+assert threading.active_count() == 1, "un fork perdrait ces fils"
+print("PRET", flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    pid = os.fork()
+    if pid == 0:
+        fd = os.open(req["out"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.dup2(fd, 1), os.dup2(fd, 2)
+        os.environ.update(req["env"])
+        try:
+            exec(compile(req["code"], "service", "exec"), dict(req["args"], __name__="service"))
+        except BaseException:
+            traceback.print_exc()
+            sys.stderr.flush()
+        os._exit(0)      # mort nette du service : aucun nettoyage
+    os.waitpid(pid, 0)
+    print("FINI", flush=True)
 '''
 
 
-def _service(bot, action, base, job_id="-"):
+@pytest.fixture(scope="module", autouse=True)
+def nursery():
+    global _nursery
     env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1",
                LLM_BACKEND="cli")
-    proc = subprocess.run([sys.executable, "-c", SERVICE, bot, action, str(base), job_id],
-                          cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
-    lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")]
-    assert lines, proc.stdout[-1500:] + proc.stderr[-3000:]
+    _nursery = subprocess.Popen([sys.executable, "-c", NURSERY], cwd=str(ROOT), env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert _nursery.stdout.readline() == "PRET\n"
+        yield
+    finally:
+        _nursery.stdin.close()
+        try:
+            _nursery.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            _nursery.kill()
+            _nursery.wait()
+        _nursery.stdout.close()
+
+
+def _service(bot, action, base, job_id="-"):
+    out = base / "service.out"
+    extra = {k: os.environ[k] for k in ("FAUX_ECHEC",) if k in os.environ}
+    _nursery.stdin.write(json.dumps({
+        "code": SERVICE, "env": extra, "out": str(out),
+        "args": {"bot": bot, "action": action, "base": str(base), "job_id": job_id}}) + "\n")
+    _nursery.stdin.flush()
+    assert _nursery.stdout.readline() == "FINI\n"
+    text = out.read_text(encoding="utf-8")
+    lines = [ln for ln in text.splitlines() if ln.startswith("RESULT ")]
+    assert lines, text[-4000:]
     return json.loads(lines[-1][len("RESULT "):])
 
 
@@ -157,13 +227,9 @@ def base(tmp_path):
             json.dump(data, open(path, "w"))
     '''), encoding="utf-8")
     yield tmp_path
-    for pid_file in (tmp_path / "runs").glob("*/pid"):
-        try:
-            p = psutil.Process(int(pid_file.read_text()))
-            if str(tmp_path) in " ".join(p.cmdline()):
-                p.kill()
-        except (psutil.Error, ValueError):
-            pass
+    for p in psutil.process_iter(["cmdline"]):
+        if str(tmp_path) in " ".join(p.info["cmdline"] or []):
+            p.kill()
 
 
 def _pid(base, job_id):
@@ -206,6 +272,33 @@ def test_le_travail_va_au_bout_et_est_retrouve(bot, base):
 
 
 @pytest.mark.parametrize("bot", BOTS)
+@pytest.mark.parametrize("action", ("finish", "stop"))
+def test_service_tue_juste_apres_le_lancement(bot, action, base):
+    """Le process tourne, mais son pid n'a jamais été écrit : il est retrouvé."""
+    pid = _service(bot, "start-crash", base)["pid"]
+    (job_id,) = [d.name for d in (base / "runs").iterdir()]
+    seen = _service(bot, action, base, job_id)
+    if action == "finish":
+        assert seen["first"]["status"] == "running"
+        assert seen["last"]["status"] == "completed"
+        assert seen["last"]["logs"][-1] == "FINI"
+    else:
+        assert seen["last"]["status"] == "stopped" and not _alive(pid)
+
+
+@pytest.mark.parametrize("bot", ("scanner", "yield"))
+def test_un_excel_present_sans_resume_final_n_est_pas_un_succes(bot, base):
+    """Tué en pleine sauvegarde : le fichier existe, le travail n'a pas abouti."""
+    job_id = _service(bot, "start", base)["job_id"]
+    pid, run_dir = _pid(base, job_id), base / "runs" / job_id
+    state = json.loads((run_dir / "job.json").read_text(encoding="utf-8"))
+    out = state["output_path"] or str(run_dir / "lista_AGGIORNATO.xlsx")
+    Path(out).write_bytes(b"PK incomplet")
+    psutil.Process(pid).kill()
+    assert _service(bot, "status", base, job_id)["last"]["status"] == "error"
+
+
+@pytest.mark.parametrize("bot", BOTS)
 def test_arreter_marche_encore_apres_un_redemarrage(bot, base):
     job_id = _service(bot, "start", base)["job_id"]
     pid = _pid(base, job_id)
@@ -222,7 +315,7 @@ def test_arreter_ne_tue_jamais_un_pid_recycle(bot, base):
     job_id = _service(bot, "start", base)["job_id"]
     pid = _pid(base, job_id)
     psutil.Process(pid).kill()
-    end = time.time() + 5
+    end = time.time() + 60
     while _alive(pid) and time.time() < end:
         time.sleep(0.05)
     stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
@@ -248,6 +341,7 @@ def test_sans_redemarrage_le_suivi_reste_le_meme(bot, base):
     done = _service(bot, "start-wait", base)["last"]
     assert done["status"] == "completed"
     assert len([ln for ln in done["logs"] if "ligne" in ln]) == 20
+    (base / "bot" / "go").unlink()
     # Un arrêt demandé reste « arrêté », il ne devient pas une erreur.
     assert _service(bot, "start-stop", base)["last"]["status"] == "stopped"
 

@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 from typing import List, Optional
 
-from scanner.models import ScannedBond
+from scanner.models import ScannedBond, add_months
 from scanner.market_scraper import MarketScraper
 from scanner.scoring import top_n_per_currency, compute_quotas
 from scanner.found_store import FoundStore
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 # Sotto i 18 mesi, qualche mese d'errore sulla scadenza sposta il rendimento di
 # punti interi : senza data esatta, un bond così non viene classificato.
-SHORT_MATURITY_DAYS = 548
+SHORT_MATURITY_MONTHS = 18
 
 
 class BondScanner:
@@ -529,7 +529,7 @@ class BondScanner:
         """Scadenza approssimativa che POTREBBE cadere entro 18 mesi."""
         earliest = bond.earliest_maturity()
         return (bond.maturity_approx and earliest is not None
-                and (earliest - date.today()).days < SHORT_MATURITY_DAYS)
+                and earliest < add_months(date.today(), SHORT_MATURITY_MONTHS))
 
     async def _refine_finalists(
         self, scraper, pool: List[ScannedBond], rejected_isins: set

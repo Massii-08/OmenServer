@@ -18,15 +18,21 @@ survivent (KillMode=process). Rien d'indispensable ne vit donc en mémoire :
 bot repris), jamais après une fin normale ni un arrêt demandé. Délais 5, 10, 20,
 40, 80 s ; au-delà de 5 relances en 10 minutes on abandonne, jusqu'au prochain
 démarrage manuel.
+
+Un identifiant de lancement est écrit AVANT chaque ``Popen`` et passé au process
+(``RUN_ENV``) : un service tué entre les deux retrouve son enfant
+(:func:`find_launched`) au lieu d'en lancer un second.
 """
 import json
 import logging
 import os
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from collections import defaultdict
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -57,6 +63,10 @@ RESTART_BASE_DELAY_S = 5
 # os.environ, un bot n'a pas à en hériter.
 ENV_ALLOWED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ",
                "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+RUN_ENV = "OMEN_RUN_ID"     # identifiant de lancement, hérité par le process
+# Drapeau Linux >= 6.9 : le signal vise le GROUPE du process tenu par le pidfd.
+_PIDFD_SIGNAL_PROCESS_GROUP = 1 << 2
 
 _children = {}  # type: Dict[int, subprocess.Popen]   # confort : code de sortie
 _locks = defaultdict(threading.RLock)  # type: Dict[int, threading.RLock]
@@ -92,12 +102,27 @@ def _read_state(bot_id: int) -> Dict[str, Any]:
         return {}
 
 
+def write_atomic(path: Path, text: str) -> None:
+    """Remplace ``path`` d'un coup. Temporaire UNIQUE : deux écritures
+    simultanées ne se mélangent jamais, la dernière gagne en entier."""
+    fd, tmp = tempfile.mkstemp(prefix=".%s." % path.name, suffix=".tmp",
+                               dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _write_state(bot_id: int, state: Dict[str, Any]) -> None:
     path = _state_path(bot_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state), encoding="utf-8")
-    os.replace(str(tmp), str(path))
+    write_atomic(path, json.dumps(state))
 
 
 def _clear_state(bot_id: int) -> None:
@@ -176,6 +201,35 @@ def _is_alive(pid: int) -> bool:
         return False
 
 
+def find_launched(run_id: Optional[str], in_args: str = "") -> Optional[int]:
+    """Le process détaché qui porte ``run_id`` dans son environnement ; à défaut
+    (environnement illisible, ou lancement sans identifiant), celui dont
+    la commande cite ``in_args``. Seul un chef de session compte : ses
+    descendants héritent du même environnement. Lève ``psutil.Error`` ou
+    ``OSError`` si la liste des process est illisible."""
+    for pid in psutil.pids():
+        try:
+            if os.getsid(pid) != pid:
+                continue
+            proc = psutil.Process(pid)
+            if proc.uids().real != os.getuid() or not _is_alive(pid):
+                continue
+            environ = {}
+            if run_id:
+                try:
+                    environ = proc.environ()
+                except (psutil.Error, OSError):
+                    pass
+            if environ:
+                if environ.get(RUN_ENV) == run_id:
+                    return pid
+            elif in_args and any(in_args in arg for arg in proc.cmdline()):
+                return pid
+        except (psutil.Error, OSError):
+            continue
+    return None
+
+
 def _runs_script(proc: psutil.Process, script: Path) -> bool:
     try:
         return str(script) in proc.cmdline()[1:3]
@@ -205,6 +259,13 @@ def live_pid(bot: Bot) -> Optional[int]:
     if pid:
         ok = _is_alive(pid) and state.get("started") == _start_token(pid)
         return pid if ok else None
+    if state.get("launch_id"):
+        # Service tué entre Popen et l'écriture du pid : l'enfant porte l'id.
+        pid = find_launched(state["launch_id"], str(Path(BOTS_DIR) / bot.script_path))
+        if pid:
+            _write_state(bot.id, {"pid": pid, "started": _start_token(pid),
+                                  "restarts": state.get("restarts") or []})
+        return pid
     if bot.pid and _is_alive(bot.pid) and _is_legacy_process(bot, bot.pid):
         return bot.pid
     return None
@@ -226,6 +287,22 @@ def _reap(proc: subprocess.Popen) -> None:
         pass
 
 
+def _spawn(script: Path, log_file: Path, launch_id: str) -> subprocess.Popen:
+    with open(str(log_file), "ab") as log:
+        log.write(("--- démarrage %s ---\n"
+                   % datetime.now().strftime("%Y-%m-%d %H:%M:%S")).encode("utf-8"))
+        log.flush()
+        return subprocess.Popen(
+            ["python3", str(script)],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            cwd=str(BOTS_DIR),
+            env=dict(_bot_env(), **{RUN_ENV: launch_id}),
+            start_new_session=True,
+        )
+
+
 def start(bot: Bot, db: Session) -> int:
     """Démarrage demandé (UI ou tâche planifiée) : remet à zéro les relances."""
     with _locks[bot.id]:
@@ -242,24 +319,16 @@ def _launch(bot: Bot, db: Session, restarts: List[float]) -> int:
     log_file = log_path(bot.id)
     log_file.parent.mkdir(parents=True, exist_ok=True)
     _trim_log(bot.id)
-    with open(str(log_file), "ab") as log:
-        log.write(("--- démarrage %s ---\n"
-                   % datetime.now().strftime("%Y-%m-%d %H:%M:%S")).encode("utf-8"))
-        log.flush()
-        proc = subprocess.Popen(
-            ["python3", str(script)],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            cwd=str(BOTS_DIR),
-            env=_bot_env(),
-            start_new_session=True,
-        )
+    launch_id = uuid.uuid4().hex
+    _write_state(bot.id, {"launch_id": launch_id, "restarts": restarts})
+    try:
+        proc = _spawn(script, log_file, launch_id)
+    except Exception:
+        _clear_state(bot.id)
+        raise
     # Avant le faucheur : tant que personne n'a fait wait(), le pid est à nous.
     token = _start_token(proc.pid)
     _children[bot.id] = proc
-    threading.Thread(target=_reap, args=(proc,), daemon=True,
-                     name="bot-reap-%d" % bot.id).start()
     try:
         _write_state(bot.id, {"pid": proc.pid, "started": token, "restarts": restarts})
         bot.status = "running"
@@ -274,6 +343,9 @@ def _launch(bot: Bot, db: Session, restarts: List[float]) -> int:
             os.killpg(proc.pid, signal.SIGKILL)
         _clear_state(bot.id)
         raise
+    finally:
+        threading.Thread(target=_reap, args=(proc,), daemon=True,
+                         name="bot-reap-%d" % bot.id).start()
     logger.info("🤖 Bot '%s' lancé (pid %d)", bot.name, proc.pid)
     return proc.pid
 
@@ -299,43 +371,102 @@ def _wait_gone(procs: List[psutil.Process], timeout: float) -> List[psutil.Proce
     return alive
 
 
-def _terminate(pid: int) -> None:
-    """TERM au groupe, KILL à ce qui reste. ``pid`` vient de ``live_pid``."""
+def _open_pidfd(pid: int) -> Optional[int]:
+    """Référence stable au process (Linux) ; None là où elle n'existe pas."""
     try:
+        return os.pidfd_open(pid)
+    except ProcessLookupError:
+        raise
+    except (AttributeError, OSError):
+        return None
+
+
+def _signal_group(leader: psutil.Process, fd: Optional[int], sig: int) -> None:
+    """``sig`` au groupe du process, sans jamais viser un pid recyclé."""
+    if fd is not None:
+        try:
+            signal.pidfd_send_signal(fd, sig, None, _PIDFD_SIGNAL_PROCESS_GROUP)
+            return
+        except ProcessLookupError:
+            raise
+        except OSError:
+            # Noyau sans signal de groupe : la référence dit au moins si le
+            # process est encore là juste avant killpg.
+            signal.pidfd_send_signal(fd, 0)
+    elif not leader.is_running():       # compare la date de démarrage
+        raise ProcessLookupError(leader.pid)
+    os.killpg(leader.pid, sig)
+
+
+def _terminate(pid: int, still_ours: Callable[[int], bool]) -> bool:
+    """TERM au groupe, KILL à ce qui reste. False si le process n'est plus là.
+
+    ``still_ours(pid)`` est rappelé APRÈS avoir pris une référence au process :
+    celui qu'on a vérifié plus tôt a pu finir et son pid être recyclé.
+    """
+    fd = None
+    try:
+        fd = _open_pidfd(pid)
         leader = psutil.Process(pid)
-        procs = [leader] + leader.children(recursive=True)
-        # Un bot de l'ancien code partage le groupe du service : jamais killpg.
-        own_group = os.getpgid(pid) == pid
-        if own_group:
-            os.killpg(pid, signal.SIGTERM)
-        else:
-            for p in procs:
-                p.terminate()
+        if not still_ours(pid):
+            return False
+        return _terminate_checked(leader, fd)
     except (psutil.NoSuchProcess, ProcessLookupError):
-        return
+        return False
     except (psutil.Error, OSError) as e:
         raise StopFailed("process %d : %s" % (pid, e))
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _terminate_checked(leader: psutil.Process, fd: Optional[int]) -> bool:
+    procs = [leader] + leader.children(recursive=True)
+    # Un bot de l'ancien code partage le groupe du service : jamais killpg.
+    own_group = os.getpgid(leader.pid) == leader.pid
+    if own_group:
+        _signal_group(leader, fd, signal.SIGTERM)
+    else:
+        for p in procs:
+            try:
+                p.terminate()   # psutil revérifie la date de démarrage
+            except psutil.NoSuchProcess:
+                pass
     alive = _wait_gone(procs, STOP_TIMEOUT_S)
     if own_group and leader in alive:
         try:
-            os.killpg(pid, signal.SIGKILL)
+            _signal_group(leader, fd, signal.SIGKILL)
         except OSError:
             pass
     for p in alive:
         try:
-            p.kill()    # psutil revérifie la date de démarrage avant d'envoyer
+            p.kill()
         except psutil.Error:
             pass
     if _wait_gone(alive, 2.0):
-        raise StopFailed("le process %d ne s'arrête pas" % pid)
+        raise StopFailed("le process %d ne s'arrête pas" % leader.pid)
+    return True
+
+
+def _unconfirmed(bot: Bot) -> bool:
+    """Un process au pid enregistré exécute bien le script du bot, sans qu'on
+    puisse prouver que c'est le lancement suivi."""
+    if not bot.pid or _read_state(bot.id).get("pid") or not _is_alive(bot.pid):
+        return False
+    try:
+        return _runs_script(psutil.Process(bot.pid), Path(BOTS_DIR) / bot.script_path)
+    except psutil.Error:
+        return False
 
 
 def stop(bot: Bot, db: Session) -> None:
     """Arrêt demandé : tue le groupe et annule toute relance en attente."""
     with _locks[bot.id]:
         pid = live_pid(bot)
+        if not pid and _unconfirmed(bot):
+            raise StopFailed("process %d : identité non confirmée" % bot.pid)
         if pid:
-            _terminate(pid)
+            _terminate(pid, lambda p: live_pid(bot) == p)
             logger.info("🤖 Bot '%s' arrêté (pid %d)", bot.name, pid)
         _children.pop(bot.id, None)
         _clear_state(bot.id)
@@ -465,10 +596,14 @@ def adopt_all(session_factory: Callable[[], Session]) -> List[int]:
         bots = db.query(Bot).all()
         for bot in bots:
             state = _read_state(bot.id)
-            if state.get("pid") and bot.pid != state["pid"] and live_pid(bot):
+            pid = (live_pid(bot) if state.get("launch_id")
+                   or (state.get("pid") and bot.pid != state["pid"]) else None)
+            if pid:
                 # Service tué entre le lancement et l'écriture en base.
-                bot.status, bot.pid = "running", state["pid"]
+                bot.status, bot.pid = "running", pid
                 db.commit()
+            elif state.get("launch_id"):
+                _clear_state(bot.id)    # lancement annoncé, jamais parti
             refresh(bot, db)
             if bot.pid:
                 adopted.append(bot.id)

@@ -5,9 +5,17 @@ ScannedBond rappresenta un'obbligazione trovata durante la scansione
 del mercato, con tutti i dati necessari per il filtraggio e il calcolo yield.
 """
 
+import calendar
 from dataclasses import dataclass, field
 from datetime import date
 from typing import List, Optional
+
+
+def add_months(day: date, months: int) -> date:
+    """`day` + mesi di CALENDARIO (il 31 agosto + 6 mesi è l'ultimo di febbraio)."""
+    year, month0 = divmod(day.year * 12 + day.month - 1 + months, 12)
+    last = calendar.monthrange(year, month0 + 1)[1]
+    return date(year, month0 + 1, min(day.day, last))
 
 
 @dataclass

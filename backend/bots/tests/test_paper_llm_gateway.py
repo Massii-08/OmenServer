@@ -845,8 +845,8 @@ def test_le_palier_se_change_sans_redeployer_par_llm_tier_overrides(rig, monkeyp
 
 @pytest.mark.real_llm
 def test_le_budget_atteint_envoie_tout_au_cli(rig, monkeypatch, state_dir):
-    monkeypatch.setenv("LLM_MONTHLY_BUDGET_USD", "0.001")
-    llm._claude_text("p", label="radar")                          # ~0.002 $ : dépasse le plafond
+    llm._claude_text("p", label="radar")                          # ~0.002 $
+    monkeypatch.setenv("LLM_MONTHLY_BUDGET_USD", "0.001")         # plafond déjà dépassé
     assert llm._claude_text("p", label="radar") == "Réponse CLI"
     assert len(rig.client.calls) == 1                             # plus aucun appel API
     assert ledger(state_dir)[-1]["fallback_reason"] == "budget_reached"

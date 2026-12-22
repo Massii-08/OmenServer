@@ -8,6 +8,7 @@ Supporta i 4 fogli: Euro, USD, GBP, Vale.
 import logging
 import os
 import shutil
+import zipfile
 from datetime import date, datetime
 from typing import List, Dict, Optional, Tuple
 
@@ -19,6 +20,22 @@ from openpyxl.styles import PatternFill, Font, Alignment
 from scraper.models import BondData
 
 logger = logging.getLogger(__name__)
+
+
+def save_workbook(wb, output_path: str) -> None:
+    """Salva il file tutto in una volta : scritto a parte, riletto, poi messo al
+    suo posto. Un'interruzione non lascia mai un Excel a metà."""
+    tmp = "%s.%d.tmp" % (output_path, os.getpid())
+    try:
+        wb.save(tmp)
+        with zipfile.ZipFile(tmp) as archive:
+            if archive.testzip() or "xl/workbook.xml" not in archive.namelist():
+                raise OSError("file Excel illeggibile dopo la scrittura")
+        os.replace(tmp, output_path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 # Sfondo blu per le righe con errori da controllare
 BLUE_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
@@ -535,7 +552,7 @@ class BondExcelProcessor:
         self.wb.properties.creator = ''
         self.wb.properties.lastModifiedBy = ''
         
-        self.wb.save(output_path)
+        save_workbook(self.wb, output_path)
         logger.info(f"✅ Nuovo file salvato: {output_path}")
         logger.info(f"📂 File originale NON modificato: {self.filepath}")
         

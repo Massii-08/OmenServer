@@ -20,13 +20,14 @@ class FakeUser(object):
         self.role = role
         self.is_admin = role == "admin"
         self.username = "tester"
+        self.id = 7
 
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     xlsx = tmp_path / "result_AGGIORNATO.xlsx"
     xlsx.write_bytes(b"PK-excel")
-    job = {"status": "completed", "output_path": str(xlsx)}
+    job = {"status": "completed", "output_path": str(xlsx), "owner_id": 7}
     monkeypatch.setitem(yield_router._yield_jobs, JOB, dict(job))
     monkeypatch.setitem(scanner_router._scanner_jobs, JOB, dict(job))
     a = FastAPI()
