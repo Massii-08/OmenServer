@@ -178,6 +178,7 @@ const { mapperNightPlan } = require('./mapperNight');   // nuit du cartographe :
 const { installVanillaHitbox } = require('./hitbox');   // largeur du joueur = celle du jeu (piège #82)
 const { installClientLoaded } = require('./clientLoaded');   // annonce « monde chargé », sinon les premiers coups de pioche sont ignorés (#82)
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
+const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
 const { runResource } = require('./skills/resource');
@@ -14926,6 +14927,12 @@ if (NO_GIVE) {
 bot.loadPlugin(pathfinder);
 installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
 bot.loadPlugin(pvp);
+// FIN DE COMBAT (pvpStop.js) : pvp.stop() sans drapeau pathfinder ni attente de 5 s. `_creeperHold` n'est lu
+// qu'à l'appel (déclaré plus bas).
+installPvpStop(bot, {
+  onError: (e) => swallow('pvp:stop', e),
+  clearGoal: () => holdSetGoal(bot.pathfinder, _creeperHold, null),
+});
 bot.loadPlugin(collectBlock);
 // HOME `safe` CAMPÉ (live 19/10) : TOUT /home safe passe par homewarp.goHome, qui consulte ce veto avant
 // d'envoyer la commande (point d'entrée unique : goSpawn, safeWarpHome et les appels directs).

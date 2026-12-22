@@ -143,6 +143,7 @@ async function _approach(bot, prey, token, ms, { graceMs = 0, now = Date.now, ti
  * (`path_stop`, but remis à null) ; faute de `path_stop`, pvp rappelle en plus `setGoal(null)` 5 s plus tard.
  * On consomme le drapeau tout de suite. Jamais par-dessus un combat contre un AUTRE (défense) ni un but
  * posé entre-temps par un réflexe.
+ * Depuis pvpStop.js (posé par index.js) pvp.stop() n'arme plus ce drapeau ; ceci reste pour le plugin d'origine.
  */
 function endFight(bot, prey) {
   try {
