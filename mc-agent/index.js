@@ -5144,7 +5144,11 @@ async function runGoalSkill(goal, gen) {
     if (NO_GIVE && goal.skill === 'descendDiagonal') {
       const _y = bot.entity && bot.entity.position ? bot.entity.position.y : 0;
       let _hunt = null;
-      if (_y >= 45 && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
+      // LA NUIT, PAS DE CHASSE EN SURFACE (23/12, integ4/NethBot3 : sorti de sa cellule fermée à y 104 pour une
+      // poule à 54 blocs, 15 à 20 de faim → 3 morts en 2 min 20). Sans armure et pas affamé : on descend, la porte 2
+      // (undergroundFoodTripDue) remonte à faim ≤ 8. Affamé (≤ 6) : règles d'avant.
+      const _noNightHunt = nightLockdownNow() && bot.food > 6;
+      if (_y >= 45 && !_noNightHunt && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
         try { _hunt = await withTimeout(huntCookGoal(4), HUNT_COOK_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
       }
       if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
@@ -5153,7 +5157,7 @@ async function runGoalSkill(goal, gen) {
       // encore — au plus 2 refus / 10 min (persistés), ensuite on descend quand même (cf. foodGate.js).
       // Chasse qui n'a vu AUCUNE proie (`no_prey:no_passive`, run 21/10 : 12 refus sur 17) → refuser ne
       // rapporterait rien, on descend tout de suite.
-      if (!descentFoodGateCheck({ noPrey: huntSawNoPrey(_hunt) })) return { ok: false, reason: 'food_gate' };
+      if (!_noNightHunt && !descentFoodGateCheck({ noPrey: huntSawNoPrey(_hunt) })) return { ok: false, reason: 'food_gate' };
       // ⭐ Steering STRATÉGIQUE vers le SEC (mur de l'eau, run water-wall) : descendre « où on
       // est » en zone aquifère = fuite permanente = 0 minage (vécu homedeath : smelt:0 après des
       // heures à Y16 — l'évitement TACTIQUE de l'eau ne suffit pas). La carte du groupe (mappers)
