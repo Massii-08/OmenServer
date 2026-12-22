@@ -1,0 +1,147 @@
+'use strict';
+// ─── DUEL AU CONTACT (22/12) — décisions PURES ────────────────────────────────────────────────────
+// Mesuré au banc (Paper 1.21.11, Hard, 3 pièces de fer, épée en pierre) sur les morts « zombie » du 22/12 :
+//   • bot à découvert, frappe passive seule : 5 coups, 0 PV perdu ;
+//   • bot surpris PENDANT UN MINAGE : 14 à 18 coups pour le même zombie, 8 à 10 coups reçus. Le minage
+//     continuait pendant le duel, et chaque balancement du bras (350 ms) remet à zéro la recharge d'attaque
+//     côté serveur : l'épée ne faisait presque plus de dégâts ;
+//   • mineflayer-pvp refrappait 100 à 360 ms après un coup dès que le zombie revenait à portée (coup perdu,
+//     recharge gâchée) et marchait au contact au lieu de laisser venir.
+// Ce que fait un joueur : il lâche son bloc, sort l'épée, attend la recharge, recule d'un pas si ça colle.
+// Le câblage (index.js, section DUEL) lit le monde ; rien ici ne touche au bot.
+
+const { cooldownReady, isWeapon } = require('./aura');
+
+const DUEL_REACH = 4.5;        // un ennemi visible à cette distance : on lâche le minage et on sort l'arme
+const DUEL_LINGER_MS = 900;    // le zombie repoussé revient en ~0,7 s : le duel n'est pas fini
+const DUEL_MAX_MS = 15000;     // ennemi visible mais jamais atteint (derrière une grille…) : on rend la main
+const DUEL_REST_MS = 10000;    // … et on ne se laisse pas reprendre tout de suite
+const PVP_ATTACK_RANGE = 3.2;  // centre à centre ; portée vanilla = 3 blocs jusqu'à la hitbox (demi-largeur 0,3)
+const SWING_PENDING_MS = 600;  // un coup de mineflayer-pvp met 100 à 250 ms à partir (bouclier, regard)
+const BACKSTEP_DIST = 2.2;     // plus près : le marcheur frappe (sa portée ≈ 1,4)
+
+// Marcheurs de mêlée qui viennent d'eux-mêmes : on les laisse arriver sur l'épée.
+const WALKERS = new Set(['zombie', 'husk', 'zombie_villager', 'drowned']);
+const SHOOTERS = new Set(['skeleton', 'stray', 'bogged']);
+
+/**
+ * PUR — coup de mineflayer-pvp à ce tick : 'hit' | 'equip' | 'wait'.
+ * @param {{inRange, held, weapon, lastHitAt, now, eating, pendingAt, busy}} o  busy = pose de blocs (abri, mur)
+ */
+function swingPlan(o = {}) {
+  if (o.eating) return 'wait';
+  if (o.pendingAt && o.now - o.pendingAt < SWING_PENDING_MS) return 'wait';
+  if (!isWeapon(o.held) && isWeapon(o.weapon)) return o.busy ? 'wait' : 'equip';
+  if (!o.inRange || !cooldownReady(o.lastHitAt, o.now, o.held)) return 'wait';
+  return 'hit';
+}
+
+/** PUR — cet objet attend-il la fin du duel ? (outil ou torche d'un autre système ; jamais arme, repas, bloc) */
+function isDuelTool(name, weaponName) {
+  if (typeof name !== 'string' || name === weaponName) return false;
+  return /_(pickaxe|shovel|hoe|axe)$/.test(name) || name === 'torch';
+}
+
+/** Verrou de duel : `touch(near, now)` à chaque tick → 'start' | 'end' | null ; `active(now)`. */
+function createDuelLock() {
+  let startedAt = null, lastNear = null, restUntil = -Infinity;
+  return {
+    active: (now) => startedAt != null && now - lastNear <= DUEL_LINGER_MS && now - startedAt <= DUEL_MAX_MS,
+    touch(near, now) {
+      if (startedAt == null) {
+        if (!near || now < restUntil) return null;
+        startedAt = now; lastNear = now;
+        return 'start';
+      }
+      if (near) lastNear = now;
+      const tooLong = now - startedAt > DUEL_MAX_MS;
+      if (!tooLong && now - lastNear <= DUEL_LINGER_MS) return null;
+      startedAt = null;
+      if (tooLong) restUntil = now + DUEL_REST_MS;
+      return 'end';
+    },
+    reset() { startedAt = null; restUntil = -Infinity; },
+  };
+}
+
+/** PUR — faut-il reculer d'un pas devant cet ennemi ? */
+function wantBackStep(name, dist) {
+  return WALKERS.has(name) && Number.isFinite(dist) && dist < BACKSTEP_DIST;
+}
+
+/**
+ * PUR — distance de suivi pour mineflayer-pvp (défaut du plugin : 2). Un marcheur : on le laisse venir. Un
+ * tireur : 1, car GoalFollow ne rafraîchit sa cible que si elle bouge de PLUS que cette distance — à 2, un
+ * squelette qui recule laissait le bot planté à 4-5 blocs, sous les flèches et hors de portée d'épée.
+ */
+function followRangeFor(name) {
+  if (WALKERS.has(name)) return 2.5;
+  return SHOOTERS.has(name) ? 1 : 2;
+}
+
+const BAD = /lava|water|fire|magma|cactus|sweet_berry|powder_snow|wither_rose/;
+
+/** Case debout sûre : sol plein, pieds et tête libres, rien de dangereux. Inconnu → non. */
+function _standOk(blockAt, x, y, z) {
+  const [floor, feet, head] = [blockAt(x, y - 1, z), blockAt(x, y, z), blockAt(x, y + 1, z)];
+  if (!floor || !feet || !head) return false;
+  if (floor.boundingBox !== 'block' || feet.boundingBox === 'block' || head.boundingBox === 'block') return false;
+  return !(BAD.test(floor.name) || BAD.test(feet.name) || BAD.test(head.name));
+}
+
+/** PUR — la case derrière soi (à l'opposé de l'ennemi) est-elle libre, avec un vrai sol ? */
+function backStepOk(blockAt, me, foe) {
+  const dx = me.x - foe.x, dz = me.z - foe.z, n = Math.hypot(dx, dz);
+  if (!(n > 0.05)) return false;
+  const y = Math.floor(me.y + 0.01);
+  return [0.6, 1.1].every((s) => _standOk(blockAt, Math.floor(me.x + (dx / n) * s), y, Math.floor(me.z + (dz / n) * s)));
+}
+
+/** PUR — peut-on courir droit sur ce tireur ? Même niveau, ≤ 16 blocs, 3 cases de large plates et sûres. */
+function straightOk(blockAt, me, foe) {
+  const dx = foe.x - me.x, dz = foe.z - me.z, n = Math.hypot(dx, dz);
+  if (!(n > 0.05) || n > 16 || Math.abs(foe.y - me.y) >= 1) return false;
+  const y = Math.floor(me.y + 0.01), ux = dx / n, uz = dz / n;
+  for (let d = 0; d <= n; d += 0.7) {
+    for (const side of [-0.9, 0, 0.9]) {
+      if (!_standOk(blockAt, Math.floor(me.x + ux * d - uz * side), y, Math.floor(me.z + uz * d + ux * side))) return false;
+    }
+  }
+  return true;
+}
+
+const r1 = (x) => Math.round((x || 0) * 10) / 10;
+
+/** Bilan d'un duel (event `duel`) : ce qui manquait aux journaux — arme en main, coups portés, coups reçus. */
+function createDuelStats() {
+  let s = null;
+  return {
+    start({ mob, hp, now }) { s = { mob, t: now, hp0: hp, last: hp, hits: {}, at: null, gap: null, hurt: 0, lost: 0, digs: 0, back: false }; },
+    hit(held, now) {
+      if (!s) return;
+      const k = held || 'main_nue';
+      s.hits[k] = (s.hits[k] || 0) + 1;
+      if (s.at != null) s.gap = Math.min(s.gap == null ? Infinity : s.gap, now - s.at);
+      s.at = now;
+    },
+    hp(h) {
+      if (!s || !Number.isFinite(h)) return;
+      if (h < s.last) { s.hurt += 1; s.lost += s.last - h; }
+      s.last = h;
+    },
+    dig() { if (s) s.digs += 1; },
+    back() { if (s) s.back = true; },
+    end({ hp, now }) {
+      if (!s) return null;
+      const o = { mob: s.mob, took_s: r1((now - s.t) / 1000), hp0: r1(s.hp0), hp: r1(hp), hits: s.hits, min_gap_ms: s.gap,
+        hurt: s.hurt, lost: r1(s.lost), digs_cut: s.digs, back: s.back };
+      s = null;
+      return o;
+    },
+  };
+}
+
+module.exports = {
+  swingPlan, isDuelTool, createDuelLock, wantBackStep, followRangeFor, backStepOk, straightOk, createDuelStats,
+  DUEL_REACH, DUEL_LINGER_MS, DUEL_MAX_MS, DUEL_REST_MS, PVP_ATTACK_RANGE, WALKERS, SHOOTERS,
+};

@@ -343,3 +343,10 @@ test('sans bouclier à 12 blocs → jamais de charge longue (inchangé)', () => 
   const r = decideSkeletonResponse(base({ dist: 12, health: 20, hasShield: false, coverCell: true }));
   assert.equal(r.action, 'cover');
 });
+
+test('rushStopReason : au contact, le chrono ne coupe pas la charge (cible entamée laissée à 2,8 blocs, 22/12) — borné à 2×', () => {
+  const near = { elapsedMs: 6000, maxMs: 6000, alive: true, targetOurs: true, cancelled: false, hp: 15, dist: 2.8 };
+  assert.equal(rushStopReason(near), null);
+  assert.equal(rushStopReason({ ...near, dist: 8 }), 'timeout');
+  assert.equal(rushStopReason({ ...near, elapsedMs: 12000 }), 'timeout');
+});

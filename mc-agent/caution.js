@@ -362,6 +362,8 @@ const FOOD_RUN_HUNGER = 14;
 // mobilise le bot plusieurs minutes ; la relancer en boucle le ferait tourner en rond au lieu de
 // travailler — et une zone vidée de gibier ne se repeuple pas en trente secondes.
 const FOOD_RUN_COOLDOWN_MS = 180000;
+const FOOD_RUN_STARVING = 4;                 // famine (même seuil que foodGate.FAMINE_HUNGER)
+const FOOD_RUN_STARVING_COOLDOWN_MS = 60000;
 
 /**
  * PUR — faut-il lancer MAINTENANT une quête de nourriture (chasse/pêche/butin) ?
@@ -385,7 +387,9 @@ function foodRunNeeded(sig = {}) {
   if (Number.isFinite(stock) && stock > 0) return false;
   const now = Number(sig.now);
   const last = Number(sig.lastRunAt);
-  const cooldownMs = sig.cooldownMs != null ? Number(sig.cooldownMs) : FOOD_RUN_COOLDOWN_MS;
+  let cooldownMs = sig.cooldownMs != null ? Number(sig.cooldownMs) : FOOD_RUN_COOLDOWN_MS;
+  // AFFAMÉ (22/12) : quête ratée à faim 5, sourdine de 15 min, mort de faim 2 min plus tard en coupant du bois.
+  if (sig.food <= FOOD_RUN_STARVING) cooldownMs = Math.min(cooldownMs, FOOD_RUN_STARVING_COOLDOWN_MS);
   if (Number.isFinite(now) && Number.isFinite(last) && last > 0 && now - last < cooldownMs) return false;
   return true;
 }

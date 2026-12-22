@@ -186,12 +186,15 @@ function shooterSees({ shooter, target, blockAt, shooterEye = SKELETON_EYE } = {
 const RUSH_ABORT_HP = 3;      // PV sous lesquels on lâche une charge qui n'a pas encore atteint la cible
 const RUSH_EAT_FOOD = 6;      // faim au-delà de laquelle on ne mange pas pendant une charge
 
+const RUSH_HOLD_DIST = 4.5;   // un coup repousse le squelette à ~4 blocs
 /** PUR — pourquoi la charge s'arrête maintenant (killed | preempted | target_lost | timeout | hp_floor) ou null. */
 function rushStopReason({ elapsedMs, maxMs, alive, targetOurs, cancelled, hp, dist } = {}) {
   if (alive === false) return 'killed';
   if (cancelled) return 'preempted';
   if (targetOurs === false) return 'target_lost';
-  if (_num(elapsedMs) && _num(maxMs) && elapsedMs >= maxMs) return 'timeout';
+  // Au contact, le chrono ne coupe pas : la cible est entamée, la lâcher = reprendre ses flèches (borné à 2×).
+  const holding = _num(dist) && dist <= RUSH_HOLD_DIST && elapsedMs < 2 * maxMs;
+  if (_num(elapsedMs) && _num(maxMs) && elapsedMs >= maxMs && !holding) return 'timeout';
   if (_num(hp) && hp <= RUSH_ABORT_HP && _num(dist) && dist > CONTACT_DIST) return 'hp_floor';
   return null;
 }

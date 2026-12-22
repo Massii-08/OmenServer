@@ -55,6 +55,7 @@ const {
 } = require('./handoff');   // remise en main propre d'une pièce d'armure (24/10)
 const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
 const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH } = require('./aura');
+const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { gather, woodExpeditionCount, woodExploreShape } = require('./skills/gather');
 const { gotoWithTimeout } = require('./skills/explore');   // trajet borné ET interruptible (abortIf)
 // Kit de secours en coffre (run 10, 20/10) — décisions PURES, glue « KIT DE SECOURS EN COFFRE ».
@@ -10491,14 +10492,14 @@ async function _skelRush(shooter) {
     catch (e) { emit({ type: 'skeleton_rush_failed', err: String((e && e.message) || e).slice(0, 120) }); endReason = 'target_lost'; lostBy = 'attack_failed'; return false; }
     // Le GoalFollow de pvp est posé : verrou de but (le planner, un goto ou un setGoal(null) étranger
     // sont ignorés jusqu'à la fin de la charge — goalHold, même mécanisme que la fuite creeper).
-    try { holdGoal(_creeperHold, t0 + SKEL_RUSH_MS, 'skeleton_rush'); } catch (e) {}
+    try { holdGoal(_creeperHold, t0 + 2 * SKEL_RUSH_MS, 'skeleton_rush'); } catch (e) {}
     // ZIGZAG : un squelette vise la position COURANTE — un pas latéral alterné à l'approche fait rater
     // la flèche en vol. Seulement tant qu'on n'est pas au contact (au contact, on frappe droit).
     zz = setInterval(() => {
       try {
         const me = bot.entity && bot.entity.position;
         const alive = shooter && shooter.isValid !== false && bot.entities && bot.entities[shooter.id];
-        if (!alive || !me || Date.now() - t0 > SKEL_RUSH_MS) return;
+        if (!alive || !me || Date.now() - t0 > 2 * SKEL_RUSH_MS) return;
         const far = Math.hypot(shooter.position.x - me.x, shooter.position.z - me.z) > 3;
         let want = far && bot.entity.onGround ? zigzagSide(Date.now() - t0, 400) : null;
         // ⚠️ PAS LATÉRAL DANS LA LAVE (23/10 : « tried to swim in lava to escape Skeleton ») : le pas de
@@ -10530,6 +10531,8 @@ async function _skelRush(shooter) {
         targetOurs: !!(bot.pvp && bot.pvp.target === shooter), cancelled: !!(tok && tok.cancelled),
         hp: bot.health, dist });
       if (why) { endReason = why; break; }
+      // charge prolongée au contact (rushStopReason) : le disjoncteur reste suspendu, pas au-delà
+      if (Date.now() - t0 > SKEL_RUSH_MS - 500) { try { _fightBreaker.grant({ t: Date.now(), ms: 600 }); } catch (e) {} }
       // Un creeper ou une mêlée arrive pendant la charge : elle cède la main (stopMotion n'est
       // bloqué que tant qu'elle court — la fuite creeper / la logique de mêlée doivent pouvoir agir).
       if (alive) {
@@ -15814,7 +15817,8 @@ async function applyDescendHeading() {
 //   2. CREEPER : ne fuir que s'il GONFLE (≤ 7 blocs → se placer à 10) ; calme et collé (≤ 4) → s'écarter
 //      à 6 ; calme plus loin → l'ignorer (creeper.js, pur). Jamais de mêlée sur un creeper.
 // ⚠️ TOUT l'état est de NIVEAU MODULE (piège #56 : un `let` dans onSpawn lu par ce timer = ReferenceError).
-const AURA_TICK_MS = 250;
+const AURA_TICK_MS = 250;              // creeperTick
+const DUEL_TICK_MS = 100;              // duelTick puis auraTick : à 250 ms la recharge (625) attendait 750
 const AURA_EVENT_EVERY_MS = 10000;     // aura_hit / creeper_ignored / creeper_avoid : ≤ 1 / 10 s par type
 const CREEPER_SCAN_RADIUS = 12;
 const CREEPER_FLEE_MAX_MS = 6000;      // une fuite verrouille le pathfinder 6 s AU PLUS (puis relâche)
@@ -15964,7 +15968,152 @@ function creeperTick() {
     _auraEmit('creeper_flee', { dist, fusing });
   } catch (e) { /* best-effort */ }
 }
-setInterval(() => { auraTick(); creeperTick(); }, AURA_TICK_MS);
+// ── DUEL AU CONTACT (duel.js, 22/12) ─────────────────────────────────────────────────────────────
+// Un ennemi visible à ≤ 4,5 blocs et une arme : on LÂCHE LE MINAGE (chaque balancement du bras remet la
+// recharge d'attaque à zéro côté serveur : 14 à 18 coups d'épée pour un zombie au lieu de 5), les outils et
+// les `dig` des skills attendent la fin du duel, mineflayer-pvp respecte la recharge, et on recule d'un pas
+// devant un marcheur collé. Ne s'applique ni à un abri / pilier / mur en cours, ni à une fuite.
+const _duelLock = duel.createDuelLock();
+const _duelStats = duel.createDuelStats();
+let _duelBack = false;                 // on tient la touche « reculer »
+let _duelSprint = false;               // course sur un tireur en cours
+let _duelWiredBot = null;              // bot déjà enveloppé
+let _duelHeld = null;                  // dernier objet en main (en changer remet la recharge à zéro)
+let _pvpSwingAt = 0;                   // coup de mineflayer-pvp en route
+
+/** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
+function duelBusy() {
+  return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftDepth > 0
+    || !!(_respawnFlee && !_respawnFlee.stuck);
+}
+function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
+
+/** Un `dig` ou un outil demandé en plein duel attend sa fin (verrou borné : DUEL_MAX_MS). */
+async function duelGate() {
+  while (duelActive()) await sleep(100);
+}
+
+/** Remplace PVP.update : même enchaînement, mais la recharge est respectée et l'arme remise en main. */
+function pvpDuelUpdate() {
+  const pvp = bot.pvp;
+  try {
+    pvp.checkExplosion();
+    if (!pvp.target || pvp.blockingExplosion || !bot.entity) return;
+    const d = pvp.target.position.distanceTo(bot.entity.position);
+    if (d > pvp.viewDistance) { pvp.stop(); return; }
+    pvp.wasInRange = d <= duel.PVP_ATTACK_RANGE;
+    const now = Date.now();
+    const w = bestWeapon(bot);
+    const act = duel.swingPlan({
+      inRange: pvp.wasInRange, held: bot.heldItem ? bot.heldItem.name : null, weapon: w ? w.name : null,
+      lastHitAt: _auraLastHitAt, now, eating: eatLockActive(), pendingAt: _pvpSwingAt, busy: duelBusy(),
+    });
+    if (act === 'wait') return;
+    _pvpSwingAt = now;
+    if (act === 'equip') Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('duel:equip', e));
+    else pvp.attemptAttack();
+  } catch (e) { swallow('duel:pvp', e); }
+}
+
+/** Enveloppes, une fois par objet bot : date chaque coup et chaque changement d'objet, retient les outils. */
+function wireDuel() {
+  if (!bot || !bot.pvp || _duelWiredBot === bot) return false;
+  _duelWiredBot = bot;
+  const attack = bot.attack, dig = bot.dig, equip = bot.equip;
+  bot.attack = function duelTimedAttack() {
+    const now = Date.now();
+    _auraLastHitAt = now;
+    _pvpSwingAt = 0;
+    _duelStats.hit(bot.heldItem ? bot.heldItem.name : null, now);
+    return attack.apply(this, arguments);
+  };
+  bot.dig = function duelGatedDig() {
+    if (!duelActive()) return dig.apply(this, arguments);
+    return duelGate().then(() => dig.apply(this, arguments));
+  };
+  bot.equip = function duelGatedEquip(item, dest) {
+    const w = duelActive() && (dest || 'hand') === 'hand' ? bestWeapon(bot) : null;
+    if (!w || !duel.isDuelTool(item && item.name, w.name)) return equip.apply(this, arguments);
+    return duelGate().then(() => equip.apply(this, arguments));
+  };
+  bot.on('heldItemChanged', (it) => {
+    const n = it ? it.name : null;
+    if (n !== _duelHeld) { _duelHeld = n; _auraLastHitAt = Date.now(); _pvpSwingAt = 0; }
+  });
+  bot.on('health', () => { _duelStats.hp(bot.health); });
+  bot.on('startedAttacking', () => {   // GoalFollow vient d'être posé avec la distance d'usine
+    const t = bot.pvp.target;
+    if (t && bot.pathfinder.goal && bot.pathfinder.goal.entity === t) bot.pathfinder.goal.rangeSq = duel.followRangeFor(t.name) ** 2;
+  });
+  bot.pvp.update = pvpDuelUpdate;
+  return true;
+}
+
+/** L'ennemi du duel : la cible pvp si elle est proche et visible, sinon le plus proche hostile frappable. */
+function duelFoe() {
+  const p = bot.entity.position;
+  const self = { x: p.x, y: p.y, z: p.z };
+  return auraTarget(Object.values(bot.entities || {}), self, { reach: duel.DUEL_REACH, canSee: canSeeEntityNow });
+}
+
+function duelRelease() {
+  if (!_duelBack) return;
+  _duelBack = false;
+  bot.setControlState('back', false);
+}
+
+/**
+ * Charge sur un tireur : course DROITE (mode `allowFreeMotion` du pathfinder) tant que la ligne est plate et
+ * sûre ; ailleurs, le chemin normal. Le pathfinder replanifiait à chaque bloc : 2 s pour regagner 1,5 bloc.
+ */
+function duelChase() {
+  const t = bot.pvp && bot.pvp.target;
+  const moves = bot.pvp && bot.pvp.movements;
+  if (!moves) return;
+  const straight = !!t && duel.SHOOTERS.has(t.name) && !duelBusy() && !eatLockActive()
+    && duel.straightOk((x, y, z) => bot.blockAt(vec3Lib(x, y, z)), bot.entity.position, t.position);
+  moves.allowFreeMotion = straight;
+  // Sprint lâché avant le coup : frapper en courant repousse la cible un bloc plus loin.
+  const sprint = straight && bot.food > 6 && t.position.distanceTo(bot.entity.position) > 4;
+  if (sprint || _duelSprint) bot.setControlState('sprint', sprint);
+  _duelSprint = sprint;
+}
+
+/** Tick du duel (100 ms). */
+function duelTick() {
+  if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) {
+    _duelLock.reset(); if (bot) duelRelease();
+    const o = _duelStats.end({ hp: 0, now: Date.now() });
+    if (o) emit(Object.assign({ type: 'duel', dead: true }, o));
+    return;
+  }
+  wireDuel();
+  duelChase();
+  const now = Date.now();
+  const foe = !duelBusy() && bestWeapon(bot) ? duelFoe() : null;
+  const step = _duelLock.touch(!!foe, now);
+  if (step === 'start') _duelStats.start({ mob: foe.name, hp: bot.health, now });
+  if (step === 'end') {
+    const o = _duelStats.end({ hp: bot.health, now });
+    if (o && (o.hurt || Object.keys(o.hits).length)) emit(Object.assign({ type: 'duel' }, o));
+  }
+  if (!foe || !_duelLock.active(now)) { duelRelease(); return; }
+  if (bot.targetDigBlock) {
+    bot.stopDigging();
+    _auraLastHitAt = now;            // le dernier balancement a vidé la recharge
+    _duelStats.dig();
+  }
+  const me = bot.entity.position;
+  const dist = foe.position.distanceTo(me);
+  const ours = (bot.pvp && bot.pvp.target) || !(bot.pathfinder && bot.pathfinder.isMoving());
+  if (ours && !eatLockActive() && duel.wantBackStep(foe.name, dist)
+      && duel.backStepOk((x, y, z) => bot.blockAt(vec3Lib(x, y, z)), me, foe.position)) {
+    Promise.resolve(bot.lookAt(foe.position.offset(0, 1.5, 0), true)).catch((e) => swallow('duel:look', e));
+    if (!_duelBack) { _duelBack = true; bot.setControlState('back', true); _duelStats.back(); }
+  } else duelRelease();
+}
+setInterval(() => { try { duelTick(); } catch (e) { swallow('tick:duel', e); } auraTick(); }, DUEL_TICK_MS);
+setInterval(() => { creeperTick(); }, AURA_TICK_MS);
 setInterval(() => { try { deepWorkTick(); } catch (e) { /* best-effort */ } }, 15000);   // chantier de diamant (deepWork.js)
 // CARTOGRAPHIE EN PASSANT (survey.js, Massii 24/10 : plus de cartographes, les MINEURS nourrissent la carte) :
 // biomes en surface, minerais des chunks chargés sous terre. Throttlé 45 s dans le module ; jamais pendant un

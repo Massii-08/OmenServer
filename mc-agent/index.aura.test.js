@@ -200,7 +200,8 @@ test('creeperTick : terré dans un abri → on ne sort pas du trou', () => {
 });
 
 test('index.js : les ticks aura/creeper sont armés au NIVEAU MODULE (setInterval) et l assistance d équipe ne vise jamais un creeper', () => {
-  assert.match(SRC, /^setInterval\(\(\) => \{ auraTick\(\); creeperTick\(\); \}, AURA_TICK_MS\);$/m);
+  assert.match(SRC, /^setInterval\(\(\) => \{ try \{ duelTick\(\); \} catch \(e\) \{ swallow\('tick:duel', e\); \} auraTick\(\); \}, DUEL_TICK_MS\);$/m);
+  assert.match(SRC, /^setInterval\(\(\) => \{ creeperTick\(\); \}, AURA_TICK_MS\);$/m);
   assert.match(fnSrc('teamAssistTick'), /name !== 'creeper'/);
 });
 
