@@ -66,6 +66,7 @@ function setup({ health = 9, skel = { x: 2.8, y: 64, z: 0 }, zombie = null, item
     holdGoal: goalHold.hold, releaseGoalHold: goalHold.release, _creeperHold: goalHold.createHoldState(),
     lavaNearby: (b) => !!b._lavaNear,
     _escapeWaterRaw: async () => { calls.escapeWater = (calls.escapeWater || 0) + 1; return { ok: true }; },
+    _waterLock: require('./waterLock').createWaterLock(), WATER_PRIO: require('./waterLock').WATER_PRIO, WATER_LEASE_MS: 30000, clearTimeout,
     restartPlannerAfterFlee: async (tok, prev, ev) => { calls.restart.push([prev, ev]); return calls.restartImpl ? calls.restartImpl(tok, prev, ev) : true; },
     rushResumesPlanner,
   };
@@ -73,6 +74,7 @@ function setup({ health = 9, skel = { x: 2.8, y: 64, z: 0 }, zombie = null, item
   vm.runInContext(`'use strict';
     ${['SKEL_HOLD_MS', 'SKEL_RUSH_MS', 'SKEL_COVER_GOTO_MS', 'SKEL_RANGE', 'SKEL_HURT_MS'].map(constSrc).join('\n')}
     let _skelBusy = false; let _skelHoldUntil = 0; let _skelHurtAt = -Infinity;
+    let _waterEscape = null;
     let _skelRushBusy = false; let _skelRushBlocked = { stops: 0, by: null }; let _skelPlannerPending = false; let _skelRushOwesPlanner = false;
     let _skelHpDropAt = -Infinity; let _skelEatDeferredAt = -Infinity; let _skelRushYieldBy = null;
     let _skelRushWeapon = null; let _skelRushEquipBlockedAt = -Infinity;

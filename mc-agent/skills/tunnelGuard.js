@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('../swallow');
 // Exécute la décision de tunnelDefense.js sur le vrai bot (cf. l'analyse en tête de ce module).
 //
 // `tunnelFlee(bot, deps)` remplace la fuite HABITUELLE quand on est dans un couloir souterrain :
@@ -100,7 +101,7 @@ function tunnelFlee(bot, deps = {}) {
     const foe = target && target.entity;
     if (!foe || !bot.pvp || typeof bot.pvp.attack !== 'function') { flee(); return 'flee'; }
     try { if (deps.stopMotion) deps.stopMotion(); } catch (e) {}
-    try { bot.pvp.attack(foe); } catch (e) {}
+    try { bot.pvp.attack(foe); } catch (e) { swallow('tunnel_guard:attack', e); }
     emit({ type: 'tunnel_hold', mob: foe.name, hp: Math.round(bot.health || 0), y: Math.round(s.y) });
     return 'hold';
   }
@@ -118,7 +119,7 @@ function tunnelFlee(bot, deps = {}) {
         const n = Number.isFinite(placed) ? placed : 0;
         emit({ type: 'tunnel_wall', reason: plan.reason, sides: plan.seal.length, placed: n, hp: Math.round(bot.health || 0), y: Math.round(s.y) });
         if (n === 0) { flee(); return; }                       // rien posé : mieux vaut courir que rester planté
-        try { if (deps.eat) await deps.eat(bot); } catch (e) {}
+        try { if (deps.eat) await deps.eat(bot); } catch (e) { swallow('tunnel_guard:eat', e); }
       } catch (e) { flee(); }
       finally { _walling = false; }
     })();

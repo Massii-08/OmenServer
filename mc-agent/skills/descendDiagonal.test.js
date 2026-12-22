@@ -313,3 +313,15 @@ test('descendDiagonal : dig d\'un AUTRE en cours (targetDigBlock) → on attend 
   assert.strictEqual(r.ok, true);
   assert.strictEqual(sawForeign, false, 'le dig de l\'escalier ne démarre pas par-dessus celui d\'un autre');
 });
+
+test('jeton annulé pendant un dig → le bot n\'AVANCE plus (le pathfinder est déjà au skill suivant)', async () => {
+  for (let at = 1; at <= 6; at++) {                      // quel que soit le bloc de la marche en cours
+    const { bot, calls } = makeBot({ startY: 40 });
+    const token = { cancelled: false };
+    const dig = bot.dig; let n = 0; let gotos = null;
+    bot.dig = async (b) => { await dig(b); if (++n === at) { token.cancelled = true; gotos = calls.goto.length; } };
+    const r = await descendDiagonal(bot, { targetY: 10 }, token);
+    assert.strictEqual(r.cancelled, true);
+    assert.strictEqual(calls.goto.length, gotos, 'dig n°' + at);
+  }
+});
