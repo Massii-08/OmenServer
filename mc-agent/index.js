@@ -173,6 +173,9 @@ const {
 const { createSurvey } = require('./survey');   // cartographie en passant par les mineurs (24/10)
 const { deepSpotCheck, shouldRefreshDeepWork, deepWorkWarpPlan, deepWorkLanded, deepWorkLoad } = require('./deepWork');   // chantier de diamant persisté (24/10)
 const { mapperNightPlan } = require('./mapperNight');   // nuit du cartographe : rentrer au home ou se terrer ICI (21/10)
+const { installVanillaHitbox } = require('./hitbox');   // largeur du joueur = celle du jeu (piège #82)
+const { installClientLoaded } = require('./clientLoaded');   // annonce « monde chargé », sinon les premiers coups de pioche sont ignorés (#82)
+const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
 const { runResource } = require('./skills/resource');
@@ -14279,6 +14282,10 @@ if (authMode === 'microsoft') {
   });
 }
 const bot = mineflayer.createBot(botOpts);
+// Largeur du joueur = celle du jeu (0.6f/2) : sinon Paper 1.21.11 refuse chaque pas contre un mur (piège #82).
+installVanillaHitbox(bot, (ok) => emit({ type: 'vanilla_hitbox', ok }));
+// Sans cette annonce, le serveur ignore les 3 premières secondes d'actions après chaque spawn : blocs fantômes (#82).
+installClientLoaded(bot, { onSent: (ms) => emit({ type: 'client_loaded', ms }) });
 // Garde d'oxygène : mineflayer écrit bot.oxygenLevel pour toute entité (zombie noyé…) → fausses noyades.
 let _oxyForeignAt = 0; // niveau module : lu par le callback ci-dessous
 installOxygenGuard(bot, { onForeign: () => {
@@ -14306,6 +14313,7 @@ if (NO_GIVE) {
   });
 }
 bot.loadPlugin(pathfinder);
+installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
 bot.loadPlugin(pvp);
 bot.loadPlugin(collectBlock);
 // HOME `safe` CAMPÉ (live 19/10) : TOUT /home safe passe par homewarp.goHome, qui consulte ce veto avant
