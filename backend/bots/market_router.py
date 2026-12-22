@@ -15,9 +15,7 @@ import json
 import logging
 import os
 import re
-import subprocess
 import sys
-import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +27,7 @@ from pydantic import BaseModel
 
 from backend.auth.models import User
 from backend.auth.permissions import require_role
+from backend.bots import detached_run
 from backend.bots import market_engine as me
 from backend.bots import market_schedule as ms
 
@@ -47,10 +46,6 @@ PREFS_PATH = str(_project_root / "data" / "market_pulse" / "prefs.json")
 
 RUN_RETENTION_DAYS = 30
 
-# Registre mémoire : pratique, mais JAMAIS la vérité (un restart uvicorn le
-# vide alors que le subprocess détaché, lui, tourne toujours).
-_market_jobs = {}  # type: Dict[str, Dict[str, Any]]
-
 _JOB_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 
 
@@ -68,33 +63,12 @@ def _run_dir(job_id: str) -> Path:
     return Path(MARKET_RUNS_DIR) / job_id
 
 
-def _pid_path(run_dir) -> Path:
-    return Path(run_dir) / "pid"
-
-
-def _read_pid(run_dir) -> Optional[int]:
-    try:
-        return int(_pid_path(run_dir).read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
-
-
-def _pid_alive(pid: Optional[int]) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
-
-
-def _status_from_disk(run_dir, is_alive=_pid_alive) -> str:
+def _status_from_disk(run_dir) -> str:
     """Statut reconstruit depuis le disque (survit à un restart uvicorn)."""
     run_dir = Path(run_dir)
     if (run_dir / "stop.flag").is_file():
         return "stopped"
-    if is_alive(_read_pid(run_dir)):
+    if detached_run.live_pid(run_dir):
         return "running"
     # Process mort : le snapshot fait foi. Pas de snapshot = le moteur n'a
     # rien pu produire, c'est un échec — le dire plutôt que d'afficher
@@ -180,53 +154,11 @@ def _build_cmd(run_dir: str, opts: Dict[str, Any]) -> List[str]:
     return cmd
 
 
-def _launch_subprocess(run_dir: str, job: Dict[str, Any],
-                       opts: Optional[Dict[str, Any]] = None) -> None:
-    """Lance le moteur détaché + un thread qui persiste ses logs."""
+def _launch_subprocess(run_dir: str, opts: Optional[Dict[str, Any]] = None) -> None:
+    """Lance le moteur détaché ; l'état se relit ensuite sur le disque."""
     opts = dict(DEFAULT_OPTS, **(opts or {}))
-    env = dict(os.environ, PYTHONUNBUFFERED="1")
-    proc = subprocess.Popen(
-        _build_cmd(run_dir, opts),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        cwd=str(MARKET_PULSE_DIR),
-        env=env,
-        # OBLIGATOIRE : sans session propre, le restart uvicorn de
-        # l'auto-deploy (toutes les minutes) tuerait le run en cours.
-        start_new_session=True,
-    )
-    job["process"] = proc
-    job["status"] = "running"
-    try:
-        _pid_path(run_dir).write_text(str(proc.pid), encoding="utf-8")
-    except OSError:
-        pass
-
-    def _capture(p, j):
-        log_path = Path(run_dir) / "run.log"
-        try:
-            with open(str(log_path), "a", encoding="utf-8") as logf:
-                for line in p.stdout:
-                    line = line.rstrip()
-                    if not line:
-                        continue
-                    j["logs"].append(line)
-                    if len(j["logs"]) > 300:
-                        j["logs"] = j["logs"][-300:]
-                    logf.write(line + "\n")
-                    logf.flush()
-        except Exception:
-            pass
-        try:
-            p.wait()
-        except Exception:
-            pass
-        if j.get("status") == "running":
-            j["status"] = "completed" if p.returncode == 0 else "error"
-
-    threading.Thread(target=_capture, args=(proc, job), daemon=True).start()
+    detached_run.launch(run_dir, _build_cmd(run_dir, opts), cwd=str(MARKET_PULSE_DIR),
+                        env=dict(os.environ, PYTHONUNBUFFERED="1"))
 
 
 def _live_job_id() -> Optional[str]:
@@ -273,9 +205,7 @@ def _start_run(username: str, opts: Optional[Dict[str, Any]] = None,
     except OSError:
         pass
 
-    job = {"job_id": job_id, "status": "starting", "logs": [], "process": None}
-    _market_jobs[job_id] = job
-    _launch_subprocess(str(run_dir), job, opts)
+    _launch_subprocess(str(run_dir), opts)
     return {"job_id": job_id, "already_running": False}
 
 
@@ -439,8 +369,7 @@ def register_startup_job() -> None:
 #  PURGE
 # ================================================================
 
-def purge_old_runs(max_age_days: int = RUN_RETENTION_DAYS,
-                   is_alive=_pid_alive) -> List[str]:
+def purge_old_runs(max_age_days: int = RUN_RETENTION_DAYS) -> List[str]:
     """Supprime les vieux runs. Ne touche jamais un run VIVANT, ni le plus
     récent (sinon `/snapshot` se viderait après une longue absence)."""
     import shutil
@@ -455,7 +384,7 @@ def purge_old_runs(max_age_days: int = RUN_RETENTION_DAYS,
     for d in dirs:
         if d.name == keep_newest:
             continue
-        if is_alive(_read_pid(d)):
+        if detached_run.live_pid(d):
             continue
         try:
             if d.stat().st_mtime >= cutoff:
@@ -463,7 +392,6 @@ def purge_old_runs(max_age_days: int = RUN_RETENTION_DAYS,
             shutil.rmtree(str(d))
         except OSError:
             continue
-        _market_jobs.pop(d.name, None)
         purged.append(d.name)
     return purged
 
@@ -513,14 +441,12 @@ def market_status(job_id: str,
     run_dir = _run_dir(job_id)
     if not run_dir.is_dir():
         raise HTTPException(status_code=404, detail="Job introuvable")
-    job = _market_jobs.get(job_id) or {}
     status = _status_from_disk(run_dir)
     return {
         "job_id": job_id,
         "status": status,
         "files": _files_of(run_dir),
-        "logs": (job.get("logs") or [])[-50:]
-                or (_read_text(run_dir / "run.log") or "").splitlines()[-50:],
+        "logs": detached_run.log_tail(run_dir, 50),
         "meta": _meta(run_dir),
     }
 
@@ -546,15 +472,10 @@ def market_stop(job_id: str,
         (run_dir / "stop.flag").write_text("1", encoding="utf-8")
     except OSError:
         pass
-    job = _market_jobs.get(job_id) or {}
-    proc = job.get("process")
-    if proc is not None and proc.poll() is None:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-    job["status"] = "stopped"
-    job["process"] = None
+    try:
+        detached_run.stop(run_dir)
+    except detached_run.StopFailed as e:
+        raise HTTPException(status_code=500, detail="Arrêt impossible : %s" % e)
     return {"status": "stopped", "job_id": job_id}
 
 

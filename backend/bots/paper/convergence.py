@@ -365,7 +365,7 @@ def _hash(*parts: Any) -> str:
 
 
 def _stats_line(stats: Optional[Dict[str, Any]]) -> str:
-    """« X réussies / Y ratées / Z indécises » — la formule du radar, à
+    """« X réussies / Y ratées / Z indécises / N non mesurables » — la formule du radar, à
     l'identique : le bilan lu dans un digest doit être littéralement celui
     affiché par le radar."""
     stats = stats or {}
@@ -376,8 +376,8 @@ def _stats_line(stats: Optional[Dict[str, Any]]) -> str:
         except (TypeError, ValueError):
             return 0
 
-    return "%d réussies / %d ratées / %d indécises" % (
-        _n("hits"), _n("misses"), _n("unclear"))
+    return "%d réussies / %d ratées / %d indécises / %d non mesurables" % (
+        _n("hits"), _n("misses"), _n("unclear"), _n("unmeasurable"))
 
 
 def _tickers(hyp: Dict[str, Any]) -> List[str]:

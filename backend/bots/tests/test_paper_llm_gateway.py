@@ -87,7 +87,7 @@ class CompleteSpy(object):
         self.calls.append(dict(kw, prompt=prompt))
         if self.exc is not None:
             raise self.exc
-        return gw.Result(text=self.text, backend="api", model="claude-opus-5-5",
+        return gw.Result(text=self.text, backend="api", model="claude-opus-5-6",
                          usage={}, cost_usd=0.0, fallback_reason=None)
 
 
@@ -774,13 +774,13 @@ def test_scenario_complet_l_api_repond_puis_le_credit_s_epuise_et_le_cli_prend_l
     assert llm._claude_text("le prompt", label="ideas") == "Réponse API"
     assert rig.cli.calls == []                       # le CLI n'a pas bougé
     (create,) = rig.client.calls
-    assert create["model"] == "claude-opus-5-5"
+    assert create["model"] == "claude-opus-5-6"
     assert create["messages"] == [{"role": "user", "content": "le prompt"}]
     assert rig.factory.kwargs == [{"api_key": FAKE_KEY, "timeout": 180.0, "max_retries": 1}]
     assert rig.client.closed == 1
     (row,) = ledger(state_dir)
     assert (row["backend"], row["label"], row["tier"], row["model"],
-            row["fallback_reason"]) == ("api", "ideas", "opus", "claude-opus-5-5", None)
+            row["fallback_reason"]) == ("api", "ideas", "opus", "claude-opus-5-6", None)
     assert row["cost_usd"] == pytest.approx(0.008)   # 1000 x 4 $ + 200 x 20 $ par MTok
     assert FAKE_KEY not in ledger_raw(state_dir)
 
@@ -840,7 +840,7 @@ def test_le_palier_se_change_sans_redeployer_par_llm_tier_overrides(rig, monkeyp
     monkeypatch.setenv("LLM_TIER_OVERRIDES", "ideas=haiku")
     llm._claude_text("p", label="ideas")
     llm._claude_text("p", label="coach_ask")          # non surchargé : reste opus
-    assert [c["model"] for c in rig.client.calls] == ["claude-haiku-5-5", "claude-opus-5-5"]
+    assert [c["model"] for c in rig.client.calls] == ["claude-haiku-5-5", "claude-opus-5-6"]
 
 
 @pytest.mark.real_llm
@@ -858,6 +858,6 @@ def test_un_wrapper_public_traverse_toute_la_chaine_jusqu_a_l_api(rig, state_dir
     arrivent intacts — la preuve de bout en bout que le rédacteur est branché."""
     assert llm.suggest_ideas({"x": 1}) == "Réponse API"
     (create,) = rig.client.calls
-    assert create["model"] == "claude-opus-5-5"                  # ideas -> opus
+    assert create["model"] == "claude-opus-5-6"                  # ideas -> opus
     assert llm.SYSTEM_PROMPT in create["messages"][0]["content"]
     assert ledger(state_dir)[-1]["label"] == "ideas"

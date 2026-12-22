@@ -62,11 +62,20 @@ def _risk_pct(order, price, fx, equity=10200.0):
 def _hyp(direction, outcome, day, ident=None):
     return {"id": ident or "h-%s-%s" % (direction, day), "direction": direction,
             "outcome": outcome, "created_at": "2026-07-%02dT09:00:00" % day,
-            "tickers": ["DAL"], "status": "closed"}
+            "tickers": ["DAL"], "status": "closed",
+            # Audit 22/12 : les justes ont aussi battu leur indice.
+            "excess_pct": (2.0 if (outcome == "hit") == (direction == "up")
+                           else -2.0)}
 
 
 def _record(hits, misses, n=None):
-    return {"hits": hits, "misses": misses, "n": n or hits + misses}
+    return {"hits": hits, "misses": misses, "n": n or hits + misses,
+            "beats": hits, "bench_n": hits + misses}
+
+
+def _bilan(record):
+    """Les trois comptes du LOT 19 (l'écart au marché a ses propres tests)."""
+    return {key: record[key] for key in ("hits", "misses", "n")}
 
 
 # =========================================================================== #
@@ -78,9 +87,9 @@ def test_radar_record_compte_les_trente_dernieres_notees_du_bon_sens():
             + [_hyp("up", "miss", d) for d in range(10, 20)]
             + [_hyp("down", "hit", d) for d in range(1, 6)])
     rec = coach_trader.radar_record(hyps, "up")
-    assert rec == {"hits": 9, "misses": 10, "n": 19}
-    assert coach_trader.radar_record(hyps, "down") == {"hits": 5, "misses": 0,
-                                                       "n": 5}
+    assert _bilan(rec) == {"hits": 9, "misses": 10, "n": 19}
+    assert _bilan(coach_trader.radar_record(hyps, "down")) == {
+        "hits": 5, "misses": 0, "n": 5}
 
 
 def test_radar_record_prend_les_plus_recentes_et_ignore_les_non_notees():
@@ -93,7 +102,7 @@ def test_radar_record_prend_les_plus_recentes_et_ignore_les_non_notees():
     pending = [dict(_hyp("up", "hit", 5), outcome=None, status="open"),
                dict(_hyp("up", "hit", 6), outcome="")]
     rec = coach_trader.radar_record(old + recent + pending, "up", window=30)
-    assert rec == {"hits": 30, "misses": 0, "n": 30}
+    assert _bilan(rec) == {"hits": 30, "misses": 0, "n": 30}
 
 
 def test_radar_record_unclear_occupe_une_place_sans_compter():
@@ -101,12 +110,12 @@ def test_radar_record_unclear_occupe_une_place_sans_compter():
             + [_hyp("up", "hit", d) for d in range(1, 6)])
     rec = coach_trader.radar_record(hyps, "up", window=7)
     # les 7 plus récentes : 5 unclear + 2 hit
-    assert rec == {"hits": 2, "misses": 0, "n": 7}
+    assert _bilan(rec) == {"hits": 2, "misses": 0, "n": 7}
 
 
 def test_radar_record_tolere_le_n_importe_quoi():
-    assert coach_trader.radar_record(None, "up") == {"hits": 0, "misses": 0,
-                                                     "n": 0}
+    assert _bilan(coach_trader.radar_record(None, "up")) == {
+        "hits": 0, "misses": 0, "n": 0}
     assert coach_trader.radar_record(["x", 3, {}], "down")["n"] == 0
 
 
@@ -116,7 +125,8 @@ def test_radar_record_tolere_le_n_importe_quoi():
     (9, 14, 2.0),       # plus de fausses que de justes
     (12, 11, 1.5),      # entre les deux
     (14, 8, 1.5),       # 14 < 2x8
-    (16, 8, 1.0),       # pile 2x
+    (16, 8, 1.5),       # pile 2x : Wilson 0,47, compatible avec le hasard
+    (20, 8, 1.0),       # Wilson 0,53
     (10, 4, 1.0),       # < 15 tranchees -> 1,5 (cf. test suivant)
 ])
 def test_required_net_rr_selon_le_bilan(hits, misses, expected):
@@ -220,8 +230,18 @@ def test_edge_view_donne_le_seuil_et_le_bilan_par_sens():
             + [_hyp("down", "hit", d) for d in range(1, 25)]
             + [_hyp("down", "miss", d) for d in range(25, 30)])
     view = coach_trader.edge_view(hyps)
-    assert view["up"] == {"required": 2.0, "hits": 9, "misses": 14}
-    assert view["down"] == {"required": 1.0, "hits": 24, "misses": 5}
+    assert view["up"] == {"required": 2.0, "hits": 9, "misses": 14,
+                          "beats": 9, "bench_n": 23, "excess_pct": -2.0}
+    assert view["down"] == {"required": 1.0, "hits": 24, "misses": 5,
+                            "beats": 24, "bench_n": 29, "excess_pct": 2.0}
+    vide = {"required": 1.5, "hits": 0, "misses": 0, "beats": 0, "bench_n": 0,
+            "excess_pct": None}
+    # Aucune idée du coach notée : le mélange (9/14) durcit la hausse, et le
+    # bon bilan baissier (24/5) n'assouplit rien.
+    assert view["ideas"] == {
+        "up": dict(vide, required=2.0,
+                   mixed={"hits": 9, "misses": 14, "n": 23}),
+        "down": vide}
 
 
 def test_radar_record_for_n_applique_que_dans_le_sens_de_l_hypothese():
@@ -925,8 +945,9 @@ def test_les_deux_livres_du_coach_portent_le_bloc_edge(tmp_path, monkeypatch):
             + [_hyp("down", "hit", d) for d in range(1, 25)]
             + [_hyp("down", "miss", d) for d in range(25, 30)])
     _seed_radar(monkeypatch, hyps)
-    expected = {"up": {"required": 2.0, "hits": 9, "misses": 14},
-                "down": {"required": 1.0, "hits": 24, "misses": 5}}
+    expected = coach_trader.edge_view(hyps)
+    assert expected["up"]["required"] == 2.0
+    assert expected["down"]["required"] == 1.0
     portfolio = pr._ensure_coach_account()
     assert pr._coach_pass_context(portfolio, NOW)["edge"] == expected
     assert pr.coach_book()["edge"] == expected

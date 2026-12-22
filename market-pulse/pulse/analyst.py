@@ -26,18 +26,35 @@ Trois garde-fous, parce qu'un texte fluide est plus dangereux qu'un tableau :
    était juste sur les quatre places citées, mais la garantie ne va pas plus
    loin que ça — et un contrôle sémantique demanderait un second appel.
 
-Modèle : Sonnet. Une reformulation factuelle n'a pas besoin d'Opus, et le quota
-est celui de l'abonnement de Massii.
+Modèle : palier Sonnet, servi par la passerelle LLM du serveur (coût compté dans
+le budget mensuel commun). Une reformulation factuelle n'a pas besoin d'Opus.
 """
 import json
 import os
 import re
 import subprocess
+import sys
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from .sentiment import find_prescriptive
 
-DEFAULT_MODEL = "claude-sonnet-5"
+DEFAULT_MODEL = "claude-sonnet-5"       # CLI de repli seulement ; l'API suit le palier
+
+_REAL_RUN = subprocess.run
+
+
+def gateway():
+    """La passerelle LLM du dépôt (`backend/llm_gateway.py`).
+
+    Le moteur tourne avec `market-pulse/` pour racine : `backend` n'est pas sur
+    son chemin d'import. La racine est ajoutée EN FIN de liste, pour ne masquer
+    aucun module du moteur.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.append(root)
+    from backend import llm_gateway
+    return llm_gateway
 
 
 def claude_bin() -> str:
@@ -185,11 +202,29 @@ def build_prompt(briefing: Dict[str, Any], lang: Optional[str] = None) -> str:
 
 
 def _claude(prompt: str, model: str = DEFAULT_MODEL, timeout: int = 180,
-            run: Callable = subprocess.run) -> Dict[str, Any]:
-    """Appel du CLI Claude sur l'abonnement — aucune clé API.
+            run: Callable = _REAL_RUN) -> Dict[str, Any]:
+    """Demande au modèle, rend le JSON de sa réponse.
 
-    Même patron que l'Upwork Sniper et le Harvester. `run` est injectable pour
-    que les tests n'aient jamais besoin du binaire.
+    Passe par la passerelle LLM (API, puis CLI en repli) : l'appel est inscrit au
+    journal de dépense et s'arrête au plafond mensuel. Un `run` injecté (tests)
+    va droit au CLI. `_model` porte le modèle qui a réellement répondu.
+    """
+    if run is not _REAL_RUN:
+        return _extract(_cli_text(prompt, model, timeout, run))
+    gw = gateway()
+    res = gw.complete(
+        prompt, label="market_pulse", tier="sonnet",
+        model=model if model != DEFAULT_MODEL else None, timeout=timeout,
+        cli=lambda: _cli_text(prompt, model, timeout, subprocess.run,
+                              env=gw.cli_env()))
+    answer = _extract(res.text)
+    answer["_model"] = res.model if res.backend == "api" else model
+    return answer
+
+
+def _cli_text(prompt: str, model: str, timeout: int, run: Callable,
+              env: Optional[Dict[str, str]] = None) -> str:
+    """Appel du CLI Claude sur l'abonnement, rend le texte de la réponse.
 
     ⚠️ **Exécuté depuis un dossier VIDE et NEUTRE.** Lancé depuis le dépôt, le
     CLI hérite du `CLAUDE.md` du projet, des hooks et du contexte de session :
@@ -201,16 +236,20 @@ def _claude(prompt: str, model: str = DEFAULT_MODEL, timeout: int = 180,
     cmd = [claude_bin(), "-p", "--output-format", "json"]
     if model:
         cmd += ["--model", model]
+    extra = {} if env is None else {"env": env}
     with tempfile.TemporaryDirectory(prefix="market-pulse-llm-") as neutral:
         proc = run(cmd, input=prompt, capture_output=True, text=True,
-                   timeout=timeout, cwd=neutral)
+                   timeout=timeout, cwd=neutral, **extra)
     if proc.returncode != 0:
         raise RuntimeError("claude cli rc=%s: %s" % (proc.returncode,
                                                     (proc.stderr or "")[:200]))
     envelope = json.loads(proc.stdout)
     if envelope.get("is_error"):
         raise RuntimeError("claude error: %s" % str(envelope.get("result", ""))[:200])
-    raw = envelope.get("result", "")
+    return envelope.get("result", "")
+
+
+def _extract(raw: str) -> Dict[str, Any]:
     start, end = raw.find("{"), raw.rfind("}")
     if start == -1 or end == -1:
         raise ValueError("nessun JSON nella risposta: %s" % raw[:200])
@@ -243,6 +282,9 @@ def analyse(briefing: Optional[Dict[str, Any]],
         # Le LLM est un LUXE : son absence ne doit jamais coûter le briefing.
         result["reason"] = "%s: %s" % (type(e).__name__, e)
         return result
+
+    if isinstance(answer, dict) and answer.get("_model"):
+        result["model"] = answer["_model"]
 
     # La traduction est récupérée AVANT le contrôle de la synthèse : les deux
     # voyagent ensemble mais ne se tiennent pas par la main.

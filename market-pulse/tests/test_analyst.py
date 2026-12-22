@@ -6,10 +6,14 @@ Trois garde-fous, tous testés ici :
 3. une synthèse contenant un CHIFFRE absent du briefing est JETÉE — c'est le
    garde-fou contre l'invention, le plus dangereux des défauts pour ce lecteur.
 """
+import json
+import os
 import re
+import subprocess
 
 import pytest
 
+from pulse import analyst
 from pulse.analyst import DEFAULT_MODEL, analyse, check_synthesis
 
 BRIEFING = {
@@ -453,3 +457,57 @@ def test_no_selection_means_ZERO_llm_call():
         if do_analyse:
             analyse(brief, claude=counting)
     assert calls == [], "aucune bourse cochée : aucun jeton dépensé"
+
+
+# --------------------------------------------------------------------------
+# Passerelle LLM : l'appel est compté et le plafond mensuel respecté
+# --------------------------------------------------------------------------
+
+class _Proc(object):
+    def __init__(self, stdout, returncode=0):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, ""
+
+
+def _envelope(payload):
+    return json.dumps({"is_error": False, "result": json.dumps(payload)})
+
+
+def test_the_llm_call_goes_through_the_gateway(monkeypatch):
+    seen = {}
+
+    def fake_complete(prompt, **kw):
+        seen.update(kw, prompt=prompt)
+        return analyst.gateway().Result(
+            text=json.dumps({"synthesis": BONNE}), backend="api",
+            model="modele-servi", usage={}, cost_usd=0.01, fallback_reason=None)
+
+    monkeypatch.setattr(analyst.gateway(), "complete", fake_complete)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("CLI direct"))
+    out = analyse(BRIEFING)
+    assert out["text"] == BONNE
+    assert out["model"] == "modele-servi"        # celui qui a VRAIMENT répondu
+    assert (seen["label"], seen["tier"]) == ("market_pulse", "sonnet")
+
+
+def test_the_cli_fallback_never_receives_an_api_key_and_is_logged(monkeypatch, tmp_path):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "factice")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw, cmd=cmd)
+        return _Proc(_envelope({"synthesis": BONNE}))
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = analyse(BRIEFING)
+    assert out["text"] == BONNE and out["model"] == DEFAULT_MODEL
+    assert "ANTHROPIC_API_KEY" not in seen["env"]
+    assert os.path.basename(seen["cwd"]).startswith("market-pulse-llm-")
+    (ledger,) = (tmp_path / "llm-gateway").glob("usage-*.jsonl")
+    row = json.loads(ledger.read_text().splitlines()[-1])
+    assert (row["label"], row["backend"]) == ("market_pulse", "cli")
+
+
+def test_a_cli_failure_still_degrades_with_its_reason(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Proc("", returncode=1))
+    out = analyse(BRIEFING)
+    assert out["degraded"] is True and "rc=1" in out["reason"]

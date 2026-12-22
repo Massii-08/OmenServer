@@ -6,16 +6,13 @@ de feed par-harvest (header X-Feed-Key) — c'est l'API privée consommable par 
 client externe."""
 import asyncio
 import csv
-import errno
 import io
 import json
 import logging
 import os
 import re
 import secrets
-import subprocess
 import sys
-import threading
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -29,6 +26,7 @@ from pydantic import BaseModel
 from backend.auth.models import User
 from backend.auth.utils import get_current_user
 from backend.auth.ws_auth import user_from_token, ws_authenticate
+from backend.bots import detached_run
 from backend.bots.harvester.config import HarvestConfig
 from backend.bots.harvester.llm import _claude
 from backend.bots.harvester.policy import PII_FIELDS
@@ -192,68 +190,24 @@ def _run_dir(job_id: str) -> Path:
 
 # --- A : résilience — le suivi de job survit au restart uvicorn ------------
 
-def _pid_path(run_dir) -> Path:
-    return Path(run_dir) / "pid"
+def _is_running(run_dir, is_alive=None) -> bool:
+    """Le run tourne-t-il encore ? ``is_alive(pid)`` : injectable (tests)."""
+    if is_alive is not None:
+        pid = detached_run.read_pid(run_dir)
+        return bool(pid and is_alive(pid))
+    return detached_run.live_pid(run_dir) is not None
 
 
-def _read_pid(run_dir):
-    try:
-        return int(_pid_path(run_dir).read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
-
-
-def _pid_alive(pid) -> bool:
-    """True si le PID tourne. ``os.kill(pid, 0)`` : ESRCH=mort, EPERM=vivant
-    (autre user). Le subprocess détaché survit au restart uvicorn -> on le
-    redétecte ainsi plutôt que de le croire mort."""
-    if not pid:
-        return False
-    try:
-        os.kill(int(pid), 0)
-    except OSError as e:
-        return e.errno == errno.EPERM
-    except (TypeError, ValueError):
-        return False
-    return True
-
-
-def _status_from_disk(run_dir, is_alive=_pid_alive) -> str:
+def _status_from_disk(run_dir, is_alive=None) -> str:
     """Statut reconstruit depuis le disque. stop.flag prime (arrêt collant) ;
     pid vivant -> running ; pid mort -> interrupted s'il reste du todo (tué par
     un restart ; repris au prochain boot s'il est récent, cf. RESUME_MAX_AGE_S),
     sinon completed (a fini de lui-même)."""
     if (Path(run_dir) / "stop.flag").is_file():
         return "stopped"
-    pid = _read_pid(run_dir)
-    if pid and is_alive(pid):
+    if _is_running(run_dir, is_alive):
         return "running"
     return "interrupted" if _has_pending(run_dir) else "completed"
-
-
-def _read_log_tail(run_dir, limit: int = 200):
-    p = Path(run_dir) / "run.log"
-    if not p.is_file():
-        return []
-    try:
-        return p.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
-    except OSError:
-        return []
-
-
-def _open_run_log(run_dir):
-    """Ouvre run.log en append + 0o600 (cohérent avec config.json : un log de
-    run peut contenir des traces sensibles -> même posture que les secrets). Le
-    fichier NAÎT en 0o600 (création atomique via os.open, pas de fenêtre
-    world-readable) ; os.fchmod couvre un fichier pré-existant aux autres
-    permissions. Même posture que unblocker_config.save."""
-    path = os.path.join(run_dir, "run.log")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-    except (AttributeError, OSError):
-        pass
-    return os.fdopen(fd, "a", encoding="utf-8")
 
 
 # run.log n'est PAS borné (1 ligne/page) -> on ne lit que la fin pour la reco.
@@ -339,7 +293,7 @@ def _job_awaiting(job):
     return _solve_from_log(str(_run_dir(job["job_id"])))
 
 
-def _job_from_disk(run_dir, job_id, is_alive=_pid_alive):
+def _job_from_disk(run_dir, job_id, is_alive=None):
     """Reconstruit un job depuis config.json + store.json (None si pas de
     config -> dossier incomplet)."""
     if not (Path(run_dir) / "config.json").is_file():
@@ -351,7 +305,7 @@ def _job_from_disk(run_dir, job_id, is_alive=_pid_alive):
     return {
         "job_id": job_id,
         "status": _status_from_disk(run_dir, is_alive),
-        "logs": _read_log_tail(run_dir),
+        "logs": detached_run.log_tail(run_dir, 200),
         "process": None,
         "counts": counts,
         "feed_key": cfg.feed_key,
@@ -363,7 +317,7 @@ def _job_from_disk(run_dir, job_id, is_alive=_pid_alive):
     }
 
 
-def rehydrate_jobs(is_alive=_pid_alive) -> None:
+def rehydrate_jobs(is_alive=None) -> None:
     """Repeuple ``_harvester_jobs`` depuis le disque (après restart uvicorn /
     auto-deploy) SANS écraser un job déjà suivi en mémoire (handle vivant)."""
     base = Path(HARVESTER_RUNS_DIR)
@@ -392,15 +346,14 @@ def _has_pending(run_dir) -> bool:
     return Store.load(str(sp)).next_todo() is not None
 
 
-def _should_resume(run_dir, is_alive=_pid_alive, now=None,
+def _should_resume(run_dir, is_alive=None, now=None,
                    max_age_s=RESUME_MAX_AGE_S) -> bool:
     """True si le run a été INTERROMPU (pas d'arrêt volontaire, plus de process
     vivant) et qu'il reste du todo -> à reprendre. Garde de fraîcheur : un run
     abandonné depuis trop longtemps n'est pas ressuscité (now optionnel)."""
     if (Path(run_dir) / "stop.flag").is_file():
         return False                      # arrêt volontaire
-    pid = _read_pid(run_dir)
-    if pid and is_alive(pid):
+    if _is_running(run_dir, is_alive):
         return False                      # déjà en cours
     sp = Path(run_dir) / "store.json"
     if not sp.is_file():
@@ -414,7 +367,7 @@ def _should_resume(run_dir, is_alive=_pid_alive, now=None,
     return Store.load(str(sp)).next_todo() is not None
 
 
-def resume_interrupted_runs(launch=None, is_alive=_pid_alive, now=None):
+def resume_interrupted_runs(launch=None, is_alive=None, now=None):
     """Relance les moissons interrompues depuis leur frontière. Appelé au
     DÉMARRAGE de l'app (pas à l'import -> aucun effet de bord en test)."""
     import time as _time
@@ -442,7 +395,7 @@ def resume_interrupted_runs(launch=None, is_alive=_pid_alive, now=None):
 RUN_RETENTION_DAYS = 14  # purge des runs inactifs depuis > N jours (anti-accumulation)
 
 
-def purge_old_runs(now=None, max_age_days=RUN_RETENTION_DAYS, is_alive=_pid_alive):
+def purge_old_runs(now=None, max_age_days=RUN_RETENTION_DAYS, is_alive=None):
     """Supprime les run dirs inactifs depuis plus de ``max_age_days`` (ancre =
     mtime du store.json). Ne touche JAMAIS un run vivant. Appelé au démarrage."""
     import shutil
@@ -457,8 +410,7 @@ def purge_old_runs(now=None, max_age_days=RUN_RETENTION_DAYS, is_alive=_pid_aliv
     for d in sorted(base.iterdir()):
         if not d.is_dir():
             continue
-        pid = _read_pid(str(d))
-        if pid and is_alive(pid):
+        if _is_running(str(d), is_alive):
             continue                      # jamais purger un run en cours
         ref = d / "store.json"
         if not ref.is_file():
@@ -478,78 +430,40 @@ def purge_old_runs(now=None, max_age_days=RUN_RETENTION_DAYS, is_alive=_pid_aliv
 
 
 def _launch_subprocess(run_dir: str, job: Dict[str, Any]) -> None:
-    """Lance `python -m backend.bots.harvester <run_dir>` détaché + thread logs."""
-    subprocess_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-    cmd = [sys.executable, "-m", "backend.bots.harvester", run_dir]
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        cwd=str(_project_root),
-        env=subprocess_env,
-        # détache dans sa propre session pour survivre à un reload uvicorn
-        # (auto-deploy git pull) — comme le Bond Scanner.
-        start_new_session=True,
-    )
+    """Lance `python -m backend.bots.harvester <run_dir>` détaché + suivi en direct."""
+    offset = detached_run.log_size(run_dir)      # une reprise continue le même log
+    proc = detached_run.launch(
+        run_dir, [sys.executable, "-m", "backend.bots.harvester", run_dir],
+        cwd=str(_project_root), env={**os.environ, "PYTHONUNBUFFERED": "1"})
     job["process"] = proc
     job["status"] = "running"
-    # pidfile : permet de redétecter le run vivant après un restart uvicorn (A)
-    try:
-        _pid_path(run_dir).write_text(str(proc.pid), encoding="utf-8")
-    except OSError:
-        pass
 
-    def _capture(p, j):
-        # logs persistés sur disque -> survivent au restart uvicorn (A)
+    def _on_line(line):
+        job["logs"] = (job["logs"] + [line])[-500:]
         try:
-            logf = _open_run_log(run_dir)
-        except OSError:
-            logf = None
-        try:
-            for line in p.stdout:
-                stripped = line.rstrip()
-                if not stripped:
-                    continue
-                j["logs"].append(stripped)
-                if len(j["logs"]) > 500:
-                    j["logs"] = j["logs"][-500:]
-                if logf:
-                    try:
-                        logf.write(stripped + "\n")
-                        logf.flush()
-                    except OSError:
-                        pass
-                try:
-                    msg = json.loads(stripped)
-                    if msg.get("type") in ("progress", "done") and "counts" in msg:
-                        j["counts"] = msg["counts"]
-                    elif msg.get("type") == "recommend_tier":
-                        j["recommend"] = msg     # surfacé par /status et /active
-                    elif msg.get("type") == "awaiting_manual_solve":
-                        j["awaiting_solve"] = msg
-                    elif msg.get("type") in ("manual_solve_resolved",
-                                             "manual_solve_timeout"):
-                        j["awaiting_solve"] = None
-                except ValueError:
-                    pass
-        except Exception:
-            pass
-        finally:
-            if logf:
-                try:
-                    logf.close()
-                except OSError:
-                    pass
-        p.wait()
-        if j["status"] == "running":
-            j["status"] = "completed" if p.returncode == 0 else "error"
-        j["process"] = None
-        logger.info("[Harvester] Job terminé: %s", j["status"])
+            msg = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        kind = msg.get("type")
+        if kind in ("progress", "done") and "counts" in msg:
+            job["counts"] = msg["counts"]
+        elif kind == "recommend_tier":
+            job["recommend"] = msg     # surfacé par /status et /active
+        elif kind == "awaiting_manual_solve":
+            job["awaiting_solve"] = msg
+        elif kind in ("manual_solve_resolved", "manual_solve_timeout"):
+            job["awaiting_solve"] = None
 
-    t = threading.Thread(target=_capture, args=(proc, job), daemon=True)
-    t.start()
+    def _on_end(returncode):
+        if job.get("process") is not proc:
+            return                     # arrêté entre-temps
+        job["status"] = "completed" if returncode == 0 else "error"
+        job["process"] = None
+        logger.info("[Harvester] Job terminé: %s", job["status"])
+
+    detached_run.follow(run_dir, proc, _on_line, _on_end, offset)
 
 
 def _fetch_full(url):
@@ -793,7 +707,9 @@ def harvester_status(job_id: str, current_user: User = Depends(get_current_user)
         "job_id": job_id,
         "status": job["status"],
         "counts": counts,
-        "logs": job["logs"][-50:] or _read_log_tail(str(_run_dir(job_id)), 50),
+        # Sans handle (service redémarré), la mémoire est figée : le disque fait foi.
+        "logs": (job["logs"][-50:] if job.get("process") is not None else [])
+                or detached_run.log_tail(_run_dir(job_id), 50),
         "feed_key": job["feed_key"],
         "url": job["url"],
         "tier": job.get("tier", "httpx"),
@@ -826,7 +742,7 @@ def harvester_active(current_user: User = Depends(get_current_user)):
 def harvester_stop(job_id: str, current_user: User = Depends(get_current_user)):
     _require_admin(current_user)
     _check_job_id(job_id)
-    job = _harvester_jobs.get(job_id)
+    job = _harvester_jobs.get(job_id) or _job_from_disk(str(_run_dir(job_id)), job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job introuvable")
     # arrêt propre : pose le flag (le subprocess le lit entre deux URL)
@@ -834,11 +750,12 @@ def harvester_stop(job_id: str, current_user: User = Depends(get_current_user)):
         (_run_dir(job_id) / "stop.flag").write_text("1", encoding="utf-8")
     except OSError:
         pass
-    proc = job.get("process")
-    if proc and proc.poll() is None:
-        proc.terminate()
-    job["status"] = "stopped"
     job["process"] = None
+    try:
+        detached_run.stop(_run_dir(job_id))
+    except detached_run.StopFailed as e:
+        raise HTTPException(status_code=500, detail="Arrêt impossible : %s" % e)
+    job["status"] = "stopped"
     return {"status": "stopped", "job_id": job_id}
 
 

@@ -37,6 +37,10 @@ class ScannedBond:
     # Dati master
     coupon_rate: Optional[float] = None  # Tasso cedola (es: 3.375)
     maturity_date: Optional[date] = None
+    # True = il listing dà solo l'ANNO e maturity_date vale 31/12 per
+    # convenzione (audit 22/12/2026). Diventa False solo con la data esatta
+    # letta nella pagina di dettaglio.
+    maturity_approx: bool = False
     issue_date: Optional[date] = None
 
     # Dati aggiuntivi
@@ -77,6 +81,13 @@ class ScannedBond:
         today = date.today()
         delta = self.maturity_date - today
         return delta.days / 365.25
+
+    def earliest_maturity(self) -> Optional[date]:
+        """La scadenza più VICINA possibile : la data stessa se è esatta, il
+        1° gennaio dell'anno se ne conosciamo solo l'anno."""
+        if self.maturity_date is None or not self.maturity_approx:
+            return self.maturity_date
+        return date(self.maturity_date.year, 1, 1)
 
     def __repr__(self) -> str:
         return (

@@ -328,13 +328,13 @@ def test_score_mediane_paire():
     assert out["move_pct"] == pytest.approx(5.0)
 
 
-def test_score_aucune_bougie_rend_unclear():
+def test_score_aucune_bougie_rend_non_mesurable():
     """Pas de mesure -> pas de verdict inventé."""
     out = radar.score_hypothesis(_hyp(), {}, NOW)
-    assert out["outcome"] == "unclear"
+    assert out["outcome"] == "unmeasurable"
     assert out["move_pct"] is None
     out2 = radar.score_hypothesis(_hyp(), {"NESN.SW": []}, NOW)
-    assert out2["outcome"] == "unclear"
+    assert out2["outcome"] == "unmeasurable"
 
 
 def test_score_part_de_la_premiere_cloture_apres_la_naissance():
@@ -445,7 +445,7 @@ def test_le_carnet_annonce_l_horizon_REELLEMENT_score():
 def test_build_prompt_porte_les_interdits_cles():
     prompt = radar.build_prompt(
         [EVENT], [], [_hyp(thesis="hypothèse déjà ouverte sur le café")], [],
-        {"hits": 3, "misses": 5, "unclear": 2}, NOW.isoformat())
+        {"hits": 3, "misses": 5, "unclear": 2, "unmeasurable": 0}, NOW.isoformat())
     assert "0 hypothèse" in prompt                       # le droit de ne rien rendre
     assert "certitude" in prompt                         # jamais présenté comme sûr
     assert "hypothèse déjà ouverte sur le café" in prompt  # anti-doublon
@@ -484,10 +484,10 @@ def test_build_prompt_sans_rien_reste_lisible():
 # --------------------------------------------------------------------------- #
 
 def test_format_alert_dit_que_c_est_un_pari_et_donne_le_bilan():
-    msg = radar.format_alert(_hyp(), {"hits": 2, "misses": 4, "unclear": 1})
+    msg = radar.format_alert(_hyp(), {"hits": 2, "misses": 4, "unclear": 1, "unmeasurable": 0})
     assert "PARI, PAS UNE CERTITUDE" in msg
     assert "(confiance moyenne)" in msg
-    assert "Bilan du radar : 2 réussies / 4 ratées / 1 indécises." in msg
+    assert "Bilan du radar : 2 réussies / 4 ratées / 1 indécises / 0 non mesurables." in msg
     assert "fret +40 % → coût du café importé → marges torréfacteurs" in msg
     assert "NESN.SW" in msg
     assert "Horizon ~5 j" in msg
@@ -503,10 +503,10 @@ def test_format_alert_plafonne_la_confiance_meme_si_l_etat_est_pollue():
 
 def test_format_verdict_est_court_et_factuel():
     hyp = _hyp(status="scored", outcome="hit", move_pct=4.23)
-    msg = radar.format_verdict(hyp, {"hits": 1, "misses": 0, "unclear": 0})
+    msg = radar.format_verdict(hyp, {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0})
     assert msg.startswith("[Simulateur] Verdict radar :")
     assert "réussie" in msg and "+4.2 %" in msg
-    assert "Bilan : 1 réussies / 0 ratées / 0 indécises." in msg
+    assert "Bilan : 1 réussies / 0 ratées / 0 indécises / 0 non mesurables." in msg
 
 
 def test_format_verdict_avoue_quand_la_mesure_manque():
@@ -538,7 +538,7 @@ def test_format_outcome_note_sans_triomphalisme():
 # --------------------------------------------------------------------------- #
 
 def test_save_state_est_atomique_et_600():
-    radar.save_state({"hypotheses": [_hyp()], "stats": {"hits": 1, "misses": 0, "unclear": 0}})
+    radar.save_state({"hypotheses": [_hyp()], "stats": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     path = radar.state_path()
     assert path.name == "radar.json"
     assert stat.S_IMODE(os.stat(str(path)).st_mode) == 0o600
@@ -588,7 +588,8 @@ def test_run_once_genere_ecrit_les_notes_et_se_tait(sources, alice, tmp_path):
 
     # LOT 14b : ``evicted`` rejoint le contrat (évictions SANS verdict).
     assert out == {"generated": 2, "notified": 0, "scored": 0, "errors": 0,
-                   "fired": False, "evicted": 0}
+                   "fired": False, "evicted": 0,
+                   "unreadable": 0}
     assert sent == []            # <- le verrou : plus AUCUN envoi par hypothèse
 
     state = radar.load_state()
@@ -671,7 +672,7 @@ def test_run_once_file_pleine_score_mais_ne_genere_pas(sources, alice):
         "hypotheses": [_hyp(id="h%d" % i, thesis="t%d" % i,
                             created_at=NOW.isoformat(), horizon_days=30)
                        for i in range(radar.MAX_OPEN)],
-        "stats": {"hits": 0, "misses": 0, "unclear": 0},
+        "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0},
     })
     calls = []
     out = radar.run_once(now=NOW, llm=_llm(TWO_HYPS, calls), tg_cfg={},
@@ -690,7 +691,7 @@ def test_run_once_file_pleine_libere_une_place_en_scorant(sources, alice):
                      created_at=(NOW - timedelta(days=20)).isoformat(),
                      horizon_days=5, tickers=["AAA"]))
     radar.save_state({"hypotheses": hyps,
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
 
     calls = []
     out = radar.run_once(
@@ -772,7 +773,7 @@ def test_run_once_rote_la_doyenne_et_retrouve_la_parole(sources, alice):
     génère à nouveau."""
     sources.events = [EVENT]
     radar.save_state({"hypotheses": _full_queue(tickers=["AAA"]),
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
 
     calls = []
     out = radar.run_once(
@@ -803,7 +804,7 @@ def test_run_once_rote_la_doyenne_et_retrouve_la_parole(sources, alice):
 def test_run_once_ne_rote_qu_une_seule_place_par_passage(sources, alice):
     sources.events = [EVENT]
     radar.save_state({"hypotheses": _full_queue(),
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     radar.run_once(now=NOW, llm=_llm('{"hypotheses": []}'), tg_cfg={},
                    fetch_candles=lambda *a: [])
     open_left = [h for h in radar.load_state()["hypotheses"]
@@ -814,7 +815,7 @@ def test_run_once_ne_rote_qu_une_seule_place_par_passage(sources, alice):
 def test_run_once_file_pleine_de_coach_reste_muette_sans_rien_roter(sources, alice):
     sources.events = [EVENT]
     radar.save_state({"hypotheses": _full_queue(source="coach"),
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     calls = []
     out = radar.run_once(now=NOW, llm=_llm(TWO_HYPS, calls), tg_cfg={},
                          fetch_candles=lambda *a: [])
@@ -842,7 +843,7 @@ def test_le_carnet_ordinaire_ne_parle_pas_de_rotation():
 
 def test_run_once_score_a_l_echeance(sources, alice, tmp_path):
     radar.save_state({"hypotheses": [_hyp(tickers=["NESN.SW"])],
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     sent = []
     asked = []
 
@@ -854,14 +855,16 @@ def test_run_once_score_a_l_echeance(sources, alice, tmp_path):
                          fetch_candles=fetch, notifier=_notifier(sent), tg_cfg=TG)
 
     assert out["scored"] == 1 and out["errors"] == 0
-    assert asked == [("NESN.SW", radar.SCORE_RANGE, radar.SCORE_INTERVAL)]
+    # le titre, puis l'indice de sa place (l'écart au marché, audit 22/12)
+    assert asked == [("NESN.SW", radar.SCORE_RANGE, radar.SCORE_INTERVAL),
+                     ("^SSMI", radar.SCORE_RANGE, radar.SCORE_INTERVAL)]
 
     state = radar.load_state()
     hyp = state["hypotheses"][0]
     assert hyp["status"] == "scored" and hyp["outcome"] == "hit"
     assert hyp["move_pct"] == pytest.approx(8.0)
     assert hyp["scored_at"] == NOW.isoformat()
-    assert state["stats"] == {"hits": 1, "misses": 0, "unclear": 0}
+    assert state["stats"] == {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}
 
     # Le verdict ne part PLUS sur Telegram (spec §13) : il vit dans le carnet.
     assert sent == []
@@ -872,7 +875,7 @@ def test_run_once_score_a_l_echeance(sources, alice, tmp_path):
 def test_run_once_ne_score_pas_avant_l_echeance(sources, alice):
     radar.save_state({"hypotheses": [_hyp(created_at=(NOW - timedelta(days=1)).isoformat(),
                                           horizon_days=20)],
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     called = []
     out = radar.run_once(now=NOW, llm=_llm('{"hypotheses": []}'), tg_cfg={},
                          fetch_candles=lambda *a: called.append(a) or [])
@@ -883,7 +886,7 @@ def test_run_once_ne_score_pas_avant_l_echeance(sources, alice):
 def test_run_once_ticker_muet_ne_casse_pas_le_scoring(sources, alice):
     """Bougies indisponibles -> ticker ignoré, erreur comptée, verdict honnête."""
     radar.save_state({"hypotheses": [_hyp(tickers=["AAA", "BBB"])],
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
 
     def fetch(symbol, range_, interval):
         if symbol == "AAA":
@@ -897,13 +900,13 @@ def test_run_once_ticker_muet_ne_casse_pas_le_scoring(sources, alice):
     assert hyp["outcome"] == "hit" and hyp["move_pct"] == pytest.approx(10.0)
 
 
-def test_run_once_aucune_bougie_du_tout_rend_indecis(sources, alice):
+def test_run_once_aucune_bougie_du_tout_rend_non_mesurable(sources, alice):
     radar.save_state({"hypotheses": [_hyp(tickers=["AAA"])],
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     out = radar.run_once(now=NOW, llm=_llm('{"hypotheses": []}'), tg_cfg={},
                          fetch_candles=lambda *a: [])
     assert out["scored"] == 1
-    assert radar.load_state()["stats"] == {"hits": 0, "misses": 0, "unclear": 1}
+    assert radar.load_state()["stats"] == {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 1}
 
 
 # --------------------------------------------------------------------------- #
@@ -913,7 +916,7 @@ def test_run_once_aucune_bougie_du_tout_rend_indecis(sources, alice):
 def test_run_once_llm_en_panne_compte_une_erreur_et_garde_le_scoring(sources, alice):
     sources.events = [EVENT]
     radar.save_state({"hypotheses": [_hyp(tickers=["NESN.SW"])],
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
 
     def boom(prompt):
         raise RuntimeError("CLI Claude introuvable")
@@ -925,7 +928,7 @@ def test_run_once_llm_en_panne_compte_une_erreur_et_garde_le_scoring(sources, al
     assert out["errors"] == 1 and out["generated"] == 0 and out["scored"] == 1
 
     state = radar.load_state()
-    assert state["stats"] == {"hits": 1, "misses": 0, "unclear": 0}
+    assert state["stats"] == {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}
     assert state["hypotheses"][0]["status"] == "scored"     # le scoring est SAUVÉ
 
 
@@ -941,7 +944,8 @@ def test_run_once_sans_matiere_n_appelle_pas_le_llm(sources, alice):
                          fetch_candles=lambda *a: [])
     assert calls == []
     assert out == {"generated": 0, "notified": 0, "scored": 0, "errors": 0,
-                   "fired": False, "evicted": 0}
+                   "fired": False, "evicted": 0,
+                   "unreadable": 0}
     assert radar.load_state() == radar.blank_state()
 
 
@@ -961,7 +965,7 @@ def test_run_once_sans_telegram_genere_et_score_quand_meme(sources, alice, tmp_p
     """Le radar vaut par l'UI seule : pas de config = pas de notif, rien d'autre."""
     sources.events = [EVENT]
     radar.save_state({"hypotheses": [_hyp(tickers=["NESN.SW"])],
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     sent = []
     out = radar.run_once(
         now=NOW, llm=_llm(TWO_HYPS), notifier=_notifier(sent), tg_cfg={},
@@ -1043,7 +1047,7 @@ def test_run_once_consulte_la_convergence_meme_file_pleine(sources, alice,
         "hypotheses": [_hyp(id="h%d" % i, created_at=(NOW - timedelta(days=1)).isoformat(),
                             horizon_days=30)
                        for i in range(radar.MAX_OPEN)],
-        "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+        "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     calls = _convergence_spy(monkeypatch)
     out = radar.run_once(now=NOW, llm=_llm(TWO_HYPS), tg_cfg={},
                          fetch_candles=lambda *a: [])
@@ -1184,19 +1188,19 @@ def test_recent_ouvertes_d_abord_puis_les_plus_fraiches():
             _hyp(id="open_frais", thesis="ouverte fraîche",
                  created_at="2026-08-22T00:00:00"),
         ],
-        "stats": {"hits": 1, "misses": 1, "unclear": 0},
+        "stats": {"hits": 1, "misses": 1, "unclear": 0, "unmeasurable": 0},
     })
     out = radar.recent()
     assert [h["id"] for h in out["hypotheses"]] == [
         "open_frais", "open_vieux", "scored_frais", "scored_vieux"]
-    assert out["stats"] == {"hits": 1, "misses": 1, "unclear": 0}
+    assert out["stats"] == {"hits": 1, "misses": 1, "unclear": 0, "unmeasurable": 0}
 
 
 def test_recent_respecte_la_limite():
     radar.save_state({
         "hypotheses": [_hyp(id="h%d" % i, created_at="2026-08-%02dT00:00:00" % (i + 1))
                        for i in range(10)],
-        "stats": {"hits": 0, "misses": 0, "unclear": 0},
+        "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0},
     })
     assert len(radar.recent(limit=3)["hypotheses"]) == 3
     assert radar.recent(limit=0)["hypotheses"] == []
@@ -1204,8 +1208,9 @@ def test_recent_respecte_la_limite():
 
 
 def test_recent_sans_etat():
-    assert radar.recent() == {"stats": {"hits": 0, "misses": 0, "unclear": 0},
-                              "stats_by_level": {}, "hypotheses": []}
+    assert radar.recent() == {"stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0},
+                              "stats_by_level": {}, "last_generation": None,
+                              "hypotheses": []}
 
 
 # ================================================================
@@ -1235,9 +1240,9 @@ def test_stats_by_level_ventile_par_etage():
         _scored("mesure", "miss", source="coach"),
     ]
     assert radar.stats_by_level(rows) == {
-        "speculatif": {"hits": 1, "misses": 1, "unclear": 1},
-        "agressif": {"hits": 1, "misses": 0, "unclear": 0},
-        "mesure": {"hits": 0, "misses": 1, "unclear": 0},
+        "speculatif": {"hits": 1, "misses": 1, "unclear": 1, "unmeasurable": 0},
+        "agressif": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0},
+        "mesure": {"hits": 0, "misses": 1, "unclear": 0, "unmeasurable": 0},
     }
 
 
@@ -1248,7 +1253,7 @@ def test_stats_by_level_ne_compte_que_les_hypotheses_notees():
     rows = [_hyp(risk_level="speculatif", source="coach"),          # ouverte
             _scored("speculatif", "hit", source="coach")]
     assert radar.stats_by_level(rows) == {
-        "speculatif": {"hits": 1, "misses": 0, "unclear": 0}}
+        "speculatif": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}}
 
 
 def test_stats_by_level_range_le_radar_automatique_a_part():
@@ -1256,7 +1261,7 @@ def test_stats_by_level_range_le_radar_automatique_a_part():
     elles ont leur propre case, elles ne gonflent aucun étage."""
     rows = [_scored(None, "hit"), _scored(None, "miss")]
     assert radar.stats_by_level(rows) == {
-        "radar": {"hits": 1, "misses": 1, "unclear": 0}}
+        "radar": {"hits": 1, "misses": 1, "unclear": 0, "unmeasurable": 0}}
 
 
 def test_stats_by_level_compte_les_vieilles_idees_du_coach_en_mesure():
@@ -1265,13 +1270,13 @@ def test_stats_by_level_compte_les_vieilles_idees_du_coach_en_mesure():
     serait faux."""
     rows = [_scored(None, "hit", source="coach")]
     assert radar.stats_by_level(rows) == {
-        "mesure": {"hits": 1, "misses": 0, "unclear": 0}}
+        "mesure": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}}
 
 
 def test_stats_by_level_repli_vers_le_bas_sur_un_niveau_inconnu():
     rows = [_scored("yolo", "hit", source="coach")]
     assert radar.stats_by_level(rows) == {
-        "mesure": {"hits": 1, "misses": 0, "unclear": 0}}
+        "mesure": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}}
 
 
 def test_stats_by_level_ignore_les_entrees_deformees():
@@ -1293,13 +1298,13 @@ def test_recent_expose_le_bilan_par_niveau_sur_tout_l_etat():
         "hypotheses": [_scored("speculatif", "hit", source="coach", id="s1"),
                        _scored("speculatif", "miss", source="coach", id="s2"),
                        _scored("mesure", "hit", source="coach", id="m1")],
-        "stats": {"hits": 2, "misses": 1, "unclear": 0},
+        "stats": {"hits": 2, "misses": 1, "unclear": 0, "unmeasurable": 0},
     })
     out = radar.recent(limit=1)
     assert len(out["hypotheses"]) == 1
     assert out["stats_by_level"] == {
-        "speculatif": {"hits": 1, "misses": 1, "unclear": 0},
-        "mesure": {"hits": 1, "misses": 0, "unclear": 0},
+        "speculatif": {"hits": 1, "misses": 1, "unclear": 0, "unmeasurable": 0},
+        "mesure": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0},
     }
 
 
@@ -1309,13 +1314,13 @@ def test_un_etat_ancien_sans_niveau_se_relit_sans_erreur():
     radar.save_state({
         "hypotheses": [_hyp(id="vieille_ouverte"),
                        _scored(None, "hit", id="vieux_verdict")],
-        "stats": {"hits": 1, "misses": 0, "unclear": 0},
+        "stats": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0},
     })
     out = radar.recent()
     assert [h["id"] for h in out["hypotheses"]] == ["vieille_ouverte",
                                                     "vieux_verdict"]
     assert out["stats_by_level"] == {"radar": {"hits": 1, "misses": 0,
-                                               "unclear": 0}}
+                                               "unclear": 0, "unmeasurable": 0}}
 
 
 def test_les_cases_de_bilan_refletent_les_niveaux_du_coach():
@@ -1367,7 +1372,7 @@ def test_le_bilan_a_une_case_crypto():
         {"status": "scored", "outcome": "hit", "risk_level": "mesure"},
     ]
     stats = radar.stats_by_level(hypotheses)
-    assert stats["crypto"] == {"hits": 1, "misses": 1, "unclear": 0}
+    assert stats["crypto"] == {"hits": 1, "misses": 1, "unclear": 0, "unmeasurable": 0}
     assert stats["mesure"]["hits"] == 1
 
 
@@ -1578,7 +1583,7 @@ def test_rotation_retire_de_la_file_SANS_verdict(sources, alice):
     lisible."""
     sources.events = [EVENT]
     radar.save_state({"hypotheses": _full_queue(tickers=["AAA"]),
-                      "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     out = radar.run_once(
         now=NOW, llm=_llm('{"hypotheses": []}'), tg_cfg={},
         fetch_candles=lambda *a: _candles(NOW - timedelta(days=13),
@@ -1591,7 +1596,7 @@ def test_rotation_retire_de_la_file_SANS_verdict(sources, alice):
     assert rotated["note"] == radar.ROTATION_NOTE
     assert rotated["evicted_at"] == NOW.isoformat()
     assert rotated["move_pct"] == pytest.approx(8.0)       # chiffre informatif
-    assert state["stats"] == {"hits": 0, "misses": 0, "unclear": 0}
+    assert state["stats"] == {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}
     assert out["evicted"] == 1 and out["scored"] == 0
     assert radar.stats_by_level(state["hypotheses"]) == {}
 
@@ -1600,7 +1605,7 @@ def test_une_evincee_est_jugee_a_sa_VRAIE_echeance(sources, alice):
     created = NOW - timedelta(days=10)
     radar.save_state({"hypotheses": [_evicted(outcome=None, evicted_at=(
         NOW - timedelta(days=8)).isoformat())],
-        "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+        "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     # +5 % à l'échéance (J+5), puis retombe : le verdict est « hit »
     candles = _candles(created, [100.0, 101.0, 102.0, 103.0, 104.0, 105.0,
                                  99.0, 98.0])
@@ -1612,16 +1617,16 @@ def test_une_evincee_est_jugee_a_sa_VRAIE_echeance(sources, alice):
     assert hyp["move_pct"] == pytest.approx(5.0)
     assert hyp["expiry_verdict_at"] == NOW.isoformat()
     assert hyp["note"] == radar.ROTATION_NOTE            # l'histoire reste dite
-    assert state["stats"] == {"hits": 1, "misses": 0, "unclear": 0}
+    assert state["stats"] == {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}
     assert out["scored"] == 1
     assert radar.stats_by_level(state["hypotheses"]) == {
-        "radar": {"hits": 1, "misses": 0, "unclear": 0}}
+        "radar": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0}}
 
 
 def test_une_evincee_pas_encore_echue_attend(sources, alice):
     radar.save_state({"hypotheses": [_evicted(
         outcome=None, horizon_days=20, evicted_at=NOW.isoformat())],
-        "stats": {"hits": 0, "misses": 0, "unclear": 0}})
+        "stats": {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}})
     radar.run_once(now=NOW, llm=_llm('{"hypotheses": []}'), tg_cfg={},
                    fetch_candles=lambda *a: _candles(NOW - timedelta(days=10),
                                                      [100.0, 150.0]))
@@ -1634,20 +1639,20 @@ def test_rattrapage_des_anciennes_evictions_echues():
     le bilan : leur vrai verdict remplace ce compte (unclear −1, verdict +1)."""
     created = NOW - timedelta(days=10)
     state = {"hypotheses": [_evicted(direction="down")],
-             "stats": {"hits": 0, "misses": 1, "unclear": 22}}
+             "stats": {"hits": 0, "misses": 1, "unclear": 22, "unmeasurable": 0}}
     candles = _candles(created, [100.0, 99.0, 98.0, 97.0, 96.0, 95.0, 110.0])
     counters = radar.judge_evicted(state, lambda *a: candles, NOW)
     hyp = state["hypotheses"][0]
     assert hyp["outcome"] == "hit"                          # baisse de 5 %
     assert hyp["move_pct"] == pytest.approx(-5.0)
-    assert state["stats"] == {"hits": 1, "misses": 1, "unclear": 21}
+    assert state["stats"] == {"hits": 1, "misses": 1, "unclear": 21, "unmeasurable": 0}
     assert counters == {"judged": 1, "pending": 0, "errors": 0}
 
 
 def test_rattrapage_est_idempotent():
     created = NOW - timedelta(days=10)
     state = {"hypotheses": [_evicted()],
-             "stats": {"hits": 0, "misses": 0, "unclear": 1}}
+             "stats": {"hits": 0, "misses": 0, "unclear": 1, "unmeasurable": 0}}
     candles = _candles(created, [100.0, 96.0, 95.0, 94.0, 94.0, 94.0])
     radar.judge_evicted(state, lambda *a: candles, NOW)
     snapshot = json.dumps(state, sort_keys=True)
@@ -1655,27 +1660,27 @@ def test_rattrapage_est_idempotent():
                                 NOW + timedelta(days=3))
     assert json.dumps(state, sort_keys=True) == snapshot
     assert again == {"judged": 0, "pending": 0, "errors": 0}
-    assert state["stats"] == {"hits": 0, "misses": 1, "unclear": 0}
+    assert state["stats"] == {"hits": 0, "misses": 1, "unclear": 0, "unmeasurable": 0}
 
 
 def test_rattrapage_d_une_ancienne_eviction_pas_encore_echue():
     """Une ancienne éviction pas encore échue repasse « en attente » : son
     « unclear » d'office sort du bilan, son verdict viendra à l'échéance."""
     state = {"hypotheses": [_evicted(horizon_days=20)],
-             "stats": {"hits": 0, "misses": 0, "unclear": 1}}
+             "stats": {"hits": 0, "misses": 0, "unclear": 1, "unmeasurable": 0}}
     counters = radar.judge_evicted(state, lambda *a: [], NOW)
     hyp = state["hypotheses"][0]
     assert hyp["outcome"] is None
-    assert state["stats"] == {"hits": 0, "misses": 0, "unclear": 0}
+    assert state["stats"] == {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}
     assert counters == {"judged": 0, "pending": 1, "errors": 0}
     # et le passage suivant ne re-décrémente RIEN
     radar.judge_evicted(state, lambda *a: [], NOW)
-    assert state["stats"] == {"hits": 0, "misses": 0, "unclear": 0}
+    assert state["stats"] == {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0}
 
 
 def test_rattrapage_ne_touche_jamais_une_idee_du_coach():
     state = {"hypotheses": [_evicted(source="coach")],
-             "stats": {"hits": 0, "misses": 0, "unclear": 1}}
+             "stats": {"hits": 0, "misses": 0, "unclear": 1, "unmeasurable": 0}}
     before = json.dumps(state, sort_keys=True)
     radar.judge_evicted(state, lambda *a: _candles(NOW - timedelta(days=10),
                                                    [100.0, 120.0]), NOW)
@@ -1685,7 +1690,7 @@ def test_rattrapage_ne_touche_jamais_une_idee_du_coach():
 def test_rattrapage_ne_touche_pas_un_verdict_ordinaire():
     state = {"hypotheses": [_hyp(status="scored", outcome="unclear",
                                  scored_at=NOW.isoformat())],
-             "stats": {"hits": 0, "misses": 0, "unclear": 1}}
+             "stats": {"hits": 0, "misses": 0, "unclear": 1, "unmeasurable": 0}}
     before = json.dumps(state, sort_keys=True)
     radar.judge_evicted(state, lambda *a: _candles(NOW - timedelta(days=10),
                                                    [100.0, 120.0]), NOW)
@@ -1695,7 +1700,7 @@ def test_rattrapage_ne_touche_pas_un_verdict_ordinaire():
 def test_rattrapage_ticker_muet_compte_une_erreur_et_juge_sur_le_reste():
     created = NOW - timedelta(days=10)
     state = {"hypotheses": [_evicted(tickers=["A", "B"])],
-             "stats": {"hits": 0, "misses": 0, "unclear": 1}}
+             "stats": {"hits": 0, "misses": 0, "unclear": 1, "unmeasurable": 0}}
 
     def fetch(symbol, *a):
         if symbol == "A":
@@ -1711,12 +1716,12 @@ def test_run_once_branche_le_rattrapage(sources, alice):
     """En production le rattrapage passe par le cycle NORMAL du radar."""
     created = NOW - timedelta(days=10)
     radar.save_state({"hypotheses": [_evicted()],
-                      "stats": {"hits": 0, "misses": 0, "unclear": 1}})
+                      "stats": {"hits": 0, "misses": 0, "unclear": 1, "unmeasurable": 0}})
     radar.run_once(now=NOW, llm=_llm('{"hypotheses": []}'), tg_cfg={},
                    fetch_candles=lambda *a: _candles(created, [100.0, 94.0]))
     state = radar.load_state()
     assert state["hypotheses"][0]["outcome"] == "miss"
-    assert state["stats"] == {"hits": 0, "misses": 1, "unclear": 0}
+    assert state["stats"] == {"hits": 0, "misses": 1, "unclear": 0, "unmeasurable": 0}
 
 
 def test_le_carnet_d_une_eviction_en_attente_ne_parle_pas_de_verdict():
@@ -1735,7 +1740,7 @@ def test_le_carnet_d_une_eviction_jugee_dit_qu_elle_l_a_ete_a_l_echeance():
 
 def test_le_prompt_dit_qu_une_evincee_attend_son_echeance():
     prompt = radar.build_prompt([], [], [], [_evicted(outcome=None)],
-                                {"hits": 0, "misses": 0, "unclear": 0},
+                                {"hits": 0, "misses": 0, "unclear": 0, "unmeasurable": 0},
                                 NOW.isoformat())
     assert "[en attente d'échéance]" in prompt
 

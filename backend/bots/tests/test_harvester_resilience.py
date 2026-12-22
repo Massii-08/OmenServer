@@ -109,10 +109,3 @@ def test_rehydrate_does_not_clobber_inmemory_job(tmp_path, monkeypatch):
     R.rehydrate_jobs(is_alive=lambda p: True)
     assert R._harvester_jobs["a1"] is sentinel       # live handle preserved
 
-
-def test_pid_alive_true_for_self():
-    assert R._pid_alive(os.getpid()) is True
-
-
-def test_pid_alive_false_for_none():
-    assert R._pid_alive(None) is False

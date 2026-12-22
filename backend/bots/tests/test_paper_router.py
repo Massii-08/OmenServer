@@ -2180,8 +2180,8 @@ def test_the_radar_endpoint_exposes_the_scoreboard_by_level(tmp_path, monkeypatc
 
     body = c.get("/api/paper/radar").json()
     assert body["stats_by_level"] == {
-        "speculatif": {"hits": 1, "misses": 0, "unclear": 0},
-        "radar": {"hits": 0, "misses": 1, "unclear": 0}}
+        "speculatif": {"hits": 1, "misses": 0, "unclear": 0, "unmeasurable": 0},
+        "radar": {"hits": 0, "misses": 1, "unclear": 0, "unmeasurable": 0}}
 
 
 def test_an_old_radar_state_is_reread_and_extended(tmp_path, monkeypatch):

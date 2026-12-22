@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from datetime import date, timedelta
 from pathlib import Path
@@ -148,131 +147,6 @@ AGENCY_RATING_RE = re.compile(
     r"(?=[\s\(\)\.,;:\]/]|$|\s*outlook|\s*stable|\s*positive|\s*negative)",
     re.IGNORECASE
 )
-
-
-# Regex simple pour les TITRES de pages Fitch direct (site:fitchratings.com).
-# Les formats observés :
-#   "Fitch Affirms IBM's IDR at 'A-'; Outlook Stable"
-#   "Fitch Rates Dominion Energy's Senior Notes 'BBB+'"
-#   "Fitch Upgrades Broadcom to 'BBB+'; Outlook Positive"
-#   "Fitch Upgrades AstraZeneca to 'A'; Outlook Positive"
-#
-# Le rating apparaît TOUJOURS entre quotes (simples ou doubles, droites ou
-# courbes). On se contente de chercher la 1ère occurrence quote+rating+quote
-# car le titre Fitch est court et contient au plus 1 rating.
-FITCH_TITLE_RATING_RE = re.compile(
-    r"['\"’“”]"
-    r"(?P<rating>"
-    r"AAA|AA\+|AA-|AA|A\+|A-"
-    r"|BBB\+|BBB-|BBB|BB\+|BB-|BB|B\+|B-"
-    r"|CCC\+|CCC-|CCC|CC|D"
-    r"|A|B|C"
-    r")"
-    r"['\"’“”]"
-)
-
-
-# ============================================================================
-#  VÉRIFICATION D'IDENTITÉ ÉMETTEUR (fix 2026-05-29 — bug Iccrea→ICBC)
-# ============================================================================
-#
-#  Brave `site:fitchratings.com {issuer}` renvoie TOUJOURS des résultats même
-#  si Fitch ne note pas l'émetteur → on extrayait le rating d'une AUTRE entité
-#  (ex. "Iccrea Banca" → "Fitch Affirms ICBC at 'A'" → faux 'A'). On n'accepte
-#  désormais un rating QUE si le token identitaire de l'émetteur apparaît dans
-#  le titre ou le slug de l'URL Fitch. Mirror exact du Bond Scanner
-#  (scanner/rating_providers.py). Si rien trouvé → (None, None) → yield_bot
-#  écrit '?' dans la cellule (politique inchangée).
-
-_GENERIC_NAME_TOKENS = frozenset({
-    'bank', 'banca', 'banque', 'banco', 'banken',
-    'group', 'groupe', 'gruppo', 'grupo',
-    'financial', 'finance', 'financiere', 'finanz',
-    'holding', 'holdings', 'capital', 'capitale',
-    'corporation', 'corp', 'company', 'compagnie', 'compagnia',
-    'inc', 'incorporated', 'sa', 'ag', 'nv', 'plc', 'spa', 'gmbh',
-    'ltd', 'limited', 'llc', 'lp', 'srl', 'se', 'oyj', 'ab', 'asa', 'as',
-    'international', 'internazionale', 'investment', 'investments',
-    'services', 'service', 'trust', 'public', 'co',
-    'energy', 'power', 'utilities', 'utility', 'pharma', 'pharmaceutical',
-    'telecom', 'telecommunications', 'insurance', 'assurance',
-    'real', 'estate', 'properties', 'property', 'industries', 'industrial',
-    'the', 'of', 'and', 'fur', 'von', 'der', 'des', 'du', 'de',
-    'la', 'le', 'el', 'und', 'per', 'azioni', 'am', 'an', 'im',
-    # --- Mots GÉOGRAPHIQUES / nationaux (fix 2026-05-29 bis, mirror Bond Scanner) ---
-    # Ne distinguent PAS un émetteur : "deutschland"→"Telefonica Deutschland",
-    # "deutsche"→"Deutsche Bank". Neutralisés pour tomber sur la vraie marque.
-    'deutsche', 'deutschland', 'deutscher', 'deutsches', 'germany', 'german',
-    'germania', 'bundesrepublik', 'republik', 'republic', 'republica',
-    'repubblica', 'republique', 'kingdom', 'koninkrijk',
-    'kongeriket', 'kongerike', 'federal', 'federale', 'national', 'nationale',
-    'nazionale', 'staat', 'stato', 'etat', 'etats', 'estado',
-    'france', 'french', 'francaise', 'francais', 'frankreich', 'francia',
-    'italia', 'italy', 'italian', 'italiana', 'italiano', 'italie',
-    'espana', 'spain', 'spanish', 'espagne', 'espanola',
-    'america', 'american', 'americas', 'amerika', 'usa',
-    'united', 'britain', 'british', 'england', 'english', 'royaume',
-    'europe', 'european', 'europa', 'europea', 'europeenne', 'europaische',
-    'netherlands', 'nederland', 'dutch', 'niederlande', 'belgium', 'belgique',
-    'belgian', 'belgien', 'luxembourg', 'luxemburg',
-    'sweden', 'swedish', 'sverige', 'norway', 'norwegian', 'norge',
-    'denmark', 'danish', 'danmark', 'finland', 'finnish', 'suomi',
-    'austria', 'osterreich', 'austrian', 'autriche', 'switzerland', 'swiss',
-    'suisse', 'schweiz', 'svizzera', 'japan', 'japanese', 'nippon',
-    'china', 'chinese', 'korea', 'korean', 'canada', 'canadian',
-    'australia', 'australian', 'ireland', 'irish', 'portugal', 'poland',
-})
-
-_NAME_TOKEN_RE = re.compile(r'[a-z0-9]+')
-
-
-def _name_tokens(text: str) -> list:
-    """Tokens alphanumériques minuscules (apostrophes/tirets/espaces = séparateurs)."""
-    if not text:
-        return []
-    return _NAME_TOKEN_RE.findall(text.lower())
-
-
-def _lead_distinctive_token(issuer: str):
-    """1er token identitaire du nom (≥3 lettres, non générique), ou None."""
-    for tok in _name_tokens(issuer):
-        if len(tok) >= 3 and tok not in _GENERIC_NAME_TOKENS:
-            return tok
-    return None
-
-
-def _issuer_matches_hit(issuer: str, title: str, url: str) -> bool:
-    """
-    True si le hit Fitch parle bien DU même émetteur (token identitaire présent
-    dans le titre ou le slug de l'URL). Match par token exact (pas substring).
-    Émetteur 100% générique → rejet (mieux vaut '?' qu'un faux rating).
-    """
-    lead = _lead_distinctive_token(issuer)
-    if not lead:
-        return False
-    haystack = set(_name_tokens(title)) | set(_name_tokens(url))
-    return lead in haystack
-
-
-# Anti-péremption (fix 2026-05-29, mirror Bond Scanner) : les URLs Fitch
-# finissent par la date de l'action (DD-MM-YYYY). On jette les notations de
-# plus de 8 ans (ex. "Fitch Downgrades General Motors to 'D'" de 2009).
-RATING_MAX_AGE_YEARS = 8
-_RATING_URL_DATE_RE = re.compile(r'(\d{2})-(\d{2})-(\d{4})/?\s*$')
-
-
-def _url_age_years(url: str):
-    """Âge (années) d'après la date en fin d'URL Fitch, ou None si non parsable."""
-    if not url:
-        return None
-    m = _RATING_URL_DATE_RE.search(url.strip())
-    if not m:
-        return None
-    try:
-        d = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-    except ValueError:
-        return None
-    return (date.today() - d).days / 365.25
 
 
 # ============================================================================
@@ -433,7 +307,6 @@ class RatingFetcher:
         prefer_fitch: bool = True,
         use_camoufox: bool = True,
         fitch_only: bool = False,
-        brave_api_key: Optional[str] = None,
     ):
         """
         Args:
@@ -445,62 +318,14 @@ class RatingFetcher:
                         Les S&P/Moody's matchés dans les snippets sont ignorés.
                         Utilisé par yield_bot pour ne pas polluer l'Excel avec
                         des ratings autres que Fitch sans validation manuelle.
-            brave_api_key: Clé Brave Search API. Lookup, dans l'ordre :
-                           1. arg explicite
-                           2. env var BRAVE_SEARCH_API_KEY
-                           3. fichier data/secrets/brave.key (gitignored,
-                              posable via le dashboard admin OmenServer)
-                           Si toutes None → Brave Search est skip (pas d'erreur,
-                           le rating_fetcher retournera silencieusement None
-                           pour chaque ISIN).
         """
         self.prefer_fitch = prefer_fitch
         self.use_camoufox = use_camoufox
         self.fitch_only = fitch_only
-        self.brave_api_key = (
-            brave_api_key
-            or os.environ.get('BRAVE_SEARCH_API_KEY')
-            or self._load_key_from_file()
-        )
         self.cache = _Cache()
         self._fitch_session = None     # session curl_cffi (Fitch par ISIN)
         self.fitch_unreachable = False  # True si Cloudflare/TLS bloque
         self._fitch_fail = 0            # échecs consécutifs (→ unreachable à 5)
-
-    @staticmethod
-    def _load_key_from_file() -> Optional[str]:
-        """
-        Fallback : cherche la clé Brave dans le fichier data/secrets/brave.key.
-        Ce fichier est créé/maintenu par le dashboard OmenServer (endpoint admin
-        POST /api/bots/yield/settings/rating-key) et chmod 600.
-
-        Cherche dans plusieurs paths candidats parce que le yield-bot tourne en
-        sub-process avec cwd=yield-bot/ depuis OmenServer, mais peut aussi être
-        lancé en standalone depuis ce dossier directement.
-        """
-        candidates = [
-            # Cas standard : yield-bot tourné depuis OmenServer (cwd=yield-bot/)
-            # → la clé est dans ../data/secrets/
-            Path.cwd().parent / 'data' / 'secrets' / 'brave.key',
-            # Cas standalone : si on lance le bot depuis ./yield-bot/ ou ailleurs
-            Path.cwd() / 'data' / 'secrets' / 'brave.key',
-            # Path absolu via la racine du repo OmenServer (3 parents au-dessus
-            # de rating_fetcher.py : scraper/ → yield-bot/ → "Projet serveur"/)
-            Path(__file__).resolve().parent.parent.parent
-                / 'data' / 'secrets' / 'brave.key',
-            # Backup hors repo (utile si quelqu'un veut isoler le secret)
-            Path.home() / '.omen' / 'brave.key',
-        ]
-        for p in candidates:
-            try:
-                if p.is_file():
-                    content = p.read_text(encoding='utf-8').strip()
-                    if content:
-                        logger.debug(f"  ✓ Brave key loaded from {p}")
-                        return content
-            except Exception as e:
-                logger.debug(f"  ⚠️  Can't read {p}: {e!r}")
-        return None
 
     def fetch_rating(
         self,
@@ -588,194 +413,6 @@ class RatingFetcher:
         if self._fitch_fail >= 5:
             self.fitch_unreachable = True
         return None
-
-    # ------------------------------------------------------------------
-    #  Source 0 : Brave Search API ciblée site:fitchratings.com
-    # ------------------------------------------------------------------
-    #
-    #  Stratégie décidée 2026-05-28 (cf. daily note) :
-    #  - Source UNIQUE = fitchratings.com (autoritative, pas de news
-    #    intermédiaire qui peut être désactualisée)
-    #  - On ne SCRAPE pas le site (bloqué par Cloudflare + crash Camoufox).
-    #    On lit l'index Brave qui a déjà aspiré les pages Fitch publiques.
-    #  - Le rating est dans le TITLE des pages Fitch, entre quotes :
-    #      "Fitch Affirms IBM's IDR at 'A-'; Outlook Stable"
-    #      "Fitch Upgrades Broadcom to 'BBB+'; Outlook Positive"
-    #      "Fitch Rates Dominion Energy's Senior Notes 'BBB+'"
-    #  - Si Fitch ne rate pas l'issuer → 0 hits dans la SERP → on retourne
-    #    (None, None) → la cellule Excel reste intacte (politique fitch_only).
-    #
-    def _try_brave_search(
-        self, isin: str, issuer: str
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Cherche le rating Fitch d'un issuer en restreignant Brave Search au
-        domaine fitchratings.com.
-        Retourne (rating, "Fitch") ou (None, None).
-        """
-        if not self.brave_api_key:
-            return None, None
-        try:
-            import httpx
-        except ImportError:
-            logger.debug("  ⚠️  httpx non dispo, skip Brave Search")
-            return None, None
-
-        # Strip UNIQUEMENT les suffixes corporate purement légaux.
-        # On NE strip PAS "Worldwide", "Finance", "Holdings", "Capital" car
-        # ils peuvent distinguer 2 entités différentes :
-        #   - "Hilton Worldwide" (corporate hôtelier) vs "Hilton Grand
-        #     Vacations" (timeshare spin-off, rating différent)
-        #   - "AstraZeneca Finance LLC" vs "AstraZeneca PLC" (parent)
-        # Mieux vaut un ∅ qu'un faux rating.
-        issuer_short = issuer
-        for suffix in (
-            ' Inc.', ' Inc', ' Corporation', ' Corp.', ' Corp',
-            ' LLC', ' PLC', ' Plc', ' Ltd.', ' Ltd',
-            ' SA', ' AG', ' NV', ' GmbH', ' SpA',
-        ):
-            if issuer_short.endswith(suffix):
-                issuer_short = issuer_short[: -len(suffix)].strip()
-                break  # un seul strip suffit
-
-        query = f'site:fitchratings.com {issuer_short}'
-        headers = {
-            'X-Subscription-Token': self.brave_api_key,
-            'Accept': 'application/json',
-        }
-        params = {
-            'q': query,
-            'count': 10,
-            'result_filter': 'web',
-        }
-
-        try:
-            r = httpx.get(
-                'https://api.search.brave.com/res/v1/web/search',
-                headers=headers, params=params, timeout=15,
-            )
-        except Exception as e:
-            logger.debug(f"  ⚠️  Brave Search fetch error: {e!r}")
-            return None, None
-
-        if r.status_code == 429:
-            logger.warning(
-                "  ⚠️  Brave Search rate-limited (429). "
-                "Plan free = 1 req/sec — ralentir si batch."
-            )
-            return None, None
-        if r.status_code != 200:
-            logger.debug(
-                f"  ⚠️  Brave Search status={r.status_code} "
-                f"body={r.text[:200]}"
-            )
-            return None, None
-
-        try:
-            data = r.json()
-        except Exception:
-            return None, None
-
-        results = data.get('web', {}).get('results', []) or []
-        if not results:
-            logger.debug(f"  Brave: 0 hit pour {query!r}")
-            return None, None
-
-        # Scoring des hits Fitch :
-        #  +2 : title contient un verbe de rating principal Issuer
-        #       (Upgrades/Downgrades/Affirms) OU "IDR" (Issuer Default Rating)
-        #   0 : title contient "Senior Notes" / "Junior" / "Sub Notes"
-        #       (rating d'émission spécifique, accepté en fallback)
-        HIGH_PREF = ('upgrades', 'downgrades', 'affirms', 'idr',
-                     'credit ratings')
-        ISSUE_SPECIFIC = ('senior notes', 'junior', 'sub notes',
-                          'convertible', 'subordinated')
-        # REJECT : structures de securitisation et autres véhicules qui
-        # n'ont rien à voir avec le bond corporate sous-jacent. Vu sur
-        # "Hilton Grand Vacations Trust 2026-1" (ABS timeshare).
-        REJECT = ('trust', 'grand vacations', 'abs', 'rmbs', 'cmbs',
-                  'presale', 'covered bond', 'mortgage', 'clo', 'spv',
-                  'withdraw')  # notation retirée = plus valide (fix 2026-05-29)
-
-        best: Optional[Tuple[int, str, str]] = None  # (score, rating, url)
-
-        for res in results:
-            url = res.get('url', '') or ''
-            if 'fitchratings.com' not in url.lower():
-                continue  # garde-fou — Brave devrait ne renvoyer que ce site
-            title = res.get('title', '') or ''
-            title_lower = title.lower()
-
-            # Le mot "Fitch" doit apparaître dans le titre — sinon c'est
-            # probablement une page entity sans action de rating récente.
-            if 'fitch' not in title_lower:
-                continue
-
-            # Notation RETIRÉE — souvent visible SEULEMENT dans l'URL (titre
-            # tronqué par Brave), ex. Vodafone West GmbH 2020.
-            if 'withdraw' in url.lower():
-                logger.debug(f"  ⊘ Rating retiré (URL withdraw): {url[-60:]!r}")
-                continue
-
-            # Rejet : structures de securitisation (Trust/ABS/...) — leur
-            # rating n'a aucun rapport avec un bond corporate.
-            if any(kw in title_lower for kw in REJECT):
-                logger.debug(
-                    f"  ⊘ Reject (securitisation): {title[:80]!r}"
-                )
-                continue
-
-            m = FITCH_TITLE_RATING_RE.search(title)
-            if not m:
-                continue
-
-            rating = normalize_rating(m.group('rating'))
-            if not rating:
-                continue
-
-            # GARDE-FOU IDENTITÉ (fix 2026-05-29) : le hit doit parler DU bon
-            # émetteur, sinon Brave nous refile le rating d'une autre entité
-            # (Iccrea Banca → ICBC 'A'). Vérifie titre + slug de l'URL.
-            if not _issuer_matches_hit(issuer_short, title, url):
-                logger.debug(
-                    f"  ⊘ Identité émetteur non confirmée ({issuer_short!r}): "
-                    f"{title[:80]!r}"
-                )
-                continue
-
-            # ANTI-PÉREMPTION (fix 2026-05-29) : jette les notations > 8 ans
-            # (ex. GM 'D' de 2009) — trompeuses même si "vraies" sur Fitch.
-            age = _url_age_years(url)
-            if age is not None and age > RATING_MAX_AGE_YEARS:
-                logger.debug(
-                    f"  ⊘ Rating périmé ({age:.0f} ans): {title[:70]!r}"
-                )
-                continue
-
-            score = 0
-            if any(kw in title_lower for kw in HIGH_PREF):
-                score += 2
-            if any(kw in title_lower for kw in ISSUE_SPECIFIC):
-                # On accepte mais on préfère un hit Issuer
-                score -= 0  # neutre — meilleur que rien
-            else:
-                # Pas de mot-clé d'émission → c'est probablement le rating
-                # Issuer si HIGH_PREF présent
-                pass
-
-            logger.debug(
-                f"  · score={score:+d} rating={rating} title={title[:80]!r}"
-            )
-
-            if best is None or score > best[0]:
-                best = (score, rating, url)
-
-        if best:
-            _score, rating, hit_url = best
-            logger.debug(f"  ✓ Brave Fitch hit: {rating} via {hit_url}")
-            return rating, 'Fitch'
-
-        return None, None
 
     # ------------------------------------------------------------------
     #  Source 1 : Fitch direct via Scrapling/Camoufox

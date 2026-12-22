@@ -20,7 +20,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
 import threading
 import uuid
@@ -34,6 +33,7 @@ from pydantic import BaseModel
 
 from backend.auth.models import User
 from backend.auth.permissions import require_role
+from backend.bots import detached_run
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +52,96 @@ UPLOADS_DIR = Path(os.environ.get(
     str(_home / "omenserver" / "bots" / "yield-uploads")
 ))
 
-# Stockage des jobs en mémoire
+# Suivi en mémoire, reconstruit depuis le disque après un redémarrage du service
+# (``job.json`` + ``run.log`` de chaque dossier, cf. ``detached_run``).
 _yield_jobs: dict[str, dict] = {}
+_restore_lock = threading.Lock()
+_restored_from: Optional[Path] = None
+_RESTORE_MAX = 20
+_PERSISTED = ("status", "filename", "input_path", "output_path", "bonds_count",
+              "sheets", "mode", "created_at", "closing")
+
+
+def _save_job(job_id: str, job: dict) -> None:
+    detached_run.save_state(UPLOADS_DIR / job_id, {k: job.get(k) for k in _PERSISTED})
+
+
+def _log(job: dict, line: str) -> None:
+    job["logs"] = (job["logs"] + [line])[-500:]
+
+
+def _reset_progress(job: dict) -> None:
+    job["logs"] = []
+    job["stats"] = {"total": job["bonds_count"], "updated": 0, "skipped": 0, "errors": 0}
+    for key in ("_processed", "_in_summary", "closing"):
+        job.pop(key, None)
+
+
+def _close_job(job_id: str, job: dict, status: str, closing: Optional[str] = None) -> None:
+    """Fin du travail : statut et dernière ligne, en mémoire et sur le disque."""
+    job["status"] = status
+    job["process"] = None
+    if closing:
+        job["closing"] = closing
+        _log(job, closing)
+    _save_job(job_id, job)
+
+
+def _follow(job_id: str, job: dict) -> None:
+    """Branche le suivi en direct (``process`` à None : travail retrouvé)."""
+    proc = job["process"]
+
+    def current() -> bool:
+        return job["status"] == "running" and job["process"] is proc
+
+    def on_line(line: str) -> None:
+        if current():
+            _log(job, line)
+            _parse_progress(job, line)
+
+    def on_end(returncode: Optional[int]) -> None:
+        if not current():
+            return                      # arrêté ou relancé entre-temps
+        # Code de retour inconnu (mort avec l'ancien service) : le résumé final,
+        # affiché après la sauvegarde, dit s'il est allé au bout.
+        done = job.get("_in_summary") if returncode is None else returncode == 0
+        if done:
+            output_path = f"{os.path.splitext(job['input_path'])[0]}_AGGIORNATO.xlsx"
+            if os.path.exists(output_path):
+                job["output_path"] = output_path
+            _close_job(job_id, job, "completed")
+        else:
+            code = "inconnu" if returncode is None else returncode
+            _close_job(job_id, job, "error", f"❌ Process terminé avec code {code}")
+        logger.info(f"[Yield] Job {job_id} terminé: {job['status']}")
+
+    detached_run.follow(UPLOADS_DIR / job_id, proc, on_line, on_end)
+
+
+def _restore_jobs() -> None:
+    """Retrouve, une fois par démarrage, les travaux connus du disque."""
+    global _restored_from
+    with _restore_lock:
+        if _restored_from == UPLOADS_DIR:
+            return
+        _restored_from = UPLOADS_DIR
+        for run_dir, state in detached_run.recent_states(UPLOADS_DIR, _RESTORE_MAX):
+            job_id = run_dir.name
+            if job_id in _yield_jobs or not state.get("input_path"):
+                continue
+            job = {k: state.get(k) for k in _PERSISTED}
+            job["bonds_count"] = job["bonds_count"] or 0
+            job["process"] = None
+            _reset_progress(job)
+            _yield_jobs[job_id] = job
+            if job["status"] == "running":
+                _follow(job_id, job)
+                continue
+            detached_run.replay(run_dir, lambda line: (
+                _log(job, line), _parse_progress(job, line)))
+            if state.get("closing"):
+                job["closing"] = state["closing"]
+                _log(job, state["closing"])
 
 
 class YieldRunRequest(BaseModel):
@@ -139,6 +227,7 @@ async def upload_yield_file(
         "stats": {"total": bonds_count, "updated": 0, "skipped": 0, "errors": 0},
         "created_at": datetime.utcnow().isoformat(),
     }
+    _save_job(job_id, _yield_jobs[job_id])
 
     return {
         "job_id": job_id,
@@ -160,6 +249,7 @@ async def run_yield_bot(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Lance le bot yield sur un fichier uploadé."""
+    _restore_jobs()
     if job_id not in _yield_jobs:
         raise HTTPException(404, "Job non trouvé")
 
@@ -195,66 +285,21 @@ async def run_yield_bot(
 
     logger.info(f"[Yield] Lancement: {' '.join(cmd)}")
 
-    # Reset le job
     job["status"] = "running"
     job["mode"] = data.mode
-    job["logs"] = []
-    job["stats"] = {"total": job["bonds_count"], "updated": 0, "skipped": 0, "errors": 0}
+    _reset_progress(job)
 
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            cwd=str(YIELD_BOT_DIR),
+        job["process"] = detached_run.launch(
+            UPLOADS_DIR / job_id, cmd, cwd=str(YIELD_BOT_DIR),
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
-        )
-        job["process"] = proc
-
-        # Thread pour capturer les logs
-        def _capture_logs(proc, job_id):
-            job = _yield_jobs.get(job_id)
-            if not job:
-                return
-            try:
-                for line in proc.stdout:
-                    stripped = line.rstrip()
-                    if stripped:
-                        job["logs"].append(stripped)
-                        # Garder les 500 dernières lignes
-                        if len(job["logs"]) > 500:
-                            job["logs"] = job["logs"][-500:]
-                        # Parser la progression
-                        _parse_progress(job, stripped)
-            except Exception:
-                pass
-
-            # Marquer comme terminé
-            proc.wait()
-            if proc.returncode == 0:
-                job["status"] = "completed"
-                # Trouver le fichier de sortie
-                base = os.path.splitext(job["input_path"])[0]
-                output_path = f"{base}_AGGIORNATO.xlsx"
-                if os.path.exists(output_path):
-                    job["output_path"] = output_path
-            else:
-                job["status"] = "error"
-                job["logs"].append(f"❌ Process terminé avec code {proc.returncode}")
-
-            job["process"] = None
-            logger.info(f"[Yield] Job {job_id} terminé: {job['status']}")
-
-        t = threading.Thread(target=_capture_logs, args=(proc, job_id), daemon=True)
-        t.start()
-
+            truncate=True)              # une relance repart d'un log vierge
+        _save_job(job_id, job)
+        _follow(job_id, job)
         return {"status": "running", "job_id": job_id}
 
     except Exception as e:
-        job["status"] = "error"
-        job["logs"].append(f"❌ Erreur de lancement: {str(e)}")
+        _close_job(job_id, job, "error", f"❌ Erreur de lancement: {str(e)}")
         logger.error(f"[Yield] Erreur lancement job {job_id}: {e}")
         raise HTTPException(500, f"Erreur au lancement: {e}")
 
@@ -323,6 +368,7 @@ async def get_yield_status(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """État de l'exécution + logs en temps réel."""
+    _restore_jobs()
     if job_id not in _yield_jobs:
         raise HTTPException(404, "Job non trouvé")
 
@@ -332,11 +378,6 @@ async def get_yield_status(
     processed = job.get("_processed", 0)
     total = job["bonds_count"] or 1
     progress = f"{processed}/{total}"
-
-    # Vérifier si le process est encore vivant
-    if job["process"] is not None and job["process"].poll() is not None:
-        # Le process est terminé mais le thread n'a pas encore mis à jour
-        pass
 
     return {
         "status": job["status"],
@@ -362,6 +403,7 @@ async def download_yield_result(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Télécharge le fichier résultat _AGGIORNATO.xlsx."""
+    _restore_jobs()
     if job_id not in _yield_jobs:
         raise HTTPException(404, "Job non trouvé")
 
@@ -396,6 +438,7 @@ async def get_active_yield_job(
     Retourne le job yield actif (running) ou le dernier terminé récemment.
     Permet au frontend de se reconnecter après un refresh ou un changement de page.
     """
+    _restore_jobs()
     # Priorité 1: job en cours d'exécution
     for job_id, job in _yield_jobs.items():
         if job["status"] == "running":
@@ -494,33 +537,29 @@ async def get_yield_usage(
 # ================================================================
 
 @router.post("/stop/{job_id}")
-async def stop_yield_bot(
+def stop_yield_bot(
     job_id: str,
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Arrête le bot yield en cours d'exécution."""
+    _restore_jobs()
     if job_id not in _yield_jobs:
         raise HTTPException(404, "Job non trouvé")
 
     job = _yield_jobs[job_id]
 
-    if job["status"] != "running" or job["process"] is None:
+    if job["status"] != "running":
         raise HTTPException(400, "Aucun process en cours")
 
+    # Statut posé AVANT le signal : la fin du process ne doit pas passer pour une erreur.
+    job["status"] = "stopped"
     try:
-        job["process"].terminate()
-        try:
-            job["process"].wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            job["process"].kill()
-
-        job["status"] = "stopped"
-        job["process"] = None
-        job["logs"].append("⏹ Bot arrêté par l'utilisateur")
-
-        return {"message": "Bot arrêté"}
-    except Exception as e:
+        detached_run.stop(UPLOADS_DIR / job_id)
+    except detached_run.StopFailed as e:
+        job["status"] = "running"
         raise HTTPException(500, f"Erreur à l'arrêt: {e}")
+    _close_job(job_id, job, "stopped", "⏹ Bot arrêté par l'utilisateur")
+    return {"message": "Bot arrêté"}
 
 
 # ================================================================
@@ -528,19 +567,25 @@ async def stop_yield_bot(
 # ================================================================
 
 @router.delete("/job/{job_id}")
-async def cleanup_yield_job(
+def cleanup_yield_job(
     job_id: str,
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Supprime un job et ses fichiers."""
+    _restore_jobs()
     if job_id not in _yield_jobs:
         raise HTTPException(404, "Job non trouvé")
 
     job = _yield_jobs[job_id]
 
     # Arrêter le process si en cours
-    if job.get("process") and job["process"].poll() is None:
-        job["process"].terminate()
+    if job["status"] == "running":
+        job["status"] = "stopped"
+        try:
+            detached_run.stop(UPLOADS_DIR / job_id)
+        except detached_run.StopFailed as e:
+            job["status"] = "running"
+            raise HTTPException(500, f"Erreur à l'arrêt: {e}")
 
     # Supprimer le dossier du job
     job_dir = UPLOADS_DIR / job_id
@@ -550,136 +595,3 @@ async def cleanup_yield_job(
     del _yield_jobs[job_id]
 
     return {"message": "Job supprimé"}
-
-
-# ================================================================
-#  SETTINGS — Rating fetcher (Brave Search API key)
-# ================================================================
-#
-# Permet à un admin de poser la clé Brave Search API via le dashboard,
-# sans SSH ni rebuild. La clé est stockée dans data/secrets/brave.key
-# (gitignored, chmod 600) et lue par yield-bot/scraper/rating_fetcher.py
-# en fallback de la variable d'env BRAVE_SEARCH_API_KEY.
-#
-# Sécurité :
-# - Endpoint admin only (require_role("admin")) — pas "money"
-# - La clé n'est JAMAIS retournée en clair dans GET (masquée)
-# - Le fichier est chmod 600 (root + propriétaire seulement)
-# - data/secrets/ est dans .gitignore (jamais commit)
-
-# Path absolu vers le fichier secret (résolu au démarrage du backend).
-# _project_root pointe vers "Projet serveur/" (cf. ligne 43-47 du fichier).
-RATING_KEY_PATH = _project_root / "data" / "secrets" / "brave.key"
-
-
-class RatingKeyPayload(BaseModel):
-    key: str
-
-
-def _mask_key(key: str) -> str:
-    """Retourne un preview masqué de la clé. Ex: 'BSAB…YpGn' (6 + … + 4)."""
-    if not key or len(key) < 12:
-        return "***"
-    return f"{key[:6]}…{key[-4:]}"
-
-
-@router.get("/settings/rating-key")
-async def get_rating_key_status(
-    current_user: User = Depends(require_role("admin")),
-):
-    """
-    Retourne l'état de la clé Brave Search API (sans la révéler).
-
-    Renvoie aussi `env_source` si la clé vient en réalité d'une variable
-    d'env (qui prime sur le fichier) — utile pour debug.
-    """
-    env_key = os.environ.get("BRAVE_SEARCH_API_KEY")
-    if env_key:
-        return {
-            "has_key": True,
-            "preview": _mask_key(env_key),
-            "source": "env_var",
-            "path": None,
-        }
-
-    if RATING_KEY_PATH.is_file():
-        try:
-            content = RATING_KEY_PATH.read_text(encoding="utf-8").strip()
-            if content:
-                return {
-                    "has_key": True,
-                    "preview": _mask_key(content),
-                    "source": "file",
-                    "path": str(RATING_KEY_PATH),
-                }
-        except Exception as e:
-            logger.warning(f"Can't read rating key file: {e!r}")
-
-    return {
-        "has_key": False,
-        "preview": None,
-        "source": None,
-        "path": str(RATING_KEY_PATH),
-    }
-
-
-@router.post("/settings/rating-key")
-async def set_rating_key(
-    payload: RatingKeyPayload,
-    current_user: User = Depends(require_role("admin")),
-):
-    """
-    Pose ou remplace la clé Brave Search API.
-
-    Validation minimale : la clé doit commencer par 'BSA' (préfixe Brave) et
-    faire au moins 20 caractères. Si la validation passe, écrit le fichier
-    avec chmod 600. La clé est utilisée par le yield-bot dès le prochain run
-    (pas besoin de restart le service).
-    """
-    key = (payload.key or "").strip()
-    if not key:
-        raise HTTPException(400, "La clé est vide")
-    if not key.startswith("BSA"):
-        raise HTTPException(
-            400,
-            "Format inattendu : une clé Brave Search commence par 'BSA'. "
-            "Vérifie que tu as bien copié la clé complète depuis "
-            "api-dashboard.search.brave.com/app/keys"
-        )
-    if len(key) < 20:
-        raise HTTPException(400, "Clé trop courte (< 20 caractères)")
-
-    try:
-        RATING_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        RATING_KEY_PATH.write_text(key, encoding="utf-8")
-        # chmod 600 : lisible/écrivable que par le user qui run le backend
-        RATING_KEY_PATH.chmod(0o600)
-    except Exception as e:
-        logger.exception("Failed to write rating key")
-        raise HTTPException(500, f"Impossible d'écrire le fichier : {e!r}")
-
-    logger.info(
-        f"Rating key posée par {current_user.username} "
-        f"(preview {_mask_key(key)})"
-    )
-    return {
-        "message": "Clé enregistrée. Prochain run du Yield Bot l'utilisera.",
-        "preview": _mask_key(key),
-        "path": str(RATING_KEY_PATH),
-    }
-
-
-@router.delete("/settings/rating-key")
-async def delete_rating_key(
-    current_user: User = Depends(require_role("admin")),
-):
-    """Supprime la clé Brave Search API (le fetcher rating se désactive)."""
-    if not RATING_KEY_PATH.is_file():
-        return {"message": "Aucune clé à supprimer (fichier absent)"}
-    try:
-        RATING_KEY_PATH.unlink()
-    except Exception as e:
-        logger.exception("Failed to delete rating key")
-        raise HTTPException(500, f"Impossible de supprimer : {e!r}")
-    logger.info(f"Rating key supprimée par {current_user.username}")
-    return {"message": "Clé supprimée"}

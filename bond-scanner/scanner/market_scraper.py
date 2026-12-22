@@ -668,11 +668,13 @@ class MarketScraper:
                 # nom le donne → permet is_complete() sur ces bonds aussi.
                 bond.coupon_rate = coupon
             if mat_year and bond.maturity_date is None:
-                # Année seule depuis le nom → on prend fin d'année (approx
-                # suffisante pour le pré-filtre maturité + yield ; l'enrich
-                # du top-N final récupère la date exacte si besoin).
+                # Année seule depuis le nom → on prend fin d'année : approx
+                # suffisante pour le pré-filtre, PAS pour livrer un rendement
+                # (un bond court y perd plusieurs points). BondScanner.
+                # _refine_finalists va chercher la date exacte des finalistes.
                 try:
                     bond.maturity_date = date(mat_year, 12, 31)
+                    bond.maturity_approx = True
                 except ValueError:
                     pass
 
@@ -753,6 +755,54 @@ class MarketScraper:
         for url, data in responses.items():
             if isinstance(data, dict):
                 self._extract_fields_recursive(bond, data, depth=0, max_depth=5)
+
+        if bond.maturity_approx and bond.maturity_date is not None:
+            exact = self._find_exact_maturity(bond, responses)
+            if exact is not None:
+                bond.maturity_date = exact
+                bond.maturity_approx = False
+
+    # Le chiavi della scadenza, dalla più esplicita alla più ambigua : le
+    # seconde contano solo se le prime sono assenti.
+    _MATURITY_KEYS = (('maturity', 'maturitydate'),
+                      ('redemptiondate', 'expirationdate', 'enddate'))
+
+    def _find_exact_maturity(
+        self, bond: ScannedBond, responses: Dict[str, Any]
+    ) -> Optional[date]:
+        """La data di scadenza esatta nelle risposte della pagina di dettaglio.
+
+        Creduta solo se viene da una risposta che riguarda QUESTO ISIN, se cade
+        nell'anno annunciato dal listing, e se è una sola : una data dubbia
+        lascia il bond « approssimativo », mai una falsa precisione.
+        """
+        isin = (bond.isin or '').upper()
+        bodies = [data for url, data in responses.items() if isin in url.upper()]
+        for keys in self._MATURITY_KEYS:
+            found = {
+                parsed for parsed in
+                (self._parse_json_date(v) for v in self._values_of(bodies, keys))
+                if parsed is not None
+            }
+            if found:
+                exact = found.pop() if len(found) == 1 else None
+                if exact and exact.year == bond.maturity_date.year:
+                    return exact
+                return None
+        return None
+
+    def _values_of(self, data: Any, keys, depth: int = 0):
+        """Tutti i valori delle chiavi `keys` (minuscole) in un JSON annidato."""
+        if depth > 6:
+            return
+        if isinstance(data, dict):
+            for key, value in data.items():
+                if str(key).lower() in keys:
+                    yield value
+                yield from self._values_of(value, keys, depth + 1)
+        elif isinstance(data, list):
+            for item in data:
+                yield from self._values_of(item, keys, depth + 1)
 
     def _extract_fields_recursive(
         self, bond: ScannedBond, data: Any, depth: int, max_depth: int

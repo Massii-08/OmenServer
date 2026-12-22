@@ -20,7 +20,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 import sys
 import threading
 import uuid
@@ -34,6 +33,7 @@ from pydantic import BaseModel
 
 from backend.auth.models import User
 from backend.auth.permissions import require_role
+from backend.bots import detached_run
 
 logger = logging.getLogger(__name__)
 
@@ -52,37 +52,106 @@ OUTPUTS_DIR = Path(os.environ.get(
     str(_home / "omenserver" / "bots" / "scanner-outputs")
 ))
 
-# Task 16 (2026-05-28) — Brave Search API key (shared avec le Yield Bot).
-# Le fichier est posé par yield_router.py:set_rating_key() OU par le
-# nouveau endpoint scanner_router /settings/rating-key (les 2 écrivent au
-# même endroit). Le Bond Scanner subprocess récupère la clé via env var
-# BRAVE_SEARCH_API_KEY — qu'on injecte ici si pas déjà dans os.environ.
-RATING_KEY_PATH = _project_root / "data" / "secrets" / "brave.key"
-
-
-def _load_rating_key() -> Optional[str]:
-    """Retourne la clé Brave : env var prime, sinon le fichier partagé."""
-    env_key = os.environ.get("BRAVE_SEARCH_API_KEY")
-    if env_key:
-        return env_key
-    if RATING_KEY_PATH.is_file():
-        try:
-            content = RATING_KEY_PATH.read_text(encoding="utf-8").strip()
-            return content or None
-        except Exception as e:
-            logger.warning(f"Can't read shared rating key file: {e!r}")
-    return None
-
-
-def _mask_key(key: str) -> str:
-    """Preview masqué de la clé. Ex: 'BSAB…YpGn' (6 + … + 4)."""
-    if not key or len(key) < 12:
-        return "***"
-    return f"{key[:6]}…{key[-4:]}"
-
-
-# Stockage des jobs en mémoire
+# Suivi en mémoire, reconstruit depuis le disque après un redémarrage du service
+# (``job.json`` + ``run.log`` de chaque dossier, cf. ``detached_run``).
 _scanner_jobs: dict[str, dict] = {}
+_restore_lock = threading.Lock()
+_restored_from: Optional[Path] = None
+_RESTORE_MAX = 20
+_PERSISTED = ("status", "output_path", "criteria", "created_at", "user", "closing")
+
+
+def _new_job(output_path: Optional[str], criteria: dict, created_at: str, user: str) -> dict:
+    return {
+        "status": "running",
+        "logs": [],
+        "process": None,
+        "output_path": output_path,
+        "criteria": criteria,
+        "stats": {
+            "total_scanned": 0,
+            "total_filtered": 0,
+            "total_discarded": 0,
+            "total_errors": 0,
+        },
+        "created_at": created_at,
+        "user": user,
+    }
+
+
+def _save_job(job_id: str, job: dict) -> None:
+    detached_run.save_state(OUTPUTS_DIR / job_id, {k: job.get(k) for k in _PERSISTED})
+
+
+def _log(job: dict, line: str) -> None:
+    job["logs"] = (job["logs"] + [line])[-500:]
+
+
+def _close_job(job_id: str, job: dict, status: str, closing: Optional[str] = None) -> None:
+    """Fin du travail : statut et dernière ligne, en mémoire et sur le disque."""
+    job["status"] = status
+    job["process"] = None
+    if closing:
+        job["closing"] = closing
+        _log(job, closing)
+    _save_job(job_id, job)
+
+
+def _follow(job_id: str, job: dict) -> None:
+    """Branche le suivi en direct (``process`` à None : travail retrouvé)."""
+    proc = job["process"]
+
+    def current() -> bool:
+        return job["status"] == "running" and job["process"] is proc
+
+    def on_line(line: str) -> None:
+        if current():
+            _log(job, line)
+            _parse_scanner_progress(job, line)
+
+    def on_end(returncode: Optional[int]) -> None:
+        if not current():
+            return                      # arrêté entre-temps
+        if returncode is None:
+            # Le code de retour est mort avec l'ancien service : le fichier ou le
+            # résumé final, écrits en dernier, disent s'il est allé au bout.
+            done = bool(job.get("_in_summary")) or os.path.exists(job["output_path"] or "")
+        else:
+            done = returncode == 0
+        if done:
+            if not os.path.exists(job["output_path"] or ""):
+                job["output_path"] = None
+            _close_job(job_id, job, "completed")
+        else:
+            code = "sconosciuto" if returncode is None else returncode
+            _close_job(job_id, job, "error", f"❌ Process terminato con codice {code}")
+        logger.info(f"[Scanner] Job {job_id} terminato: {job['status']}")
+
+    detached_run.follow(OUTPUTS_DIR / job_id, proc, on_line, on_end)
+
+
+def _restore_jobs() -> None:
+    """Retrouve, une fois par démarrage, les scans connus du disque."""
+    global _restored_from
+    with _restore_lock:
+        if _restored_from == OUTPUTS_DIR:
+            return
+        _restored_from = OUTPUTS_DIR
+        for run_dir, state in detached_run.recent_states(OUTPUTS_DIR, _RESTORE_MAX):
+            job_id = run_dir.name
+            if job_id in _scanner_jobs:
+                continue
+            job = _new_job(state.get("output_path"), state.get("criteria") or {},
+                           state.get("created_at") or "", state.get("user") or "?")
+            _scanner_jobs[job_id] = job
+            if state.get("status") == "running":
+                _follow(job_id, job)
+                continue
+            detached_run.replay(run_dir, lambda line: (
+                _log(job, line), _parse_scanner_progress(job, line)))
+            if state.get("closing"):
+                _log(job, state["closing"])
+            job["status"] = state.get("status") or "error"
 
 
 class ScanRequest(BaseModel):
@@ -99,41 +168,12 @@ class ScanRequest(BaseModel):
 #  RUN
 # ================================================================
 
-BRAVE_REMAINING_PATH = Path.home() / ".cache" / "bond-scanner-brave-remaining.json"
-BRAVE_SAFETY_BUFFER = 50
-
-
-def _brave_remaining() -> Optional[int]:
-    """Dernier X-RateLimit-Remaining mensuel persisté par le dernier scan."""
-    if not BRAVE_REMAINING_PATH.is_file():
-        return None
-    try:
-        d = json.loads(BRAVE_REMAINING_PATH.read_text())
-        v = d.get("remaining")
-        return int(v) if v is not None else None
-    except Exception:
-        return None
-
-
 @router.post("/run")
 async def run_scanner(
     data: ScanRequest,
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Lance une scansione del mercato."""
-    # Garde-fou réserve Brave (2026-05-28, demande Massii) : bloque le scan
-    # s'il reste ≤ 50 requêtes Brave ce mois. Ces 50 sont RÉSERVÉES au Yield
-    # Bot (clé Brave PARTAGÉE entre les 2 bots) — si le Bond Scanner cramait
-    # tout, le Yield Bot ne pourrait plus récupérer ses ratings Fitch.
-    remaining = _brave_remaining()
-    if remaining is not None and remaining <= BRAVE_SAFETY_BUFFER:
-        raise HTTPException(
-            429,
-            f"Réserve Brave trop basse ({remaining} requêtes ≤ {BRAVE_SAFETY_BUFFER}). "
-            f"Scan bloqué : ces {BRAVE_SAFETY_BUFFER} requêtes sont réservées au "
-            f"Yield Bot (clé partagée). Attends le reset mensuel ou augmente le plan."
-        )
-
     # Générer un job_id
     job_id = str(uuid.uuid4())[:8]
 
@@ -166,94 +206,20 @@ async def run_scanner(
 
     logger.info(f"[Scanner] Lancement: {' '.join(cmd)}")
 
-    # Créer le job
-    _scanner_jobs[job_id] = {
-        "status": "running",
-        "logs": [],
-        "process": None,
-        "output_path": output_path,
-        "criteria": data.dict(),
-        "stats": {
-            "total_scanned": 0,
-            "total_filtered": 0,
-            "total_discarded": 0,
-            "total_errors": 0,
-        },
-        "created_at": datetime.utcnow().isoformat(),
-        "user": current_user.username,
-    }
-
-    job = _scanner_jobs[job_id]
-
-    # Task 16 — injecte la clé Brave dans l'env si pas déjà présente
-    # (ainsi le fichier data/secrets/brave.key prend effet sans restart).
-    subprocess_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-    if "BRAVE_SEARCH_API_KEY" not in subprocess_env:
-        loaded_key = _load_rating_key()
-        if loaded_key:
-            subprocess_env["BRAVE_SEARCH_API_KEY"] = loaded_key
+    job = _new_job(output_path, data.dict(), datetime.utcnow().isoformat(),
+                   current_user.username)
+    _scanner_jobs[job_id] = job
 
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            cwd=str(SCANNER_BOT_DIR),
-            env=subprocess_env,
-            # 2026-05-28 : détache le scan dans sa propre session/process group
-            # pour qu'un reload uvicorn (auto-deploy git pull) NE le tue PAS.
-            # Sans ça, un push pendant un scan en cours tuait le subprocess
-            # (le backend est lancé en --reload sur l'Omen). Le scan continue
-            # désormais même si le backend redémarre ; l'Excel est écrit sur
-            # disque indépendamment (le suivi live du panel peut être perdu au
-            # reload, mais le fichier résultat se génère quand même).
-            start_new_session=True,
-        )
-        job["process"] = proc
-
-        # Thread pour capturer les logs
-        def _capture_logs(proc, job_id):
-            job = _scanner_jobs.get(job_id)
-            if not job:
-                return
-            try:
-                for line in proc.stdout:
-                    stripped = line.rstrip()
-                    if stripped:
-                        job["logs"].append(stripped)
-                        # Garder les 500 dernières lignes
-                        if len(job["logs"]) > 500:
-                            job["logs"] = job["logs"][-500:]
-                        # Parser la progression
-                        _parse_scanner_progress(job, stripped)
-            except Exception:
-                pass
-
-            # Marquer comme terminé
-            proc.wait()
-            if proc.returncode == 0:
-                job["status"] = "completed"
-                # Vérifier que le fichier existe
-                if not os.path.exists(job["output_path"]):
-                    job["status"] = "completed"
-                    job["output_path"] = None
-            else:
-                job["status"] = "error"
-                job["logs"].append(f"❌ Process terminato con codice {proc.returncode}")
-
-            job["process"] = None
-            logger.info(f"[Scanner] Job {job_id} terminato: {job['status']}")
-
-        t = threading.Thread(target=_capture_logs, args=(proc, job_id), daemon=True)
-        t.start()
-
+        job["process"] = detached_run.launch(
+            job_dir, cmd, cwd=str(SCANNER_BOT_DIR),
+            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        _save_job(job_id, job)
+        _follow(job_id, job)
         return {"status": "running", "job_id": job_id}
 
     except Exception as e:
-        job["status"] = "error"
-        job["logs"].append(f"❌ Errore di avvio: {str(e)}")
+        _close_job(job_id, job, "error", f"❌ Errore di avvio: {str(e)}")
         logger.error(f"[Scanner] Erreur lancement job {job_id}: {e}")
         raise HTTPException(500, f"Erreur au lancement: {e}")
 
@@ -330,6 +296,7 @@ async def get_scanner_status(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """État de la scansione + logs en temps réel."""
+    _restore_jobs()
     if job_id not in _scanner_jobs:
         raise HTTPException(404, "Job non trovato")
 
@@ -387,6 +354,7 @@ async def download_scanner_result(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Télécharge le fichier Excel résultat."""
+    _restore_jobs()
     output_path = None
 
     # 1. Chercher dans les jobs en mémoire
@@ -423,11 +391,12 @@ async def download_scanner_result(
 # ================================================================
 
 @router.post("/stop/{job_id}")
-async def stop_scanner(
+def stop_scanner(
     job_id: str,
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Arrête un scan en cours."""
+    _restore_jobs()
     if job_id not in _scanner_jobs:
         raise HTTPException(404, "Job non trovato")
 
@@ -436,14 +405,15 @@ async def stop_scanner(
     if job["status"] != "running":
         raise HTTPException(400, "La scansione non è in esecuzione")
 
-    proc = job.get("process")
-    if proc and proc.poll() is None:
-        proc.terminate()
-        logger.info(f"[Scanner] Job {job_id} arrêté")
-
+    # Statut posé AVANT le signal : la fin du process ne doit pas passer pour une erreur.
     job["status"] = "stopped"
-    job["process"] = None
-    job["logs"].append("⏹ Scansione interrotta dall'utente")
+    try:
+        detached_run.stop(OUTPUTS_DIR / job_id)
+    except detached_run.StopFailed as e:
+        job["status"] = "running"
+        raise HTTPException(500, f"Arrêt impossible : {e}")
+    _close_job(job_id, job, "stopped", "⏹ Scansione interrotta dall'utente")
+    logger.info(f"[Scanner] Job {job_id} arrêté")
 
     return {"status": "stopped", "job_id": job_id}
 
@@ -501,6 +471,7 @@ async def get_active_scanner_job(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Vérifie s'il y a un job actif pour la reconnexion."""
+    _restore_jobs()
     # Trouver le job le plus récent
     if not _scanner_jobs:
         return {"found": False}
@@ -536,127 +507,6 @@ async def get_active_scanner_job(
             }
 
     return {"found": False}
-
-
-# ================================================================
-#  SETTINGS — Brave Search API key (Task 16, 2026-05-28)
-# ================================================================
-#
-# Le Bond Scanner et le Yield Bot partagent le MÊME fichier secret
-# `data/secrets/brave.key` (lu par les 2 backends, écrit indifféremment
-# par les 2 admin UIs). C'est un patron "1 secret partagé" : poser la
-# clé via le panneau d'un bot l'active aussi pour l'autre.
-#
-# Sécurité :
-# - Endpoint admin only (require_role("admin")) — pas "money"
-# - La clé n'est JAMAIS retournée en clair (masquée via _mask_key)
-# - Le fichier est chmod 600 (root + propriétaire seulement)
-# - data/secrets/ est dans .gitignore
-
-
-class RatingKeyPayload(BaseModel):
-    key: str
-
-
-@router.get("/settings/rating-key")
-async def get_scanner_rating_key_status(
-    current_user: User = Depends(require_role("admin")),
-):
-    """État de la clé Brave (sans la révéler). Source = env_var > file > none."""
-    env_key = os.environ.get("BRAVE_SEARCH_API_KEY")
-    if env_key:
-        return {
-            "has_key": True,
-            "preview": _mask_key(env_key),
-            "source": "env_var",
-            "path": None,
-            "shared_with": "yield-bot",
-        }
-    if RATING_KEY_PATH.is_file():
-        try:
-            content = RATING_KEY_PATH.read_text(encoding="utf-8").strip()
-            if content:
-                return {
-                    "has_key": True,
-                    "preview": _mask_key(content),
-                    "source": "file",
-                    "path": str(RATING_KEY_PATH),
-                    "shared_with": "yield-bot",
-                }
-        except Exception as e:
-            logger.warning(f"Can't read rating key file: {e!r}")
-
-    return {
-        "has_key": False,
-        "preview": None,
-        "source": None,
-        "path": str(RATING_KEY_PATH),
-        "shared_with": "yield-bot",
-    }
-
-
-@router.post("/settings/rating-key")
-async def set_scanner_rating_key(
-    payload: RatingKeyPayload,
-    current_user: User = Depends(require_role("admin")),
-):
-    """
-    Pose ou remplace la clé Brave Search API.
-
-    Le fichier est partagé avec le Yield Bot — modifier la clé ici la
-    change aussi pour le Yield Bot (et inversement). Validation : la clé
-    doit commencer par 'BSA' et faire au moins 20 caractères.
-    """
-    key = (payload.key or "").strip()
-    if not key:
-        raise HTTPException(400, "La clé est vide")
-    if not key.startswith("BSA"):
-        raise HTTPException(
-            400,
-            "Format inattendu : une clé Brave Search commence par 'BSA'. "
-            "Vérifie que tu as bien copié la clé complète depuis "
-            "api-dashboard.search.brave.com/app/keys"
-        )
-    if len(key) < 20:
-        raise HTTPException(400, "Clé trop courte (< 20 caractères)")
-
-    try:
-        RATING_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        RATING_KEY_PATH.write_text(key, encoding="utf-8")
-        RATING_KEY_PATH.chmod(0o600)
-    except Exception as e:
-        logger.exception("Failed to write rating key")
-        raise HTTPException(500, f"Impossible d'écrire le fichier : {e!r}")
-
-    logger.info(
-        f"Rating key posée par {current_user.username} via Bond Scanner "
-        f"(preview {_mask_key(key)})"
-    )
-    return {
-        "message": "Clé enregistrée. Prochain scan l'utilisera (partagée avec Yield Bot).",
-        "preview": _mask_key(key),
-        "path": str(RATING_KEY_PATH),
-        "shared_with": "yield-bot",
-    }
-
-
-@router.delete("/settings/rating-key")
-async def delete_scanner_rating_key(
-    current_user: User = Depends(require_role("admin")),
-):
-    """Supprime la clé Brave (rating fetcher désactivé pour les 2 bots)."""
-    if not RATING_KEY_PATH.is_file():
-        return {"message": "Aucune clé à supprimer (fichier absent)"}
-    try:
-        RATING_KEY_PATH.unlink()
-    except Exception as e:
-        logger.exception("Failed to delete rating key")
-        raise HTTPException(500, f"Impossible de supprimer : {e!r}")
-    logger.info(
-        f"Rating key supprimée par {current_user.username} via Bond Scanner "
-        f"(impacte aussi Yield Bot)"
-    )
-    return {"message": "Clé supprimée (impact: les 2 bots ne pourront plus récupérer le rating Fitch)"}
 
 
 # ================================================================
@@ -738,7 +588,7 @@ async def reset_seen(
 #
 # Le cache de ratings ~/.cache/bond-scanner-ratings.json peut être pollué
 # (ex. bug "disabled" du 28/05 qui a caché un faux CCC pour tous les bonds
-# scannés). Cet endpoint le vide pour forcer un re-fetch propre via Brave.
+# scannés). Cet endpoint le vide pour forcer un re-fetch propre auprès de Fitch.
 
 RATING_CACHE_PATH = Path.home() / ".cache" / "bond-scanner-ratings.json"
 
@@ -761,7 +611,7 @@ async def get_rating_cache_count(
 async def reset_rating_cache(
     current_user: User = Depends(require_role("admin")),
 ):
-    """Vide le cache de ratings (force un re-fetch Brave au prochain scan)."""
+    """Vide le cache de ratings (force un re-fetch Fitch au prochain scan)."""
     if not RATING_CACHE_PATH.is_file():
         return {"message": "Aucun cache à vider", "cleared": 0}
     try:
@@ -774,4 +624,4 @@ async def reset_rating_cache(
     except OSError as e:
         raise HTTPException(500, f"Impossible de vider le cache : {e!r}")
     logger.info(f"Rating cache vidé par {current_user.username} ({n} entrées)")
-    return {"message": f"{n} ratings effacés du cache — re-fetch Brave au prochain scan", "cleared": n}
+    return {"message": f"{n} ratings effacés du cache — re-fetch Fitch au prochain scan", "cleared": n}

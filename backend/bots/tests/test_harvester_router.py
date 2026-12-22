@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -26,11 +28,15 @@ def make_client(tmp_path, monkeypatch, is_admin=True):
         job["process"] = None
         # mirror the real launch contract: a pidfile (live pid) so the
         # disk-based status reconstruction (A) sees the run as "running".
-        import os as _os
-        hr._pid_path(run_dir).write_text(str(_os.getpid()), encoding="utf-8")
+        (Path(run_dir) / "pid").write_text(str(os.getpid()), encoding="utf-8")
         return None
 
     monkeypatch.setattr(hr, "_launch_subprocess", fake_launch)
+    # Run « vivant » = pidfile à notre pid. ``stop`` est neutralisé : le vrai
+    # signalerait le process de test (vrais process : test_detached_restart.py).
+    monkeypatch.setattr(hr.detached_run, "live_pid", lambda d: (
+        os.getpid() if hr.detached_run.read_pid(d) == os.getpid() else None))
+    monkeypatch.setattr(hr.detached_run, "stop", lambda d: True)
 
     app = FastAPI()
     app.include_router(hr.router)
@@ -297,7 +303,7 @@ def test_open_run_log_is_chmod_600(tmp_path):
     import stat
     d = tmp_path / "runX"
     d.mkdir()
-    logf = hr._open_run_log(str(d))
+    logf = hr.detached_run.open_log(str(d))
     try:
         mode = stat.S_IMODE(os.stat(str(d / "run.log")).st_mode)
         assert mode == 0o600
@@ -318,7 +324,7 @@ def test_open_run_log_is_600_even_if_chmod_unavailable(tmp_path, monkeypatch):
         monkeypatch.setattr(hr.os, "fchmod", _boom)
     d = tmp_path / "runZ"
     d.mkdir()
-    logf = hr._open_run_log(str(d))
+    logf = hr.detached_run.open_log(str(d))
     try:
         mode = stat.S_IMODE(os.stat(str(d / "run.log")).st_mode)
         assert mode == 0o600
