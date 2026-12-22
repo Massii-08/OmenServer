@@ -1,6 +1,6 @@
 'use strict';
 // BANC « VRAI MINEFLAYER » pour les crafts (26/10) : les plugins `inventory` et `craft` de mineflayer
-// 4.37 tels quels (recipesFor, craft, clickWindow, putAway…), branchés sur un faux serveur qui tient
+// tels quels (recipesFor, craft, clickWindow, putAway…), branchés sur un faux serveur qui tient
 // son propre modèle de fenêtre (prismarine-windows) et calcule la case résultat comme vanilla.
 // Pas un fichier de test : un outil pour les tests (craft.realbench.test.js).
 const EventEmitter = require('events');
@@ -61,6 +61,8 @@ function makeBot(inv, opts = {}) {
       later(() => { client.emit('open_window', { windowId: id, inventoryType: 'minecraft:crafting', windowTitle: 'Crafting' }); sendAll(sWin); });
     } else if (name === 'window_click') {
       const win = data.windowId === 0 ? sInv : sWin;
+      // mineflayer ≥ 4.39 : clic neutre au stateId impossible = « renvoie-moi toute la fenêtre » (fin de bot.craft)
+      if (data.stateId === -1) { if (win) sendAll(win); return; }
       const w = data.windowId === 0 ? 2 : 3;
       const click = { slot: data.slot, mouseButton: data.mouseButton, mode: data.mode, windowId: data.windowId, item: data.slot === -999 ? null : win.slots[data.slot] };
       if (data.slot === 0) {
@@ -90,6 +92,7 @@ function makeBot(inv, opts = {}) {
       }
     }
   };
+  try { require('mineflayer/lib/plugins/sequence')(bot); } catch (e) { /* mineflayer < 4.39 : n'existe pas */ }
   require('mineflayer/lib/plugins/inventory')(bot, { hideErrors: true });
   require('mineflayer/lib/plugins/craft')(bot);
   bot.quickBarSlot = 0;
