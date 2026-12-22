@@ -56,11 +56,18 @@ import logging
 import os
 import re
 import sys
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
+
+try:  # verrou inter-processus (POSIX) ; absent sous Windows -> verrou de thread seul
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger("omenserver")
 
@@ -72,6 +79,8 @@ ENGINE_DIR = _PROJECT_ROOT / "market-pulse"
 
 STATE_NAME = "radar.json"
 NOTE_NAME = "Radar.md"
+STATE_LOCK_NAME = ".radar.lock"
+RUN_LOCK_NAME = ".radar.run.lock"
 
 # Bornes de production. 3 hypothèses par run au plus, 12 ouvertes au total.
 #
@@ -572,6 +581,60 @@ def save_state(state: Dict[str, Any]) -> None:
         except OSError:
             pass
         raise
+
+
+_STATE_TLOCK = threading.Lock()
+_RUN_TLOCK = threading.Lock()
+
+
+@contextmanager
+def _file_lock(name: str, tlock: Any, wait: bool = True) -> Iterator[bool]:
+    """Verrou de thread + ``flock`` (patron de ``llm_gateway._locked``). Rend
+    ``False`` si ``wait`` est faux et que le verrou est déjà pris. Le système
+    le libère si le processus meurt : jamais de verrou périmé."""
+    if not tlock.acquire(blocking=wait):
+        yield False
+        return
+    try:
+        path = state_path().parent
+        path.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path / name), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            mine = True
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                except BlockingIOError:
+                    mine = False
+            yield mine
+        finally:
+            os.close(fd)            # libère aussi le flock
+    finally:
+        tlock.release()
+
+
+def state_lock() -> Any:
+    """À tenir autour de TOUT lire-modifier-réécrire de ``radar.json``, le
+    temps de l'écriture seulement : jamais pendant un appel réseau ou LLM."""
+    return _file_lock(STATE_LOCK_NAME, _STATE_TLOCK)
+
+
+def _hyp_key(hyp: Dict[str, Any]) -> Tuple[str, str, str]:
+    """L'identité d'une hypothèse : trois champs jamais modifiés après sa
+    naissance (l'``id`` seul peut manquer dans un fichier ancien)."""
+    return (str(hyp.get("id")), str(hyp.get("created_at")), str(hyp.get("thesis")))
+
+
+def _save_merged(state: Dict[str, Any]) -> None:
+    """Sauve l'état d'un passage SANS écraser les idées arrivées depuis sa
+    lecture : elles sont reprises du disque et ajoutées à ``state``. Le reste
+    (verdicts, bilan, notes en attente) n'est écrit que par le passage, seul
+    en cours."""
+    with state_lock():
+        known = {_hyp_key(h) for h in state["hypotheses"]}
+        state["hypotheses"].extend(h for h in load_state()["hypotheses"]
+                                   if _hyp_key(h) not in known)
+        save_state(state)
 
 
 # --------------------------------------------------------------------------- #
@@ -1928,7 +1991,7 @@ def _commit(state: Dict[str, Any]) -> None:
     tout. Un arrêt après : la file, sauvée, est reprise, et un bloc déjà présent
     dans le carnet n'est pas ajouté deux fois. Une écriture qui échoue est
     retentée au passage suivant, sans jamais faire perdre l'état du radar."""
-    save_state(state)
+    _save_merged(state)
     if not state.get("pending_notes"):
         return
     store = _store()
@@ -1949,7 +2012,7 @@ def _commit(state: Dict[str, Any]) -> None:
     state.pop("pending_notes")
     if left:
         state["pending_notes"] = left
-    save_state(state)
+    _save_merged(state)
 
 
 def _bump(stats: Dict[str, Any], key: str) -> None:
@@ -2143,6 +2206,9 @@ def _score_and_generate(now_dt: datetime,
         # convergence qui décidera si l'ensemble mérite un message.
         _note_all(state, users, format_hypothesis_note(item))
 
+    # Le coach a pu remplir la file pendant l'appel au modèle : on garde tout
+    # (idées annoncées « suivies », réponse déjà payée). La file dépasse alors
+    # MAX_OPEN de MAX_PER_RUN au plus, et n'accepte plus rien avant de redescendre.
     _commit(state)
     return counters
 
@@ -2201,11 +2267,33 @@ def run_once(now: Any = None,
     convergence, à laquelle ils sont passés TELS QUELS : non fournis, c'est
     ``paper/alerts.py`` (bot Oracle) qui tranche ; ``{}`` explicite éteint le
     canal sans rien empêcher d'autre.
+
+    Un seul passage à la fois, tous processus confondus (bouton de l'interface,
+    planificateur) : un second appel rend tout de suite des compteurs à zéro et
+    ``"busy": True``. Deux passages paieraient deux fois le modèle pour les
+    mêmes faits. Personne n'ATTEND ce verrou, le coach ne le prend jamais.
     """
     now_dt = _parse_dt(now) if now is not None else _now()
     if now_dt is None:
         now_dt = _now()
 
+    with _file_lock(RUN_LOCK_NAME, _RUN_TLOCK, wait=False) as mine:
+        if not mine:
+            logger.info("paper radar: un passage est déjà en cours, rien à faire")
+            return {"generated": 0, "notified": 0, "scored": 0, "errors": 0,
+                    "evicted": 0, "unreadable": 0, "fired": False, "busy": True}
+        return _run(now_dt, llm, fetch_candles, notifier, tg_cfg,
+                    social_fetch, sleep)
+
+
+def _run(now_dt: datetime,
+         llm: Optional[Callable[[str], str]],
+         fetch_candles: Optional[Callable[..., Any]],
+         notifier: Optional[Callable[[str, Dict[str, Any]], Any]],
+         tg_cfg: Optional[Dict[str, Any]],
+         social_fetch: Optional[Callable[[str], Any]],
+         sleep: Optional[Callable[[float], None]]) -> Dict[str, Any]:
+    """Le passage lui-même (:func:`run_once`, verrou de passage tenu)."""
     counters = _score_and_generate(now_dt,
                                    llm or _default_llm,
                                    fetch_candles or _default_fetch_candles,

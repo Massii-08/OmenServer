@@ -232,7 +232,8 @@ MAX_PENDING_JOBS_PER_USER = 4
 # Avant ce lot, deux appels au modèle ne pouvaient pas se chevaucher : la
 # requête HTTP les sérialisait de fait. Détachés, ils le peuvent — et trois de
 # ces écritures sont des lire-modifier-réécrire SANS verrou
-# (``idea_journal.append_entry``, ``radar.save_state``, ``board``) : deux
+# (``idea_journal.append_entry``, ``board``, et ``radar.json`` qui a depuis
+# son propre verrou, ``radar.state_lock``, partagé avec le radar) : deux
 # travaux qui finissent en même temps, et l'un écrase l'entrée de l'autre.
 #
 # Pire, ``idea_journal.append_entry`` nomme son fichier temporaire d'après le
@@ -5762,9 +5763,13 @@ def paper_radar_run(current_user: User = Depends(require_role("admin", "money", 
         raise HTTPException(status_code=503,
                             detail="Le radar n'est pas déployé sur ce serveur.")
     try:
-        return module.run_once()
+        result = module.run_once()
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e)[:300])
+    if result.get("busy"):
+        raise HTTPException(status_code=409,
+                            detail="Un passage du radar est déjà en cours.")
+    return result
 
 
 def _newswatch():
@@ -6850,9 +6855,11 @@ def _register_radar_ideas(ideas: List[Dict[str, Any]], now_iso: str) -> List[Dic
     dans ce cas TOUTES les idées reviennent non trackées plutôt que de
     prétendre à moitié un enregistrement qui n'a pas eu lieu.
 
-    Sous ``_WRITE_LOCK`` : lire l'état du radar, compter les hypothèses
-    ouvertes, ajouter, réécrire — deux travaux détachés qui s'entrelacent ici
-    perdraient un lot d'idées ET fausseraient le décompte de ``MAX_OPEN``.
+    Sous ``radar.state_lock`` (et non ``_WRITE_LOCK``, que le radar ne prend
+    pas) : lire l'état, compter les hypothèses ouvertes, ajouter, réécrire. Un
+    passage du radar ou un autre travail entrelacé ici perdrait un lot d'idées
+    ET fausserait le décompte de ``MAX_OPEN``. La cotation des tickers, elle,
+    se fait AVANT, hors verrou.
     """
     if not ideas:
         return []
@@ -6861,65 +6868,53 @@ def _register_radar_ideas(ideas: List[Dict[str, Any]], now_iso: str) -> List[Dic
     except ImportError:
         return [dict(idea, tracked=False) for idea in ideas]
 
-    with _WRITE_LOCK:
-        return _register_radar_ideas_locked(radar_module, ideas, now_iso)
-
-
-def _register_radar_ideas_locked(radar_module: Any, ideas: List[Dict[str, Any]],
-                                 now_iso: str) -> List[Dict[str, Any]]:
-    """Le corps de ``_register_radar_ideas``, VERROU TENU."""
     try:
-        state = radar_module.load_state()
-        hypotheses = state["hypotheses"]
-        open_count = sum(1 for h in hypotheses
-                         if isinstance(h, dict) and h.get("status") == "open")
-        out: List[Dict[str, Any]] = []
-        changed = False
-        for idea in ideas:
-            row = dict(idea)
-            if open_count >= radar_module.MAX_OPEN:
-                row["tracked"] = False
-                out.append(row)
-                continue
-            hypotheses.append({
-                "id": uuid.uuid4().hex[:8],
-                "created_at": now_iso,
-                "status": "open",
-                "outcome": None,
-                "scored_at": None,
-                "move_pct": None,
-                "source": "coach",
-                "thesis": idea.get("thesis") or "",
-                "chain": [],
-                "markets": [],
-                "tickers": [idea.get("ticker")] if idea.get("ticker") else [],
-                "direction": idea.get("direction") or "up",
-                "horizon_days": idea.get("horizon_days") or DEFAULT_IDEA_HORIZON_D,
-                "confidence": "moyenne",
-                "invalidation": "(non précisée)",
-                # Champs TRAVERSANTS : c'est eux qui permettent au radar de
-                # ventiler son bilan par étage (``radar.stats_by_level``). Une
-                # hypothèse écrite sans eux compterait sous « radar » et le
-                # niveau spéculatif ne serait jamais jugé.
-                "risk_level": idea.get("risk_level") or llm.DEFAULT_RISK_LEVEL,
-                "asset_kind": idea.get("asset_kind") or quotes.DEFAULT_KIND,
-            })
+        fresh = [_radar_hypothesis(idea, now_iso) for idea in ideas]
+        for hyp in fresh:
             # LOT 5 — même hygiène qu'au point d'écriture du radar : un ticker
             # inventé par le modèle est marqué à la NAISSANCE, pas découvert
             # trois passes plus tard par une cotation qui échoue en silence.
-            # Le surcoût (une cotation) est négligeable dans un endpoint qui
-            # vient d'appeler un LLM.
-            radar_module.mark_unquoted(hypotheses[-1])
-            open_count += 1
-            changed = True
-            row["tracked"] = True
-            out.append(row)
-        if changed:
-            radar_module.save_state(state)
-        return out
+            radar_module.mark_unquoted(hyp)
+        with radar_module.state_lock():
+            state = radar_module.load_state()
+            hypotheses = state["hypotheses"]
+            open_count = sum(1 for h in hypotheses
+                             if isinstance(h, dict) and h.get("status") == "open")
+            room = max(0, radar_module.MAX_OPEN - open_count)
+            if fresh[:room]:
+                hypotheses.extend(fresh[:room])
+                radar_module.save_state(state)
+        return [dict(idea, tracked=rank < room) for rank, idea in enumerate(ideas)]
     except Exception as e:                       # noqa: BLE001 - best-effort
         logger.warning("paper: idées non enregistrées au radar: %s", e)
         return [dict(idea, tracked=False) for idea in ideas]
+
+
+def _radar_hypothesis(idea: Dict[str, Any], now_iso: str) -> Dict[str, Any]:
+    """Une idée du coach mise à la forme d'une hypothèse du radar (PUR)."""
+    return {
+        "id": uuid.uuid4().hex[:8],
+        "created_at": now_iso,
+        "status": "open",
+        "outcome": None,
+        "scored_at": None,
+        "move_pct": None,
+        "source": "coach",
+        "thesis": idea.get("thesis") or "",
+        "chain": [],
+        "markets": [],
+        "tickers": [idea.get("ticker")] if idea.get("ticker") else [],
+        "direction": idea.get("direction") or "up",
+        "horizon_days": idea.get("horizon_days") or DEFAULT_IDEA_HORIZON_D,
+        "confidence": "moyenne",
+        "invalidation": "(non précisée)",
+        # Champs TRAVERSANTS : c'est eux qui permettent au radar de
+        # ventiler son bilan par étage (``radar.stats_by_level``). Une
+        # hypothèse écrite sans eux compterait sous « radar » et le
+        # niveau spéculatif ne serait jamais jugé.
+        "risk_level": idea.get("risk_level") or llm.DEFAULT_RISK_LEVEL,
+        "asset_kind": idea.get("asset_kind") or quotes.DEFAULT_KIND,
+    }
 
 
 def _pipeline_from_ideas(username: str, ideas: List[Dict[str, Any]]) -> None:
