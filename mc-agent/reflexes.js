@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('./swallow');
 // Réflexes déterministes (ZÉRO appel LLM) : survie de base. Manger quand faim basse,
 // fuir quand PV bas ou creeper proche, RIPOSTER quand attaqué au corps-à-corps (phase B).
 // Pilotés par les events natifs de Mineflayer.
@@ -239,6 +240,8 @@ function installReflexes(bot, opts = {}) {
   const flee = opts.fleeFrom || (() => {});
   const attack = opts.attack || null;
   const onWaterStuck = opts.onWaterStuck || null;
+  // swimHeld() : une nage de sortie (escapeWater) tient les commandes → l'oxygène revenu ne relâche pas SON jump.
+  const swimHeld = () => { try { return typeof opts.swimHeld === 'function' && !!opts.swimHeld(); } catch (e) { return false; } };
   // onCover(shooter) : se masquer d'un TIREUR au lieu de fuir à découvert (cf. le bloc shouldFlee).
   // Optionnel — non fourni ⇒ ancien comportement (fuite) intact.
   const onCover = opts.onCover || null;
@@ -300,7 +303,7 @@ function installReflexes(bot, opts = {}) {
       let blocked = false;
       try { blocked = !!(eatBlocked && eatBlocked()); } catch (e) { blocked = false; }
       if (blocked) return;
-      tryEat(bot).then((ate) => { if (ate) emit({ type: 'reflex', action: 'eat' }); }).catch(() => {});
+      tryEat(bot).then((ate) => { if (ate) emit({ type: 'reflex', action: 'eat' }); }).catch((e) => { swallow('reflex:eat', e); });
     });
     // PANIC WALL (Massii survie mobs) : PV critiques → en plus de fuir, se MURER (poser des
     // blocs autour) pour casser le contact mêlée et manger à l'abri. Cooldown panicCooldownMs (8 s
@@ -315,7 +318,7 @@ function installReflexes(bot, opts = {}) {
       const cd = sustained ? panicCooldownMs / 2 : panicCooldownMs;
       if (t - lastPanic >= cd) {
         lastPanic = t; lastPanicHealth = bot.health;
-        act(() => { try { onPanic(); } catch (e) {} });
+        act(() => { try { onPanic(); } catch (e) { swallow('reflex:panic', e); } });
       }
     }
     // PALIER DÉFENSIF (hole C) : bande (HEALTH_THRESHOLD, DEFENSIVE_HEALTH] PV — avant le critique,
@@ -327,7 +330,7 @@ function installReflexes(bot, opts = {}) {
       if (t - lastDefensive >= defensiveCooldownMs) {
         lastDefensive = t;
         const threat = meleeAssailant(bot) || rangedThreat(bot) || null;
-        act(() => { try { onDefensive(threat); } catch (e) {} });
+        act(() => { try { onDefensive(threat); } catch (e) { swallow('reflex:defensive', e); } });
       }
     }
     let hold = false;
@@ -338,7 +341,7 @@ function installReflexes(bot, opts = {}) {
       if (foe && strikeInPlace && !fighting) {
         fighting = true;
         emit({ type: 'reflex', action: 'hold_strike', mob: foe.name });
-        act(() => { try { strikeInPlace(foe); } catch (e) {} });
+        act(() => { try { strikeInPlace(foe); } catch (e) { swallow('reflex:strike', e); } });
         setTimeout(() => { fighting = false; }, HOLD_STRIKE_EVERY_MS);
       }
       lastHealth = bot.health;
@@ -361,13 +364,13 @@ function installReflexes(bot, opts = {}) {
         fleeing = true;
         if (sk) {
           emit({ type: 'reflex', action: 'skeleton', from: 'flee', mob: sk.name });
-          act(() => { try { onSkeleton(sk, 'flee'); } catch (e) {} });
+          act(() => { try { onSkeleton(sk, 'flee'); } catch (e) { swallow('reflex:skeleton', e); } });
         } else if (shooterOnly) {
           emit({ type: 'reflex', action: 'cover', mob: shooterOnly.name });
-          act(() => { try { onCover(shooterOnly); } catch (e) {} });
+          act(() => { try { onCover(shooterOnly); } catch (e) { swallow('reflex:cover', e); } });
         } else {
           emit({ type: 'reflex', action: 'flee' });
-          act(() => { try { flee(bot); } catch (e) {} });
+          act(() => { try { flee(bot); } catch (e) { swallow('reflex:flee', e); } });
         }
       }
       lastHealth = bot.health;
@@ -387,13 +390,13 @@ function installReflexes(bot, opts = {}) {
         if (!fighting) {
           fighting = true;
           emit({ type: 'reflex', action: 'skeleton', from: 'riposte', mob: skFoe.name });
-          act(() => { try { onSkeleton(skFoe, 'riposte'); } catch (e) {} });
+          act(() => { try { onSkeleton(skFoe, 'riposte'); } catch (e) { swallow('reflex:skeleton', e); } });
           setTimeout(() => { fighting = false; }, 2000);
         }
       } else if (foe && isFleeOnlyMob(foe.name, bot.health)) {
         // FLEE-ONLY : assaillant trop dangereux au contact (wither_skeleton / hoglin bas-PV) → FUIR
         // au lieu de riposter (riposter = mort à petit feu / se faire manger, cause morts Nether).
-        if (!fleeing) { fleeing = true; emit({ type: 'reflex', action: 'flee', reason: 'flee_only', mob: foe.name }); act(() => { try { flee(bot); } catch (e) {} }); }
+        if (!fleeing) { fleeing = true; emit({ type: 'reflex', action: 'flee', reason: 'flee_only', mob: foe.name }); act(() => { try { flee(bot); } catch (e) { swallow('reflex:flee', e); } }); }
       } else if (foe && !fighting && canEngage && (() => {
         let g = null;
         try { g = canEngage({ foe, health: bot.health }); } catch (e) { g = null; }
@@ -414,12 +417,12 @@ function installReflexes(bot, opts = {}) {
       } else if (foe && !fighting) {
         fighting = true;
         emit(duel ? { type: 'reflex', action: 'fight', mob: foe.name, duel: true } : { type: 'reflex', action: 'fight', mob: foe.name });
-        act(() => { try { attack(foe); } catch (e) {} });   // riposte après le temps de réaction
+        act(() => { try { attack(foe); } catch (e) { swallow('reflex:attack', e); } });   // riposte après le temps de réaction
         // re-autorise une riposte après 5 s (le pvp plugin poursuit la cible entre-temps)
         setTimeout(() => { fighting = false; }, 5000);
       } else if (!foe && !fighting && preferFlee) {
         // MAPPEUR canardé sans assaillant au contact → il S'ÉCHAPPE (pas de riposte ranged).
-        if (!fleeing) { fleeing = true; emit({ type: 'reflex', action: 'flee' }); act(() => { try { flee(bot); } catch (e) {} }); }
+        if (!fleeing) { fleeing = true; emit({ type: 'reflex', action: 'flee' }); act(() => { try { flee(bot); } catch (e) { swallow('reflex:flee', e); } }); }
       } else if (onRanged && !foe && !fighting) {
         // RIPOSTE À DISTANCE (hole D) : on encaisse mais AUCUN assaillant mêlée au contact → un
         // tireur nous canarde. La riposte mêlée est PRIORITAIRE ; le ranged n'est traité que sans
@@ -429,11 +432,11 @@ function installReflexes(bot, opts = {}) {
         if (sk) {
           fighting = true;
           emit({ type: 'reflex', action: 'skeleton', from: 'ranged', mob: sk.name });
-          act(() => { try { onSkeleton(sk, 'ranged'); } catch (e) {} });
+          act(() => { try { onSkeleton(sk, 'ranged'); } catch (e) { swallow('reflex:skeleton', e); } });
           setTimeout(() => { fighting = false; }, 2000);
         } else if (shooter) {
           fighting = true;
-          try { onRanged(shooter); emit({ type: 'reflex', action: 'fight_ranged', mob: shooter.name }); } catch (e) {}
+          try { onRanged(shooter); emit({ type: 'reflex', action: 'fight_ranged', mob: shooter.name }); } catch (e) { swallow('reflex:ranged', e); }
           setTimeout(() => { fighting = false; }, 5000);
         }
       }
@@ -442,7 +445,7 @@ function installReflexes(bot, opts = {}) {
       const shooter = rangedThreat(bot);
       if (shooter && !fighting) {
         fighting = true;
-        try { onRanged(shooter); emit({ type: 'reflex', action: 'fight_ranged', mob: shooter.name }); } catch (e) {}
+        try { onRanged(shooter); emit({ type: 'reflex', action: 'fight_ranged', mob: shooter.name }); } catch (e) { swallow('reflex:ranged', e); }
         setTimeout(() => { fighting = false; }, 5000);
       }
     }
@@ -472,7 +475,7 @@ function installReflexes(bot, opts = {}) {
           lastRescue = t;
           surfaceEpisodes = [];
           emit({ type: 'reflex', action: 'water_rescue' });
-          try { onWaterStuck(); } catch (e) {}
+          try { onWaterStuck(); } catch (e) { swallow('reflex:water', e); }
         }
       }
       // EMERGENCY (bug #4, aquifère COUVERT, vécu ResBot3 keepInv=false) : oxygène CRITIQUE → rescue
@@ -481,11 +484,11 @@ function installReflexes(bot, opts = {}) {
       if (onWaterStuck && o2 <= DROWN_CRITICAL && now() - lastRescue >= 3000) {
         lastRescue = now();
         emit({ type: 'reflex', action: 'water_rescue', emergency: true });
-        try { onWaterStuck(); } catch (e) {}
+        try { onWaterStuck(); } catch (e) { swallow('reflex:water', e); }
       }
     } else if (surfacing && shouldReleaseSurfacing({ o2, sinceMs: now() - surfacingAt })) {
       surfacing = false;
-      try { bot.setControlState && bot.setControlState('jump', false); } catch (e) {}
+      if (!swimHeld()) { try { bot.setControlState && bot.setControlState('jump', false); } catch (e) {} }
     }
   };
 
@@ -498,7 +501,7 @@ function installReflexes(bot, opts = {}) {
       if (!surfacing) return;
       if (!shouldReleaseSurfacing({ o2: bot.oxygenLevel, sinceMs: now() - surfacingAt })) return;
       surfacing = false;
-      if (bot.setControlState) bot.setControlState('jump', false);
+      if (bot.setControlState && !swimHeld()) bot.setControlState('jump', false);
       emit({ type: 'reflex', action: 'surface_released' });
     } catch (e) { /* filet : ne crash jamais */ }
   }, 1000);

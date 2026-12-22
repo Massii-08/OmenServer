@@ -1092,3 +1092,14 @@ test('G-bis : diamant EXPOSÉ à PORTÉE de marche → mineExposed (grotte: goto
   assert.ok(events.some((e) => e.type === 'resource_cave'), 'émet resource_cave (minage en grotte)');
   assert.ok(!events.some((e) => e.type === 'resource_region'), 'pas de resource_region (exposé = grotte, pas strip dirigé)');
 });
+
+test('jeton annulé pendant le collect → pas de 2e collect (skill expiré)', async () => {
+  const token = { cancelled: false };
+  const bot = makeBot({ blocks: { '10,40,5': { name: 'iron_ore', position: { x: 10, y: 40, z: 5 } } } });
+  let n = 0;
+  bot.collectBlock.collect = async () => { n++; token.cancelled = true; throw new Error('goal changed'); };
+  const r = await runResource(bot, { memory: mem([{ material: 'iron_ore', x: 10, y: 40, z: 5 }]),
+    worldKey: 'overworld', emit() {}, goto: async () => {} }, token);
+  assert.strictEqual(n, 1);
+  assert.strictEqual(r.cancelled, true);
+});

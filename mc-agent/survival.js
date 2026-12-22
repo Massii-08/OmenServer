@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('./swallow');
 // Survie « basique + » du cartographe (spec §5.2). Décisions PURES (testables) + tick orchestrateur.
 //  - mange dès que la faim baisse (cuit OU cru — la chasse rapporte de la viande crue) ;
 //  - se nourrit : si faim et rien à manger → tue opportunément un mob passif proche (sinon n'engage pas) ;
@@ -351,7 +352,7 @@ async function survivalTick(bot, deps = {}) {
     const reach = self ? hostiles.filter((h) => h.name !== 'creeper' && _d3(h.position, self) <= HOLD_STRIKE_REACH)
       .sort((a, b) => _d3(a.position, self) - _d3(b.position, self)) : [];
     if (reach.length && typeof deps.strikeInPlace === 'function') {
-      try { await deps.strikeInPlace(reach[0]); } catch (e) {}
+      try { await deps.strikeInPlace(reach[0]); } catch (e) { swallow('combat:strike', e); }
       emit({ type: 'survival', action: 'hold_strike', target: reach[0].name });
       return 'hold_strike';
     }
@@ -398,7 +399,7 @@ async function survivalTick(bot, deps = {}) {
     }
     const w = bestWeapon(bot);
     if (w) { try { await bot.equip(w, 'hand'); } catch (e) {} }
-    try { bot.pvp.attack(target); } catch (e) {}
+    try { bot.pvp.attack(target); } catch (e) { swallow('combat:attack', e); }
     emit(duel ? { type: 'survival', action: 'fight', target: target.name, duel: true } : { type: 'survival', action: 'fight', target: target.name });
     return 'fight';
   }
@@ -409,7 +410,7 @@ async function survivalTick(bot, deps = {}) {
     if (prey) {
       const w = bestWeapon(bot);
       if (w) { try { await bot.equip(w, 'hand'); } catch (e) {} }
-      try { bot.pvp.attack(prey); } catch (e) {}
+      try { bot.pvp.attack(prey); } catch (e) { swallow('survival:hunt', e); }
       emit({ type: 'survival', action: 'hunt', target: prey.name });
       return 'hunt';
     }

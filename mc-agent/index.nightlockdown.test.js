@@ -88,6 +88,7 @@ function sandbox({ worn = 0, timeOfDay = NIGHT, day = 4, pos = { x: 0, y: 70, z:
     _furnaceJob: null, FURNACE_JOB_KEEP_SKILLS: new Set(), finishFurnaceJob: async () => {}, cookBetweenGoals: async () => {},
     ...extra,
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, fnSrc('_nightId'));
   run(sb, fnSrc('nightUndergroundNow'));
@@ -679,7 +680,7 @@ test('NOURRITURE : armé de nuit, ou nu de JOUR → la quête part comme avant',
 });
 
 test('index.js : le timer de nourriture appelle foodRunTick (le corps testé est bien celui qui tourne)', () => {
-  assert.match(SRC, /^setInterval\(\(\) => \{ foodRunTick\(\)\.catch\(\(\) => \{\}\); \}, 30000\);$/m);
+  assert.match(SRC, /^setInterval\(\(\) => \{ foodRunTick\(\)\.catch\(\(e\) => \{ swallow\('tick:foodRunTick', e\); \}\); \}, 30000\);$/m);
   assert.strictEqual((SRC.match(/type: 'food_run', food/g) || []).length, 1);
 });
 

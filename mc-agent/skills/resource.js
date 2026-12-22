@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('../swallow');
 // Boucle RESSOURCE (objectif `resource`, role worker) : lit worlds[<monde>].ores de la mémoire de
 // monde du groupe (positions 3D EXACTES de minerais notés par les cartographes), choisit les
 // cibles (priorité diamant>fer>… + proximité, cf. ores.js), navigue, mine avec la bonne pioche, et
@@ -433,7 +434,7 @@ async function runResource(bot, opts = {}, token = null) {
     skip.add(key);
     emit({ type: 'resource_target', material: target.material, x: target.x, y: target.y, z: target.z });
     // Survie d'abord (settleSurvivalKit/escapeWater injectés) : on règle les menaces AVANT le trajet.
-    if (onTarget) { try { await onTarget(); } catch (e) {} }
+    if (onTarget) { try { await onTarget(); } catch (e) { swallow('resource:on_target', e); } }
     if (token && token.cancelled) return { ok: true, mined, cancelled: true };
 
     // Inventaire plein → tri AVANT d'aller miner. Mode quota : toss du junk (cleanup) — pas de
@@ -441,12 +442,12 @@ async function runResource(bot, opts = {}, token = null) {
     if (bot.inventory && typeof bot.inventory.emptySlotCount === 'function'
         && bot.inventory.emptySlotCount() <= 1) {
       if (cleanup) {
-        try { await cleanup(bot); } catch (e) {}
+        try { await cleanup(bot); } catch (e) { swallow('resource:cleanup', e); }
         emit({ type: 'resource_cleanup' });
       } else if (deposit) {
         const before = _items(bot);
         let d = null;
-        try { d = await deposit(bot); } catch (e) {}
+        try { d = await deposit(bot); } catch (e) { swallow('resource:deposit', e); }
         if (tracker) tracker.noteBanked(before, _items(bot));  // le dépôt ne fait pas perdre le compte
         emit({ type: 'resource_deposit', ok: !!(d && d.ok) });
       }
@@ -658,11 +659,13 @@ async function runResource(bot, opts = {}, token = null) {
     let okMine = false;
     try { await collectBounded(block); okMine = true; }
     catch (e) {
+      // Skill annulé/expiré : c'est l'arrêt du mouvement qui a rejeté — retenter piloterait le bot par-dessus le suivant.
+      if (token && token.cancelled) { if (claims) claims.release(key); return { ok: true, mined, cancelled: true }; }
       try {
         const tool2 = bestToolFor(bot, block);
         if (tool2) { try { await bot.equip(tool2, 'hand'); } catch (e2) {} }
         await collectBounded(block); okMine = true;
-      } catch (e2) { _stopResidual(bot); }
+      } catch (e2) { swallow('resource:collect', e2); _stopResidual(bot); }
     }
     if (claims) claims.release(key);                   // minée OU ratée : claim libérée
     if (token && token.cancelled) return { ok: true, mined, cancelled: true };

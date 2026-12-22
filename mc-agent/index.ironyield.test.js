@@ -31,6 +31,7 @@ const T0 = 1_800_000_000_000;
 // ═════════════════════ 1. verdict d'un trajet raté (pur) ═══════════════════════════════════════════
 function verdictSandbox() {
   const sb = { Number, Math, Array, String };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [constSrc('CAVE_PULLED_AWAY'), fnSrc('caveTravelVerdict'), 'this.v = caveTravelVerdict;'].join('\n'));
   return sb;
@@ -65,6 +66,7 @@ test('_caveGotoOre : l\'erreur du pathfinder ARRIVE au verdict malgré withTimeo
     withTempMovements: async (b, M, c, fn) => fn(),
     stopMotion() {},
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [fnSrc('withTimeout'), fnSrc('_caveGotoOre'), 'this.go = _caveGotoOre;'].join('\n'));
   assert.strictEqual(await sb.go({ x: 40, y: 30, z: 0 }, { cancelled: false }, errs), false);
@@ -105,6 +107,7 @@ function caveSandbox(o = {}) {
     caveIronSkill: async (opts) => { sb.captured = opts; return sb.results.shift() || { ok: false, reason: 'interrupted' }; },
     oresScan: { scanExposedOres: () => [], isWaterAdjacent: () => false },   // fer VU (24/10) : rien en vue ici
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [constSrc('IRON_CAVE_CACHE_MS'), letSrc('_ironCaveCache'), constSrc('IRON_CAVE_OBJECTIVES'),
     letSrc('_caveCooldownEmitted'), letSrc('_caveDisabledEmitted'),
@@ -199,6 +202,7 @@ function stairSandbox(o = {}) {
       return r;
     },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [letSrc('_tpCount'), fnSrc('_caveStairTo'), 'this.stair = _caveStairTo; this.bump = () => { _tpCount++; };'].join('\n'));
   return sb;
@@ -251,6 +255,7 @@ test('tossJunkBehind : se retourne (yaw + π), jette, remet le regard ; branchSu
     Number, Math,
     tossJunk: async () => { order.push('toss'); },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [fnSrc('tossJunkBehind'), 'this.f = tossJunkBehind;'].join('\n'));
   const b = { entity: { yaw: 1, pitch: 0.2 }, look: async (y, p) => { order.push(['look', +y.toFixed(3), p]); } };
@@ -276,6 +281,7 @@ function lawnSandbox(o = {}) {
     homewarp: { bookmark: () => { sb.marks++; return true; } },
     HOME_WORK: 'work', _workSet: false, _workPos: o.workPos || null, _botXZ: () => ({ x: 100, z: -41 }),
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [constSrc('IRON_LAWN_WORK_MOVE'), fnSrc('ironLawnStart'), fnSrc('ironLawnEnd'),
     'this.start = ironLawnStart; this.end = ironLawnEnd; this.workPos = () => _workPos;'].join('\n'));
@@ -308,7 +314,7 @@ test('ironLawnEnd : front à < 8 blocs du work actuel → pas de /sethome ; hors
 
 test('index.js : iron_deep passe lawnState à branchMine et mémorise le front ; goals.js active les lacets', () => {
   assert.match(SRC, /const _lawnState = \(goal\.args && goal\.args\.lawn\) \? ironLawnStart\(\) : null;/);
-  assert.match(SRC, /_lawnState \? \{ lawnState: _lawnState \} : \{\},\n      lifeGuardOpts\('branchMine', _gen\)\), taskToken\);\n[\s\S]{0,400}?\n    if \(goal\.args && goal\.args\.lawn\) \{ try \{ ironLawnEnd\(rBM\); \}/);
+  assert.match(SRC, /_lawnState \? \{ lawnState: _lawnState \} : \{\},\n      lifeGuardOpts\('branchMine', _gen\)\), _tok\);\n[\s\S]{0,400}?\n    if \(goal\.args && goal\.args\.lawn\) \{ try \{ ironLawnEnd\(rBM\); \}/);
   const { IRON_ARMOR_CHAIN } = require('./goals');
   const chains = [IRON_ARMOR_CHAIN].filter(Boolean);
   const g = chains.flat().find((x) => x && x.name === 'iron_deep');

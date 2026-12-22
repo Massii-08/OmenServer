@@ -65,12 +65,35 @@ function groqClient({ apiKey, fetchImpl } = {}) {
   };
 }
 
+// Haiku 5.5 réfléchit PAR DÉFAUT et ses tokens de réflexion comptent dans max_tokens : avec un petit plafond
+// la réponse pouvait revenir sans texte. Elle accepte `disabled` ; d'autres modèles (Opus 5.6, Sonnet 5.6,
+// Fable 5.2) le REFUSENT → on ne l'envoie qu'à elle. temperature/top_p/top_k : refusés aussi, jamais envoyés.
+const THINKING_OFF = /^claude-haiku-5-5/;
+
+/** Client Anthropic : même interface, réflexion coupée si le modèle le permet, réponse vide = erreur explicite. */
+function anthropicClient({ sdk } = {}) {
+  const api = sdk || new Anthropic();   // lit ANTHROPIC_API_KEY depuis l'environnement
+  return {
+    messages: {
+      async create(req) {
+        const body = THINKING_OFF.test(String(req.model)) && !req.thinking
+          ? Object.assign({}, req, { thinking: { type: 'disabled' } }) : req;
+        const resp = await api.messages.create(body);
+        if (!((resp && resp.content) || []).some((b) => b && b.text)) {
+          throw new Error('llm_no_text:' + ((resp && resp.stop_reason) || 'unknown'));
+        }
+        return resp;
+      },
+    },
+  };
+}
+
 /** Fabrique le client LLM selon le provider. 'gemini'/'groq' → gratuit ; sinon Anthropic (défaut). */
 function createLLMClient(provider, opts = {}) {
   const p = String(provider).toLowerCase();
   if (p === 'gemini') return geminiClient({ apiKey: opts.apiKey || process.env.GEMINI_API_KEY });
   if (p === 'groq') return groqClient({ apiKey: opts.apiKey || process.env.GROQ_API_KEY });
-  return new Anthropic(); // lit ANTHROPIC_API_KEY depuis l'environnement
+  return anthropicClient();
 }
 
-module.exports = { createLLMClient, geminiClient, groqClient };
+module.exports = { createLLMClient, anthropicClient, geminiClient, groqClient };
