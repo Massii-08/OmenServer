@@ -25,10 +25,10 @@ const run = (sb, code) => vm.runInContext("'use strict';\n" + code, sb);
 
 const T0 = 1_700_000_000_000;
 
-function glue({ health = 20, hostiles = 0, worn = 0, water = false, refusedAt, veto = false, food = 15, cave = { key: 'c1' } } = {}) {
+function glue({ health = 20, hostiles = 0, worn = 0, water = false, refusedAt, veto = false, food = 15, cave = { key: 'c1' }, shooter = false, loot = false } = {}) {
   const sb = {
     events: [], clock: { t: T0 }, vetoCalls: 0,
-    _foodTripBusy: false, _huntCookBusy: 0,
+    _foodTripBusy: false, _huntCookBusy: 0, _deathDebtBusy: loot, _shooterThreatNow: () => shooter,
     bot: { health, food, oxygenLevel: 20 },
     homewarp, caveIronPick,
     isInWater: () => water,
@@ -53,19 +53,19 @@ test('watchdog PV : 9 PV, 2 mobs, nu → départ anticipé (escape, early)', () 
   const s = sb.api.imminentState();
   assert.strictEqual(s.armorPieces, 0);
   assert.strictEqual(s.nearbyHostiles, 2);
-  assert.deepStrictEqual({ ...sb.api.imminentVerdictNow(s) }, { verdict: 'escape', early: true });
+  assert.deepStrictEqual({ ...sb.api.imminentVerdictNow(s) }, { verdict: 'escape', early: true, shooterOnly: false });
 });
 
 test('watchdog PV : bande 6-10 dégradée (home campé / refusé) → null, jamais escape_no_warp (rester planté à 9 PV)', () => {
   const camped = glue({ health: 9, hostiles: 3, worn: 1, veto: true });
-  assert.deepStrictEqual({ ...camped.api.imminentVerdictNow(camped.api.imminentState()) }, { verdict: null, early: true });
+  assert.deepStrictEqual({ ...camped.api.imminentVerdictNow(camped.api.imminentState()) }, { verdict: null, early: true, shooterOnly: false });
   const refused = glue({ health: 9, hostiles: 3, worn: 1, refusedAt: T0 - 1000 });
-  assert.deepStrictEqual({ ...refused.api.imminentVerdictNow(refused.api.imminentState()) }, { verdict: null, early: true });
+  assert.deepStrictEqual({ ...refused.api.imminentVerdictNow(refused.api.imminentState()) }, { verdict: null, early: true, shooterOnly: false });
 });
 
 test('watchdog PV : ≤ 6 PV inchangé (escape, escape_no_warp si campé, bookmark à un mob)', () => {
   const a = glue({ health: 4, hostiles: 2, worn: 4 });
-  assert.deepStrictEqual({ ...a.api.imminentVerdictNow(a.api.imminentState()) }, { verdict: 'escape', early: false });
+  assert.deepStrictEqual({ ...a.api.imminentVerdictNow(a.api.imminentState()) }, { verdict: 'escape', early: false, shooterOnly: false });
   const b = glue({ health: 4, hostiles: 2, veto: true });
   assert.strictEqual(b.api.imminentVerdictNow(b.api.imminentState()).verdict, 'escape_no_warp');
   const c = glue({ health: 3, hostiles: 1 });
@@ -81,8 +81,18 @@ test('watchdog PV : fer complet ou un seul mob à 9 PV → rien (et le veto n\'e
 });
 
 test('le watchdog d\'index.js passe bien par imminentState + imminentVerdictNow, et la bande essaim ne note pas de camp de mort', () => {
-  assert.match(SRC, /const s = imminentState\(\);\s*\n[\s\S]{0,300}const \{ verdict, early \} = imminentVerdictNow\(s\);/);
+  assert.match(SRC, /const s = imminentState\(\);\s*\n[\s\S]{0,300}const \{ verdict, early, shooterOnly \} = imminentVerdictNow\(s\);/);
   assert.match(SRC, /if \(!early && deathzones\.freshAlert\(\{ verdict, health: s\.health, lastHp: _dzAlertHp \}\)\) \{\s*\n\s*_dzAlertHp = s\.health;\s*\n\s*const pZ = bot\.entity && bot\.entity\.position;\s*\n\s*if \(pZ\) \{\s*\n\s*const dz = deathzones\.note\(/);
+});
+
+test('watchdog PV : tireur seul → départ ; /home indisponible → signet, jamais planté ; butin en cours → il décide', () => {
+  const v = (o) => { const g = glue(o); return g.api.imminentVerdictNow(g.api.imminentState()); };
+  assert.deepStrictEqual({ ...v({ health: 5, hostiles: 1, worn: 4, shooter: true }) }, { verdict: 'escape', early: false, shooterOnly: true });
+  assert.strictEqual(v({ health: 8, worn: 2, shooter: true }).verdict, 'escape');
+  assert.strictEqual(v({ health: 5, shooter: true, veto: true }).verdict, 'bookmark');
+  assert.strictEqual(v({ health: 5, hostiles: 3, shooter: true, veto: true }).verdict, 'escape_no_warp', 'essaim : règle historique');
+  assert.strictEqual(v({ health: 5, hostiles: 3, loot: true }).verdict, null);
+  assert.strictEqual(v({ health: 5, water: true, loot: true }).verdict, 'escape', 'la noyade garde la main');
 });
 
 test('planner : grotte sautée sous 12 PV (event throttlé 1 / min), visée au-dessus', () => {

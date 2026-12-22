@@ -238,7 +238,7 @@ function deathSandbox(opts = {}) {
   const sb = historySandbox({
     exits,
     bot: { entity: { position: { x: -3, y: 70, z: -1 } }, on(evt, fn) { handlers[evt] = fn; } },
-    lastDeath: null,
+    lastDeath: null, noteDeathLoot: () => { sb.calls.push('loot'); },
     deathSpots: { noteDeath: () => null },
     abandonWorkIfDeathSpot: () => {},
     abortShelterOnDeath: () => { sb.calls.push('shelter_abort'); },   // mort = fin de l'abri (22/10, cf. index.shelterhold.test.js)
@@ -392,7 +392,8 @@ test('index.js : onSpawn passe par guardSpawn (attendu) AVANT la base, la dette 
   const guard = body.indexOf('await guardSpawn()');
   assert.ok(guard > 0, 'guardSpawn() doit être ATTENDU dans onSpawn');
   assert.ok(body.indexOf('poseSafeHomeAtSpawn()') > guard, 'le home safe se pose APRÈS la décision de spawn');
-  assert.ok(body.indexOf('loadDeathDebt()') > guard, 'la dette de mort attend la décision de spawn');
+  const loot = body.indexOf('await recoverDeathLoot()');
+  assert.ok(loot > 0 && loot < guard, 'le butin passe AVANT (23/12) : 4 s d observation ou un abri le laissaient disparaître');
   assert.ok(body.indexOf('startAutonomous(null') > guard, 'le planner attend la décision de spawn');
   assert.ok(!/armSpawnEscapeIfDanger|await escapeDeathCamp\(\)/.test(body), 'plus de chemin parallèle : guardSpawn décide seul');
   assert.match(fnSrc('guardSpawn'), /_escapeOnSpawn = false;/, 'guardSpawn CONSOMME le drapeau (une décision par spawn)');

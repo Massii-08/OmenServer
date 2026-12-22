@@ -406,3 +406,35 @@ test('bookmark : signet posé → bot._mcaOnBookmarked({name, x, y, z}) (mémo d
   bot._mcaOnBookmarked = () => { throw new Error('x'); };
   assert.strictEqual(hw.bookmark(bot, 'work'), 'work');
 });
+
+// ─── 23/12 : signet refusé, verrou de butin, tireur isolé ───────────────────────────────────────
+const { refusedSethome } = require('./homewarp');
+const UNSAFE = 'The teleport destination is unsafe and teleport-safety is disabled.';
+test('un /sethome refusé n est pas mis sur le compte du dernier /home', () => {
+  const bot = fakeBot();
+  goHome(bot, 'safe');
+  bookmark(bot, 'death');
+  assert.strictEqual(refusedSethome(bot, UNSAFE), 'death');
+  assert.strictEqual(refusedSethome(bot, UNSAFE), null, 'consommé');
+  bookmark(bot, 'death');
+  goHome(bot, 'safe');
+  assert.strictEqual(refusedSethome(bot, UNSAFE), null, 'le /home est plus récent');
+  assert.strictEqual(refusedHome(bot, UNSAFE), 'safe');
+});
+
+test('_mcaWarpHold : un /home étranger n est pas envoyé ; un verrou qui lève ne bloque rien', () => {
+  const bot = fakeBot();
+  bot._mcaWarpHold = (n, o) => !(o && o.ctx === 'death_loot');
+  assert.strictEqual(goHome(bot, 'work'), false);
+  assert.strictEqual(goHome(bot, 'death', { ctx: 'death_loot' }), 'death');
+  bot._mcaWarpHold = () => { throw new Error('x'); };
+  assert.strictEqual(goHome(bot, 'work'), 'work');
+});
+
+test('classifyImminent : un squelette isolé qui voit le bot → escape (≤ 6 PV, ≤ 8 si armure incomplète)', () => {
+  assert.strictEqual(classifyImminent({ health: 5, nearbyHostiles: 0, shooterSees: true, armorPieces: 4 }), 'escape');
+  assert.strictEqual(classifyImminent({ health: 8, shooterSees: true, armorPieces: 3 }), 'escape');
+  assert.strictEqual(classifyImminent({ health: 8, shooterSees: true, armorPieces: 4 }), null);
+  assert.strictEqual(classifyImminent({ health: 9, shooterSees: true, armorPieces: 0 }), null);
+  assert.strictEqual(classifyImminent({ health: 5, shooterSees: false }), 'bookmark');
+});
