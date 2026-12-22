@@ -67,6 +67,47 @@ function nightWorkPlan(sig = {}) {
   return { action: 'descend', targetY, surfaceY: Math.floor(surface) };
 }
 
+// ─── BUTS IMPOSSIBLES SOUS TERRE LA NUIT (22/12) ─────────────────────────────────────────────────
+// `logs` différé à l'aube → la chaîne passait à `planks`, sans une seule bûche : 4 `not_found` dans la même
+// seconde, `autonomous_retry` 90 s, en boucle (56 échecs, 20 pauses sur 3 parties). Même sort pour les buts de
+// minage sans pioche. PUR : ce but n'a-t-il AUCUNE chance avec ce qu'il y a en poche ?
+//   woodShort : le but lui-même est un craft bois sans la matière (lumberjack.woodGoalShortage) ;
+//   noPickPath : pas de quoi fabriquer une pioche de bois (même fonction, but `wooden_pickaxe`).
+// Sans pioche ni de quoi en refaire une, seuls restent la fonte et la forge du fer déjà en poche.
+const POCKET_IRON_SKILLS = new Set(['smeltIron', 'ensureArmor']);
+function nightImpossibleGoal({ lockdown, underground, skill, inv, woodShort, noPickPath } = {}) {
+  if (!lockdown || !underground) return false;
+  if (woodShort) return true;
+  if (!inv || !noPickPath) return false;
+  const n = (re) => Object.keys(inv).reduce((t, k) => t + (re.test(k) ? inv[k] || 0 : 0), 0);
+  if (n(/_pickaxe$/) > 0) return false;
+  if (n(/^cobblestone$/) >= 3 && n(/^stick$/) >= 2) return false;         // pioche de pierre à portée de main
+  return !(POCKET_IRON_SKILLS.has(skill) && n(/^(raw_iron|iron_ingot)$/) > 0);
+}
+
+// ─── COURTE COUPE DE NUIT (22/12) ────────────────────────────────────────────────────────────────
+// Sans pioche ni bois, un bot surpris par la nuit attendait l'aube muré (~8,5 min). Un joueur qui n'a rien à
+// perdre coupe l'arbre d'à côté, s'enterre, fabrique sa pioche dans le trou (shelterCraftNext) et descend.
+// Seulement : arbre tout proche, personne autour, PV corrects, 2 essais par nuit.
+const NIGHT_DASH_TREE_DIST = 20;
+const NIGHT_DASH_MIN_HP = 12;
+const NIGHT_DASH_TRIES = 2;
+const NIGHT_DASH_THREAT_DIST = 16;
+const NIGHT_DASH_PLANKS = 9;           // table 4 + bâtons 2 + pioche 3
+/** PUR — sig = { hasPick, planksEq, treeDist, hp, threatDist, inWater, underground, isMapper, isLumberjack, tries } → { go, why }. */
+function nightWoodDash(sig = {}) {
+  const s = sig || {};
+  if (s.isMapper || s.isLumberjack) return { go: false, why: 'role' };
+  if (s.hasPick) return { go: false, why: 'has_pick' };
+  if ((Number(s.planksEq) || 0) >= NIGHT_DASH_PLANKS) return { go: false, why: 'has_wood' };
+  if (s.underground || s.inWater) return { go: false, why: 'place' };
+  if ((Number(s.tries) || 0) >= NIGHT_DASH_TRIES) return { go: false, why: 'tried' };
+  if (!(Number(s.hp) >= NIGHT_DASH_MIN_HP)) return { go: false, why: 'low_hp' };
+  if (s.threatDist != null && Number(s.threatDist) <= NIGHT_DASH_THREAT_DIST) return { go: false, why: 'threat' };
+  if (s.treeDist == null || !(Number(s.treeDist) <= NIGHT_DASH_TREE_DIST)) return { go: false, why: 'no_tree' };
+  return { go: true, why: 'ok' };
+}
+
 // ─── CRAFTER DANS LE TROU (22/10) ────────────────────────────────────────────────────────────────
 // Chrono « zéro → armure de fer » (3 ouvriers) : la nuit tombe ~5 min après le départ, les bots ont des
 // bûches mais pas encore de pioche → `night_hold` de la minute 5 à 14, puis les outils en 5 min. Un
@@ -217,6 +258,7 @@ function nightSealCells(feet, isOpen) {
 
 module.exports = {
   NIGHT_COVERED_Y, NIGHT_POCKET_CLIMB, NIGHT_WORK_DEPTH, NIGHT_WORK_SLACK, NIGHT_WORK_TTL_MS, NIGHT_WORK_FLEE_DIST, NIGHT_DEFER_SKILLS,
+  nightImpossibleGoal, nightWoodDash, NIGHT_DASH_TREE_DIST, NIGHT_DASH_TRIES,
   nightWorkTargetY, nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells,
   shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET,
 };

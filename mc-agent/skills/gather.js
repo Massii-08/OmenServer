@@ -3,7 +3,9 @@ const { swallow } = require('../swallow');
 // `take <bloc> [n]` : récolte n× le bloc le + proche avec le meilleur outil, en se défendant.
 const { bestToolFor, bestWeapon } = require('../tools');
 const { NEUTRAL_NO_PROVOKE } = require('../survival');   // bug #3 (Massii) : jamais l'enderman (neutre)
-const { explore, findAliveBlock } = require('./explore');
+const { explore, findAliveBlock, gotoWithTimeout } = require('./explore');
+const { fellNearestTree } = require('./fellTree');
+const FELL_MAX_FAILS = 3;            // arbres ratés de suite dans un même appel → chemin historique
 
 // BLOCS MORTS PERSISTANTS (25/10, NethBot1 session 679 : `logs not_found` ×21 en 10 min, 4 tours/s) : la
 // liste des cibles ratées était LOCALE à l'appel de gather → chaque tour du planner re-tentait la même
@@ -110,8 +112,9 @@ async function defendIfNeeded(bot) {
 /** Récolte `count`× le bloc `name` le + proche. {ok, reason?/got}. `token` = annulation. */
 // `danger` (optionnel, () => bool) : relu avant chaque bloc et pendant l'exploration ; vrai → on rend la
 // main TOUT DE SUITE avec reason 'danger' (ok:true si on a déjà récolté quelque chose : le lot partiel
-// compte). `exploreShape` ({step, maxRadius}) est passé tel quel à explore (cf. woodExploreShape).
-async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null } = {}, token = null) {
+// compte). `fell` (bois, 22/12) : abattre l'arbre entier depuis son pied (fellTree) ; le chemin bûche par
+// bûche ne sert plus que sans tronc abattable en vue. `exploreShape` ({step, maxRadius}) est passé tel quel à explore (cf. woodExploreShape).
+async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false } = {}, token = null) {
   if (!name || (Array.isArray(name) && name.length === 0)) return { ok: false, reason: 'no_block' };
   // collectBlock.collect peut geler INDÉFINIMENT (cible inminable après approche : lave, désync — aucun
   // timeout interne) → branchMine (opportunisme) figé jusqu'à 900s, HORS de portée des watchdogs
@@ -135,10 +138,42 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
   const dead = _deadMap(bot);
   const keyOf = (p) => `${p.x},${p.y},${p.z}`;
   const isDead = (p) => !!p && deadBlockIsLive(dead, keyOf(p), Date.now());
+  let fellFails = 0;
   for (let i = 0; i < count; i++) {
     if (token && token.cancelled) return { ok: true, got, cancelled: true };
     if (_dangerNow(danger)) return { ok: got > 0, got, reason: 'danger' };
     await defendIfNeeded(bot);
+    if (fell && fellFails < FELL_MAX_FAILS) {
+      const f = await fellNearestTree(bot, { ids, want: count - got, maxDistance, isDead, goto: gotoWithTimeout,
+        danger, defend: () => defendIfNeeded(bot) }, token);
+      if (f.tree) {
+        got += f.got || 0;
+        const ev = { x: f.tree.x, y: f.tree.y, z: f.tree.z, n: f.tree.n, got: f.got || 0, dug: f.dug || 0,
+          dist: f.dist, walk_ms: f.walk_ms, took_ms: f.took_ms };
+        if (bot._emit) bot._emit(Object.assign({ type: f.ok ? 'tree_felled' : 'tree_failed' }, ev, f.reason ? { reason: f.reason } : {}));
+        if (f.got > 0 && bot._emit && bot._worldKey) {
+          try {
+            const b = bot.blockAt(bot.entity.position);
+            const biome = b ? resolveBiome(bot, b).name : null;
+            if (biome && f.tree.name) bot._emit(materialFoundEvent(bot._worldKey, f.tree.name, biome, { x: f.tree.x, y: f.tree.y, z: f.tree.z }));
+          } catch (e) { swallow('gather:material_found', e); }
+        }
+      }
+      if (token && token.cancelled) return { ok: true, got, cancelled: true };
+      if (f.reason === 'danger') return { ok: got > 0, got, reason: 'danger' };
+      if (f.ok) {
+        if (f.got > 0) fellFails = 0; else fellFails++;
+        i = got - 1;                                // `i` suit les bûches EN POCHE
+        continue;
+      }
+      if (f.tree) {
+        fellFails++;
+        stopResidual(bot);
+        dead.set(keyOf(f.tree), Date.now());        // ce pied-là : ni cet appel ni les suivants (DEAD_BLOCK_TTL_MS)
+        i = got - 1;
+        continue;
+      }
+    }
     // cible déjà ratée (ce tour OU un tour récent) = comme absente → la plus proche encore vivante
     let block = findAliveBlock(bot, ids, maxDistance, isDead);
     // Rien à portée → exploration de surface autonome (opt-in `explore`, borné). Le bot voyage en
@@ -153,6 +188,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
       if (token && token.cancelled) return { ok: true, got, cancelled: true };
       if (ex && ex.reason === 'danger') return { ok: got > 0, got, reason: 'danger' };
       if (ex && ex.ok) {
+        if (fell && fellFails < FELL_MAX_FAILS) { i--; continue; }   // arrivé au bois : on abat l'arbre
         block = findAliveBlock(bot, ids, maxDistance, isDead);
       }
     }

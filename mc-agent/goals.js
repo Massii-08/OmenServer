@@ -107,12 +107,13 @@ const I = (c) => invCount(c.inv, 'iron_pickaxe') >= 1;  // objectif final fer �
 const IRON_CHAIN = [
   // Raccourci pioche conditionné à woodSafe (table+sticks en poche) — cf. commentaire MVP_CHAIN
   // (boucle no_table:unknown_item quand la table est perdue ET les planks épuisées).
-  // 12 bûches au PREMIER passage (Massii 21/10 : « fais comme un joueur normal ») : planches + table +
+  // 16 bûches au PREMIER passage (22/12 : 12 avant ; le tronc entier coûte ~3 s par bûche, un 2e trajet
+  // `plank_buffer` en coûte 60 à 120). Historique — 12 bûches au premier passage (Massii 21/10 : « fais comme un joueur normal ») : planches + table +
   // bâtons + pioches + buffer de descente (plank_buffer = 6 bûches) + combustible — tout le début de
   // partie en un trajet, au lieu de revenir couper 6 bûches de plus avant la descente. `met` inchangé
   // (≥ 5) : on n'y retourne pas pour autant.
   { name: 'logs',           met: (c) => anyLog(c.inv) >= 5 || anyPlanks(c.inv) >= 8 || I(c) || (W(c) && woodSafe(c)) || canStonePick(c),
-    skill: 'gatherLog',     args: { count: 12 } },
+    skill: 'gatherLog',     args: { count: 16 } },
   { name: 'planks',         met: (c) => anyPlanks(c.inv) >= 8 || I(c) || (W(c) && woodSafe(c)) || canStonePick(c),
     skill: 'craftPlanks',   args: { count: 6 } }, // ~24 planks : table 4 + sticks 4 + pioche bois 3 + combustible + marge
   { name: 'crafting_table', met: (c) => invCount(c.inv, 'crafting_table') >= 1 || I(c),

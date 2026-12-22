@@ -47,7 +47,7 @@ function workDeepUsable({ work, pos, now, deaths } = {}) {
  * sig = { dusk, night, underground, worn, inWater, isMapper, isLumberjack, hasPick, work, pos, now, deaths }
  * → { action: 'none' | 'work_home' | 'descend' | 'shelter', why }
  *   'none'      : rien à décider ici (jour, déjà sous terre, bot assez armé → comportement historique) ;
- *   'work_home' : /home work vers le chantier profond, puis il y travaille ;
+ *   'work_home' : /home work vers le chantier profond, puis il y travaille (avec une pioche) ;
  *   'descend'   : escalier vers le bas + sceau + torche (tryNightWork) ;
  *   'shelter'   : l'abri de surface (mappeur, bûcheron, pas de pioche, dans l'eau).
  */
@@ -59,10 +59,12 @@ function duskDeepPlan(sig = {}) {
   if (s.isMapper) return { action: 'shelter', why: 'mapper' };
   if (s.isLumberjack) return { action: 'shelter', why: 'lumberjack' };
   if (s.inWater) return { action: 'shelter', why: 'water' };
+  // SANS PIOCHE, le fond ne sert à rien (22/12, perte2/NethBot2 à 57,3 min : mort, nu, téléporté à y -23,
+  // puis `planks:not_found` en rafale jusqu'à l'aube). La surface, elle, a du bois.
+  if (!s.hasPick) return { action: 'shelter', why: 'no_pick' };
   const wk = workDeepUsable({ work: s.work, pos: s.pos, now: s.now, deaths: s.deaths });
   if (wk.ok) return { action: 'work_home', why: 'work' };
-  if (s.hasPick) return { action: 'descend', why: 'no_work:' + wk.why };
-  return { action: 'shelter', why: 'no_pick' };
+  return { action: 'descend', why: 'no_work:' + wk.why };
 }
 
 /**

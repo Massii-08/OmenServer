@@ -86,7 +86,7 @@ const { boundedDig, boundedEquip } = require('./digBound');
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
-const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelterCraftNext } = require('./nightWork');
+const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelterCraftNext, nightImpossibleGoal, nightWoodDash } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { huntPassive } = require('./skills/hunt');
@@ -1111,6 +1111,10 @@ async function regroupNightGuard() {
     return false;
   }
   if (!bot._regroupCautionEpisode) { bot._regroupCautionEpisode = true; emit({ type: 'regroup_caution', worn }); }
+  // LE PLANNER TIENT LA NUIT (22/12) : l'abri lancé d'ici, en plein skill, se disputait le pathfinder avec lui —
+  // la descente de nuit échouait dans la seconde (`no_progress`) et brûlait l'unique essai de la nuit : 8,5 min
+  // muré jusqu'à l'aube, 12 fois sur 11 parties. On coupe le skill, holdForNight prend la suite seul.
+  if (typeof nightHandToPlanner === 'function' && await nightHandToPlanner()) return true;
   // DANS L'EAU on ne force rien : pas de trou creusé en plein océan, le sauvetage d'eau garde la
   // main (même garde que mapperNightGuard).
   let inWater = false;
@@ -4236,7 +4240,7 @@ async function smeltCharcoalGoal(count) {
   const planksHave = () => _invTotal((i) => i.name.endsWith('_planks'));
   emit({ type: 'charcoal_state', logs: logsHave(), planks: planksHave() }); // télémétrie (no_fuel ×20 inexpliqués)
   if (logsHave() < count + 1) { // +1 bûche → planches de combustible
-    const g = await gather(bot, { name: logNames, count: count + 1 - logsHave(), explore: true }, _tok);
+    const g = await gather(bot, { name: logNames, count: count + 1 - logsHave(), explore: true, fell: true }, _tok);
     if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     if (!g.ok && logsHave() < count) return { ok: false, reason: 'no_logs' };
   }
@@ -4954,7 +4958,7 @@ async function runGoalSkill(goal, gen) {
     // Bois SANS MOURIR (run 10) : repli à l'abri si un hostile menace un bot nu, exploration courte.
     // collectTimeoutMs (bûcheron, 20/10) : une bûche hors d'atteinte gelait le collect 90 s ×2 = tout le budget.
     const _ct = Number(goal.args && goal.args.collectTimeoutMs) > 0 ? { collectTimeoutMs: Number(goal.args.collectTimeoutMs) } : {};
-    return gatherWoodSafely(Object.assign({ name: logNames.length ? logNames : 'oak_log', count: _count, explore: true }, _ct));
+    return gatherWoodSafely(Object.assign({ name: logNames.length ? logNames : 'oak_log', count: _count, explore: true, fell: true }, _ct));
   }
   // explore:true sur les gather de la chaîne autonome (bois/pierre/minerai) → le bot va chercher
   // la ressource si elle n'est pas dans le voisinage. (Les gather opportunistes internes — branchMine
@@ -4966,7 +4970,7 @@ async function runGoalSkill(goal, gen) {
     // But CHARBON pour une fonte alors que le bois est plus proche : quelques bûches font la même chaleur.
     if (FUEL_GOALS.has(goal.name) && nearestFuel(fuelInSight()) === 'wood') {
       const logs = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
-      const rw = await gatherWoodSafely({ name: logs, count: 4, explore: false, maxDistance: 48 });
+      const rw = await gatherWoodSafely({ name: logs, count: 4, explore: false, maxDistance: 48, fell: true });
       if (rw && rw.ok) return rw;
       if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     }
@@ -5628,6 +5632,7 @@ async function _duskDeepStep(sig) {
     if (wet) { try { await escapeWater(bot, { emit }); } catch (e) {} }
     // pas arrivé : escalier ci-dessous
   }
+  if (plan.why === 'no_pick' && typeof nightWoodDashStep === 'function') await nightWoodDashStep();   // puis l'abri : il y fabrique sa pioche
   if (plan.action === 'work_home' || plan.action === 'descend') {
     try { return !!(await tryNightWork()); } catch (e) { return false; }
   }
@@ -5704,7 +5709,12 @@ async function maybeNightShelter(proactive = false, opts = {}) {
   // qu'un bot nu. Les porteurs de set complet (mappeurs via /kit) restent libres de travailler.
   const naked = _diaForceNaked || _wornArmor().size < 4;
   let lightLevel = null;
-  try { const b = _pp && bot.blockAt(_pp.floored()); if (b && typeof b.light === 'number') lightLevel = b.light; } catch (e) {}
+  // `b.light` = lumière des BLOCS (torches) : 0 en plein soleil → chaque bot nu s'enterrait 5-50 s en plein jour,
+  // dès la 1re minute puis toutes les 10 min (31 min sur 11 parties). Le ciel compte aussi (la nuit est jugée à part).
+  try {
+    const b = _pp && bot.blockAt(_pp.floored());
+    if (b && typeof b.light === 'number') lightLevel = Math.max(b.light, Number.isFinite(b.skyLight) ? b.skyLight : 0);
+  } catch (e) { swallow('shelter:light', e); }
   const hostilesNear = (() => { try { const e = bot.nearestEntity((x) => x && x.kind === 'Hostile mobs'); return !!(e && bot.entity && e.position.distanceTo(bot.entity.position) <= 8); } catch (e) { return false; } })();
   // Sous terre (y<45, seuil historique) : pas d'abri du tout — un mineur s'enterrait en boucle
   // dans sa propre mine (dark permanent + nu en chaîne armure), 10-13 min perdues par cycle.
@@ -7000,6 +7010,65 @@ let _nightWork = null;            // { surfaceY, night, at } — relevé de la d
 let _nightWorkTriedNight = null;  // nuit (bot.time.day) de la dernière tentative : une seule par nuit
 // …et une DEPUIS LE FOND DU PUITS (26/10) : l'échec de surface est positionnel, le puits est un départ neuf.
 let _nightWorkShelterTriedNight = null;
+const _nightWorkRun = { p: null };     // descente de nuit en cours (une seule à la fois)
+const _nightDash = { night: null, tries: 0, busy: false };   // courte coupe de nuit (nightWork.nightWoodDash)
+const NIGHT_HAND_WAIT_MS = 12000;
+let _nightPreempted = null;            // nom du but coupé par nightHandToPlanner (lu par runSkillWithTelemetry)
+
+/**
+ * Un minuteur veut abriter le bot : le planner s'en charge-t-il ? true = oui (il tient déjà la nuit, ou son skill
+ * vient d'être coupé et il re-décide). false = personne aux commandes, ou le skill ne sort pas : abri d'ici.
+ */
+async function nightHandToPlanner() {
+  if (_nightHold > 0 || _nightWorkRun.p || _nightDash.busy) return true;
+  if (!(_skillInFlight > 0) || !_curGoal || !nightLockdownNow() || nightUndergroundNow()) return false;
+  if (_foodTripBusy || _huntCookBusy > 0 || _armorBusy || isInWater(bot)) return false;
+  if (/^(descendDiagonal|branchMine)$/.test(_curGoal.skill)) return true;   // déjà en train de descendre : on le laisse
+  // Le jeton du SKILL (celui juste sous le planner), jamais celui du planner.
+  let t = taskToken;
+  while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
+  if (!t || !t.skillParent) return false;
+  const g = _curGoal;
+  emit({ type: 'night_preempt', goal: g.name, skill: g.skill });
+  _nightPreempted = g.name;
+  t.cancelled = true;
+  if (!criticalGesture()) stopMotion();
+  const w0 = Date.now();
+  while (_curGoal === g && Date.now() - w0 < NIGHT_HAND_WAIT_MS) await sleep(200);
+  return _curGoal !== g;
+}
+
+/** Sans pioche ni bois à la tombée de la nuit : l'arbre d'à côté, 3-4 bûches. true = du bois en poche. Jamais de throw. */
+async function nightWoodDashStep() {
+  const _tok = taskToken;
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p || _nightDash.busy || _skillInFlight > 0) return false;
+    const night = _nightId();
+    if (_nightDash.night !== night) { _nightDash.night = night; _nightDash.tries = 0; }
+    const inv = buildCtxInv(bot);
+    let planks = 0;
+    for (const [k, v] of Object.entries(inv)) if (k.endsWith('_planks')) planks += v || 0;
+    const names = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
+    const tree = bot.findBlock({ matching: names.map((n) => bot.registry.blocksByName[n].id), maxDistance: 32 });
+    const plan = nightWoodDash({
+      hasPick: Object.keys(inv).some((n) => /_pickaxe$/.test(n) && inv[n] > 0), planksEq: planks + 4 * logCount(inv),
+      treeDist: tree ? Math.hypot(tree.position.x - p.x, tree.position.z - p.z) : null, hp: bot.health,
+      threatDist: _nearestThreatDist(), inWater: isInWater(bot), underground: nightUndergroundNow(),
+      isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(), tries: _nightDash.tries,
+    });
+    if (!plan.go) return false;
+    _nightDash.tries++;
+    _nightDash.busy = true;
+    const t0 = Date.now();
+    const danger = () => !!woodThreatNow() || bot.health < 10;
+    const r = await boundedTask((tok) => gather(bot, { name: names, count: 3, maxDistance: 24, explore: false, fell: true, danger }, tok),
+      60000, { name: 'night_wood', parent: _tok });
+    const got = logCount(buildCtxInv(bot)) - logCount(inv);
+    emit({ type: 'night_wood', got, ok: got > 0, reason: (r && r.reason) || null, took_ms: Date.now() - t0 });
+    return got > 0;
+  } catch (e) { swallow('night:wood', e); return false; } finally { _nightDash.busy = false; }
+}
 const _nightDeferAt = {};         // throttle des events `night_defer` : 1×/min par but
 const _nightDeferReturnAt = {};   // holdForNight : dernière main rendue au planner pour un but différé
 const NIGHT_DEFER_RETURN_MS = 30000;
@@ -7058,7 +7127,13 @@ function nightSkipGoal(g, ctx) {
     const p = bot && bot.entity && bot.entity.position;
     if (p) y = p.y;
   } catch (e) { targetY = null; }
-  const d = nightDeferGoal({ lockdown, underground: nightUndergroundNow(), skill: g && g.skill, targetY, y });
+  const underground = nightUndergroundNow();
+  let d = nightDeferGoal({ lockdown, underground, skill: g && g.skill, targetY, y });
+  if (!d && g && ctx && ctx.inv && typeof nightImpossibleGoal === 'function') {
+    d = nightImpossibleGoal({ lockdown, underground, skill: g.skill, inv: ctx.inv,
+      woodShort: woodGoalShortage({ goalName: g.name, inv: ctx.inv, hasTable: !!ctx.hasTable }),
+      noPickPath: woodGoalShortage({ goalName: 'wooden_pickaxe', inv: ctx.inv, hasTable: !!ctx.hasTable }) });
+  }
   if (d) {
     const now = Date.now();
     const k = (g && g.name) || '?';
@@ -7140,6 +7215,13 @@ async function nightTorch() {
  * true = le bot est maintenant sous terre et scellé (le planner reprend) ; false = l'abri historique.
  */
 async function tryNightWork(opts = {}) {
+  // Une descente à la fois : deux en parallèle se volent le pathfinder. Le 2e appelant attend le verdict du 1er.
+  if (typeof _nightWorkRun === 'undefined') return _tryNightWork(opts);
+  if (_nightWorkRun.p) return _nightWorkRun.p;
+  _nightWorkRun.p = _tryNightWork(opts);
+  try { return await _nightWorkRun.p; } finally { _nightWorkRun.p = null; }
+}
+async function _tryNightWork(opts = {}) {
   const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const fromShelter = (opts && opts.fromShelter) || null;   // { surfaceY, cellMode } : départ du fond de l'abri
   const night = _nightId();
@@ -7799,6 +7881,8 @@ async function runSkillWithTelemetry(g) {
     try { return await runGoalSkill(g, _gen); } finally { _skillInFlight--; if (_curGoal === _cg) _curGoal = null; }
   };
   const r = await boundedTask(run, timeoutFor(g.skill), { name: g.skill, own: true });
+  // Skill coupé par la nuit (nightHandToPlanner) : ni échec ni succès, le planner re-décide.
+  if (typeof _nightPreempted !== 'undefined' && _nightPreempted === g.name) { _nightPreempted = null; if (!lifeStale(_gen) && !taskToken.cancelled) return { held: 'night' }; }
   // Temps de MINAGE effectif : c'est le dénominateur du rendement de la zone (verdict 'exhausted').
   if (MINING_GOALS.has(g.name)) _zoneMiningMs += (Date.now() - _t0);
   // Le bot est mort pendant le skill : son résultat appartient à une vie finie (ni goal_failed, ni verdict
@@ -11122,7 +11206,7 @@ async function _recoverPickaxeInner() {
   // de survie (fleeFrom/creeperTick) coupent son pathfinder en boucle ("goal was changed before it
   // could be completed!" sur les 6 waypoints en <100ms, explore_summary stuck:true) au lieu de laisser
   // le bot se cacher, comme gatherWoodSafely le fait déjà pour le chemin gatherLog normal.
-  try { await boundedTask((tok) => gather(bot, { name: logNames, count: 4, explore: true, danger: () => !!woodThreatNow() }, tok), 240000, { name: 'gather', parent: _tok }); } catch (e) {}
+  try { await boundedTask((tok) => gather(bot, { name: logNames, count: 4, explore: true, fell: true, danger: () => !!woodThreatNow() }, tok), 240000, { name: 'gather', parent: _tok }); } catch (e) {}
   try {
     const log = ((bot.inventory && bot.inventory.items()) || []).find((i) => i.name.endsWith('_log'));
     if (log) await craftItem(bot, { name: log.name.replace('_log', '_planks'), count: 3 });

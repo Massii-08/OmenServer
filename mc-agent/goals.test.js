@@ -1038,10 +1038,10 @@ test('firstUnmet(skip) : saute les buts différés, rend le premier différé si
   assert.strictEqual(firstUnmet([{ name: 'm', met: () => true }], {}, () => true), null);
 });
 
-test('IRON_CHAIN logs : 12 bûches au premier passage (tout le début de partie en un trajet)', () => {
+test('IRON_CHAIN logs : 16 bûches au premier passage (tout le début de partie en un trajet)', () => {
   const g = IRON_CHAIN.find((x) => x.name === 'logs');
-  assert.strictEqual(g.args.count, 12);
-  assert.strictEqual(chainFor('iron_armor').find((x) => x.name === 'logs').args.count, 12);
+  assert.strictEqual(g.args.count, 16);
+  assert.strictEqual(chainFor('iron_armor').find((x) => x.name === 'logs').args.count, 16);
 });
 
 test('T1 : pioche de rechange + 4 bâtons AVANT le fer (iron_cave/descend_y16/iron_deep), jamais bloquants', () => {
