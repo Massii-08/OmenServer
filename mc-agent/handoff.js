@@ -51,14 +51,14 @@ function isGiftItemName(name) {
 
 /**
  * Objets au sol à ramasser : à ≤ `radius` blocs (3D), cadeaux seulement, le plus proche d'abord.
- * `items` = [{ id, name, x, y, z }].
+ * `items` = [{ id, name, x, y, z }] ; `also` = autres noms attendus (lingots d'un don entre mineurs).
  */
-function pickupTargets({ self, items, radius = HANDOFF_PICKUP_RADIUS } = {}) {
+function pickupTargets({ self, items, radius = HANDOFF_PICKUP_RADIUS, also = [] } = {}) {
   if (!self || !Array.isArray(items)) return [];
   const out = [];
   for (const it of items) {
     if (!it || !Number.isFinite(it.x) || !Number.isFinite(it.y) || !Number.isFinite(it.z)) continue;
-    if (!isGiftItemName(it.name)) continue;
+    if (!isGiftItemName(it.name) && !also.includes(it.name)) continue;
     const d = Math.hypot(it.x - self.x, it.y - self.y, it.z - self.z);
     if (d <= radius) out.push(Object.assign({}, it, { dist: d }));
   }

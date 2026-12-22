@@ -90,7 +90,7 @@ function sandbox(o = {}) {
   vm.runInContext("'use strict';\n" + [
     `const { HANDOFF_MAX_TRIES, HANDOFF_ENTITY_WAIT_MS, HANDOFF_APPROACH_MS, HANDOFF_POLL_MS, HANDOFF_BEAT_CHECK_MS,
       HANDOFF_RECEIVE_WAIT_MS, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext } = H;`,
-    letSrc('_giftRecvBusy'), fnSrc('_groundItems'), fnSrc('_pocketCount'), fnSrc('_waitPlayerEntity'),
+    "const GIFT_PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];", letSrc('_giftRecvBusy'), fnSrc('_groundItems'), fnSrc('_pocketCount'), fnSrc('_waitPlayerEntity'),
     fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'),
     'this.handOffPieces = handOffPieces; this.receiveGiftFrom = receiveGiftFrom;'].join('\n'),
   Object.assign(sb, { H }));
@@ -115,6 +115,29 @@ test('donneur : jette à ≤ 2 blocs en REGARDANT le receveur, et ne conclut qu\
   const ok = sb.events.find((e) => e.type === 'gift_confirmed');
   assert.ok(ok && ok.took_ms >= 3000, 'preuve après le délai de ramassage, pas 500 ms après le TP');
   assert.strictEqual(sb.listeners.playerCollect.length, 0, 'listener retiré');
+});
+
+test('lingots entre mineurs (22/12) : quantité exacte ; le heartbeat (pièces) ne prouve rien, seul le ramassage compte', async () => {
+  const mk = () => {
+    const sb = sandbox({ inv: [{ name: 'iron_ingot', count: 10, type: 5 }], players: { NethBot2: { x: 1, y: 64, z: 0 } },
+      presence: { list: () => [{ name: 'NethBot2', at: 1e9, missing: [] }] } });
+    sb.bot.toss = async (type, meta, n) => { sb.inv[0].count -= n; sb.tossed.push(n); if (sb.onToss) sb.onToss(sb); };
+    return sb;
+  };
+  const ok = mk();
+  ok.onToss = (s) => s.collect('NethBot2', 'iron_ingot');
+  assert.strictEqual((await ok.handOffPieces('NethBot2', ['iron_ingot'], { iron_ingot: 4 })).given, 1);
+  assert.deepStrictEqual([ok.tossed, ok.inv[0].count], [[4], 6]);
+  assert.strictEqual((await mk().handOffPieces('NethBot2', ['iron_ingot'], { iron_ingot: 4 })).given, 0);
+});
+
+test('receveur aidé (22/12) : une seule pièce reçue sur deux manquantes → il repart aussitôt, sans attendre 30 s', async () => {
+  const sb = sandbox({ me: 'NethBot2', worn: ['iron_boots', 'iron_helmet'], players: { NethBot3: { x: 2, y: 64, z: 0 } } });
+  sb.onTick = (s) => { if (s.clock >= 3000 && !s._d) { s._d = true; s.inv.push({ name: 'iron_chestplate', count: 1 }); } };
+  await sb.receiveGiftFrom('NethBot3', { aid: true });
+  const e = sb.events.find((x) => x.type === 'gift_received');
+  assert.deepStrictEqual([e.outcome, e.gained], ['done', 1]);
+  assert.ok(e.took_ms < 5000);
 });
 
 test('donneur : receveur à 5 blocs → s\'approche d\'abord (GoalNear), ne jette pas de loin', async () => {
@@ -221,5 +244,5 @@ test('handler /tpaccept : une livraison qui me vise déclenche receiveGiftFrom',
 });
 
 test('deliverMapperArmor : budget de skill élargi (TP + remise prouvée + 1 nouvel essai ne tiennent pas en 90 s)', () => {
-  assert.match(SRC, /deliverMapperArmor: 180000 \}/);
+  assert.match(SRC, /deliverMapperArmor: 180000[ ,]/);
 });

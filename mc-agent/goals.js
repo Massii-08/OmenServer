@@ -695,27 +695,41 @@ const canMineIron = (c) => invCount(c.inv, 'stone_pickaxe') >= 1 || invCount(c.i
 // (skill `ensurePick` → recoverPickaxe : expédition bois + bootstrap bois→pierre, déjà éprouvée par
 // mineForType). Le but est SATISFIABLE-OU-SAUTABLE : franchi dès qu'une pioche fer-capable est là
 // OU que le fer déjà en poche suffit (plus rien à miner) → le chemin nominal reste inchangé.
+//
+// AIDE CIBLÉE (22/12, ironAid.js) : `c.ironAid` = le plan du moment { to, pieces, ingots, need, ready }.
+//   undefined → pas de plan calculé (ancien appelant) : stock fixe de HELP_STOCK lingots, comme avant ;
+//   null      → personne n'a besoin de moi : tous les buts sont atteints, la chaîne finit ;
+//   objet     → réunir EXACTEMENT `need` lingots, forger la pièce, aller la remettre. La chaîne ne finit
+//               qu'une fois livré : avant, elle finissait à 8 lingots EN POCHE et le bot partait au diamant
+//               (chronos ref1, comb2, comb3 : rien n'était arrivé au coéquipier).
+const HN = (c) => (c.ironAid && Number.isFinite(c.ironAid.need) && c.ironAid.need > 0) ? c.ironAid.need : HELP_STOCK;
+const aidIdle = (c) => c.ironAid === null || !!(c.ironAid && c.ironAid.ready);   // rien à produire
+const helpIron = (c) => invCount(c.inv, 'raw_iron') + invCount(c.inv, 'iron_ingot') + (Number(c.furnaceIron) || 0);
+const helpMined = (c) => aidIdle(c) || helpIron(c) >= HN(c);
+const helpSmelted = (c) => aidIdle(c) || invCount(c.inv, 'iron_ingot') >= HN(c);
+const helpFuelOk = (c) => helpSmelted(c) || (Number(c.furnaceIron) || 0) + fuelUnits(c) >= HN(c) - invCount(c.inv, 'iron_ingot');
 const IRON_HELP_CHAIN = [
-  { name: 'help_pick',     met: (c) => canMineIron(c)
-      || (invCount(c.inv, 'raw_iron') + invCount(c.inv, 'iron_ingot')) >= HELP_STOCK,
+  { name: 'help_pick',     met: (c) => canMineIron(c) || helpMined(c),
     skill: 'ensurePick' },
-  // FER VISIBLE D'ABORD (24/10) : même but que gift_cave / iron_cave — la galerie n'est que le repli.
-  { name: 'help_cave',     met: (c) => !c.ironCave
-      || invCount(c.inv, 'raw_iron') + invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  // FER VISIBLE D'ABORD (24/10, montagne 22/12) : même but que gift_cave / iron_cave — la galerie n'est que le repli.
+  { name: 'help_mountain', met: (c) => !c.mountainIron || helpMined(c),
+    skill: 'mountainIron', args: {} },
+  { name: 'help_cave',     met: (c) => !c.ironCave || helpMined(c),
     skill: 'caveIron',     args: {} },
-  { name: 'descend_y16',   met: (c) => (c.y !== undefined && c.y <= 18) || invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  // Le fer BRUT compte (22/12) : `descend_y16` ne regardait que les lingots — un bot équipé avec 8 fers bruts
+  // en poche (comb2 25.7) redescendait 11 min à Y16 au lieu de les fondre sur place.
+  { name: 'descend_y16',   met: (c) => (c.y !== undefined && c.y <= 18) || helpMined(c),
     skill: 'descendDiagonal', args: { targetY: 16 } },
-  { name: 'iron_deep',     met: (c) => invCount(c.inv, 'raw_iron') + invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  { name: 'iron_deep',     met: (c) => helpMined(c),
     skill: 'branchMine',   args: { targetY: 16, mainLength: 48, branchSpacing: 3, branchLength: 8, serpentine: true, allowDeeper: true } },
   // COMBUSTIBLE avant la fonte (fix veille 27/07) : la chaine d'entraide n'avait AUCUN but
   // combustible avant smeltIron → un bot 4/4 qui descend miner du surplus bouclait
   // `smeltIron → no_fuel` A L'INFINI (32 no_fuel/session mesures, 88 sur la flotte). Mirror
   // exact du main chain t1_coal/armor_fuel : charbon sous terre (le fer est a Y16, le charbon
   // aussi), repli buches. Satisfiable-ou-sautable : jamais bloquant, se declenche seul.
-  { name: 'help_coal',     met: (c) => fuelUnits(c) >= HELP_STOCK - invCount(c.inv, 'iron_ingot') || invCount(c.inv, 'iron_ingot') >= HELP_STOCK
-                                       || (c.y === undefined || c.y > 40),
+  { name: 'help_coal',     met: (c) => helpFuelOk(c) || (c.y === undefined || c.y > 40),
     skill: 'gather',       args: { name: ['coal_ore', 'deepslate_coal_ore'], count: 4 } },
-  { name: 'help_fuel',     met: (c) => fuelUnits(c) >= HELP_STOCK - invCount(c.inv, 'iron_ingot') || invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  { name: 'help_fuel',     met: (c) => helpFuelOk(c),
     skill: 'gatherLog',    args: { count: 3 } },
   // FOUR avant la fonte (fix world_mn9 27/07, meme cause que help_pick/help_coal) : la chaine
   // d'entraide n'avait AUCUN but four avant smeltIron. Un bot 4/4 qui a laisse son four derriere
@@ -724,12 +738,17 @@ const IRON_HELP_CHAIN = [
   // iron_surplus/no_furnace en 30min, 0 livraison d'entraide). Mirror exact de IRON_ARMOR_CHAIN
   // (armor_cobble/armor_furnace). Satisfiable-ou-sautable : four deja en poche OU fer deja fondu
   // suffisant (plus rien a fondre) → chemin nominal inchange.
-  { name: 'help_cobble',   met: (c) => invCount(c.inv, 'cobblestone') >= 8 || F(c) || invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  { name: 'help_cobble',   met: (c) => invCount(c.inv, 'cobblestone') >= 8 || F(c) || !!c.furnaceNear || helpSmelted(c),
     skill: 'gather',       args: { name: 'stone', count: 8 } },
-  { name: 'help_furnace',  met: (c) => F(c) || invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  { name: 'help_furnace',  met: (c) => F(c) || !!c.furnaceNear || helpSmelted(c),
     skill: 'craft',        args: { name: 'furnace', count: 1 } },
-  { name: 'iron_surplus',  met: (c) => invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  { name: 'iron_surplus',  met: (c) => helpSmelted(c),
     skill: 'smeltIron',    args: { count: HELP_STOCK } },
+  { name: 'help_forge',    met: (c) => !c.ironAid || c.ironAid.ready || !(c.ironAid.pieces || []).length,
+    skill: 'craftIronAid' },
+  // Atteint seulement quand plus personne n'a besoin de moi : c'est la livraison qui l'obtient.
+  { name: 'help_deliver',  met: (c) => !c.ironAid,
+    skill: 'deliverIronAid' },
 ];
 
 // ─── ARMURER LES CARTOGRAPHES (Massii, 26/07) ───────────────────────────────────────────────────
@@ -891,7 +910,9 @@ function nextObjectiveAfter(objective, mates, opts = {}) {
   // mineurs 4/4 en iron_help — chacun reforge SA pièce (timer d'armure) et le périodique team_gift livre
   // le surplus à pied. Vécu : NethBot3 (18 💎) et NethBot2 (28 💎) en iron_help → iron_deep, 30 min sans
   // un diamant. Seul un cartographe à servir (mappersNaked, cible réservée) détourne encore.
-  const helpWanted = needy && !opts.latched;
+  // AIDE CIBLÉE (22/12) : l'appelant qui sait calculer un plan (index.js ironAidNow) passe `ironAid` — le plan ou
+  // null. Il fait foi : `need > 0` ne dit ni si le fer du coéquipier suffit déjà, ni si un autre aidant s'en charge.
+  const helpWanted = opts.ironAid !== undefined ? !!opts.ironAid : (needy && !opts.latched);
   // 1re passe : dès qu'un coéquipier est en manque, on va l'AIDER en priorité (intent Massii).
   if (objective === 'iron_armor') {
     if (helpWanted) return 'iron_help';
@@ -948,7 +969,7 @@ const CHAIN_FALLBACK = 'diamond';              // l'objectif d'après de toute l
  *   why ∈ same_empty | recently_empty | all_empty (backoff) ;
  *   releaseGift = la réservation de `giftTarget` doit être RELÂCHÉE (on ne part pas l'armer).
  */
-function chainAfterDone({ objective, steps, mates, canTp = true, giftTarget = null, emptyDoneAt, now, latched = false } = {}) {
+function chainAfterDone({ objective, steps, mates, canTp = true, giftTarget = null, emptyDoneAt, now, latched = false, ironAid } = {}) {
   const t = Number.isFinite(now) ? now : Date.now();
   // Mémoire élaguée (copie) : rien d'expiré, rien du FUTUR — une date future gèlerait le saut à vie.
   const memo = {};
@@ -958,7 +979,7 @@ function chainAfterDone({ objective, steps, mates, canTp = true, giftTarget = nu
   // `steps === 0` STRICT : un résultat sans compte (vieux planner) ne déclenche jamais le saut.
   const empty = steps === 0;
   if (empty && objective) memo[objective] = t;
-  const proposed = nextObjectiveAfter(objective, mates, { canGift: !!canTp && !!giftTarget, latched: !!latched });
+  const proposed = nextObjectiveAfter(objective, mates, { canGift: !!canTp && !!giftTarget, latched: !!latched, ironAid });
   let next = proposed;
   let delayMs = CHAIN_BASE_DELAY_MS;
   let skip = null;
