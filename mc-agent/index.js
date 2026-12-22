@@ -2101,6 +2101,8 @@ const _foodGiven = new Map();      // nom → dernière livraison (ou échec)
 const FOOD_GIVEN_TTL_MS = 5 * 60000;
 const FOOD_FIRST_SKIP = /^(craft|smelt|huntCook|ensureArmor|sword|ensurePick|diaArmor)/;   // sur place, ou déjà la chasse
 
+const FOOD_FIRST_SKIP_CRITICAL = /^(smelt|huntCook|ensureArmor)/;   // cuire, chasser, s'équiper
+
 function foodFirstNeed() {
   try { return needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)) }); } catch (e) { return false; }
 }
@@ -2132,9 +2134,9 @@ function foodHerdKnown() {
 const FOOD_FIRST_BLOCKED_MS = 5000;
 async function foodFirstStep(g, gen) {
   if (!NO_GIVE || IS_MAPPER || !g) return null;
-  // Refaire une pioche sans bois = remonter en surface : à PV critiques, ça passe APRÈS la nourriture.
-  const pickTrip = String(g.skill || '') === 'ensurePick' && bot.health <= HOLD_HP;
-  if (!pickTrip && FOOD_FIRST_SKIP.test(String(g.skill || ''))) return null;
+  // PV critiques : même un craft passe APRÈS la nourriture. Refaire une pioche = remonter en surface, et les
+  // autres crafts sont refusés à ces PV (banc 22/12 : `spare_sticks` refusé 20 fois de suite, puis la mort).
+  if ((bot.health <= HOLD_HP ? FOOD_FIRST_SKIP_CRITICAL : FOOD_FIRST_SKIP).test(String(g.skill || ''))) return null;
   const _tok = taskToken;
   let acted = false;
   for (;;) {

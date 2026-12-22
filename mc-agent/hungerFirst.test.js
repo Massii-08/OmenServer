@@ -108,7 +108,7 @@ function ffSandbox(o = {}) {
     lifeStale: () => false, migrationOwnsBot: () => false, nightLockdownNow: () => false,
     bot: { username: 'moi', health: 4.6, food: 12, entity: { position: { x: 0, y: 64, z: 0 } } },
     presence: { list: () => o.mates || [] }, _beatNow: () => {}, foodHerdKnown: () => o.herd !== false,
-    foodPoints: () => sb.points, buildCtxInv: () => ({}), FOOD_FIRST_SKIP: new RegExp(SRC.match(/const FOOD_FIRST_SKIP = \/(.+)\/;/)[1]),
+    foodPoints: () => sb.points, buildCtxInv: () => ({}), FOOD_FIRST_SKIP_CRITICAL: new RegExp(SRC.match(/const FOOD_FIRST_SKIP_CRITICAL = \/(.+)\/;/)[1]), FOOD_FIRST_SKIP: new RegExp(SRC.match(/const FOOD_FIRST_SKIP = \/(.+)\/;/)[1]),
     HOLD_HP: H.HOLD_HP, nightHold: H.nightHold, isNight: () => !!(o.nightUntil && clock.t < T0 + o.nightUntil), nightUndergroundNow: () => sb.bot.entity.position.y < 45,
     _nightHold: 0, _lastGoalAt: 0, seals: 0, nightSealOpen: () => [], _nearestThreatDist: () => null, stopMotion: () => {}, withTimeout: async (p) => p, nightSeal: async () => { sb.seals++; }, maybeNightShelter: async () => { sb.sheltered = true; },
     needsFoodFirst: H.needsFoodFirst, hungerFirstStep: H.hungerFirstStep, pickFoodDonor: H.pickFoodDonor,
@@ -168,7 +168,7 @@ test('foodFirstStep : un donneur → on demande, il livre, aucune chasse', async
 test('foodFirstStep : bot sain, ou but de craft → le but part aussitôt, sans rien émettre', async () => {
   const ok = ffSandbox(); ok.bot.health = 20;
   assert.strictEqual(await ff(ok), null);
-  const craft = ffSandbox();
+  const craft = ffSandbox(); craft.bot.health = 8;   // blessé mais pas critique : le craft se fait sur place
   assert.strictEqual(await ff(craft, 'craft'), null);
   assert.deepStrictEqual([ok.events.length, craft.events.length], [0, 0]);
 });
@@ -197,6 +197,14 @@ test('perte2 : help_pick (pioche cassée) attend aussi ; indemne, il part tout d
   const ok = perte2(); ok.bot.health = 9;
   assert.strictEqual(await ff(ok, 'ensurePick'), null);
   assert.strictEqual(ok.events.length, 0);
+});
+
+test('à PV critiques, un but de craft (refusé de toute façon) ne court-circuite pas la porte ; la chasse si', async () => {
+  const sb = perte2({ onRun: (s) => { s.points = 6; } });
+  assert.strictEqual((await ff(sb, 'craft')).outcome, 'fed');
+  const hunt = perte2();
+  assert.strictEqual(await ff(hunt, 'huntCook'), null);
+  assert.strictEqual(hunt.events.length, 0);
 });
 
 test('perte2 : horloge figée sur la nuit → relâché à 12 min, la porte se rouvre (jamais bloqué à vie)', async () => {
