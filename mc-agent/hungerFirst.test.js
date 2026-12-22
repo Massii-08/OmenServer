@@ -110,7 +110,7 @@ function ffSandbox(o = {}) {
     presence: { list: () => o.mates || [] }, _beatNow: () => {}, foodHerdKnown: () => o.herd !== false,
     foodPoints: () => sb.points, buildCtxInv: () => ({}), FOOD_FIRST_SKIP: new RegExp(SRC.match(/const FOOD_FIRST_SKIP = \/(.+)\/;/)[1]),
     HOLD_HP: H.HOLD_HP, nightHold: H.nightHold, isNight: () => !!(o.nightUntil && clock.t < T0 + o.nightUntil), nightUndergroundNow: () => sb.bot.entity.position.y < 45,
-    _nightHold: 0, seals: 0, stopMotion: () => {}, withTimeout: async (p) => p, nightSeal: async () => { sb.seals++; }, maybeNightShelter: async () => { sb.sheltered = true; },
+    _nightHold: 0, _lastGoalAt: 0, seals: 0, nightSealOpen: () => [], _nearestThreatDist: () => null, stopMotion: () => {}, withTimeout: async (p) => p, nightSeal: async () => { sb.seals++; }, maybeNightShelter: async () => { sb.sheltered = true; },
     needsFoodFirst: H.needsFoodFirst, hungerFirstStep: H.hungerFirstStep, pickFoodDonor: H.pickFoodDonor,
     _ff: { since: 0, runs: 0, releasedAt: 0 }, _foodAsk: null, _foodRunBusy: false, _huntCookBusy: 0, _lastFoodRunAt: 0,
     FOOD_FIRST_BLOCKED_MS: 5000, FOOD_RUN_TIMEOUT_MS: 1, FOOD_TRIP_MS: 1, FOOD_TRIP_LONG_EXTRA_MS: 1, COOK_LOT_HARD_MS: 1,
@@ -186,7 +186,8 @@ test('perte2 : iron_deep à 2,16 PV de nuit → muré jusqu’à l’aube, AUCUN
   const sb = perte2({ onRun: (s) => { ranAt = ranAt || s.clock.t; s.points = 6; } });
   assert.strictEqual((await ff(sb)).outcome, 'fed');
   assert.ok(ranAt - T0 >= 7 * 60000, 'la première sortie attend l’aube');
-  assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_first', 'food_first_hold', 'food_first_run', 'food_first_done']);
+  assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_first', 'food_first_hold', 'food_first_seal', 'food_first_run', 'food_first_done']);
+  assert.ok(sb.clock.t - sb._lastGoalAt < 60000, 'le watchdog du planner (6 min sans but) ne coupe pas la sortie de l’aube');
   assert.ok(sb.seals >= 1 && sb._nightHold === 0);
 });
 

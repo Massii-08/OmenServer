@@ -2162,6 +2162,8 @@ async function foodFirstStep(g, gen) {
       return null;
     }
     acted = true;
+    // Attente et chasse légitimes : sans ça le watchdog du planner (`stale`, 402 s) coupait la sortie de l'aube (banc 22/12).
+    _lastGoalAt = now;
     if (step === 'ask') {
       _foodAsk = { at: now };
       emit({ type: 'food_ask', to: donor, hp: bot.health, food: bot.food });
@@ -2171,7 +2173,14 @@ async function foodFirstStep(g, gen) {
       _nightHold++;
       try {
         if (nightUndergroundNow()) {                          // sous terre : murer les ouvertures, une fois par minute
-          if (!(now - (_ff.sealAt || 0) < 60000)) { _ff.sealAt = now; try { stopMotion(); } catch (e) { swallow('food_first:stop', e); } await withTimeout(nightSeal(), 10000, () => {}); }
+          const foe = _nearestThreatDist();                    // un mob approche : on revérifie les parois tout de suite
+          if (now - (_ff.sealAt || 0) >= (typeof foe === 'number' && foe <= 8 ? 5000 : 60000)) {
+            const first = !_ff.sealAt;
+            _ff.sealAt = now;
+            try { stopMotion(); } catch (e) { swallow('food_first:stop', e); }
+            const placed = await withTimeout(nightSeal(), 10000, () => {});
+            if (first || placed > 0) emit({ type: 'food_first_seal', placed: placed || 0, open: nightSealOpen().length, foe: typeof foe === 'number' ? Math.round(foe) : null, hp: bot.health });
+          }
         } else await maybeNightShelter(true, { force: true });
         await sleep(2000);
       } catch (e) { swallow('food_first:hold', e); await sleep(2000); }
@@ -7087,16 +7096,19 @@ async function _nightFill(cell) {
   return false;
 }
 
-/** Bouche les cases ouvertes autour du bot (pieds, tête, dessus). → nb de blocs posés. */
-async function nightSeal() {
+/** Cases ouvertes autour du bot (pieds, tête, dessus) ; nightSeal les bouche et rend le nb de blocs posés. */
+function nightSealOpen() {
   const p = bot.entity && bot.entity.position;
-  if (!p) return 0;
+  if (!p) return [];
   const isOpen = (c) => {
     const b = bot.blockAt(vec3Lib(c.x, c.y, c.z));
     return !!b && b.boundingBox === 'empty' && !/water|lava/.test(b.name || '');
   };
+  return nightSealCells({ x: p.x, y: p.y, z: p.z }, isOpen);
+}
+async function nightSeal() {
   let n = 0;
-  for (const c of nightSealCells({ x: p.x, y: p.y, z: p.z }, isOpen)) {
+  for (const c of nightSealOpen()) {
     if (await _nightFill(c)) n++;
   }
   return n;
