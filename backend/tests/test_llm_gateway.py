@@ -225,6 +225,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_GATEWAY_ENV_FILE", str(tmp_path / "omen-llm.env"))
     monkeypatch.setattr(gw, "_WARNED", set())
     monkeypatch.setattr(gw, "_MEM_ALERTS", {})
+    monkeypatch.setattr(gw, "_MEM_SPEND", {})
     return Env(tmp_path, monkeypatch)
 
 
@@ -778,7 +779,7 @@ def test_concurrence_alerte_credit_unique(env):
 def test_la_cle_napparait_nulle_part(env, caplog, capsys):
     caplog.set_level(logging.DEBUG, logger="omenserver")
     env.set(gw.KEY_VAR, KEY)
-    env.set("LLM_MONTHLY_BUDGET_USD", "0.05")
+    env.set("LLM_MONTHLY_BUDGET_USD", "1")
     clock, alerts = Clock(), []
 
     # a) une erreur réseau ET un CLI en panne qui citent la clé
@@ -802,6 +803,7 @@ def test_la_cle_napparait_nulle_part(env, caplog, capsys):
     env.set(gw.KEY_VAR, KEY)
     assert _call(Factory(FakeClient(make_resp("ok", inp=10000, out=1000))), clock=clock,
                  tier="opus").backend == "api"
+    env.set("LLM_MONTHLY_BUDGET_USD", "0.05")
     assert _call(Factory(FakeClient()), clock=clock,
                  notify=alerts.append).fallback_reason == "budget_reached"
     assert len(alerts) == 3                       # crédit, clé refusée, budget
@@ -1038,20 +1040,17 @@ def test_journal_sans_prompt_ni_reponse(env):
         assert secret not in raw
 
 
-def test_dossier_d_etat_inutilisable_ne_casse_aucun_appel(env, tmp_path):
+def test_dossier_d_etat_inutilisable_suspend_l_api_sans_casser_d_appel(env, tmp_path):
     blocker = tmp_path / "un-fichier"
     blocker.write_text("x")
     env.set("LLM_GATEWAY_STATE_DIR", str(blocker / "etat"))   # parent = fichier : mkdir impossible
     env.set(gw.KEY_VAR, KEY)
-    clock, alerts = Clock(), []
-    client = FakeClient(default=BadRequestError(CREDIT_MSG))
-    fac = Factory(client)
-    # Blocage non persistable : l'API est retentée ; alerte dédoublonnée en mémoire.
+    clock, alerts, client = Clock(), [], FakeClient()
+    # Ni dépense lisible ni réservation possible : CLI, alerte dédoublonnée en mémoire.
     for _ in range(2):
-        r = _call(fac, Cli("cli"), clock, notify=alerts.append)
-        assert (r.backend, r.fallback_reason) == ("cli", "credit_exhausted")
-    assert len(client.calls) == 2 and len(alerts) == 1
-    assert _call(Factory(FakeClient(make_resp("ok"))), clock=clock).backend == "api"
+        r = _call(Factory(client), Cli("cli"), clock, notify=alerts.append)
+        assert (r.backend, r.fallback_reason) == ("cli", "ledger_unavailable")
+    assert client.calls == [] and len(alerts) == 1
 
 
 def test_etat_corrompu_repart_de_zero(env):

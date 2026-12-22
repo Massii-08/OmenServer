@@ -62,6 +62,15 @@ que son mtime change : c'est l'interrupteur d'urgence SANS redémarrage
   doit la voir.
 - ``state.json`` (+ ``state.lock``) : blocage API en cours et horodatage des
   alertes déjà envoyées.
+- ``reservations.json`` (même verrou) : coût maximal des appels API EN COURS,
+  réservé avant l'appel et remplacé par la ligne du journal ensuite ; les
+  réservations d'un process mort ou trop vieilles sont récupérées. Fichier à
+  part : une version plus ancienne du module, qui réécrit ``state.json``, les
+  effacerait.
+
+Si le journal du mois ne peut pas être LU (différent d'absent : un mois commence
+sans journal) ou si rien ne peut être réservé, la dépense est inconnue : l'API est
+suspendue (raison ``ledger_unavailable``), le CLI prend le relais, une alerte part.
 
 Fichiers créés en 0600, dossier en 0700. La clé n'apparaît nulle part (ni
 journal, ni état, ni log, ni message d'exception, ni alerte) ; l'état ne garde
@@ -71,8 +80,9 @@ Limites assumées
 ----------------
 - Le coût est une ESTIMATION (tokens x tarif public), pas une facture.
 - Un appel API qui expire a pu être facturé sans qu'on le voie.
-- Des appels en parallèle peuvent dépasser le budget de quelques appels (la
-  dépense est lue au début de chaque appel).
+- Le maximum réservé suppose au moins deux octets par token d'entrée. Pendant un
+  déploiement, un process à l'ancienne version ne réserve rien : ses appels en
+  cours ne sont vus qu'une fois journalisés.
 - Le SDK réessaie une fois (``max_retries=1``, y compris sur délai dépassé) :
   une panne API peut coûter jusqu'à ~2 x ``timeout`` avant le repli.
 - v1 sans cache de prompt ni streaming (v2 possible : ``cache_control`` sur le
@@ -142,6 +152,8 @@ ALERT_RETENTION_S = 45 * 86400   # purge des horodatages d'alertes trop vieux
 STATE_FILE = "state.json"
 LOCK_FILE = "state.lock"
 LEDGER_PATTERN = "usage-%s.jsonl"
+RESERVATIONS_FILE = "reservations.json"
+RESERVATION_GRACE_S = 60         # au-delà des deux essais du SDK, réservation abandonnée
 
 USAGE_KEYS = (
     "input_tokens", "output_tokens",
@@ -620,9 +632,14 @@ def _ledger_record(t: float, label: str, backend: str, model: str, tier: str,
     }
 
 
-def _append_ledger(state_dir: str, record: Dict[str, Any], t: float) -> None:
+class _LedgerUnavailable(Exception):
+    """La dépense du mois ne peut pas être connue (journal illisible)."""
+
+
+def _append_ledger(state_dir: str, record: Dict[str, Any], t: float) -> bool:
     """Ajoute UNE ligne par un seul ``os.write`` en O_APPEND (atomique : la ligne
-    fait quelques centaines d'octets). Une panne d'écriture ne casse jamais l'appel."""
+    fait quelques centaines d'octets). Une panne d'écriture ne casse jamais l'appel :
+    elle rend False."""
     data = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     path = _ledger_path(state_dir, _month_of(t))
     try:
@@ -635,33 +652,36 @@ def _append_ledger(state_dir: str, record: Dict[str, Any], t: float) -> None:
                 logger.warning("llm_gateway : écriture partielle du journal (%d/%d octets)",
                                written, len(data))
                 os.write(fd, b"\n")
+                return False
+            return True
         finally:
             os.close(fd)
     except Exception as e:   # la comptabilité ne fait JAMAIS tomber un appel
         logger.warning("llm_gateway : journal %s non écrit (%s)", path, type(e).__name__)
+        return False
 
 
 def _iter_ledger(path: str) -> Iterator[Dict[str, Any]]:
-    """Lignes valides du journal ; une ligne corrompue est ignorée."""
+    """Lignes valides du journal ; une ligne corrompue est ignorée. Journal absent :
+    rien. Journal illisible : ``_LedgerUnavailable``."""
     try:
-        f = open(path, "r", encoding="utf-8", errors="replace")
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    yield rec
     except FileNotFoundError:
         return
     except OSError as e:
         _warn_once(("ledger", path), "llm_gateway : journal %s illisible (%s)",
                    path, type(e).__name__)
-        return
-    with f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(rec, dict):
-                yield rec
+        raise _LedgerUnavailable(type(e).__name__)
 
 
 def _month_spend(state_dir: str, month: str) -> float:
@@ -719,12 +739,12 @@ def _unlink_quietly(path: str) -> None:
         pass
 
 
-def _write_state(state_dir: str, state: Dict[str, Any]) -> None:
+def _write_state(state_dir: str, state: Dict[str, Any], name: str = STATE_FILE) -> None:
     """Écriture atomique : fichier temporaire 0600 + fsync + ``os.replace``."""
     data = (json.dumps(state, ensure_ascii=False, sort_keys=True, indent=1) + "\n").encode("utf-8")
-    final = os.path.join(state_dir, STATE_FILE)
+    final = os.path.join(state_dir, name)
     tmp = os.path.join(state_dir, ".%s.%d.%s.tmp"
-                       % (STATE_FILE, os.getpid(), uuid.uuid4().hex[:12]))
+                       % (name, os.getpid(), uuid.uuid4().hex[:12]))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_CLOEXEC, 0o600)
     done = False
     try:
@@ -745,12 +765,8 @@ def _write_state(state_dir: str, state: Dict[str, Any]) -> None:
 
 
 @contextmanager
-def _state_txn(state_dir: str) -> Iterator[Dict[str, Any]]:
-    """Lecture-modification-écriture de l'état sous verrou (thread + ``flock``).
-
-    L'état n'est réécrit que s'il a changé. Lève OSError si le dossier est
-    inutilisable (l'appelant décide quoi en faire).
-    """
+def _locked(state_dir: str) -> Iterator[None]:
+    """Verrou du dossier d'état (thread + ``flock``). OSError s'il est inutilisable."""
     with _STATE_TLOCK:
         _ensure_dir(state_dir)
         lock_fd = os.open(os.path.join(state_dir, LOCK_FILE),
@@ -759,13 +775,129 @@ def _state_txn(state_dir: str) -> Iterator[Dict[str, Any]]:
             _fchmod_600(lock_fd)
             if fcntl is not None:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            state = _read_state(state_dir)
-            before = json.dumps(state, sort_keys=True)
-            yield state
-            if json.dumps(state, sort_keys=True) != before:
-                _write_state(state_dir, state)
+            yield
         finally:
             os.close(lock_fd)   # libère aussi le flock
+
+
+@contextmanager
+def _state_txn(state_dir: str) -> Iterator[Dict[str, Any]]:
+    """Lecture-modification-écriture de l'état sous verrou.
+
+    L'état n'est réécrit que s'il a changé. Lève OSError si le dossier est
+    inutilisable (l'appelant décide quoi en faire).
+    """
+    with _locked(state_dir):
+        state = _read_state(state_dir)
+        before = json.dumps(state, sort_keys=True)
+        yield state
+        if json.dumps(state, sort_keys=True) != before:
+            _write_state(state_dir, state)
+
+
+# ---------------------------------------------------------------------------
+# Réservations : le coût maximal des appels en cours compte dans le budget
+# ---------------------------------------------------------------------------
+
+# Dépenses que ni le journal ni reservations.json n'ont pu garder : (dossier, mois).
+_MEM_SPEND: Dict[Tuple[str, str], float] = {}
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:              # à un autre utilisateur : vivant
+        return True
+    return True
+
+
+def _read_reservations(state_dir: str, t: float) -> Dict[str, Dict[str, Any]]:
+    """Réservations encore valables. ``spent`` : dépense réelle que le journal n'a
+    pas pu recevoir, gardée jusqu'à la fin de son mois. OSError si illisible."""
+    path = os.path.join(state_dir, RESERVATIONS_FILE)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        _warn_once(("reservations", path), "llm_gateway : %s corrompu, repart de zéro", path)
+        return {}
+    out = {}
+    for rid, row in (raw.items() if isinstance(raw, dict) else ()):
+        if not isinstance(row, dict):
+            continue
+        keep = (str(row.get("month")) >= _month_of(t) if row.get("spent")
+                else t < _num(row.get("expires")) and _pid_alive(_tok(row.get("pid"))))
+        if keep:
+            out[rid] = row
+    return out
+
+
+def _totals(state_dir: str, month: str, t: float) -> Tuple[float, float]:
+    """(dépensé, réservé par les appels en cours) pour le mois.
+    ``_LedgerUnavailable`` si la dépense ne peut pas être connue."""
+    spent = _month_spend(state_dir, month) + _MEM_SPEND.get((state_dir, month), 0.0)
+    held = 0.0
+    try:
+        rows = _read_reservations(state_dir, t)
+    except OSError as e:
+        raise _LedgerUnavailable(type(e).__name__)
+    for row in rows.values():
+        if row.get("month") == month:
+            if row.get("spent"):
+                spent += _num(row.get("cost"))
+            else:
+                held += _num(row.get("cost"))
+    return spent, held
+
+
+def _max_cost(model: str, prompt: str, system: Optional[str], max_tokens: int) -> float:
+    """Le plus que cet appel puisse raisonnablement coûter."""
+    size = len(str(prompt).encode("utf-8", "replace"))
+    size += len((system or "").encode("utf-8", "replace"))
+    return estimate_cost(model, {"input_tokens": size // 2 + 500, "output_tokens": max_tokens})
+
+
+def _reserve(cfg: _Config, t: float, month: str, cost: float,
+             timeout: float) -> Tuple[Optional[str], float, float]:
+    """Réserve ``cost`` si le budget le permet, sous verrou interprocessus. Rend
+    (id ou None si ça ne tient pas, dépensé, réservé par les autres)."""
+    try:
+        with _locked(cfg.state_dir):
+            spent, held = _totals(cfg.state_dir, month, t)
+            if spent + held + cost > cfg.budget:
+                return None, spent, held
+            rows = _read_reservations(cfg.state_dir, t)
+            rid = uuid.uuid4().hex
+            rows[rid] = {"cost": cost, "month": month, "pid": os.getpid(),
+                         "expires": t + 2 * timeout + RESERVATION_GRACE_S}
+            _write_state(cfg.state_dir, rows, RESERVATIONS_FILE)
+            return rid, spent, held
+    except OSError as e:
+        raise _LedgerUnavailable(type(e).__name__)
+
+
+def _settle(cfg: _Config, rid: str, t: float, month: str, lost: float = 0.0) -> None:
+    """Lève la réservation. ``lost`` : coût réel que le journal n'a pas pu
+    recevoir ; il reste alors compté ici jusqu'à la fin du mois."""
+    try:
+        with _locked(cfg.state_dir):
+            rows = _read_reservations(cfg.state_dir, t)
+            rows.pop(rid, None)
+            if lost > 0:
+                rows[rid] = {"cost": lost, "month": month, "spent": True}
+            _write_state(cfg.state_dir, rows, RESERVATIONS_FILE)
+    except Exception as e:   # elle expirera d'elle-même
+        logger.warning("llm_gateway : réservation non levée (%s)", type(e).__name__)
+        if lost > 0:
+            with _STATE_TLOCK:
+                key = (cfg.state_dir, month)
+                _MEM_SPEND[key] = _MEM_SPEND.get(key, 0.0) + lost
 
 
 def _active_block(state: Mapping[str, Any], t: float, key_fp: str) -> Optional[str]:
@@ -872,6 +1004,20 @@ def _text_budget100(cfg: _Config, spend: float) -> str:
             "passent par le CLI abonnement jusqu'au 1er du mois (UTC). Pour reprendre l'API, "
             "relève LLM_MONTHLY_BUDGET_USD dans {} (pris en compte sans redémarrage)."
             ).format(spend, cfg.budget, cfg.env_file)
+
+
+def _text_budget_last(cfg: _Config, spend: float) -> str:
+    return ("LLM gateway : fin du budget API mensuel ({:.2f} $ sur {:.2f} $). Le solde ne "
+            "couvre plus le coût maximal de certains appels : ils passent par le CLI "
+            "abonnement. Pour relever le plafond : LLM_MONTHLY_BUDGET_USD dans {}."
+            ).format(spend, cfg.budget, cfg.env_file)
+
+
+def _text_ledger(cfg: _Config) -> str:
+    return ("LLM gateway : dépense API du mois impossible à vérifier (journal illisible ou "
+            "dossier {} inutilisable). Par prudence, tous les appels passent par le CLI "
+            "abonnement jusqu'à réparation (droits du dossier, disque plein ?)."
+            ).format(cfg.state_dir)
 
 
 def _budget_alerts(cfg: _Config, notify: Optional[Callable[[str], None]], spend: float,
@@ -1016,9 +1162,10 @@ def _parse_response(resp: Any) -> Tuple[str, Dict[str, int], Optional[str], Opti
 # ---------------------------------------------------------------------------
 
 
-def _skip_reason(cfg: _Config, t: float, spend: float, key_fp: str,
+def _skip_reason(cfg: _Config, t: float, spend: Optional[float], key_fp: str,
                  have_factory: bool) -> Optional[str]:
-    """Pourquoi l'API ne sera même pas tentée (None = on la tente)."""
+    """Pourquoi l'API ne sera même pas tentée (None = on la tente). ``spend`` None :
+    dépense impossible à connaître."""
     if cfg.backend == "cli":
         return "backend_cli"
     if not cfg.api_key:
@@ -1030,9 +1177,11 @@ def _skip_reason(cfg: _Config, t: float, spend: float, key_fp: str,
     blocked = _active_block(_read_state(cfg.state_dir), t, key_fp)
     if blocked:
         return "blocked:" + blocked
-    if cfg.budget <= 0 or spend >= cfg.budget:
+    if cfg.budget <= 0:
         return "budget_reached"
-    return None
+    if spend is None:
+        return "ledger_unavailable"
+    return "budget_reached" if spend >= cfg.budget else None
 
 
 def _on_api_exception(cfg: _Config, reason: str, exc: BaseException, label: str,
@@ -1132,7 +1281,10 @@ def complete(prompt: str, *, label: str, cli: Callable[[], str], tier: str = "so
     cfg = _load_config()
     lab = _clean_label(label)
     month = _month_of(t)
-    spend = _month_spend(cfg.state_dir, month)
+    try:
+        spend: Optional[float] = _totals(cfg.state_dir, month, t)[0]
+    except _LedgerUnavailable:
+        spend = None
     name = _requested_name(cfg, model or tier, lab)
     req_tier = name if name in TIERS else (_family_of(name) or "custom")
     key_fp = _key_fp(cfg.api_key)
@@ -1140,7 +1292,27 @@ def complete(prompt: str, *, label: str, cli: Callable[[], str], tier: str = "so
     # 1. L'API est-elle seulement envisageable ?
     reason = _skip_reason(cfg, t, spend, key_fp, client_factory is not None)
     # 2. Alertes budget (une fois par mois et par seuil).
-    _budget_alerts(cfg, notify, spend, t, month)
+    if spend is not None:
+        _budget_alerts(cfg, notify, spend, t, month)
+    # 2 bis. Le coût maximal est réservé AVANT l'appel : des appels simultanés ne
+    # peuvent pas compter tous sur le même solde.
+    served = _resolve_name(cfg, name, _ratio(spend or 0.0, cfg.budget))
+    rid: Optional[str] = None
+    if reason is None:
+        try:
+            rid, spent, held = _reserve(
+                cfg, t, month, _max_cost(served, prompt, system, int(max_tokens)),
+                float(timeout))
+        except _LedgerUnavailable:
+            reason = "ledger_unavailable"
+        else:
+            if rid is None:
+                reason = "budget_reached"
+                if held <= 0 and spent < cfg.budget:
+                    _alert(cfg, notify, "budgetlast:" + month,
+                           _text_budget_last(cfg, spent), t, None)
+    if reason == "ledger_unavailable":
+        _alert(cfg, notify, "ledger_unavailable:" + month, _text_ledger(cfg), t, None)
     # 3. Non : directement le CLI (ou GatewayError en mode api).
     if reason is not None:
         expected = reason in ("backend_cli", "no_key", "sdk_missing")
@@ -1149,7 +1321,6 @@ def complete(prompt: str, *, label: str, cli: Callable[[], str], tier: str = "so
         return _serve_cli(cfg, cli, lab, req_tier, reason, t)
 
     # 4. Appel API.
-    served = _resolve_name(cfg, name, _ratio(spend, cfg.budget))
     eff = effort or (DEFAULT_EFFORT.get(req_tier) if _supports_effort(served) else None)
     kwargs: Dict[str, Any] = {
         "model": served,
@@ -1176,10 +1347,12 @@ def complete(prompt: str, *, label: str, cli: Callable[[], str], tier: str = "so
         failure = "sdk_missing" if isinstance(e, ImportError) else _classify(e)
     finally:
         _close_quietly(client)
+        if resp is None:
+            _settle(cfg, rid, t, month)
 
     if resp is not None:
         # 5. Réponse reçue : validée, et TOUJOURS journalisée (elle a été facturée).
-        text, usage, stop, rid = _parse_response(resp)
+        text, usage, stop, request_id = _parse_response(resp)
         cost = estimate_cost(served, usage)
         if stop == "refusal":
             failure = "refusal"
@@ -1187,8 +1360,11 @@ def complete(prompt: str, *, label: str, cli: Callable[[], str], tier: str = "so
             failure = "truncated"      # un bloc JSON tronqué casserait l'appelant
         elif not text:
             failure = "empty"
-        _append_ledger(cfg.state_dir, _ledger_record(t, lab, "api", served, req_tier, usage,
-                                                     cost, failure, rid), t)
+        # Journal D'ABORD, réservation levée ensuite : compté deux fois un instant,
+        # jamais zéro.
+        logged = _append_ledger(cfg.state_dir, _ledger_record(
+            t, lab, "api", served, req_tier, usage, cost, failure, request_id), t)
+        _settle(cfg, rid, t, month, lost=0.0 if logged else cost)
         if failure is None:
             logger.info("llm_gateway[%s] API %s : in=%d out=%d, ~%.4f $", lab, served,
                         usage["input_tokens"], usage["output_tokens"], cost)
@@ -1231,7 +1407,11 @@ def status(now: Optional[Callable[[], float]] = None) -> Dict[str, Any]:
     t = float((now or time.time)())
     cfg = _load_config()
     month = _month_of(t)
-    spend = _month_spend(cfg.state_dir, month)
+    try:
+        spend, held = _totals(cfg.state_dir, month, t)
+        readable = True
+    except _LedgerUnavailable:
+        spend, held, readable = 0.0, 0.0, False
     ratio = _ratio(spend, cfg.budget)
     key_fp = _key_fp(cfg.api_key)
     state = _read_state(cfg.state_dir)
@@ -1244,7 +1424,9 @@ def status(now: Optional[Callable[[], float]] = None) -> Dict[str, Any]:
         "sdk_version": _sdk_version() if sdk else None,
         "month": month,
         "budget_usd": cfg.budget,
-        "spent_usd": round(spend, 4),
+        "spent_usd": round(spend, 4) if readable else None,
+        "reserved_usd": round(held, 4),
+        "ledger_readable": readable,
         "spend_ratio": round(ratio, 4) if math.isfinite(ratio) else None,
         "budget_reached": cfg.budget <= 0 or spend >= cfg.budget,
         "downgrade_at": cfg.downgrade_at,
@@ -1252,7 +1434,7 @@ def status(now: Optional[Callable[[], float]] = None) -> Dict[str, Any]:
         "blocked": blocked is not None,
         "blocked_reason": blocked,
         "blocked_until": _iso(state["api_blocked_until"]) if blocked else None,
-        "api_skip_reason": _skip_reason(cfg, t, spend, key_fp, False),
+        "api_skip_reason": _skip_reason(cfg, t, spend if readable else None, key_fp, False),
         "models": dict(cfg.models),
         "tier_overrides": dict(cfg.tier_overrides),
         "state_dir": cfg.state_dir,
@@ -1277,7 +1459,12 @@ def month_summary(now: Optional[Callable[[], float]] = None) -> Dict[str, Any]:
               "cache_read": 0, "cache_write": 0, "cost_usd": 0.0}
     fallbacks: Dict[str, int] = {}
     rejected: Dict[str, int] = {}
-    for rec in _iter_ledger(path):
+    try:
+        records = list(_iter_ledger(path))
+        readable = True
+    except _LedgerUnavailable:
+        records, readable = [], False
+    for rec in records:
         backend = str(rec.get("backend") or "?")
         key = (str(rec.get("label") or "?"), backend, str(rec.get("model") or "?"))
         row = groups.setdefault(key, {"label": key[0], "backend": key[1], "model": key[2],
@@ -1301,7 +1488,8 @@ def month_summary(now: Optional[Callable[[], float]] = None) -> Dict[str, Any]:
     for row in rows:
         row["cost_usd"] = round(row["cost_usd"], 6)
     totals["cost_usd"] = round(totals["cost_usd"], 6)
-    return {"month": month, "ledger_file": path, "budget_usd": cfg.budget, "rows": rows,
+    return {"month": month, "ledger_file": path, "ledger_readable": readable,
+            "budget_usd": cfg.budget, "rows": rows,
             "totals": totals, "fallback_reasons": fallbacks, "api_rejected": rejected}
 
 

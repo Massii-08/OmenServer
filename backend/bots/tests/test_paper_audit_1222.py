@@ -99,12 +99,13 @@ def test_le_non_mesurable_a_son_compteur_partout():
 
 
 def _passees():
-    """Un état d'avant le correctif : une longue indécise à tort, une vraie
-    indécise, un juste et un faux aux mesures absurdes (intouchables)."""
+    """Une longue indécise à tort d'avant le correctif, puis une vraie indécise,
+    un juste et un faux déjà jugés par la règle en cours (intouchables)."""
     vieux = dict(status="scored",
-                 scored_at=(NOW - timedelta(days=1)).isoformat())
+                 scored_at=(NOW - timedelta(days=1)).isoformat(),
+                 verdict_version=radar.VERDICT_VERSION)
     return {"hypotheses": [
-        _longue(id="tort", outcome="unclear", **vieux),
+        _longue(id="tort", outcome="unclear", **dict(vieux, verdict_version=1)),
         _longue(id="plate", outcome="unclear", move_pct=0.4, **vieux),
         _longue(id="juste", outcome="hit", direction="down", **vieux),
         _longue(id="faux", outcome="miss", **vieux),
@@ -136,12 +137,15 @@ def test_rejugement_unique_et_idempotent():
 def test_rejugement_sans_donnees_devient_non_mesurable_puis_s_arrete():
     state = _passees()
     asked = []
-    for i in range(radar.MEASURE_MAX_TRIES + 3):
+    passages = 3 * radar.MEASURE_RETRY_D             # trois par jour
+    for i in range(passages + 9):
         radar.rejudge_unmeasured(state, _yahoo({}, asked),
                                  NOW + timedelta(hours=8 * i))
+        if i < passages:
+            assert state["hypotheses"][0]["outcome"] == "unclear"
     assert state["hypotheses"][0]["outcome"] == "unmeasurable"
     assert state["stats"] == _zeros(hits=1, misses=1, unclear=1, unmeasurable=1)
-    assert len(asked) == radar.MEASURE_MAX_TRIES
+    assert len(asked) == passages + 1
 
 
 def test_le_rejugement_passe_par_le_cycle_normal(sources, alice):
@@ -175,7 +179,8 @@ def test_le_verdict_porte_son_ecart_a_l_indice(sources, alice):
 
 def test_l_ecart_des_verdicts_passes_est_complete_sans_toucher_au_verdict(
         sources, alice):
-    hyp = _hyp(status="scored", outcome="miss", move_pct=-4.0)
+    hyp = _hyp(status="scored", outcome="miss", move_pct=-4.0,
+               moves={"NESN.SW": -4.0}, verdict_version=radar.VERDICT_VERSION)
     radar.save_state({"hypotheses": [hyp], "stats": _zeros(misses=1)})
     asked = []
     for _ in range(2):
@@ -189,7 +194,8 @@ def test_l_ecart_des_verdicts_passes_est_complete_sans_toucher_au_verdict(
 
 def test_indice_muet_abandonne_apres_quelques_essais(sources, alice):
     radar.save_state({"hypotheses": [_hyp(status="scored", outcome="hit",
-                                          move_pct=5.0)],
+                                          move_pct=5.0, moves={"NESN.SW": 5.0},
+                                          verdict_version=radar.VERDICT_VERSION)],
                       "stats": _zeros(hits=1)})
     asked = []
     for _ in range(6):

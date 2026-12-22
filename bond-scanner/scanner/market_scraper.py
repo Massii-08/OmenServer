@@ -756,7 +756,7 @@ class MarketScraper:
             if isinstance(data, dict):
                 self._extract_fields_recursive(bond, data, depth=0, max_depth=5)
 
-        if bond.maturity_approx and bond.maturity_date is not None:
+        if bond.maturity_approx or bond.maturity_date is None:
             exact = self._find_exact_maturity(bond, responses)
             if exact is not None:
                 bond.maturity_date = exact
@@ -772,37 +772,44 @@ class MarketScraper:
     ) -> Optional[date]:
         """La data di scadenza esatta nelle risposte della pagina di dettaglio.
 
-        Creduta solo se viene da una risposta che riguarda QUESTO ISIN, se cade
-        nell'anno annunciato dal listing, e se è una sola : una data dubbia
-        lascia il bond « approssimativo », mai una falsa precisione.
+        Creduta solo se è un campo dell'oggetto che porta QUESTO ISIN (la stessa
+        risposta può elencare titoli simili), se cade nell'anno annunciato dal
+        listing, e se è una sola : una data dubbia lascia il bond
+        « approssimativo », mai una falsa precisione.
         """
-        isin = (bond.isin or '').upper()
-        bodies = [data for url, data in responses.items() if isin in url.upper()]
+        isin = (bond.isin or '').strip().upper()
+        if not isin:
+            return None
+        records = list(self._records_of(list(responses.values()), isin))
         for keys in self._MATURITY_KEYS:
             found = {
                 parsed for parsed in
-                (self._parse_json_date(v) for v in self._values_of(bodies, keys))
+                (self._parse_json_date(value) for record in records
+                     for key, value in record.items() if str(key).lower() in keys)
                 if parsed is not None
             }
             if found:
                 exact = found.pop() if len(found) == 1 else None
-                if exact and exact.year == bond.maturity_date.year:
+                if exact and (bond.maturity_date is None
+                              or exact.year == bond.maturity_date.year):
                     return exact
                 return None
         return None
 
-    def _values_of(self, data: Any, keys, depth: int = 0):
-        """Tutti i valori delle chiavi `keys` (minuscole) in un JSON annidato."""
-        if depth > 6:
+    def _records_of(self, data: Any, isin: str, depth: int = 0):
+        """Gli oggetti JSON il cui campo ISIN è proprio `isin`."""
+        if depth > 7:
             return
         if isinstance(data, dict):
-            for key, value in data.items():
-                if str(key).lower() in keys:
-                    yield value
-                yield from self._values_of(value, keys, depth + 1)
-        elif isinstance(data, list):
-            for item in data:
-                yield from self._values_of(item, keys, depth + 1)
+            if any(str(key).lower() in ('isin', 'isincode')
+                   and str(value).strip().upper() == isin
+                   for key, value in data.items()):
+                yield data
+            data = data.values()
+        elif not isinstance(data, list):
+            return
+        for item in data:
+            yield from self._records_of(item, isin, depth + 1)
 
     def _extract_fields_recursive(
         self, bond: ScannedBond, data: Any, depth: int, max_depth: int
@@ -836,13 +843,7 @@ class MarketScraper:
                         if isinstance(value, (int, float)) and 0 < value < 20:
                             bond.coupon_rate = float(value)
 
-                # --- SCADENZA ---
-                if bond.maturity_date is None and value is not None:
-                    if key_lower in ('maturity', 'maturitydate', 'expirationdate',
-                                     'redemptiondate', 'enddate'):
-                        parsed = self._parse_json_date(value)
-                        if parsed:
-                            bond.maturity_date = parsed
+                # La scadenza ha le sue regole : cf. _find_exact_maturity.
 
                 # --- DATA EMISSIONE ---
                 if bond.issue_date is None and value is not None:

@@ -66,10 +66,11 @@ def _run_dir(job_id: str) -> Path:
 def _status_from_disk(run_dir) -> str:
     """Statut reconstruit depuis le disque (survit à un restart uvicorn)."""
     run_dir = Path(run_dir)
+    # Vivant d'abord : un arrêt demandé mais pas obtenu n'est pas « stopped ».
+    if detached_run.is_active(run_dir):
+        return "running"
     if (run_dir / "stop.flag").is_file():
         return "stopped"
-    if detached_run.live_pid(run_dir):
-        return "running"
     # Process mort : le snapshot fait foi. Pas de snapshot = le moteur n'a
     # rien pu produire, c'est un échec — le dire plutôt que d'afficher
     # « terminé » sur un run vide.
@@ -384,7 +385,7 @@ def purge_old_runs(max_age_days: int = RUN_RETENTION_DAYS) -> List[str]:
     for d in dirs:
         if d.name == keep_newest:
             continue
-        if detached_run.live_pid(d):
+        if detached_run.is_active(d):
             continue
         try:
             if d.stat().st_mtime >= cutoff:

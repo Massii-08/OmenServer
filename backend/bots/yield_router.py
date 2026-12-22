@@ -59,11 +59,25 @@ _restore_lock = threading.Lock()
 _restored_from: Optional[Path] = None
 _RESTORE_MAX = 20
 _PERSISTED = ("status", "filename", "input_path", "output_path", "bonds_count",
-              "sheets", "mode", "created_at", "closing")
+              "sheets", "mode", "created_at", "user", "owner_id", "closing")
+
+
+def _state(job: dict) -> dict:
+    return {k: job.get(k) for k in _PERSISTED}
 
 
 def _save_job(job_id: str, job: dict) -> None:
-    detached_run.save_state(UPLOADS_DIR / job_id, {k: job.get(k) for k in _PERSISTED})
+    detached_run.save_state(UPLOADS_DIR / job_id, _state(job))
+
+
+def _owned_job(job_id: str, user: User) -> dict:
+    """Le travail, s'il appartient à ``user`` (ou si c'est un admin). Même 404
+    que pour un travail inconnu : rien ne révèle ceux des autres."""
+    _restore_jobs()
+    job = _yield_jobs.get(job_id)
+    if job is None or not detached_run.can_access(job, user):
+        raise HTTPException(404, "Job non trouvé")
+    return job
 
 
 def _log(job: dict, line: str) -> None:
@@ -78,13 +92,38 @@ def _reset_progress(job: dict) -> None:
 
 
 def _close_job(job_id: str, job: dict, status: str, closing: Optional[str] = None) -> None:
-    """Fin du travail : statut et dernière ligne, en mémoire et sur le disque."""
-    job["status"] = status
-    job["process"] = None
+    """Fin du travail : statut et dernière ligne, sur le disque PUIS en mémoire
+    (un service tué entre les deux ne se contredit pas au redémarrage)."""
     if closing:
         job["closing"] = closing
+    _save_job(job_id, dict(job, status=status))
+    if closing:
         _log(job, closing)
-    _save_job(job_id, job)
+    job["process"] = None
+    job["status"] = status
+
+
+def _reached_summary(job_id: str, job: dict) -> bool:
+    """Le résumé final, écrit APRÈS la sauvegarde du fichier et propre à ce
+    lancement (le log lui appartient), prouve que le travail est allé au bout.
+    L'existence du fichier, elle, ne prouve rien."""
+    return bool(job.get("_in_summary")) or any(
+        "RIEPILOGO" in line for line in detached_run.log_tail(UPLOADS_DIR / job_id, 100))
+
+
+def _finish(job_id: str, job: dict, returncode: Optional[int]) -> None:
+    """Le process est sorti de lui-même. ``returncode`` None : inconnu, il est
+    mort avec l'ancien service."""
+    done = _reached_summary(job_id, job) if returncode is None else returncode == 0
+    if done:
+        output_path = f"{os.path.splitext(job['input_path'])[0]}_AGGIORNATO.xlsx"
+        if os.path.exists(output_path):
+            job["output_path"] = output_path
+        _close_job(job_id, job, "completed")
+    else:
+        code = "inconnu" if returncode is None else returncode
+        _close_job(job_id, job, "error", f"❌ Process terminé avec code {code}")
+    logger.info(f"[Yield] Job {job_id} terminé: {job['status']}")
 
 
 def _follow(job_id: str, job: dict) -> None:
@@ -100,20 +139,8 @@ def _follow(job_id: str, job: dict) -> None:
             _parse_progress(job, line)
 
     def on_end(returncode: Optional[int]) -> None:
-        if not current():
-            return                      # arrêté ou relancé entre-temps
-        # Code de retour inconnu (mort avec l'ancien service) : le résumé final,
-        # affiché après la sauvegarde, dit s'il est allé au bout.
-        done = job.get("_in_summary") if returncode is None else returncode == 0
-        if done:
-            output_path = f"{os.path.splitext(job['input_path'])[0]}_AGGIORNATO.xlsx"
-            if os.path.exists(output_path):
-                job["output_path"] = output_path
-            _close_job(job_id, job, "completed")
-        else:
-            code = "inconnu" if returncode is None else returncode
-            _close_job(job_id, job, "error", f"❌ Process terminé avec code {code}")
-        logger.info(f"[Yield] Job {job_id} terminé: {job['status']}")
+        if current():                   # sinon : arrêté ou relancé entre-temps
+            _finish(job_id, job, returncode)
 
     detached_run.follow(UPLOADS_DIR / job_id, proc, on_line, on_end)
 
@@ -226,6 +253,8 @@ async def upload_yield_file(
         "mode": None,
         "stats": {"total": bonds_count, "updated": 0, "skipped": 0, "errors": 0},
         "created_at": datetime.utcnow().isoformat(),
+        "user": getattr(current_user, "username", None),
+        "owner_id": getattr(current_user, "id", None),
     }
     _save_job(job_id, _yield_jobs[job_id])
 
@@ -249,13 +278,9 @@ async def run_yield_bot(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Lance le bot yield sur un fichier uploadé."""
-    _restore_jobs()
-    if job_id not in _yield_jobs:
-        raise HTTPException(404, "Job non trouvé")
+    job = _owned_job(job_id, current_user)
 
-    job = _yield_jobs[job_id]
-
-    if job["status"] == "running":
+    if job["status"] == "running" or detached_run.is_active(UPLOADS_DIR / job_id):
         raise HTTPException(400, "Le bot est déjà en cours d'exécution")
 
     input_path = job["input_path"]
@@ -293,8 +318,8 @@ async def run_yield_bot(
         job["process"] = detached_run.launch(
             UPLOADS_DIR / job_id, cmd, cwd=str(YIELD_BOT_DIR),
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
-            truncate=True)              # une relance repart d'un log vierge
-        _save_job(job_id, job)
+            truncate=True,              # une relance repart d'un log vierge
+            state=_state(job))
         _follow(job_id, job)
         return {"status": "running", "job_id": job_id}
 
@@ -368,11 +393,7 @@ async def get_yield_status(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """État de l'exécution + logs en temps réel."""
-    _restore_jobs()
-    if job_id not in _yield_jobs:
-        raise HTTPException(404, "Job non trouvé")
-
-    job = _yield_jobs[job_id]
+    job = _owned_job(job_id, current_user)
 
     # Progression: utiliser le compteur live au lieu de re-scanner
     processed = job.get("_processed", 0)
@@ -403,11 +424,7 @@ async def download_yield_result(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Télécharge le fichier résultat _AGGIORNATO.xlsx."""
-    _restore_jobs()
-    if job_id not in _yield_jobs:
-        raise HTTPException(404, "Job non trouvé")
-
-    job = _yield_jobs[job_id]
+    job = _owned_job(job_id, current_user)
 
     if job["status"] != "completed":
         raise HTTPException(400, "Le job n'est pas encore terminé")
@@ -439,8 +456,10 @@ async def get_active_yield_job(
     Permet au frontend de se reconnecter après un refresh ou un changement de page.
     """
     _restore_jobs()
+    jobs = [(job_id, job) for job_id, job in list(_yield_jobs.items())
+            if detached_run.can_access(job, current_user)]
     # Priorité 1: job en cours d'exécution
-    for job_id, job in _yield_jobs.items():
+    for job_id, job in jobs:
         if job["status"] == "running":
             processed = job.get("_processed", 0)
             total = job["bonds_count"] or 1
@@ -466,7 +485,7 @@ async def get_active_yield_job(
 
     best_job = None
     best_job_id = None
-    for job_id, job in _yield_jobs.items():
+    for job_id, job in jobs:
         if job["status"] in ("completed", "error", "stopped"):
             created = datetime.fromisoformat(job["created_at"]) if job.get("created_at") else None
             if created and created > recent_cutoff:
@@ -542,11 +561,7 @@ def stop_yield_bot(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Arrête le bot yield en cours d'exécution."""
-    _restore_jobs()
-    if job_id not in _yield_jobs:
-        raise HTTPException(404, "Job non trouvé")
-
-    job = _yield_jobs[job_id]
+    job = _owned_job(job_id, current_user)
 
     if job["status"] != "running":
         raise HTTPException(400, "Aucun process en cours")
@@ -554,10 +569,13 @@ def stop_yield_bot(
     # Statut posé AVANT le signal : la fin du process ne doit pas passer pour une erreur.
     job["status"] = "stopped"
     try:
-        detached_run.stop(UPLOADS_DIR / job_id)
+        stopped = detached_run.stop(UPLOADS_DIR / job_id)
     except detached_run.StopFailed as e:
         job["status"] = "running"
         raise HTTPException(500, f"Erreur à l'arrêt: {e}")
+    if not stopped:                     # il venait de finir de lui-même
+        _finish(job_id, job, detached_run.exit_code(job["process"]))
+        return {"message": "Le bot avait déjà terminé"}
     _close_job(job_id, job, "stopped", "⏹ Bot arrêté par l'utilisateur")
     return {"message": "Bot arrêté"}
 
@@ -572,26 +590,22 @@ def cleanup_yield_job(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Supprime un job et ses fichiers."""
-    _restore_jobs()
-    if job_id not in _yield_jobs:
-        raise HTTPException(404, "Job non trouvé")
+    job = _owned_job(job_id, current_user)
 
-    job = _yield_jobs[job_id]
-
-    # Arrêter le process si en cours
-    if job["status"] == "running":
-        job["status"] = "stopped"
-        try:
-            detached_run.stop(UPLOADS_DIR / job_id)
-        except detached_run.StopFailed as e:
-            job["status"] = "running"
-            raise HTTPException(500, f"Erreur à l'arrêt: {e}")
-
-    # Supprimer le dossier du job
+    # Rien n'est effacé tant qu'on n'est pas sûr que plus rien n'écrit là.
     job_dir = UPLOADS_DIR / job_id
+    before = job["status"]
+    if before == "running":
+        job["status"] = "stopped"
+    try:
+        detached_run.stop(job_dir)
+    except detached_run.StopFailed as e:
+        job["status"] = before
+        raise HTTPException(500, f"Erreur à l'arrêt: {e}")
+
     if job_dir.exists():
         shutil.rmtree(job_dir, ignore_errors=True)
 
-    del _yield_jobs[job_id]
+    _yield_jobs.pop(job_id, None)
 
     return {"message": "Job supprimé"}

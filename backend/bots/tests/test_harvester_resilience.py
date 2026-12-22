@@ -46,10 +46,10 @@ def test_status_stopped_when_flag_and_pid_dead(tmp_path):
     assert R._status_from_disk(rd, is_alive=lambda p: False) == "stopped"
 
 
-def test_status_stopped_takes_precedence_over_alive_pid(tmp_path):
-    # stop.flag prime même si le subprocess n'a pas encore lu le flag (pid vivant)
+def test_status_running_while_stop_not_yet_effective(tmp_path):
+    # Arrêt demandé mais process encore vivant : « stopped » serait faux.
     rd = _seed_run(tmp_path, "j2b", pid=4242, stop=True)
-    assert R._status_from_disk(rd, is_alive=lambda p: True) == "stopped"
+    assert R._status_from_disk(rd, is_alive=lambda p: True) == "running"
 
 
 def test_status_interrupted_when_pid_dead_with_todo(tmp_path):

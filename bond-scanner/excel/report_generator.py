@@ -13,6 +13,7 @@ Tutto in italiano 🇮🇹
 
 import logging
 import os
+import zipfile
 from datetime import date, datetime
 from typing import List, Dict
 
@@ -23,6 +24,22 @@ from openpyxl.utils import get_column_letter
 from scanner.models import ScannedBond
 
 logger = logging.getLogger(__name__)
+
+
+def save_workbook(wb, output_path: str) -> None:
+    """Salva il file tutto in una volta : scritto a parte, riletto, poi messo al
+    suo posto. Un'interruzione non lascia mai un Excel a metà."""
+    tmp = "%s.%d.tmp" % (output_path, os.getpid())
+    try:
+        wb.save(tmp)
+        with zipfile.ZipFile(tmp) as archive:
+            if archive.testzip() or "xl/workbook.xml" not in archive.namelist():
+                raise OSError("file Excel illeggibile dopo la scrittura")
+        os.replace(tmp, output_path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 # Mesi italiani
 ITALIAN_MONTHS = {
@@ -212,7 +229,7 @@ class ReportGenerator:
         # Salva
         self.wb.properties.creator = 'Bond Scanner — OmenServer'
         self.wb.properties.lastModifiedBy = 'Bond Scanner'
-        self.wb.save(output_path)
+        save_workbook(self.wb, output_path)
 
         logger.info(f"✅ Report salvato: {output_path}")
         return output_path

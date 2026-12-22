@@ -58,10 +58,13 @@ _scanner_jobs: dict[str, dict] = {}
 _restore_lock = threading.Lock()
 _restored_from: Optional[Path] = None
 _RESTORE_MAX = 20
-_PERSISTED = ("status", "output_path", "criteria", "created_at", "user", "closing")
+_JOB_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
+_PERSISTED = ("status", "output_path", "criteria", "created_at", "user",
+              "owner_id", "closing")
 
 
-def _new_job(output_path: Optional[str], criteria: dict, created_at: str, user: str) -> dict:
+def _new_job(output_path: Optional[str], criteria: dict, created_at: str, user: str,
+             owner_id: Optional[int] = None) -> dict:
     return {
         "status": "running",
         "logs": [],
@@ -76,11 +79,26 @@ def _new_job(output_path: Optional[str], criteria: dict, created_at: str, user: 
         },
         "created_at": created_at,
         "user": user,
+        "owner_id": owner_id,
     }
 
 
+def _state(job: dict) -> dict:
+    return {k: job.get(k) for k in _PERSISTED}
+
+
 def _save_job(job_id: str, job: dict) -> None:
-    detached_run.save_state(OUTPUTS_DIR / job_id, {k: job.get(k) for k in _PERSISTED})
+    detached_run.save_state(OUTPUTS_DIR / job_id, _state(job))
+
+
+def _owned_job(job_id: str, user: User) -> dict:
+    """Le scan, s'il appartient à ``user`` (ou si c'est un admin). Même 404 que
+    pour un scan inconnu : rien ne révèle ceux des autres."""
+    _restore_jobs()
+    job = _scanner_jobs.get(job_id)
+    if job is None or not detached_run.can_access(job, user):
+        raise HTTPException(404, "Job non trovato")
+    return job
 
 
 def _log(job: dict, line: str) -> None:
@@ -88,13 +106,37 @@ def _log(job: dict, line: str) -> None:
 
 
 def _close_job(job_id: str, job: dict, status: str, closing: Optional[str] = None) -> None:
-    """Fin du travail : statut et dernière ligne, en mémoire et sur le disque."""
-    job["status"] = status
-    job["process"] = None
+    """Fin du travail : statut et dernière ligne, sur le disque PUIS en mémoire
+    (un service tué entre les deux ne se contredit pas au redémarrage)."""
     if closing:
         job["closing"] = closing
+    _save_job(job_id, dict(job, status=status))
+    if closing:
         _log(job, closing)
-    _save_job(job_id, job)
+    job["process"] = None
+    job["status"] = status
+
+
+def _reached_summary(job_id: str, job: dict) -> bool:
+    """Le résumé final, écrit APRÈS la sauvegarde du fichier et propre à ce
+    lancement (le log lui appartient), prouve que le travail est allé au bout.
+    L'existence du fichier, elle, ne prouve rien."""
+    return bool(job.get("_in_summary")) or any(
+        "RIEPILOGO" in line for line in detached_run.log_tail(OUTPUTS_DIR / job_id, 100))
+
+
+def _finish(job_id: str, job: dict, returncode: Optional[int]) -> None:
+    """Le process est sorti de lui-même. ``returncode`` None : inconnu, il est
+    mort avec l'ancien service."""
+    done = _reached_summary(job_id, job) if returncode is None else returncode == 0
+    if done:
+        if not os.path.exists(job["output_path"] or ""):
+            job["output_path"] = None
+        _close_job(job_id, job, "completed")
+    else:
+        code = "sconosciuto" if returncode is None else returncode
+        _close_job(job_id, job, "error", f"❌ Process terminato con codice {code}")
+    logger.info(f"[Scanner] Job {job_id} terminato: {job['status']}")
 
 
 def _follow(job_id: str, job: dict) -> None:
@@ -110,22 +152,8 @@ def _follow(job_id: str, job: dict) -> None:
             _parse_scanner_progress(job, line)
 
     def on_end(returncode: Optional[int]) -> None:
-        if not current():
-            return                      # arrêté entre-temps
-        if returncode is None:
-            # Le code de retour est mort avec l'ancien service : le fichier ou le
-            # résumé final, écrits en dernier, disent s'il est allé au bout.
-            done = bool(job.get("_in_summary")) or os.path.exists(job["output_path"] or "")
-        else:
-            done = returncode == 0
-        if done:
-            if not os.path.exists(job["output_path"] or ""):
-                job["output_path"] = None
-            _close_job(job_id, job, "completed")
-        else:
-            code = "sconosciuto" if returncode is None else returncode
-            _close_job(job_id, job, "error", f"❌ Process terminato con codice {code}")
-        logger.info(f"[Scanner] Job {job_id} terminato: {job['status']}")
+        if current():                   # sinon : arrêté entre-temps
+            _finish(job_id, job, returncode)
 
     detached_run.follow(OUTPUTS_DIR / job_id, proc, on_line, on_end)
 
@@ -142,7 +170,8 @@ def _restore_jobs() -> None:
             if job_id in _scanner_jobs:
                 continue
             job = _new_job(state.get("output_path"), state.get("criteria") or {},
-                           state.get("created_at") or "", state.get("user") or "?")
+                           state.get("created_at") or "", state.get("user") or "?",
+                           state.get("owner_id"))
             _scanner_jobs[job_id] = job
             if state.get("status") == "running":
                 _follow(job_id, job)
@@ -207,14 +236,13 @@ async def run_scanner(
     logger.info(f"[Scanner] Lancement: {' '.join(cmd)}")
 
     job = _new_job(output_path, data.dict(), datetime.utcnow().isoformat(),
-                   current_user.username)
+                   current_user.username, getattr(current_user, "id", None))
     _scanner_jobs[job_id] = job
 
     try:
         job["process"] = detached_run.launch(
             job_dir, cmd, cwd=str(SCANNER_BOT_DIR),
-            env={**os.environ, "PYTHONUNBUFFERED": "1"})
-        _save_job(job_id, job)
+            env={**os.environ, "PYTHONUNBUFFERED": "1"}, state=_state(job))
         _follow(job_id, job)
         return {"status": "running", "job_id": job_id}
 
@@ -296,11 +324,7 @@ async def get_scanner_status(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """État de la scansione + logs en temps réel."""
-    _restore_jobs()
-    if job_id not in _scanner_jobs:
-        raise HTTPException(404, "Job non trovato")
-
-    job = _scanner_jobs[job_id]
+    job = _owned_job(job_id, current_user)
 
     # Progression
     current = job.get("_current", 0)
@@ -359,16 +383,18 @@ async def download_scanner_result(
 
     # 1. Chercher dans les jobs en mémoire
     if job_id in _scanner_jobs:
-        job = _scanner_jobs[job_id]
+        job = _owned_job(job_id, current_user)
         if job["status"] != "completed":
             raise HTTPException(400, "La scansione non è ancora terminata")
         output_path = job.get("output_path")
 
-    # 2. Fallback : chercher le fichier sur le disque
-    #    (utile après un redémarrage de uvicorn où les jobs mémoire sont perdus)
-    if not output_path or not os.path.exists(output_path):
+    # 2. Fallback : un scan trop ancien pour être en mémoire. Son propriétaire se
+    #    lit dans son job.json ; sans lui, seul l'admin y a droit.
+    if (not output_path or not os.path.exists(output_path)) and _JOB_ID_RE.match(job_id):
         job_dir = OUTPUTS_DIR / job_id
-        if job_dir.is_dir():
+        state = detached_run.load_state(job_dir) or {}
+        if (job_dir.is_dir() and detached_run.can_access(state, current_user)
+                and state.get("status", "completed") == "completed"):
             xlsx_files = list(job_dir.glob("*.xlsx"))
             if xlsx_files:
                 output_path = str(xlsx_files[0])
@@ -396,11 +422,7 @@ def stop_scanner(
     current_user: User = Depends(require_role("admin", "money")),
 ):
     """Arrête un scan en cours."""
-    _restore_jobs()
-    if job_id not in _scanner_jobs:
-        raise HTTPException(404, "Job non trovato")
-
-    job = _scanner_jobs[job_id]
+    job = _owned_job(job_id, current_user)
 
     if job["status"] != "running":
         raise HTTPException(400, "La scansione non è in esecuzione")
@@ -408,10 +430,13 @@ def stop_scanner(
     # Statut posé AVANT le signal : la fin du process ne doit pas passer pour une erreur.
     job["status"] = "stopped"
     try:
-        detached_run.stop(OUTPUTS_DIR / job_id)
+        stopped = detached_run.stop(OUTPUTS_DIR / job_id)
     except detached_run.StopFailed as e:
         job["status"] = "running"
         raise HTTPException(500, f"Arrêt impossible : {e}")
+    if not stopped:                     # il venait de finir de lui-même
+        _finish(job_id, job, detached_run.exit_code(job["process"]))
+        return {"status": job["status"], "job_id": job_id}
     _close_job(job_id, job, "stopped", "⏹ Scansione interrotta dall'utente")
     logger.info(f"[Scanner] Job {job_id} arrêté")
 
@@ -472,16 +497,16 @@ async def get_active_scanner_job(
 ):
     """Vérifie s'il y a un job actif pour la reconnexion."""
     _restore_jobs()
-    # Trouver le job le plus récent
-    if not _scanner_jobs:
-        return {"found": False}
-
-    # Chercher d'abord un job running
-    for job_id, job in sorted(
-        _scanner_jobs.items(),
+    # Du plus récent au plus ancien, parmi ceux que l'utilisateur peut voir
+    jobs = sorted(
+        ((job_id, job) for job_id, job in list(_scanner_jobs.items())
+         if detached_run.can_access(job, current_user)),
         key=lambda x: x[1].get("created_at", ""),
         reverse=True,
-    ):
+    )
+
+    # Chercher d'abord un job running
+    for job_id, job in jobs:
         if job["status"] == "running":
             return {
                 "found": True,
@@ -491,11 +516,7 @@ async def get_active_scanner_job(
             }
 
     # Sinon, le dernier job terminé
-    for job_id, job in sorted(
-        _scanner_jobs.items(),
-        key=lambda x: x[1].get("created_at", ""),
-        reverse=True,
-    ):
+    for job_id, job in jobs:
         if job["status"] in ("completed", "error", "stopped"):
             return {
                 "found": True,
