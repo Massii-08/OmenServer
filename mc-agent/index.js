@@ -212,6 +212,8 @@ const {
   woodEquiv, peerWoodSupplier, peerDonorSafe, pickPeerWoodGift, woodGiftTossPlan, pickWoodedMate, ljWoodMigrationDue,
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
+// NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
+const { needsFoodFirst, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -675,6 +677,10 @@ const _wornOutAt = {};               // dernier gear_worn_out émis par pièce (
 let _offhandWornReported = new Set();  // idem pour la MAIN SECONDAIRE (bouclier usé)
 let _deathMark = null;        // dernière position marquée death {x,y,z,at} → dédup anti-spam du watchdog
 let _imminentBusy = false;    // anti-rafale : un seul warp de sauvetage PV à la fois
+// true = un vrai sauvetage (fuite/warp) est en vol. false pendant un simple « signet » (PV bas, rien autour) :
+// il se réarmait toutes les 4 s tant que les PV restaient bas et interdisait la sortie nourriture, donc la
+// guérison — 64 des 68 `trip:busy` des parties du 22/12 tombaient là.
+let _imminentRescue = false;
 let _homeRefusedAt = {};      // RC3 : refus TP Essentials par home {safe|chantier|death → ts} — un /home
                               // refusé (« destination unsafe », monde noyé) ne téléporte PAS : sans ça
                               // le filet de secours était un no-op silencieux (zombie 1.8 PV, vécu NethBot2)
@@ -720,6 +726,7 @@ let _lastConfineEnforceAt = 0;// cooldown enforcement (2 min, cf. shouldEnforceC
 let _campEstablished = false; // brique 3 : four (+coffre) posés à l'ancre = camp de base
 let presence = null;          // heartbeat de présence du groupe (positions-<group>.json, --positions)
 let _lastMapperTpAt = 0;      // TP-au-mappeur : cooldown (1 tentative / 4 min)
+let _dzAlertHp = null;        // PV de la dernière alerte comptée (deathzones.freshAlert) ; null = remonté au-dessus du seuil
 let _dzones = [];             // camps de mort : zones où ≥2 alertes « mort imminente » (deathzones.js)
 let _safeHomePos = null;      // coords du dernier /sethome safe (pour fuir VERS lui si hors zone bannie)
 // HOME `safe` CAMPÉ (live 19/10, cf. homeSafety.js) — gardes de NIVEAU MODULE (piège #56) : le veto est
@@ -922,7 +929,9 @@ async function restartPlannerAfterFlee(tok, prevTask, evType = 'death_camp_flee_
   // n'avait la main après la fuite (`prevTask` 'migration' ≠ 'autonomous').
   // Une charge sur squelette qui DEVAIT relancer le planner a été préemptée par nous : la dette passe ici.
   const owedByRush = prevTask === 'skeleton_rush' && _skelRushOwesPlanner;
-  if (!tok || (prevTask !== 'autonomous' && prevTask !== 'migration' && !owedByRush)) return false;
+  // 'food_run' = la sortie nourriture qui avait pris la main AU planner : coupée, elle ne le rallume pas
+  // elle-même (banc 22/12 : planner mort 182-187 s après chaque fuite en pleine chasse).
+  if (!tok || (prevTask !== 'autonomous' && prevTask !== 'food_run' && prevTask !== 'migration' && !owedByRush)) return false;
   const w0 = Date.now();
   const migUnwinding = () => prevTask === 'migration' && _migrating;   // la migration coupée finit de se dérouler
   while ((_skillInFlight > 0 || _autoRunners > 0 || migUnwinding()) && !tok.cancelled && Date.now() - w0 < MIGRATION_PREEMPT_WAIT_MS) {
@@ -2078,6 +2087,205 @@ async function peerWoodGiftStep(gen) {
     if (!back && !lifeStale(gen)) { try { await safeWarpHome(HOME_SAFE, { ctx: 'peer_wood_return' }); } catch (e) { /* best-effort */ } }
     return { given };
   } catch (e) { return null; }
+}
+
+// ─── NOURRITURE D'ABORD (22/12, cf. hungerFirst.js) ──────────────────────────────────────────────
+// ⚠️ TOUT l'état est de NIVEAU MODULE (piège #56 : lu par le planner, le heartbeat et le chat).
+let _foodAsk = null;               // { at } — MA demande en cours, publiée dans la présence (foodWant/foodAt)
+let _ff = { since: 0, runs: 0, releasedAt: 0 };   // épisode « nourriture d'abord »
+let _foodGiftCheckAt = 0;
+let _grazeAt = 0;
+let _grazeOk = false;
+let _foodRecvBusy = false;
+const _foodGiven = new Map();      // nom → dernière livraison (ou échec)
+const FOOD_GIVEN_TTL_MS = 5 * 60000;
+const FOOD_FIRST_SKIP = /^(craft|smelt|huntCook|ensureArmor|sword|ensurePick|diaArmor)/;   // sur place, ou déjà la chasse
+
+function foodFirstNeed() {
+  try { return needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)) }); } catch (e) { return false; }
+}
+
+/** PV critiques sans régénération, de nuit → rester terré (hungerFirst.nightHold). Relâché après une attente
+ *  complète : la porte se rouvre 10 min, rien ne reste bloqué si l'horloge ment. */
+function lowHpNightHold() {
+  try {
+    if (_ff.releasedAt && Date.now() - _ff.releasedAt < 10 * 60000) return false;
+    return nightHold({ health: bot.health, food: bot.food, isNight: !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) });
+  } catch (e) { return false; }
+}
+
+/** Un troupeau en vue ou mémorisé à ≤ 200 blocs (hors cellules ratées) ? */
+function foodHerdKnown() {
+  try {
+    if (nearestPassive(bot, HUNT_SIGHT_RADIUS)) return true;
+    const p = bot.entity && bot.entity.position;
+    if (!p) return false;
+    const now = Date.now(); const st = loadBaseState() || {};
+    return !!knownHerdNear(herdsLoad(st, now), { x: p.x, z: p.z }, { avoid: triedCellsLoad(st, now), now });
+  } catch (e) { return false; }
+}
+
+/**
+ * Avant un but : tant que le bot est dans l'impasse, demander / attendre / chasser. null = le but peut partir
+ * (rien à faire, ou épisode RELÂCHÉ : jamais d'immobilité sans fin) ; sinon { wait:true } → le planner re-dérive.
+ */
+const FOOD_FIRST_BLOCKED_MS = 5000;
+async function foodFirstStep(g, gen) {
+  if (!NO_GIVE || IS_MAPPER || !g) return null;
+  // Refaire une pioche sans bois = remonter en surface : à PV critiques, ça passe APRÈS la nourriture.
+  const pickTrip = String(g.skill || '') === 'ensurePick' && bot.health <= HOLD_HP;
+  if (!pickTrip && FOOD_FIRST_SKIP.test(String(g.skill || ''))) return null;
+  const _tok = taskToken;
+  let acted = false;
+  for (;;) {
+    if (_tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+    const now = Date.now();
+    const need = foodFirstNeed();
+    if (need && !_ff.since && !(now - _ff.releasedAt < 10 * 60000)) {
+      _ff = { since: now, runs: 0, releasedAt: 0 };
+      emit({ type: 'food_first', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) });
+    }
+    let donor = null;
+    try { donor = need && presence && isAllowed('/tpaccept', whitelist) ? pickFoodDonor({ mates: presence.list(), selfName: bot.username, now }) : null; } catch (e) { donor = null; }
+    const herdKnown = need && foodHerdKnown();
+    const step = hungerFirstStep({ need, now, since: _ff.since, runs: _ff.runs, askedAt: _foodAsk ? _foodAsk.at : 0,
+      releasedAt: _ff.releasedAt, donor, herdKnown, blocked: nightLockdownNow(), nightHold: need && lowHpNightHold(), heldMs: _ff.heldMs });
+    if (step === 'none' || step === 'release') {
+      if (_ff.since && (step === 'release' || !need)) {
+        emit({ type: 'food_first_done', outcome: step === 'release' ? 'released' : 'fed', runs: _ff.runs, herd_known: herdKnown,
+          points: foodPoints(buildCtxInv(bot)), hp: bot.health, food: bot.food, took_ms: now - _ff.since });
+        _ff = { since: 0, runs: 0, releasedAt: step === 'release' ? now : 0 };
+        if (!need) _foodAsk = null;
+      }
+      // Nourri : manger tout de suite, puis le planner re-dérive (la descente aura sa propre porte).
+      if (acted && step === 'none' && !need) { await hungerNetTick('food_first'); return { ok: false, reason: 'recovering', wait: true, outcome: 'fed' }; }
+      return null;
+    }
+    acted = true;
+    if (step === 'ask') {
+      _foodAsk = { at: now };
+      emit({ type: 'food_ask', to: donor, hp: bot.health, food: bot.food });
+      try { if (_beatNow) _beatNow(); } catch (e) { swallow('food_first:beat', e); }
+    } else if (step === 'hold') {
+      if (!_ff.heldMs) emit({ type: 'food_first_hold', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) });
+      _nightHold++;
+      try {
+        if (nightUndergroundNow()) {                          // sous terre : murer les ouvertures, une fois par minute
+          if (!(now - (_ff.sealAt || 0) < 60000)) { _ff.sealAt = now; try { stopMotion(); } catch (e) { swallow('food_first:stop', e); } await withTimeout(nightSeal(), 10000, () => {}); }
+        } else await maybeNightShelter(true, { force: true });
+        await sleep(2000);
+      } catch (e) { swallow('food_first:hold', e); await sleep(2000); }
+      finally { _nightHold = Math.max(0, _nightHold - 1); _ff.heldMs = (_ff.heldMs || 0) + (Date.now() - now); }
+    } else if (step === 'wait_gift') {
+      await sleep(1000);
+    } else {
+      if (_foodRunBusy || _huntCookBusy > 0) { await sleep(1000); continue; }
+      _ff.runs += 1;
+      _foodRunBusy = true;                                  // le timer ne lance pas une 2e sortie par-dessus
+      const before = foodPoints(buildCtxInv(bot));
+      const hpBefore = bot.health;
+      try { await boundedTask(() => ensureFood(), FOOD_RUN_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, { name: 'food_first', own: true }); }
+      catch (e) { swallow('food_first:run', e); }
+      finally { _foodRunBusy = false; _lastFoodRunAt = Date.now(); }
+      emit({ type: 'food_first_run', run: _ff.runs, gained: foodPoints(buildCtxInv(bot)) - before, hp_before: hpBefore, hp: bot.health, food: bot.food, took_ms: Date.now() - now });
+      // Rien n'est parti (combat, warp, eau : retour en quelques ms) : ce n'est pas une sortie ratée. On
+      // laisse passer le blocage 5 s, un nombre borné de fois — banc 22/12 : 4 sorties brûlées en 30 s.
+      if (Date.now() - now < FOOD_FIRST_BLOCKED_MS && foodPoints(buildCtxInv(bot)) <= before && (_ff.misses || 0) < (herdKnown ? 12 : 3)) {
+        _ff.runs -= 1;
+        _ff.misses = (_ff.misses || 0) + 1;
+        await sleep(5000);
+      } else await sleep(1000);
+    }
+  }
+}
+
+/** Au passage : une bête à ≤ 24 blocs, réserve basse, de jour, sans hostile → 2 prises au plus, ≤ 20 s. */
+async function grazeStep(g) {
+  try {
+    if (!NO_GIVE || IS_MAPPER || (g && g.skill === 'huntCook') || _huntCookBusy > 0 || _foodRunBusy) return null;
+    const p = bot.entity && bot.entity.position;
+    const prey = nearestPassive(bot, HUNT_SIGHT_RADIUS);
+    if (!p || !prey) return null;
+    if (!grazeNow({ points: foodPoints(buildCtxInv(bot)), y: p.y, isDay: (bot.time && bot.time.timeOfDay != null) ? !cautionNightNow() : null,
+      preyDist: prey.position.distanceTo(p), hostileDist: _nearestThreatDist(), armed: !!bestWeapon(bot), lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now() })) return null;
+    const t0 = Date.now();
+    _grazeAt = t0;
+    _huntCookBusy++;
+    let r = null;
+    try {
+      r = await boundedTask((tok) => huntPassive(bot, { count: 2, maxDistance: 32, ms: 20000 }, tok,
+        { graceMs: 0, onPrey: (o) => emit(Object.assign({ type: 'hunt_prey', by: 'graze' }, o)) }), 32000, { name: 'graze' });
+    } finally { _huntCookBusy--; }
+    _grazeOk = !!(r && r.ok);
+    emit({ type: 'graze_done', goal: g && g.name, kills: (r && r.kills) || 0, causes: (r && r.causes) || undefined, points: foodPoints(buildCtxInv(bot)), took_ms: Date.now() - t0 });
+    return r;
+  } catch (e) { swallow('food:graze', e); return null; }
+}
+
+/** DONNEUR : même protocole que le bois (claim partagé, /tpa, jet, retour au chantier). */
+async function peerFoodGiftStep(gen) {
+  try {
+    if (IS_MAPPER || !presence || !_teamClaims) return null;
+    const now = Date.now();
+    if (now - _foodGiftCheckAt < PEER_GIFT_CHECK_MS) return null;
+    _foodGiftCheckAt = now;
+    if (_migrating || migrationOwnsBot() || !isAllowed('/tpa x', whitelist)) return null;
+    for (const [n, at] of _foodGiven) { if (now - at > FOOD_GIVEN_TTL_MS) _foodGiven.delete(n); }
+    const pick = pickFoodGift({ mates: presence.list(), selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), skip: _foodGiven });
+    if (!pick) return null;
+    const td = _nearestThreatDist();
+    if (!peerDonorSafe({ health: bot.health, food: bot.food, hostilesNear: td != null && td <= 12 ? 1 : 0,
+      isNight: (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : false, worn: _wornArmor().size })) return null;
+    if (!isAllowed('/tpa ' + pick.to, whitelist) || !_teamClaims.tryClaim('food:' + pick.to)) return null;
+    let given = 0;
+    let warped = false;
+    try {
+      try { stopMotion(); } catch (e) { swallow('food_gift:stop', e); }
+      markWorkBeforeTrip('peer_food_gift');
+      bot.chat('/tpa ' + pick.to);
+      const w = await awaitWarp({ maxMs: 20000 });
+      if (lifeStale(gen)) return null;
+      warped = !!w.warped;
+      if (warped) {
+        // L'entité du receveur met un instant à apparaître (cf. handoff.js) : on jette VERS lui, pas à l'aveugle.
+        let ent = null;
+        for (let i = 0; i < 6 && !ent; i++) { ent = bot.players[pick.to] && bot.players[pick.to].entity; if (!ent) await sleep(500); }
+        if (ent) await bot.lookAt(ent.position.offset(0, 1, 0));
+        for (const st of foodTossPlan(bot.inventory.items(), pick.points)) {
+          try { await bot.toss(st.type, null, st.count); given += st.count; } catch (e) { swallow('food_gift:toss', e); }
+        }
+      }
+      _foodGiven.set(pick.to, Date.now());
+      emit({ type: 'food_gift', to: pick.to, warped, items: given, points: pick.points });
+    } finally { try { _teamClaims.release('food:' + pick.to); } catch (e) { swallow('food_gift:release', e); } }
+    if (warped && !(await returnToWork('peer_food_gift')) && !lifeStale(gen)) await safeWarpHome(HOME_SAFE, { ctx: 'peer_food_return' });
+    return { given };
+  } catch (e) { swallow('food_gift', e); return null; }
+}
+
+/** RECEVEUR : le donneur arrive → on s'arrête (verrou de but), on ramasse à ≤ 6 blocs, on mange. ≤ 15 s. */
+async function receiveFoodFrom(donor) {
+  if (_foodRecvBusy) return;
+  _foodRecvBusy = true;
+  const gen = _lifeGen; const t0 = Date.now();
+  const before = foodPoints(buildCtxInv(bot));
+  try {
+    const free = () => !(_creeperHold.until > Date.now() && _creeperHold.owner && _creeperHold.owner !== 'gift_receive');
+    if (free()) { holdGoal(_creeperHold, t0 + 15000, 'gift_receive'); holdSetGoal(bot.pathfinder, _creeperHold, null); }
+    while (Date.now() - t0 < 15000 && !lifeStale(gen)) {
+      await sleep(500);
+      const p = bot.entity && bot.entity.position;
+      const it = p && _groundItems().map((x) => Object.assign(x, { d: Math.hypot(x.x - p.x, x.y - p.y, x.z - p.z) })).filter((x) => x.d <= 6).sort((a, b) => a.d - b.d)[0];
+      if (!it && foodPoints(buildCtxInv(bot)) > before) break;
+      if (it && free()) holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(it.x, it.y, it.z, 0));
+    }
+  } finally {
+    if (_creeperHold.owner === 'gift_receive') { releaseGoalHold(_creeperHold); try { bot.pathfinder.setGoal(null); } catch (e) { swallow('food_gift:goal', e); } }
+    _foodRecvBusy = false;
+  }
+  const points = foodPoints(buildCtxInv(bot));
+  emit({ type: 'food_gift_received', from: donor, gained: points - before, took_ms: Date.now() - t0 });
+  if (points > before) { _foodAsk = null; await hungerNetTick('food_gift'); }
 }
 
 // ─── SANS BOIS ET SANS DONNEUR : ALLER COUPER CHEZ UN COÉQUIPIER EN FORÊT (23/10) ────────────────
@@ -3540,7 +3748,7 @@ async function recoverLowHp(goalName, opts = {}) {
     while (Date.now() - t0 < LOWHP_RECOVERY_BUDGET_MS) {
       if (_tok.cancelled || migrationOwnsBot()) { outcome = 'cancelled'; break; }
       if (!bot.entity || bot.health === 0) { outcome = 'dead'; break; }
-      const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp }));
+      const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp, waitedMs: Date.now() - t0 }));
       if (step === 'ok') { outcome = 'healed'; break; }
       if (step === 'proceed') {
         // Garde de skill (pas critique) sans rien à manger ni sortie possible : la relance immédiate du but
@@ -4065,7 +4273,12 @@ function foodTripState() {
     ordered: isOrderOwner(owner),   // 'food_run' (sortie qui a préempté le planner) n'est pas un ordre
     // Mêmes gardes que le ramassage après combat (lootAfterCombat) : la survie passe devant, et un
     // combat en cours (bot.pvp.target) n'est pas le moment de partir marcher.
-    busy: !!(_imminentBusy || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
+    busyWhy: (() => {
+      const w = { imminent: _imminentBusy && _imminentRescue, panic: panicInFlight, armor: _armorBusy, base: _baseBusy, escaping: _escaping,
+        death_debt: _deathDebtBusy, water: inWater, fight: !!(bot.pvp && bot.pvp.target) };
+      return Object.keys(w).filter((k) => w[k]).join('+') || null;
+    })(),
+    busy: !!((_imminentBusy && _imminentRescue) || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
       || (bot.pvp && bot.pvp.target)),
     tripBusy: _foodTripBusy,
     // SORTIE LONGUE due (24/10, foodTrip.longTripDue) : poche à 0 et une sortie courte ratée il y a < 30 min
@@ -4275,6 +4488,8 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
 // `opts` : { budget?, budgetMs?, waves=1, huntMs=45000, goalPoints? }. `waves` reste réglable pour qui
 // veut EXPLICITEMENT davantage ; aucun appelant actuel (kit, hook de descente, démarrage mappeur,
 // ensureFood) n'a jamais justifié les 3 vagues par un commentaire → tous passent à 1.
+const HUNT_MAX_FAILS = 4;               // une bête ratée coûte ≤ 7 s (skills/hunt.STALL_MS) et non plus 30 à 45 s
+const HUNT_HARD_EXTRA_MS = 30000;      // bête presque rejointe à l'échéance (GRACE_MS 20 s) + ramassage
 async function huntCookGoal(target, opts = {}) {
   // JETON CAPTURÉ à l'entrée (fix 18/08) : `taskToken` est un GLOBAL relu tard. Si une migration prend
   // la main pendant la chasse, le relire donnerait le jeton VIVANT de la migration — et la chasse
@@ -4289,8 +4504,11 @@ async function huntCookGoal(target, opts = {}) {
       // Le plafond est RÉEL : à l'expiration `cancel()` coupe le jeton dérivé que huntPassive relit à
       // chaque proie (withTimeout seul rend la main mais laisse la chasse tourner en fond).
       hunt: ({ count, token, ms, cancel }) => withTimeout(
-        huntPassive(bot, { count, maxDistance: HUNT_SIGHT_RADIUS }, token),
-        ms, () => { try { cancel(); } catch (e) {} try { stopMotion(); } catch (e) {} }),
+        // `ms` : la chasse tient ELLE-MÊME son échéance et rend ses prises ; withTimeout n'est plus qu'un filet
+        // (prises et causes étaient perdues à 45 s pile : `kills:0` avec 4 bœufs en poche, banc 22/12).
+        huntPassive(bot, { count, maxDistance: HUNT_SIGHT_RADIUS, maxFails: HUNT_MAX_FAILS, ms }, token,
+          { onPrey: (o) => emit(Object.assign({ type: 'hunt_prey' }, o)) }),
+        ms + HUNT_HARD_EXTRA_MS, () => { try { cancel(); } catch (e) {} try { stopMotion(); } catch (e) {} }),
       // Piles de viande crue, la plus abondante d'abord : le four se pose (puis se reprend) une fois par
       // TYPE de viande, on cuit donc le plus gros tas en premier.
       rawStacks: () => Object.entries(RAW2COOKED)
@@ -7528,6 +7746,15 @@ async function runSkillWithTelemetry(g) {
   // conflit de pathfinder avec un but en cours.
   await peerWoodGiftStep(_gen);
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  // NOURRITURE (22/12) : dépanner un coéquipier affamé, puis MA propre impasse (blessé, poche vide, plus de
+  // régénération) avant tout but qui emmène miner, puis une bête à deux pas si la réserve est basse.
+  if (typeof peerFoodGiftStep === 'function') await peerFoodGiftStep(_gen);
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  const _food = typeof foodFirstStep === 'function' ? await foodFirstStep(g, _gen) : null;
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  if (_food) return _food;
+  if (typeof grazeStep === 'function') await grazeStep(g);
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _wood = (await woodWaitStep(g)) || (await woodGoalRequestStep(g));
   if (_wood) return _wood;
   // Personne pour livrer et pas de bois ici : /tpa vers le coéquipier le plus proche qui est dans une
@@ -9111,6 +9338,7 @@ function imminentState() {
     health: bot.health,
     inWater: (function () { try { return isInWater(bot); } catch (e) { return false; } })(),
     oxygen: bot.oxygenLevel,
+    foodQuest: _foodTripBusy || _huntCookBusy > 0,
     lavaNear: (function () { try { return lavaNearby(bot, 2); } catch (e) { return false; } })(),
     nearbyHostiles: (function () { try { return nearbyHostiles(bot, 6).length; } catch (e) { return 0; } })(),
     armorPieces: (function () { try { return _wornArmor().size; } catch (e) { return null; } })(),
@@ -10028,6 +10256,7 @@ async function ensureFood() {
       loot: (o) => lootNearby(o),
       // Une seule remontée à la fois : un appel concurrent ne déclenche pas un 2e warp (il continue
       // simplement vers la chasse avec l'altitude du moment).
+      hurt: () => typeof bot.health === 'number' && bot.health <= 10 && !lowHpNightHold(),   // 2 PV de nuit : pas de remontée
       surfaceTrip: async ({ ms, y, food }) => {
         if (_surfaceTripBusy) return;
         _surfaceTripBusy = true;
@@ -10856,6 +11085,12 @@ async function _recoverPickaxeInner() {
   }
   const pp = bot.entity && bot.entity.position;
   const p0 = pp ? { x: Math.floor(pp.x), y: Math.floor(pp.y), z: Math.floor(pp.z) } : null;
+  // PV critiques, nuit (perte2/NethBot2, 51,7 min) : remonter chercher du bois = mort. Le planner se terre
+  // à son prochain but (foodFirstStep) ; après une attente complète, la porte se rouvre.
+  if (typeof lowHpNightHold === 'function' && foodFirstNeed() && lowHpNightHold()) {
+    emit({ type: 'pick_recovery_failed', reason: 'low_hp_night', hp: bot.health, food: bot.food });
+    return { ok: false, reason: 'pick_recovery:low_hp_night' };
+  }
   emit({ type: 'pick_recovery_trip', from: p0 });
   // SANS-GIVE : /spreadplayers (relocateToRegion) est BLOQUÉ → on marque le chantier puis on monte au
   // spawn sûr (surface avec arbres) par /home safe. Retour au chantier par /home work (cf. plus bas).
@@ -13241,6 +13476,11 @@ async function onSpawn() {
           // `woodStock` (23/10) : bûches-équivalent en poche — le demandeur sait qu'un coéquipier peut le
           // dépanner quand aucun bûcheron n'est élu (lumberjack.peerWoodSupplier).
           if (st) st.woodStock = woodEquiv(invB);
+          // NOURRITURE (22/12) : ma réserve (les affamés savent à qui demander) et ma demande tant qu'elle court.
+          if (st) {
+            st.foodStock = foodPoints(invB);
+            if (_foodAsk && Date.now() - _foodAsk.at < ASK_TTL_MS && foodFirstNeed()) { st.foodWant = FOOD_WANT_POINTS; st.foodAt = _foodAsk.at; }
+          }
           // Armure diamant (24/10 soir) : palier porté (diamant/mixte/fer/nu), pièces diamant portées, pièces
           // fer SAINES en poche, et « donneur » (armure diamant complète + ≥ 24 💎 + fer à céder) — lu par
           // pickDivertedMiner pour envoyer en priorité ce mineur armer un cartographe nu.
@@ -14089,12 +14329,15 @@ async function onSpawn() {
           // Verdict DÉGRADÉ si le /home safe vient d'être refusé ou si le home est campé : cf.
           // imminentVerdictNow (niveau module). `early` = bande essaim 6-10 PV (homewarp.swarmEscapeEarly).
           const { verdict, early } = imminentVerdictNow(s);
+          if (!(s.health <= homewarp.IMMINENT_HP)) _dzAlertHp = null;
           if (!verdict) return;
           _imminentBusy = true;
+          _imminentRescue = verdict !== 'bookmark';
           // CAMP DE MORT (piste n°2) : ≥2 alertes espacées dans la même zone 64 → bannie + FUITE
           // active (vécu Bot2 : 25× imminent au même spot, il RESTAIT sous les coups des mobs armés).
           // La bande essaim (early) n'est pas une alerte « à une seconde de mourir » : elle ne compte pas.
-          if (!early) {
+          if (!early && deathzones.freshAlert({ verdict, health: s.health, lastHp: _dzAlertHp })) {
+            _dzAlertHp = s.health;
             const pZ = bot.entity && bot.entity.position;
             if (pZ) {
               const dz = deathzones.note(_dzones, pZ.x, pZ.z, Date.now());
@@ -14929,6 +15172,8 @@ bot.on('messagestr', (msg) => {
     try {
       const claim = _teamClaims ? _teamClaims.peek('marmor:' + bot.username) : null;
       if (isGiftForMe({ claim, me: bot.username, requester: tpWho })) receiveGiftFrom(tpWho).catch(() => {});
+      const claimF = _teamClaims ? _teamClaims.peek('food:' + bot.username) : null;
+      if (isGiftForMe({ claim: claimF, me: bot.username, requester: tpWho })) receiveFoodFrom(tpWho).catch((e) => { swallow('food_gift:receive', e); });
     } catch (e) { /* best-effort */ }
     return;
   }
@@ -15443,9 +15688,11 @@ let _foodRunCooldownMs = FOOD_RUN_COOLDOWN_MS;
 // /home safe et marche vers le gibier : tout ce qui sort un bot nu de son trou. La faim de la nuit se
 // gère avec ce qu'on a en poche (filet « manger » ci-dessus) ou la chair de zombie ramassée après un
 // combat (wireCombatLoot). Le rationnement n'est PAS consommé : à l'aube la quête part au 1er tick.
+let _foodRunSterile = 0;   // sorties sans aucun gain d'affilée (niveau MODULE, piège #56)
 async function foodRunTick() {
   if (_foodRunBusy) return;
-  if (_imminentBusy || panicInFlight || _armorBusy || _baseBusy) return;   // la survie passe devant
+  if ((_imminentBusy && _imminentRescue) || panicInFlight || _armorBusy || _baseBusy) return;   // la survie passe devant
+  if (typeof lowHpNightHold === 'function' && lowHpNightHold()) return;   // PV critiques, nuit : le planner se terre (foodFirstStep)
   // Une chasse déjà en vol (hook de descente du planner, kit…) : pas de 2e sortie par-dessus — elles se
   // voleraient le pathfinder l'une l'autre (23/10).
   if (_huntCookBusy > 0) return;
@@ -15493,11 +15740,13 @@ async function foodRunTick() {
     // rationnement muet est indistinguable d'un mécanisme mort (#55a). `points` (réserve en points
     // de faim après la passe) et `took_ms` MESURENT la vitesse en live.
     const after = foodStock();
-    _foodRunCooldownMs = foodRunCooldownAfter({ before: stock, after });
+    const herdKnown = typeof foodHerdKnown === 'function' && foodHerdKnown();
+    _foodRunSterile = after > stock ? 0 : _foodRunSterile + 1;
+    _foodRunCooldownMs = foodRunCooldownAfter({ before: stock, after, herdKnown, streak: _foodRunSterile });
     emit({
       type: 'food_run_done', before: stock, after, gained: after - stock,
       points: foodPoints(buildCtxInv(bot)), took_ms: Date.now() - runStartedAt,
-      next_min: Math.round(_foodRunCooldownMs / 60000),
+      next_min: Math.round(_foodRunCooldownMs / 60000), next_s: Math.round(_foodRunCooldownMs / 1000), herd_known: herdKnown, sterile: _foodRunSterile,
     });
     // Remonté manger : une fois quelque chose en poche, retour au chantier (/home work, posé par la
     // remontée). Rien trouvé là-haut → on reste en surface : la porte de descente décidera (pas de yo-yo).

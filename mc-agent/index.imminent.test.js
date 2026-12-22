@@ -28,6 +28,7 @@ const T0 = 1_700_000_000_000;
 function glue({ health = 20, hostiles = 0, worn = 0, water = false, refusedAt, veto = false, food = 15, cave = { key: 'c1' } } = {}) {
   const sb = {
     events: [], clock: { t: T0 }, vetoCalls: 0,
+    _foodTripBusy: false, _huntCookBusy: 0,
     bot: { health, food, oxygenLevel: 20 },
     homewarp, caveIronPick,
     isInWater: () => water,
@@ -81,7 +82,7 @@ test('watchdog PV : fer complet ou un seul mob à 9 PV → rien (et le veto n\'e
 
 test('le watchdog d\'index.js passe bien par imminentState + imminentVerdictNow, et la bande essaim ne note pas de camp de mort', () => {
   assert.match(SRC, /const s = imminentState\(\);\s*\n[\s\S]{0,300}const \{ verdict, early \} = imminentVerdictNow\(s\);/);
-  assert.match(SRC, /if \(!early\) \{\s*\n\s*const pZ = bot\.entity && bot\.entity\.position;\s*\n\s*if \(pZ\) \{\s*\n\s*const dz = deathzones\.note\(/);
+  assert.match(SRC, /if \(!early && deathzones\.freshAlert\(\{ verdict, health: s\.health, lastHp: _dzAlertHp \}\)\) \{\s*\n\s*_dzAlertHp = s\.health;\s*\n\s*const pZ = bot\.entity && bot\.entity\.position;\s*\n\s*if \(pZ\) \{\s*\n\s*const dz = deathzones\.note\(/);
 });
 
 test('planner : grotte sautée sous 12 PV (event throttlé 1 / min), visée au-dessus', () => {

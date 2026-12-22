@@ -303,10 +303,10 @@ function foodTickSandbox({ y = 15, food = 6, points = 0, tripAt = null, base = {
     emit(e) { sb.events.push(e); },
     Date: { now: () => clock.t }, Object, Math,
     bot: { food, entity: { position: { x: 0, y, z: 0 } }, inventory: { items: () => [] } },
-    _foodRunBusy: false, _imminentBusy: false, panicInFlight: false, _armorBusy: false, _baseBusy: false,
+    _foodRunBusy: false, _imminentBusy: false, _imminentRescue: false, panicInFlight: false, _armorBusy: false, _baseBusy: false,
     _huntCookBusy: 0, foodRunTakeover: async () => null, foodRunRelease: () => false,
     foodStock: () => 0, foodRunNeeded: C.foodRunNeeded, foodRunCooldownAfter: C.foodRunCooldownAfter,
-    _lastFoodRunAt: clock.t - 60000, _foodRunCooldownMs: 900000,           // sourdine 15 min, posée il y a 1 min
+    _foodRunSterile: 0, _lastFoodRunAt: clock.t - 60000, _foodRunCooldownMs: 900000,           // sourdine 15 min, posée il y a 1 min
     nightLockdownNow: () => false, nightGateNote: () => {},
     withTimeout: (p) => p, FOOD_RUN_TIMEOUT_MS: 70000, FOOD_TRIP_MS: 75000, FOOD_TRIP_LONG_EXTRA_MS: require('./foodTrip').FOOD_TRIP_LONG_EXTRA_MS, COOK_LOT_HARD_MS: 55000, stopMotion() {},
     ensureFood: async () => { log.ensure++; if (tripAt !== null) sb._foodSurfaceTripAt = clock.t + tripAt; },

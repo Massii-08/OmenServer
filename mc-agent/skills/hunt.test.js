@@ -45,7 +45,7 @@ test('huntPassive : bête injoignable (approche ratée) → écartée, on chasse
   });
   assert.deepStrictEqual(tried, ['cow', 'pig']);
   assert.deepStrictEqual(bot.attacked, ['pig']);
-  assert.deepStrictEqual(r, { ok: true, kills: 1, fails: 1 });
+  assert.deepStrictEqual(r, { ok: true, kills: 1, fails: 1, causes: { unreachable: 1 } });
 });
 
 test('huntPassive : une bête à 40 blocs est chassée (portée 96), une à 120 ignorée', async () => {
@@ -68,7 +68,7 @@ test('huntPassive : une bête qui fuit (pas tuée) est écartée, pas toute la s
     sleep: async () => {}, approach: async () => true, killTimeoutMs: 1,
   });
   assert.deepStrictEqual(bot.attacked, [3, 6], 'deux bêtes tentées, puis on s arrête');
-  assert.deepStrictEqual(r, { ok: false, kills: 0, fails: 2 });
+  assert.deepStrictEqual(r, { ok: false, kills: 0, fails: 2, causes: { escaped: 2 } });
 });
 
 test('huntPassive : enchaîne les bêtes proches jusqu à count', async () => {
@@ -116,7 +116,7 @@ test('huntPassive : approche par défaut — NoPath répété sans se rapprocher
   const r = await huntPassive(bot, { count: 1, maxDistance: 96, maxFails: 1 }, null, { sleep: async () => {} });
   assert.strictEqual(gotos, 2);
   assert.deepStrictEqual(bot.attacked, []);
-  assert.deepStrictEqual(r, { ok: false, kills: 0, fails: 1 });
+  assert.deepStrictEqual(r, { ok: false, kills: 0, fails: 1, causes: { no_path: 1 } });
 });
 
 // ─── Comptage honnête (25/10 : kills:4, got:0) ──────────────────────────────────────────────────
@@ -146,7 +146,7 @@ test('huntPassive : proie qui devient invalide SANS mourir (sortie de portée) �
   const bot = trackedBot([{ name: 'cow', position: at(5), isValid: true }], { dies: false });
   let gotos = 0;
   const r = await huntPassive(bot, { count: 1, maxDistance: 96, maxFails: 1 }, null, { sleep: async () => {}, goto: async () => { gotos++; }, pickupMs: 0, approach: async () => true });
-  assert.deepStrictEqual(r, { ok: false, kills: 0, fails: 1, lost: 1 });
+  assert.deepStrictEqual(r, { ok: false, kills: 0, fails: 1, lost: 1, causes: { lost: 1 } });
   assert.strictEqual(gotos, 0, 'pas de ramassage : rien n est tombé');
   assert.strictEqual(bot.listenerCount('entityDead'), 0, 'écouteur retiré');
 });

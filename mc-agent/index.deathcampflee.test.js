@@ -56,6 +56,13 @@ test('fleeDeathCamp : planner coupé → fuite à pied → planner RALLUMÉ (apr
   assert.strictEqual(sb._escaping, false);
 });
 
+test('fleeDeathCamp : en pleine sortie nourriture (food_run, qui tient le planner) → planner rallumé', async () => {
+  const sb = sandbox();
+  sb.taskCtl.begin('food_run');
+  await sb.fleeDeathCamp(FROM);
+  assert.strictEqual(sb.starts, 1);
+});
+
 test('fleeDeathCamp : fuite ÉCHOUÉE (goto qui lève) → planner rallumé quand même', async () => {
   const sb = sandbox({ gotoImpl: async () => { throw new Error('NoPath'); } });
   sb.taskCtl.begin('autonomous');

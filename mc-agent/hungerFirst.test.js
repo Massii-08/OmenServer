@@ -1,0 +1,224 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const H = require('./hungerFirst');
+const C = require('./caution');
+const R = require('./huntReach');
+const { lowHpStep } = require('./lowhp');
+const T0 = 1e12;
+const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+
+test('needsFoodFirst : l’impasse mesurée (4,6 PV, faim 12, poche vide) ; pas un bot sain, nourri ou illisible', () => {
+  assert.strictEqual(H.needsFoodFirst({ health: 4.6, food: 12, points: 0 }), true);
+  assert.strictEqual(H.needsFoodFirst({ health: 20, food: 3, points: 0 }), true, 'famine');
+  assert.strictEqual(H.needsFoodFirst({ health: 4.6, food: 19, points: 0 }), false, 'il régénère');
+  assert.strictEqual(H.needsFoodFirst({ health: 4.6, food: 12, points: 3 }), false, 'il a de quoi manger');
+  assert.strictEqual(H.needsFoodFirst({ health: 18, food: 12, points: 0 }), false);
+  assert.strictEqual(H.needsFoodFirst({ health: 4, food: null, points: 0 }), false);
+});
+
+test('hungerFirstStep : demander, attendre 45 s, chasser, puis TOUJOURS rendre la main', () => {
+  const s = { need: true, now: T0, since: T0 - 1000, runs: 0, askedAt: 0, releasedAt: 0, donor: 'B', herdKnown: true };
+  assert.strictEqual(H.hungerFirstStep(s), 'ask');
+  assert.strictEqual(H.hungerFirstStep({ ...s, askedAt: T0 - 5000 }), 'wait_gift');
+  assert.strictEqual(H.hungerFirstStep({ ...s, askedAt: T0 - 46000 }), 'food_run');
+  assert.strictEqual(H.hungerFirstStep({ ...s, donor: null }), 'food_run');
+  assert.strictEqual(H.hungerFirstStep({ ...s, donor: null, runs: 4 }), 'release');
+  assert.strictEqual(H.hungerFirstStep({ ...s, donor: null, runs: 2, herdKnown: false }), 'release', 'sans troupeau : pas de boucle à vide');
+  assert.strictEqual(H.hungerFirstStep({ ...s, since: T0 - H.EPISODE_MAX_MS }), 'release');
+  assert.strictEqual(H.hungerFirstStep({ ...s, releasedAt: T0 - 60000 }), 'none', 'relâché : il travaille');
+  assert.strictEqual(H.hungerFirstStep({ ...s, donor: null, blocked: true }), 'none', 'nu de nuit');
+  assert.strictEqual(H.hungerFirstStep({ ...s, need: false }), 'none');
+});
+
+test('entraide : le mieux fourni donne, garde 12 points, sert la demande la plus ancienne', () => {
+  const mates = [
+    { name: 'A', at: T0, foodStock: 30 }, { name: 'B', at: T0, foodStock: 60 },
+    { name: 'C', at: T0 - 10 * 60000, foodStock: 99 }, { name: 'moi', at: T0, foodStock: 99 },
+    { name: 'D', at: T0, foodStock: 0, foodWant: 18, foodAt: T0 - 5000 }, { name: 'E', at: T0, foodStock: 0, foodWant: 18, foodAt: T0 - 9000 },
+  ];
+  assert.strictEqual(H.pickFoodDonor({ mates, selfName: 'moi', now: T0 }), 'B');
+  assert.deepStrictEqual(H.pickFoodGift({ mates, selfName: 'moi', now: T0, points: 24 }), { to: 'E', points: 12 });
+  assert.deepStrictEqual(H.pickFoodGift({ mates, selfName: 'moi', now: T0, points: 80, skip: new Set(['E']) }), { to: 'D', points: 18 });
+  assert.strictEqual(H.pickFoodGift({ mates, selfName: 'moi', now: T0, points: 23 }), null);
+  assert.deepStrictEqual(H.foodTossPlan([{ type: 1, name: 'rotten_flesh', count: 9 }, { type: 2, name: 'beef', count: 4 }, { type: 3, name: 'cooked_beef', count: 1 }], 12),
+    [{ type: 3, name: 'cooked_beef', count: 1 }, { type: 2, name: 'beef', count: 1 }]);
+});
+
+test('grazeNow : une bête à deux pas seulement, jamais un détour', () => {
+  const s = { points: 0, y: 68, isDay: true, preyDist: 12, hostileDist: null, armed: true, lastAt: 0, now: T0 };
+  assert.strictEqual(H.grazeNow(s), true);
+  for (const o of [{ points: 12 }, { y: 40 }, { isDay: false }, { isDay: null }, { preyDist: 40 }, { preyDist: null }, { hostileDist: 8 }, { armed: false },
+    { lastAt: T0 - 60000, lastOk: false }]) assert.strictEqual(H.grazeNow({ ...s, ...o }), false, JSON.stringify(o));
+});
+
+test('foodRunCooldownAfter : troupeau connu → 45 s, 90 s, 3 min puis 15 min ; sans troupeau 15 min', () => {
+  const f = (streak, herdKnown = true) => C.foodRunCooldownAfter({ before: 0, after: 0, herdKnown, streak });
+  assert.deepStrictEqual([f(1), f(2), f(3), f(4)], [45000, 90000, 180000, C.FOOD_RUN_STERILE_COOLDOWN_MS]);
+  assert.strictEqual(f(1, false), C.FOOD_RUN_STERILE_COOLDOWN_MS);
+});
+
+test('surfaceTripNeeded : blessé à faim 12 au fond → on remonte ; indemne → non', () => {
+  assert.strictEqual(C.surfaceTripNeeded({ y: 12, food: 12, foodItems: 0, hurt: true }), true);
+  assert.strictEqual(C.surfaceTripNeeded({ y: 12, food: 12, foodItems: 0 }), false);
+});
+
+test('portée : 25 blocs de dénivelé = falaise à 10 blocs, pente à 45', () => {
+  const self = { x: 0, y: 64, z: 0 };
+  const cow = (x, y) => ({ id: 1, name: 'cow', isValid: true, position: { x, y, z: 0 } });
+  assert.strictEqual(R.isReachablePrey(cow(10, 89), self), false);
+  assert.strictEqual(R.isReachablePrey(cow(45, 89), self), true);
+  assert.strictEqual(R.isReachablePrey(cow(90, 120), self), false);
+});
+
+test('lowHpStep : récupération sans régénération possible → on n’attend plus 60 s devant un squelette à 8 blocs', () => {
+  const s = { health: 4.6, food: 12, hasFood: false, threatDist: 9, underground: true };
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 2000 }), 'wait');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000 }), 'food_run');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, foodRunTriedRecently: true }), 'proceed');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, threatDist: 2, sealed: true }), 'wait', 'collé : on reste muré');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, food: 19 }), 'wait', 'il régénère');
+  assert.strictEqual(lowHpStep(s), 'wait', 'garde de craft : inchangée');
+});
+
+test('index.js : câblage (niveau module, planner, présence, tpa, chasse)', () => {
+  for (const v of ['_foodAsk', '_ff', '_foodGiftCheckAt', '_grazeAt', '_foodRunSterile']) assert.match(SRC, new RegExp('^let ' + v + '\\b', 'm'), v);
+  const i = SRC.indexOf('async function runSkillWithTelemetry(g)');
+  const body = SRC.slice(i, SRC.indexOf('\n}\n', i));
+  assert.ok(body.indexOf('peerFoodGiftStep(_gen)') > 0 && body.indexOf('foodFirstStep(g, _gen)') > 0 && body.indexOf('grazeStep(g)') > 0);
+  assert.ok(body.indexOf('foodFirstStep(g, _gen)') < body.indexOf('runGoalSkill(g, _gen)'));
+  assert.match(SRC, /st\.foodStock = foodPoints\(invB\)/);
+  assert.match(SRC, /peek\('food:' \+ bot\.username\)/);
+  assert.match(SRC, /huntPassive\(bot, \{ count, maxDistance: HUNT_SIGHT_RADIUS, maxFails: HUNT_MAX_FAILS, ms \}, token/);
+});
+
+// ── foodFirstStep exécuté (vrai texte d'index.js, bac à sable) ────────────────────────────────────
+const vm = require('node:vm');
+function fnSrc(name) {
+  const i = SRC.search(new RegExp('^(async )?function ' + name + '\\(', 'm'));
+  return SRC.slice(i, SRC.indexOf('\n}\n', i) + 2);
+}
+function ffSandbox(o = {}) {
+  const clock = { t: T0 };
+  const sb = {
+    events: [], clock, runs: 0, eats: 0, points: 0, Date: { now: () => clock.t }, Math, Object, String,
+    NO_GIVE: true, IS_MAPPER: false, taskToken: { cancelled: false }, whitelist: [], isAllowed: () => true,
+    lifeStale: () => false, migrationOwnsBot: () => false, nightLockdownNow: () => false,
+    bot: { username: 'moi', health: 4.6, food: 12, entity: { position: { x: 0, y: 64, z: 0 } } },
+    presence: { list: () => o.mates || [] }, _beatNow: () => {}, foodHerdKnown: () => o.herd !== false,
+    foodPoints: () => sb.points, buildCtxInv: () => ({}), FOOD_FIRST_SKIP: new RegExp(SRC.match(/const FOOD_FIRST_SKIP = \/(.+)\/;/)[1]),
+    HOLD_HP: H.HOLD_HP, nightHold: H.nightHold, isNight: () => !!(o.nightUntil && clock.t < T0 + o.nightUntil), nightUndergroundNow: () => sb.bot.entity.position.y < 45,
+    _nightHold: 0, seals: 0, stopMotion: () => {}, withTimeout: async (p) => p, nightSeal: async () => { sb.seals++; }, maybeNightShelter: async () => { sb.sheltered = true; },
+    needsFoodFirst: H.needsFoodFirst, hungerFirstStep: H.hungerFirstStep, pickFoodDonor: H.pickFoodDonor,
+    _ff: { since: 0, runs: 0, releasedAt: 0 }, _foodAsk: null, _foodRunBusy: false, _huntCookBusy: 0, _lastFoodRunAt: 0,
+    FOOD_FIRST_BLOCKED_MS: 5000, FOOD_RUN_TIMEOUT_MS: 1, FOOD_TRIP_MS: 1, FOOD_TRIP_LONG_EXTRA_MS: 1, COOK_LOT_HARD_MS: 1,
+    boundedTask: async (f) => f(), swallow: (c, e) => { throw e; },
+    sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
+    ensureFood: async () => { sb.runs++; clock.t += o.runMs ? o.runMs(sb) : 50000; if (o.onRun) o.onRun(sb); },
+    hungerNetTick: async () => { sb.eats++; },
+  };
+  sb.emit = (e) => sb.events.push(e);
+  vm.createContext(sb);
+  vm.runInContext(fnSrc('foodFirstNeed') + '\n' + fnSrc('lowHpNightHold') + '\n' + fnSrc('foodFirstStep'), sb);
+  return sb;
+}
+const ff = (sb, skill = 'branchMine') => vm.runInContext(`foodFirstStep({ name: 'iron_deep', skill: '${skill}' }, 0)`, sb);
+
+test('foodFirstStep : 1re chasse ratée, 2e réussie → nourri AVANT de redescendre miner', async () => {
+  const sb = ffSandbox({ onRun: (s) => { if (s.runs === 2) s.points = 6; } });
+  const r = await ff(sb);
+  assert.strictEqual(r.wait, true);
+  assert.deepStrictEqual([sb.runs, sb.eats, sb._foodRunBusy], [2, 1, false]);
+  assert.strictEqual(sb.events.at(-1).outcome, 'fed');
+});
+
+test('foodFirstStep : rien à manger nulle part → relâché, le but part, et on n’y revient pas tout de suite', async () => {
+  const sb = ffSandbox({ herd: false });
+  assert.strictEqual(await ff(sb), null);
+  assert.strictEqual(sb.runs, 2);
+  assert.strictEqual(sb.events.at(-1).outcome, 'released');
+  const n = sb.events.length;
+  assert.strictEqual(await ff(sb), null);
+  assert.deepStrictEqual([sb.runs, sb.events.length], [2, n], 'aucune boucle');
+  sb.clock.t += H.RELEASE_MS;
+  await ff(sb);
+  assert.strictEqual(sb.runs, 4, 'nouvel épisode après 10 min de travail');
+});
+
+test('foodFirstStep : sorties bloquées en quelques ms (combat, warp) → non comptées, on réessaie, borné', async () => {
+  const sb = ffSandbox({ runMs: (s) => (s.runs <= 3 ? 4 : 50000), onRun: (s) => { if (s.runs === 4) s.points = 6; } });
+  assert.strictEqual((await ff(sb)).outcome, 'fed');
+  assert.strictEqual(sb.runs, 4);
+  const never = ffSandbox({ runMs: () => 4 });
+  assert.strictEqual(await ff(never), null);
+  assert.strictEqual(never.runs, 12 + H.MAX_RUNS, 'jamais de boucle sans fin');
+  assert.ok(never.clock.t - T0 < 90000);
+});
+
+test('foodFirstStep : un donneur → on demande, il livre, aucune chasse', async () => {
+  const sb = ffSandbox({ mates: [{ name: 'B', at: T0, foodStock: 40 }], onSleep: (s) => { if (s.clock.t >= T0 + 8000) s.points = 18; } });
+  const r = await ff(sb);
+  assert.strictEqual(r.outcome, 'fed');
+  assert.strictEqual(sb.runs, 0);
+  assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_first', 'food_ask', 'food_first_done']);
+});
+
+test('foodFirstStep : bot sain, ou but de craft → le but part aussitôt, sans rien émettre', async () => {
+  const ok = ffSandbox(); ok.bot.health = 20;
+  assert.strictEqual(await ff(ok), null);
+  const craft = ffSandbox();
+  assert.strictEqual(await ff(craft, 'craft'), null);
+  assert.deepStrictEqual([ok.events.length, craft.events.length], [0, 0]);
+});
+
+// ── perte2/NethBot2 (41-52 min) : 2,16 PV, faim 14, poche vide, y -24, nuit ─────────────────────────
+function perte2(o = {}) {
+  const sb = ffSandbox({ nightUntil: 7 * 60000, ...o });
+  Object.assign(sb.bot, { health: 2.16, food: 14, time: { timeOfDay: 16000 } });
+  sb.bot.entity.position.y = -24;
+  return sb;
+}
+
+test('perte2 : iron_deep à 2,16 PV de nuit → muré jusqu’à l’aube, AUCUNE sortie de nuit, puis la chasse', async () => {
+  let ranAt = null;
+  const sb = perte2({ onRun: (s) => { ranAt = ranAt || s.clock.t; s.points = 6; } });
+  assert.strictEqual((await ff(sb)).outcome, 'fed');
+  assert.ok(ranAt - T0 >= 7 * 60000, 'la première sortie attend l’aube');
+  assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_first', 'food_first_hold', 'food_first_run', 'food_first_done']);
+  assert.ok(sb.seals >= 1 && sb._nightHold === 0);
+});
+
+test('perte2 : help_pick (pioche cassée) attend aussi ; indemne, il part tout de suite', async () => {
+  const sb = perte2({ onRun: (s) => { s.points = 6; } });
+  assert.strictEqual((await ff(sb, 'ensurePick')).outcome, 'fed');
+  const ok = perte2(); ok.bot.health = 9;
+  assert.strictEqual(await ff(ok, 'ensurePick'), null);
+  assert.strictEqual(ok.events.length, 0);
+});
+
+test('perte2 : horloge figée sur la nuit → relâché à 12 min, la porte se rouvre (jamais bloqué à vie)', async () => {
+  const sb = perte2({ nightUntil: 1e12 });
+  assert.strictEqual(await ff(sb), null);
+  assert.strictEqual(sb.runs, 0);
+  assert.ok(sb.clock.t - T0 <= H.NIGHT_WAIT_MAX_MS + 15000);
+  assert.strictEqual(sb.events.at(-1).outcome, 'released');
+  assert.strictEqual(vm.runInContext('lowHpNightHold()', sb), false, 'la recherche de pioche redevient possible');
+});
+
+test('perte2 : la nuit, un donneur livre au fond ; faim à 0 → on sort quand même', async () => {
+  const sb = perte2({ mates: [{ name: 'B', at: T0, foodStock: 40 }], onSleep: (s) => { if (s.clock.t >= T0 + 9000) s.points = 18; } });
+  assert.strictEqual((await ff(sb)).outcome, 'fed');
+  assert.deepStrictEqual([sb.runs, sb.seals], [0, 0]);
+  assert.strictEqual(H.nightHold({ health: 2.16, food: 0, isNight: true }), false);
+  assert.strictEqual(H.nightHold({ health: 2.16, food: 14, isNight: false }), false);
+  assert.strictEqual(H.nightHold({ health: 2.16, food: 18, isNight: true }), false, 'il régénère');
+});
+
+test('perte2 : les autres portes vers la surface lisent la même garde (minuteur, pioche, remontée)', () => {
+  assert.match(fnSrc('foodRunTick'), /lowHpNightHold\(\)\) return;/);
+  const p = fnSrc('_recoverPickaxeInner');
+  assert.ok(p.indexOf("'low_hp_night'") > 0 && p.indexOf("'low_hp_night'") < p.indexOf("'pick_recovery_trip'"));
+  assert.match(SRC, /hurt: \(\) => [^\n]*!lowHpNightHold\(\)/);
+});

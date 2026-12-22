@@ -28,14 +28,14 @@ const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) 
 // ─── Les drapeaux de niveau module que le câblage lit : ils DOIVENT exister en production ────────
 test('index.js : les drapeaux lus par le butin après combat existent AU NIVEAU MODULE (colonne 0)', () => {
   for (const name of ['_combatLootWired', '_combatLootBusy', '_combatTarget',
-    '_migrating', '_imminentBusy', 'panicInFlight', '_armorBusy', '_baseBusy', '_escaping', '_deathDebtBusy',
+    '_migrating', '_imminentBusy', '_imminentRescue', 'panicInFlight', '_armorBusy', '_baseBusy', '_escaping', '_deathDebtBusy',
     '_surfaceTripBusy', '_foodRunBusy']) {
     assert.match(SRC, new RegExp(`^let ${name}\\b`, 'm'), `${name} doit être déclaré en \`let\` à la colonne 0, jamais dans onSpawn`);
   }
 });
 
 // ─── BUTIN APRÈS COMBAT ─────────────────────────────────────────────────────────────────────────
-const FLAGS = ['_migrating', '_imminentBusy', 'panicInFlight', '_armorBusy', '_baseBusy', '_escaping', '_deathDebtBusy'];
+const FLAGS = ['_migrating', '_imminentBusy', '_imminentRescue', 'panicInFlight', '_armorBusy', '_baseBusy', '_escaping', '_deathDebtBusy'];
 
 function combatGlue(over = {}) {
   const w = {
@@ -513,7 +513,7 @@ function huntGlue(over = {}) {
     buildCtxInv: () => ({ ...w.items }),
     bot: w.bot,
     nearestPassive: (b, r) => { if (w.passiveThrows) throw new Error('monde illisible'); w.lastRadius = r; return w.passive; },
-    HUNT_SIGHT_RADIUS: F.HUNT_SIGHT_RADIUS,
+    HUNT_SIGHT_RADIUS: F.HUNT_SIGHT_RADIUS, HUNT_MAX_FAILS: 4, HUNT_HARD_EXTRA_MS: 30000,
     withTimeout: async (p, ms, onTimeout) => { w.timeouts.push([ms, onTimeout]); return p; },
     huntPassive: async (b, o, token) => { w.hunts.push([o, token]); return { ok: true, kills: 1 }; },
     stopMotion: () => { w.stops++; },
@@ -570,9 +570,9 @@ test('huntCookGoal (câblage) : la chasse relaie le jeton dérivé à huntPassiv
   const ctl = F.boundedToken(w.taskToken);
   const r = await w.captured.hunt({ count: 4, token: ctl.token, ms: 45000, cancel: ctl.cancel });
   assert.deepStrictEqual(r, { ok: true, kills: 1 });
-  assert.deepStrictEqual(w.hunts[0][0], { count: 4, maxDistance: 96 });
+  assert.deepStrictEqual(w.hunts[0][0], { count: 4, maxDistance: 96, maxFails: 4, ms: 45000 });   // échéance tenue par la chasse
   assert.strictEqual(w.hunts[0][1], ctl.token);
-  assert.strictEqual(w.timeouts[0][0], 45000);
+  assert.strictEqual(w.timeouts[0][0], 75000, 'filet : échéance + 30 s (bête presque rejointe, ramassage)');
   // à l expiration du délai : le jeton est coupé ET le mouvement stoppé
   assert.strictEqual(ctl.token.cancelled, false);
   w.timeouts[0][1]();

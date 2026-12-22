@@ -644,10 +644,10 @@ test('ABRI : les ré-abris d une nuit sont comptés et tracés (`shelter_reenter
 function foodSandbox(opts = {}) {
   const log = { ensure: 0 };
   const sb = sandbox(Object.assign({
-    _foodRunBusy: false, _imminentBusy: false, panicInFlight: false, _armorBusy: false, _baseBusy: false,
+    _foodRunBusy: false, _imminentBusy: false, _imminentRescue: false, panicInFlight: false, _armorBusy: false, _baseBusy: false,
     _huntCookBusy: 0, foodRunTakeover: async () => null, foodRunRelease: () => false,
     foodStock: () => 0, foodRunNeeded: C.foodRunNeeded, foodRunCooldownAfter: C.foodRunCooldownAfter,
-    _lastFoodRunAt: 0, _foodRunCooldownMs: C.FOOD_RUN_COOLDOWN_MS,
+    _foodRunSterile: 0, _lastFoodRunAt: 0, _foodRunCooldownMs: C.FOOD_RUN_COOLDOWN_MS,
     withTimeout: (p) => p, FOOD_RUN_TIMEOUT_MS: 70000, FOOD_TRIP_MS: 75000, FOOD_TRIP_LONG_EXTRA_MS: require('./foodTrip').FOOD_TRIP_LONG_EXTRA_MS, stopMotion() {},
     ensureFood: async () => { log.ensure++; },
     foodPoints: () => 0, buildCtxInv: () => ({}),

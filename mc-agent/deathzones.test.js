@@ -52,3 +52,11 @@ test('note : une zone déjà bannie re-signalée → newlyBanned false (fuite d�
   r = note(r.zones, 2, 2, 1000000 + 60000);
   assert.strictEqual(r.newlyBanned, false);
 });
+
+test('freshAlert : blessé qui ne régénère pas (PV identiques, rien autour) → pas une nouvelle alerte', () => {
+  const { freshAlert } = require('./deathzones');
+  assert.strictEqual(freshAlert({ verdict: 'bookmark', health: 2.16, lastHp: null }), true, '1re alerte');
+  assert.strictEqual(freshAlert({ verdict: 'bookmark', health: 2.16, lastHp: 2.16 }), false);
+  assert.strictEqual(freshAlert({ verdict: 'bookmark', health: 1.2, lastHp: 2.16 }), true, 'il vient de prendre un coup');
+  assert.strictEqual(freshAlert({ verdict: 'escape', health: 2.16, lastHp: 2.16 }), true, 'essaim, lave, noyade');
+});

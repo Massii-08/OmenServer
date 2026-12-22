@@ -20,6 +20,16 @@ const HUNT_REACH_RADIUS = 96;
 // Une bête 20 blocs au-dessus ou en dessous est sur une falaise ou au fond d'une grotte : la poursuivre
 // coûte la sortie entière pour rien (un `hunt_failed` de 20 s). On la laisse.
 const HUNT_MAX_DY = 20;
+// 22/12 (perte1 : porte de descente « animaux en vue, troupeau à 41 blocs », chasse « aucune proie » dans la
+// même seconde) : un dénivelé de 25 blocs est une falaise à 10 blocs, une simple pente à 45. Trop haut pour la
+// chasse et trop près (< 64) pour l'expédition, ces troupeaux n'étaient visés par personne.
+const HUNT_SLOPE = 0.6;
+const HUNT_SLOPE_MAX_DY = 48;
+
+/** PUR — dénivelé admis pour une bête à `horiz` blocs à plat. */
+function maxDyAt(horiz) {
+  return Math.max(HUNT_MAX_DY, Math.min(HUNT_SLOPE_MAX_DY, (Number(horiz) || 0) * HUNT_SLOPE));
+}
 
 const PASSIVE_NAMES = Object.freeze(['cow', 'pig', 'chicken', 'sheep', 'rabbit', 'mooshroom']);
 const _PASSIVE = new Set(PASSIVE_NAMES);
@@ -43,13 +53,13 @@ const _fin = (v) => typeof v === 'number' && Number.isFinite(v);
 function _cellOf(v) { return Math.floor(v / HERD_CELL) * HERD_CELL; }
 
 /** Cet animal est-il chassable d'ici ? (passif, vivant, à portée, pas sur une falaise). */
-function isReachablePrey(e, self, { radius = HUNT_REACH_RADIUS, maxDy = HUNT_MAX_DY, names = null, avoid = null } = {}) {
+function isReachablePrey(e, self, { radius = HUNT_REACH_RADIUS, maxDy = null, names = null, avoid = null } = {}) {
   if (!e || !e.position || e.isValid === false || !self) return false;
   if (names ? !names.includes(e.name) : !_PASSIVE.has(e.name)) return false;
   if (avoid && e.id != null && avoid.has(e.id)) return false;
   const dx = e.position.x - self.x, dy = e.position.y - self.y, dz = e.position.z - self.z;
   if (!_fin(dx) || !_fin(dy) || !_fin(dz)) return false;
-  if (Math.abs(dy) > maxDy) return false;
+  if (Math.abs(dy) > (maxDy != null ? maxDy : maxDyAt(Math.hypot(dx, dz)))) return false;
   return Math.hypot(dx, dy, dz) <= radius;
 }
 
@@ -172,7 +182,7 @@ function herdToMarkAfterFail(list, from, { avoid = null, now = Date.now() } = {}
 module.exports = {
   HERD_FAIL_MARK_DIST, herdToMarkAfterFail,
   KNOWN_HERD_GATE_DIST, knownHerdNear,
-  HUNT_REACH_RADIUS, HUNT_MAX_DY, PASSIVE_NAMES,
+  HUNT_REACH_RADIUS, HUNT_MAX_DY, HUNT_SLOPE_MAX_DY, maxDyAt, PASSIVE_NAMES,
   HERD_MEMO_KEY, HERD_CELL, HERD_TTL_MS, HERD_CAP, HERD_MAX_DIST, HERD_MIN_DIST, HERD_FORGET_RADIUS,
   isReachablePrey, herdSightings, herdsPrune, herdsLoad, herdsMerge, herdsObserve, herdsForget, herdsChanged, pickHerd,
 };

@@ -277,11 +277,15 @@ function swarmEscapeEarly(s) {
   return (s.nearbyHostiles || 0) >= SWARM_ESCAPE_MIN_HOSTILES;
 }
 
+const FOOD_SWIM_MIN_OXYGEN = 15;   // sur 20
 function classifyImminent(s) {
   const h = s && s.health;
   if (typeof h === 'number' && h > IMMINENT_HP) return swarmEscapeEarly(s) ? 'escape' : null;
   if (typeof h !== 'number' || h > IMMINENT_HP) return null;
-  if (s.inWater) return 'escape';                       // noyade / suffocation dans l'eau
+  // Quête de nourriture qui traverse à la nage, souffle plein, rien d'hostile (banc 22/12) : à 2,6 PV sans
+  // régénération, chaque ruisseau renvoyait au /home safe et annulait la seule sortie qui pouvait sauver le bot.
+  const swimming = s.foodQuest === true && Number.isFinite(s.oxygen) && s.oxygen >= FOOD_SWIM_MIN_OXYGEN && !(s.nearbyHostiles > 0);
+  if (s.inWater && !swimming) return 'escape';          // noyade / suffocation dans l'eau
   if (s.lavaNear) return 'escape';                      // lave à ≤2 blocs
   if ((s.nearbyHostiles || 0) >= 2) return 'escape';    // essaim (≥2 hostiles collés)
   return 'bookmark';                                    // chute / générique → marquer et revenir

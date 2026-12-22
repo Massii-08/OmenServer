@@ -55,4 +55,14 @@ function isBanned(zones, x, z, now, opts = {}) {
     && _dist(zn.x, zn.z, x, z) <= radius);
 }
 
-module.exports = { note, isBanned, RADIUS, TTL_MS };
+/**
+ * Une alerte « PV bas » est-elle NOUVELLE ? Un simple signet (rien autour) à des PV qui n'ont pas baissé
+ * depuis la dernière alerte n'en est pas une : c'est le même blessé qui ne régénère pas. Compté, il
+ * bannissait sa propre zone et sa fuite annulait sa chasse (27 des 51 fuites du 22/12 à PV identiques).
+ */
+function freshAlert({ verdict, health, lastHp } = {}) {
+  if (verdict !== 'bookmark') return true;
+  return !(Number.isFinite(lastHp) && Number.isFinite(health) && health >= lastHp - 0.01);
+}
+
+module.exports = { note, freshAlert, isBanned, RADIUS, TTL_MS };

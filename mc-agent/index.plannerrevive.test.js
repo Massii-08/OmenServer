@@ -22,6 +22,7 @@ const T0 = 1_700_000_000_000;
 test('rushResumesPlanner : planner/migration coupés, ou dette d une charge préemptée', () => {
   assert.strictEqual(PR.rushResumesPlanner({ prevTask: 'autonomous' }), true);
   assert.strictEqual(PR.rushResumesPlanner({ prevTask: 'migration' }), true);
+  assert.strictEqual(PR.rushResumesPlanner({ prevTask: 'food_run' }), true, 'la sortie nourriture tenait la main du planner');
   assert.strictEqual(PR.rushResumesPlanner({ prevTask: 'skeleton_rush', outerOwes: true }), true);
   assert.strictEqual(PR.rushResumesPlanner({ prevTask: 'skeleton_rush', outerOwes: false }), false);
   assert.strictEqual(PR.rushResumesPlanner({ prevTask: null, outerOwes: true }), false);

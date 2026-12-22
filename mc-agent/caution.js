@@ -471,10 +471,15 @@ function spiderHuntStreak(result, streak = 0) {
 // donc en sourdine — sans jamais renoncer : la zone se repeuple, et le premier gain rétablit le
 // régime nerveux.
 const FOOD_RUN_STERILE_COOLDOWN_MS = 900000;   // 15 min
+// …SAUF si un troupeau est connu ou en vue (22/12, perte1/NethBot3 : chasse ratée de 45 s à 4,6 PV, « prochaine
+// sortie dans 15 min », et la sortie d'après a tué 4 bêtes au même endroit). L'échec dit alors quelque chose de
+// l'INSTANT, pas de la zone : on y retourne vite, de moins en moins vite, puis on reprend les 15 min.
+const FOOD_RUN_HERD_RETRY_MS = Object.freeze([45000, 90000, 180000]);
 
 /**
  * PUR — combien attendre avant la PROCHAINE quête, au vu de ce que celle-ci a rapporté ?
- * sig = { before, after } : le stock de comestibles (FOODS ∪ EMERGENCY_FOODS) avant et après.
+ * sig = { before, after, herdKnown?, streak? } : le stock de comestibles (FOODS ∪ EMERGENCY_FOODS) avant et
+ * après, un troupeau connu ou en vue, le nombre de sorties stériles d'affilée (celle-ci comprise).
  * → FOOD_RUN_COOLDOWN_MS (3 min) si la passe a rapporté, FOOD_RUN_STERILE_COOLDOWN_MS (15 min) sinon.
  * Mesure impossible (donnée absente/NaN) → régime NORMAL : on ne met jamais un bot en sourdine sur
  * une donnée qu'on n'a pas su lire.
@@ -485,7 +490,10 @@ function foodRunCooldownAfter(sig = {}) {
   const ok = typeof before === 'number' && Number.isFinite(before)
     && typeof after === 'number' && Number.isFinite(after);
   if (!ok) return FOOD_RUN_COOLDOWN_MS;
-  return after > before ? FOOD_RUN_COOLDOWN_MS : FOOD_RUN_STERILE_COOLDOWN_MS;
+  if (after > before) return FOOD_RUN_COOLDOWN_MS;
+  const n = Math.max(1, Math.floor(Number(sig.streak) || 1));
+  if (sig.herdKnown === true && n <= FOOD_RUN_HERD_RETRY_MS.length) return FOOD_RUN_HERD_RETRY_MS[n - 1];
+  return FOOD_RUN_STERILE_COOLDOWN_MS;
 }
 
 // Le point BORGNE de la v6 : le seul plan de `ensureFood` (la chasse) est gated `y >= 45` — « la
@@ -510,7 +518,8 @@ function surfaceTripNeeded(sig = {}) {
   const y = sig.y;
   if (!(typeof y === 'number' && Number.isFinite(y)) || y >= FOOD_SURFACE_Y) return false;
   if (!(typeof sig.food === 'number' && Number.isFinite(sig.food))) return false;
-  if (sig.food > FOOD_SURFACE_HUNGER) return false;
+  // `hurt` (22/12) : blessé, la régénération est coupée dès 17 — à 4 PV et faim 12 il ne remontera jamais au fond.
+  if (sig.food > (sig.hurt === true ? 17 : FOOD_SURFACE_HUNGER)) return false;
   const stock = Number(sig.foodItems);
   if (Number.isFinite(stock) && stock > 0) return false;
   return true;
@@ -527,6 +536,6 @@ module.exports = {
   stringHuntNeeded, STRING_HUNT_MIN_WORN,
   foodRunNeeded, FOOD_RUN_HUNGER, FOOD_RUN_COOLDOWN_MS,
   spiderHuntWindow, spiderHuntStreak, SPIDER_NO_SPIDER_MAX, SPIDER_BACKOFF_MS, SPIDER_DAWN_END,
-  foodRunCooldownAfter, FOOD_RUN_STERILE_COOLDOWN_MS,
+  foodRunCooldownAfter, FOOD_RUN_STERILE_COOLDOWN_MS, FOOD_RUN_HERD_RETRY_MS,
   surfaceTripNeeded, FOOD_SURFACE_Y, FOOD_SURFACE_HUNGER,
 };

@@ -59,7 +59,7 @@ async function runEnsureFood(d) {
   //    caution.surfaceTripNeeded (plus rien de comestible) ET sous SURFACE_TRIP_POINTS.
   let y = d.y();
   if (points() < F.SURFACE_TRIP_POINTS && budget.left() >= F.MIN_PHASE_MS
-      && surfaceTripNeeded({ y, food: d.hunger(), foodItems: d.foodItems() })) {
+      && surfaceTripNeeded({ y, food: d.hunger(), foodItems: d.foodItems(), hurt: safe(d.hurt, false) })) {
     try {
       await d.surfaceTrip({ ms: budget.take(F.SURFACE_TRIP_MS), y, food: d.hunger() });
       out.steps.push('trip');
@@ -128,7 +128,9 @@ async function runHuntCook(d, target, opts = {}) {
   if (cancelled()) return { ok: false, reason: 'cancelled' };
 
   const stats = { kills: 0, cooked: 0, fished: 0 };
+  const causes = {};                  // bêtes ratées, par cause (skills/hunt.js) — `hunt_failed` seul ne disait rien
   let why = 'no_passive';             // la raison d'échec la plus précise connue, affinée au fil des phases
+  let tripWhy = null;                 // QUI occupait le bot (`trip:'busy'`)
   let tripReason = null;              // l'expédition : pourquoi on est parti / pourquoi pas (tracé dans le bilan)
   let trip = null;                    // l'expédition EN COURS : { cell, t0, pts0, kills0, locked, closed, arrived, legs }
 
@@ -172,6 +174,8 @@ async function runHuntCook(d, target, opts = {}) {
     };
     if (stats.strings != null) ev.strings = stats.strings;
     if (tripReason) ev.trip = tripReason;   // « pourquoi il n'est pas parti » : sans ça `no_prey:no_passive` reste muet
+    if (Object.keys(causes).length) ev.causes = causes;
+    if (tripReason === 'busy' && tripWhy) ev.trip_why = tripWhy;
     emit(ev);
     return res;
   };
@@ -198,6 +202,7 @@ async function runHuntCook(d, target, opts = {}) {
         points: points(), passiveInView: false, leftMs: afterFail ? null : budget.left(),
       }));
       tripReason = verdict.reason;
+      tripWhy = world.busyWhy || null;
       if (!verdict.go) return false;
       // SORTIE LONGUE (24/10) : poche à 0 et une sortie courte ratée récemment (décidé et persisté côté
       // index.js, `world.longDue`) → 4 min, jusqu'à 400 blocs, troupeau vu le plus proche d'abord.
@@ -272,6 +277,8 @@ async function runHuntCook(d, target, opts = {}) {
       ctl.cancel();
       if (cancelled()) return finish({ ok: false, reason: 'cancelled' });
       if (r && r.kills) stats.kills += r.kills;
+      if (r && r.causes) { for (const [k, n] of Object.entries(r.causes)) causes[k] = (causes[k] || 0) + n; }
+      if (r && r.reason === 'timeout') causes.hard_timeout = (causes.hard_timeout || 0) + 1;
       if (!r || !r.ok) {
         why = 'hunt_failed';
         // La cellule de troupeau proche que la chasse n'atteint pas est marquée ratée (20 min) : la marche

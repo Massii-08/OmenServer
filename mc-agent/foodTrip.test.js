@@ -787,7 +787,7 @@ function slice(from, to) {
   return SRC.slice(a, b);
 }
 const TRIP_SRC = slice('// ── EXPÉDITION VERS LE GIBIER', '// PÊCHE — plan B nourriture');
-const FLAG_NAMES = ['_migrating', '_imminentBusy', 'panicInFlight', '_armorBusy', '_baseBusy', '_escaping', '_deathDebtBusy', '_foodTripBusy', '_huntCookBusy'];
+const FLAG_NAMES = ['_migrating', '_imminentBusy', '_imminentRescue', 'panicInFlight', '_armorBusy', '_baseBusy', '_escaping', '_deathDebtBusy', '_foodTripBusy', '_huntCookBusy'];
 
 function tripGlue(over = {}) {
   const w = {
@@ -1026,6 +1026,13 @@ test('foodTripState : migration, survie, armure, base, évasion, dette de mort, 
   flagged(w, '_migrating');
   assert.strictEqual(w.foodTripState().migrating, true);
   flagged(w, '_migrating', false);
+  // Simple « signet » du watchdog PV (blessé, rien autour) : il se réarme toutes les 4 s, il ne doit PAS
+  // interdire la sortie nourriture — sinon le blessé affamé ne guérit jamais (64/68 `busy` du 22/12).
+  flagged(w, '_imminentBusy');
+  assert.strictEqual(w.foodTripState().busy, false, 'signet');
+  assert.strictEqual(w.foodTripState().busyWhy, null);
+  flagged(w, '_imminentRescue');
+  assert.strictEqual(w.foodTripState().busyWhy, 'imminent', 'vrai sauvetage');
   for (const flag of ['_imminentBusy', 'panicInFlight', '_armorBusy', '_baseBusy', '_escaping', '_deathDebtBusy']) {
     flagged(w, flag);
     assert.strictEqual(w.foodTripState().busy, true, flag);

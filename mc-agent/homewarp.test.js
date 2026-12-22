@@ -100,6 +100,16 @@ test('classifyImminent : PV > seuil → null (pas imminent)', () => {
   assert.strictEqual(classifyImminent({}), null);          // pas de health → null
 });
 
+test('classifyImminent : quête de nourriture à la nage, souffle plein, sans hostile → pas de warp', () => {
+  const q = { health: 2.6, inWater: true, foodQuest: true, oxygen: 20 };
+  assert.strictEqual(classifyImminent(q), 'bookmark');
+  assert.strictEqual(classifyImminent({ ...q, oxygen: 9 }), 'escape', 'le souffle baisse : noyade');
+  assert.strictEqual(classifyImminent({ ...q, oxygen: undefined }), 'escape', 'souffle inconnu : prudence');
+  assert.strictEqual(classifyImminent({ ...q, nearbyHostiles: 1 }), 'escape');
+  assert.strictEqual(classifyImminent({ ...q, lavaNear: true }), 'escape');
+  assert.strictEqual(classifyImminent({ ...q, foodQuest: false }), 'escape');
+});
+
 test('classifyImminent : noyade/lave/essaim → escape (goSpawn, les 3 morts bêtes)', () => {
   assert.strictEqual(classifyImminent({ health: 5, inWater: true }), 'escape');
   assert.strictEqual(classifyImminent({ health: 6, lavaNear: true }), 'escape');

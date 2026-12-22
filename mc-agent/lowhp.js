@@ -21,6 +21,8 @@ const LOWHP_SEAL_RADIUS = 8;           // assez près pour se murer plutôt qu'a
 const LOWHP_UNDERGROUND_SEAL_DIST = 3; // sous terre : seulement un hostile COLLÉ (urgence réelle)
 const LOWHP_RECOVERY_BUDGET_MS = 60000;   // une récupération rend la main au planner au bout d'1 min
 const LOWHP_FOOD_RUN_TTL_MS = 5 * 60000;  // une sortie nourriture tentée vaut pour 5 min
+const LOWHP_HOPELESS_WAIT_MS = 10000;  // menace en vue, aucune régénération possible : on cesse d'attendre
+const LOWHP_HOPELESS_MIN_DIST = 5;     // …sauf hostile presque au contact : sortir du trou serait pire
 const LOWHP_MAX_EAT_FAILS = 3;         // eat_failed répété → on cesse d'essayer (pas de spin)
 
 function isCritical(health) {
@@ -58,7 +60,12 @@ function lowHpStep(s = {}) {
   const sealOk = !s.underground || (isCritical(s.health) && threat != null && threat <= LOWHP_UNDERGROUND_SEAL_DIST);
   if (threat != null && threat <= LOWHP_SEAL_RADIUS && !s.sealed && sealOk) return 'seal';
   if (s.hasFood && !regen && (s.eatFails || 0) < LOWHP_MAX_EAT_FAILS) return 'eat';
-  if (threat != null && threat <= LOWHP_THREAT_RADIUS) return 'wait';
+  // RIEN NE REVIENDRA (22/12, perte1/NethBot3 : 60 s d'attente ×9 devant un squelette à 7-9 blocs, faim 12, poche
+  // vide) : sans régénération ni nourriture, attendre ne rend aucun PV. `waitedMs` n'est fourni que par la
+  // récupération (recoverLowHp) : la garde de craft, elle, refuse toujours tant qu'une menace est en vue.
+  const hopeless = !regen && !s.hasFood && Number(s.waitedMs) >= LOWHP_HOPELESS_WAIT_MS
+    && !(threat != null && threat <= LOWHP_HOPELESS_MIN_DIST);
+  if (threat != null && threat <= LOWHP_THREAT_RADIUS && !hopeless) return 'wait';
   if (regen) return 'wait';
   if (!s.foodRunTriedRecently) return 'food_run';
   return 'proceed';

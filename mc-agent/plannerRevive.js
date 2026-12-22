@@ -21,7 +21,7 @@ const PLAYER_ORDER_TASKS = new Set(['come', 'follow', 'goto', 'guard', 'loiter',
  * préemption qui, elle, le DEVAIT (la dette se transmet ; sinon elle meurt avec le jeton annulé).
  */
 function rushResumesPlanner({ prevTask, outerOwes } = {}) {
-  if (prevTask === 'autonomous' || prevTask === 'migration') return true;
+  if (prevTask === 'autonomous' || prevTask === 'migration' || prevTask === 'food_run') return true;   // food_run tient la main DU planner
   return prevTask === 'skeleton_rush' && !!outerOwes;
 }
 
