@@ -649,6 +649,7 @@ const OracleModule = {
         const INVALID_REASON_KEYS = {
             control_positive_drift: 'oracle.mk.invalid_control_positive_drift',
             control_not_flat: 'oracle.mk.invalid_control_not_flat',
+            expired: 'oracle.mk.invalid_expired',
         };
         const invalidKey = !valid ? INVALID_REASON_KEYS[reason] : null;
 

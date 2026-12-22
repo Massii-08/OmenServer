@@ -1,0 +1,83 @@
+{
+  "https://api.live.deutsche-boerse.com/v1/data/interest_rate_widget?isin=DE0001102507": {
+    "coupon": null,
+    "firstAnnualPayDate": "2021-08-15",
+    "interestPaymentCycle": {
+      "originalValue": "1",
+      "translations": {
+        "de": "Jährlich",
+        "en": "yearly"
+      }
+    },
+    "isin": "DE0001102507",
+    "startInterestPayment": "2020-06-19"
+  },
+  "https://api.live.deutsche-boerse.com/v1/bonds/api/v1/data_for_datasheet?isin=DE0001102507": {
+    "accruedInterest": 0.0,
+    "accruedInterestDays": 130,
+    "duration": 3.6465753424657534,
+    "flatNotation": null,
+    "modifiedDuration": 3.276082582915354,
+    "yieldAsk": null,
+    "yieldBid": null,
+    "yieldLastPrice": 2.9839646994827875
+  },
+  "https://api.live.deutsche-boerse.com/v1/data/master_data_bond?isin=DE0001102507": {
+    "circulatingVolume": 33500000000.0,
+    "cupon": null,
+    "extraordinaryCancellation": null,
+    "firstAnnualPayDate": "2021-08-15",
+    "firstTradingDay": "2020-06-17",
+    "flatNotation": null,
+    "interestPaymentPeriod": null,
+    "isin": "DE0001102507",
+    "issueCurrency": "EUR",
+    "issueDate": "2020-06-19",
+    "issueVolume": 33500000000.0,
+    "issuer": "Deutschland, Bundesrepublik",
+    "market": {
+      "originalValue": "REGULATED",
+      "translations": {
+        "de": "Regulierter Markt",
+        "en": "Regulated Market"
+      }
+    },
+    "maturity": "2030-08-15",
+    "minimumInvestmentAmount": 0.01,
+    "noticeType": null,
+    "portfolioCurrency": "EUR",
+    "quotationType": {
+      "originalValue": "2",
+      "translations": {
+        "de": "Prozentnotiert",
+        "en": "Percent"
+      }
+    },
+    "subSegment": null,
+    "subordinated": null,
+    "type": {
+      "originalValue": "21",
+      "translations": {
+        "de": "Bundesanleihen",
+        "en": "Federal bonds"
+      }
+    }
+  },
+  "https://api.live.deutsche-boerse.com/v1/data/frankfurt_trading_parameter?isin=DE0001102507": {
+    "ccpEligibleCode": true,
+    "instrumentAuctionType": {
+      "originalValue": "SpecialAuction",
+      "translations": {}
+    },
+    "isin": "DE0001102507",
+    "minimumTradableUnit": 0,
+    "specialist": "ICF BANK AG WERTPAPIERHANDELSBANK",
+    "tradingModel": {
+      "originalValue": "ContinuousAuctionSpecialist",
+      "translations": {
+        "de": "Fortlaufende Auktion",
+        "en": "Continuous auction"
+      }
+    }
+  }
+}

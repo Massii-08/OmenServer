@@ -8,6 +8,7 @@ import io
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -29,21 +30,23 @@ def make_client(tmp_path, monkeypatch, role="admin"):
     """Client isolé : runs dir en tmp, lancement de subprocess neutralisé."""
     monkeypatch.setattr(mr, "MARKET_RUNS_DIR", tmp_path / "runs")
     monkeypatch.setattr(ms, "DEFAULT_PATH", str(tmp_path / "schedule.json"))
-    mr._market_jobs.clear()
 
     launched = {}
 
-    def fake_launch(run_dir, job, opts=None):
+    def fake_launch(run_dir, opts=None):
         launched["run_dir"] = run_dir
         launched["opts"] = opts
-        job["status"] = "running"
-        job["process"] = None
         # contrat du vrai lancement : un pidfile vivant -> le statut reconstruit
         # depuis le disque voit "running".
-        mr._pid_path(run_dir).write_text(str(os.getpid()), encoding="utf-8")
+        (Path(run_dir) / "pid").write_text(str(os.getpid()), encoding="utf-8")
         return None
 
     monkeypatch.setattr(mr, "_launch_subprocess", fake_launch)
+    # Run « vivant » = pidfile à notre pid. ``stop`` est neutralisé : le vrai
+    # signalerait le process de test (vrais process : test_detached_restart.py).
+    monkeypatch.setattr(mr.detached_run, "live_pid", lambda d: (
+        os.getpid() if mr.detached_run.read_pid(d) == os.getpid() else None))
+    monkeypatch.setattr(mr.detached_run, "stop", lambda d: True)
 
     app = FastAPI()
     app.include_router(mr.router)
@@ -179,7 +182,6 @@ def test_active_survives_a_restart_of_the_backend(tmp_path, monkeypatch):
     # registre mémoire perdu (restart uvicorn) -> le disque reste la vérité
     c, _ = make_client(tmp_path, monkeypatch)
     job_id = _start(c)
-    mr._market_jobs.clear()
     a = c.get("/api/bots/market/active").json()
     assert a["found"] is True and a["job_id"] == job_id and a["status"] == "running"
 
@@ -408,11 +410,10 @@ def test_launch_detaches_the_subprocess(tmp_path, monkeypatch):
         captured["kwargs"] = kwargs
         return FakeProc()
 
-    monkeypatch.setattr(mr.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mr.detached_run.subprocess, "Popen", fake_popen)
     rd = tmp_path / "runs" / ("a" * 32)
     rd.mkdir(parents=True)
-    job = {"job_id": "a" * 32, "status": "starting", "logs": [], "process": None}
-    mr._launch_subprocess(str(rd), job)
+    mr._launch_subprocess(str(rd))
     assert captured["kwargs"]["start_new_session"] is True
     assert captured["kwargs"]["cwd"] == str(mr.MARKET_PULSE_DIR)
     assert (rd / "pid").read_text(encoding="utf-8") == "4242"

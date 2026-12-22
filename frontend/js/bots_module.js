@@ -623,96 +623,6 @@ const BotsModule = {
 
  },
 
- // ================================================================
- //  Rating fetcher key management (admin only)
- // ================================================================
-
- async _loadRatingKeyStatus() {
-   const statusEl = document.getElementById('yield-rating-key-status');
-   const actionsEl = document.getElementById('yield-rating-key-actions');
-   if (!statusEl || !actionsEl) return;
-   try {
-     const resp = await Auth.apiCall('/api/bots/yield/settings/rating-key');
-     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-     const data = await resp.json();
-     if (data.has_key) {
-       const srcLabel = data.source === 'env_var'
-         ? (Lang.t('yield.config_source_env') || 'variable d\'environnement (système)')
-         : (Lang.t('yield.config_source_file') || 'fichier sécurisé');
-       statusEl.innerHTML = `<span style="color:var(--accent);">✓</span> <strong style="color:var(--text);">${data.preview}</strong> <span style="color:var(--text-dim);">· ${srcLabel}</span>`;
-       actionsEl.innerHTML = data.source === 'file'
-         ? `<button class="btn btn-secondary btn-sm" onclick="BotsModule._showRatingKeyEdit()">${Lang.t('yield.config_change') || 'Changer la clé'}</button>
-            <button class="btn btn-danger btn-sm" onclick="BotsModule._deleteRatingKey()">${Lang.t('yield.config_delete') || 'Supprimer'}</button>`
-         : `<div style="font-size:11px;color:var(--text-dim);">${Lang.t('yield.config_env_locked') || 'Clé fournie par l\'environnement système — utiliser SSH pour la modifier.'}</div>`;
-     } else {
-       statusEl.innerHTML = `<span style="color:var(--warning);">∅</span> <span style="color:var(--text-muted);">${Lang.t('yield.config_no_key') || 'Aucune clé configurée — le rating fetcher est désactivé.'}</span>`;
-       actionsEl.innerHTML = `<button class="btn btn-primary btn-sm" onclick="BotsModule._showRatingKeyEdit()">${Lang.t('yield.config_set') || 'Configurer la clé'}</button>`;
-     }
-   } catch (e) {
-     statusEl.innerHTML = `<span style="color:var(--danger);">✗</span> <span style="color:var(--text-muted);">${Lang.t('yield.config_load_error') || 'Erreur de chargement'} (${esc(e.message)})</span>`;
-     actionsEl.innerHTML = '';
-   }
- },
-
- _showRatingKeyEdit() {
-   const form = document.getElementById('yield-rating-key-form');
-   const actions = document.getElementById('yield-rating-key-actions');
-   if (form) form.style.display = 'block';
-   if (actions) actions.style.display = 'none';
-   const input = document.getElementById('yield-rating-key-input');
-   if (input) { input.value = ''; input.focus(); }
- },
-
- _cancelRatingKeyEdit() {
-   const form = document.getElementById('yield-rating-key-form');
-   const actions = document.getElementById('yield-rating-key-actions');
-   if (form) form.style.display = 'none';
-   if (actions) actions.style.display = 'flex';
- },
-
- async _saveRatingKey() {
-   const input = document.getElementById('yield-rating-key-input');
-   const key = (input?.value || '').trim();
-   if (!key) {
-     Toast?.warning(Lang.t('yield.config_key_empty') || 'La clé est vide');
-     return;
-   }
-   try {
-     const resp = await Auth.apiCall('/api/bots/yield/settings/rating-key', {
-       method: 'POST',
-       headers: { 'Content-Type': 'application/json' },
-       body: JSON.stringify({ key }),
-     });
-     const data = await resp.json();
-     if (!resp.ok) {
-       Toast?.error(data.detail || `HTTP ${resp.status}`);
-       return;
-     }
-     Toast?.success(data.message || (Lang.t('yield.config_saved') || 'Clé enregistrée'));
-     this._cancelRatingKeyEdit();
-     this._loadRatingKeyStatus();
-   } catch (e) {
-     Toast?.error((Lang.t('yield.config_save_error') || 'Erreur sauvegarde') + ': ' + e.message);
-   }
- },
-
- async _deleteRatingKey() {
-   const ok = confirm(Lang.t('yield.config_delete_confirm') || 'Supprimer la clé Brave Search ? Le rating fetcher sera désactivé.');
-   if (!ok) return;
-   try {
-     const resp = await Auth.apiCall('/api/bots/yield/settings/rating-key', { method: 'DELETE' });
-     const data = await resp.json();
-     if (!resp.ok) {
-       Toast?.error(data.detail || `HTTP ${resp.status}`);
-       return;
-     }
-     Toast?.success(data.message || (Lang.t('yield.config_deleted') || 'Clé supprimée'));
-     this._loadRatingKeyStatus();
-   } catch (e) {
-     Toast?.error((Lang.t('yield.config_delete_error') || 'Erreur suppression') + ': ' + e.message);
-   }
- },
-
  _renderYieldFileInfo() {
  const f = this._yieldState.file;
  if (!f) return '';
@@ -1081,7 +991,6 @@ const BotsModule = {
  targetCount: 50,            // Range 1-50 — best-N classés 50 % rating / 50 % yield (2026-10-17)
  currencies: { EUR: true, USD: true, GBP: true },
  priceThreshold: 101,
- ratingKey: null,            // Task 16 — set by _scannerLoadKeyStatus()
  },
 
  async openBondScanner() {
@@ -3341,95 +3250,13 @@ const BotsModule = {
  </button><div id="scanner-error-msg" style="display:none;margin-top:12px;color:var(--danger);font-size:13px;text-align:center;"></div></div>
  `;
 
- // Task 16 (2026-05-28) — Show admin Brave key section if user is admin,
- // then load its status. Same pattern que le Yield Bot : utilise Auth.getUser()
- // (PAS App.user — qui n'existe pas dans ce contexte, bug trouvé en test 28/05 18:53).
+ // Bloc admin : Auth.getUser(), PAS App.user (qui n'existe pas ici).
  const adminUser = (typeof Auth !== 'undefined' && Auth.getUser) ? Auth.getUser() : null;
  const isAdmin = adminUser && adminUser.is_admin;
  if (isAdmin) {
    const adminBlock = document.getElementById('scanner-reset-seen');
    if (adminBlock) adminBlock.style.display = 'block';
  }
- },
-
- // ================================================================
- //  Task 16 — Brave Search API key management (admin only)
- //  Shares data/secrets/brave.key with the Yield Bot.
- // ================================================================
-
- async _scannerLoadKeyStatus() {
-   const statusEl = document.getElementById('scanner-rating-key-status');
-   const actionsEl = document.getElementById('scanner-rating-key-actions');
-   if (!statusEl || !actionsEl) return;
-   try {
-     const resp = await Auth.apiCall('/api/bots/scanner/settings/rating-key');
-     if (!resp.ok) throw new Error('HTTP ' + resp.status);
-     const data = await resp.json();
-     if (data.has_key) {
-       const srcLabel = data.source === 'env_var' ? 'env var' : 'file';
-       statusEl.innerHTML = '<span style="color:var(--accent);">✓</span> <strong style="color:var(--text);">' + data.preview + '</strong> <span style="color:var(--text-dim);">· ' + srcLabel + ' · shared w/ Yield Bot</span>';
-       actionsEl.innerHTML = data.source === 'file'
-         ? '<button class="btn btn-secondary btn-sm" onclick="BotsModule._scannerShowKeyEdit()">' + Lang.t('scanner.config_key_set_btn') + '</button>'
-           + '<button class="btn btn-danger btn-sm" onclick="BotsModule._scannerDeleteKey()">' + Lang.t('scanner.config_key_delete_btn') + '</button>'
-         : '<span style="font-size:11px;color:var(--text-dim);">env var (SSH only)</span>';
-     } else {
-       statusEl.innerHTML = '<span style="color:var(--warning);">∅</span> <span style="color:var(--text-muted);">' + Lang.t('scanner.config_key_status_unset') + '</span>';
-       actionsEl.innerHTML = '<button class="btn btn-primary btn-sm" onclick="BotsModule._scannerShowKeyEdit()">' + Lang.t('scanner.config_key_set_btn') + '</button>';
-     }
-   } catch (e) {
-     statusEl.innerHTML = '<span style="color:var(--danger);">✗</span> <span style="color:var(--text-muted);">load error: ' + e.message + '</span>';
-     actionsEl.innerHTML = '';
-   }
- },
-
- _scannerShowKeyEdit() {
-   const form = document.getElementById('scanner-rating-key-form');
-   const actions = document.getElementById('scanner-rating-key-actions');
-   if (form) form.style.display = 'block';
-   if (actions) actions.style.display = 'none';
-   const input = document.getElementById('scanner-rating-key-input');
-   if (input) { input.value = ''; input.focus(); }
- },
-
- _scannerCancelKeyEdit() {
-   const form = document.getElementById('scanner-rating-key-form');
-   const actions = document.getElementById('scanner-rating-key-actions');
-   if (form) form.style.display = 'none';
-   if (actions) actions.style.display = 'flex';
- },
-
- async _scannerSaveKey() {
-   const input = document.getElementById('scanner-rating-key-input');
-   const key = (input && input.value || '').trim();
-   if (!key) { (typeof Toast !== 'undefined' && Toast.warning) ? Toast.warning('Clé vide') : alert('Clé vide'); return; }
-   try {
-     const resp = await Auth.apiCall('/api/bots/scanner/settings/rating-key', {
-       method: 'POST',
-       headers: { 'Content-Type': 'application/json' },
-       body: JSON.stringify({ key }),
-     });
-     const data = await resp.json();
-     if (!resp.ok) { (typeof Toast !== 'undefined' && Toast.error) ? Toast.error(data.detail || 'HTTP ' + resp.status) : alert(data.detail); return; }
-     (typeof Toast !== 'undefined' && Toast.success) ? Toast.success(data.message || 'Clé enregistrée') : null;
-     this._scannerCancelKeyEdit();
-     this._scannerLoadKeyStatus();
-   } catch (e) {
-     (typeof Toast !== 'undefined' && Toast.error) ? Toast.error('save error: ' + e.message) : alert('save error: ' + e.message);
-   }
- },
-
- async _scannerDeleteKey() {
-   const ok = confirm('Supprimer la clé Brave ? Le rating fetcher des 2 bots sera désactivé.');
-   if (!ok) return;
-   try {
-     const resp = await Auth.apiCall('/api/bots/scanner/settings/rating-key', { method: 'DELETE' });
-     const data = await resp.json();
-     if (!resp.ok) { (typeof Toast !== 'undefined' && Toast.error) ? Toast.error(data.detail || 'HTTP ' + resp.status) : alert(data.detail); return; }
-     (typeof Toast !== 'undefined' && Toast.success) ? Toast.success(data.message || 'Clé supprimée') : null;
-     this._scannerLoadKeyStatus();
-   } catch (e) {
-     (typeof Toast !== 'undefined' && Toast.error) ? Toast.error('delete error: ' + e.message) : alert('delete error: ' + e.message);
-   }
  },
 
  async _scannerResetSeen() {

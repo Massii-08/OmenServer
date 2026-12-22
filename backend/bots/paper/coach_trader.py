@@ -141,6 +141,16 @@ NET_RR_PROVEN = 1.0
 NET_RR_UNPROVEN = 2.0
 RADAR_RECORD_WINDOW = 30
 RADAR_RECORD_MIN_DECIDED = 15
+# Audit du 22/12 — « deux fois plus de justes que de fausses » se produit par
+# hasard sur 15 verdicts, et 25 baisses justes dans un marché qui baisse ne
+# disent rien du radar. Pour DESSERRER le seuil à :data:`NET_RR_PROVEN`, il
+# faut EN PLUS du rapport 2 pour 1 que la borne basse de l'intervalle de
+# Wilson (95 %) dépasse une pièce lancée en l'air, deux fois : pour la part de
+# verdicts justes, et pour la part d'idées qui ont fait mieux que leur indice.
+# Sans comparaison au marché en nombre suffisant, le seuil ne se desserre pas.
+# Le DURCISSEMENT (:data:`NET_RR_UNPROVEN`) garde le taux brut : plus prudent.
+RADAR_PROVEN_MIN_LOW = 0.5
+WILSON_Z = 1.96
 # --- LOT 19 — la porte CORRIGE un stop trop serré au lieu de le refuser ----- #
 # Mesuré : 20 refus d'entrée sur 41 étaient des ``stop_in_noise`` — un stop
 # technique à 4-6 % quand le plancher vaut ~10 % — et rejouées, ces idées
@@ -679,10 +689,12 @@ UNKNOWN_SOURCE = "unknown"
 
 # LOT 15 — les cases du croisement thèse x trade (cf. :func:`economics_view`).
 # ``hit``/``miss``/``unclear`` sont les verdicts du radar À L'ÉCHÉANCE ;
+# ``unmeasurable`` = échue, mais les cours manquaient ;
 # ``pending`` = hypothèse connue, verdict pas encore rendu ; ``unknown`` =
 # hypothèse introuvable dans l'état du radar (ou verdicts non fournis) —
 # jamais un verdict deviné.
-THESIS_VERDICTS = ("hit", "miss", "unclear", "pending", "unknown")
+THESIS_VERDICTS = ("hit", "miss", "unclear", "unmeasurable", "pending",
+                   "unknown")
 
 
 def economics_view(portfolio: Any,
@@ -823,8 +835,8 @@ def _thesis_measure(trades: List[Dict[str, Any]], verdicts: Any):
             verdict = "unknown"
         else:
             outcome = _text(known.get(hyp)).lower()
-            verdict = outcome if outcome in ("hit", "miss", "unclear") \
-                else "pending"
+            verdict = outcome if outcome in ("hit", "miss", "unclear",
+                                             "unmeasurable") else "pending"
         cell = by_verdict.setdefault(verdict, {"n_trades": 0, "n_wins": 0,
                                                "n_losses": 0,
                                                "net_pnl_chf": 0.0})
@@ -1635,11 +1647,39 @@ def _radar_direction(value: Any) -> str:
     return "down" if _text(value).lower() in _RADAR_DOWN_WORDS else "up"
 
 
+def _radar_source(hyp: Any) -> str:
+    """Qui a eu l'idée : ``coach`` (une idée demandée via ``/ideas``) ou
+    ``radar`` (une hypothèse générée par le radar, sans champ ``source``).
+    Toute autre valeur garde son nom : elle ne se mélange à aucune des deux."""
+    return (_text(hyp.get("source")).lower() if isinstance(hyp, dict) else "") \
+        or radar.RADAR_BUCKET
+
+
+def wilson_low(successes: Any, total: Any, z: float = WILSON_Z) -> float:
+    """Borne BASSE de l'intervalle de Wilson d'une proportion (PUR) : le taux
+    qu'on peut défendre, pas celui qu'on a observé. 0 sans observation."""
+    n = float(_val(total) or 0.0)
+    if n <= 0:
+        return 0.0
+    p = min(1.0, max(0.0, float(_val(successes) or 0.0) / n))
+    centre = p + z * z / (2 * n)
+    spread = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return max(0.0, (centre - spread) / (1 + z * z / n))
+
+
 def radar_record(hypotheses: Any, direction: Any,
-                 window: int = RADAR_RECORD_WINDOW) -> Dict[str, int]:
-    """Le bilan du radar dans un SENS (``up``/``down``) sur ses ``window``
-    hypothèses NOTÉES les plus récentes (PUR) :
-    ``{"hits", "misses", "n"}``.
+                 window: int = RADAR_RECORD_WINDOW,
+                 source: Optional[str] = radar.RADAR_BUCKET) -> Dict[str, Any]:
+    """Le bilan d'UNE source d'idées (:func:`_radar_source` ; ``None`` =
+    toutes mélangées) dans un SENS
+    (``up``/``down``) sur ses ``window`` hypothèses NOTÉES les plus récentes
+    (PUR) : ``{"hits", "misses", "n", "beats", "bench_n", "excess_pct"}``.
+
+    ``bench_n`` : combien portent un écart à leur indice (posé par
+    ``radar._attach_benchmarks``) ; ``beats`` : combien ont fait MIEUX que lui
+    dans le sens du pari ; ``excess_pct`` : l'écart médian, signé dans le sens
+    du pari. Les indécises y comptent : ne regarder que les idées tranchées
+    trierait déjà sur le résultat.
 
     Notée = ``outcome`` dans ``hit``/``miss``/``unclear`` (une hypothèse ouverte
     ou évincée sans verdict n'a PAS de note). Une ``unclear`` occupe une place
@@ -1647,7 +1687,8 @@ def radar_record(hypotheses: Any, direction: Any,
     historique récent, pas ses seuls coups — mais ne compte ni en juste ni en
     fausse. ``n`` = le nombre d'hypothèses de la fenêtre. Tri par
     ``created_at`` (chaînes ISO, comparées telles quelles : aucun mélange de
-    datetimes naïfs et aware).
+    datetimes naïfs et aware). Une « non mesurable » n'occupe pas de place :
+    elle ne dit rien du radar, seulement des données.
     """
     want = "down" if _text(direction).lower() == "down" else "up"
     try:
@@ -1656,20 +1697,60 @@ def radar_record(hypotheses: Any, direction: Any,
         size = RADAR_RECORD_WINDOW
     scored = [h for h in _dicts(hypotheses)
               if _text(h.get("outcome")).lower() in _RADAR_SCORED
-              and _radar_direction(h.get("direction")) == want]
+              and _radar_direction(h.get("direction")) == want
+              and (source is None or _radar_source(h) == source)]
     scored.sort(key=lambda h: _text(h.get("created_at")), reverse=True)
     scored = scored[:size]
     outcomes = [_text(h.get("outcome")).lower() for h in scored]
+    sign = -1.0 if want == "down" else 1.0
+    excess = sorted(sign * value for value in
+                    (_val(h.get("excess_pct")) for h in scored)
+                    if value is not None)
+    middle = len(excess) // 2
+    median = (None if not excess
+              else excess[middle] if len(excess) % 2
+              else (excess[middle - 1] + excess[middle]) / 2.0)
     return {"hits": outcomes.count("hit"), "misses": outcomes.count("miss"),
-            "n": len(scored)}
+            "n": len(scored),
+            "beats": sum(1 for value in excess if value > 0),
+            "bench_n": len(excess),
+            "excess_pct": None if median is None else round(median, 2)}
+
+
+def _hardens(record: Any) -> bool:
+    """Ce bilan suffit-il à exiger :data:`NET_RR_UNPROVEN` (PUR) ?"""
+    if not isinstance(record, dict):
+        return False
+    hits = _val(record.get("hits")) or 0.0
+    misses = _val(record.get("misses")) or 0.0
+    return hits + misses >= RADAR_RECORD_MIN_DECIDED and misses > hits
+
+
+def _source_record(hypotheses: Any, direction: Any, source: str) -> Dict[str, Any]:
+    """Le bilan d'une source (:func:`radar_record`), plus ``mixed`` — celui de
+    toutes les sources du même sens — UNIQUEMENT quand la source est trop mince
+    pour décider et que le mélange durcit le seuil (PUR)."""
+    rec = radar_record(hypotheses, direction, source=source)
+    if rec["hits"] + rec["misses"] < RADAR_RECORD_MIN_DECIDED:
+        mixed = radar_record(hypotheses, direction, source=None)
+        if _hardens(mixed):
+            rec["mixed"] = {key: mixed[key] for key in ("hits", "misses", "n")}
+    return rec
 
 
 def required_net_rr(record: Any) -> float:
     """Le rapport net minimal exigé d'une ENTRÉE, selon le bilan du radar
     (PUR — LOT 19). :data:`MIN_NET_RR` sans bilan, interrupteur éteint ou moins
-    de :data:`RADAR_RECORD_MIN_DECIDED` tranchées ; :data:`NET_RR_PROVEN` si
-    les justes valent au moins deux fois les fausses ; :data:`NET_RR_UNPROVEN`
-    si les fausses dépassent les justes ; :data:`MIN_NET_RR` entre les deux."""
+    de :data:`RADAR_RECORD_MIN_DECIDED` tranchées ; :data:`NET_RR_UNPROVEN`
+    si les fausses dépassent les justes ; :data:`NET_RR_PROVEN` si les justes
+    valent au moins deux fois les fausses ET que ce palmarès tient
+    statistiquement, face au hasard comme face au marché
+    (cf. :data:`RADAR_PROVEN_MIN_LOW`) ; :data:`MIN_NET_RR` sinon. Ne rend
+    jamais un seuil plus souple que la règle d'avant l'audit du 22/12.
+
+    Source trop mince (moins de :data:`RADAR_RECORD_MIN_DECIDED` tranchées) :
+    le bilan toutes sources mélangées (``mixed``, :func:`_source_record`) peut
+    encore DURCIR le seuil, jamais l'assouplir."""
     if not RR_BY_RADAR_RECORD or not isinstance(record, dict):
         return MIN_NET_RR
     hits = _val(record.get("hits"))
@@ -1677,18 +1758,23 @@ def required_net_rr(record: Any) -> float:
     if hits is None or misses is None:
         return MIN_NET_RR
     if hits + misses < RADAR_RECORD_MIN_DECIDED:
-        return MIN_NET_RR
-    if hits >= 2.0 * misses:
-        return NET_RR_PROVEN
+        return (NET_RR_UNPROVEN if _hardens(record.get("mixed"))
+                else MIN_NET_RR)
     if misses > hits:
         return NET_RR_UNPROVEN
+    bench_n = _val(record.get("bench_n")) or 0.0
+    if (hits >= 2.0 * misses
+            and wilson_low(hits, hits + misses) >= RADAR_PROVEN_MIN_LOW
+            and bench_n >= RADAR_RECORD_MIN_DECIDED
+            and wilson_low(record.get("beats"), bench_n) >= RADAR_PROVEN_MIN_LOW):
+        return NET_RR_PROVEN
     return MIN_NET_RR
 
 
 def radar_record_for(hypothesis: Any, hypotheses: Any,
-                     action: Any) -> Optional[Dict[str, int]]:
+                     action: Any) -> Optional[Dict[str, Any]]:
     """Le bilan à passer à la porte pour un ordre qui naît de ``hypothesis``
-    (PUR — LOT 19) : celui de SON sens, et seulement si l'ordre va dans ce
+    (PUR — LOT 19) : celui de SON sens et de SA source, et seulement si l'ordre va dans ce
     sens (``buy`` <-> ``up``, ``short`` <-> ``down``). Pas d'hypothèse, ou
     ordre à contre-sens de l'idée -> ``None`` : on n'invoque pas le palmarès
     d'un sens pour juger un pari sur l'autre."""
@@ -1697,19 +1783,27 @@ def radar_record_for(hypothesis: Any, hypotheses: Any,
     want = _RECORD_DIRECTION_OF_ACTION.get(_text(action).lower())
     if want is None or _radar_direction(hypothesis.get("direction")) != want:
         return None
-    return radar_record(hypotheses, want)
+    return _source_record(hypotheses, want, _radar_source(hypothesis))
 
 
 def edge_view(hypotheses: Any) -> Dict[str, Dict[str, Any]]:
-    """Le bloc ``edge`` du livre du coach (PUR — LOT 19) :
-    ``{"up": {"required", "hits", "misses"}, "down": {...}}`` — le seuil que la
+    """Le bloc ``edge`` du livre du coach (PUR — LOT 19) : le seuil que la
     porte exigera d'un ordre né d'une idée du radar, et le bilan qui le
-    justifie."""
-    out: Dict[str, Dict[str, Any]] = {}
-    for direction in ("up", "down"):
-        rec = radar_record(hypotheses, direction)
-        out[direction] = {"required": required_net_rr(rec),
-                          "hits": rec["hits"], "misses": rec["misses"]}
+    justifie. ``up``/``down`` : les hypothèses du RADAR ; ``ideas`` : les
+    mêmes deux sens pour les idées ``source: "coach"``, jugées à part."""
+    def _side(direction: str, source: str) -> Dict[str, Any]:
+        rec = _source_record(hypotheses, direction, source)
+        side = {"required": required_net_rr(rec),
+                "hits": rec["hits"], "misses": rec["misses"],
+                "beats": rec["beats"], "bench_n": rec["bench_n"],
+                "excess_pct": rec["excess_pct"]}
+        if "mixed" in rec:
+            side["mixed"] = rec["mixed"]
+        return side
+
+    out: Dict[str, Dict[str, Any]] = {
+        d: _side(d, radar.RADAR_BUCKET) for d in ("up", "down")}
+    out["ideas"] = {d: _side(d, radar.COACH_SOURCE) for d in ("up", "down")}
     return out
 
 
@@ -2947,12 +3041,16 @@ def reject_detail(code: Any, decision: Any, portfolio: Any, quote: Any,
                 sens = ("à la baisse"
                         if _text(decision.get("action")).lower() == "short"
                         else "à la hausse")
+                # Le bilan qui a VRAIMENT décidé : le mélange quand la source
+                # est trop mince.
+                mixed = radar_record.get("mixed")
+                shown = mixed if isinstance(mixed, dict) else radar_record
                 why = (" — le radar compte %d justes pour %d fausses %s sur "
-                       "ses %d dernières hypothèses notées"
-                       % (int(_val(radar_record.get("hits")) or 0),
-                          int(_val(radar_record.get("misses")) or 0), sens,
-                          int(_val(radar_record.get("n"))
-                              or RADAR_RECORD_WINDOW)))
+                       "ses %d dernières hypothèses notées%s"
+                       % (int(_val(shown.get("hits")) or 0),
+                          int(_val(shown.get("misses")) or 0), sens,
+                          int(_val(shown.get("n")) or RADAR_RECORD_WINDOW),
+                          " (toutes sources)" if shown is mixed else ""))
             return ("espérance nette de %s pour %s minimum%s — gain visé %s %%, "
                     "risque %s %%, et l'aller-retour (%s %%) se paie DEUX "
                     "fois : il ampute le gain ET s'ajoute à la perte"

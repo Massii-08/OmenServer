@@ -37,6 +37,10 @@ from bot.rate_limiter import check_rate_limit, record_scan, get_usage_info
 
 logger = logging.getLogger(__name__)
 
+# Sotto i 18 mesi, qualche mese d'errore sulla scadenza sposta il rendimento di
+# punti interi : senza data esatta, un bond così non viene classificato.
+SHORT_MATURITY_DAYS = 548
+
 
 class BondScanner:
     """
@@ -109,6 +113,12 @@ class BondScanner:
         # Brave free tier = 1 req/sec → on espace les appels pour éviter les
         # 429 transitoires (qui seraient pris à tort pour un quota épuisé).
         self._brave_min_interval = 1.1
+        # Data esatta dei FINALISTI (audit 22/12/2026) : una visita di pagina
+        # ciascuno, più quelli che subentrano. Tetto duro in visite e in tempo.
+        self.detail_budget = (min(120, max(20, 2 * target_count))
+                              if target_count > 0 else 120)
+        self.detail_seconds = 10 * 60
+        self._user_stopped = False
 
     def _scan_timed_out(self) -> bool:
         """True se abbiamo superato self.scan_timeout_seconds dall'avvio."""
@@ -119,6 +129,7 @@ class BondScanner:
     def stop(self):
         """Arresta la scansione in corso."""
         self._stopped = True
+        self._user_stopped = True
         logger.info("⏹ Arresto scansione richiesto...")
 
     async def scan(self, output_path: str = None) -> dict:
@@ -402,42 +413,23 @@ class BondScanner:
                     self.stats['total_errors'] += 1
                     self.stats['by_currency'][currency] = {'error': str(e)}
 
+            # 4. Date esatte dei finalisti + classifica (browser ancora aperto)
+            all_filtered_bonds = await self._refine_finalists(
+                scraper, all_filtered_bonds, rejected_isins)
+
             # Capture la réserve Brave restante AVANT fermeture du scraper
             # (pour le garde-fou de pré-lancement côté backend).
             self.stats['brave_remaining'] = scraper.brave_remaining
 
-        # 4. Task 15 — classifica equilibrata + top-N per valuta
-        # Dal 2026-10-17 (richiesta Massii) : score = 50% rating / 50% yield,
-        # calcolato PER VALUTA — il rango del yield è nel pool della stessa
-        # valuta, il rating è misurato tra il rating minimo dello scan e AAA.
-        # Il prezzo non entra nella classifica : resta solo un filtro (prezzo
-        # max). Poi si prende i top-K per valuta secondo la quota equilibrata
-        # di compute_quotas(target_count, n_valute).
         if all_filtered_bonds and self.target_count > 0:
-            logger.info(f"\n{'='*60}")
-            logger.info(
-                f"⚖️  Classement 50 % rating / 50 % yield + "
-                f"top-{self.target_count} par devise..."
-            )
-            logger.info(f"{'='*60}")
-            top_by_currency = top_n_per_currency(
-                bonds=all_filtered_bonds,
-                target_count=self.target_count,
-                currencies=list(self.criteria.currencies),
-                rating_floor=self.criteria.min_rating,
-            )
-            # Flatten preservando l'ordine delle valute (= ordine di iterazione
-            # in self.criteria.currencies), e dentro ogni valuta l'ordine
-            # composite-score desc viene già garantito da top_n_per_currency.
-            ordered_bonds: List[ScannedBond] = []
             for currency in self.criteria.currencies:
-                bonds_for_curr = top_by_currency.get(currency.upper(), [])
-                ordered_bonds.extend(bonds_for_curr)
                 logger.info(
-                    f"  {currency}: {len(bonds_for_curr)} bond selezionati "
-                    f"(pool iniziale {sum(1 for b in all_filtered_bonds if (b.currency or '').upper() == currency.upper())})"
+                    f"  {currency}: "
+                    f"{sum(1 for b in all_filtered_bonds if (b.currency or '').upper() == currency.upper())}"
+                    f" bond selezionati"
                 )
-            all_filtered_bonds = ordered_bonds
+        self.stats['approx_delivered'] = sum(
+            1 for b in all_filtered_bonds if b.maturity_approx)
 
         # 5. Genera il report Excel
         if all_filtered_bonds:
@@ -510,6 +502,103 @@ class BondScanner:
         self._print_summary(all_filtered_bonds)
 
         return self.stats
+
+    def _rank(self, pool: List[ScannedBond]) -> List[ScannedBond]:
+        """Classifica equilibrata + top-N per valuta (Task 15).
+
+        Dal 2026-10-17 (richiesta Massii) : score = 50% rating / 50% yield,
+        calcolato PER VALUTA — il rango del yield è nel pool della stessa
+        valuta, il rating è misurato tra il rating minimo dello scan e AAA. Il
+        prezzo non entra nella classifica : resta solo un filtro. target_count
+        = 0 : nessun cap, il pool resta com'è.
+        """
+        if not pool or self.target_count <= 0:
+            return list(pool)
+        top = top_n_per_currency(
+            bonds=pool,
+            target_count=self.target_count,
+            currencies=list(self.criteria.currencies),
+            rating_floor=self.criteria.min_rating,
+        )
+        # Ordine delle valute = quello dei criteri ; dentro, score decrescente.
+        return [bond for currency in self.criteria.currencies
+                for bond in top.get(currency.upper(), [])]
+
+    @staticmethod
+    def _too_short_to_guess(bond: ScannedBond) -> bool:
+        """Scadenza approssimativa che POTREBBE cadere entro 18 mesi."""
+        earliest = bond.earliest_maturity()
+        return (bond.maturity_approx and earliest is not None
+                and (earliest - date.today()).days < SHORT_MATURITY_DAYS)
+
+    async def _refine_finalists(
+        self, scraper, pool: List[ScannedBond], rejected_isins: set
+    ) -> List[ScannedBond]:
+        """Classifica il pool leggendo la scadenza ESATTA dei soli finalisti.
+
+        Il listing dà l'anno, non il giorno. Per ogni finalista approssimativo :
+        visita della pagina di dettaglio (stessa pausa `delay` di sempre), nuovo
+        yield, nuovo controllo dei criteri ; poi si riclassifica, perché chi
+        entra al suo posto va verificato a sua volta. Un bond visitato senza
+        esito resta « approssimativo » e, se può scadere entro 18 mesi, esce
+        dalla classifica (non va nel seen_store : ritenterà al prossimo scan).
+        """
+        pool = list(pool)
+        checked: set = set()
+        excluded = 0
+        started = time.monotonic()
+        ranked = self._rank(pool)
+
+        def _exhausted() -> bool:
+            return (self._user_stopped or len(checked) >= self.detail_budget
+                    or time.monotonic() - started >= self.detail_seconds)
+
+        while not _exhausted():
+            pending = [b for b in ranked
+                       if b.maturity_approx and b.isin not in checked]
+            if not pending:
+                break
+            logger.info(f"\n📅 Data di scadenza esatta : {len(pending)} finalisti da verificare")
+            for bond in pending:
+                if _exhausted():
+                    break
+                checked.add(bond.isin)
+                try:
+                    await scraper.enrich_bond(bond)
+                except Exception as e:  # pagina muta : resta approssimativo
+                    logger.warning(f"    ⚠️ {bond.isin}: dettaglio illeggibile ({e})")
+                await asyncio.sleep(self.delay)
+
+                if bond.maturity_approx:
+                    if self._too_short_to_guess(bond):
+                        pool.remove(bond)
+                        excluded += 1
+                        logger.info(f"    ⊘ {bond.isin}: scadenza {bond.maturity_date.year} senza "
+                                    f"data esatta, sotto 18 mesi — non classificato")
+                    continue
+                bond.calculated_yield = None
+                self._calculate_yield(bond)
+                matches, reason = self.criteria.matches(bond)
+                if not matches or bond.calculated_yield is None:
+                    pool.remove(bond)
+                    rejected_isins.add(bond.isin)
+                    self.stats['total_discarded'] += 1
+                    logger.info(f"    ❌ {bond.isin}: scartato con la data esatta "
+                                f"({reason or 'yield non calcolabile'})")
+            ranked = self._rank(pool)
+
+        if any(self._too_short_to_guess(b) for b in ranked):
+            # Tetto raggiunto : i corti mai verificati non si classificano.
+            kept = [b for b in pool if not self._too_short_to_guess(b)]
+            excluded += len(pool) - len(kept)
+            ranked = self._rank(kept)
+
+        self.stats['detail_visits'] = len(checked)
+        self.stats['approx_excluded'] = excluded
+        if checked:
+            logger.info(f"  📅 {len(checked)} pagine visitate, {excluded} bond corti esclusi "
+                        f"per mancanza di data esatta")
+        return ranked
 
     def _calculate_yield(self, bond: ScannedBond):
         """Calcola il yield di un'obbligazione usando la formula del Yield Bot."""

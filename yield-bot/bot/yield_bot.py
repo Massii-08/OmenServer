@@ -87,7 +87,6 @@ class YieldBot:
                 # de fallback S&P/Moody's converti pour ne pas polluer l'Excel.
                 # Si pas de Fitch trouvé → market_data.rating reste None →
                 # processor.update_rating ne touche pas la cellule.
-                # La clé Brave Search est auto-récupérée via env BRAVE_SEARCH_API_KEY.
                 self._rating_fetcher = RatingFetcher(
                     use_camoufox=use_cam,
                     fitch_only=True,
@@ -304,11 +303,11 @@ class YieldBot:
                 self.processor.update_price(sheet, row, market_data.current_price) if market_data.current_price else None
 
                 # Politique rating fetcher (révisée 2026-05-28 PM) :
-                # - On ne tente le fetcher Brave QUE si la cellule Excel est
+                # - On ne tente le fetcher Fitch QUE si la cellule Excel est
                 #   VRAIMENT vide. Si elle contient déjà '?' (= déjà cherché
                 #   aux runs précédents, rien trouvé) ou '-' (= placeholder
                 #   manuel "pas de rating disponible"), on skip pour économiser
-                #   les calls Brave (1000/mois free) et le temps.
+                #   les appels à Fitch et le temps.
                 # - Si le fetcher ne trouve rien → on écrit '?' dans la cellule
                 #   comme marker durable. Aux prochains runs, ce '?' fera skip
                 #   automatiquement → pas de retry inutile mois après mois.

@@ -4,6 +4,7 @@ Generatore di report Excel per il Bond Scanner.
 Crea un file Excel nel formato identico a "Lista acquisti-2026.xlsx":
 - 3 fogli: Euro, USD, GBP
 - Colonne: PAPY, Nome, Emissione, ISIN, Price, Yield, Rating, Volume, Min. piece
+  + Scadenza (colonna J, dal 22/12/2026) : data esatta, o "≈ 2030 (appross.)"
 - Colorazione rosso/nero secondo il prezzo
 - Ordinamento per yield decrescente
 
@@ -230,7 +231,7 @@ class ReportGenerator:
 
         # Largeur des colonnes
         col_widths = {'A': 6, 'B': 42, 'C': 12, 'D': 16, 'E': 14, 'F': 10,
-                      'G': 22, 'H': 14, 'I': 10}
+                      'G': 22, 'H': 14, 'I': 10, 'J': 18}
         for col, width in col_widths.items():
             ws.column_dimensions[col].width = width
 
@@ -252,6 +253,7 @@ class ReportGenerator:
             ('G3', 'Rating (fonte)'),
             ('H3', 'Volume'),
             ('I3', 'Min. pie'),
+            ('J3', 'Scadenza'),
         ]
 
         for cell_ref, value in headers:
@@ -300,7 +302,10 @@ class ReportGenerator:
 
         if bond.calculated_yield is not None:
             ws[f'F{row}'] = round(bond.calculated_yield, 4)
-            ws[f'F{row}'].number_format = '0.00%'
+            # Scadenza stimata → rendimento stimato : resta un numero, ma si
+            # legge "≈ 4.12%".
+            ws[f'F{row}'].number_format = (
+                '"≈ "0.00%' if bond.maturity_approx else '0.00%')
         ws[f'F{row}'].font = font
         ws[f'F{row}'].alignment = CENTER_ALIGN
         ws[f'F{row}'].border = THIN_BORDER
@@ -329,4 +334,12 @@ class ReportGenerator:
         ws[f'I{row}'].font = font
         ws[f'I{row}'].alignment = CENTER_ALIGN
         ws[f'I{row}'].border = THIN_BORDER
+
+        if bond.maturity_date is not None:
+            ws[f'J{row}'] = (f"≈ {bond.maturity_date.year} (appross.)"
+                             if bond.maturity_approx
+                             else bond.maturity_date.strftime('%d.%m.%Y'))
+        ws[f'J{row}'].font = font
+        ws[f'J{row}'].alignment = CENTER_ALIGN
+        ws[f'J{row}'].border = THIN_BORDER
 

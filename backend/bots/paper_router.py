@@ -2462,7 +2462,7 @@ def _coach_inherited_contract(symbol: str, action: str,
 def _coach_radar_record(hypothesis_id: Optional[str],
                         action: str) -> Optional[Dict[str, int]]:
     """Le bilan du radar que la porte appliquera à une ENTRÉE (LOT 19) : celui
-    du SENS de l'hypothèse dont naît l'ordre, et seulement si l'ordre va dans
+    de la SOURCE et du SENS de l'hypothèse dont naît l'ordre, et seulement si l'ordre va dans
     ce sens (``buy`` <-> ``up``, ``short`` <-> ``down``). Ordre qui ne naît pas
     d'une idée du radar, ou à contre-sens d'elle -> ``None`` (seuil par
     défaut). Réutilise la provenance déjà résolue pour le contrat de thèse

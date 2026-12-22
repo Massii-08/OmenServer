@@ -443,6 +443,7 @@ const PaperModule = {
         hit:     ['--accent',     'paper.radar_outcome_hit'],
         miss:    ['--danger',     'paper.radar_outcome_miss'],
         unclear: ['--text-muted', 'paper.radar_outcome_unclear'],
+        unmeasurable: ['--text-dim', 'paper.radar_outcome_unmeasurable'],
     },
 
     // Longueur d'étiquette PAR TYPE de nœud (voir _gLabelMax). Une thèse du
@@ -474,7 +475,7 @@ const PaperModule = {
     // Verdict d'une hypothèse -> variante de badge. Même whitelist fermée que
     // _GHYP_OUT (qui, lui, donne le libellé) : un code inconnu ne fabrique ni
     // classe ni clé i18n par concaténation.
-    _GROVE_OUT_BADGE: { hit: 'online', miss: 'danger', unclear: 'muted' },
+    _GROVE_OUT_BADGE: { hit: 'online', miss: 'danger', unclear: 'muted', unmeasurable: 'muted' },
 
     // Longueur d'un titre DANS LA LISTE. Le titre entier reste dans l'attribut
     // « title » : on tronque à l'écran, jamais dans la donnée.
@@ -5015,6 +5016,7 @@ const PaperModule = {
                 part('paper.radar_hits', s.hits, 'var(--accent)') +
                 part('paper.radar_misses', s.misses, 'var(--danger)') +
                 part('paper.radar_unclear', s.unclear, 'var(--text-muted)') +
+                part('paper.radar_unmeasurable', s.unmeasurable, 'var(--text-dim)') +
             '</div>';
         }).join('');
         if (!rows) return '';
@@ -5031,12 +5033,15 @@ const PaperModule = {
               '<div class="value" style="color:' + color + ';">' +
                 esc(this._num(this._n(v), 0)) + '</div>' +
             '</div>';
-        return '<div class="bento-overview" style="grid-template-columns:repeat(3,1fr);' +
+        return '<div class="bento-overview" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));' +
                     'grid-template-rows:auto;margin-bottom:14px;">' +
               cell('paper.radar_hits', st.hits, 'var(--accent)') +
               cell('paper.radar_misses', st.misses, 'var(--danger)') +
               cell('paper.radar_unclear', st.unclear, 'var(--text-muted)') +
+              // Les données manquaient : ni un échec, ni un match nul.
+              cell('paper.radar_unmeasurable', this._n(st.unmeasurable) || 0, 'var(--text-dim)') +
             '</div>' +
+            this._radarGenerationNote() +
             // Phrase permanente : le radar PARIE, il ne sait pas.
             '<div class="card" style="margin-bottom:14px;border-color:var(--warning);' +
                  'background:var(--bg-elev-2);font-size:14px;line-height:1.5;' +
@@ -5046,6 +5051,20 @@ const PaperModule = {
               '<button class="btn btn-primary" data-paper-act="radar-run" data-paper-busy="radar">' +
                 esc(Lang.t('paper.radar_run')) + '</button>' +
             '</div>';
+    },
+
+    // Le dernier appel au modèle a échoué : sans cette ligne, « aucune idée
+    // nouvelle » se lirait comme de la prudence. Muet quand tout va bien.
+    _radarGenerationNote() {
+        const g = this._radar && this._radar.last_generation;
+        if (!g || typeof g !== 'object') return '';
+        const key = { unreadable: 'paper.radar_gen_unreadable',
+                      llm_error: 'paper.radar_gen_llm_error' }[String(g.status || '')];
+        if (!key) return '';
+        return '<div class="card" style="margin-bottom:14px;border-color:var(--danger);' +
+                    'font-size:14px;line-height:1.5;">' + esc(Lang.t(key)) +
+               (g.at ? ' <span style="' + this._mono + 'color:var(--text-dim);font-size:12px;">' +
+                    esc(this._date(g.at)) + '</span>' : '') + '</div>';
     },
 
     _radarHypotheses() {
@@ -5075,6 +5094,7 @@ const PaperModule = {
         if (c === 'hit') return '<span class="badge online">' + esc(Lang.t('paper.radar_outcome_hit')) + '</span>';
         if (c === 'miss') return '<span class="badge danger">' + esc(Lang.t('paper.radar_outcome_miss')) + '</span>';
         if (c === 'unclear') return '<span class="badge">' + esc(Lang.t('paper.radar_outcome_unclear')) + '</span>';
+        if (c === 'unmeasurable') return '<span class="badge">' + esc(Lang.t('paper.radar_outcome_unmeasurable')) + '</span>';
         return '';
     },
 
@@ -5158,9 +5178,13 @@ const PaperModule = {
             try { d = await r.json(); } catch (e) { d = null; }
             const gen = this._n(d && d.generated);
             const sc = this._n(d && d.scored);
-            this._toast('success', Lang.t('paper.radar_ran') + ' : ' +
-                this._num(gen === null ? 0 : gen, 0) + ' ' + Lang.t('paper.radar_generated') + ', ' +
-                this._num(sc === null ? 0 : sc, 0) + ' ' + Lang.t('paper.radar_scored'));
+            if (this._n(d && d.unreadable)) {
+                this._toast('error', Lang.t('paper.radar_gen_unreadable'));
+            } else {
+                this._toast('success', Lang.t('paper.radar_ran') + ' : ' +
+                    this._num(gen === null ? 0 : gen, 0) + ' ' + Lang.t('paper.radar_generated') + ', ' +
+                    this._num(sc === null ? 0 : sc, 0) + ' ' + Lang.t('paper.radar_scored'));
+            }
             this._radar = await this._get('/api/paper/radar') || this._radar;
             if (this._tab === 'radar') this._renderBody();
         } finally {

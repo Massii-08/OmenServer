@@ -147,8 +147,38 @@ MAX_HORIZON_COACH_D = 120
 # Seuil de verdict. En dessous de 3 % sur l'horizon, on ne peut pas distinguer
 # la thèse du bruit : c'est « indécis », pas une réussite.
 MOVE_THRESHOLD_PCT = 3.0
+# La plage de bougies demandée dépend de l'ÂGE de l'idée au moment du jugement
+# (:func:`score_range_for`). ``SCORE_RANGE`` n'est plus que la plus COURTE.
+#
+# ⚠️ Audit du 22/12 : la plage était « 3mo » pour tout le monde alors que
+# l'horizon d'une idée du coach va jusqu'à 120 jours. Passé ~97 jours, le prix
+# d'entrée n'était plus dans la série : verdict « indécis » garanti, quel que
+# soit le marché. (plage Yahoo, jours qu'on lui fait confiance pour couvrir)
 SCORE_RANGE = "3mo"
+_SCORE_RANGES = ((SCORE_RANGE, 88), ("6mo", 178), ("1y", 360), ("2y", 725))
+_SCORE_RANGE_MAX = "5y"
 SCORE_INTERVAL = "1d"
+
+# Une mesure qui échoue (Yahoo muet, titre radié) est retentée au plus ce
+# nombre de passages, puis abandonnée pour de bon : ni verdict perdu sur une
+# panne d'un soir, ni titre mort interrogé trois fois par jour à vie.
+MEASURE_MAX_TRIES = 3
+
+# --- l'indice de référence (audit du 22/12) -------------------------------- #
+# Une baisse « juste » dans un marché qui baisse ne prouve rien. Chaque verdict
+# porte donc l'écart entre le mouvement du titre et celui de l'indice de SA
+# place, sur la même fenêtre. Place inconnue, crypto, devise, contrat à terme,
+# indice : pas de référence -> pas d'écart, jamais une comparaison bancale.
+BENCHMARK_US = "^GSPC"
+_BENCHMARK_BY_SUFFIX = {
+    "SW": "^SSMI", "DE": "^GDAXI", "PA": "^FCHI", "MI": "FTSEMIB.MI",
+    "L": "^FTSE", "AS": "^AEX", "MC": "^IBEX", "BR": "^BFX",
+    "T": "^N225", "HK": "^HSI", "TO": "^GSPTSE",
+    # Petites places européennes : l'indice large du continent.
+    "ST": "^STOXX", "CO": "^STOXX", "OL": "^STOXX", "HE": "^STOXX",
+    "VI": "^STOXX", "LS": "^STOXX", "IR": "^STOXX",
+}
+_CRYPTO_PAIR_RE = re.compile(r"-(USD|USDT|USDC|EUR|CHF|GBP|BTC)$")
 
 # La confiance est PLAFONNÉE : le radar spécule, il ne sait pas.
 VALID_CONFIDENCE = ("basse", "moyenne")
@@ -335,8 +365,9 @@ def _join(values: Any, sep: str = ", ") -> str:
 
 
 def _stats_line(stats: Optional[Dict[str, Any]]) -> str:
-    """« X réussies / Y ratées / Z indécises » — la même formule partout, pour
-    que le bilan lu dans une alerte soit littéralement celui du prompt."""
+    """« X réussies / Y ratées / Z indécises / N non mesurables » — la même
+    formule partout, pour que le bilan lu dans une alerte soit littéralement
+    celui du prompt."""
     stats = stats or {}
 
     def _n(key: str) -> int:
@@ -345,8 +376,8 @@ def _stats_line(stats: Optional[Dict[str, Any]]) -> str:
         except (TypeError, ValueError):
             return 0
 
-    return "%d réussies / %d ratées / %d indécises" % (
-        _n("hits"), _n("misses"), _n("unclear"))
+    return "%d réussies / %d ratées / %d indécises / %d non mesurables" % (
+        _n("hits"), _n("misses"), _n("unclear"), _n("unmeasurable"))
 
 
 def _clamp_horizon(value: Any, max_days: int = MAX_HORIZON_D) -> int:
@@ -432,9 +463,14 @@ def state_path() -> Path:
     return Path(_store().DATA_DIR) / STATE_NAME
 
 
+# ``unmeasurable`` (audit du 22/12) : les données manquaient. À ne pas
+# confondre avec ``unclear`` : mesuré, et rien d'assez net dans un sens.
+_STAT_KEYS = ("hits", "misses", "unclear", "unmeasurable")
+
+
 def blank_state() -> Dict[str, Any]:
     """État vierge (PUR) — la forme canonique, en un seul endroit."""
-    return {"hypotheses": [], "stats": {"hits": 0, "misses": 0, "unclear": 0}}
+    return {"hypotheses": [], "stats": {key: 0 for key in _STAT_KEYS}}
 
 
 def load_state() -> Dict[str, Any]:
@@ -456,11 +492,13 @@ def load_state() -> Dict[str, Any]:
         state["hypotheses"] = [h for h in hypotheses if isinstance(h, dict)]
     stats = raw.get("stats")
     if isinstance(stats, dict):
-        for key in ("hits", "misses", "unclear"):
+        for key in _STAT_KEYS:
             try:
                 state["stats"][key] = int(stats.get(key) or 0)
             except (TypeError, ValueError):
                 state["stats"][key] = 0
+    if isinstance(raw.get("last_generation"), dict):
+        state["last_generation"] = raw["last_generation"]
     return state
 
 
@@ -753,7 +791,19 @@ def mark_unquoted(hyp: Any,
 # --------------------------------------------------------------------------- #
 
 def parse_llm(raw: Any) -> List[Dict[str, Any]]:
-    """Extrait et VALIDE les hypothèses de la réponse du LLM (PUR).
+    """Les hypothèses valides de la réponse, sans dire si elle était lisible —
+    cf. :func:`read_llm`, que le cycle du radar utilise."""
+    return read_llm(raw)[0]
+
+
+def read_llm(raw: Any) -> Tuple[List[Dict[str, Any]], bool]:
+    """Extrait et VALIDE les hypothèses de la réponse du LLM (PUR). Rend
+    ``(hypothèses, lisible)``.
+
+    ``lisible`` est ``False`` quand la réponse n'est pas le JSON demandé, ou
+    qu'elle contient des hypothèses dont AUCUNE n'est exploitable. Seule une
+    liste réellement vide veut dire « rien vu » : jusqu'au 22/12 les deux
+    rendaient la même liste vide, et une panne passait pour de la prudence.
 
     Un item invalide est jeté SEUL — jamais le lot : une hypothèse bancale ne
     doit pas faire perdre les deux autres. Les champs de gestion
@@ -761,21 +811,21 @@ def parse_llm(raw: Any) -> List[Dict[str, Any]]:
     sont ignorés même s'il les invente.
     """
     if raw is None:
-        return []
+        return [], False
     text = raw if isinstance(raw, str) else str(raw)
     start = text.find("{")
     end = text.rfind("}")
     if start < 0 or end <= start:
-        return []
+        return [], False
     try:
         payload = json.loads(text[start:end + 1])
     except ValueError:
-        return []
+        return [], False
     if not isinstance(payload, dict):
-        return []
+        return [], False
     items = payload.get("hypotheses")
     if not isinstance(items, list):
-        return []
+        return [], False
 
     out: List[Dict[str, Any]] = []
     for item in items:
@@ -802,7 +852,7 @@ def parse_llm(raw: Any) -> List[Dict[str, Any]]:
         })
         if len(out) >= MAX_PER_RUN:
             break
-    return out
+    return out, bool(out) or not items
 
 
 # --------------------------------------------------------------------------- #
@@ -847,6 +897,36 @@ def expiry_of(hyp: Optional[Dict[str, Any]]) -> Optional[datetime]:
         return created + timedelta(days=hypothesis_horizon(hyp))
     except OverflowError:
         return None
+
+
+def score_range_for(hyp: Optional[Dict[str, Any]], now: Any) -> str:
+    """La plage de bougies à demander pour juger CETTE hypothèse (PUR).
+
+    Les plages Yahoo finissent aujourd'hui : pour contenir le prix d'entrée,
+    il faut remonter à la naissance de l'idée — son horizon entier, plus le
+    retard éventuel du jugement, plus la marge :data:`COVERAGE_TOLERANCE_D`.
+    """
+    created = _parse_dt((hyp or {}).get("created_at"))
+    now_dt = _parse_dt(now)
+    if created is None or now_dt is None:
+        return SCORE_RANGE
+    need = max((now_dt - created).days,
+               hypothesis_horizon(hyp)) + COVERAGE_TOLERANCE_D
+    for name, days in _SCORE_RANGES:
+        if need <= days:
+            return name
+    return _SCORE_RANGE_MAX
+
+
+def benchmark_for(ticker: Any) -> Optional[str]:
+    """L'indice de référence d'un titre, d'après sa place (PUR) — ``None``
+    quand aucune comparaison honnête n'existe."""
+    text = str(ticker or "").strip().upper()
+    if not text or text[0] == "^" or "=" in text or _CRYPTO_PAIR_RE.search(text):
+        return None
+    if "." not in text:
+        return BENCHMARK_US
+    return _BENCHMARK_BY_SUFFIX.get(text.rsplit(".", 1)[1])
 
 
 def _move_pct(candles: Any, created: Optional[datetime],
@@ -909,8 +989,9 @@ def score_hypothesis(hyp: Optional[Dict[str, Any]],
 
     Le mouvement retenu est la MÉDIANE des variations des tickers disponibles :
     un ticker aberrant (suspension, split mal répercuté) ne doit pas décider
-    seul du verdict. Aucun ticker mesurable -> ``unclear``, jamais un verdict
-    inventé.
+    seul du verdict. Aucun ticker mesurable, ou date de naissance illisible ->
+    ``unmeasurable`` : les données manquent, ce n'est PAS un match nul
+    (``unclear`` : mesuré, sous le seuil).
     """
     if not isinstance(hyp, dict) or not is_mature(hyp, now):
         return None
@@ -921,7 +1002,10 @@ def score_hypothesis(hyp: Optional[Dict[str, Any]],
     until = expiry_of(hyp)
     moves: Dict[str, float] = {}
     for ticker, candles in (candles_by_ticker or {}).items():
-        pct = _move_pct(candles, created, until=until)
+        # Sans date de naissance il n'y a pas de prix d'entrée : mesurer
+        # « depuis le début de la plage » serait un chiffre inventé.
+        pct = (_move_pct(candles, created, until=until)
+               if created is not None else None)
         if pct is not None:
             moves[str(ticker)] = pct
 
@@ -929,7 +1013,7 @@ def score_hypothesis(hyp: Optional[Dict[str, Any]],
     direction = _clamp_direction(hyp.get("direction"))
 
     if move is None:
-        outcome = "unclear"
+        outcome = "unmeasurable"
     elif direction == "up":
         if move >= MOVE_THRESHOLD_PCT:
             outcome = "hit"
@@ -1022,7 +1106,144 @@ def _unbump(stats: Dict[str, Any], key: str) -> None:
         stats[key] = 0
 
 
-_OUTCOME_KEY = {"hit": "hits", "miss": "misses", "unclear": "unclear"}
+_OUTCOME_KEY = {"hit": "hits", "miss": "misses", "unclear": "unclear",
+                "unmeasurable": "unmeasurable"}
+
+
+def _fetch_for(hyp: Dict[str, Any], fetch_candles: Callable[..., Any],
+               now_dt: datetime, counters: Dict[str, Any]) -> Dict[str, Any]:
+    """Les bougies de chaque ticker, sur une plage qui remonte à la naissance
+    de l'idée. Un ticker muet est ignoré et compté en erreur."""
+    out: Dict[str, Any] = {}
+    range_ = score_range_for(hyp, now_dt)
+    for ticker in hyp.get("tickers") or []:
+        try:
+            out[ticker] = fetch_candles(ticker, range_, SCORE_INTERVAL)
+        except Exception:  # noqa: BLE001 — un ticker muet est ignoré
+            counters["errors"] += 1
+    return out
+
+
+def _is_unmeasured(hyp: Any) -> bool:
+    """Une hypothèse notée SANS mesure, et pas encore rejugée (PUR).
+
+    ``move_pct`` absent est la signature exacte du verdict faux : une vraie
+    indécise a été mesurée. ``hit`` et ``miss`` ne passent JAMAIS ici."""
+    return (isinstance(hyp, dict)
+            and hyp.get("status") == "scored"
+            and str(hyp.get("outcome") or "").strip().lower()
+            in ("unclear", "unmeasurable")
+            and hyp.get("move_pct") is None
+            and not hyp.get("rejudged_at")
+            and not _is_eviction(hyp))
+
+
+def _rejudge(state: Dict[str, Any], fetch_candles: Callable[..., Any],
+             now_dt: datetime) -> Tuple[Dict[str, int], List[Dict[str, Any]]]:
+    """Cf. :func:`rejudge_unmeasured` ; rend aussi les hypothèses qui ont
+    changé de verdict (pour le carnet)."""
+    counters = {"rejudged": 0, "unmeasurable": 0, "errors": 0}
+    changed: List[Dict[str, Any]] = []
+    stats = state.setdefault("stats", {})
+    for hyp in state.get("hypotheses") or []:
+        if not _is_unmeasured(hyp):
+            continue
+        verdict = score_hypothesis(
+            hyp, _fetch_for(hyp, fetch_candles, now_dt, counters), now_dt)
+        if not verdict:
+            continue
+        previous = str(hyp.get("outcome")).strip().lower()
+        outcome = verdict["outcome"]
+        if outcome != previous:
+            _unbump(stats, _OUTCOME_KEY[previous])
+            _bump(stats, _OUTCOME_KEY[outcome])
+            hyp["outcome"] = outcome
+            hyp.setdefault("rejudged_from", previous)
+            changed.append(hyp)
+        if verdict["move_pct"] is None:
+            tries = int(hyp.get("measure_tries") or 0) + 1
+            hyp["measure_tries"] = tries
+            counters["unmeasurable"] += 1
+            if tries < MEASURE_MAX_TRIES:
+                continue
+        else:
+            hyp["move_pct"] = verdict["move_pct"]
+            counters["rejudged"] += 1
+        hyp["rejudged_at"] = now_dt.isoformat()
+    return counters, changed
+
+
+def rejudge_unmeasured(state: Dict[str, Any], fetch_candles: Callable[..., Any],
+                       now: Any) -> Dict[str, int]:
+    """Rejuge UNE fois les hypothèses notées sans mesure (audit du 22/12).
+
+    La plage de bougies trop courte classait « indécises » toutes les idées de
+    plus de ~97 jours. Elles sont rejugées par la règle NORMALE, sur la fenêtre
+    normale (naissance -> échéance, quel que soit le jour du rejugement).
+
+    **Déclenchement** : automatique, au début de chaque :func:`run_once`. Le
+    premier passage après la mise en ligne rattrape le passé ; ensuite c'est la
+    seconde chance d'une idée tombée un soir de panne Yahoo.
+
+    **Idempotent** : une mesure obtenue pose ``rejudged_at`` et l'hypothèse
+    n'est plus jamais relue ; sans données, elle passe « non mesurable » et on
+    abandonne après :data:`MEASURE_MAX_TRIES` passages. Un verdict gagné ou
+    perdu n'est jamais candidat (:func:`_is_unmeasured`).
+
+    Modifie ``state`` en place ; rend ``{"rejudged", "unmeasurable",
+    "errors"}``.
+    """
+    return _rejudge(state, fetch_candles, _parse_dt(now) or _now())[0]
+
+
+def _attach_benchmarks(hypotheses: Any, fetch_candles: Callable[..., Any],
+                       now_dt: datetime) -> None:
+    """Ajoute à chaque verdict MESURÉ son écart à l'indice de sa place :
+    ``benchmark``, ``benchmark_move_pct``, ``excess_pct``. MUTE.
+
+    ``excess_pct`` = mouvement retenu - mouvement (médian) de l'indice, sur la
+    même fenêtre ; BRUT, non signé par la direction du pari. Ne touche ni à
+    ``outcome`` ni à ``move_pct``, y compris sur les verdicts passés, que ce
+    passage complète une seule fois. Une seule lecture par indice et par
+    plage ; un indice muet ne coûte ni erreur ni verdict."""
+    cache: Dict[Tuple[str, str], Any] = {}
+    for hyp in hypotheses or []:
+        if (not isinstance(hyp, dict) or hyp.get("status") != "scored"
+                or str(hyp.get("outcome") or "") not in ("hit", "miss", "unclear")
+                or hyp.get("move_pct") is None or "excess_pct" in hyp):
+            continue
+        muted = hyp.get("unquoted") or []
+        symbols = [benchmark_for(t) for t in hyp.get("tickers") or []
+                   if t not in muted]
+        moves: List[float] = []
+        created, until = _parse_dt(hyp.get("created_at")), expiry_of(hyp)
+        comparable = bool(symbols) and None not in symbols and created is not None
+        if comparable:
+            range_ = score_range_for(hyp, now_dt)
+            for symbol in symbols:
+                key = (symbol, range_)
+                if key not in cache:
+                    try:
+                        cache[key] = fetch_candles(symbol, range_, SCORE_INTERVAL)
+                    except Exception as exc:  # noqa: BLE001 — best-effort
+                        logger.info("paper radar: indice %s indisponible (%s)",
+                                    symbol, type(exc).__name__)
+                        cache[key] = None
+                pct = _move_pct(cache[key], created, until=until)
+                if pct is not None:
+                    moves.append(pct)
+            if len(moves) < len(symbols):
+                tries = int(hyp.get("benchmark_tries") or 0) + 1
+                hyp["benchmark_tries"] = tries
+                if tries < MEASURE_MAX_TRIES:
+                    continue
+                moves = []
+        market = _median(moves)
+        hyp["benchmark"] = (", ".join(sorted(set(symbols)))
+                            if market is not None else None)
+        hyp["benchmark_move_pct"] = market
+        hyp["excess_pct"] = (float(hyp["move_pct"]) - market
+                             if market is not None else None)
 
 
 def _judge_evicted(state: Dict[str, Any], fetch_candles: Callable[..., Any],
@@ -1052,13 +1273,7 @@ def _judge_evicted(state: Dict[str, Any], fetch_candles: Callable[..., Any],
                 hyp["outcome"] = None
                 counters["pending"] += 1
             continue
-        candles_by_ticker: Dict[str, Any] = {}
-        for ticker in hyp.get("tickers") or []:
-            try:
-                candles_by_ticker[ticker] = fetch_candles(
-                    ticker, SCORE_RANGE, SCORE_INTERVAL)
-            except Exception:  # noqa: BLE001 — un ticker muet est ignoré
-                counters["errors"] += 1
+        candles_by_ticker = _fetch_for(hyp, fetch_candles, now_dt, counters)
         verdict = score_hypothesis(hyp, candles_by_ticker, now_dt)
         if not verdict:
             continue
@@ -1126,7 +1341,8 @@ def level_bucket(hyp: Optional[Dict[str, Any]]) -> str:
 
 
 def stats_by_level(hypotheses: Any) -> Dict[str, Dict[str, int]]:
-    """Bilan ``{case: {hits, misses, unclear}}`` des hypothèses NOTÉES (PUR).
+    """Bilan ``{case: {hits, misses, unclear, unmeasurable}}`` des hypothèses
+    NOTÉES (PUR).
 
     Calculé à la volée depuis l'état, jamais accumulé dans un compteur : un
     bilan recalculé ne peut pas dériver de la réalité qu'il prétend décrire (et
@@ -1148,8 +1364,8 @@ def stats_by_level(hypotheses: Any) -> Dict[str, Dict[str, int]]:
         if is_pending_eviction(hyp):
             continue
         row = out.setdefault(level_bucket(hyp),
-                             {"hits": 0, "misses": 0, "unclear": 0})
-        key = {"hit": "hits", "miss": "misses"}.get(
+                             {stat: 0 for stat in _STAT_KEYS})
+        key = _OUTCOME_KEY.get(
             str(hyp.get("outcome") or "").strip().lower(), "unclear")
         row[key] += 1
     return out
@@ -1159,7 +1375,8 @@ def stats_by_level(hypotheses: Any) -> Dict[str, Dict[str, int]]:
 # PUR — mise en forme (Telegram + carnet)
 # --------------------------------------------------------------------------- #
 
-_OUTCOME_FR = {"hit": "réussie", "miss": "ratée", "unclear": "indécise"}
+_OUTCOME_FR = {"hit": "réussie", "miss": "ratée", "unclear": "indécise",
+               "unmeasurable": "non mesurable"}
 
 
 def _move_text(hyp: Optional[Dict[str, Any]]) -> str:
@@ -1287,6 +1504,10 @@ def format_outcome_note(hyp: Dict[str, Any]) -> str:
     elif note:
         lines.append("- Notée AVANT son échéance (%s) : « indécise » est un "
                      "aveu, pas un verdict." % note)
+    if hyp.get("rejudged_from"):
+        lines.append("- Rejugée : d'abord classée « %s » faute de bougies "
+                     "couvrant tout son horizon."
+                     % _OUTCOME_FR.get(str(hyp["rejudged_from"]), "indécise"))
     lines += ["", "[[Journal]]", ""]
     return "\n".join(lines) + "\n"
 
@@ -1575,7 +1796,8 @@ def _rotate(hyp: Dict[str, Any], fetch_candles: Callable[..., Any],
     created = _parse_dt(hyp.get("created_at"))
     for ticker in hyp.get("tickers") or []:
         try:
-            candles = fetch_candles(ticker, SCORE_RANGE, SCORE_INTERVAL)
+            candles = fetch_candles(ticker, score_range_for(hyp, now_dt),
+                                    SCORE_INTERVAL)
         except Exception:  # noqa: BLE001 — un ticker muet coûte son chiffre, pas la rotation
             counters["errors"] += 1
             continue
@@ -1592,6 +1814,20 @@ def _rotate(hyp: Dict[str, Any], fetch_candles: Callable[..., Any],
     counters["evicted"] += 1
 
 
+def _mark_generation(state: Dict[str, Any], now_iso: str, status: str) -> None:
+    """Note dans l'état l'issue du DERNIER appel au modèle : ``ok``, ``empty``
+    (il a répondu « aucune idée »), ``unreadable`` ou ``llm_error``. Le cumul
+    des illisibles est conservé : une panne isolée n'est pas une dérive."""
+    previous = state.get("last_generation") or {}
+    try:
+        total = int(previous.get("unreadable_total") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    state["last_generation"] = {
+        "at": now_iso, "status": status,
+        "unreadable_total": total + (1 if status == "unreadable" else 0)}
+
+
 def _score_and_generate(now_dt: datetime,
                         llm: Callable[[str], str],
                         fetch_candles: Callable[..., Any],
@@ -1605,7 +1841,7 @@ def _score_and_generate(now_dt: datetime,
     à produire que ce qui s'est accumulé mérite un regard.
     """
     counters = {"generated": 0, "notified": 0, "scored": 0, "errors": 0,
-                "evicted": 0}
+                "evicted": 0, "unreadable": 0}
     now_iso = now_dt.isoformat()
 
     state = load_state()
@@ -1613,17 +1849,22 @@ def _score_and_generate(now_dt: datetime,
     stats: Dict[str, Any] = state["stats"]
     users = _users_with_portfolio()
 
+    # ---- 0) REJUGEMENT unique des verdicts rendus sans mesure ------------- #
+    # AVANT le scoring : une idée notée « non mesurable » ce soir est retentée
+    # au PROCHAIN passage, pas dix lignes plus bas sur le même Yahoo muet.
+    rejudged_counts, changed = _rejudge(state, fetch_candles, now_dt)
+    counters["errors"] += rejudged_counts["errors"]
+    if changed:
+        logger.info("paper radar: %d verdict(s) sans mesure rejugé(s)",
+                    len(changed))
+    for hyp in changed:
+        _note_all(users, format_outcome_note(hyp))
+
     # ---- 1) SCORING (avant tout : un pari non scoré est de l'astrologie) --- #
     for hyp in hypotheses:
         if hyp.get("status") != "open" or not is_mature(hyp, now_dt):
             continue
-        candles_by_ticker: Dict[str, Any] = {}
-        for ticker in hyp.get("tickers") or []:
-            try:
-                candles_by_ticker[ticker] = fetch_candles(
-                    ticker, SCORE_RANGE, SCORE_INTERVAL)
-            except Exception:  # noqa: BLE001 — un ticker muet est ignoré
-                counters["errors"] += 1
+        candles_by_ticker = _fetch_for(hyp, fetch_candles, now_dt, counters)
         verdict = score_hypothesis(hyp, candles_by_ticker, now_dt)
         if not verdict:
             continue
@@ -1631,8 +1872,7 @@ def _score_and_generate(now_dt: datetime,
         hyp["outcome"] = verdict["outcome"]
         hyp["move_pct"] = verdict["move_pct"]
         hyp["scored_at"] = now_iso
-        _bump(stats, {"hit": "hits",
-                      "miss": "misses"}.get(verdict["outcome"], "unclear"))
+        _bump(stats, _OUTCOME_KEY[verdict["outcome"]])
         counters["scored"] += 1
         # Le verdict va au carnet, PAS sur Telegram (spec §13) : le bilan reste
         # lisible dans l'UI et dans ``Radar.md``, sans réveiller personne.
@@ -1645,6 +1885,9 @@ def _score_and_generate(now_dt: datetime,
     counters["errors"] += judged_counts["errors"]
     for hyp in judged:
         _note_all(users, format_outcome_note(hyp))
+
+    # L'écart au marché de chaque verdict, passé ou tout frais.
+    _attach_benchmarks(hypotheses, fetch_candles, now_dt)
 
     # ---- 1bis) ROTATION (anti-mutisme) ------------------------------------ #
     # Après le scoring normal : si l'échéance a déjà libéré une place, il n'y a
@@ -1685,10 +1928,22 @@ def _score_and_generate(now_dt: datetime,
         raw = llm(prompt)
     except Exception:  # noqa: BLE001 — LLM muet = run dégradé, jamais perdu
         counters["errors"] += 1
+        _mark_generation(state, now_iso, "llm_error")
         save_state(state)          # le scoring déjà fait est sauvé
         return counters
 
-    for item in parse_llm(raw):
+    items, readable = read_llm(raw)
+    if not readable:
+        # Une ERREUR, pas « rien à signaler ». Aucune relance ici (un appel est
+        # payant) : le prochain passage programmé est la nouvelle tentative.
+        counters["errors"] += 1
+        counters["unreadable"] = 1
+        logger.warning("paper radar: réponse du modèle illisible "
+                       "(%d caractères) — aucune hypothèse lue",
+                       len(str(raw or "")))
+    _mark_generation(state, now_iso, "unreadable" if not readable
+                     else "ok" if items else "empty")
+    for item in items:
         item["id"] = uuid.uuid4().hex[:8]
         item["created_at"] = now_iso
         item["status"] = "open"
@@ -1745,7 +2000,8 @@ def run_once(now: Any = None,
     on demande à la convergence si l'accumulation mérite UN message.
 
     Retourne ``{"generated", "notified", "scored", "errors", "fired",
-    "evicted"}`` — ``evicted`` (LOT 14b) compte les hypothèses retirées de la
+    "evicted", "unreadable"}`` — ``unreadable`` vaut 1 quand la réponse du
+    modèle n'a pas pu être lue (compté aussi dans ``errors``) ; ``evicted`` (LOT 14b) compte les hypothèses retirées de la
     file par rotation SANS verdict ; ``scored`` ne compte que des verdicts
     (échéances ordinaires + évictions jugées à leur échéance).
 
@@ -1808,4 +2064,5 @@ def recent(limit: int = 30) -> Dict[str, Any]:
                 reverse=True)
     return {"stats": state["stats"],
             "stats_by_level": stats_by_level(hypotheses),
+            "last_generation": state.get("last_generation"),
             "hypotheses": (opens + others)[:limit]}

@@ -1,5 +1,8 @@
+import subprocess
+
 import pytest
 
+from backend.bots.harvester import llm
 from backend.bots.harvester.llm import _claude, extract_json
 
 
@@ -53,3 +56,32 @@ def test_claude_raises_on_is_error_envelope():
         return FakeProc(0, stdout='{"is_error": true, "result": "model refused"}')
     with pytest.raises(RuntimeError):
         _claude("p", run=fake_run)
+
+
+# --- passerelle LLM : coût compté, plafond respecté, pas de clé au CLI ---------
+
+def test_le_setup_passe_par_la_passerelle(monkeypatch):
+    seen = {}
+
+    def fake_complete(prompt, **kw):
+        seen.update(kw, prompt=prompt)
+        return llm.gw.Result(text='voici {"recipe": 1}', backend="api", model="m",
+                             usage={}, cost_usd=0.01, fallback_reason=None)
+
+    monkeypatch.setattr(llm.gw, "complete", fake_complete)
+    assert _claude("fais-le") == {"recipe": 1}
+    assert (seen["prompt"], seen["label"], seen["tier"]) == \
+        ("fais-le", "harvester_setup", "sonnet")
+
+
+def test_le_repli_cli_ne_recoit_aucune_cle_api(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "factice")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        return FakeProc(0, stdout='{"result": "{\\"x\\": 1}"}')
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert _claude("p") == {"x": 1}
+    assert "ANTHROPIC_API_KEY" not in seen["env"]

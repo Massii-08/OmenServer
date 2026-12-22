@@ -33,7 +33,7 @@ MONTH = "2026-10"
 T_NEXT_MONTH = calendar.timegm((2026, 11, 1, 0, 0, 5))
 CREDIT_MSG = ("Your credit balance is too low to access the Anthropic API. "
               "Please go to Plans & Billing to upgrade or purchase credits.")
-OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+OPUS, SONNET, HAIKU = "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"
 
 CONFIG_VARS = (
     "LLM_GATEWAY_API_KEY", "LLM_BACKEND", "LLM_MONTHLY_BUDGET_USD", "LLM_DOWNGRADE_AT",
@@ -1076,12 +1076,53 @@ def test_estimation_des_couts():
     assert est(HAIKU, {"input_tokens": 100000, "output_tokens": 1000}) == pytest.approx(0.0105)
     assert est(HAIKU, {"input_tokens": 90000, "cache_read_input_tokens": 20000}) == \
         pytest.approx((90000 * 0.50 + 20000 * 0.05) / 1e6)
-    # ids datés -> famille la plus précise ; inconnu -> 5/25 prudent
+    # ids datés -> famille exacte
     assert est("claude-opus-5-5-20261001", {"input_tokens": 1000000}) == pytest.approx(4.0)
     assert est("claude-opus-5-20260101", {"input_tokens": 1000000}) == pytest.approx(5.0)
-    assert est("modele-mystere", {"input_tokens": 1000000, "output_tokens": 1000000}) == \
-        pytest.approx(30.0)
     assert est(OPUS, {}) == 0.0
+
+
+@pytest.mark.parametrize("model, prices", [
+    # (entrée, sortie, lecture de cache) relevés le 2026-12-22 sur
+    # platform.claude.com/docs/en/about-claude/pricing
+    ("claude-opus-5-6", (4.0, 20.0, 0.20)),
+    ("claude-opus-5-5", (4.0, 20.0, 0.20)),
+    ("claude-sonnet-5-6", (2.0, 10.0, 0.10)),
+    ("claude-sonnet-5-5", (2.0, 10.0, 0.10)),
+    ("claude-haiku-5-5", (0.10, 0.50, 0.01)),
+    ("claude-fable-5-2", (8.0, 40.0, 0.20)),
+])
+def test_tarifs_officiels(model, prices):
+    got = [gw.estimate_cost(model, {k: 100000}) * 10 for k in
+           ("input_tokens", "output_tokens", "cache_read_input_tokens")]
+    assert got == pytest.approx(list(prices))
+
+
+@pytest.mark.parametrize("model", [
+    "modele-mystere", "claude-opus-5-7", "claude-sonnet-6", "claude-haiku-5-6",
+    "claude-opus-5-9-20270101", ""])
+def test_modele_inconnu_averti_et_compte_au_tarif_le_plus_cher(model, monkeypatch, caplog):
+    """« claude-opus-5-7 » commence par « claude-opus-5- » : ce n'est pas pour
+    autant un Opus 5 daté. Seule une date prolonge un id connu."""
+    monkeypatch.setattr(gw, "_WARNED", set())
+    million = {"input_tokens": 1000000, "output_tokens": 1000000}
+    with caplog.at_level(logging.WARNING, logger="omenserver"):
+        cost = gw.estimate_cost(model, million)
+    dearest = max(gw.estimate_cost(m, million) for m in gw._PRICES)
+    assert cost == pytest.approx(dearest) and cost > 0
+    assert [r for r in caplog.records if "tarif inconnu" in r.getMessage()]
+
+
+def test_modeles_par_defaut_jamais_plus_chers_que_les_precedents():
+    million = {"input_tokens": 1000000, "output_tokens": 1000000,
+               "cache_read_input_tokens": 1000000}
+    for tier, before in (("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"),
+                         ("haiku", "claude-haiku-5-5")):
+        served = gw.DEFAULT_MODELS[tier]
+        assert served in gw._PRICES
+        assert gw.estimate_cost(served, million) <= gw.estimate_cost(before, million)
+    assert gw.DEFAULT_MODELS == {"opus": OPUS, "sonnet": SONNET, "haiku": HAIKU}
+    assert gw.DEFAULT_BUDGET_USD == 90.0
 
 
 # --- ligne de commande -----------------------------------------------------------------

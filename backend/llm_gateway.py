@@ -123,8 +123,8 @@ DEFAULT_STATE_DIR = "~/.local/state/llm-gateway"
 TIERS = ("opus", "sonnet", "haiku")
 DEFAULT_TIER = "sonnet"
 DEFAULT_MODELS = {
-    "opus": "claude-opus-5-5",
-    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-6",
+    "sonnet": "claude-sonnet-5-6",
     "haiku": "claude-haiku-5-5",
 }
 # Effort par défaut selon le tier DEMANDÉ (la profondeur voulue par l'appelant
@@ -154,24 +154,34 @@ CLI_STRIPPED_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", KEY_VAR)
 # Tarifs publics en USD par MILLION de tokens : (entrée, sortie, lecture de cache).
 # Lecture de cache à None -> 10 % du prix d'entrée ; écriture de cache = 1.25 x
 # l'entrée (TTL 5 min). Le coût calculé est une ESTIMATION, pas une facture.
+# Relevés le 2026-12-22 : platform.claude.com/docs/en/about-claude/pricing
 _PRICES = {
+    "claude-opus-5-6": (4.0, 20.0, 0.20),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
     "claude-opus-5": (5.0, 25.0, None),
     "claude-opus-4-8": (5.0, 25.0, None),
     "claude-opus-4-7": (5.0, 25.0, None),
     "claude-opus-4-6": (5.0, 25.0, None),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-sonnet-5": (2.0, 10.0, None),
     "claude-sonnet-4-6": (3.0, 15.0, None),
     "claude-haiku-5-5": (0.10, 0.50, None),   # palier long ci-dessous
     "claude-haiku-4-5": (1.0, 5.0, None),
-    "claude-fable-5-1": (10.0, 50.0, 0.25),   # lecture de cache 0.025 x (doc Anthropic)
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
+    "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-fable-5": (10.0, 50.0, None),
 }
 _HAIKU55 = "claude-haiku-5-5"
 _HAIKU55_LONG_THRESHOLD = 100_000             # tokens de prompt (entrée + cache)
 _HAIKU55_LONG_PRICE = (0.50, 2.50, None)
-_UNKNOWN_PRICE = (5.0, 25.0, None)            # modèle inconnu : estimation prudente
+# Modèle inconnu : le tarif le plus CHER de la table (jamais zéro, jamais celui
+# d'un voisin) — le budget doit se fermer trop tôt plutôt que trop tard.
+_UNKNOWN_PRICE = (max(p[0] for p in _PRICES.values()),
+                  max(p[1] for p in _PRICES.values()), None)
+# Seul suffixe admis sur un id connu : une date. « claude-opus-5-7 » n'est pas
+# un « claude-opus-5 » daté.
+_DATED_ID_RE = re.compile(r"^(.+)-\d{8}$")
 _CACHE_WRITE_MULT = 1.25
 _DEFAULT_CACHE_READ_RATIO = 0.10
 
@@ -538,14 +548,12 @@ def resolve_model(tier_or_model: str, *, label: str = "", spend_ratio: float = 0
 
 def _price_for(model: str, prompt_tokens: int) -> Tuple[float, float, Optional[float]]:
     m = (model or "").strip().lower()
-    base = m if m in _PRICES else None
-    if base is None:   # id daté (claude-opus-4-6-2026…) : préfixe connu le plus long
-        for k in _PRICES:
-            if m.startswith(k + "-") and (base is None or len(k) > len(base)):
-                base = k
-    if base is None:
-        _warn_once(("price", m), "llm_gateway : tarif inconnu pour %r, estimation prudente "
-                   "à 5/25 $ par million de tokens", model)
+    dated = _DATED_ID_RE.match(m)
+    base = dated.group(1) if dated and m not in _PRICES else m
+    if base not in _PRICES:
+        _warn_once(("price", m), "llm_gateway : tarif inconnu pour %r, compté au plus cher "
+                   "(%g/%g $ par million de tokens) — à ajouter dans _PRICES",
+                   model, _UNKNOWN_PRICE[0], _UNKNOWN_PRICE[1])
         return _UNKNOWN_PRICE
     if base == _HAIKU55 and prompt_tokens > _HAIKU55_LONG_THRESHOLD:
         return _HAIKU55_LONG_PRICE
@@ -1153,7 +1161,7 @@ def complete(prompt: str, *, label: str, cli: Callable[[], str], tier: str = "so
     if eff:
         kwargs["output_config"] = {"effort": eff}
     # Jamais : temperature/top_p/top_k, thinking, tool_choice forcé, prefill (400
-    # sur les modèles 5.5), ni beta ni « fallbacks ». Pas de cache_control en v1
+    # sur les modèles 5.5 et 5.6), ni beta ni « fallbacks ». Pas de cache_control en v1
     # (v2 possible : mettre en cache le prompt système).
     factory = client_factory if client_factory is not None else _default_client_factory
     resp = None
