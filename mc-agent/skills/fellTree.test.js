@@ -124,3 +124,44 @@ test('départ : trois bots côte à côte prennent trois troncs différents ; se
   assert.strictEqual(pick('B3', ['B1', 'B2'], trunks.slice(0, 1)), 10);
   assert.strictEqual(pickSpread([], { pos: { x: 0, y: 64, z: 0 }, mates: [] }, 'B1'), null);
 });
+
+/** Marche qui échoue `fails` fois après avoir avancé de `step` blocs vers l'arbre, puis aboutit. */
+function stumbling(bot, { fails, step, message = 'goto_timeout' }) {
+  const real = bot.pathfinder.goto;
+  let n = 0;
+  bot.pathfinder.goto = async (g) => {
+    if (n++ >= fails) return real(g);
+    const p = bot.entity.position;
+    const d = Math.hypot(g.x - p.x, g.z - p.z) || 1;
+    p.x += ((g.x - p.x) / d) * step; p.z += ((g.z - p.z) / d) * step;   // muté en place, comme mineflayer
+    throw new Error(message);
+  };
+}
+
+test('gather fell : trajet inachevé mais nettement rapproché → on finit cet arbre, il n est pas condamné', async () => {
+  const { bot, calls } = world({ trees: [{ x: 30, z: 0, h: 5 }] });
+  stumbling(bot, { fails: 2, step: 10 });
+  const r = await gather(bot, { name: ['oak_log'], count: 5, fell: true });
+  assert.deepStrictEqual([r.ok, r.got, calls.collect], [true, 5, 0]);
+  assert.ok(!bot._mcaDeadBlocks || !bot._mcaDeadBlocks.has('30,70,0'));
+  const ev = calls.emits.filter((e) => e.type === 'tree_failed');
+  assert.deepStrictEqual(ev.map((e) => [e.reason, e.dist, e.left]), [['closer', 30, 20], ['closer', 20, 10]]);
+});
+
+test('gather fell : but volé par un autre minuteur → même arbre retenté ; sans fin → borné et condamné', async () => {
+  const a = world({ trees: [{ x: 8, z: 0, h: 5 }] });
+  stumbling(a.bot, { fails: 1, step: 0, message: 'The goal was changed before it could be completed!' });
+  assert.strictEqual((await gather(a.bot, { name: ['oak_log'], count: 5, fell: true })).got, 5);
+  assert.strictEqual(a.calls.collect, 0);
+  const b = world({ trees: [{ x: 8, z: 0, h: 5 }] });
+  stumbling(b.bot, { fails: 1e9, step: 0, message: 'The goal was changed before it could be completed!' });
+  assert.strictEqual((await gather(b.bot, { name: ['oak_log'], count: 5, fell: true })).ok, false);
+  assert.ok(b.bot._mcaDeadBlocks.has('8,70,0'));
+  assert.strictEqual(b.calls.emits.filter((e) => e.type === 'tree_failed').length, 4);
+});
+
+test('walkBudgetMs : au moins le temps d un trajet à 1,2 bloc/s, plafonné', () => {
+  assert.ok(F.walkBudgetMs(24) >= 24 / 1.2 * 1000);
+  assert.ok(F.walkBudgetMs(10, 8) > F.walkBudgetMs(10));
+  assert.strictEqual(F.walkBudgetMs(500), 60000);
+});

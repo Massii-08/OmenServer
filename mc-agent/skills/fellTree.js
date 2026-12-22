@@ -16,14 +16,18 @@ try { goals = require('mineflayer-pathfinder').goals; } catch (e) { goals = null
 
 const TRUNK_REACH = 7;             // du pied (indice 0) à l'indice 6 : à portée de bras, debout dans le tronc
 const HAND_LOG_S = 3;              // une bûche à la main ; à la hache c'est plus court, l'ordre ne change pas
-const WALK_BPS = 4;                // marche en terrain boisé
+const WALK_BPS = 2;                // marche en terrain boisé, chemin réel compris (integ4 : 1,2 à 2 blocs/s vers l'arbre, pas 4)
 const CLIMB_S = 1.5;               // par bloc de dénivelé
 const APPROACH_S = 3;              // se placer, entrer dans le tronc
 const MATE_RADIUS = 4;             // un coéquipier au pied de l'arbre : on le lui laisse
 const MATE_PENALTY_S = 20;
 const LOW_BRANCH = 1;              // un pied au plus 1 bloc au-dessus du sol reste atteignable
 const SCAN_COUNT = 256;
-const MAX_WALK_MS = 45000;
+const MAX_WALK_MS = 60000;
+const NEARER = 4;                  // rapproché d'au moins 4 blocs : l'arbre n'est pas inatteignable, le trajet est à finir
+
+/** PUR — temps accordé au trajet : la vitesse observée, plus de quoi chercher le chemin et grimper. */
+function walkBudgetMs(dist, dy = 0) { return Math.min(MAX_WALK_MS, 10000 + (dist / 1.2) * 1000 + Math.abs(dy) * CLIMB_S * 1000); }
 
 const _k = (x, y, z) => x + ',' + y + ',' + z;
 
@@ -112,7 +116,8 @@ function _droppedLog(bot, base) {
 
 /**
  * Abat le meilleur tronc en vue. → { ok:true, got, dug, tree, … } | { ok:false, reason, tree? }
- *   reason : 'no_tree' (rien d'abattable en vue → chemin historique), 'unreachable', 'no_dig', 'danger', 'cancelled'.
+ *   reason : 'no_tree' (rien d'abattable en vue → chemin historique), 'unreachable', 'closer' (raté mais nettement
+ *   rapproché) et 'interrupted' (un autre minuteur a pris le but) : l'arbre reste bon, on re-choisit d'ici ; 'no_dig', 'danger', 'cancelled'.
  * opts = { ids, want, maxDistance, isDead(pos), goto(bot, goal, ms, abortIf), danger(), defend() }.
  */
 async function fellNearestTree(bot, opts = {}, token = null) {
@@ -122,7 +127,7 @@ async function fellNearestTree(bot, opts = {}, token = null) {
   const cancelled = () => !!(token && token.cancelled);
   const inDanger = () => { try { return typeof danger === 'function' && !!danger(); } catch (e) { return false; } };
   const stop = () => cancelled() || inDanger();
-  const p0 = bot.entity.position;
+  const p0 = bot.entity.position.clone();                     // figée : entity.position est muté pendant la marche
   const at3 = (x, y, z) => { const v = p0.clone(); v.x = x; v.y = y; v.z = z; return bot.blockAt(v); };
   let logs = [];
   try { logs = bot.findBlocks({ matching: ids, maxDistance, count: SCAN_COUNT }) || []; } catch (e) { swallow('fell:scan', e); }
@@ -141,12 +146,15 @@ async function fellNearestTree(bot, opts = {}, token = null) {
   const before = _logCount(bot);
   const dist = Math.hypot(tree.x + 0.5 - p0.x, tree.z + 0.5 - p0.z);
   if (dist > 2.5 || Math.abs(tree.y - p0.y) > 2) {
-    try { await goto(bot, new goals.GoalNear(tree.x, tree.y, tree.z, 2), Math.min(MAX_WALK_MS, 8000 + dist * 700), stop); }
+    try { await goto(bot, new goals.GoalNear(tree.x, tree.y, tree.z, 2), walkBudgetMs(dist, tree.y - p0.y), stop); }
     catch (e) {
       if (cancelled()) return { ok: false, reason: 'cancelled', tree };
       if (inDanger()) return { ok: false, reason: 'danger', tree };
       swallow('fell:walk', e);
-      return { ok: false, reason: 'unreachable', tree };
+      const p1 = bot.entity.position;
+      const left = Math.hypot(tree.x + 0.5 - p1.x, tree.z + 0.5 - p1.z);
+      const reason = dist - left >= NEARER ? 'closer' : (/goal was changed/i.test(String((e && e.message) || e)) ? 'interrupted' : 'unreachable');
+      return { ok: false, reason, tree, dist: Math.round(dist), left: Math.round(left), dy: Math.round(tree.y - p1.y), walk_ms: Date.now() - t0, err: String((e && e.message) || e).slice(0, 60) };
     }
   }
   const walkMs = Date.now() - t0;
@@ -194,4 +202,4 @@ async function fellNearestTree(bot, opts = {}, token = null) {
   return Object.assign(res, { ok: true });
 }
 
-module.exports = { trunksOf, trunkCost, pickTrunk, pickSpread, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
+module.exports = { walkBudgetMs, trunksOf, trunkCost, pickTrunk, pickSpread, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
