@@ -31,7 +31,7 @@ function sandbox(o = {}) {
     emit(e) { sb.events.push(e); },
     Date: { now: () => clock.t },
     Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error,
-    nightWorkPlan: NW.nightWorkPlan, nightUnderground: NW.nightUnderground, nightDeferGoal: NW.nightDeferGoal,
+    nightWorkPlan: NW.nightWorkPlan, nightUnderground: NW.nightUnderground, nightDeferGoal: NW.nightDeferGoal, nightImpossibleGoal: NW.nightImpossibleGoal, woodGoalShortage: require('./lumberjack').woodGoalShortage,
     nightSealCells: NW.nightSealCells, shelterCraftNext: NW.shelterCraftNext,
     migrationOwnsBot: () => false,
     hungerNetTick: async (tag, opt) => { sb.eatCalls = (sb.eatCalls || []).concat([[tag, opt]]); return !!o.eats; },
@@ -97,7 +97,7 @@ function sandbox(o = {}) {
   run(sb, [letSrc('_nightWork'), letSrc('_nightWorkTriedNight'), letSrc('_nightWorkShelterTriedNight'), constSrc('_nightDeferAt'), constSrc('NIGHT_WORK_DESCENT_MS'),
     "const { cellBlockItem: _nightCellItem } = require('./skills/shelter');",
     fnSrc('_nightId'), fnSrc('nightUndergroundNow'), fnSrc('nightSkipGoal'), fnSrc('_nearestThreatDist'),
-    fnSrc('_nightFill'), fnSrc('nightSealOpen'), fnSrc('nightSeal'), fnSrc('nightTorch'), fnSrc('tryNightWork'), letSrc('_lastPickRebuildWhy'), fnSrc('rebuildPickHere'),
+    fnSrc('_nightFill'), fnSrc('nightSealOpen'), fnSrc('nightSeal'), fnSrc('nightTorch'), constSrc('_nightWorkRun'), fnSrc('tryNightWork'), fnSrc('_tryNightWork'), letSrc('_lastPickRebuildWhy'), fnSrc('rebuildPickHere'),
     letSrc('_shelterCraft'), constSrc('SHELTER_CRAFT_MS'), fnSrc('_shelterRecenter'), fnSrc('shelterWhileSealed'),
     'this.shelterWhileSealed = shelterWhileSealed; this.shelterCraft = () => _shelterCraft;',
     letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), constSrc('FURNACE_JOB_KEEP_SKILLS'),
@@ -425,4 +425,94 @@ test('câblage : mountainIronForPlanner passe underground à mountainGate et bor
   assert.match(f, /night, worn, inWater, underground,/);
   assert.match(f, /maxClimb: nightPocket \? mountainIronPick\.MOUNTAIN_NIGHT_MAX_CLIMB : undefined/);
   assert.match(SRC, /^let _nightWorkShelterTriedNight = null;/m);
+});
+
+// ─── LE BOIS ET LA NUIT (22/12) ────────────────────────────────────────────────────────────────
+test('sous terre la nuit sans bûche : planches, table, bâtons et minage sans pioche différés (56 `planks:not_found`)', () => {
+  const sb = sandbox({ pos: { y: -23 } });
+  const ctx = { inv: {}, hasTable: false };
+  for (const g of [{ name: 'logs', skill: 'gatherLog' }, { name: 'planks', skill: 'craftPlanks' }, { name: 'crafting_table', skill: 'craft' },
+    { name: 'sticks', skill: 'craft' }, { name: 'wooden_pickaxe', skill: 'craft' }, { name: 'cobble_pick', skill: 'gather' }]) {
+    assert.strictEqual(sb.nightSkipGoal(g, ctx), true, g.name);
+  }
+  const { firstUnmet, IRON_CHAIN } = require('./goals');
+  assert.strictEqual(firstUnmet(IRON_CHAIN, { inv: {}, worn: [], y: -23 }, (g, c) => sb.nightSkipGoal(g, c)).name, 'logs', 'tout différé → il attend, pas de rafale');
+  assert.strictEqual(sb.nightSkipGoal({ name: 'planks', skill: 'craftPlanks' }, { inv: { oak_log: 3 } }), false, '3 bûches : de quoi aller jusqu à la pioche');
+  assert.strictEqual(sb.nightSkipGoal({ name: 'planks', skill: 'craftPlanks' }, { inv: { oak_log: 2 } }), true, '2 bûches : pas de pioche au bout');
+  assert.strictEqual(sb.nightSkipGoal({ name: 'cobble_pick', skill: 'gather' }, { inv: { wooden_pickaxe: 1 } }), false);
+  assert.strictEqual(sb.nightSkipGoal({ name: 'x', skill: 'ensureArmor' }, { inv: { iron_ingot: 5 } }), false, 'forge avec le fer en poche');
+  assert.strictEqual(sb.nightSkipGoal({ name: 'stone_pickaxe', skill: 'craft' }, { inv: { cobblestone: 3, stick: 2 } }), false);
+  const day = sandbox({ lockdown: false, pos: { y: -23 } });
+  assert.strictEqual(day.nightSkipGoal({ name: 'planks', skill: 'craftPlanks' }, ctx), false);
+});
+
+test('descente de nuit : deux appels en même temps → UNE descente, même verdict (comb1/NethBot1 10,9 min)', async () => {
+  const sb = sandbox({ world: { '-1,59,0': 'air' } });
+  assert.deepStrictEqual(await Promise.all([sb.tryNightWork(), sb.tryNightWork()]), [true, true]);
+  assert.strictEqual(sb.events.filter((e) => e.type === 'night_work' && e.phase === 'descend').length, 1);
+});
+
+function handSb(o = {}) {
+  const parent = { cancelled: false };
+  const clock = { t: T0 };
+  const skillTok = { cancelled: false, skillParent: parent };
+  const sb = { events: [], emit: (e) => sb.events.push(e), Date: { now: () => clock.t }, parent, skillTok, stops: 0,
+    _nightHold: o.hold || 0, _nightWorkRun: { p: null }, _nightDash: { busy: false }, _nightPreempted: null,
+    _skillInFlight: o.idle ? 0 : 1, _curGoal: o.idle ? null : { name: o.goal || 'logs', skill: o.skill || 'gatherLog' },
+    nightLockdownNow: () => true, nightUndergroundNow: () => !!o.under, _foodTripBusy: false, _huntCookBusy: o.hunt ? 1 : 0, _armorBusy: false,
+    isInWater: () => false, bot: {}, taskToken: skillTok, criticalGesture: () => false, stopMotion: () => { sb.stops++; },
+    sleep: async (ms) => { clock.t += ms; if (!o.stuck && skillTok.cancelled) sb._curGoal = null; } };
+  vm.createContext(sb);
+  run(sb, constSrc('NIGHT_HAND_WAIT_MS') + '\n' + fnSrc('nightHandToPlanner') + '\nthis.f = nightHandToPlanner;');
+  return sb;
+}
+test('nuit : le minuteur coupe le skill en cours et laisse le planner s abriter ; jamais le jeton du planner', async () => {
+  const a = handSb();
+  assert.strictEqual(await a.f(), true);
+  assert.strictEqual(a.skillTok.cancelled, true);
+  assert.strictEqual(a.parent.cancelled, false);
+  assert.strictEqual(a._nightPreempted, 'logs');
+  assert.ok(a.events.some((e) => e.type === 'night_preempt' && e.goal === 'logs'));
+  assert.strictEqual(await handSb({ stuck: true }).f(), false, 'skill qui ne sort pas en 12 s → abri d ici, comme avant');
+  assert.strictEqual(await handSb({ idle: true }).f(), false, 'personne aux commandes → abri d ici');
+  assert.strictEqual(await handSb({ idle: true, hold: 1 }).f(), true, 'le planner tient déjà la nuit');
+  const d = handSb({ skill: 'descendDiagonal' });
+  assert.strictEqual(await d.f(), true);
+  assert.strictEqual(d.skillTok.cancelled, false, 'il descend déjà : on ne le coupe pas');
+  const h = handSb({ hunt: true });
+  assert.strictEqual(await h.f(), false);
+  assert.strictEqual(h.skillTok.cancelled, false, 'chasse : inchangé');
+});
+
+test('courte coupe de nuit : arbre proche, rien autour, 2 essais ; sinon l abri', () => {
+  const b = { hasPick: false, planksEq: 0, treeDist: 9, hp: 20, threatDist: null, tries: 0 };
+  const w = (o) => NW.nightWoodDash(Object.assign({}, b, o));
+  assert.strictEqual(w({}).go, true);
+  for (const [o, why] of [[{ hasPick: true }, 'has_pick'], [{ planksEq: 12 }, 'has_wood'], [{ underground: true }, 'place'], [{ inWater: true }, 'place'],
+    [{ tries: 2 }, 'tried'], [{ hp: 9 }, 'low_hp'], [{ hp: undefined }, 'low_hp'], [{ threatDist: 14 }, 'threat'], [{ treeDist: 31 }, 'no_tree'],
+    [{ treeDist: null }, 'no_tree'], [{ isMapper: true }, 'role']]) assert.deepStrictEqual(w(o), { go: false, why }, why);
+});
+
+test('courte coupe de nuit : câblée avant l abri, abat l arbre, trace night_wood', async () => {
+  const items = [];
+  const sb = { events: [], emit: (e) => sb.events.push(e), Date, Object, Math, taskToken: { cancelled: false }, _skillInFlight: 0,
+    _nightDash: { night: null, tries: 0, busy: false }, _nightId: () => 1, buildCtxInv: require('./goals').buildCtxInv, logCount: require('./lumberjack').logCount,
+    nightWoodDash: NW.nightWoodDash, _nearestThreatDist: () => null, isInWater: () => false, nightUndergroundNow: () => false, IS_MAPPER: false,
+    isLumberjackObjective: () => false, woodThreatNow: () => null, swallow: (c, e) => { throw e; }, boundedTask: async (f) => f({}),
+    gather: async (b, a) => { sb.args = a; items.push({ name: 'oak_log', count: 5 }); return { ok: true, got: 5 }; },
+    bot: { health: 20, entity: { position: { x: 0, y: 70, z: 0 } }, inventory: { items: () => items }, registry: { blocksByName: { oak_log: { id: 17 }, dirt: { id: 3 } } },
+      findBlock: () => ({ position: { x: 7, y: 70, z: 3 } }) } };
+  vm.createContext(sb);
+  run(sb, fnSrc('nightWoodDashStep') + '\nthis.f = nightWoodDashStep;');
+  assert.strictEqual(await sb.f(), true);
+  assert.strictEqual(sb.args.fell, true);
+  assert.strictEqual(sb.args.explore, false);
+  assert.strictEqual(sb.events[0].type, 'night_wood');
+  assert.strictEqual(await sb.f(), false, 'du bois en poche : plus rien à couper');
+  assert.match(fnSrc('_duskDeepStep'), /plan\.why === 'no_pick'[^\n]*await nightWoodDashStep\(\)/);
+  assert.match(fnSrc('regroupNightGuard'), /await nightHandToPlanner\(\)\) return true/);
+});
+
+test('abri de jour : la lumière du CIEL compte (31 min d abris en plein soleil sur 11 parties)', () => {
+  assert.match(fnSrc('maybeNightShelter'), /Math\.max\(b\.light, Number\.isFinite\(b\.skyLight\) \? b\.skyLight : 0\)/);
 });

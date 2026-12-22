@@ -36,6 +36,11 @@ test('duskDeepPlan : mappeur, bûcheron, eau, sans pioche → abri historique', 
   assert.deepStrictEqual(plan({ work: null, hasPick: false }), { action: 'shelter', why: 'no_pick' });
 });
 
+test('duskDeepPlan : sans pioche, jamais de /home work vers le fond (perte2/NethBot2 : nu à y -23)', () => {
+  assert.deepStrictEqual(plan({ dusk: false, night: true, hasPick: false, work: { x: 0, y: -23, z: 0, at: NOW - 60_000 } }),
+    { action: 'shelter', why: 'no_pick' });
+});
+
 test('undergroundShelterVeto : sous terre, pas d abri sauf urgence réelle', () => {
   assert.strictEqual(N.undergroundShelterVeto({ underground: false, hp: 20 }), false);
   assert.strictEqual(N.undergroundShelterVeto({ underground: true, hp: 20, threatDist: 1 }), true);

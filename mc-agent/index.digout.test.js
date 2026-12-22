@@ -247,7 +247,7 @@ test('runSkillWithTelemetry : un échec appelle la demande de bois ; woodWaitSte
 // thrash au lieu de se cacher comme gatherWoodSafely sait le faire.
 test('_recoverPickaxeInner : le gather de bois passe un `danger` — sinon explore() ne coupe jamais face à un hostile', () => {
   assert.match(fnSrc('_recoverPickaxeInner'),
-    /gather\(bot, \{ name: logNames, count: 4, explore: true, danger: \(\) => !!woodThreatNow\(\) \}, tok\)/);
+    /gather\(bot, \{ name: logNames, count: 4, explore: true, fell: true, danger: \(\) => !!woodThreatNow\(\) \}, tok\)/);
 });
 
 test('recoverPickaxe : un 2e appel ATTEND l’expédition en vol et rend SA raison (plus de `unknown` instantané)', async () => {
