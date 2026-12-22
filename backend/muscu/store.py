@@ -19,6 +19,7 @@ KEY_FILE = "muscu_coach.key"
 USAGE_FILE = "muscu_coach_usage.json"
 
 DAILY_LIMIT = 40
+MAX_REFUNDS = 20    # échecs remboursés par jour : une panne n'ouvre pas l'illimité
 MIN_INTERVAL_S = 3.0
 TZ = ZoneInfo("Europe/Zurich")
 
@@ -60,21 +61,21 @@ def load_key() -> Optional[str]:
         return None
 
 
-def _today() -> str:
+def today() -> str:
     return datetime.fromtimestamp(_clock(), TZ).strftime("%Y-%m-%d")
 
 
-def _read_used(day: str) -> int:
+def _read(day: str, field: str) -> int:
     try:
         data = json.loads((DATA_DIR / USAGE_FILE).read_text(encoding="utf-8"))
         if data.get("day") == day:
-            return max(0, int(data.get("count", 0)))
+            return max(0, int(data.get(field, 0)))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return 0
 
 
-def _write_used(day: str, count: int) -> None:
+def _write_used(day: str, count: int, refunded: int) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     final = DATA_DIR / USAGE_FILE
     tmp = DATA_DIR / (USAGE_FILE + ".tmp")
@@ -82,13 +83,13 @@ def _write_used(day: str, count: int) -> None:
         os.unlink(str(tmp))
     except OSError:
         pass
-    _write_new(tmp, json.dumps({"day": day, "count": count}))
+    _write_new(tmp, json.dumps({"day": day, "count": count, "refunded": refunded}))
     os.replace(str(tmp), str(final))
 
 
 def remaining_today() -> int:
     with _lock:
-        return max(0, DAILY_LIMIT - _read_used(_today()))
+        return max(0, DAILY_LIMIT - _read(today(), "count"))
 
 
 def reserve() -> "tuple[bool, str, int]":
@@ -96,19 +97,38 @@ def reserve() -> "tuple[bool, str, int]":
     global _last_call
     with _lock:
         now = _clock()
-        day = _today()
-        used = _read_used(day)
+        day = today()
+        used = _read(day, "count")
         if used >= DAILY_LIMIT:
             return False, "quota", 0
         if _last_call and 0 <= now - _last_call < MIN_INTERVAL_S:
             return False, "rate", DAILY_LIMIT - used
         try:
-            _write_used(day, used + 1)
+            _write_used(day, used + 1, _read(day, "refunded"))
         except OSError:
             logger.error("muscu: compteur illisible/non écrivable")
             return False, "quota", 0
         _last_call = now
         return True, "", DAILY_LIMIT - used - 1
+
+
+def refund(day: str) -> None:
+    """Rend un appel réservé le jour ``day`` (échec de notre côté).
+
+    Sans effet si le jour a changé, si rien n'est consommé ou si le plafond de
+    remboursements est atteint. L'intervalle minimal reste appliqué. Ne lève pas.
+    """
+    with _lock:
+        if day != today():
+            return
+        used = _read(day, "count")
+        refunded = _read(day, "refunded")
+        if used <= 0 or refunded >= MAX_REFUNDS:
+            return
+        try:
+            _write_used(day, used - 1, refunded + 1)
+        except OSError:
+            logger.error("muscu: remboursement du quota impossible")
 
 
 def reset_state() -> None:

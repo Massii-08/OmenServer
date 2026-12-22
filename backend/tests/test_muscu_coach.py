@@ -170,3 +170,160 @@ def test_cli_closure_uses_system_and_env(env, monkeypatch):
     monkeypatch.setattr(gw, "cli_env", lambda: {"SENTINEL": "1"})
     assert mr._cli_closure("SYS", "Utilisateur : hi")() == "ok"
     assert seen["prompt"].startswith("SYS") and seen["env"] == {"SENTINEL": "1"}
+
+
+# --- Budget de temps (l'app coupe à 130 s, Cloudflare vers 100 s) -----------
+
+@pytest.fixture
+def mono(monkeypatch):
+    """Horloge monotone pilotée, et CLI factice qui note le délai reçu."""
+    from backend.bots.paper import llm as pl
+    state = {"t": 1000.0, "timeouts": []}
+    monkeypatch.setattr(mr, "_monotonic", lambda: state["t"])
+
+    def fake_cli_text(prompt, model, timeout, run, env=None):
+        state["timeouts"].append(timeout)
+        return "par le CLI"
+
+    monkeypatch.setattr(pl, "_cli_text", fake_cli_text)
+    monkeypatch.setattr(gw, "cli_env", lambda: {})
+    return state
+
+
+def _complete_via_cli(mono, api_seconds):
+    """Faux gw.complete : l'API « dure » api_seconds puis le repli est tenté."""
+    def fake(prompt, **kw):
+        mono["t"] += api_seconds
+        try:
+            text = kw["cli"]()
+        except Exception:
+            raise gw.GatewayError("API: timeout; CLI: x")
+        return gw.Result(text=text, backend="cli", model="cli", usage={},
+                         cost_usd=0.0, fallback_reason="timeout")
+    return fake
+
+
+@pytest.mark.parametrize("api_seconds,expected", [(0, 90), (60, 30), (80, 10)])
+def test_cli_gets_only_remaining_time(env, mono, monkeypatch, api_seconds, expected):
+    c, key, _, _, _ = env
+    monkeypatch.setattr(gw, "complete", _complete_via_cli(mono, api_seconds))
+    r = c.post("/api/muscu/coach", json=body(), headers=H(key))
+    assert r.status_code == 200
+    assert mono["timeouts"] == [expected]
+
+
+@pytest.mark.parametrize("api_seconds", [80.5, 95])
+def test_cli_not_started_under_10s(env, mono, monkeypatch, api_seconds):
+    c, key, _, _, _ = env
+    monkeypatch.setattr(gw, "complete", _complete_via_cli(mono, api_seconds))
+    r = c.post("/api/muscu/coach", json=body(), headers=H(key))
+    assert r.status_code == 502
+    assert r.json() == {"detail": "Le coach n'a pas répondu."}
+    assert mono["timeouts"] == []
+
+
+def test_api_single_attempt_within_budget(env, monkeypatch):
+    c, key, _, calls, _ = env
+    c.post("/api/muscu/coach", json=body(), headers=H(key))
+    kw = calls[0][1]
+    assert kw["timeout"] <= mr.BUDGET_S - mr.MIN_CLI_S
+    seen = {}
+    monkeypatch.setattr(gw, "_default_client_factory", lambda **k: seen.update(k))
+    kw["client_factory"](api_key="k", timeout=kw["timeout"], max_retries=1)
+    assert seen == {"api_key": "k", "timeout": kw["timeout"], "max_retries": 0}
+
+
+def test_real_gateway_api_timeout_then_cli_within_budget(tmp_path, mono, monkeypatch):
+    """Vraie passerelle, faux client API : un seul essai, puis le temps restant."""
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    store.reset_state()
+    monkeypatch.setenv("LLM_GATEWAY_ENV_FILE", str(tmp_path / "absent.env"))
+    monkeypatch.setenv("LLM_GATEWAY_STATE_DIR", str(tmp_path / "gw"))
+    monkeypatch.setenv("LLM_GATEWAY_API_KEY", "cle-factice")
+    monkeypatch.setenv("LLM_BACKEND", "auto")
+    attempts = []
+
+    def factory(*, api_key, timeout, max_retries):
+        attempts.append((timeout, max_retries))
+
+        class Messages:
+            def create(self, **kw):
+                mono["t"] += timeout
+                raise TimeoutError("trop long")
+
+        class Client:
+            messages = Messages()
+
+        return Client()
+
+    monkeypatch.setattr(gw, "_default_client_factory", factory)
+    app = FastAPI()
+    app.include_router(mr.router)
+    r = TestClient(app).post("/api/muscu/coach", json=body(), headers=H(store.load_key()))
+    assert r.status_code == 200 and r.json()["via"] == "cli"
+    assert attempts == [(mr.API_TIMEOUT_S, 0)]
+    assert mono["timeouts"] == [int(mr.BUDGET_S - mr.API_TIMEOUT_S)]
+
+
+# --- Quota rendu quand l'échec vient de nous --------------------------------
+
+def _remaining(c, key):
+    return c.get("/api/muscu/ping", headers=H(key)).json()["remaining_today"]
+
+
+def _fail_with(monkeypatch, exc):
+    def boom(*a, **k):
+        raise exc
+    monkeypatch.setattr(gw, "complete", boom)
+
+
+@pytest.mark.parametrize("exc,status", [(gw.GatewayError("x"), 502),
+                                        (ValueError("inattendu"), 500)])
+def test_failure_refunds_quota_but_keeps_interval(env, monkeypatch, exc, status):
+    c, key, clock, _, _ = env
+    c = TestClient(c.app, raise_server_exceptions=False)
+    _fail_with(monkeypatch, exc)
+    assert c.post("/api/muscu/coach", json=body(), headers=H(key)).status_code == status
+    assert _remaining(c, key) == 40
+    clock.t += 1
+    assert c.post("/api/muscu/coach", json=body(), headers=H(key)).status_code == 429
+
+
+def test_refunds_capped_per_day_and_persisted(env, monkeypatch):
+    c, key, clock, _, _ = env
+    _fail_with(monkeypatch, gw.GatewayError("panne"))
+    codes = []
+    for _ in range(70):
+        clock.t += 4
+        codes.append(c.post("/api/muscu/coach", json=body(), headers=H(key)).status_code)
+        store.reset_state()   # un redémarrage ne remet pas le plafond à zéro
+    assert codes.count(502) == store.DAILY_LIMIT + store.MAX_REFUNDS == 60
+    assert codes[60:] == [429] * 10
+    clock.t += 86400
+    assert c.post("/api/muscu/coach", json=body(), headers=H(key)).status_code == 502
+    assert _remaining(c, key) == 40
+
+
+def test_refund_edge_cases(env):
+    _, _, clock, _, _ = env
+    day = store.today()
+    store.refund(day)
+    assert store.remaining_today() == 40          # jamais sous 0 consommé
+    assert store.reserve()[0]
+    clock.t += 86400
+    assert store.reserve()[0]
+    store.refund(day)                             # jour changé : sans effet
+    assert store.remaining_today() == 39
+
+
+def test_refund_write_error_keeps_502(env, monkeypatch):
+    c, key, _, _, _ = env
+
+    def boom(*a, **k):
+        def fail(*a, **k):
+            raise OSError("disque plein")
+        monkeypatch.setattr(store, "_write_used", fail)
+        raise gw.GatewayError("x")
+
+    monkeypatch.setattr(gw, "complete", boom)
+    assert c.post("/api/muscu/coach", json=body(), headers=H(key)).status_code == 502
