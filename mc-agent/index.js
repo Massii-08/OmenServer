@@ -197,8 +197,10 @@ const { pickRegroupTarget, squadTarget, isMiningGoal, mateNearby } = require('./
 const lawnMine = require('./lawnMine');
 // ENTRAIDE D'ÉQUIPE (Massii 25/07 : « qu'ils s'aident entre eux, et quand ils ont l'armure
 // fer ils se séparent »). Décisions PURES ; l'exécution (marche + toss) est ci-dessous.
-const { teamStatus, pickDonation, allArmored, pickMobAssist, pickMapperToEquip, giftSetPlan, teamPhase,
+const { teamStatus, allArmored, pickMobAssist, pickMapperToEquip, giftSetPlan, teamPhase,
   latchedTeamPhase, pickDivertedMiner, armorRepairs, TEAM_LATCH_STALE_MS, NAKED_MAPPER_MAX_WORN } = require('./teamwork');
+// ENTRAIDE FER ENTRE MINEURS (22/12, ironAid.js) : pour qui, quelle pièce, combien de fer, par quel chemin.
+const ironAidPure = require('./ironAid');
 // PHASE DIAMANT (24/10 soir) : objectif d'un mineur sous le cliquet + repli branch-mine du fer introuvable.
 const { latchedMinerObjective, isIronOreGather, noteIronGatherFail, ironGatherPlan } = require('./diamondPhase');
 const {
@@ -1510,6 +1512,8 @@ function ctxExtra() {
     caveDiamondNear: caveDiamondNearNow(),
     // FOUR LAISSÉ À CUIRE à portée (22/12) : son fer est à nous (on ne le re-mine pas) et il compte comme un
     // four (on n'en refait pas un). Ramassé avant tout but qui s'éloigne (furnaceHolds).
+    // Entraide fer (goals.IRON_HELP_CHAIN) : le plan, null si personne n'a besoin de moi ; absent hors de cette chaîne.
+    ironAid: (typeof ironAidNow === 'function' && world.objective && world.objective.type === 'iron_help') ? ironAidNow() : undefined,
     furnaceNear: !!(_furnaceJob && furnaceJobNear()),
     furnaceIron: (_furnaceJob && furnaceJobNear()) ? Number(_furnaceJob.count) || 0 : 0,
   };
@@ -1693,7 +1697,7 @@ async function _waitPlayerEntity(name, maxMs) {
  * heartbeat du receveur postérieur au jet qui ne les liste plus). Sans preuve : reprend ses objets et
  * réessaie une fois. → { given, by, tries }. `given` = 0 tant que rien n'est prouvé. Jamais de throw.
  */
-async function handOffPieces(to, pieces) {
+async function handOffPieces(to, pieces, counts = null) {
   const gen = _lifeGen;
   let tries = 0;
   let collected = 0;
@@ -1729,8 +1733,11 @@ async function handOffPieces(to, pieces) {
       for (const piece of pieces) {
         const it = ((bot.inventory && bot.inventory.items()) || []).find((i) => i && i.name === piece);
         if (!it) continue;
-        try { await bot.tossStack(it); tossedNames.push(piece); } catch (e) {}
+        // `counts` (22/12, lingots) : la quantité exacte, pas toute la pile.
+        const n = counts && counts[piece];
+        try { if (n > 0) await bot.toss(it.type, null, Math.min(n, _pocketCount([piece]))); else await bot.tossStack(it); tossedNames.push(piece); } catch (e) {}
       }
+      const pocketAfter = counts ? _pocketCount(tossedNames) : 0;
       if (!tossedNames.length) return { given: 0, by: null, tries, reason: 'nothing_to_toss' };
       const tossAt = Date.now();
       emit({ type: 'gift_tossed', to, pieces: tossedNames.slice(), try: tries, dist: Math.round(dist * 10) / 10 });
@@ -1748,7 +1755,8 @@ async function handOffPieces(to, pieces) {
           lastBeatCheck = now;
           try { receiver = (presence.list() || []).find((m) => m && m.name === to) || null; } catch (e) { receiver = null; }
         }
-        const proof = deliveryProof({ pieces: tossedNames, collected, receiver, tossAt, pocketBack: _pocketCount(tossedNames) });
+        const proof = deliveryProof({ pieces: tossedNames, collected, receiver: counts ? null : receiver, tossAt,
+          pocketBack: counts ? Math.sign(Math.max(0, _pocketCount(tossedNames) - pocketAfter)) : _pocketCount(tossedNames) });
         next = handoffNext({ proof, elapsedMs: now - tossAt, tries });
         if (next === 'delivered') {
           emit({ type: 'gift_confirmed', to, by: proof.by, pieces: tossedNames.slice(), took_ms: now - tossAt });
@@ -1756,7 +1764,7 @@ async function handOffPieces(to, pieces) {
         }
       }
       // Pas de preuve : on reprend ce qui traîne encore (le receveur a pu ne pas pouvoir ramasser).
-      for (const g of pickupTargets({ self: bot.entity.position, items: _groundItems(), radius: 8 })) {
+      for (const g of pickupTargets({ self: bot.entity.position, items: _groundItems(), radius: 8, also: counts ? tossedNames : [] })) {
         if (g.name != null && !tossedNames.includes(g.name)) continue;
         try { await gotoWithTimeout(bot, new pfGoals.GoalNear(g.x, g.y, g.z, 0), 5000); } catch (e) {}
       }
@@ -1776,13 +1784,17 @@ async function handOffPieces(to, pieces) {
  * but), je fais de la place, j'attend ≤ 30 s, je ramasse les cadeaux à ≤ 4 blocs et je m'équipe aussitôt.
  * Fire-and-forget depuis le handler messagestr. Jamais de throw.
  */
-async function receiveGiftFrom(donor) {
+async function receiveGiftFrom(donor, opts = {}) {
   if (_giftRecvBusy) return;
   _giftRecvBusy = true;
   const gen = _lifeGen;
   const t0 = Date.now();
   const wornBefore = _wornArmor().size;
   let outcome = 'timeout';
+  // AIDE D'UN MINEUR (22/12) : un don d'UNE pièce ou de lingots — on repart dès qu'il est en poche, sans
+  // attendre les 30 s « plus aucune pièce ne manque » faites pour le set complet d'un cartographe.
+  const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot'] : null;
+  const had = aidNames ? _pocketCount(aidNames) + wornBefore : 0;
   emit({ type: 'gift_receive_wait', from: donor });
   try {
     try { if (bot.targetDigBlock && typeof bot.stopDigging === 'function') bot.stopDigging(); } catch (e) {}
@@ -1815,8 +1827,9 @@ async function receiveGiftFrom(donor) {
       const dEnt = bot.players && bot.players[donor] && bot.players[donor].entity;
       const near = !!(me && dEnt && dEnt.position && me.distanceTo(dEnt.position) <= 8);
       if (near) { donorSeen = true; donorGoneAt = 0; } else if (donorSeen && !donorGoneAt) donorGoneAt = now;
-      const ground = me ? pickupTargets({ self: me, items: _groundItems() }) : [];
-      const gotAll = missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length === 0;
+      const ground = me ? pickupTargets({ self: me, items: _groundItems(), also: aidNames || [] }) : [];
+      const gotAll = missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length === 0
+        || !!(aidNames && _pocketCount(aidNames) + _wornArmor().size > had);
       const step = receiverNext({ elapsedMs: now - t0, gotAll, groundLeft: ground.length, donorSeen,
         donorGoneMs: donorGoneAt ? now - donorGoneAt : 0 });
       if (step === 'done' || step === 'donor_left' || step === 'timeout') { outcome = step; break; }
@@ -1839,6 +1852,292 @@ async function receiveGiftFrom(donor) {
     try { if (_beatNow) _beatNow(); } catch (e) {}   // le donneur attend ce heartbeat comme preuve
     _giftRecvBusy = false;
   }
+}
+
+// ─── ENTRAIDE FER ENTRE MINEURS (22/12, cf. ironAid.js) ─────────────────────────────────────────
+// Un bot 4/4 travaille pour le coéquipier qui n'a pas fini : fer → pièce forgée → remise EN MAIN PROPRE
+// (handOffPieces : preuve de ramassage). Par /tpa si le profil le permet, sinon à pied, /home safe d'abord
+// quand il est au fond et l'autre en surface. ⚠️ TOUT l'état est de NIVEAU MODULE (piège #56 : lu par le
+// planner, le heartbeat, les timers et le chat).
+const IRON_AID_CACHE_MS = 8000;
+const IRON_AID_WALK_MS = 240000;       // trajet à pied, au plus
+const IRON_AID_LEG_MS = 40000;         // une étape : on revise ensuite sa position (il bouge)
+const IRON_AID_SHARE_MS = 30000;
+const IRON_AID_RECEIVE_DIST = 12;
+let _ironAid = null;                   // le plan en cours (ironAid.planIronAid)
+let _ironAidAt = 0;
+let _ironAidSeen = {};                 // suivi des coéquipiers (ironAid.noteMates)
+let _ironAidDelivered = {};            // nom → { at, pieces, ingots } : livré, pas encore dans son heartbeat
+let _ironAidNoForgeUntil = 0;          // table impossible → on donne des lingots
+let _ironAidForgeFails = 0;
+let _ironAidBusy = false;              // livraison en cours : personne ne change l'objectif
+let _ironAidPasses = 0;                // livraisons depuis le début de cet objectif (cartographes : une passe)
+let _ironAidIdle = 0;                  // tours de phase consécutifs sans personne à aider
+let _ironShareAt = 0;
+const _ironAidSkip = new Map();        // nom → jusqu'à quand on le laisse
+const _ironAidFails = new Map();       // nom → livraisons ratées d'affilée
+
+/** Suit l'avancée des coéquipiers ; aucun effet en 25 min d'aide → on le laisse 15 min. */
+function noteIronMates(mates, now) {
+  const n = ironAidPure.noteMates({ seen: _ironAidSeen, mates, now, latched: _teamLatchActive(), aiding: _ironAid ? _ironAid.to : null });
+  _ironAidSeen = n.seen;
+  for (const name of n.giveUp) {
+    _ironAidSkip.set(name, now + ironAidPure.GIVE_UP_REST_MS);
+    emit({ type: 'iron_aid_give_up', to: name, why: 'no_progress' });
+  }
+}
+
+/** Calcule un plan SANS rien réserver ni publier. */
+function computeIronAid(mates, now) {
+  const p = bot && bot.entity && bot.entity.position;
+  if (!REGROUP || IS_MAPPER || !presence || !p) return null;
+  const worn = wornIronCount([..._wornArmor()]);
+  if (worn < 4) return null;
+  const inv = buildCtxInv(bot);
+  const canTp = isAllowed('/tpa x', whitelist);
+  // Un cartographe attend son armure : l'aide entre mineurs ne fait qu'une passe (règle d'avant, world_mn12).
+  if (canTp && ironAidPure.mapperWaiting(mates, now)
+    && (_ironAidPasses > 0 || !(world.objective && ['iron_help', 'iron_armor'].includes(world.objective.type)))) return null;
+  return ironAidPure.planIronAid({
+    selfName: bot.username, selfWorn: worn, self: { x: p.x, y: p.y, z: p.z }, mates, now, canTp,
+    pocket: { pieces: _giftPocket().good, ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0,
+      cooking: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 },
+    latched: _teamLatchActive(), noForge: now < _ironAidNoForgeUntil,
+    skip: _ironAidSkip, seen: _ironAidSeen, delivered: _ironAidDelivered, current: _ironAid,
+  });
+}
+
+/** Le plan de la chaîne iron_help (caché 8 s) ; publie un changement tout de suite (les autres aidants le lisent). */
+function ironAidNow(force) {
+  const now = Date.now();
+  if (!force && now - _ironAidAt < IRON_AID_CACHE_MS && now >= _ironAidAt) {
+    // La poche change plus vite que la présence : une pièce tout juste forgée est prête sans attendre le cache.
+    if (!_ironAid || _ironAid.ready || !_ironAid.pieces.length || !_ironAid.pieces.every((x) => _pocketCount([x]) > 0)) return _ironAid;
+  }
+  _ironAidAt = now;
+  const before = _ironAid ? _ironAid.to + ':' + _ironAid.pieces.join() + ':' + _ironAid.ingots : '';
+  try {
+    const mates = presence ? presence.list().filter((m) => m && m.name !== bot.username) : [];
+    noteIronMates(mates, now);
+    _ironAid = computeIronAid(mates, now);
+  } catch (e) { swallow('iron_aid:plan', e); _ironAid = null; }
+  const after = _ironAid ? _ironAid.to + ':' + _ironAid.pieces.join() + ':' + _ironAid.ingots : '';
+  if (after !== before) {
+    emit(_ironAid ? { type: 'iron_aid', to: _ironAid.to, pieces: _ironAid.pieces.slice(), ingots: _ironAid.ingots,
+      need: _ironAid.need, deficit: _ironAid.deficit, dist: _ironAid.dist } : { type: 'iron_aid', to: null });
+    try { if (_beatNow) _beatNow(); } catch (e) { swallow('iron_aid:beat', e); }
+  }
+  return _ironAid;
+}
+
+/** Ce que mon heartbeat dit aux autres : mon fer, et pour qui je travaille. */
+function ironAidBeat(inv) {
+  const out = { iron: (inv.iron_ingot || 0) + (inv.raw_iron || 0) + (_furnaceJob ? Number(_furnaceJob.count) || 0 : 0) };
+  if (_ironAid && world.objective && world.objective.type === 'iron_help') {
+    out.aidTo = _ironAid.to; out.aidPieces = _ironAid.pieces.slice(); out.aidIngots = _ironAid.ingots;
+  }
+  return out;
+}
+
+/** À la fin d'une chaîne : y a-t-il quelqu'un à aider ? (goals.chainAfterDone) undefined = équipe non suivie. */
+function ironAidForChain() {
+  if (!REGROUP || !presence || IS_MAPPER) return undefined;
+  if (!(world.objective && world.objective.type === 'iron_help')) _ironAidPasses = 0;
+  return ironAidNow(true);
+}
+
+/** Lingots encore à fondre pour la pièce visée (0 = pas de plan : le compte du but). */
+function ironAidSmeltCount() {
+  return _ironAid ? Math.max(0, _ironAid.need - (buildCtxInv(bot).iron_ingot || 0)) : 0;
+}
+
+/** Forge les pièces du plan ; deux échecs de suite (ni table ni bois) → on donnera les lingots pendant 10 min. */
+async function craftIronAidSkill() {
+  const aid = _ironAid;
+  if (!aid || !aid.pieces.length) return { ok: true };
+  const have = new Set(_giftPocket().good);
+  let made = 0;
+  let why = null;
+  for (const piece of aid.pieces) {
+    if (have.has(piece)) continue;
+    const r = await craftSmart({ name: piece, count: 1 });
+    if (r && r.ok) { made += 1; emit({ type: 'gift_craft', item: piece, to: aid.to, aid: true }); } else { why = (r && r.reason) || 'failed'; break; }
+  }
+  _ironAidAt = 0;
+  if (made) { _ironAidForgeFails = 0; return { ok: true }; }
+  if (!why) return { ok: true };
+  if (!isLowHpSkip(why) && ++_ironAidForgeFails >= 2) { _ironAidForgeFails = 0; _ironAidNoForgeUntil = Date.now() + 600000; }
+  return { ok: false, reason: 'gift_batch_craft:' + why };
+}
+
+/** Marche bornée jusqu'à `to` : son entité si elle est visible, sinon son dernier heartbeat. → true à ≤ 4 blocs. */
+async function walkToMate(to, tok, gen) {
+  const t0 = Date.now();
+  let stuck = 0;
+  while (Date.now() - t0 < IRON_AID_WALK_MS && stuck < 3) {
+    if (tok.cancelled || lifeStale(gen)) return false;
+    const me = bot.entity.position;
+    const ent = bot.players[to] && bot.players[to].entity;
+    const seen = !!(ent && ent.position);
+    const m = seen ? ent.position : (presence.list() || []).find((x) => x && x.name === to);
+    if (!m) return false;
+    if (seen && me.distanceTo(ent.position) <= 4) return true;
+    const from = { x: me.x, y: me.y, z: me.z };
+    if (_teamClaims) _teamClaims.refresh('iron:' + to);
+    _lastGoalAt = Date.now();                                  // trajet légitime : pas de relance « stale »
+    const goal = Number.isFinite(m.y) ? new pfGoals.GoalNear(m.x, m.y, m.z, 3) : new pfGoals.GoalNearXZ(m.x, m.z, 3);
+    // Étape abrégée dès qu'il est en vue : la suite vise l'entité, pas un heartbeat vieux d'une minute.
+    try { await gotoWithTimeout(bot, goal, IRON_AID_LEG_MS, () => tok.cancelled || (!seen && !!(bot.players[to] && bot.players[to].entity))); }
+    catch (e) { swallow('iron_aid:walk', e); }
+    const p = bot.entity.position;
+    stuck = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3 ? stuck + 1 : 0;
+    if (stuck) await sleep(1500);
+  }
+  return false;
+}
+
+/** Rejoint `to` par la route choisie. → la route qui a abouti, ou null. */
+async function reachMate(to, tok, gen) {
+  const p = bot.entity.position;
+  const m = (presence.list() || []).find((x) => x && x.name === to) || null;
+  const ent = bot.players[to] && bot.players[to].entity;
+  const visibleDist = ent && ent.position ? p.distanceTo(ent.position) : null;
+  const safe = _safeHomeSurface ? _safeHomePos : null;
+  let route = ironAidPure.aidRoute({ self: p, mate: m, visibleDist, canTp: isAllowed('/tpa ' + to, whitelist), safe });
+  if (!route) return null;
+  if (route !== 'hand') markWorkBeforeTrip('iron_aid');
+  if (route === 'tpa') {
+    try { stopMotion(); } catch (e) { swallow('iron_aid:stop', e); }
+    bot.chat('/tpa ' + to);
+    const w = await awaitWarp({ maxMs: 20000 });
+    if (w.warped) return lifeStale(gen) ? null : 'tpa';
+    emit({ type: 'gift_tpa_failed', to, aid: true });
+    route = ironAidPure.aidRoute({ self: p, mate: m, safe });   // refusé, muet ou annulé : à pied
+    if (!route) return null;
+  }
+  if (tok.cancelled || lifeStale(gen)) return null;
+  if (route === 'safe_walk') await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
+  return (await walkToMate(to, tok, gen)) ? route : null;
+}
+
+/** Le don lui-même : réservation `iron:<nom>` (le receveur la lit pour s'arrêter), trajet, remise prouvée, retour. */
+async function deliverIronAidSkill() {
+  const _tok = taskToken;                                      // CAPTURÉ
+  const gen = _lifeGen;
+  const aid = ironAidNow(true);
+  if (!aid || !aid.ready) return { ok: true };                 // le plan a bougé : le planner re-dérive
+  if (!(bot.health >= 10)) { await sleep(5000); return { ok: false, reason: 'recovering', wait: true }; }
+  const to = aid.to;
+  const key = 'iron:' + to;
+  if (_teamClaims && !_teamClaims.tryClaim(key)) { await sleep(5000); return { ok: false, reason: 'recovering', wait: true }; }
+  const t0 = Date.now();
+  const names = aid.pieces.length ? aid.pieces.slice() : ['iron_ingot'];
+  let via = null;
+  let ho = { given: 0, reason: 'unreachable' };
+  _ironAidBusy = true;
+  _caveTripBusy = true;                                        // trySquad / tryRegroup ne nous arrachent pas au trajet
+  try {
+    via = await reachMate(to, _tok, gen);
+    if (via && !_tok.cancelled && !lifeStale(gen)) {
+      if (_teamClaims) _teamClaims.refresh(key);
+      ho = await handOffPieces(to, names, aid.pieces.length ? null : { iron_ingot: aid.ingots });
+    }
+  } catch (e) { swallow('iron_aid:deliver', e); } finally {
+    _ironAidBusy = false;
+    _caveTripBusy = false;
+    if (_teamClaims) _teamClaims.release(key);
+  }
+  if (lifeStale(gen) || _tok.cancelled) return { ok: false, reason: 'cancelled' };
+  const ok = ho.given > 0;
+  emit({ type: 'team_gift', to, pieces: aid.pieces.slice(), ingots: aid.ingots, ok, via, by: ho.by || null,
+    reason: ok ? null : ho.reason || 'unconfirmed', took_ms: Date.now() - t0 });
+  _ironAidAt = 0;
+  if (ok) {
+    _ironAidDelivered[to] = { at: Date.now(), pieces: aid.pieces.slice(), ingots: aid.ingots };
+    _ironAidFails.delete(to);
+    _ironAidPasses += 1;
+    if (via !== 'hand') await returnToWork('iron_aid');
+    return { ok: true };
+  }
+  const fails = (_ironAidFails.get(to) || 0) + 1;
+  _ironAidFails.set(to, fails);
+  if (fails >= ironAidPure.MAX_FAILS) {
+    _ironAidFails.delete(to);
+    _ironAidSkip.set(to, Date.now() + ironAidPure.FAIL_REST_MS);
+    emit({ type: 'iron_aid_give_up', to, why: 'delivery_failed' });
+    await returnToWork('iron_aid_failed');
+  } else await sleep(5000);
+  return { ok: false, reason: 'iron_aid:' + (ho.reason || 'unconfirmed') };
+}
+
+/** Entre deux buts, tout mineur : des lingots en trop et un coéquipier incomplet VISIBLE à ≤ 16 blocs → je les passe. */
+async function ironAidShareStep(gen) {
+  const now = Date.now();
+  if (!REGROUP || IS_MAPPER || !presence || !_teamClaims || now - _ironShareAt < IRON_AID_SHARE_MS) return;
+  if (world.objective && world.objective.type === 'iron_help') return;      // sa chaîne s'en charge
+  try {
+    const p = bot.entity.position;
+    const visible = {};
+    for (const [name, pl] of Object.entries(bot.players || {})) {
+      if (name !== bot.username && pl && pl.entity && pl.entity.position) visible[name] = p.distanceTo(pl.entity.position);
+    }
+    if (!Object.values(visible).some((d) => d <= ironAidPure.SHARE_DIST)) return;
+    _ironShareAt = now;
+    const inv = buildCtxInv(bot);
+    // Mon besoin : mes pièces manquantes, et ma pioche de fer si je n'en ai pas encore.
+    const need = armorNeed({ inv, worn: [..._wornArmor()] }, 3) + (inv.iron_pickaxe || inv.diamond_pickaxe ? 0 : 3);
+    const gift = ironAidPure.pickNearbyShare({ ingots: inv.iron_ingot || 0, need, visible, now, mates: presence.list(),
+      reserve: _giftTarget ? GIFT_SET_INGOTS : 0 });
+    if (!gift || _nearestThreatDist() <= 10 && _nearestThreatDist() !== null) return;
+    const key = 'iron:' + gift.to;
+    if (!_teamClaims.tryClaim(key)) return;
+    let ho = { given: 0 };
+    try { ho = await handOffPieces(gift.to, ['iron_ingot'], { iron_ingot: gift.amount }); } finally { _teamClaims.release(key); }
+    if (!lifeStale(gen)) emit({ type: 'team_gift', to: gift.to, pieces: [], ingots: gift.amount, ok: ho.given > 0, via: 'near', by: ho.by || null, reason: ho.reason || null });
+  } catch (e) { swallow('iron_aid:share', e); }
+}
+
+/** RECEVEUR à pied : un coéquipier visible à ≤ 12 blocs tient `iron:<moi>` → je m'arrête et je ramasse (≤ 30 s). */
+function ironAidReceiveTick() {
+  if (_giftRecvBusy || !_teamClaims || !bot || !bot.entity) return;
+  const p = bot.entity.position;
+  let near = false;
+  for (const [name, pl] of Object.entries(bot.players || {})) {
+    if (name !== bot.username && pl && pl.entity && pl.entity.position && p.distanceTo(pl.entity.position) <= IRON_AID_RECEIVE_DIST) near = name;
+    if (near && _wornArmor().size < 4) {
+      const claim = _teamClaims.peek('iron:' + bot.username);
+      if (isGiftForMe({ claim, me: bot.username, requester: near })) {
+        receiveGiftFrom(near, { aid: true }).catch((e) => { swallow('iron_aid:receive', e); });
+        return;
+      }
+    }
+    near = false;
+  }
+}
+
+/** Tour de phase (60 s) : diamant → iron_help dès qu'un coéquipier a besoin de moi ; iron_help → diamant quand plus
+ *  personne n'en a besoin, même au milieu d'une galerie. → true si le bot est sur l'aide (ou vient d'en changer). */
+async function ironAidPhaseStep(objT, mates, now) {
+  if (IS_MAPPER || !world.objective || world.objective.status !== 'in_progress') return false;
+  if (objT === 'iron_help') {
+    if (_ironAidBusy || ironAidNow(true)) { _ironAidIdle = 0; return true; }
+    if (++_ironAidIdle < 2 || ironAidPure.mapperWaiting(mates, now)) return false;
+    _ironAidIdle = 0;
+    _teamSwitchAt = now;
+    return switchObjective('diamond', 'iron_aid_done');
+  }
+  _ironAidIdle = 0;
+  _ironAid = null;
+  const others = (mates || []).filter((m) => m && m.name !== bot.username);
+  noteIronMates(others, now);
+  if (objT !== 'diamond' || now - _teamSwitchAt < TEAM_SWITCH_COOLDOWN_MS) return false;
+  const aid = computeIronAid(others, now);
+  if (!aid) return false;
+  _teamSwitchAt = now;
+  _ironAidPasses = 0;
+  const ok = await switchObjective('iron_help', 'iron_aid');
+  if (ok) emit({ type: 'iron_aid_return', to: aid.to, deficit: aid.deficit });
+  return ok;
 }
 
 // ─── BÛCHERON D'ÉQUIPE (Massii 20/10) ────────────────────────────────────────────────────────────
@@ -2907,6 +3206,9 @@ function latchedObjectiveNow(objective, fromSpawn) {
   let latched = false;
   try { latched = _teamLatchActive(); } catch (e) { latched = false; }
   if (!latched) return null;
+  // Quelqu'un a vraiment besoin de fer (coéquipier nu ou jamais équipé) : le cliquet n'annule pas l'aide qu'on
+  // vient de décider — sinon startAutonomous réécrivait iron_help en diamant aussitôt (22/12).
+  if (objective === 'iron_help' && typeof ironAidNow === 'function' && ironAidNow(true)) return null;
   let worn = 0;
   try { worn = wornIronCount([..._wornArmor()]); } catch (e) { worn = 0; }
   return latchedMinerObjective({ objective, latched, isMapper: !!IS_MAPPER, worn,
@@ -2965,6 +3267,8 @@ async function teamPhaseTick() {
   }
   _saveTeamLatch();
   let objT = world.objective && world.objective.type;
+  const aided = typeof ironAidPhaseStep === 'function' ? await ironAidPhaseStep(objT, mates, now) : null;
+  if (aided) return ph.phase;                    // il aide (ou vient de changer d'objectif) : le reste ne le concerne pas
   // CLIQUET DIAMANT : un mineur sous le cliquet est au diamant (iron_armor/iron_help re-seedés au respawn,
   // pièces usées) — sauf détour fer borné s'il est vraiment nu ; détour fini ou ≥ 2 pièces → diamant.
   if (!IS_MAPPER && ph.latched && world.objective && world.objective.status === 'in_progress'
@@ -4035,7 +4339,7 @@ const SKILL_TIMEOUT_MS = Number(args.skillTimeout || 90000);
 // proche connue) a son propre plafond, hors du budget de 60 s — un garde-fou de 90 s la couperait en route.
 // smeltIron / ensureArmor (22/12) : 10 s par fer + pose + craft + reprise. À 90 s par défaut, un plastron
 // (8 fers) ou un surplus de 24 étaient coupés en pleine cuisson.
-const SKILL_TIMEOUTS = { descendDiagonal: 900000, branchMine: 900000, caveHunt: 900000, caveIron: 600000, mountainIron: 300000, huntCook: 90000 + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, ensureBed: 240000, smeltCharcoal: 300000, smeltIron: 360000, ensureArmor: 420000, gather: 480000, gatherLog: 180000, ensurePick: 480000, fish: 300000, deliverWood: 120000, lumberjackIdle: 330000, lumberjackArmor: 160000, lumberjackForestTrip: LJ_FOREST_TRIP_MS + 20000, deliverMapperArmor: 180000 };   // /tpa 20 s + remise prouvée ≤ 2 × ~40 s (24/10)
+const SKILL_TIMEOUTS = { descendDiagonal: 900000, branchMine: 900000, caveHunt: 900000, caveIron: 600000, mountainIron: 300000, huntCook: 90000 + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, ensureBed: 240000, smeltCharcoal: 300000, smeltIron: 360000, ensureArmor: 420000, gather: 480000, gatherLog: 180000, ensurePick: 480000, fish: 300000, deliverWood: 120000, lumberjackIdle: 330000, lumberjackArmor: 160000, lumberjackForestTrip: LJ_FOREST_TRIP_MS + 20000, deliverMapperArmor: 180000, deliverIronAid: 420000 };   // /tpa 20 s + remise prouvée ≤ 2 × ~40 s (24/10)
 function timeoutFor(skill) { return SKILL_TIMEOUTS[skill] || SKILL_TIMEOUT_MS; }
 /** Champs « pourquoi » d'un résultat takeCover pour l'event `take_cover` (22/10 : `placed:0 ok:false`
  *  sans raison, session 155 — on ne savait pas si rien n'était posable, refusé, ou expiré). */
@@ -5037,7 +5341,9 @@ async function runGoalSkill(goal, gen) {
   // fer-capable AVANT de miner (expédition bois + bootstrap bois→pierre), au lieu de boucler
   // iron_deep → no_pickaxe. recoverPickaxe rend {ok:true} immédiatement s'il a déjà une pioche.
   if (goal.skill === 'ensurePick') return recoverPickaxe();
-  if (goal.skill === 'smeltIron') return cookIron(goal.args.count || 3, 'smelt_goal', { work: true });
+  if (goal.skill === 'craftIronAid') return craftIronAidSkill();
+  if (goal.skill === 'deliverIronAid') return deliverIronAidSkill();
+  if (goal.skill === 'smeltIron') return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || goal.args.count || 3, 'smelt_goal', { work: true });
   if (goal.skill === 'smeltCharcoal') return smeltCharcoalGoal(goal.args.count || 2);
   if (goal.skill === 'huntCook') return huntCookGoal(goal.args.target || 4);
   if (goal.skill === 'ensureBed') return ensureBedGoal();
@@ -5215,7 +5521,7 @@ async function runGoalSkill(goal, gen) {
     if (!stopOre && _obj === 'iron_help') {
       try {
         const inv0 = buildCtxInv(bot);
-        const left = HELP_STOCK - (inv0.raw_iron || 0) - (inv0.iron_ingot || 0);
+        const left = ((_ironAid && _ironAid.need) || HELP_STOCK) - (inv0.raw_iron || 0) - (inv0.iron_ingot || 0);
         if (left > 0) stopOre = { items: ['raw_iron', 'iron_ingot'], count: Math.min(left, 16) };
       } catch (e) { /* best-effort */ }
     }
@@ -7569,7 +7875,7 @@ const FORGE_MAX_MS = 180000;
 const FUEL_GOALS = new Set(['armor_fuel', 'ingot_fuel', 'help_fuel', 'gift_fuel', 't1_coal', 'ingot_coal', 'help_coal', 'gift_coal']);
 // Buts qui forgent, craftent ou cuisent eux-mêmes : la forge d'une pièce ne leur prend pas leurs lingots.
 const FORGE_SKIP_SKILLS = new Set(['smeltIron', 'ensureArmor', 'craft', 'craftPlanks', 'craftGiftSet', 'huntCook', 'ensurePick',
-  'smeltCharcoal', 'diaArmor', 'craftDiamondArmor', 'deliverMapperArmor', 'deliverWood']);
+  'smeltCharcoal', 'diaArmor', 'craftDiamondArmor', 'deliverMapperArmor', 'deliverWood', 'craftIronAid', 'deliverIronAid']);
 
 /** Un skill du planner (ou une boucle autonome) possède-t-il le bot ? Les timers ne bougent alors rien. */
 function plannerBusy() { return _skillInFlight > 0 || _autoRunners > 0; }
@@ -7865,7 +8171,18 @@ async function runSkillWithTelemetry(g) {
   } else if (_furnaceJob && !FURNACE_JOB_KEEP_SKILLS.has(g.skill)) { try { await finishFurnaceJob('goal'); } catch (e) { swallow('furnace:finish', e); } }
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // FORGE À LA FRONTIÈRE (22/12) : ce que les timers faisaient en plein skill se fait ici, bot à l'arrêt.
+  const _worn0 = typeof ironAidShareStep === 'function' ? _wornArmor().size : 4;
   if (typeof forgeFrontier === 'function') { try { await forgeFrontier(g); } catch (e) { swallow('forge:frontier', e); } }
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  // La forge vient de poser la DERNIÈRE pièce : le but choisi avant elle n'a plus lieu d'être (comb2 21.8 : 4/4,
+  // puis 4 min de `mountain_iron` pour rien). On rend la main, le planner re-dérive et l'aide commence.
+  if (_worn0 < 4 && _wornArmor().size >= 4 && typeof g.met === 'function' && world.objective && world.objective.type === 'iron_armor') {
+    let done = false;
+    try { done = !!g.met(Object.assign({ inv: buildCtxInv(bot) }, ctxExtra())); } catch (e) { swallow('iron_aid:met', e); }
+    if (done) return { ok: true, why: 'armor_done' };
+  }
+  // ENTRAIDE FER (22/12) : un coéquipier incomplet est à deux pas et j'ai des lingots en trop → je les lui passe.
+  if (typeof ironAidShareStep === 'function') await ironAidShareStep(_gen);
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // VIANDE CRUE en poche (≥ 3) entre deux buts : on la cuit comme un joueur (23/10, cookMeat.js). Une
   // cuisson lancée par le filet (timer) se termine d'abord : un four ouvert ne survit pas à un départ.
@@ -13449,6 +13766,7 @@ async function runAutonomousBody(sender, objType, myTok) {
       objective: objType, steps: res.steps, mates: presence ? presence.list() : [],
       canTp, giftTarget, emptyDoneAt: _emptyDoneAt, now: Date.now(),
       latched: (() => { try { return _teamLatchActive(); } catch (e) { return false; } })(),
+      ironAid: ironAidForChain(),
     });
     _emptyDoneAt = dec.emptyDoneAt;
     if (dec.releaseGift) releaseGiftTarget(giftTarget);   // on ne part pas l'armer : un coéquipier le pourra
@@ -13575,6 +13893,7 @@ async function onSpawn() {
           // `woodStock` (23/10) : bûches-équivalent en poche — le demandeur sait qu'un coéquipier peut le
           // dépanner quand aucun bûcheron n'est élu (lumberjack.peerWoodSupplier).
           if (st) st.woodStock = woodEquiv(invB);
+          if (st) Object.assign(st, ironAidBeat(invB));     // mon fer (brut et four compris), et pour qui je travaille
           // NOURRITURE (22/12) : ma réserve (les affamés savent à qui demander) et ma demande tant qu'elle court.
           if (st) {
             st.foodStock = foodPoints(invB);
@@ -13608,6 +13927,8 @@ async function onSpawn() {
     setInterval(_beat, 60000);
     // BÛCHERON D'ÉQUIPE : élection / maintien de la claim `lumberjack` (cf. lumberjackTick).
     if (!IS_MAPPER && _teamClaims) setInterval(() => { lumberjackTick().catch((e) => { swallow('tick:lumberjackTick', e); }); }, LJ_TICK_MS);
+    // ENTRAIDE FER (22/12) : un coéquipier arrive à pied avec ma pièce → je m'arrête et je la prends.
+    if (!IS_MAPPER && _teamClaims) setInterval(() => { try { ironAidReceiveTick(); } catch (e) { swallow('tick:ironAidReceive', e); } }, 2000);
     // PHASE D'ÉQUIPE (24/10) : team_phase / diamond_progress / retour diamant → mapper_armor.
     setInterval(() => { teamPhaseTick().catch((e) => { swallow('tick:teamPhaseTick', e); }); }, TEAM_PHASE_TICK_MS);
 
@@ -13695,31 +14016,9 @@ async function onSpawn() {
           }
           _split = false;
 
-          // 1) ENTRAIDE : donner son surplus de lingots au coéquipier le moins équipé.
-          // ⚠️ world_mn12 (28/07) : si CE worker assemble un set d'armure de cartographe
-          // (`_giftTarget` réservé), son fer est EARMARKÉ — sans ça le team_gift le vidait vers les
-          // stragglers avant qu'il réunisse les 24 lingots → mappeurs jamais armés (mesuré : 21
-          // lingots drainés depuis mapper_armor, 0 set livré de toute la nuit). Le straggler
-          // wood-softlock ne peut de toute façon pas forger ce fer (pas de table sans bois).
-          const gift = pickDonation({
-            self: { x: p.x, z: p.z }, selfName: bot.username, selfStatus: me,
-            mates, now: Date.now(),
-            opts: { reserve: _giftTarget ? GIFT_SET_INGOTS : 0 },
-          });
-          if (gift) {
-            const ent = bot.players[gift.to] && bot.players[gift.to].entity;
-            const far = !ent || !ent.position || bot.entity.position.distanceTo(ent.position) > 4;
-            if (far && ent && ent.position) {
-              try {
-                await withTimeout(bot.pathfinder.goto(
-                  new pfGoals.GoalNear(ent.position.x, ent.position.y, ent.position.z, 2)),
-                  45000, () => { try { stopMotion(); } catch (e) {} });
-              } catch (e) { /* on tente le toss quand même s'il est à portée */ }
-            }
-            const r = await giveItem(bot, { name: 'iron_ingot' }, gift.to);
-            emit({ type: 'team_gift', to: gift.to, amount: gift.amount, ok: !!(r && r.ok) });
-            return;
-          }
+          // 1) ENTRAIDE : plus de don ici (22/12). Ce minuteur jetait les lingots à ≤ 64 blocs À PLAT, sans voir le
+          // coéquipier ni compter la hauteur (11 dons localisables sur 11 à ≥ 50 blocs), et il volait le pathfinder au
+          // planner. Le fer se donne entre deux buts (ironAidShareStep) ou par la chaîne iron_help (deliverIronAid).
 
           // 2) COHÉSION : rester à portée du groupe tant que l'armure n'est pas faite. Le /tpa
           //    intra-groupe est auto-accepté (policy) — même raccourci que le TP-au-mappeur.
@@ -15277,6 +15576,8 @@ bot.on('messagestr', (msg) => {
     try {
       const claim = _teamClaims ? _teamClaims.peek('marmor:' + bot.username) : null;
       if (isGiftForMe({ claim, me: bot.username, requester: tpWho })) receiveGiftFrom(tpWho).catch(() => {});
+      const claimI = _teamClaims ? _teamClaims.peek('iron:' + bot.username) : null;
+      if (isGiftForMe({ claim: claimI, me: bot.username, requester: tpWho })) receiveGiftFrom(tpWho, { aid: true }).catch((e) => { swallow('iron_aid:receive', e); });
       const claimF = _teamClaims ? _teamClaims.peek('food:' + bot.username) : null;
       if (isGiftForMe({ claim: claimF, me: bot.username, requester: tpWho })) receiveFoodFrom(tpWho).catch((e) => { swallow('food_gift:receive', e); });
     } catch (e) { /* best-effort */ }
