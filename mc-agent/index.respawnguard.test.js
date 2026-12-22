@@ -3,7 +3,6 @@
 //   guardSpawn / senseSpawnDanger / hideFromThreat  — se terrer dans les secondes qui suivent un respawn ;
 //   escapeDeathCamp                                 — la fuite à pied s'interrompt si un danger surgit ;
 //   gatherWoodSafely / woodDangerNow                — le bois sans mourir ;
-//   bot.on('death') + recoverDeathDebt              — keepInventory mesuré, la dette se lève d'elle-même.
 // Les DÉCISIONS sont testées pures (test/respawnGuard.test.js). Ici on EXÉCUTE le texte réel des fonctions
 // de index.js dans un bac à sable `vm` strict dont le seul contenu est ce que le module fournit au niveau
 // module : un identifiant oublié ou un `let` déclaré dans onSpawn lève une ReferenceError ICI (pièges #56/#61).
@@ -15,7 +14,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 const U = require('./unstuck');
 const G = require('./skills/gather');
-const Homes = require('./homes');
 const { isFleeHostile } = require('./skills/fleeFrom');
 const { NEUTRAL_NO_PROVOKE } = require('./survival');
 
@@ -381,58 +379,7 @@ test('index.js : la branche gatherLog passe par gatherWoodSafely (plus d appel n
   assert.ok(!/return gather\(bot, \{ name: logNames\.length/.test(SRC));
 });
 
-// ═════════════════════════════ 5. keepInventory : la dette se lève d'elle-même ═════════════════════
-function debtSandbox({ invAtDeath, invNow, night = false, worn = 0 }) {
-  const sb = clockSb();
-  Object.assign(sb, {
-    bot: { time: { timeOfDay: night ? NIGHT : DAY }, entity: { position: { x: 0, y: 70, z: 0 } }, entities: {} },
-    isNight: (b) => !!(b && b.time && b.time.timeOfDay >= 12800 && b.time.timeOfDay <= 23200),
-    _deathDebtBusy: false, _invAtDeath: invAtDeath,
-    _invTotal: () => invNow,
-    _wornArmor: () => new Set(['a', 'b', 'c', 'd'].slice(0, worn)),
-    loadDeathDebt: () => ({ x: 5, y: 70, z: 5, at: T0 - 20000 }),
-    debtAction: Homes.debtAction, inventoryKept: Homes.inventoryKept,
-    settleDeathDebt: (reason) => sb.calls.push('settle:' + reason),
-    deferDeathDebt: (d, reason) => sb.calls.push('defer:' + reason),
-    homewarp: { goHome: () => sb.calls.push('tp_death'), dropsWithin: () => [] },
-    HOME_DEATH: 'death', DEATH_DROP_RADIUS: 16,
-    awaitWarp: async () => ({ warped: true }),
-    clearHostilesAround: async () => sb.calls.push('clear'),
-    collectDeathDrops: async () => sb.calls.push('collect'),
-  });
-  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
-  vm.createContext(sb);
-  run(sb, fnSrc('recoverDeathDebt'));
-  return sb;
-}
-
-test('recoverDeathDebt : keepInventory ON (inventaire revenu) → dette LEVÉE sans téléportation au camp', async () => {
-  const sb = debtSandbox({ invAtDeath: 40, invNow: 40 });
-  await sb.recoverDeathDebt();
-  assert.deepStrictEqual(sb.calls, ['settle:kept_inventory']);
-});
-
-test('recoverDeathDebt : inventaire livré APRÈS la 1re décision → la 2e (après 1,5 s) lève la dette, pas de TP', async () => {
-  let n = 0;
-  const sb = debtSandbox({ invAtDeath: 40, invNow: 0 });
-  sb._invTotal = () => (n++ === 0 ? 0 : 38);
-  await sb.recoverDeathDebt();
-  assert.deepStrictEqual(sb.calls, ['settle:kept_inventory']);
-  assert.strictEqual(sb._deathDebtBusy, false, 'la garde est relâchée');
-});
-
-test('recoverDeathDebt : keepInventory OFF (inventaire vide au respawn) → récupération d origine (TP + ramassage)', async () => {
-  const sb = debtSandbox({ invAtDeath: 40, invNow: 0 });
-  await sb.recoverDeathDebt();
-  assert.deepStrictEqual(sb.calls, ['tp_death', 'clear', 'collect', 'settle:recovered']);
-});
-
-test('handler death : relève l inventaire AU MOMENT de la mort (avant que le serveur ne le vide)', () => {
-  const h = grab(/^bot\.on\('death', \(\) => \{[\s\S]*?^\}\);$/m, "bot.on('death')");
-  const rec = h.indexOf('_invAtDeath = _invTotal(() => true)');
-  assert.ok(rec > 0 && rec < h.indexOf('persistDeathHistory()'), 'relevé en tête du handler');
-  assert.match(SRC, /^let _invAtDeath = -1;/m, '_invAtDeath au niveau MODULE (lu par recoverDeathDebt, timer compris)');
-});
+// 5. Butin de sa propre mort : cf. index.deathloot.test.js
 
 test('gatherWoodSafely : plus aucune cachette commencée après 90 s (le skill est borné à 180 s)', async () => {
   const sb = woodSandbox({ dangerSeq: [thr(1, 10), thr(2, 9, -9), null], gatherSeq: [{ ok: true, got: 3 }], hideMs: 95000 });
@@ -564,7 +511,7 @@ test('index.js : onSpawn reprend le kit APRÈS guardSpawn ; le planner passe par
   const g = body.indexOf('await guardSpawn()');
   const r = body.indexOf('await restoreStashIfUseful()');
   assert.ok(g > 0 && r > g, 'retrait du kit après la décision de spawn');
-  assert.ok(body.indexOf('loadDeathDebt()') > r && body.indexOf('startAutonomous(null') > r);
+  assert.ok(body.indexOf('await recoverDeathLoot()') < r && body.indexOf('startAutonomous(null') > r);
   assert.match(SRC, /runSkill: async \(g\) => \{\n\s+try \{ await stashKitIfReady\(\); \} catch \(e\) \{ \/\* best-effort \*\/ \}\n\s+const r = await runSkillWithTelemetry\(g\);/);
   assert.match(SRC, /^let _lastRespawnPos = null;/m);
 });

@@ -79,7 +79,7 @@ function sandbox(over = {}) {
     bot: { entity: { position: {} }, health: 20, isSleeping: false },
     _lastGoalAt: T0, _plannerOrphanSince: 0, _plannerReviveAt: 0, _plannerParked: false,
     _autoRunners: 0, _migrating: false, _ljSwitching: false, _shelterInFlight: null, _nightHold: 0, _skillInFlight: 0,
-    _skelRushBusy: false, _escaping: false, _foodTripBusy: false, _huntCookBusy: 0, _imminentBusy: false,
+    _skelRushBusy: false, _escaping: false, _deathDebtBusy: false, _foodTripBusy: false, _huntCookBusy: 0, _imminentBusy: false,
     _stillBusy: false, _plannerWatchdogBusy: false, _baseBusy: false,
     startAutonomous: async () => { sb.starts++; },
     plannerOrphanVerdict: PR.plannerOrphanVerdict,

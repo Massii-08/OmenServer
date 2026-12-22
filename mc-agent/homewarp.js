@@ -70,6 +70,7 @@ function bookmark(bot, name) {
     }
   }
   if (!_send(bot, '/sethome ' + n)) return false;
+  try { bot._mcaLastSethome = { name: n, at: Date.now() }; } catch (e) {}
   // Signet POSÉ : prévenir le bot (index.js tient le mémo `deepWork` à jour — un `/sethome work` posé en
   // surface remplace le chantier profond, cf. deepWork.js). Best-effort, jamais bloquant.
   try {
@@ -107,8 +108,14 @@ function goHome(bot, name, opts) {
     try { veto = !!bot._mcaSafeVeto(opts && opts.ctx); } catch (e) { veto = false; }
     if (veto) return false;
   }
+  // Une seule routine possède le bot pendant la reprise de son butin : les autres /home l'en arrachaient (23/12).
+  if (bot && typeof bot._mcaWarpHold === 'function') {
+    let held = false;
+    try { held = !!bot._mcaWarpHold(n, opts); } catch (e) { held = false; }
+    if (held) return false;
+  }
   if (!_send(bot, '/home ' + n)) return false;
-  try { bot._mcaLastHome = { name: n, at: Date.now() }; } catch (e) {}
+  try { bot._mcaLastHome = { name: n, at: Date.now() }; bot._mcaLastSethome = null; } catch (e) {}
   return n;
 }
 
@@ -150,6 +157,15 @@ const REFUSAL_DEGRADE_MS = 120000;   // un safe refusé reste suspect 2 min (le 
 /** Le message chat est-il un refus de téléportation Essentials ? (pur) */
 function isTpRefusal(msg) {
   return typeof msg === 'string' && _TP_REFUSAL_RE.test(msg);
+}
+
+/** Le refus vise-t-il un /sethome (dernière commande envoyée) ? Rend son nom et consomme le suivi, sinon null. */
+function refusedSethome(bot, msg, windowMs = REFUSAL_WINDOW_MS) {
+  if (!isTpRefusal(msg)) return null;
+  const last = bot && bot._mcaLastSethome;
+  if (!last || (Date.now() - last.at) > windowMs) return null;
+  bot._mcaLastSethome = null;
+  return last.name;
 }
 
 /** Attribue un refus TP au dernier /home envoyé (fenêtre courte). Retourne le nom du home
@@ -278,9 +294,21 @@ function swarmEscapeEarly(s) {
 }
 
 const FOOD_SWIM_MIN_OXYGEN = 15;   // sur 20
+// TIREUR SEUL (23/12, perte1/perte2/refp1) : 13 morts sur 21 par squelette, dont 5-6 à ≤ 8 PV avec un /home safe
+// disponible et jamais envoyé (un hostile isolé ne comptait pas). Fuir à pied devant un arc ne marche pas.
+const SHOOTER_ESCAPE_HP = 8;
+
+/** Bande (IMMINENT_HP, SHOOTER_ESCAPE_HP] : un squelette voit le bot, armure incomplète, à sec → partir (pur). */
+function shooterEscapeEarly(s) {
+  if (!s || s.shooterSees !== true || s.inWater) return false;
+  const h = s.health;
+  return typeof h === 'number' && h > IMMINENT_HP && h <= SHOOTER_ESCAPE_HP
+    && Number.isFinite(s.armorPieces) && s.armorPieces < SWARM_ESCAPE_FULL_ARMOR;
+}
+
 function classifyImminent(s) {
   const h = s && s.health;
-  if (typeof h === 'number' && h > IMMINENT_HP) return swarmEscapeEarly(s) ? 'escape' : null;
+  if (typeof h === 'number' && h > IMMINENT_HP) return (swarmEscapeEarly(s) || shooterEscapeEarly(s)) ? 'escape' : null;
   if (typeof h !== 'number' || h > IMMINENT_HP) return null;
   // Quête de nourriture qui traverse à la nage, souffle plein, rien d'hostile (banc 22/12) : à 2,6 PV sans
   // régénération, chaque ruisseau renvoyait au /home safe et annulait la seule sortie qui pouvait sauver le bot.
@@ -288,6 +316,7 @@ function classifyImminent(s) {
   if (s.inWater && !swimming) return 'escape';          // noyade / suffocation dans l'eau
   if (s.lavaNear) return 'escape';                      // lave à ≤2 blocs
   if ((s.nearbyHostiles || 0) >= 2) return 'escape';    // essaim (≥2 hostiles collés)
+  if (s.shooterSees === true) return 'escape';          // un arc qui voit : la prochaine flèche tue
   return 'bookmark';                                    // chute / générique → marquer et revenir
 }
 
@@ -318,7 +347,7 @@ function dropsWithin(entities, center, radius) {
 }
 
 module.exports = {
-  bookmark, goHome, goSpawn, goSafe: goSpawn, goWork, delhome,
+  refusedSethome, bookmark, goHome, goSpawn, goSafe: goSpawn, goWork, delhome,
   sanitizeName, RESERVED, classifyImminent, dropsWithin,
   IMMINENT_HP, SWARM_ESCAPE_HP, swarmEscapeEarly, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
   isNoHomeSet, missingHome,

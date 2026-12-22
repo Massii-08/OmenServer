@@ -19,7 +19,7 @@ test('squelette au CONTACT (aura_hit 2,8 blocs), 9 PV, épée → RUSH (fuir = f
 });
 
 test('squelette proche (7 blocs) PV corrects, épée → RUSH', () => {
-  assert.equal(decideSkeletonResponse(base({ dist: 7, health: 14 })).action, 'rush');
+  assert.equal(decideSkeletonResponse(base({ dist: 7, health: 17 })).action, 'rush');
 });
 
 test('squelette proche mais PV trop bas pour courir dessus → couvert si une case cachée existe', () => {
@@ -329,7 +329,7 @@ test('contact VU, PV corrects, armé → rush inchangé (bots rapides)', () => {
 });
 
 test('bouclier + armé + seul à 12 blocs → rush « shielded » (on approche couvert au lieu de reculer)', () => {
-  const r = decideSkeletonResponse(base({ dist: 12, health: 14, hasShield: true, coverCell: true }));
+  const r = decideSkeletonResponse(base({ dist: 12, health: 17, hasShield: true, coverCell: true }));
   assert.equal(r.action, 'rush');
   assert.equal(r.reason, 'shielded');
 });
@@ -349,4 +349,15 @@ test('rushStopReason : au contact, le chrono ne coupe pas la charge (cible entam
   assert.equal(rushStopReason(near), null);
   assert.equal(rushStopReason({ ...near, dist: 8 }), 'timeout');
   assert.equal(rushStopReason({ ...near, elapsedMs: 12000 }), 'timeout');
+});
+
+test('23/12 : pas de course à découvert de > 5 blocs, armure incomplète et < 16 PV, si un couvert existe', () => {
+  const { decideSkeletonResponse: d } = require('./skeletonResponse');
+  const s = { dist: 6.9, los: true, health: 14.2, armorPoints: 8, attackDamage: 6, hasShield: true, shooters: 1 };
+  assert.deepStrictEqual(d({ ...s, coverCell: true }), { action: 'cover', reason: 'far_low' });
+  assert.deepStrictEqual(d({ ...s, hasBlock: true }), { action: 'block', reason: 'far_low' });
+  assert.strictEqual(d(s).action, 'rush', 'aucun couvert : on charge comme avant');
+  assert.strictEqual(d({ ...s, hasBlock: true, health: 18 }).action, 'rush');
+  assert.strictEqual(d({ ...s, hasBlock: true, armorPoints: 15 }).action, 'rush');
+  assert.strictEqual(d({ ...s, hasBlock: true, dist: 4.5 }).action, 'rush');
 });

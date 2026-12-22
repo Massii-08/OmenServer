@@ -74,6 +74,7 @@ const { runPlanner } = require('./planner');
 const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, diamondArmorPlanOf, swordPlanOf } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
+const deathLoot = require('./deathLoot');
 const voidGuard = require('./voidGuard'); // anti-vide : sol sous les homes/spawnpoint, descente loin de la base, rattrapage post-TP // couche warp LÉGITIME sans-give (/sethome+/home ; goSpawn=/home safe)
 const { secureSpot } = require('./skills/secureSpot'); // secure-then-warp : pilier/se murer/flotter AVANT le /home
 const { SCAFFOLD, pillarUp } = require('./skills/pillarUp');     // blocs sacrifiables (comptés pour la tactique)
@@ -166,7 +167,7 @@ const { createFightBreaker, isZombieDuel, isLoneZombieContact, isArmoredLoneZomb
 // SYSTÈME À 3 HOMES (Massii 27/07) : safe = LA BASE, work = le chantier courant, death = la dette
 // de mort. Le serveur n'autorise que 3 homes et le code en posait 4 → un /sethome échouait EN
 // SILENCE sur chaque bot (bug prouvé world_mn5). Voir homes.js.
-const { HOME_SAFE, HOME_WORK, HOME_DEATH, LEGACY_HOMES, canBookmarkDeath, openDebt, debtAction, inventoryKept, isSurfaceSpot, SAFE_HOME_MIN_Y, isSilentSafeFailure } = require('./homes');
+const { HOME_SAFE, HOME_WORK, HOME_DEATH, LEGACY_HOMES, canBookmarkDeath, openDebt, isSurfaceSpot, SAFE_HOME_MIN_Y, isSilentSafeFailure } = require('./homes');
 // HOME `safe` CAMPÉ (live 19/10, MapBot2 : 8 morts en 3 min — chaque secours le ramenait au camp du
 // spawn). Décisions PURES ; la glue (veto, re-pose, mémo) est plus bas, section « HOME safe CAMPÉ ».
 const {
@@ -418,21 +419,24 @@ let deathTimes = [];        // morts récentes (10 min) — HÉRITÉES du mémo 
 let _deathHistoryLoaded = false;   // l'historique a été relu du mémo (UNE fois par process)
 const _bootAt = Date.now();        // démarrage de CE process : sépare ses morts propres des morts héritées
                                    // (le garde-fou death_loop ne compte que les siennes, cf. deathLoopTripped)
-// keepInventory MESURÉ (20/10 — le propriétaire bascule le réglage entre deux runs) : total d'objets
-// relevé au moment de la mort, comparé au respawn par homes.inventoryKept. Lu par recoverDeathDebt (timer
-// compris) → NIVEAU MODULE (piège #56). -1 = pas de mort vue dans ce process (aucune preuve).
-let _invAtDeath = -1;
-let _valuableAtDeath = false;   // armure/diamants/fer au moment de la mort → récupération même de nuit
-let _valuableAlive = false;     // relevé toutes les 2 s tant que le bot est vivant (cf. handler death)
-function _valuableNow() {
-  let worn0 = 0; try { worn0 = _wornArmor().size; } catch (e) {}
-  const rich = ((bot.inventory && bot.inventory.items()) || []).some((i) => /^(diamond|iron_ingot|raw_iron)$|^(iron|diamond)_(pickaxe|sword|helmet|chestplate|leggings|boots)$/.test(i.name));
-  return worn0 > 0 || rich;
+// BUTIN DE SA PROPRE MORT (23/12, deathLoot.js) : ce que porte le bot VIVANT, relevé toutes les secondes
+// (armure et main secondaire comprises). À l'event `death`, l'inventaire est parfois déjà vidé (NethBot3 25/10).
+// NIVEAU MODULE (piège #56) : lu par le handler `death` et par la récupération.
+let _aliveLoot = null;
+let _bornAt = Date.now();           // dernier spawn : l'inventaire d'une vie toute neuve est encore celui d'avant
+const DEATH_INV_SETTLE_MS = 3000;   // le serveur vide (ou rend) l'inventaire un instant après la réapparition
+function _lootItemsNow() {
+  const out = [];
+  try {
+    for (const i of ((bot.inventory && bot.inventory.items()) || [])) if (i) out.push({ name: i.name, count: i.count });
+    const slots = (bot.inventory && bot.inventory.slots) || [];
+    for (const n of [5, 6, 7, 8, 45]) if (slots[n]) out.push({ name: slots[n].name, count: slots[n].count });
+  } catch (e) { /* inventaire pas encore livré */ }
+  return out;
 }
 setInterval(() => {
-  try { if (bot && bot.entity && bot.health > 0) _valuableAlive = _valuableNow(); } catch (e) { /* best-effort */ }
-}, 2000);
-const DEATH_INV_SETTLE_MS = 3000;   // attente avant de juger « inventaire gardé » (cf. recoverDeathDebt)
+  try { if (bot && bot.entity && bot.health > 0 && Date.now() - _bornAt > DEATH_INV_SETTLE_MS) _aliveLoot = _lootItemsNow(); } catch (e) { /* best-effort */ }
+}, 1000);
 let _escapeOnSpawn = false; // anti-camping : 2 morts <60 s → au prochain spawn, escapeDeathCamp()
                             // (sans-give : fuite À PIED puis re-spawnpoint SEULEMENT si au calme)
                             // Lu et CONSOMMÉ par guardSpawn (qui observe aussi le danger visible au spawn) ; armé aussi par un
@@ -489,7 +493,8 @@ let _exploreBusy = false;
 let _escapeGen = 0;
 let _safeHomeSet = false;     // warp légitime : /sethome safe posé (fallback = position de spawn courante)
 let _safeHomeSurface = false; // safe posé à une VRAIE surface (y≥58) → cible idéale pour goSpawn
-let _deathDebtBusy = false;   // une seule récupération de dette en vol (le respawn peut se répéter en rafale)
+let _deathDebtBusy = false;   // récupération du butin en cours : le bot n'appartient qu'à elle (aucun /home, /tpa ni planner)
+let _deathHomePos = null;     // où pointe vraiment le home `death` (null = inconnu ou /sethome refusé)
 // Buts qui exigent du BOIS ou une TABLE : introuvables sous terre (cf. wood_trip ci-dessous).
 const WOOD_GOALS = new Set(['logs', 'planks', 'plank_buffer', 'crafting_table', 'sticks', 'wooden_pickaxe']);
 // Skills de MINAGE profond : le latch `_needsWoodTrip` ne les remonte jamais en surface (cf. woodTripWanted).
@@ -1024,7 +1029,7 @@ setInterval(() => {
     // 160 blocs) ; l'enforcement la ramènerait en /home au milieu de la marche ou de la chasse.
     // `_nightHold` idem (discipline de nuit, 19/10 soir) : un /home de rappel arracherait le bot nu à
     // l'abri qu'il est en train de reprendre — la nuit, c'est la discipline qui possède le bot.
-    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0;
+    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0;
     // `_confineGraceUntil` (fix run10) : un trek lointain arrivé noyé/sous terre n'a pas posé sa base ;
     // le rappeler à l'ancre le renverrait dans la zone morte qu'il vient de quitter (18 cas mesurés).
     const graceHold = Date.now() < _confineGraceUntil;
@@ -1150,7 +1155,7 @@ async function tryRegroup(opts = {}) {
   if (_caveTripBusy || _skelRushBusy) return { ok: false, reason: 'busy' };
   if (opts && opts.periodic) {
     const longTask = _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || !!bot.targetDigBlock
-      || _escaping || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _huntCookBusy > 0;
+      || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _huntCookBusy > 0;
     if (longTask || isMiningGoal(_curGoal)) return { ok: false, reason: 'busy' };
   }
   if (await regroupNightGuard()) return { ok: false, reason: 'night_shelter' };
@@ -1213,7 +1218,7 @@ async function trySquad() {
   // ramènerait au chef au milieu de la marche (ou de la chasse sur place) sans qu'il ait mangé.
   // `_craftDepth` (fix 20/10) : un /tpa tiré pendant un craft à la table laissait la table à 100 blocs
   // (`squad_join` → `table_abandoned` → `t1_sword craft_failed`, NethBot2 session 278).
-  const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
+  const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
   const pick = squadTarget({
     // `y`/`ironZone` de SOI : sans eux un mineur productif se croirait « rien du tout » et
     // remonterait rejoindre un flâneur resté en surface — l'inverse exact du but.
@@ -6669,7 +6674,7 @@ function plannerOrphanState(at) {
     lastGoalAt: _lastGoalAt, orphanSince: _plannerOrphanSince, lastFireAt: _plannerReviveAt,
     migrating: _migrating || _ljSwitching, shelter: !!_shelterInFlight, sleeping: !!bot.isSleeping,
     nightHold: _nightHold, skillInFlight: _skillInFlight,
-    survivalBusy: _skelRushBusy || _escaping || _foodTripBusy || _huntCookBusy > 0 || _imminentBusy || _stillBusy || _plannerWatchdogBusy || _baseBusy,
+    survivalBusy: _skelRushBusy || _escaping || _deathDebtBusy || _foodTripBusy || _huntCookBusy > 0 || _imminentBusy || _stillBusy || _plannerWatchdogBusy || _baseBusy,
   };
 }
 function plannerOrphanTick(at) {
@@ -9808,7 +9813,19 @@ function imminentState() {
     lavaNear: (function () { try { return lavaNearby(bot, 2); } catch (e) { return false; } })(),
     nearbyHostiles: (function () { try { return nearbyHostiles(bot, 6).length; } catch (e) { return 0; } })(),
     armorPieces: (function () { try { return _wornArmor().size; } catch (e) { return null; } })(),
+    shooterSees: _shooterThreatNow(),
   };
+}
+
+/** Un squelette voit le bot (≤ 16 blocs) et le home safe est assez loin pour lui échapper. Jamais de throw. */
+function _shooterThreatNow() {
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (IS_MAPPER || !p || !_safeHomePos) return false;
+    if (Math.hypot(_safeHomePos.x - p.x, _safeHomePos.y - p.y, _safeHomePos.z - p.z) < 24) return false;
+    return Object.values(bot.entities || {}).some((e) => e && e.position && RANGED.has(e.name)
+      && e.position.distanceTo(p) <= 16 && skeletonSees(e));
+  } catch (e) { return false; }
 }
 
 /**
@@ -9823,7 +9840,12 @@ function imminentVerdictNow(s) {
   let verdict = homewarp.effectiveVerdict(homewarp.classifyImminent(s), _homeRefusedAt.safe, Date.now());
   if (verdict === 'escape' && safeHomeVeto('imminent')) verdict = 'escape_no_warp';
   if (early && verdict !== 'escape') verdict = null;
-  return { verdict, early };
+  const shooterOnly = !!(s && s.shooterSees) && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false })) !== 'escape';
+  // Fuite due au SEUL tireur, /home indisponible : s'immobiliser sous les flèches serait pire → signet comme avant.
+  if (shooterOnly && verdict === 'escape_no_warp') verdict = 'bookmark';
+  // Butin en cours de reprise : son ramassage décide lui-même quand partir, sauf noyade ou lave.
+  if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
+  return { verdict, early, shooterOnly };
 }
 
 /**
@@ -9869,7 +9891,7 @@ function maybeMoveCampedSafeHome() {
     noteHostileNearSafeHome(now);   // un hostile vu près du home est NOTÉ même sans warp en vue
     // Une autre tâche possède le bot ou re-pose `safe` elle-même (migration, installation de base,
     // fuite, sauvetage, abri) : on ne lui coupe pas l'herbe sous le pied.
-    if (_migrating || _escaping || _baseBusy || _imminentBusy || _stillBusy || _skelRushBusy) return null;
+    if (_migrating || _escaping || _deathDebtBusy || _baseBusy || _imminentBusy || _stillBusy || _skelRushBusy) return null;
     const foe = nearestHostile({ pos: p, entities: Object.values(bot.entities || {}), isHostile: _isFoe });
     const persisted = safeHomeLoad(loadBaseState());
     const lastMovedAt = Math.max(_safeHomeMovedAt, (persisted && persisted.why === 'camped') ? persisted.at : 0);
@@ -9973,7 +9995,7 @@ function _blockNameAt(dx, dy, dz) {
  */
 function bookmarkDeathHere() {
   const p = bot.entity && bot.entity.position;
-  if (!p) return false;
+  if (!p || _deathDebtBusy) return false;   // on reprend un butin : sa dette ne s'écrase pas
   const feet = _blockNameAt(0, 0, 0);
   const below = _blockNameAt(0, -1, 0);
   if (!canBookmarkDeath({ feet, below })) {
@@ -9981,6 +10003,7 @@ function bookmarkDeathHere() {
     return false;
   }
   if (!homewarp.bookmark(bot, HOME_DEATH)) return false;
+  _deathHomePos = { x: p.x, y: p.y, z: p.z };
   const debt = openDebt(p, Date.now());
   persistDeathDebt(debt);
   return true;
@@ -9989,136 +10012,173 @@ function bookmarkDeathHere() {
 /** Lève la dette : /delhome death (le slot est rendu) + effacement du memo. */
 function settleDeathDebt(reason) {
   try { homewarp.delhome(bot, HOME_DEATH); } catch (e) { /* best-effort */ }
+  _deathHomePos = null;
   persistDeathDebt(null);
   emit({ type: 'death_debt_settled', reason });
 }
 
-// Dette DIFFÉRÉE (de nuit, bot nu : cf. homes.debtAction → 'defer') : on ne se téléporte PAS au lieu de
-// mort — là où les monstres viennent de nous tuer — et on re-décide 60 s plus tard (aube levée, armure
-// trouvée, ou TTL de despawn → dette levée : la boucle est bornée par les 5 min de la dette).
-// ⚠️ GARDES DE NIVEAU MODULE, comme `_deathDebtBusy` (l.~267) : le timer les lit HORS de tout onSpawn.
-// Déclarées dans onSpawn, elles lèveraient un ReferenceError au premier tir et TUERAIENT le process
-// alors que les tests passent (piège #56, vécu avec `panicInFlight`).
-let _deathDebtRetryTimer = null;   // UNE seule relance en attente à la fois
-let _deathDebtDeferredAt = null;   // `at` de la dette dont le report est déjà tracé → UNE trace par dette
-const DEATH_DEBT_RETRY_MS = 60000;
-
-/** Diffère la récupération : trace UNE fois par dette, arme UNE relance (jamais deux en attente). */
-function deferDeathDebt(debt, reason) {
-  if (_deathDebtDeferredAt !== debt.at) {
-    _deathDebtDeferredAt = debt.at;
-    emit({ type: 'death_debt_deferred', reason });
+/** À la mort : retient OÙ est le butin, ce qu'il vaut et ce qui rôde autour. Écrit tout de suite (process.exit possible). */
+function noteDeathLoot(p) {
+  if (!p) return null;
+  const items = _aliveLoot || [];
+  _aliveLoot = null;
+  const mobs = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e || !e.position || e === bot.entity || !deathLoot.isThreat(e.name)) continue;
+    if (e.position.distanceTo(p) <= 16) mobs.push(e.name);
   }
-  if (_deathDebtRetryTimer) return;
-  _deathDebtRetryTimer = setTimeout(() => {
-    _deathDebtRetryTimer = null;
-    // Mort entre-temps : le prochain `spawn` relance de toute façon (onSpawn relit la dette persistée).
-    if (bot.isAlive === false) return;
-    // `.catch` OBLIGATOIRE : un rejet non géré tue le process (Node ≥ 15).
-    recoverDeathDebt().catch(() => { /* best-effort : la dette reste, le TTL la lèvera */ });
-  }, DEATH_DEBT_RETRY_MS);
+  let underground = false;
+  try { underground = !!nightUndergroundNow(); } catch (e) { underground = p.y < 45; }
+  const lava = !canBookmarkDeath({ feet: _blockNameAt(0, 0, 0), below: _blockNameAt(0, -1, 0) });
+  const old = loadDeathDebt();
+  const debt = deathLoot.mergeDebt(old, { x: p.x, y: p.y, z: p.z, at: Date.now(), exact: true,
+    value: deathLoot.lootValue(items), mobs, underground, lava, tries: 0 }, Date.now());
+  persistDeathDebt(debt);
+  emit({ type: 'death_loot_dropped', x: Math.round(debt.x), y: Math.round(debt.y), z: Math.round(debt.z),
+    value: debt.value, mobs: debt.mobs, tries: debt.tries, kept_older: debt === old });
+  return debt;
+}
+
+/** L'inventaire a-t-il survécu à la mort (keepInventory) ? MESURÉ : vidé → non, sans attendre ; sinon après 3 s. */
+async function _deathInvKept(value) {
+  const t0 = Date.now();
+  let now = _lootItemsNow();
+  while (Date.now() - t0 < DEATH_INV_SETTLE_MS) {
+    if (!now.length) return false;
+    await sleep(150);
+    now = _lootItemsNow();
+  }
+  return value > 0 && deathLoot.lootValue(now) >= value * 0.7;
+}
+
+/** Rejoint le butin par le premier chemin qui y mène VRAIMENT (distance mesurée à l'arrivée). → { ok, via, dist } */
+async function _reachDeathLoot(debt, gen) {
+  const distNow = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - debt.x, p.y - debt.y, p.z - debt.z) : Infinity; };
+  const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : false;
+  const h = _deathHomePos;
+  const routes = deathLoot.lootRoutes({ dist: distNow(), night,
+    homeDist: h ? Math.hypot(h.x - debt.x, h.y - debt.y, h.z - debt.z) : null });
+  const tried = [];
+  for (const via of routes) {
+    if (lifeStale(gen)) return { ok: false, reason: 'died', tried };
+    if (via === 'walk') {
+      const left = deathLoot.TTL_MS - (Date.now() - debt.at);
+      try { await gotoWithTimeout(bot, new pfGoals.GoalNear(debt.x, debt.y, debt.z, 2), Math.max(2000, Math.min(60000, left))); }
+      catch (e) { swallow('death_loot:walk', e); }
+    } else {
+      if (via === 'back') bot.chat('/back');
+      else homewarp.goHome(bot, HOME_DEATH, { ctx: 'death_loot' });
+      await awaitWarp({ maxMs: 4000 });
+    }
+    const d = distNow();
+    tried.push(via + ':' + Math.round(d));
+    if (lifeStale(gen)) return { ok: false, reason: 'died', tried };
+    if (d <= deathLoot.LAND_OK) return { ok: true, via, tried };
+  }
+  return { ok: false, reason: 'unreachable', tried };
+}
+
+/** Ramasse, le plus précieux d'abord, et décampe si ça tourne mal. Le but est verrouillé : personne ne détourne le bot. */
+async function _sweepDeathLoot(debt, gen) {
+  const OWNER = 'death_loot';
+  const t0 = Date.now();
+  const skip = new Set();
+  let cur = null;
+  let curAt = 0;
+  let end = 'timeout';
+  const mine = () => !(_creeperHold.until > Date.now() && _creeperHold.owner && _creeperHold.owner !== OWNER);
+  installPickupEquip();   // chaque pièce ramassée est enfilée dans la foulée
+  try {
+    for (;;) {
+      if (lifeStale(gen)) { end = 'died'; break; }
+      const me = bot.entity.position;
+      let hostiles = 0;
+      let shooters = 0;
+      let creeperDist = null;
+      for (const e of Object.values(bot.entities || {})) {
+        if (!e || !e.position || !deathLoot.isThreat(e.name)) continue;
+        const d = e.position.distanceTo(me);
+        if (e.name === 'creeper') { if (creeperDist == null || d < creeperDist) creeperDist = d; continue; }
+        if (deathLoot.SHOOTERS.has(e.name)) { if (d <= 16 && skeletonSees(e)) { shooters++; hostiles++; } } else if (d <= 6) hostiles++;
+      }
+      const drops = _groundItems()
+        .filter((g) => Math.hypot(g.x - debt.x, g.y - debt.y, g.z - debt.z) <= deathLoot.SWEEP_RADIUS)
+        .map((g) => Object.assign(g, { dist: Math.hypot(g.x - me.x, g.y - me.y, g.z - me.z) }));
+      if (cur && Date.now() - curAt > deathLoot.TARGET_MAX_MS) { skip.add(cur.id); cur = null; }
+      const still = cur && drops.find((d) => d.id === cur.id);
+      const target = still || deathLoot.pickDrop(drops, { hostiles, skip });
+      const step = deathLoot.sweepStep({ elapsedMs: Date.now() - t0, hp: bot.health, hostiles, shooters, creeperDist, target: !!target });
+      if (step !== 'wait' && step !== 'collect') { end = step; break; }
+      if (step === 'collect' && mine()) {
+        holdGoal(_creeperHold, Date.now() + 1500, OWNER);
+        if (!cur || cur.id !== target.id) {
+          cur = target;
+          curAt = Date.now();
+          holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(target.x, target.y, target.z, 0));
+        }
+      }
+      await sleep(150);
+    }
+  } finally {
+    if (_creeperHold.owner === OWNER) {
+      releaseGoalHold(_creeperHold);
+      try { bot.pathfinder.setGoal(null); } catch (e) { swallow('death_loot:goal', e); }
+    }
+  }
+  return end;
 }
 
 /**
- * Récupération post-respawn : /home death → tuer tout ce qui traîne → ramasser → ne lever la dette
- * QUE s'il ne reste plus rien au sol. Sinon la dette reste et le prochain respawn y revient.
- * Prioritaire sur la reprise de chaîne ; les réflexes de survie restent armés pendant toute la manœuvre.
- * DE NUIT et NU (< 2 pièces portées) on ne part pas : la dette est différée (deferDeathDebt). Sinon le
- * bot est arraché à son abri et renvoyé là où il vient de mourir — 9 morts en 4 min (run de référence).
+ * Au respawn, AVANT toute autre activité : reprendre ce que la mort a laissé au sol. Une seule tentative par
+ * butin, décidée par deathLoot.planLootTrip (valeur contre risque) ; tout renoncement dit sa raison.
+ * Pendant la reprise, `_deathDebtBusy` interdit les autres téléports (homewarp : bot._mcaWarpHold).
+ * → null (rien à reprendre) | { ok, arrived, reason } ; ok = du butin repris, et le bot est resté sur place.
  */
-async function recoverDeathDebt() {
-  if (_deathDebtBusy) return;
-  // INVENTAIRE PÉRIMÉ AU RESPAWN (25/10, keepInventory OFF) : juste après la réapparition, le client a
-  // encore les slots de la vie précédente — le serveur ne les vide qu'un instant plus tard. Lu trop tôt,
-  // `inventoryKept` concluait « gardé » (NethBot1, tué par une araignée → `kept_inventory` en 4 s, home
-  // death effacé, objets abandonnés au sol). On laisse l'inventaire se mettre à jour avant de juger.
-  if (_invAtDeath > 0) { try { await sleep(DEATH_INV_SETTLE_MS); } catch (e) { /* best-effort */ } }
-  const debt0 = loadDeathDebt();
-  // Heure + armure relues à CHAQUE décision (la première, puis le re-contrôle après l'attente plus bas).
-  // `bot.time` peut manquer juste après un spawn/une reconnexion : `null` = inconnu → pas de garde-fou
-  // (même convention que mapperNightGuard / regroupNightGuard).
-  const decide = () => {
-    let worn = 0;
-    try { worn = _wornArmor().size; } catch (e) { /* inventaire pas encore livré → 0 = prudent */ }
-    // keepInventory ON → l'inventaire est revenu avec le bot : rien au sol, la dette se lève SANS
-    // se téléporter au camp. Sous keepInventory OFF il revient vide → faux → comportement d'origine.
-    let keptInventory = false;
-    try { keptInventory = inventoryKept({ before: _invAtDeath, after: _invTotal(() => true) }); } catch (e) { keptInventory = false; }
-    return debtAction({
-      debt: debt0, now: Date.now(), worn, keptInventory, valuable: (typeof _valuableAtDeath !== 'undefined') && _valuableAtDeath,
-      night: (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : null,
-    });
-  };
-  const first = decide();
-  if (first.act === 'none') return;
-  if (first.act === 'settle') { settleDeathDebt(first.reason); return; }
-  if (first.act === 'defer') { deferDeathDebt(debt0, first.reason); return; }
+async function recoverDeathLoot() {
+  for (let i = 0; _deathDebtBusy && i < 50; i++) await sleep(200);   // la tentative d'une vie finie rend la main
+  const debt = loadDeathDebt();
+  if (!debt || _deathDebtBusy) return null;
+  const gen = _lifeGen;
+  const t0 = Date.now();
+  const age = () => Math.round((Date.now() - debt.at) / 1000);
   _deathDebtBusy = true;
   try {
-    await sleep(1500);
-    // Re-contrôle : au spawn d'un process fraîchement relancé (self-healing après death_loop) l'heure
-    // n'est parfois pas encore livrée → la 1re décision a pu passer faute de savoir. Après l'attente
-    // elle l'est : nuit + nu → on diffère au lieu de se téléporter. (`return` → le finally lève la garde.)
-    const again = decide();
-    if (again.act === 'defer') { deferDeathDebt(debt0, again.reason); return; }
-    // L'inventaire n'est souvent livré qu'APRÈS la 1re décision (paquets post-spawn) : c'est ici que
-    // keepInventory se voit — on lève la dette au lieu de partir (`return` → le finally lève la garde).
-    if (again.act === 'settle') { settleDeathDebt(again.reason); return; }
-    emit({ type: 'death_recover_home', x: debt0.x, y: debt0.y, z: debt0.z });
-    homewarp.goHome(bot, HOME_DEATH);
-    await awaitWarp({ maxMs: 8000 }); // atterrissage OU warmup teleport-delay
-    await sleep(1000);                // settle chunks
-    // « tuer tout » : ce qui nous a tué campe souvent sur le loot. On ENGAGE (bestWeapon), on ne fuit pas.
-    try { await clearHostilesAround(); } catch (e) { /* best-effort */ }
-    await collectDeathDrops();
-    // Récupéré = MESURÉ, pas supposé : plus aucune item entity autour après nettoyage.
-    const left = homewarp.dropsWithin(bot.entities, bot.entity && bot.entity.position, DEATH_DROP_RADIUS).length;
-    const after = debtAction({ debt: loadDeathDebt(), now: Date.now(), arrived: true, dropsLeft: left });
-    if (after.act === 'settle') settleDeathDebt(after.reason);
-    else emit({ type: 'death_debt_kept', drops_left: left });   // on repassera au prochain respawn
-  } catch (e) {
-    /* best-effort : la dette reste, le prochain respawn re-tentera (ou le TTL la lèvera) */
+    const kept = await _deathInvKept(debt.value || 0);
+    if (lifeStale(gen)) return { ok: false, arrived: false, reason: 'died' };
+    const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : null;
+    const plan = deathLoot.planLootTrip({ debt, now: Date.now(), night, kept });
+    if (!plan.go) {
+      settleDeathDebt(plan.reason);
+      emit({ type: 'death_loot', phase: 'skipped', reason: plan.reason, value: plan.value, risk: plan.risk, age_s: age() });
+      return { ok: false, arrived: false, reason: plan.reason };
+    }
+    persistDeathDebt(Object.assign({}, debt, { tries: (debt.tries || 0) + 1 }));
+    emit({ type: 'death_loot', phase: 'start', value: plan.value, risk: plan.risk, mobs: debt.mobs, night, age_s: age(),
+      x: Math.round(debt.x), y: Math.round(debt.y), z: Math.round(debt.z) });
+    const reach = await _reachDeathLoot(debt, gen);
+    if (!reach.ok) {
+      if (reach.reason !== 'died') settleDeathDebt(reach.reason);   // mort en route : la dette (tentée) suit la mort
+      emit({ type: 'death_loot', phase: 'aborted', reason: reach.reason, tried: reach.tried, took_ms: Date.now() - t0 });
+      return { ok: false, arrived: false, reason: reach.reason };
+    }
+    const before = deathLoot.lootValue(_lootItemsNow());
+    const end = await _sweepDeathLoot(debt, gen);
+    if (end === 'died') {
+      emit({ type: 'death_loot', phase: 'aborted', reason: 'died', via: reach.via, took_ms: Date.now() - t0 });
+      return { ok: false, arrived: true, reason: 'died' };
+    }
+    const got = Math.round((deathLoot.lootValue(_lootItemsNow()) - before) * 10) / 10;
+    const left = deathLoot.lootValue(_groundItems().filter((g) => Math.hypot(g.x - debt.x, g.y - debt.y, g.z - debt.z) <= deathLoot.SWEEP_RADIUS));
+    if (end === 'escape') homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' });
+    try { await withTimeout(ensureArmor({ ironKeep: 0, equipOnly: true }), 5000, () => {}); } catch (e) { swallow('death_loot:equip', e); }
+    const reason = end === 'escape' ? 'fled' : (got > 0 ? 'recovered' : 'nothing_found');
+    settleDeathDebt(reason);
+    emit({ type: 'death_loot', phase: 'done', reason, value: plan.value, got, left, via: reach.via, tried: reach.tried,
+      hp: bot.health, worn: _wornArmor().size, took_ms: Date.now() - t0 });
+    return { ok: end !== 'escape' && got > 0, arrived: true, reason };
   } finally {
     _deathDebtBusy = false;
   }
-}
-
-const DEATH_DROP_RADIUS = 16;   // rayon de mesure des drops restants (cf. homewarp.dropsWithin)
-const DEATH_CLEAR_RADIUS = 12;  // hostiles à écarter avant de ramasser
-// Seuil d'engagement : un bot NU (< 2 pièces portées — le même « nu » que homes.DEBT_MIN_WORN et
-// caution.CAUTION_MIN_WORN) ET à ≤ 5 cœurs n'a pas les moyens de « tuer tout » : un coup de
-// squelette ou de creeper le finit.
-const DEATH_CLEAR_MIN_WORN = 2;
-const DEATH_CLEAR_MIN_HP = 10;
-
-/** Engage les hostiles proches du lieu de mort (borné) : « le but est de tuer tout, pas de fuir ».
- *  … SAUF nu ET blessé (< 2 pièces, PV ≤ 10) : on cesse d'engager et les réflexes de fuite existants
- *  prennent le relais. Le cas armuré est inchangé. Relu à chaque tour : les PV baissent en combattant. */
-async function clearHostilesAround() {
-  const deadline = Date.now() + 20000;
-  while (Date.now() < deadline) {
-    let target = null;
-    try {
-      const list = nearbyHostiles(bot, DEATH_CLEAR_RADIUS);
-      target = list && list.length ? list[0] : null;
-    } catch (e) { target = null; }
-    if (!target) return;
-    let worn = 0;
-    try { worn = _wornArmor().size; } catch (e) { /* inventaire pas encore livré → 0 = prudent */ }
-    if (worn < DEATH_CLEAR_MIN_WORN && bot.health != null && bot.health <= DEATH_CLEAR_MIN_HP) {
-      try { bot.pvp && bot.pvp.stop(); } catch (e) {}
-      emit({ type: 'death_clear_aborted', reason: 'naked_low_hp', health: bot.health, worn });
-      return;
-    }
-    // Même séquence que le réflexe de défense : arme en main PUIS attaque (au poing = 1 dégât).
-    try {
-      const w = bestWeapon(bot);
-      if (w) await bot.equip(w, 'hand').catch(() => {});
-    } catch (e) { /* best-effort */ }
-    try { bot.pvp.attack(target); } catch (e) { return; }
-    await sleep(1200);
-  }
-  try { bot.pvp && bot.pvp.stop(); } catch (e) {}
 }
 
 /**
@@ -11301,6 +11361,7 @@ async function _skelCover(cell, shooter) {
  * survival | fight_refused | fight_abort | death_camp | tunnel_flee). Rend la décision prise (ou null).
  */
 function skeletonRespond(hint, from) {
+  if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy) return { action: 'busy' };   // butin : on ramasse, on ne charge pas
   const sit = skeletonSituation(hint);
   if (!sit) return null;
   if (sit.meleeOthers > 0) {
@@ -11583,6 +11644,7 @@ async function _recoverPickaxeInner() {
   } catch (e) { /* best-effort */ }
   if (p0) {
     // SANS-GIVE : /tp @s bloqué → retour au chantier par le signet joueur /home work.
+    if (_tok && _tok.cancelled) return { ok: false, reason: 'cancelled' };   // vie finie : ce /home déplacerait la suivante
     if (NO_GIVE) { homewarp.goHome(bot, HOME_WORK); emit({ type: 'work_return', x: p0.x, y: p0.y, z: p0.z }); }
     else { try { bot.chat('/tp @s ' + p0.x + ' ' + p0.y + ' ' + p0.z); } catch (e) {} }
     await sleep(3000);
@@ -13716,46 +13778,14 @@ async function runAutonomousBody(sender, objType, myTok) {
   _skelRushOwesPlanner = false;   // dette soldée
   _plannerOrphanSince = 0;
   emit({ type: 'autonomous_start', objective: objType });
-  // RÉCUPÉRATION POST-MORT (vécu Surv4 : chaque mort = kit perdu = re-kit de zéro = spirale) :
-  // les items restent 5 min au sol → on retourne les ramasser AVANT de reprendre (borné, best-effort).
-  // keepInventory ON → rien au sol → l'aller-retour de récupération (90 s) est du pur gaspillage.
-  // Heuristique : inventaire NON vide au respawn = keepInventory actif → skip (phase 3).
-  const invAfterDeath = (bot.inventory && bot.inventory.items()) || [];
-  // FIX fable1 (boucle de mort nocturne, 10 morts/30 min) : de NUIT, la marche de récupération est
-  // une marche funèbre — respawn nu → 90 s de pathfinding vers l'endroit exact où campe le tueur →
-  // re-mort (intervalle 60-120 s observé = burst<60 s jamais déclenché). Le kit est re-provisionné
-  // par /give de toute façon → on ABANDONNE le stuff au sol, on se TERRE jusqu'à l'aube, kit ensuite.
-  // keepInventory OFF (25/10) : l'abandon nocturne n'est permis que si rien de précieux n'est tombé — armure,
-  // fer ou diamants au sol valent la marche (5 min avant le despawn, aucun /give ne les rendra).
-  const _valuableDrop = (typeof _valuableAtDeath !== 'undefined') && _valuableAtDeath;
-  if (lastDeath && isNight(bot) && !_valuableDrop) {
+  // Le butin est repris AVANT (recoverDeathLoot, en tête d'onSpawn) : ici il ne reste que la nuit d'une vie
+  // qui n'a rien récupéré. FIX fable1 (10 morts/30 min) : nue en surface la nuit, elle se terre d'abord.
+  if (lastDeath && isNight(bot)) {
     lastDeath = null;
-    emit({ type: 'death_recovery_skipped', reason: 'night' });
     lastShelterT = 0;                       // une mort de nuit = urgence, on saute le cooldown 10 min
     try { await maybeNightShelter(true); } catch (e) { swallow('survival:night_shelter', e); /* best-effort, le kit reprend derrière */ }
-  } else if (lastDeath && Date.now() - lastDeath.t < 4 * 60 * 1000 && invAfterDeath.length === 0) {
-    const d = lastDeath; lastDeath = null;
-    emit({ type: 'death_recovery', x: Math.round(d.x), y: Math.round(d.y), z: Math.round(d.z) });
-    // MORT ONE-SHOT (pas d'imminence détectée → aucun home `death` posé, donc aucune dette).
-    // `/back` ramène au dernier lieu de mort en UN saut : 90 s de pathfinding vers l'endroit exact
-    // où campe le tueur, c'est la « marche funèbre » déjà mesurée. Whitelisté et permissionné
-    // (essentials.back). S'il échoue, la marche reste le filet.
-    let warped = false;
-    try {
-      bot.chat('/back');
-      const r = await awaitWarp({ maxMs: 8000 });
-      warped = !!(r && r.warped);
-      if (warped) emit({ type: 'death_recovery_back' });
-    } catch (e) { warped = false; }
-    if (!warped && !myTok.cancelled) {   // préemptés pendant le /back : pas de marche par-dessus
-      await withTimeout(
-        bot.pathfinder.goto(new pfGoals.GoalNear(d.x, d.y, d.z, 1)),
-        90000, () => { try { stopMotion(); } catch (e) {} });
-    }
-    await sleep(1500); // laisser le pickup aspirer les items au sol
-  } else if (lastDeath) {
-    lastDeath = null; // inventaire conservé (keepInventory) → reprise directe
   }
+  lastDeath = null;
   // Préemptés pendant la récupération (migration, ordre, nouveau spawn) : ne lancer AUCUN runner —
   // celui qui a pris la main gère la suite (startMapper/startResource relisent le global).
   if (myTok.cancelled) return;
@@ -13884,6 +13914,7 @@ function tryAuth() {
 let _spawnGen = 0;
 async function onSpawn() {
   const spawnGen = ++_spawnGen;
+  _bornAt = Date.now();
   bot._mcaProfile = profile; // expose le profil au skill explore (jitter humanisation ∝ movementJitter)
   bot._mcaStealth = HUMANIZE; // explore : jitter de déplacement humain (furtif OU humanize cartographe)
   // Mémoire de monde : gather émet material_found (apprentissage matériau↔biome), explore lit le
@@ -14776,7 +14807,7 @@ async function onSpawn() {
           const s = imminentState();
           // Verdict DÉGRADÉ si le /home safe vient d'être refusé ou si le home est campé : cf.
           // imminentVerdictNow (niveau module). `early` = bande essaim 6-10 PV (homewarp.swarmEscapeEarly).
-          const { verdict, early } = imminentVerdictNow(s);
+          const { verdict, early, shooterOnly } = imminentVerdictNow(s);
           if (!(s.health <= homewarp.IMMINENT_HP)) _dzAlertHp = null;
           if (!verdict) return;
           _imminentBusy = true;
@@ -14800,9 +14831,10 @@ async function onSpawn() {
             // Sortir VIVANT du piège (noyade/lave/essaim) → sécurisation (pilier/mur/flottaison)
             // PUIS /home safe (secure-then-warp : sur serveur à warmup, un TP sous les coups est annulé).
             emit({ type: 'imminent_escape', hp: s.health, inWater: s.inWater, lava: s.lavaNear, hostiles: s.nearbyHostiles,
-                   ...(early ? { early: true, armor: s.armorPieces } : {}) });
+                   ...(shooterOnly ? { shooter: true } : {}), ...(early ? { early: true, armor: s.armorPieces } : {}) });
             try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
-            safeWarpHome('safe', { ctx: 'imminent' }).catch(() => {});
+            // Face à un tireur seul, le mur préalable (jusqu'à 6 s) coûte plus que le départ : /home tout de suite.
+            safeWarpHome('safe', shooterOnly ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).catch(() => {});
             setTimeout(() => { _imminentBusy = false; }, 12000); // secure (≤6 s) + warmup (≤9 s), anti-spam
           } else if (verdict === 'escape_no_warp') {
             emit({ type: 'imminent_escape_no_warp', hp: s.health, inWater: s.inWater });
@@ -14839,8 +14871,16 @@ async function onSpawn() {
   // spawn → on se TERRE (puits + toit) au lieu de courir ; de nuit, nu, un camp ne se fuit plus à
   // découvert non plus. guardSpawn observe, décide (unstuck.spawnGuardPlan) et CONSOMME `_escapeOnSpawn`
   // — une seule décision par spawn, quelle que soit la raison (rafale, historique hérité, danger vu).
+  // LE BUTIN D'ABORD (23/12) : avant tout autre téléport (/back rend le dernier lieu quitté) et avant l'abri.
+  let _loot = null;
+  try { _loot = await recoverDeathLoot(); } catch (e) { swallow('death_loot', e); }
+  if (spawnGen !== _spawnGen || (_loot && _loot.reason === 'died')) {   // mort en route : la vie suivante a son propre onSpawn
+    emit({ type: 'spawn_superseded', gen: spawnGen, current: _spawnGen });
+    return;
+  }
+  if (_loot && _loot.arrived) { _escapeOnSpawn = false; lastDeath = null; }   // plus au point de réapparition
   let _guard = null;
-  try { _guard = await guardSpawn(); } catch (e) { /* best-effort : jamais bloquer le respawn */ }
+  try { if (!(_loot && _loot.ok)) _guard = await guardSpawn(); } catch (e) { /* best-effort : jamais bloquer le respawn */ }
   // Sorti d'un camp de réapparition (tpa/fuite) : la base est presque toujours DANS ce camp (NethBot1 23/10 :
   // base 24,-604, camp 5,-605) — le /home safe du retour de base l'y renverrait aussitôt.
   const _campRescued = !!(_guard && _guard.campRescue);
@@ -14899,6 +14939,8 @@ async function onSpawn() {
       });
       if (act === 'return' && _campRescued) {
         emit({ type: 'base_return_skipped', reason: 'respawn_camp_rescue' });
+      } else if (act === 'return' && _loot && _loot.ok) {
+        emit({ type: 'base_return_skipped', reason: 'death_loot' });   // équipé, sur son chantier : on y reste
       } else if (act === 'return') {
         // goHome passe par le veto du home campé (19/10) : base campée la nuit → on reste où l'on a respawné.
         // ATTENDRE l'atterrissage (live 21/10, NethBot3 session 48) : sans lui le planner partait dans la
@@ -14915,14 +14957,6 @@ async function onSpawn() {
         _baseEstablishing = true;
         await establishBase();
       }
-    }
-    // DETTE DE MORT : revenir au lieu exact, tuer ce qui campe le loot, ramasser — et ne lever la
-    // dette QUE quand il ne reste plus rien (Massii : « il revient encore et encore »). La dette est
-    // lue depuis le MEMO PERSISTÉ, pas d'un drapeau de process : le self-healing relance le bot à
-    // chaque mort, un drapeau mémoire serait perdu au moment précis où il sert.
-    // No-op propre sous keepInventory ON (0 item au sol → dette levée à la 1re arrivée).
-    if (loadDeathDebt()) {
-      (async () => { try { await recoverDeathDebt(); } catch (e) { /* best-effort */ } })();
     }
     // Puis, si --regroup : rejoindre le groupe (no-op silencieux quand le flag est éteint).
     // Pas de regroupement sur le spawn où l'on vient d'installer la base : les 3 ouvriers visent la
@@ -15222,7 +15256,7 @@ async function lootAfterCombat(target) {
   _combatLootBusy = true;                       // posé AVANT l'attente : deux fins de combat rapprochées n'en lancent qu'un
   try {
     // Court délai : les objets du mort sont arrivés, le gardien de Movements a rendu la nominale, et
-    // l'appelant qui possédait le combat (huntSpiders, recoverDeathDebt…) a déjà posé son propre but
+    // l'appelant qui possédait le combat (huntSpiders…) a déjà posé son propre but
     // s'il en avait un — `goalActive` reflète alors la réalité.
     await sleep(COMBAT_LOOT_SETTLE_MS);
     const me = bot.entity && bot.entity.position;
@@ -15248,12 +15282,6 @@ async function lootAfterCombat(target) {
     const got = await lootNearby({ radius: COMBAT_LOOT_RADIUS, maxItems: COMBAT_LOOT_ITEMS, budgetMs: COMBAT_LOOT_MS, abortOnFail: true });
     if (got) emit({ type: 'combat_loot', items: got, target: target && target.name });
   } finally { _combatLootBusy = false; }
-}
-
-// Post-mort (cible keepInventory OFF) : keepInv ON → dropsWithin renvoie [] → no-op immédiat.
-async function collectDeathDrops() {
-  await lootNearby({ radius: 20, maxItems: 20, budgetMs: 45000 });
-  emit({ type: 'death_drops_collected' });
 }
 
 const DONE = { fr: 'fait', en: 'done', it: 'fatto' };
@@ -15371,6 +15399,7 @@ bot.loadPlugin(collectBlock);
 // d'envoyer la commande (point d'entrée unique : goSpawn, safeWarpHome et les appels directs).
 bot._mcaSafeVeto = (ctx) => !!safeHomeVeto(ctx);
 // ANTI-VIDE (22/10) : homewarp.bookmark refuse un home au-dessus du vide — on le DIT (jamais en silence).
+bot._mcaWarpHold = (n, o) => _deathDebtBusy && !(o && (o.ctx === 'death_loot' || o.ctx === 'imminent'));   // cf. recoverDeathLoot
 bot._mcaOnBookmarked = (i) => _onBookmarked(i);   // mémo deepWork (un /sethome work ailleurs remplace le chantier)
 bot._mcaOnBookmarkRefused = (i) => { try { emit({ type: 'sethome_refused_void', name: i.name, reason: i.reason, solid: i.solid, x: i.x, y: i.y, z: i.z }); } catch (e) {} };
 // Mort par CHUTE annoncée par le serveur → home/base de la même colonne condamnés, boucle détectée.
@@ -15599,7 +15628,13 @@ bot.on('messagestr', (msg) => {
   // RC3 : un /home vient d'être REFUSÉ par la teleport-safety Essentials → le bot n'a PAS bougé.
   // On invalide le home concerné pour que les filets de secours arrêtent de compter dessus :
   // chantier → re-creuser (pas re-TP) ; safe → sauvetage à pied + re-pose à la prochaine surface sèche.
-  const refusedH = homewarp.refusedHome(bot, msg);
+  // Même phrase pour un /sethome refusé (en l'air, dans l'eau) : le signet garde son ANCIENNE place (23/12).
+  const refusedSet = homewarp.refusedSethome(bot, msg);
+  if (refusedSet) {
+    emit({ type: 'sethome_refused', name: refusedSet });
+    if (refusedSet === HOME_DEATH) _deathHomePos = null;
+  }
+  const refusedH = refusedSet ? null : homewarp.refusedHome(bot, msg);
   // 20/10 : « Player has not set a home. » → le home demandé N'EXISTE PAS côté serveur (≠ refus).
   const missingH = refusedH ? null : homewarp.missingHome(bot, msg);
   if (missingH) noteHomeMissing(missingH);
@@ -15647,15 +15682,10 @@ bot.on('death', () => {
   emit({ type: 'status', state: 'dead' });
   abortShelterOnDeath();
   try { endLifeTasks('death'); } catch (e) { /* ce handler persiste l'historique : jamais de throw */ }
-  // Relevé AVANT que le serveur ne vide l'inventaire (keepInventory OFF) : à l'event `death`, les slots
-  // sont encore ceux de la vie qui s'achève. Jamais de throw dans ce handler (il persiste l'historique).
-  try { _invAtDeath = _invTotal(() => true); } catch (e) { _invAtDeath = -1; }
-  // Ce qui tombe au sol vaut-il une sortie de nuit ? Relevé VIVANT le plus récent (≤ 2 s), pas l'inventaire
-  // à l'event `death` : vécu NethBot3 25/10, 3 pièces portées, mais l'inventaire était déjà vidé au moment
-  // de l'event → `night_naked` → armure perdue au despawn.
-  try { _valuableAtDeath = (typeof _valuableAlive !== 'undefined') ? _valuableAlive : false; } catch (e) { /* bac à sable */ }
   const p = bot.entity && bot.entity.position;
   if (p) lastDeath = { x: p.x, y: p.y, z: p.z, t: Date.now() };
+  // Butin au sol : position exacte, valeur et danger, PERSISTÉS avant tout process.exit(2) (deathLoot.js).
+  try { noteDeathLoot(p); } catch (e) { swallow('death_loot:note', e); }
   // LIEUX DE MORT RÉPÉTÉE (deathspots.js, toute cause confondue — chutes/ravins compris, ≠
   // deathzones.js qui ne voit que les alertes PRÉ-mortem mobs). 2 morts au même endroit en
   // <15 min → le spot est banni ; si le chantier courant est dedans, on cesse d'y retourner.

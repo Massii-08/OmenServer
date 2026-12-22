@@ -77,9 +77,31 @@ async function _takeCover(bot, shooter, opts) {
     return equipped;
   }
 
+  let error = null;
+  async function _placeOn(ref, face, target) {
+    let timer = null;
+    const outcome = await Promise.race([
+      Promise.resolve().then(() => bot.placeBlock(ref, face)).then(() => 'placed', (e) => { error = String((e && e.message) || e); return 'place_rejected'; }),
+      new Promise((r) => { timer = setTimeout(() => r('place_timeout'), placeTimeoutMs); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    // confirmée en retard (le serveur a suivi après la borne) : le bloc est là, il compte
+    return outcome === 'placed' || solid(bot.blockAt(target)) ? 'placed' : outcome;
+  }
+
+  /** Semelle sous la case p, accrochée à un bloc voisin du même niveau (le sol du bot). true si posée. */
+  async function _placeBase(p) {
+    const base = new Vec3(p.x, p.y - 1, p.z);
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const cand = bot.blockAt(new Vec3(base.x + dx, base.y, base.z + dz));
+      if (!solid(cand)) continue;
+      return (await equip()) && (await _placeOn(cand, new Vec3(-dx, 0, -dz), base)) === 'placed';
+    }
+    return false;
+  }
+
   const cells = [];
   let placed = 0;
-  let error = null;
   for (const p of plan) {
     if (Date.now() - t0 > budgetMs) { cells.push('budget'); continue; }
     const target = new Vec3(p.x, p.y, p.z);
@@ -94,18 +116,14 @@ async function _takeCover(bot, shooter, opts) {
         const cand = bot.blockAt(new Vec3(p.x + dx, p.y, p.z + dz));
         if (solid(cand)) { found = { cand, face: new Vec3(-dx, 0, -dz) }; break; }
       }
-      if (!found) { cells.push('no_support'); continue; }    // rien où s'accrocher de ce côté
+      // Rien où s'accrocher (bord d'un trou, d'une pente : 12 `no_support` sur 35 couverts, 23/12) : un joueur
+      // pose d'abord une semelle contre un bloc du sol, puis monte son muret dessus.
+      if (!found && (await _placeBase(p))) found = { cand: bot.blockAt(new Vec3(p.x, p.y - 1, p.z)), face: new Vec3(0, 1, 0) };
+      if (!found) { cells.push('no_support'); continue; }    // vraiment rien de ce côté
       ref = found.cand; face = found.face;
     }
     if (!(await equip())) { cells.push('equip_failed'); break; }   // poser avec autre chose en main = rien
-    let timer = null;
-    const outcome = await Promise.race([
-      Promise.resolve().then(() => bot.placeBlock(ref, face)).then(() => 'placed', (e) => { error = String((e && e.message) || e); return 'place_rejected'; }),
-      new Promise((r) => { timer = setTimeout(() => r('place_timeout'), placeTimeoutMs); }),
-    ]);
-    if (timer) clearTimeout(timer);
-    // confirmée en retard (le serveur a suivi après la borne) : le bloc est là, il compte
-    const cell = outcome === 'placed' || solid(bot.blockAt(target)) ? 'placed' : outcome;
+    const cell = await _placeOn(ref, face, target);
     if (cell === 'placed') placed++;
     cells.push(cell);
   }

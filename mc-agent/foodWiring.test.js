@@ -56,7 +56,7 @@ function combatGlue(over = {}) {
     lootThrows: false,
     ...over,
   };
-  const src = slice('function wireCombatLoot() {', '// Post-mort (cible keepInventory OFF');
+  const src = slice('function wireCombatLoot() {', "const DONE = { fr: 'fait'");
   const env = {
     bot: w.bot,
     sleep: async (ms) => { w.sleeps.push(ms); },
@@ -180,7 +180,7 @@ test('butin : un hostile à ≤ 8 blocs → non (le combat continue)', async () 
 test('butin : lecture des hostiles impossible → prudence (on ne ramasse pas)', async () => {
   const w = combatGlue();
   w.bot.entities = { 1: drop(1, 0) };
-  const src = slice('function wireCombatLoot() {', '// Post-mort (cible keepInventory OFF');
+  const src = slice('function wireCombatLoot() {', "const DONE = { fr: 'fait'");
   assert.match(src, /catch \(e\) \{ hostilesNear = true; \}/);
 });
 
@@ -763,7 +763,7 @@ function pvpBot() {
 function realCombatGlue(bot, over = {}) {
   const w = combatGlue(over);
   // même glue que la production, branché sur CE faux bot (EventEmitter + vraie classe PVP)
-  const src = slice('function wireCombatLoot() {', '// Post-mort (cible keepInventory OFF');
+  const src = slice('function wireCombatLoot() {', "const DONE = { fr: 'fait'");
   const env = {
     bot, sleep: async (ms) => { w.sleeps.push(ms); await new Promise((r) => setImmediate(r)); }, homewarp,
     nearbyHostiles: () => w.hostiles, isInWater: () => false, taskCtl: { active: 'autonomous' },
