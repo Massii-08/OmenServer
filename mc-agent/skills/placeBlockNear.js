@@ -10,6 +10,7 @@
 // Échec total : { ok:false, reason:'no_space', around, under } — voir `_surroundings`.
 const { Vec3 } = require('vec3');
 const { bestToolFor } = require('../tools');
+const { swallow } = require('../swallow');
 
 // Noms de blocs qu'on peut REMPLACER sans creuser (case traitée comme "libre")
 // ⚠️ L'EAU EN FAIT PARTIE (mesure live world_mn11, 28/07 : `no_table:no_space` ×8 sur `furnace`
@@ -126,23 +127,61 @@ function _surroundings(bot, base, dirs) {
   };
 }
 
+// POSER À L'ARRÊT (22/12) : `base` était calculé bot en marche ou en l'air ; le temps d'équiper, il était un
+// ou deux blocs plus loin et toutes les cases visées étaient fausses.
+const SETTLE_MS = 1500;
+async function _settle(bot, maxMs = SETTLE_MS) {
+  const e = bot.entity;
+  const pf = bot.pathfinder;
+  const moving = () => {
+    try { return !!(pf && typeof pf.isMoving === 'function' && pf.isMoving()); } catch (err) { return false; }
+  };
+  if (!moving() && e.onGround !== false) return;
+  if (moving()) {
+    try { pf.setGoal(null); } catch (err) { swallow('place:settle', err); }
+    try { if (typeof bot.clearControlStates === 'function') bot.clearControlStates(); } catch (err) { swallow('place:settle', err); }
+  }
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxMs && (e.onGround === false || moving())) await new Promise((r) => setTimeout(r, 50));
+}
+
+/** Le corps du bot ou d'une créature déborde-t-il sur cette case ? (le serveur refuserait la pose) */
+const _BODY_TYPES = new Set(['player', 'mob', 'hostile', 'animal', 'passive']);
+function _bodyIn(bot, cell) {
+  const overlap = (p, half, c) => Math.abs(p - (c + 0.5)) <= half + 0.49;
+  const hits = (e) => {
+    const p = e && e.position;
+    if (!p) return false;
+    const half = (Number(e.width) || 0.6) / 2;
+    const h = Number(e.height) || 1.8;
+    return overlap(p.x, half, cell.x) && overlap(p.z, half, cell.z) && overlap(p.y + h / 2, h / 2, cell.y);
+  };
+  if (hits(bot.entity)) return true;
+  return Object.values(bot.entities || {}).some((e) => e && e !== bot.entity && _BODY_TYPES.has(e.type) && hits(e));
+}
+
 /**
  * Pose itemName sur le sol adjacent au bot.
  * Retourne { ok:true, pos:Vec3 } ou { ok:false, reason:string } ; sur 'no_space', le retour porte aussi
- * `around` / `under` (noms des 4 voisins et des 4 sols voisins). `reason` ne change JAMAIS : des
+ * `around` / `under` (noms des 4 voisins et des 4 sols voisins) et `error` (dernière pose refusée). `reason` ne change JAMAIS : des
  * appelants testent `reason === 'no_space'` et `'no_table:' + reason`.
  */
 async function placeBlockNear(bot, itemName, opts = {}) {
   const item = bot.inventory.items().find((i) => i.name === itemName);
   if (!item) return { ok: false, reason: 'unknown_item' };
 
+  await _settle(bot);
   const base = bot.entity.position.floored();
-  const dirs = [
+  let lastErr = null;                      // dernière pose refusée : dite dans l'échec (`error`)
+  const compass = [
     new Vec3(1, 0, 0),
     new Vec3(-1, 0, 0),
     new Vec3(0, 0, 1),
     new Vec3(0, 0, -1),
   ];
+  // Les cases où un corps déborde passent en dernier (ordre inchangé sinon).
+  const busy = compass.map((d) => _bodyIn(bot, base.plus(d)));
+  const dirs = compass.filter((d, i) => !busy[i]).concat(compass.filter((d, i) => busy[i]));
 
   // ── Pass 0 : MONDE PAS ENCORE CHARGÉ (22/10, NethBot3 session 246) — `no_space` ×4 en 6 ms, `around`/
   // `under` = « unloaded » ×8, juste après un `/tpa` de regroupement de 453 blocs : les chunks
@@ -176,7 +215,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       await bot.placeBlock(ground, new Vec3(0, 1, 0));
       if (!(await _confirmPlaced(bot, targetPos))) continue;  // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
-    } catch (e) { /* essaie la direction suivante */ }
+    } catch (e) { lastErr = e; /* essaie la direction suivante */ }
   }
 
   // ── Pass 1b : la case est occupée par un ENCOMBREMENT cassable (fleur, pousse, champignon, lichen…) :
@@ -200,7 +239,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       await bot.placeBlock(ref, new Vec3(0, 1, 0));
       if (!(await _confirmPlaced(bot, targetPos))) continue;   // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
-    } catch (e) { /* essaie la direction suivante */ }
+    } catch (e) { lastErr = e; /* essaie la direction suivante */ }
   }
 
   // ── Pass 2 : creuse une case solide adjacente puis pose ──────────────────
@@ -225,7 +264,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       await bot.placeBlock(ground, new Vec3(0, 1, 0));
       if (!(await _confirmPlaced(bot, targetPos))) continue;  // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
-    } catch (e) { /* essaie la direction suivante */ }
+    } catch (e) { lastErr = e; /* essaie la direction suivante */ }
   }
 
   // ── Pass 3 : "piédestal" — voisins ET sols-voisins en air (le bot a miné autour de lui en récoltant
@@ -267,7 +306,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
           await bot.placeBlock(sup, new Vec3(0, 1, 0));
           if (!(await _confirmPlaced(bot, cellPos))) continue;    // #6 : pose fantôme → autre direction
           return { ok: true, pos: cellPos };
-        } catch (e) { /* essaie la direction suivante */ }
+        } catch (e) { lastErr = e; /* essaie la direction suivante */ }
       }
     }
   }
@@ -302,7 +341,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
         await bot.placeBlock(ref, s.scaled(-1));             // ref + (−s) == cellPos
         if (!(await _confirmPlaced(bot, cellPos))) continue;
         return { ok: true, pos: cellPos };
-      } catch (e) { /* face suivante */ }
+      } catch (e) { lastErr = e; /* face suivante */ }
     }
   }
 
@@ -333,13 +372,14 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       await bot.placeBlock(r2, new Vec3(0, 1, 0));
       if (!(await _confirmPlaced(bot, headPos))) continue;
       return { ok: true, pos: headPos };
-    } catch (e) { /* direction suivante */ }
+    } catch (e) { lastErr = e; /* direction suivante */ }
   }
 
   // reason INCHANGÉ ('no_space') ; `around`/`under` disent CE QUI bloque (diagnostic live). `unloaded`
   // = le voisinage n'était toujours pas chargé : l'appelant se décale / attend au lieu de re-tenter ici.
-  const diag = _surroundings(bot, base, dirs);
+  const diag = _surroundings(bot, base, compass);
   const out = { ok: false, reason: 'no_space', around: diag.around, under: diag.under };
+  if (lastErr) out.error = String(lastErr.message || lastErr).slice(0, 120);
   if (diag.around.concat(diag.under).includes('unloaded')) out.unloaded = true;
   return out;
 }

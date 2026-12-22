@@ -126,3 +126,92 @@ test('smelt : charge juste ce qu il faut de combustible (1 charbon fond 8 objets
   await smelt(bot2, { input: 'raw_iron', output: 'iron_ingot', count: 4, fuel: ['oak_planks'], pollMs: 1 });
   assert.deepStrictEqual(put2, [3]);                       // ceil(4 / 1,5)
 });
+
+// ─── FONTE INTERROMPUE : LE FER N'EST JAMAIS PERDU, LA RAISON EST DITE (22/12) ───────────────────────
+// 140 fontes ratées sur 15 parcours : la fenêtre se fermait (bot emmené par un autre skill), la boucle
+// lisait des cases périmées jusqu'au délai, puis le four était cassé avec le fer dedans.
+const { EventEmitter } = require('node:events');
+
+function liveFurnace({ raw = 4, coal = 4, onPoll = null, burns = true } = {}) {
+  const f = new EventEmitter();
+  const bag = { raw_iron: raw, coal, iron_ingot: 0 };
+  const slot = { in: 0, fuel: 0, out: 0 };
+  const byId = { 1: 'raw_iron', 2: 'iron_ingot', 3: 'coal' };
+  let polls = 0;
+  const move = (k, name) => { const n = slot[k]; bag[name] += n; slot[k] = 0; return { name, count: n }; };
+  const bot = {
+    bag, slot,
+    registry: { itemsByName: { raw_iron: { id: 1 }, iron_ingot: { id: 2 }, coal: { id: 3 } }, blocksByName: { furnace: { id: 9 } } },
+    inventory: { items: () => Object.entries(bag).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count })) },
+    findBlock: () => ({ position: { x: 0, y: 64, z: 0 } }),
+    currentWindow: null,
+    openFurnace: async () => { bot.currentWindow = f; return f; },
+  };
+  Object.assign(f, {
+    putInput: async (id, m, q) => { bag[byId[id]] -= q; slot.in += q; },
+    putFuel: async (id, m, q) => { bag[byId[id]] -= q; slot.fuel += q; },
+    inputItem: () => (slot.in ? { name: 'raw_iron', count: slot.in } : null),
+    fuelItem: () => (slot.fuel ? { name: 'coal', count: slot.fuel } : null),
+    outputItem: () => {
+      polls++;
+      if (onPoll) onPoll(polls, bot, f);
+      if (burns && slot.in && bot.currentWindow === f) { slot.in--; slot.out++; }
+      return slot.out ? { name: 'iron_ingot', count: slot.out } : null;
+    },
+    takeOutput: async () => move('out', 'iron_ingot'),
+    takeInput: async () => move('in', 'raw_iron'),
+    takeFuel: async () => move('fuel', 'coal'),
+    close: () => { if (bot.currentWindow === f) { bot.currentWindow = null; f.emit('close'); } },
+  });
+  return { bot, f };
+}
+const RUN = { input: 'raw_iron', output: 'iron_ingot', count: 4, fuel: ['coal'], pollMs: 1 };
+
+test('smelt : fenêtre fermée par autre chose → window_closed tout de suite, avec ce qui reste dans le four', async () => {
+  const { bot } = liveFurnace({ burns: false, onPoll: (n, b, f) => { if (n === 3) { b.currentWindow = null; f.emit('close'); } } });
+  const t0 = Date.now();
+  const r = await smelt(bot, { ...RUN, maxMs: 5000 });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.reason, 'window_closed');
+  assert.strictEqual(r.left, 4);
+  assert.ok(Date.now() - t0 < 2000, 'on n attend pas le délai sur des cases périmées');
+});
+
+test('smelt : jeton annulé → entrée et combustible repris avant de fermer', async () => {
+  const tok = { cancelled: false };
+  const { bot } = liveFurnace({ burns: false, onPoll: (n) => { if (n === 2) tok.cancelled = true; } });
+  const r = await smelt(bot, RUN, tok);
+  assert.strictEqual(r.reason, 'cancelled');
+  assert.strictEqual(r.left, 0);
+  assert.strictEqual(bot.bag.raw_iron, 4);
+  assert.deepStrictEqual(bot.slot, { in: 0, fuel: 0, out: 0 });
+});
+
+test('smelt : délai dépassé → timeout, rien ne reste dans le four', async () => {
+  const { bot } = liveFurnace({ burns: false });
+  const r = await smelt(bot, { ...RUN, maxMs: 20 });
+  assert.strictEqual(r.reason, 'timeout');
+  assert.strictEqual(bot.bag.raw_iron, 4);
+});
+
+test('smelt : fonte complète → ok, pas de raison, rien dans le four', async () => {
+  const { bot } = liveFurnace();
+  const r = await smelt(bot, RUN);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.got, 4);
+  assert.strictEqual(r.reason, undefined);
+  assert.strictEqual(bot.bag.iron_ingot, 4);
+});
+
+test('smelt : prise impossible (poche pleine) → take_failed, sans boucler jusqu au délai', async () => {
+  const { bot, f } = liveFurnace();
+  f.takeOutput = async () => { throw new Error('inventory full'); };
+  const r = await smelt(bot, { ...RUN, maxMs: 5000 });
+  assert.strictEqual(r.reason, 'take_failed');
+  assert.ok(r.left > 0);
+});
+
+test('logsToConvert : un seul charbon ne suffit pas pour 12 → on convertit ce qui manque', () => {
+  const plan = logsToConvert([{ name: 'coal', count: 1 }, { name: 'oak_log', count: 5 }], 12);
+  assert.deepStrictEqual(plan, { convert: true, name: 'oak_log', logs: 1 });
+});

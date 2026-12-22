@@ -102,7 +102,7 @@ const MVP_CHAIN = [
 // miner le minerai de fer, puis four+smelt). MONOTONE via W/S/F/I + cobble SCINDÉ (pick vs four) car
 // le cobble est consommé en 2 fois (3 pour la pioche pierre, 8 pour le four) → 2 buts gatés chacun par
 // son artefact aval, sinon ré-oscillation. Combustible smelt = bois (planches/bûches), pas de charbon.
-const F = (c) => invCount(c.inv, 'furnace') >= 1;       // four obtenu (gardé en poche, posé/repris)
+const F = (c) => invCount(c.inv, 'furnace') >= 1 || !!c.furnaceNear;       // four obtenu (gardé en poche, posé/repris)
 const I = (c) => invCount(c.inv, 'iron_pickaxe') >= 1;  // objectif final fer → tout l'amont est fait
 const IRON_CHAIN = [
   // Raccourci pioche conditionné à woodSafe (table+sticks en poche) — cf. commentaire MVP_CHAIN
@@ -325,12 +325,10 @@ function armorNeed(c, minRank) {
   const have = Object.keys(c.inv || {}).filter((n) => (c.inv[n] || 0) > 0)
     .concat(Array.from(c.worn || []));
   let need = 0;
-  for (const slot of ARMOR_SLOT_SUFFIXES) {
-    const covered = have.some((n) => String(n).endsWith('_' + slot) && _matRank(n) >= minRank);
-    if (!covered) need += ARMOR_UNITS[slot];
-  }
+  for (const slot of ARMOR_SLOT_SUFFIXES) if (!_slotIn(have, slot, minRank)) need += ARMOR_UNITS[slot];
   return need;
 }
+const _slotIn = (have, slot, minRank) => have.some((n) => String(n).endsWith('_' + slot) && _matRank(n) >= minRank);
 
 /** Les 4 slots sont-ils PORTÉS au rang ≥ minRank ? (l'équipement final — la poche ne suffit pas) */
 function armorWornOk(c, minRank) {
@@ -346,7 +344,8 @@ function armorWornOk(c, minRank) {
 const IA = (c) => armorNeed(c, 3) === 0;          // 4 slots couverts fer-ou-mieux (poche ou porté)
 const IA_WORN = (c) => armorWornOk(c, 3);         // 4 slots PORTÉS fer-ou-mieux (DoD T1)
 // Fer TOTAL encore requis : 3 lingots pioche (si manquante) + besoin d'armure RESTANT.
-const ironTotal = (c) => invCount(c.inv, 'iron_ingot') + invCount(c.inv, 'raw_iron');
+// `c.furnaceIron` (22/12) : fer DANS le four laissé à cuire à portée (ctxExtra) — il est à nous, on ne le re-mine pas.
+const ironTotal = (c) => invCount(c.inv, 'iron_ingot') + invCount(c.inv, 'raw_iron') + (Number(c.furnaceIron) || 0);
 const ironNeedTotal = (c) => (invCount(c.inv, 'iron_pickaxe') >= 1 ? 0 : 3) + armorNeed(c, 3);
 const ironOK = (c) => ironTotal(c) >= ironNeedTotal(c);
 // Préfixe bois/pierre/four d'IRON_CHAIN — SANS ses buts fer (gather de surface). Vécu run nether
@@ -372,8 +371,25 @@ const picksOK = (c) => stonePicks(c) >= 3 || invCount(c.inv, 'iron_pickaxe') >= 
 // Combustible de fonte disponible, en « items fondables » (coal/charcoal = 8, planches/bûches = 1.5),
 // vs lingots ENCORE à fondre pour l'armure (besoin restant - lingots déjà prêts). Fix n°4 water-wall.
 const fuelUnits = (c) => (invCount(c.inv, 'coal') + invCount(c.inv, 'charcoal')) * 8 +
-  (anyPlanks(c.inv) + anyLog(c.inv)) * 1.5;
+  (anyPlanks(c.inv) + anyLog(c.inv) * 4) * 1.5;      // une bûche est convertie en 4 planches avant de brûler
 const smeltNeed = (c) => Math.max(0, armorNeed(c, 3) - invCount(c.inv, 'iron_ingot'));
+/** Coût (lingots) de la pièce de fer la moins chère qui manque encore ; 0 = armure couverte. */
+function nextArmorCost(c) {
+  const have = Object.keys(c.inv || {}).filter((n) => c.inv[n] > 0).concat(Array.from(c.worn || []));
+  const costs = ARMOR_SLOT_SUFFIXES
+    .filter((slot) => !_slotIn(have, slot, 3)).map((slot) => ARMOR_UNITS[slot]);
+  return costs.length ? Math.min(...costs) : 0;
+}
+// LE BOIS SUFFIT (22/12, le propriétaire : « ils peuvent aussi utiliser le bois dans les fours ») : planches et
+// bûches en poche couvrent la PROCHAINE pièce → on forge tout de suite, sans aller chercher du charbon. La
+// grosse réserve (FUEL_RESERVE) reste exigée d'un bot qui n'a que quelques charbons.
+const nextPieceFuelOk = (c) => {
+  const need = nextArmorCost(c) - invCount(c.inv, 'iron_ingot');
+  if (need <= 0) return true;                                  // assez de lingots : rien à fondre pour elle
+  const cooking = Number(c.furnaceIron) || 0;
+  if (cooking >= need) return true;                            // elle cuit déjà
+  return invCount(c.inv, 'raw_iron') >= need && (anyPlanks(c.inv) + anyLog(c.inv) * 4) * 1.5 >= need;
+};
 // But `iron_ingot` (4 lingots pour la pioche fer) : le combustible en poche couvre-t-il ce qui reste à
 // fondre ? Vrai aussi quand il n'y a plus rien à fondre (lingots là, pioche fer là, armure complète, ou
 // pas de fer brut — la fonte n'a alors rien à brûler). Cf. ingot_coal/ingot_fuel.
@@ -546,9 +562,11 @@ const IRON_ARMOR_CHAIN = [
   { name: 't1_coal',       met: (c) => invCount(c.inv, 'coal') + invCount(c.inv, 'charcoal') >= COAL_RESERVE
                                         || (c.y === undefined || c.y > 40)
                                         || smeltNeed(c) === 0
+                                        || nextPieceFuelOk(c)
                                         || fuelUnits(c) >= smeltNeed(c) + FUEL_RESERVE || IA(c),
     skill: 'gather',       args: { name: ['coal_ore', 'deepslate_coal_ore'], count: 24 } },
   { name: 'armor_fuel',    met: (c) => smeltNeed(c) === 0
+                                        || nextPieceFuelOk(c)
                                         || fuelUnits(c) >= smeltNeed(c) + FUEL_RESERVE || IA(c),
     skill: 'gatherLog',    args: { count: 24 } },
   { name: 'armor_cobble',  met: (c) => invCount(c.inv, 'cobblestone') >= 8 || F(c) || IA(c),
@@ -694,10 +712,10 @@ const IRON_HELP_CHAIN = [
   // `smeltIron → no_fuel` A L'INFINI (32 no_fuel/session mesures, 88 sur la flotte). Mirror
   // exact du main chain t1_coal/armor_fuel : charbon sous terre (le fer est a Y16, le charbon
   // aussi), repli buches. Satisfiable-ou-sautable : jamais bloquant, se declenche seul.
-  { name: 'help_coal',     met: (c) => fuelUnits(c) >= HELP_STOCK || invCount(c.inv, 'iron_ingot') >= HELP_STOCK
+  { name: 'help_coal',     met: (c) => fuelUnits(c) >= HELP_STOCK - invCount(c.inv, 'iron_ingot') || invCount(c.inv, 'iron_ingot') >= HELP_STOCK
                                        || (c.y === undefined || c.y > 40),
     skill: 'gather',       args: { name: ['coal_ore', 'deepslate_coal_ore'], count: 4 } },
-  { name: 'help_fuel',     met: (c) => fuelUnits(c) >= HELP_STOCK || invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
+  { name: 'help_fuel',     met: (c) => fuelUnits(c) >= HELP_STOCK - invCount(c.inv, 'iron_ingot') || invCount(c.inv, 'iron_ingot') >= HELP_STOCK,
     skill: 'gatherLog',    args: { count: 3 } },
   // FOUR avant la fonte (fix world_mn9 27/07, meme cause que help_pick/help_coal) : la chaine
   // d'entraide n'avait AUCUN but four avant smeltIron. Un bot 4/4 qui a laisse son four derriere
@@ -776,11 +794,11 @@ const MAPPER_ARMOR_CHAIN = [
     skill: 'branchMine',   args: { targetY: 16, mainLength: 48, branchSpacing: 3, branchLength: 8, serpentine: true, allowDeeper: true } },
   // COMBUSTIBLE avant la fonte (fix veille 27/07, meme cause que iron_surplus) : sans but
   // combustible, gift_smelt bouclait no_fuel sous terre. On mine le charbon de la strate fer.
-  { name: 'gift_coal',    met: (c) => !c.mapperTarget || !!c.giftBatch || fuelUnits(c) >= GN(c)
+  { name: 'gift_coal',    met: (c) => !c.mapperTarget || !!c.giftBatch || fuelUnits(c) >= GN(c) - invCount(c.inv, 'iron_ingot')
                                        || invCount(c.inv, 'iron_ingot') >= GN(c)
                                        || (c.y === undefined || c.y > 40),
     skill: 'gather',       args: { name: ['coal_ore', 'deepslate_coal_ore'], count: 4 } },
-  { name: 'gift_fuel',    met: (c) => !c.mapperTarget || !!c.giftBatch || fuelUnits(c) >= GN(c)
+  { name: 'gift_fuel',    met: (c) => !c.mapperTarget || !!c.giftBatch || fuelUnits(c) >= GN(c) - invCount(c.inv, 'iron_ingot')
                                        || invCount(c.inv, 'iron_ingot') >= GN(c),
     skill: 'gatherLog',    args: { count: 4 } },
   // FOUR avant la fonte (fix world_mn9 27/07, meme cause que gift_pick/gift_coal) : sans but four,
@@ -1042,4 +1060,4 @@ function firstUnmet(chain, ctx, skip) {
 
 module.exports = {
   BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
-  IRON_HELP_CHAIN, HELP_STOCK, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
+  IRON_HELP_CHAIN, HELP_STOCK, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };

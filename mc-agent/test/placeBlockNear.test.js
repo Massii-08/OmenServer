@@ -508,7 +508,7 @@ describe('placeBlockNear — Pass 1b (encombrement cassable)', () => {
   // 4 voisins = 4 fleurs différentes, 4 sols pleins : le cas « prairie fleurie » du bug
   function meadow() {
     return makeBot({
-      position: [0, 64, 0],
+      position: [0.5, 64, 0.5],   // centré : à cheval sur 4 cases, le serveur refuserait la pose à l'ouest
       blocks: {
         '1,63,0': solidBlock('grass_block'), '1,64,0': emptyBlock('poppy'),
         '-1,63,0': solidBlock('grass_block'), '-1,64,0': emptyBlock('dandelion'),

@@ -1190,3 +1190,23 @@ test('mountain_iron : sautable sans grappe en vue, à faire avec une grappe et d
   assert.strictEqual(g.met(ctx({})), true);
   assert.strictEqual(g.met(ctx({ mountainIron: { x: 1, y: 80, z: 1, count: 3 } })), false);
 });
+
+// ─── COMBUSTIBLE AU BOIS + FER « DANS LE FOUR » (22/12) ──────────────────────────────────────────────
+test('armor_fuel / t1_coal : planches ou bûches suffisantes pour la PROCHAINE pièce → aucun détour', () => {
+  const by = (n) => chainFor('iron_armor').find((x) => x.name === n);
+  for (const n of ['armor_fuel', 't1_coal']) {
+    assert.strictEqual(by(n).met({ inv: { raw_iron: 24, oak_planks: 3 }, y: 16 }), true, n + ' : 3 planches = 4,5 ≥ bottes');
+    assert.strictEqual(by(n).met({ inv: { raw_iron: 24, oak_log: 1 }, y: 16 }), true, n + ' : 1 bûche = 4 planches = 6');
+    assert.strictEqual(by(n).met({ inv: { raw_iron: 24, oak_planks: 2 }, y: 16 }), false, n + ' : 3 < 4');
+    assert.strictEqual(by(n).met({ inv: { raw_iron: 8, iron_ingot: 8 }, worn: ['iron_boots', 'iron_helmet', 'iron_leggings'], y: 16 }), true, 'lingots déjà là');
+  }
+});
+
+test('fer dans le four : compté dans le total (pas de re-minage) et le four posé compte comme un four', () => {
+  const by = (n) => chainFor('iron_armor').find((x) => x.name === n);
+  const c = { inv: { iron_pickaxe: 1, raw_iron: 12 }, y: 70 };
+  assert.strictEqual(by('iron_deep').met(c), false);
+  assert.strictEqual(by('iron_deep').met({ ...c, furnaceIron: 12 }), true);
+  assert.strictEqual(by('armor_furnace').met(c), false);
+  assert.strictEqual(by('armor_furnace').met({ ...c, furnaceIron: 12, furnaceNear: true }), true);
+});

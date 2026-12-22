@@ -76,3 +76,109 @@ test('furnaceCollectRoute : à côté / à pied / par /home work / plus tard', (
   assert.strictEqual(R({ dist: 300, dy: 10, workDist: 4, inWater: true }), 'later', 'jamais de /home depuis l eau');
   assert.strictEqual(R({ dist: null, dy: 0, workDist: null }), 'walk');
 });
+
+// ─── LE FOUR CUIT PENDANT QUE JE TRAVAILLE, AU CHARBON COMME AU BOIS (22/12) ────────────────────────
+const KIT = [{ name: 'crafting_table', count: 1 }, { name: 'stick', count: 4 }];   // table + bâtons : rien à réserver
+
+test('woodReserve : de quoi refaire une table et des bâtons, seulement s il en manque', () => {
+  assert.strictEqual(F.woodReserve([]), 6);
+  assert.strictEqual(F.woodReserve([{ name: 'crafting_table', count: 1 }]), 2);
+  assert.strictEqual(F.woodReserve(KIT), 0);
+});
+
+test('fuelPrepPlan : sans charbon, les bûches sont converties en planches (1 bûche = 6 fontes)', () => {
+  const p = F.fuelPrepPlan([...KIT, { name: 'oak_log', count: 3 }], 9);
+  assert.deepStrictEqual(p.convert, { from: 'oak_log', to: 'oak_planks', logs: 2 });
+  assert.deepStrictEqual(p.load, { name: 'oak_planks', qty: 6 });
+  assert.strictEqual(p.smeltable, 9);
+});
+
+test('fuelPrepPlan : planches déjà en poche d abord, on ne convertit que ce qui manque', () => {
+  const p = F.fuelPrepPlan([...KIT, { name: 'oak_planks', count: 6 }, { name: 'oak_log', count: 5 }], 8);
+  assert.strictEqual(p.convert, null);
+  assert.deepStrictEqual(p.load, { name: 'oak_planks', qty: 6 });
+});
+
+test('fuelPrepPlan : la réserve de bois (table, bâtons) n est pas brûlée', () => {
+  const p = F.fuelPrepPlan([{ name: 'oak_planks', count: 8 }], 8);
+  assert.deepStrictEqual(p.load, { name: 'oak_planks', qty: 2 });
+  assert.strictEqual(p.smeltable, 3);
+});
+
+test('fuelPrepPlan : charbon en poche prioritaire', () => {
+  const p = F.fuelPrepPlan([...KIT, { name: 'coal', count: 5 }, { name: 'oak_log', count: 9 }], 8);
+  assert.deepStrictEqual(p.load, { name: 'coal', qty: 1 });
+  assert.strictEqual(p.convert, null);
+});
+
+test('fuelPrepPlan : 2 charbons gardés pour des torches quand le bois peut les remplacer, sinon on les brûle', () => {
+  const wood = F.fuelPrepPlan([...KIT, { name: 'coal', count: 2 }, { name: 'oak_log', count: 4 }], 8);
+  assert.strictEqual(wood.load.name, 'oak_planks');
+  const lit = F.fuelPrepPlan([...KIT, { name: 'torch', count: 12 }, { name: 'coal', count: 2 }, { name: 'oak_log', count: 4 }], 8);
+  assert.strictEqual(lit.load.name, 'coal', 'assez de torches : rien à garder');
+  const noWood = F.fuelPrepPlan([...KIT, { name: 'coal', count: 1 }], 8);
+  assert.deepStrictEqual(noWood.load, { name: 'coal', qty: 1 });
+});
+
+test('fuelPrepPlan : rien à brûler → load null ; une bûche écorcée brûle telle quelle', () => {
+  assert.strictEqual(F.fuelPrepPlan(KIT, 5).load, null);
+  assert.strictEqual(F.fuelPrepPlan(null, 5).smeltable, 0);
+  const p = F.fuelPrepPlan([...KIT, { name: 'stripped_oak_log', count: 4 }], 5);
+  assert.strictEqual(p.convert, null);
+  assert.deepStrictEqual(p.load, { name: 'stripped_oak_log', qty: 4 });
+});
+
+test('furnaceJobPlan : au bois seul, et dès le besoin de la prochaine pièce (minRaw)', () => {
+  const items = [...KIT, { name: 'oak_log', count: 2 }];
+  assert.deepStrictEqual(F.furnaceJobPlan({ raw: 9, hasFurnace: true, items }), { act: 'start', count: 9 });
+  assert.strictEqual(F.furnaceJobPlan({ raw: 4, hasFurnace: true, items }).act, null, 'défaut : 8');
+  assert.deepStrictEqual(F.furnaceJobPlan({ raw: 4, hasFurnace: true, items, minRaw: 4 }), { act: 'start', count: 4 });
+});
+
+test('forgePlan : lingots → crafter ; brut → fondre ce qui manque ; pas assez ou plus rien à forger → null', () => {
+  assert.deepStrictEqual(F.forgePlan({ ingots: 4, raw: 0, nextCost: 4 }), { act: 'craft', need: 0 });
+  assert.deepStrictEqual(F.forgePlan({ ingots: 1, raw: 6, nextCost: 4 }), { act: 'smelt', need: 3 });
+  assert.strictEqual(F.forgePlan({ ingots: 1, raw: 2, nextCost: 4 }), null);
+  assert.strictEqual(F.forgePlan({ ingots: 4, raw: 4, nextCost: 4, ironKeep: 8 }), null, 'quota de fer préservé');
+  assert.strictEqual(F.forgePlan({ ingots: 20, raw: 0, nextCost: null }), null);
+});
+
+test('smeltBatch : au moins la prochaine pièce, au plus le besoin total, une fournée bornée', () => {
+  assert.strictEqual(F.smeltBatch({ need: 4, raw: 30, total: 24 }), 12);
+  assert.strictEqual(F.smeltBatch({ need: 4, raw: 6, total: 24 }), 6);
+  assert.strictEqual(F.smeltBatch({ need: 4, raw: 30, total: 5 }), 5);
+  assert.strictEqual(F.smeltBatch({ need: 15, raw: 30, total: 15 }), 15);
+});
+
+test('furnaceStay : four prêt → on ramasse avant tout but ; four de surface → seul un but sur place le laisse cuire', () => {
+  const surf = { pos: { x: 0, y: 70, z: 0 }, readyAt: 100 };
+  const mine = { pos: { x: 0, y: 16, z: 0 }, readyAt: 100 };
+  assert.strictEqual(F.furnaceStay({ job: surf, now: 200, near: true, skill: 'craft' }), false);
+  assert.strictEqual(F.furnaceStay({ job: surf, now: 50, near: true, skill: 'craft' }), true);
+  assert.strictEqual(F.furnaceStay({ job: surf, now: 50, near: true, skill: 'gather', local: true }), true);
+  assert.strictEqual(F.furnaceStay({ job: surf, now: 50, near: true, skill: 'gather' }), false);
+  assert.strictEqual(F.furnaceStay({ job: surf, now: 50, near: true, skill: 'descendDiagonal' }), false, 's éloigne');
+  assert.strictEqual(F.furnaceStay({ job: mine, now: 50, near: true, skill: 'branchMine' }), true, 'fondre en minant, inchangé');
+  assert.strictEqual(F.furnaceStay({ job: mine, now: 50, near: true, skill: 'smeltIron' }), false);
+  assert.strictEqual(F.furnaceStay({ job: surf, now: 200, near: false, skill: 'branchMine' }), true, 'loin : on n y remonte pas en minant');
+});
+
+test('nearWorkPick : fer visible, puis charbon, bois, pierre ; rien d utile → null (attendre devant le four)', () => {
+  const seen = { iron: true, coal: true, wood: true, stone: true };
+  const base = { seen, hasPick: true, ironWanted: true, coal: 0, wood: 0, cobble: 0, tried: [] };
+  assert.strictEqual(F.nearWorkPick(base).kind, 'iron');
+  assert.strictEqual(F.nearWorkPick({ ...base, tried: ['iron'] }).kind, 'coal');
+  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false, coal: 16 }).kind, 'wood');
+  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false, coal: 16, wood: 24 }).kind, 'stone');
+  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false, coal: 16, wood: 24, cobble: 40 }), null);
+  assert.strictEqual(F.nearWorkPick({ ...base, hasPick: false }).kind, 'wood', 'sans pioche : le bois seulement');
+  assert.strictEqual(F.nearWorkPick({ ...base, outside: false }), null, 'nuit nue en surface : on ne s éloigne pas');
+});
+
+test('nearestFuel : le plus proche des deux ; le charbon exige une pioche', () => {
+  assert.strictEqual(F.nearestFuel({ coal: 8, wood: 20, hasPick: true }), 'coal');
+  assert.strictEqual(F.nearestFuel({ coal: 30, wood: 10, hasPick: true }), 'wood');
+  assert.strictEqual(F.nearestFuel({ coal: 3, wood: 10, hasPick: false }), 'wood');
+  assert.strictEqual(F.nearestFuel({ coal: 3, wood: null, hasPick: true }), 'coal');
+  assert.strictEqual(F.nearestFuel({ coal: null, wood: null, hasPick: true }), null);
+});

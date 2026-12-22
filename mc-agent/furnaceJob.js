@@ -57,12 +57,14 @@ function fuelLoadPlan(items, count) {
 
 /**
  * PUR — quoi faire du four de mine ?
- * sig = { job: {pos, count, at, readyAt} | null, raw, hasFurnace, items, now, dist (au four, null = ?) }
+ * sig = { job: {pos, count, at, readyAt} | null, raw, hasFurnace, items, now, dist (au four, null = ?),
+ *         minRaw (défaut 8 ; le besoin de la prochaine pièce d'armure quand il est plus petit) }
  * → { act: 'start', count } | { act: 'collect' } | { act: 'abandon', why } | { act: 'wait' } | { act: null }
  */
 function furnaceJobPlan(sig = {}) {
   const s = sig || {};
   const now = Number(s.now) || 0;
+  const min = Number(s.minRaw) > 0 ? Number(s.minRaw) : SMELT_JOB_MIN_RAW;
   if (s.job) {
     const d = Number(s.dist);
     if (now - (Number(s.job.at) || 0) > SMELT_JOB_ABANDON_MS) return { act: 'abandon', why: 'old' };
@@ -70,8 +72,8 @@ function furnaceJobPlan(sig = {}) {
     // que si l'on peut relancer un four ICI (sinon on perdrait le vieux sans rien gagner).
     if (s.dist != null && Number.isFinite(d) && d > SMELT_JOB_ABANDON_DIST) {
       const raw = Math.max(0, Number(s.raw) || 0);
-      const fuel = raw >= SMELT_JOB_MIN_RAW && s.hasFurnace ? fuelLoadPlan(s.items, Math.min(raw, SMELT_JOB_MAX)) : null;
-      if (fuel && fuel.smeltable >= SMELT_JOB_MIN_RAW) return { act: 'abandon', why: 'far' };
+      const fuel = raw >= min && s.hasFurnace ? fuelPrepPlan(s.items, Math.min(raw, SMELT_JOB_MAX)) : null;
+      if (fuel && fuel.smeltable >= min) return { act: 'abandon', why: 'far' };
       return { act: 'wait' };
     }
     if (now < (Number(s.job.readyAt) || 0)) return { act: 'wait' };
@@ -79,9 +81,9 @@ function furnaceJobPlan(sig = {}) {
     return { act: 'wait' };
   }
   const raw = Math.max(0, Number(s.raw) || 0);
-  if (raw < SMELT_JOB_MIN_RAW || !s.hasFurnace) return { act: null };
-  const fuel = fuelLoadPlan(s.items, Math.min(raw, SMELT_JOB_MAX));
-  if (fuel.smeltable < SMELT_JOB_MIN_RAW) return { act: null };
+  if (raw < min || !s.hasFurnace) return { act: null };
+  const fuel = fuelPrepPlan(s.items, Math.min(raw, SMELT_JOB_MAX));
+  if (fuel.smeltable < min) return { act: null };
   return { act: 'start', count: fuel.smeltable };
 }
 
@@ -126,7 +128,130 @@ function furnaceCollectRoute(sig = {}) {
   return 'later';
 }
 
+// ─── AU BOIS COMME AU CHARBON (22/12, le propriétaire : « ils peuvent aussi utiliser le bois dans les fours ») ──
+const PLANKS_PER_LOG = 4;                 // 1 bûche brute = 1,5 fonte ; ses 4 planches = 6
+const TORCH_COAL_KEEP = 2;                // 2 charbons = 8 torches, gardés SI le bois peut faire la fonte
+const TORCH_ENOUGH = 8;
+
+/** PUR — total par nom d'une poche [{name,count}]. */
+function _totals(items) {
+  const t = {};
+  for (const it of items || []) if (it && it.name) t[it.name] = (t[it.name] || 0) + (it.count || 0);
+  return t;
+}
+
+/** PUR — planches à ne pas brûler : 4 s'il n'y a pas de table en poche, 2 s'il manque des bâtons. */
+function woodReserve(items) {
+  const t = _totals(items);
+  return ((t.crafting_table || 0) > 0 ? 0 : 4) + ((t.stick || 0) >= 2 ? 0 : 2);
+}
+
+/**
+ * PUR — combustible d'un four qu'on LAISSE (un seul emplacement : une seule sorte par chargement), bûches
+ * converties en planches de la même essence si besoin. Charbon d'abord ; deux charbons restent pour les
+ * torches quand le bois couvre toute la fonte.
+ * → { convert: {from, to, logs} | null, load: {name, qty} | null, smeltable }
+ */
+function fuelPrepPlan(items, count) {
+  const want = Math.max(0, Math.floor(Number(count) || 0));
+  const none = { convert: null, load: null, smeltable: 0 };
+  if (want < 1) return none;
+  const t = _totals(items);
+  const cover = (n, v) => Math.min(want, Math.floor(n * v));
+  let coal = null;
+  for (const n of ['coal', 'charcoal']) {
+    const qty = Math.min(t[n] || 0, Math.ceil(want / 8));
+    if (qty > 0 && (!coal || cover(qty, 8) > coal.smeltable)) {
+      coal = { convert: null, load: { name: n, qty }, smeltable: cover(qty, 8) };
+    }
+  }
+  let wood = null;
+  const reserve = woodReserve(items);
+  const species = new Set();
+  for (const n of Object.keys(t)) {
+    if (n.endsWith('_planks')) species.add(n.slice(0, -7));
+    else if (n.endsWith('_log') && !n.startsWith('stripped_')) species.add(n.slice(0, -4));
+  }
+  const allPlanks = [...species].reduce((s, w) => s + (t[w + '_planks'] || 0) + (t[w + '_log'] || 0) * PLANKS_PER_LOG, 0);
+  for (const w of species) {
+    const planks = t[w + '_planks'] || 0;
+    const logs = t[w + '_log'] || 0;
+    const usable = Math.min(planks + logs * PLANKS_PER_LOG, allPlanks - reserve, 64);
+    const qty = Math.min(usable, Math.ceil(want / 1.5));
+    if (qty < 1) continue;
+    const missing = Math.max(0, qty - planks);
+    const c = { convert: missing > 0 ? { from: w + '_log', to: w + '_planks', logs: Math.ceil(missing / PLANKS_PER_LOG) } : null,
+      load: { name: w + '_planks', qty }, smeltable: cover(qty, 1.5) };
+    if (!wood || c.smeltable > wood.smeltable || (c.smeltable === wood.smeltable && wood.convert && !c.convert)) wood = c;
+  }
+  if (coal && coal.smeltable >= want) {
+    const left = (t.coal || 0) + (t.charcoal || 0) - coal.load.qty;
+    const keep = (t.torch || 0) >= TORCH_ENOUGH ? 0 : TORCH_COAL_KEEP;
+    return (left < keep && wood && wood.smeltable >= want) ? wood : coal;
+  }
+  if (wood && (!coal || wood.smeltable > coal.smeltable)) return wood;
+  if (coal) return coal;
+  // Bûches écorcées : aucune recette de planches (cf. planks.logBase), elles brûlent telles quelles.
+  const raw = fuelLoadPlan((items || []).filter((i) => i && /^stripped_.*_log$/.test(i.name || '')), want);
+  return raw.loads.length ? { convert: null, load: raw.loads[0], smeltable: raw.smeltable } : none;
+}
+
+// ─── LE FOUR CUIT PENDANT QUE JE TRAVAILLE (22/12) ───────────────────────────────────────────────
+const SMELT_BATCH = 12;                   // bottes + casque, puis jambières, puis plastron : la protection tôt
+const NEAR_WORK_DIST = 24;                // travail d'appoint autour du four
+
+/**
+ * PUR — que faire du fer en poche pour la prochaine pièce ? nextCost = coût de la pièce la moins chère qui
+ * manque (null = rien à forger), ironKeep = fer réservé à un quota. → {act:'craft'|'smelt', need} | null
+ */
+function forgePlan({ ingots = 0, raw = 0, nextCost = null, ironKeep = 0 } = {}) {
+  if (!(nextCost > 0) || ingots + raw - ironKeep < nextCost) return null;
+  if (ingots >= nextCost) return { act: 'craft', need: 0 };
+  return { act: 'smelt', need: nextCost - ingots };
+}
+
+/** PUR — taille de la fournée : au moins `need`, au plus le besoin total et SMELT_BATCH. */
+function smeltBatch({ need = 0, raw = 0, total = 0 } = {}) {
+  return Math.min(raw, Math.max(need, Math.min(total, SMELT_BATCH)));
+}
+
+/**
+ * PUR — un but peut-il démarrer en laissant le four tel quel ? (sinon : attendre en travaillant à côté,
+ * puis ramasser). `local` = la ressource du but est visible à côté du four.
+ */
+function furnaceStay({ job, now, near, skill, local = false } = {}) {
+  if (!job) return true;
+  const mining = skill === 'branchMine' || skill === 'descendDiagonal' || skill === 'caveIron' || skill === 'gather';
+  if (!near) return mining;                                   // four loin : règle d'avant (il attend)
+  if ((Number(now) || 0) >= (Number(job.readyAt) || 0)) return false;   // cuit et proche : on ramasse d'abord
+  if (job.pos && job.pos.y <= 30) return mining;              // fondre en minant
+  return skill === 'craft' || skill === 'craftPlanks' || (skill === 'gather' && !!local);
+}
+
+/**
+ * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée ;
+ * coal / wood (équiv. planches) / cobble = poche ; tried = sortes déjà faites pendant cette cuisson.
+ */
+function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0, wood = 0, cobble = 0, tried = [], outside = true } = {}) {
+  if (!outside) return null;
+  const ok = (k) => !!seen[k] && !tried.includes(k);
+  if (hasPick && ironWanted && ok('iron')) return { kind: 'iron', count: 4 };
+  if (hasPick && coal < 16 && ok('coal')) return { kind: 'coal', count: 4 };
+  if (wood < 24 && ok('wood')) return { kind: 'wood', count: 3 };
+  if (hasPick && cobble < 32 && ok('stone')) return { kind: 'stone', count: 12 };
+  return null;
+}
+
+/** PUR — combustible visible le plus proche (distances, null = pas en vue) : 'coal' | 'wood' | null. */
+function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
+  const c = hasPick && coal != null ? coal : Infinity;
+  const w = wood != null ? wood : Infinity;
+  if (c === Infinity && w === Infinity) return null;
+  return c <= w ? 'coal' : 'wood';
+}
+
 module.exports = {
+  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, PLANKS_PER_LOG,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, furnaceJobPlan, jobReadyAt,
