@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('../swallow');
 // `smelt` : fond `count`× `input` -> `output` dans un four proche (<=6 blocs). Combustible = bois
 // (planches/buches) ou charbon, pris dans l'inventaire. Le four est posé par l'appelant
 // (placeBlockNear 'furnace', table/four PORTABLE). On récolte la sortie au fur et à mesure et on
@@ -52,14 +53,14 @@ async function smelt(bot, { input, output, count = 1, fuel = [], pollMs = 1000, 
 
   let got = 0;
   try {
-    try { await furnace.putInput(inId, null, want); } catch (e) {}
+    try { await furnace.putInput(inId, null, want); } catch (e) { swallow('smelt:put_input', e); }
     const f0 = pickFuel();
     // DOSÉ (23/10) : ce qu'il faut pour `want` objets, pas un combustible PAR objet (4 charbons pour 4 steaks
     // = 28 fontes perdues dans un four posé, prises sur la réserve du fer). La boucle recharge si besoin.
     if (f0) {
       const per = burnValue(f0.name) || 1;
       const qty = Math.max(1, Math.min(f0.count, Math.ceil(want / per)));
-      try { await furnace.putFuel(_itemId(bot, f0.name), null, qty); } catch (e) {}
+      try { await furnace.putFuel(_itemId(bot, f0.name), null, qty); } catch (e) { swallow('smelt:put_fuel', e); }
     }
 
     const started = Date.now();
@@ -72,7 +73,7 @@ async function smelt(bot, { input, output, count = 1, fuel = [], pollMs = 1000, 
       if (!hasFuel && hasInput) {
         const f = pickFuel();
         if (!f) break;                                   // plus de combustible -> on s'arrête
-        try { await furnace.putFuel(_itemId(bot, f.name), null, 1); } catch (e) {}
+        try { await furnace.putFuel(_itemId(bot, f.name), null, 1); } catch (e) { swallow('smelt:put_fuel', e); }
       }
       const out = furnace.outputItem && furnace.outputItem();
       if (out && out.count >= 1) {

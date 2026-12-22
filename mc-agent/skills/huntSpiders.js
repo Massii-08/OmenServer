@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('../swallow');
 // CHASSE À LA FICELLE — le maillon qui manquait à la chaîne de nourriture (run world_mn15, 18/08).
 //
 // Mesure live : 5 « starved to death » en 10 minutes sur 4 bots BLINDÉS (armure fer complète,
@@ -148,7 +149,7 @@ async function huntSpiders(bot, deps = {}, opts = {}) {
     if (w) { try { await bot.equip(w, 'hand'); } catch (e) { /* désync : on frappe quand même */ } }
 
     let last = prey.position;
-    try { bot.pvp.attack(prey); } catch (e) {}
+    try { bot.pvp.attack(prey); } catch (e) { swallow('hunt_spiders:attack', e); }
 
     const deadline = now() + Math.min(killTimeoutMs, Math.max(0, left()));
     while (prey.isValid && now() < deadline) {

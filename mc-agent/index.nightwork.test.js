@@ -91,6 +91,7 @@ function sandbox(o = {}) {
       pathfinder: { goto: async () => {} },
     },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [letSrc('_nightWork'), letSrc('_nightWorkTriedNight'), letSrc('_nightWorkShelterTriedNight'), constSrc('_nightDeferAt'), constSrc('NIGHT_WORK_DESCENT_MS'),
     "const { cellBlockItem: _nightCellItem } = require('./skills/shelter');",
@@ -235,6 +236,7 @@ test('bûcheron, tranche mine : descente de 28 blocs puis branch-mine borné au 
     ljMineDetour: L.ljMineDetour, isWaterFailReason: L.isWaterFailReason, _drownedSites: [], _drownedOffsetSeed: 0,
     Date,
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, fnSrc('ljMineSlice') + '\n' + fnSrc('ljMineReturn') + '\nthis.s = ljMineSlice; this.r = ljMineReturn;');
   await sb.s();

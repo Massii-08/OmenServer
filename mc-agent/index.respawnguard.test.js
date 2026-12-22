@@ -73,6 +73,7 @@ function guardSandbox({ appearAtMs = null, dist = 6, worn = 0, night = false, ar
     // camp de réapparition (23/10) : testé dans index.respawncamp.test.js ; ici, pas de camp.
     respawnCampRescue: async () => null,
   });
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('SPAWN_SENSE_MS'));
   run(sb, constSrc('SPAWN_SENSE_STEP_MS'));
@@ -163,6 +164,7 @@ function hideSandbox({ inFlight = null, night = false, shelter = null, fled = fa
     meleePillarPlanNow: () => ({ act: 'none', reason: 'few_mobs' }), meleePillarRun: async () => ({ ok: false }),
     shelterUntilDawn: shelter || (async (b, tok, deps) => { captured.calls.push({ tok, deps, busy: sb._stillBusy }); return { ok: true }; }),
   });
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('THREAT_HIDE_MAX_MS'));
   run(sb, fnSrc('withTimeout'));
@@ -242,6 +244,7 @@ test('escapeDeathCamp : un danger qui surgit pendant la course → stopMotion, d
     relocateToRegion: async () => {},
     nearbyHostiles: () => [],
   });
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('ESCAPE_WALK_TIMEOUT_MS'));
   run(sb, constSrc('ESCAPE_THREAT_POLL_MS'));
@@ -280,6 +283,7 @@ function woodSandbox({ worn = 0, dangerSeq = [], gatherSeq = [], night = false, 
     hideFromThreat: async (why, d, o) => { sb.clock.t += hideMs; sb.calls.push(`hide:${why}:${o && o.maxWaitMs}`); return { ok: true }; },
     gather: async (b, args, tok) => { sb.calls.push({ args, tok }); const r = gatherSeq[Math.min(gi, gatherSeq.length - 1)]; gi++; return r; },
   });
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('WOOD_HIDE_MAX_MS'));
   run(sb, constSrc('WOOD_HIDE_WINDOW_MS'));
@@ -357,6 +361,7 @@ test('woodThreatNow : rayon 16 (pas 12), nu seulement, et un mur coupe la ligne 
       realThreat: TG.realThreat, SPAWN_DANGER_MIN_WORN: U.SPAWN_DANGER_MIN_WORN, isFleeHostile, NEUTRAL_NO_PROVOKE, creeperIsThreat: require('./creeper').creeperIsThreat,
       _wornArmor: () => new Set(['a', 'b', 'c', 'd'].slice(0, worn)),
     });
+    sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
     vm.createContext(sb);
     run(sb, constSrc('WOOD_DANGER_RADIUS'));
     run(sb, fnSrc('isThreatHostile'));
@@ -395,6 +400,7 @@ function debtSandbox({ invAtDeath, invNow, night = false, worn = 0 }) {
     clearHostilesAround: async () => sb.calls.push('clear'),
     collectDeathDrops: async () => sb.calls.push('collect'),
   });
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, fnSrc('recoverDeathDebt'));
   return sb;
@@ -482,6 +488,7 @@ function stashSandbox({ memo = null, inv = [], pos = { x: 0, y: 70, z: 0 }, nigh
     vec3Lib: (x, y, z) => ({ x, y, z }),
     _stashCheckedAt: 0, _stashBusy: false, _lastRespawnPos: { x: 0, y: 70, z: 0 },
   });
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('STASH_CHECK_EVERY_MS'));
   run(sb, constSrc('STASH_WALK_MS'));

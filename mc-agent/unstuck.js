@@ -99,6 +99,8 @@ function findLandTarget(bot, maxDistance = 48, opts = {}) {
   return best;
 }
 
+const CLIMB_HOLD_MS = 60000;   // un pilier de 6 blocs (digs + sauts) dure plus longtemps qu'un tour de nage
+
 function _withTimeout(promise, ms, onTimeout) {
   return new Promise((resolve) => {
     let done = false;
@@ -125,8 +127,14 @@ async function escapeWater(bot, opts = {}) {
     await bot.pathfinder.goto(new pfGoals.GoalNear(p.x, p.y + 1, p.z, 1));
   });
   const pillar = opts.pillarUp || _pillarUp;
+  // Bail sur les commandes (waterLock.js), optionnel : `hold(ms)` le renouvelle, false = quelqu'un de plus
+  // prioritaire nage déjà → on sort sans RIEN toucher. `onOwnGoal` : le but du pathfinder est le nôtre.
+  const hold = (ms) => { if (typeof opts.hold !== 'function') return true; try { return opts.hold(ms) !== false; } catch (e) { return true; } };
+  const own = (v) => { if (typeof opts.onOwnGoal === 'function') { try { opts.onOwnGoal(v); } catch (e) { /* simple drapeau */ } } };
+  const lostTok = typeof opts.hold === 'function' ? { get cancelled() { return !hold(CLIMB_HOLD_MS); } } : null;
+  let lost = !hold();
   const here = () => { const p = bot.entity && bot.entity.position; return p ? { x: p.x, y: p.y, z: p.z } : null; };
-  try { bot.setControlState('jump', true); } catch (e) {}   // nage vers la surface
+  if (!lost) { try { bot.setControlState('jump', true); } catch (e) {} }   // nage vers la surface
   // cap de nage FIXE quand aucune terre n'est en vue (vécu Surv7 : fond d'un trou inondé, 25 échecs
   // en re-scannant sur place) — on nage AVEC PERSISTANCE dans une direction en re-scannant la terre.
   let swimYaw = null;
@@ -134,6 +142,7 @@ async function escapeWater(bot, opts = {}) {
   let stalls = 0;              // gotos vers la rive qui n'ont PAS fait bouger le bot (bord trop haut)
   let mode = mode0;
   while (mode !== 'dry' && Date.now() - t0 < timeoutMs) {
+    if (!hold()) { lost = true; break; }
     const head = mode === 'head';
     const land = findLandTarget(bot, opts.maxDistance || 48, head ? { minDist: 1.5 } : {});
     // Tête sous l'eau sans rive, ou rive inatteignable 2× (bord trop haut, trou 1×1) : MONTER en
@@ -142,7 +151,8 @@ async function escapeWater(bot, opts = {}) {
     if (climb) {
       try { bot.setControlState('jump', false); } catch (e) {}
       let pr = null;
-      try { pr = await pillar(bot, { height: opts.pillarHeight || (head ? 2 : 6) }, null, { sleep }); } catch (e) { pr = null; }
+      try { pr = await pillar(bot, { height: opts.pillarHeight || (head ? 2 : 6) }, lostTok, { sleep }); } catch (e) { pr = null; }
+      if (!hold()) { lost = true; break; }
       emit({ type: 'water_climb', mode, ok: !!(pr && pr.ok), placed: (pr && pr.placed) || 0, reason: (pr && pr.reason) || null });
       try { if (isInWater(bot)) bot.setControlState('jump', true); } catch (e) {}
       noLand = 0; stalls = 0;
@@ -151,9 +161,12 @@ async function escapeWater(bot, opts = {}) {
     } else if (land) {
       noLand = 0;
       const before = here();
+      own(true);
       await _withTimeout(doGoto(land), opts.gotoTimeoutMs || (head ? 6000 : 15000), () => {
+        if (!hold()) return;                              // le but en cours est celui du nouveau titulaire
         try { bot.pathfinder && bot.pathfinder.setGoal(null); } catch (e) {}
       });
+      own(false);
       const after = here();
       const moved = before && after ? Math.hypot(after.x - before.x, after.y - before.y, after.z - before.z) : 99;
       if (moved < 1 && _wetMode(bot) !== 'dry') stalls++; else stalls = 0;
@@ -163,6 +176,11 @@ async function escapeWater(bot, opts = {}) {
     }
     await sleep(300);
     mode = _wetMode(bot);
+  }
+  if (!lost) lost = !hold();
+  if (lost) {
+    emit({ type: 'unstuck_done', cause: 'water', ok: _wetMode(bot) === 'dry', mode: mode0, took_ms: Date.now() - t0, preempted: true });
+    return { ok: _wetMode(bot) === 'dry', preempted: true };
   }
   try { bot.setControlState('jump', false); bot.setControlState('forward', false); } catch (e) {}
   const ok = _wetMode(bot) === 'dry';
@@ -175,6 +193,7 @@ async function escapeWater(bot, opts = {}) {
     try { if (bot.look) await bot.look(swimYaw, 0, true); } catch (e) {}
     try { bot.setControlState('forward', true); } catch (e) {}
     await sleep(3000);
+    if (!hold()) return;
     try { bot.setControlState('forward', false); } catch (e) {}
   }
 }

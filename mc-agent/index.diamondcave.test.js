@@ -61,6 +61,7 @@ function sandbox({ bot0 = { x: 121, y: -39, z: 105 }, reach = 10, script = null 
       },
     },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   sb._goalTrace = { lastInterrupter: () => sb.interrupter || null };
   run(sb, [letSrc('_tpCount'), constSrc('CAVE_PULLED_AWAY'), fnSrc('withTimeout'), fnSrc('caveTravelVerdict'), fnSrc('caveInterruptCause'),
@@ -174,6 +175,7 @@ test('_digDiamondAt : arrivé à 6 blocs → se place (GoalLookAtBlock), équipe
     floodFillVein: async () => 0,
     digVisibleOre: dd.digVisibleOre, DIAMOND_ORES: dd.DIAMOND_ORES,
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [fnSrc('withTimeout'), constSrc('_DIA_FACES'), fnSrc('_diamondFaceVisible'), fnSrc('_digDiamondAt'),
     'this.dig = _digDiamondAt;'].join('\n'));

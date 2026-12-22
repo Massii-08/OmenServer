@@ -149,7 +149,7 @@ test('les diamants ne sont JAMAIS jetés (junk du mode quota, place pour un craf
 // ─── câblage index.js (source) ───────────────────────────────────────────────────────────────────
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 test('câblage : tick de phase, events team_phase / diamond_progress, heartbeat diamonds, retour diamant → mapper_armor', () => {
-  assert.match(SRC, /setInterval\(\(\) => \{ teamPhaseTick\(\)\.catch\(\(\) => \{\}\); \}, TEAM_PHASE_TICK_MS\);/);
+  assert.match(SRC, /setInterval\(\(\) => \{ teamPhaseTick\(\)\.catch\(\(e\) => \{ swallow\('tick:teamPhaseTick', e\); \}\); \}, TEAM_PHASE_TICK_MS\);/);
   assert.match(SRC, /type: 'team_phase', phase: ph\.phase/);
   assert.match(SRC, /const _have = buildCtxInv\(bot\)\.diamond \|\| 0;/);
   assert.match(SRC, /type: 'diamond_progress', have: _have, target: diamondTargetOf\(world\.objective\)/);

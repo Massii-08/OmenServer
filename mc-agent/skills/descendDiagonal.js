@@ -236,6 +236,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
     // AVANCE : pathfinder.goto vers la marche (devant-bas) — c'est le seul moyen FIABLE de
     // déplacer le bot horizontalement en prod (mineflayer écrase toute mutation directe de
     // bot.entity.position au tick suivant). En tests, le fake-bot simule le téléport.
+    if (token && token.cancelled) return { ok: true, reachedY, cancelled: true };   // annulé pendant le dernier dig
     if (bot.pathfinder && bot.pathfinder.goto) {
       try {
         await bot.pathfinder.goto(buildGoal(aheadLow.x, aheadLow.y, aheadLow.z));
