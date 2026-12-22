@@ -115,15 +115,40 @@ function buildGoal(x, y, z) {
   return { x, y, z };
 }
 
+// L'ESCALIER TOURNE (22/12, `maxTurns`) : l'eau ou le vide devant n'occupe souvent qu'un côté. Rendre
+// `water_ahead` faisait marcher le bot 30-50 blocs puis rejouer toute la préparation (ref1 B1 : 5 fois en 7 min).
+// Un joueur tourne sur sa marche. Seulement AVANT d'avoir creusé, vers un côté dont les cases à ouvrir ne
+// touchent aucun liquide. Jamais pour la lave.
+function sideClear(bot, p, d) {
+  const at = (x, y, z) => bot.blockAt(_at({ x, y, z }));
+  const ax = p.x + d.dx, az = p.z + d.dz;
+  // Cases à ouvrir (pieds, marche), dessus, dessous, celles d'après et les voisines de part et d'autre.
+  const cells = [[ax, p.y + 1, az], [ax, p.y, az], [ax, p.y - 1, az], [ax, p.y - 2, az],
+    [ax + d.dx, p.y, az + d.dz], [ax + d.dx, p.y - 1, az + d.dz]];
+  for (const y of [p.y, p.y - 1]) cells.push([ax + d.dz, y, az + d.dx], [ax - d.dz, y, az - d.dx]);
+  for (const [x, y, z] of cells) {
+    const b = at(x, y, z);
+    if (!b || isWater(b.name) || isLava(b.name) || DANGER.has(b.name)) return false;
+  }
+  return !VOID.has(at(ax, p.y - 2, az).name);            // un sol sous la marche
+}
+function sideTurn(bot, p, dir, fresh) {
+  const sides = [{ dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }];
+  if (fresh) sides.push({ dx: -dir.dx, dz: -dir.dz });   // demi-tour : seulement avant la 1re marche
+  return sides.find((d) => sideClear(bot, p, d)) || null;
+}
+
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
 // {ok:true, stopped:true}. Sert à l'escalier « pierre » (stoneDig.js) : un joueur qui veut 30 cobble
 // creuse un escalier jusqu'à les avoir, il ne descend pas jusqu'à Y16. Un prédicat qui lève = « non ».
-async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400 } = {}, token = null) {
+async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0 } = {}, token = null) {
   let reachedY = bot.entity && bot.entity.position ? bot.entity.position.y : 0;
   if (reachedY <= targetY) return { ok: true, reachedY };
 
   // Cap arrondi UNE FOIS au début — on garde l'alignement à la grille pour toute la descente.
-  const dir = cardinalFromYaw(bot.entity.yaw || 0);
+  // `maxTurns` > 0 : l'eau ou le vide devant le fait tourner (sideTurn).
+  let dir = cardinalFromYaw(bot.entity.yaw || 0);
+  let turns = 0;
   let steps = 0;
   // SURPLACE (21/10, NethBot3 : `descend_y16` → `max_depth` ×19, chacun en 10-20 s) : 200 « paliers »
   // en 10 s = AUCUN palier réel — les cibles étaient air / invisibles (canSeeBlock) et le goto vers la
@@ -153,7 +178,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
     const fy = Math.floor(p.y);
     const fz = Math.floor(p.z);
     reachedY = p.y;
-    if (p.y <= targetY) return { ok: true, reachedY };
+    if (p.y <= targetY) return turns ? { ok: true, reachedY, turns } : { ok: true, reachedY };
     if (fy < bestY) { bestY = fy; stagnant = 0; }
     else if (++stagnant >= NO_PROGRESS_STEPS) return { ok: false, reachedY, reason: 'no_progress', steps };
 
@@ -165,7 +190,16 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
     const ahead2 = { x: fx + 2 * dir.dx, y: fy, z: fz + 2 * dir.dz };
     const ahead2Low = { x: ahead2.x, y: fy - 1, z: ahead2.z };
 
+    const turn = () => {
+      if (turns >= maxTurns || fy <= -45) return false;
+      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0);
+      if (!d) return false;
+      dir = d; turns++;
+      return true;
+    };
+
     const probes = [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));
+    if (maxTurns > 0 && probes.some((b) => b && isWater(b.name)) && !probes.some((b) => b && isLava(b.name)) && turn()) continue;
     for (const b of probes) {
       if (b && isLava(b.name)) return { ok: false, reachedY, reason: 'lava_ahead' };
       // EAU devant (anti-noyade descente, BUG live 16/06) : une poche d'aquifère localisée → on
@@ -196,6 +230,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
         const landingWater = (a.surface === 'water');
         if (landingWater || !(safeToDrop(a, bot.health) && noOvershoot)) {
           const bridged = await bridgeGap(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z });
+          if (!bridged && turn()) continue;
           if (!bridged) return { ok: false, reachedY, reason: landingWater ? 'water_ahead' : 'drop_ahead' };
         }
         // sinon : on laisse le pas se faire — le bot tombe, la boucle reprend du nouveau y
@@ -238,9 +273,14 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
     // bot.entity.position au tick suivant). En tests, le fake-bot simule le téléport.
     if (token && token.cancelled) return { ok: true, reachedY, cancelled: true };   // annulé pendant le dernier dig
     if (bot.pathfinder && bot.pathfinder.goto) {
+      const _g0 = Date.now();
       try {
         await bot.pathfinder.goto(buildGoal(aheadLow.x, aheadLow.y, aheadLow.z));
-      } catch (e) { /* cible peut être inaccessible ponctuellement — on retentera au prochain tour */ }
+      } catch (e) {
+        // Inaccessible ponctuellement : on retente au tour suivant. Rejeté AUSSITÔT = un autre vient de changer le
+        // but : souffler, sinon les paliers sans progrès brûlent tous en moins d'une seconde (22/12, comb1 B1).
+        if (Date.now() - _g0 < 50) await _sleep(digRetryMs);
+      }
     }
 
     steps++;

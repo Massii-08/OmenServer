@@ -86,7 +86,8 @@ const { boundedDig, boundedEquip } = require('./digBound');
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
-const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelterCraftNext, nightImpossibleGoal, nightWoodDash } = require('./nightWork');
+const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelterCraftNext, nightImpossibleGoal, nightWoodDash,
+  nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { huntPassive } = require('./skills/hunt');
@@ -5402,6 +5403,9 @@ async function runGoalSkill(goal, gen) {
       const _py = (bot.entity && bot.entity.position) ? bot.entity.position.y : 99;
       if (isInWater(bot)) { _workSet = false; _forgetDeepWork('landed_wet'); try { await escapeWater(bot, { emit }); } catch (e) {} }
       else if (_py <= 20) return { ok: true, viaHome: true };  // arrivé profond & sec → pas de re-creusage
+      // Chantier posé en SURFACE (trajet bois, grotte) : ce n'est pas un puits. Y revenir à chaque échec ramenait le bot
+      // au même bord de l'eau (ref1 B1 : y 63, 5 `water_ahead` en 7 min) → oublié, on creuse où l'on est (22/12).
+      else if (_py >= 45) { _workSet = false; emit({ type: 'work_not_deep', y: Math.round(_py) }); }
     }
     // Cap imposé par un `drop_ahead` répété (descendDiagonal prend son cap dans le yaw) : appliqué ICI,
     // juste avant l'appel — les pré-hooks (armure, chasse, steering) ont pu tourner la tête entre-temps.
@@ -5419,6 +5423,9 @@ async function runGoalSkill(goal, gen) {
     if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled) {
       const why = noPickStuckWhy();
       if (Date.now() - _noPickStuckAt >= 60000) { _noPickStuckAt = Date.now(); emit({ type: 'no_pick_stuck', why, goal: goal.name }); }
+      // PV critiques : la pioche est faisable, c'est le craft qui attend → récupérer d'abord, comme tout craft refusé
+      // (runSkillWithTelemetry). cuis3 B2 à 3 PV : 40 échecs en rafale (22/12).
+      if (isLowHpSkip(why)) return { ok: false, reason: why };
       return { ok: false, reason: 'no_pick_stuck', why };
     }
     // `drop_ahead` (vide devant, pont impossible) : relancer du même point avec le même regard = même
@@ -5428,7 +5435,7 @@ async function runGoalSkill(goal, gen) {
     if (r && r.ok === false && DESCEND_POSITIONAL_RE.test(String(r.reason || ''))) await onDropAhead(r.reason);
     // suivi des échecs EAU → le pré-hook ci-dessus décale le prochain essai (anti re-perçage d'aquifère)
     if (r && r.ok === false && /water|flood|drown/i.test(String(r.reason || ''))) _descendWaterFails++;
-    else if (r && r.ok) {
+    else if (r && r.ok && !r.cancelled) {                    // annulée à mi-pente : pas un chantier
       _descendHeading = null;
       _descendWaterFails = 0;
       _workStuckTimes = [];
@@ -5949,6 +5956,12 @@ async function maybeNightShelter(proactive = false, opts = {}) {
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
     return true;
+  }
+  // Une descente de nuit est en cours (22/12) : ne pas murer par-dessus, on attend son issue.
+  if (typeof _nightWorkRun !== 'undefined' && _nightWorkRun) {
+    let down = false;
+    try { down = await _nightWorkRun; } catch (e) { swallow('night:work_join', e); }
+    if (down) return true;
   }
   // ARMURE DIAMANT COMPLÈTE (Massii 24/10) : sous terre il travaille, sans abri. EN SURFACE la nuit
   // (correctif 24/10 soir — morts de nuit et à l'aube en surface, squelettes/creepers) : il n'y reste que
@@ -7313,10 +7326,9 @@ function migrationOwnsBot() { return taskCtl.active === 'migration'; }
 // fonte) continue. Sans pioche, ou si la descente échoue : l'abri historique (une tentative par nuit).
 // ⚠️ NIVEAU MODULE (piège #56) : lu par le planner, maybeNightShelter et les timers.
 let _nightWork = null;            // { surfaceY, night, at } — relevé de la descente de cette nuit
-let _nightWorkTriedNight = null;  // nuit (bot.time.day) de la dernière tentative : une seule par nuit
+let _nightWorkTriedNight = null;  // { night, n, at } : essais de surface de cette nuit (nightWork.nightTried)
 // …et une DEPUIS LE FOND DU PUITS (26/10) : l'échec de surface est positionnel, le puits est un départ neuf.
 let _nightWorkShelterTriedNight = null;
-const _nightWorkRun = { p: null };     // descente de nuit en cours (une seule à la fois)
 const _nightDash = { night: null, tries: 0, busy: false };   // courte coupe de nuit (nightWork.nightWoodDash)
 const NIGHT_HAND_WAIT_MS = 12000;
 let _nightPreempted = null;            // nom du but coupé par nightHandToPlanner (lu par runSkillWithTelemetry)
@@ -7326,7 +7338,7 @@ let _nightPreempted = null;            // nom du but coupé par nightHandToPlann
  * vient d'être coupé et il re-décide). false = personne aux commandes, ou le skill ne sort pas : abri d'ici.
  */
 async function nightHandToPlanner() {
-  if (_nightHold > 0 || _nightWorkRun.p || _nightDash.busy) return true;
+  if (_nightHold > 0 || _nightWorkRun || _nightDash.busy) return true;
   if (!(_skillInFlight > 0) || !_curGoal || !nightLockdownNow() || nightUndergroundNow()) return false;
   if (_foodTripBusy || _huntCookBusy > 0 || _armorBusy || isInWater(bot)) return false;
   if (/^(descendDiagonal|branchMine)$/.test(_curGoal.skill)) return true;   // déjà en train de descendre : on le laisse
@@ -7516,19 +7528,47 @@ async function nightTorch() {
   } catch (e) { return false; }
 }
 
+// UN SEUL MAÎTRE (22/12, 10 parties : ≈ 205 min-bot d'attente de l'aube). La descente est souvent lancée par un
+// timer (regroupNightGuard) pendant que le skill du planner tourne encore ; le planner, libéré, lançait alors SON
+// abri par-dessus : `no_progress` / `dig_failed` dans la seconde, l'unique essai brûlé (comb1 B1, 10,93 min).
+// Désormais une descente à la fois (les autres appelants attendent la même), et seulement mains libres.
+// ⚠️ NIVEAU MODULE (piège #56) : lu par maybeNightShelter.
+let _nightWorkRun = null;
+const NIGHT_HANDS_MAX_MS = 10000;
+const NIGHT_HANDS_CANCEL_MS = 2000;
+
+/** Attend que le skill en cours et le bras soient libres ; au bout de 2 s, demande au skill de s'arrêter. */
+async function nightHandsFree() {
+  const t0 = Date.now();
+  const skillTok = taskToken;   // CAPTURÉ
+  let asked = false;
+  while (_skillInFlight > 0 || bot.targetDigBlock) {
+    const waited = Date.now() - t0;
+    if (waited >= NIGHT_HANDS_MAX_MS) return false;
+    // Seul le jeton du SKILL (dérivé : `skillParent`) est annulé ; le planner vit et rejoint cette descente.
+    if (!asked && waited >= NIGHT_HANDS_CANCEL_MS && _skillInFlight > 0 && skillTok && skillTok.skillParent && !criticalGesture()) {
+      asked = true;
+      skillTok.cancelled = true;
+      stopMotion();
+    }
+    await sleep(250);
+  }
+  return true;
+}
+
 /**
  * La tombée de la nuit, bot nu en surface : descendre travailler au lieu d'attendre l'aube.
  * true = le bot est maintenant sous terre et scellé (le planner reprend) ; false = l'abri historique.
  */
 async function tryNightWork(opts = {}) {
-  // Une descente à la fois : deux en parallèle se volent le pathfinder. Le 2e appelant attend le verdict du 1er.
-  if (typeof _nightWorkRun === 'undefined') return _tryNightWork(opts);
-  if (_nightWorkRun.p) return _nightWorkRun.p;
-  _nightWorkRun.p = _tryNightWork(opts);
-  try { return await _nightWorkRun.p; } finally { _nightWorkRun.p = null; }
+  if (_nightWorkRun) return _nightWorkRun;
+  const run = _nightWorkDescend(opts);
+  _nightWorkRun = run;
+  try { return await run; } finally { if (_nightWorkRun === run) _nightWorkRun = null; }
 }
-async function _tryNightWork(opts = {}) {
-  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
+
+async function _nightWorkDescend(opts = {}) {
+  const _tok = (taskToken && taskToken.skillParent) || taskToken;   // CAPTURÉ, celui du PLANNER : nightHandsFree arrête le skill
   const fromShelter = (opts && opts.fromShelter) || null;   // { surfaceY, cellMode } : départ du fond de l'abri
   const night = _nightId();
   const p0 = bot.entity && bot.entity.position;
@@ -7541,8 +7581,8 @@ async function _tryNightWork(opts = {}) {
     return {
       y: q.y, hasPick: items.some((i) => i && /_pickaxe$/.test(i.name)), inWater,
       hostileDist: _nearestThreatDist(), isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(),
-      triedThisNight: night != null && _nightWorkTriedNight === night,
-      triedFromShelter: night != null && typeof _nightWorkShelterTriedNight !== 'undefined' && _nightWorkShelterTriedNight === night,
+      triedThisNight: nightTried(_nightWorkTriedNight, night, Date.now()),
+      triedFromShelter: nightTried(_nightWorkShelterTriedNight, night, Date.now()),
       fromShelter: !!fromShelter, cellMode: fromShelter ? (fromShelter.cellMode || 'pit') : undefined,
       surfaceY: fromShelter ? fromShelter.surfaceY : undefined,
     };
@@ -7555,11 +7595,21 @@ async function _tryNightWork(opts = {}) {
     if (plan.action === 'flee') return false;           // toujours serré : l'abri (et sa propre fuite)
   }
   if (plan.action !== 'descend') return false;
-  if (!fromShelter) _nightWorkTriedNight = night;
-  else if (typeof _nightWorkShelterTriedNight !== 'undefined') _nightWorkShelterTriedNight = night;
+  if (!(await nightHandsFree())) { emit({ type: 'night_work', phase: 'busy', y: Math.round(p0.y) }); return false; }   // essai non consommé
+  if (_tok.cancelled) return false;
+  if (!fromShelter) _nightWorkTriedNight = nightTryNote(_nightWorkTriedNight, night, Date.now());
+  else _nightWorkShelterTriedNight = nightTryNote(_nightWorkShelterTriedNight, night, Date.now());
   emit({ type: 'night_work', phase: fromShelter ? 'from_shelter' : 'descend', y: Math.round(p0.y), target: plan.targetY });
-  const r = await boundedTask((tok) => descendDiagonal(bot, { targetY: plan.targetY, maxDepth: 60, onSurvivalTick: descentSurvivalTick }, tok),
-    NIGHT_WORK_DESCENT_MS, { name: 'descendDiagonal', parent: _tok });
+  let r = null;
+  for (let k = 0; k < NIGHT_DESCENT_TURNS; k++) {
+    if (k > 0) {                                               // de la même marche, un autre cap
+      await sleep(800);
+      try { await bot.look((bot.entity.yaw || 0) + Math.PI / 2, 0, true); } catch (e) { swallow('night:turn', e); }
+    }
+    r = await boundedTask((tok) => descendDiagonal(bot, { targetY: plan.targetY, maxDepth: 60, onSurvivalTick: descentSurvivalTick }, tok),
+      NIGHT_WORK_DESCENT_MS, { name: 'descendDiagonal', parent: _tok });
+    if (_tok.cancelled || !r || r.ok || !nightRetryable(r.reason)) break;
+  }
   if (_tok.cancelled) return false;
   const q = bot.entity && bot.entity.position;
   if (!q || q.y > plan.targetY + 1.5) {
@@ -7634,8 +7684,8 @@ async function shelterWhileSealed(info) {
   const plan = nightWorkPlan({
     y: p.y, hasPick: items.some((i) => i && /_pickaxe$/.test(i.name)), inWater: false,
     isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(),
-    triedThisNight: night != null && _nightWorkTriedNight === night,
-    triedFromShelter: night != null && typeof _nightWorkShelterTriedNight !== 'undefined' && _nightWorkShelterTriedNight === night,
+    triedThisNight: nightTried(_nightWorkTriedNight, night, Date.now()),
+    triedFromShelter: nightTried(_nightWorkShelterTriedNight, night, Date.now()),
     fromShelter: true, cellMode: info.mode,
     surfaceY: a && Number.isFinite(a.y) ? a.y + (Number(info.depth) || 0) : null,
   });
@@ -12690,7 +12740,7 @@ async function descendDiagonal(b, opts, token) {
       const y = b && b.entity && b.entity.position ? b.entity.position.y : 0;
       return { ok: false, reachedY: y, reason: 'near_base' };
     }
-    return await _descendDiagonalRaw(b, opts, token);
+    return await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6 }, opts), token);   // contourne l'eau et le vide (22/12)
   } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
 }
 
@@ -16414,7 +16464,7 @@ function descentFoodGateCheck(opts = {}) {
     saveBaseState(Object.assign({}, st, { foodGate: Object.assign({}, st.foodGate || {}, { refusals: r.refusals }) }));
     emit({ type: 'food_gate', need: r.need, points, allow: false, refusals: r.refusals.length, reason: r.reason, animals: animalsInView, herd_barren: herdBarren,
       herd: herd ? { x: herd.x, z: herd.z, dist: Math.round(herd.dist) } : undefined });
-  } else if ((r.reason === 'gate_spent' || r.reason === 'no_prey' || r.reason === 'some_food' || r.reason === 'gate_long_spent' || r.reason === 'starving_spent' || r.reason === 'barren_surface') && Date.now() - _foodGateEvAt >= 60000) {
+  } else if ((r.reason === 'gate_spent' || r.reason === 'no_prey' || r.reason === 'some_food' || r.reason === 'gate_long_spent' || r.reason === 'starving_spent' || r.reason === 'barren_surface' || r.reason === 'herd_idle') && Date.now() - _foodGateEvAt >= 60000) {
     _foodGateEvAt = Date.now();
     emit({ type: 'food_gate', need: r.need, points, allow: true, reason: r.reason });
   }
