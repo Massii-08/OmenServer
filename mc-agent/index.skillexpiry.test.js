@@ -1,0 +1,145 @@
+'use strict';
+// Skill EXPIRÉ (audit 22/12) : withTimeout rendait la main mais le skill continuait derrière et pilotait le
+// bot en même temps que le suivant. On exécute ici le VRAI texte d'index.js.
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { deriveToken } = require('./plannerWatchdog');
+const { awaitExit, tokenDescendsFrom } = require('./skillExpiry');
+const { shelterToken } = require('./shelterToken');
+const { createTaskController } = require('./tasks');
+
+const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+const fnSrc = (name) => {
+  const m = SRC.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}$`, 'm'));
+  assert.ok(m, name + ' introuvable');
+  return m[0];
+};
+
+function sandbox(o = {}) {
+  const sb = {
+    events: [], stops: [], swallowed: [], Date, Promise, Object, Math, Number, String, setTimeout, clearTimeout,
+    taskCtl: createTaskController(), deriveToken, tokenDescendsFrom,
+    awaitExit: (p, opts) => awaitExit(p, Object.assign({}, opts, { graceMs: 60, lastMs: 20, criticalMs: 150, pollMs: 5 })),
+    criticalGesture: o.criticalGesture || (() => false),
+    stopMotion: (a) => { sb.stops.push(a || null); },
+    swallow: (ctx, e) => { sb.swallowed.push([ctx, e && e.message]); },
+    migrationOwnsBot: () => false, foodTripYield: async () => {}, settleSurvivalKit: async () => {},
+    holdForNight: async () => ({ held: 0, cancelled: false }), maybeNightShelter: async () => false,
+    woodWaitStep: async () => null, woodGoalRequestStep: async () => null, peerWoodGiftStep: async () => null, woodMateTpaStep: async () => null,
+    runGoalSkill: o.runGoalSkill, timeoutFor: () => 30, MINING_GOALS: new Set(), _zoneMiningMs: 0,
+    isLowHpSkip: () => false, noteZoneFailure() {}, noteLumberjackStockFail() {}, woodRequestOnShortage: async () => null,
+    _skillInFlight: 0, _curGoal: null, _lifeGen: 0,
+    _furnaceJob: null, FURNACE_JOB_KEEP_SKILLS: new Set(), finishFurnaceJob: async () => {}, cookBetweenGoals: async () => {},
+  };
+  sb.emit = (e) => sb.events.push(e);
+  vm.createContext(sb);
+  vm.runInContext("'use strict';\n" + ['lifeStale', 'dropStaleTask', 'withTimeout', 'boundedTask', 'runSkillWithTelemetry'].map(fnSrc).join('\n'), sb);
+  sb.taskToken = sb.taskCtl.begin('autonomous', () => {});
+  sb.root = sb.taskToken;
+  return sb;
+}
+const go = (sb) => vm.runInContext('runSkillWithTelemetry({ name: "logs", skill: "gatherLog" })', sb);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('à l\'expiration le jeton DU SKILL est annulé, le skill s\'arrête AVANT que la main soit rendue ; le planner vit', async () => {
+  let seen; let exitedAt = 0;
+  const sb = sandbox({ runGoalSkill: async () => {
+    seen = sb.taskToken;
+    while (!seen.cancelled) await wait(5);
+    await wait(15); exitedAt = Date.now();
+    return { ok: true };
+  } });
+  const r = await go(sb);
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.reason, 'timeout');
+  assert.ok(exitedAt > 0 && exitedAt <= Date.now(), 'skill sorti avant le retour');
+  assert.strictEqual(sb._skillInFlight, 0);
+  assert.strictEqual(sb.root.cancelled, false, 'le jeton du planner est intact');
+  assert.strictEqual(sb.taskToken, sb.root, 'le global est rendu au planner');
+  const ev = sb.events.find((e) => e.type === 'skill_expired');
+  assert.ok(ev && ev.skill === 'gatherLog' && ev.exited === true, JSON.stringify(ev));
+});
+
+test('skill sourd au jeton → borné, arrêt du bras, exited:false ; son jeton RESTE annulé après coup', async () => {
+  let seen;
+  const sb = sandbox({ runGoalSkill: () => { seen = sb.taskToken; return new Promise(() => {}); } });
+  const t0 = Date.now();
+  const r = await go(sb);
+  assert.strictEqual(r.reason, 'timeout');
+  assert.ok(Date.now() - t0 < 1500);
+  assert.strictEqual(seen.cancelled, true);
+  assert.ok(sb.stops.some((s) => s && s.arm === true));
+  assert.strictEqual(sb.events.find((e) => e.type === 'skill_expired').exited, false);
+  assert.strictEqual(sb.taskToken, sb.root);
+});
+
+test('geste critique (nage, bouchée, lave) → jeton annulé mais AUCUN stopMotion pendant le geste', async () => {
+  let busy = true; let stopsDuring = null;
+  const sb = sandbox({ criticalGesture: () => busy, runGoalSkill: async () => {
+    const tok = sb.taskToken;
+    while (!tok.cancelled) await wait(5);
+    await wait(40); stopsDuring = sb.stops.length; busy = false;
+    return { ok: true };
+  } });
+  await go(sb);
+  assert.strictEqual(stopsDuring, 0);
+});
+
+test('un jeton dérivé DU skill resté dans le global (tranche de fer) ne survit pas à l\'expiration', async () => {
+  const sb = sandbox({ runGoalSkill: () => { sb.taskToken = deriveToken(sb.taskToken); return new Promise(() => {}); } });
+  await go(sb);
+  assert.strictEqual(sb.taskToken, sb.root, 'sinon le planner lirait un jeton mort à vie');
+});
+
+test('préemption pendant le skill (migration) → le jeton du nouveau maître n\'est pas écrasé', async () => {
+  let mine;
+  const sb = sandbox({ runGoalSkill: async () => { mine = sb.taskToken = sb.taskCtl.begin('migrate', () => {}); return { ok: true }; } });
+  await go(sb);
+  assert.strictEqual(sb.taskToken, mine);
+});
+
+test('skill terminé à temps → résultat inchangé, pas d\'événement, pas de stopMotion', async () => {
+  const sb = sandbox({ runGoalSkill: async () => ({ ok: true, got: 3 }) });
+  const r = await go(sb);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: true, got: 3 });
+  assert.strictEqual(sb.stops.length, 0);
+  assert.ok(!sb.events.some((e) => e.type === 'skill_expired'));
+  assert.strictEqual(sb.taskToken, sb.root);
+});
+
+test('un abri de nuit ouvert pendant un skill ne s\'ouvre PAS quand ce skill expire, mais suit le planner', async () => {
+  let sh;
+  const src = fnSrc('maybeNightShelter');
+  const m = src.match(/shelterToken\((.+?), \(\) => taskCtl\.generation/);
+  assert.ok(m, 'création du jeton d\'abri');
+  const sb = sandbox({ runGoalSkill: () => {
+    sb.shelterToken = shelterToken;
+    sh = vm.runInContext(`shelterToken(${m[1]}, () => taskCtl.generation, {})`, sb);
+    return new Promise(() => {});
+  } });
+  await go(sb);
+  assert.strictEqual(sh.cancelled, false, 'le bot serait éjecté de son trou en pleine nuit');
+  sb.taskCtl.cancel();
+  assert.strictEqual(sh.cancelled, true);
+});
+
+// ── point 3 : l'erreur d'origine ──
+test('un skill qui LÈVE garde sa cause : err dans le résultat et dans goal_failed, pile journalisée', async () => {
+  const sb = sandbox({ runGoalSkill: async () => { throw new TypeError('x.foo is not a function'); } });
+  const r = await go(sb);
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.reason, 'error');
+  assert.strictEqual(r.err, 'x.foo is not a function');
+  assert.strictEqual(sb.events.find((e) => e.type === 'goal_failed').err, 'x.foo is not a function');
+  assert.ok(sb.swallowed.some(([, m]) => m === 'x.foo is not a function'));
+});
+
+test('câblage : les longs skills lancés HORS du planner ont leur jeton propre (boundedTask)', () => {
+  const m = fnSrc('mineForType');
+  assert.match(m, /boundedTask\(\(tok\) => descendDiagonal\(/);
+  assert.match(m, /boundedTask\(\(tok\) => branchMine\(/);
+  assert.doesNotMatch(m, /withTimeout\((descendDiagonal|branchMine)\(/);
+  assert.match(fnSrc('gotoOreBounded'), /boundedTask\(\(tok\) => tunnelTo\(/);
+  assert.doesNotMatch(fnSrc('runGoalSkill').replace(/const _tok = taskToken;.*/, ''), /[^.]\btaskToken\b/, 'le global relu tard rendrait un jeton vivant à un skill expiré');
+});

@@ -42,6 +42,7 @@ function plannerWatchdogVerdict(s = {}) {
 function deriveToken(parent) {
   let own = false;
   return {
+    get parent() { return parent; },          // filiation (skillExpiry.tokenDescendsFrom)
     get cancelled() { return own || !!(parent && parent.cancelled); },
     set cancelled(v) { own = !!v; },
   };

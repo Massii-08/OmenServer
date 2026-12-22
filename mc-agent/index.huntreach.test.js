@@ -115,7 +115,7 @@ test('index.js : timers et état de la chasse/des troupeaux au NIVEAU MODULE (pi
   assert.match(SRC, /^let _hungerBusy = false;$/m);
   assert.match(SRC, /^let _herdSavedAt = 0;$/m);
   assert.match(SRC, /^setInterval\(\(\) => \{ herdScanTick\(\); \}, HERD_SCAN_MS\);$/m);
-  assert.match(SRC, /^setInterval\(\(\) => \{ hungerNetTick\(\)\.catch\(\(\) => \{\}\); \}, 5000\);$/m);
+  assert.match(SRC, /^setInterval\(\(\) => \{ hungerNetTick\(\)\.catch\(\(e\) => \{ swallow\('tick:hungerNetTick', e\); \}\); \}, 5000\);$/m);
   assert.ok(SRC.indexOf('const HERD_SCAN_MS') < SRC.indexOf('}, HERD_SCAN_MS);'), 'constante déclarée avant le timer');
 });
 

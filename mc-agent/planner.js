@@ -1,6 +1,7 @@
 'use strict';
 // Boucle de buts déterministe (0 token). firstUnmet → runSkill → re-loop.
 const { buildCtxInv, firstUnmet } = require('./goals');
+const { swallow, errText } = require('./swallow');
 
 // ─── GARDE ANTI-BOUCLE-CHAUDE (19/10) ─────────────────────────────────────────────────────────
 // NethBot2, mesuré en live : juste après une téléportation (`wood_trip` → `teleport_detected` →
@@ -88,11 +89,15 @@ async function runPlanner(bot, opts, token) {
     const _bz = bot && bot.entity && bot.entity.position ? Math.floor(bot.entity.position.z) : 0;
     const _by = ctx.y !== undefined ? Math.floor(ctx.y) : 0;
     const before = JSON.stringify(ctx.inv) + '|' + (ctx.hasTable ? 1 : 0) + '|' + _bx + ',' + _by + ',' + _bz;
-    if (opts.onStep) { try { opts.onStep(goal); } catch (e) {} }
+    if (opts.onStep) { try { opts.onStep(goal); } catch (e) { swallow('planner:onStep', e); } }
     let result = null;
     steps++;
     const t0 = now();
-    try { result = await runSkill(goal, bot); } catch (e) { result = { ok: false }; }
+    try { result = await runSkill(goal, bot); } catch (e) {
+      // Une exception compte comme un échec (inchangé), mais sa cause n'est plus perdue.
+      result = { ok: false, reason: 'exception', err: errText(e) };
+      swallow('planner:' + goal.name, e);
+    }
     const elapsed = now() - t0;     // durée RÉELLE du skill (exception comprise) — alimente la garde plus bas
     if (token && token.cancelled) return { cancelled: true };
 

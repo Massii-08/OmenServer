@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('../swallow');
 // Chasse de mobs PASSIFS pour se nourrir (kit de survie) : tue jusqu'à `count` proies proches
 // (meilleure arme équipée), attend la mort (borné), va ramasser les drops sur place.
 // N'engage JAMAIS un hostile ici (la défense est gérée par survival.js/reflexes).
@@ -148,7 +149,7 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
     if (w) { try { await bot.equip(w, 'hand'); } catch (e) {} }
     let last = prey.position;
     const food0 = _foodCount(bot);
-    try { bot.pvp.attack(prey); } catch (e) {}
+    try { bot.pvp.attack(prey); } catch (e) { swallow('hunt:attack', e); }
     const t0 = Date.now();
     while (prey.isValid && Date.now() - t0 < killTimeoutMs) {
       if (token && token.cancelled) break;
@@ -163,6 +164,7 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
       avoid.add(prey); fails++; lost++; continue;
     }
     kills++;
+    if (token && token.cancelled) break;                    // expiré pendant le coup : pas de trajet de ramassage
     // ramasser les drops : aller sur le lieu de mort (pickup automatique au contact)
     try {
       if (deps.goto) await deps.goto(last);

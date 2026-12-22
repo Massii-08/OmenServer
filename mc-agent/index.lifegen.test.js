@@ -24,6 +24,7 @@ const handlerSrc = (ev) => grab(new RegExp(`^bot\\.on\\('${ev}', \\(\\) => \\{[\
 function sandbox(extra = {}) {
   const sb = Object.assign({ events: [], Date, Object, Math, Number, Promise, taskCtl: createTaskController() }, extra);
   sb.emit = (e) => sb.events.push(e);
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + letSrc('_lifeGen') + '\n' + ['lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'endLifeTasks'].map(fnSrc).join('\n'), sb);
   vm.runInContext('globalThis.__get = (n) => eval(n);', sb);
@@ -100,7 +101,7 @@ test('câblage : runGoalSkill — branchMine gardé par la vie, pas de /home wor
   const iHome = src.indexOf("emit({ type: 'descend_via_home_work' })");
   const iGuard = src.indexOf("if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);");
   assert.ok(iGuard > 0 && iGuard < iHome, 'garde AVANT descend_via_home_work');
-  const iCall = src.indexOf('let r = await descendDiagonal(bot, goal.args || {}, taskToken);');
+  const iCall = src.indexOf('let r = await descendDiagonal(bot, goal.args || {}, _tok);');
   assert.ok(src.indexOf("if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);", iCall) > iCall, 'garde APRÈS la descente');
   // branchMine : la garde précède ironLawnEnd / finishFurnaceJob (front mémorisé au point de réapparition sinon)
   const iBM = src.indexOf('const rBM = await branchMine(');
@@ -131,6 +132,7 @@ function rstSandbox(o = {}) {
     _furnaceJob: null, FURNACE_JOB_KEEP_SKILLS: new Set(), finishFurnaceJob: async () => {}, cookBetweenGoals: async () => {},
   };
   sb.emit = (e) => sb.events.push(e);
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + letSrc('_lifeGen') + '\n' + ['lifeStale', 'dropStaleTask', 'endLifeTasks', 'runSkillWithTelemetry'].map(fnSrc).join('\n'), sb);
   vm.runInContext('globalThis.__get = (n) => eval(n);', sb);

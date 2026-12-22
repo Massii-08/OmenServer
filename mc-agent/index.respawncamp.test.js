@@ -60,6 +60,7 @@ function rescueSb({ mates = [armedMate()], deaths = campDeaths(), warp = true, a
     awaitWarp: async () => { if (dieDuringWait) sb._lifeGen++; return { warped: warp }; },
     _lifeGen: 1, _campReanchor: null, _lastRegroupAt: 0, _lastSquadAt: 0, _confineGraceUntil: 0,
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('CAMP_TPA_WAIT_MS'));
   run(sb, fnSrc('respawnCampRescue'));
@@ -120,6 +121,7 @@ function guardSb(rescue, { escapeRes = { escaped: true }, danger = null } = {}) 
     hideFromThreat: async (why) => { sb.calls.push('hide:' + why); return { ok: true }; },
     senseSpawnDanger: async () => { sb.calls.push('sense'); return null; },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, fnSrc('guardSpawn'));
   return sb;
@@ -174,6 +176,7 @@ function escapeSb({ moveTo = null } = {}) {
     anchorSpawnpoint: () => { sb.calls.push('anchor'); return true; },
     relocateToRegion: async () => {}, nearbyHostiles: () => [], respawnEscape: RE,
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   for (const c of ['ESCAPE_WALK_TIMEOUT_MS', 'ESCAPE_THREAT_POLL_MS', 'CAMP_ESCAPE_WALK_TIMEOUT_MS']) run(sb, constSrc(c));
   run(sb, fnSrc('withTimeout'));
@@ -234,6 +237,7 @@ function anchorSb({ pos = { x: -60, y: 64, z: -605 }, deaths = campDeaths(), pen
     homewarp: { bookmark: (b, name) => { chat.push('/sethome ' + name); return true; } },
     noteSafeHome: (p, why) => { sb.safeNoted = { x: p.x, z: p.z, why }; return true; },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('SPAWN_VETO_EVENT_EVERY_MS'));
   for (const f of ['_groundHere', '_campedAt', 'moveBaseOutOfCamp', 'anchorSpawnpoint', 'campReanchorTick']) run(sb, fnSrc(f));
@@ -304,6 +308,7 @@ test('reanchorAfterVoid : camp ici → void_reanchor_deferred, rattrapage vide a
     stepToSafeGround: async () => { sb.chat.push('STEP'); return true; },
     anchorSpawnpoint: () => { sb.chat.push('ANCHOR'); return false; },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   for (const f of ['_campedAt', 'reanchorAfterVoid']) run(sb, fnSrc(f));
   await sb.reanchorAfterVoid();

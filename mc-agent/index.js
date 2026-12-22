@@ -210,6 +210,10 @@ const { tierRank } = require('./tools');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
+const { awaitExit, tokenDescendsFrom } = require('./skillExpiry');
+const { createWaterLock, WATER_PRIO } = require('./waterLock');
+const { swallow, setSwallowEmit } = require('./swallow');
+setSwallowEmit(emit);   // erreurs avalées mais DITES (débit limité) — cf. swallow.js
 const { rushResumesPlanner, plannerOrphanVerdict } = require('./plannerRevive');
 const { shelterToken, shelterCancelLoopNote } = require('./shelterToken');
 // LIT (20/10) : réapparaître dans sa base, pas au spawn du monde campé — cf. bed.js.
@@ -310,7 +314,7 @@ const { parseConfine, confineSpreadCommand, CONFINE_HOME, DEFAULT_CONFINE_RADIUS
 let CONFINE = parseConfine(args['confine']);   // ← 'let' : la base PERSISTEE le remplace au boot (effectiveConfine)
 // Provider LLM enfichable : MC_AGENT_LLM=gemini (gratuit) sinon Anthropic (défaut). Cf. ./llm.js
 const provider = (process.env.MC_AGENT_LLM || 'anthropic').toLowerCase();
-const DEFAULT_MODELS = { gemini: 'gemini-2.0-flash', groq: 'llama-3.3-70b-versatile', anthropic: 'claude-haiku-4-5-20251001' };
+const DEFAULT_MODELS = { gemini: 'gemini-2.0-flash', groq: 'llama-3.3-70b-versatile', anthropic: 'claude-haiku-5-5' };
 const model = args.model || DEFAULT_MODELS[provider] || DEFAULT_MODELS.anthropic;
 // maxCalls par défaut 15/min : reste sous le quota/min du free tier Gemini (anti-429).
 const limiter = new RateLimiter(Number(args.maxCalls || 15), 60000);
@@ -388,6 +392,11 @@ const world = loadWorld(worldFile);
 // Rôle MAPPEUR (seedé par le backend dans le world file) : combat fuite-d'abord + riposte au contact only.
 const IS_MAPPER = !!(world && world.objective && world.objective.type === 'mapper');
 let taskToken = { cancelled: true };
+// NAGE DE SORTIE (audit 22/12) : un seul titulaire des commandes dans l'eau. ⚠️ NIVEAU MODULE (#56) : lu par
+// stopMotion, par les réflexes et par les timers.
+const _waterLock = createWaterLock();
+const WATER_LEASE_MS = 30000;   // > un goto vers la rive (15 s) ; renouvelé à chaque tour de nage
+let _waterEscape = null;        // { lease, promise, ownGoal } de la nage en cours
 let deathTimes = [];        // morts récentes (10 min) — HÉRITÉES du mémo de base + celles de ce process
 // Historique de morts PERSISTÉ (live 19/10, MapBot1 : 4 morts de plus à CHAQUE génération de process).
 // `death_loop` fait process.exit(2), le self-healing relance un process NEUF : en mémoire de process
@@ -786,7 +795,7 @@ setInterval(() => {
       rssMb: Math.round(mu.rss / 1048576), externalMb: Math.round(mu.external / 1048576),
       goal: (_curGoal && _curGoal.name) || null, pfGoal, moving, mining, physicsTickListeners: ticks,
       phase: _bmPhase, bm: bmPh, pos });
-  } catch (e) { /* diagnostic : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* diagnostic : ne crash jamais */ }
 }, 2000);
 
 // GELS DE L'EVENT LOOP (23/10, cf. loopGuard.js). NIVEAU MODULE (piège #56) : lu par des timers.
@@ -808,7 +817,7 @@ setInterval(() => {
   try {
     const d = _goalTrace.drain();
     if (d.top.length) emit({ type: 'goal_trace', ...d });
-  } catch (e) { /* diagnostic : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* diagnostic : ne crash jamais */ }
 }, _goalTrace.windowMs);
 
 // Attend l'atterrissage d'un /home : saut de position >16 blocs = warpé ; message « cancelled »
@@ -1013,7 +1022,7 @@ setInterval(() => {
       emit({ type: 'confine_enforce', dist: Math.round(dist), x: conf.x, z: conf.z });
       safeWarpHome(CONFINE_HOME, { ctx: 'confine_enforce' }).catch(() => {});
     }
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ }
 }, 45000);
 
 // VERDICT DE ZONE (Massii 27/07) : « le fer et les autres matériaux ne sont pas qu'au spawn ».
@@ -1021,13 +1030,13 @@ setInterval(() => {
 // le cooldown (20 min entre deux migrations) vivent dans zone.zoneVerdict — sans eux la flotte
 // deviendrait nomade et ne produirait plus rien.
 setInterval(() => {
-  try { checkZoneVerdict(); } catch (e) { /* watchdog : ne crash jamais */ }
+  try { checkZoneVerdict(); } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ }
 }, 60000);
 
 // HOME `safe` CAMPÉ (live 19/10) : toutes les 5 s, note les hostiles vus près du home et, de jour, au
 // calme, en surface, loin du camp, RE-POSE le home ici (1×/5 min max — cf. maybeMoveCampedSafeHome).
 setInterval(() => {
-  try { maybeMoveCampedSafeHome(); } catch (e) { /* watchdog : ne crash jamais */ }
+  try { maybeMoveCampedSafeHome(); } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ }
 }, 5000);
 
 // TP-AU-MAPPEUR : demande /tpa vers le mappeur choisi par pickMapperTp (frais, qui rapproche de
@@ -1091,7 +1100,7 @@ async function regroupNightGuard() {
   // main (même garde que mapperNightGuard).
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) { /* best-effort */ }
-  try { await maybeNightShelter(true, inWater ? {} : { force: true }); } catch (e) { /* best-effort */ }
+  try { await maybeNightShelter(true, inWater ? {} : { force: true }); } catch (e) { swallow('survival:night_shelter', e); /* best-effort */ }
   return true;
 }
 
@@ -1892,6 +1901,7 @@ function _isLumberjackName(name) {
  * bûcheron…) ; sinon le résultat à rendre au planner ({ok:true} bois reçu, {ok:false,'cancelled'}).
  */
 async function woodWaitStep(g, why) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   if (!isWoodGoal(g) || !presence) return null;
   loadWoodRequest();
   const now = Date.now();
@@ -1933,7 +1943,7 @@ async function woodWaitStep(g, why) {
   } catch (e) { /* best-effort : au pire il ramasse ce qui tient */ }
   let lastCheck = Date.now();
   while (Date.now() < deadline) {
-    if (taskToken.cancelled || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+    if (_tok.cancelled || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     await sleep(WOOD_WAIT_POLL_MS);
     const have = woodEquiv(buildCtxInv(bot));
     if (have - before >= enough) {
@@ -2200,12 +2210,13 @@ async function deliverWoodSkill() {
 
 /** Skill `lumberjackIdle` : stock plein, personne n'attend → patienter (≤ 5 min par tranche). */
 async function lumberjackIdleSkill() {
-  const _gen = _lifeGen;   // vie du lancement : après un respawn, le global taskToken est celui du runner suivant
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
+  const _gen = _lifeGen;   // vie du lancement : après un respawn, le global _tok est celui du runner suivant
   const t0 = Date.now();
   _ljEmit('lumberjack_idle', { stock: logCount(buildCtxInv(bot)) }, 300000);
   let ironCheckAt = 0;
   while (Date.now() - t0 < LJ_IDLE_MAX_MS) {
-    if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+    if (_tok.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     // TEMPS MORT → FER (21/10) : plutôt qu'attendre, une tranche de fer bornée et préemptable.
     if (Date.now() - ironCheckAt >= LJ_IRON_CHECK_MS) {
       ironCheckAt = Date.now();
@@ -2260,6 +2271,7 @@ async function ljIronSliceStep(gen) {
  * `work` : le bûcheron garde le sien au coin de coupe.
  */
 async function ljMineSlice() {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   let p = bot.entity && bot.entity.position;
   if (!p) return { ok: false, reason: 'no_pos' };
   // DÉPART NOYÉ (23/10, NethBot1 : 44 tranches `water_ahead` en 7 s au même coin) : marcher d'abord
@@ -2270,15 +2282,15 @@ async function ljMineSlice() {
     _drownedOffsetSeed = det.seed;
     emit({ type: 'lj_mine_relocate', fromX: Math.round(p.x), fromZ: Math.round(p.z), x: det.x, z: det.z });
     try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(det.x, det.z, 3)), 60000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { /* on descend d'où l'on est */ }
-    if (taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+    if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     p = bot.entity && bot.entity.position;
     if (!p) return { ok: false, reason: 'no_pos' };
   }
   const start = { x: p.x, z: p.z };                       // COPIE : la position est un Vec3 muté en place
   const targetY = ljMineTargetY(p.y);
   if (p.y > targetY + 2) {
-    const d = await descendDiagonal(bot, { targetY, maxDepth: 60, onSurvivalTick: descentSurvivalTick }, taskToken);
-    if (taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+    const d = await descendDiagonal(bot, { targetY, maxDepth: 60, onSurvivalTick: descentSurvivalTick }, _tok);
+    if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     const q = bot.entity && bot.entity.position;
     if (!q || q.y > targetY + 6) {
       const reason = (d && d.reason) || 'descent';
@@ -2294,12 +2306,12 @@ async function ljMineSlice() {
     onNoPickaxe: () => rebuildPickHere('lj_mine'),
     targetY: Math.floor(bot.entity.position.y), mainLength: 24, branchSpacing: 3, branchLength: 6,
     serpentine: true, allowDeeper: true, stopOre: { items: ['raw_iron'], count: 8 },
-  }, taskToken);
+  }, _tok);
 }
 
 /** Fin de tranche 'mine' : lingots du four de mine, puis retour au coin de coupe. Jamais de throw. */
 async function ljMineReturn() {
-  try { await finishFurnaceJob('lj_mine', 60000); } catch (e) { /* best-effort */ }
+  try { await finishFurnaceJob('lj_mine', 60000); } catch (e) { swallow('furnace:finish', e); /* best-effort */ }
   try {
     const p = bot.entity && bot.entity.position;
     if (p && homewarp.goHome(bot, HOME_WORK, { ctx: 'lj_mine_return' })) {
@@ -2321,6 +2333,7 @@ async function ljIronSlice(act, gen) {
   let stop = false;
   let why = null;
   const slice = {
+    get parent() { return parent; },
     get cancelled() { return stop || !!(parent && parent.cancelled) || lifeStale(_gen); },
     set cancelled(v) { if (v) stop = true; },
   };
@@ -2353,7 +2366,8 @@ async function ljIronSlice(act, gen) {
       r = await runCaveIron();
     }
   } catch (e) {
-    r = { ok: false, reason: 'error' };
+    swallow('skill:lj_iron_slice', e);
+    r = { ok: false, reason: 'error', err: String((e && e.message) || e).slice(0, 200) };
   } finally {
     clearInterval(watch);
     if (taskToken === slice) taskToken = parent;      // une préemption (migration) a pu le remplacer
@@ -3493,6 +3507,7 @@ function caveHpAllowed() {
   return _noRegenAt > 0 && Date.now() - _noRegenAt < NO_REGEN_MINE_MS && Number(hp) >= NO_REGEN_MINE_MIN_HP;
 }   // garde de skill sans issue : pause avant la relance du but
 async function recoverLowHp(goalName, opts = {}) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   if (_lowHpRecoverBusy) { await sleep(2000); return { outcome: 'busy' }; }
   // `targetHp` (24/10) : garde PV d'un skill (caveHunt `low_hp` < 12) → récupérer jusqu'à elle.
   const targetHp = Number.isFinite(opts.targetHp) ? opts.targetHp : undefined;
@@ -3505,7 +3520,7 @@ async function recoverLowHp(goalName, opts = {}) {
   emit({ type: 'low_hp_recover', goal: goalName, hp: bot.health, food: bot.food, target: targetHp });
   try {
     while (Date.now() - t0 < LOWHP_RECOVERY_BUDGET_MS) {
-      if (taskToken.cancelled || migrationOwnsBot()) { outcome = 'cancelled'; break; }
+      if (_tok.cancelled || migrationOwnsBot()) { outcome = 'cancelled'; break; }
       if (!bot.entity || bot.health === 0) { outcome = 'dead'; break; }
       const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp }));
       if (step === 'ok') { outcome = 'healed'; break; }
@@ -3529,7 +3544,7 @@ async function recoverLowHp(goalName, opts = {}) {
         emit({ type: 'low_hp_seal', placed: typeof n === 'number' ? n : 0, hp: bot.health });
       } else if (step === 'food_run') {
         _lowHpFoodRunAt = Date.now();
-        try { await foodRunTick(); } catch (e) { /* best-effort : ses propres portes décident */ }
+        try { await foodRunTick(); } catch (e) { swallow('survival:food_run', e); /* best-effort : ses propres portes décident */ }
       } else {
         await sleep(1000);                                // 'wait' : immobile, l'aura défend
       }
@@ -3619,6 +3634,7 @@ async function smeltWithFurnace(input, output, count, fuelOverride, opts = {}) {
   finally { _stillBusy = false; }
 }
 async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts = {}) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const fdef = bot.registry.blocksByName.furnace;
   let near = fdef ? bot.findBlock({ matching: [fdef.id], maxDistance: 4 }) : null;
   // Four PERDU (reclaim raté lors d'une fonte précédente — vécu live Surv1) : avant d'échouer ou
@@ -3653,7 +3669,7 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
       emit({ type: 'logs_to_planks', from: lp.name, logs: lp.logs || 1 });
     }
   } catch (e) { /* best-effort : on fond quand même */ }
-  const r = await smelt(bot, { input, output, count, fuel: fuelOverride || fuelNames(), maxMs: opts.maxMs }, taskToken);
+  const r = await smelt(bot, { input, output, count, fuel: fuelOverride || fuelNames(), maxMs: opts.maxMs }, _tok);
   if (pos) {
     await sleep(250);
     await reclaimBlock(pos, 'furnace');            // garder le four PORTABLE
@@ -3703,8 +3719,52 @@ function withTimeout(promise, ms, onTimeout) {
     }, ms);
     Promise.resolve(promise)
       .then((r) => { if (!done) { done = true; clearTimeout(t); resolve(r); } })
-      .catch(() => { if (!done) { done = true; clearTimeout(t); resolve({ ok: false, reason: 'error' }); } });
+      // La cause d'origine reste dans le résultat (`err`) et au journal (pile comprise) ; `reason` ne change pas
+      // (les verdicts de zone et les replis se lisent dessus). Un rejet APRÈS l'expiration est dit aussi.
+      .catch((e) => {
+        swallow(done ? 'withTimeout:late' : 'withTimeout', e);
+        if (!done) { done = true; clearTimeout(t); resolve({ ok: false, reason: 'error', err: String((e && e.message) || e).slice(0, 200) }); }
+      });
   });
+}
+
+/** Un geste VITAL est-il en cours ? (sortie d'eau, bouchée, lave/feu, abri) — l'expiration d'un skill ne le coupe pas. */
+function criticalGesture() {
+  try {
+    if (_waterLock.holder() || eatLockActive() || _shelterInFlight) return true;
+    return !!(bot.entity && bot.entity.isInLava);
+  } catch (e) { return false; }
+}
+
+/**
+ * Lance `start(tok)` avec un jeton DÉRIVÉ et une durée maximale. À l'expiration (audit 22/12) : le jeton est
+ * annulé (jamais celui du parent), le mouvement coupé — sauf geste vital —, et on attend, borné, que la tâche
+ * soit réellement sortie avant de rendre `{ok:false, reason:'timeout'}`. Avant, elle continuait en fond et
+ * pilotait le bot en même temps que la suivante.
+ * opts.own : le global `taskToken` porte ce jeton pendant la tâche (skill du planner) ; rendu à la fin.
+ */
+async function boundedTask(start, ms, opts = {}) {
+  const parent = opts.parent || taskToken;
+  const gen = _lifeGen;
+  const tok = deriveToken(parent);
+  if (opts.own) { tok.skillParent = parent; taskToken = tok; }
+  let expired = false;
+  try {
+    const p = (async () => start(tok))();
+    const r = await withTimeout(p, ms, () => { expired = true; tok.cancelled = true; if (!criticalGesture()) stopMotion(); });
+    if (!expired) return r;
+    const x = await awaitExit(p, {
+      critical: criticalGesture, stop: () => stopMotion(), hardStop: () => stopMotion({ arm: true }),
+      aborted: () => lifeStale(gen) || !!(parent && parent.cancelled),
+    });
+    emit(Object.assign({ type: 'skill_expired', skill: opts.name || 'task', limit_ms: ms, exited: x.exited, waited_ms: x.waitedMs },
+      x.critical ? { critical: true } : {}));
+    return r;
+  } finally {
+    // Une préemption a pu poser SON jeton : on n'y touche pas. Un dérivé du nôtre (tranche de fer) mourrait
+    // avec lui et le planner lirait un jeton annulé à vie : on rend le parent.
+    if (opts.own && tokenDescendsFrom(taskToken, tok)) taskToken = parent;
+  }
 }
 
 // --- Kit de survie : charbon de bois + chasse/cuisson (phase « bot parfait ») ---------------------
@@ -3788,6 +3848,7 @@ function netCookFree() {
  * Toujours tracé (`meat_cooked`), jamais de throw. Un four OUVERT bloque le reste : on borne tout.
  */
 async function cookMeatLot(tag = 'goal', { walk = true } = {}) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   if (_cookBusy) return 0;
   if (Date.now() < _cookFailUntil) return 0;
   let plan = null;
@@ -3800,7 +3861,7 @@ async function cookMeatLot(tag = 'goal', { walk = true } = {}) {
   try {
     const work = (async () => {
       for (const lot of plan.lots) {
-        if (taskToken && taskToken.cancelled) { reason = 'cancelled'; break; }
+        if (_tok && _tok.cancelled) { reason = 'cancelled'; break; }
         const left = COOK_LOT_MAX_MS - (Date.now() - t0);
         const n = Math.min(lot.count, Math.floor((left - 2000) / 10000));
         if (n < 1) break;
@@ -3825,12 +3886,13 @@ async function cookMeatLot(tag = 'goal', { walk = true } = {}) {
 // ⚠️ fuel = planches/charbon UNIQUEMENT (jamais de bûches — c'est l'input). Si aucune planche :
 // convertit 1 bûche en planches d'abord.
 async function smeltCharcoalGoal(count) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   // 0) du COAL_ORE visible ? le miner direct (commun, plus simple que le charbon de bois — Surv8 :
   //    20 échecs no_fuel en plaines sans arbres alors que la pierre regorge de charbon).
   const coalDefs = ['coal_ore', 'deepslate_coal_ore'].map((n) => bot.registry.blocksByName[n]).filter(Boolean);
   if (coalDefs.length && bot.findBlock({ matching: coalDefs.map((b) => b.id), maxDistance: 32 })) {
-    const g = await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count, explore: false }, taskToken);
-    if (taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+    const g = await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count, explore: false }, _tok);
+    if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     if (g.ok && _invTotal((i) => i.name === 'coal') >= count) return { ok: true };
   }
   // 1) charbon de bois : il faut count bûches À FONDRE + de quoi alimenter le four (planches)
@@ -3839,8 +3901,8 @@ async function smeltCharcoalGoal(count) {
   const planksHave = () => _invTotal((i) => i.name.endsWith('_planks'));
   emit({ type: 'charcoal_state', logs: logsHave(), planks: planksHave() }); // télémétrie (no_fuel ×20 inexpliqués)
   if (logsHave() < count + 1) { // +1 bûche → planches de combustible
-    const g = await gather(bot, { name: logNames, count: count + 1 - logsHave(), explore: true }, taskToken);
-    if (taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+    const g = await gather(bot, { name: logNames, count: count + 1 - logsHave(), explore: true }, _tok);
+    if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     if (!g.ok && logsHave() < count) return { ok: false, reason: 'no_logs' };
   }
   if (planksHave() < 2) {
@@ -4019,7 +4081,7 @@ function herdScanTick() {
     _herdSavedAt = now;
     saveBaseState(Object.assign({}, loadBaseState() || {}, { [HERD_MEMO_KEY]: next }));
     emit({ type: 'herds_seen', cells: next.length, animals: seen.reduce((n, s) => n + s.n, 0) });
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:herdScanTick', e); /* watchdog : ne crash jamais */ }
 }
 
 /**
@@ -4316,8 +4378,8 @@ async function gatherStone(goal) {
         // Survie LÉGÈRE seulement (combat/fuite/manger) : ni torches (miner du charbon désaligne
         // l'escalier, cf. descendDiagonal) ni tossJunk (il jetterait le cobble qu'on vient chercher).
         onSurvivalTick: async () => {
-          try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, ...fightGateDeps() }); } catch (e) {}
-          try { await eat(bot); } catch (e) {}
+          try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+          try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
         },
         survivalEvery: 4,
       }), tok);
@@ -4343,12 +4405,13 @@ async function gatherStone(goal) {
  *  branch-mine qui s'arrête dès que le fer manquant (pioche fer : 3 bruts) est ramassé. Passe par
  *  runGoalSkill (mêmes pré-hooks : /home work, armure-avant-profondeur, four de mine, lacets…). */
 async function ironGatherBranch(goal, plan, gen) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const _gen = gen != null ? gen : _lifeGen;
   emit({ type: 'iron_gather_fallback', goal: goal.name, action: plan.action, fails: plan.fails,
     y: bot.entity && bot.entity.position ? Math.round(bot.entity.position.y) : null });
   if (plan.action === 'descend_then_branch') {
     const rD = await runGoalSkill({ name: goal.name, skill: 'descendDiagonal', args: plan.descendArgs }, _gen);
-    if (lifeStale(_gen) || taskToken.cancelled) return rD;
+    if (lifeStale(_gen) || _tok.cancelled) return rD;
     const yy = bot.entity && bot.entity.position ? bot.entity.position.y : 99;
     if (!(yy <= plan.branchArgs.targetY + 2)) return (rD && rD.ok === false) ? rD : { ok: false, reason: 'wrong_depth' };
   }
@@ -4359,10 +4422,12 @@ async function ironGatherBranch(goal, plan, gen) {
 }
 
 async function runGoalSkill(goal, gen) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const _gen = gen != null ? gen : _lifeGen;   // vie du lancement (cf. _lifeGen, runSkillWithTelemetry)
   // #1 retours live : coincé dans l'eau → s'en sortir AVANT de tenter le skill (sinon le pathfinder
   // rame dans l'angle jusqu'au timeout, le planner re-dérive, et ça recommence).
   if (isInWater(bot)) await escapeWater(bot, { emit });
+  if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
   // ─── REMONTER CHERCHER LE BOIS (idée Massii, live 26/07) ──────────────────────────────────────
   // « si ils ont plus de bois ils peuvent placer un home, se tp au /spawn ou un home en surface,
   // prendre ce qu'il faut et après retourner ou ils sont. » C'est LE frein n°1 du projet : les
@@ -4400,12 +4465,13 @@ async function runGoalSkill(goal, gen) {
   // ARMURE-AVANT-PROFONDEUR pour le chemin planner (chaîne diamant + kit mappeur, hole A §1.3) :
   // avant une descente/branche, tente armure+bouclier (best-effort, borné, idempotent si déjà armé).
   if (goal.skill === 'descendDiagonal' || goal.skill === 'branchMine' || goal.skill === 'caveIron' || goal.skill === 'mountainIron') {
-    try { await withTimeout(armorUp(), 120000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
+    try { await withTimeout(armorUp(), 120000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { swallow('gear:armor', e); }
     // TORCHES AVANT DE DESCENDRE : sans charbon, une bûche au four (cf. ensureTorches). En surface seulement.
     if (goal.skill === 'descendDiagonal') {
       const _yT = bot.entity && bot.entity.position ? bot.entity.position.y : 0;
-      if (_yT >= 45) { try { await withTimeout(ensureTorches({ charcoal: true }), 45000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {} }
+      if (_yT >= 45) { try { await withTimeout(ensureTorches({ charcoal: true }), 45000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { swallow('gear:torches', e); } }
     }
+    if (_tok.cancelled) return { ok: false, reason: 'cancelled' };   // expiré pendant l'armure/les torches : pas de chasse en fond
     // Sans-give : chasse best-effort AVANT la descente (bornée à 70 s, jamais bloquante — cf. goals.js,
     // le but food_stock bloquant stallait à vie sur no_prey). Surface seulement. Compté en POINTS
     // (cru et chair putréfiée comprises) : 12 points en poche, on descend sans chasser. Et sans proie
@@ -4418,6 +4484,7 @@ async function runGoalSkill(goal, gen) {
       if (_y >= 45 && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
         try { _hunt = await withTimeout(huntCookGoal(4), HUNT_COOK_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
       }
+      if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
       // PORTE NOURRITURE (run 20/10 : 4 « starved to death », toujours `hunt_cook_done before:0`) :
       // la chasse ci-dessus a eu sa chance ; sans DESCENT_MIN_POINTS en poche on ne descend pas
       // encore — au plus 2 refus / 10 min (persistés), ensuite on descend quand même (cf. foodGate.js).
@@ -4522,11 +4589,11 @@ async function runGoalSkill(goal, gen) {
     if (goal.name === 'armor_fuel' && ((bot.inventory && bot.inventory.items()) || []).some((i) => i.name.endsWith('_pickaxe'))) {
       let rc = null;
       try {
-        rc = await withTimeout(gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: true }, taskToken),
-          120000, () => { try { stopMotion(); } catch (e) {} });
+        rc = await boundedTask((tok) => gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: true }, tok),
+          120000, { name: 'gather', parent: _tok });
       } catch (e) { rc = null; }
       if (rc && rc.ok) return rc;
-      if (taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+      if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     }
     // arbre le plus proche de N'IMPORTE quelle essence (pas oak hardcodé) — robustesse terrain
     const logNames = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
@@ -4556,14 +4623,14 @@ async function runGoalSkill(goal, gen) {
       // exploration et avant le branch-mine de repli — un mineur à -54 prend le deepslate_iron_ore de la grotte.
       const _rc = await ironCaveBeforeGather(goal);
       if (_rc) return _rc;
-      if (lifeStale(_gen) || taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+      if (lifeStale(_gen) || _tok.cancelled) return { ok: false, reason: 'cancelled' };
       const _y = bot.entity && bot.entity.position ? bot.entity.position.y : undefined;
       const plan = ironGatherPlan({ times: _ironGatherFails, now: Date.now(), y: _y });
       if (plan) return await ironGatherBranch(goal, plan, _gen);
     }
     _exploreBusy = true;
     let _gr;
-    try { _gr = await gather(bot, { ...goal.args, explore: true }, taskToken); }
+    try { _gr = await gather(bot, { ...goal.args, explore: true }, _tok); }
     finally { _exploreBusy = false; }
     if (isIronOreGather(goal) && _gr && _gr.ok === false && _gr.reason === 'not_found') {
       _ironGatherFails = noteIronGatherFail(_ironGatherFails, Date.now());
@@ -4675,17 +4742,17 @@ async function runGoalSkill(goal, gen) {
     // Cap imposé par un `drop_ahead` répété (descendDiagonal prend son cap dans le yaw) : appliqué ICI,
     // juste avant l'appel — les pré-hooks (armure, chasse, steering) ont pu tourner la tête entre-temps.
     await applyDescendHeading();
-    let r = await descendDiagonal(bot, goal.args || {}, taskToken);
+    let r = await descendDiagonal(bot, goal.args || {}, _tok);
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
     if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
     // Pioche cassée dans l'escalier : la refaire SUR PLACE et reprendre la descente (21/10).
-    if (r && r.ok === false && r.reason === 'no_pickaxe' && !taskToken.cancelled && await rebuildPickHere('descend')) {
-      r = await descendDiagonal(bot, goal.args || {}, taskToken);
+    if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled && await rebuildPickHere('descend')) {
+      r = await descendDiagonal(bot, goal.args || {}, _tok);
       if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
     }
     // Pioche absente ET irremplaçable (23/10, NethBot1 : 55 min de descend_y16 en boucle) : le dire, une
     // raison distincte (le planner ne relance pas la même descente comme si c'était un accident de terrain).
-    if (r && r.ok === false && r.reason === 'no_pickaxe' && !taskToken.cancelled) {
+    if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled) {
       const why = noPickStuckWhy();
       if (Date.now() - _noPickStuckAt >= 60000) { _noPickStuckAt = Date.now(); emit({ type: 'no_pick_stuck', why, goal: goal.name }); }
       return { ok: false, reason: 'no_pick_stuck', why };
@@ -4726,7 +4793,7 @@ async function runGoalSkill(goal, gen) {
     const memCH = (args['wm-live'] && args['world-memory']) ? loadMemory(args['world-memory']) : bot._worldMemory;
     const _count = (name) => ((bot.inventory && bot.inventory.items()) || [])
       .reduce((s, i) => s + (i.name === name ? i.count : 0), 0);
-    const tokCH = taskToken;                   // CAPTURÉ : une préemption ne nous le vole pas
+    const tokCH = _tok;                   // CAPTURÉ : une préemption ne nous le vole pas
     let rCH;
     _diamondHuntBusy = true;                   // le détour du ramassage ne repose plus son but sur notre approche
     try {
@@ -4758,7 +4825,7 @@ async function runGoalSkill(goal, gen) {
           onNoPickaxe: () => rebuildPickHere('branch') },
         { targetY: (goal.args && goal.args.targetY) || -54, mainLength: 16, branchSpacing: 4, branchLength: 4 },
         lifeGuardOpts('branchMine', _gen)),
-      taskToken);
+      _tok);
     }
     return rCH;
   }
@@ -4811,13 +4878,13 @@ async function runGoalSkill(goal, gen) {
       { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
         onNoPickaxe: () => rebuildPickHere('branch') },
       goal.args || {}, stopOre ? { stopOre } : {}, _lawnState ? { lawnState: _lawnState } : {},
-      lifeGuardOpts('branchMine', _gen)), taskToken);
+      lifeGuardOpts('branchMine', _gen)), _tok);
     // Mort dans la galerie : ni front mémorisé (ce serait le point de réapparition), ni four du fond, ni
     // décalage — la nouvelle vie repart de zéro. (branchMine a déjà dit stale_task_dropped s'il l'a vu.)
     if (lifeStale(_gen)) return (rBM && rBM.stale) ? { ok: false, reason: 'cancelled', stale: true } : dropStaleTask('branchMine', _gen);
     if (goal.args && goal.args.lawn) { try { ironLawnEnd(rBM); } catch (e) { /* best-effort */ } }
     // Le four laissé en bas (fondre en minant) : on repasse prendre les lingots avant de quitter la mine.
-    try { await finishFurnaceJob('branch_end'); } catch (e) { /* best-effort */ }
+    try { await finishFurnaceJob('branch_end'); } catch (e) { swallow('furnace:finish', e); /* best-effort */ }
     // Fix n°2 water-wall (NO_GIVE) : aquifère VERROUILLANT (waterlocked = toutes directions
     // mouillées + scellement inopérant) ou stall → se DÉCALER à pied 30-50 blocs À PROFONDEUR
     // (pathfinder creuse son chemin) avant que le planner ne retente iron_deep au même endroit.
@@ -4973,12 +5040,12 @@ async function tryKitUpgrade() {
     if (!ids.length || !bot.findBlock({ matching: ids, maxDistance: 32 })) return false; // pas « rapide »
     // four : 8 cobble + craft (si pas déjà en poche)
     if (!bot.inventory.items().some((i) => i.name === 'furnace')) {
-      const c = await withTimeout(gather(bot, { name: 'stone', count: 8 }, taskToken), 120000, stopMotion);
+      const c = await boundedTask((tok) => gather(bot, { name: 'stone', count: 8 }, tok), 120000, { name: 'gather' });
       if (!c.ok || taskToken.cancelled) return false;
       const f = await craftSmart({ name: 'furnace', count: 1 });
       if (!f.ok) return false;
     }
-    const g = await withTimeout(gather(bot, { name: ores, count: 3 }, taskToken), 180000, stopMotion);
+    const g = await boundedTask((tok) => gather(bot, { name: ores, count: 3 }, tok), 180000, { name: 'gather' });
     if (!g.ok || taskToken.cancelled) return false;
     const s = await withTimeout(smeltWithFurnace(raw, ingot, 2), 120000, stopMotion);
     if (!s.ok || taskToken.cancelled) return false;
@@ -4992,7 +5059,7 @@ async function tryKitUpgrade() {
   } catch (e) { /* best-effort : on cartographie à la pierre */ }
   // Mappeur exposé aux mobs (hole A §1.3) : enfile armure+bouclier avec le fer du kit-upgrade
   // (ironKeep=0 : pas de quota fer à préserver). Best-effort — sans fer en poche, no-op.
-  try { await armorUp(0); } catch (e) { /* best-effort */ }
+  try { await armorUp(0); } catch (e) { swallow('gear:armor', e); /* best-effort */ }
 }
 
 // SURVIE PENDANT LE KIT (vécu Surv4 : 7 morts nocturnes — le planner n'avait AUCUNE survie active,
@@ -5320,7 +5387,9 @@ async function maybeNightShelter(proactive = false, opts = {}) {
     // plus rien ne re-posait de jeton vivant, et chaque abri dérivé de ce jeton MORT sortait en 0-2 ms
     // (`sealed:false why:cancelled depth:0`) toutes les 20 s, toute la nuit. shelterToken suit le parent
     // s'il est vivant ; sinon il ne voit que les préemptions POSTÉRIEURES (génération de taskCtl).
-    const shTok = shelterToken(taskToken, () => taskCtl.generation, { fresh: _shelterFreshNext });
+    // `skillParent` : l'abri suit le PLANNER, pas le skill en cours — sinon l'expiration de ce skill
+    // éjecterait le bot de son trou en pleine nuit.
+    const shTok = shelterToken((taskToken && taskToken.skillParent) || taskToken, () => taskCtl.generation, { fresh: _shelterFreshNext });
     _shelterFreshNext = false;
     if (shTok.inherited !== 'live') emit({ type: 'shelter_token', inherited: shTok.inherited });
     _shelterTok = shTok;
@@ -5898,7 +5967,7 @@ async function plannerWatchdogTick(at) {
     return v;
   } finally { _plannerWatchdogBusy = false; }
 }
-setInterval(() => { plannerWatchdogTick().catch(() => {}); }, 30000);
+setInterval(() => { plannerWatchdogTick().catch((e) => { swallow('tick:plannerWatchdogTick', e); }); }, 30000);
 
 // ─── PLANNER ORPHELIN (live 24/10, NethBot1 s599 : 18 min sans `goal` après deux charges squelette
 // enchaînées) : objectif à chaîne en cours, bot vivant, AUCUN runner, rien de légitime ne le retient, plus un
@@ -6372,7 +6441,7 @@ function maybeResumeMigration() {
   }
   return d;
 }
-setInterval(() => { try { if (!IS_MAPPER) maybeResumeMigration(); } catch (e) { /* watchdog : ne crash jamais */ } }, 10000);
+setInterval(() => { try { if (!IS_MAPPER) maybeResumeMigration(); } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ } }, 10000);
 
 /** Migration ratée : cooldown COURT, cible écartée 45 min, horloge de zone intacte — persisté. */
 function noteMigrationFailed(target) {
@@ -6712,6 +6781,7 @@ async function nightTorch() {
  * true = le bot est maintenant sous terre et scellé (le planner reprend) ; false = l'abri historique.
  */
 async function tryNightWork(opts = {}) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const fromShelter = (opts && opts.fromShelter) || null;   // { surfaceY, cellMode } : départ du fond de l'abri
   const night = _nightId();
   const p0 = bot.entity && bot.entity.position;
@@ -6733,7 +6803,7 @@ async function tryNightWork(opts = {}) {
   let plan = nightWorkPlan(sig());
   if (plan.action === 'flee') {
     try { await fleeBeforeHide('night_work'); } catch (e) { /* best-effort */ }
-    if (taskToken.cancelled) return false;
+    if (_tok.cancelled) return false;
     plan = nightWorkPlan(Object.assign(sig(), { hostileDist: _nearestThreatDist() }));
     if (plan.action === 'flee') return false;           // toujours serré : l'abri (et sa propre fuite)
   }
@@ -6741,9 +6811,9 @@ async function tryNightWork(opts = {}) {
   if (!fromShelter) _nightWorkTriedNight = night;
   else if (typeof _nightWorkShelterTriedNight !== 'undefined') _nightWorkShelterTriedNight = night;
   emit({ type: 'night_work', phase: fromShelter ? 'from_shelter' : 'descend', y: Math.round(p0.y), target: plan.targetY });
-  const r = await withTimeout(descendDiagonal(bot, { targetY: plan.targetY, maxDepth: 60, onSurvivalTick: descentSurvivalTick }, taskToken),
-    NIGHT_WORK_DESCENT_MS, () => { try { stopMotion(); } catch (e) {} });
-  if (taskToken.cancelled) return false;
+  const r = await boundedTask((tok) => descendDiagonal(bot, { targetY: plan.targetY, maxDepth: 60, onSurvivalTick: descentSurvivalTick }, tok),
+    NIGHT_WORK_DESCENT_MS, { name: 'descendDiagonal', parent: _tok });
+  if (_tok.cancelled) return false;
   const q = bot.entity && bot.entity.position;
   if (!q || q.y > plan.targetY + 1.5) {
     emit({ type: 'night_work', phase: 'failed', y: q ? Math.round(q.y) : null, reason: (r && r.reason) || 'unknown' });
@@ -7129,23 +7199,22 @@ async function runSkillWithTelemetry(g) {
   await woodMateTpaStep(g, _gen);
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // Four de mine en cours et but qui n'est pas du minage : ramasser les lingots d'abord (21/10).
-  if (_furnaceJob && !FURNACE_JOB_KEEP_SKILLS.has(g.skill)) { try { await finishFurnaceJob('goal'); } catch (e) {} }
+  if (_furnaceJob && !FURNACE_JOB_KEEP_SKILLS.has(g.skill)) { try { await finishFurnaceJob('goal'); } catch (e) { swallow('furnace:finish', e); } }
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // VIANDE CRUE en poche (≥ 3) entre deux buts : on la cuit comme un joueur (23/10, cookMeat.js). Une
   // cuisson lancée par le filet (timer) se termine d'abord : un four ouvert ne survit pas à un départ.
   await cookBetweenGoals(g);
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _t0 = Date.now();
-  // `_skillInFlight` encadre l'exécution RÉELLE du skill, à l'intérieur du withTimeout : un skill
-  // expiré continue de tourner en fond (withTimeout ne l'annule pas), et migrateZone doit attendre
-  // qu'il ait vraiment rendu la main avant de marcher.
-  const run = (async () => {
+  // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
+  // attend sa sortie, mais de façon bornée — s'il traîne encore, migrateZone doit le savoir.
+  const run = async () => {
     _skillInFlight++;
     const _cg = { name: g.name, skill: g.skill, at: _t0 };
     _curGoal = _cg;                                           // lu par trySquad (squadHold)
     try { return await runGoalSkill(g, _gen); } finally { _skillInFlight--; if (_curGoal === _cg) _curGoal = null; }
-  })();
-  const r = await withTimeout(run, timeoutFor(g.skill), () => { try { stopMotion(); } catch (e) {} });
+  };
+  const r = await boundedTask(run, timeoutFor(g.skill), { name: g.skill, own: true });
   // Temps de MINAGE effectif : c'est le dénominateur du rendement de la zone (verdict 'exhausted').
   if (MINING_GOALS.has(g.name)) _zoneMiningMs += (Date.now() - _t0);
   // Le bot est mort pendant le skill : son résultat appartient à une vie finie (ni goal_failed, ni verdict
@@ -7351,7 +7420,7 @@ async function startMapper() {
     onPeriodic: async () => {
       const ctx = Object.assign({ inv: buildCtxInv(bot) }, ctxExtra());
       if (firstUnmet(kitChain, ctx)) { emit({ type: 'mapper_kit_retry' }); await runKit(); }
-      try { await armorUp(0); } catch (e) { /* best-effort */ }   // hole A : le mappeur s'arme aussi
+      try { await armorUp(0); } catch (e) { swallow('gear:armor', e); /* best-effort */ }   // hole A : le mappeur s'arme aussi
       try { if (needDirtBuffer(bot.inventory.items(), 4)) await gather(bot, { name: ['dirt', 'grass_block', 'gravel'], count: 8, maxDistance: 48 }, mapperToken); } catch (e) {}
       try { await mapperNightGuard(); } catch (e) {}              // hole §1.4 : abri nocturne en roaming
     },
@@ -7423,6 +7492,7 @@ function openNeighborOf(pos) {
 }
 
 async function gotoOreBounded(t) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const dist = () => {
     const p = bot.entity && bot.entity.position;
     if (!p) return Infinity;
@@ -7437,7 +7507,7 @@ async function gotoOreBounded(t) {
   const direct = await withTimeout(
     bot.pathfinder.goto(new pfGoals.GoalNear(t.x, t.y, t.z, 2)),
     90000, () => { try { stopMotion(); } catch (e) {} });
-  if (taskToken.cancelled) return;
+  if (_tok.cancelled) return;
   if (!(direct && direct.ok === false)) return;                // arrivé
   if (dist() <= 5) return;                                     // assez proche (collect range ~6)
 
@@ -7451,16 +7521,14 @@ async function gotoOreBounded(t) {
       const r = await withTimeout(
         bot.pathfinder.goto(new pfGoals.GoalNearXZ(t.x, t.z, 16)),
         120000, () => { try { stopMotion(); } catch (e) {} });
-      if (taskToken.cancelled) return;
+      if (_tok.cancelled) return;
       if (!(r && r.ok === false)) break;                       // arrivé au-dessus (ou proche)
       await sleep(2000);                                        // NoPath transitoire → 1 retry
     }
-    if (taskToken.cancelled) return;
+    if (_tok.cancelled) return;
     emit({ type: 'ore_approach', phase: 'tunnel', d: Math.round(dist()) });
-    const dug = await withTimeout(
-      tunnelTo(bot, t, {}, taskToken),
-      420000, () => { try { stopMotion(); } catch (e) {} });
-    if (taskToken.cancelled) return;
+    const dug = await boundedTask((tok) => tunnelTo(bot, t, {}, tok), 420000, { name: 'tunnelTo', parent: _tok });
+    if (_tok.cancelled) return;
     emit({ type: 'tunnel_result', ok: !!(dug && dug.ok), reason: (dug && dug.reason) || null, d: Math.round(dist()) });
     if (dug && dug.ok && dist() <= 6) return;
     throw new Error('unreachable');                            // lave/échec → claim relâchée
@@ -7475,7 +7543,7 @@ async function gotoOreBounded(t) {
     const r = await withTimeout(
       bot.pathfinder.goto(new pfGoals.GoalNear(t.x, t.y, t.z, 2)),
       120000, () => { try { stopMotion(); } catch (e) {} });
-    if (taskToken.cancelled) return;
+    if (_tok.cancelled) return;
     if (!(r && r.ok === false)) return;                        // arrivé (goto résolu)
     const d = dist();
     if (d < lastD - 8) { lastD = d; noProgress = 0; continue; } // progrès → persiste
@@ -9414,7 +9482,7 @@ async function ensureTorches(opts = {}) {
 // l'appellent) : torches proactives + armure de fer + bouclier. ironKeep = fer à préserver pour un
 // quota (mappeur = 0, il n'a pas de quota fer ; ressource = fer-quota-restant).
 async function armorUp(ironKeep = 8) {
-  try { await ensureTorches(); } catch (e) { /* best-effort */ }
+  try { await ensureTorches(); } catch (e) { swallow('gear:torches', e); /* best-effort */ }
   try { await ensureArmor({ ironKeep }); } catch (e) { /* best-effort */ }
 }
 
@@ -9553,8 +9621,8 @@ async function survivalKitUp() {
   _lastKitAt = Date.now();
   try { bot.chat(String(policy.kit_command)); emit({ type: 'kit_used', cmd: policy.kit_command }); } catch (e) {}
   await new Promise((r) => setTimeout(r, 2500));         // réception des items du kit (peut être lent)
-  try { await armorUp(0); } catch (e) {}                 // équipe l'armure reçue
-  try { await eat(bot); } catch (e) {}
+  try { await armorUp(0); } catch (e) { swallow('gear:armor', e); }                 // équipe l'armure reçue
+  try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
   // 2e passe : des items de kit arrivent parfois après coup → ré-équipe si l'armure n'est pas portée
   try {
     if (typeof _wornArmor === 'function' && _wornArmor().size < 4) {
@@ -9865,7 +9933,27 @@ function skeletonVitalHazard() {
 /** escapeWater (noyade, aquifère) : chemin vital — annule une charge sur squelette, puis nage. */
 function escapeWater(b, o) {
   skeletonRushYield('escape_water');
-  return _escapeWaterRaw(b, o);
+  const opts = o || {};
+  const lease = _waterLock.acquire('escape_water', opts.vital ? WATER_PRIO.SURVIVAL : WATER_PRIO.SWIM, WATER_LEASE_MS);
+  // Nage déjà en cours : on la REJOINT (bornée par le délai de l'appelant). Une 2e boucle relâcherait les
+  // commandes de la première en finissant.
+  const join = () => {
+    const cur = _waterEscape;
+    if (!cur || !_waterLock.held(cur.lease)) return Promise.resolve({ ok: !isInWater(b) });
+    try { if (isInWater(b)) b.setControlState('jump', true); } catch (e) { /* la nage en cours le repose */ }
+    let t = null;
+    const late = new Promise((r) => { t = setTimeout(() => r({ ok: !isInWater(b) }), opts.timeoutMs || 60000); });
+    return Promise.race([cur.promise.catch(() => ({ ok: !isInWater(b) })), late]).finally(() => clearTimeout(t));
+  };
+  if (!lease) return join();
+  const me = { lease, ownGoal: false, promise: null };
+  _waterEscape = me;
+  me.promise = Promise.resolve(_escapeWaterRaw(b, Object.assign({}, opts, {
+    hold: (ms) => _waterLock.renew(lease, ms || WATER_LEASE_MS),
+    onOwnGoal: (v) => { me.ownGoal = v; },
+  }))).catch((e) => { swallow('water:escape', e); throw e; }).finally(() => { _waterLock.release(lease); });
+  // Supplanté par une nage de survie : l'appelant attend CELLE-LÀ, sinon il repartirait marcher par-dessus.
+  return me.promise.then((r) => (r && r.preempted ? join() : r));
 }
 
 /** Situation « squelette » : tireur en portée sans mêlée collée ni creeper proche. null sinon. */
@@ -10229,7 +10317,7 @@ function skeletonRespond(hint, from) {
         emit({ type: 'skeleton_response', action: again.action, reason: 'block_failed', from, mob: shooter.name,
           hp: Math.round((bot.health || 0) * 10) / 10, dist: Math.round(sit.dist * 10) / 10, los: true, shooters: sit.shooters });
         if (again.action === 'rush') await _skelRush(shooter);
-        else { try { fleeFrom(bot); } catch (e) {} }
+        else { try { fleeFrom(bot); } catch (e) { swallow('combat:flee', e); } }
       }
     }
   })().catch((e) => emit({ type: 'skeleton_response_error', err: String((e && e.message) || e).slice(0, 160) }))
@@ -10293,8 +10381,8 @@ function ironLawnEnd(r) {
 }
 
 async function branchSurvivalTick() {
-  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, ...fightGateDeps() }); } catch (e) {}
-  try { await eat(bot); } catch (e) {}
+  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+  try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
   // Ancre profonde SÈCHE : on est dans le branch-mine (y≈-58). Si l'OXYGÈNE est plein (= hors de
   // l'eau, sur la terre ferme du tunnel) ET on est profond, on mémorise la position comme refuge sec.
   // Sur une noyade ultérieure, le warp anti-noyade /tp ICI au lieu de re-monter en surface dans le
@@ -10321,7 +10409,7 @@ async function branchSurvivalTick() {
   } catch (e) { /* best-effort : jamais bloquer la branche */ }
   // ensureTorches mine du charbon proche (gather/collectBlock) → borné, sinon il pourrait geler
   // la branche (le hook tourne DANS la boucle, hors de la détection de stall en tête de boucle).
-  try { await withTimeout(ensureTorches(), 30000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
+  try { await withTimeout(ensureTorches(), 30000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { swallow('gear:torches', e); }
   // FONDRE EN MINANT (21/10) : poser le four, le charger, continuer de creuser, repasser au retour.
   try { await withTimeout(furnaceJobTick(), 60000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
   // CUIRE LA VIANDE au fond de la mine (23/10) — APRÈS le four de fer : s'il vient de partir avec le four,
@@ -10334,8 +10422,8 @@ async function branchSurvivalTick() {
 // l'escalier 1×2 → digs hors range au palier suivant). La descente Y64→-58 dure plusieurs minutes
 // pendant lesquelles seuls les réflexes event-driven protégeaient le bot.
 async function descentSurvivalTick() {
-  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, ...fightGateDeps() }); } catch (e) {}
-  try { await eat(bot); } catch (e) {}
+  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+  try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
 }
 
 // ── Phase 2 : branch-mine RÉEL au Y optimal du type (anti-xray : on ne voit plus à travers
@@ -10382,6 +10470,7 @@ async function _craftPickFromPocket() {
   return bestPickTier() >= 0;
 }
 async function _recoverPickaxeInner() {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   emit({ type: 'pick_recovery' });
   try { await ensureGearFor(['iron']); } catch (e) { /* best-effort */ }
   if (bestPickTier() >= 0) return { ok: true };
@@ -10404,7 +10493,7 @@ async function _recoverPickaxeInner() {
       const w = await woodWaitStep({ name: 'pick_recovery', skill: 'gatherLog', args: { count: 16 } }, 'pick_recovery');
       if (w && w.ok === false && w.reason === 'cancelled') return { ok: false, reason: 'cancelled' };
       if (w && w.ok && await _craftPickFromPocket()) return { ok: true };
-      if (taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+      if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
       if (w) emit({ type: 'pick_recovery_wood_short', logs: iv.logs, planks: iv.planks });
     }
   }
@@ -10420,13 +10509,13 @@ async function _recoverPickaxeInner() {
   } else {
     await relocateToRegion({ forest: true });
   }
-  if (taskToken.cancelled) return { ok: false };
+  if (_tok.cancelled) return { ok: false };
   const logNames = Object.keys((bot.registry && bot.registry.blocksByName) || {}).filter((n) => n.endsWith('_log'));
   // `danger` (21/10, NethBot2+MapBot2) : sans lui explore() ne peut jamais couper tôt — les réflexes
   // de survie (fleeFrom/creeperTick) coupent son pathfinder en boucle ("goal was changed before it
   // could be completed!" sur les 6 waypoints en <100ms, explore_summary stuck:true) au lieu de laisser
   // le bot se cacher, comme gatherWoodSafely le fait déjà pour le chemin gatherLog normal.
-  try { await withTimeout(gather(bot, { name: logNames, count: 4, explore: true, danger: () => !!woodThreatNow() }, taskToken), 240000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
+  try { await boundedTask((tok) => gather(bot, { name: logNames, count: 4, explore: true, danger: () => !!woodThreatNow() }, tok), 240000, { name: 'gather', parent: _tok }); } catch (e) {}
   try {
     const log = ((bot.inventory && bot.inventory.items()) || []).find((i) => i.name.endsWith('_log'));
     if (log) await craftItem(bot, { name: log.name.replace('_log', '_planks'), count: 3 });
@@ -10456,6 +10545,7 @@ async function _recoverPickaxeInner() {
 }
 
 async function mineForType(type, needed, opts = {}) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   // FIX #8 (live 22/06, révélé par #7) : NORMALISER le type (les appelants — _deepSerpentine/repli/enterré
   // de resource.js — passent le nom COMPLET 'deepslate_gold_ore', pas la base 'gold'). Sans ça
   // Y_OPT['deepslate_gold_ore']=undefined → targetY défaut -58 → le gold (Y_OPT -16) et l'iron (16)
@@ -10468,7 +10558,7 @@ async function mineForType(type, needed, opts = {}) {
   // désormais de creuser à la main (no_pickaxe).
   if (bestPickTier() < 0) {
     const r0 = await withTimeout(recoverPickaxe(), 420000, () => { try { stopMotion(); } catch (e) {} });
-    if (taskToken.cancelled) return { ok: true };
+    if (_tok.cancelled) return { ok: true };
     if (!(r0 && r0.ok)) return { ok: false, reason: 'no_pickaxe' };
   }
   // PORTE ARMURE-AVANT-PROFONDEUR (hole A, survie #1 Massii) : avant de s'enfoncer vers un Y profond
@@ -10478,7 +10568,7 @@ async function mineForType(type, needed, opts = {}) {
     const worn = [..._wornArmor()];
     const hasShield = (bot.inventory && bot.inventory.slots && bot.inventory.slots[45] && bot.inventory.slots[45].name === 'shield')
       || ((bot.inventory && bot.inventory.items()) || []).some((i) => i.name === 'shield');
-    if (!isMinimallyArmored(worn, hasShield)) { try { await withTimeout(armorUp(), 180000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { /* best-effort */ } }
+    if (!isMinimallyArmored(worn, hasShield)) { try { await withTimeout(armorUp(), 180000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { swallow('gear:armor', e); /* best-effort */ } }
   }
   const p = bot.entity && bot.entity.position;
   if (!p) return { ok: false, reason: 'no_pos' };
@@ -10490,9 +10580,8 @@ async function mineForType(type, needed, opts = {}) {
     // les 4 cardinaux) au lieu de retenter le même mur (vécu V3Res2 : lava_ahead ×5 même cap).
     let lavaTurns = 0;
     for (let att = 0; att < 6; att++) {
-      const d = await withTimeout(descendDiagonal(bot, { targetY, onSurvivalTick: descentSurvivalTick }, taskToken), 600000,
-        () => { try { stopMotion(); } catch (e) {} });
-      if (taskToken.cancelled) return { ok: true };
+      const d = await boundedTask((tok) => descendDiagonal(bot, { targetY, onSurvivalTick: descentSurvivalTick }, tok), 600000, { name: 'descendDiagonal', parent: _tok });
+      if (_tok.cancelled) return { ok: true };
       if (d && d.ok) break;
       const yNow = (bot.entity && bot.entity.position) ? bot.entity.position.y : 999;
       if (yNow <= targetY + 2) break;                    // arrivé malgré le reason (edge)
@@ -10512,7 +10601,7 @@ async function mineForType(type, needed, opts = {}) {
             bot.pathfinder.goto(new pfGoals.GoalNearXZ(px, pz, 2)),
             20000, () => { try { stopMotion(); } catch (e) {} });
         } catch (e) { /* best-effort */ }
-        if (taskToken.cancelled) return { ok: true };
+        if (_tok.cancelled) return { ok: true };
         continue;
       }
       if (why === 'timeout' || why === 'dig_failed') continue;  // progrès conservé → on re-descend
@@ -10529,7 +10618,7 @@ async function mineForType(type, needed, opts = {}) {
   // long en serpentin (couvre + de terrain frais à -58 → + de diamants au volume). Les autres types
   // gardent la grille de branches efficace. opts.serpentine force le mode (repli cave-first raté).
   const _serpentine = (type === 'diamond') || !!(opts && opts.serpentine);
-  const r = await withTimeout(branchMine(bot, {
+  const r = await boundedTask((tok) => branchMine(bot, {
     targetY, mainLength: _serpentine ? 48 : 24, branchLength: 8, stopOre, serpentine: _serpentine,
     // §3.G : cap EXPLICITE vers la région mappée (fourni par resource.js) prioritaire sur le cap
     // persistant — le strip-mining PROGRESSE vers la zone du minerai sans goto-beeline sur le bloc.
@@ -10543,8 +10632,8 @@ async function mineForType(type, needed, opts = {}) {
       await branchSurvivalTick();
       if (opts && opts.maybeBank) { try { await opts.maybeBank(); } catch (e) { /* best-effort */ } }
     },
-  }, taskToken), 900000, () => { try { stopMotion(); } catch (e) {} });
-  if (taskToken.cancelled) return { ok: true };
+  }, tok), 900000, { name: 'branchMine', parent: _tok });
+  if (_tok.cancelled) return { ok: true };
   if (r && r.heading) bot._branchHeading = r.heading;
   // Lave/gouffre en travers du tunnel principal : on TOURNE (perpendiculaire) pour le prochain
   // call — persister le même cap re-tamponnerait le même obstacle à l'infini.
@@ -11436,7 +11525,7 @@ function meleePillarTick() {
     if (_meleePillar || _shelterInFlight) return;   // terré : une cellule fermée a des zombies sur le toit, à ≤ 4 blocs
     const plan = meleePillarPlanNow();
     if (plan.act !== 'pillar') return;
-    meleePillarRun('tick', plan).catch(() => {});
+    meleePillarRun('tick', plan).catch((e) => { swallow('tick:meleePillarRun', e); });
   } catch (e) { /* best-effort */ }
 }
 
@@ -12075,6 +12164,7 @@ function woodDangerNow() {
  * Armuré : aucune menace (woodThreatNow → null), un seul passage. Borné par SKILL_TIMEOUTS.gatherLog.
  */
 async function gatherWoodSafely(gargs) {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const t0 = Date.now();
   const worn = (() => { try { return _wornArmor().size; } catch (e) { return 0; } })();
   const shape = woodExploreShape({ worn });
@@ -12103,12 +12193,12 @@ async function gatherWoodSafely(gargs) {
   _exploreBusy = true;
   try {
     for (let guard = 0; guard < 12; guard++) {
-      if (taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+      if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
       const d = threat();
       if (d && night()) return r || { ok: false, got: 0, reason: 'danger' };
       if (d) { await react(d); continue; }   // caché OU ignorée : re-lire (la suivante est peut-être réelle)
       r = await gather(bot, Object.assign({}, gargs, shape ? { exploreShape: shape } : {},
-        { danger: () => !!threat() }), taskToken);
+        { danger: () => !!threat() }), _tok);
       if (r && r.ok && r.got > 0) _woodHide = null;   // séquence réussie : compteur remis à zéro
       if (!(r && r.reason === 'danger')) return r;
       if (r.ok) return r;                    // lot partiel déjà en poche : le planner re-dérive
@@ -12243,6 +12333,7 @@ async function finalizeSmelt() {
 }
 
 async function startResource() {
+  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   // NB : « l'évaporation d'items » (rapport 16/06) était un FAUX diagnostic — `data get entity
   // <joueur EN LIGNE>` est trompeur sur Paper (NBT périmé/tronqué). Le compte autoritaire (`clear`
   // online / playerdata.dat offline) a montré l'inventaire INTACT (64💎 atteints). La sonde
@@ -12253,7 +12344,7 @@ async function startResource() {
   // en phase kit (vécu live : ResBot avec pioche diamant à errer en quête de bois).
   for (let w = 0; w < 10 && ((bot.inventory && bot.inventory.items()) || []).length === 0; w++) {
     await sleep(500);
-    if (taskToken.cancelled) return;
+    if (_tok.cancelled) return;
   }
   // Phase 3 : kit SANS la chasse au fer de surface — sous anti-xray le fer exposé en surface est
   // rarissime (vécu V3Res2 : 5 goal_failed = ~25 min d'anneaux stériles). On s'arrête au FOUR
@@ -12263,7 +12354,7 @@ async function startResource() {
   // (arbres intacts) + retry — le respawn seul rejouait le kit au même endroit stérile.
   // Kit de départ déterministe (OP) AVANT le kit-bois : provisionne → bestPickTier devient 3 → le
   // kit-bois mortel de surface est sauté, le bot descend miner directement. No-op si non-OP → kit-bois.
-  if (bestPickTier() < 3) { await provisionStartKit(); if (taskToken.cancelled) return; }
+  if (bestPickTier() < 3) { await provisionStartKit(); if (_tok.cancelled) return; }
   if (bestPickTier() < 3) {
     const fullChain = chainFor('iron_pickaxe');
     const cutAt = fullChain.findIndex((g) => g.name === 'iron_ore');
@@ -12288,7 +12379,7 @@ async function startResource() {
         if (!near) {
           emit({ type: 'resource_kit_relocate', attempt: 0, goal: 'logs' });
           await relocateToRegion({ forest: true });
-          if (taskToken.cancelled) return;
+          if (_tok.cancelled) return;
         }
       }
     } catch (e) { /* best-effort */ }
@@ -12296,7 +12387,7 @@ async function startResource() {
     for (let attempt = 0; attempt < 3; attempt++) {
       const kitToken = { cancelled: false };
       const poll = setInterval(() => {
-        if (taskToken.cancelled || bestPickTier() >= 3) kitToken.cancelled = true;
+        if (_tok.cancelled || bestPickTier() >= 3) kitToken.cancelled = true;
       }, 5000);
       res = await runPlanner(bot, {
         chain: kitChain,
@@ -12305,7 +12396,7 @@ async function startResource() {
         onStep: (g) => { _lastGoalAt = Date.now(); emit({ type: 'goal', name: g.name }); },
       }, kitToken);
       clearInterval(poll);
-      if (taskToken.cancelled) return;
+      if (_tok.cancelled) return;
       if (!res.stalled) break;                          // kit complet
       // Stall sur un but BOIS (logs/planks/table) → la zone est déforestée, quel que soit le
       // palier de pioche (vécu V3Res1/4 : tier 2 SANS table → logs not_found en boucle, la
@@ -12314,7 +12405,7 @@ async function startResource() {
       if (!woodStall && bestPickTier() >= 2) break;     // stall non-bois avec pioche → on tente la mine
       emit({ type: 'resource_kit_relocate', attempt: attempt + 1, goal: res.goal });
       try { await relocateToRegion({ forest: true }); } catch (e) { /* best-effort */ }
-      if (taskToken.cancelled) return;
+      if (_tok.cancelled) return;
     }
     if (res.stalled) emit({ type: 'resource_kit_stalled', goal: res.goal }); // dégradé : on tente quand même
     // RAB DE SURVIE post-kit (phase 3) : une mort pendant un craft = table POSÉE perdue → chaque
@@ -12396,7 +12487,7 @@ async function startResource() {
         try { await withTimeout(smeltWithFurnace(raw, ingot, Math.min(count, 32)), 200000, stopMotion); }
         catch (e) { /* best-effort : pas de four/fuel → on réessaiera (backoff côté resource.js) */ }
         total += Math.max(0, before - cnt(raw));
-        if (taskToken.cancelled) break;
+        if (_tok.cancelled) break;
       }
       return { attempted: true, smelted: total };
     }) : null,
@@ -12424,7 +12515,7 @@ async function startResource() {
             r = await withTimeout(bot.pathfinder.goto(goal), 60000, () => { try { stopMotion(); } catch (e) {} });
           } catch (e) { r = { ok: false }; }
         });
-        if (taskToken.cancelled) return;
+        if (_tok.cancelled) return;
         if (r && r.ok === false) {                              // phase 2 : creuser en SERPENTANT (clarif #3)
           const p0 = bot.entity && bot.entity.position;
           if (p0) {
@@ -12436,16 +12527,16 @@ async function startResource() {
             const my = Math.round((p0.y + target.y) / 2);
             emit({ type: 'cave_meander', mx, my, mz });
             try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNear(mx, my, mz, 2)), 60000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
-            if (taskToken.cancelled) return;
+            if (_tok.cancelled) return;
           }
           try { r = await withTimeout(bot.pathfinder.goto(goal), 90000, () => { try { stopMotion(); } catch (e) {} }); }
           catch (e) { throw new Error('cave_unreachable'); }
         }
-        if (taskToken.cancelled) return;
+        if (_tok.cancelled) return;
         // Anti-noyade : ne JAMAIS floodFill en pleine eau (grotte inondée → noyade, 6 morts vécues) →
         // sortir d'abord ; toujours dans l'eau après → on abandonne cette veine (skip+relocate).
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return; }
-        try { await floodFillVein(bot, target, taskToken); } catch (e) { /* best-effort */ }
+        try { await floodFillVein(bot, target, _tok); } catch (e) { /* best-effort */ }
       })(), 180000, () => { try { stopMotion(); } catch (e) {} });
     }) : null,
     // BORNÉ (vécu V3Res2 figé 40 min, events morts mais socket vivant — un hang dans la chaîne
@@ -12465,8 +12556,8 @@ async function startResource() {
       if (isInWater(bot)) await escapeWater(bot, { emit });
       await settleSurvivalKit();
     },
-  }, taskToken);
-  if (taskToken.cancelled) return;
+  }, _tok);
+  if (_tok.cancelled) return;
   // STARVED (mode quota) : kit cassé / région stérile / échecs en série — un idle ÉTERNEL ici
   // bloquait le self-healing (process vivant = pas de respawn backend, vécu Res3 55 min).
   // On SORT : le manager respawne en 15 s → kit complet re-tenté depuis un état frais.
@@ -12583,7 +12674,7 @@ async function runAutonomousBody(sender, objType, myTok) {
     lastDeath = null;
     emit({ type: 'death_recovery_skipped', reason: 'night' });
     lastShelterT = 0;                       // une mort de nuit = urgence, on saute le cooldown 10 min
-    try { await maybeNightShelter(true); } catch (e) { /* best-effort, le kit reprend derrière */ }
+    try { await maybeNightShelter(true); } catch (e) { swallow('survival:night_shelter', e); /* best-effort, le kit reprend derrière */ }
   } else if (lastDeath && Date.now() - lastDeath.t < 4 * 60 * 1000 && invAfterDeath.length === 0) {
     const d = lastDeath; lastDeath = null;
     emit({ type: 'death_recovery', x: Math.round(d.x), y: Math.round(d.y), z: Math.round(d.z) });
@@ -12820,9 +12911,9 @@ async function onSpawn() {
     _beat();
     setInterval(_beat, 60000);
     // BÛCHERON D'ÉQUIPE : élection / maintien de la claim `lumberjack` (cf. lumberjackTick).
-    if (!IS_MAPPER && _teamClaims) setInterval(() => { lumberjackTick().catch(() => {}); }, LJ_TICK_MS);
+    if (!IS_MAPPER && _teamClaims) setInterval(() => { lumberjackTick().catch((e) => { swallow('tick:lumberjackTick', e); }); }, LJ_TICK_MS);
     // PHASE D'ÉQUIPE (24/10) : team_phase / diamond_progress / retour diamant → mapper_armor.
-    setInterval(() => { teamPhaseTick().catch(() => {}); }, TEAM_PHASE_TICK_MS);
+    setInterval(() => { teamPhaseTick().catch((e) => { swallow('tick:teamPhaseTick', e); }); }, TEAM_PHASE_TICK_MS);
 
     // ── ÉCLAIRAGE (capture réelle 26/07) : les humains posent 3-5 torches/min sous terre, le bot
     // n'éclairait que son tunnel de branch-mine. Or block-light 0 est la condition EXACTE
@@ -13267,7 +13358,7 @@ async function onSpawn() {
               () => { try { stopMotion(); } catch (e) {} });
             emit({ type: 'take_cover', mob: shooter && shooter.name, from: 'flee',
                    placed: (r && r.placed) || 0, ok: !!(r && r.ok), ...coverWhy(r) });
-            if (!r || !r.ok) { try { fleeFrom(bot); } catch (e) {} }
+            if (!r || !r.ok) { try { fleeFrom(bot); } catch (e) { swallow('combat:flee', e); } }
           } catch (e) { try { fleeFrom(bot); } catch (e2) {} }
         })();
       },
@@ -13337,7 +13428,7 @@ async function onSpawn() {
             skeletonRushYield('panic_swim');
             emit({ type: 'panic_swim_up' });
             try { bot.setControlState('jump', true); } catch (e) {}   // remonter TOUT DE SUITE
-            try { await withTimeout(escapeWater(bot, { emit }), 8000, () => {}); } catch (e) {}
+            try { await withTimeout(escapeWater(bot, { emit, vital: true }), 8000, () => {}); } catch (e) {}
             try { await withTimeout(eat(bot), 2500, () => {}); } catch (e) {}
             return;
           }
@@ -13353,7 +13444,7 @@ async function onSpawn() {
       onDefensive: (threat) => {
         // Squelette : la réponse dédiée (rush / cover / block) remplace muret + bouclier génériques.
         if (!IS_MAPPER && threat && RANGED.has(threat.name)) {
-          try { if (skeletonRespond(threat, 'defensive')) return; } catch (e) {}
+          try { if (skeletonRespond(threat, 'defensive')) return; } catch (e) { swallow('combat:skeleton', e); }
         }
         (async () => {
           try {
@@ -13432,6 +13523,7 @@ async function onSpawn() {
         })();
       },
       panicCooldownMs: 8000,
+      swimHeld: () => !!_waterLock.holder(),
       onWaterStuck: () => {
         if (waterRescue) return;
         // EN SURFACE, TOMBER DANS L'EAU N'EST PAS UNE URGENCE (Massii, 27/07 : « s'ils tombent
@@ -13543,7 +13635,7 @@ async function onSpawn() {
             waterEscapeFails = 0;   // sortie réussie → on reste au fond, pas de warp
           }
         })()
-          .catch(() => {})
+          .catch((e) => { swallow('water:rescue', e); })
           .finally(() => { waterRescue = null; });
       },
     };
@@ -13667,7 +13759,7 @@ async function onSpawn() {
           } else if (verdict === 'escape_no_warp') {
             emit({ type: 'imminent_escape_no_warp', hp: s.health, inWater: s.inWater });
             try { stopMotion({ force: true, vital: s.inWater ? 'drown_escape' : 'imminent_escape' }); } catch (e) {}
-            if (s.inWater) { try { escapeWater(bot, { emit }).catch(() => {}); } catch (e) {} }
+            if (s.inWater) { try { escapeWater(bot, { emit, vital: true }).catch(() => {}); } catch (e) {} }
             const pN = bot.entity && bot.entity.position;
             if (pN && bookmarkDeathHere()) _deathMark = { x: pN.x, y: pN.y, z: pN.z, at: Date.now() };
             setTimeout(() => { _imminentBusy = false; }, 6000);
@@ -14153,10 +14245,15 @@ function stopMotion(opts = {}) {
     if (!_skelRushBlocked.by) _skelRushBlocked.by = callerFromStack(new Error().stack, ['stopMotion']);
     return;
   }
-  try { bot.pathfinder && bot.pathfinder.setGoal(null); } catch (e) {}
+  // Nage de sortie en cours : un arrêt ordinaire ne lui prend ni jump/forward ni son but (`force` : si).
+  const swim = !opts.force && _waterLock.holder();
+  if (!(swim && _waterEscape && _waterEscape.ownGoal)) { try { bot.pathfinder && bot.pathfinder.setGoal(null); } catch (e) {} }
   try { bot.pvp && bot.pvp.stop(); } catch (e) {}
   if (opts.arm) { try { if (bot.targetDigBlock && bot.stopDigging) bot.stopDigging(); } catch (e) {} }
-  ['forward', 'back', 'left', 'right', 'sneak', 'jump', 'sprint'].forEach((c) => { try { bot.setControlState(c, false); } catch (e) {} });
+  ['forward', 'back', 'left', 'right', 'sneak', 'jump', 'sprint'].forEach((c) => {
+    if (swim && (c === 'jump' || c === 'forward')) return;
+    try { bot.setControlState(c, false); } catch (e) {}
+  });
 }
 
 const authMode = args.auth === 'microsoft' ? 'microsoft' : 'offline';
@@ -14765,7 +14862,7 @@ setInterval(async () => {
       } catch (e) { /* best-effort : le bloc peut disparaître ou être hors ligne de vue */ }
       break;                                             // un seul par passe : on reste ponctuel
     }
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ }
   finally { _oreGrabBusy = false; }
 // 800 ms, pas 4000 (Massii, live 26/07 : « des fois il passe a cote du fer sans le prendre »).
 // Arithmetique du rate : un bot qui sprinte fait ~5,6 blocs/s pour une portee de bras de 4,2.
@@ -14919,7 +15016,7 @@ async function hungerNetTick(tag = 'net', { sealed = false } = {}) {
       if (!(await eatBite(food, tag, { sealed }))) break;
       ate = true;
     }
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:hungerNetTick', e); /* watchdog : ne crash jamais */ }
   finally { _hungerBusy = false; }
   return ate;
 }
@@ -14960,7 +15057,7 @@ function wireEatLock() {
   }
   return true;
 }
-setInterval(() => { hungerNetTick().catch(() => {}); }, 5000);
+setInterval(() => { hungerNetTick().catch((e) => { swallow('tick:hungerNetTick', e); }); }, 5000);
 
 // ── FAIM : PARTIR CHERCHER À MANGER AVANT LE POINT DE NON-RETOUR (run world_mn15, 18/08 — la
 // famine est devenue la cause de mort DOMINANTE : 5 « starved to death » en 10 min sur des bots
@@ -15043,7 +15140,7 @@ async function foodRunTick() {
     // Remonté manger : une fois quelque chose en poche, retour au chantier (/home work, posé par la
     // remontée). Rien trouvé là-haut → on reste en surface : la porte de descente décidera (pas de yo-yo).
     if (_foodSurfaceTripAt >= runStartedAt && foodPoints(buildCtxInv(bot)) > 0) await returnToWork('food');
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:foodRunTick', e); /* watchdog : ne crash jamais */ }
   finally {
     _foodRunBusy = false;
     foodRunRelease(_foodTok);
@@ -15076,7 +15173,7 @@ function foodRunRelease(tok) {
   try { startAutonomous(null).catch((e) => emit({ type: 'error', message: String((e && e.message) || e) })); } catch (e) { return false; }
   return true;
 }
-setInterval(() => { foodRunTick().catch(() => {}); }, 30000);
+setInterval(() => { foodRunTick().catch((e) => { swallow('tick:foodRunTick', e); }); }, 30000);
 setInterval(() => { herdScanTick(); }, HERD_SCAN_MS);
 
 // ── RUN 20/10 : ENDERMAN, PORTE NOURRITURE, DROP_AHEAD ───────────────────────────────────────────
@@ -15246,7 +15343,7 @@ async function endermanTick() {
       if (dest) bot.pathfinder.setGoal(new pfGoals.GoalNearXZ(dest.x, dest.z, 3), false);
       _enderEmit('enderman_flee', { to: 'away', dist, why });
     }
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:endermanTick', e); /* watchdog : ne crash jamais */ }
   finally { _enderBusy = false; }
 }
 bot.once('inject_allowed', () => { try { installEndermanGuard(); } catch (e) {} });
@@ -15259,7 +15356,7 @@ bot.on('forcedMove', () => {
   rescueVoidAfterTeleport().catch((e) => emit({ type: 'error', message: 'void_rescue: ' + String((e && e.message) || e) }));
 });
 bot.on('entityHurt', (e, source) => { try { if (e && bot.entity && e === bot.entity) noteEndermanHurt(source); } catch (err) {} });
-setInterval(() => { endermanTick().catch(() => {}); }, 500);
+setInterval(() => { endermanTick().catch((e) => { swallow('tick:endermanTick', e); }); }, 500);
 
 /**
  * PORTE NOURRITURE avant une descente (foodGate.descentFoodGate). Rend true pour descendre.
@@ -15579,7 +15676,7 @@ setInterval(async () => {
     if (!plan.length) return;
     _pickFixBusy = true;
     await pickFixPass(plan, hasPick);
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ }
   finally { _pickFixBusy = false; }
 }, 20000);
 
@@ -15706,7 +15803,7 @@ setInterval(async () => {
         repeat: _jl ? _jl.count : null });
       process.exit(2);
     }
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ }
 }, 6000);
 
 // Anti-stuck FLOTTANT (#8) — ÉTAIT DU CODE MORT : recoverFloating/isFloatingStuck définis+testés
@@ -15923,7 +16020,7 @@ setInterval(async () => {
         for (const r of armorRepairs(_wornBefore, [..._wornArmor()])) emit({ type: 'armor_repair', slot: r.slot, item: r.item, objective: objType });
       }
     } catch (e) { /* best-effort */ }
-  } catch (e) { /* timer : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* timer : ne crash jamais */ }
   finally { _armorBusy = false; }
 }, 90000);
 
@@ -16006,7 +16103,7 @@ setInterval(async () => {
       emit({ type: 'desync_frozen', x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z), digging: !!bot.targetDigBlock });
       process.exit(3);
     }
-  } catch (e) { /* watchdog : ne crash jamais */ }
+  } catch (e) { swallow('tick:timer', e); /* watchdog : ne crash jamais */ }
 }, 30000);
 
 // ── Anti-tell motricité (paquet 1) : BRUIT DE VISÉE au repos — un humain ne fige jamais sa tête
@@ -16037,7 +16134,7 @@ if (HUMANIZE) {
         const nx = nextLook(cur, humanizeParams, Math.random, { mode: 'idle' });   // capture-clone : visée ∝ jitter humain
         bot.look(nx.yaw, nx.pitch, false);
       }
-    } catch (e) { /* best-effort : ne crash jamais */ }
+    } catch (e) { swallow('tick:timer', e); /* best-effort : ne crash jamais */ }
   }, 180 + Math.floor(Math.random() * 120)); // ~180-300 ms : cadence de micro-ajustement humaine
 }
 

@@ -94,7 +94,7 @@ async function think(client, { state, message, model, limiter, profile = null, c
   }));
   const resp = await client.messages.create({
     model,
-    max_tokens: 300,
+    max_tokens: 400,   // JSON court ; Haiku 5.5 compte ~30 % de tokens de plus pour le même texte (300 avant)
     system: buildSystemPrompt(profile, commandDocs, trustDocs, buildLangDocs(lang)),
     messages: [...prior, { role: 'user', content: `Etat: ${JSON.stringify(state)}\n${fromLine}Message recu: ${message}` }],
   });
