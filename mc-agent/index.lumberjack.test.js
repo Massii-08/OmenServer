@@ -98,6 +98,7 @@ function sandbox(o = {}) {
     woodNoWoodHere: () => !!o.noWoodHere,
   };
   sb._teamClaims = o.noClaims ? null : fakeClaims(sb);
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   for (const c of ['LJ_CLAIM', 'LJ_TICK_MS', 'LJ_CACHE_MS', 'LJ_IDLE_MAX_MS', 'WOOD_DONE_TTL_MS', 'WOOD_FAIL_TTL_MS',
     'WOOD_WAIT_POLL_MS', 'WOOD_WAIT_LJ_CHECK_MS', '_woodDone', '_woodFailed', '_ljEvAt']) run(sb, constSrc(c));
@@ -338,6 +339,7 @@ test('câblage : runSkillWithTelemetry consulte woodWaitStep APRÈS la nuit et n
     noteZoneFailure() {}, _skillInFlight: 0, _curGoal: null,
     _furnaceJob: null, FURNACE_JOB_KEEP_SKILLS: new Set(), finishFurnaceJob: async () => {}, cookBetweenGoals: async () => {},
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, fnSrc('runSkillWithTelemetry'));
   const r = await run(sb, 'runSkillWithTelemetry({ name: "logs", skill: "gatherLog" })');
@@ -375,6 +377,7 @@ test('câblage : noteZoneFailure compte lj_stock/logs timeout comme manque de bo
     windowAdd: Z.windowAdd, _zoneWaterFails: 0, _zoneWaterWin: [], _zoneLogsNotFound: 0, _zoneLogsWin: [],
     _needsWoodTrip: false,
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, fnSrc('noteZoneFailure'));
   run(sb, "noteZoneFailure('lj_stock', 'timeout')");

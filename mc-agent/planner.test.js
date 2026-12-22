@@ -364,3 +364,20 @@ test('un échec ordinaire après des attentes repart de zéro dans failStreak (l
   assert.deepStrictEqual(r, { stalled: true, goal: 'furnace' });
   assert.strictEqual(turns, 7, '4 vrais échecs (tours 1,3,6,7) : les 3 attentes intercalées ne comptent pas');
 });
+
+test('runSkill qui LÈVE : la cause est journalisée (message + pile), le déroulé et la forme du stall ne changent pas', async () => {
+  const { setSwallowEmit } = require('./swallow');
+  const ev = []; let n = 0; setSwallowEmit((e) => ev.push(e));
+  try {
+    const bot = { entity: { position: { x: 0, y: 64, z: 0 } }, inventory: { items: () => [] } };
+    const r = await runPlanner(bot, {
+      chain: [Object.assign({}, require('./goals').MVP_CHAIN[0], { name: 'x' })],
+      runSkill: async () => { n++; throw new TypeError('foo is not a function'); }, sleep: async () => {},
+    }, { cancelled: false });
+    assert.deepStrictEqual(r, { stalled: true, goal: 'x' });
+  } finally { setSwallowEmit(null); }
+  assert.strictEqual(n, 4);
+  assert.strictEqual(ev.length, 1, 'une fois, pas quatre');
+  assert.strictEqual(ev[0].ctx, 'planner:x'); assert.strictEqual(ev[0].err, 'foo is not a function');
+  assert.match(ev[0].stack, /planner\.test\.js/);
+});

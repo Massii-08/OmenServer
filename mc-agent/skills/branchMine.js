@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('../swallow');
 // Branch mining déterministe à Y target (-54 par défaut, juste au-dessus de la nappe de lave
 // du diamant — cf. spec §3). Tunnel principal 1×2 + branches latérales 1×2 espacées de
 // `branchSpacing` blocs. Anti-lave : sondage 6-voisins avant chaque dig ; lave détectée → murage
@@ -858,7 +859,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       if (checkStall()) { stopReasonS = 'stalled'; break; }
       if (cobbleLow()) { stopReasonS = 'cobble_low'; break; }
       if (stopReached()) break;                             // quota du type rempli
-      if (onSurvivalTick && n % survivalEvery === 0) { setPhase('survival', null, opts); try { await onSurvivalTick(n); } catch (e) { /* best-effort */ } }
+      if (onSurvivalTick && n % survivalEvery === 0) { setPhase('survival', null, opts); try { await onSurvivalTick(n); } catch (e) { swallow('branch_mine:survival', e); /* best-effort */ } }
       const footTarget = p(cx + heading.dx, oy, cz + heading.dz);
       const headTarget = p(footTarget.x, footTarget.y + 1, footTarget.z);
       try { await approach(bot, footTarget, 3, opts); } catch (e) { /* dig direct prendra le relais */ }
@@ -950,7 +951,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
 
     // Survie/lumière PENDANT le tunnel (hole E) : tous les survivalEvery paliers, hook opt-in.
     if (onSurvivalTick && i % survivalEvery === 0) {
-      try { await onSurvivalTick(i); } catch (e) { /* best-effort : ne casse pas le minage */ }
+      try { await onSurvivalTick(i); } catch (e) { swallow('branch_mine:survival', e); /* best-effort : ne casse pas le minage */ }
     }
 
     // Tunnel 1×2 : pieds + tête. Targets calculés depuis origin (point fixe).
@@ -1007,7 +1008,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
           // plusieurs minutes laissait le bot sans défense (mobs) et un blocage stallait 900s.
           if (checkStall()) { stopReason = 'stalled'; break outer; }
           if (onSurvivalTick && (j === 1 || j % survivalEvery === 0)) {
-            try { await onSurvivalTick('branch' + j); } catch (e) { /* best-effort */ }
+            try { await onSurvivalTick('branch' + j); } catch (e) { swallow('branch_mine:survival', e); /* best-effort */ }
           }
           const ft = p(footTarget.x + side.dx * j, footTarget.y, footTarget.z + side.dz * j);
           const ht = p(ft.x, ft.y + 1, ft.z);

@@ -58,6 +58,7 @@ function base(o = {}) {
     startAutonomous: async () => { sb.started++; },
     ...(o.extra || {}),
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   return sb;
 }
@@ -246,7 +247,7 @@ test('runSkillWithTelemetry : un échec appelle la demande de bois ; woodWaitSte
 // thrash au lieu de se cacher comme gatherWoodSafely sait le faire.
 test('_recoverPickaxeInner : le gather de bois passe un `danger` — sinon explore() ne coupe jamais face à un hostile', () => {
   assert.match(fnSrc('_recoverPickaxeInner'),
-    /gather\(bot, \{ name: logNames, count: 4, explore: true, danger: \(\) => !!woodThreatNow\(\) \}, taskToken\)/);
+    /gather\(bot, \{ name: logNames, count: 4, explore: true, danger: \(\) => !!woodThreatNow\(\) \}, tok\)/);
 });
 
 test('recoverPickaxe : un 2e appel ATTEND l’expédition en vol et rend SA raison (plus de `unknown` instantané)', async () => {

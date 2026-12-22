@@ -192,3 +192,13 @@ test('woodExpeditionCount : ne réduit jamais un lot déjà gros', () => {
   assert.strictEqual(woodExpeditionCount(16, false), 16);
   assert.strictEqual(woodExpeditionCount(16, true), 16);
 });
+
+test('jeton annulé PENDANT un collect (skill expiré) → pas de 2e collect, pas d\'exploration de repli', async () => {
+  const { bot, calls } = makeBot({ target: pos(3, 70, 0) });
+  const token = { cancelled: false };
+  bot.collectBlock.collect = async (b) => { calls.collect.push(b); token.cancelled = true; throw new Error('goal changed'); };
+  const res = await gather(bot, { name: 'oak_log', count: 3, explore: true }, token);
+  assert.strictEqual(calls.collect.length, 1, 'le collect de retentative repartirait par-dessus le skill suivant');
+  assert.strictEqual(calls.goto.length, 0);
+  assert.strictEqual(res.cancelled, true);
+});

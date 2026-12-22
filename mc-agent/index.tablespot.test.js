@@ -56,6 +56,7 @@ function sandbox(o = {}) {
       pathfinder: { goto: async (g) => { sb.gotos.push(g); if (o.onGoto) o.onGoto(g, sb); } },
     },
   };
+  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [fnSrc('withTimeout'), constSrc('RECLAIM_COLLECT_MS').replace(/= \d+;/, '= 30;'),
     fnSrc('reclaimBlock'), fnSrc('recycleNearbyTable'),

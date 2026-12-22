@@ -132,7 +132,7 @@ test('tick : préempté pendant l attente (mort, ordre) → pas de relance par-d
 });
 
 test('index.js : watchdog armé au niveau module, `goal` horodaté par les 3 runners, base_return attend l atterrissage', () => {
-  assert.match(SRC, /^setInterval\(\(\) => \{ plannerWatchdogTick\(\)\.catch\(\(\) => \{\}\); \}, 30000\);$/m);
+  assert.match(SRC, /^setInterval\(\(\) => \{ plannerWatchdogTick\(\)\.catch\(\(e\) => \{ swallow\('tick:plannerWatchdogTick', e\); \}\); \}, 30000\);$/m);
   assert.match(SRC, /^let _lastGoalAt = 0;/m);
   assert.strictEqual((SRC.match(/onStep: \(g\) => \{ _lastGoalAt = Date\.now\(\); emit\(\{ type: 'goal'/g) || []).length, 3);
   assert.doesNotMatch(SRC, /onStep: \(g\) => emit\(\{ type: 'goal'/);

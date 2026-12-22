@@ -1,4 +1,5 @@
 'use strict';
+const { swallow } = require('../swallow');
 // `take <bloc> [n]` : récolte n× le bloc le + proche avec le meilleur outil, en se défendant.
 const { bestToolFor, bestWeapon } = require('../tools');
 const { NEUTRAL_NO_PROVOKE } = require('../survival');   // bug #3 (Massii) : jamais l'enderman (neutre)
@@ -102,7 +103,7 @@ async function defendIfNeeded(bot) {
   if (foe.name && NO_MELEE.has(foe.name)) return false;   // on le laisse aux réflexes (fuite)
   const w = bestWeapon(bot);
   if (w) { try { await bot.equip(w, 'hand'); } catch (e) {} }
-  try { bot.pvp.attack(foe); } catch (e) {}
+  try { bot.pvp.attack(foe); } catch (e) { swallow('gather:attack', e); }
   return true;
 }
 
@@ -165,12 +166,15 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
     const biomeName = resolveBiome(bot, block).name;    // capturé avant collect (le bloc devient air)
     try { await collectBounded(block); got++; }
     catch (e) {
+      // Skill annulé/expiré : c'est l'arrêt du mouvement qui a rejeté — retenter piloterait le bot par-dessus le suivant.
+      if (token && token.cancelled) return { ok: true, got, cancelled: true };
       // #2 retours live : un dig peut être interrompu (aggro/mouvement/désync) → re-équipe et retente UNE fois
       try {
         const tool2 = bestToolFor(bot, block);
         if (tool2) { try { await bot.equip(tool2, 'hand'); } catch (e2) {} }
         await collectBounded(block); got++;
       } catch (e2) {
+        swallow('gather:collect', e2);
         stopResidual(bot);                       // collectBlock laisse son goal actif → creusage fantôme
         dead.set(keyOf(block.position), Date.now());   // ne plus viser cette cible morte (persiste DEAD_BLOCK_TTL_MS)
         if (doExplore && explorations <= count) { i--; continue; } // l'explore du tour suivant cherche AILLEURS
