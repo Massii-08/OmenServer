@@ -1857,18 +1857,26 @@ def check_new_filings(client=None, notifier=None, tg_cfg=None,
     when = now_dt.isoformat()
     state = _load_watch_state()
     pacer = _Pacer(sleep)
+    from backend.bots.paper import sources_health
+    health = sources_health.Observer(now_dt, directory=DATA_DIR)
+    sec_paused = health.paused(sources_health.EDGAR)
     fresh_events = []  # type: List[Dict[str, Any]]
     refreshed = []     # type: List[str]  gérants dont le 13F vient de bouger
 
-    for manager in MANAGERS:
+    for manager in ([] if sec_paused else MANAGERS):
         mid = manager["id"]
         try:
             subm = fetch_submissions(manager.get("cik"), client=client,
                                      pacer=pacer)
             filings = _watched_filings(subm)
-        except Exception:                          # noqa: BLE001 — un gérant HS
+        except Exception as exc:                   # noqa: BLE001 — un gérant HS
             counters["errors"] += 1                # ne doit pas tuer la ronde
+            health.note(sources_health.EDGAR, False,
+                        sources_health.cause_of(exc))
             continue
+        health.note(sources_health.EDGAR,
+                    isinstance(subm, dict) and isinstance(subm.get("filings"), dict),
+                    "réponse sans dépôts")
 
         counters["managers"] += 1
         seen = set(state["seen"].get(mid) or [])
@@ -1922,7 +1930,7 @@ def check_new_filings(client=None, notifier=None, tg_cfg=None,
         state["events"] = (fresh_events + state["events"])[:MAX_EVENTS]
 
     # --- les deux volets du 26/08 soir, avant l'écriture de l'état ---------- #
-    own_events, own_pending = _run_own_volet(
+    own_events, own_pending = ([], None) if sec_paused else _run_own_volet(
         state, now_dt, when, quiet, notifier, cfg, client, pacer, counters)
     agenda_events, agenda_pending = _run_agenda_volet(
         state, now_dt, when, quiet, notifier, cfg, counters, agenda=agenda)
@@ -1945,9 +1953,10 @@ def check_new_filings(client=None, notifier=None, tg_cfg=None,
 
     # Le cache des portefeuilles est rafraîchi APRÈS l'écriture de l'état : un
     # échec SEC ici ne doit pas faire perdre les dépôts qu'on vient de détecter.
-    if warm:
+    if warm and not sec_paused:
         _warm_cache(refreshed, _load_cache(), stamp, client, sleep, counters)
 
+    health.flush(notifier, cfg)
     counters["convergence_fired"] = _fire_convergence(
         tg_cfg=tg_cfg, notifier=notifier, converge=converge, counters=counters)
     return counters

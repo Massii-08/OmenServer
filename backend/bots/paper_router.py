@@ -47,7 +47,7 @@ from backend.auth.permissions import require_role
 from backend.bots.paper import (alerts, board, coach, coach_trader, discovery,
                                 entities, fees, fills, graph, idea_journal, llm,
                                 models, mood, price_alerts, quotes, replay,
-                                risk, store, ta, tradestats)
+                                risk, sources_health, store, ta, tradestats)
 
 logger = logging.getLogger("omenserver")
 
@@ -3783,7 +3783,7 @@ def _coach_pass_context(portfolio: models.Portfolio,
         context["verdicts"] = list(_calendar().recent_verdicts() or [])
     except Exception:                       # noqa: BLE001 — best-effort
         context["verdicts"] = []
-    return context
+    return _with_sources_down(context)
 
 
 def _coach_discovery_news(symbol: str) -> List[Dict[str, Any]]:
@@ -5354,6 +5354,7 @@ def _coach_ask_work(username: str, data: AskPayload) -> Dict[str, Any]:
     context = _coach_context(portfolio, synced["profile"], synced["biases"],
                              synced["stats"])
     context["watchlist"] = _watchlist_context(username)
+    _with_sources_down(context)
     question = data.question or ""
     try:
         answer = llm.ask_coach(context, question, lang=normalize_lang(data.lang))
@@ -5801,6 +5802,22 @@ def paper_news(current_user: User = Depends(require_role("admin", "money", "trad
     except Exception as e:                      # noqa: BLE001 - veille best-effort
         logger.warning("paper: veille news indisponible: %s", e)
         return {"events": [], "error": str(e)[:200]}
+
+
+@router.get("/sources")
+def paper_sources(current_user: User = Depends(require_role("admin", "money", "trader"))):
+    """Les sources de la veille EN PANNE (24 h sans aucune donnée malgré des
+    essais). Liste vide = toutes répondent."""
+    return {"down": sources_health.down()}
+
+
+def _with_sources_down(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Dit au coach quelles sources sont muettes par PANNE. La clé n'existe que
+    s'il y en a."""
+    note = sources_health.sources_line(sources_health.down_notes())
+    if note:
+        context["sources_en_panne"] = note
+    return context
 
 
 def _convergence():
@@ -6841,7 +6858,7 @@ def _strategy_context(username: str,
         + [row.get("symbol") for row in context["watchlist"]])
     if llm.normalize_risk_level(risk_level) == "crypto" and risk_level:
         context["crypto_market"] = _crypto_factpack()
-    return context
+    return _with_sources_down(context)
 
 
 def _register_radar_ideas(ideas: List[Dict[str, Any]], now_iso: str) -> List[Dict[str, Any]]:
@@ -7340,7 +7357,7 @@ def _positions_review_work(username: str, data: ReviewPayload) -> Dict[str, Any]
             detail="Aucune position ouverte : il n'y a rien à passer en revue.")
 
     lang = normalize_lang(data.lang)
-    context = _position_factpack(username, portfolio)
+    context = _with_sources_down(_position_factpack(username, portfolio))
     synced = _sync_coach(username, portfolio.to_dict(), force=True)
     context["stats"] = synced["stats"]
     context["radar_open_hypotheses"] = [

@@ -58,6 +58,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend.bots.paper import sources_health
+
 logger = logging.getLogger("omenserver")
 
 # --------------------------------------------------------------------------- #
@@ -547,6 +549,8 @@ def _crowd_items(reddit_trends: Any, watched: set) -> List[Dict[str, Any]]:
         symbol = _upper(symbol)
         if not symbol or symbol not in watched or not isinstance(row, dict):
             continue
+        if row.get("prev", 0) is None:
+            continue        # veille non mesurée (panne) : aucune accélération à lire
         count, prev = _int(row.get("count")), _int(row.get("prev"))
         if count < CROWD_MIN_MENTIONS or count < CROWD_ACCELERATION * prev:
             continue
@@ -1281,7 +1285,7 @@ def _market_mood_line(market_mood: Any) -> str:
 
 def build_digest_prompt(factors: Any, items: Any, stats: Any, positions: Any,
                         now_iso: str, market_mood: Any = None,
-                        coach_book: Any = None) -> str:
+                        coach_book: Any = None, sources_down: Any = None) -> str:
     """Le prompt du digest de convergence (PUR).
 
     Il demande explicitement des MOUVEMENTS À JOUER — c'est la demande de
@@ -1373,6 +1377,11 @@ def build_digest_prompt(factors: Any, items: Any, stats: Any, positions: Any,
     else:
         lines.append("- (aucun item)")
     lines.append("")
+
+    silent = sources_health.sources_line(sources_down)
+    if silent:
+        lines.append(silent)
+        lines.append("")
 
     lines.append("POSITIONS ACTUELLEMENT DÉTENUES DANS LE SIMULATEUR :")
     held = _dicts(positions)[:MAX_POSITIONS_IN_PROMPT]
@@ -2218,7 +2227,8 @@ def maybe_fire(now: Any = None,
             text = (llm or _default_llm)(
                 build_digest_prompt(flags, items, stats, positions, now_iso,
                                     market_mood=market_mood,
-                                    coach_book=coach_book))
+                                    coach_book=coach_book,
+                                    sources_down=sources_health.down_notes()))
             text = _text(text)
             if not text:
                 raise RuntimeError("digest vide")

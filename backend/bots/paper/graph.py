@@ -575,16 +575,18 @@ def _int(value: Any) -> int:
         return 0
 
 
-def _trend_rows(reddit_trends: Any) -> List[Tuple[str, int, int]]:
+def _trend_rows(reddit_trends: Any) -> List[Tuple[str, int, Optional[int]]]:
     """``[(SYMBOLE, count, prev)]`` triés et plafonnés (PUR).
 
     Du plus mentionné au moins mentionné, le symbole tranchant les ex æquo :
     deux appels rendent exactement le même bosquet. Un symbole sans mention
-    n'entre pas — « SYM ×0 » n'est pas une tendance.
+    n'entre pas — « SYM ×0 » n'est pas une tendance. ``prev`` à ``None``
+    (veille non mesurée) reste ``None`` : l'écran n'affiche alors ni flèche ni
+    « avant : 0 ».
     """
     if not isinstance(reddit_trends, dict):
         return []
-    rows: List[Tuple[int, str, int]] = []
+    rows: List[Tuple[int, str, Optional[int]]] = []
     for symbol, row in reddit_trends.items():
         symbol = _upper(symbol)
         if not symbol or not isinstance(row, dict):
@@ -592,11 +594,12 @@ def _trend_rows(reddit_trends: Any) -> List[Tuple[str, int, int]]:
         count = _int(row.get("count"))
         if count <= 0:
             continue
-        rows.append((-count, symbol, _int(row.get("prev"))))
+        prev = row.get("prev", 0)
+        rows.append((-count, symbol, None if prev is None else _int(prev)))
     return [(symbol, -neg, prev) for neg, symbol, prev in sorted(rows)][:MAX_TRENDS]
 
 
-def _trend_node(symbol: str, count: int, prev: int) -> Dict[str, Any]:
+def _trend_node(symbol: str, count: int, prev: Optional[int]) -> Dict[str, Any]:
     """Un nœud du bosquet de la foule.
 
     Pas d'horodatage : une tendance est un COMPTEUR courant, pas un événement
