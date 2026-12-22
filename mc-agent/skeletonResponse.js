@@ -17,6 +17,11 @@ const RUSH_DIST_SHIELD = 14;   // bouclier levé : la course n'expose plus (pres
 const CONTACT_DIST = 3.5;     // blocs : déjà au corps-à-corps — reculer = offrir des tirs gratuits
 const RUSH_MIN_HP_CONTACT = 6;
 const RUSH_MIN_HP_CLOSE = 10;
+// COURSE À DÉCOUVERT, ARMURE INCOMPLÈTE (23/12, perte1/perte2/refp1) : 5 charges parties de > 5 blocs à 12-15 PV
+// = 1 squelette tué et ~10 PV perdus à chaque fois, bouclier compris. Un couvert à portée vaut mieux.
+const FAR_RUSH_DIST = 5;
+const FAR_RUSH_MIN_HP = 16;
+const FAR_RUSH_ARMOR = 12;     // points : trois grosses pièces de fer ou plus, l'ancienne règle suffit
 const RUSH_DESPERATE_HP = 4;  // sans couvert possible : courir dessus vaut mieux que courir devant lui
 const RUSH_FLOOR_HP = 4;
 const MIN_WEAPON_DMG = 4;     // épée/hache de bois et mieux (attackDamage AltoClef) ; poing = 1
@@ -66,6 +71,10 @@ function decideSkeletonResponse(s = {}) {
   if (s.los === false && !s.hurt) return { action: 'cover', reason: 'no_los' };
   const solo = !_num(s.shooters) || s.shooters <= 1;
   const close = dist <= RUSH_DIST;
+  if (dist > FAR_RUSH_DIST && hp < FAR_RUSH_MIN_HP && !(_num(s.armorPoints) && s.armorPoints >= FAR_RUSH_ARMOR)) {
+    if (s.coverCell) return { action: 'cover', reason: 'far_low' };
+    if (s.hasBlock) return { action: 'block', reason: 'far_low' };
+  }
   if (solo && armed && close && hp >= rushMinHp({ dist, hasShield: s.hasShield, armorPoints: s.armorPoints })) {
     return { action: 'rush', reason: dist <= CONTACT_DIST ? 'contact' : 'close' };
   }

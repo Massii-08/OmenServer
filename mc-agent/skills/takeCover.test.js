@@ -124,6 +124,17 @@ describe('takeCover', () => {
     assert.deepEqual(r.cells, ['no_support', 'no_support']);
   });
 
+  it('bord de trou : semelle contre le sol du bot, puis le muret dessus', async () => {
+    const bot = makeBot({ position: [0.5, 64, 0.5], blocks: { '0,63,0': GROUND['0,63,0'] }, inventory: ['cobblestone'] });
+    const at = [];
+    const orig = bot.placeBlock.bind(bot);
+    bot.placeBlock = async (ref, face) => { const q = ref.position.plus(face); at.push([q.x, q.y, q.z].join(',')); return orig(ref, face); };
+    const r = await takeCover(bot, { position: new Vec3(14, 64, 0) });
+    assert.deepEqual(at, ['1,63,0', '1,64,0', '1,65,0']);
+    assert.equal(r.ok, true);
+    assert.equal(r.placed, 2);
+  });
+
   it('pose refusée par le serveur → reason place_rejected (et le message est gardé)', async () => {
     const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
     bot.placeBlock = async () => { throw new Error('No block has been placed : the block is still air'); };
