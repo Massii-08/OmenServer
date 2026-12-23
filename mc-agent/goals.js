@@ -60,6 +60,7 @@ function anyPlanks(inv) {
 // qu'il faut — il demande si UNE essence peut atteindre le compte, bûches convertibles comprises.
 // Même décision que la skill (skills/craft.js) : les deux appellent planksPlan.
 const { planksPlan } = require('./planks');
+const { logBase } = require('./craftPlan');
 const plankable = (inv, n) => planksPlan(inv || {}, n).action !== 'impossible';
 
 // Chaîne ordonnée. `met(ctx)` = ce but est-il déjà accompli ? `skill`+`args` = comment l'accomplir.
@@ -83,6 +84,22 @@ const woodSafe = (c) => tableHeld(c) && invCount(c.inv, 'stick') >= 2;
 // homedeath : pioche casse à Y16 → planner re-dérive wooden_pickaxe → bois → forêt → re-descente).
 // Une pioche pierre ne requiert JAMAIS de bois → si les matériaux sont en poche, on va droit au craft.
 const canStonePick = (c) => invCount(c.inv, 'cobblestone') >= 3 && invCount(c.inv, 'stick') >= 2 && tableHeld(c);
+/**
+ * PUR — ce but se fabrique-t-il avec le bois DÉJÀ en poche ? (23/12 : la moitié des remontées pour du bois partaient pour
+ * des planches avec les bûches en poche.) Mêmes règles que les compétences (planks.js) ; un but qui coupe un arbre : jamais.
+ */
+function craftableFromPocket(goal, c) {
+  const inv = (c && c.inv) || {};
+  if (!goal) return false;
+  if (goal.skill === 'craftPlanks') return Object.keys(inv).some((n) => inv[n] > 0 && logBase(n));
+  if (goal.skill !== 'craft') return false;
+  switch (goal.args && goal.args.name) {
+    case 'crafting_table': return plankable(inv, 4);
+    case 'stick': return plankable(inv, 2);
+    case 'wooden_pickaxe': return plankable(inv, 3 + (invCount(inv, 'stick') >= 2 ? 0 : 2) + (tableHeld(c) ? 0 : 4));
+    default: return false;
+  }
+}
 const MVP_CHAIN = [
   // ⚠️ logs/planks NE dépendent PAS de hasTable seul : une table qui traîne (run précédent) ne veut
   // pas dire qu'on a du bois. Seuil planches bas (≥2) + monotone via S final / (W ∧ woodSafe).
@@ -1092,5 +1109,5 @@ function firstUnmet(chain, ctx, skip) {
 }
 
 module.exports = {
-  BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
+  BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, craftableFromPocket, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
   IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };

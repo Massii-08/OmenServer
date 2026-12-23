@@ -272,7 +272,7 @@ test('coffre de base : les planches de la fonte à venir ne sont pas déposées'
 
 test('câblage : trajet entre deux buts, départs, et jamais de sortie nue la nuit pour un four', () => {
   assert.match(fnSrc('runSkillWithTelemetry'), /furnaceTripStep\(g\)/);
-  assert.match(fnSrc('ensureFood'), /furnaceBeforeLeaving\('food'/);
+  assert.match(fnSrc('foodWarpHome'), /furnaceBeforeLeaving\('food'/);
   assert.match(fnSrc('safeWarpHome'), /iron_aid\|rdv\|wood_trip[\s\S]*furnaceBeforeLeaving/);
   assert.match(fnSrc('_duskDeepStep'), /furnaceBeforeLeaving\('night'/);
   assert.match(fnSrc('finishFurnaceJob'), /nightLockdownNow\(\) && nightUndergroundNow\(\)/);

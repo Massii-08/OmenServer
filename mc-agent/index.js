@@ -79,7 +79,7 @@ const { equipItem, eat } = require('./skills/equip');
 const { loiter } = require('./skills/loiter');
 const fs = require('fs');
 const { runPlanner } = require('./planner');
-const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf } = require('./goals');
+const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
 const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
@@ -6373,6 +6373,8 @@ function woodTripWanted(goal) {
   if (!WOOD_GOALS.has(goal.name) && goal.skill && WOOD_TRIP_NEVER_SKILLS.has(goal.skill)) return false;
   const p = bot.entity && bot.entity.position;
   if (!p || !(p.y < 62)) return false;
+  // Planches, bâtons, table ou pioche en bois faisables avec la poche : on fabrique ici, le chantier n'est pas quitté.
+  if (craftableFromPocket(goal, { inv: buildCtxInv(bot), tableStanding: !!standingTableBlock() })) return false;
   if ((Date.now() - _lastWoodTripAt) <= 120000) return false;
   if (nightLockdownNow()) { nightGateNote('wood_trip', { goal: goal.name }); return false; }
   return true;
