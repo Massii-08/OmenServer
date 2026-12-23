@@ -62,7 +62,7 @@ const creeperEscape = require('./creeperEscape');
 const creeperFight = require('./creeperFight');   // creeper : partir en sprint, ou le frapper puis reculer
 const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être entamé
 const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold, resume: resumeGoalHold, isHeld: goalHeld } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
-const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH, cooldownReady } = require('./aura');
+const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH } = require('./aura');
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { createApproach } = require('./approach');   // le marcheur qui vient, pris en main avant son premier coup
 const { gather, woodExpeditionCount, woodExploreShape, deadBlockIsLive } = require('./skills/gather');
@@ -183,7 +183,7 @@ const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foo
 const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
 const { fleeTarget } = require('./skills/fleeFrom');
-const { shieldStance, shieldAction, createShooterWatch, arrowMisses, aimBearing, STRIKE_REACH } = require('./shieldGuard');
+const { shieldStance, shieldAction, createShooterWatch, aimBearing, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
 const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
 const { createFightBreaker, isZombieDuel, isLoneZombieContact, isArmoredLoneZombie, ARMORED_LONE_CREEPER_DIST } = require('./fightBreaker');
@@ -507,7 +507,6 @@ let _shieldRaises = 0;
 let _shieldRaisedAt = 0;
 let _shieldThreats = [];          // tireurs à portée au dernier relevé : lus par le garde, le duel, l'aura et les repas
 let _shieldReadAt = 0;
-let _shieldSpeed = null;          // vitesse du bot (blocs/s), mesurée par shieldSteer
 const _shieldWatch = createShooterWatch({ sees: (e) => skeletonSees(e) });
 setInterval(() => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } }, 150);   // filet : shieldSteer l'appelle à chaque tick
 let _skelPlannerPending = false;                // un startAutonomous est arrivé pendant la charge
@@ -14677,7 +14676,17 @@ function wireShieldGuard() {
   if (typeof bot.activateItem !== 'function' || typeof bot.deactivateItem !== 'function') return false;
   _shieldWrappedBot = bot;
   const act = bot.activateItem, deact = bot.deactivateItem;
+  // Sondé sur Paper (23/12) : un clic droit sur un bloc (poser, ouvrir) arrête l'objet en usage côté serveur, bouclier
+  // compris, sans rien dire ; et bouclier levé, l'autre main ne sert à rien (la bouchée est ignorée).
+  const cl = bot._client, send = cl && cl.write;
+  if (typeof send === 'function') {
+    cl.write = function shieldTrackedWrite(name) {
+      if (name === 'block_place') _shieldRaised = bot.usingHeldItem = false;
+      return send.apply(this, arguments);
+    };
+  }
   bot.activateItem = function shieldTrackedActivate(offHand) {
+    if (!offHand && _shieldRaised) deact.call(bot);
     _shieldRaised = !!offHand && !!(bot.inventory && bot.inventory.slots && bot.inventory.slots[45]
       && bot.inventory.slots[45].name === 'shield');
     return act.apply(this, arguments);
@@ -14716,13 +14725,6 @@ function underFire() {
   return Date.now() - _shieldReadAt < 400 && _shieldThreats.some((t) => t.los);
 }
 
-/** Le prochain coup, prêt avant sa flèche, l'achève (20 PV) : on frappe au lieu de parer. */
-function lastBlow(t, now) {
-  const dmg = attackDamage(bot);
-  return dmg > 0 && t.dist <= STRIKE_REACH && (_strikes.hits(t.id, now) + 1) * dmg >= 20
-    && cooldownReady(_auraLastHitAt, now + 200, bot.heldItem ? bot.heldItem.name : null);
-}
-
 /** Où tourner le bouclier à ce tick ; null : le regard est aux autres. */
 function shieldAim() {
   return _shieldGuardWant && _shieldRaised ? aimBearing(_shieldThreats, bot.entity.position) : null;
@@ -14758,7 +14760,6 @@ function shieldGuardTick() {
   _shieldThreats = _shieldWatch.scan(mobs.filter((e) => RANGED.has(e.name)), me, now);
   _shieldReadAt = now;
   if (!_shieldThreats.length && !_shieldRaised) { _shieldGuardWant = false; return; }
-  for (const t of _shieldThreats) if (t.due && (arrowMisses({ me, foe: t.e.position, v: _shieldSpeed }) || lastBlow(t, now))) t.due = false;
   const nearest = _shieldThreats.find((t) => t.los) || null;
   // usingHeldItem retombe à faux sur n'importe quel entity_status : lever puis baisser le bouclier annulait la bouchée.
   const eating = (!!bot.usingHeldItem && !_shieldRaised) || eatLockActive();
@@ -14777,7 +14778,7 @@ function shieldGuardTick() {
   _shieldGuardWant = stance === 'up';
   const act = shieldAction({ stance, raised: _shieldRaised });
   if (act === 'raise') {
-    if (bot.usingHeldItem) bot.deactivateItem();   // une bouchée en cours : le serveur ignorerait le bouclier
+    if (eating || bot.usingHeldItem) bot.deactivateItem();   // une bouchée en cours : le serveur ignorerait le bouclier
     bot._eatLockUntil = 0;
     bot.activateItem(true);
     _shieldRaisedAt = now;
@@ -19457,7 +19458,7 @@ installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse l
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
 bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised,
-  before: (v) => { _shieldSpeed = v; try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } } }));
+  before: () => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } } }));
 bot.loadPlugin(pvp);
 // FIN DE COMBAT (pvpStop.js) : pvp.stop() sans drapeau pathfinder ni attente de 5 s. `_creeperHold` n'est lu
 // qu'à l'appel (déclaré plus bas).
