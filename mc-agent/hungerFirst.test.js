@@ -77,14 +77,11 @@ test('portée : 25 blocs de dénivelé = falaise à 10 blocs, pente à 45', () =
   assert.strictEqual(R.isReachablePrey(cow(90, 120), self), false);
 });
 
-test('lowHpStep : récupération sans régénération possible → on n’attend plus 60 s devant un squelette à 8 blocs', () => {
+test('lowHpStep : récupération sans régénération possible → on n’attend pas devant un squelette à 9 blocs', () => {
   const s = { health: 4.6, food: 12, hasFood: false, threatDist: 9, underground: true };
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 2000 }), 'wait');
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000 }), 'food_run');
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, foodRunTriedRecently: true }), 'proceed');
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, threatDist: 2, sealed: true }), 'wait', 'collé : on reste muré');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 0 }), 'food_run');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 0, foodRunTriedRecently: true }), 'proceed');
   assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, food: 19 }), 'wait', 'il régénère');
-  assert.strictEqual(lowHpStep(s), 'wait', 'garde de craft : inchangée');
 });
 
 test('index.js : câblage (niveau module, planner, présence, tpa, chasse)', () => {

@@ -22,7 +22,7 @@ const { attackNearest } = require('./skills/attackNearest');
 const { fleeFrom, isFleeHostile } = require('./skills/fleeFrom');
 const { installOxygenGuard } = require('./oxygen');
 const { installReflexes, RANGED, DEFENSIVE_HEALTH, isFleeOnlyMob, FOODS, EMERGENCY_FOODS, tryEat, pickFood, eatWanted } = require('./reflexes');
-const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS } = require('./lowhp');
+const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS } = require('./lowhp');
 const { healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, shareConsume, cookFirstWhenHurt, EAT_LOCK_MS, MAX_HEAL_BITES, combatEatBlocked, COMBAT_EAT_REACH } = require('./eatSafe');
 const { decideReaction } = require('./triggers');
 const { loadCommands, isAllowed, buildCommandDocs } = require('./commands');
@@ -4862,9 +4862,13 @@ function lowHpSignals() {
         if (!e || e.isValid === false || !e.position) continue;
         if (!isFleeHostile(e) || NEUTRAL_NO_PROVOKE.has(e.name)) continue;
         const d = Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z);
-        if (threatDist == null || d < threatDist) threatDist = d;
+        if (threatDist != null && d >= threatDist) continue;
+        // Derrière la roche il ne menace personne (carteC9/NethBot2 : un squelette à 9,9 blocs, caché, a coûté 5 min).
+        if (d > LOWHP_HIDDEN_DIST && d <= LOWHP_THREAT_RADIUS && typeof canSeeEntityNow === 'function' && !canSeeEntityNow(e)) continue;
+        threatDist = d;
       }
-      if (bot.pvp && bot.pvp.target && threatDist == null) threatDist = 0;
+      const foe = bot.pvp && bot.pvp.target;
+      if (foe && threatDist == null) threatDist = foe.position ? Math.hypot(foe.position.x - p.x, foe.position.y - p.y, foe.position.z - p.z) : 0;
     }
   } catch (e) { /* lecture ratée → aucune menace connue */ }
   return {
@@ -4898,7 +4902,8 @@ function craftLowHpBlocked() {
  * collé → sortie nourriture si la faim coupe la régénération → sinon rester immobile jusqu'à PV > seuil.
  * Rend { outcome } : healed | no_regen (rien à gagner à attendre) | timeout | cancelled | dead | busy.
  */
-const LOWHP_PROCEED_PAUSE_MS = 15000;
+const LOWHP_PROCEED_PAUSE_MS = 2000;   // le même but revient aussitôt après un `no_regen` : deux secondes, pas une boucle en ms
+let _noRegenGoal = null;               // …et lequel c'était
 // PAS DE RÉGÉNÉRATION POSSIBLE (25/10, NethBot1 : faim 3, 4 PV, aucune nourriture, sortie nourriture vide) :
 // la garde PV des grottes (< 12) refusait le minage, la récupération rendait `no_regen`, et le bot restait
 // immobile une heure (la faim ne tombait jamais à 0 pour le tuer). Après un `no_regen`, pendant 5 min, on
@@ -4930,9 +4935,8 @@ async function recoverLowHp(goalName, opts = {}) {
       const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp, waitedMs: Date.now() - t0 }));
       if (step === 'ok') { outcome = 'healed'; break; }
       if (step === 'proceed') {
-        // Garde de skill (pas critique) sans rien à manger ni sortie possible : la relance immédiate du but
-        // retomberait sur le même refus en quelques ms (×12 en 10 min, NethBot1 24/10) — on laisse respirer.
-        if (targetHp !== undefined) await sleep(LOWHP_PROCEED_PAUSE_MS);
+        // Rien ne reviendra : la main est rendue tout de suite (23/12 ; 15 s de pause × 44 avaient tué le donneur d'escp1).
+        if (_noRegenGoal === goalName && t0 - _noRegenAt < LOWHP_PROCEED_PAUSE_MS) await sleep(LOWHP_PROCEED_PAUSE_MS);
         outcome = 'no_regen'; break;
       }
       if (step === 'eat') {
@@ -4949,14 +4953,14 @@ async function recoverLowHp(goalName, opts = {}) {
         emit({ type: 'low_hp_seal', placed: typeof n === 'number' ? n : 0, hp: bot.health });
       } else if (step === 'food_run') {
         _lowHpFoodRunAt = Date.now();
-        try { await foodRunTick(); } catch (e) { swallow('survival:food_run', e); /* best-effort : ses propres portes décident */ }
+        try { await foodRunTick({ inGoal: true }); } catch (e) { swallow('survival:food_run', e); /* best-effort : ses propres portes décident */ }
       } else {
         await sleep(1000);                                // 'wait' : immobile, l'aura défend
       }
     }
   } finally {
     _lowHpRecoverBusy = false;
-    if (outcome === 'no_regen') { try { _noRegenAt = Date.now(); } catch (e) { /* bac à sable de test */ } }
+    if (outcome === 'no_regen') { _noRegenAt = Date.now(); _noRegenGoal = goalName; }
     emit({ type: 'low_hp_recover_done', goal: goalName, outcome, hp: bot.health, food: bot.food, eats, sealed, took_ms: Date.now() - t0 });
   }
   return { outcome };
@@ -8821,16 +8825,18 @@ async function shelterWhileSealed(info) {
     // PV critiques : un craft refusé n'est retenté qu'une fois par minute (lowhp.shelterCraftThrottled).
     let blocked = false;
     try { blocked = craftLowHpBlocked(); } catch (e) { blocked = false; }
-    if (shelterCraftThrottled({ blocked, lastSkipAt: st.lowHpSkipAt, now: Date.now() })) return null;
-    const r = await withTimeout(craftSmart({ name: next.name, count: next.count, _inPlace: true }), SHELTER_CRAFT_MS,
-      () => { try { stopMotion(); } catch (e) {} });
-    const ok = !!(r && r.ok);
-    if (r && r.reason === 'low_hp_skip') st.lowHpSkipAt = Date.now();
-    // PV critiques : refus passager, pas un verdict sur la recette (on retentera dans une minute).
-    if (!ok && !(r && r.reason === 'low_hp_skip')) st.failed.add(next.name);
-    emit({ type: 'night_craft', goal: next.name, count: next.count, ok, reason: ok ? null : ((r && r.reason) || 'unknown'), mode: info.mode });
-    await _shelterReseal(info);
-    return null;
+    if (!shelterCraftThrottled({ blocked, lastSkipAt: st.lowHpSkipAt, now: Date.now() })) {
+      const r = await withTimeout(craftSmart({ name: next.name, count: next.count, _inPlace: true }), SHELTER_CRAFT_MS,
+        () => { try { stopMotion(); } catch (e) {} });
+      const ok = !!(r && r.ok);
+      const lowHp = !!r && r.reason === 'low_hp_skip';
+      // PV critiques : refus passager, pas un verdict sur la recette (on retentera dans une minute).
+      if (lowHp) st.lowHpSkipAt = Date.now(); else if (!ok) st.failed.add(next.name);
+      emit({ type: 'night_craft', goal: next.name, count: next.count, ok, reason: ok ? null : ((r && r.reason) || 'unknown'), mode: info.mode });
+      await _shelterReseal(info);
+      if (!lowHp || taskToken.cancelled) return null;
+    }
+    // Refusé pour ses PV : rester ou partir se décide quand même (carteC9/NethBot1 : 5 min murées à 3,3 PV, faim 12, pour une torche).
   }
   if (forge === 'cooking') return null;                       // le four cuit : on l'attend, on ne le laisse pas
   if (canOpen && meatCookPlanNow({ walk: false, sealed: true }).go && Date.now() >= (st.meatAt || 0)) {
@@ -18225,7 +18231,8 @@ let _foodRunCooldownMs = FOOD_RUN_COOLDOWN_MS;
 // gère avec ce qu'on a en poche (filet « manger » ci-dessus) ou la chair de zombie ramassée après un
 // combat (wireCombatLoot). Le rationnement n'est PAS consommé : à l'aube la quête part au 1er tick.
 let _foodRunSterile = 0;   // sorties sans aucun gain d'affilée (niveau MODULE, piège #56)
-async function foodRunTick() {
+/** `inGoal` : appelée DEPUIS un but du planner (recoverLowHp) — il tient déjà la main, l'attendre serait s'attendre soi-même (30 s perdues, 4 fois sur 4). */
+async function foodRunTick({ inGoal = false } = {}) {
   if (_foodRunBusy) return;
   if ((_imminentBusy && _imminentRescue) || panicInFlight || _armorBusy || _baseBusy) return;   // la survie passe devant
   if (typeof lowHpNightHold === 'function' && lowHpNightHold()) return;   // PV critiques, nuit : le planner se terre (foodFirstStep)
@@ -18269,7 +18276,7 @@ async function foodRunTick() {
     // (GoalChanged, 14 échecs en < 2 s). Même remède que la migration (piège #72a) : on prend la tâche, on
     // attend (borné) que le skill en vol rende la main, la chasse tourne sous NOTRE jeton (huntCookGoal le
     // capture), puis le planner est rallumé dans le `finally`.
-    _foodTok = await foodRunTakeover();
+    _foodTok = inGoal ? null : await foodRunTakeover();
     if (_foodTok && _foodTok.cancelled) return;          // un autre maître a pris la main pendant l'attente
     // 70 s (19/10 : « la VITESSE ») et non plus 240 s : ensureFood tient dans un budget de 60 s dont
     // chaque phase est rognée, ces 10 s de marge ne sont qu'un garde-fou d'exécution. + FOOD_TRIP_MS :

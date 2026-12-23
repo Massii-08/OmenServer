@@ -37,6 +37,7 @@ function sandbox({ entities = [], raw } = {}) {
     setTimeout, clearTimeout, Promise,
     isFleeHostile, NEUTRAL_NO_PROVOKE, homewarp, FOODS, EMERGENCY_FOODS,
     craftBlockedAtLowHp: lowhp.craftBlockedAtLowHp, LOWHP_FOOD_RUN_TTL_MS: lowhp.LOWHP_FOOD_RUN_TTL_MS,
+    LOWHP_HIDDEN_DIST: lowhp.LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS: lowhp.LOWHP_THREAT_RADIUS,
     bot: {
       entity: { position: { x: 0, y: 70, z: 0 } },
       entities: Object.fromEntries(entities.map((e, i) => [i, e])),
@@ -113,8 +114,8 @@ test('craftSmart : échec → craft_fail_ctx avec la matière PAR ESSENCE et les
 // un combat à 4,33 PV, exécuté dès que le combat redevient momentanément faux → mort ~500 ms après
 // (crafter coupe l'aura, cf. test ci-dessous). Aucun craft ne doit partir à PV critiques (≤6, seuil
 // homewarp.IMMINENT_HP), ni au départ, ni après un différé où les PV auraient chuté entre-temps.
-test('craftSmart : PV critiques → craft SKIPPÉ (ni au départ, ni après un différé)', async () => {
-  const sb = sandbox({});
+test('craftSmart : PV critiques et un ennemi en vue → craft SKIPPÉ (ni au départ, ni après un différé)', async () => {
+  const sb = sandbox({ entities: [zombie(10)] });
   sb.bot.health = 4.5;
   const r = await run(sb, "craftSmart({ name: 'torch' })");
   assert.strictEqual(r.ok, false);
@@ -160,13 +161,27 @@ test('craftSmart : PV critiques, rien à manger, sortie nourriture déjà tenté
   assert.ok(!sb.events.some((e) => e.type === 'craft_skipped_low_hp'));
 });
 
-test('craftSmart : PV critiques + hostile à 12 blocs → toujours refusé (intention de 0990f4c)', async () => {
+test('craftSmart : PV critiques qui peuvent remonter + hostile à 12 blocs → refusé (intention de 0990f4c)', async () => {
   const sb = sandbox({ entities: [zombie(12)] });
-  sb.bot.health = 4.5; sb.bot.food = 13;
-  sb.clock.t = 100000;
-  run(sb, '_lowHpFoodRunAt = 99000');
+  sb.bot.health = 4.5; sb.bot.food = 19;
   const r = await run(sb, "craftSmart({ name: 'crafting_table' })");
   assert.strictEqual(r.reason, 'low_hp_skip');
+});
+
+// carteC9/NethBot2, 11,87 à 16,5 : 6 PV, faim 15, poche vide. `sticks` puis `spare_sticks` refusés seize fois à cause d'un
+// squelette et d'un creeper à 7-12 blocs DERRIÈRE LA ROCHE ; `low_hp_recover` 10 s, `no_regen`, et on recommence.
+test('craftSmart : un squelette derrière la roche n interdit rien ; tout près, si, même caché', async () => {
+  for (const [dx, ok] of [[9.9, true], [7.6, true], [2.5, false]]) {
+    const sb = sandbox({ entities: [zombie(dx)] });
+    sb.bot.health = 6; sb.bot.food = 19;                    // PV qui remontent : la garde la plus stricte
+    sb.canSeeEntityNow = () => false;
+    const r = await run(sb, "craftSmart({ name: 'stick' })");
+    assert.strictEqual(r.ok, ok, `caché à ${dx}`);
+  }
+  const seen = sandbox({ entities: [zombie(9.9)] });
+  seen.bot.health = 6; seen.bot.food = 19;
+  seen.canSeeEntityNow = () => true;
+  assert.strictEqual((await run(seen, "craftSmart({ name: 'stick' })")).reason, 'low_hp_skip');
 });
 
 test('runSkillWithTelemetry : low_hp_skip → recoverLowHp + wait:true, AVANT goal_failed / noteZoneFailure', () => {
@@ -191,11 +206,11 @@ function recoverSandbox({ health = 4, food = 13, items = [], entities = [], onSl
     migrationOwnsBot: () => false,
     stopMotion: () => { sb.calls.push('stopMotion'); },
     nightSeal: async () => { sb.calls.push('seal'); return 3; },
-    foodRunTick: async () => { sb.calls.push('food_run'); clock.t += 20000; },
+    foodRunTick: async (o) => { sb.calls.push('food_run'); sb.foodRunOpts = o; clock.t += 20000; },
     // 24/10 : la récupération mange par le filet (hungerNetTick : bouchées vérifiées, cru accepté blessé).
     hungerNetTick: async (tag) => { sb.calls.push('eat'); sb.eatTags = (sb.eatTags || []).concat([tag]); sb.bot.food = 20; sb.bot._items.length = 0; return true; },
     isFleeHostile, NEUTRAL_NO_PROVOKE, FOODS, EMERGENCY_FOODS,
-    lowHpStep: lowhp.lowHpStep, LOWHP_PROCEED_PAUSE_MS: 15000, LOWHP_RECOVERY_BUDGET_MS: lowhp.LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS: lowhp.LOWHP_FOOD_RUN_TTL_MS,
+    lowHpStep: lowhp.lowHpStep, LOWHP_HIDDEN_DIST: lowhp.LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS: lowhp.LOWHP_THREAT_RADIUS, LOWHP_RECOVERY_BUDGET_MS: lowhp.LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS: lowhp.LOWHP_FOOD_RUN_TTL_MS,
     bot: {
       health, food, _items: items.slice(),
       entity: { position: { x: 0, y: 70, z: 0 } },
@@ -206,7 +221,8 @@ function recoverSandbox({ health = 4, food = 13, items = [], entities = [], onSl
   };
   sb.bot.inventory = { items: () => sb.bot._items };
   vm.createContext(sb);
-  for (const l of ['_lowHpFoodRunAt', '_lowHpRecoverBusy']) run(sb, letSrc(l));
+  run(sb, constSrc('LOWHP_PROCEED_PAUSE_MS'));
+  for (const l of ['_lowHpFoodRunAt', '_lowHpRecoverBusy', '_noRegenAt', '_noRegenGoal']) run(sb, letSrc(l));
   for (const f of ['lowHpSignals', 'recoverLowHp']) run(sb, fnSrc(f));
   return sb;
 }
@@ -229,12 +245,29 @@ test('recoverLowHp : affamé, rien en poche, personne → UNE sortie nourriture 
   assert.deepStrictEqual(sb.calls, ['food_run']);
 });
 
-test('recoverLowHp : hostile collé sans régénération → se mure une fois puis attend, borné à 60 s', async () => {
-  const sb = recoverSandbox({ health: 3.6, food: 13, entities: [zombie(4)] });
+test('recoverLowHp : hostile collé, les PV peuvent remonter → se mure une fois puis attend, borné à 60 s', async () => {
+  const sb = recoverSandbox({ health: 3.6, food: 19, entities: [zombie(4)] });
   const r = await run(sb, "recoverLowHp('furnace')");
   assert.strictEqual(r.outcome, 'timeout');
   assert.deepStrictEqual(sb.calls, ['stopMotion', 'seal']);
   assert.ok(sb.clock.t - 1000 >= 60000 && sb.clock.t - 1000 <= 61000, 'budget respecté : ' + (sb.clock.t - 1000));
+});
+
+// escp1/NethBot2 : 8,35 PV, faim 4, rien à manger, une livraison en main ; 44 récupérations de 15 s et plus, puis la mort.
+test('recoverLowHp : rien ne peut revenir → une sortie nourriture DANS le but, puis la main est rendue aussitôt, pour tous les seuils', async () => {
+  for (const targetHp of [undefined, 6, 10, 12, 16]) {
+    const sb = recoverSandbox({ health: 5.5, food: 4, entities: [zombie(12)] });
+    const call = `recoverLowHp('help_deliver', { targetHp: ${targetHp} })`;
+    assert.strictEqual((await run(sb, call)).outcome, 'no_regen');
+    assert.deepStrictEqual(sb.calls, ['food_run'], 'ni mur ni attente, seuil ' + targetHp);
+    // `foodRunTakeover` attendait 30 s que le but en cours finisse… celui qui l'attendait (4 cas sur 4 dans les journaux).
+    assert.strictEqual(sb.foodRunOpts && sb.foodRunOpts.inGoal, true);
+    sb.clock.t += 20000;
+    const t = sb.clock.t;
+    assert.strictEqual((await run(sb, call)).outcome, 'no_regen');
+    assert.strictEqual(sb.clock.t - t, 0, 'plus une seconde d’attente, seuil ' + targetHp);
+    assert.deepStrictEqual(sb.calls, ['food_run'], 'une sortie toutes les 5 min au plus');
+  }
 });
 
 test('recoverLowHp : annulé → rend la main tout de suite', async () => {
@@ -263,13 +296,15 @@ test('recoverLowHp(targetHp 12) : `low_hp` de caveHunt à 9 PV → mange puis at
   assert.ok(sb.bot.health >= 12, 'jusqu au seuil de la grotte : ' + sb.bot.health);
 });
 
-test('recoverLowHp(targetHp 12) : rien à manger → sortie nourriture, puis pause avant la relance (pas de boucle en ms)', async () => {
+test('recoverLowHp : le même but refusé coup sur coup → deux secondes de pause, pas une boucle en ms', async () => {
   const sb = recoverSandbox({ health: 9, food: 4 });
-  const r1 = await run(sb, "recoverLowHp('diamond_caves', { targetHp: 12 })");
-  assert.strictEqual(r1.outcome, 'no_regen');
+  const again = () => run(sb, "recoverLowHp('diamond_caves', { targetHp: 12 })");
+  assert.strictEqual((await again()).outcome, 'no_regen');
   assert.deepStrictEqual(sb.calls, ['food_run']);
   const t = sb.clock.t;
-  const r2 = await run(sb, "recoverLowHp('diamond_caves', { targetHp: 12 })");
-  assert.strictEqual(r2.outcome, 'no_regen');
-  assert.ok(sb.clock.t - t >= 15000, 'pause de 15 s : ' + (sb.clock.t - t));
+  assert.strictEqual((await again()).outcome, 'no_regen');
+  assert.strictEqual(sb.clock.t - t, 2000);
+  const t2 = sb.clock.t;                                    // un AUTRE but : rien ne le retient
+  await run(sb, "recoverLowHp('sticks')");
+  assert.strictEqual(sb.clock.t - t2, 0);
 });

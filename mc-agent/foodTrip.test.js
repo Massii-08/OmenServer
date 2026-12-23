@@ -1557,7 +1557,7 @@ test('index.js : _huntCookBusy est au NIVEAU MODULE, et lu par le confine, le sq
   const ore = slice('setInterval(async () => {\n  if (_oreGrabBusy) return;', 'digging: !!bot.targetDigBlock');
   assert.match(ore, /_huntCookBusy > 0/);
   assert.match(ore, /_foodTripBusy/);
-  const tick = slice('async function foodRunTick() {', 'setInterval(() => { foodRunTick()');
+  const tick = slice('async function foodRunTick(', 'setInterval(() => { foodRunTick()');
   assert.match(tick, /_huntCookBusy > 0/, 'une chasse déjà en vol (hook de descente) : pas de 2e sortie par-dessus');
 });
 
