@@ -77,7 +77,7 @@ function sandbox(o = {}) {
   for (const c of ['ENDER_EVENT_EVERY_MS', 'ENDER_SCAN_RADIUS', 'ENDER_ACT_MS', 'ENDER_HOLD_MS', 'DESCEND_HEADING_TTL_MS']) run(sb, constSrc(c));
   for (const l of ['_enderBusy', '_enderBusyUntil', '_enderEvAt', '_enderCreepyIdx', '_enderHurtAt', '_enderHurtId', '_enderHoldUntil',
     '_dropSites', '_dropShiftSeed', '_descendHeading', '_foodGateEvAt']) run(sb, letSrc(l));
-  for (const f of ['_enderEmit', 'enderEye', 'installEndermanGuard', 'endermanTick', 'noteEndermanHurt', 'endermanHoldWait',
+  for (const f of ['_enderEmit', 'enderEye', 'installEndermanGuard', 'endermanGazeTick', 'endermanTick', 'noteEndermanHurt', 'endermanHoldWait',
     'descentFoodGateCheck', 'onDropAhead', 'applyDescendHeading']) run(sb, fnSrc(f));
   return sb;
 }
@@ -94,9 +94,10 @@ test('installEndermanGuard : bot.look enveloppé → pitch abaissé face à un e
   assert.ok(sb.events.some((e) => e.type === 'enderman_look_avoided'));
 });
 
-test('endermanTick : regard fixe sur la tête (aucune visée en cours) → corrigé', async () => {
+test('endermanGazeTick : regard fixe sur la tête (aucune visée en cours) → corrigé', async () => {
   const sb = sandbox({ entities: [ender(0, -15, { metadata: md(false) })] });
   run(sb, 'installEndermanGuard()');
+  run(sb, 'endermanGazeTick()');
   await run(sb, 'endermanTick()');
   const l = sb.calls.find((c) => c[0] === 'look');
   assert.ok(l && l[2] < 0);
@@ -129,9 +130,35 @@ test('endermanTick : calme et loin → rien ; puis noteEndermanHurt (il nous fra
   const sb = sandbox({ entities: [ender(2, 2, { metadata: md(false) })] });
   await run(sb, 'endermanTick()');
   assert.ok(!sb.events.some((e) => e.type === 'enderman_flee'));
-  run(sb, 'noteEndermanHurt()');
+  sb.lui = sb.bot.entities[0];
+  run(sb, 'noteEndermanHurt(lui)');
   await run(sb, 'endermanTick()');
   assert.ok(sb.events.some((e) => e.type === 'enderman_flee'));
+});
+
+// carteD5/NethBot1, 5,49 → 5,58 (23/12) : squelette achevé, 1 PV de chute, un enderman CALME à 1,1 bloc. Le bot l'a tenu pour
+// coupable (`enderman_fight why:hurt`), l'a attaqué, et en est mort en cinq secondes : 19 → 9,7 → 0,1 PV.
+test('une chute à côté d un enderman calme : il n y est pour rien, on ne le frappe pas', async () => {
+  const sb = sandbox({ health: 19, entities: [ender(1, 0.5, { metadata: [] })], armor: 2, items: ['stone_sword'] });
+  run(sb, 'noteEndermanHurt(undefined)');        // damage_event sans entité responsable
+  await run(sb, 'endermanTick()');
+  assert.deepStrictEqual(sb.calls, []);
+  assert.deepStrictEqual(sb.events, []);
+});
+
+// Vanilla se fâche après 5 à 6 ticks de regard. La visée était corrigée toutes les 500 ms : une fois sur deux, trop tard.
+test('un enderman vient se mettre dans un regard immobile : corrigé au tick suivant', async () => {
+  const sb = sandbox({ entities: [] });
+  run(sb, 'installEndermanGuard()');
+  run(sb, 'endermanGazeTick()');
+  assert.strictEqual(sb.calls.length, 0);
+  sb.bot.entities = { 0: ender(0, -15, { metadata: [] }) };
+  run(sb, 'endermanGazeTick()');
+  assert.ok(sb.calls.length === 1 && sb.calls[0][0] === 'look' && sb.calls[0][2] < 0 && sb.calls[0][3] === true, JSON.stringify(sb.calls));
+  // il se bat contre lui exprès : on le laisse le regarder
+  sb.calls.length = 0; sb.bot.pvp.target = sb.bot.entities[0];
+  run(sb, 'endermanGazeTick()');
+  assert.strictEqual(sb.calls.length, 0);
 });
 
 // ── Live 21/10 : 3 cartographes nus tués par un enderman qu'ils avaient frappé ──

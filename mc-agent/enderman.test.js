@@ -125,15 +125,13 @@ test('angerReason : métadonnée lue sans « creepy » = calme, même collé (le
   assert.strictEqual(E.isAngryEnderman(ender(0, 70, -2, { metadata: [] }), { creepyIdx: 17, selfPos: self }), false);
 });
 
-test('hurtCulprit : source connue tranche ; sans source, un autre hostile collé disculpe l\'enderman', () => {
-  const self = { x: 0, y: 70, z: 0 };
+test('hurtCulprit : seul un enderman SOURCE est coupable ; une chute ou la faim n en ont pas', () => {
   const en = ender(0, 70, -3, { id: 7 });
   const zo = { id: 8, name: 'zombie', kind: 'Hostile mobs', position: { x: 1, y: 70, z: 0 } };
-  assert.strictEqual(E.hurtCulprit(zo, [en, zo], self), null);          // frappé par le zombie
-  assert.strictEqual(E.hurtCulprit(en, [en, zo], self), en);            // frappé par l'enderman
-  assert.strictEqual(E.hurtCulprit(null, [en, zo], self), null);        // inconnu + zombie collé → pas lui
-  assert.strictEqual(E.hurtCulprit(undefined, [en], self), en);         // inconnu, seul collé → lui
-  assert.strictEqual(E.hurtCulprit(null, [ender(0, 70, -9)], self), null);   // trop loin
+  assert.strictEqual(E.hurtCulprit(zo), null);          // frappé par le zombie
+  assert.strictEqual(E.hurtCulprit(en), en);            // frappé par l'enderman
+  // carteD5/NethBot1 5,499 (23/12) : 1 PV de chute, un enderman calme à 1,1 bloc → « c'est lui », il l'attaque : mort en 5 s
+  assert.strictEqual(E.hurtCulprit(undefined, [ender(0, 70, -1.1, { id: 7 })], { x: 0, y: 70, z: 0 }), null);
 });
 
 test('endermanResponse : cartographe (preferFlee) ne combat JAMAIS ; nu non plus', () => {
