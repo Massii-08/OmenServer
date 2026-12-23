@@ -239,6 +239,7 @@ const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
 const { awaitExit, tokenDescendsFrom } = require('./skillExpiry');
 const { createWaterLock, WATER_PRIO } = require('./waterLock');
 const { swallow, setSwallowEmit } = require('./swallow');
+const { installFindCorners } = require('./findCorners');
 setSwallowEmit(emit);   // erreurs avalées mais DITES (débit limité) — cf. swallow.js
 const { rushResumesPlanner, plannerOrphanVerdict } = require('./plannerRevive');
 const { shelterToken, shelterCancelLoopNote } = require('./shelterToken');
@@ -17444,6 +17445,7 @@ if (NO_GIVE) {
     };
   });
 }
+bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('find:corners', e) }));   // arbres et tables aux coins de sections, invisibles pour mineflayer
 bot.loadPlugin(pathfinder);
 installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
 bot.loadPlugin(pvp);
