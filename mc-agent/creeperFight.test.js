@@ -50,7 +50,7 @@ test('creeperMove : hors d atteinte → jamais « strike » : on court ; coincé
   assert.strictEqual(F.creeperMove({ ...o, dist: 5, seen: false, can: () => { throw new Error('caché : on ne le calcule pas'); } }), 'watch');
 });
 
-// 23/12, 27 parties : main rendue à moins de 7 blocs 129 fois, 12 morts et 86 nouvelles fuites dans les 10 s.
+// 23/12, 28 parties : main rendue à moins de 7 blocs 159 fois ; dans les 10 s, 11 morts et 81 nouvelles fuites.
 test('creeperMove : caché tout près, on s écarte d abord ; et une fuite qui n a pas fini s éloigne au lieu d attendre', () => {
   const o = { dist: 3.6, seen: false, fusing: false, armed: true, alone: true, hp: 20, route: () => ({}), blocks: true };
   assert.strictEqual(F.creeperMove(o), 'run', 'il sortirait du coin à deux blocs');
