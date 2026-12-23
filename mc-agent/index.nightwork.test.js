@@ -593,3 +593,14 @@ test('câblage 22/12 : l abri rejoint la descente en cours ; PV critiques sans p
   assert.match(fnSrc('descendDiagonal'), /maxTurns: 6/);
   assert.match(SRC, /isLowHpSkip[\s\S]{0,400}require\('\.\/lowhp'\)/);
 });
+
+test('nuit au travail : tombé dans une mare → il en sort AVANT le cap suivant (23/12, rdvp1/NethBot1)', async () => {
+  const sb = sandbox({ failFirst: ['water_ahead'] });
+  let wet = false; const order = [];
+  const dd = sb.descendDiagonal;
+  sb.descendDiagonal = async (b, a) => { order.push('descente'); const r = await dd(b, a); wet = !r.ok; return r; };
+  sb.isInWater = () => wet;
+  sb.escapeWater = async () => { order.push('sortie'); wet = false; };
+  assert.strictEqual(await sb.tryNightWork(), true);
+  assert.deepStrictEqual(order, ['descente', 'sortie', 'descente']);
+});

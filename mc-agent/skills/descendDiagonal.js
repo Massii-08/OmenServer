@@ -6,7 +6,7 @@
 // avant CHAQUE dig. Vise Y target (-54 par défaut, juste au-dessus de la nappe de lave Y=-55→-63).
 const { bestToolFor } = require('../tools');
 const { cheapestPickFor } = require('../gear');
-const { assessDrop, safeToDrop } = require('./fallCheck');     // saut « joueur réel » vs pont
+const { assessDrop, safeToDrop, WATER } = require('./fallCheck');     // saut « joueur réel » vs pont
 const { swallow } = require('../swallow');
 const { createTeleportWatcher } = require('../teleport');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
@@ -33,6 +33,12 @@ function cardinalFromYaw(yaw) {
 }
 
 const NO_PROGRESS_STEPS = 8;
+// COINCÉ : TOURNER TOUT DE SUITE (23/12, rdvp1/NethBot1 : 24 trajets refusés d'affilée sur le même cap, puis un abri).
+// Deux paliers sans descendre = cette marche-là ne se prendra pas ; un joueur essaie à côté. Seulement avec `maxTurns`.
+const STUCK_TURN_STEPS = 2;
+// Ce que pathfinder accepte de descendre d'un coup (Movements.maxDropDown, 4 chez nous) : au-delà il répond « No path ».
+// Sauter un trou plus profond était jugé « sûr » ici et refusé là-bas : huit paliers sur place, `no_progress`.
+const DEFAULT_MAX_DROP = 4;
 
 // DIG INTERROMPU (23/10, NethBot1 session 408 : `descend_y16 dig_failed` ×8 en 10 min, 4 d'affilée au
 // MÊME chantier y39, chacun ~0,3 s après le /home work). mineflayer n'a qu'UN dig à la fois : tout autre
@@ -122,10 +128,16 @@ async function digStep(bot, t, token, retryMs) {
 }   // paliers sans gagner 1 bloc de profondeur → `no_progress`
 
 function isLava(name) { return name === 'lava' || name === 'flowing_lava'; }
-function isWater(name) { return name === 'water' || name === 'flowing_water'; }
+// Algues, herbiers et bulles SONT de l'eau : un fond d'herbier passait pour de la roche à creuser.
+function isWater(name) { return WATER.has(name); }
 
 // Blocs de remblai pour ponter un vide (mêmes matériaux que le murage anti-lave de branchMine).
 const BRIDGE_BLOCKS = ['cobblestone', 'cobbled_deepslate', 'dirt'];
+
+/** Les pieds ou la tête du bot sont-ils dans l'eau ? */
+function inWater(bot, x, y, z) {
+  return [y, y + 1].some((k) => { const b = bot.blockAt(_at({ x, y: k, z })); return !!b && isWater(b.name); });
+}
 
 /** Pose un bloc de remblai à `where` contre une face solide adjacente. true si posé. */
 async function bridgeGap(bot, where) {
@@ -176,12 +188,13 @@ function sideClear(bot, p, d) {
     const b = at(x, y, z);
     if (!b || isWater(b.name) || isLava(b.name) || DANGER.has(b.name)) return false;
   }
-  return !VOID.has(at(ax, p.y - 2, az).name);            // un sol sous la marche
+  return !VOID.has(at(ax, p.y - 2, az).name);            // un sol sous la marche (l'eau est écartée plus haut)
 }
-function sideTurn(bot, p, dir, fresh) {
+function sideTurn(bot, p, dir, fresh, dead = null) {
   const sides = [{ dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }];
   if (fresh) sides.push({ dx: -dir.dx, dz: -dir.dz });   // demi-tour : seulement avant la 1re marche
-  return sides.find((d) => sideClear(bot, p, d)) || null;
+  if (dead) dead.add(dir.dx + ',' + dir.dz);
+  return sides.find((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d)) || null;
 }
 
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
@@ -222,6 +235,8 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
   let bestY = Infinity;
   let stagnant = 0;
   let slow = 0;
+  let lastTurnAt = -1;
+  let deadCaps = new Set();                                  // caps déjà essayés sans succès depuis la dernière marche
 
   while (steps < maxDepth) {
     if (token.cancelled) return out();
@@ -246,8 +261,10 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     const fz = Math.floor(p.z);
     reachedY = p.y;
     if (p.y <= targetY) return turns ? { ok: true, reachedY, turns } : { ok: true, reachedY };
-    if (fy < bestY) { bestY = fy; stagnant = 0; }
+    if (fy < bestY) { bestY = fy; stagnant = 0; deadCaps = new Set(); }
     else if (++stagnant >= NO_PROGRESS_STEPS) return { ok: false, reachedY, reason: 'no_progress', steps };
+    // DANS L'EAU et ça n'avance plus : pathfinder ne descend jamais dans un liquide, aucun cap n'y changera rien.
+    if (stagnant >= STUCK_TURN_STEPS && inWater(bot, fx, fy, fz)) return { ok: false, reachedY, reason: 'water_ahead', err: 'in_water', steps };
 
     // 5 sondages anti-lave/anti-cave : devant-bas (cible escalier), devant (yeux), devant-haut,
     // devant×2 (à voir si grotte plus loin), devant-bas×2 (idem niveau pied).
@@ -257,13 +274,15 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     const ahead2 = { x: fx + 2 * dir.dx, y: fy, z: fz + 2 * dir.dz };
     const ahead2Low = { x: ahead2.x, y: fy - 1, z: ahead2.z };
 
-    const turn = () => {
+    const turn = (stuck = false) => {
       if (turns >= maxTurns || fy <= -45) return false;
-      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0);
+      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null);
       if (!d) return false;
       dir = d; turns++;
       return true;
     };
+
+    if (stagnant >= STUCK_TURN_STEPS && stagnant % STUCK_TURN_STEPS === 0 && lastTurnAt !== steps && turn(true)) { lastTurnAt = steps; continue; }
 
     const probes = [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));
     if (maxTurns > 0 && probes.some((b) => b && isWater(b.name)) && !probes.some((b) => b && isLava(b.name)) && turn()) continue;
@@ -287,15 +306,21 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     {
       const under1 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }));
       const under2 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 2, z: aheadLow.z }));
-      if (under1 && VOID.has(under1.name) && under2 && VOID.has(under2.name)) {
+      // De l'eau JUSTE sous la marche, ou un seul bloc d'air plus bas : la marche donne dans la mare (23/12, rdvp1/NethBot1,
+      // deux fois : 7 blocs de descente, puis sous l'eau jusqu'au réflexe de noyade). Seuls les vides ≥ 2 étaient regardés.
+      const wetFloor = !!((under1 && isWater(under1.name)) || (under1 && VOID.has(under1.name) && under2 && isWater(under2.name)));
+      if (wetFloor || (under1 && VOID.has(under1.name) && under2 && VOID.has(under2.name))) {
         const a = assessDrop(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z },
           { blockAt: (q) => bot.blockAt(_at(q)) });
         const noOvershoot = (aheadLow.y - 1 - a.depth) >= targetY - 6;
         // EAU en bas (anti-noyade descente, BUG live 16/06) : safeToDrop la croit sûre (anti dégâts de
         // chute) MAIS une nappe profonde NOIE. On ne SAUTE JAMAIS dans l'eau en descente → pont ; sans
         // pont possible → water_ahead (l'appelant tourne), jamais le saut noyade.
-        const landingWater = (a.surface === 'water');
-        if (landingWater || !(safeToDrop(a, bot.health) && noOvershoot)) {
+        const landingWater = wetFloor || (a.surface === 'water');
+        const mv = bot.pathfinder && bot.pathfinder.movements;
+        const maxDrop = mv && Number.isFinite(mv.maxDropDown) ? mv.maxDropDown : DEFAULT_MAX_DROP;
+        const tooDeep = a.depth + 2 > maxDrop;               // sol à (fy − 2 − depth) : pathfinder refuse, on ponte ou on tourne
+        if (landingWater || tooDeep || !(safeToDrop(a, bot.health) && noOvershoot)) {
           const bridged = await bridgeGap(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z });
           if (!bridged && turn()) continue;
           if (!bridged) return { ok: false, reachedY, reason: landingWater ? 'water_ahead' : 'drop_ahead' };
@@ -358,4 +383,4 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
   return { ok: false, reachedY, reason: 'max_depth' };
 }
 
-module.exports = { descendDiagonal, cardinalFromYaw, NO_PROGRESS_STEPS, buildGoal, DIG_ATTEMPTS, isTransientDigError };
+module.exports = { descendDiagonal, cardinalFromYaw, NO_PROGRESS_STEPS, STUCK_TURN_STEPS, buildGoal, DIG_ATTEMPTS, isTransientDigError };

@@ -8150,6 +8150,8 @@ async function _nightWorkDescend(opts = {}) {
   let r = null;
   for (let k = 0; k < NIGHT_DESCENT_TURNS; k++) {
     if (k > 0) {                                               // de la même marche, un autre cap
+      // Tombé dans une mare : en sortir d'abord (23/12, rdvp1/NethBot1 : trois caps essayés sous l'eau, puis un abri refusé).
+      if (isInWater(bot)) { try { await escapeWater(bot, { emit, timeoutMs: 20000 }); } catch (e) { swallow('night:water', e); } if (_tok.cancelled) return false; }
       await sleep(800);
       try { await bot.look((bot.entity.yaw || 0) + Math.PI / 2, 0, true); } catch (e) { swallow('night:turn', e); }
     }
@@ -17421,6 +17423,9 @@ function creeperTick() {
     let _cWorn = 4; try { _cWorn = _wornArmor().size; } catch (e) { /* inconnu → seuil d'origine */ }
     const plan = creeperPlan(best, self, _cWorn < 2 ? { closeRadius: 8 } : {});
     const fusing = isCreeperFusing(best);
+    // Un creeper CALME entre 4,5 et 8 blocs ne compte que s'il est EN VUE (23/12, rdvp1/NethBot3) : dans son escalier, le bot
+    // fuyait 5 fois en 2 min la même bête derrière la roche, chaque fuite avortant le creusage — 12 blocs en 119 s.
+    if (plan === 'flee' && !fusing && creeperPlan(best, self) === 'ignore' && !canSeeEntityNow(best)) { _auraEmit('creeper_ignored', { dist, fusing, hidden: true }); return; }
     if (plan === 'ignore') { _auraEmit('creeper_ignored', { dist, fusing }); return; }
     const dest = creeperAwayPoint(self, best.position, CREEPER_FLEE_KEEP);
     if (!dest) return;

@@ -424,3 +424,54 @@ test('goto qui ne rend jamais la main → borné, notre but coupé, no_progress'
   assert.strictEqual(r.reason, 'no_progress');
   assert.ok(cut > 0);
 });
+
+// ─── COINCÉ : TOURNER (23/12, rdvp1/NethBot1 : `no_progress` puis un abri refusé) ─────────────────────
+test('marche refusée par pathfinder → l escalier tourne au 2e palier et finit la descente', async () => {
+  const { bot } = makeBot({ startY: 10, yaw: EAST });
+  const real = bot.pathfinder.goto; let refused = 0;
+  bot.pathfinder.goto = async (g) => { if (g.x > 0 && g.z === 0) { refused++; throw new Error('No path to the goal!'); } return real(g); };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 40, maxTurns: 6, digRetryMs: 1 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(refused <= 2, `refus=${refused}`);
+});
+
+test('tous les caps refusés → no_progress, chacun essayé, jamais deux fois le même', async () => {
+  const { bot } = makeBot({ startY: 10, yaw: EAST });
+  const caps = [];
+  bot.pathfinder.goto = async (g) => { const c = g.x + ',' + g.z; if (caps[caps.length - 1] !== c) caps.push(c); throw new Error('No path to the goal!'); };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 40, maxTurns: 6, digRetryMs: 1 });
+  assert.strictEqual(r.reason, 'no_progress');
+  assert.strictEqual(new Set(caps).size, 4, caps.join(' '));
+  assert.strictEqual(caps.length, 4, caps.join(' '));
+});
+
+test('sous l eau et sans progrès → water_ahead (in_water) en 2 paliers, pas 8', async () => {
+  const { bot } = makeBot({ startY: 10, yaw: EAST });
+  const at = bot.blockAt; let n = 0;
+  bot.blockAt = (p) => (p.x === 0 && p.z === 0 && (p.y === 10 || p.y === 11) ? { name: 'seagrass', position: p, boundingBox: 'empty' } : at(p));
+  bot.pathfinder.goto = async () => { n++; throw new Error('No path to the goal!'); };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 40, maxTurns: 6, digRetryMs: 1 });
+  assert.deepStrictEqual([r.reason, r.err], ['water_ahead', 'in_water']);
+  assert.ok(n <= 2, `gotos=${n}`);
+});
+
+for (const [name, world] of [['juste sous la marche', { '1,8,0': 'water' }], ['un bloc d air plus bas', { '1,8,0': 'air', '1,7,0': 'water' }], ['un herbier', { '1,8,0': 'tall_seagrass' }]]) {
+  test(`eau ${name} → jamais la marche d avant : on tourne`, async () => {
+    const { bot, calls } = makeBot({ startY: 10, world, yaw: EAST });
+    delete bot.placeBlock;
+    assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 30 })).reason, 'water_ahead');
+    const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 });
+    assert.strictEqual(r.ok, true, JSON.stringify(r));
+    assert.ok(!calls.goto.some((g) => g.x === 1 && g.z === 0));
+  });
+}
+
+test('trou « sûr » mais plus profond que ce que pathfinder descend → ponté, pas huit paliers sur place', async () => {
+  const world = { '1,8,0': 'air', '1,7,0': 'air', '1,6,0': 'air', '1,5,0': 'air' };   // sol en y 4 : 5 blocs sous les pieds
+  const { bot, calls } = makeBot({ startY: 10, world, yaw: EAST });
+  bot.health = 20;
+  bot.pathfinder.movements = { maxDropDown: 4 };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok((calls.placeBlock || []).length >= 1);
+});

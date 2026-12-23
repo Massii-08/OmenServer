@@ -227,3 +227,11 @@ test('auraTick : bouchée en cours (verrou) → ni equip ni coup, même si using
   await flush();
   assert.deepStrictEqual(sb.calls.filter((c) => c.startsWith('equip:')), ['equip:stone_sword'], 'verrou levé : l aura reprend');
 });
+
+// 23/12, rdvp1/NethBot3 : 5 fuites en 2 min du même creeper calme pendant l'escalier de nuit.
+test('creeperTick : bot nu, creeper calme à 7,5 blocs → fuite s il est en vue, ignoré derrière la roche ; à 4 blocs toujours fui', () => {
+  const nu = (dx, wall) => { const sb = sandbox({ entities: [mob('creeper', dx)] }); sb._wornArmor = () => new Set(); if (wall) sb.bot.blockAt = (q) => (q.x === 2 ? { name: 'stone', boundingBox: 'block' } : null); run(sb, 'creeperTick()'); return sb.events[0].type; };
+  assert.strictEqual(nu(7.5, false), 'creeper_flee');
+  assert.strictEqual(nu(7.5, true), 'creeper_ignored');
+  assert.strictEqual(nu(4, true), 'creeper_flee');
+});
