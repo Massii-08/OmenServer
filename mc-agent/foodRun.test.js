@@ -104,6 +104,19 @@ test('ensureFood : sous terre, affamé, à sec (< 6 points) → on remonte (≤ 
   assert.strictEqual(trip.food, 4);
 });
 
+test('ensureFood : affamé, enfermé à y 73 → /home safe d abord ; déjà à la base, ou dehors → non', async () => {
+  const w = ensureWorld({ y: 73, hunger: 3, tripToY: 65 });
+  w.deps.enclosed = () => true; w.deps.homeDist = () => 90;
+  await runEnsureFood(w.deps);
+  assert.deepStrictEqual(names(w), ['loot', 'trip', 'hunt']);
+  const home = ensureWorld({ y: 73, hunger: 3 }); home.deps.enclosed = () => true; home.deps.homeDist = () => 4;
+  await runEnsureFood(home.deps);
+  assert.deepStrictEqual(names(home), ['loot', 'hunt']);
+  const out = ensureWorld({ y: 73, hunger: 3 }); out.deps.enclosed = () => false; out.deps.homeDist = () => 90;
+  await runEnsureFood(out.deps);
+  assert.deepStrictEqual(names(out), ['loot', 'hunt']);
+});
+
 test('ensureFood : l altitude est RELUE après la remontée (sinon la chasse jugerait sur l ancienne position)', async () => {
   // Piège #61 : un champ lu au mauvais moment ne plante jamais, il rend la fonctionnalité morte.
   const w = ensureWorld({ y: 12, hunger: 4, tripToY: 70 });
@@ -590,8 +603,10 @@ test('index.js : ensureFood délègue à runEnsureFood, avec les durées de la c
   assert.match(body, /runEnsureFood\(/);
   assert.match(body, /loot: \(o\) => lootNearby\(o\)/);
   assert.match(body, /canGive: !NO_GIVE/);
-  assert.match(body, /_surfaceTripBusy/, 'une seule remontée à la fois');
-  assert.match(body, /safeWarpHome\(HOME_SAFE\)/);
+  assert.match(body, /surfaceTrip: \(o\) => foodWarpHome\(o\)/);
+  const warp = slice('async function foodWarpHome(', '\n}\n');
+  assert.match(warp, /_surfaceTripBusy\) return false/, 'une seule remontée à la fois');
+  assert.match(warp, /safeWarpHome\(HOME_SAFE\)/);
   assert.match(body, /huntCookGoal\(6,/, 'la chasse reçoit le budget restant');
 });
 

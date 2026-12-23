@@ -272,7 +272,7 @@ const {
   // le déclencheur PRÉCOCE de la quête de nourriture, et son rationnement adaptatif (v7).
   foodRunNeeded, foodRunCooldownAfter, FOOD_RUN_COOLDOWN_MS,
   // Plancher de surface de la chasse — lu par `fishAtKnownWater` (mode « expédition », non appelé).
-  FOOD_SURFACE_Y,
+  FOOD_SURFACE_Y, FOOD_HOME_HUNGER, FOOD_HOME_NEAR,
 } = require('./caution');
 // LA FICELLE — la pêche exige une canne (3 bâtons + 2 ficelles) et `no_rod` sortait 444 fois : la
 // ficelle ne se ramasse pas au sol, elle se prend sur l'araignée (cf. skills/huntSpiders.js). Depuis
@@ -5731,9 +5731,11 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
         const pn = bot.entity && bot.entity.position;
         const moved = pn ? Math.hypot(pn.x - from.x, pn.z - from.z) : 0;
         stuck = moved < LEG_STUCK_MIN ? stuck + 1 : 0;                // jambe sur place → cap dévié à la suivante
-        if (canExit && !dug && moved < 2 && !token.cancelled) {       // pas un pas : enfermé ? un escalier, une seule fois
+        if (canExit && !dug && moved < 2 && !token.cancelled) {       // pas un pas : enfermé ? une seule fois
           dug = true;
-          if (await foodTripExit(token, left() / 2, true)) stuck = 0;
+          // Affamé ou blessé : /home safe d'abord. Sinon quelques pas en creusant ; un escalier en dernier.
+          if (await foodTripHome(cell) || token.cancelled || await foodTripDigLeg(cell, left() / 3) || token.cancelled
+            || await foodTripExit(token, left() / 2, true)) stuck = 0;
         }
       }
     });
@@ -5741,7 +5743,7 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
   const pe = bot.entity && bot.entity.position;
   const remaining = pe ? Math.hypot(pe.x - cell.x, pe.z - cell.z) : Infinity;
   const moved = (pe && start) ? Math.hypot(pe.x - start.x, pe.z - start.z) : 0;
-  if (canExit && legs > 0 && !token.cancelled && moved < 2 && remaining > FOOD_TRIP_ARRIVED) _tripStillAt = Date.now();
+  if (canExit && legs > 0 && !token.cancelled && moved < 2 && remaining > FOOD_TRIP_ARRIVED) { _tripStillAt = Date.now(); _tripStillPos = { x: pe.x, z: pe.z }; }
   return { ok: true, arrived: remaining <= FOOD_TRIP_ARRIVED, legs, moved: Math.round(moved) };
 }
 
@@ -12665,6 +12667,45 @@ const SURFACE_TRIP_SETTLE_MS = 1500;   // après le warp /home safe, avant la ch
 // terre, affamé et à sec (< 6 points) → chasse avec ce qui reste du budget (une vague ≤ 45 s, seulement
 // si une proie est en vue) → /give hors sans-give. Tout est compté en POINTS DE FAIM (cru et chair
 // putréfiée comprises) : un bot qui a 10 chairs ne repart plus chasser.
+/** /home safe avant de chercher à manger (3 s, en surface). `ms` : plafond. → true si le bot y est. */
+async function foodWarpHome({ ms, y, food }) {
+  if (_surfaceTripBusy) return false;
+  _surfaceTripBusy = true;
+  try {
+    emit({ type: 'food_surface_trip', y: Math.round(y), food });
+    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: true });
+    // Signet du chantier AVANT de remonter : foodRunTick y renvoie le bot une fois nourri (/home work).
+    markWorkBeforeTrip('food');
+    _foodSurfaceTripAt = Date.now();
+    const w = await withTimeout(safeWarpHome(HOME_SAFE), ms, () => { try { stopMotion(); } catch (e) {} });
+    // Laisser arriver le paquet de position du warp : la détection de TP (onTeleport → stopMotion)
+    // tombait sinon PENDANT le premier goto de la chasse et l'annulait (`hunt_failed` en 300 ms, 23/10).
+    await sleep(SURFACE_TRIP_SETTLE_MS);
+    return !!(w && w.warped);
+  } finally { _surfaceTripBusy = false; }
+}
+
+/** Blocs jusqu'au home `safe` (surface) | null. */
+function foodHomeDist() {
+  const p = bot.entity && bot.entity.position;
+  const h = _safeHomeSurface ? _safeHomePos : null;
+  return p && h ? Math.hypot(h.x - p.x, h.y - p.y, h.z - p.z) : null;
+}
+
+/** Enfermé pour la chasse : muré, au fond d'un trou, sous un toit, ou une marche vient d'échouer ici sans un pas. Une bête de plain-pied à deux pas : non. */
+function foodEnclosedNow() {
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p) return false;
+    if (_tripStillAt && Date.now() - _tripStillAt < 3 * 60000 && _tripStillPos && Math.hypot(p.x - _tripStillPos.x, p.z - _tripStillPos.z) < 8) return true;
+    const near = cheapestPrey(bot, { radius: 16 });
+    if (near && near.cost <= 16 && Math.abs(near.prey.position.y - p.y) <= 3) return false;
+    if (cellSealedNow() || stuckInPitNow()) return true;
+    const read = (x, y, z) => { try { return bot.blockAt(vec3Lib(x, y, z)); } catch (e) { return null; } };
+    return !digOutIsOutside(read, { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) }, { minY: SAFE_HOME_MIN_Y });
+  } catch (e) { swallow('food:enclosed', e); return false; }
+}
+
 async function ensureFood() {
   try {
     await runEnsureFood({
@@ -12676,21 +12717,9 @@ async function ensureFood() {
       // Une seule remontée à la fois : un appel concurrent ne déclenche pas un 2e warp (il continue
       // simplement vers la chasse avec l'altitude du moment).
       hurt: () => typeof bot.health === 'number' && bot.health <= 10 && !lowHpNightHold(),   // 2 PV de nuit : pas de remontée
-      surfaceTrip: async ({ ms, y, food }) => {
-        if (_surfaceTripBusy) return;
-        _surfaceTripBusy = true;
-        try {
-          emit({ type: 'food_surface_trip', y: Math.round(y), food });
-          if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: true });
-          // Signet du chantier AVANT de remonter : foodRunTick y renvoie le bot une fois nourri (/home work).
-          markWorkBeforeTrip('food');
-          _foodSurfaceTripAt = Date.now();
-          await withTimeout(safeWarpHome(HOME_SAFE), ms, () => { try { stopMotion(); } catch (e) {} });
-          // Laisser arriver le paquet de position du warp : la détection de TP (onTeleport → stopMotion)
-          // tombait sinon PENDANT le premier goto de la chasse et l'annulait (`hunt_failed` en 300 ms, 23/10).
-          await sleep(SURFACE_TRIP_SETTLE_MS);
-        } finally { _surfaceTripBusy = false; }
-      },
+      enclosed: () => foodEnclosedNow(),
+      homeDist: () => { const d = foodHomeDist(); return d == null ? undefined : d; },
+      surfaceTrip: (o) => foodWarpHome(o),
       hunt: ({ budget }) => huntCookGoal(6, { budget, goalPoints: ENSURE_SKIP_POINTS }),   // même seuil que la sortie anticipée
       canGive: !NO_GIVE,
       give: () => {
@@ -13827,6 +13856,44 @@ function stuckInPitNow() {
 // et on recommence. Muré ou au fond d'un puits → la sortie de l'abri ; dans une galerie close → un escalier, une fois.
 const FOOD_EXIT_MAX_MS = 45000;
 let _tripStillAt = 0;                // dernière expédition sans un pas (lu par foodFirstStep) — NIVEAU MODULE
+let _tripStillPos = null;            // …et où
+const FOOD_DIG_LEG_MS = 12000;
+
+/** Coincé, affamé ou blessé, rien à manger : /home safe, puis le troupeau le plus proche de LÀ-BAS (`cell` est réécrite sur place). */
+async function foodTripHome(cell) {
+  try {
+    const p = bot.entity && bot.entity.position;
+    const d = foodHomeDist();
+    if (!p || _shelterInFlight || d == null || d <= FOOD_HOME_NEAR || !(bot.food <= FOOD_HOME_HUNGER || (bot.health <= 10 && bot.food < 18))) return false;
+    const t0 = Date.now(); const y0 = Math.round(p.y);
+    const ok = await foodWarpHome({ ms: 15000, y: p.y, food: bot.food });
+    const next = ok ? foodTripCell() : null;
+    if (next) { for (const k of Object.keys(cell)) delete cell[k]; Object.assign(cell, next); }
+    emit({ type: 'food_trip_exit', how: 'home', ok, reason: ok ? undefined : 'no_warp', from_y: y0, y: Math.round(bot.entity.position.y), took_ms: Date.now() - t0 });
+    return ok;
+  } catch (e) { swallow('food:trip_home', e); return false; }
+}
+
+/**
+ * Le chemin sans creuser n'existe pas depuis ici (base au bord de l'eau, creux, muret : escp1/NethBot1, quatre marches ratées
+ * en 0,7 s) : 24 blocs au plus avec le droit de creuser et de poser, comme un joueur qui casse deux blocs. → true si ça avance.
+ */
+async function foodTripDigLeg(cell, maxMs) {
+  const mv = bot._mcaMoves; const p = bot.entity && bot.entity.position;
+  const ms = Math.min(FOOD_DIG_LEG_MS, maxMs);
+  if (!mv || !p || !(ms >= FOOD_TRIP_LEG_MIN_MS) || _shelterInFlight || (bot.time && bot.time.timeOfDay != null && isNight(bot))) return false;
+  const from = { x: p.x, z: p.z }; const t0 = Date.now(); const y0 = Math.round(p.y);
+  const k = Math.min(1, 24 / Math.max(1, Math.hypot(cell.x - p.x, cell.z - p.z)));
+  mv.canDig = true;
+  try {
+    await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(Math.round(p.x + (cell.x - p.x) * k), Math.round(p.z + (cell.z - p.z) * k), 4)),
+      ms, () => { try { stopMotion(); } catch (e) {} });
+  } finally { mv.canDig = false; }
+  const q = bot.entity.position;
+  const ok = Math.hypot(q.x - from.x, q.z - from.z) >= 8;
+  emit({ type: 'food_trip_exit', how: 'step', ok, reason: ok ? undefined : 'no_progress', from_y: y0, y: Math.round(q.y), took_ms: Date.now() - t0 });
+  return ok;
+}
 /** `stuckLeg` : une jambe vient d'échouer sur place. → true si le bot est sorti de quelque chose. Jamais de throw, borné. */
 async function foodTripExit(token, maxMs, stuckLeg = false) {
   const t0 = Date.now();
@@ -18354,11 +18421,12 @@ async function foodRunTick({ inGoal = false } = {}) {
     const looted = (typeof _foodLooted === 'number' ? _foodLooted : 0) - looted0;   // mangé en route = rapporté
     const fed = after > stock || looted > 0;
     const herdKnown = typeof foodHerdKnown === 'function' && foodHerdKnown();
-    _foodRunSterile = fed ? 0 : _foodRunSterile + 1;
-    if (typeof _foodSterileAt !== 'undefined') _foodSterileAt = fed || !bot.entity ? null : { x: bot.entity.position.x, z: bot.entity.position.z, at: Date.now() };
-    _foodRunCooldownMs = foodRunCooldownAfter({ before: stock, after: fed ? Math.max(after, stock + 1) : after, herdKnown, streak: _foodRunSterile });
+    const stuck = !fed && typeof _tripStillAt !== 'undefined' && _tripStillAt >= runStartedAt;   // pas un pas : ça ne dit rien du gibier
+    _foodRunSterile = fed ? 0 : stuck ? _foodRunSterile : _foodRunSterile + 1;
+    if (typeof _foodSterileAt !== 'undefined') _foodSterileAt = fed || stuck || !bot.entity ? null : { x: bot.entity.position.x, z: bot.entity.position.z, at: Date.now() };
+    _foodRunCooldownMs = foodRunCooldownAfter({ before: stock, after: fed ? Math.max(after, stock + 1) : after, herdKnown, streak: _foodRunSterile, stuck });
     emit({
-      type: 'food_run_done', before: stock, after, gained: after - stock, looted: looted || undefined,
+      type: 'food_run_done', stuck: stuck || undefined, before: stock, after, gained: after - stock, looted: looted || undefined,
       points: foodPoints(buildCtxInv(bot)), took_ms: Date.now() - runStartedAt,
       next_min: Math.round(_foodRunCooldownMs / 60000), next_s: Math.round(_foodRunCooldownMs / 1000), herd_known: herdKnown, sterile: _foodRunSterile,
     });

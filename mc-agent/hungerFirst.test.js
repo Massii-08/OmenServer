@@ -58,15 +58,25 @@ test('grazeNow : une bête à deux pas seulement, jamais un détour', () => {
   assert.strictEqual(H.grazeNow({ ...s, preyDist: 20, preyDy: 9, food: 14 }), false, 'sur la falaise : inaccessible');
 });
 
-test('foodRunCooldownAfter : troupeau connu → 45 s, 90 s, 3 min puis 15 min ; sans troupeau 15 min', () => {
+test('foodRunCooldownAfter : troupeau connu → 45 s, 90 s, puis 3 min ; 15 min seulement sans aucune bête ; trajet coincé → 1 min', () => {
   const f = (streak, herdKnown = true) => C.foodRunCooldownAfter({ before: 0, after: 0, herdKnown, streak });
-  assert.deepStrictEqual([f(1), f(2), f(3), f(4)], [45000, 90000, 180000, C.FOOD_RUN_STERILE_COOLDOWN_MS]);
+  assert.deepStrictEqual([f(1), f(2), f(3), f(4)], [45000, 90000, 180000, 180000]);
   assert.strictEqual(f(1, false), C.FOOD_RUN_STERILE_COOLDOWN_MS);
+  assert.strictEqual(C.foodRunCooldownAfter({ before: 0, after: 0, herdKnown: false, streak: 5, stuck: true }), 60000);
 });
 
 test('surfaceTripNeeded : blessé à faim 12 au fond → on remonte ; indemne → non', () => {
   assert.strictEqual(C.surfaceTripNeeded({ y: 12, food: 12, foodItems: 0, hurt: true }), true);
   assert.strictEqual(C.surfaceTripNeeded({ y: 12, food: 12, foodItems: 0 }), false);
+});
+
+test('surfaceTripNeeded : affamé et enfermé au-dessus de 45 → la base d abord (escp1/NethBot2, mort de faim à y 69)', () => {
+  const s = (o) => C.surfaceTripNeeded({ y: 73, food: 3, foodItems: 0, enclosed: true, homeDist: 90, ...o });
+  assert.strictEqual(s(), true);
+  assert.deepStrictEqual([s({ enclosed: false }), s({ food: 9 }), s({ foodItems: 2 }), s({ homeDist: 5 })], [false, false, false, false]);
+  assert.strictEqual(s({ food: 9, y: 52 }), true, 'sous 58, aucune marche vers un troupeau ne part');
+  assert.strictEqual(s({ food: 12, hurt: true }), true, 'blessé : la régénération est coupée dès 17');
+  assert.strictEqual(s({ homeDist: undefined }), true, 'home inconnu : safeWarpHome tranchera');
 });
 
 test('portée : 25 blocs de dénivelé = falaise à 10 blocs, pente à 45', () => {
