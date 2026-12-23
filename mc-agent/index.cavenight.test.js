@@ -106,6 +106,34 @@ test('de nuit, 8 blocs sous la surface : les ouvertures derrière lui rebouchée
   assert.deepStrictEqual(day.events, [], 'de jour, ou armé : rien');
 });
 
+// carteC10/NethBot2 12.20 (poche à y 72, escalier parti de y 79 dehors : squelette, 20 → 8 PV) et carteC2/NethBot2 12.88.
+test('de nuit, la marche d\'approche ne ressort pas de sa poche : arrêtée avant la surface, l\'escalier part de là', async () => {
+  const walk = async (tucked, flee) => {
+    let fail = null;
+    const log = [];
+    const pos = { x: 33, y: 66, z: 128 };
+    const sb = {
+      bot: { entity: { position: pos }, look: async () => {}, pathfinder: { goto: () => new Promise((ok, no) => {
+        fail = no;
+        const iv = setInterval(() => { if (!fail) return clearInterval(iv); pos.y += 1; if (pos.y >= 84) { clearInterval(iv); fail = null; Object.assign(pos, { x: 27, z: 115 }); ok(); } }, 60);
+      }) } },
+      caveIronPick: require('./caveIron'), _tpCount: 0, emit: (e) => log.push(e), stopMotion() { const f = fail; fail = null; if (f) f(new Error('The goal was changed')); },
+      Date, Math, Object, Number, String, setInterval, clearInterval, withTimeout: (p) => p.catch(() => null), Movements: function () {},
+      withTempMovements: async (b, M, t, fn) => fn(), pfGoals: { GoalNearXZ: function (x, z) { Object.assign(this, { x, z }); } },
+      descendDiagonal: async () => { log.push({ type: 'dig', y: pos.y }); return { ok: true }; }, descentSurvivalTick: async () => {}, rebuildPickHere: async () => false,
+      nightTuckedNow: () => tucked, nightUndergroundNow: () => pos.y <= 76, _caveAlert: () => (flee ? 'creeper' : null),
+    };
+    vm.createContext(sb);
+    vm.runInContext("'use strict';\n" + line('_caveDown') + fnSrc('_caveStairTo') + '\nthis.stair = _caveStairTo;', sb);
+    await sb.stair({ x: 58, y: 34, z: 114 }, { cancelled: false });
+    return log.find((e) => e.type === 'dig').y;
+  };
+  const y = await walk(true);
+  assert.ok(y >= 77 && y <= 80, 'parti de y ' + y);
+  assert.strictEqual(await walk(false), 84, 'de jour, ou armé : il marche jusqu\'à la première marche');
+  assert.strictEqual(await walk(true, true), 84, 'pendant une fuite : on ne lui coupe pas les jambes');
+});
+
 test('câblage : l\'escalier dit où il en est, runCaveIron remet à zéro', () => {
   const st = fnSrc('_caveStairTo');
   const at = (x) => { const i = st.indexOf(x); assert.ok(i > 0, x); return i; };
