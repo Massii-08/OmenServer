@@ -48,6 +48,28 @@ test('donneur : attente bornée — pas de réponse, réponse puis personne, dé
   assert.strictEqual(R.donorStep({ waitedMs: 80000, answeredMs: 45000 }), 'no_show');
   assert.strictEqual(R.donorStep({ waitedMs: 1000, online: false }), 'gone');
   assert.strictEqual(R.donorStep({ waitedMs: 1000, visibleDist: 6 }), 'meet');
+  // Il avait répondu, il a rendu sa réponse sans être là (danger, mort, /home raté) : on ne l'attend pas 45 s.
+  assert.strictEqual(R.donorStep({ waitedMs: 9000, answeredMs: 5000, dropped: true }), 'no_show');
+  assert.strictEqual(R.donorStep({ waitedMs: 3000, answeredMs: 1000, dropped: true }), 'wait');
+  // Appels retirés puis refaits à cause des monstres : borné tout compris.
+  assert.strictEqual(R.donorStep({ waitedMs: 5000, totalMs: R.CALL_MAX_MS }), 'no_answer');
+  assert.strictEqual(R.donorStep({ waitedMs: 5000, totalMs: R.CALL_MAX_MS, called: false }), 'not_calm');
+  assert.strictEqual(R.donorStep({ waitedMs: 5000, totalMs: R.CALL_MAX_MS, answeredMs: 3000 }), 'wait');
+});
+
+// 23/12 : la menace se mesurait à travers la roche, et de la même distance pour tous.
+test('spotFoe : le monstre EN VUE qui gêne une remise ; tireur et creeper de plus loin, tous là où l on vient de mourir', () => {
+  const at = (name, dist, o) => (R.spotFoe([{ name, dist }], o) || {}).name || null;
+  assert.deepStrictEqual([at('zombie', 11), at('zombie', 13), at('zombie', 13, { nest: true })], ['zombie', null, 'zombie']);
+  assert.deepStrictEqual([at('skeleton', 15), at('creeper', 15), at('skeleton', 18), at('witch', 18, { nest: true })], ['skeleton', 'creeper', null, 'witch']);
+  assert.strictEqual(R.spotFoe([]), null);
+  assert.strictEqual(R.spotFoe([{ name: 'zombie', dist: 14 }, { name: 'skeleton', dist: 15 }]).name, 'skeleton');
+});
+
+test('coverable : le donneur armé et en forme va le tuer ; jamais un creeper ni ce qu on fuit', () => {
+  const ok = { mob: 'zombie', hp: 18, worn: 4 };
+  assert.strictEqual(R.coverable(ok), true);
+  for (const o of [{ hp: 11 }, { worn: 2 }, { armed: false }, { mob: 'creeper' }, { fleeOnly: true }]) assert.strictEqual(R.coverable({ ...ok, ...o }), false, JSON.stringify(o));
 });
 
 test('receveur : ne part ni en combat, ni blessé, ni dans l eau, ni pendant un craft', () => {
@@ -66,6 +88,9 @@ test('receveur à la base : repart équipé, seul, en danger ou au bout du temps
   assert.strictEqual(R.receiverStep({ ...b, offers: 0 }), 'done');
   assert.strictEqual(R.receiverStep({ ...b, donorDist: null, elapsedMs: 8000 }), 'alone');
   assert.strictEqual(R.receiverStep({ ...b, donorDist: null, threat: 7 }), 'danger');
+  assert.strictEqual(R.receiverStep({ ...b, donorDist: null, threat: 15 }), 'danger');               // spotFoe a déjà trié : un tireur, un creeper
+  assert.strictEqual(R.receiverStep({ ...b, donorDist: null, threat: 9, elapsedMs: 500 }), 'stay');  // le temps de voir le donneur
+  assert.strictEqual(R.receiverStep({ ...b, donorDist: null, threat: 4, elapsedMs: 500 }), 'danger');
   assert.strictEqual(R.receiverStep({ ...b, threat: 7 }), 'stay');                   // un joueur en armure est à côté
   assert.strictEqual(R.receiverStep({ ...b, elapsedMs: 90000 }), 'timeout');
   assert.strictEqual(R.receiverStep({ ...b, elapsedMs: 90000, receiving: true }), 'stay');
