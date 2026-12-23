@@ -24,14 +24,15 @@ function night(o = {}) {
     sleep: async () => { if (skillTok.cancelled) sb._curGoal = null; }, swallow: (c, e) => { throw e; },
     nightLockdownNow: () => true, nightUndergroundNow: () => !!o.under, _nightId: () => 1, _wornArmor: () => new Set(), deathTimes: [], diamondFreeNow: () => false,
     isNight: () => true, isDuskTime: () => false, shouldShelter: () => ({ shelter: true, reason: 'night' }), _shelterInFlight: null, lastShelterT: 0,
-    NIGHT_SHELTER_GAP_MS: 20000, FORCED_SHELTER_MIN_GAP_MS: 60000, _duskDeepStep: async () => { if (o.during) o.during(sb); return false; },
-    lockdownShelterNote: () => { throw new Error('ABRI'); }, _lockdownShelters: null, withTimeout: async (p) => p, nightSeal: async () => 2, _nightWork: null,
+    NIGHT_SHELTER_GAP_MS: 20000, FORCED_SHELTER_MIN_GAP_MS: 60000, _duskDeepStep: async () => { sb.deep = true; if (o.during) o.during(sb); return false; },
+    lockdownShelterNote: () => { throw new Error('ABRI'); }, _lockdownShelters: null, nightSealOpen: () => [1, 2],
+    _nightFill: async () => { sb.filling = true; await new Promise((r) => setTimeout(r, 20)); sb.filling = false; return true; }, _nightWork: null,
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [line('_caveTripBusy'), line('_caveDown'), line('CAVE_DUSK_WALK'), line('NIGHT_HAND_WAIT_MS'),
+  vm.runInContext("'use strict';\n" + [line('_caveTripBusy'), line('_caveDown'), line('CAVE_DUSK_WALK'), line('CAVE_DIG_START_MS'), line('NIGHT_HAND_WAIT_MS'),
     line('NIGHT_HANDS_MAX_MS'), line('NIGHT_HANDS_CANCEL_MS'),
     ...['caveGoingDown', 'caveNightSeal', 'nightHandToPlanner', 'nightHandsFree', 'maybeNightShelter'].map(fnSrc),
-    'this.trip = (d) => { _caveTripBusy = !!d; _caveDown = d; }; this.down = () => _caveDown; this.hand = nightHandToPlanner; this.shelter = maybeNightShelter; this.seal = caveNightSeal; this.hands = nightHandsFree;'].join('\n'), sb);
+    'this.trip = (d) => { _caveTripBusy = !!d; _caveDown = d && Object.assign({ top: d.start ? -Infinity : d.y0, at: Date.now() }, d); }; this.down = () => _caveDown; this.hand = nightHandToPlanner; this.shelter = maybeNightShelter; this.seal = caveNightSeal; this.hands = nightHandsFree;'].join('\n'), sb);
   return sb;
 }
 
@@ -42,6 +43,9 @@ test('escalier de grotte lancé : la nuit ne coupe pas le skill', async () => {
   assert.strictEqual(sb.skillTok.cancelled, false);
   sb.bot.entity.position.y = 58;                                 // escalier fini, il rejoint le minerai 14 blocs plus bas
   sb.trip({ y0: 72, start: null, dig: false });
+  assert.strictEqual(await sb.hand(), true);
+  assert.strictEqual(sb.skillTok.cancelled, false);
+  sb.trip({ y0: 58, top: 72, start: { x: 40, z: 0 }, dig: false });   // trajet repris après une alerte : il marche dans la grotte
   assert.strictEqual(await sb.hand(), true);
   assert.strictEqual(sb.skillTok.cancelled, false);
   assert.deepStrictEqual(sb.events, []);
@@ -62,10 +66,22 @@ test('à deux pas de la première marche : il y va ; encore loin en surface, ou 
   }
 });
 
+test('un escalier qui ne descend pas (eau, gravier) ne retient pas la nuit : 45 s pour gagner 3 blocs', async () => {
+  const sb = night();
+  sb.trip({ y0: 72, start: null, dig: true, at: Date.now() - 50000 });
+  assert.strictEqual(await sb.hand(), true);
+  assert.strictEqual(sb.skillTok.cancelled, true, 'toujours à 2 blocs du haut : le planner reprend la nuit');
+  const ok = night();
+  ok.trip({ y0: 72, start: null, dig: true, at: Date.now() - 50000 }); ok.bot.entity.position.y = 68;
+  await ok.hand();
+  assert.strictEqual(ok.skillTok.cancelled, false);
+});
+
 test('aucun abri creusé pendant l\'escalier, même quand il a commencé pendant que la nuit attendait les mains libres', async () => {
   const a = night();
   a.trip({ y0: 72, start: null, dig: true });
   assert.strictEqual(await a.shelter(true, { force: true }), false);
+  assert.ok(!a.deep, 'ni retour au chantier par /home, ni autre descente');
   const b = night({ during: (sb) => sb.trip({ y0: 72, start: null, dig: true }) });   // `night_work busy`, puis `dig_in`
   assert.strictEqual(await b.shelter(true, { force: true }), false);
   assert.deepStrictEqual(b.events, []);
@@ -96,7 +112,9 @@ test('de nuit, 8 blocs sous la surface : les ouvertures derrière lui rebouchée
   await sb.seal();
   assert.strictEqual(sb._nightWork, null, 'trop haut');
   sb.bot.entity.position.y = 63;
-  await sb.seal(); await sb.seal();
+  await sb.seal();
+  assert.strictEqual(sb.filling, false, 'l\'escalier ne reprend qu\'une fois la pose finie : sinon elle lui changeait l\'outil en main');
+  await sb.seal();
   assert.strictEqual(sb._nightWork.surfaceY, 72);
   assert.strictEqual(sb._nightWork.night, 1);
   assert.deepStrictEqual(sb.events.map((e) => [e.type, e.phase, e.y, e.sealed]), [['night_work', 'cave_sealed', 63, 2]]);
@@ -124,9 +142,14 @@ test('de nuit, la marche d\'approche ne ressort pas de sa poche : arrêtée avan
       nightTuckedNow: () => tucked, nightUndergroundNow: () => pos.y <= 76, _caveAlert: () => (flee ? 'creeper' : null),
     };
     vm.createContext(sb);
-    vm.runInContext("'use strict';\n" + line('_caveDown') + fnSrc('_caveStairTo') + '\nthis.stair = _caveStairTo;', sb);
+    vm.runInContext("'use strict';\n" + line('_caveDown') + fnSrc('_caveStairTo') + '\nthis.stair = _caveStairTo; this.down = () => _caveDown;', sb);
     await sb.stair({ x: 58, y: 34, z: 114 }, { cancelled: false });
-    return log.find((e) => e.type === 'dig').y;
+    const y = log.find((e) => e.type === 'dig').y;
+    assert.strictEqual(sb.down().top, y);
+    pos.y = 60; Object.assign(pos, { x: 32, z: 114 });            // coupé à mi-chemin, repris de là
+    await sb.stair({ x: 58, y: 34, z: 114 }, { cancelled: false });
+    assert.strictEqual(sb.down().top, y, 'la surface reste celle du premier départ');
+    return y;
   };
   const y = await walk(true);
   assert.ok(y >= 77 && y <= 80, 'parti de y ' + y);

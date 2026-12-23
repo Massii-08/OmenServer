@@ -7436,8 +7436,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
     if (down) return true;
   }
   // Un escalier de grotte est en cours : pas de trou creusé par-dessus (carteC10/NethBot3 11.08), il est déjà en train de s'enterrer.
-  const goingDown = () => typeof caveGoingDown === 'function' && caveGoingDown();
-  if (goingDown()) return false;
+  if (typeof caveGoingDown === 'function' && caveGoingDown()) return false;
   // ARMURE DIAMANT COMPLÈTE (Massii 24/10) : sous terre il travaille, sans abri. EN SURFACE la nuit
   // (correctif 24/10 soir — morts de nuit et à l'aube en surface, squelettes/creepers) : il n'y reste que
   // pour un VRAI besoin (nourriture critique, bois indispensable), sinon il redescend au chantier
@@ -7534,7 +7533,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
     }
   } catch (e) { /* best-effort : l'abri historique */ }
   // Attendre les mains libres prend 10 s : un escalier ou un skill parti entre-temps n'a pas de trou creusé par-dessus (`night_work busy`).
-  if (goingDown() || (typeof nightHandToPlanner === 'function' && _skillInFlight > 0 && !(_nightHold > 0) && await nightHandToPlanner())) return false;
+  if (typeof nightHandToPlanner === 'function' && _skillInFlight > 0 && !(_nightHold > 0) && await nightHandToPlanner()) return false;
   if (shouldShelter(sig).shelter && Date.now() - lastShelterT > _shelterGap) {
     lastShelterT = Date.now();
     emit({ type: 'shelter_why', reason: shouldShelter(sig).reason, light: lightLevel, hostile: hostilesNear, hp: bot.health, daylight: sig.daylight });
@@ -11132,8 +11131,9 @@ let _tpCount = 0;                    // téléportations vues (onTeleport) — l
 let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
 let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours — lu par le timer du ramassage (oregrab.grabScope)
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
-let _caveDown = null;                // escalier de grotte de l'essai en cours : { y0, start (marche d'approche), dig, sealed }
+let _caveDown = null;                // escalier de grotte de l'essai en cours : { y0, top (1re marche de l'essai), start (marche d'approche), dig, at, sealed }
 const CAVE_DUSK_WALK = 16;           // blocs : la première marche est à deux pas, on y va même à la nuit
+const CAVE_DIG_START_MS = 45000;     // un escalier qui n'a pas gagné 3 blocs d'ici là ne met personne à l'abri
 let _caveInterrupts = {};            // key de grappe → [instants des coupures]
 const CAVE_INTERRUPT_WINDOW_MS = 10 * 60 * 1000;
 const CAVE_SAME_ALERT_MS = 60 * 1000;   // deux coupures plus rapprochées = la même alerte, comptée une fois (23/12)
@@ -11639,7 +11639,8 @@ async function _caveStairTo(t, tok) {
   const stop = () => { try { stopMotion(); } catch (e) {} };
   emit({ type: 'cave_stair', x: t.x, y: t.y, z: t.z, drop: plan.drop, dx: plan.dir.dx, dz: plan.dir.dz });
   const down = typeof _caveDown !== 'undefined';               // lu par la nuit (caveGoingDown)
-  if (down) _caveDown = { y0: p0.y, start: plan.start, dig: false };
+  const top = down && _caveDown ? _caveDown.top : -Infinity;   // trajet repris à mi-chemin : la surface reste celle du premier départ
+  if (down) _caveDown = { y0: p0.y, top, start: plan.start, dig: false };
   if (Math.hypot(p0.x - plan.start.x, p0.z - plan.start.z) > 3) {
     // De nuit, dans sa poche : la marche s'arrête avant la surface (carteC10/NethBot2 12.20 : squelette dehors, 20 → 8 PV), jamais pendant une fuite.
     const out = typeof nightTuckedNow === 'function' && nightTuckedNow() ? setInterval(() => { if (!nightUndergroundNow() && !_caveAlert()) stop(); }, 250) : null;
@@ -11649,7 +11650,7 @@ async function _caveStairTo(t, tok) {
     if (out) clearInterval(out);
   }
   const yStart = pos() ? pos().y : p0.y;
-  if (down) _caveDown = { y0: yStart, start: null, dig: true };
+  if (down) _caveDown = { y0: yStart, top: Math.max(yStart, top), start: null, dig: true, at: Date.now() };
   const perp = { dx: plan.dir.dz, dz: plan.dir.dx };
   const dirs = [plan.dir, perp, { dx: -perp.dx, dz: -perp.dz }];
   let last = null;
@@ -11714,26 +11715,29 @@ async function ironCaveBeforeGather(goal) {
 }
 
 /**
- * Un essai de grotte est-il en train de s'enterrer ? Escalier en cours, première marche à deux pas, ou déjà 6 blocs plus bas.
+ * Un essai de grotte est-il en train de s'enterrer ? Escalier qui descend, première marche à deux pas, ou déjà 6 blocs plus bas.
  * La nuit ne change rien sous terre : ni coupure ni abri par-dessus (nightHandToPlanner, maybeNightShelter ; 23/12).
  */
 function caveGoingDown() {
   const p = bot.entity && bot.entity.position;
   const d = _caveTripBusy && _caveDown;
   if (!d || !p || p.y > d.y0 + 2) return false;
+  if (p.y <= d.top - 6) return true;
   if (d.start) return Math.hypot(p.x - d.start.x, p.z - d.start.z) <= CAVE_DUSK_WALK;
-  return d.dig || p.y <= d.y0 - 6;
+  return d.dig && (p.y <= d.y0 - 3 || Date.now() - d.at < CAVE_DIG_START_MS);
 }
 
 /** De nuit, 8 blocs sous la surface : les ouvertures derrière lui rebouchées une fois, l'escalier continue. */
 async function caveNightSeal() {
   const p = bot.entity && bot.entity.position;
   const d = _caveDown;
-  if (!d || d.sealed || !p || p.y > d.y0 - 8 || !nightLockdownNow() || nightUndergroundNow()) return;
+  if (!d || d.sealed || !p || p.y > d.top - 8 || !nightLockdownNow() || nightUndergroundNow()) return;
   d.sealed = true;
-  const n = await withTimeout(nightSeal(), 5000, () => {});
-  _nightWork = { surfaceY: Math.floor(d.y0), night: _nightId(), at: Date.now() };   // comme night_work : le planner le sait sous terre
-  emit({ type: 'night_work', phase: 'cave_sealed', y: Math.round(p.y), sealed: Number.isFinite(n) ? n : 0 });
+  const end = Date.now() + 5000;
+  let n = 0;                                          // attendu, jamais en tâche de fond : elle changerait l'outil en main pendant qu'il creuse
+  for (const c of nightSealOpen()) if (Date.now() < end && await _nightFill(c)) n++;
+  _nightWork = { surfaceY: Math.floor(d.top), night: _nightId(), at: Date.now() };   // comme night_work : le planner le sait sous terre
+  emit({ type: 'night_work', phase: 'cave_sealed', y: Math.round(p.y), sealed: n });
 }
 
 /**
