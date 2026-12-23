@@ -343,3 +343,60 @@ test('livraison d’un lot : ses pièces seulement, re-servable après 90 s, eve
   assert.match(del, /phase: 'delivered'/);
   assert.match(SRC, /giftBatch: !!gift\.batch/);
 });
+
+// ─── EXPÉDITION NOURRITURE DEPUIS UN TROU (23/12, carteC2 : got:0, took_ms 60-170, legs:2) ───
+function tripSandbox(o = {}) {
+  const T = require('./foodTrip');
+  const clock = { t: T0 };
+  const st = { sealed: !!o.sealed, roofed: !!(o.sealed || o.tunnel) };
+  const pos = { x: 0.5, y: 60, z: 0.5 };
+  const sb = { events: [], calls: [], clock, st, emit: (e) => sb.events.push(e), Date: { now: () => clock.t }, Math, Object, Number, Infinity,
+    setInterval: () => 1, clearInterval: () => {}, stopMotion: () => {}, sleep: async () => {}, swallow: (c, e) => { throw e; },
+    foodTripLeg: T.foodTripLeg, FOOD_TRIP_NEAR: T.FOOD_TRIP_NEAR, FOOD_TRIP_ARRIVED: T.FOOD_TRIP_ARRIVED, FOOD_TRIP_LEG_MS: T.FOOD_TRIP_LEG_MS,
+    FOOD_TRIP_LEG_MIN_MS: T.FOOD_TRIP_LEG_MIN_MS, FOOD_TRIP_MAX_LEGS: T.FOOD_TRIP_MAX_LEGS, FOOD_TRIP_STUCK_MAX: T.FOOD_TRIP_STUCK_MAX, LEG_STUCK_MIN: 16,
+    Movements: class {}, withTempMovements: async (b, M, t, fn) => fn(), withTimeout: async (p) => p, _shelterInFlight: null, isInWater: () => false, isNight: () => !!o.night,
+    pfGoals: { GoalNearXZ: function (x, z) { this.x = x; this.z = z; } }, vec3Lib: (x, y, z) => ({ x, y, z }), SAFE_HOME_MIN_Y,
+    cellSealedNow: () => st.sealed, stuckInPitNow: () => st.sealed, digOutIsOutside: () => !st.roofed,
+    exitPendingShelter: async () => { sb.calls.push('shelter'); clock.t += 4000; if (!o.exitFails) { st.sealed = false; st.roofed = false; } return { ok: !o.exitFails }; },
+    escapePit: async () => { sb.calls.push('pit'); clock.t += 4000; if (!o.exitFails) { st.sealed = false; st.roofed = false; } return { ok: !o.exitFails, reason: 'no_block' }; },
+    digOutSkill: async (b, a) => { sb.calls.push('dig'); clock.t += Math.min(20000, a.maxMs); if (!o.digFails) { st.sealed = false; st.roofed = false; } return { ok: !o.digFails, reason: 'timeout' }; },
+    bot: { time: { timeOfDay: 1000 }, _mcaShelterPending: o.sealed ? { mode: 'pit', depth: 3 } : null, entity: { position: pos }, blockAt: () => null,
+      pathfinder: { goto: async (g) => { sb.calls.push('leg'); if (st.roofed) { clock.t += 60; return; } clock.t += 15000; pos.x = g.x; pos.z = g.z; } } } };
+  vm.createContext(sb);
+  run(sb, [grab(/^const FOOD_EXIT_MAX_MS = [^;]+;/m, 'FOOD_EXIT_MAX_MS'), grab(/^let _tripStillAt = [^;]+;/m, '_tripStillAt'), fnSrc('foodTripExit'),
+    grab(/^async function foodTripWalk\([\s\S]*?^\}$/m, 'foodTripWalk'), 'this.walk = foodTripWalk; this.still = () => _tripStillAt;'].join('\n'));
+  return sb;
+}
+const GO = () => ({ cell: { x: 140, z: 0 }, ms: 75000, token: { cancelled: false } });
+
+test('expédition nourriture : encore muré dans son abri → il en sort d abord, puis il marche et arrive', async () => {
+  const sb = tripSandbox({ sealed: true });
+  const r = await sb.walk(GO());
+  assert.strictEqual(sb.calls[0], 'shelter');
+  assert.strictEqual(r.arrived, true);
+  const ev = sb.events.find((e) => e.type === 'food_trip_exit');
+  assert.deepStrictEqual([ev.how, ev.ok], ['shelter', true]);
+  assert.strictEqual(sb.still(), 0);
+});
+test('expédition nourriture : galerie close → une jambe sur place, un escalier, puis il arrive', async () => {
+  const sb = tripSandbox({ tunnel: true });
+  const r = await sb.walk(GO());
+  assert.deepStrictEqual(sb.calls.slice(0, 3), ['leg', 'dig', 'leg']);
+  assert.strictEqual(r.arrived, true);
+});
+test('expédition nourriture : l escalier rate → un seul essai, borné, et la sortie se dit « sans un pas »', async () => {
+  const sb = tripSandbox({ tunnel: true, digFails: true });
+  const t0 = sb.clock.t;
+  const r = await sb.walk(GO());
+  assert.strictEqual(sb.calls.filter((c) => c === 'dig').length, 1);
+  assert.strictEqual(r.moved, 0);
+  assert.ok(sb.still() > 0 && sb.clock.t - t0 <= 75000);
+});
+test('expédition nourriture : dehors, ou la nuit → aucun creusage', async () => {
+  const out = tripSandbox();
+  assert.strictEqual((await out.walk(GO())).arrived, true);
+  assert.ok(out.calls.every((c) => c === 'leg'));
+  const night = tripSandbox({ sealed: true, night: true });
+  await night.walk(GO());
+  assert.ok(night.calls.every((c) => c === 'leg'), 'la nuit, on n ouvre pas son abri pour un troupeau');
+});

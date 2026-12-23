@@ -294,3 +294,14 @@ test('sous terre, un donneur connu → on demande et on attend 45 s, puis on min
   assert.strictEqual(sb.events[0].type, 'food_ask');
   assert.ok(sb.clock.t - T0 >= H.WAIT_GIFT_MS && sb.clock.t - T0 < H.WAIT_GIFT_MS + 5000);
 });
+
+test('trois expéditions de suite sans un pas → relâché, pas seize essais (carteC2/NethBot3)', async () => {
+  const sb = ffSandbox({ runMs: () => 100, onRun: (s) => { s._tripStillAt = s.clock.t; } });
+  sb._tripStillAt = 0;
+  assert.strictEqual(await ff(sb), null);
+  assert.strictEqual(sb.runs, H.MAX_STILL_TRIPS);
+  assert.strictEqual(sb.events.at(-1).outcome, 'released');
+  const moving = ffSandbox({ runMs: () => 100 }); moving._tripStillAt = 0;
+  await ff(moving);
+  assert.strictEqual(moving.runs, 12 + H.MAX_RUNS, 'bloqué par autre chose (combat, warp) : inchangé');
+});

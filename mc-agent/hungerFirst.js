@@ -77,6 +77,7 @@ function nightHold({ health, food, isNight } = {}) {
   return isNight === true && _n(health) && _n(food) && health > 0 && health <= HOLD_HP && food > 0 && food <= REGEN_FOOD;
 }
 
+const MAX_STILL_TRIPS = 3;             // expéditions de suite sans avoir fait un pas (carteC2 : seize en 80 s)
 const MINE_THREAT_DIST = 8;            // un monstre tout près : on mure d'abord…
 const MINE_SEAL_MS = 30000;            // …trente secondes au plus, puis on creuse ailleurs
 
@@ -108,6 +109,7 @@ function hungerFirstStep(s = {}) {
   if (s.nightMine) return 'none';                       // sous terre, pioche en main : miner vaut mieux qu'attendre
   if (s.nightHold) return held < NIGHT_WAIT_MAX_MS ? 'hold' : 'release';
   if (s.blocked) return 'none';                         // nu de nuit : la discipline de nuit décide, pas nous
+  if ((Number(s.stillTrips) || 0) >= MAX_STILL_TRIPS) return 'release';   // le chemin est bouché : recommencer n'y changera rien
   if ((Number(s.runs) || 0) >= (s.herdKnown ? MAX_RUNS : MAX_RUNS_BLIND)) return 'release';
   return 'food_run';
 }
@@ -217,7 +219,7 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 }
 
 module.exports = {
-  nightMine, MINE_THREAT_DIST, MINE_SEAL_MS,
+  MAX_STILL_TRIPS, nightMine, MINE_THREAT_DIST, MINE_SEAL_MS,
   needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, givable, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
   DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM,

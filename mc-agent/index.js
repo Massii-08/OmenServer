@@ -2995,7 +2995,7 @@ async function foodFirstStep(g, gen) {
     try { donor = need && presence ? pickFoodDonor({ mates: isAllowed('/tpaccept', whitelist) ? presence.list() : foodMatesNear(presence.list()), selfName: bot.username, now }) : null; } catch (e) { donor = null; }
     const herdKnown = need && foodHerdKnown();
     const step = hungerFirstStep({ need, now, since: _ff.since, runs: _ff.runs, askedAt: _foodAsk ? _foodAsk.at : 0,
-      releasedAt: _ff.releasedAt, donor, herdKnown, blocked, nightHold: hold, nightMine: mine, heldMs: _ff.heldMs });
+      releasedAt: _ff.releasedAt, donor, herdKnown, blocked, nightHold: hold, nightMine: mine, heldMs: _ff.heldMs, stillTrips: _ff.still });
     if (step === 'none' && mine) {                            // l'épisode de chasse commencera neuf à l'aube
       if (Date.now() - _nightMineAt >= 60000) { _nightMineAt = Date.now(); emit({ type: 'night_mine', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) }); }
       _ff = { since: 0, runs: 0, releasedAt: _ff.releasedAt };
@@ -3057,6 +3057,7 @@ async function foodFirstStep(g, gen) {
       catch (e) { swallow('food_first:run', e); }
       finally { _foodRunBusy = false; _lastFoodRunAt = Date.now(); }
       emit({ type: 'food_first_run', run: _ff.runs, gained: foodPoints(buildCtxInv(bot)) - before, hp_before: hpBefore, hp: bot.health, food: bot.food, took_ms: Date.now() - now });
+      if (typeof _tripStillAt !== 'undefined') _ff.still = _tripStillAt >= now ? (_ff.still || 0) + 1 : 0;   // expédition sans un pas
       // Rien n'est parti (combat, warp, eau : retour en quelques ms) : ce n'est pas une sortie ratée. On
       // laisse passer le blocage 5 s, un nombre borné de fois — banc 22/12 : 4 sorties brûlées en 30 s.
       if (Date.now() - now < FOOD_FIRST_BLOCKED_MS && foodPoints(buildCtxInv(bot)) <= before && (_ff.misses || 0) < (herdKnown ? 12 : 3)) {
@@ -5632,10 +5633,13 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
   const start = p0 ? { x: p0.x, z: p0.z } : null;
   let legs = 0;
   let stuck = 0;
+  let dug = false;
+  const canExit = typeof foodTripExit === 'function';
   const watch = setInterval(() => {
     try { if (token.cancelled) stopMotion(); } catch (e) { /* watcher : ne crash jamais */ }
   }, 500);
   try {
+    if (canExit) await foodTripExit(token, left() / 2);
     await withTempMovements(bot, Movements, { canDig: false }, async () => {
       while (!token.cancelled && legs < maxLegs && stuck < FOOD_TRIP_STUCK_MAX && left() > FOOD_TRIP_LEG_MIN_MS) {
         const p = bot.entity && bot.entity.position;
@@ -5655,12 +5659,17 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
         const pn = bot.entity && bot.entity.position;
         const moved = pn ? Math.hypot(pn.x - from.x, pn.z - from.z) : 0;
         stuck = moved < LEG_STUCK_MIN ? stuck + 1 : 0;                // jambe sur place → cap dévié à la suivante
+        if (canExit && !dug && moved < 2 && !token.cancelled) {       // pas un pas : enfermé ? un escalier, une seule fois
+          dug = true;
+          if (await foodTripExit(token, left() / 2, true)) stuck = 0;
+        }
       }
     });
   } finally { clearInterval(watch); }
   const pe = bot.entity && bot.entity.position;
   const remaining = pe ? Math.hypot(pe.x - cell.x, pe.z - cell.z) : Infinity;
   const moved = (pe && start) ? Math.hypot(pe.x - start.x, pe.z - start.z) : 0;
+  if (canExit && legs > 0 && !token.cancelled && moved < 2 && remaining > FOOD_TRIP_ARRIVED) _tripStillAt = Date.now();
   return { ok: true, arrived: remaining <= FOOD_TRIP_ARRIVED, legs, moved: Math.round(moved) };
 }
 
@@ -13715,6 +13724,41 @@ function stuckInPitNow() {
     const read = (x, y, z) => { try { return bot.blockAt(vec3Lib(x, y, z)); } catch (e) { return null; } };
     return shelterInPit(read, feet);
   } catch (e) { return false; }
+}
+
+// SORTIR DU TROU AVANT DE MARCHER VERS LE GIBIER (23/12, carteC2 : `food_trip_done {got:0, took_ms:60-170, legs:2}`).
+// La sortie préempte l'abri, qui rend la main SANS ouvrir ; la marche, elle, ne creuse pas : deux NoPath en 100 ms,
+// et on recommence. Muré ou au fond d'un puits → la sortie de l'abri ; dans une galerie close → un escalier, une fois.
+const FOOD_EXIT_MAX_MS = 45000;
+let _tripStillAt = 0;                // dernière expédition sans un pas (lu par foodFirstStep) — NIVEAU MODULE
+/** `stuckLeg` : une jambe vient d'échouer sur place. → true si le bot est sorti de quelque chose. Jamais de throw, borné. */
+async function foodTripExit(token, maxMs, stuckLeg = false) {
+  const t0 = Date.now();
+  const end = t0 + Math.min(FOOD_EXIT_MAX_MS, maxMs);
+  const tok = { get cancelled() { return !!token.cancelled || Date.now() >= end; } };
+  let how = null;
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p || tok.cancelled || _shelterInFlight || isInWater(bot) || (bot.time && bot.time.timeOfDay != null && isNight(bot))) return false;
+    const y0 = Math.round(p.y);
+    let r = null;
+    if (cellSealedNow() || stuckInPitNow()) {
+      how = bot._mcaShelterPending ? 'shelter' : 'pit';
+      r = how === 'shelter' ? await exitPendingShelter(bot, tok, { emit, sleep }) : null;
+      if (!tok.cancelled && (cellSealedNow() || stuckInPitNow())) r = await escapePit(bot, tok, { emit, sleep });
+    }
+    const q = bot.entity.position;
+    const read = (x, y, z) => { try { return bot.blockAt(vec3Lib(x, y, z)); } catch (e) { return null; } };
+    const outside = () => digOutIsOutside(read, { x: Math.floor(q.x), y: Math.floor(q.y), z: Math.floor(q.z) }, { minY: SAFE_HOME_MIN_Y });
+    if (!tok.cancelled && (stuckLeg || (how && r && !r.ok)) && !outside()) {
+      how = how ? how + '+dig' : 'dig';
+      r = await digOutSkill(bot, { maxMs: Math.max(1000, end - Date.now()), minY: SAFE_HOME_MIN_Y }, tok);
+    }
+    if (!how) return false;
+    const ok = !!(r && r.ok);
+    emit({ type: 'food_trip_exit', how, ok, reason: ok ? undefined : ((r && r.reason) || 'unknown'), from_y: y0, y: Math.round(bot.entity.position.y), took_ms: Date.now() - t0 });
+    return ok;
+  } catch (e) { swallow('food:trip_exit', e); return false; }
 }
 
 async function pitEscapeAndResume(why) {
