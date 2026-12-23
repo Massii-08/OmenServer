@@ -60,11 +60,15 @@ const CLIMB_COST = 2.5;             // un bloc de dénivelé coûte bien plus qu
 
 // Un poulet ou un lapin prend le même temps qu'un cochon et rapporte quatre fois moins (211 prises, 23/12 : 1,5 point contre 5,5).
 const SPECIES_COST = { sheep: 10, chicken: 16, rabbit: 24 };
+// Un lapin rapporte 0,9 point pour 11 s de course (81 poursuites, 23/12 : 906 s, 72 points) : seulement quand la faim ou la vie manque.
+const RABBIT_HUNGER = 8;
+const RABBIT_HP = 10;
+function worthIt(bot, e) { return e.name !== 'rabbit' || !(bot.food > RABBIT_HUNGER) || bot.health <= RABBIT_HP; }
 
 /** Bêtes autour de celle-ci (elle comprise, ≤ 12 blocs) : un troupeau vaut le détour, pas une bête seule. */
 function preyGroup(bot, prey) {
   const at = prey && prey.position;
-  return at ? Object.values(bot.entities || {}).filter((e) => e && e.position && e.isValid !== false && PASSIVE_NAMES.includes(e.name)
+  return at ? Object.values(bot.entities || {}).filter((e) => e && e.position && e.isValid !== false && PASSIVE_NAMES.includes(e.name) && worthIt(bot, e)
     && Math.hypot(e.position.x - at.x, e.position.z - at.z) <= 12 && Math.abs(e.position.y - at.y) <= 6).length : 0;
 }
 
@@ -106,7 +110,7 @@ function stuckWhy(bot, st = {}) {
 function _pickPrey(bot, { radius, names, avoid, maxCost = Infinity, at = Date.now() }) {
   const self = bot.entity && bot.entity.position;
   if (!self) return null;
-  const ok = (x) => !!x && !avoid.has(x)
+  const ok = (x) => !!x && !avoid.has(x) && (!!names || worthIt(bot, x))
     && isReachablePrey(x, self, { radius: Infinity, names: Array.isArray(names) && names.length ? names : null });
   if (bot.entities && Object.keys(bot.entities).length) {
     let best = null; let bestCost = Infinity;

@@ -233,10 +233,10 @@ function duskWhy({ tod, isDay, tries = 0, lastAt = 0, now, points, food, y, host
 
 /**
  * Une vraie chasse, de jour, avant le reste → null, ou la raison du refus.
- * Début de journée : un troupeau (≥ 2 bêtes) à portée, deux essais. Complet (`worn` ≥ 4) avec moins de trois aliments : aussi une
+ * Début de journée : un troupeau (≥ 2 bêtes) à portée, deux essais ; sur le départ pour le fer de montagne (`iron`), tout proche seulement. Complet (`worn` ≥ 4) avec moins de trois aliments : aussi une
  * bête seule ou le troupeau mémorisé (escp1/NethBot2 : 4 pièces à 24,6 min, rien en poche, reparti en montagne, mort de faim à 44,7).
  */
-function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDist, tries = 0, lastAt = 0, now, worn = 0, meals = 0, aid = false } = {}) {
+function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDist, tries = 0, lastAt = 0, now, worn = 0, meals = 0, aid = false, iron = false } = {}) {
   const donor = worn >= 4;
   if (donor && aid) return 'aid_first';                                // un équipier attend son fer et ma faim peut attendre (index.aidOverMeal)
   if (donor && meals >= DONOR_MEALS) return 'stocked';
@@ -247,7 +247,7 @@ function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDis
   if (tries >= (donor ? DONOR_TRIES : PACK_TRIES)) return 'done';
   if (lastAt > 0 && now - lastAt < PACK_GAP_MS) return 'cooldown';
   if (_n(hostileDist) && hostileDist <= 12) return 'hostile';
-  if (_n(cost) && cost <= PACK_COST && (donor || (_n(flat) && flat <= PACK_FLAT && group >= 2))) return null;
+  if (_n(cost) && cost <= (iron && !donor ? GRAZE_DIST_HUNGRY : PACK_COST) && (donor || (_n(flat) && flat <= PACK_FLAT && group >= 2))) return null;
   return donor && _n(herdDist) && herdDist <= DUSK_HERD_DIST ? null : 'far';
 }
 
