@@ -89,13 +89,29 @@ function _refOk(bot, ref) {
 
 // #6 : confirme que le bloc EXISTE vraiment après la pose (1er check immédiat, puis poll court) —
 // une pose fantôme (désync client/serveur) ne doit JAMAIS être traitée comme un succès.
-async function _confirmPlaced(bot, pos, tries = 6, delayMs = 200) {
+async function _confirmPlaced(bot, pos, name, tries = 6, delayMs = 200) {
   for (let i = 0; i < tries; i++) {
     const b = bot.blockAt(pos);
-    if (b && b.boundingBox === 'block') return true;
+    if (b && (name ? b.name === name : b.boundingBox === 'block')) return true;   // sans nom : n'importe quel bloc plein
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return false;
+}
+
+// PRENDRE EN MAIN (23/12) : `bot.equip(item)` clique la CASE notée dans l'objet passé. Lu au début de la pose puis
+// réutilisé après une pioche équipée ou un ramassage, il désignait la case d'un autre : le bot posait de la terre ou
+// des planches, prises pour la table (40 `table_unconfirmed` sur 40, table toujours en poche). On relit donc la poche
+// à chaque fois et on vérifie la main ; une fenêtre restée ouverte détourne les clics → fermée avant le 2e essai.
+async function _hold(bot, name) {
+  for (let i = 0; i < 2; i++) {
+    const it = bot.inventory.items().find((x) => x.name === name);
+    if (!it) throw new Error('gone:' + name);
+    await bot.equip(it, 'hand');
+    if (!('heldItem' in bot) || (bot.heldItem && bot.heldItem.name === name)) return;
+    if (bot.currentWindow && typeof bot.closeWindow === 'function') bot.closeWindow(bot.currentWindow);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error('hold_failed:' + name + ':' + (bot.heldItem ? bot.heldItem.name : 'empty'));
 }
 
 // Casse un encombrement. Gratuit : aucun outil requis (`bestToolFor` ne rend quelque chose que pour
@@ -167,8 +183,7 @@ function _bodyIn(bot, cell) {
  * appelants testent `reason === 'no_space'` et `'no_table:' + reason`.
  */
 async function placeBlockNear(bot, itemName, opts = {}) {
-  const item = bot.inventory.items().find((i) => i.name === itemName);
-  if (!item) return { ok: false, reason: 'unknown_item' };
+  if (!bot.inventory.items().some((i) => i.name === itemName)) return { ok: false, reason: 'unknown_item' };
 
   await _settle(bot);
   const base = bot.entity.position.floored();
@@ -211,9 +226,9 @@ async function placeBlockNear(bot, itemName, opts = {}) {
 
     try {
       if (!_refOk(bot, ground)) continue;            // #6 : jamais de pose sans référence pleine
-      await bot.equip(item, 'hand');
+      await _hold(bot, itemName);
       await bot.placeBlock(ground, new Vec3(0, 1, 0));
-      if (!(await _confirmPlaced(bot, targetPos))) continue;  // #6 : pose fantôme → autre direction
+      if (!(await _confirmPlaced(bot, targetPos, itemName))) continue;  // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
     } catch (e) { lastErr = e; /* essaie la direction suivante */ }
   }
@@ -235,9 +250,9 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       await _breakClutter(bot, target);
       const ref = bot.blockAt(groundPos);
       if (!_refOk(bot, ref)) continue;                         // #6 : re-vérifie la référence après le dig
-      await bot.equip(item, 'hand');                           // re-equip after dig
+      await _hold(bot, itemName);                           // re-equip after dig
       await bot.placeBlock(ref, new Vec3(0, 1, 0));
-      if (!(await _confirmPlaced(bot, targetPos))) continue;   // #6 : pose fantôme → autre direction
+      if (!(await _confirmPlaced(bot, targetPos, itemName))) continue;   // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
     } catch (e) { lastErr = e; /* essaie la direction suivante */ }
   }
@@ -260,9 +275,9 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       if (tool) await bot.equip(tool, 'hand');
       await bot.dig(target);
       if (!_refOk(bot, bot.blockAt(groundPos))) continue;  // #6 : re-vérifie après le dig
-      await bot.equip(item, 'hand');                     // re-equip after dig
+      await _hold(bot, itemName);                     // re-equip after dig
       await bot.placeBlock(ground, new Vec3(0, 1, 0));
-      if (!(await _confirmPlaced(bot, targetPos))) continue;  // #6 : pose fantôme → autre direction
+      if (!(await _confirmPlaced(bot, targetPos, itemName))) continue;  // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
     } catch (e) { lastErr = e; /* essaie la direction suivante */ }
   }
@@ -296,15 +311,15 @@ async function placeBlockNear(bot, itemName, opts = {}) {
         try {
           // 1) poser le remblai pour combler underPos (réf = floor, face = d → floor + d == underPos)
           if (!_refOk(bot, floor)) continue;             // #6 : le sol sous les pieds doit être plein
-          await bot.equip(support, 'hand');
+          await _hold(bot, support.name);
           await bot.placeBlock(floor, d);
           if (!(await _confirmPlaced(bot, underPos))) continue;   // #6 : remblai fantôme → stop
           // 2) poser la table sur le remblai fraîchement posé
           const sup = bot.blockAt(underPos);
           if (!_refOk(bot, sup)) continue;               // #6 : référence pleine obligatoire
-          await bot.equip(item, 'hand');
+          await _hold(bot, itemName);
           await bot.placeBlock(sup, new Vec3(0, 1, 0));
-          if (!(await _confirmPlaced(bot, cellPos))) continue;    // #6 : pose fantôme → autre direction
+          if (!(await _confirmPlaced(bot, cellPos, itemName))) continue;    // #6 : pose fantôme → autre direction
           return { ok: true, pos: cellPos };
         } catch (e) { lastErr = e; /* essaie la direction suivante */ }
       }
@@ -337,9 +352,9 @@ async function placeBlockNear(bot, itemName, opts = {}) {
         try { await _breakClutter(bot, cell); cleared = true; } catch (e) { break; }   // cassage impossible → case suivante
       }
       try {
-        await bot.equip(item, 'hand');
+        await _hold(bot, itemName);
         await bot.placeBlock(ref, s.scaled(-1));             // ref + (−s) == cellPos
-        if (!(await _confirmPlaced(bot, cellPos))) continue;
+        if (!(await _confirmPlaced(bot, cellPos, itemName))) continue;
         return { ok: true, pos: cellPos };
       } catch (e) { lastErr = e; /* face suivante */ }
     }
@@ -368,9 +383,9 @@ async function placeBlockNear(bot, itemName, opts = {}) {
     try {
       const r2 = bot.blockAt(refPos);
       if (!_refOk(bot, r2)) continue;
-      await bot.equip(item, 'hand');
+      await _hold(bot, itemName);
       await bot.placeBlock(r2, new Vec3(0, 1, 0));
-      if (!(await _confirmPlaced(bot, headPos))) continue;
+      if (!(await _confirmPlaced(bot, headPos, itemName))) continue;
       return { ok: true, pos: headPos };
     } catch (e) { lastErr = e; /* direction suivante */ }
   }

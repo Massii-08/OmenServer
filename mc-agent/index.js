@@ -100,6 +100,7 @@ const { fillOverflow, fillCapDue, tossTarget } = require('./fillCap');   // plaf
 const { noPickWhy } = require('./noPick');                   // pioche irremplaçable (23/10)
 const { recycleWorthIt, createNoSpaceMemo, stepAsideCells } = require('./tableSpot');
 const { placeBlockNear } = require('./skills/placeBlockNear');
+const { reclaimPlaced } = require('./skills/reclaim');
 const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
 const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagonal');   // gardé plus bas (anti-vide)
 const { pickTier, stoneBatchWant, stoneStairPlan } = require('./stoneDig');
@@ -3610,41 +3611,48 @@ async function waitForBlock(pos, blockName, timeoutMs = 2000) {
   return false;
 }
 
-const RECLAIM_COLLECT_MS = 20000;   // borne d'une reprise (collectBlock) — niveau module
-
+/**
+ * Reprend le bloc posé (table, four) : skills/reclaim.js, borné à chaque étape. true = plus rien à reprendre.
+ * Un échec est toujours dit : le bloc est ABANDONNÉ (une vingtaine de tables s'étaient accumulées en silence).
+ */
 async function reclaimBlock(pos, blockName = 'crafting_table') {
-  let why = 'collect_failed';
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      let b = pos ? bot.blockAt(pos) : null;
-      if (!b || b.name !== blockName) {
-        const def = bot.registry.blocksByName[blockName];
-        b = def ? bot.findBlock({ matching: [def.id], maxDistance: 4 }) : null;
-      }
-      if (!b) return;                              // plus de bloc posé → déjà repris
-      // ⚠️ ÉQUIPER LE BON OUTIL (vécu Surv5 : un FOUR cassé sans pioche en main NE DROP PAS →
-      // four perdu en boucle). collectBlock passe bien par mineflayer-tool (equipForBlock, cf. toolGuard.js) ;
-      // on garde l'équipement explicite d'avant, il ne coûte rien.
-      const tool = bestToolFor(bot, b);
-      if (tool) { try { await bot.equip(tool, 'hand'); } catch (e) {} }
-      // BORNÉ (22/10, NethBot3 session 246 : `crafting_table` timeout ×4 = 6 min) — collectBlock
-      // pathfinde SANS limite vers un bloc hors d'atteinte (table 38 blocs plus haut) et gelait le but.
-      const res = await withTimeout(bot.collectBlock.collect(b), RECLAIM_COLLECT_MS, () => {
-        try { if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask(); } catch (e) {}
-        try { stopMotion(); } catch (e) {}
-      });
-      if (res && res.ok === false) {
-        why = res.reason || why;
-        if (res.reason === 'timeout') break;       // inatteignable : ne pas re-tenter à l'aveugle
-        continue;
-      }
-      return;                                      // repris
-    } catch (e) { /* retry une fois */ }
-  }
-  // Échec de reprise = un bloc ABANDONNÉ sur le terrain. C'était silencieux, donc invisible dans
-  // les journaux : c'est ainsi qu'une vingtaine de tables se sont accumulées au spawn sans qu'aucun
-  // event ne le signale. On l'émet désormais (le bot n'a rien de mieux à faire, mais on le SAIT).
-  try { emit({ type: 'reclaim_failed', block: blockName, reason: why, x: pos && pos.x, y: pos && pos.y, z: pos && pos.z }); } catch (e) {}
+  if (!pos) return false;
+  const tok = taskToken;
+  const t0 = Date.now();
+  let r = null;
+  try { r = await reclaimPlaced(bot, pos, blockName, { token: tok }); }
+  catch (e) { swallow('reclaim', e); r = { ok: false, reason: 'error', err: String((e && e.message) || e).slice(0, 80) }; }
+  if (r.ok) return true;
+  emit({ type: 'reclaim_failed', block: blockName, reason: r.reason, err: r.err, took_ms: Date.now() - t0, x: pos.x, y: pos.y, z: pos.z });
+  return false;
+}
+
+// LA TABLE RESTE DEBOUT ENTRE DEUX CRAFTS (23/12) : posée, ouverte, cassée, ramassée pour CHAQUE outil, elle coûtait
+// ~5 s par craft. Un joueur fait tout ce qu'il peut d'un coup : le planner la laisse, le craft suivant s'en sert, et
+// elle est reprise juste avant le premier but qui n'est pas un craft. ⚠️ NIVEAU MODULE (piège #56).
+let _standingTable = null;
+const STANDING_MAX_DIST = 8;
+
+/** Reprend la table laissée debout, sauf si le but `g` va s'en servir. Loin (mort, TP, fuite) : on la laisse. */
+async function reclaimStandingTable(g) {
+  const t = _standingTable;
+  if (!t || (g && (g.skill === 'craft' || g.skill === 'ensureArmor'))) return;
+  _standingTable = null;
+  const p = bot.entity && bot.entity.position;
+  if (!p) return;
+  if (Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) > STANDING_MAX_DIST) { emit({ type: 'table_left', x: t.x, y: t.y, z: t.z }); return; }
+  const b = bot.blockAt(vec3Lib(t.x, t.y, t.z));
+  if (!b || b.name !== 'crafting_table') return;            // déjà reprise (but `crafting_table`)
+  await makeRoomForTableReclaim();
+  await reclaimBlock(t);
+}
+
+/** Jusqu'où marcher vers une table posée : loin seulement quand en refaire une est impossible (23/12). */
+const TABLE_WALK_CHEAP = 12;
+function tableSeekDist() {
+  const items = (bot.inventory && bot.inventory.items()) || [];
+  const n = (re) => items.reduce((s, i) => s + (re.test(i.name) ? i.count : 0), 0);
+  return n(/^crafting_table$/) > 0 || n(/_planks$/) + 4 * n(/_log$/) >= 12 ? TABLE_WALK_CHEAP : TABLE_SEEK;
 }
 
 // TABLES INUTILISABLES — liste noire à OUBLI (30 min). Run du 17-18/08 (216 sessions) :
@@ -3669,7 +3677,7 @@ const _badTables = createExpiringSet({ ttlMs: 30 * 60 * 1000 });
  * ratée. Partagé par withCraftingTable (branche `recycle`) et par le but `crafting_table` (21/10).
  */
 async function recycleNearbyTable(blacklist) {
-  const litter = _nearestTable(bot, TABLE_SEEK, { exclude: _badTables });
+  const litter = _nearestTable(bot, tableSeekDist(), { exclude: _badTables });
   if (!litter) return null;
   // Autre étage (22/10, NethBot3 : bot y 15-20, table abandonnée y 53) : aller la chercher = remonter
   // une colline de 38 blocs ou un autre tunnel. Liste noire (TTL 30 min) → fabrication sur place.
@@ -3774,7 +3782,8 @@ async function withCraftingTable(fn, opts = {}) {
                          // la vraie cause était `no_recipe`, run world_mn14)
   // Marque une table INUTILISABLE : liste noire + UN event par table (pas un par tentative).
   const blacklistTable = blacklistBadTable;
-  const t = _nearestTable(bot, inPlace ? TABLE_REACH : TABLE_SEEK, { exclude: _badTables });
+  const seek = inPlace ? TABLE_REACH : tableSeekDist();
+  const t = _nearestTable(bot, seek, { exclude: _badTables });
   if (t) {
     try {
       if (!inPlace && bot.entity.position.distanceTo(t.position) > 3) {
@@ -3801,7 +3810,7 @@ async function withCraftingTable(fn, opts = {}) {
   // conclure `use_existing` (donc ne rien poser) alors qu'on ne pouvait pas s'en servir.
   const plan = tablePlan({
     tableInReach: !!_nearestTable(bot, TABLE_REACH, { exclude: _badTables }),
-    tableSeen: !inPlace && !!_nearestTable(bot, TABLE_SEEK, { exclude: _badTables }),
+    tableSeen: !inPlace && !!_nearestTable(bot, seek, { exclude: _badTables }),
     hasTableItem,
   });
   // Une table est DÉJÀ à portée de craft : en poser une seconde ne peut RIEN changer (l'échec
@@ -3882,6 +3891,10 @@ async function withCraftingTable(fn, opts = {}) {
     else if (far != null && far > TABLE_REACH - 1) r = Object.assign({}, r, { reason: 'no_recipe:table_out_of_reach' });
   }
   await sleep(250);                                // craft 100% terminé AVANT de casser la table
+  if (r && r.ok && opts.stay && place.pos) {       // le craft suivant s'en sert (cf. reclaimStandingTable)
+    _standingTable = { x: place.pos.x, y: place.pos.y, z: place.pos.z };
+    return r;
+  }
   await makeRoomForTableReclaim();                 // poche pleine = table jamais ramassée (cf. ci-dessous)
   await reclaimBlock(place.pos);                   // garder la table PORTABLE (1 seule)
   // reclaimBlock retourne en SILENCE quand il ne retrouve pas le bloc (il suppose « déjà repris »).
@@ -3949,7 +3962,7 @@ async function _craftSmartRaw(args) {
   if (pre) return pre;
   const r = await craftItem(bot, args);
   if (r.ok) return r;
-  if (r.reason === 'no_recipe' || r.reason === 'craft_failed') return withCraftingTable(() => craftItem(bot, args), { inPlace });
+  if (r.reason === 'no_recipe' || r.reason === 'craft_failed') return withCraftingTable(() => craftItem(bot, args), { inPlace, stay: !!(args && args._stay) });
   return r;
 }
 
@@ -5348,7 +5361,7 @@ async function runGoalSkill(goal, gen) {
       }
       return r;
     }
-    return craftSmart(goal.args);    // pose une table portable si craft 3×3
+    return craftSmart(Object.assign({}, goal.args, { _stay: true }));    // pose une table portable si craft 3×3
   }
   // ENTRAIDE/CARTOGRAPHES (piège world_mn8 27/07) : un bot dont la pioche a cassé refait une pioche
   // fer-capable AVANT de miner (expédition bois + bootstrap bois→pierre), au lieu de boucler
@@ -8192,6 +8205,7 @@ async function runSkillWithTelemetry(g) {
   // respawn porte le jeton vivant du runner suivant — la génération, elle, ne ment pas.
   const _gen = _lifeGen;
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // avant que l'abri ou la faim n'emmène le bot
   await foodTripYield();                                      // expédition vers le gibier en cours : on n'y vole pas le pathfinder
   await settleSurvivalKit();                                  // survie d'abord, le craft ensuite
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
@@ -8251,6 +8265,8 @@ async function runSkillWithTelemetry(g) {
   // VIANDE CRUE en poche (≥ 3) entre deux buts : on la cuit comme un joueur (23/10, cookMeat.js). Une
   // cuisson lancée par le filet (timer) se termine d'abord : un four ouvert ne survit pas à un départ.
   await cookBetweenGoals(g);
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // celle que la forge vient de poser
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _t0 = Date.now();
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
@@ -10516,7 +10532,7 @@ async function ensureArmor(opts = {}) {
     const cost = (ARMOR_PIECES.find((pc) => pc.name === plan.craft) || {}).ingots || 0;
     if (k > 0 && cnt('iron_ingot') + cnt('raw_iron') - ironKeep < cost) break;   // quota fer préservé
     let r = null;
-    try { r = await craftSmart({ name: plan.craft, count: 1, _inPlace: !!opts.inPlace }); } catch (e) { swallow('gear:armor_craft', e); r = null; }
+    try { r = await craftSmart({ name: plan.craft, count: 1, _inPlace: !!opts.inPlace, _stay: !opts.inPlace }); } catch (e) { swallow('gear:armor_craft', e); r = null; }
     if (!r || !r.ok) { forgeWhy = 'craft:' + ((r && r.reason) || 'failed'); break; }
     _noteArmorCraft(plan.slot);   // jamais deux fois la même pièce en 10 min (armorWear)
     worn.add(plan.craft);         // forgée : jamais refaite dans cette passe, même si l'équipement rate

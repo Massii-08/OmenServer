@@ -87,7 +87,7 @@ function tableSandbox({ tableSeen = true, reclaimWorks = true } = {}) {
   const sb = {
     events: [], crafts: [], reclaims: [], blacklisted: [],
     emit(e) { sb.events.push(e); },
-    TABLE_SEEK: 48, TABLE_REACH: 6, _badTables: { has: () => false, add: () => {} },
+    TABLE_SEEK: 48, TABLE_REACH: 6, tableSeekDist: () => 48, _badTables: { has: () => false, add: () => {} },
     recycleWorthIt: require('./tableSpot').recycleWorthIt,           // 22/10 : table du même étage
     tableKey: (p) => `${p.x},${p.y},${p.z}`,
     pfGoals: { GoalNear: function () {} },

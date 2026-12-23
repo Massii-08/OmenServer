@@ -332,10 +332,10 @@ test('câblage : l abri reçoit whileSealed, maybeNightShelter enchaîne tryNigh
   assert.match(m, /sres\.handoff === 'night_work'/);
   assert.match(m, /await tryNightWork\(\{ fromShelter: ho \}\)/);
   const w = fnSrc('withCraftingTable');
-  assert.match(w, /inPlace \? TABLE_REACH : TABLE_SEEK/);
+  assert.match(w, /inPlace \? TABLE_REACH : tableSeekDist\(\)/);
   assert.match(w, /const spot = inPlace \? null : findLandTarget/);
   assert.match(w, /tableSeen: !inPlace &&/);
-  assert.match(fnSrc('_craftSmartRaw'), /withCraftingTable\(\(\) => craftItem\(bot, args\), \{ inPlace \}\)/);
+  assert.match(fnSrc('_craftSmartRaw'), /withCraftingTable\(\(\) => craftItem\(bot, args\), \{ inPlace, stay: /);
 });
 
 // ─── FOUR DE MINE DURABLE (22/10, NethBot1/3 : 44 + 13 minerais de fer laissés dans des fours) ──────────

@@ -48,7 +48,7 @@ function makeBot({ position, blocks = {}, inventory = [], toolFor = null }) {
       // Simule le bloc posé apparaissant à refBlock.position + face (comme le vrai monde)
       if (refBlock && refBlock.position && face) {
         const p = refBlock.position.plus(face);
-        blockMap[`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`] = { name: 'placed', boundingBox: 'block' };
+        blockMap[`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`] = { name: (equipCalls.length && equipCalls[equipCalls.length - 1].item) || 'placed', boundingBox: 'block' };
       }
     },
     // Tracking arrays exposed for assertions
@@ -801,5 +801,48 @@ describe('placeBlockNear — voisinage non chargé (après un TP) et niche à ha
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(r.pos.y, 65, 'posée dans la niche creusée à hauteur de tête');
     assert.equal(bot._digCalls.length, 1, 'une seule niche creusée');
+  });
+});
+
+describe('la main tient-elle bien l\'objet à poser ? (23/12, 40 table_unconfirmed sur 40)', () => {
+  // Poche à CASES : `equip` prend ce qui est dans la case notée par l'objet passé, comme mineflayer.
+  function slotBot({ stale = true } = {}) {
+    const bot = makeBot({ position: [0, 64, 0], blocks: {
+      '1,63,0': { name: 'stone', boundingBox: 'block' }, '1,64,0': { name: 'air', boundingBox: 'empty' } } });
+    const slots = { 36: 'crafting_table', 37: 'dirt' };
+    bot.heldItem = null;
+    bot.inventory.items = () => Object.keys(slots).map((k) => ({ name: slots[k], slot: Number(k) }));
+    bot.equip = async (it) => { bot.heldItem = slots[it.slot] ? { name: slots[it.slot] } : null; };
+    bot.placeBlock = async (ref, face) => {
+      const p = ref.position.plus(face);
+      bot.placed = (bot.placed || []).concat(bot.heldItem.name);
+      bot._blockMap[`${p.x},${p.y},${p.z}`] = { name: bot.heldItem.name, boundingBox: 'block' };
+    };
+    // un ramassage pendant l'arrêt (settle) échange les cases
+    if (stale) { bot.entity.onGround = false; setTimeout(() => { slots[36] = 'dirt'; slots[37] = 'crafting_table'; bot.entity.onGround = true; }, 30); }
+    return bot;
+  }
+  it('les cases ont bougé pendant l\'arrêt → c\'est quand même la table qui est posée', async () => {
+    const bot = slotBot();
+    const r = await placeBlockNear(bot, 'crafting_table');
+    assert.equal(r.ok, true);
+    assert.deepEqual(bot.placed, ['crafting_table']);
+  });
+  it('la main ne prend jamais la table (fenêtre ouverte) → rien n\'est posé, la cause est dite', async () => {
+    const bot = slotBot({ stale: false });
+    bot.equip = async () => { bot.heldItem = { name: 'dirt' }; };
+    const r = await placeBlockNear(bot, 'crafting_table');
+    assert.equal(r.ok, false);
+    assert.equal(bot.placed, undefined);
+    assert.match(r.error, /hold_failed:crafting_table:dirt/);
+  });
+  it('une fenêtre restée ouverte détourne les clics → fermée, puis la table est bien posée', async () => {
+    const bot = slotBot({ stale: false });
+    const real = bot.equip;
+    bot.currentWindow = { id: 3 };
+    bot.closeWindow = () => { bot.currentWindow = null; };
+    bot.equip = async (it) => { if (!bot.currentWindow) await real(it); };
+    assert.equal((await placeBlockNear(bot, 'crafting_table')).ok, true);
+    assert.deepEqual(bot.placed, ['crafting_table']);
   });
 });

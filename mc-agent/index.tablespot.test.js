@@ -1,7 +1,7 @@
 'use strict';
 // CÂBLAGE du 22/10 (NethBot3 : `crafting_table` timeout ×4, `spare_picks` `no_table:no_space` ×4) — on
 // exécute le VRAI texte de index.js dans un bac à sable `vm` strict (piège #56).
-//   reclaimBlock        : collectBlock BORNÉ (il pathfindait sans fin vers une table hors d'atteinte)
+//   reclaimBlock        : skills/reclaim.js (borné), échec toujours dit
 //   recycleNearbyTable  : table d'un autre étage ignorée ; goto raté → liste noire, pas de reprise
 //   withCraftingTable   : 2 échecs no_space au même endroit → se décaler (stepAsideForTable) puis re-tenter
 const test = require('node:test');
@@ -40,7 +40,8 @@ function sandbox(o = {}) {
     taskToken: { cancelled: false },
     vec3Lib: (x, y, z) => ({ x, y, z }),
     Math, Date, Promise, setTimeout, clearTimeout,
-    bestToolFor: () => null,
+    reclaimPlaced: async () => { sb.collects++; return { ok: true, got: true }; },
+    makeRoomForTableReclaim: async () => {},
     pfGoals: {
       GoalNear: function (x, y, z) { this.x = x; this.y = y; this.z = z; },
       GoalBlock: function (x, y, z) { this.x = x; this.y = y; this.z = z; this.block = true; },
@@ -52,28 +53,71 @@ function sandbox(o = {}) {
       blockAt: o.blockAt || (() => null),
       equip: async () => {},
       inventory: { items: () => (o.items || []) },
-      collectBlock: { collect: o.collect || (() => { sb.collects++; return new Promise(() => {}); }), cancelTask: () => { sb.cancelled = true; } },
       pathfinder: { goto: async (g) => { sb.gotos.push(g); if (o.onGoto) o.onGoto(g, sb); } },
     },
   };
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
-  run(sb, [fnSrc('withTimeout'), constSrc('RECLAIM_COLLECT_MS').replace(/= \d+;/, '= 30;'),
+  run(sb, [fnSrc('withTimeout'), 'let _standingTable = null;', constSrc('STANDING_MAX_DIST'), constSrc('TABLE_WALK_CHEAP'), fnSrc('tableSeekDist'), fnSrc('reclaimStandingTable'),
     fnSrc('reclaimBlock'), fnSrc('recycleNearbyTable'),
     'const _noSpaceMemo = createNoSpaceMemo();', constSrc('STEP_ASIDE_GOTO_MS'), fnSrc('stepAsideForTable'),
     'this.reclaimBlock = reclaimBlock; this.recycleNearbyTable = recycleNearbyTable; this.stepAsideForTable = stepAsideForTable;',
-    'this.memo = _noSpaceMemo;'].join('\n'));
+    'this.memo = _noSpaceMemo; this.reclaimStandingTable = reclaimStandingTable; this.tableSeekDist = tableSeekDist;'].join('\n'));
   return sb;
 }
 
-test('reclaimBlock : collectBlock qui ne rend jamais la main → borné, annulé, reclaim_failed, sans 2e essai', async () => {
+test('reclaimBlock : le résultat de skills/reclaim est rendu, l\'échec est dit avec sa raison', async () => {
   const sb = sandbox({ blockAt: (p) => ({ name: 'crafting_table', boundingBox: 'block', position: p }) });
-  const t0 = Date.now();
-  await sb.reclaimBlock(v(0, 53, 0));
-  assert.ok(Date.now() - t0 < 2000);
-  assert.strictEqual(sb.collects, 1, 'pas de 2e collect à l\'aveugle après un timeout');
-  assert.strictEqual(sb.cancelled, true);
-  assert.ok(sb.events.some((e) => e.type === 'reclaim_failed'));
+  assert.strictEqual(await sb.reclaimBlock(v(0, 53, 0)), true);
+  sb.reclaimPlaced = async () => ({ ok: false, reason: 'not_picked' });
+  assert.strictEqual(await sb.reclaimBlock(v(0, 53, 0)), false);
+  assert.ok(sb.events.some((e) => e.type === 'reclaim_failed' && e.reason === 'not_picked' && e.block === 'crafting_table'));
+  sb.reclaimPlaced = async () => { throw new Error('boum'); };
+  assert.strictEqual(await sb.reclaimBlock(v(0, 53, 0)), false, 'jamais de throw');
+});
+
+test('table debout : gardée pour un craft, reprise avant tout autre but, laissée si le bot est loin', async () => {
+  const sb = sandbox({ pos: v(0.5, 15, 0.5), blockAt: (p) => ({ name: 'crafting_table', boundingBox: 'block', position: p }) });
+  const stand = (t) => run(sb, `_standingTable = ${JSON.stringify(t)}`);
+  stand({ x: 1, y: 15, z: 0 });
+  await sb.reclaimStandingTable({ skill: 'craft' });
+  assert.strictEqual(sb.collects, 0);
+  await sb.reclaimStandingTable({ skill: 'gather' });
+  assert.strictEqual(sb.collects, 1);
+  await sb.reclaimStandingTable({ skill: 'gather' });
+  assert.strictEqual(sb.collects, 1, 'une seule fois');
+  stand({ x: 40, y: 15, z: 0 });
+  await sb.reclaimStandingTable({ skill: 'gather' });
+  assert.strictEqual(sb.collects, 1);
+  assert.ok(sb.events.some((e) => e.type === 'table_left'));
+});
+
+test('withCraftingTable({stay}) : posée une fois pour deux crafts ; un craft raté la reprend', async () => {
+  let table = null;
+  const sb = sandbox({ nearestTable: () => (table ? { position: table } : null), items: [{ name: 'crafting_table', count: 1 }] });
+  sb.places = 0; sb.findLandTarget = () => null; sb.craftItem = async () => ({ ok: true }); sb.blacklistBadTable = () => {};
+  sb.tablePlan = require('./skills/craft').tablePlan;
+  sb.placeBlockNear = async () => { sb.places++; table = v(1, 15, 0); return { ok: true, pos: table }; };
+  sb.waitForBlock = async () => true;
+  run(sb, fnSrc('withCraftingTable') + '\nthis.withCraftingTable = withCraftingTable;');
+  let at = 0;
+  const fn = async () => { at++; return table ? { ok: true } : { ok: false, reason: 'no_recipe' }; };
+  assert.strictEqual((await sb.withCraftingTable(fn, { stay: true })).ok, true);
+  assert.strictEqual((await sb.withCraftingTable(fn, { stay: true })).ok, true);
+  assert.strictEqual(sb.places, 1);
+  assert.strictEqual(sb.collects, 0);
+  assert.strictEqual(at, 2);
+  table = null;
+  await sb.withCraftingTable(async () => ({ ok: false, reason: 'craft_failed' }), { stay: true });
+  assert.strictEqual(sb.collects, 1);
+});
+
+test('tableSeekDist : loin seulement quand en refaire une est impossible', () => {
+  const d = (items) => sandbox({ items }).tableSeekDist();
+  assert.strictEqual(d([{ name: 'crafting_table', count: 1 }]), 12);
+  assert.strictEqual(d([{ name: 'oak_log', count: 3 }]), 12);
+  assert.strictEqual(d([{ name: 'oak_planks', count: 5 }]), 48);
+  assert.strictEqual(d([]), 48);
 });
 
 test('recycleNearbyTable : table abandonnée 38 blocs plus haut (cas NethBot3) → liste noire, AUCUN trajet', async () => {
