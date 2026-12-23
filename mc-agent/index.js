@@ -2149,9 +2149,13 @@ async function receiveGiftFrom(donor, opts = {}) {
     if (claims) claims.tryClaim(readyKey);                       // prêt : il peut lancer
     let donorSeen = false;
     let donorGoneAt = 0;
+    let claimed = false;                                         // j'ai vu `iron:<moi>` tenue…
+    let freeAt = 0;                                              // …puis rendue : il a fini, ou renoncé
     for (;;) {
       if (lifeStale(gen)) { outcome = 'life_changed'; break; }
       const now = Date.now();
+      const c = opts.aid && claims ? claims.peek('iron:' + bot.username) : null;
+      if (c && c.by !== bot.username) { claimed = true; freeAt = 0; } else if (claimed && !freeAt) freeAt = now;
       const me = bot.entity && bot.entity.position;
       const dEnt = bot.players && bot.players[donor] && bot.players[donor].entity;
       const near = !!(me && dEnt && dEnt.position && me.distanceTo(dEnt.position) <= 8);
@@ -2167,6 +2171,7 @@ async function receiveGiftFrom(donor, opts = {}) {
       const step = receiverNext({ elapsedMs: now - t0, gotAll, groundLeft: ground.length, donorSeen,
         donorGoneMs: donorGoneAt ? now - donorGoneAt : 0 });
       if (step === 'done' || step === 'donor_left' || step === 'timeout') { outcome = step; break; }
+      if (freeAt && !ground.length && now - freeAt >= 1000) { outcome = 'released'; break; }
       if (step === 'collect' && holdFree()) {
         const g = ground.find((q) => fetch && q.id === fetch.id) || ground[0];
         if (!fetch || fetch.id !== g.id) fetch = { id: g.id, at: now, r: null };
@@ -3919,6 +3924,7 @@ async function receiveFoodFrom(donor) {
   const gen = _lifeGen; const t0 = Date.now();
   const before = foodPoints(buildCtxInv(bot));
   const readyKey = 'recv:' + bot.username;
+  let claimed = false; let freeAt = 0;                         // `food:<moi>` vue tenue, puis rendue : il a fini, ou renoncé
   try {
     if (typeof closeStrayWindow === 'function') await closeStrayWindow('gift_receive');
     const had = foodPoints(buildCtxInv(bot));
@@ -3930,7 +3936,9 @@ async function receiveFoodFrom(donor) {
       _teamClaims.tryClaim(readyKey);                          // à l'arrêt : il peut lancer (waitGiftReady)
       const p = bot.entity && bot.entity.position;
       const it = p && _groundItems().map((x) => Object.assign(x, { d: Math.hypot(x.x - p.x, x.y - p.y, x.z - p.z) })).filter((x) => x.d <= 6).sort((a, b) => a.d - b.d)[0];
-      if (!it && foodPoints(buildCtxInv(bot)) > had) break;
+      const c = _teamClaims.peek('food:' + bot.username);
+      if (c && c.by !== bot.username) { claimed = true; freeAt = 0; } else if (claimed && !freeAt) freeAt = Date.now();
+      if (!it && (foodPoints(buildCtxInv(bot)) > had || (freeAt && Date.now() - freeAt >= 1000))) break;
       if (it && free()) holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(it.x, it.y, it.z, 0));
     }
   } finally {
