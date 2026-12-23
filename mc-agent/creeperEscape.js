@@ -13,6 +13,7 @@ const MAX_NODES = 900;
 const CREEPER_PACE = 0.5;           // blocs gagnés par le creeper pendant que le bot en court un
 const CREEPER_CLEAR = 3;            // en deçà il allume : on ne se rapproche jamais autant
 const FOE_CLEAR = 1.8;
+const APPROACH_MAX = 10;
 const BAD = /lava|water|fire|magma|cactus|sweet_berry|powder_snow|wither_rose|cobweb/;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
@@ -74,6 +75,34 @@ function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP, st
   return { x: best.x, y: best.y, z: best.z, steps: best.steps, dist: best.dist, path };
 }
 
+/**
+ * PUR — le chemin à pied jusqu'à une case d'où on le touche (`hits(case)`), marches d'un bloc comprises : [] si on y est déjà,
+ * null s'il n'y en a pas de court. Jamais en sautant dans un trou : on n'en ressort pas.
+ */
+function approachPath({ blockAt, self, hits, max = APPROACH_MAX } = {}) {
+  if (typeof blockAt !== 'function' || typeof hits !== 'function' || !okPos(self)) return null;
+  const queue = [{ x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z), steps: 0 }];
+  const seen = new Set([queue[0].x + ',' + queue[0].y + ',' + queue[0].z]);
+  for (let i = 0; i < queue.length; i++) {
+    const c = queue[i];
+    if (hits(c)) {
+      const path = [];
+      for (let k = c; k.steps; k = k.prev) path.unshift({ x: k.x, y: k.y, z: k.z });
+      return path;
+    }
+    if (c.steps >= max) continue;
+    for (const [dx, dz] of DIRS) {
+      const n = stepTo(blockAt, c, dx, dz);
+      if (!n || n.y < c.y - 1) continue;
+      const key = n.x + ',' + n.y + ',' + n.z;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push(Object.assign(n, { steps: c.steps + 1, prev: c }));
+    }
+  }
+  return null;
+}
+
 /** PUR — tout droit jusqu'à cette case, au même niveau, le corps (0,6 de large) toujours sur un sol sûr ? */
 function lineOk(blockAt, self, cell) {
   const y = Math.floor(self.y + 0.01);
@@ -121,4 +150,4 @@ function keepRoute({ dest, creeper, self, movedLast = Infinity } = {}) {
   return gap(self) > 1 && gap(creeper) >= ESCAPE_MIN && gap(self) < gap(creeper) && movedLast >= 0.8;
 }
 
-module.exports = { stepTo, escapeRoute, keepRoute, lineOk, steer, ESCAPE_MIN, ESCAPE_KEEP };
+module.exports = { stepTo, escapeRoute, approachPath, keepRoute, lineOk, steer, ESCAPE_MIN, ESCAPE_KEEP };
