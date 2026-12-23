@@ -19,6 +19,8 @@ const WAIT_GIFT_MS = 45000;           // un donneur connu : on l'attend au plus 
 const FOOD_WANT_POINTS = 18;          // de quoi repasser à 18 de faim et garder une bouchée
 const DONOR_MIN_POINTS = 18;          // un donneur garde toujours DONOR_KEEP_POINTS ; 24 = 4 vaches crues, jamais atteint en partie
 const DONOR_KEEP_POINTS = 12;
+const HURT_KEEP_POINTS = 6;           // un repas
+const GIFT_MIN_POINTS = 3;            // une pièce de viande crue : en dessous, le trajet ne vaut rien
 const ASK_TTL_MS = 5 * 60000;
 const MATE_FRESH_MS = 3 * 60000;
 const NOT_GIVEN = new Set(['rotten_flesh', 'suspicious_stew']);
@@ -43,6 +45,7 @@ const DUSK_COST = 64;
 const DUSK_HERD_DIST = 110;
 const NIGHT_FAMINE = 4;
 const NIGHT_NEAR = 32;
+const NIGHT_BITE_COST = 16;
 
 const _n = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -102,16 +105,24 @@ function pickFoodDonor({ mates, selfName, now } = {}) {
   return best ? best.name : null;
 }
 
-/** Donneur : la demande la plus ancienne que je peux servir → { to, points } | null. */
-function pickFoodGift({ mates, selfName, now, points, skip } = {}) {
-  if (!(Number(points) >= DONOR_MIN_POINTS)) return null;
+/** Ce que je peux laisser. Un blessé cloué sur place (`pinned: 'hurt'`) passe avant ma réserve : repu, je donne tout, sinon je garde un repas. */
+function givable({ points, food, hurt } = {}) {
+  const p = Number(points) || 0;
+  if (hurt) return Math.max(0, p - (_n(food) && food > REGEN_FOOD ? 0 : HURT_KEEP_POINTS));
+  return p >= DONOR_MIN_POINTS ? p - DONOR_KEEP_POINTS : 0;
+}
+
+/** Donneur : le blessé d'abord, puis la demande la plus ancienne que je peux servir → { to, points } | null. `food` = ma faim. */
+function pickFoodGift({ mates, selfName, now, points, skip, food } = {}) {
   let best = null;
+  const hurt = (m) => m.pinned === 'hurt';
   for (const m of mates || []) {
     if (!m || !m.name || m.name === selfName || !_fresh(m, now)) continue;
     if (!(m.foodWant > 0) || !_n(m.foodAt) || now - m.foodAt >= ASK_TTL_MS || (skip && skip.has(m.name))) continue;
-    if (!best || m.foodAt < best.foodAt) best = m;
+    if (givable({ points, food, hurt: hurt(m) }) < GIFT_MIN_POINTS) continue;
+    if (!best || (hurt(m) && !hurt(best)) || (hurt(m) === hurt(best) && m.foodAt < best.foodAt)) best = m;
   }
-  return best ? { to: String(best.name), points: Math.min(best.foodWant, points - DONOR_KEEP_POINTS) } : null;
+  return best ? { to: String(best.name), points: Math.min(best.foodWant, givable({ points, food, hurt: hurt(best) })) } : null;
 }
 
 /** Piles à jeter pour ~`points` de faim, sans jamais dépasser ce que le donneur garde. Le plus nourrissant d'abord. */
@@ -167,6 +178,15 @@ function nightHuntOk({ worn, food, cost } = {}) {
   return food <= 1 || (food <= NIGHT_FAMINE && _n(cost) && cost <= NIGHT_NEAR);
 }
 
+/**
+ * Blessé, à jeun, de nuit, pas encore terré : une bête à quelques pas et personne autour → deux coups d'épée valent
+ * mieux qu'une nuit entière sans régénération. Sous 3 PV on ne sort plus.
+ */
+function nightBiteOk({ hp, cost, threatDist, armed, lastAt, now } = {}) {
+  return _n(hp) && hp >= 3 && armed === true && _n(cost) && cost <= NIGHT_BITE_COST
+    && !(_n(threatDist) && threatDist <= 24) && !(lastAt > 0 && now - lastAt < 2 * 60000);
+}
+
 /** Sortie bredouille : même endroit = mêmes bêtes injoignables. On attend, sauf si on a bougé. */
 function sterileHere({ at, pos, from, now, food } = {}) {
   if (!(at > 0) || !pos || !from) return false;
@@ -175,7 +195,7 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 }
 
 module.exports = {
-  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, sterileHere,
+  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, givable, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
   DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST,
 };

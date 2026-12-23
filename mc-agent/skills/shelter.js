@@ -793,6 +793,11 @@ async function _shelterUntilDawn(bot, token, deps) {
       try { act = await deps.whileSealed({ mode: cellRes.mode, depth: cellRes.depth || 0, anchor }); }
       catch (e) { act = null; }
       if (token && token.cancelled) return { ok: false, reason: 'cancelled' };
+      if (act === 'leave_food') {          // porter à manger : le /home sort du trou, rien n'est ouvert
+        emit({ type: 'shelter', action: 'handoff', to: 'food_call', mode: cellRes.mode, depth: cellRes.depth || 0 });
+        _clearShelterPending(bot);
+        return { ok: true, reason: 'food_call', handoff: 'food_call', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
+      }
       if (act === 'leave_down') {
         emit({ type: 'shelter', action: 'handoff', to: 'night_work', mode: cellRes.mode, depth: cellRes.depth || 0 });
         _clearShelterPending(bot);

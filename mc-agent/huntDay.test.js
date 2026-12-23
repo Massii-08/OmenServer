@@ -221,6 +221,8 @@ function giftSandbox({ mate, tpa = false } = {}) {
     buildCtxInv: () => Object.fromEntries(pocket.map((i) => [i.name, i.count])), _nearestThreatDist: () => null, isNight: () => false, _wornArmor: () => new Map(),
     peerDonorSafe: require('./lumberjack').peerDonorSafe, swallow: (c, e) => { throw e; }, sleep: async () => {}, _distTo: (q) => sb.bot.entity.position.distanceTo(q),
     _teamClaims: { tryClaim: (k) => { sb.claims.push(k); return true; }, release: (k) => sb.claims.push('-' + k) },
+    rdvSafeNow: () => null, HOME_SAFE: 'safe', warps: [], back: [], markWorkBeforeTrip: () => true, returnToWork: async (w) => { sb.back.push(w); return true; },
+    safeWarpHome: async (n) => { sb.warps.push(n); sb.bot.entity.position = new Vec3(200, 64, 5); return { warped: true }; },
     matePos: () => ({ pos: new Vec3(mate.x, mate.y, mate.z), seen: true }), pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } } },
     gotoWithTimeout: async (b, g) => { b.entity.position = new Vec3(g.x - 2, g.y, g.z); },
     handOffPieces: async (to, names, counts) => { sb.handed.push([to, { ...counts }]); pocket[0].count -= counts.beef; return { given: 1 }; },
@@ -228,7 +230,7 @@ function giftSandbox({ mate, tpa = false } = {}) {
   };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext(['foodMatesNear', 'foodGiftOnFoot', 'peerFoodGiftStep'].map(fnSrc).join('\n'), sb);
+  vm.runInContext(['foodMatesNear', 'foodMatesByHome', 'foodCallPick', 'foodGiftOnFoot', 'peerFoodGiftStep'].map(fnSrc).join('\n'), sb);
   return sb;
 }
 
@@ -241,4 +243,46 @@ test('partage SANS /tpa : l’affamé est à 30 blocs → j’y vais à pied et 
   const far = giftSandbox({ mate: { ...mate, x: 90 } });
   await vm.runInContext('peerFoodGiftStep(0)', far);
   assert.strictEqual(far.handed.length, 0);
+});
+
+test('don : un blessé cloué passe avant ma réserve et avant les autres ; repu, je donne tout', () => {
+  const at = 1e12;
+  const mates = [{ name: 'A', at, foodWant: 18, foodAt: at - 9000 }, { name: 'B', at, foodWant: 18, foodAt: at - 1000, pinned: 'hurt' }];
+  const pick = (points, food) => H.pickFoodGift({ mates, selfName: 'moi', now: at, points, food });
+  assert.deepStrictEqual(pick(15, 14), { to: 'B', points: 9 }, 'sec1 : quinze points en poche, personne n’y avait droit');
+  assert.deepStrictEqual(pick(15, 19), { to: 'B', points: 15 });
+  assert.strictEqual(pick(8, 14), null, 'moins d’une pièce à donner');
+  assert.deepStrictEqual(H.pickFoodGift({ mates: [mates[0]], selfName: 'moi', now: at, points: 15, food: 19 }), null, 'pas blessé : la réserve tient');
+});
+
+test('don par la base : l’équipier blessé est terré près de ma base, à 200 blocs → /home safe, remise, retour ; valide ou loin de la base → rien', async () => {
+  const mate = { name: 'B', at: Date.now(), x: 210, y: 64, z: 0, foodStock: 0, foodWant: 18, foodAt: Date.now() - 1000, pinned: 'hurt' };
+  const home = { x: 200, y: 64, z: 5 };
+  const sb = giftSandbox({ mate }); sb.rdvSafeNow = () => home;
+  await vm.runInContext('peerFoodGiftStep(0)', sb);
+  assert.deepStrictEqual([sb.warps, sb.handed.length, sb.back, sb.events.at(-1).via], [['safe'], 1, ['peer_food_gift'], 'home']);
+  for (const m of [{ ...mate, pinned: undefined }, { ...mate, x: 300 }]) {
+    const no = giftSandbox({ mate: m }); no.rdvSafeNow = () => home;
+    await vm.runInContext('peerFoodGiftStep(0)', no);
+    assert.deepStrictEqual([no.warps, no.handed.length], [[], 0]);
+  }
+  const lost = giftSandbox({ mate }); lost.rdvSafeNow = () => home; lost.safeWarpHome = async () => ({ warped: false });
+  await vm.runInContext('peerFoodGiftStep(0)', lost);
+  assert.deepStrictEqual([lost.handed.length, lost.events.at(-1).reason], [0, 'no_warp']);
+});
+
+test('donneur terré : il n’est appelé que sain et assez armé ; l’abri rend la main sans s’ouvrir', () => {
+  const mate = { name: 'B', at: Date.now(), x: 210, y: 64, z: 0, foodStock: 0, foodWant: 18, foodAt: Date.now() - 1000, pinned: 'hurt' };
+  const sb = giftSandbox({ mate }); sb.rdvSafeNow = () => ({ x: 200, y: 64, z: 5 });
+  assert.strictEqual(vm.runInContext('foodCallPick()', sb), null, 'nu : il reste dans son trou');
+  sb._wornArmor = () => new Map([['a', 1], ['b', 1]]);
+  assert.strictEqual(vm.runInContext('foodCallPick()', sb).to, 'B');
+  sb.bot.health = 9;
+  assert.strictEqual(vm.runInContext('foodCallPick()', sb), null);
+});
+
+test('nightBiteOk : une bête à deux pas, personne autour, assez de PV', () => {
+  const s = { hp: 5, cost: 9, threatDist: null, armed: true, lastAt: 0, now: 1e12 };
+  assert.strictEqual(H.nightBiteOk(s), true);
+  for (const o of [{ hp: 0.3 }, { cost: 30 }, { cost: null }, { threatDist: 18 }, { armed: false }, { lastAt: 1e12 - 60000 }]) assert.strictEqual(H.nightBiteOk({ ...s, ...o }), false, JSON.stringify(o));
 });

@@ -227,7 +227,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, wantsFood, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, wantsFood, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -2957,6 +2957,7 @@ async function foodFirstStep(g, gen) {
       emit({ type: 'food_ask', to: donor, hp: bot.health, food: bot.food });
       try { if (_beatNow) _beatNow(); } catch (e) { swallow('food_first:beat', e); }
     } else if (step === 'hold') {
+      if (typeof nightBite === 'function' && !nightUndergroundNow() && await nightBite()) continue;
       if (!_ff.heldMs) emit({ type: 'food_first_hold', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) });
       _nightHold++;
       try {
@@ -3140,9 +3141,48 @@ function foodMatesNear(mates) {
     && Math.hypot(m.x - p.x, m.z - p.z) <= 48 && (!Number.isFinite(m.y) || Math.abs(m.y - p.y) <= 12));
 }
 
+/** …et le blessé cloué près de MA base (≤ 40 blocs) : `/home safe` m'y pose, le reste se marche. sec1 : de la viande en poche
+ *  à 130 blocs de deux affamés terrés près de la base. */
+function foodMatesByHome(mates) {
+  const s = rdvSafeNow(true);
+  if (!s) return [];
+  return (mates || []).filter((m) => m && m.pinned === 'hurt' && Number.isFinite(m.x) && Number.isFinite(m.z)
+    && Math.hypot(m.x - s.x, m.z - s.z) <= 40 && (!Number.isFinite(m.y) || Math.abs(m.y - s.y) <= 16));
+}
+
+/** Terré pour la nuit, sain, avec de quoi : un équipier blessé à jeun près de la base ? (le /home sort du trou, toit intact) */
+function foodCallPick() {
+  if (IS_MAPPER || !presence || !_teamClaims || _migrating || migrationOwnsBot() || isAllowed('/tpa x', whitelist)) return null;
+  const now = Date.now();
+  for (const [n, at] of _foodGiven) { if (now - at > FOOD_GIVEN_TTL_MS) _foodGiven.delete(n); }
+  const pick = pickFoodGift({ mates: foodMatesByHome(presence.list()), selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), food: bot.food, skip: _foodGiven });
+  if (!pick || !peerDonorSafe({ health: bot.health, food: bot.food, hostilesNear: 0, isNight: true, worn: _wornArmor().size })) return null;
+  return pick;
+}
+
+/** Blessé à jeun, la nuit, en surface : la bête à deux pas avant de se terrer (hungerFirst.nightBiteOk). → true si prise. */
+async function nightBite() {
+  const near = cheapestPrey(bot, { radius: 20 });
+  if (!nightBiteOk({ hp: bot.health, cost: near ? near.cost : null, threatDist: _nearestThreatDist(), armed: !!bestWeapon(bot), lastAt: _ff.biteAt, now: Date.now() })) return false;
+  _ff.biteAt = Date.now();
+  _huntCookBusy++;
+  let r = null;
+  try {
+    r = await boundedTask((tok) => huntPassive(bot, { count: 2, maxDistance: 20, maxCost: 20, ms: 20000 }, tok,
+      { graceMs: 0, makeRoom: () => huntMakeRoom(), onPrey: (o) => noteHuntPrey(o, 'night') }), 30000, { name: 'night_bite' });
+  } finally { _huntCookBusy--; }
+  return !!(r && r.kills > 0);
+}
+
 /** DONNEUR à pied (aucun /tpa) : ≤ 25 s de marche, puis la remise en main propre du fer (preuve de ramassage). */
-async function foodGiftOnFoot(pick, gen) {
+async function foodGiftOnFoot(pick, gen, viaHome = false) {
   const _tok = taskToken;
+  if (viaHome) {
+    markWorkBeforeTrip('peer_food_gift');
+    const w = await safeWarpHome(HOME_SAFE, { ctx: 'peer_food_gift' });
+    if (_tok.cancelled || lifeStale(gen)) return null;
+    if (!w.warped) { _foodGiven.set(pick.to, Date.now()); emit({ type: 'food_gift', to: pick.to, via: 'home', ok: false, points: 0, reason: 'no_warp' }); return null; }
+  }
   const t0 = Date.now();
   const key = 'food:' + pick.to;
   const dead = () => _tok.cancelled || lifeStale(gen);
@@ -3171,7 +3211,8 @@ async function foodGiftOnFoot(pick, gen) {
       } finally { _teamClaims.release(key); }
     }
   } catch (e) { swallow('food_gift:foot', e); }
-  emit({ type: 'food_gift', to: pick.to, via: 'foot', ok: ho.given > 0, points, reason: ho.given > 0 ? null : ho.reason || 'unconfirmed', took_ms: Date.now() - t0 });
+  emit({ type: 'food_gift', to: pick.to, via: viaHome ? 'home' : 'foot', ok: ho.given > 0, points, reason: ho.given > 0 ? null : ho.reason || 'unconfirmed', took_ms: Date.now() - t0 });
+  if (viaHome && !dead()) await returnToWork('peer_food_gift');
   return { given: ho.given };
 }
 
@@ -3185,12 +3226,15 @@ async function peerFoodGiftStep(gen) {
     if (_migrating || migrationOwnsBot()) return null;
     const byTpa = isAllowed('/tpa x', whitelist);
     for (const [n, at] of _foodGiven) { if (now - at > FOOD_GIVEN_TTL_MS) _foodGiven.delete(n); }
-    const pick = pickFoodGift({ mates: byTpa ? presence.list() : foodMatesNear(presence.list()), selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), skip: _foodGiven });
+    const ask = { selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), food: bot.food, skip: _foodGiven };
+    let pick = pickFoodGift({ ...ask, mates: byTpa ? presence.list() : foodMatesNear(presence.list()) });
+    const viaHome = !pick && !byTpa;
+    if (viaHome) pick = pickFoodGift({ ...ask, mates: foodMatesByHome(presence.list()) });
     if (!pick) return null;
     const td = _nearestThreatDist();
     if (!peerDonorSafe({ health: bot.health, food: bot.food, hostilesNear: td != null && td <= 12 ? 1 : 0,
       isNight: (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : false, worn: _wornArmor().size })) return null;
-    if (!byTpa) return await foodGiftOnFoot(pick, gen);
+    if (!byTpa) return await foodGiftOnFoot(pick, gen, viaHome);
     if (!isAllowed('/tpa ' + pick.to, whitelist) || !_teamClaims.tryClaim('food:' + pick.to)) return null;
     let given = 0;
     let warped = false;
@@ -6878,6 +6922,11 @@ async function maybeNightShelter(proactive = false, opts = {}) {
           if (_shelterCraft) _shelterCraft.handoff = null;
           try { await tryNightWork({ fromShelter: ho }); } catch (e) { /* best-effort */ }
         }
+        if (sres && sres.handoff === 'food_call' && !shTok.cancelled && !taskToken.cancelled) {
+          const pick = foodCallPick();
+          try { if (pick) await foodGiftOnFoot(pick, _lifeGen, true); } catch (e) { swallow('food_gift:call', e); }
+          lastShelterT = 0;                                              // de retour : se terrer aussitôt, pas dans dix minutes
+        }
         if (IS_MAPPER) {
           const reason = (sres && sres.reason) || null;
           // borne de 13 min atteinte = nuit passée terré ; tâche annulée (mort, ordre) ≠ trou raté
@@ -8404,6 +8453,8 @@ async function shelterWhileSealed(info) {
   // `night_craft torch low_hp_skip` — la garde refusait le craft « parce qu'il y a à manger » et rien
   // ne mangeait). Muré : on mange même avec un zombie derrière la paroi.
   try { if (await hungerNetTick('shelter', { sealed: true })) return null; } catch (e) { /* best-effort */ }
+  // Un équipier blessé à jeun près de la base et de quoi le nourrir : l'aube n'attend pas (23/12).
+  if (typeof foodCallPick === 'function') { try { if (foodCallPick()) return 'leave_food'; } catch (e) { swallow('food_gift:call', e); } }
   const items = (bot.inventory && bot.inventory.items()) || [];
   const inv = items.map((i) => ({ name: i.name, count: i.count }));
   const next = shelterCraftNext(inv, { cellMode: info.mode, skip: st.failed });
