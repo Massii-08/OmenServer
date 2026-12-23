@@ -36,6 +36,21 @@ function swingPlan(o = {}) {
   return 'hit';
 }
 
+/** PUR — pourquoi pas de coup à ce tick ? (bilan du duel : dig1/NethBot1, 6,5 s et 0 coup sans aucune trace) */
+function waitReason(o = {}) {
+  if (o.eating) return 'eat';
+  if (o.pendingAt && o.now - o.pendingAt < SWING_PENDING_MS) return 'pending';
+  if (!isWeapon(o.held) && isWeapon(o.weapon)) return 'hand';
+  return o.inRange ? 'recharge' : 'range';
+}
+
+/** PUR — ce combat tient-il les déplacements ? Mêlée seulement ; nage, réponse à un tireur, fuite récente : non. */
+const DUEL_YIELD_MS = 2500;
+function leadsMoves({ mob, swimming, skeleton, yieldedAt, now } = {}) {
+  if (SHOOTERS.has(mob) || swimming || skeleton) return false;
+  return !(Number.isFinite(yieldedAt) && now - yieldedAt < DUEL_YIELD_MS);
+}
+
 /** PUR — cet objet attend-il la fin du duel ? (outil ou torche d'un autre système ; jamais arme, repas, bloc) */
 function isDuelTool(name, weaponName) {
   if (typeof name !== 'string' || name === weaponName) return false;
@@ -116,7 +131,7 @@ const r1 = (x) => Math.round((x || 0) * 10) / 10;
 function createDuelStats() {
   let s = null;
   return {
-    start({ mob, hp, now }) { s = { mob, t: now, hp0: hp, last: hp, hits: {}, at: null, gap: null, hurt: 0, lost: 0, digs: 0, back: false }; },
+    start({ mob, hp, now, held }) { s = { mob, held: held || null, foes: 1, waits: {}, t: now, hp0: hp, last: hp, hits: {}, at: null, gap: null, hurt: 0, lost: 0, digs: 0, back: false }; },
     hit(held, now) {
       if (!s) return;
       const k = held || 'main_nue';
@@ -130,11 +145,14 @@ function createDuelStats() {
       s.last = h;
     },
     dig() { if (s) s.digs += 1; },
+    wait(why) { if (s) s.waits[why] = (s.waits[why] || 0) + 1; },
+    foes(n) { if (s && n > s.foes) s.foes = n; },
     back() { if (s) s.back = true; },
     end({ hp, now }) {
       if (!s) return null;
       const o = { mob: s.mob, took_s: r1((now - s.t) / 1000), hp0: r1(s.hp0), hp: r1(hp), hits: s.hits, min_gap_ms: s.gap,
-        hurt: s.hurt, lost: r1(s.lost), digs_cut: s.digs, back: s.back };
+        hurt: s.hurt, lost: r1(s.lost), digs_cut: s.digs, back: s.back,
+        foes: s.foes, mob_held: s.held, waits: s.waits };
       s = null;
       return o;
     },
@@ -142,6 +160,6 @@ function createDuelStats() {
 }
 
 module.exports = {
-  swingPlan, isDuelTool, createDuelLock, wantBackStep, followRangeFor, backStepOk, straightOk, createDuelStats,
+  swingPlan, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, followRangeFor, backStepOk, straightOk, createDuelStats,
   DUEL_REACH, DUEL_LINGER_MS, DUEL_MAX_MS, DUEL_REST_MS, PVP_ATTACK_RANGE, WALKERS, SHOOTERS,
 };

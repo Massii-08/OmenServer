@@ -53,7 +53,7 @@ const {
   HANDOFF_MAX_TRIES, HANDOFF_ENTITY_WAIT_MS, HANDOFF_APPROACH_MS, HANDOFF_POLL_MS, HANDOFF_BEAT_CHECK_MS,
   HANDOFF_RECEIVE_WAIT_MS, HANDOFF_RETREAT_DIST, retreatCell, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
 } = require('./handoff');   // remise en main propre d'une pièce d'armure (24/10)
-const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
+const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold, resume: resumeGoalHold, isHeld: goalHeld } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
 const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH } = require('./aura');
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { gather, woodExpeditionCount, woodExploreShape } = require('./skills/gather');
@@ -6426,7 +6426,22 @@ function shelterHoldNow() {
 function strikeInPlace(foe) {
   try {
     if (!foe || !foe.position || !bot.entity) return;
+    // Montée du pilier : le regard et la main posent les blocs. Un coup ici ratait la pose ET frappait à la pioche.
+    if (_meleePillar && !_meleePillar.placed) return;
     if (bot.pvp && bot.pvp.target) { try { bot.pvp.stop(); } catch (e) {} }
+    // Même règle que l'aura (rdvp1/NethBot2 : 2 coups de pioche à 44 ms, réflexe et survie ensemble) : l'arme
+    // d'abord, puis un coup par recharge.
+    const w = bestWeapon(bot);
+    const now = Date.now();
+    const plan = auraPlan({ target: foe, weapon: w ? w.name : null, held: bot.heldItem ? bot.heldItem.name : null,
+      digging: !!bot.targetDigBlock, eating: eatLockActive(), pvpTarget: null, lastHitAt: _auraLastHitAt, now });
+    if (plan.act === 'equip') {
+      _auraLastHitAt = now;
+      Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('strike:equip', e));
+      return;
+    }
+    if (plan.act === 'wait' || (plan.act === 'none' && (w || eatLockActive()))) return;
+    if (plan.act === 'none' && now - _auraLastHitAt < 250) return;   // aux poings
     const h = Number.isFinite(foe.height) ? foe.height * 0.8 : 1.4;
     try { Promise.resolve(bot.lookAt(foe.position.offset(0, h, 0), true)).catch(() => {}); } catch (e) {}
     bot.attack(foe);
@@ -17510,17 +17525,50 @@ function pvpDuelUpdate() {
     const d = pvp.target.position.distanceTo(bot.entity.position);
     if (d > pvp.viewDistance) { pvp.stop(); return; }
     pvp.wasInRange = d <= duel.PVP_ATTACK_RANGE;
-    const now = Date.now();
-    const w = bestWeapon(bot);
-    const act = duel.swingPlan({
-      inRange: pvp.wasInRange, held: bot.heldItem ? bot.heldItem.name : null, weapon: w ? w.name : null,
-      lastHitAt: _auraLastHitAt, now, eating: eatLockActive(), pendingAt: _pvpSwingAt, busy: duelBusy(),
-    });
-    if (act === 'wait') return;
-    _pvpSwingAt = now;
-    if (act === 'equip') Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('duel:equip', e));
-    else pvp.attemptAttack();
+    // Sa cible est hors de portée et un AUTRE ennemi colle : duelTick frappe celui-là (l'aura, elle, se tait dès
+    // qu'une cible pvp existe — un ennemi au contact pouvait taper sans jamais être touché).
+    if (!pvp.wasInRange && duelActive()) return;
+    duelSwing(pvp.target, pvp.wasInRange);
   } catch (e) { swallow('duel:pvp', e); }
+}
+
+/** UN coup sur `target` si l'arme est en main et rechargée. Seul endroit d'où part un coup de duel. */
+function duelSwing(target, inRange) {
+  const now = Date.now();
+  const w = bestWeapon(bot);
+  const o = {
+    inRange, held: bot.heldItem ? bot.heldItem.name : null, weapon: w ? w.name : null,
+    lastHitAt: _auraLastHitAt, now, eating: eatLockActive(), pendingAt: _pvpSwingAt, busy: duelBusy(),
+  };
+  const act = duel.swingPlan(o);
+  if (act === 'wait') { _duelStats.wait(duel.waitReason(o)); return; }
+  _pvpSwingAt = now;
+  if (act === 'equip') { Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('duel:equip', e)); return; }
+  if (target === bot.pvp.target) { bot.pvp.attemptAttack(); return; }
+  if (_shieldRaised) { bot.deactivateItem(); _pvpSwingAt = 0; return; }   // bouclier levé : baissé d'abord, le coup au tick suivant
+  Promise.resolve(bot.lookAt(target.position.offset(0, (target.height || 1.8) * 0.8, 0), true))
+    .then(() => { if (bot.health > 0 && target.isValid !== false) bot.attack(target); })
+    .catch((e) => swallow('duel:strike', e));
+}
+
+/**
+ * UN SEUL MAÎTRE (23/12) : au contact, le duel tient aussi les déplacements. dig1/NethBot1 : `near_furnace_work`
+ * gardait le but du pathfinder, le bot marchait vers son charbon pendant que le zombie le frappait (6,5 s, 0 coup).
+ * Le but de travail est retiré, les suivants attendent la fin du duel (goalHold souple : une fuite passe).
+ */
+function duelLead(foe, now) {
+  const free = !goalHeld(_creeperHold, now) || _creeperHold.owner === 'duel';
+  if (!free || !duel.leadsMoves({ mob: foe.name, swimming: !!_waterEscape, skeleton: _skelBusy, yieldedAt: _creeperHold.yieldedAt, now })) return;
+  holdGoal(_creeperHold, now + duel.DUEL_LINGER_MS + 300, 'duel');
+  _creeperHold.foe = foe;
+  const g = bot.pathfinder && bot.pathfinder.goal;
+  if (g && !g.mcaVital && !(g.entity && g.entity === (bot.pvp && bot.pvp.target))) holdSetGoal(bot.pathfinder, _creeperHold, null);
+}
+
+/** Fin du duel : le travail suspendu reprend son but. */
+function duelLetGo(now) {
+  if (_creeperHold.owner !== 'duel') return;
+  if (goalHeld(_creeperHold, now)) resumeGoalHold(bot.pathfinder, _creeperHold); else releaseGoalHold(_creeperHold);
 }
 
 /** Enveloppes, une fois par objet bot : date chaque coup et chaque changement d'objet, retient les outils. */
@@ -17591,6 +17639,7 @@ function duelChase() {
 function duelTick() {
   if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) {
     _duelLock.reset(); if (bot) duelRelease();
+    if (_creeperHold.owner === 'duel') releaseGoalHold(_creeperHold);
     const o = _duelStats.end({ hp: 0, now: Date.now() });
     if (o) emit(Object.assign({ type: 'duel', dead: true }, o));
     return;
@@ -17600,12 +17649,14 @@ function duelTick() {
   const now = Date.now();
   const foe = !duelBusy() && bestWeapon(bot) ? duelFoe() : null;
   const step = _duelLock.touch(!!foe, now);
-  if (step === 'start') _duelStats.start({ mob: foe.name, hp: bot.health, now });
+  if (step === 'start') _duelStats.start({ mob: foe.name, hp: bot.health, now, held: foeHeldName(foe) });
   if (step === 'end') {
+    duelLetGo(now);
     const o = _duelStats.end({ hp: bot.health, now });
     if (o && (o.hurt || Object.keys(o.hits).length)) emit(Object.assign({ type: 'duel' }, o));
   }
   if (!foe || !_duelLock.active(now)) { duelRelease(); return; }
+  duelLead(foe, now);
   if (bot.targetDigBlock) {
     bot.stopDigging();
     _auraLastHitAt = now;            // le dernier balancement a vidé la recharge
@@ -17617,8 +17668,18 @@ function duelTick() {
   if (ours && !eatLockActive() && duel.wantBackStep(foe.name, dist)
       && duel.backStepOk((x, y, z) => bot.blockAt(vec3Lib(x, y, z)), me, foe.position)) {
     Promise.resolve(bot.lookAt(foe.position.offset(0, 1.5, 0), true)).catch((e) => swallow('duel:look', e));
-    if (!_duelBack) { _duelBack = true; bot.setControlState('back', true); _duelStats.back(); }
+    if (!_duelBack) { _duelBack = true; _duelStats.back(); }
+    bot.setControlState('back', true);   // redit à chaque tick : un changement de but du pathfinder relâche toutes les touches
   } else duelRelease();
+  const inReach = dist <= duel.PVP_ATTACK_RANGE;
+  const t = bot.pvp && bot.pvp.target;
+  if (t !== foe && !(t && t.position && t.position.distanceTo(me) <= duel.PVP_ATTACK_RANGE)) duelSwing(foe, inReach);
+}
+
+/** Objet tenu par un mob (paquet entity_equipment), ou null. Un zombie à la pelle de fer frappe à 9,75. */
+function foeHeldName(e) {
+  const it = e && Array.isArray(e.equipment) ? e.equipment[0] : null;
+  return it && it.name ? it.name : null;
 }
 setInterval(() => { try { duelTick(); } catch (e) { swallow('tick:duel', e); } auraTick(); }, DUEL_TICK_MS);
 setInterval(() => { creeperTick(); }, AURA_TICK_MS);

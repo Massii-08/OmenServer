@@ -17,12 +17,17 @@
 // (il n'a pas reçu `goal_updated`) : il se résout quand notre but est atteint, ou se rejette au prochain
 // vrai changement de but — la tâche est SUSPENDUE pendant la fuite, pas cassée.
 // Durée bornée par l'appelant (quelques secondes) : un verrou ne peut pas geler le bot.
+//
+// VERROU SOUPLE (23/12, propriétaires de SOFT : le duel) : une FUITE (`goal.mcaVital`, posé par fleeFrom) le
+// traverse et le fait tomber ; seul le travail attend. Le dernier but refusé est gardé dans `last` : à la fin du
+// duel, `resume` le repose, et le goto du skill, resté en attente, reprend là où il en était.
 
+const SOFT = new Set(['duel']);
 const WRAPPED = Symbol.for('mca.goalHold.wrapped');
 
 /** État neuf (à garder au NIVEAU MODULE de index.js, piège #56). */
 function createHoldState() {
-  return { until: 0, bypass: false, dropped: 0, owner: null };
+  return { until: 0, bypass: false, dropped: 0, owner: null, last: null };
 }
 
 /** PUR — le verrou est-il actif à l'instant `now` ? */
@@ -36,7 +41,17 @@ function installGoalHold(pathfinder, state, now = Date.now) {
   if (pathfinder.setGoal[WRAPPED]) return true;
   const orig = pathfinder.setGoal;
   const held = function (goal, dynamic) {
-    if (!state.bypass && isHeld(state, now())) { state.dropped++; return undefined; }
+    if (!state.bypass && isHeld(state, now())) {
+      // Le but de poursuite du combat lui-même (GoalFollow de l'ennemi) passe, sans faire tomber le verrou.
+      if (SOFT.has(state.owner) && goal && goal.entity && goal.entity === state.foe) return orig.apply(this, arguments);
+      if (!(SOFT.has(state.owner) && goal && goal.mcaVital)) {
+        state.dropped++;
+        state.last = { goal, dynamic: !!dynamic };
+        return undefined;
+      }
+      release(state);
+      state.yieldedAt = now();
+    }
     return orig.apply(this, arguments);
   };
   held[WRAPPED] = true;
@@ -59,8 +74,16 @@ function hold(state, until, owner) {
 /** Relâche le verrou ; rend le nombre d'appels ignorés pendant l'épisode. */
 function release(state) {
   const n = state.dropped;
-  state.until = 0; state.dropped = 0; state.owner = null;
+  state.until = 0; state.dropped = 0; state.owner = null; state.last = null;
   return n;
 }
 
-module.exports = { createHoldState, isHeld, installGoalHold, holdSetGoal, hold, release };
+/** Relâche un verrou et repose le dernier but refusé pendant l'épisode (le travail suspendu reprend). */
+function resume(pathfinder, state) {
+  const last = state.last;
+  const n = release(state);
+  if (last && last.goal) pathfinder.setGoal(last.goal, last.dynamic);
+  return n;
+}
+
+module.exports = { createHoldState, isHeld, installGoalHold, holdSetGoal, hold, release, resume };

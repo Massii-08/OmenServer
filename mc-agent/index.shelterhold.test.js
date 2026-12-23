@@ -10,6 +10,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { auraPlan } = require('./aura');
 const { shelterHold } = require('./skills/shelter');
 const { respawnFleePlan } = require('./respawnFlee');
 const { RANGED } = require('./reflexes');
@@ -45,12 +46,27 @@ test('strikeInPlace : arrête la poursuite pvp, frappe, ne pose aucun but', () =
     attack: (e) => calls.push('attack:' + e.name),
     pathfinder: { setGoal: () => calls.push('setGoal') },
   };
-  const sb = sandbox({ bot, _auraLastHitAt: 0 });
+  const items = [];
+  const sb = sandbox({ bot, _auraLastHitAt: 0, _meleePillar: null, auraPlan, eatLockActive: () => false, bestWeapon: () => items[0] || null, swallow: () => {} });
   run(sb, fnSrc('strikeInPlace'));
   sb.foe = foe;
   run(sb, 'strikeInPlace(foe)');
   assert.deepStrictEqual(calls, ['pvp_stop', 'look', 'attack:zombie']);
   assert.ok(sb._auraLastHitAt > 0);
+  // rdvp1/NethBot2 : deux coups de pioche à 44 ms (réflexe et tick de survie), puis la mort.
+  calls.length = 0; bot.pvp.target = null;
+  items.push({ name: 'stone_sword' });
+  bot.heldItem = { name: 'stone_pickaxe' };
+  bot.equip = (it) => { calls.push('equip:' + it.name); bot.heldItem = it; return Promise.resolve(); };
+  sb._auraLastHitAt = 0;
+  run(sb, 'strikeInPlace(foe)'); run(sb, 'strikeInPlace(foe)');
+  assert.deepStrictEqual(calls, ['equip:stone_sword'], 'l arme d abord, le coup après la recharge');
+  sb._auraLastHitAt = 1; calls.length = 0;
+  run(sb, 'strikeInPlace(foe)'); run(sb, 'strikeInPlace(foe)');
+  assert.deepStrictEqual(calls, ['look', 'attack:zombie'], 'un seul coup par recharge');
+  sb._auraLastHitAt = 1; calls.length = 0; sb._meleePillar = { placed: 0 };
+  run(sb, 'strikeInPlace(foe)');
+  assert.deepStrictEqual(calls, [], 'montée du pilier : la main pose les blocs');
 });
 
 test('respawnThreatsNow marque les TIREURS (ranged) — sinon la fuite d un archer à 10 blocs ne part jamais', () => {
