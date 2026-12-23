@@ -134,6 +134,24 @@ test('hurtCulprit : seul un enderman SOURCE est coupable ; une chute ou la faim 
   assert.strictEqual(E.hurtCulprit(undefined, [ender(0, 70, -1.1, { id: 7 })], { x: 0, y: 70, z: 0 }), null);
 });
 
+// Mesuré sur Paper (23/12) : épée, pieds au sol, un enderman calme à 1,4 bloc du zombie et 2,5 de nous → énervé 5 fois sur 5.
+test('sweptEnderman : l épée balaie à un bloc de la cible et à trois de nous ; pioche, hache, enderman déjà énervé ou à l écart : non', () => {
+  const self = { x: 0.5, y: 64, z: 0.5 };
+  const zo = { id: 8, name: 'zombie', position: { x: 2.5, y: 64, z: 0.5 } };
+  const at = (x, y, z, extra) => ender(x, y, z, { id: 7, metadata: [], ...extra });
+  const swept = (e, held = 'stone_sword') => E.sweptEnderman({ held, self, target: zo, entities: [zo, e] });
+  const near = at(2.6, 64, 1.9);
+  assert.strictEqual(swept(near), near);
+  for (const held of ['stone_pickaxe', 'stone_axe', null]) assert.strictEqual(swept(near, held), null);
+  assert.strictEqual(swept(at(6, 64, 0.5)), null, 'derrière la cible, trop loin de nous');
+  assert.strictEqual(swept(at(0.5, 64, 3.2)), null, 'à portée de nous, pas à côté de la cible');
+  assert.strictEqual(swept(at(2.6, 68, 1.9)), null, 'un étage plus haut');
+  const angry = []; angry[17] = true;
+  assert.strictEqual(swept(at(2.6, 64, 1.9, { metadata: angry })), null, 'plus rien à ménager');
+  assert.strictEqual(E.sweptEnderman({ held: 'stone_sword', self, target: near, entities: [near] }), null, 'c est lui qu on frappe');
+  assert.strictEqual(E.sweptEnderman({}), null);
+});
+
 test('endermanResponse : cartographe (preferFlee) ne combat JAMAIS ; nu non plus', () => {
   const bold = () => true;
   assert.strictEqual(E.endermanResponse({ health: 20, canDealWith: 9, boldFightAdvised: bold, preferFlee: true, hasBlock: true }), 'hide');

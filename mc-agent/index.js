@@ -182,7 +182,7 @@ const { createDeathSpots, stairHeading, stairInNests, NEST_MOBS } = require('./d
 const deathSpots = createDeathSpots();
 const { recordWorkStuck } = require('./workStuck'); // chantier menant à une impasse SÈCHE (drop_ahead/max_depth) → abandon+relocate (live 27/07 world_mn9)
 // Run 20/10 : regard d'enderman, faim sous terre, drop_ahead en boucle (cf. les trois modules purs).
-const { lookIsUnsafe, safeLook, wrapLook, creepyIndex, angerReason, hurtCulprit, endermanResponse } = require('./enderman');
+const { lookIsUnsafe, safeLook, wrapLook, creepyIndex, angerReason, hurtCulprit, sweptEnderman, endermanResponse } = require('./enderman');
 const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foodGate');
 const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
@@ -21040,6 +21040,15 @@ function endermanEyes(yaw, pitch) {
   try { return safeLook(yaw, pitch, enderEye(), bot.entities).pitch; } catch (e) { return pitch; }
 }
 
+/** Ce coup d'épée balaierait-il un enderman calme à côté de la cible ? Il faut alors le donner en l'air (hopStrike). */
+function enderSpare(target) {
+  if (_enderCreepyIdx == null) _enderCreepyIdx = creepyIndex(bot.registry);
+  const me = bot.entity.position;
+  const e = sweptEnderman({ held: bot.heldItem && bot.heldItem.name, self: me, target, entities: bot.entities, creepyIdx: _enderCreepyIdx });
+  if (e) _enderEmit('enderman_spared', { mob: target.name, dist: Math.round(Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z) * 10) / 10 });
+  return !!e;
+}
+
 /** Le bot vient d'encaisser un coup : seul un enderman donné pour responsable par le serveur est coupable (enderman.hurtCulprit). */
 function noteEndermanHurt(source) {
   const e = hurtCulprit(source);
@@ -22073,6 +22082,26 @@ function duelLetGo(now) {
   if (goalHeld(_creeperHold, now)) resumeGoalHold(bot.pathfinder, _creeperHold); else releaseGoalHold(_creeperHold);
 }
 
+let _hopStrike = null;        // { strike, air, n } : un coup qui attend que le bot ait quitté le sol
+const HOP_TICKS = 8;
+
+/** Frapper en l'air : un coup sauté ne balaie pas (mesuré sur Paper : 25 coups sans énerver l'enderman d'à côté). */
+function hopStrike(strike) {
+  _hopStrike = { strike, air: 0, n: 0 };
+  bot.setControlState('jump', true);
+}
+
+/** Deuxième tick en l'air : le serveur a reçu « plus au sol », le coup part. Pas de saut possible ici : pas de coup. */
+function hopStrikeTick() {
+  const h = _hopStrike;
+  if (!h) return;
+  h.air = bot.entity.onGround ? 0 : h.air + 1;
+  if (h.air < 2 && ++h.n < HOP_TICKS) return;
+  _hopStrike = null;
+  bot.setControlState('jump', false);
+  if (h.air >= 2 && bot.health > 0) h.strike();
+}
+
 /** Enveloppes, une fois par objet bot : date chaque coup et chaque changement d'objet, retient les outils. */
 function wireDuel() {
   if (!bot || !bot.pvp || _duelWiredBot === bot) return false;
@@ -22085,8 +22114,10 @@ function wireDuel() {
     _pvpSwingAt = 0;
     _duelLock.hit(now);
     _duelStats.hit(bot.heldItem ? bot.heldItem.name : null, now);
-    return attack.apply(this, arguments);
+    if (!enderSpare(target)) return attack.apply(this, arguments);
+    hopStrike(() => attack.apply(this, arguments));
   };
+  bot.on('physicsTick', () => { try { hopStrikeTick(); } catch (e) { swallow('duel:hop', e); } });
   bot.dig = function duelGatedDig() {
     if (!duelActive()) return dig.apply(this, arguments);
     return duelGate().then(() => dig.apply(this, arguments));
