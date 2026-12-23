@@ -18,7 +18,7 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'craftHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
-  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay'];
+  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
 /** o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
@@ -56,7 +56,7 @@ function sandbox(o = {}) {
     isInWater: () => false, nightLockdownNow: () => false, nightUndergroundNow: () => false, settleSurvivalKit: async () => {},
     _wornArmor: () => new Set(), stepAsideForTable: async () => false, findLandTarget: () => null, makeRoomForTableReclaim: async () => {}, stopMotion() {},
     waitForBlock: async (p, n) => block(p).name === n, sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); }, cellPlaceOpts: () => ({}),
-    withTimeout: (p) => p, boundedTask: async (start) => start(sb.taskToken), lavaGuard: { strictFor() {} }, homewarp: { goWork() {}, bookmark: () => false }, awaitWarp: async () => ({}),
+    withTimeout: (p) => p, openFurnaceSoon: (b, block) => b.openFurnace(block), boundedTask: async (start) => start(sb.taskToken), lavaGuard: { strictFor() {} }, homewarp: { goWork() {}, bookmark: () => false }, awaitWarp: async () => ({}),
     placeBlockNear: async () => { sb.depth.push(sb._craftDepth); clock.t += 200; const p = { x: 1, y: 64, z: 0 }; put(p); return { ok: true, pos: p }; },
     placeAt: async (b, n, s) => { sb.depth.push(sb._craftDepth); clock.t += 200; if (o.noExtra) return { ok: false, reason: 'refused' }; put(s.cell); return { ok: true, pos: s.cell }; },
     bodyIn: () => false, FURNACE_CARVE_DIST: 20, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
@@ -66,7 +66,8 @@ function sandbox(o = {}) {
       if (!v) return true;
       cook(v);
       if (sb.abortDig) { sb.abortDig = false; return false; }
-      sb.lost = (sb.lost || 0) + v.raw + v.out;
+      sb.lost = (sb.lost || 0) + v.raw + v.out;                      // cassé plein : tout tombe, et se ramasse au pied
+      add('raw_iron', v.raw); add('iron_ingot', v.out);
       ovens.delete(key(p)); bag.furnace++;
       return true;
     },
@@ -193,11 +194,58 @@ test('un des fours a disparu : dit, et les autres sont repris', async () => {
   clean(sb);
 });
 
-test('un four ne s ouvre pas : son fer reste en mémoire, il ne retient pas la suite', async () => {
+/** À partir de maintenant ce four ne s'ouvre plus (les `n` prochaines fois). */
+function jam(sb, at, n = Infinity) {
+  sb.jammed = 0;
+  sb.bot.openFurnace = ((open) => async (b) => { if (key(b.position) === key(at) && n-- > 0) { sb.jammed++; sb.clock.t += 3000; throw new Error('window_not_open:2'); } return open(b); })(sb.bot.openFurnace);
+}
+
+test('un four plein qui ne s ouvre pas : rouvert une fois, puis cassé, et tout son fer revient en poche (carteC13/NethBot1, 4 min 30)', async () => {
   const sb = sandbox({ bag: { ...RICH, furnace: 3 } });
   await sb.startFurnaceJob(8);
+  jam(sb, sb.job().extra[1].pos);
+  sb.clock.t = sb.job().readyAt + 1;
+  const t0 = sb.clock.t;
+  await sb.finishFurnaceJob('goal');
+  assert.strictEqual(sb.jammed, 2, 'un second essai avant de casser');
+  assert.strictEqual(sb.bag.iron_ingot, 8);
+  assert.strictEqual(sb.bag.furnace, 3, 'les trois fours sont en poche');
+  assert.strictEqual(sb.job(), null, 'rien ne reste en mémoire');
+  assert.strictEqual(sb.ovens.size, 0);
+  assert.ok(sb.clock.t - t0 < 25000, `${(sb.clock.t - t0) / 1000} s`);
+  assert.deepStrictEqual(ph(sb, 'smashed').map((e) => [e.count, e.picked]), [[2, 2]]);
+  assert.strictEqual(ph(sb, 'open_failed').length, 0);
+  assert.strictEqual(ph(sb, 'collect')[0].ingots, 8);
+});
+
+test('un four qui ne s ouvre qu au second essai est vidé, pas cassé plein', async () => {
+  const sb = sandbox({ bag: { ...RICH, furnace: 3 } });
+  await sb.startFurnaceJob(8);
+  jam(sb, sb.job().pos, 1);
+  sb.clock.t = sb.job().readyAt + 1;
+  await sb.finishFurnaceJob('goal');
+  assert.strictEqual(sb.bag.iron_ingot, 8);
+  assert.strictEqual(sb.lost, 0);
+  assert.strictEqual(ph(sb, 'smashed').length, 0);
+  assert.strictEqual(sb.job(), null);
+});
+
+test('un seul four, bloqué en pleine cuisson : le fer cru revient aussi, le job est fini', async () => {
+  const sb = sandbox({ bag: { ...RICH, raw_iron: 3, cobblestone: 0 } });
+  await sb.startFurnaceJob(3);
+  jam(sb, sb.job().pos);
+  sb.clock.t += 8000;                                          // rien n'est encore fini
+  assert.strictEqual(await sb.collectFurnaceJob('leave_night'), true);
+  assert.strictEqual(sb.bag.iron_ingot + sb.bag.raw_iron, 3);
+  assert.ok(sb.bag.raw_iron > 0);
+  assert.strictEqual(sb.job(), null);
+});
+
+test('four bloqué, sans pioche : son fer reste en mémoire, il ne retient pas la suite', async () => {
+  const sb = sandbox({ bag: { ...RICH, stone_pickaxe: 0, furnace: 3 } });
+  await sb.startFurnaceJob(8);
   const stuck = sb.job().extra[1].pos;
-  sb.bot.openFurnace = ((open) => async (b) => { if (key(b.position) === key(stuck)) throw new Error('timeout'); return open(b); })(sb.bot.openFurnace);
+  jam(sb, stuck);
   sb.clock.t = sb.job().readyAt + 1;
   await sb.finishFurnaceJob('goal');
   assert.strictEqual(sb.bag.iron_ingot, 6);
@@ -207,7 +255,11 @@ test('un four ne s ouvre pas : son fer reste en mémoire, il ne retient pas la s
   assert.strictEqual(sb.furnaceMakeWay(), true, 'rangé en attente : une autre fonte peut partir ici');
   assert.strictEqual(sb.job(), null);
   assert.strictEqual(sb.parked()[0].count, 2);
-  clean(sb);
+});
+
+test('aucune ouverture de four n attend les 20 s de mineflayer', () => {
+  assert.doesNotMatch(SRC, /bot\.openFurnace\(/);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, 'skills', 'smelt.js'), 'utf8'), /await bot\.openFurnace\(/);
 });
 
 test('four vide dont la reprise est coupée par un combat : repris au passage suivant', async () => {
