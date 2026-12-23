@@ -20,7 +20,8 @@ const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob
   'startFurnaceJob', 'collectFurnaceJob', 'finishFurnaceJob', 'plannerBusy', 'gearGestureBusy', 'ironKeepNow', 'forgeSig', 'mineSmeltMin',
   'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
   '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
-  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach'];
+  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach',
+  '_jobHas', 'furnacePocket', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
 
 /** Monde minimal : une poche, un four qui cuit à l'horloge du bac (10 s par fer), des minerais en vue. */
 function sandbox(o = {}) {
@@ -39,6 +40,7 @@ function sandbox(o = {}) {
     ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor,
     world: { objective: { type: o.objective || 'iron_armor' } }, taskToken: { cancelled: false },
     _skillInFlight: 0, _autoRunners: 1, _craftDepth: 0, _stillBusy: false, _pickFixBusy: false, _armorBusy: false,
+    craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false,
     _tpCount: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveSettle: async () => true,
     runGoalSkill: async (g) => { sb.fuelRuns = (sb.fuelRuns || []).concat(g); return o.fuelFound ? (add('coal', 3), { ok: true }) : { ok: false, reason: 'not_found' }; },
     _workSet: false, _workPos: null, loadBaseState: () => ({}), saveBaseState: () => true,

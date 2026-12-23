@@ -98,9 +98,10 @@ const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS } = require('./nightWork');
-const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
+const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
-  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
+  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits,
+  BATTERY_MAX, EMPTY_FURNACE_DIST, batteryPlan, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey, stagePoint } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
@@ -110,7 +111,7 @@ const { _nearestTable, tableKey, tablePlan, TABLE_REACH, TABLE_SEEK, pickJunkToT
 const { fillOverflow, fillCapDue, tossTarget } = require('./fillCap');   // plafond de remblai (23/10)
 const { noPickWhy } = require('./noPick');                   // pioche irremplaçable (23/10)
 const { recycleWorthIt, createNoSpaceMemo, stepAsideCells, pickShores } = require('./tableSpot');
-const { placeBlockNear } = require('./skills/placeBlockNear');
+const { placeBlockNear, placeAt, bodyIn } = require('./skills/placeBlockNear');
 const { reclaimPlaced } = require('./skills/reclaim');
 const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
 const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagonal');   // gardé plus bas (anti-vide)
@@ -5404,18 +5405,19 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
 async function placeFurnace(where) {
   const tok = taskToken;
   const cell = where === 'shelter' ? cellPlaceOpts() : {};           // muré : sur place ou pas du tout
-  let place = await placeBlockNear(bot, 'furnace', cell);
+  const put = (o) => furnaceHands(() => placeBlockNear(bot, 'furnace', o));
+  let place = await put(cell);
   if (where !== 'shelter' && !place.ok && place.reason === 'no_space' && !place.unloaded && !(tok && tok.cancelled)) {
-    if ((typeof goToShoreForPlace === 'function' && await goToShoreForPlace(tok)) || await stepAsideForTable()) place = await placeBlockNear(bot, 'furnace');
+    if ((typeof goToShoreForPlace === 'function' && await goToShoreForPlace(tok)) || await stepAsideForTable()) place = await put({});
     const spot = (!place.ok && where !== 'mine' && !(tok && tok.cancelled)) ? findLandTarget(bot, 24) : null;
     if (spot) {
       await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNear(spot.x, spot.y + 1, spot.z, 1)), 30000,
         () => { try { stopMotion(); } catch (e) {} });
-      place = await placeBlockNear(bot, 'furnace');
+      place = await put({});
     }
   }
   if (place.ok && !(await waitForBlock(place.pos, 'furnace'))) {     // #3 : pose async côté serveur
-    const again = await placeBlockNear(bot, 'furnace', cell);        // refusée par le serveur : revenu en poche
+    const again = await put(cell);                                   // refusée par le serveur : revenu en poche
     if (again.ok && await waitForBlock(again.pos, 'furnace')) place = again;
     else place = { ok: false, reason: 'furnace_unconfirmed', around: again.around, under: again.under };
   }
@@ -9285,22 +9287,43 @@ function _distToJob(j) {
 function adoptNearbyFurnace() {
   if (!_parkedFurnaces.length || (_furnaceJob && _distToJob(_furnaceJob) <= SMELT_JOB_COLLECT_DIST)) return;
   const now = Date.now();
-  const j = _parkedFurnaces.find((x) => _distToJob(x) <= SMELT_JOB_COLLECT_DIST && !(x.retryAt && now < x.retryAt));
+  const j = _parkedFurnaces.find((x) => _distToJob(x) <= (x.count > 0 ? SMELT_JOB_COLLECT_DIST : EMPTY_FURNACE_DIST) && !(x.retryAt && now < x.retryAt));
   if (j) adoptFurnace(j, 'nearby');
+}
+
+/** Un four loin, ou qu'on n'a pas pu rejoindre, ne retient pas la fonte suivante : il passe en attente. true = place libre. */
+function furnaceMakeWay() {
+  if (!_furnaceJob) return true;
+  if (furnaceJobNear()) return false;
+  parkFurnaceJob();
+  return true;
 }
 
 /** Une case est-elle un de mes fours pleins ? Lu par le pathfinder à chaque bloc qu'il voudrait casser. */
 function isMyFurnace(p) {
-  const at = (j) => !!j && j.pos.x === p.x && j.pos.y === p.y && j.pos.z === p.z;
-  return at(_furnaceJob) || _parkedFurnaces.some(at);
+  return _jobHas(_furnaceJob, p) || _parkedFurnaces.some((j) => _jobHas(j, p));
 }
 
-/** J'ai cassé mon propre four (galerie, minage) : son fer est au sol, inutile d'attendre la cuisson. */
-function noteFurnaceDug(b) {
-  if (b && b.position && _furnaceJob && !_furnaceJob.dug && isMyFurnace(b.position)
-    && _furnaceJob.pos.x === b.position.x && _furnaceJob.pos.y === b.position.y && _furnaceJob.pos.z === b.position.z) {
-    setFurnaceJob(Object.assign({}, _furnaceJob, { dug: Date.now(), retryAt: 0 }));
-  }
+/** La case `p` est-elle un des fours du job (principal ou d'appoint) ? */
+function _jobHas(j, p) {
+  const at = (q) => !!q && q.x === p.x && q.y === p.y && q.z === p.z;
+  return !!j && (at(j.pos) || (!!j.extra && j.extra.some((u) => at(u.pos))));
+}
+
+/** Fer (brut et lingots) et fours en poche : de quoi dire si un four cassé m'est revenu avec son contenu. */
+function furnacePocket() {
+  const n = (re) => ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (re.test(i.name) ? i.count : 0), 0);
+  return { iron: n(/^(raw_iron|iron_ingot)$/), furnace: n(/^furnace$/) };
+}
+
+/**
+ * Un de mes fours vient de disparaître sous mes yeux (`blockUpdate`) : son fer est au sol, inutile d'attendre la cuisson.
+ * ⚠️ Jamais `diggingCompleted` : mineflayer-pathfinder retire TOUS ses écouteurs après chacun de ses creusages, et mineflayer
+ * à la mort. Branché là, ce guetteur n'a jamais servi (9 fours sur 9 dits `gone`, jusqu'à 67 s d'attente devant rien).
+ */
+function noteFurnaceDug(old, b) {
+  if (!b || !b.position || b.name === 'furnace' || !_furnaceJob || _furnaceJob.dug || !_jobHas(_furnaceJob, b.position)) return;
+  setFurnaceJob(Object.assign({}, _furnaceJob, { dug: Date.now(), retryAt: 0, had: furnacePocket() }));
 }
 
 /** Le chantier `work` : { x, z, y } (y null si inconnue), ou null (dans un nid aussi : /home work y est refusé). */
@@ -9435,39 +9458,165 @@ function deferFurnaceJob(reason, why, cut) {
   emit({ type: 'smelt_while_mining', phase: 'open_failed', why, reason, cut: cut || undefined, dist: d == null ? null : Math.round(d) });
 }
 
-async function startFurnaceJob(count, opts = {}) {
-  const items = () => ((bot.inventory && bot.inventory.items()) || []).map((i) => ({ name: i.name, count: i.count }));
-  const prep = fuelPrepPlan(items(), count);
-  if (!prep.load || prep.smeltable < 1) return false;
-  // Au bois : les bûches deviennent des planches AVANT de poser le four (1 bûche = 6 fontes au lieu de 1,5).
-  if (prep.convert) {
-    const rp = await craftSmart({ name: prep.convert.to, count: prep.convert.logs });
-    emit({ type: 'logs_to_planks', from: prep.convert.from, logs: prep.convert.logs, ok: !!(rp && rp.ok) });
+/**
+ * Un geste au four (poser, charger, vider, reprendre) : comme pendant un craft, la main et les fenêtres sont à lui. Un tri
+ * de poche tombé en plein chargement fermait la fenêtre (carteB9/NethBot3, 23/12 : « chargé », et 0 lingot 112 s plus tard).
+ */
+async function furnaceHands(fn) {
+  const t0 = Date.now();
+  while (((typeof _fillCapBusy !== 'undefined' && _fillCapBusy) || (typeof _oreGrabBusy !== 'undefined' && _oreGrabBusy)) && Date.now() - t0 < 1500) await sleep(100);
+  _craftDepth++;
+  try { return await fn(); }
+  finally { _craftDepth = Math.max(0, _craftDepth - 1); }
+}
+
+/** Un combat au pied du four : le laisser finir (8 s au plus, comme un craft) avant de casser. false = toujours là, ou coupé. */
+async function furnaceCalm(tok) {
+  const t0 = Date.now();
+  while (craftCombatNow() && !tok.cancelled && Date.now() - t0 < CRAFT_COMBAT_WAIT_MS) await sleep(500);
+  return !tok.cancelled && !craftCombatNow();
+}
+
+/** Une table sous la main (poche, ou laissée debout) : des fours se taillent ici, huit pierres chacun. */
+function furnaceCraftable() {
+  if (bot.inventory.items().some((i) => i.name === 'crafting_table')) return true;
+  return typeof standingTableBlock === 'function' && !!standingTableBlock();
+}
+
+/** Un four de plus, près du premier, sans fermer la dernière sortie (furnaceJob.furnaceSpots). → sa position, ou null. */
+async function placeExtraFurnace(near) {
+  const spots = furnaceSpots({ feet: bot.entity.position.floored(), near, read: (x, y, z) => bot.blockAt(vec3Lib(x, y, z)),
+    canDig: bot.inventory.items().some((i) => i.name.endsWith('_pickaxe')), busy: (c) => bodyIn(bot, c) });
+  let why = 'no_spot';
+  for (const spot of spots.slice(0, 2)) {
+    const r = await placeAt(bot, 'furnace', spot);
+    if (r.ok && await waitForBlock(r.pos, 'furnace')) return { x: r.pos.x, y: r.pos.y, z: r.pos.z };
+    why = r.error || r.reason || 'unconfirmed';
   }
-  const held = items().reduce((s, i) => s + (i.name === prep.load.name ? i.count : 0), 0);
-  const fuel = held >= prep.load.qty ? { loads: [prep.load], smeltable: prep.smeltable } : fuelLoadPlan(items(), count);
-  if (!fuel.loads.length || fuel.smeltable < 1) return false;
-  const place = await placeFurnace(opts.where || (bot.entity.position.y > 30 ? 'surface' : 'mine'));
-  if (!place || !place.ok || !place.pos) return false;
-  const pos = { x: place.pos.x, y: place.pos.y, z: place.pos.z };
-  const fb = bot.blockAt(vec3Lib(pos.x, pos.y, pos.z));
-  let f = null;
-  try { f = fb ? await bot.openFurnace(fb) : null; } catch (e) { f = null; }
-  if (!f) { await reclaimBlock(pos, 'furnace'); return false; }
+  emit({ type: 'furnace_place_failed', where: 'extra', reason: why });
+  return null;
+}
+
+/** Le four est-il allumé ? true / false, null quand le bloc ne le dit pas. */
+function furnaceLit(pos) {
+  const b = bot.blockAt(vec3Lib(pos.x, pos.y, pos.z));
+  const p = b && typeof b.getProperties === 'function' ? b.getProperties() : null;
+  return p && p.lit != null ? p.lit === true || p.lit === 'true' : null;
+}
+
+/**
+ * Charge un four posé, puis attend de le voir ALLUMÉ : c'est la preuve que le serveur a reçu fer et combustible. Resté
+ * éteint, il est vidé et rechargé une fois. → { ok, closed (il ne s'ouvre pas), relit }
+ */
+async function loadFurnace(pos, unit) {
   const id = (name) => bot.registry.itemsByName[name] && bot.registry.itemsByName[name].id;
-  let ok = false;
-  try {
-    await f.putFuel(id(fuel.loads[0].name), null, fuel.loads[0].qty);
-    await f.putInput(id('raw_iron'), null, fuel.smeltable);
-    ok = true;
-  } catch (e) { ok = false; swallow('furnace:load', e); }
-  try { f.close(); } catch (e) { swallow('furnace:close', e); }
-  const now = Date.now();
-  setFurnaceJob({ pos, count: fuel.smeltable, at: now, readyAt: jobReadyAt(now, fuel.smeltable) });
-  emit({ type: 'smelt_while_mining', phase: 'start', raw: fuel.smeltable, fuel: `${fuel.loads[0].name}x${fuel.loads[0].qty}`, ok });
-  if (ok && typeof bookmarkFurnace === 'function') bookmarkFurnace(pos);
+  for (let k = 0; k < 2; k++) {
+    const fb = bot.blockAt(vec3Lib(pos.x, pos.y, pos.z));
+    let f = null;
+    try { f = fb ? await bot.openFurnace(fb) : null; } catch (e) { f = null; }
+    if (!f) return { ok: false, closed: k === 0, relit: k };
+    let ok = false;
+    try {
+      if (k) await emptyFurnace(f);
+      await f.putFuel(id(unit.load.name), null, unit.load.qty);
+      await f.putInput(id('raw_iron'), null, unit.count);
+      ok = true;
+    } catch (e) { swallow('furnace:load', e); }
+    try { f.close(); } catch (e) { swallow('furnace:close', e); }
+    if (!ok) return { ok: false, relit: k };
+    const t0 = Date.now();
+    while (furnaceLit(pos) === false && Date.now() - t0 < 1200) await sleep(100);
+    if (furnaceLit(pos) !== false) return { ok: true, relit: k };
+  }
+  return { ok: false, relit: 1 };
+}
+
+/**
+ * Poser et charger de quoi fondre `count` fers, en laissant cuire. DEUX OU TROIS FOURS CÔTE À CÔTE (23/12,
+ * furnaceJob.batteryPlan) : 10 s par fer et par four, 105 lots mesurés à 89 s de médiane pour 8 fers dans un seul.
+ * Les fours manquants se taillent sur place ; dans l'abri, un seul. → true si au moins un four cuit.
+ */
+async function startFurnaceJob(count, opts = {}) {
+  const tok = taskToken;   // CAPTURÉ
+  const items = () => ((bot.inventory && bot.inventory.items()) || []).map((i) => ({ name: i.name, count: i.count }));
+  const where = opts.where || (bot.entity.position.y > 30 ? 'surface' : 'mine');
+  const units = [];                                          // fours posés : { pos, count }
+  const planNow = (max, canCraft) => batteryPlan({ items: items().concat(units.length ? [{ name: 'furnace', count: units.length }] : []), count, max, canCraft });
+  // Au bois : les bûches deviennent des planches AVANT de poser le four (1 bûche = 6 fontes au lieu de 1,5).
+  const withPlanks = async (p, max) => {
+    if (!p || !p.convert.length) return p;
+    for (const c of p.convert) {
+      const rp = await craftSmart({ name: c.to, count: c.logs });
+      emit({ type: 'logs_to_planks', from: c.from, logs: c.logs, ok: !!(rp && rp.ok) });
+    }
+    const again = planNow(max, false);
+    if (again && !again.convert.length) return again;
+    const raw = fuelLoadPlan(items(), count);                // conversion ratée : les bûches brûlent telles quelles
+    return raw.loads.length && raw.smeltable >= 1 ? { n: 1, craft: 0, convert: [], units: [{ count: raw.smeltable, load: raw.loads[0] }] } : null;
+  };
+  const most = where === 'shelter' ? 1 : BATTERY_MAX;        // muré : une seule paroi à ouvrir
+  let plan = planNow(most, where !== 'shelter' && furnaceCraftable());
+  if (plan && plan.craft > 0) {
+    // La table reste debout pour la pièce d'armure qui suit ; au fond de la mine elle est reprise aussitôt.
+    const r = await craftSmart({ name: 'furnace', count: plan.craft, _inPlace: where === 'mine', _stay: where !== 'mine' });
+    emit({ type: 'furnace_batch', count: plan.craft, ok: !!(r && r.ok), reason: r && r.ok ? null : ((r && r.reason) || 'error') });
+    plan = planNow(most, false);
+  }
+  plan = await withPlanks(plan, most);
+  if (!plan || tok.cancelled) return false;
+  const place = await placeFurnace(where);
+  if (!place || !place.ok || !place.pos) return false;
+  units.push({ pos: { x: place.pos.x, y: place.pos.y, z: place.pos.z }, count: 0 });
+  while (units.length < plan.n && !tok.cancelled && !craftCombatNow()) {
+    const p = await furnaceHands(() => placeExtraFurnace(units[0].pos));
+    if (!p) break;
+    units.push({ pos: p, count: 0 });
+  }
+  if (units.length < plan.n) plan = await withPlanks(planNow(units.length, false), units.length);
+  const at = Date.now();
+  let readyAt = at;
+  let relit = 0;
+  let lit = 0;
+  const fuel = [];
+  setFurnaceJob(furnaceJobOf({ at, readyAt }, units));        // coupé en plein chargement, aucun four n'est oublié
+  for (let i = 0; plan && i < plan.units.length; i++) {
+    if (i > 0 && (tok.cancelled || craftCombatNow())) break;   // ce fer-là attend en poche
+    const u = plan.units[i];
+    const r = await furnaceHands(() => loadFurnace(units[i].pos, u));
+    relit += r.relit;
+    if (r.closed && i === 0) break;
+    if (r.closed) continue;
+    units[i].count = u.count;
+    fuel.push(`${u.load.name}x${u.load.qty}`);
+    if (r.ok) lit++;
+    readyAt = Math.max(readyAt, jobReadyAt(Date.now(), u.count));
+    setFurnaceJob(furnaceJobOf({ at, readyAt }, units));
+  }
+  const ok = lit > 0;
+  if (!fuel.length) {                                         // rien n'est entré : on reprend les fours et l'appelant fond debout
+    setFurnaceJob(null);
+    for (const u of units) await furnaceHands(() => reclaimBlock(u.pos, 'furnace'));
+    return false;
+  }
+  emit({ type: 'smelt_while_mining', phase: 'start', raw: units.reduce((n, u) => n + u.count, 0), fuel: fuel.join('+'), ok, furnaces: fuel.length, relit: relit || undefined });
+  if (ok && typeof bookmarkFurnace === 'function') bookmarkFurnace(units[0].pos);
   if (!ok) await collectFurnaceJob('load_failed');   // rien ne doit rester coincé dans le four
   return ok;
+}
+
+/** Vide un four de la batterie (à portée de main, ou à deux pas). null = vidé ; sinon pourquoi il reste plein. */
+async function takeFurnace(u, why, tok) {
+  if (_distToJob(u) > 4.5 && why !== 'shelter' && !tok.cancelled) await _mountainGo(new pfGoals.GoalNear(u.pos.x, u.pos.y, u.pos.z, 2), 6000, tok, []);
+  if (_distToJob(u) > 5) return 'out_of_reach';
+  return furnaceHands(async () => {
+    const fb = bot.blockAt(vec3Lib(u.pos.x, u.pos.y, u.pos.z));
+    let f = null;
+    try { f = fb ? await bot.openFurnace(fb) : null; } catch (e) { f = null; }
+    if (!f) return 'open_failed';
+    const emptied = await emptyFurnace(f);
+    try { f.close(); } catch (e) { swallow('furnace:close', e); }
+    return emptied ? null : 'take_failed';                    // il reste du fer dedans : on ne casse pas
+  });
 }
 
 async function collectFurnaceJob(why, opts = {}) {
@@ -9475,6 +9624,7 @@ async function collectFurnaceJob(why, opts = {}) {
   const tok = taskToken;   // CAPTURÉ
   if (!j) return false;
   if (j.retryAt && Date.now() < j.retryAt) return false;      // ouverture ratée il y a < 3 min
+  if (!(j.count > 0) && (_furnaceDist() || 0) > EMPTY_FURNACE_DIST) { parkFurnaceJob(); return false; }
   // ROUTE (22/10, furnaceCollectRoute) : un four 40 blocs sous la surface ne se rejoint pas en 40 s de
   // pathfinder depuis le /home safe ; le chantier `work` posé à côté du four, si.
   const p0 = bot.entity && bot.entity.position;
@@ -9497,34 +9647,66 @@ async function collectFurnaceJob(why, opts = {}) {
   const fb = bot.blockAt(vec3Lib(j.pos.x, j.pos.y, j.pos.z));
   // Chunk pas chargé (TP, mort, loin) : le four n'est PAS perdu — on ne peut juste pas le voir d'ici.
   if (!fb) { deferFurnaceJob('unloaded', why, cut); return false; }
-  if (fb.name !== 'furnace') {
-    // Le four n'est plus là : son contenu est tombé par terre. À côté, on le ramasse (5 min avant qu'il disparaisse).
-    const pocket = () => _invTotal((i) => i.name === 'raw_iron' || i.name === 'iron_ingot');
-    const n0 = pocket();
-    const near = (_furnaceDist() || 0) <= 6;
-    if (near && !tok.cancelled) {
-      await _mountainGo(new pfGoals.GoalNear(j.pos.x, j.pos.y, j.pos.z, 0), 8000, tok, []);
+  const again = { at: j.at, readyAt: j.readyAt, fails: j.fails };   // le job des fours qui restent
+  const blockOf = (u) => bot.blockAt(vec3Lib(u.pos.x, u.pos.y, u.pos.z));
+  const all = furnaceUnits(j);
+  const gone = all.filter((u) => { const b = blockOf(u); return !!b && b.name !== 'furnace'; });
+  if (gone.length) {
+    // Ce four n'est plus là : son contenu est tombé par terre. À côté, on le ramasse (5 min avant qu'il disparaisse).
+    const n0 = j.had || furnacePocket();                       // au moment où il a sauté, sinon maintenant
+    const near = _distToJob(gone[0]) <= 6;
+    const name = blockOf(gone[0]).name;
+    for (const u of gone) {
+      if (!near || tok.cancelled) break;
+      await _mountainGo(new pfGoals.GoalNear(u.pos.x, u.pos.y, u.pos.z, 0), 8000, tok, []);
       await sleep(600);
     }
     const dug = !!(_furnaceJob && _furnaceJob.dug);
-    setFurnaceJob(null);
-    emit({ type: 'smelt_while_mining', phase: 'lost', why, cause: dug ? 'dug_by_me' : 'gone', block: fb.name, near, count: j.count, picked: pocket() - n0 });
-    return false;
+    setFurnaceJob(furnaceJobOf(again, all.filter((u) => !gone.includes(u))));
+    const count = gone.reduce((n, u) => n + u.count, 0);
+    const now = furnacePocket();
+    const picked = now.iron - n0.iron;
+    // Tout est revenu en poche : du temps de cuisson perdu, pas du fer (carteC9/NethBot2).
+    const back = picked >= count || (dug && now.furnace > n0.furnace);
+    emit({ type: 'smelt_while_mining', phase: back ? 'recovered' : 'lost', why, cause: dug ? 'dug_by_me' : 'gone', block: name, near, count, picked });
+    if (!_furnaceJob) return false;
+    if (why === 'dug' && Date.now() < j.readyAt) return true;   // les autres continuent de cuire
   }
   if ((_furnaceDist() || 0) > 5) { deferFurnaceJob('out_of_reach', why, cut); return false; }   // ouvrir d'ici échouerait
-  const before = ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i.name === 'iron_ingot' ? i.count : 0), 0);
-  let f = null;
-  try { f = await bot.openFurnace(fb); } catch (e) { f = null; }
-  if (!f) { deferFurnaceJob('open_failed', why); return false; }   // job gardé : on repassera
-  const emptied = await emptyFurnace(f);
-  try { f.close(); } catch (e) { swallow('furnace:close', e); }
-  if (!emptied) { deferFurnaceJob('take_failed', why); return false; }   // il reste du fer dedans : on ne casse pas
-  setFurnaceJob(null);
+  const ingots = () => ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i.name === 'iron_ingot' ? i.count : 0), 0);
+  const before = ingots();
+  const danger = () => { const foe = _nearestThreatDist(); return bot.health <= 8 && foe != null && foe <= 16; };
+  // LE FER D'ABORD, LES FOURS ENSUITE : vider prend une demi-seconde par four, le casser deux. Coupé au milieu, ce qui
+  // n'est pas fait reste en mémoire et se reprend au passage suivant.
+  const todo = furnaceUnits(_furnaceJob);
+  const full = [];
+  const stand = [];
+  let fail = null;
+  for (let i = 0; i < todo.length; i++) {
+    if (i > 0 && (tok.cancelled || danger())) { fail = 'interrupted'; full.push(...todo.slice(i)); break; }
+    const r = await takeFurnace(todo[i], why, tok);
+    if (r) { fail = fail || r; full.push(todo[i]); } else stand.push({ pos: todo[i].pos, count: 0 });
+    setFurnaceJob(furnaceJobOf(_furnaceJob, full.concat(stand, todo.slice(i + 1))));
+  }
+  if (!stand.length) { deferFurnaceJob(fail, why); return false; }   // job gardé : on repassera
   await sleep(250);
-  if (typeof makeRoomForTableReclaim === 'function') await makeRoomForTableReclaim('furnace');
-  await reclaimBlock(j.pos, 'furnace');
-  const after = ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i.name === 'iron_ingot' ? i.count : 0), 0);
-  emit({ type: 'smelt_while_mining', phase: 'collect', why, ingots: after - before, waited_s: Math.round((Date.now() - j.at) / 1000) });
+  const keep = [];
+  for (let i = 0; i < stand.length; i++) {
+    if (!(await furnaceCalm(tok))) { keep.push(...stand.slice(i)); break; }
+    setFurnaceJob(furnaceJobOf(again, full.concat(keep, stand.slice(i + 1))));   // sorti du job AVANT le coup de pioche (noteFurnaceDug)
+    if (typeof makeRoomForTableReclaim === 'function') await makeRoomForTableReclaim('furnace');
+    if ((await furnaceHands(() => reclaimBlock(stand[i].pos, 'furnace'))) === false) {
+      const b = blockOf(stand[i]);
+      if (b && b.name === 'furnace') keep.push(stand[i]);
+    }
+  }
+  setFurnaceJob(furnaceJobOf(again, full.concat(keep)));
+  if (full.length) deferFurnaceJob(fail || 'interrupted', why, fail === 'interrupted' ? fail : undefined);
+  else if (keep.length) {                                      // vide, resté debout (combat) : deux autres essais, puis on le laisse
+    const fails = (again.fails || 0) + 1;
+    setFurnaceJob(fails > 2 ? null : Object.assign({}, _furnaceJob, { fails, retryAt: Date.now() + 20000 }));
+  }
+  emit({ type: 'smelt_while_mining', phase: 'collect', why, ingots: ingots() - before, waited_s: Math.round((Date.now() - j.at) / 1000), furnaces: stand.length });
   return true;
 }
 
@@ -9539,13 +9721,13 @@ async function furnaceJobTick() {
     adoptNearbyFurnace();
     const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
     const cnt = (n) => items.reduce((s, i) => s + (i.name === n ? i.count : 0), 0);
-    const plan = furnaceJobPlan({ job: _furnaceJob, raw: cnt('raw_iron'), hasFurnace: cnt('furnace') > 0,
+    const plan = furnaceJobPlan({ job: _furnaceJob, raw: cnt('raw_iron'), hasFurnace: furnaceAtHand(items, furnaceCraftable()),
       items, now: Date.now(), dist: _furnaceDist(), minRaw: typeof mineSmeltMin === 'function' ? mineSmeltMin() : undefined });
     if (plan.act === 'start') {
       let wet = false;
       try { wet = isInWater(bot); } catch (e) { wet = false; }
       if (p.y > 30 || wet || !(bot.entity && bot.entity.onGround)) return;   // au fond de la mine, au sec
-      await startFurnaceJob(plan.count);
+      await startFurnaceJob(Math.max(plan.count, Math.min(cnt('raw_iron'), SMELT_JOB_MAX)));
     } else if (plan.act === 'collect') {
       await collectFurnaceJob('ready');
     } else if (plan.act === 'abandon' && plan.why === 'far') {
@@ -9711,8 +9893,9 @@ async function cookIron(count, why, opts = {}) {
   const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
   let wet = false;
   try { wet = isInWater(bot); } catch (e) { wet = false; }
-  const plan = furnaceJobPlan({ job: _furnaceJob, raw: want, hasFurnace: cnt('furnace') > 0, items, now: Date.now(), minRaw: want });
-  if (opts.work && want >= 3 && !_furnaceJob && !_furnaceJobBusy && !wet && plan.act === 'start') {
+  // Un four resté hors d'atteinte ne condamne pas à fondre debout : il passe en attente, un autre se pose ici.
+  const plan = batteryPlan({ items, count: want, canCraft: furnaceCraftable() });
+  if (opts.work && want >= 3 && !_furnaceJobBusy && !wet && plan && plan.count >= want && furnaceMakeWay()) {
     const ing1 = cnt('iron_ingot');
     if (await startFurnaceJob(want)) {
       await finishFurnaceJob(why, want * 10000 + 15000, { work: true });
@@ -9770,14 +9953,14 @@ async function fetchForgeFuel(g) {
 async function forgeFrontier(g) {
   if (!g || FORGE_SKIP_SKILLS.has(g.skill) || taskToken.cancelled || craftLowHpBlocked()) return;
   await pickFrontier();
-  if (Date.now() < _forgeRetryAt || taskToken.cancelled || _furnaceJob) return;
+  if (Date.now() < _forgeRetryAt || taskToken.cancelled) return;
   const sig = forgeSig();
   const plan = forgePlan(sig);
-  if (!plan) return;
+  if (!plan || (_furnaceJob && plan.act !== 'craft' && !furnaceMakeWay())) return;
   if (plan.act === 'smelt') {
     const items = () => bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
     const burns = () => fuelPrepPlan(items(), plan.need).smeltable >= plan.need || spareFuelUnits(items()) >= plan.need;
-    if (!items().some((i) => i.name === 'furnace')) return;
+    if (!furnaceAtHand(items(), furnaceCraftable())) return;
     if (!burns() && !((await fetchForgeFuel(g)) && burns())) return;
     if (taskToken.cancelled) return;
   }
@@ -12934,6 +13117,7 @@ async function capFillStacks() {
     if (typeof bot.lookAt === 'function') { try { await bot.lookAt(vec3Lib(aim.x, aim.y, aim.z), true); turned = true; } catch (err) {} }
     if (!turned) return;   // sans viser la case libre, jeter = au hasard (contre un mur) : on attend
     for (const it of out) {
+      if (_craftDepth > 0 || bot.currentWindow) break;   // four ou table ouverts depuis (23/12) : tossStack viderait leurs cases et les fermerait
       try {
         if (typeof bot.tossStack === 'function') await bot.tossStack(it);
         else await bot.toss(it.type, null, it.count);
@@ -16376,6 +16560,7 @@ async function onSpawn() {
   // (la dimension peut changer : portail nether/end) ; le label explicite (--world-label) prime.
   bot._emit = emit;
   boundBotDig(bot, { emit });          // avant wireDuel / wireEatLock : leurs attentes ne comptent pas comme du creusage
+  guardFurnaceDig(bot, isMyFurnace);
   watchPickLoss(bot, { emit });
   bot._worldMemory = worldMemoryBootstrap;
   bot._teamClaims = _teamClaims;       // lu par skills/fellTree.js (chacun son arbre) ; au 1er spawn, reposé à sa création
@@ -16749,7 +16934,7 @@ async function onSpawn() {
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) guardFurnaces(m, isMyFurnace);
-      bot.on('diggingCompleted', noteFurnaceDug);
+      if (!bot._mcaFurnaceEye) { bot._mcaFurnaceEye = true; bot.on('blockUpdate', noteFurnaceDug); }
     }
     // LA FUITE DE MOVEMENTS (19/10, décision : on la corrige) : `collectBlock.collect` et `pvp.attack`
     // posent LEUR Movements d'usine et ne rendent JAMAIS la nôtre — après la 1re récolte, tous les
