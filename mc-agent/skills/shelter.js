@@ -781,6 +781,7 @@ async function _buildCell(bot, token, deps, sleep, emit) {
  * l'attente de nuit (crafts) ; 'leave_down' → {ok:true, reason:'night_work', handoff:'night_work'} SANS sortie.
  * 'leave_open' (inondé, ou délogé) → ressort s'il est encore dedans, {handoff:'reshelter'} : se ré-abriter ailleurs.
  * 'leave_armed' → sortie normale sans attendre l'aube (event `armed`).
+ * deps.inside (async ({mode, depth, sealed, token})) : on se terre pour FAIRE quelque chose (se soigner), pas pour la nuit.
  * deps.endWhenDisplaced (booléen ou () => booléen, relu au délogement) : un bot DÉLOGÉ de son trou (cf.
  * shelterDisplaced) termine l'abri → {ok:false, reason:'displaced'} (sans lui : comportement d'origine).
  */
@@ -832,12 +833,20 @@ async function _shelterUntilDawn(bot, token, deps) {
     return true;
   };
 
+  // CE QU'ON VIENT Y FAIRE (23/12, `deps.inside`) : attendu une fois la case fermée (manger, remonter à 10 PV), puis la sortie,
+  // sans attendre l'aube. L'appelant borne lui-même ce qu'il fait.
+  if (typeof deps.inside === 'function') {
+    try { await deps.inside({ mode: cellRes.mode, depth: cellRes.depth || 0, sealed: cellRes.sealed, token }); }
+    catch (e) { emit({ type: 'shelter', action: 'inside_error', message: String((e && e.message) || e).slice(0, 80) }); }
+    if (token && token.cancelled) return { ok: false, reason: 'cancelled' };
+  }
+
   // 3) attendre l'aube (borné, annulable) — les réflexes survie tournent en parallèle. Un bot DÉLOGÉ
   // (cf. shelterDisplaced) n'attend plus rien : l'abri se termine, l'appelant décide (se ré-abriter).
   const t0 = Date.now();
   // `deps.holdDusk` (bot nu abrité au crépuscule, 25/10) : le crépuscule compte comme la nuit, sinon un
   // abri ouvert à 12000 ressortirait aussitôt (« aube » immédiate) juste avant l'arrivée des monstres.
-  const dark = () => isNight(bot) || (!!deps.holdDusk && isDusk(bot));
+  const dark = () => typeof deps.inside !== 'function' && (isNight(bot) || (!!deps.holdDusk && isDusk(bot)));
   let armed = false;
   while (dark() && Date.now() - t0 < maxWaitMs) {
     if (token && token.cancelled) return { ok: false, reason: 'cancelled' };

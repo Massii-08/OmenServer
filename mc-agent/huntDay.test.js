@@ -161,7 +161,7 @@ function sandbox(o = {}) {
     events: [], hunts: [], walks: [], stops: 0, NO_GIVE: true, IS_MAPPER: false, HUNT_SIGHT_RADIUS: 96, console,
     foodPoints: () => o.points || 0, buildCtxInv: () => ({}), cautionNightNow: () => false, _nearestThreatDist: () => null, bestWeapon: () => (o.armed === false ? null : {}),
     cheapestPrey: () => (o.cost == null ? null : { cost: o.cost, prey: { position: new Vec3(o.flat == null ? o.cost : o.flat, 70, 0) } }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
-    packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
+    HOLD_HP: H.HOLD_HP, packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
     knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST, DUSK_FROM: H.DUSK_FROM,
     _huntCookBusy: 0, _foodRunBusy: false, _foodTripBusy: false, _skillInFlight: 0, _curGoal: null, taskToken: { cancelled: false },
     _rdvBusy: false, _rdvPending: null, _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false, _escaping: false,
@@ -178,6 +178,16 @@ function sandbox(o = {}) {
   sb.G = (c) => vm.runInContext(c, sb);
   return sb;
 }
+
+test('grazeLook : à 6 PV et moins, aucune bête « au passage » (le soin ou le repas d abord) ; à 7, si', async () => {
+  const sb = sandbox({ cost: 5 });
+  sb.bot.health = 6;
+  assert.deepStrictEqual([sb.G('grazeLook(false).mode'), sb.G('grazeLook(false).why')], [null, 'hurt']);
+  await sb.G('grazeStep({ name: "logs" })');
+  assert.strictEqual(sb.hunts.length, 0);
+  sb.bot.health = 7;
+  assert.strictEqual(sb.G('grazeLook(false).mode'), 'graze');
+});
 
 test('grazeStep : bête à deux pas → chasse, le butin est compté ; bête loin → refus TRACÉ, une fois par minute', async () => {
   const sb = sandbox({ cost: 12 });

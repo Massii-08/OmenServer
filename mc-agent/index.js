@@ -3590,20 +3590,50 @@ async function foodFirstStep(g, gen) {
   }
 }
 
+const HEAL_EXIT_WAIT_MS = 20000;   // soigné, un monstre sur le toit : on lui laisse vingt secondes
+let _healing = false;              // soin commencé : tenu jusqu'à 10 PV (rescue.healFirst)
+/** À 6 PV ou moins avec de quoi guérir (ou ça remonte déjà) ? */
+function healDueNow() {
+  try { _healing = rescue.healFirst({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), restUntil: _healRestUntil, now: Date.now(), was: _healing }); } catch (e) { _healing = false; }
+  return _healing;
+}
+
 /**
- * Sous 6 PV avec de quoi guérir : muré dans son trou, on mange et on attend 10 PV ; le but repart juste après.
- * (rdvp1/NethBot3, 42,05 : 0,99 PV, trois côtelettes en poche, `iron_deep` lancé aussitôt, mort 6 s plus tard.)
+ * À 6 PV ou moins avec de quoi guérir : à l'abri d'un coup (la galerie bouchée, ou un trou couvert), on mange, on attend 10 PV, et
+ * le but repart. (rdvp1/NethBot3, 42,05 : 0,99 PV, trois côtelettes en poche, `iron_deep` lancé aussitôt, mort 6 s plus tard.)
  */
 async function healFirstStep(g) {
-  if (!rescue.healFirst({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), restUntil: _healRestUntil, now: Date.now() })) return null;
-  const hp0 = bot.health;
-  if (nightUndergroundNow() && nightSealOpen().length) {
+  if (!healDueNow()) return null;
+  const gen = _lifeGen; const tok = taskToken;
+  const t0 = Date.now(); const hp0 = bot.health; const food0 = bot.food;
+  const open = nightSealOpen().length;
+  let how = rescue.healCover({ open, under: nightUndergroundNow(), covered: rockAbove(bot.entity.position), wet: isInWater(bot), still: giftHoldsStill(),
+    blocks: cellBlockCount(bot) });
+  let rec = null; let began = false;
+  const heal = async (sealed, token) => {
+    began = true;
+    for (let i = 0; i < 3 && !tok.cancelled && !(token && token.cancelled) && !lifeStale(gen); i++) {   // ça remonte encore au bout d'une minute : on continue
+      const hp = bot.health;
+      rec = await recoverLowHp(g && g.name, { targetHp: rescue.HEAL_TO, sealed, token, noRun: true });
+      if (rec.outcome !== 'timeout' || !(bot.health > hp + 0.5)) break;
+    }
+  };
+  if (how === 'pit') {
+    stopMotion();
+    const last = lastShelterT;
+    await hideFromThreat('heal', spawnDangerNow(), { maxWaitMs: HEAL_EXIT_WAIT_MS, inside: ({ sealed, token }) => heal(!!sealed, token) });
+    lastShelterT = last;                                       // un soin n'est pas l'abri de la nuit : il n'en arme pas le délai
+    if (!began) how = 'open';
+  } else if (how === 'fill') {
     stopMotion();
     await withTimeout(nightSeal(), 10000, () => {});
   }
-  const rec = await recoverLowHp(g && g.name, { targetHp: rescue.HEAL_TO });
-  if (!(bot.health > hp0 + 0.5)) _healRestUntil = Date.now() + 3 * 60000;   // rien ne revient : le but repart
-  return { ok: false, reason: 'recovering', wait: true, outcome: rec.outcome };
+  if (!began && !lifeStale(gen)) await heal((how === 'fill' || how === 'closed') && cellSealedNow());
+  const outcome = rec ? rec.outcome : 'cancelled';
+  // Rien ne revient : le but repart, trois minutes. Interrompu (une fuite, un donneur qui appelle) : on y revient vite.
+  if (!(bot.health > hp0 + 0.5)) _healRestUntil = Date.now() + (/^(no_regen|timeout)$/.test(outcome) ? 3 * 60000 : 10000);
+  emit({ type: 'heal_first', goal: g && g.name, how, open, hp0, hp: bot.health, food0, food: bot.food, outcome, took_ms: Date.now() - t0 });
+  return { ok: false, reason: 'recovering', wait: true, outcome };
 }
 
 /** Une bête chassée : la trace, et ce qu'elle a vraiment mis en poche. */
@@ -3643,6 +3673,7 @@ function grazeLook(cut, delivering) {
   const p = bot.entity && bot.entity.position;
   const known = !!(bot.time && bot.time.timeOfDay != null);
   if (!p) return { mode: null, why: 'no_pos' };
+  if (bot.health <= HOLD_HP) return { mode: null, why: 'hurt' };   // le soin (healFirstStep) ou le repas (foodFirstStep) d'abord
   if (known && _grazeDay.day !== bot.time.day) _grazeDay = { day: bot.time.day, spent: 0, cuts: 0, tries: 0, triedAt: 0 };
   const points = foodPoints(buildCtxInv(bot));
   if (points >= GRAZE_POINTS) return { mode: null, why: 'stocked' };
@@ -3752,13 +3783,13 @@ function grazeCutTick() {
 }
 
 /**
- * Tombé sous 6 PV sans rien pour remonter EN PLEIN but de mine ou de montagne (escp1/NethBot2, 48,64 à 49,74 : 1 PV, `help_mountain`
- * continue, puis la chute) → le but est coupé comme pour une bête au passage, et foodFirstStep prend la suite.
+ * Tombé à 6 PV ou moins EN PLEIN but de mine ou de montagne (escp1/NethBot2, 48,64 à 49,74 : 1 PV, `help_mountain` continue, puis la
+ * chute) → le but est coupé comme pour une bête au passage. Rien pour remonter : foodFirstStep prend la suite ; sinon healFirstStep.
  */
 const DYING_CUT = new Set(['gather', 'gatherLog', 'mountainIron', 'branchMine', 'caveIron', 'caveHunt', 'descendDiagonal', 'surfaceIronTrip']);
 function dyingCutTick() {
   if (!NO_GIVE || IS_MAPPER || !bot || !bot.entity || !(_skillInFlight > 0) || !_curGoal || _grazePreempted) return;
-  if (!DYING_CUT.has(_curGoal.skill) || Date.now() - _curGoal.at < 3000 || !dyingNow()) return;
+  if (!DYING_CUT.has(_curGoal.skill) || Date.now() - _curGoal.at < 3000 || (!dyingNow() && !healDueNow())) return;
   if (_foodRunBusy || _huntCookBusy > 0 || _rdvBusy || _stillBusy || _imminentBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy
     || _foodTripBusy || _craftDepth > 0 || _nightHold > 0 || _shelterInFlight || bot.currentWindow || (bot.pvp && bot.pvp.target)
     || isInWater(bot) || criticalGesture()) return;
@@ -3766,7 +3797,7 @@ function dyingCutTick() {
   while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
   if (!t || !t.skillParent) return;
   _grazePreempted = _curGoal.name;
-  emit({ type: 'food_only_cut', goal: _curGoal.name, hp: bot.health, food: bot.food });
+  emit({ type: _dying ? 'food_only_cut' : 'heal_cut', goal: _curGoal.name, hp: bot.health, food: bot.food });
   t.cancelled = true;
   stopMotion();
 }
@@ -5461,6 +5492,7 @@ function craftLowHpBlocked() {
  * Rend { outcome } : healed | no_regen (rien à gagner à attendre) | timeout | cancelled | dead | busy.
  */
 const LOWHP_PROCEED_PAUSE_MS = 2000;   // le même but revient aussitôt après un `no_regen` : deux secondes, pas une boucle en ms
+const LOWHP_MAX_REFUSED = 8;           // bouchées RETENUES d'affilée (une par seconde) : au-delà, ça vaut un échec
 let _noRegenGoal = null;               // …et lequel c'était
 // PAS DE RÉGÉNÉRATION POSSIBLE (25/10, NethBot1 : faim 3, 4 PV, aucune nourriture, sortie nourriture vide) :
 // la garde PV des grottes (< 12) refusait le minage, la récupération rendait `no_regen`, et le bot restait
@@ -5481,16 +5513,19 @@ async function recoverLowHp(goalName, opts = {}) {
   const targetHp = Number.isFinite(opts.targetHp) ? opts.targetHp : undefined;
   _lowHpRecoverBusy = true;
   const t0 = Date.now();
-  let sealed = false;
+  let sealed = opts.sealed === true;                      // déjà clos (healFirstStep)
   let eats = 0;
   let eatFails = 0;
+  let refused = 0;
   let outcome = 'timeout';
+  if (typeof _eatBackoffUntil !== 'undefined') _eatBackoffUntil = 0;   // immobile, les mains libres : plus de raison d'espacer les essais
   emit({ type: 'low_hp_recover', goal: goalName, hp: bot.health, food: bot.food, target: targetHp });
   try {
     while (Date.now() - t0 < LOWHP_RECOVERY_BUDGET_MS) {
-      if (_tok.cancelled || migrationOwnsBot()) { outcome = 'cancelled'; break; }
+      if (_tok.cancelled || (opts.token && opts.token.cancelled) || migrationOwnsBot()) { outcome = 'cancelled'; break; }
       if (!bot.entity || bot.health === 0) { outcome = 'dead'; break; }
-      const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp, waitedMs: Date.now() - t0 }));
+      // `noRun` : jamais de sortie nourriture depuis son trou, l'appelant décide.
+      const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp, waitedMs: Date.now() - t0 }, opts.noRun ? { foodRunTriedRecently: true } : null));
       if (step === 'ok') { outcome = 'healed'; break; }
       if (step === 'proceed') {
         // Rien ne reviendra : la main est rendue tout de suite (23/12 ; 15 s de pause × 44 avaient tué le donneur d'escp1).
@@ -5501,9 +5536,16 @@ async function recoverLowHp(goalName, opts = {}) {
         // 24/10 : le filet (hungerNetTick) mange jusqu'à faim ≥ 18, accepte le cru blessé, VÉRIFIE la bouchée
         // (consume() peut rendre sans manger) et émet ate/heal_eat/eat_failed lui-même. Muré (`sealed`) :
         // l'hostile derrière la paroi n'empêche pas de manger ; lowHpStep fait se murer AVANT de manger.
+        // Une bouchée RETENUE (mains prises, mob au contact) n'est pas une bouchée RATÉE (pausep1/NethBot1, 15,74 : une ratée, deux
+        // retenues, `no_regen` en 3 s à 2,56 PV ; la suivante passait 23 s plus tard).
+        const streak = () => (typeof _eatNoEffectStreak === 'number' ? _eatNoEffectStreak : 0);
+        const streak0 = streak();
         const ate = await hungerNetTick('low_hp_recover', { sealed });
-        if (ate === true) eats++;
-        else { eatFails++; await sleep(1000); }
+        if (ate === true) { eats++; refused = 0; }
+        else {
+          if (streak() > streak0 || ++refused >= LOWHP_MAX_REFUSED) { eatFails++; refused = 0; }
+          await sleep(1000);
+        }
       } else if (step === 'seal') {
         sealed = true;
         try { stopMotion(); } catch (e) {}
@@ -15663,7 +15705,7 @@ async function hideFromThreat(why, danger, opts = {}) {
   }
   const night = !!(bot.time && bot.time.timeOfDay != null && isNight(bot));
   // NU, DE NUIT, PERSONNE EN VUE (23/12, carteC10/NethBot2) : un joueur va couper son bois, il ne s'enterre pas (`_duskDeepStep`).
-  if (night && typeof nightDashPlanNow === 'function') {
+  if (night && !opts.inside && typeof nightDashPlanNow === 'function') {
     const d = nightDashPlanNow();
     if (d.go && d.bare) { emit({ type: 'threat_hide_skipped', why: 'bare_calm', mob: (danger && danger.mob) || null }); return { ok: false, reason: 'bare_calm' }; }
   }
@@ -15684,8 +15726,8 @@ async function hideFromThreat(why, danger, opts = {}) {
       res = await withTimeout(shelterUntilDawn(bot, tok, {
         emit, hostilesNear: hostilesNearNow, worn: () => _wornArmor().size,
         exitThreats: dawnExitThreatsNow, onExit: exitAwayFromThreats,   // sortie sûre (fix 20/10)
-        dawnWaitMaxMs: maxWaitMs, endWhenDisplaced: () => nightLockdownNow(),
-      }), (night ? 13 * 60 * 1000 : 0) + maxWaitMs + 20000,
+        dawnWaitMaxMs: maxWaitMs, endWhenDisplaced: () => nightLockdownNow(), inside: opts.inside,
+      }), (night || opts.inside ? 13 * 60 * 1000 : 0) + maxWaitMs + 20000,
       () => { tok.cancelled = true; try { stopMotion(); } catch (e) {} });
     } finally { _stillBusy = false; }
   })();
@@ -19490,7 +19532,8 @@ async function hungerNetTick(tag = 'net', { sealed = false } = {}) {
     }
     if (!starving && !sealed) {
       let td = null;
-      try { td = _nearestThreatDist(); } catch (e) { td = null; }
+      // En vue ou collé : celui qui est derrière la roche n'empêche pas de manger (au contact, eatBite a sa propre garde).
+      try { td = typeof _seenThreatDist === 'function' ? _seenThreatDist() : _nearestThreatDist(); } catch (e) { td = null; }
       if (typeof td === 'number' && td <= 6) return false;
     }
     // BLESSÉ (24/10) : un joueur mange jusqu'à 18 pour se soigner — on enchaîne les bouchées (≤ 4) tant
