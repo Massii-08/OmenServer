@@ -226,3 +226,13 @@ test('lave : ni visée contre le bloc, ni à 2 blocs en travail d appoint', asyn
   assert.strictEqual((await run({ x: 7, y: 70, z: 0 }, {})).n, 1);
   assert.strictEqual((await run({ x: 7, y: 70, z: 0 }, { lavaClear: 2 })).n, 0);
 });
+
+test('`skip` : une place refusée par l appelant n est jamais visée (travail d appoint trop loin du four)', async () => {
+  const run = async (skip) => {
+    const b = makeBot({ target: pos(5, 70, 0) });
+    const r = await gather(b.bot, { name: 'oak_log', count: 1, skip });
+    return [r.ok, b.calls.collect.length];
+  };
+  assert.deepStrictEqual(await run(null), [true, 1]);
+  assert.deepStrictEqual(await run((p) => p.x > 3), [false, 0]);
+});

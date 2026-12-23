@@ -368,6 +368,7 @@ const FOOD_RUN_HURT_HP = 10;                 // blessé (même seuil que hungerF
 const FOOD_RUN_COOLDOWN_MS = 180000;
 const FOOD_RUN_STARVING = 4;                 // famine (même seuil que foodGate.FAMINE_HUNGER)
 const FOOD_RUN_STARVING_COOLDOWN_MS = 60000;
+const FOOD_RUN_DYING_HP = 6;                 // = hungerFirst.DYING_HP
 
 /**
  * PUR — faut-il lancer MAINTENANT une quête de nourriture (chasse/pêche/butin) ?
@@ -393,7 +394,9 @@ function foodRunNeeded(sig = {}) {
   const last = Number(sig.lastRunAt);
   let cooldownMs = sig.cooldownMs != null ? Number(sig.cooldownMs) : FOOD_RUN_COOLDOWN_MS;
   // AFFAMÉ (22/12) : quête ratée à faim 5, sourdine de 15 min, mort de faim 2 min plus tard en coupant du bois.
-  if (sig.food <= FOOD_RUN_STARVING) cooldownMs = Math.min(cooldownMs, FOOD_RUN_STARVING_COOLDOWN_MS);
+  // Et sous 6 PV sans régénération : il n'a plus que ça à faire (escp1/NethBot2, 1 PV, un but de montagne de 3 min).
+  const dying = hurtNoRegen && sig.health < FOOD_RUN_DYING_HP;
+  if (sig.food <= FOOD_RUN_STARVING || dying) cooldownMs = Math.min(cooldownMs, FOOD_RUN_STARVING_COOLDOWN_MS);
   if (Number.isFinite(now) && Number.isFinite(last) && last > 0 && now - last < cooldownMs) return false;
   return true;
 }
@@ -488,6 +491,7 @@ const FOOD_RUN_HERD_RETRY_MS = Object.freeze([45000, 90000, 180000]);
  * Mesure impossible (donnée absente/NaN) → régime NORMAL : on ne met jamais un bot en sourdine sur
  * une donnée qu'on n'a pas su lire.
  */
+const FOOD_RUN_STUCK_MS = 60000;
 function foodRunCooldownAfter(sig = {}) {
   if (!sig) return FOOD_RUN_COOLDOWN_MS;
   const before = sig.before, after = sig.after;
@@ -495,8 +499,10 @@ function foodRunCooldownAfter(sig = {}) {
     && typeof after === 'number' && Number.isFinite(after);
   if (!ok) return FOOD_RUN_COOLDOWN_MS;
   if (after > before) return FOOD_RUN_COOLDOWN_MS;
+  // Le trajet n'est pas parti (coincé, dans l'eau) : ça ne dit rien du gibier. Et tant qu'un troupeau est connu, 3 min au plus.
+  if (sig.stuck === true) return FOOD_RUN_STUCK_MS;
   const n = Math.max(1, Math.floor(Number(sig.streak) || 1));
-  if (sig.herdKnown === true && n <= FOOD_RUN_HERD_RETRY_MS.length) return FOOD_RUN_HERD_RETRY_MS[n - 1];
+  if (sig.herdKnown === true) return FOOD_RUN_HERD_RETRY_MS[Math.min(n, FOOD_RUN_HERD_RETRY_MS.length) - 1];
   return FOOD_RUN_STERILE_COOLDOWN_MS;
 }
 
@@ -507,12 +513,18 @@ function foodRunCooldownAfter(sig = {}) {
 // (butin → chasse → pêche → eau connue) redevient disponible.
 const FOOD_SURFACE_Y = 45;          // le MÊME plancher que le gate existant d'ensureFood
 const FOOD_SURFACE_HUNGER = 10;     // sous 10 la régénération est coupée depuis longtemps (<18)
+// AU-DESSUS DE 45 AUSSI (23/12) : escp1/NethBot2, faim 4 puis 0 dans un flanc de montagne creux (y 69 à 74), quatre escaliers
+// `no_floor` de 4 à 31 s, mort de faim, un /home à la base jamais utilisé. Enfermé → la base d'abord : trois secondes.
+const FOOD_HOME_HUNGER = 6;
+const FOOD_HOME_NEAR = 12;          // déjà à la base : le /home n'y changerait rien
+const FOOD_TRIP_FLOOR_Y = 58;       // = foodTrip.FOOD_TRIP_MIN_Y : plus bas, aucune marche vers un troupeau
 
 /**
  * PUR — faut-il REMONTER avant de chercher à manger ?
  * sig = { y, food: 0-20|inconnu, foodItems: nb de comestibles en poche }
  * → true seulement si les trois tiennent : sous terre, affamé, et le sac vide. Avec de la
  *   nourriture en poche ou une faim confortable, on ne coupe pas un minage pour du confort.
+ * `enclosed` : sous un toit, muré, au fond d'un trou, ou une marche vient d'échouer ici sans un pas ; `homeDist` : blocs jusqu'au home.
  * Faim ou altitude inconnues → false (`Number(null) === 0` ferait remonter un bot à chaque spawn).
  * Stock inconnu → traité comme VIDE, même arbitrage que `foodRunNeeded` : un warp de trop coûte une
  * minute, une mort de faim coûte la session.
@@ -520,10 +532,14 @@ const FOOD_SURFACE_HUNGER = 10;     // sous 10 la régénération est coupée de
 function surfaceTripNeeded(sig = {}) {
   if (!sig) return false;
   const y = sig.y;
-  if (!(typeof y === 'number' && Number.isFinite(y)) || y >= FOOD_SURFACE_Y) return false;
+  if (!(typeof y === 'number' && Number.isFinite(y))) return false;
+  if (y >= FOOD_SURFACE_Y) {
+    if (sig.enclosed !== true) return false;
+    if (typeof sig.homeDist === 'number' && sig.homeDist <= FOOD_HOME_NEAR) return false;
+  }
   if (!(typeof sig.food === 'number' && Number.isFinite(sig.food))) return false;
   // `hurt` (22/12) : blessé, la régénération est coupée dès 17 — à 4 PV et faim 12 il ne remontera jamais au fond.
-  if (sig.food > (sig.hurt === true ? 17 : FOOD_SURFACE_HUNGER)) return false;
+  if (sig.food > (sig.hurt === true ? 17 : y < FOOD_TRIP_FLOOR_Y ? FOOD_SURFACE_HUNGER : FOOD_HOME_HUNGER)) return false;
   const stock = Number(sig.foodItems);
   if (Number.isFinite(stock) && stock > 0) return false;
   return true;
@@ -541,5 +557,5 @@ module.exports = {
   foodRunNeeded, FOOD_RUN_HUNGER, FOOD_RUN_COOLDOWN_MS,
   spiderHuntWindow, spiderHuntStreak, SPIDER_NO_SPIDER_MAX, SPIDER_BACKOFF_MS, SPIDER_DAWN_END,
   foodRunCooldownAfter, FOOD_RUN_STERILE_COOLDOWN_MS, FOOD_RUN_HERD_RETRY_MS,
-  surfaceTripNeeded, FOOD_SURFACE_Y, FOOD_SURFACE_HUNGER,
+  surfaceTripNeeded, FOOD_SURFACE_Y, FOOD_SURFACE_HUNGER, FOOD_HOME_HUNGER, FOOD_HOME_NEAR, FOOD_RUN_STUCK_MS,
 };

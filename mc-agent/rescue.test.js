@@ -21,10 +21,32 @@ test('healFirst : 0,99 PV et 9 points en poche → guérir ; rien à manger ni r
   assert.strictEqual(R.healFirst({ hp: 2, food: 12, points: 9, now: T0, restUntil: T0 + 1 }), false);
 });
 
+// 23/12, escp1/NethBot2 : 8,35 PV, faim 4, rien à manger, armure complète, plastron en poche → 22 attentes de 15 à 34 s, dix minutes.
+test('donorTrip : la vie qui compte est celle sous l armure ; une vie qui ne remontera pas ne s attend jamais', () => {
+  const d = (o) => R.donorTrip({ hp: 8.35, worn: 4, food: 4, points: 0, base: true, ...o });
+  assert.strictEqual(d(), 'any', 'escp1 : il part');
+  assert.strictEqual(d({ base: false }), 'any');
+  assert.strictEqual(d({ hp: 6.5 }), 'base', 'par /home et le rendez-vous seulement');
+  assert.strictEqual(d({ hp: 6.5, food: 19 }), 'base');
+  assert.strictEqual(d({ hp: 3 }), 'base', 'trop faible et sans régénération : le lieu le plus sûr, le receveur vient');
+  assert.strictEqual(d({ hp: 3, food: 19 }), 'rest', 'ses PV remontent : quelques secondes');
+  assert.strictEqual(d({ hp: 3, points: 5 }), 'rest', 'il a de quoi manger');
+  assert.strictEqual(d({ hp: 6.5, food: 19, base: false }), 'rest', 'à pied, il faut 8 PV');
+  assert.strictEqual(d({ hp: 8.35, worn: 2, food: 19 }), 'rest', 'sans armure complète, l ancienne règle : 10 PV');
+  assert.strictEqual(d({ hp: 10, worn: 0 }), 'any');
+});
+
+test('donorTrip : jamais plus de deux refus de suite', () => {
+  const d = (rests, base = false) => R.donorTrip({ hp: 4, worn: 4, food: 19, points: 9, base, rests });
+  assert.deepStrictEqual([d(0), d(1), d(2)], ['rest', 'rest', 'any']);
+  assert.strictEqual(d(2, true), 'base');
+});
+
 test('rescueFoodPoints : repu → tout ce qu il a ; affamé → il garde sa réserve', () => {
   assert.strictEqual(R.rescueFoodPoints({ points: 8, food: 20 }), 8);
   assert.strictEqual(R.rescueFoodPoints({ points: 8, food: 12 }), 0);
   assert.strictEqual(R.rescueFoodPoints({ points: 20, food: 12 }), 8);
+  assert.strictEqual(R.rescueFoodPoints({ points: 13, food: 12, hurt: true }), 7, 'lui est blessé : je garde un repas');
 });
 
 test('deadlySpot : rdvp1/NethBot1 44,08 — mort il y a 40 s, monstres sur place → pas maintenant', () => {

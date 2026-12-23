@@ -86,7 +86,7 @@ test('on ne bouche pas : un seul monstre, un bot en armure, dehors, dans l eau, 
 test('câblage : avant un but sur place, avant la forge, et à chaque attente devant le four', () => {
   assert.match(fnSrc('runSkillWithTelemetry'), /PLUG_SKILLS\.has\(g\.skill\)\) await plugStep\(g\.name\);[^\n]*\n  await settleSurvivalKit\(\);/);
   assert.match(fnSrc('_forgeRun'), /await plugStep\('forge'\)/);
-  assert.match(fnSrc('workNearFurnace'), /await plugStep\('furnace_wait'\);\n\s+await settleSurvivalKit/);
+  assert.match(fnSrc('workNearFurnace'), /await plugStep\('furnace_wait'\);[\s\S]{0,200}?await settleSurvivalKit/);
   assert.match(fnSrc('cellPlaceOpts'), /pluggedHere\(\)/);
   assert.match(fnSrc('placeFurnace'), /pluggedHere\(\)\) \? cellPlaceOpts\(\)/);
 });

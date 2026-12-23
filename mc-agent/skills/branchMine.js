@@ -1,6 +1,7 @@
 'use strict';
 const { swallow } = require('../swallow');
 const { digPersist, waitHandFree } = require('./digRetry');
+const veinMine = require('./veinMine');
 // Branch mining déterministe à Y target (-54 par défaut, juste au-dessus de la nappe de lave
 // du diamant — cf. spec §3). Tunnel principal 1×2 + branches latérales 1×2 espacées de
 // `branchSpacing` blocs. Anti-lave : sondage 6-voisins avant chaque dig ; lave détectée → murage
@@ -412,11 +413,52 @@ function _canHarvestVeinBlock(bot, b) {
   } catch (e) { return true; }
 }
 
-async function floodFillVein(bot, start, token, maxVein = 64) {
+// SURVIE PENDANT UN FILON (NIVEAU MODULE, posé par index.js) : busy() = qui tient la main (repas, duel, fuite) ;
+// guard(cell) = tireur à traiter avant le coup de pioche, vrai s'il s'est passé quelque chose.
+let _veinHooks = { busy: null, guard: null };
+function setVeinHooks(h) { _veinHooks = Object.assign({ busy: null, guard: null }, h || {}); }
+// Un filon se vide en ce moment : le ramassage opportuniste d'index.js se tait (91 trajets de minage sur 417 coupés par
+// lui). Une échéance, pas un compteur : un filon qui ne rendrait jamais la main ne le ferait pas taire pour toujours.
+let _veinUntil = 0;
+function veinBusy() { return Date.now() < _veinUntil; }
+
+/** Mure la lave contre le minerai `at` (≤ 6 faces). false = il en reste : on laisse le bloc. */
+async function clearVeinLava(bot, at) {
+  let left = neighborsHaveLava(bot, at);
+  for (let pass = 0; left && pass < 6; pass++) {
+    if (!(await wallLava(bot, left.ahead))) break;
+    left = neighborsHaveLava(bot, at);
+  }
+  if (left) lavaAvoidedEmit('vein', at);
+  return !left;
+}
+function veinNoTool(name, at) {
+  try { if (_veinNoToolOk(name)) _emit({ type: 'vein_no_tool', ore: name, x: at.x, y: at.y, z: at.z }); } catch (e) { /* télémétrie */ }
+}
+
+/** Vide le filon qui commence en `start` : d'une même place tout ce qui est à portée (veinMine.js). → minerais cassés */
+async function floodFillVein(bot, start, token, maxVein = 64, opts = {}) {
   try { _phase = { name: 'vein', at: Date.now(), target: { x: start.x, y: start.y, z: start.z } }; } catch (e) {}
   const b0 = bot.blockAt(p(start.x, start.y, start.z));
   if (!b0 || !ORE_NAMES.has(b0.name)) return 0;
   const fam = oreFamily(b0.name);
+  if (veinMine.canMineInPlace(bot)) {
+    const until = _veinUntil = Date.now() + (opts.maxMs || veinMine.VEIN_MS) + 5000;
+    try {
+      const r = await veinMine.mineVein(bot, start, token, Object.assign({
+        family: fam, maxVein, emit: _emit, busy: _veinHooks.busy, guard: _veinHooks.guard,
+        sameVein: (n) => ORE_NAMES.has(n) && oreFamily(n) === fam,
+        lava: (c) => !!neighborsHaveLava(bot, c),
+        clearLava: (c) => clearVeinLava(bot, c),
+        equip: (b) => equipCached(bot, b ? bestToolFor(bot, b) : null),
+        canHarvest: (b) => !!b && _canHarvestVeinBlock(bot, b),
+        noTool: (b) => veinNoTool(b.name, b.position),
+        capped: require('../loopGuard').loopCap(maxVein * 8, 'floodFillVein', _capRep),
+      }, opts));
+      return r.dug;
+    } finally { if (_veinUntil === until) _veinUntil = 0; }
+  }
+  // Bot sans lancer de rayon (vieux bouchons) : l'ancien geste, un minerai à la fois.
   const seen = new Set();
   const queue = [[start.x, start.y, start.z]];
   let mined = 0;
@@ -438,23 +480,13 @@ async function floodFillVein(bot, start, token, maxVein = 64) {
     // VEINE AU BORD DE LA LAVE (23/10, NethBot1 : brûlé 0,5 s après la fin d'une collecte en serpentin) :
     // seul le 1er bloc de la veine passait par la garde lave — les suivants étaient minés à l'aveugle.
     // On mure ce qu'on peut ; s'il reste de la lave contre le bloc, on le laisse (le filon attendra).
-    if (neighborsHaveLava(bot, { x, y, z })) {
-      let left = neighborsHaveLava(bot, { x, y, z });
-      for (let pass = 0; left && pass < 6; pass++) {
-        if (!(await wallLava(bot, left.ahead))) break;
-        left = neighborsHaveLava(bot, { x, y, z });
-      }
-      if (left) { lavaAvoidedEmit('vein', { x, y, z }); continue; }
-    }
+    if (!(await clearVeinLava(bot, { x, y, z }))) continue;
     // ⚠️ ÉQUIPER LA PIOCHE — `collectBlock.collect` n'équipe RIEN (limite connue, déjà corrigée
     // pour la reprise de blocs mais jamais ici). Sans ça le bot minait le filon avec ce qu'il avait
     // en main : Massii a filmé le 26/07 un bot frappant un diamant de deepslate AVEC UN BOUCLIER —
     // vitesse mains nues (le bloc semble increvable), et aucun drop même s'il finit par céder.
     try { await equipCached(bot, bestToolFor(bot, b)); } catch (e) { /* best-effort */ }
-    if (!_canHarvestVeinBlock(bot, b)) {
-      try { if (_veinNoToolOk(b.name)) _emit({ type: 'vein_no_tool', ore: b.name, x, y, z }); } catch (e) { /* télémétrie */ }
-      continue;
-    }
+    if (!_canHarvestVeinBlock(bot, b)) { veinNoTool(b.name, { x, y, z }); continue; }
     // collectBlock.collect(b) = mine CE bloc précis (positionnel, ≠ gather qui prend le plus proche)
     // + ramasse le drop. Borné (un collect peut geler, piège #42). Échec → on saute ce bloc.
     try { await withTimeout(bot.collectBlock.collect(b), 30000); mined++; }
@@ -1082,4 +1114,4 @@ function deltaOres(a, b) {
   return { diamond: Math.max(0, b.diamond - a.diamond), iron: Math.max(0, b.iron - a.iron), coal: Math.max(0, b.coal - a.coal) };
 }
 
-module.exports = { galleryTorchDecision, safeDigAndOpportunism, branchMine, bmBail, currentPhase, approach, cardinalFromYaw, leftOf, ORE_NAMES, WALL_BLOCKS, floodFillVein, oreFamily, neighborsHaveLava, wallLava, sealCaveOpenings, placeTorchAt, CAVE_MIN_AIR, TORCH_JITTER, TORCH_CORNER_MIN };
+module.exports = { galleryTorchDecision, safeDigAndOpportunism, branchMine, bmBail, currentPhase, approach, cardinalFromYaw, leftOf, ORE_NAMES, WALL_BLOCKS, floodFillVein, setVeinHooks, veinBusy, oreFamily, neighborsHaveLava, wallLava, sealCaveOpenings, placeTorchAt, CAVE_MIN_AIR, TORCH_JITTER, TORCH_CORNER_MIN };

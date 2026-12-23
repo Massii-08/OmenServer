@@ -19,6 +19,9 @@ const letSrc = (name) => grab(new RegExp(`^let ${name} = [^;]+;`, 'm'), `let ${n
 
 const PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
 
+/** La galerie de recul (clearHandoffSpot), pour les essais où l'on creuse vraiment. */
+const ROOM = [fnSrc('digCells'), fnSrc('_distTo'), grab(/^const _blockXYZ = [^\n]+;$/m, '_blockXYZ'), fnSrc('openToMate'), fnSrc('clearHandoffSpot')];
+
 function sandbox(o = {}) {
   const listeners = {};
   const inv = (o.inv || []).map((x) => Object.assign({}, x));
@@ -90,10 +93,11 @@ function sandbox(o = {}) {
   vm.runInContext("'use strict';\n" + [
     `const { HANDOFF_MAX_TRIES, HANDOFF_ENTITY_WAIT_MS, HANDOFF_APPROACH_MS, HANDOFF_POLL_MS, HANDOFF_BEAT_CHECK_MS,
       HANDOFF_RECEIVE_WAIT_MS, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
-      HANDOFF_RETREAT_DIST, retreatCell } = H;`,
+      HANDOFF_RETREAT_DIST, retreatCell, HANDOFF_AIM_MS, HANDOFF_READY_MS, HANDOFF_TOTAL_MS, HANDOFF_GONE_DIST, HANDOFF_FETCH_RADIUS,
+      HANDOFF_FETCH_MS, tossCell, inPickupReach, giftTossPlan, lostAfter, isKitItemName } = H;`,
     "const GIFT_PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];", letSrc('_giftRecvBusy'), fnSrc('_groundItems'), fnSrc('_pocketCount'), fnSrc('_waitPlayerEntity'),
-    fnSrc('stepAwayFromGift'), fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'),
-    'this.handOffPieces = handOffPieces; this.receiveGiftFrom = receiveGiftFrom;'].join('\n'),
+    fnSrc('stepAwayFromGift'), fnSrc('giftWorld'), fnSrc('giftPlanNow'), fnSrc('takeGiftSpot'), fnSrc('waitGiftReady'), fnSrc('aimGift'), fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'), ...(o.room ? ROOM : []),
+    'this.handOffPieces = handOffPieces; this.receiveGiftFrom = receiveGiftFrom; this.stepAwayFromGift = stepAwayFromGift;'].join('\n'),
   Object.assign(sb, { H }));
   return sb;
 }
@@ -163,9 +167,9 @@ test('donneur : rien de ramassé (poche pleine en face) → reprend, réessaie, 
   };
   const r = await sb.handOffPieces('MapBot1', ['iron_leggings', 'iron_helmet']);
   assert.strictEqual(r.given, 0);
-  assert.strictEqual(r.tries, 2);
+  assert.strictEqual(r.tries, H.HANDOFF_MAX_TRIES);
   const retries = sb.events.filter((e) => e.type === 'gift_retry');
-  assert.deepStrictEqual(retries.map((e) => e.reason), ['unconfirmed', 'unconfirmed_final']);
+  assert.deepStrictEqual(retries.map((e) => e.reason), ['unconfirmed', 'unconfirmed', 'unconfirmed', 'unconfirmed_final']);
   assert.strictEqual(sb.events.some((e) => e.type === 'gift_confirmed'), false);
   assert.strictEqual(sb.inv.filter((i) => i.count > 0).length, 2, 'les pièces sont revenues en poche');
 });
@@ -248,20 +252,230 @@ test('deliverMapperArmor : budget de skill élargi (TP + remise prouvée + 1 nou
   assert.match(SRC, /deliverMapperArmor: 180000[ ,]/);
 });
 
-test('integ4 39.2 : galerie coudée → le donneur tourne au coude (≥ 3 blocs) au lieu de reculer dans la paroi', async () => {
-  const sb = sandbox({ me: 'NethBot1', inv: [{ name: 'iron_helmet', count: 1 }], players: { NethBot3: { x: 0.5, y: 15, z: 0.5 } } });
+test('integ4 39.2 : galerie coudée → s écarter de l objet passe par le coude (≥ 3 blocs) au lieu de reculer dans la paroi', async () => {
+  const sb = sandbox({ me: 'NethBot1', players: { NethBot3: { x: 0.5, y: 15, z: 0.5 } } });
   sb.bot.entity.position = new Vec3(1.5, 15, 0.5);
   const open = new Set(['0,0', '1,0', '1,1', '1,2', '1,3', '1,4']);
   sb.bot.blockAt = (p) => { const f = p.floored(); const air = (f.y === 15 || f.y === 16) && open.has(f.x + ',' + f.z);
     return { name: air ? 'air' : 'stone', boundingBox: air ? 'empty' : 'block' }; };
   sb.onGoto = (s, g) => { s.bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); };
-  let tossed = false;
-  sb.onToss = () => { tossed = true; };
-  sb.onTick = (s) => { if (tossed) { tossed = false; s.collect('NethBot3', 'iron_helmet'); } };
   let backs = 0;
   sb.bot.setControlState = () => { backs += 1; };
-  assert.strictEqual((await sb.handOffPieces('NethBot3', ['iron_helmet'])).given, 1);
+  assert.ok(await sb.stepAwayFromGift('NethBot3') >= 3);
   const p = sb.bot.entity.position;
   assert.ok(p.x === 1.5 && p.z >= 3.5, String(p));
   assert.strictEqual(backs, 0);
+});
+
+// ─── LE LANCER POUR DE VRAI (23/12, carteC7 40,1 à 40,5) ────────────────────────────────────────────
+// Bac à sable avec la physique du jeu : le regard n'est ENVOYÉ qu'au tick suivant (mineflayer), l'objet part dans le
+// dernier regard envoyé, retombe où le calcul le dit, se ramasse 2 s après par le premier joueur à portée.
+const eyes = (p) => ({ x: p.x, y: p.y + 1.62, z: p.z });
+function arena({ donor, receiver, solid, water = () => false, facing, pieces = ['iron_chestplate'], pick = true, still = false }) {
+  const sb = sandbox({ me: 'NethBot1', room: true, inv: pieces.map((name) => ({ name, count: 1 })), players: { NethBot2: receiver } });
+  const dug = new Set();
+  const isSolid = (x, y, z) => solid(x, y, z) && !dug.has(x + ',' + y + ',' + z);
+  const world = (x, y, z) => (isSolid(x, y, z) ? 'solid' : water(x, y, z) ? 'water' : 'open');
+  const me = () => sb.bot.entity.position;
+  const him = () => sb.bot.players.NethBot2.entity.position;
+  const items = [];
+  let want = facing; let sent = facing;                              // point regardé : demandé / connu du serveur
+  sb.clock = 100000; sb.flights = []; sb.dug = dug; sb.pickedBy = [];
+  sb.vec3Lib = (x, y, z) => new Vec3(x, y, z);
+  sb.rescue = require('./rescue');
+  sb.bot.entity.position = new Vec3(donor.x, donor.y, donor.z);
+  sb.bot.entity.yaw = 0;
+  sb.bot.blockAt = (p) => { const f = p.floored(); const w = world(f.x, f.y, f.z);
+    return { name: w === 'solid' ? 'stone' : w === 'water' ? 'water' : 'air', boundingBox: w === 'solid' ? 'block' : 'empty', position: f }; };
+  sb.bot.lookAt = async (p) => { want = { x: p.x, y: p.y, z: p.z }; };
+  sb.bot.equip = async () => {}; sb.bot.stopDigging = () => {};
+  sb.bot.dig = async (b) => { if (!pick) throw new Error('no_pickaxe'); want = { x: b.position.x + 0.5, y: b.position.y + 0.5, z: b.position.z + 0.5 }; await sb.sleep(600); dug.add(b.position.x + ',' + b.position.y + ',' + b.position.z); };
+  sb.bestToolFor = () => null; sb.withTimeout = (p) => p; sb._nearestThreatDist = () => null; sb.canSeeEntityNow = () => true;
+  const drop = (it, n) => {
+    const l = H.tossLanding({ from: me(), aim: sent, world });
+    const h = me();                                                  // le client le voit une seconde encore dans ma main
+    items.push({ name: it.name, n, at: sb.clock, x: l.x, y: l.y, z: l.z, hand: { x: h.x, y: h.y + 1.3, z: h.z } });
+    sb.flights.push({ name: it.name, x: +l.x.toFixed(1), y: +l.y.toFixed(1), z: +l.z.toFixed(1) });
+    it.count -= n;
+    sync();
+  };
+  sb.bot.tossStack = async (it) => { sb.tossed.push(it.name); drop(it, it.count); };
+  sb.bot.toss = async (type, m, n) => { const it = sb.inv.find((i) => i.type === type); sb.tossed.push(it.name + 'x' + n); drop(it, n); };
+  const sync = () => { sb.bot.entities = {}; items.forEach((g, i) => { if (!g.gone) { const q = sb.clock - g.at < 1000 ? g.hand : g; sb.bot.entities[100 + i] = { id: 100 + i, name: 'item', position: new Vec3(q.x, q.y, q.z), getDroppedItem: () => ({ name: g.name }) }; } }); };
+  const take = (g, who) => {
+    g.gone = true; sb.pickedBy.push(who); sync();
+    if (who === 'NethBot1') { const it = sb.inv.find((i) => i.name === g.name); it.count += g.n; } else sb.collect(who, g.name);
+  };
+  sb.steal = () => { for (const g of items) g.gone = true; sync(); };
+  const tick = () => {
+    sent = want;
+    sync();
+    for (const g of items) {
+      if (g.gone || sb.clock - g.at < 2000) continue;
+      if (H.inPickupReach(me(), g)) take(g, 'NethBot1');               // à égalité, le jeu sert toujours le même
+      else if (H.inPickupReach(him(), g)) take(g, 'NethBot2');
+      // le receveur va vers l'objet (receiveGiftFrom) : 4 pas au plus, 2 s après être tombé
+      else if (!still && sb.clock - g.at >= 2600 && Math.hypot(g.x - him().x, g.z - him().z) < 5 && Math.abs(g.y - him().y) < 1.5) sb.bot.players.NethBot2.entity.position = new Vec3(g.x, him().y, g.z);
+    }
+  };
+  sb.sleep = async (ms) => { for (let t = 0; t < ms; t += 50) { sb.clock += 50; tick(); if (sb.onTick) sb.onTick(sb); } };
+  sb.gotoWithTimeout = async (b, g) => { sb.goals.push(g); await sb.sleep(400); want = eyes({ x: g.x + 0.5, y: g.y, z: g.z + 0.5 }); b.entity.position = new Vec3(Math.floor(g.x) + 0.5, Math.floor(g.y), Math.floor(g.z) + 0.5); };
+  return sb;
+}
+const PIT_SOLID = (x, y, z) => y < 64 && !(z === 0 && (x === 1 || x === 2) && y >= 61);
+
+test('carteC7 40,1 : fosse de deux cases, je viens de creuser derrière moi → la pièce va à LUI, du premier coup', async () => {
+  const sb = arena({ donor: { x: 1.5, y: 61, z: 0.5 }, receiver: { x: 2.5, y: 61, z: 0.5 }, solid: PIT_SOLID, facing: { x: -3, y: 62, z: 0.5 } });
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.deepStrictEqual([r.given, sb.flights.length], [1, 1], JSON.stringify([sb.flights, sb.pickedBy, sb.events]));
+  assert.ok(sb.events.some((e) => e.type === 'rescue_room'), 'pas la place : la galerie de recul est creusée avant');
+  assert.ok(sb.flights[0].x > 1.6, 'vers lui, pas dans ma galerie');
+});
+
+test('côte à côte, je regardais ailleurs → le regard est parti AVANT le lancer', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 1.4, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: -5, y: 65, z: 0.5 } });
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.deepStrictEqual([r.given, sb.flights.length, sb.pickedBy.join()], [1, 1, 'NethBot2'], JSON.stringify([sb.flights, sb.events]));
+});
+
+test('integ4 39.2 rejoué : galerie coudée → la pièce est pour lui, du premier coup', async () => {
+  const open = new Set(['0,0', '1,0', '1,1', '1,2', '1,3', '1,4']);
+  const sb = arena({ donor: { x: 1.5, y: 15, z: 0.5 }, receiver: { x: 0.5, y: 15, z: 0.5 }, pieces: ['iron_helmet'], facing: { x: 1.5, y: 16, z: 4 },
+    solid: (x, y, z) => !((y === 15 || y === 16) && open.has(x + ',' + z)) });
+  const r = await sb.handOffPieces('NethBot2', ['iron_helmet']);
+  assert.deepStrictEqual([r.given, sb.flights.length, sb.pickedBy.join()], [1, 1, 'NethBot2'], JSON.stringify([sb.flights, sb.events]));
+});
+
+test('au bord de l eau : la pièce ne part pas à la dérive', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 1.5, y: 64, z: 0.5 }, facing: { x: 5, y: 65, z: 0.5 },
+    solid: (x, y) => y < 64 && !(x >= 2 && y >= 62), water: (x, y) => x >= 2 && y >= 62 && y < 64 });
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.deepStrictEqual([r.given, sb.flights.length, sb.pickedBy.join()], [1, 1, 'NethBot2'], JSON.stringify([sb.flights, sb.events]));
+  assert.ok(sb.flights[0].x < 2, 'tombée au sec');
+});
+
+test('il n est pas prêt : j attends qu il s arrête (`recv:<lui>`) avant de lancer (carteB1 27,36 : lancé 17 ms trop tôt)', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 2.7, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: 5, y: 65, z: 0.5 } });
+  let readyAt = null; let tossedAt = null;
+  const claims = {};
+  sb._teamClaims = { peek: (k) => claims[k] || null, tryClaim: () => true, release: () => true };
+  const t0 = sb.clock;
+  sb.onTick = (s) => { if (!readyAt && s.clock - t0 >= 1800) { readyAt = s.clock; claims['recv:NethBot2'] = { by: 'NethBot2', at: s.clock }; } if (!tossedAt && s.flights.length) tossedAt = s.clock; };
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.strictEqual(r.given, 1);
+  assert.ok(readyAt && tossedAt >= readyAt, JSON.stringify([readyAt, tossedAt]));
+  assert.strictEqual(sb.events.find((e) => e.type === 'gift_tossed').ready, 'ready');
+});
+
+test('il est parti (mort, /home) après le lancer → je reprends la pièce tout de suite (carteC3 41,6)', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 2.7, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: 5, y: 65, z: 0.5 }, still: true });
+  sb.onTick = (s) => { if (s.flights.length && !s._gone) { s._gone = s.clock; s.bot.players.NethBot2.entity.position = new Vec3(90, 64, 0.5); } };
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.deepStrictEqual([r.given, r.reason, sb.pickedBy.join()], [0, 'receiver_left', 'NethBot1'], JSON.stringify(sb.events));
+  assert.ok(sb.clock - sb._gone < 8000, 'pas 15 s d attente au pied de rien');
+  assert.strictEqual(sb.inv[0].count, 1, 'la pièce est à moi : la livraison peut recommencer');
+});
+
+test('pièce disparue (un autre l a prise) → `gift_lost` avec où et qui, plus de « nothing_to_toss » 15 s plus tard (carteB1 27,7)', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 3.4, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: 5, y: 65, z: 0.5 }, still: true });
+  sb.onTick = (s) => {
+    const e = Object.values(s.bot.entities)[0];
+    if (e && !s._thief && s.clock - (s._at = s._at || s.clock) > 900) { s._thief = true; for (const fn of s.listeners.playerCollect) fn({ username: 'NethBot3' }, e); s.steal(); }
+  };
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.deepStrictEqual([r.given, r.reason], [0, 'taken'], JSON.stringify(sb.events));
+  const lost = sb.events.find((e) => e.type === 'gift_lost');
+  assert.strictEqual(lost.taken_by, 'NethBot3');
+  assert.ok(Math.abs(lost.x - 3.4) < 3);
+});
+
+test('`extra` part dans le même lancer : pièce, fer et vivres en une fois', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 2.8, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: 5, y: 65, z: 0.5 } });
+  sb.inv.push({ name: 'iron_ingot', count: 9, type: 5 }, { name: 'bread', count: 4, type: 6 });
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate'], null, { iron_ingot: 4, bread: 2 });
+  assert.deepStrictEqual(sb.flights.map((f) => f.name), ['iron_chestplate', 'iron_ingot', 'bread']);
+  assert.deepStrictEqual([r.given, r.extra.iron_ingot, r.extra.bread], [1, 4, 2]);
+  assert.deepStrictEqual(sb.inv.map((i) => i.count), [0, 5, 2]);
+});
+
+test('RECEVEUR : prêt = `recv:<moi>` posé une fois arrêté, rendu à la fin ; ce qui roule à 6 blocs se cherche, ce qui traînait avant à 6 blocs non', async () => {
+  const sb = sandbox({ me: 'NethBot2', ground: [{ name: 'iron_boots', x: 6, y: 64, z: 0 }], players: { NethBot1: { x: 2, y: 64, z: 0 } } });
+  const log = [];
+  sb._teamClaims = { tryClaim: (k) => { log.push('+' + k); return true; }, release: (k) => { log.push('-' + k); return true; }, peek: () => null };
+  sb.onTick = (s) => {
+    if (!s._thrown && s.clock > 3000) { s._thrown = true; s.ground.push({ name: 'iron_chestplate', x: -5.5, y: 64, z: 0 }, { name: 'stone_pickaxe', x: -5, y: 64, z: 1 }); s.syncEntities(); }
+  };
+  sb.onGoal = (s, g) => { if (!g) return; const it = s.ground.find((x) => !x.gone && x.x === g.x); if (it) { it.gone = true; const had = s.inv.find((i) => i.name === it.name); if (had) had.count += 1; else s.inv.push({ name: it.name, count: 1 }); s.syncEntities(); } };
+  await sb.receiveGiftFrom('NethBot1', { aid: true });
+  assert.deepStrictEqual(log, ['+recv:NethBot2', '-recv:NethBot2']);
+  assert.deepStrictEqual(sb.goals.filter(Boolean).map((g) => g.x), [-5, -5.5], 'le plus proche d abord, et rien d autre');
+  assert.strictEqual(sb.events.find((e) => e.type === 'gift_received').outcome, 'done');
+});
+
+test('juste après le lancer, l objet paraît encore dans ma main : je ne pars pas dans n importe quel sens (banc « berge »)', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 3.3, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: 5, y: 65, z: 0.5 } });
+  const r = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.deepStrictEqual([r.given, sb.flights.length, sb.pickedBy.join(), sb.goals.length], [1, 1, 'NethBot2', 0], JSON.stringify([sb.goals, sb.events]));
+});
+
+test('escp1 35,7 : ni lui ni moi ne l atteignons → `gift_left` dit où elle est, au lieu de repartir sans un mot', async () => {
+  const sb = arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 2.7, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: 5, y: 65, z: 0.5 }, still: true });
+  sb.onTick = (s) => { if (s.flights.length) s.bot.players.NethBot2.entity.position = new Vec3(10, 64, 0.5); };
+  let tried = 0;
+  sb.gotoWithTimeout = async () => { tried += 1; await sb.sleep(1000); };                 // un mur, un trou : je n'y arrive pas
+  const r = await sb.handOffPieces('NethBot2', ['iron_leggings']);
+  assert.deepStrictEqual([r.given, r.reason], [0, 'nothing_to_toss'], 'pas la bonne pièce : rien ne part');
+  const r2 = await sb.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.deepStrictEqual([r2.given, r2.reason, r2.left.pieces.join()], [0, 'on_ground', 'iron_chestplate'], JSON.stringify(sb.events));
+  assert.ok(tried >= 3, 'plusieurs passes avant d abandonner');
+  const left = sb.events.find((e) => e.type === 'gift_left');
+  assert.ok(left && Math.abs(left.x - r2.left.x) < 1e-9 && left.y === 64, JSON.stringify(left));
+});
+
+test('RECEVEUR de vivres : lui aussi dit quand il est prêt (`recv:<moi>`), sinon le donneur attend 5 s pour rien', async () => {
+  const sb = sandbox({ me: 'NethBot2', players: { NethBot1: { x: 2, y: 64, z: 0 } } });
+  const log = [];
+  sb._teamClaims = { tryClaim: (k) => { if (log[log.length - 1] !== '+' + k) log.push('+' + k); return true; }, release: (k) => { log.push('-' + k); return true; }, peek: () => null };
+  let points = 0;
+  Object.assign(sb, { foodPoints: () => points, openToMate: async () => { log.push('ouvre'); }, hungerNetTick: async () => { log.push('mange'); }, _foodRecvBusy: false, _foodAsk: { at: 1 } });
+  sb.onTick = (s) => { if (s.clock > 3000) points = 6; };
+  vm.runInContext(fnSrc('receiveFoodFrom') + '\nthis.receiveFoodFrom = receiveFoodFrom;', sb);
+  await sb.receiveFoodFrom('NethBot1');
+  assert.deepStrictEqual(log.filter((x) => x !== 'ouvre' && x !== '+recv:NethBot2'), ['-recv:NethBot2', 'mange']);
+  assert.ok(log.indexOf('ouvre') < log.indexOf('+recv:NethBot2'), 'la paroi d abord, prêt ensuite');
+});
+
+// 23/12, escp1 35.37 : NethBot1 à 0,2 PV dit `gift_receive_wait`, et son abri continue de se construire : 8 blocs entre lui et le donneur.
+test('receveur : une remise suspend l abri en construction et le rebouchage, sauf ennemi au contact', async () => {
+  const sb = { events: [], emit: (e) => sb.events.push(e), Number, Date, _giftRecvBusy: false, _foodRecvBusy: false, foe: null, _seenThreatDist: () => sb.foe,
+    _shelterInFlight: null, _shelterTok: null, bot: { _mcaShelterPending: null }, lastShelterT: 5 };
+  vm.createContext(sb);
+  for (const n of ['giftHoldsStill', 'pauseShelterForGift']) vm.runInContext(fnSrc(n), sb);
+  const run = (code) => vm.runInContext(code, sb);
+  assert.strictEqual(run('giftHoldsStill()'), false);
+  sb._giftRecvBusy = true;
+  assert.strictEqual(run('giftHoldsStill()'), true);
+  sb.foe = 3;
+  assert.strictEqual(run('giftHoldsStill()'), false, 'un ennemi au contact : on se protège');
+  sb._shelterInFlight = {}; sb._shelterTok = { cancelled: false };
+  assert.strictEqual(run('pauseShelterForGift()'), false);
+  sb.foe = null;
+  assert.strictEqual(run('pauseShelterForGift()'), true);
+  assert.deepStrictEqual([sb._shelterTok.cancelled, sb.lastShelterT, sb.events[0].type], [true, 0, 'shelter_paused']);
+  sb._shelterTok = { cancelled: false }; sb.bot._mcaShelterPending = { mode: 'pit' };
+  assert.strictEqual(run('pauseShelterForGift()'), false, 'déjà terré : on ouvre la paroi, on ne perd pas l abri');
+  assert.match(SRC.slice(SRC.indexOf('async function receiveGiftFrom')), /pauseShelterForGift\(\)/);
+  assert.match(SRC.match(/^async function nightSeal\(\) \{[\s\S]*?^\}$/m)[0], /giftHoldsStill\(\)/);
+  assert.match(SRC.match(/^async function _shelterReseal\(info\) \{[\s\S]*?^\}$/m)[0], /giftHoldsStill\(\)/);
+  assert.match(SRC.match(/^async function maybeNightShelter\([\s\S]*?^\}$/m)[0].slice(0, 700), /giftHoldsStill\(\)/);
+});
+
+test('panicWall : arrêté en route (remise), il ne pose plus rien', async () => {
+  const { panicWall } = require('./skills/panicWall');
+  const V3 = require('vec3').Vec3;
+  let placed = 0;
+  const bot = { entity: { position: new V3(0.5, 64, 0.5) }, inventory: { items: () => [{ name: 'cobblestone', count: 64 }] }, equip: async () => {},
+    blockAt: (p) => (p.y < 64 ? { boundingBox: 'block', name: 'stone' } : { boundingBox: 'empty', name: 'air' }), placeBlock: async () => { placed += 1; } };
+  await panicWall(bot, { stop: () => placed >= 2 });
+  assert.strictEqual(placed, 2);
 });

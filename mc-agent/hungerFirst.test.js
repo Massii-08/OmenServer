@@ -58,15 +58,25 @@ test('grazeNow : une bête à deux pas seulement, jamais un détour', () => {
   assert.strictEqual(H.grazeNow({ ...s, preyDist: 20, preyDy: 9, food: 14 }), false, 'sur la falaise : inaccessible');
 });
 
-test('foodRunCooldownAfter : troupeau connu → 45 s, 90 s, 3 min puis 15 min ; sans troupeau 15 min', () => {
+test('foodRunCooldownAfter : troupeau connu → 45 s, 90 s, puis 3 min ; 15 min seulement sans aucune bête ; trajet coincé → 1 min', () => {
   const f = (streak, herdKnown = true) => C.foodRunCooldownAfter({ before: 0, after: 0, herdKnown, streak });
-  assert.deepStrictEqual([f(1), f(2), f(3), f(4)], [45000, 90000, 180000, C.FOOD_RUN_STERILE_COOLDOWN_MS]);
+  assert.deepStrictEqual([f(1), f(2), f(3), f(4)], [45000, 90000, 180000, 180000]);
   assert.strictEqual(f(1, false), C.FOOD_RUN_STERILE_COOLDOWN_MS);
+  assert.strictEqual(C.foodRunCooldownAfter({ before: 0, after: 0, herdKnown: false, streak: 5, stuck: true }), 60000);
 });
 
 test('surfaceTripNeeded : blessé à faim 12 au fond → on remonte ; indemne → non', () => {
   assert.strictEqual(C.surfaceTripNeeded({ y: 12, food: 12, foodItems: 0, hurt: true }), true);
   assert.strictEqual(C.surfaceTripNeeded({ y: 12, food: 12, foodItems: 0 }), false);
+});
+
+test('surfaceTripNeeded : affamé et enfermé au-dessus de 45 → la base d abord (escp1/NethBot2, mort de faim à y 69)', () => {
+  const s = (o) => C.surfaceTripNeeded({ y: 73, food: 3, foodItems: 0, enclosed: true, homeDist: 90, ...o });
+  assert.strictEqual(s(), true);
+  assert.deepStrictEqual([s({ enclosed: false }), s({ food: 9 }), s({ foodItems: 2 }), s({ homeDist: 5 })], [false, false, false, false]);
+  assert.strictEqual(s({ food: 9, y: 52 }), true, 'sous 58, aucune marche vers un troupeau ne part');
+  assert.strictEqual(s({ food: 12, hurt: true }), true, 'blessé : la régénération est coupée dès 17');
+  assert.strictEqual(s({ homeDist: undefined }), true, 'home inconnu : safeWarpHome tranchera');
 });
 
 test('portée : 25 blocs de dénivelé = falaise à 10 blocs, pente à 45', () => {
@@ -77,14 +87,11 @@ test('portée : 25 blocs de dénivelé = falaise à 10 blocs, pente à 45', () =
   assert.strictEqual(R.isReachablePrey(cow(90, 120), self), false);
 });
 
-test('lowHpStep : récupération sans régénération possible → on n’attend plus 60 s devant un squelette à 8 blocs', () => {
+test('lowHpStep : récupération sans régénération possible → on n’attend pas devant un squelette à 9 blocs', () => {
   const s = { health: 4.6, food: 12, hasFood: false, threatDist: 9, underground: true };
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 2000 }), 'wait');
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000 }), 'food_run');
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, foodRunTriedRecently: true }), 'proceed');
-  assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, threatDist: 2, sealed: true }), 'wait', 'collé : on reste muré');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 0 }), 'food_run');
+  assert.strictEqual(lowHpStep({ ...s, waitedMs: 0, foodRunTriedRecently: true }), 'proceed');
   assert.strictEqual(lowHpStep({ ...s, waitedMs: 11000, food: 19 }), 'wait', 'il régénère');
-  assert.strictEqual(lowHpStep(s), 'wait', 'garde de craft : inchangée');
 });
 
 test('index.js : câblage (niveau module, planner, présence, tpa, chasse)', () => {
@@ -116,8 +123,10 @@ function ffSandbox(o = {}) {
     HOLD_HP: H.HOLD_HP, nightHold: H.nightHold, isNight: () => !!(o.nightUntil && clock.t < T0 + o.nightUntil), nightUndergroundNow: () => sb.bot.entity.position.y < 45,
     _nightHold: 0, _lastGoalAt: 0, seals: 0, nightSealOpen: () => [], _nearestThreatDist: () => null, stopMotion: () => {}, withTimeout: async (p) => p, nightSeal: async () => { sb.seals++; }, maybeNightShelter: async () => { sb.sheltered = true; },
     needsFoodFirst: H.needsFoodFirst, hungerFirstStep: H.hungerFirstStep, pickFoodDonor: H.pickFoodDonor,
+    dyingHungry: H.dyingHungry, vainStill: H.vainStill, _dying: false, _dyingSaidAt: 0, DYING_REST_MS: 20000, _huntLast: null, foodPreyInView: () => !!sb.prey, _wornArmor: () => new Set(o.worn || []),
+    HUNT_VAIN_TRIP: new RegExp(SRC.match(/const HUNT_VAIN_TRIP = \/(.+)\/;/)[1]), FOOD_FIRST_SKIP_DYING: new RegExp(SRC.match(/const FOOD_FIRST_SKIP_DYING = \/(.+)\/;/)[1]),
     _ff: { since: 0, runs: 0, releasedAt: 0 }, _foodAsk: null, _foodRunBusy: false, _huntCookBusy: 0, _lastFoodRunAt: 0,
-    FOOD_FIRST_BLOCKED_MS: 5000, FOOD_FIRST_BUSY_MAX_MS: 60000, foodTripState: () => ({ busyWhy: o.busy ? o.busy(sb) : null }), FOOD_RUN_TIMEOUT_MS: 1, FOOD_TRIP_MS: 1, FOOD_TRIP_LONG_EXTRA_MS: 1, COOK_LOT_HARD_MS: 1,
+    FOOD_FIRST_BLOCKED_MS: 5000, FOOD_FIRST_BUSY_MAX_MS: 60000, foodTripState: () => ({ busyWhy: o.busy ? o.busy(sb) : null, isDay: !(o.nightUntil && clock.t < T0 + o.nightUntil) }), FOOD_RUN_TIMEOUT_MS: 1, FOOD_TRIP_MS: 1, FOOD_TRIP_LONG_EXTRA_MS: 1, COOK_LOT_HARD_MS: 1,
     boundedTask: async (f) => f(), swallow: (c, e) => { throw e; },
     sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
     ensureFood: async () => { sb.runs++; clock.t += o.runMs ? o.runMs(sb) : 50000; if (o.onRun) o.onRun(sb); },
@@ -125,7 +134,7 @@ function ffSandbox(o = {}) {
   };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext(fnSrc('foodFirstNeed') + '\n' + fnSrc('lowHpNightHold') + '\n' + fnSrc('foodFirstStep'), sb);
+  vm.runInContext(fnSrc('foodFirstNeed') + '\n' + fnSrc('dyingNow') + '\n' + fnSrc('lowHpNightHold') + '\n' + fnSrc('foodFirstStep'), sb);
   return sb;
 }
 const ff = (sb, skill = 'branchMine') => vm.runInContext(`foodFirstStep({ name: 'iron_deep', skill: '${skill}' }, 0)`, sb);
@@ -139,7 +148,7 @@ test('foodFirstStep : 1re chasse ratée, 2e réussie → nourri AVANT de redesce
 });
 
 test('foodFirstStep : rien à manger nulle part → relâché, le but part, et on n’y revient pas tout de suite', async () => {
-  const sb = ffSandbox({ herd: false });
+  const sb = ffSandbox({ herd: false }); sb.bot.health = 8;
   assert.strictEqual(await ff(sb), null);
   assert.strictEqual(sb.runs, 2);
   assert.strictEqual(sb.events.at(-1).outcome, 'released');
@@ -155,7 +164,7 @@ test('foodFirstStep : sorties bloquées en quelques ms (combat, warp) → non co
   const sb = ffSandbox({ runMs: (s) => (s.runs <= 3 ? 4 : 50000), onRun: (s) => { if (s.runs === 4) s.points = 6; } });
   assert.strictEqual((await ff(sb)).outcome, 'fed');
   assert.strictEqual(sb.runs, 4);
-  const never = ffSandbox({ runMs: () => 4 });
+  const never = ffSandbox({ runMs: () => 4 }); never.bot.health = 8;
   assert.strictEqual(await ff(never), null);
   assert.strictEqual(never.runs, 12 + H.MAX_RUNS, 'jamais de boucle sans fin');
   assert.ok(never.clock.t - T0 < 90000);
@@ -163,6 +172,7 @@ test('foodFirstStep : sorties bloquées en quelques ms (combat, warp) → non co
 
 test('foodFirstStep : un donneur → on demande, il livre, aucune chasse', async () => {
   const sb = ffSandbox({ mates: [{ name: 'B', at: T0, foodStock: 40 }], onSleep: (s) => { if (s.clock.t >= T0 + 8000) s.points = 18; } });
+  sb.bot.health = 8;
   const r = await ff(sb);
   assert.strictEqual(r.outcome, 'fed');
   assert.strictEqual(sb.runs, 0);
@@ -190,7 +200,7 @@ test('perte2 : iron_deep à 2,16 PV de nuit → muré jusqu’à l’aube, AUCUN
   const sb = perte2({ onRun: (s) => { ranAt = ranAt || s.clock.t; s.points = 6; } });
   assert.strictEqual((await ff(sb)).outcome, 'fed');
   assert.ok(ranAt - T0 >= 7 * 60000, 'la première sortie attend l’aube');
-  assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_first', 'food_first_hold', 'food_first_seal', 'food_first_run', 'food_first_done']);
+  assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_only', 'food_first', 'food_first_hold', 'food_first_seal', 'food_first_run', 'food_first_done']);
   assert.ok(sb.clock.t - sb._lastGoalAt < 60000, 'le watchdog du planner (6 min sans but) ne coupe pas la sortie de l’aube');
   assert.ok(sb.seals >= 1 && sb._nightHold === 0);
 });
@@ -211,12 +221,11 @@ test('à PV critiques, un but de craft (refusé de toute façon) ne court-circui
   assert.strictEqual(hunt.events.length, 0);
 });
 
-test('perte2 : horloge figée sur la nuit → relâché à 12 min, la porte se rouvre (jamais bloqué à vie)', async () => {
-  const sb = perte2({ nightUntil: 1e12 });
-  assert.strictEqual(await ff(sb), null);
-  assert.strictEqual(sb.runs, 0);
-  assert.ok(sb.clock.t - T0 <= H.NIGHT_WAIT_MAX_MS + 15000);
-  assert.strictEqual(sb.events.at(-1).outcome, 'released');
+test('perte2 : horloge figée sur la nuit → à 12 min il sort manger quand même (à 2 PV, jamais la mine), et la porte se rouvre', async () => {
+  const at = [];
+  const sb = perte2({ nightUntil: 1e12, onRun: (s) => at.push(s.clock.t) });
+  assert.strictEqual((await ff(sb)).outcome, 'no_food');
+  assert.ok(at.length > 0 && at[0] - T0 >= H.NIGHT_WAIT_MAX_MS && at[0] - T0 <= H.NIGHT_WAIT_MAX_MS + 65000, String(at[0] - T0));
   assert.strictEqual(vm.runInContext('lowHpNightHold()', sb), false, 'la recherche de pioche redevient possible');
 });
 
@@ -240,6 +249,20 @@ test('wantsFood : blessé sans régénération possible → il le dit à 16 de f
   assert.strictEqual(H.wantsFood({ health: 0.99, food: 16, points: 0 }), true);
   assert.strictEqual(H.wantsFood({ health: 20, food: 10, points: 0 }), true);
   for (const o of [{ health: 20, food: 16, points: 0 }, { health: 2, food: 18, points: 0 }, { health: 2, food: 12, points: 3 }]) assert.strictEqual(H.wantsFood(o), false, JSON.stringify(o));
+});
+
+test('foodFirstStep : une pièce à livrer et la vie du trajet → la livraison passe avant la chasse (escp1 : 72 s de sorties à vide)', async () => {
+  const sb = ffSandbox();
+  sb.bot.health = 8.35;
+  sb.aidGoesNow = (g) => g.skill === 'deliverIronAid';
+  assert.strictEqual(await ff(sb, 'deliverIronAid'), null);
+  assert.ok(!sb.events.some((e) => e.type === 'food_first'), JSON.stringify(sb.events));
+  // Sous 6 PV sans rien pour remonter, l'inverse : manger d'abord.
+  const weak = ffSandbox({ onRun: (s) => { s.points = 6; } });
+  weak.bot.health = 4;
+  weak.aidGoesNow = (g) => g.skill === 'deliverIronAid';
+  await ff(weak, 'deliverIronAid');
+  assert.strictEqual(weak.runs, 1);
 });
 
 test('foodFirstStep : la survie tient encore le bot (warp, eau) → on attend, sans brûler d’essai (sec1 : six sorties à vide) ; jamais sans fin', async () => {
@@ -297,11 +320,95 @@ test('sous terre, un donneur connu → on demande et on attend 45 s, puis on min
 
 test('trois expéditions de suite sans un pas → relâché, pas seize essais (carteC2/NethBot3)', async () => {
   const sb = ffSandbox({ runMs: () => 100, onRun: (s) => { s._tripStillAt = s.clock.t; } });
-  sb._tripStillAt = 0;
+  sb._tripStillAt = 0; sb.bot.health = 8;
   assert.strictEqual(await ff(sb), null);
   assert.strictEqual(sb.runs, H.MAX_STILL_TRIPS);
   assert.strictEqual(sb.events.at(-1).outcome, 'released');
-  const moving = ffSandbox({ runMs: () => 100 }); moving._tripStillAt = 0;
+  const moving = ffSandbox({ runMs: () => 100 }); moving._tripStillAt = 0; moving.bot.health = 8;
   await ff(moving);
   assert.strictEqual(moving.runs, 12 + H.MAX_RUNS, 'bloqué par autre chose (combat, warp) : inchangé');
+});
+
+// ── escp1/NethBot2 (23/12) : 1 PV, faim 12, poche vide → `help_mountain`, `furnace`, `iron_ore`, chute mortelle ──
+test('dyingHungry : sous 6 PV sans rien pour remonter, tenu jusqu à 10 PV ou 18 de faim', () => {
+  const d = (health, food, points, was) => H.dyingHungry({ health, food, points, was });
+  assert.deepStrictEqual([d(1, 12, 0), d(5.9, 17, 0), d(6, 12, 0), d(8, 12, 0, true), d(10, 12, 0, true)], [true, true, false, true, false]);
+  assert.deepStrictEqual([d(1, 18, 0), d(1, 12, 3), d(1, null, 0), d(0, 12, 0)], [false, false, false, false]);
+});
+
+test('mourant : ni mine, ni four, ni montagne ; il cherche, se repose, recommence, et ne rend jamais la main au but', async () => {
+  for (const skill of ['branchMine', 'mountainIron', 'smeltIron', 'craft', 'gather', 'deliverIronAid']) {
+    const sb = ffSandbox({ herd: false, worn: ['a', 'b', 'c', 'd'] });
+    sb.bot.health = 1;
+    for (let i = 0; i < 3; i++) {
+      const r = await ff(sb, skill);
+      assert.deepStrictEqual([r && r.wait, r && r.outcome], [true, 'no_food'], skill);
+    }
+    assert.strictEqual(sb.runs, 6, 'deux sorties, une pause, et on repart');
+    assert.ok(sb.events.some((e) => e.type === 'food_only') && sb.events.some((e) => e.type === 'food_only_rest'));
+  }
+  const saved = ffSandbox({ onRun: (s) => { s.points = 6; } }); saved.bot.health = 1;
+  assert.strictEqual((await ff(saved)).outcome, 'fed');
+  const eat = ffSandbox(); eat.bot.health = 1;
+  assert.strictEqual(await ff(eat, 'huntCook'), null, 'aller chasser, c est le but même');
+});
+
+test('mourant sous terre la nuit → il ne mine pas (carteC9/NethBot2, escp1/NethBot1 : morts 1 à 5 min après) ; il attend l aube muré', async () => {
+  const sb = miner({ onRun: (s) => { s.points = 6; } });
+  sb.bot.health = 1.5;
+  assert.strictEqual((await ff(sb)).outcome, 'fed');
+  assert.ok(sb.seals >= 1 && sb.clock.t - T0 >= 7 * 60000);
+  assert.ok(!sb.events.some((e) => e.type === 'night_mine'));
+});
+
+test('mourant de nuit, relâché il y a peu, 8 PV dans le mode → à l abri quand même ; nourri, l attente est oubliée', async () => {
+  const sb = perte2({ onRun: (s) => { s.points = 6; } });
+  sb._ff = { since: 0, runs: 0, releasedAt: T0 - 60000 };
+  assert.strictEqual((await ff(sb)).outcome, 'fed');
+  assert.ok(sb.seals >= 1 && sb.runs === 1);
+  sb._dying = true; sb.points = 0; sb.bot.health = 8;
+  assert.strictEqual(H.nightHold({ health: 8, food: 14, isNight: true }), false);
+  const eight = perte2({ onRun: (s) => { s.points = 6; } }); eight._dying = true; eight.bot.health = 8;
+  await ff(eight);
+  assert.ok(eight.seals >= 1, 'le mode tient jusqu à 10 PV');
+  const fed = ffSandbox(); fed.points = 6; fed._ff = { since: 0, runs: 0, releasedAt: 0, heldMs: 700000 };
+  await ff(fed);
+  assert.strictEqual(fed._ff.heldMs, undefined);
+});
+
+test('livraison en main, armure complète, 8 PV, faim 4 → elle passe d abord (escp1/NethBot2 : 10 min devant son plastron) ; sous 6 PV, non', async () => {
+  const sb = ffSandbox({ worn: ['a', 'b', 'c', 'd'] });
+  Object.assign(sb.bot, { health: 8.35, food: 4 });
+  assert.strictEqual(await ff(sb, 'deliverIronAid'), null);
+  assert.strictEqual(sb.runs, 0);
+  const bare = ffSandbox({ worn: ['a'] }); Object.assign(bare.bot, { health: 8.35, food: 4 });
+  await ff(bare, 'deliverIronAid');
+  assert.ok(bare.runs > 0);
+});
+
+test('un essai sans proie ne se refait pas sur place (escp1/NethBot2 : vingt fois 1 ms) ; jour levé, bête en vue ou 30 blocs plus loin → si', async () => {
+  const night = (o = {}) => { const sb = ffSandbox({ nightUntil: 7 * 60000, runMs: () => 1, onRun: (s) => { s._huntLast = { at: s.clock.t, trip: 'night' }; }, ...o }); Object.assign(sb.bot, { health: 8.35, food: 4 }); return sb; };
+  const sb = night();
+  for (let i = 0; i < 6; i++) { assert.strictEqual(await ff(sb, 'mountainIron'), null, 'le but repart'); sb.clock.t += 20000; }
+  assert.strictEqual(sb.runs, 1);
+  sb.bot.entity.position.x = 31;
+  await ff(sb, 'mountainIron');
+  assert.strictEqual(sb.runs, 2, 'déplacé');
+  sb.prey = true;
+  await ff(sb, 'mountainIron');
+  assert.ok(sb.runs > 2, 'bête en vue');
+  const dawn = night(); await ff(dawn, 'mountainIron'); const n = dawn.runs;
+  dawn.clock.t = T0 + 4 * 60000; await ff(dawn, 'mountainIron');
+  assert.strictEqual(dawn.runs, n);
+  const v = { at: T0, x: 0, z: 0, day: false }; const at = { pos: { x: 0, z: 0 }, now: T0 + 1000 };
+  assert.deepStrictEqual([H.vainStill(v, { ...at, day: false }), H.vainStill(v, { ...at, day: true }), H.vainStill(v, { ...at, day: false, now: T0 + H.VAIN_MAX_MS })], [true, false, false]);
+});
+
+test('index.js : un but de mine en cours est coupé quand le bot tombe sous 6 PV sans rien pour remonter ; variables au niveau module', () => {
+  for (const v of ['_dying', '_dyingSaidAt', '_huntLast']) assert.match(SRC, new RegExp('^let ' + v + '\\b', 'm'), v);
+  assert.match(SRC, /setInterval\(\(\) => \{ try \{ dyingCutTick\(\); \}/);
+  const cut = fnSrc('dyingCutTick');
+  assert.ok(cut.indexOf('!dyingNow()') > 0 && cut.indexOf('bot.pvp.target') > 0 && cut.indexOf('criticalGesture()') > 0);
+  assert.strictEqual(C.foodRunNeeded({ food: 12, health: 1, foodItems: 0, now: 1e6 + 61000, lastRunAt: 1e6, cooldownMs: 15 * 60000 }), true);
+  assert.strictEqual(C.foodRunNeeded({ food: 12, health: 8, foodItems: 0, now: 1e6 + 61000, lastRunAt: 1e6, cooldownMs: 15 * 60000 }), false);
 });
