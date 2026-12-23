@@ -17925,10 +17925,13 @@ function _fightNoteFlee(ok) {
   _fightBreaker.noteFlee({ t: Date.now(), pos: p ? { x: p.x, y: p.y, z: p.z } : null, fleeOk: ok !== false, health: bot.health });
 }
 
-/** Dépendances du disjoncteur pour survivalTick (vide pour un cartographe : comportement inchangé). */
+/** Dépendances de survivalTick : le disjoncteur, et ce qu'il voit (vide pour un cartographe : comportement inchangé). */
 function fightGateDeps() {
   if (IS_MAPPER || !_fightBreakerWired) return {};
   return {
+    // Pas seulement l'escalier (23/12, carteB9/NethBot1 23,9 : dix « fight spider » à travers la roche, 15 s, pendant que
+    // cinq squelettes arrivaient) : un monstre caché n'est ni une cible ni une raison de rester planté.
+    seenOnly: true, canSee: (e) => canSeeEntityNow(e),
     canEngage: () => { try { return _fightCanEngage(); } catch (e) { return { ok: true }; } },
     onFlee: (r) => { try { _fightNoteFlee(r && r.ok); } catch (e) {} },
   };
