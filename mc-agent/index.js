@@ -7094,7 +7094,7 @@ async function gatherStone(goal) {
     let rs = null;
     try {
       if (tries++ > 0) await bot.look(turnYaw(bot.entity.yaw), 0, true);
-      else if (iron) await bot.look(caveIronPick.yawOf(caveIronPick.stairDir(bot.entity.position, iron)), 0, true);   // le cap de l'escalier est l'inverse du regard
+      else if (iron) await bot.look(caveIronPick.yawOf(caveIronPick.stairDir(bot.entity.position, iron)), 0, true);   // l'escalier part devant lui
     } catch (e) { swallow('stone:turn', e); }
     const pn = bot.entity && bot.entity.position;
     const pl = stoneStairPlan({ y: pn ? pn.y : undefined, tier: pickTier(items()) });
