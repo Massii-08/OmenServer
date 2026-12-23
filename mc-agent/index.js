@@ -10876,9 +10876,12 @@ async function _caveStairTo(t, tok) {
   const down = typeof _caveDown !== 'undefined';               // lu par la nuit (caveGoingDown)
   if (down) _caveDown = { y0: p0.y, start: plan.start, dig: false };
   if (Math.hypot(p0.x - plan.start.x, p0.z - plan.start.z) > 3) {
+    // De nuit, dans sa poche : la marche s'arrête avant la surface (carteC10/NethBot2 12.20 : squelette dehors, 20 → 8 PV), jamais pendant une fuite.
+    const out = typeof nightTuckedNow === 'function' && nightTuckedNow() ? setInterval(() => { if (!nightUndergroundNow() && !_caveAlert()) stop(); }, 250) : null;
     await withTempMovements(bot, Movements, { canDig: false }, async () => {
       try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(plan.start.x, plan.start.z, 2)), 90000, stop); } catch (e) { /* on descend d'où l'on est */ }
     });
+    if (out) clearInterval(out);
   }
   const yStart = pos() ? pos().y : p0.y;
   if (down) _caveDown = { y0: yStart, start: null, dig: true };
