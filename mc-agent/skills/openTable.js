@@ -8,6 +8,8 @@ const { swallow } = require('../swallow');
 
 const RECLICK_MS = 2500;
 const GIVE_UP_MS = 8000;
+// Un four ne dépend d'aucun craft en attente : on le sait plus vite, et l'appelant a un second essai (puis la pioche).
+const FURNACE_OPEN = { reclickMs: 1200, giveUpMs: 3000, what: 'furnace' };
 
 async function _reclick(bot, block) {
   try {
@@ -18,7 +20,7 @@ async function _reclick(bot, block) {
 }
 
 /** `start()` clique la table et attend sa fenêtre (bot.craft, bot.openBlock). Rend son résultat, ou lève `window_not_open`. */
-async function withTableWindow(bot, block, start, { reclickMs = RECLICK_MS, giveUpMs = GIVE_UP_MS } = {}) {
+async function withTableWindow(bot, block, start, { reclickMs = RECLICK_MS, giveUpMs = GIVE_UP_MS, what = null } = {}) {
   const can = block && typeof bot.listeners === 'function' && typeof bot.activateBlock === 'function';
   const before = can ? bot.listeners('windowOpen') : [];
   const job = start();
@@ -43,8 +45,13 @@ async function withTableWindow(bot, block, start, { reclickMs = RECLICK_MS, give
   try { return await Promise.race([job, gaveUp]); }
   finally {
     stop();
-    if (clicks > 1 && typeof bot._emit === 'function') bot._emit({ type: 'table_reclick', clicks, opened });
+    if (clicks > 1 && typeof bot._emit === 'function') bot._emit(Object.assign({ type: 'table_reclick', clicks, opened }, what ? { block: what } : {}));
   }
 }
 
-module.exports = { withTableWindow, RECLICK_MS, GIVE_UP_MS };
+/** Un four s'ouvre comme une table (carteC13/NethBot1 : 20 s devant une fenêtre jamais venue). → la fenêtre, ou lève en 3 s au plus. */
+function openFurnaceSoon(bot, block, opts = {}) {
+  return withTableWindow(bot, block, () => bot.openFurnace(block), Object.assign({}, FURNACE_OPEN, opts));
+}
+
+module.exports = { withTableWindow, openFurnaceSoon, RECLICK_MS, GIVE_UP_MS, FURNACE_OPEN };

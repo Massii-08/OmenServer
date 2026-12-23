@@ -272,6 +272,14 @@ test('index.js : le timer de ramassage consulte grabScope (migration, trajet en 
   assert.strictEqual(/bot\.pathfinder\.goto\(/.test(_src.slice(t0, t1)), false, 'goto direct dans le timer : passer par oreGrabGoto');
 });
 
+test('index.js : sans la pioche qu il faut, le ramassage ne marche même pas vers le minerai', () => {
+  // 23/12, 24 départs relus : 10 premières haches ont attendu 1,5 s, il marchait vers du charbon avant d'avoir une pioche.
+  const t0 = _src.indexOf('setInterval(async () => {\n  if (_oreGrabBusy) return;');
+  const loop = _src.slice(_src.indexOf('for (const pos of hits) {', t0));
+  const tool = loop.indexOf('oregrab.canHarvest(blk'), walk = loop.indexOf("plan === 'walk'");
+  assert.ok(tool > 0 && walk > 0 && tool < walk, 'outil jugé à ' + tool + ', marche à ' + walk);
+});
+
 test('index.js : apres l approche (walk), on exige la portee de RAMASSAGE avant de miner (pas juste ORE_REACH)', () => {
   const t0 = _src.indexOf('setInterval(async () => {\n  if (_oreGrabBusy) return;');
   const t1 = _src.indexOf('}, 800);', t0);

@@ -12,14 +12,15 @@
 // Une mort ou une déconnexion les laisse expirer ; chaque attente est bornée des deux côtés.
 // PUR : aucune dépendance au bot. Le câblage vit dans index.js.
 
-const WALK_BPS = 3;                  // marche en surface, détours compris
+const WALK_BPS = 2;                  // marche en surface, à vol d'oiseau, détours et arrêts compris (23/12, 472 tranches mesurées ; 3 avant : 1,45 fois trop court)
 const DIG_BPS = 0.4;                 // vers un bot sous terre (23/12, dix marches : 25 s prévues à 1 bloc/s → 70, 35 → 121, 36 → 86 et ratée)
 const WALK_NEAR = 15;                // à portée de pas : on y va, même en creusant
-const CLIMB_S = 0.4;                 // par bloc de dénivelé
+const CLIMB_S = 0.4;                 // par bloc de dénivelé (0,34 mesuré)
+const ROOF_S = 30;                   // il est dans la roche, même à y 90 : les derniers blocs se percent (carteB12 12.40 : 65 s pour 32)
 const SURFACE_Y = 55;
 const WARP_S = 8;                    // mise en sécurité + /home
 const MEET_S = 14;                   // le receveur voit l'appel, lâche son skill, se téléporte
-const INTERRUPT_S = 20;              // ce que coûte au receveur de s'interrompre
+const BASE_EDGE_S = 8;               // à pied seulement si c'est nettement plus court que par la base (le receveur s'arrête dans les deux cas)
 const BASE_WALK_MAX = 160;           // au-delà, les deux bases ne sont pas voisines
 const ANSWER_MS = 40000;             // le donneur attend une réponse
 const CALM_MS = 15000;               // des monstres autour de la base : on ne l'appelle pas, et on n'attend pas 40 s pour rien
@@ -70,13 +71,14 @@ function atBase(mate, safe = mate && mate.safe) {
 
 /**
  * Marcher jusqu'à lui, ou se retrouver à SA base ? La base est la règle (23/12, 26 remises : 8 réussies sur 10 par elle, 5 sur
- * 10 à pied, et sous terre le double du temps prévu). On marche s'il est à deux pas, déjà à sa base, ou tous deux dehors.
+ * 10 à pied, et sous terre le double du temps prévu). On marche s'il est à deux pas, déjà à sa base, ou si c'est nettement
+ * plus court et tous deux dehors : une marche prévue aussi rapide a donné une mort, un calage et 65 s (dixp1, carteB12).
  * `safe` = mon home sûr utilisable (ou null) ; `mateSafe` = le sien, tel qu'il le publie (null = pas de rendez-vous) ;
  * `rested` = pas de rendez-vous manqué récemment.
  * → { mode: 'walk' | 'rdv', viaHome, walkS, rdvS, why }. viaHome = mon /home safe d'abord ; why = pourquoi à pied.
  */
 function tripPlan({ self, mate, safe = null, mateSafe = null, rested = true } = {}) {
-  const walkS = walkSeconds(self, mate);
+  const walkS = walkSeconds(self, mate) + (mate && mate.under && yOf(mate, 64) >= SURFACE_Y ? ROOF_S : 0);
   const out = { mode: 'walk', viaHome: false, walkS, rdvS: Infinity, why: null };
   const walk = (why, viaHome = false) => Object.assign(out, { why, viaHome });
   if (fin(self) && fin(mate) && Math.hypot(flat(self, mate), yOf(self, 64) - yOf(mate, yOf(self, 64))) <= WALK_NEAR) return walk('near');
@@ -90,7 +92,7 @@ function tripPlan({ self, mate, safe = null, mateSafe = null, rested = true } = 
   out.rdvS = Math.min(home, foot) + MEET_S;
   if (!rested) return walk('missed');
   if (!Number.isFinite(out.rdvS)) return walk('far_bases');
-  if (!deep && fin(mate) && yOf(mate, 64) >= SURFACE_Y && walkS <= out.rdvS + INTERRUPT_S) return walk('surface');
+  if (!deep && fin(mate) && yOf(mate, 64) >= SURFACE_Y && walkS + BASE_EDGE_S <= out.rdvS) return walk('surface');
   return Object.assign(out, { mode: 'rdv', viaHome: home < foot });
 }
 

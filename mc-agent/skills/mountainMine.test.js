@@ -55,6 +55,14 @@ test('coupé dix fois puis tranquille → la grappe est minée quand même', asy
   assert.deepStrictEqual([r.outcome, r.mined, r.left], ['done', 3, 0]);
 });
 
+test('compte atteint (ou soir) pendant un geste : le jeton du creusage tombe, celui du ramassage reste ; une vraie coupure fait tomber les deux', async () => {
+  let why = null; const seen = [];
+  const look = (tok) => seen.push([tok.cancelled, tok.grab.cancelled]);
+  const { d } = rig({ ores: [O(5)], d: (st) => ({ stop: () => why, dig: async (q, left, tok) => { look(tok); why = 'enough'; look(tok); st.tok.cancelled = true; look(tok); return [q]; } }) });
+  await mountainMine(d);
+  assert.deepStrictEqual(seen, [[false, false], [true, false], [true, true]]);
+});
+
 test('trois impasses d affilée → on quitte la grappe, et la raison est dite', async () => {
   let n = 0;
   const { d } = rig({ ores: [O(5), O(9), O(14), O(18), O(22)], d: () => ({ goto: async () => { n++; return { reached: false, why: 'nopath' }; } }) });

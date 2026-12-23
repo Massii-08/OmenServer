@@ -82,9 +82,9 @@ function createShooterWatch({ sees, range = GUARD_RANGE } = {}) {
         if (now - k.losAt >= LOS_MS) { k.los = !!sees(e); k.losAt = now; }
         if (k.los) k.seenAt = now;
         k.t = now;
-        const due = k.blind || (missed >= 2 && missed > read)
-          || (k.drawn ? now - k.at >= DRAW_UP_MS : now - k.loosedAt <= dist * ARROW_MS + AFTER_SHOT_MS);
-        out.push({ id: e.id, e, dist, los: k.los, drawn: k.drawn, due, hot: k.drawn && now - k.seenAt < HOT_MS });
+        const flying = !k.drawn && now - k.loosedAt <= dist * ARROW_MS + AFTER_SHOT_MS;
+        const due = k.blind || (missed >= 2 && missed > read) || flying || (k.drawn && now - k.at >= DRAW_UP_MS);
+        out.push({ id: e.id, e, dist, los: k.los, drawn: k.drawn, due, hot: (k.drawn || flying) && now - k.seenAt < HOT_MS + AFTER_SHOT_MS });
       }
       if (known.size > 32) for (const [id, k] of known) if (now - k.t > 10000) known.delete(id);
       return out.sort((a, b) => a.dist - b.dist);

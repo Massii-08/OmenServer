@@ -343,6 +343,19 @@ test('recoverLowHp : déjà clos (`sealed`) → il ne se mure pas une deuxième 
   assert.deepStrictEqual(sb.calls, []);
 });
 
+// carteE2/NethBot1, 2,83 à 3,35 : `sealed` était resté vrai après un /home et trois fuites de creeper ; soigné à découvert, à 29 blocs de ses blocs, mort 8 s après.
+test('recoverLowHp : déplacé de sa case (fuite, /home), il n est plus muré : le soin rend la main (`moved`), un autre appelant se remure', async () => {
+  const away = (o) => recoverSandbox({ health: 3.6, food: 19, entities: [zombie(4)], onSleep: (s) => { s.bot.health += 0.2; if (s.clock.t === 4000) { s.bot.entity.position.x = 30; s.bot.entities[0].position.x = 34; } }, ...o });
+  const heal = away();
+  assert.strictEqual((await run(heal, "recoverLowHp('furnace', { targetHp: 10, sealed: true, noRun: true })")).outcome, 'moved');
+  assert.deepStrictEqual([heal.calls, heal.clock.t], [[], 4000]);
+  const other = away();
+  assert.strictEqual((await run(other, "recoverLowHp('furnace', { targetHp: 10 })")).outcome, 'healed');
+  assert.strictEqual(other.calls.filter((c) => c === 'seal').length, 2, 'une fois ici, une fois là-bas');
+  const open = away({ entities: [zombie(14)] });
+  assert.strictEqual((await run(open, "recoverLowHp('furnace', { targetHp: 10, noRun: true })")).outcome, 'moved', 'à découvert aussi, loin d où il était');
+});
+
 test('recoverLowHp : le même but refusé coup sur coup → deux secondes de pause, pas une boucle en ms', async () => {
   const sb = recoverSandbox({ health: 9, food: 4 });
   const again = () => run(sb, "recoverLowHp('diamond_caves', { targetHp: 12 })");

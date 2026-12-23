@@ -103,6 +103,19 @@ function mateShortage(m, { taken = [], ignoreIron = false, extraIron = 0, ingots
   return { open, short, deficit, left: iron };
 }
 
+const SERVED_NEAR = 24;                  // des lingots à un équipier qui vient de réunir son fer : d'ici, on les lui donne quand même
+
+/**
+ * Ce que je porte à `mate` ne lui sert-il plus ? Il a déjà la pièce, ou, pour des lingots, tout son fer. (carteB13 : 78 s de marche
+ * et 20 s d'appel pour un équipier qui portait ses quatre pièces ; dixp1 : 55 s.) Battement périmé ou absent : on ne sait pas → false.
+ */
+function giftMoot({ mate, pieces = [], ingots = 0, now, dist = Infinity } = {}) {
+  if (!mate || now - num(mate.at) > FRESH_MS) return false;
+  const missing = missingOf(mate);
+  if (pieces.length) return !pieces.some((p) => missing.includes(p));
+  return ingots > 0 && (!missing.length || (dist > SERVED_NEAR && ironOf(mate) >= sum(missing)));
+}
+
 /**
  * Pour qui travailler, et quoi ? null = personne n'a besoin de moi.
  * @param {object} o
@@ -291,5 +304,5 @@ function pickNearbyShare({ ingots, need, visible, mates, now, reserve = 0 } = {}
   return best ? { to: best.to, amount: best.amount } : null;
 }
 
-module.exports = { teamIronNeed, afterFail, giftLeftFor, leftRoute, LEFT_TTL_MS, LEFT_HOLD_MS, NEAR_DIST, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
+module.exports = { giftMoot, teamIronNeed, afterFail, giftLeftFor, leftRoute, LEFT_TTL_MS, LEFT_HOLD_MS, NEAR_DIST, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
   FRESH_MS, STALE_IRON_MS, GIVE_UP_MS, GIVE_UP_REST_MS, MAX_FAILS, FAIL_REST_MS, WALK_MAX, HAND_DIST, SHARE_DIST };

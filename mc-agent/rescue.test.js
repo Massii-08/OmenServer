@@ -34,6 +34,9 @@ test('healCover : se mettre à l abri d un coup — deux blocs en galerie, un tr
   assert.strictEqual(c({ covered: true, open: 7 }), 'pit', 'grande salle');
   assert.strictEqual(c({ wet: true }), 'none');
   assert.strictEqual(c({ still: true }), 'none', 'on me tend une pièce : pas un bloc entre lui et moi');
+  // carteE2/NethBot1, 2,75 : 4 PV, cinq monstres, neuf ouvertures ; dix secondes de blocs posés pour rien.
+  const cave = (o) => c({ under: true, foe: 9, home: true, ...o });
+  assert.deepStrictEqual([cave({}), cave({ home: false }), cave({ foe: null }), cave({ foe: 20 }), cave({ open: 3 })], ['home', 'fill', 'fill', 'fill', 'fill'], 'grotte ouverte et du monde : chez lui d abord');
 });
 
 // 23/12, escp1/NethBot2 : 8,35 PV, faim 4, rien à manger, armure complète, plastron en poche → 22 attentes de 15 à 34 s, dix minutes.
@@ -100,7 +103,7 @@ const SRC = require('node:fs').readFileSync(require('node:path').join(__dirname,
 const fnSrc = (name) => { const i = SRC.search(new RegExp('^(async )?function ' + name + '\\(', 'm')); assert.ok(i >= 0, name); return SRC.slice(i, SRC.indexOf('\n}\n', i) + 2); };
 function healSandbox(o = {}) {
   const clock = { t: T0 };
-  const sb = { rescue: R, calls: [], events: [], clock, lastShelterT: 0, HEAL_EXIT_WAIT_MS: 20000, _healRestUntil: 0, _healing: false, _lifeGen: 1, lifeStale: () => false, Date: { now: () => clock.t }, Math,
+  const sb = { rescue: R, calls: [], events: [], clock, lastShelterT: 0, HEAL_EXIT_WAIT_MS: 20000, HEAL_ROUNDS: 3, _healRestUntil: 0, _healing: false, _lifeGen: 1, lifeStale: () => false, Date: { now: () => clock.t }, Math,
     bot: { health: 0.99, food: 12, entity: { position: { x: 0, y: o.under === false ? 70 : 45, z: 0 } }, time: { timeOfDay: 4000 }, ...o.bot },
     foodPoints: () => (o.points == null ? 9 : o.points), buildCtxInv: () => ({}), taskToken: { cancelled: false }, isInWater: () => !!o.wet, giftHoldsStill: () => false,
     nightUndergroundNow: () => o.under !== false, rockAbove: () => o.under !== false, cellBlockCount: () => 20, spawnDangerNow: () => null, cellSealedNow: () => sb.closed === true,
@@ -146,6 +149,47 @@ test('healFirstStep : interrompu (un donneur l appelle, une fuite) → pas de so
   assert.strictEqual(await sb.healFirstStep({ name: 'logs' }), null, 'le but passe');
   sb.clock.t += 10000;
   assert.ok(await sb.healFirstStep({ name: 'logs' }));
+});
+
+test('healFirstStep : grotte ouverte, monstres autour → /home safe, et le trou se creuse là-haut ; /home refusé → il bouche', async () => {
+  const cave = (warped) => {
+    const sb = healSandbox({ open: 9 });
+    Object.assign(sb, { lowHpSignals: () => ({ threatDist: 9 }), foodHomeDist: () => 40,
+      healWarpHome: async () => { sb.calls.push('home'); if (warped) sb.nightUndergroundNow = () => false; return warped; } });
+    return sb;
+  };
+  const ok = cave(true);
+  await ok.healFirstStep({ name: 'furnace' });
+  assert.strictEqual(ok.calls.join(), 'home,trou:heal,furnace:10:clos,dehors');
+  assert.deepStrictEqual([ok.events.at(-1).how, ok.events.at(-1).home], ['pit', true]);
+  const no = cave(false);
+  await no.healFirstStep({ name: 'furnace' });
+  assert.strictEqual(no.calls.join(), 'home,seal,furnace:10:clos');
+});
+
+test('healWarpHome : /home tout de suite, sans se murer d abord (la grotte est trop ouverte pour ça) ; le verrou de remontée est rendu', async () => {
+  const calls = [];
+  const sb = vm.createContext({ _surfaceTripBusy: false, HOME_SAFE: 'safe', SURFACE_TRIP_SETTLE_MS: 1500, stopMotion() {}, swallow() {}, sleep: async () => {},
+    withTimeout: (p) => p, safeWarpHome: async (n, o) => { calls.push(`${n}:${o.ctx}:${o.tactic}`); return { warped: true }; } });
+  vm.runInContext(fnSrc('healWarpHome'), sb);
+  assert.strictEqual(await sb.healWarpHome(), true);
+  assert.deepStrictEqual([calls, sb._surfaceTripBusy], [['safe:heal:none'], false]);
+  sb._surfaceTripBusy = true;
+  assert.strictEqual(await sb.healWarpHome(), false, 'une remontée est déjà en route');
+});
+
+test('healFirstStep : chassé de sa case en plein soin → il se remet à l abri là où il est, trois fois au plus', async () => {
+  const sb = healSandbox();
+  let n = 0;
+  const heal = sb.recoverLowHp;
+  sb.recoverLowHp = async (a, b) => { if (n++) return heal(a, b); sb.calls.push('chassé'); sb.closed = false; sb.nightUndergroundNow = sb.rockAbove = () => false; return { outcome: 'moved' }; };
+  await sb.healFirstStep({ name: 'iron_deep' });
+  assert.strictEqual(sb.calls.join(), 'seal,chassé,trou:heal,iron_deep:10:clos,dehors');
+  assert.deepStrictEqual([sb.events.at(-1).outcome, sb.events.at(-1).moved], ['healed', 1]);
+  const lost = healSandbox({ under: false, open: 9, pitFails: true });
+  lost.recoverLowHp = async () => { lost.calls.push('chassé'); return { outcome: 'moved' }; };
+  await lost.healFirstStep({ name: 'logs' });
+  assert.strictEqual(lost.calls.filter((c) => c === 'chassé').length, 3);
 });
 
 test('healFirstStep : ça remonte encore quand la minute est passée → il continue, il ne repart pas à 7 PV', async () => {

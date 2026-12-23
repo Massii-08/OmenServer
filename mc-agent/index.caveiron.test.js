@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const caveIronPick = require('./caveIron');
-const { resumeTrip, tripCut } = require('./skills/caveTravel');
+const { resumeTrip, tripCut, placeHeld } = require('./skills/caveTravel');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 function grab(re, label) {
@@ -64,6 +64,7 @@ function sandbox(o = {}) {
     isLumberjackObjective: () => false,
     homewarp: { bookmark: () => true },
     HOME_WORK: 'work', _workSet: false, _workPos: null, _botXZ: () => ({ x: 0, z: 0 }),
+    placeHeld,
     caveIronSkill: async (opts) => { sb.captured = opts; return o.skillResult || { ok: true, mined: 4 }; },
     // Scan ciblé des chunks chargés (ores.scanExposedOres) : le fer que le bot VOIT (24/10).
     scans: [],
@@ -75,7 +76,7 @@ function sandbox(o = {}) {
   vm.createContext(sb);
   run(sb, [constSrc('IRON_CAVE_CACHE_MS'), letSrc('_ironCaveCache'), constSrc('IRON_CAVE_OBJECTIVES'),
     letSrc('_caveCooldownEmitted'), letSrc('_caveDisabledEmitted'),
-    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
+    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveWay'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
     letSrc('_caveCutAt'), constSrc('CAVE_SAME_ALERT_MS'), letSrc('_caveDown'), fnSrc('_caveResumable'),
     constSrc('CAVE_PULLED_AWAY'), fnSrc('caveTravelVerdict'),
     letSrc('_caveLastRawIron'), letSrc('_caveTooFarEmitAt'),

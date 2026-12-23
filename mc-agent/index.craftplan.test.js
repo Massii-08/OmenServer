@@ -30,7 +30,7 @@ function craftSandbox({ inv, tableNear = false, craftItemImpl } = {}) {
     events: [], crafts: [], inv: Object.assign({}, inv),
     emit(e) { sb.events.push(e); },
     planIntermediates: CP.planIntermediates, craftSignature: CP.craftSignature, createCraftBackoff: CP.createCraftBackoff,
-    TABLE_SEEK: 48, _badTables: { has: () => false },
+    TABLE_SEEK: 48, tableSeekDist: () => 48, _badTables: { has: () => false },
     _nearestTable: () => (tableNear ? { position: { x: 1, y: 70, z: 0 } } : null),
     withCraftingTable: async (fn) => fn(),
     recycleNearbyTable: async () => null, blacklistBadTable: () => {},   // aucune table posée en vue (21/10)
@@ -78,6 +78,22 @@ test('cas MapBot2 : 3 planches, pas de table, pas de bûche → no_wood:table SA
   assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: false, reason: 'no_wood:table' });
   assert.deepStrictEqual(sb.crafts, [], 'aucun craft tenté');
   assert.strictEqual(walked, false);
+});
+
+// carteB12/NethBot1 et carteB13/NethBot1, 23/12 : première hache ratée `no_recipe` après 7 s. La table d'un coéquipier à 20
+// blocs était comptée dans le plan (rayon 48), mais avec du bois en poche on n'y va pas (12) : il en refait une, et il manque
+// une planche à la hache.
+test('table d un coéquipier à 20 blocs, du bois en poche → la sienne est dans le plan', async () => {
+  const sb = craftSandbox({ inv: { spruce_log: 4 } });
+  sb._nearestTable = (b, max) => (max >= 20 ? { position: { x: 20, y: 70, z: 0 } } : null);
+  run(sb, constSrc('TABLE_WALK_CHEAP') + '\n' + fnSrc('tableSeekDist'));
+  await run(sb, "_craftSmartRaw({ name: 'wooden_axe', count: 1 })");
+  assert.deepStrictEqual(sb.crafts, ['spruce_planksx3', 'stickx1', 'crafting_tablex1', 'wooden_axex1']);
+  const poor = craftSandbox({ inv: { spruce_planks: 5 } });
+  poor._nearestTable = sb._nearestTable;
+  run(poor, constSrc('TABLE_WALK_CHEAP') + '\n' + fnSrc('tableSeekDist'));
+  await run(poor, "_craftSmartRaw({ name: 'wooden_axe', count: 1 })");
+  assert.deepStrictEqual(poor.crafts, ['stickx1', 'wooden_axex1'], 'pas assez pour en refaire une : on marche');
 });
 
 test('objet hors table de recettes → chemin historique intact', async () => {

@@ -171,7 +171,7 @@ function buildGoal(x, y, z) {
 // `water_ahead` faisait marcher le bot 30-50 blocs puis rejouer toute la préparation (ref1 B1 : 5 fois en 7 min).
 // Un joueur tourne sur sa marche. Seulement AVANT d'avoir creusé, vers un côté dont les cases à ouvrir ne
 // touchent aucun liquide. Jamais pour la lave.
-function sideClear(bot, p, d) {
+function dryAhead(bot, p, d) {
   const at = (x, y, z) => bot.blockAt(_at({ x, y, z }));
   const ax = p.x + d.dx, az = p.z + d.dz;
   // Cases à ouvrir (pieds, marche), dessus, dessous, celles d'après et les voisines de part et d'autre.
@@ -182,7 +182,11 @@ function sideClear(bot, p, d) {
     const b = at(x, y, z);
     if (!b || isWater(b.name) || isLava(b.name) || DANGER.has(b.name)) return false;
   }
-  return !VOID.has(at(ax, p.y - 2, az).name);            // un sol sous la marche (l'eau est écartée plus haut)
+  return true;
+}
+/** … et un sol sous la marche (l'eau est déjà écartée). */
+function sideClear(bot, p, d) {
+  return dryAhead(bot, p, d) && !VOID.has(bot.blockAt(_at({ x: p.x + d.dx, y: p.y - 2, z: p.z + d.dz })).name);
 }
 // `capOk(p, d)` : l'appelant préfère ce côté (pas de nid de monstres sur sa route) ; sans lui, n'importe quel côté libre.
 function sideTurn(bot, p, dir, fresh, dead = null, capOk = null) {
@@ -212,8 +216,8 @@ function flatClear(bot, p, d) {
   return cells.every(([x, y, z]) => !isBad(at(x, y, z)));
 }
 
-/** Par où reprendre la descente : le cap qui demande le moins de pas à plat avant une marche au sol ferme. → { dir, left } | null */
-function findWay(bot, p, dir, max, capOk = null) {
+/** Par où reprendre la descente : le cap qui demande le moins de pas à plat avant une marche au sol ferme. `strict` : jamais hors de capOk. → { dir, left } | null */
+function findWay(bot, p, dir, max, capOk = null, strict = false) {
   const caps = [dir, { dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }, { dx: -dir.dx, dz: -dir.dz }];
   const scan = (dirs) => {
     let best = null;
@@ -227,12 +231,14 @@ function findWay(bot, p, dir, max, capOk = null) {
     return best;
   };
   const liked = capOk ? caps.filter((d) => { try { return !!capOk(p, d); } catch (e) { return true; } }) : caps;   // pas vers un nid, sauf s'il n'y a que ça
-  return scan(liked) || (liked.length < caps.length ? scan(caps) : null);
+  return scan(liked) || (liked.length < caps.length && !strict ? scan(caps) : null);
 }
 
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
 // {ok:true, stopped:true}. Sert à l'escalier « pierre » (stoneDig.js) : un joueur qui veut 30 cobble
 // creuse un escalier jusqu'à les avoir, il ne descend pas jusqu'à Y16. Un prédicat qui lève = « non ».
+// `steer` (optionnel, (pieds, cap) => cap | null, 23/12) : le cap voulu par l'appelant, relu avant chaque marche
+// (caveIron.stairDir : finir sur la grappe). Jamais vers un liquide, ni vers un cap déjà refusé à ce palier ; null = on garde le sien.
 // TÉLÉPORTÉ PENDANT LA DESCENTE (23/12, butp1/NethBot3 : /home safe sur un tireur à y 33 → l'escalier repartait
 // depuis la base). Un échantillon de position qui saute de plus de TP_JUMP blocs (la marche et la chute font moins
 // d'un bloc à 4 blocs par tick) : ce chantier est ailleurs, on rend la main avec `teleported`.
@@ -260,7 +266,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null } = {}, outer, teleported, spent, holes, legs) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null, steer = null } = {}, outer, teleported, spent, holes, legs) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -339,6 +345,11 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     if (way && way.left > 0 && !flatClear(bot, { x: fx, y: fy, z: fz }, way.dir)) way = null;
     const flat = !!(way && way.left > 0);
     if (flat) dir = way.dir;
+    else if (!way && typeof steer === 'function') {
+      let d = null;
+      try { d = steer({ x: fx, y: fy, z: fz }, dir); } catch (e) { swallow('descend:steer', e); }
+      if (d && (d.dx !== dir.dx || d.dz !== dir.dz) && !deadCaps.has(d.dx + ',' + d.dz) && dryAhead(bot, { x: fx, y: fy, z: fz }, d)) dir = d;
+    }
 
     // 5 sondages anti-lave/anti-cave : devant-bas (cible escalier), devant (yeux), devant-haut,
     // devant×2 (à voir si grotte plus loin), devant-bas×2 (idem niveau pied).
@@ -356,9 +367,9 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       return true;
     };
     /** Une autre voie que la marche d'avant : un virage (max = 0), ou des pas à plat puis une marche. */
-    const detour = (max) => {
+    const detour = (max, strict = false) => {
       if (maxTurns <= 0 || levelTurns >= maxTurns || levelFlats >= FLAT_MAX * 2 || fy <= -45) return false;
-      const w = findWay(bot, { x: fx, y: fy, z: fz }, dir, max, capOk);
+      const w = findWay(bot, { x: fx, y: fy, z: fz }, dir, max, capOk, strict);
       if (!w) return false;
       if (!holeAt) { holeAt = Date.now(); holes.n++; }
       if (w.dir.dx !== dir.dx || w.dir.dz !== dir.dz) { turns++; levelTurns++; holes.turn++; }
@@ -408,7 +419,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
         const tooDeep = a.depth + 2 > maxDrop;               // sol à (fy − 2 − depth) : pathfinder refuse, on ponte ou on tourne
         if (landingWater || tooDeep || !(safeToDrop(a, bot.health) && noOvershoot)) {
           if (!holeAt) { holeAt = Date.now(); holes.n++; }
-          if (detour(0)) continue;
+          if (detour(0, !!steer)) continue;                  // dirigé : poser un bloc ou aller à plat vers la cible avant de s'en éloigner
           const bridged = !noBridge && await clock('dig', () => bridgeGap(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }, bridgeMs));
           if (bridged) holes.bridge++;
           else {

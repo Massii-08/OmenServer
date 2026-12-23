@@ -106,12 +106,13 @@ function caveSandbox(o = {}) {
     HOME_WORK: 'work', _workSet: false, _workPos: null, _botXZ: () => ({ x: 0, z: 0 }),
     caveIronSkill: async (opts) => { sb.captured = opts; return sb.results.shift() || { ok: false, reason: 'interrupted' }; },
     oresScan: { scanExposedOres: () => [], isWaterAdjacent: () => false },   // fer VU (24/10) : rien en vue ici
+    placeHeld: require('./skills/caveTravel').placeHeld,
   };
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [constSrc('IRON_CAVE_CACHE_MS'), letSrc('_ironCaveCache'), constSrc('IRON_CAVE_OBJECTIVES'),
     letSrc('_caveCooldownEmitted'), letSrc('_caveDisabledEmitted'),
-    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
+    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveWay'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
     letSrc('_caveCutAt'), constSrc('CAVE_SAME_ALERT_MS'), letSrc('_caveDown'), fnSrc('_caveResumable'),
     letSrc('_caveLastRawIron'), letSrc('_caveTooFarEmitAt'),
     fnSrc('_caveRawIron'), fnSrc('_caveBudgetBlocks'), fnSrc('_caveBudgetRecord'),
@@ -171,7 +172,7 @@ test('index.js : le trajet de grotte passe par l\'escalier dirigé puis l\'appro
 // ═════════════════════ 3. escalier dirigé ══════════════════════════════════════════════════════════
 function stairSandbox(o = {}) {
   const sb = {
-    events: [], looks: [], descends: [], gotos: [],
+    events: [], looks: [], descends: [], gotos: [], steers: [],
     emit(e) { sb.events.push(e); },
     Object, Math, Number, Array, JSON, Promise, String, RegExp,
     caveIronPick,
@@ -192,6 +193,7 @@ function stairSandbox(o = {}) {
     descentSurvivalTick: async () => {},
     descendDiagonal: async (b, opts) => {
       sb.descends.push(plain(opts));
+      sb.steers.push(opts.steer);
       const r = (o.descend || []).shift() || { ok: true };
       // Simule l'escalier marche par marche : stopWhen relu à chaque marche (comme descendDiagonal).
       if (r.toY !== undefined) {
@@ -219,6 +221,39 @@ test('_caveStairTo : marche au départ du plan, se tourne VERS la grappe, S\'ARR
   assert.deepStrictEqual([sb.gotos[0].x, sb.gotos[0].z], [12, 10], "départ 38 blocs avant la grappe (drop 70→32)");
   assert.strictEqual(sb.looks[0], caveIronPick.yawOf({ dx: 1, dz: 0 }));
   assert.ok(sb.events.some((e) => e.type === 'cave_stair') && sb.events.some((e) => e.type === 'cave_stair_done' && e.reached));
+});
+
+// 23/12 : la marche vers le « départ » ne sert que s'il y a plus de chemin à plat que de marches ; sinon l'escalier part d'ici et tourne.
+test('_caveStairTo : plus de profondeur que de chemin à plat → aucune marche, l\'escalier se dirige sur la grappe', async () => {
+  const sb = stairSandbox({ descend: [{ ok: true }] });
+  await sb.stair({ x: 6, y: 33, z: 25 }, { cancelled: false });
+  assert.strictEqual(sb.gotos.length, 0);
+  assert.strictEqual(sb.looks[0], caveIronPick.yawOf({ dx: 0, dz: 1 }));
+  const steer = sb.steers[0];
+  assert.deepStrictEqual(plain(steer({ x: 0, y: 50, z: 10 }, { dx: 0, dz: 1 })), { dx: 0, dz: 1 });
+  assert.deepStrictEqual(plain(steer({ x: 0, y: 40, z: 25 }, { dx: 0, dz: 1 })), { dx: 1, dz: 0 }, 'un axe fini : l\'autre');
+  const e = sb.events.find((q) => q.type === 'cave_stair');
+  assert.deepStrictEqual([e.drop, e.flat], [37, 0]);
+});
+
+test('_caveStairTo : reparti sur un autre cap après l\'eau, il le tient quatre marches avant de revenir vers la grappe', async () => {
+  const sb = stairSandbox({ descend: [{ ok: false, reason: 'water_ahead' }, { ok: true }] });
+  await sb.stair({ x: 6, y: 33, z: 25 }, { cancelled: false });
+  assert.strictEqual(sb.descends.length, 2);
+  const [, steer] = sb.steers;
+  for (let i = 0; i < 4; i++) assert.strictEqual(steer({ x: 7 + i, y: 60 - i, z: 0 }, { dx: 1, dz: 0 }), null);
+  assert.deepStrictEqual(plain(steer({ x: 11, y: 56, z: 0 }, { dx: 1, dz: 0 })), { dx: 0, dz: 1 });
+});
+
+test('_caveStairTo : arrêté deux fois, il essaie un côté puis l\'autre, comptés depuis son DERNIER cap ; une pioche cassée ne le fait pas changer', async () => {
+  const wall = () => ({ ok: false, reason: 'water_ahead' });
+  const sb = stairSandbox({ descend: [wall(), { ok: false, reason: 'no_pickaxe' }, wall(), { ok: true }] });
+  sb.rebuildPickHere = async () => true;
+  const ran = sb.descendDiagonal;
+  sb.descendDiagonal = async (b, opts) => { if (!sb.steers.length) opts.steer({ x: 0, y: 60, z: 25 }, { dx: 1, dz: 0 }); return ran(b, opts); };   // il avait tourné vers +x
+  await sb.stair({ x: 6, y: 33, z: 25 }, { cancelled: false });
+  const yaw = (dx, dz) => caveIronPick.yawOf({ dx, dz });
+  assert.deepStrictEqual(sb.looks, [yaw(0, 1), yaw(0, 1), yaw(0, 1), yaw(0, -1)]);
 });
 
 test('_caveStairTo : TÉLÉPORTÉ en plein escalier (mort, /tpa) → arrêt net, teleported, pas de remontée', async () => {

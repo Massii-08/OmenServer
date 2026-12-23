@@ -147,11 +147,33 @@ test('receveur sous terre : la base, même quand la marche paraît aussi courte 
   for (const pinned of ['sealed', 'hurt']) assert.strictEqual(R.tripPlan({ ...o, mate: { ...mate, pinned } }).mode, 'rdv');
   const near = R.tripPlan({ ...o, self: { x: 12, y: 41, z: 8 }, mate });
   assert.deepStrictEqual([near.mode, near.viaHome, near.why], ['walk', false, 'near']);
-  const up = R.tripPlan({ ...o, mate: { x: 60, y: 66, z: 30 } });
-  assert.deepStrictEqual([up.mode, up.why], ['walk', 'surface'], 'tous deux dehors : quelques secondes à pied');
+  const up = R.tripPlan({ ...o, self: { x: 95, y: 66, z: 60 }, safe: null, mate: { x: 75, y: 66, z: 50 } });
+  assert.deepStrictEqual([up.mode, up.why], ['walk', 'surface'], 'tous deux dehors, bien plus près que sa base : à pied');
   const there = R.tripPlan({ ...o, self: { x: 90, y: 14, z: 0 }, mate: { x: 26, y: 67, z: 12 } });
   assert.deepStrictEqual([there.mode, there.viaHome, there.why], ['walk', true, 'at_base'], 'du fond : mon /home, puis quelques pas');
   assert.deepStrictEqual([R.tripPlan({ ...o, mate, rested: false }).why, R.tripPlan({ ...o, mate, mateSafe: null }).why], ['missed', 'no_base']);
+});
+
+// 23/12, 472 tranches de marche en surface (24 parties) : plat / 2,0 + 0,34 s par bloc de dénivelé. On comptait 3 blocs/s.
+test('marche : 2 blocs/s à vol d oiseau, et 0,4 s par bloc de dénivelé', () => {
+  const a = { x: 0, y: 66, z: 0 };
+  assert.strictEqual(R.walkSeconds(a, { x: 60, y: 66, z: 0 }), 30);
+  assert.strictEqual(R.walkSeconds(a, { x: 60, y: 96, z: 0 }), 42);
+});
+
+test('durée égale ou proche : par la base ; « en surface » ne veut pas dire dehors (dixp1 10.59 mort, carteB12 12.40 65 s au lieu de 24)', () => {
+  const dixp1 = { self: { x: 75, y: 98, z: 46 }, mate: { x: 61, y: 91, z: 114 }, safe: null, mateSafe: { x: 54, y: 109, z: 21 } };
+  assert.strictEqual(R.tripPlan(dixp1).mode, 'rdv', JSON.stringify(R.tripPlan(dixp1)));
+  const b12 = { self: { x: 74, y: 92, z: 15 }, mate: { x: 111, y: 58, z: 19 }, safe: null, mateSafe: { x: 72, y: 92, z: 0 } };
+  assert.strictEqual(R.tripPlan(b12).mode, 'rdv', JSON.stringify(R.tripPlan(b12)));
+  // Le même, dans la roche : il reste à percer jusqu'à lui.
+  const out = R.tripPlan(b12).walkS;
+  const under = R.tripPlan({ ...b12, mate: { ...b12.mate, under: true } }).walkS;
+  assert.ok(out >= 30 && out <= 34 && under >= 60 && under <= 66, `${out} ${under}`);
+  // Nettement plus court à pied (24 blocs, sa base à 90) : on y va ; s'il est dans la roche, non.
+  const far = { self: { x: 0, y: 70, z: 0 }, mate: { x: 24, y: 70, z: 0 }, safe: null, mateSafe: { x: 90, y: 70, z: 0 } };
+  assert.deepStrictEqual([R.tripPlan(far).mode, R.tripPlan(far).why], ['walk', 'surface']);
+  assert.strictEqual(R.tripPlan({ ...far, mateSafe: { x: 0, y: 70, z: 2 } }).mode, 'rdv', 'je suis déjà chez lui : il se téléporte, je ne bouge pas');
 });
 
 test('appel : un receveur muré ou blessé a 15 s pour répondre ; un donneur en armure sur place lève ces deux refus', () => {

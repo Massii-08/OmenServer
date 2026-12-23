@@ -19,7 +19,7 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'restoreFurnaceJob', 'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob',
   'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'bookmarkFurnace', 'furnaceReach', 'furnaceCarve', 'ironMissingNow', 'furnaceTripStep',
   'furnaceBeforeLeaving', 'deferFurnaceJob', 'emptyFurnace', 'collectFurnaceJob', 'furnaceJobTick', '_invTotal',
-  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
+  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay'];
 
 /** o.go(sb, goal, errs) : ce que fait un trajet du pathfinder. o.legs : idem pour les jambes creusées. */
 function sandbox(o = {}) {
@@ -38,7 +38,7 @@ function sandbox(o = {}) {
     _noteWorkDepth: () => { const p = sb.bot.entity.position; sb.memo = Object.assign({}, sb.memo, { workDepth: { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) } }); },
     homewarp: { bookmark: () => { sb.marks = (sb.marks || 0) + 1; return true; }, goWork: () => { sb.warps = (sb.warps || 0) + 1; Object.assign(sb.bot.entity.position, o.work); } },
     awaitWarp: async () => ({ warped: true }), isInWater: () => false, nightLockdownNow: () => !!o.night, _nearestThreatDist: () => (sb.foe == null ? null : sb.foe),
-    pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); } }, vec3Lib: (x, y, z) => ({ x, y, z }),
+    pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); } }, openFurnaceSoon: (b, block) => b.openFurnace(block), vec3Lib: (x, y, z) => ({ x, y, z }),
     _mountainGo: async (goal, ms, tok, errs) => { sb.goes = (sb.goes || 0) + 1; clock.t += 3000; if (o.go) o.go(sb, goal, errs); else Object.assign(sb.bot.entity.position, { x: goal.x + 1, y: goal.y, z: goal.z }); },
     _caveLegsTo: async (t, tok, errs) => { sb.legs = (sb.legs || 0) + 1; clock.t += 10000; if (o.legs) o.legs(sb, t, errs); return true; },
     _caveSettle: async () => { sb.settled = (sb.settled || 0) + 1; return true; }, reclaimBlock: async () => { sb.reclaimed = true; },
