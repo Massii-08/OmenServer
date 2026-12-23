@@ -91,6 +91,42 @@ function deliveryProof({ pieces, collected = 0, receiver = null, tossAt = 0, poc
   return { proven: false, by: null, back: false };
 }
 
+const HANDOFF_RETREAT_DIST = 3;        // ramassage = ~1,5 bloc autour du joueur ; l'objet roule encore d'un bloc
+
+/**
+ * Où reculer après le jet ? (integ4 39.2 : NethBot1 a repris TROIS fois ses pièces, resté à 1 bloc : dans une galerie
+ * coudée, reculer tout droit bute contre la paroi.) Parcours des cases praticables depuis `from` → la 1re à ≥ `min`
+ * blocs de `away` ; à défaut la plus éloignée, si elle fait gagner au moins un bloc ; sinon null.
+ * `walkable(x, y, z)` = un joueur tient debout dans cette case.
+ */
+function retreatCell({ from, away, walkable, min = HANDOFF_RETREAT_DIST, maxCells = 80 } = {}) {
+  if (!from || !away || typeof walkable !== 'function') return null;
+  const start = { x: Math.floor(from.x), y: Math.floor(from.y), z: Math.floor(from.z) };
+  const dist = (c) => Math.hypot(c.x + 0.5 - away.x, c.y - away.y, c.z + 0.5 - away.z);
+  const key = (c) => c.x + ',' + c.y + ',' + c.z;
+  const seen = new Set([key(start)]);
+  const queue = [start];
+  let best = null;
+  for (let i = 0; i < queue.length && i < maxCells; i++) {
+    const c = queue[i];
+    const d = dist(c);
+    if (i > 0 && d >= min) return Object.assign({ dist: d }, c);
+    if (i > 0 && (!best || d > best.dist)) best = Object.assign({ dist: d }, c);
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (const dy of [0, -1, 1]) {
+        const n = { x: c.x + dx, y: c.y + dy, z: c.z + dz };
+        if (seen.has(key(n)) || !walkable(n.x, n.y, n.z)) continue;
+        if (dist(n) < 1) continue;                     // jamais à travers le receveur
+        seen.add(key(n));
+        queue.push(n);
+        break;
+      }
+    }
+  }
+  const now = Math.hypot(from.x - away.x, from.y - away.y, from.z - away.z);
+  return best && best.dist >= now + 1 ? best : null;
+}
+
 /** Donneur : 'delivered' | 'wait' | 'retry' | 'give_up'. */
 function handoffNext({ proof, elapsedMs, confirmMs = HANDOFF_CONFIRM_MS, tries = 1, maxTries = HANDOFF_MAX_TRIES } = {}) {
   if (proof && proof.proven) return 'delivered';
@@ -117,6 +153,6 @@ function receiverNext({ elapsedMs, waitMs = HANDOFF_RECEIVE_WAIT_MS, gotAll = fa
 module.exports = {
   HANDOFF_TOSS_MAX_DIST, HANDOFF_CONFIRM_MS, HANDOFF_RECEIVE_WAIT_MS, HANDOFF_PICKUP_RADIUS,
   HANDOFF_MAX_TRIES, HANDOFF_ENTITY_WAIT_MS, HANDOFF_APPROACH_MS, HANDOFF_POLL_MS, HANDOFF_BEAT_CHECK_MS,
-  HANDOFF_DONOR_GONE_MS,
+  HANDOFF_DONOR_GONE_MS, HANDOFF_RETREAT_DIST, retreatCell,
   isGiftForMe, slotsToFree, isGiftItemName, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
 };
