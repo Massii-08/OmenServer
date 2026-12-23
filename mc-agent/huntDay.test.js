@@ -308,3 +308,12 @@ test('réserve de jour (dès 5 min) : 35 s au plus, pour ne pas retarder le fer'
     assert.ok(sb.hunts[0].ms <= max && sb.hunts[0].ms > max - 1000, String(sb.hunts[0].ms));
   }
 });
+
+test('réserve : le fer de montagne à prendre passe avant, sauf vraie faim', () => {
+  const sb = sandbox({ cost: 50, tod: 9500 });
+  assert.strictEqual(sb.G('grazeLook(false).mode'), 'dusk');
+  sb.mountainIronForPlanner = () => ({ x: 1 });
+  assert.strictEqual(sb.G('grazeLook(true).dusk'), 'iron_first', 'nui1 : la marche vers la grappe était coupée');
+  sb.G('bot.food = 7');
+  assert.strictEqual(sb.G('grazeLook(false).mode'), 'dusk');
+});

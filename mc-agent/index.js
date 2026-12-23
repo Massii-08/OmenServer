@@ -3122,6 +3122,9 @@ function grazeLook(cut) {
     herd = knownHerdNear(herdsLoad(st, now), { x: p.x, z: p.z }, { avoid: triedCellsLoad(st, now), now });
     dw = duskWhy({ ...dusk, herdDist: herd ? herd.dist : null });
   }
+  // LE FER DE MONTAGNE SE MINE DE JOUR (nui1, 23/12) : la réserve coupait la marche vers la grappe, 9 sorties sur 9 bredouilles,
+  // et deux bots arrivaient à la nuit sans un fer. Tant qu'il y en a à prendre, elle attend, sauf vraie faim.
+  if (!dw && bot.food > 8 && typeof mountainIronForPlanner === 'function' && mountainIronForPlanner()) dw = 'iron_first';
   return dw ? { mode: null, why, dusk: dw, cost } : { mode: 'dusk', why: null, cost, herd };
 }
 
