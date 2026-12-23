@@ -358,3 +358,14 @@ test('respawnEscape.baseInCamp : rayon 24, camps multiples, drapeau, entrées ab
   assert.strictEqual(RE.baseInCamp({ base: { x: 40, z: -604 }, camps: [], flagged: true }), true);
   assert.strictEqual(RE.baseInCamp({ base: null, camps: [{ x: 5, z: -605 }], flagged: true }), false);
 });
+
+test('fuite réussie : arrêté à 4 blocs de la cible, il est quand même à ≥ 48 du camp, même parti de côté (23/12)', async () => {
+  for (let i = 0; i < 300; i++) {
+    const sb = escapeSb({ moveTo: (g) => {
+      const d = Math.hypot(g.x - 5, g.z + 605) || 1; const k = (d - g.r) / d;
+      return { x: 5 + (g.x - 5) * k, y: 64, z: -605 + (g.z + 605) * k };
+    } });
+    const r = await sb.escapeDeathCamp({ camp: { x: 5 + (i % 7), z: -605 + (i % 5) } });
+    assert.strictEqual(r.escaped, true, JSON.stringify(sb.events.at(-1)));
+  }
+});

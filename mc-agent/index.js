@@ -13039,7 +13039,7 @@ async function escapeDeathCamp(opts = {}) {
     noGive: NO_GIVE,
     pos: start,
     hostile: threat && threat.position,
-    ...(campMode ? { minDist: respawnEscape.CAMP_ESCAPE_MIN_DIST, maxDist: respawnEscape.CAMP_ESCAPE_MAX_DIST } : {}),
+    ...(campMode ? { minDist: respawnEscape.campEscapeWalk(start, opts.camp), maxDist: respawnEscape.CAMP_ESCAPE_MAX_DIST } : {}),
   });
   if (!plan) { emit({ type: 'death_camp_escape', mode: 'none' }); return { escaped: false }; }
 
@@ -13076,7 +13076,7 @@ async function escapeDeathCamp(opts = {}) {
   }, ESCAPE_THREAT_POLL_MS);
   try {
     try { if (campMode && typeof bot.setControlState === 'function') bot.setControlState('sprint', true); } catch (e) {}
-    await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(plan.x, plan.z, 4)),
+    await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(plan.x, plan.z, campMode ? respawnEscape.CAMP_ESCAPE_GOAL_RANGE : 4)),
       campMode ? CAMP_ESCAPE_WALK_TIMEOUT_MS : ESCAPE_WALK_TIMEOUT_MS, () => { try { stopMotion(); } catch (e) {} });
   } catch (e) { /* NoPath/annulation : c'est la distance PARCOURUE qui tranche, pas ce retour */ }
   // JAMAIS coincé à true (un flag busy figé gèlerait les 2 TP) — mais on ne relâche que si

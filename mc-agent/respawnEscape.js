@@ -18,6 +18,13 @@
 
 const CAMP_ESCAPE_MIN_DIST = 48;          // fuite à pied / ré-ancrage : au moins ça du camp
 const CAMP_ESCAPE_MAX_DIST = 64;
+const CAMP_ESCAPE_GOAL_RANGE = 4;         // le trajet s'arrête à 4 blocs de la cible
+/** PUR — distance à viser pour finir à ≥ 48 du CAMP : tolérance du but, arrondi, et écart entre le bot et le camp
+ *  (23/12 : visée entre 48 et 52, une fuite réussie s'arrêtait à 44-48 et passait pour ratée). */
+function campEscapeWalk(from, camp) {
+  const off = from && camp ? Math.hypot(from.x - camp.x, from.z - camp.z) : 0;
+  return CAMP_ESCAPE_MIN_DIST + CAMP_ESCAPE_GOAL_RANGE + 1 + (Number.isFinite(off) ? Math.min(off, 24) : 0);
+}
 const CAMP_DEATH_WINDOW_MS = 5 * 60 * 1000;   // « ≥ 2 morts en ≤ 5 min au point de réapparition »
 const CAMP_DEATH_RADIUS = 24;             // même rayon que homeSafety.spawnpointVeto
 const CAMP_MIN_DEATHS = 2;
@@ -128,7 +135,7 @@ function baseInCamp(o = {}) {
 
 module.exports = {
   baseInCamp,
-  CAMP_ESCAPE_MIN_DIST, CAMP_ESCAPE_MAX_DIST, CAMP_DEATH_WINDOW_MS, CAMP_DEATH_RADIUS, CAMP_MIN_DEATHS,
+  CAMP_ESCAPE_MIN_DIST, CAMP_ESCAPE_MAX_DIST, CAMP_ESCAPE_GOAL_RANGE, campEscapeWalk, CAMP_DEATH_WINDOW_MS, CAMP_DEATH_RADIUS, CAMP_MIN_DEATHS,
   MATE_FRESH_MS, MATE_MIN_WORN, REANCHOR_CALM_RADIUS, PENDING_TTL_MS,
   respawnCampVerdict, pickRescueMate, reanchorReady,
 };
