@@ -52,6 +52,7 @@ const { creeperPlan, creeperIsThreat, isCreeperFusing, awayPoint: creeperAwayPoi
 const {
   HANDOFF_MAX_TRIES, HANDOFF_ENTITY_WAIT_MS, HANDOFF_APPROACH_MS, HANDOFF_POLL_MS, HANDOFF_BEAT_CHECK_MS,
   HANDOFF_RECEIVE_WAIT_MS, HANDOFF_RETREAT_DIST, retreatCell, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
+  HANDOFF_AIM_MS, HANDOFF_READY_MS, HANDOFF_TOTAL_MS, HANDOFF_GONE_DIST, HANDOFF_FETCH_RADIUS, HANDOFF_FETCH_MS, tossCell, inPickupReach, giftTossPlan, lostAfter, isKitItemName,
 } = require('./handoff');   // remise en main propre d'une pièce d'armure (24/10)
 const rescue = require('./rescue');   // équipier coincé : nourriture, derniers blocs, lieu de mort
 const witchEscape = require('./witchEscape');   // sorcière : couloir ouvert, sinon épée ou muret
@@ -1838,116 +1839,232 @@ async function _waitPlayerEntity(name, maxMs) {
   }
 }
 
-/** Après le jet, le donneur s'écarte vraiment (≥ 3 blocs) avant la fin du délai de ramassage (2 s). → distance au receveur. */
-async function stepAwayFromGift(to) {
-  const at = () => { const e = bot.players && bot.players[to] && bot.players[to].entity; return e && e.position; };
+/** Après le jet, le donneur s'écarte vraiment (≥ 3 blocs) de l'objet (à défaut, du receveur) avant la fin du délai de
+ *  ramassage (2 s). → distance restante. */
+async function stepAwayFromGift(to, item = null) {
+  const him = () => { const e = bot.players && bot.players[to] && bot.players[to].entity; return e && e.position; };
+  const at = () => item || him();
   const gap = () => { const a = at(); return a ? bot.entity.position.distanceTo(a) : Infinity; };
   let cell = null;
   try {
-    const p = bot.entity.position;
-    const blk = (x, y, z) => bot.blockAt(p.offset(x + 0.5 - p.x, y - p.y, z + 0.5 - p.z));
-    const free = (b) => !!b && b.boundingBox === 'empty' && b.name !== 'lava' && b.name !== 'fire';
-    if (typeof bot.blockAt === 'function' && at()) {
-      cell = retreatCell({ from: p, away: at(), walkable: (x, y, z) => {
-        const under = blk(x, y - 1, z);
-        return free(blk(x, y, z)) && free(blk(x, y + 1, z)) && !!under && under.boundingBox === 'block';
-      } });
-    }
+    const world = at() ? giftWorld() : null;
+    const q = him();
+    const side = q ? Math.hypot(bot.entity.position.x - q.x, bot.entity.position.z - q.z) - 0.8 : 0;   // jamais de SON côté : l'objet y est
+    if (world) cell = retreatCell({ from: bot.entity.position, away: at(), walkable: (x, y, z) => world(x, y, z) === 'open' && world(x, y + 1, z) === 'open' && world(x, y - 1, z) === 'solid'
+      && (!q || Math.hypot(x + 0.5 - q.x, z + 0.5 - q.z) >= side) });
   } catch (e) { swallow('gift:retreat', e); }
   if (cell) {
     try { await gotoWithTimeout(bot, new pfGoals.GoalNear(cell.x, cell.y, cell.z, 0), 1700, () => gap() >= HANDOFF_RETREAT_DIST + 0.5); }
     catch (e) { /* délai court voulu : la distance mesurée fait foi */ }
   }
-  if (gap() < HANDOFF_RETREAT_DIST - 0.5) {
-    try { bot.setControlState('back', true); await sleep(600); } catch (e) { swallow('gift:back', e); } finally { try { bot.setControlState('back', false); } catch (e) { swallow('gift:back', e); } }
+  if (item ? inPickupReach(bot.entity.position, item, 0.2) : gap() < HANDOFF_RETREAT_DIST - 0.5) {
+    const a = at();
+    const p = bot.entity.position;
+    try { if (a) await bot.lookAt(p.offset(a.x - p.x, 1, a.z - p.z), true); bot.setControlState('back', true); await sleep(600); } catch (e) { swallow('gift:back', e); } finally { try { bot.setControlState('back', false); } catch (e) { swallow('gift:back', e); } }
   }
   return gap();
 }
 
+/** Ce que le lancer rencontre autour de nous (handoff.tossCell), chaque case lue une fois. */
+function giftWorld() {
+  if (typeof bot.blockAt !== 'function') return null;
+  const p = bot.entity.position;
+  const seen = new Map();
+  return (x, y, z) => {
+    const k = x + ',' + y + ',' + z;
+    if (!seen.has(k)) seen.set(k, tossCell(bot.blockAt(p.offset(x + 0.5 - p.x, y + 0.5 - p.y, z + 0.5 - p.z))));
+    return seen.get(k);
+  };
+}
+
+/** D'où et vers où lui lancer l'objet, maintenant ? (handoff.giftTossPlan) null = rien de sûr. */
+function giftPlanNow(to, skip = null, maxSteps = 5) {
+  const ent = bot.players && bot.players[to] && bot.players[to].entity;
+  if (!ent || !ent.position) return null;
+  try { return giftTossPlan({ donor: bot.entity.position, receiver: ent.position, world: giftWorld(), skip, maxSteps }); }
+  catch (e) { swallow('gift:plan', e); return null; }
+}
+
 /**
- * DONNEUR : approche (≤ 2 blocs), regarde, jette `pieces`, puis attend la PREUVE (ramassage vu, ou
- * heartbeat du receveur postérieur au jet qui ne les liste plus). Sans preuve : reprend ses objets et
- * réessaie une fois. → { given, by, tries }. `given` = 0 tant que rien n'est prouvé. Jamais de throw.
+ * Se placer : à 2-3 blocs, ligne dégagée, la chute à SA portée et hors de la mienne. S'il y a une paroi on l'ouvre ; si la
+ * place manque (fosse, boyau) on creuse d'abord de quoi reculer. → le plan tenu d'ici, ou null.
  */
-async function handOffPieces(to, pieces, counts = null) {
+async function takeGiftSpot(to, gen) {
+  const failed = new Set();
+  let opened = false;
+  let dug = 0;                                                 // un creusage peut être coupé par la fin d'un trajet : deux fois
+  for (let i = 0; i < 7 && !lifeStale(gen); i++) {
+    const plan = giftPlanNow(to, failed);
+    if (plan && !plan.cell) return plan;
+    if (plan) {
+      const c = plan.cell;
+      try { await gotoWithTimeout(bot, new pfGoals.GoalNear(c.x, c.y, c.z, 0), 3500); } catch (e) { /* la position atteinte fait foi */ }
+      const here = giftPlanNow(to, null, 0);
+      if (here) return Object.assign(here, { steps: plan.steps });
+      failed.add(c.x + ',' + c.y + ',' + c.z);
+    } else if (!opened && typeof openToMate === 'function') { opened = true; await openToMate(to); }
+    else if (dug < 2 && typeof clearHandoffSpot === 'function') { dug += 1; await clearHandoffSpot(to); }
+    else break;
+  }
+  return null;
+}
+
+/** Il s'est arrêté pour recevoir ? Il pose `recv:<lui>` (receiveGiftFrom). Attente courte. → 'ready' | 'still' | 'moving'. */
+async function waitGiftReady(to) {
+  if (typeof _teamClaims === 'undefined' || !_teamClaims) return 'still';
+  const pos = () => { const e = bot.players && bot.players[to] && bot.players[to].entity; return e && e.position ? e.position.clone() : null; };
+  const t0 = Date.now();
+  let from = pos();
+  let since = t0;
+  for (;;) {
+    const c = _teamClaims.peek('recv:' + to);
+    if (c && c.by === to) return 'ready';
+    const now = Date.now();
+    const p = pos();
+    if (!p || !from || p.distanceTo(from) > 0.6) { from = p; since = now; }
+    if (now - t0 >= HANDOFF_READY_MS) return now - since >= 1000 ? 'still' : 'moving';
+    await sleep(250);
+  }
+}
+
+/** Regarder, PUIS attendre que ce regard soit parti : `lookAt` ne l'envoie qu'au tick suivant, un lancer part tout de suite. */
+async function aimGift(point) {
+  for (let i = 0; i < 3; i++) {
+    try { await bot.lookAt(point, true); } catch (e) { swallow('gift:look', e); }
+    const yaw = bot.entity.yaw;
+    await sleep(HANDOFF_AIM_MS);
+    if (!Number.isFinite(yaw) || Math.cos(bot.entity.yaw - yaw) > 0.98) return true;   // personne ne m'a tourné la tête entre-temps
+  }
+  return false;
+}
+
+/**
+ * DONNEUR : se place (takeGiftSpot), regarde, jette `pieces`, puis attend la PREUVE (ramassage vu, ou heartbeat du
+ * receveur postérieur au jet qui ne les liste plus). Sans preuve : reprend ses objets et réessaie, une minute au plus.
+ * `extra` { nom: quantité } part dans le MÊME lancer (il s'en va dès la première pièce en poche), sans compter dans la
+ * preuve. → { given, by, tries, extra }. `given` = 0 tant que rien n'est prouvé. Jamais de throw.
+ */
+async function handOffPieces(to, pieces, counts = null, extra = null) {
   const gen = _lifeGen;
+  const t0 = Date.now();
   let tries = 0;
   let collected = 0;
   let tossedNames = [];
+  let thrown = new Map();                                      // les objets de CE lancer : id → dernière position vue
+  let takenBy = null;
+  let reason = 'unconfirmed';
+  const had = {};
+  for (const k of Object.keys(extra || {})) had[k] = _pocketCount([k]);
+  const extraGone = () => { const o = {}; for (const k of Object.keys(had)) { const n = had[k] - _pocketCount([k]); if (n > 0) o[k] = n; } return Object.keys(o).length ? o : null; };
   const onCollect = (collector, collectedEnt) => {
     try {
-      if (!collector || collector.username !== to) return;
+      const who = collector && collector.username;
+      if (!who || who === bot.username) return;
+      if (who !== to) { if (collectedEnt && thrown.has(collectedEnt.id)) takenBy = who; return; }
       let name = null;
       try { const it = collectedEnt && collectedEnt.getDroppedItem && collectedEnt.getDroppedItem(); name = it ? it.name : null; } catch (e) {}
       if (name == null || pieces.includes(name)) collected += 1;
     } catch (e) { /* jamais de throw dans un handler */ }
   };
+  const distNow = () => { const a = bot.entity && bot.entity.position; const e = bot.players && bot.players[to] && bot.players[to].entity; return a && e && e.position ? a.distanceTo(e.position) : Infinity; };
+  const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+  // `n` (lingots, bois, vivres) : la quantité exacte, pas toute la pile.
+  const tossOne = async (name, n) => {
+    const it = ((bot.inventory && bot.inventory.items()) || []).find((i) => i && i.name === name);
+    if (!it) return false;
+    try { if (n > 0) await bot.toss(it.type, null, Math.min(n, _pocketCount([name]))); else await bot.tossStack(it); return true; } catch (e) { swallow('gift:toss', e); return false; }
+  };
   try { bot.on('playerCollect', onCollect); } catch (e) {}
   try {
-    while (tries < HANDOFF_MAX_TRIES) {
+    while (tries < HANDOFF_MAX_TRIES && Date.now() - t0 < HANDOFF_TOTAL_MS) {
       tries += 1;
       if (lifeStale(gen)) return { given: 0, by: null, tries, reason: 'life_changed' };
       const ent = await _waitPlayerEntity(to, HANDOFF_ENTITY_WAIT_MS);
-      if (!ent) { emit({ type: 'gift_retry', to, try: tries, reason: 'not_visible' }); continue; }
-      const me = bot.entity && bot.entity.position;
-      let dist = me ? me.distanceTo(ent.position) : Infinity;
-      if (!tossReady(dist)) {
-        try { await gotoWithTimeout(bot, new pfGoals.GoalNear(ent.position.x, ent.position.y, ent.position.z, 1), HANDOFF_APPROACH_MS); } catch (e) {}
-        const me2 = bot.entity && bot.entity.position;
-        const e2 = bot.players && bot.players[to] && bot.players[to].entity;
-        dist = (me2 && e2 && e2.position) ? me2.distanceTo(e2.position) : Infinity;
+      if (!ent) { reason = 'not_visible'; emit({ type: 'gift_retry', to, try: tries, reason }); continue; }
+      // D'où lancer ? Calculé (chute de l'objet, portée de chacun) au lieu de se coller à lui.
+      let plan = distNow() <= 5 ? await takeGiftSpot(to, gen) : null;
+      if (!plan && !tossReady(distNow())) {
+        const e = (bot.players[to] && bot.players[to].entity) || ent;
+        try { await gotoWithTimeout(bot, new pfGoals.GoalNear(e.position.x, e.position.y, e.position.z, 1), HANDOFF_APPROACH_MS, () => !!giftPlanNow(to, null, 0)); } catch (err) { /* la distance mesurée fait foi */ }
+        if (distNow() <= 5) plan = await takeGiftSpot(to, gen);
       }
-      if (!tossReady(dist)) { emit({ type: 'gift_retry', to, try: tries, reason: 'too_far', dist: Math.round(dist * 10) / 10 }); continue; }
-      if (typeof clearHandoffSpot === 'function') await clearHandoffSpot(to);
+      if (!plan && !tossReady(distNow())) { reason = 'too_far'; emit({ type: 'gift_retry', to, try: tries, reason, dist: r1(distNow()) }); if (distNow() > HANDOFF_GONE_DIST) break; continue; }
+      const ready = await waitGiftReady(to);
+      if (ready === 'moving') { reason = 'moving'; emit({ type: 'gift_retry', to, try: tries, reason, dist: r1(distNow()) }); continue; }
+      if (plan) plan = giftPlanNow(to, null, 0) || await takeGiftSpot(to, gen);   // il a pu bouger en s'arrêtant
+      if (lifeStale(gen)) return { given: 0, by: null, tries, reason: 'life_changed' };
       const tgt = (bot.players[to] && bot.players[to].entity) || ent;
-      try { await bot.lookAt(tgt.position.offset(0, 1.0, 0), true); } catch (e) {}
+      const me = bot.entity.position;
+      await aimGift(plan ? me.offset(plan.aim.x - me.x, plan.aim.y - me.y, plan.aim.z - me.z) : tgt.position.offset(0, 1.0, 0));
+      const dist = distNow();
+      const before = new Set(_groundItems().map((g) => g.id));
       tossedNames = [];
       collected = 0;
-      for (const piece of pieces) {
-        const it = ((bot.inventory && bot.inventory.items()) || []).find((i) => i && i.name === piece);
-        if (!it) continue;
-        // `counts` (22/12, lingots) : la quantité exacte, pas toute la pile.
-        const n = counts && counts[piece];
-        try { if (n > 0) await bot.toss(it.type, null, Math.min(n, _pocketCount([piece]))); else await bot.tossStack(it); tossedNames.push(piece); } catch (e) {}
-      }
+      takenBy = null;
+      thrown = new Map();
+      for (const piece of pieces) if (await tossOne(piece, counts && counts[piece])) tossedNames.push(piece);
       const pocketAfter = counts ? _pocketCount(tossedNames) : 0;
       if (!tossedNames.length) return { given: 0, by: null, tries, reason: 'nothing_to_toss' };
       const tossAt = Date.now();
-      emit({ type: 'gift_tossed', to, pieces: tossedNames.slice(), try: tries, dist: Math.round(dist * 10) / 10 });
-      // Un pas en arrière : le délai de ramassage (2 s) vaut pour TOUT LE MONDE — collé au receveur, le
-      // donneur reprendrait ses propres objets une fois sur deux. En galerie coudée, reculer tout droit bute contre
-      // la paroi (integ4 39.2 : 3 jets repris) : on va sur une case libre à ≥ 3 blocs.
-      const gapAfter = await stepAwayFromGift(to);
+      for (const [k, n] of Object.entries(extra || {})) { const due = n - (had[k] - _pocketCount([k])); if (due > 0) await tossOne(k, due); }
+      emit({ type: 'gift_tossed', to, pieces: tossedNames.slice(), try: tries, dist: r1(dist), ready, planned: !!plan, steps: plan ? plan.steps : undefined, extra: extraGone() || undefined });
+      const track = () => { const g = _groundItems(); for (const q of g) if (!before.has(q.id) && (q.name == null || tossedNames.includes(q.name))) thrown.set(q.id, q); return g; };
+      const mine = () => (counts ? Math.max(0, _pocketCount(tossedNames) - pocketAfter) : _pocketCount(tossedNames));
+      // Un pas en arrière : le délai de ramassage (2 s) vaut pour TOUT LE MONDE, à égalité le jeu sert toujours le même.
+      // Inutile quand l'objet est tombé hors de ma portée ; en galerie coudée on va sur une case libre à ≥ 3 blocs.
+      if (!plan || plan.retreat) await stepAwayFromGift(to, plan ? plan.landing : null);
       let lastBeatCheck = 0;
       let receiver = null;
       let next = 'wait';
+      let goneAt = 0;
+      const confirmed = (by) => { emit({ type: 'gift_confirmed', to, by, pieces: tossedNames.slice(), took_ms: Date.now() - tossAt }); return { given: tossedNames.length, by, tries, extra: extraGone() }; };
       while (next === 'wait') {
         if (lifeStale(gen)) return { given: 0, by: null, tries, reason: 'life_changed' };
         await sleep(HANDOFF_POLL_MS);
         const now = Date.now();
+        const ground = track();
+        // Tombé (ou roulé) à ma portée malgré tout : je m'écarte de l'OBJET avant qu'il ne se ramasse. (Sa position n'est
+        // renvoyée qu'une fois par seconde : avant, on le croit encore dans ma main.)
+        const close = now - tossAt >= 1100 && now - tossAt < 2200 && ground.find((g) => thrown.has(g.id) && inPickupReach(bot.entity.position, g, 0.2));
+        if (close) await stepAwayFromGift(to, close);
         if (presence && now - lastBeatCheck >= HANDOFF_BEAT_CHECK_MS) {
           lastBeatCheck = now;
           try { receiver = (presence.list() || []).find((m) => m && m.name === to) || null; } catch (e) { receiver = null; }
         }
-        const proof = deliveryProof({ pieces: tossedNames, collected, receiver: counts ? null : receiver, tossAt,
-          pocketBack: counts ? Math.sign(Math.max(0, _pocketCount(tossedNames) - pocketAfter)) : _pocketCount(tossedNames) });
+        const proof = deliveryProof({ pieces: tossedNames, collected, receiver: counts ? null : receiver, tossAt, pocketBack: counts ? Math.sign(mine()) : mine() });
         next = handoffNext({ proof, elapsedMs: now - tossAt, tries });
-        if (next === 'delivered') {
-          emit({ type: 'gift_confirmed', to, by: proof.by, pieces: tossedNames.slice(), took_ms: now - tossAt });
-          return { given: tossedNames.length, by: proof.by, tries };
-        }
+        if (next === 'delivered') return confirmed(proof.by);
+        // Il est parti (mort, /home), un autre l'a prise, ou elle a disparu : inutile d'attendre au pied de rien.
+        const vanished = thrown.size > 0 && !ground.some((g) => thrown.has(g.id));
+        if (next === 'wait' && !proof.back && (distNow() > HANDOFF_GONE_DIST || takenBy || vanished)) { goneAt = goneAt || now; if (now - goneAt >= 2000) next = 'retry'; } else goneAt = 0;
       }
-      // Pas de preuve : on reprend ce qui traîne encore (le receveur a pu ne pas pouvoir ramasser).
-      for (const g of pickupTargets({ self: bot.entity.position, items: _groundItems(), radius: 8, also: counts ? tossedNames : [] })) {
-        if (g.name != null && !tossedNames.includes(g.name)) continue;
-        try { await gotoWithTimeout(bot, new pfGoals.GoalNear(g.x, g.y, g.z, 0), 5000); } catch (e) {}
+      // Pas de preuve : on reprend ce qui traîne encore (le receveur a pu ne pas pouvoir ramasser). Jamais partir sans elle.
+      const lying = () => track().filter((g) => thrown.has(g.id));
+      for (let i = 0; i < 3 + tossedNames.length && !lifeStale(gen); i++) {
+        const g = lying()[0] || (thrown.size ? null : pickupTargets({ self: bot.entity.position, items: _groundItems(), radius: 8, also: counts ? tossedNames : [] }).find((q) => q.name == null || tossedNames.includes(q.name)));
+        if (!g) break;
+        try { await gotoWithTimeout(bot, new pfGoals.GoalNear(g.x, g.y, g.z, i % 2), 5000, () => !_groundItems().some((q) => q.id === g.id)); } catch (e) { /* l'objet pris ou non fait foi */ }
+        await sleep(300);                                        // il roule ou dérive : on relit où il est
       }
-      await sleep(800);
-      emit({ type: 'gift_retry', to, try: tries, reason: next === 'give_up' ? 'unconfirmed_final' : 'unconfirmed',
-        back: _pocketCount(tossedNames), gap: Number.isFinite(gapAfter) ? Math.round(gapAfter * 10) / 10 : null });
+      await sleep(500);
+      if (!mine() && collected >= tossedNames.length) return confirmed('collected');      // il l'a prise pendant que j'y allais
+      const last = lying()[0] || [...thrown.values()].pop() || null;
+      const spot = last ? { x: r1(last.x), y: r1(last.y), z: r1(last.z) } : null;
+      const him = bot.players[to] && bot.players[to].entity && bot.players[to].entity.position;
+      emit({ type: 'gift_retry', to, try: tries, reason: next === 'give_up' ? 'unconfirmed_final' : 'unconfirmed', back: _pocketCount(tossedNames), gap: r1(distNow()),
+        fell: last && him ? r1(Math.hypot(last.x - him.x, last.y - him.y, last.z - him.z)) : null });
+      if (!mine() && lying().length) {                           // ni lui ni moi ne l'atteignons : on lui dira où elle est
+        emit(Object.assign({ type: 'gift_left', to, pieces: tossedNames.slice(), try: tries }, spot));
+        return { given: 0, by: null, tries, reason: 'on_ground', left: Object.assign({ pieces: tossedNames.slice(), at: tossAt }, spot) };
+      }
+      if (lostAfter({ pieces: tossedNames, pocketBack: mine() })) {
+        emit(Object.assign({ type: 'gift_lost', to, pieces: tossedNames.slice(), try: tries, taken_by: takenBy }, spot));
+        return { given: 0, by: null, tries, reason: takenBy ? 'taken' : 'lost' };
+      }
+      if (distNow() > HANDOFF_GONE_DIST) { reason = 'receiver_left'; break; }
       if (next === 'give_up') break;
     }
-    return { given: 0, by: null, tries, reason: 'unconfirmed' };
+    return { given: 0, by: null, tries, reason };
   } finally {
     try { bot.removeListener('playerCollect', onCollect); } catch (e) {}
   }
@@ -1955,7 +2072,8 @@ async function handOffPieces(to, pieces, counts = null) {
 
 /**
  * RECEVEUR : un coéquipier qui tient `marmor:<moi>` vient de demander un /tpa → je m'arrête (verrou de
- * but), je fais de la place, j'attend ≤ 30 s, je ramasse les cadeaux à ≤ 4 blocs et je m'équipe aussitôt.
+ * but), je fais de la place, je le dis (`recv:<moi>` : il ne lance qu'alors), j'attend ≤ 30 s, je ramasse les cadeaux
+ * à ≤ 4 blocs (≤ 8 pour ce qui vient d'être lancé) et je m'équipe aussitôt.
  * Fire-and-forget depuis le handler messagestr. Jamais de throw.
  */
 async function receiveGiftFrom(donor, opts = {}) {
@@ -1969,6 +2087,12 @@ async function receiveGiftFrom(donor, opts = {}) {
   // attendre les 30 s « plus aucune pièce ne manque » faites pour le set complet d'un cartographe.
   const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot', 'raw_iron'] : null;
   const had = aidNames ? _pocketCount(aidNames) + wornBefore : 0;
+  const readyKey = 'recv:' + bot.username;
+  const claims = typeof _teamClaims !== 'undefined' ? _teamClaims : null;
+  const old = new Set(_groundItems().map((g) => g.id));          // déjà par terre avant lui
+  const mine = [];                                               // ce que je jette pour faire de la place
+  const skip = new Set();                                        // pas atteints : on ne s'acharne pas
+  let fetch = null;                                              // { id, at, x, y, z, r } : l'objet que je vais chercher
   emit({ type: 'gift_receive_wait', from: donor });
   try {
     try { if (bot.targetDigBlock && typeof bot.stopDigging === 'function') bot.stopDigging(); } catch (e) {}
@@ -1988,10 +2112,12 @@ async function receiveGiftFrom(donor, opts = {}) {
         if (!junk) break;
         await bot.tossStack(junk);
         tossed.push(junk.name + ':' + junk.count);
+        mine.push(junk.name);
         toFree -= 1;
       }
       if (tossed.length) emit({ type: 'gift_receive_room', tossed });
     } catch (e) { /* best-effort */ }
+    if (claims) claims.tryClaim(readyKey);                       // prêt : il peut lancer
     let donorSeen = false;
     let donorGoneAt = 0;
     for (;;) {
@@ -2002,20 +2128,31 @@ async function receiveGiftFrom(donor, opts = {}) {
       const near = !!(me && dEnt && dEnt.position && me.distanceTo(dEnt.position) <= 8);
       if (near && typeof openToMate === 'function') await openToMate(donor);   // il est derrière ma paroi : j'ouvre
       if (near) { donorSeen = true; donorGoneAt = 0; } else if (donorSeen && !donorGoneAt) donorGoneAt = now;
-      const ground = me ? pickupTargets({ self: me, items: _groundItems(), also: aidNames || [] }) : [];
+      const seen = me ? _groundItems().filter((g) => !skip.has(g.id)) : [];
+      const ground = me ? pickupTargets({ self: me, items: seen, also: aidNames || [] }) : [];
+      // Ce qu'il vient de lancer (pièce, fer, pioche, vivres…) se cherche jusqu'à 8 blocs : il a pu rouler ou dériver.
+      const fresh = seen.filter((g) => !old.has(g.id) && !mine.includes(g.name) && !ground.some((q) => q.id === g.id) && (g.name == null || isKitItemName(g.name)));
+      if (me) ground.push(...pickupTargets({ self: me, items: fresh, radius: HANDOFF_FETCH_RADIUS, also: fresh.map((g) => g.name) }));
       const gotAll = missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length === 0
         || !!(aidNames && _pocketCount(aidNames) + _wornArmor().size > had);
       const step = receiverNext({ elapsedMs: now - t0, gotAll, groundLeft: ground.length, donorSeen,
         donorGoneMs: donorGoneAt ? now - donorGoneAt : 0 });
       if (step === 'done' || step === 'donor_left' || step === 'timeout') { outcome = step; break; }
       if (step === 'collect' && holdFree()) {
-        const g = ground[0];
+        const g = ground.find((q) => fetch && q.id === fetch.id) || ground[0];
+        if (!fetch || fetch.id !== g.id) fetch = { id: g.id, at: now, r: null };
+        const r = now - fetch.at > 2500 ? 1 : 0;                 // sa case exacte est prise ou occupée : à côté suffit
         holdGoal(_creeperHold, Math.max(now + 3000, t0 + HANDOFF_RECEIVE_WAIT_MS), 'gift_receive');
-        try { holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(g.x, g.y, g.z, 0)); } catch (e) {}
+        if (fetch.r !== r || Math.hypot(g.x - fetch.x, g.y - fetch.y, g.z - fetch.z) > 0.5) {
+          Object.assign(fetch, { r, x: g.x, y: g.y, z: g.z });
+          try { holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(g.x, g.y, g.z, r)); } catch (e) {}
+        }
+        if (now - fetch.at > HANDOFF_FETCH_MS) { skip.add(g.id); fetch = null; }
       }
       await sleep(HANDOFF_POLL_MS);
     }
   } finally {
+    if (claims) claims.release(readyKey);
     if (_creeperHold.owner === 'gift_receive') {
       releaseGoalHold(_creeperHold);
       try { bot.pathfinder.setGoal(null); } catch (e) {}
@@ -3443,18 +3580,21 @@ async function receiveFoodFrom(donor) {
   _foodRecvBusy = true;
   const gen = _lifeGen; const t0 = Date.now();
   const before = foodPoints(buildCtxInv(bot));
+  const readyKey = 'recv:' + bot.username;
   try {
     const free = () => !(_creeperHold.until > Date.now() && _creeperHold.owner && _creeperHold.owner !== 'gift_receive');
     if (free()) { holdGoal(_creeperHold, t0 + 20000, 'gift_receive'); holdSetGoal(bot.pathfinder, _creeperHold, null); }
     while (Date.now() - t0 < 20000 && !lifeStale(gen)) {
       await sleep(500);
       await openToMate(donor);
+      _teamClaims.tryClaim(readyKey);                          // à l'arrêt : il peut lancer (waitGiftReady)
       const p = bot.entity && bot.entity.position;
       const it = p && _groundItems().map((x) => Object.assign(x, { d: Math.hypot(x.x - p.x, x.y - p.y, x.z - p.z) })).filter((x) => x.d <= 6).sort((a, b) => a.d - b.d)[0];
       if (!it && foodPoints(buildCtxInv(bot)) > before) break;
       if (it && free()) holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(it.x, it.y, it.z, 0));
     }
   } finally {
+    if (!_giftRecvBusy) _teamClaims.release(readyKey);
     if (_creeperHold.owner === 'gift_receive') { releaseGoalHold(_creeperHold); try { bot.pathfinder.setGoal(null); } catch (e) { swallow('food_gift:goal', e); } }
     _foodRecvBusy = false;
   }
