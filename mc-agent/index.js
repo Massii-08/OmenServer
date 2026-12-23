@@ -253,7 +253,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, dyingHungry, vainStill, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, packWhy, PACK_COST, PACK_POINTS, nightHuntOk, hurtDawn, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, dyingHungry, vainStill, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, packWhy, PACK_COST, PACK_POINTS, nightHuntOk, hurtDawn, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, GRAZE_HUNGER, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -4125,6 +4125,13 @@ function nightHuntIdle() {
   return !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) && bot.food > 6;
 }
 
+/** Ce qu'une bête de jour doit rendre, en points par seconde (hunt.preyRate). Sans faim : plus que les chasses d'après 5 min (0,3) ; la réserve
+ *  du début faite, seulement une vache ou un cochon à deux pas. 0 = n'importe laquelle (faim, ou complet qui repart avec trois repas). */
+function huntWorth() {
+  if (bot.food <= GRAZE_HUNGER || _wornArmor().size >= 4) return 0;
+  return foodPoints(buildCtxInv(bot)) >= GRAZE_POINTS ? 0.6 : 0.35;
+}
+
 /** Que chasser MAINTENANT ? → { mode:'graze'|'dusk'|null, why, cost, herd }. `cut` : un but est en cours. `iron` : il part pour le fer. */
 function grazeLook(cut, delivering, iron) {
   const p = bot.entity && bot.entity.position;
@@ -4136,15 +4143,19 @@ function grazeLook(cut, delivering, iron) {
   if (points >= GRAZE_POINTS) return { mode: null, why: 'stocked' };
   const near = cheapestPrey(bot, { radius: HUNT_SIGHT_RADIUS });
   const cost = near ? near.cost : null;
+  const worth = huntWorth();
+  const good = worth > 0 ? cheapestPrey(bot, { radius: HUNT_SIGHT_RADIUS, worth }) : near;   // celle qui rembourse le détour
+  const gain = good ? good.cost : null;
   const s = { points, y: p.y, isDay: known ? !cautionNightNow() && !hurtDawn({ hp: bot.health, tod: bot.time.timeOfDay }) : null, food: bot.food, hostileDist: _nearestThreatDist(), armed: !!bestWeapon(bot) };
-  const why = grazeWhy({ ...s, preyDist: cost, lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now(), spentMs: _grazeDay.spent, cut });
+  let why = grazeWhy({ ...s, preyDist: gain, lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now(), spentMs: _grazeDay.spent, cut });
+  if (why === 'no_prey' && near) why = 'poor';
   // LA BONNE CHASSE d'abord : un troupeau à portée en début de journée, ou un donneur sans trois repas.
   const worn = _wornArmor().size;
   if (known && (_pack.day !== bot.time.day || _pack.life !== _lifeGen || _pack.donor !== (worn >= 4))) _pack = { day: bot.time.day, life: _lifeGen, donor: worn >= 4, tries: 0, at: 0 };
   const aid = worn >= 4 && typeof aidOverMeal === 'function' && aidOverMeal();
-  const pack = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _pack.tries, lastAt: _pack.at, now: Date.now(), cost, worn, meals: foodStock(), aid, iron: !!iron,
-    flat: near ? Math.hypot(near.prey.position.x - p.x, near.prey.position.z - p.z) : null, group: near ? preyGroup(bot, near.prey) : 0 };
-  if (delivering) return why ? { mode: null, why, cost } : { mode: 'graze', why: null, cost };   // une pièce en main : une bête à deux pas, jamais une expédition
+  const pack = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _pack.tries, lastAt: _pack.at, now: Date.now(), cost: gain, worn, meals: foodStock(), aid, iron: !!iron,
+    flat: good ? Math.hypot(good.prey.position.x - p.x, good.prey.position.z - p.z) : null, group: good ? preyGroup(bot, good.prey) : 0 };
+  if (delivering) return why ? { mode: null, why, cost } : { mode: 'graze', why: null, cost: gain };   // une pièce en main : une bête à deux pas, jamais une expédition
   let pw = packWhy(pack);
   let known0 = null;
   if (pw === 'far' && worn >= 4 && !cut) {
@@ -4152,8 +4163,8 @@ function grazeLook(cut, delivering, iron) {
     known0 = knownHerdNear(herdsLoad(st, now), { x: p.x, z: p.z }, { avoid: triedCellsLoad(st, now), now });
     pw = packWhy({ ...pack, herdDist: known0 ? known0.dist : null });
   }
-  if (!pw) return { mode: worn >= 4 ? 'donor' : 'early', why: null, cost, herd: known0 };
-  if (!why) return { mode: 'graze', why: null, cost };
+  if (!pw) return { mode: worn >= 4 ? 'donor' : 'early', why: null, cost: gain, herd: known0 };
+  if (!why) return { mode: 'graze', why: null, cost: gain };
   let herd = null;
   const dusk = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _grazeDay.tries, lastAt: _grazeDay.triedAt, now: Date.now(), cost };
   let dw = duskWhy(dusk);
@@ -4200,7 +4211,7 @@ async function grazeStep(g) {
           _foodTripBusy = true;                                // le confine et le squad ne le ramènent pas en route
           try { walked = await foodTripWalk({ cell: look.herd, ms: ms - 20000, token: stop, maxLegs: 3 }); } finally { _foodTripBusy = false; }
         }
-        return huntPassive(bot, { count: pack ? 6 : dusk ? 4 : 3, maxDistance: dusk ? HUNT_SIGHT_RADIUS : 48, maxCost: dusk ? DUSK_COST : GRAZE_DIST_HUNGRY + 8,
+        return huntPassive(bot, { count: pack ? 6 : dusk ? 4 : 3, maxDistance: dusk ? HUNT_SIGHT_RADIUS : 48, maxCost: dusk ? DUSK_COST : GRAZE_DIST_HUNGRY + 8, worth: look.mode === 'dusk' ? undefined : huntWorth,
           ms: Math.max(10000, ms - (Date.now() - t0)) }, tok,
         { graceMs: dusk ? 8000 : 0, enough: () => foodPoints(buildCtxInv(bot)) >= (pack ? PACK_POINTS : 18), makeRoom: () => huntMakeRoom(), between: () => huntBite(), onPrey: (o) => noteHuntPrey(o, dusk ? look.mode : 'graze') });
       }, ms + 15000, { name: 'graze' });
@@ -4221,9 +4232,11 @@ async function grazeStep(g) {
  * jamais eu lieu avant la nuit (dep1, trois bots). Ici on coupe le but de surface — jeton du SKILL — et le planner chasse.
  */
 const GRAZE_CUT = new Set(['gather', 'gatherLog', 'mountainIron']);
+const WOOD_FIRST_MS = 60000;   // le bois du départ prend 40 s : armé dès la 3e bûche, il lâchait l'arbre entamé pour une bête qui attend très bien (63 à 87 s)
 function grazeCutTick() {
   if (!NO_GIVE || IS_MAPPER || !bot || !bot.entity || !(_skillInFlight > 0) || !_curGoal || _grazePreempted) return;
-  if (!GRAZE_CUT.has(_curGoal.skill) || Date.now() - _curGoal.at < 8000 || _grazeDay.cuts >= 4) return;
+  if (!GRAZE_CUT.has(_curGoal.skill) || _grazeDay.cuts >= 4) return;
+  if (Date.now() - _curGoal.at < (_curGoal.skill !== 'mountainIron' && bot.food > GRAZE_HUNGER ? WOOD_FIRST_MS : 8000)) return;
   if (_foodRunBusy || _huntCookBusy > 0 || _rdvBusy || _rdvPending || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping
     || _deathDebtBusy || _foodTripBusy || _craftDepth > 0 || _nightHold > 0 || _shelterInFlight || bot.currentWindow || (bot.pvp && bot.pvp.target)
     || isInWater(bot) || criticalGesture()) return;
