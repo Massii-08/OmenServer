@@ -120,6 +120,7 @@ const DIG_MARGIN_MS = 5000;          // regard humain, latence, tick en retard
 const DIG_FAR_DIST = 10;             // portée 5 : au-delà du double, le bloc n'est plus le nôtre
 const DIG_FALLBACK_MS = 30000;       // temps de casse illisible
 const LATE_START_TRIES = 20;         // × 100 ms : le regard d'un creusage déjà rejeté finit, on l'arrête à son départ
+const SWAP_CONFIRM_MS = 100;         // le serveur relit le sac après chaque clic : une case fausse un instant n'est pas un échange
 const BOUNDED = Symbol.for('mca.digBound.bounded');
 
 /** « Digging aborted: … » : même famille que l'arrêt de mineflayer, donc passagère pour les appelants. */
@@ -129,6 +130,18 @@ function digAbortError(why) {
   return e;
 }
 const isTeleportDigError = (e) => !!e && (e.digAbort === 'teleported' || /Digging aborted: teleported/.test(String(e.message || e)));
+
+// L'OUTIL CHANGE PENDANT LE COUP (23/12). Le serveur juge la casse avec ce que le bot tient À LA FIN : pioche cassée au coup
+// d'avant (314 relevées), four sorti par un autre système… il refuse, mineflayer croit le bloc parti, et le bot pousse dans
+// un bloc fantôme : 143 positions refusées (carteC11/NethBot3), 12 des 30 « floating » dans les 20 s après une pioche
+// cassée. Le vrai jeu recommence le coup quand l'objet en main change. Ici on le coupe : l'appelant reprend, outil en main.
+const _heldType = (bot) => (bot.heldItem ? bot.heldItem.type : null);
+/** Ce que le bot tient casse-t-il `block` moins vite que l'objet de type `was` ? Faux si on ne sait pas. */
+function slowerTool(bot, block, was) {
+  const now = _heldType(bot);
+  if (now === was || typeof block.digTime !== 'function') return false;
+  try { return block.digTime(now, false, false, false, [], {}) > block.digTime(was, false, false, false, [], {}); } catch (e) { return false; }
+}
 
 /** Enveloppe `bot.dig` (idempotent). À poser AVANT les autres enveloppes : leurs attentes ne sont pas du creusage. */
 function boundBotDig(bot, { marginMs = DIG_MARGIN_MS, emit = () => {} } = {}) {
@@ -145,13 +158,16 @@ function boundBotDig(bot, { marginMs = DIG_MARGIN_MS, emit = () => {} } = {}) {
     const ours = () => bot.listeners(ev).filter((f) => !before.has(f) && f.name === 'onBlockUpdate');
     let ms = DIG_FALLBACK_MS;
     try { const t = bot.digTime(block); if (Number.isFinite(t)) ms = t; } catch (e) { /* `dig` lèvera lui-même */ }
+    const was = _heldType(bot), t0 = Date.now();
     return new Promise((resolve, reject) => {
-      let done = false;
+      let done = false, swap = null;
       const settle = (fn, v) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        clearTimeout(swap);
         bot.removeListener('forcedMove', onMove);
+        bot.removeListener('heldItemChanged', onHeld);
         fn(v);
       };
       // Rien ne reste derrière : ni le coup en cours, ni l'écouteur de mineflayer (il finirait le creusage SUIVANT).
@@ -175,8 +191,14 @@ function boundBotDig(bot, { marginMs = DIG_MARGIN_MS, emit = () => {} } = {}) {
         const p = bot.entity && bot.entity.position;
         if (p && p.distanceTo(block.position) > DIG_FAR_DIST) abort('teleported');
       };
+      const judge = () => { swap = null; if (slowerTool(bot, block, was)) abort('tool'); };
+      const onHeld = () => {
+        if (done || swap || !slowerTool(bot, block, was)) return;
+        if (t0 + ms - Date.now() <= 1.5 * SWAP_CONFIRM_MS) judge(); else swap = setTimeout(judge, SWAP_CONFIRM_MS);
+      };
       const timer = setTimeout(() => abort('no_answer'), ms + marginMs);
       bot.on('forcedMove', onMove);
+      bot.on('heldItemChanged', onHeld);
       (async () => orig.apply(this, args))().then((v) => settle(resolve, v), (e) => settle(reject, e));
     });
   };

@@ -4,8 +4,6 @@
 // sur place et le dig du palier suivant tombe hors range (~6 blocs max, mineflayer).
 // Anti-lave codé en dur : scan 5 voisins (devant, devant-bas, devant-haut, devant×2, devant-bas×2)
 // avant CHAQUE dig. Vise Y target (-54 par défaut, juste au-dessus de la nappe de lave Y=-55→-63).
-const { bestToolFor } = require('../tools');
-const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop, WATER } = require('./fallCheck');     // saut « joueur réel » vs pont
 const { swallow } = require('../swallow');
 const { createTeleportWatcher } = require('../teleport');
@@ -47,7 +45,7 @@ const DEFAULT_MAX_DROP = 4;
 // on attend que la main soit libre et on retente le MÊME bloc, borné. Une erreur non transitoire
 // (bloc incassable → « dig time … is Infinity ») échoue tout de suite. L'échec porte `err`.
 // La reprise elle-même vit dans digRetry.js (partagée avec branchMine).
-const { digPersist, waitHandFree, isTransientDigError, DIG_ATTEMPTS } = require('./digRetry');
+const { digPersist, waitHandFree, isTransientDigError, toolFor, hasPick, DIG_ATTEMPTS } = require('./digRetry');
 const { createStepper } = require('./stepTo');                // le pas direct, pathfinder en repli
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MOVED_MAX = 6;                // emporté loin de sa marche (fuite, recul) : on repart d'où l'on est, borné
@@ -425,7 +423,9 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     // SANS PIOCHE : on ne creuse JAMAIS la roche à la main (~9 s/bloc deepslate, absurde —
     // vécu V3Res4). L'appelant déclenche la récupération de pioche. Relu avant CHAQUE bloc : elle casse en pleine marche.
-    const noPick = () => !((bot.inventory && bot.inventory.items()) || []).some((i) => i.name && i.name.endsWith('_pickaxe'));
+    const noPick = () => !hasPick(bot);
+    // Pioche la moins chère pour la roche (durabilité fer > gain de vitesse, vécu V3Res1), rechoisie à chaque reprise.
+    const hold = async (b) => { const tool = toolFor(bot, b); return !tool || holdTool(bot, tool.name, token, digRetryMs); };
     if (noPick()) return { ok: false, reachedY, reason: 'no_pickaxe' };
     // DEVANT-HAUT D'ABORD (23/12) : passer la marche demande trois cases, la troisième était laissée au pathfinder, qui
     // recalculait un chemin et creusait lui-même à chaque marche ; son dig et le nôtre se coupaient l'un l'autre.
@@ -444,22 +444,18 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       // Reachability « vrai joueur » : pas de minage en diagonale à travers un coin.
       if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(t)) continue; // re-tenté après le bloc visible
       if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(t)) continue;
-      // Pioche la moins chère pour la roche (durabilité fer > gain de vitesse, vécu V3Res1) +
-      // equip avec cache (phase 3) : ne ré-équipe pas l'outil déjà en main.
-      const pickName = cheapestPickFor((bot.inventory && bot.inventory.items()) || [], t.name);
-      let tool = pickName ? ((bot.inventory && bot.inventory.items()) || []).find((i) => i.name === pickName) : null;
-      if (!tool) tool = bestToolFor(bot, t);
-      if (tool && !(await clock('dig', () => holdTool(bot, tool.name, token, digRetryMs)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
+      if (!(await clock('dig', () => hold(t)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
       const g0 = Date.now();
       while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
       // Tête et pieds ouverts : il s'avance sur sa marche pendant qu'il la creuse, comme un joueur.
       if (t.position.y === aheadLow.y) legs.start(ahead, { down });
-      const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, tool ? () => holdTool(bot, tool.name, token, digRetryMs) : null, stalled));
+      const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, async (b) => !noPick() && hold(b), stalled));
       stepT0 += d.waited || 0;
       spent.dig -= d.waited || 0; spent.hand += d.waited || 0;
       if (d.cancelled || token.cancelled) return out();
       if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
       if (d.expired) return giveUp();
+      if (d.noTool) return { ok: false, reachedY, reason: noPick() ? 'no_pickaxe' : 'tool_refused', err: whySlow(bot) };
       if (d.moved && ++moved <= MOVED_MAX) { carried = true; break; }
       if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
     }

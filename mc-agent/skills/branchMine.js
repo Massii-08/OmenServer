@@ -1,6 +1,6 @@
 'use strict';
 const { swallow } = require('../swallow');
-const { digPersist, waitHandFree } = require('./digRetry');
+const { digPersist, waitHandFree, toolFor } = require('./digRetry');
 const { createStepper } = require('./stepTo');                 // le pas direct, pathfinder en repli
 const veinMine = require('./veinMine');
 // Branch mining déterministe à Y target (-54 par défaut, juste au-dessus de la nappe de lave
@@ -642,7 +642,12 @@ async function safeDigAndOpportunism(bot, target, token, debug, loopOpts) {
   }
   // Une bouchée, un duel ou le pathfinder a coupé le coup de pioche : repris sur place (digRetry.js, 23/12).
   const dug = await digPersist(bot, block, { token, busy: loopOpts && loopOpts.handBusy, retryMs: (loopOpts && loopOpts.digRetryMs) || 400,
-    prepare: () => equipCached(bot, tool),
+    prepare: async (b) => {                                  // celle d'avant a pu casser en plein coup
+      const again = toolFor(bot, b);
+      if (!canHarvestWith(b.name, again && again.name)) return false;
+      await equipCached(bot, again);
+      return true;
+    },
     reread: () => {
       const cur = bot.blockAt(p(target.x, target.y, target.z));
       if (!cur || /(^|_)air$/.test(cur.name)) return { done: true };
@@ -650,6 +655,7 @@ async function safeDigAndOpportunism(bot, target, token, debug, loopOpts) {
       if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(cur)) return { stop: { moved: true } };
       return { block: cur };
     } });
+  if (dug.noTool) return { ok: false, reason: 'no_pickaxe' };
   if (!dug.ok) {
     if (debug) { try { dbg('safeDig', { phase: 'safeDig:fail', target: { x: target.x, y: target.y, z: target.z }, err: dug.err }); } catch (e2) {} }
     return { ok: false, reason: 'dig_failed' };
