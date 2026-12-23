@@ -7413,7 +7413,8 @@ async function tryKitUpgrade() {
 async function settleSurvivalKit() {
   for (let i = 0; i < 10; i++) {
     if (taskToken.cancelled) return;
-    const action = await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, holdPosition: shelterHoldNow, strikeInPlace, ...fightGateDeps() });
+    // La chasse a son étape (grazeStep, foodFirstStep) : ici `pvp.attack` partait sur la bête la plus proche, 13 s, sans rien ramasser.
+    const action = await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: IS_MAPPER || !NO_GIVE, holdPosition: shelterHoldNow, strikeInPlace, ...fightGateDeps() });
     if (!action) return;
     await sleep(1500);
   }
