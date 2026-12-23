@@ -409,6 +409,18 @@ test('pickLiveIronCave : 1-2 minerais vus PRÈS (≤ 24) suffisent ; au-delà il
   assert.strictEqual(C.pickLiveIronCave([L(1, 1, 1)], null), null);
 });
 
+// 23/12, carteC7/NethBot2 25,87 : tué deux fois dans la grotte, `cave_target (32,-46,74)` choisi depuis le nid même.
+test('nid de monstres : une grappe à portée d un nid est écartée (carte et vue), un prédicat qui lève ne casse rien', () => {
+  const from = { x: 0, y: -54, z: 0 };
+  const L = (x, z) => ({ material: 'deepslate_iron_ore', x, y: -54, z, exposed: true, wet: false });
+  const isNest = (c) => Math.hypot(c.x - 12, c.z) <= 24;
+  assert.strictEqual(C.pickLiveIronCave([L(10, 0)], from, { now: T, isNest }), null);
+  const near = [L(10, 0), L(11, 0), L(12, 0)]; const far = [L(-40, 0), L(-41, 0), L(-42, 0)];
+  assert.ok(C.pickIronCave([...near, ...far], from, { now: T, minOres: 1 }).x > 0);
+  assert.ok(C.pickIronCave([...near, ...far], from, { now: T, minOres: 1, isNest }).x < 0);
+  assert.ok(C.pickLiveIronCave([L(10, 0)], from, { now: T, isNest: () => { throw new Error('x'); } }));
+});
+
 test('chooseIronCave : la plus rentable des deux (carte / vue) ; à score égal, celle qu\'on VOIT', () => {
   const map = { key: 'm', score: 0.2, src: 'map' };
   const live = { key: 'l', score: 0.3, src: 'live' };

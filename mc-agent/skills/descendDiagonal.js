@@ -176,11 +176,14 @@ function sideClear(bot, p, d) {
   }
   return !VOID.has(at(ax, p.y - 2, az).name);            // un sol sous la marche (l'eau est écartée plus haut)
 }
-function sideTurn(bot, p, dir, fresh, dead = null) {
+// `capOk(p, d)` : l'appelant préfère ce côté (pas de nid de monstres sur sa route) ; sans lui, n'importe quel côté libre.
+function sideTurn(bot, p, dir, fresh, dead = null, capOk = null) {
   const sides = [{ dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }];
   if (fresh) sides.push({ dx: -dir.dx, dz: -dir.dz });   // demi-tour : seulement avant la 1re marche
   if (dead) dead.add(dir.dx + ',' + dir.dz);
-  return sides.find((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d)) || null;
+  const free = sides.filter((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d));
+  const liked = (d) => { try { return !capOk || !!capOk(p, d); } catch (e) { return true; } };
+  return free.find(liked) || free[0] || null;
 }
 
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
@@ -206,7 +209,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS } = {}, outer, teleported, spent) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, capOk = null } = {}, outer, teleported, spent) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -278,7 +281,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     const turn = (stuck = false) => {
       if (turns >= maxTurns || fy <= -45) return false;
-      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null);
+      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null, capOk);
       if (!d) return false;
       dir = d; turns++;
       return true;

@@ -213,8 +213,20 @@ function leaveCamp(mobs) {
   return list.includes('witch') || lootRisk({ mobs: list }) >= CAMP_RISK;
 }
 
+const LEAVE_RISK = 3;                // un creeper, un tireur, ou deux zombies l'ont tué là : ils y sont encore
+/**
+ * PUR — butin repris : pourquoi ne pas se remettre au travail ici ? → 'camp' (en vue) | 'mobs' (là à sa mort) | 'nest'
+ * (déjà un nid avant cette mort) | null. 23/12, 42 butins repris : 11 re-morts sur place en moins de 6 min, et `camp` seul
+ * n'en voyait presque aucune (une fois le butin ramassé, les tueurs sont derrière un mur).
+ */
+function leaveAfterLoot({ camp, mobs, nest } = {}) {
+  if (leaveCamp(camp)) return 'camp';
+  if (lootRisk({ mobs }) >= LEAVE_RISK) return 'mobs';
+  return nest ? 'nest' : null;
+}
+
 module.exports = {
-  leaveCamp, CAMP_RISK,
+  leaveCamp, CAMP_RISK, leaveAfterLoot, LEAVE_RISK,
   itemValue, isThreat, lootValue, mergeDebt, maxTries, lootAge, debtAfterTrip, planRetry, lootRisk, planLootTrip, lootRoutes, pickDrop, sweepStep, SHOOTERS,
   TTL_MS, TTL_MARGIN_MS, SAME_SPOT, LAND_OK, HOME_OK, DIRECT_WALK, SWEEP_RADIUS, SWEEP_MAX_MS, SWEEP_SETTLE_MS,
   BIG_VALUE, BIG_TRIES, RETRY_GAP_MS, RETRY_HP, LAST_CALL_MS, LOADED_DIST, OFF_SITE,

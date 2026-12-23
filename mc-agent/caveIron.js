@@ -316,6 +316,9 @@ function rankIronCaves(ores, from, o = {}) {
     // La profondeur reste PAYÉE dans le score (DEPTH_K) : à rendement égal, la plus proche en 3D d'abord.
     const key = caveKey(c);
     if (_nearFail(c, fails)) continue;
+    let nest = false;                                      // un nid de monstres (deathspots.js) : pas maintenant
+    try { nest = !!(typeof o.isNest === 'function' && o.isNest(c)); } catch (e) { nest = false; }
+    if (nest) continue;
     let claimed = false;
     try { claimed = !!isClaimed(key); } catch (e) { claimed = false; }
     if (claimed) continue;

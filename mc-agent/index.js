@@ -113,6 +113,7 @@ const { placeBlockNear } = require('./skills/placeBlockNear');
 const { reclaimPlaced } = require('./skills/reclaim');
 const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
 const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagonal');   // gardé plus bas (anti-vide)
+const { cardinalFromYaw } = require('./skills/descendDiagonal');
 const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry } = require('./stoneDig');
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
@@ -161,7 +162,7 @@ const {
   migrationOrigin, woodRetryAvoid, woodSpots,
 } = require('./zone');
 const { recordWorkDrown, noteDrownedSite, isDrownedNear, offsetFromDrowned } = require('./workDrown'); // chantier adjacent à un aquifère → abandon + BANNISSEMENT du lieu (3a)
-const { createDeathSpots } = require('./deathspots');
+const { createDeathSpots, stairHeading, stairInNests, NEST_MOBS } = require('./deathspots');
 // deathzones.js = alertes PRÉ-mortem (camps de mobs, near-death) ; deathspots.js = morts RÉELLES
 // toutes causes (chutes/ravins compris — vécu : 7 morts/12 min dans le même ravin, que le
 // death-camp mobs ne voyait pas). Les deux coexistent.
@@ -680,6 +681,97 @@ function abandonWorkIfDeathSpot(x, z) {
   if (Math.hypot(_workPos.x - x, _workPos.z - z) > 32) return;
   _workSet = false; _forgetDeepWork('drowned_ban');
   emit({ type: 'work_abandoned_death_spot', x: Math.round(x), z: Math.round(z) });
+}
+
+// ── NIDS DE MONSTRES (deathspots.js, 23/12) ──────────────────────────────────────────────────────
+// carteC7/NethBot2 : tué quatre fois en 11 min dans le même nid, trois fois ramené là par son propre /home work (le ban
+// ci-dessus attend deux morts à 16 blocs, puis une mort DANS un lieu déjà banni n'abandonnait plus rien, et rien
+// n'empêchait de re-poser `work` sur place). Une mort, ou une fuite devant NEST_MOBS monstres, fait un nid : ni /home work,
+// ni /sethome work, ni grotte, ni escalier à 24 blocs, le temps qu'il se vide. Gardé au mémo, partagé par la présence.
+let _nestsLoaded = false;
+let _nestEvAt = {};           // une trace / 30 s et par événement
+
+function loadNests() {
+  if (_nestsLoaded) return;
+  _nestsLoaded = true;
+  try { deathSpots.addNests((loadBaseState() || {}).nests); } catch (e) { swallow('nest:load', e); }
+}
+
+/** Le nid qui couvre ce point ({x,y,z}), ou null. */
+function nestAt(p) {
+  if (!p) return null;
+  loadNests();
+  return deathSpots.nestAt(p.x, p.y, p.z);
+}
+
+/** Où /home work mène vraiment : la dernière pose de ce process, sinon le mémo. */
+function workHomePos() {
+  if (bot._mcaWorkHome) return bot._mcaWorkHome;
+  try { return (loadBaseState() || {}).workDepth || null; } catch (e) { return null; }
+}
+
+/** Le chantier est dans un nid : il n'existe plus pour le planner. */
+function dropWorkInNest() {
+  const w = workHomePos();
+  if (!w || !nestAt(w)) return false;
+  const had = _workSet;
+  _workSet = false; _forgetDeepWork('nest');
+  if (had) emit({ type: 'work_abandoned_death_spot', why: 'nest', x: Math.round(w.x), y: Math.round(w.y), z: Math.round(w.z) });
+  return had;
+}
+
+/** Note un nid ici : why 'death' ou la fuite qui l'a fait quitter ; `mobs` = leurs noms (ou leur nombre). */
+function noteNest(p, why, mobs) {
+  if (!p) return;
+  loadNests();
+  let underground = p.y < 45;
+  try { underground = !!nightUndergroundNow(); } catch (e) { swallow('nest:under', e); }
+  const r = deathSpots.noteNest({ x: p.x, y: p.y, z: p.z, why, underground });
+  if (!r.ok) return;
+  if (r.fresh) emit({ type: 'nest_noted', why, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z), underground, mobs });
+  saveBaseState(Object.assign({}, loadBaseState() || {}, { nests: deathSpots.nests() }));
+  dropWorkInNest();
+  if (r.fresh && typeof _beatNow === 'function') _beatNow();   // les équipiers le savent tout de suite
+}
+
+/** Veto de homewarp pour `work` : 'set' = le poser ici, 'go' = y retourner. → le nid, ou null. */
+function workNest(op) {
+  const n = nestAt(op === 'set' ? bot.entity && bot.entity.position : workHomePos());
+  if (n && op === 'go' && !(Date.now() - (_nestEvAt.go || 0) < 30000)) {
+    _nestEvAt.go = Date.now();
+    emit({ type: 'home_refused_nest', x: Math.round(n.x), y: n.y, z: Math.round(n.z), why: n.why });
+  }
+  return n;
+}
+
+/** Les nids publiés par les équipiers (présence, 1/min). */
+function shareNests(mates) {
+  loadNests();
+  let fresh = 0;
+  for (const m of mates || []) {
+    if (!m || m.name === bot.username || !Array.isArray(m.nests)) continue;
+    const got = deathSpots.addNests(m.nests);
+    fresh += got.length;
+    if (got.length) emit({ type: 'nest_shared', from: m.name, n: got.length });
+  }
+  if (!fresh) return;
+  saveBaseState(Object.assign({}, loadBaseState() || {}, { nests: deathSpots.nests() }));
+  dropWorkInNest();
+}
+
+/** Descente libre : si l'escalier longerait un nid, il part d'un autre côté. → capOk pour ses virages. */
+async function turnFromNests(b, opts) {
+  loadNests();
+  const nests = deathSpots.nests().filter((n) => !n.surface);
+  const p = b && b.entity && b.entity.position;
+  if (!nests.length || !p || (opts && opts.aimed)) return null;
+  const toY = opts && Number.isFinite(opts.targetY) ? opts.targetY : -54;
+  const dir = stairHeading({ from: p, toY: Math.max(toY, p.y - ((opts && opts.maxDepth) || 200)), dir: cardinalFromYaw(b.entity.yaw || 0), nests });
+  if (dir) {
+    try { await b.look(caveIronPick.yawOf(dir), 0, true); } catch (e) { swallow('nest:look', e); }
+    emit({ type: 'descend_nest_turn', y: Math.round(p.y), to: toY, dx: dir.dx, dz: dir.dz, nests: nests.length });
+  }
+  return (q, d) => !stairInNests({ from: q, toY, dir: d, nests });
 }
 let _drySteerTries = 0;       // NO_GIVE : marches tentées vers la cellule 128 sèche (arrivée VÉRIFIÉE, ≤3 —
                               // vécu live NethBot2 : goto interrompu par un réflexe → « arrivé » à 180 blocs
@@ -6867,6 +6959,7 @@ async function _duskDeepStep(sig) {
   try { deaths = _recentDeathPositions(); } catch (e) { deaths = []; }
   let work = null;
   try { const st = loadBaseState() || {}; work = st.workDepth || null; } catch (e) { work = null; }
+  if (work && typeof nestAt === 'function' && nestAt(work)) work = null;   // un nid de monstres : l'escalier, ailleurs
   const night = _nightId();
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) { inWater = false; }
@@ -10277,7 +10370,7 @@ function markWorkBeforeTrip(why) {
 async function returnToWork(why) {
   if (!_workSet) return false;
   try {
-    homewarp.goWork(bot);
+    if (homewarp.goWork(bot) === false) return false;
     const r = await awaitWarp({ maxMs: 12000 });
     emit({ type: 'work_return', why, warped: !!(r && r.warped) });
     return !!(r && r.warped);
@@ -10471,11 +10564,13 @@ function ironCaveCtx(opts = {}) {
         const w = _caveWorld();
         const from = { x: p.x, y: p.y, z: p.z };   // COPIE : bot.entity.position est muté en place
         const maxY = typeof caveNightMaxY === 'function' ? caveNightMaxY(from.y) : null;
+        let inNest = 0;
+        const isNest = (c) => { const n = typeof nestAt === 'function' && nestAt(c); if (n) inNest++; return !!n; };
         const ranked = caveIronPick.rankIronCaves((w && Array.isArray(w.ores)) ? w.ores : [], from, {
           now,
           fails,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
-          confine: CONFINE || _confineDyn, maxY,
+          confine: CONFINE || _confineDyn, maxY, isNest,
           // Entrées de grotte notées par les cartographes (worlds.<w>.caves {x,y,z,at,flooded}) :
           // une grappe à > 24 blocs en vertical n'est visée que si une entrée ouverte mène à elle.
           caves: (w && Array.isArray(w.caves)) ? w.caves : [],
@@ -10486,8 +10581,9 @@ function ironCaveCtx(opts = {}) {
         const live = caveIronPick.pickLiveIronCave(_caveLiveIronScan(), from, {
           now, fails,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
-          confine: CONFINE || _confineDyn, maxY,
+          confine: CONFINE || _confineDyn, maxY, isNest,
         });
+        if (inNest && !(now - (_nestEvAt.cave || 0) < 60000)) { _nestEvAt.cave = now; emit({ type: 'cave_skipped_nest', n: inNest }); }
         cave = caveIronPick.chooseIronCave(pick.cave ? Object.assign({}, pick.cave, { src: 'map' }) : null, live);
         if (pick.tooFar && (now - _caveTooFarEmitAt >= 60000 || now < _caveTooFarEmitAt)) {
           _caveTooFarEmitAt = now;
@@ -10808,7 +10904,7 @@ async function _caveStairTo(t, tok) {
     const sub = { cut: false };
     const subTok = { get cancelled() { return !!(tok.cancelled || sub.cut); } };
     last = await withTimeout(descendDiagonal(bot, {
-      targetY: t.y - 1, maxDepth: Math.ceil(p.y - t.y) + 12, onSurvivalTick: descentSurvivalTick,
+      aimed: true, targetY: t.y - 1, maxDepth: Math.ceil(p.y - t.y) + 12, onSurvivalTick: descentSurvivalTick,
       stopWhen: () => teleported() || arrived(),
     }, subTok), 240000, () => { sub.cut = true; stop(); });
     for (const k of Object.keys((last && last.spent) || {})) spent[k] = (spent[k] || 0) + last.spent[k];
@@ -11802,8 +11898,9 @@ function noteDeathLoot(p) {
   try { underground = !!nightUndergroundNow(); } catch (e) { underground = p.y < 45; }
   const lava = !canBookmarkDeath({ feet: _blockNameAt(0, 0, 0), below: _blockNameAt(0, -1, 0) });
   const old = _agedDebt(loadDeathDebt());
+  const nest = typeof nestAt === 'function' && nestAt(p) ? true : undefined;   // déjà un nid avant cette mort
   const debt = deathLoot.mergeDebt(old, { x: p.x, y: p.y, z: p.z, at: Date.now(), exact: true,
-    value: deathLoot.lootValue(items), mobs, underground, lava, tries: 0 }, Date.now());
+    value: deathLoot.lootValue(items), mobs, underground, lava, tries: 0, nest }, Date.now());
   persistDeathDebt(debt);
   emit({ type: 'death_loot_dropped', x: Math.round(debt.x), y: Math.round(debt.y), z: Math.round(debt.z),
     value: debt.value, mobs: debt.mobs, tries: debt.tries, kept_older: debt === old });
@@ -11967,14 +12064,19 @@ async function recoverDeathLoot({ retry = false } = {}) {
     const got = Math.round((deathLoot.lootValue(_lootItemsNow()) - before) * 10) / 10;
     const left = end === 'moved' ? null : deathLoot.lootValue(_groundItems().filter((g) => Math.hypot(g.x - debt.x, g.y - debt.y, g.z - debt.z) <= deathLoot.SWEEP_RADIUS));
     const camp = end !== 'escape' && end !== 'moved' && got > 0 ? _mobsInSight(16) : [];
-    const leaving = deathLoot.leaveCamp(camp);
+    // Mort près de chez lui : /home safe le ramènerait dans le même nid.
+    const home = typeof _safeHomePos !== 'undefined' && _safeHomePos;
+    const homeHere = !!home && Math.hypot(home.x - debt.x, home.y - debt.y, home.z - debt.z) <= deathLoot.SAME_SPOT;
+    const why = end !== 'escape' && end !== 'moved' && got > 0 ? deathLoot.leaveAfterLoot({ camp, mobs: debt.mobs, nest: debt.nest }) : null;
+    const leaving = why === 'camp' || (!!why && !homeHere);
     if (end === 'escape') homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' });
     // Le travail reprend à la base, pas au milieu d'eux (attendu ICI : plus bas, le téléport serait déjà passé).
     if (leaving && homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' })) await awaitWarp({ maxMs: 6000 });
     try { await withTimeout(ensureArmor({ ironKeep: 0, equipOnly: true }), 5000, () => {}); } catch (e) { swallow('death_loot:equip', e); }
     const reason = end === 'escape' ? 'fled' : (end === 'moved' ? 'pulled_away' : got > 0 ? 'recovered' : 'nothing_found');
     const kept2 = close(reason, { got, left: left || 0, seen: end === 'done' || end === 'timeout' });
-    emit({ type: 'death_loot', phase: 'done', reason, value: plan.value, got, left, later: !!kept2, via: reach.via, tried: reach.tried, camp: leaving ? camp : undefined,
+    emit({ type: 'death_loot', phase: 'done', reason, value: plan.value, got, left, later: !!kept2, via: reach.via, tried: reach.tried, camp: why === 'camp' ? camp : undefined,
+      away: leaving ? why : undefined,
       hp: bot.health, worn: _wornArmor().size, took_ms: Date.now() - t0 });
     return { ok: end !== 'escape' && end !== 'moved' && got > 0, arrived: end !== 'moved', reason };
   } finally {
@@ -13534,7 +13636,7 @@ async function _recoverPickaxeInner() {
   if (p0) {
     // SANS-GIVE : /tp @s bloqué → retour au chantier par le signet joueur /home work.
     if (_tok && _tok.cancelled) return { ok: false, reason: 'cancelled' };   // vie finie : ce /home déplacerait la suivante
-    if (NO_GIVE) { homewarp.goHome(bot, HOME_WORK); emit({ type: 'work_return', x: p0.x, y: p0.y, z: p0.z }); }
+    if (NO_GIVE) { if (homewarp.goHome(bot, HOME_WORK)) emit({ type: 'work_return', x: p0.x, y: p0.y, z: p0.z }); }
     else { try { bot.chat('/tp @s ' + p0.x + ' ' + p0.y + ' ' + p0.z); } catch (e) {} }
     await sleep(3000);
   }
@@ -14764,7 +14866,8 @@ async function descendDiagonal(b, opts, token) {
       const y = b && b.entity && b.entity.position ? b.entity.position.y : 0;
       return { ok: false, reachedY: y, reason: 'near_base' };
     }
-    return await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, handBusy: typeof handBusy === 'function' ? handBusy : null }, opts), token);   // contourne l'eau et le vide (22/12)
+    const capOk = typeof turnFromNests === 'function' ? await turnFromNests(b, opts) : null;
+    return await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk }, opts), token);   // contourne l'eau et le vide (22/12)
   } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
 }
 
@@ -16014,7 +16117,8 @@ async function onSpawn() {
         try { _dia = buildCtxInv(bot).diamond || 0; } catch (e) { _dia = 0; }
         presence.beat(Math.round(pB.x), Math.round(pB.z), role,
           Object.assign({}, st || {}, { y: Math.round(pB.y), ironZone: _zoneIronMined, diamonds: _dia,
-            phaseLatched: _teamLatchActive() }));
+            phaseLatched: _teamLatchActive() }, deathSpots.nests().length ? { nests: deathSpots.nests() } : null));
+        shareNests(presence.list());
       } catch (e) { /* best-effort */ }
     };
     _beatNow = _beat;
@@ -16872,6 +16976,7 @@ async function onSpawn() {
             try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
             // Face à un tireur seul, le mur préalable (jusqu'à 6 s) coûte plus que le départ : /home tout de suite.
             safeWarpHome('safe', shooterOnly ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).catch(() => {});
+            if (s.nearbyHostiles >= NEST_MOBS) noteNest(bot.entity.position, 'imminent', s.nearbyHostiles);
             setTimeout(() => { _imminentBusy = false; }, 12000); // secure (≤6 s) + warmup (≤9 s), anti-spam
           } else if (verdict === 'escape_no_warp') {
             emit({ type: 'imminent_escape_no_warp', hp: s.health, inWater: s.inWater });
@@ -17440,7 +17545,12 @@ bot._mcaSafeVeto = (ctx) => !!safeHomeVeto(ctx);
 // ANTI-VIDE (22/10) : homewarp.bookmark refuse un home au-dessus du vide — on le DIT (jamais en silence).
 bot._mcaWarpHold = (n, o) => _deathDebtBusy && !(o && (o.ctx === 'death_loot' || o.ctx === 'imminent'));   // cf. recoverDeathLoot
 bot._mcaOnBookmarked = (i) => _onBookmarked(i);   // mémo deepWork (un /sethome work ailleurs remplace le chantier)
+bot._mcaWorkVeto = (op) => workNest(op);          // ni /sethome work ni /home work dans un nid de monstres
 bot._mcaOnBookmarkRefused = (i) => { try {
+  if (i.nest) {
+    if (i.at - (_nestEvAt.set || 0) >= 30000) { _nestEvAt.set = i.at; emit({ type: 'sethome_refused_nest', name: i.name, x: i.x, y: i.y, z: i.z }); }
+    return;
+  }
   if (i.wet) {   // le watchdog réessaie chaque seconde : 1 trace / 30 s / nom
     if (i.at - (_wetRefusalEvAt[i.name] || 0) >= 30000) { _wetRefusalEvAt[i.name] = i.at; emit({ type: 'sethome_refused_wet', name: i.name, reason: i.reason, x: i.x, y: i.y, z: i.z }); }
     return;
@@ -17740,6 +17850,8 @@ bot.on('death', () => {
       emit({ type: 'death_spot_banned', x: ds.x, z: ds.z });
       abandonWorkIfDeathSpot(ds.x, ds.z);
     }
+    // Une seule mort suffit à faire un nid (après le butin : lui juge le lieu tel qu'il était AVANT).
+    if (typeof noteNest === 'function') { try { noteNest(p, 'death'); } catch (e) { swallow('nest:death', e); } }
   }
   // HISTORIQUE DE MORTS PERSISTÉ (live 19/10, MapBot1 : « 4 morts de plus » à CHAQUE génération de
   // process, parce que le death_loop relançait un process à mémoire vide). Relu si ce n'est pas déjà
@@ -19364,6 +19476,7 @@ function crowdTick(now) {
   _crowd = { target, t0: now, legAt: now, legs: 1, known: new Set(foes.map((f) => f.id)), mark: self, markAt: now };
   emit({ type: 'crowd_retreat', phase: 'start', to: target.kind, n: plan.n, worst_hit: plan.worstHit, hp: Math.round(bot.health * 10) / 10,
     mobs: foes.map((f) => f.name) });
+  if (typeof noteNest === 'function' && plan.n >= NEST_MOBS) noteNest(self, 'crowd', foes.map((f) => f.name));
 }
 
 /** Tick du duel (100 ms). */
