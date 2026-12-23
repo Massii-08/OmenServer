@@ -10,6 +10,7 @@ const { pillarUp } = require('./pillarUp');
 const { POSABLE } = require('../dirt');
 const { bestToolFor, toolCategoryFor } = require('../tools');
 const { boundedDig, boundedEquip, bounded, DIG_STEP_TIMEOUT_MS } = require('../digBound');
+const { isWet, findDrySpot } = require('../dryGround');
 const { stairStep, defaultStepUp, DIRS: STAIR_DIRS } = require('./digOut');
 
 // ─── CHAQUE ÉTAPE EST BORNÉE (live 21/10, NethBot3 session 48) ─────────────────────────────────────
@@ -294,6 +295,8 @@ const CHUNK_WAIT_MS = 2500;       // respawn : les chunks arrivent en ~1 s — s
 const PICKUP_WAIT_MS = 1500;      // 10 ticks de délai de ramassage + chute de l'item au fond du puits
 const STEP_MAX = 3;               // sol non plein sous les pieds → UN pas vers un voisin au sol plein, ≤ 3 blocs
 const STEP_TIMEOUT_MS = 4000;
+const DRY_WALK_BLOCKS = 10;         // eau sous les pieds : marcher jusque-là pour creuser au sec
+const DRY_WALK_MS = 10000;
 const SPOT_RADIUS = 2;            // « au même endroit »
 const SPOT_TTL_MS = 10 * 60 * 1000;
 const SPOT_MAX_FAILS = 2;         // 2 échecs au même endroit → plan B « mur sur place », sans re-creuser
@@ -381,11 +384,24 @@ async function _waitWorld(bot, sleep) {
   return false;
 }
 
+/** Un puits creusé depuis les pieds `f` toucherait-il de l'eau ou de la lave ? Colonne, blocs voisins, et le bord du
+ *  trou (l'eau de surface y coulerait). Bloc illisible → ne condamne pas. (aube1/NethBot3, 23/12 : 3,5 PV, `safe`
+ *  au-dessus de l'eau, puits colmaté, bot dans l'eau 3 s plus tard.) */
+function _wetPit(bot, f) {
+  const wet = (x, y, z) => { const b = bot.blockAt(f.offset(x, y, z)); return isWet(b) || /lava$/.test((b && b.name) || ''); };
+  for (let y = 1; y >= -(SHELTER_PIT_DEPTH + 1); y--) {
+    if (wet(0, y, 0)) return true;
+    if (y >= -SHELTER_PIT_DEPTH && _CARD.some(([dx, dz]) => wet(dx, y, dz))) return true;
+  }
+  return false;
+}
+
 /** Peut-on se tenir en `f` (pieds) et y creuser ? `deep` = colonne pleine jusqu'au fond du puits ;
  *  `open` = côtés de la FUTURE cellule (au fond du puits) qui ne sont pas pleins — chacun coûtera un bloc. */
 function _footingAt(bot, f, pick) {
   if (!_clear(bot.blockAt(f)) || !_clear(bot.blockAt(f.offset(0, 1, 0)))) return null;
   if (!_diggable(bot.blockAt(f.offset(0, -1, 0)), pick)) return null;
+  if (_wetPit(bot, f)) return null;
   let deep = true;
   for (let d = 2; d <= SHELTER_PIT_DEPTH + 1 && deep; d++) deep = _solid(bot.blockAt(f.offset(0, -d, 0)));
   return { pos: f, deep, open: _openSides(bot, f.offset(0, -SHELTER_PIT_DEPTH, 0)) };
@@ -415,7 +431,7 @@ function _pickFooting(bot, feet, pick, avoid, radius = STEP_MAX) {
 }
 
 /** UN pas vers `f` (injectable deps.stepTo ; sinon le pathfinder, borné). → true si arrivé sur la case. */
-async function _stepTo(bot, f, deps) {
+async function _stepTo(bot, f, deps, maxMs = STEP_TIMEOUT_MS) {
   try {
     if (typeof deps.stepTo === 'function') await deps.stepTo(f);
     else if (bot.pathfinder && typeof bot.pathfinder.goto === 'function') {
@@ -424,7 +440,7 @@ async function _stepTo(bot, f, deps) {
       try {
         await Promise.race([
           bot.pathfinder.goto(new goals.GoalBlock(f.x, f.y, f.z)),
-          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('step_timeout')), STEP_TIMEOUT_MS); }),
+          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('step_timeout')), maxMs); }),
         ]);
       } finally { if (timer) clearTimeout(timer); }
     } else return false;
@@ -580,6 +596,7 @@ async function _buildCell(bot, token, deps, sleep, emit) {
       return new Vec3(fx, y, fz);
     };
     const attempt = async () => {
+      if (_wetPit(bot, here())) return { r: { ok: false, reason: 'wet_ground' }, depth: 0 };   // → plan B, en surface
       _centerInBlock(bot);
       const p0 = bot.entity.position;
       const x0 = p0.x; const y0 = p0.y; const z0 = p0.z;   // COPIES : la position est mutée en place (#73d)
@@ -618,7 +635,8 @@ async function _buildCell(bot, token, deps, sleep, emit) {
       down = { ok: false, reason: 'spot_failed' };
     } else {
       const below0 = bot.blockAt(f0.offset(0, -1, 0));
-      const here0 = _diggable(below0, pick);
+      const wet0 = _wetPit(bot, f0);
+      const here0 = _diggable(below0, pick) && !wet0;
       // Sans pioche, un sol qui n'est pas de la terre vaut un pas (≤ 6) vers de la terre : elle seule rend
       // de quoi poser le toit. Avec pioche : comportement d'origine (on ne bouge que si ici est impossible).
       const rank0 = (!pick && here0) ? soilRank(below0.name) : 0;
@@ -626,6 +644,12 @@ async function _buildCell(bot, token, deps, sleep, emit) {
         const to = _pickFooting(bot, f0, pick, null, pick ? STEP_MAX : NOPICK_STEP_MAX);
         const better = to && (!here0 || soilRank((bot.blockAt(to.offset(0, -1, 0)) || {}).name) < rank0);
         if (better && await _stepTo(bot, to, deps)) moved = true;
+        else if (wet0) {
+          const far = findDrySpot((q) => bot.blockAt(new Vec3(q.x, q.y, q.z)), f0,
+            { radius: DRY_WALK_BLOCKS, accept: (q) => !!_footingAt(bot, new Vec3(q.x, q.y, q.z), pick) });
+          emit({ type: 'shelter', action: 'wet_ground', to: far });
+          if (far && await _stepTo(bot, new Vec3(far.x, far.y, far.z), deps, DRY_WALK_MS)) moved = true;
+        }
       }
       let a = await attempt();
       if (a.depth < SHELTER_MIN_DEPTH && !(token && token.cancelled)) {
@@ -722,6 +746,7 @@ async function _buildCell(bot, token, deps, sleep, emit) {
  * deps.dawnWaitMaxMs / deps.dawnCheckMs : borne (déf 120 s) et pas (déf 3 s) de cette attente.
  * deps.whileSealed (async ({mode, depth, anchor}) => null | 'leave_down') : travail DANS le trou pendant
  * l'attente de nuit (crafts) ; 'leave_down' → {ok:true, reason:'night_work', handoff:'night_work'} SANS sortie.
+ * 'leave_open' (inondé, ou délogé) → ressort s'il est encore dedans, {handoff:'reshelter'} : se ré-abriter ailleurs.
  * 'leave_armed' → sortie normale sans attendre l'aube (event `armed`).
  * deps.endWhenDisplaced (booléen ou () => booléen, relu au délogement) : un bot DÉLOGÉ de son trou (cf.
  * shelterDisplaced) termine l'abri → {ok:false, reason:'displaced'} (sans lui : comportement d'origine).
@@ -799,6 +824,12 @@ async function _shelterUntilDawn(bot, token, deps) {
         emit({ type: 'shelter', action: 'handoff', to: 'food_call', mode: cellRes.mode, depth: cellRes.depth || 0 });
         _clearShelterPending(bot);
         return { ok: true, reason: 'food_call', handoff: 'food_call', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
+      }
+      if (act === 'leave_open') {
+        emit({ type: 'shelter', action: 'handoff', to: 'reshelter', mode: cellRes.mode, depth: cellRes.depth || 0 });
+        if (!shelterDisplaced(anchor, bot.entity && bot.entity.position)) await _exitCell(bot, token, deps, cellRes, dugIn);
+        _clearShelterPending(bot);
+        return { ok: false, reason: 'cell_lost', handoff: 'reshelter', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
       }
       if (act === 'leave_armed') { armed = true; break; }   // armure finie dans le trou (23/12) : il n'a plus à se cacher
       if (act === 'leave_down') {

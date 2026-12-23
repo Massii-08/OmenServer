@@ -65,7 +65,7 @@ function findDrySpot(blockAt, pos, opts = {}) {
     const p = { x: c.x + dx, y: c.y + dy, z: c.z + dz };
     if (!isFull(at(p.x, p.y - 1, p.z)) || isCanopy(at(p.x, p.y - 1, p.z))) continue;
     if (!isOpen(at(p.x, p.y, p.z)) || !isOpen(at(p.x, p.y + 1, p.z))) continue;
-    if (drySpot(blockAt, p, { radius: SAFE_RADIUS, pit: true, floor: true }).ok === true) return p;
+    if (drySpot(blockAt, p, { radius: SAFE_RADIUS, pit: true, floor: true }).ok === true && (!opts.accept || opts.accept(p))) return p;
   }
   return null;
 }

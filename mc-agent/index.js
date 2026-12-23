@@ -6992,6 +6992,10 @@ async function maybeNightShelter(proactive = false, opts = {}) {
           try { down = await tryNightWork({ fromShelter: ho }); } catch (e) { swallow('night:from_shelter', e); }
           if (!down) lastShelterT = 0;                                   // raté : se terrer aussitôt, pas dans dix minutes
         }
+        if (sres && sres.handoff === 'reshelter' && !shTok.cancelled && !taskToken.cancelled) {
+          try { if (isInWater(bot)) await reachDryLand('shelter'); } catch (e) { swallow('shelter:wet', e); }
+          lastShelterT = 0;                                              // plus d'abri : s'en refaire un tout de suite, au sec
+        }
         if (sres && sres.handoff === 'food_call' && !shTok.cancelled && !taskToken.cancelled) {
           const pick = foodCallPick();
           try { if (pick) await foodGiftOnFoot(pick, _lifeGen, true); } catch (e) { swallow('food_gift:call', e); }
@@ -8547,9 +8551,11 @@ async function _shelterReseal(info) {
   if (!p) return;
   const solid = (c) => { const b = bot.blockAt(vec3Lib(c.x, c.y, c.z)); return !b || b.boundingBox === 'block'; };
   const leaks = shelterLeaks(nightSealOpen(), { x: p.x, y: p.y, z: p.z }, solid);
+  if (_shelterCraft) _shelterCraft.leak = 0;
   if (!leaks.length) return;
   let filled = 0;
   for (const c of leaks) if (await _nightFill(c)) filled++;
+  if (_shelterCraft) _shelterCraft.leak = leaks.length - filled;   // resté ouvert : repris au pas suivant
   emit({ type: 'shelter_reseal', open: leaks.length, filled, mode: info.mode });
 }
 
@@ -8604,19 +8610,25 @@ async function _shelterForge(info, st, canOpen) {
 
 /**
  * Hook `whileSealed` de l'abri : → null (rester) | 'leave_down' (plus rien à faire ici, descendre travailler) |
- * 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici).
+ * 'leave_open' (inondé ou délogé) | 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici).
  */
 async function shelterWhileSealed(info) {
   if (IS_MAPPER || !info) return null;
   if (taskToken.cancelled || migrationOwnsBot()) return null;
   let wet = false;
   try { wet = isInWater(bot); } catch (e) { wet = false; }
-  if (wet) return null;
   const night = _nightId();
   if (!_shelterCraft || _shelterCraft.night !== night) _shelterCraft = { night, failed: new Set(), handoff: null, lowHpSkipAt: 0 };
   const st = _shelterCraft;
   const worn = _wornArmor().size;
-  if (st.anchor !== info.anchor) { st.anchor = info.anchor; st.worn0 = worn; }   // nouvel abri
+  if (st.anchor !== info.anchor) { st.anchor = info.anchor; st.worn0 = worn; st.wet = 0; st.leak = 0; st.leakTries = 0; }   // nouvel abri
+  // PLUS DANS SON TROU (aube1/NethBot3, 23/12) : l'eau y entre, ou un /home l'a reposé 3 blocs plus haut, sur le toit.
+  // Il y « attendait l'aube » dehors, à 3,5 PV. Un pas mouillé = une flaque qui s'écoule ; deux = inondé.
+  st.wet = wet ? (st.wet || 0) + 1 : 0;
+  const p0 = bot.entity && bot.entity.position;
+  const lifted = !!(p0 && info.anchor && p0.y - info.anchor.y >= 1.5);
+  if ((st.wet >= 2 || lifted) && (st.lost || 0) < 3) { st.lost = (st.lost || 0) + 1; return 'leave_open'; }
+  if (wet) return null;
   if (worn >= 4 && st.worn0 >= 4) return null;                // déjà complet : terré pour ses PV ou après une mort
   const lockdown = nightLockdownNow();
   // MANGER AVANT TOUT (22/10, NethBot3 : PV bas dans son abri, faim < 18, de quoi manger, et 56
@@ -8638,6 +8650,7 @@ async function shelterWhileSealed(info) {
   }
   // Un puits s'agrandit sans s'ouvrir ; un mur posé au sol, seulement si personne n'est là et qu'on peut le refaire.
   const canOpen = info.mode === 'pit' || (alone && !!_nightCellItem(bot));
+  if (st.leak > 0 && (st.leakTries || 0) < 3) { st.leakTries = (st.leakTries || 0) + 1; await _shelterReseal(info); }
   const forge = await _shelterForge(info, st, canOpen);
   if (forge === 'acted' || taskToken.cancelled) return null;
   const items = (bot.inventory && bot.inventory.items()) || [];
