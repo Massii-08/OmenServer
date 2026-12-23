@@ -8732,6 +8732,12 @@ async function holdForNight(g) {
   return { held, cancelled: false };
 }
 
+/** Bûches en poche. */
+function woodHeld() {
+  try { return ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i && /_log$/.test(i.name) ? i.count : 0), 0); }
+  catch (e) { swallow('wood_held', e); return 0; }
+}
+
 async function runSkillWithTelemetry(g) {
   // Vie du lancement (cf. _lifeGen) : les « taskToken.cancelled » ci-dessous lisent le GLOBAL, qui après un
   // respawn porte le jeton vivant du runner suivant — la génération, elle, ne ment pas.
@@ -8803,6 +8809,7 @@ async function runSkillWithTelemetry(g) {
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // celle que la forge vient de poser
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _t0 = Date.now();
+  const _wood0 = g.skill === 'gatherLog' && typeof woodHeld === 'function' ? woodHeld() : 0;
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
   // attend sa sortie, mais de façon bornée. Passé ce délai il ne compte plus (23/12 : une tâche jamais finie bloquait
   // la descente de nuit, `busy` pendant 8 min) ; `land` ne décompte qu'une fois, même s'il finit par sortir.
@@ -8843,6 +8850,11 @@ async function runSkillWithTelemetry(g) {
     const rec = await recoverLowHp(g.name, { targetHp: lowHpTargetFor(r.reason) || undefined });
     if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     return { ok: false, reason: 'recovering', wait: true, outcome: rec.outcome };
+  }
+  // Bois coupé par le temps mais du bois en plus (23/12) : un progrès, pas un échec — le planner relit la poche.
+  if (g.skill === 'gatherLog' && r && r.reason === 'timeout' && typeof woodHeld === 'function') {
+    const got = woodHeld() - _wood0;
+    if (got > 0) { emit({ type: 'goal_partial', name: g.name, got }); return { ok: true, partial: true, got }; }
   }
   if (!r || (r.ok === false && !r.wait)) {
     emit(Object.assign({ type: 'goal_failed', name: g.name, reason: (r && r.reason) || 'unknown' }, (r && r.err) ? { err: String(r.err).slice(0, 80) } : {}));
