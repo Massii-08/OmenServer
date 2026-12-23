@@ -1,0 +1,242 @@
+'use strict';
+// UN TRAJET VERS LE FER VA AU BOUT, OU S'ARRÊTE VITE (23/12). Le vrai texte de index.js (approche, jambes, runCaveIron) et le
+// vrai skill tournent en temps SIMULÉ contre un pathfinder jouet qui a les travers du vrai : un seul but, un goto rejeté en
+// « The goal was changed » par TOUT changement de but — le nôtre compris — un tour plus tard, et le verrou de goalHold.js.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const goalHoldLib = require('./goalHold');
+const caveIronPick = require('./caveIron');
+const { caveIron } = require('./skills/caveIron');
+const { legWaypoint, approachBudgetMs } = require('./skills/caveHunt');
+const caveTravel = require('./skills/caveTravel');
+
+const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+const grab = (re, l) => { const m = SRC.match(re); assert.ok(m, l + ' introuvable dans index.js'); return m[0]; };
+const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), n);
+const line = (n) => grab(new RegExp(`^(?:const|let) ${n} = [^;]+;`, 'm'), n);
+
+/** Horloge simulée : les minuteries tirent dans l'ordre, les promesses avancent entre deux. */
+function fakeClock() {
+  const c = { t: 1_800_000_000_000, q: new Map(), id: 0 };
+  c.set = (f, ms, every) => { c.q.set(++c.id, { f, at: c.t + (ms || 0), every }); return c.id; };
+  c.run = async (p) => {
+    let end = null;
+    p.then((v) => { end = { v }; }, (e) => { end = { e }; });
+    for (;;) {
+      await new Promise(setImmediate);
+      if (end) { if (end.e) throw end.e; return end.v; }
+      let k = null;
+      for (const [i, e] of c.q) if (k === null || e.at < c.q.get(k).at) k = i;
+      assert.ok(k !== null, 'plus aucune minuterie : le bot attend pour toujours');
+      const e = c.q.get(k);
+      c.t = Math.max(c.t, e.at);
+      if (e.every) e.at = c.t + e.every; else c.q.delete(k);
+      e.f();
+    }
+  };
+  return c;
+}
+
+const err = (name, message) => Object.assign(new Error(message), { name });
+const V = (x, y, z) => ({ x, y, z, distanceTo(o) { return Math.hypot(x - o.x, y - o.y, z - o.z); } });
+
+/**
+ * way(goal, canDig, sb) → vitesse en blocs/s, 0 = aucun mouvement ni erreur, ou un nom d'erreur ('NoPath' après 1 s, 'Timeout' après 5 s).
+ */
+function world(o = {}) {
+  const ck = fakeClock();
+  const T0 = ck.t;
+  const pos = Object.assign(V(0, 40, 0), o.from || {});
+  const ores = o.ores || [{ material: 'iron_ore', x: 30, y: 40, z: 0 }];
+  const left = new Set(ores.map((q) => [q.x, q.y, q.z].join(',')));
+  const items = [{ name: 'stone_pickaxe', count: 1 }];
+  const waiting = new Set();                                   // goto en attente
+  const pf = {
+    goal: null, since: 0, canDig: true,
+    setGoal(g) { pf.goal = g; pf.since = ck.t; for (const w of [...waiting]) if (w.g !== g) w.end(err('GoalChanged', 'The goal was changed before it could be completed!')); },
+    isMoving: () => !!pf.goal && Number(o.way ? o.way(pf.goal, pf.canDig, sb) : 1) > 0,
+    goto: (g) => new Promise((res, rej) => {
+      const w = { g, end(e) { waiting.delete(w); ck.set(() => (e ? rej(e) : res()), 0); } };
+      waiting.add(w);
+      pf.setGoal(g);
+    }),
+  };
+  const sb = {
+    ck, pos, events: [], items, noted: [], budget: [], foreign: 0, alert: null, busy: null, tunnels: 0, rebuilt: [], digs: [],
+    at: () => Math.round((ck.t - T0) / 1000),
+    emit(e) { sb.events.push(Object.assign({ s: sb.at() }, e)); },
+    Math, Number, Object, Array, Set, Map, String, Promise, Error, JSON, RegExp, Infinity,
+    Date: { now: () => ck.t }, setTimeout: (f, ms) => ck.set(f, ms), clearTimeout: (i) => ck.q.delete(i),
+    setInterval: (f, ms) => ck.set(f, ms, ms), clearInterval: (i) => ck.q.delete(i), sleep: (ms) => new Promise((r) => ck.set(r, ms)),
+    swallow() {}, vec3Lib: V, caveIronPick, caveIronSkill: (d, tok) => caveIron(Object.assign({ now: () => ck.t }, d), tok),
+    caveLegWaypoint: legWaypoint, caveApproachBudgetMs: approachBudgetMs,
+    progressClock: (d) => caveTravel.progressClock(d, () => ck.t), resumeTrip: caveTravel.resumeTrip, tripCut: caveTravel.tripCut,
+    goalHeld: goalHoldLib.isHeld, _creeperHold: goalHoldLib.createHoldState(), _goalTrace: { lastInterrupter: () => 'fuite@test' },
+    escapeMaster: () => sb.alert, handBusy: () => sb.alert || sb.busy, _waterLock: { holder: () => null },
+    _skelRushBusy: false, _imminentBusy: false, _escaping: false, panicInFlight: false, _ironCaveCache: null,
+    stopMotion() { pf.setGoal(null); },
+    Movements: function () {}, withTempMovements: async (b, M, t, fn) => { const c = pf.canDig; pf.canDig = t.canDig; try { return await fn(); } finally { pf.canDig = c; } },
+    pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); }, GoalNearXZ: function (x, z, r) { Object.assign(this, { x, z, r }); } },
+    openNeighborOf: () => null, boundedTask: async (start, ms, q) => start(q.parent),
+    tunnelTo: async (b, t, q) => { sb.tunnels++; sb.tunnelAt = sb.at(); sb.tunnelOpts = q; if (t.y - pos.y > 2) return { ok: false, reason: 'target_above' }; await sb.sleep(6000); if (o.tunnel === false) return { ok: false, reason: 'lava_ahead' }; Object.assign(pos, { x: t.x - 2, y: t.y, z: t.z }); return { ok: true }; },
+    rebuildPickHere: async (w) => {
+      if (items.some((i) => /_pickaxe$/.test(i.name))) return true;
+      if (o.noMatter) return false;
+      await sb.sleep(2000); sb.rebuilt.push(w); items.push({ name: 'stone_pickaxe', count: 1 });
+      return true;
+    },
+    ...(o.stair ? { descendDiagonal: o.stair, descentSurvivalTick: async () => {} } : { _caveStairTo: async () => ({ tried: false }) }), ironCaveCtx: () => ({ key: 'cave:1', x: ores[0].x, y: ores[0].y, z: ores[0].z, count: ores.length, dist: 30, ores }),
+    _teamClaims: { tryClaim: () => true, refresh: () => { sb.refreshed = (sb.refreshed || 0) + 1; }, release() {} }, taskToken: { cancelled: false },
+    isInWater: () => false, escapeWater: async () => {}, _diamondFaceVisible: () => true, isLumberjackObjective: () => true,
+    floodFillVein: async (b, q) => { sb.digs.push(sb.at()); left.delete([q.x, q.y, q.z].join(',')); items.push({ name: 'raw_iron', count: 1 }); }, branchSurvivalTick: async () => {}, _caveTorch: async () => {},
+    _caveBudgetRecord: (r) => { sb.book = caveIronPick.caveBudgetRecord(sb.book, { why: r.reason || 'done', iron: r.iron_got, took_s: r.took_s }, ck.t); sb.budget = sb.book.attempts.map((a) => a.why); }, noteCaveTried: (c, why) => sb.noted.push(why),
+    bot: {
+      health: 20, _worldKey: 'overworld', look: async () => {}, entity: { position: pos }, inventory: { items: () => items }, canSeeBlock: () => true,
+      blockAt: (q) => ({ name: left.has([q.x, q.y, q.z].join(',')) ? 'iron_ore' : 'stone' }), pathfinder: pf,
+    },
+  };
+  goalHoldLib.installGoalHold(pf, sb._creeperHold, () => ck.t);
+  ck.set(() => {                                                // le corps du bot : 100 ms par pas
+    const g = pf.goal;
+    if (!g) return;
+    const w = g.flee ? 5 : (o.way ? o.way(g, pf.canDig, sb) : 1);
+    if (typeof w === 'string') {
+      if (ck.t - pf.since < (w === 'Timeout' ? 5000 : 1000)) return;
+      for (const q of [...waiting]) if (q.g === g) q.end(err(w, w === 'Timeout' ? 'Took to long to decide path to goal!' : 'No path to the goal!'));
+      return;
+    }
+    const d = Math.hypot(g.x + 0.5 - pos.x, (g.y == null ? 0 : g.y - pos.y), g.z + 0.5 - pos.z);
+    const step = Math.min(w / 10, d);
+    if (d > 0) { pos.x += (g.x + 0.5 - pos.x) / d * step; pos.z += (g.z + 0.5 - pos.z) / d * step; if (g.y != null) pos.y += (g.y - pos.y) / d * step; }
+    if (d - step <= g.r + 0.5) { pf.goal = null; for (const q of [...waiting]) q.end(); }
+  }, 100, 100);
+  /** Une fuite de creeper à `s` secondes, `ms` de long : verrou, but de fuite, puis verrou rendu sans reposer le but du trajet. */
+  sb.flee = (s, ms = 3000, away = 6) => ck.set(() => {
+    sb.alert = 'creeper';
+    goalHoldLib.hold(sb._creeperHold, ck.t + ms, 'creeper');
+    goalHoldLib.holdSetGoal(pf, sb._creeperHold, { flee: true, x: pos.x - away, z: pos.z, r: 0 });
+    ck.set(() => { goalHoldLib.holdSetGoal(pf, sb._creeperHold, null); sb.foreign += goalHoldLib.release(sb._creeperHold); sb.alert = null; }, ms);
+  }, s * 1000);
+  vm.createContext(sb);
+  const opt = (re) => (SRC.match(re) || []).slice(0);           // absents de l'ancien code : le test montre alors SON comportement
+  vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
+    ...opt(/^const CAVE_(?:WALK_IDLE|DIG_IDLE|LEG_IDLE|CALM|SAME_ALERT)_MS = .+$/mg), ...opt(/^let _caveCutAt = .+$/m),
+    ...['withTimeout', 'caveTravelVerdict', 'caveInterruptCause', '_caveLegsTo', '_caveSettle', '_caveGotoOre', 'runCaveIron',
+      'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : [])].map(fnSrc),
+    ...['_caveAlert', '_caveGo', '_caveResumable'].filter((n) => new RegExp(`^(?:async )?function ${n}\\(`, 'm').test(SRC)).map(fnSrc),
+    'this.go = runCaveIron; this.gotoOre = _caveGotoOre; this.diamond = diamondCaveGoto; this.mountain = _mountainGoto; this.tp = () => { _tpCount++; };',
+    'if (typeof _caveGo === "function") this.caveGo = _caveGo;'].join('\n'), sb);
+  return sb;
+}
+const of = (sb, t) => sb.events.filter((e) => e.type === t);
+
+// ═════════════════════ 2. notre échéance n'est pas un vol ══════════════════════════════════════════
+test('le vrai goto de mineflayer-pathfinder : notre propre arrêt le rejette comme un vol, le même but reposé non', async () => {
+  const goto = require('mineflayer-pathfinder/lib/goto');
+  const bot = new (require('node:events'))();
+  bot.pathfinder = { setGoal: (g) => bot.emit('goal_updated', g, false) };
+  const goal = {};
+  const end = goto(bot, goal).then(() => 'arrivé', (e) => e.name);
+  const soon = () => Promise.race([end, new Promise((r) => setTimeout(r, 20, 'en route'))]);
+  bot.pathfinder.setGoal(goal);
+  assert.strictEqual(await soon(), 'en route');
+  bot.pathfinder.setGoal(null);
+  assert.strictEqual(await soon(), 'GoalChanged');
+});
+
+// carteB9/NethBot3 15.9 (137 s) et carteC3/NethBot3 60.0 (85 s) : aucun réflexe, `interrupted`, jamais de galerie.
+test('trajet calé à 10 blocs, personne d\'autre : percé à la main en moins de 30 s, avant les jambes, pas « interrompu »', async () => {
+  const sb = world({ from: { x: 20 }, way: () => 0 });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(sb.tunnels, 1, JSON.stringify(sb.events));
+  assert.ok(sb.tunnelAt < 30, `galerie à ${sb.tunnelAt} s`);
+  assert.strictEqual(of(sb, 'cave_legs').length, 0);
+  assert.strictEqual(typeof sb.tunnelOpts.handBusy, 'function', 'une bouchée ne casse pas la galerie');
+  assert.strictEqual(r.ok, true);
+});
+
+// carteC7/NethBot1 7.0 et 9.8 : la galerie ne sait pas monter (`target_above`), et rien d'autre n'était tenté.
+test('minerai 6 blocs au-dessus : les jambes d\'abord, elles montent', async () => {
+  const sb = world({ from: { x: 23 }, ores: [{ material: 'iron_ore', x: 30, y: 46, z: 0 }], way: (g, dig, s) => (dig && of(s, 'cave_legs').length ? 1 : 'Timeout') });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.strictEqual(sb.tunnels, 0);
+  assert.ok(sb.digs[0] < 30, `miné à ${sb.digs[0]} s`);
+});
+
+test('galerie arrêtée par la lave à 10 blocs : les jambes ont leur chance', async () => {
+  const sb = world({ from: { x: 20 }, way: () => 'NoPath', tunnel: false });
+  assert.strictEqual((await sb.ck.run(sb.go())).reason, 'unreachable');
+  assert.strictEqual(of(sb, 'cave_reach')[0].steps, 'walk>dig>tunnel>legs');
+  assert.ok(sb.at() < 30, `${sb.at()} s`);
+});
+
+test('calé loin de tout : « inatteignable » en moins de 60 s, jamais « interrompu », et l\'événement dit ce qui a été tenté', async () => {
+  const sb = world({ way: () => 0 });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.reason, 'unreachable');
+  assert.ok(sb.at() < 60, `${sb.at()} s`);
+  const e = of(sb, 'cave_reach');
+  assert.strictEqual(e.length, 1);
+  assert.deepStrictEqual([e[0].ok, e[0].steps], [false, 'walk>dig>legs']);
+});
+
+test('même défaut vers un diamant et vers le fer de montagne : notre échéance laisse leur chance aux jambes de 8 blocs', async () => {
+  for (const go of ['diamond', 'mountain']) {
+    const sb = world({ way: () => 0 });
+    const r = await sb.ck.run(sb[go]({ x: 30, y: 40, z: 0 }, { cancelled: false }, 240000));
+    assert.deepStrictEqual([r.reached, r.interrupted], [false, false], go);
+    assert.strictEqual(of(sb, 'cave_legs').length, 1, go);
+  }
+});
+
+test('but refusé par un verrou : reposé dès qu\'il est rendu, le bot ne reste pas planté jusqu\'à notre échéance', async () => {
+  const sb = world();
+  const errs = [];
+  goalHoldLib.hold(sb._creeperHold, sb.ck.t + 4000, 'melee_pillar');   // rendu sans reposer le dernier but refusé
+  await sb.ck.run(sb.caveGo({ x: 12, y: 40, z: 0, r: 1 }, 60000, errs, { x: 12, y: 40, z: 0 }, 15000));
+  assert.ok(sb.pos.x > 9 && sb.at() < 25, `x ${sb.pos.x} à ${sb.at()} s`);
+  assert.deepStrictEqual(errs, []);
+});
+
+test('un but refusé par l\'A* ne reste pas posé : il poussait le bot pendant la galerie à la main', async () => {
+  const sb = world({ from: { x: 21.5 }, way: () => 'NoPath' });
+  const tunnel = sb.tunnelTo;
+  sb.tunnelTo = async (...a) => { sb.goalInTunnel = sb.bot.pathfinder.goal; return tunnel(...a); };
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true);
+  assert.strictEqual(sb.goalInTunnel, null);
+  assert.ok(sb.tunnelAt < 10, 'trois refus en une seconde chacun : la galerie part aussitôt');
+});
+
+// ═════════════════════ 3. tant que ça avance, on continue ══════════════════════════════════════════
+test('trajet lent (0,5 bloc/s, 95 blocs) : pas coupé à 60 s, arrivé', async () => {
+  const sb = world({ ores: [{ material: 'iron_ore', x: 95, y: 40, z: 0 }], way: (g, dig) => (g.z === undefined || dig ? 0.5 : 'NoPath') });
+  sb.pos.y = 39;
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+});
+
+test('« Took to long to decide path » vers un but lointain → jambes de 8 blocs, sans attendre', async () => {
+  const sb = world({ way: (g, dig, s) => (Math.abs(g.x - s.pos.x) > 12 ? 'Timeout' : dig ? 1 : 'NoPath') });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.strictEqual(of(sb, 'cave_legs').length, 1);
+});
+
+test('pioche cassée en route : refaite sur place et le trajet finit ; sans matière, coupé et non « inatteignable »', async () => {
+  const breaks = (g, dig, s) => {
+    if (!s.items.some((i) => /_pickaxe$/.test(i.name))) return 'Timeout';           // à mains nues, l'A* cherche sans fin
+    if (s.pos.x > 14 && !s.broke) { s.broke = true; s.items.splice(s.items.findIndex((i) => /_pickaxe$/.test(i.name)), 1); }
+    return dig ? 1 : 'NoPath';
+  };
+  const sb = world({ way: breaks });
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+  assert.strictEqual(sb.rebuilt.length, 1);
+  const no = world({ way: breaks, noMatter: true });
+  assert.strictEqual((await no.ck.run(no.go())).reason, 'interrupted');
+  assert.deepStrictEqual(no.noted, []);
+  assert.ok(no.at() < 45, `${no.at()} s`);
+});

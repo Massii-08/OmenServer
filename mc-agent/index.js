@@ -125,6 +125,7 @@ const loopGuard = require('./loopGuard');   // sync_loop_capped + loop_lag (gels
 const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStrikes, nearSkipped: caveNearSkipped, approachBudgetMs: caveApproachBudgetMs, legWaypoint: caveLegWaypoint } = require('./skills/caveHunt');   // cave-first diamant (Massii 26/07)
 const { digVisibleOre, oreStateOf: diamondOreStateOf, DIAMOND_ORES } = require('./skills/diamondDig');   // casse VÉRIFIÉE d'un diamant visible (25/10)
 const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en grotte (Massii 20/10)
+const { progressClock, resumeTrip, tripCut } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
@@ -10586,9 +10587,10 @@ async function diamondCaveGoto(t, tok) {
 /**
  * Jambes de 8 blocs vers le minerai, EN CREUSANT (canDig:true, lavaGuard/bridgeGuard de la nominale
  * hérités par withTempMovements). y RÉEL interpolé (caveLegWaypoint) → GoalNear 3D. Arrêt : arrivé,
- * coupé (TP / but volé), deux jambes sans progrès (< 1,5 bloc), ou échéance. → true si à ≤ 6 blocs.
+ * coupé (TP / but volé), deux jambes sans progrès (< 1,5 bloc), ou échéance. → true si à ≤ `stop` blocs.
+ * `idle` (fer) : une jambe qui ne gagne plus un bloc est coupée à `idle` ms, et la pioche cassée est refaite.
  */
-async function _caveLegsTo(t, tok, errs, deadline) {
+async function _caveLegsTo(t, tok, errs, deadline, stop = 6, idle = 0) {
   const pos = () => bot.entity && bot.entity.position;
   const dist = () => { const p = pos(); return p ? Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) : Infinity; };
   const tp0 = _tpCount;
@@ -10596,27 +10598,67 @@ async function _caveLegsTo(t, tok, errs, deadline) {
   emit({ type: 'cave_legs', x: t.x, y: t.y, z: t.z, d: Math.round(dist()) });
   while (!tok.cancelled && _tpCount === tp0 && Date.now() < deadline - 1000) {
     const before = dist();
-    if (before <= 6) return true;
+    if (before <= stop) return true;
+    if (idle && !(await rebuildPickHere('cave_legs'))) { errs.push({ name: 'NoPick' }); return false; }
     const wp = caveLegWaypoint(pos(), t, 8);
     if (!wp) break;
     const n0 = errs.length;
     const ms = Math.max(1000, Math.min(20000, deadline - Date.now()));
-    await withTempMovements(bot, Movements, { canDig: true }, async () => {
-      try {
-        await withTimeout(Promise.resolve(bot.pathfinder.goto(new pfGoals.GoalNear(wp.x, wp.y, wp.z, wp.last ? 2 : 1)))
-          .catch((e) => { errs.push(e); throw e; }), ms, () => { errs.push({ name: 'OwnTimeout' }); try { stopMotion(); } catch (e) {} });
-      } catch (e) { /* verdict par la distance */ }
-    });
+    await withTempMovements(bot, Movements, { canDig: true }, () => _caveGo(new pfGoals.GoalNear(wp.x, wp.y, wp.z, wp.last ? 2 : 1), ms, errs, t, idle));
     const fresh = errs.slice(n0);
     if (fresh.some((e) => e && (e.name === 'GoalChanged' || /goal was changed/i.test(String(e.message || ''))))) return false;
     if (dist() > before - 1.5) { if (++stalls >= 2) break; } else stalls = 0;
   }
-  return dist() <= 6;
+  return dist() <= stop;
+}
+
+// TRAJET VERS LE FER (23/12, skills/caveTravel.js) : tant qu'il gagne un bloc il continue, sinon on passe au moyen suivant.
+const CAVE_WALK_IDLE_MS = 10000;     // en marchant (grotte ouverte)
+const CAVE_DIG_IDLE_MS = 15000;      // en creusant : une marche montante de deepslate prend 7 s
+const CAVE_LEG_IDLE_MS = 8000;       // sur une jambe de 8 blocs
+const CAVE_CALM_MS = 30000;          // une alerte dure quelques secondes ; au-delà, le planner décide
+
+/** Qui a la main sur le bot (fuite, combat, repas, échange, nage) ? null = personne : un trajet peut partir. */
+function _caveAlert() {
+  const who = escapeMaster() || handBusy();
+  if (who) return who;
+  if (_skelRushBusy) return 'skeleton';
+  if (_imminentBusy) return 'imminent';
+  if (_escaping) return 'escaping';
+  if (goalHeld(_creeperHold, Date.now())) return _creeperHold.owner || 'hold';
+  return _waterLock.holder() ? 'water' : null;
+}
+
+/**
+ * Un but de trajet vers le minerai `t`, borné à `lim` et, si `idle`, coupé après `idle` ms sans gagner un bloc (alertes déduites).
+ * ⚠️ Couper = setGoal(null), qui fait rejeter NOTRE goto en « The goal was changed ». Noté `OwnTimeout` et rien d'autre : pris pour
+ * un vol, il interdisait la galerie de secours et rendait `interrupted` (5 trajets sur 16, 9 min : carteB9/NethBot3 15.9).
+ */
+async function _caveGo(goal, lim, errs, t, idle = 0) {
+  let own = false;
+  const cut = () => { own = true; errs.push({ name: 'OwnTimeout' }); try { stopMotion(); } catch (e) {} };
+  const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) : Infinity; };
+  const clock = idle ? progressClock(dist()) : null;
+  const watch = idle ? setInterval(() => {
+    const who = _caveAlert();
+    clock.tick(dist(), who);
+    if (who || own) return;
+    if (clock.idleMs() >= idle) cut();
+    else if (!bot.pathfinder.goal) bot.pathfinder.setGoal(goal);   // verrou rendu sans reposer le but refusé : plus personne ne bougeait
+  }, 1000) : null;
+  try {
+    // withTimeout AVALE les rejets : sans ce .catch, NoPath / GoalChanged n'arrivaient jamais au verdict (22/10).
+    await withTimeout(Promise.resolve(bot.pathfinder.goto(goal)).catch((e) => { if (!own) errs.push(e); throw e; }), lim, cut);
+  } finally { if (watch) clearInterval(watch); }
+  // Un but refusé par l'A* reste posé : le pathfinder recalculait et poussait le bot pendant l'étape suivante (galerie à la main).
+  if (bot.pathfinder.goal === goal) { try { bot.pathfinder.setGoal(null); } catch (e) { swallow('cave:goal', e); } }
 }
 
 /**
  * Attendre que le pathfinder se libère après une COUPURE (fuite, couvert, détour, rush) avant de reposer
  * notre but — sinon on lui vole le pathfinder à notre tour. Borné 12 s. NIVEAU MODULE.
+ * 23/12 : l'alerte entière (_caveAlert), pas seulement le mouvement : un bot arrêté sous un verrou (creeper, échange)
+ * passait pour libre, le trajet repartait aussitôt et échouait de nouveau.
  */
 async function _caveSettle(tok, maxMs = 12000) {
   const t0 = Date.now();
@@ -10624,7 +10666,7 @@ async function _caveSettle(tok, maxMs = 12000) {
   while (!tok.cancelled && Date.now() - t0 < maxMs) {
     let moving = false;
     try { moving = !!(bot.pathfinder && typeof bot.pathfinder.isMoving === 'function' && bot.pathfinder.isMoving()); } catch (e) { moving = false; }
-    if (!moving && !_skelRushBusy && !panicInFlight && !_imminentBusy && !_escaping) return true;
+    if (!moving && !_caveAlert()) return true;
     await sleep(250);
   }
   return false;
@@ -10634,37 +10676,58 @@ async function _caveSettle(tok, maxMs = 12000) {
  * Déplacement vers un minerai de grotte : par l'OUVERTURE d'abord (canDig:false, le chemin d'un
  * joueur), en creusant ensuite (canDig:true) si la grotte n'est pas reliée. y RÉEL connu → 3D.
  */
-// `opts.walkMs` : durée de la marche sans creuser. `opts.tunnel` : si le pathfinder cale à ≤ 12 blocs, percer à la main
-// (carteB1/NethBot3, 23/12 : 2 min de recherche à 4,6 blocs du minerai, au pied de l'escalier, puis « inatteignable »).
+// `opts.walkMs` : durée de la marche sans creuser. `opts.tunnel` (le fer) : si le pathfinder cale à ≤ 12 blocs, percer à la main
+// (carteB1/NethBot3, 23/12 : 2 min de recherche à 4,6 blocs du minerai, au pied de l'escalier, puis « inatteignable ») ; chaque
+// moyen dure tant qu'il AVANCE (60 s fixes coupaient un trajet à 0,5 bloc/s) et cède sinon au suivant : marche, en creusant, puis
+// galerie si c'est à portée, jambes de 8 blocs sinon. But pris par une fuite ou un combat → on rend la main (_caveResumable).
 async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
-  let stolen = false;                              // but pris par un réflexe : on ne perce pas pendant une fuite
-  const note = (e) => { if (e && e.name === 'GoalChanged') stolen = true; if (errs) errs.push(e); };
-  const near = () => {
+  const log = errs || [];
+  const n0 = log.length;
+  const iron = !!opts.tunnel;
+  const dist = () => {
     const p = bot.entity && bot.entity.position;
-    return !!(p && Math.hypot(p.x - (t.x + 0.5), p.y - t.y, p.z - (t.z + 0.5)) <= 4.5);
+    return p ? Math.hypot(p.x - (t.x + 0.5), p.y - t.y, p.z - (t.z + 0.5)) : Infinity;
   };
+  const near = () => dist() <= 4.5;
   if (near()) return true;
   const air = openNeighborOf(t);
   const goal = air ? new pfGoals.GoalNear(air.x, air.y, air.z, 1) : new pfGoals.GoalNear(t.x, t.y, t.z, 2);
-  // ⚠️ withTimeout AVALE les rejets (il résout {ok:false}) : sans ce .catch, l'erreur du pathfinder
-  // (GoalChanged / PathStopped / NoPath) n'arrivait jamais au verdict (22/10). Notre propre échéance est
-  // marquée `OwnTimeout` : le PathStopped qu'elle provoque n'est pas une coupure venue d'ailleurs.
-  const go = (g, lim) => withTimeout(Promise.resolve(bot.pathfinder.goto(g)).catch((e) => { note(e); throw e; }), lim,
-    () => { note({ name: 'OwnTimeout' }); try { stopMotion(); } catch (e) {} });
-  await withTempMovements(bot, Movements, { canDig: false }, async () => {
-    try { await go(goal, opts.walkMs || ms); } catch (e) { /* NoPath → phase 2 */ }
-  });
-  if (near() || tok.cancelled) return near();
-  await withTempMovements(bot, Movements, { canDig: true }, async () => {
-    try { await go(goal, ms); } catch (e) { /* inatteignable */ }
-  });
-  const p = bot.entity && bot.entity.position;
-  if (opts.tunnel && !near() && !tok.cancelled && !stolen && !handBusy() && p && Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) <= 12) {
-    await rebuildPickHere('cave_tunnel');           // sans effet si une pioche reste ; sinon tunnelTo rendait `no_pickaxe`
-    if (tok.cancelled) return near();
-    const r = await boundedTask((tk) => tunnelTo(bot, t, { maxSteps: 16 }, tk), 30000, { name: 'cave_tunnel', parent: tok });
-    emit({ type: 'cave_tunnel', ok: near(), reason: (r && r.reason) || null });
+  const idle = iron ? { walk: CAVE_WALK_IDLE_MS, dig: CAVE_DIG_IDLE_MS } : { walk: 0, dig: 0 };
+  const go = (canDig, lim) => withTempMovements(bot, Movements, { canDig }, () => _caveGo(goal, lim, log, t, canDig ? idle.dig : idle.walk));
+  const t0 = Date.now();
+  const d0 = dist();
+  const steps = [];
+  const ready = async (step) => {
+    if (iron && _caveAlert() && !(await _caveSettle(tok, CAVE_CALM_MS))) log.push({ name: 'Alert' });
+    if (near() || tok.cancelled || (iron && log.slice(n0).some(tripCut))) return false;
+    steps.push(step);
+    return true;
+  };
+  const bare = () => !((bot.inventory && bot.inventory.items()) || []).some((i) => i && /_pickaxe$/.test(i.name));
+  if (await ready('walk')) await go(false, opts.walkMs || ms);
+  for (let k = 0; k < 6 && await ready('dig'); k++) {
+    // À mains nues l'A* ne trouve plus rien (« Took to long to decide path ») : pioche refaite sur place, ou on rend la main.
+    if (iron && !(await rebuildPickHere('cave_path'))) { log.push({ name: 'NoPick' }); break; }
+    const t1 = Date.now();
+    const d1 = dist();
+    await go(true, ms);
+    if (!iron || Date.now() - t0 > 3 * ms) break;
+    if (!bare() && dist() > d1 - Math.max(3, (Date.now() - t1) / 10000)) break;
   }
+  const above = () => { const p = bot.entity && bot.entity.position; return !!p && t.y - p.y > 2; };   // tunnelTo ne monte pas
+  const legs = async () => {
+    if ((dist() > 8 || above()) && await ready('legs')) await _caveLegsTo(t, tok, log, Date.now() + Math.min(90000, 2 * ms), 4, CAVE_LEG_IDLE_MS);
+  };
+  const tunnel = async () => {
+    if (dist() > 12 || above() || !(await ready('tunnel'))) return;
+    await rebuildPickHere('cave_tunnel');           // sans effet si une pioche reste ; sinon tunnelTo rendait `no_pickaxe`
+    if (tok.cancelled) return;
+    const r = await boundedTask((tk) => tunnelTo(bot, t, { maxSteps: 16, handBusy }, tk), 30000, { name: 'cave_tunnel', parent: tok });
+    emit({ type: 'cave_tunnel', ok: near(), reason: (r && r.reason) || null });
+  };
+  if (iron) for (const by of dist() <= 12 && !above() ? [tunnel, legs] : [legs, tunnel]) await by();
+  const took = Math.round((Date.now() - t0) / 1000);
+  if (iron && (!near() || took >= 15)) emit({ type: 'cave_reach', ok: near(), x: t.x, y: t.y, z: t.z, d0: Math.round(d0), d1: Math.round(dist()), took_s: took, steps: steps.join('>') });
   return near();
 }
 
@@ -10878,19 +10941,17 @@ async function runCaveIron(opts = {}) {
       // y du minerai deviné-par-carte mais réel : approche XZ d'abord (sans creuser), puis 3D.
       // Échec du trajet : `interrupted` si on nous a coupés (TP, but pathfinder changé par un autre,
       // bot emmené plus loin qu'au départ), `false` (= unreachable) sinon — cf. caveTravelVerdict.
-      travel: async (c) => {
+      travel: async (c, errs = []) => {
         const e = c.ores[0];
-        const errs = [];
         const tp0 = _tpCount;
         const p0 = bot.entity && bot.entity.position;
         const d0 = p0 ? Math.hypot(p0.x - e.x, p0.y - e.y, p0.z - e.z) : null;
         // Grappe plus basse de > 4 blocs : pas de marche XZ jusqu'au-dessus d'elle — l'escalier part
         // `drop` blocs AVANT elle (stairPlan) et y marche lui-même.
         if (p0 && Math.hypot(p0.x - e.x, p0.z - e.z) > 24 && !caveIronPick.stairPlan(p0, e)) {
-          await withTempMovements(bot, Movements, { canDig: false }, async () => {
-            try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(e.x, e.z, 8)), 150000, stop); } catch (err) { errs.push(err); }
-          });
+          await withTempMovements(bot, Movements, { canDig: false }, () => _caveGo(new pfGoals.GoalNearXZ(e.x, e.z, 8), 150000, errs, e, CAVE_WALK_IDLE_MS));
           if (tok.cancelled) return false;
+          if (errs.some(tripCut)) return 'interrupted';
         }
         // Grappe plus BASSE de > 4 blocs : on y descend en ESCALIER dirigé (un pathfinder générique
         // rend NoPath dans la roche pleine), puis l'approche fine ci-dessous finit le trajet.
@@ -11137,11 +11198,12 @@ function _mountainStopNow(night) {
 
 /** Un but de trajet, borné, et coupé dès que le jeton tombe (soir, compte atteint, échéance). */
 async function _mountainGo(goal, ms, tok, errs) {
+  let own = false;                               // notre échéance fait rejeter le goto en GoalChanged : pas un vol (cf. _caveGo)
   const watch = setInterval(() => { if (tok.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }, 500);
   try {
     await withTempMovements(bot, Movements, { canDig: true }, () => withTimeout(
-      Promise.resolve(bot.pathfinder.goto(goal)).catch((e) => { errs.push(e); throw e; }), Math.max(1000, ms),
-      () => { errs.push({ name: 'OwnTimeout' }); if (bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }));
+      Promise.resolve(bot.pathfinder.goto(goal)).catch((e) => { if (!own) errs.push(e); throw e; }), Math.max(1000, ms),
+      () => { own = true; errs.push({ name: 'OwnTimeout' }); if (bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }));
   } finally { clearInterval(watch); }
 }
 
@@ -11302,7 +11364,7 @@ function caveTravelVerdict({ teleported, errs, d0, d1, stairMissed } = {}) {
   for (const e of list) {
     const name = String((e && e.name) || '');
     const msg = String((e && e.message) || e || '');
-    if (name === 'GoalChanged' || /goal was changed/i.test(msg)) return 'interrupted';
+    if (/^(GoalChanged|Alert|NoPick)$/.test(name) || /goal was changed/i.test(msg)) return 'interrupted';
     // PathStopped SANS notre échéance = quelqu'un d'autre a coupé le pathfinder (réflexe de combat,
     // couvert, fuite) — mesuré 22/10 : 2 grappes « unreachable » en 1-2 s pendant un take_cover.
     if (!own && (name === 'PathStopped' || /path was stopped/i.test(msg))) return 'interrupted';
