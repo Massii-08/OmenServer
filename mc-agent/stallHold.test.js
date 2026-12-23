@@ -58,7 +58,7 @@ async function play({ chain, act, maxSleeps = 200 }) {
   const sb = { events: [], ran: [], slept: 0, clock: 0, tok, inv: { stone_pickaxe: 1 },
     emit: (e) => sb.events.push(e), swallow: (c, e) => { throw e; }, Object, Math, Set, Map,
     Date: { now: () => sb.clock }, NO_GIVE: true, lastDeath: null, lastShelterT: 0, _lastGoalAt: 0, _plannerParked: false,
-    _skelRushOwesPlanner: false, _plannerOrphanSince: 0, isNight: () => false, world: { objective: {} },
+    _skelRushOwesPlanner: false, _plannerOrphanSince: 0, _rdvGoalRuns: 0, isNight: () => false, world: { objective: {} },
     chainFor: () => chain, diamondTargetOf: () => 0, optionalGoalHeld: () => false, nightSkipGoal: () => false,
     noteOptionalGoalResult() {}, stashKitIfReady: async () => {}, ctxExtra: () => ({ y: 70 }),
     buildCtxInv: () => ({ ...sb.inv }), firstUnmet: G.firstUnmet,
