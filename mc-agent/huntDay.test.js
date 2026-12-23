@@ -161,7 +161,7 @@ function sandbox(o = {}) {
     events: [], hunts: [], walks: [], stops: 0, NO_GIVE: true, IS_MAPPER: false, HUNT_SIGHT_RADIUS: 96, console,
     foodPoints: () => o.points || 0, buildCtxInv: () => ({}), cautionNightNow: () => false, _nearestThreatDist: () => null, bestWeapon: () => (o.armed === false ? null : {}),
     cheapestPrey: () => (o.cost == null ? null : { cost: o.cost, prey: { position: new Vec3(o.flat == null ? o.cost : o.flat, 70, 0) } }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
-    HOLD_HP: H.HOLD_HP, packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
+    HOLD_HP: H.HOLD_HP, hurtDawn: H.hurtDawn, packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
     knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST, DUSK_FROM: H.DUSK_FROM,
     _huntCookBusy: 0, _foodRunBusy: false, _foodTripBusy: false, _skillInFlight: 0, _curGoal: null, taskToken: { cancelled: false },
     _rdvBusy: false, _rdvPending: null, _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false, _escaping: false,
@@ -268,6 +268,18 @@ test('un donneur complet sans trois repas chasse avant de repartir en montagne ;
   const fed = sandbox({ ...o, meals: 3 });
   await fed.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
   assert.strictEqual(fed.hunts.length, 0);
+});
+
+// carteC10/NethBot3 (39,4 min) : complet, faim 9, jamais mangé de la partie, une bête à 104 et un troupeau connu à 45 ; `graze_skip far`,
+// parti livrer en montagne, mort de faim à 44,3. L'aube : à 8,7 PV, il attend le soleil levé.
+test('carteC10 : complet, faim 9, rien en poche → il va au troupeau connu avant de repartir ; blessé, au soleil levé', async () => {
+  const go = async (tod, hp) => {
+    const sb = sandbox({ cost: 104, food: 9, herd: { x: -45, z: 0, dist: 45 }, tod, worn: 4, meals: 0 });
+    sb.bot.health = hp;
+    await sb.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+    return [sb.walks.length, sb.hunts.length, sb.events.length ? sb.events.at(-1).mode || sb.events.at(-1).why : null].join(' ');
+  };
+  assert.deepStrictEqual([await go(23280, 20), await go(200, 8.7), await go(23280, 8.7)], ['1 1 donor', '1 1 donor', '0 0 night']);
 });
 
 test('pickFoodDonor : cloué et blessé, un équipier qui a deux repas suffit (carteC9 : 5 min à 3,3 PV, NethBot3 avait 13 points)', () => {

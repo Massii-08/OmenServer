@@ -3723,7 +3723,7 @@ function grazeLook(cut, delivering) {
   if (points >= GRAZE_POINTS) return { mode: null, why: 'stocked' };
   const near = cheapestPrey(bot, { radius: HUNT_SIGHT_RADIUS });
   const cost = near ? near.cost : null;
-  const s = { points, y: p.y, isDay: known ? !cautionNightNow() : null, food: bot.food, hostileDist: _nearestThreatDist(), armed: !!bestWeapon(bot) };
+  const s = { points, y: p.y, isDay: known ? !cautionNightNow() && !hurtDawn({ hp: bot.health, tod: bot.time.timeOfDay }) : null, food: bot.food, hostileDist: _nearestThreatDist(), armed: !!bestWeapon(bot) };
   const why = grazeWhy({ ...s, preyDist: cost, lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now(), spentMs: _grazeDay.spent, cut });
   // LA BONNE CHASSE d'abord : un troupeau à portée en début de journée, ou un donneur sans trois repas.
   const worn = _wornArmor().size;
