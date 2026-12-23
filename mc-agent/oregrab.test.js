@@ -252,6 +252,23 @@ test('oreGone : relecture impossible (chunk déchargé) → on ne compte pas ce 
   assert.strictEqual(oreGone(), false);
 });
 
+// 23/12 : le ramassage au sol lisait `displayName`, qui vaut toujours « Item » → pas un seul `drop_pickup` en 14 parties.
+test('dropWorth : le minerai tombé le plus proche ; ni remblai, ni déjà tenté, ni caché, ni sans place, ni près d un autre joueur', () => {
+  const { dropWorth } = require('./oregrab');
+  const self = { x: 0, y: 64, z: 0 };
+  const d = (id, name, x) => ({ id, name, x, y: 64, z: 0 });
+  const go = (drops, o) => { const r = dropWorth({ drops, self, tried: new Set(), ...o }); return r && r.id; };
+  assert.strictEqual(go([d(1, 'coal', 8), d(2, 'raw_iron', 5), d(3, 'cobblestone', 2), d(4, null, 2), d(5, 'stone_pickaxe', 3)]), 2);
+  assert.strictEqual(go([d(1, 'raw_iron', 11)]), null, 'trop loin');
+  assert.strictEqual(go([d(1, 'raw_iron', 0.8)]), null, 'sous nos pieds : il entre tout seul');
+  assert.strictEqual(go([d(1, 'raw_iron', 5)], { tried: new Set([1]) }), null);
+  assert.strictEqual(go([d(1, 'raw_iron', 5)], { seen: () => false }), null);
+  assert.strictEqual(go([d(1, 'raw_iron', 5)], { room: () => false }), null);
+  assert.strictEqual(go([d(1, 'raw_iron', 5)], { others: [{ x: 9, y: 64, z: 0 }] }), null, 'un cadeau, ou son propre minerai');
+  assert.strictEqual(go([d(1, 'raw_iron', 5)], { others: [{ x: 14, y: 64, z: 0 }] }), 1);
+  assert.strictEqual(go([]), null);
+});
+
 // ─── Câblage dans index.js (un test qui injecte ne prouve pas qu'on BRANCHE, pièges #61/#68b) ───
 const _fs = require('node:fs');
 const _path = require('node:path');
@@ -263,7 +280,7 @@ test('index.js : le timer de ramassage consulte grabScope (migration, trajet en 
   assert.match(_src, /^let _oreGrabGoal = null;/m, '_oreGrabGoal lu par un timer : NIVEAU MODULE (piège #56)');
   assert.match(_src, /maxDistance: scope\.scan/);
   assert.match(_src, /maxDist: scope\.maxDist/);
-  assert.match(_src, /if \(!scope\.drops\) return;/);
+  assert.match(_src, /const drop = scope\.drops \? oregrab\.dropWorth\(/);
   assert.match(_src, /oregrab\.mayApproach\(scopeNow\(\), blk\.name\)/);
   // tous les goto du ramassage passent par oreGrabGoto (sinon grabScope ne reconnaît pas notre reliquat)
   const t0 = _src.indexOf('setInterval(async () => {\n  if (_oreGrabBusy) return;');

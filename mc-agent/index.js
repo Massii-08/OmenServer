@@ -139,7 +139,7 @@ const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en gr
 const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
-const { collectDrops, standGoal } = require('./skills/veinMine');
+const { collectDrops, standGoal, dropGoal } = require('./skills/veinMine');
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -20397,6 +20397,7 @@ let _oreDetourMemo = {};
 // `goal` à null) n'est pas « un autre trajet » — sinon un minerai inatteignable une fois mettrait le
 // timer en portée de bras jusqu'au prochain trajet de quelqu'un d'autre. Niveau MODULE : lu par le timer.
 let _oreGrabGoal = null;
+const _dropTried = new Set();   // objets au sol déjà tentés (id d'entité) : un seul essai chacun
 /** Goto du ramassage : borné, et mémorise le but pour que grabScope le reconnaisse comme le nôtre. */
 function oreGrabGoto(goal, ms) {
   _oreGrabGoal = goal;
@@ -20485,6 +20486,25 @@ setInterval(async () => {
         }
       }
     } catch (e) { /* best-effort : jamais bloquant */ }
+    // CE QUI TRAÎNE AU SOL (Massii, 26/07 : « si il y a des item qui leur servent (genre diamant) ils doivent les prendre »),
+    // avant le filon suivant : un objet disparaît en 5 min. 23/12 : on lisait `displayName`, toujours « Item » : 0 en 14 parties.
+    // Marcher vers un objet = poser un but : jamais sur le trajet d'un autre (`scope.drops`).
+    const drop = scope.drops ? oregrab.dropWorth({
+      drops: _groundItems(), self: bot.entity.position, tried: _dropTried,
+      others: Object.values(bot.entities || {}).filter((e) => e && e.type === 'player' && e !== bot.entity && e.position).map((e) => e.position),
+      room: (n) => bot.inventory.emptySlotCount() > 0 || bot.inventory.items().some((i) => i.name === n && i.count < 64),
+      seen: (d) => canSeeEntityNow(bot.entities[d.id]) && !(_furnaceJobBusy && (_furnaceDist() || 0) <= 24 && !furnaceAround(_furnaceJob, d)),
+    }) : null;
+    if (drop) {
+      _oreGrabBusy = true;
+      if (_dropTried.size > 200) _dropTried.clear();
+      _dropTried.add(drop.id);
+      const had = _pocketCount([drop.name]), d = Math.round(bot.entity.position.distanceTo(bot.entities[drop.id].position));
+      try { await oreGrabGoto(dropGoal(bot, bot.entities[drop.id]), 8000); } catch (e) { /* ramassé en chemin, ou pas de chemin : `got` le dit */ }
+      await sleep(400);                    // il entre en poche au passage
+      emit({ type: 'drop_pickup', item: drop.name, d, got: _pocketCount([drop.name]) - had });
+      return;
+    }
     // ⚠️ LE SCAN DOIT PORTER AUSSI LOIN QUE LA MARCHE AUTORISÉE (Massii, 27/07 : « il est devant
     // du fer et il ne le mine pas »). `oreStepPlan` accepte de faire quelques pas jusqu'à
     // ORE_STEP_MAX, mais ce scan avait un rayon de 5 : un filon à 8 blocs dans une paroi n'était
@@ -20494,30 +20514,7 @@ setInterval(async () => {
     // loop (piège #43a). Quand un autre trajet est en cours (portée de bras seulement), le scan se
     // réduit d'autant : `scope.scan` (cf. oregrab.grabScope).
     const hits = bot.findBlocks({ matching: _oreGrabIds, maxDistance: scope.scan, count: 4 });
-    // RAMASSAGE AU SOL (Massii, live 26/07 : « si il y a des item qui leur servent (genre diamant)
-    // ils doivent les prendre »). Un minerai miné hors du rayon de ramassage automatique tombe et
-    // reste là. On ne se détourne QUE pour ce qui fait avancer la chaîne (cf. oregrab.isValuableDrop)
-    // et seulement quand il n'y a pas de minerai à portée — le minage garde la priorité.
-    if (!hits || !hits.length) {
-      if (!scope.drops) return;            // marcher vers un item = poser un but : pas sur le trajet d'un autre
-      try {
-        const drops = homewarp.dropsWithin(bot.entities, bot.entity.position, 10)
-          .filter((d) => {
-            const n = (d.entity && d.entity.metadata && d.entity.metadata.find
-              && (d.entity.name || '')) || (d.entity && d.entity.name) || '';
-            const stack = d.entity && (d.entity.displayName || d.entity.itemName || n);
-            return oregrab.isValuableDrop(String(stack || '').toLowerCase().replace(/\s+/g, '_'));
-          });
-        if (drops.length) {
-          _oreGrabBusy = true;
-          const e = drops[0].entity;
-          emit({ type: 'drop_pickup', d: Math.round(drops[0].dist) });
-          await oreGrabGoto(new pfGoals.GoalNear(e.position.x, e.position.y, e.position.z, 1), 10000);
-          await sleep(400);   // laisse la collecte automatique par proximité opérer
-        }
-      } catch (e) { /* best-effort : jamais bloquant */ }
-      return;
-    }
+    if (!hits || !hits.length) return;
     _oreGrabBusy = true;
     for (const pos of hits) {
       scope = scopeNow();                  // l'itération précédente a pu attendre (equip, goto, dig)

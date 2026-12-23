@@ -28,7 +28,7 @@ function pickupTimer(bot, events) {
   const box = {
     bot, emit: (e) => events.push(e), setInterval: (f) => { tick = f; }, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), setTimeout, clearTimeout,
     oregrab: require('./oregrab'), lavaGuard: require('./lavaGuard'), lavaAvoided: () => {}, bestToolFor: () => null, furnaceAround: () => true, _craftDepth: 0, _huntCookBusy: 0, _stairDepth: 0,
-    veinBusy: () => false, isInWater: () => false, _furnaceDist: () => null, swallow: (c, e) => { events.push({ type: 'swallow', c, e: String(e && e.stack) }); }, stopMotion: () => {},
+    veinBusy: () => false, isInWater: () => false, _furnaceDist: () => null, _groundItems: () => [], swallow: (c, e) => { events.push({ type: 'swallow', c, e: String(e && e.stack) }); }, stopMotion: () => {},
     pfGoals: require('mineflayer-pathfinder').goals, require, _oreDetourMemo: {}, Math, Date, Object, Promise, String, Set, undefined,
   };
   const sandbox = new Proxy(box, { has: () => true, get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : false), set: (t, k, v) => { t[k] = v; return true; } });
