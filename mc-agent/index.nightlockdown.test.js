@@ -29,6 +29,7 @@ const vm = require('node:vm');
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const C = require('./caution');
 const FG = require('./foodGate');
+const HF = require('./hungerFirst');
 const SH = require('./skills/shelter');
 const R = require('./regroup');
 const TW = require('./teamwork');
@@ -687,13 +688,37 @@ test('NOURRITURE : nu de nuit, affamé et à sec → PAS de quête (chasse, warp
 
 test('NOURRITURE : de nuit sans armure complète → chasse en vraie famine seulement, vers une bête proche', async () => {
   const go = async (worn, food, cost) => {
-    const sb = foodSandbox({ worn, cheapestPrey: () => (cost == null ? null : { cost }), nightHuntOk: require('./hungerFirst').nightHuntOk });
-    run(sb, fnSrc('foodNightBlocked'));
+    const sb = foodSandbox({ worn, cheapestPrey: () => (cost == null ? null : { cost }), nightHuntOk: HF.nightHuntOk, hurtDawn: HF.hurtDawn });
+    run(sb, fnSrc('foodDark') + '\n' + fnSrc('foodNightBlocked'));
     sb.bot.food = food;
     await sb.foodRunTick();
     return sb.log.ensure;
   };
-  assert.deepStrictEqual([await go(2, 10, 5), await go(2, 4, 60), await go(0, 4, 20), await go(0, 1, null), await go(4, 10, null)], [0, 0, 1, 1, 1]);
+  assert.deepStrictEqual([await go(2, 10, 5), await go(2, 4, 60), await go(0, 4, 20), await go(0, 1, null)], [0, 0, 1, 1]);
+  // Armure complète : quatorze sorties de nuit relevées, dix entre 7 et 17 de faim : aucune viande, deux morts (carteE1/NethBot1 15,4 ; carteB2/NethBot3 33,6).
+  assert.deepStrictEqual([await go(4, 13, 20), await go(4, 7, null), await go(4, 6, null)], [0, 0, 1]);
+});
+
+test('NOURRITURE : petit matin, blessé → la sortie attend le soleil levé ; indemne, ou à 1 de faim, elle part', async () => {
+  const go = async (hp, food, tod) => {
+    const sb = foodSandbox({ worn: 2, timeOfDay: tod, cheapestPrey: () => null, nightHuntOk: HF.nightHuntOk, hurtDawn: HF.hurtDawn });
+    run(sb, fnSrc('foodDark') + '\n' + fnSrc('foodNightBlocked'));
+    Object.assign(sb.bot, { food, health: hp });
+    await sb.foodRunTick();
+    return sb.log.ensure;
+  };
+  assert.deepStrictEqual([await go(2.4, 17, 23690), await go(8, 6, 23300), await go(18, 6, 23690), await go(2.4, 1, 23690), await go(2.4, 17, 100)], [0, 0, 1, 1, 1]);
+});
+
+test('NOURRITURE : blessé et terré, l abri décide de sa sortie (11 abris quittés pour chasser, 4 morts en moins de deux minutes)', async () => {
+  const go = async (hp, food) => {
+    const sb = foodSandbox({ worn: 0, timeOfDay: DAY, _shelterInFlight: Promise.resolve() });
+    Object.assign(sb.bot, { food, health: hp });
+    await sb.foodRunTick();
+    return sb.log.ensure + '/' + sb._lastFoodRunAt;
+  };
+  assert.strictEqual(await go(8, 10), '0/0', 'essai non consommé');
+  for (const a of [[18, 10], [8, 1]]) assert.match(await go(...a), /^1\//);
 });
 
 test('NOURRITURE : armé de nuit, ou nu de JOUR → la quête part comme avant', async () => {

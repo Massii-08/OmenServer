@@ -134,7 +134,8 @@ function ffSandbox(o = {}) {
   };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext(fnSrc('foodFirstNeed') + '\n' + fnSrc('dyingNow') + '\n' + fnSrc('lowHpNightHold') + '\n' + fnSrc('foodFirstStep'), sb);
+  sb.hurtDawn = H.hurtDawn; sb.hides = 0; sb.spawnDangerNow = () => null; sb.hideFromThreat = async () => { sb.hides++; clock.t += 20000; };
+  vm.runInContext(['foodFirstNeed', 'dyingNow', 'foodDark', 'lowHpNightHold', 'foodFirstStep'].map(fnSrc).join('\n'), sb);
   return sb;
 }
 const ff = (sb, skill = 'branchMine') => vm.runInContext(`foodFirstStep({ name: 'iron_deep', skill: '${skill}' }, 0)`, sb);
@@ -203,6 +204,22 @@ test('perte2 : iron_deep à 2,16 PV de nuit → muré jusqu’à l’aube, AUCUN
   assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_only', 'food_first', 'food_first_hold', 'food_first_seal', 'food_first_run', 'food_first_done']);
   assert.ok(sb.clock.t - sb._lastGoalAt < 60000, 'le watchdog du planner (6 min sans but) ne coupe pas la sortie de l’aube');
   assert.ok(sb.seals >= 1 && sb._nightHold === 0);
+});
+
+// carteE1/NethBot2 (19,75) et carteC9/NethBot2 (19,5) : 2,4 et 1,5 PV, sortis entre la fin de la nuit et le lever du soleil, morts.
+test('petit matin, à 2 PV : terré jusqu’au soleil levé, puis la chasse ; en surface, un trou plutôt que debout dehors', async () => {
+  const go = async (y) => {
+    const sun = (s) => { const t = s.clock.t - T0; s.bot.time.timeOfDay = t < 60000 ? 22000 : t < 100000 ? 23600 : 200; };
+    const sb = perte2({ nightUntil: 60000, onSleep: sun, onRun: (s) => { s.ranAt = s.ranAt || s.clock.t - 50000; s.points = 6; } });   // une sortie dure 50 s ici
+    sb.bot.entity.position.y = y;
+    assert.strictEqual((await ff(sb)).outcome, 'fed');
+    return sb;
+  };
+  const under = await go(-24);
+  assert.ok(under.ranAt - T0 >= 100000 && under.ranAt - T0 < 110000, String(under.ranAt - T0));
+  assert.strictEqual(under.hides, 0);
+  const top = await go(70);
+  assert.ok(top.ranAt - T0 >= 100000 && top.hides >= 1, String(top.ranAt - T0));
 });
 
 test('perte2 : help_pick (pioche cassée) attend aussi ; indemne, il part tout de suite', async () => {
