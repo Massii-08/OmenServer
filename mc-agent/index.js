@@ -8258,7 +8258,7 @@ async function shelterWhileSealed(info) {
     isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(),
     triedThisNight: nightTried(_nightWorkTriedNight, night, Date.now()),
     triedFromShelter: nightTried(_nightWorkShelterTriedNight, night, Date.now()),
-    fromShelter: true, cellMode: info.mode,
+    fromShelter: true, cellMode: info.mode, hostileDist: _nearestThreatDist(),
     surfaceY: a && Number.isFinite(a.y) ? a.y + (Number(info.depth) || 0) : null,
   });
   if (plan.action !== 'descend') return null;

@@ -23,6 +23,7 @@ const NIGHT_WORK_SLACK = 8;
 const NIGHT_WORK_TTL_MS = 15 * 60 * 1000;
 // Un hostile plus près que ça au moment de descendre → on fuit d'abord (fleeBeforeHide).
 const NIGHT_WORK_FLEE_DIST = 8;
+const NIGHT_WALLED_CLEAR_DIST = 16;   // quitter une cellule murée : personne à moins que ça
 // Buts DIFFÉRÉS jusqu'à l'aube quand le bot travaille sous terre de nuit : ceux qui le ramènent à la
 // surface (bois, chasse, pioche par expédition, livraison) + le lit (il faut un mouton et sa base).
 const NIGHT_DEFER_SKILLS = new Set([...NIGHT_SURFACE_SKILLS, 'ensureBed']);
@@ -75,7 +76,10 @@ function nightWorkPlan(sig = {}) {
   // creusé ('pit') se quitte par le bas sans rien ouvrir ; une cellule MURÉE au sol (l'escalier
   // percerait la paroi posée, en pleine nuit) garde l'abri. Les hostiles de surface ne comptent plus :
   // ils sont au-dessus du toit, l'escalier s'en ÉLOIGNE (fuir = ressortir dehors, le contraire du but).
-  if (s.fromShelter && s.cellMode !== 'pit') return { action: 'shelter', why: 'walled' };
+  // MURÉ mais SEUL (23/12, dig1/NethBot2 : 8 min d'attente, pioche en main) : `hostileDist` CONNU et personne à moins de
+  // NIGHT_WALLED_CLEAR_DIST → il ouvre et descend, comme de la surface. Non renseigné = on ne sait pas = on reste.
+  const alone = s.hostileDist === null || Number(s.hostileDist) > NIGHT_WALLED_CLEAR_DIST;
+  if (s.fromShelter && s.cellMode !== 'pit' && !alone) return { action: 'shelter', why: 'walled' };
   const y = s.y;
   if (!(typeof y === 'number' && Number.isFinite(y))) return { action: 'shelter', why: 'no_y' };
   const d = Number(s.hostileDist);

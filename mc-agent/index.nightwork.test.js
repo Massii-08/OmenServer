@@ -318,8 +318,16 @@ test('trou de nuit : pioche en main → leave_down, surface = fond + profondeur,
   assert.ok(sb.events.some((e) => e.type === 'night_work' && e.phase === 'sealed'));
 });
 
-test('trou de nuit : cellule murée, cartographe, hors lockdown → jamais de descente', async () => {
+test('trou de nuit : cellule murée, pioche en main, personne autour → il descend au lieu d attendre l aube (dig1/NethBot2, 8 min)', async () => {
+  const sb = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], pos: { y: 77 } });
+  assert.strictEqual(await sb.shelterWhileSealed({ mode: 'walled', depth: 0, anchor: { x: 0.5, y: 77, z: 0.5 } }), 'leave_down');
+  assert.strictEqual(await sb.tryNightWork({ fromShelter: sb.shelterCraft().handoff }), true);
+  assert.strictEqual(sb.descended.targetY, 65);
+});
+
+test('trou de nuit : cellule murée avec un hostile à 9 blocs, cartographe, hors lockdown → jamais de descente', async () => {
   const a = sandbox({ items: [{ name: 'wooden_pickaxe', count: 1 }], pos: { y: 67 } });
+  a._nearestThreatDist = () => 9;
   assert.strictEqual(await a.shelterWhileSealed({ mode: 'walled', depth: 0, anchor: { x: 0.5, y: 67, z: 0.5 } }), null);
   const b = sandbox({ items: [{ name: 'wooden_pickaxe', count: 1 }], pos: { y: 67 } });
   b.IS_MAPPER = true;

@@ -111,6 +111,8 @@ test('nightWorkPlan fromShelter : surface relevée au-dessus du puits, hostiles 
   assert.deepStrictEqual(N.nightWorkPlan({ y: 67, hasPick: true, fromShelter: true, cellMode: 'pit', surfaceY: 70, hostileDist: 2 }),
     { action: 'descend', targetY: 58, surfaceY: 70 });
   assert.strictEqual(N.nightWorkPlan({ y: 67, hasPick: true, fromShelter: true, cellMode: 'walled', surfaceY: 70 }).why, 'walled');
+  const walled = (d) => N.nightWorkPlan({ y: 67, hasPick: true, fromShelter: true, cellMode: 'walled', surfaceY: 70, hostileDist: d }).action;
+  assert.deepStrictEqual([walled(null), walled(17), walled(16), walled(3)], ['descend', 'descend', 'shelter', 'shelter']);
   assert.strictEqual(N.nightWorkPlan({ y: 67, hasPick: false, fromShelter: true, cellMode: 'pit', surfaceY: 70 }).action, 'shelter');
   // 26/10 : depuis le puits, seule une descente DEPUIS LE PUITS déjà tentée cette nuit l'interdit
   assert.strictEqual(N.nightWorkPlan({ y: 67, hasPick: true, fromShelter: true, cellMode: 'pit', surfaceY: 70, triedFromShelter: true }).action, 'shelter');
