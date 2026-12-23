@@ -239,6 +239,13 @@ test('wantsFood : blessé sans régénération possible → il le dit à 16 de f
   for (const o of [{ health: 20, food: 16, points: 0 }, { health: 2, food: 18, points: 0 }, { health: 2, food: 12, points: 3 }]) assert.strictEqual(H.wantsFood(o), false, JSON.stringify(o));
 });
 
+test('foodFirstStep : une pièce à livrer et la vie du trajet → la livraison passe avant la chasse (escp1 : 72 s de sorties à vide)', async () => {
+  const sb = ffSandbox();
+  sb.aidGoesNow = (g) => g.skill === 'deliverIronAid';
+  assert.strictEqual(await ff(sb, 'deliverIronAid'), null);
+  assert.ok(!sb.events.some((e) => e.type === 'food_first'), JSON.stringify(sb.events));
+});
+
 test('foodFirstStep : la survie tient encore le bot (warp, eau) → on attend, sans brûler d’essai (sec1 : six sorties à vide) ; jamais sans fin', async () => {
   const sb = ffSandbox({ busy: (s) => (s.clock.t < T0 + 9000 ? 'imminent' : null), onRun: (s) => { s.points = 6; } });
   await ff(sb);

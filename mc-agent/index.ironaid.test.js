@@ -229,6 +229,50 @@ test('donneur blessé : il se soigne et livre dans la foulée ; pas soigné → 
   assert.strictEqual((await no.G('deliverIronAidSkill')()).wait, true);
 });
 
+// 23/12, escp1 32.46 → 42.0 : NethBot2, armure complète, plastron de NethBot1 en poche, 8,35 PV, faim 4, rien à manger. 22 attentes.
+test('donneur à 8,35 PV qui ne guérira pas, receveur à sa base : il part tout de suite', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 44, y: 70, z: 41, safe: { x: 42, y: 70, z: 42 } })] });
+  sb.bot.health = 8.35; sb.bot.food = 4;
+  sb.G('ironAidNow')(true);                                     // le planner vient de choisir help_deliver
+  assert.strictEqual(sb.G('aidGoesNow')({ name: 'help_deliver', skill: 'deliverIronAid' }), true, 'ni la faim ni l abri ne passent devant');
+  assert.strictEqual(sb.G('aidGoesNow')({ name: 'iron_deep', skill: 'branchMine' }), false);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(!sb.calls.includes('recover') && sb.calls.includes('safe') && gifts(sb)[0].ok, sb.calls.join());
+  assert.ok(sb.t - T0 < 10000, `${sb.t - T0} ms`);
+  const e = sb.events.find((x) => x.type === 'aid_hurt_go');
+  assert.deepStrictEqual([e.hp, e.food, e.trip], [8.4, 4, 'any']);
+});
+
+test('donneur à 6,5 PV : par /home et le rendez-vous, jamais à pied vers le fond', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+  sb.bot.health = 6.5; sb.bot.food = 4;
+  const table = claimsOf(sb, {});
+  sb.gotoWithTimeout = async (b, g) => { sb.calls.push('walk:' + g.x + ',' + g.z); b.entity.position = V(g.x, g.y, g.z); };
+  schedule(sb, [[4000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }], [12000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.strictEqual(gifts(sb)[0].via, 'rdv');
+  const mute = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });   // il ne vient pas
+  mute.bot.health = 6.5; mute.bot.food = 4;
+  claimsOf(mute, {});
+  mute.gotoWithTimeout = async (b, g) => { mute.calls.push('walk:' + g.x); b.entity.position = V(g.x, g.y, g.z); };
+  assert.strictEqual((await mute.G('deliverIronAidSkill')()).ok, false);
+  assert.ok(!mute.calls.includes('walk:152'), 'blessé, il ne descend pas');
+});
+
+test('refus « je me soigne » : deux de suite au plus, au troisième il part ; un ennemi au contact, on finit d abord le combat', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')] });
+  sb.bot.health = 5; sb.bot.food = 20;
+  const r = [];
+  for (let i = 0; i < 3; i++) { sb.mates[0].at = sb.t; r.push(await sb.G('deliverIronAidSkill')()); }
+  assert.deepStrictEqual(r.map((x) => !!x.wait), [true, true, false]);
+  assert.ok(gifts(sb)[0].ok);
+  const foe = sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 44, y: 70, z: 41, safe: { x: 42, y: 70, z: 42 } })] });
+  foe.bot.health = 8.35; foe.bot.food = 4;
+  foe._seenThreatDist = () => (foe.t - T0 < 4000 ? 3 : null);
+  assert.ok((await foe.G('deliverIronAidSkill')()).ok);
+  assert.ok(foe.t - T0 >= 4000 && foe.t - T0 < 14000, `${foe.t - T0} ms`);
+});
+
 test('integ4 32.8 : la marche qui n approche plus est abandonnée en ~30 s, pas en 4 min', async () => {
   const sb = sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 90, y: 64, z: 60 })] });
   sb.gotoWithTimeout = async (b, g, ms, stop) => { for (let i = 0; i < ms; i += 500) { sb.t += 500; if (stop()) throw new Error('goto_danger'); } throw new Error('goto_timeout'); };

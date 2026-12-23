@@ -48,6 +48,11 @@ function walkSeconds(from, to) {
   return flat(from, to) / (dig ? DIG_BPS : WALK_BPS) + dy * CLIMB_S;
 }
 
+/** Est-il déjà à sa base (en surface, à deux pas du home qu'il publie) ? */
+function atBase(mate, safe = mate && mate.safe) {
+  return fin(mate) && fin(safe) && yOf(mate, 0) >= SURFACE_Y && flat(mate, safe) <= 16;
+}
+
 /**
  * Marcher jusqu'à lui, ou se retrouver à SA base ? `safe` = mon home sûr utilisable (ou null) ; `mateSafe` = le sien,
  * tel qu'il le publie (null = pas de rendez-vous) ; `rested` = pas de rendez-vous manqué récemment.
@@ -59,7 +64,7 @@ function tripPlan({ self, mate, safe = null, mateSafe = null, rested = true } = 
   if (!rested || !fin(self) || !fin(mateSafe)) return out;
   if (mate && mate.pinned) return out;                 // blessé ou muré : il ne viendra pas, c'est à moi d'y aller
   // Déjà à sa base (en surface, à deux pas) : le rejoindre à pied EST le rendez-vous.
-  if (fin(mate) && yOf(mate, 0) >= SURFACE_Y && flat(mate, mateSafe) <= 16) return out;
+  if (atBase(mate, mateSafe)) return out;
   const foot = yOf(self, 64) >= SURFACE_Y && flat(self, mateSafe) <= BASE_WALK_MAX ? walkSeconds(self, mateSafe) : Infinity;
   const home = fin(safe) && flat(safe, mateSafe) <= BASE_WALK_MAX ? WARP_S + walkSeconds(safe, mateSafe) : Infinity;
   out.viaHome = home < foot;
@@ -133,5 +138,5 @@ function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDis
   return 'stay';
 }
 
-module.exports = { tripPlan, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
+module.exports = { tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
   BASE_WALK_MAX, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, STALL_MS, STALL_GAIN };
