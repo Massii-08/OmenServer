@@ -85,6 +85,7 @@ test('receveur à la base : repart équipé, seul, en danger ou au bout du temps
   const b = { elapsedMs: 5000, worn: 3, offers: 1, donorDist: 5 };
   assert.strictEqual(R.receiverStep(b), 'stay');
   assert.strictEqual(R.receiverStep({ ...b, worn: 4 }), 'done');
+  assert.strictEqual(R.receiverStep({ ...b, worn: 4, hungry: true }), 'stay');                       // complet, mais il attend à manger
   assert.strictEqual(R.receiverStep({ ...b, offers: 0 }), 'done');
   assert.strictEqual(R.receiverStep({ ...b, donorDist: null, elapsedMs: 8000 }), 'alone');
   assert.strictEqual(R.receiverStep({ ...b, donorDist: null, threat: 7 }), 'danger');
