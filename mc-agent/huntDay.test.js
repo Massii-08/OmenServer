@@ -297,6 +297,19 @@ test('carteC10 : complet, faim 9, rien en poche → il va au troupeau connu avan
   assert.deepStrictEqual([await go(23280, 20), await go(200, 8.7), await go(23280, 8.7)], ['1 1 donor', '1 1 donor', '0 0 night']);
 });
 
+// 23 rafales relevées, 234 s, trois suivies d'un repas : `pvp.attack` sur la bête la plus proche, dix fois 1,5 s, sans ramasser ni s'arrêter.
+test('avant un but, la survie se bat, fuit et mange, mais ne chasse plus (grazeStep s en charge) ; le cartographe, si', async () => {
+  const go = async (o) => {
+    const sb = { NO_GIVE: true, IS_MAPPER: false, taskToken: {}, bot: {}, emit() {}, skeletonFirstFlee: 1, shelterHoldNow: 2, strikeInPlace: 3, fightGateDeps: () => ({}), sleep: async () => {}, deps: null, ...o };
+    sb.survivalTick = async (b, d) => { sb.deps = d; return null; };
+    vm.createContext(sb);
+    vm.runInContext(fnSrc('settleSurvivalKit'), sb);
+    await sb.settleSurvivalKit();
+    return sb.deps.hunt;
+  };
+  assert.deepStrictEqual([await go({}), await go({ IS_MAPPER: true }), await go({ NO_GIVE: false })], [false, true, true]);
+});
+
 test('pickFoodDonor : cloué et blessé, un équipier qui a deux repas suffit (carteC9 : 5 min à 3,3 PV, NethBot3 avait 13 points)', () => {
   const mates = [{ name: 'C', at: T0, foodStock: 13 }];
   assert.strictEqual(H.pickFoodDonor({ mates, selfName: 'A', now: T0 }), null);
