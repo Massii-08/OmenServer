@@ -2100,6 +2100,7 @@ let _ironShareAt = 0;
 const _ironAidSkip = new Map();        // nom → jusqu'à quand on le laisse
 const _ironAidFails = new Map();       // nom → livraisons ratées d'affilée
 const _rdvFailAt = new Map();          // nom → dernier rendez-vous manqué (donneur : lui ; receveur : le donneur absent)
+let _rdvMiss = null;                   // donneur : pourquoi le dernier rendez-vous a manqué
 let _rdvNoHomeUntil = 0;               // mon /home safe n'est pas parti : je ne propose plus ma base jusque-là
 let _rdvPending = null;                // { at, cut } : un donneur m'appelle à ma base, je me libère
 let _rdvPreempted = null;              // nom du but coupé pour y aller (lu par runSkillWithTelemetry)
@@ -2268,7 +2269,9 @@ const WALK_TURNS = [0, 45, -45];
 /** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
 async function walkToMate(to, tok, gen) {
   const t0 = Date.now();
-  const watch = rdvPure.approachWatch({ now: t0 });
+  const w0 = matePos(to);
+  const deep = !w0 || Math.min(bot.entity.position.y, Number.isFinite(w0.pos.y) ? w0.pos.y : 64) < rdvPure.SURFACE_Y;
+  const watch = rdvPure.approachWatch({ now: t0, stallMs: deep ? rdvPure.TUNNEL_IDLE_MS : rdvPure.STALL_MS });   // sous terre, 15 s sans avancer : autre moyen
   let stuck = 0;
   let claimAt = 0;
   let stalled = false;
@@ -2325,18 +2328,29 @@ async function walkToMate(to, tok, gen) {
   return false;
 }
 
-/** Marche bornée jusqu'à un point (la base du receveur). → true à ≤ 4 blocs. */
+/**
+ * Marche bornée jusqu'à un point (la base du receveur). → true à ≤ 4 blocs. Au-delà de 40 blocs, par étapes de 24 : l'A* s'épuise
+ * sur le trajet entier (carteC2 : quatre `base_unreachable` pour des bases à 110 blocs), puis un peu de côté s'il ne bouge pas.
+ */
 async function walkToPoint(q, tok, gen) {
-  const watch = rdvPure.approachWatch({ now: Date.now() });
+  const t0 = Date.now();
+  const watch = rdvPure.approachWatch({ now: t0 });
   let stalled = false;
-  for (let leg = 0; leg < 4 && !stalled; leg++) {
+  let stuck = 0;
+  while (!stalled && stuck < 1 + WALK_TURNS.length && Date.now() - t0 < IRON_AID_WALK_MS) {
     if (tok.cancelled || lifeStale(gen)) return false;
     if (_distTo(q) <= 4) return true;
     _lastGoalAt = Date.now();
+    const me = bot.entity.position;
+    const from = { x: me.x, y: me.y, z: me.z };
+    const step = stuck || _distTo(q) > 40 ? stagePoint(from, q, WALK_TURNS[Math.max(0, stuck - 1)]) : null;
+    const goal = step ? new pfGoals.GoalNearXZ(step.x, step.z, 4) : new pfGoals.GoalNear(q.x, q.y, q.z, 2);
     try {
-      await gotoWithTimeout(bot, new pfGoals.GoalNear(q.x, q.y, q.z, 2), IRON_AID_LEG_MS,
+      await gotoWithTimeout(bot, goal, IRON_AID_LEG_MS,
         () => { if (watch.note(_distTo(q), Date.now())) stalled = true; return stalled || tok.cancelled || lifeStale(gen); });
     } catch (e) { swallow('rdv:walk', e); }
+    const p = bot.entity.position;
+    stuck = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3 ? stuck + 1 : 0;
   }
   return !tok.cancelled && !lifeStale(gen) && _distTo(q) <= 4;
 }
@@ -2353,7 +2367,8 @@ async function meetAtBase(to, plan, base, tok, gen) {
   const miss = (why) => {
     _teamClaims.release(off);
     if (dead()) return false;
-    _rdvFailAt.set(to, Date.now());
+    _rdvMiss = why;
+    _rdvFailAt.set(to, Date.now() - (/^(no_answer|no_show|pinned|not_calm)$/.test(why) ? rdvPure.RETRY_REST_MS - rdvPure.RECALL_MS : 0));   // pas libre : on rappelle vite
     emit({ type: 'rdv', role: 'donor', phase: 'missed', to, why, took_ms: Date.now() - t0 });
     return false;
   };
@@ -2396,7 +2411,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
 function aidTripNow(to) {
   const m = (presence.list() || []).find((x) => x && x.name === to);
   const safe = rdvSafeNow(true);
-  const base = !!(_teamClaims && safe && m && m.safe && Number.isFinite(m.safe.y) && (!m.pinned || rdvPure.atBase(m))
+  const base = !!(_teamClaims && safe && m && m.safe && Number.isFinite(m.safe.y)
     && Math.hypot(safe.x - m.safe.x, safe.z - m.safe.z) <= rdvPure.BASE_WALK_MAX);
   return rescue.donorTrip({ hp: bot.health, worn: wornIronCount([..._wornArmor()]), food: bot.food, points: foodPoints(buildCtxInv(bot)), base, rests: _aidRests });
 }
@@ -2432,10 +2447,12 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   const ent = bot.players[to] && bot.players[to].entity;
   const visibleDist = ent && ent.position ? p.distanceTo(ent.position) : null;
   const safe = _safeHomeSurface ? _safeHomePos : null;
-  let route = ironAidPure.aidRoute({ self: p, mate: m, visibleDist, canTp: isAllowed('/tpa ' + to, whitelist), safe });
+  // Suivi à travers la roche n'est pas « en vue » : au-delà de 15 blocs, le trajet se choisit comme les autres.
+  const inSight = visibleDist != null && (visibleDist <= rdvPure.WALK_NEAR || canSeeEntityNow(ent));
+  let route = ironAidPure.aidRoute({ self: p, mate: m || (ent && ent.position), visibleDist: inSight ? visibleDist : null, canTp: isAllowed('/tpa ' + to, whitelist), safe });
   const base = m && m.safe && Number.isFinite(m.safe.y) && _teamClaims ? m.safe : null;
   const latest = () => (presence.list() || []).find((x) => x && x.name === to) || m;
-  const rdvPlan = (mate) => rdvPure.tripPlan({ self: bot.entity.position, mate: mate || (latest() && latest().pinned ? latest() : null), safe: rdvSafeNow(true), mateSafe: base,
+  const rdvPlan = (mate) => rdvPure.tripPlan({ self: bot.entity.position, mate, safe: rdvSafeNow(true), mateSafe: base,
     rested: Date.now() - (_rdvFailAt.get(to) || -Infinity) > rdvPure.RETRY_REST_MS });
   if (!route && !baseOnly && rdvPlan(m).mode !== 'rdv') return null;
   if (route !== 'hand') markWorkBeforeTrip('iron_aid');
@@ -2451,7 +2468,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   const meet = async (plan) => (await meetAtBase(to, plan, base, tok, gen)) && walkToMate(to, tok, gen);
   if (baseOnly && route !== 'hand') {
     const there = rdvPure.atBase(latest());                    // il y est déjà : il reste quelques pas
-    const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: there ? null : { ...m, pinned: null }, safe: rdvSafeNow(true), mateSafe: base });
+    const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: null, safe: rdvSafeNow(true), mateSafe: base });
     const viaHome = plan.viaHome || _distTo(base || m) > 16;
     emit({ type: 'aid_trip', to, mode: there ? 'walk' : 'rdv', via_home: viaHome, walk_s: null, rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, hurt: true });
     if (!there) return base && (await meet({ ...plan, viaHome })) ? 'rdv' : null;
@@ -2461,13 +2478,15 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   if (route !== 'hand') {
     const plan = rdvPlan(m);
     emit({ type: 'aid_trip', to, mode: plan.mode, via_home: plan.viaHome, walk_s: Number.isFinite(plan.walkS) ? Math.round(plan.walkS) : null,
-      rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null });
+      rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, why: plan.why || undefined });
     if (plan.mode === 'rdv') {
       if (await meet(plan)) return 'rdv';
       if (tok.cancelled || lifeStale(gen)) return null;
-      const now = (presence.list() || []).find((x) => x && x.name === to) || m;
-      route = ironAidPure.aidRoute({ self: bot.entity.position, mate: now });   // repli : la marche
-    }
+      // Il se battait ou finissait un geste : je suis sur place, un second appel vaut mieux que deux minutes de marche vers le fond.
+      if (_rdvMiss === 'no_answer' && rdvPure.walkSeconds(bot.entity.position, latest()) > 45 && (await meet({ ...plan, viaHome: false }))) return 'rdv';
+      if (tok.cancelled || lifeStale(gen)) return null;
+      route = ironAidPure.aidRoute({ self: bot.entity.position, mate: latest() });   // repli : la marche
+    } else if (plan.viaHome) route = 'safe_walk';              // il est à sa base, moi au fond : mon /home, puis quelques pas
   }
   if (!route) return null;
   if (route === 'safe_walk') await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
@@ -2501,7 +2520,7 @@ async function aidAwayFromDeath(to, why, tok, gen) {
   if (!tok.cancelled && !lifeStale(gen) && bot.health < 16) await recoverLowHp('help_deliver', { targetHp: 16 });
   if (tok.cancelled || lifeStale(gen)) return null;
   const m = (presence.list() || []).find((x) => x && x.name === to);
-  if (!m || m.pinned || !m.safe || !Number.isFinite(m.safe.y) || !away(m.safe) || !_teamClaims) return null;
+  if (!m || !m.safe || !Number.isFinite(m.safe.y) || !away(m.safe) || !_teamClaims) return null;
   if (Date.now() - (_rdvFailAt.get(to) || -Infinity) <= rdvPure.RETRY_REST_MS) return null;
   const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: m, safe, mateSafe: m.safe });
   return Number.isFinite(plan.rdvS) && (await meetAtBase(to, plan, m.safe, tok, gen)) && (await walkToMate(to, tok, gen)) ? 'rdv' : null;
@@ -2697,12 +2716,23 @@ function rdvBookmarkWork() {
   return true;
 }
 
-/** Puis-je lâcher ce que je fais pour un équipier ? null = oui, sinon la raison (rendezvous.receiverGate). */
-function mateGateNow(skill, hasSafe, near = false) {
-  return rdvPure.receiverGate({ hp: near ? 20 : bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill,
+/**
+ * Puis-je lâcher ce que je fais pour un équipier ? null = oui, sinon la raison (rendezvous.receiverGate). `near` = c'est à deux pas ;
+ * `guarded` = il m'attend à ma base : muré ailleurs, j'y vais ; muré à ma base, c'est lui qui vient à moi.
+ */
+function mateGateNow(skill, hasSafe, { near = false, guarded = false } = {}) {
+  const walled = guarded && !!_shelterInFlight;
+  return rdvPure.receiverGate({ hp: near ? 20 : bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill, guarded: guarded && !(walled && atMyBase()),
     fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe,
-    busy: _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
+    busy: (_stillBusy && !walled) || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
       || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow });
+}
+
+/** Suis-je à ma base (≤ 16 blocs de mon /home safe) ? */
+function atMyBase() {
+  const safe = rdvSafeNow();
+  const p = bot.entity.position;
+  return !!safe && Math.hypot(safe.x - p.x, safe.z - p.z) <= 16 && Math.abs(safe.y - p.y) <= 8;
 }
 
 /** Coupe le skill en cours : son jeton, jamais celui du planner (cf. nightHandToPlanner). `say` = l'événement. */
@@ -2735,7 +2765,7 @@ function giftLeftTick() {
   _giftLeftAt = now;
   const g = giftLeftNow();
   const skill = _skillInFlight > 0 && _curGoal ? _curGoal.skill : null;
-  if (!g || mateGateNow(skill, true, _distTo(g.left) <= 12)) return;   // à deux pas : même blessé, une pièce de plus le protège
+  if (!g || mateGateNow(skill, true, { near: _distTo(g.left) <= 12 })) return;   // à deux pas : même blessé, une pièce de plus le protège
   if (skill) cutSkillForMate({ type: 'gift_left_fetch', from: g.left.from });
   else if (!_rdvGoalRuns) giftLeftStep(_lifeGen).catch((e) => { swallow('gift_left:fetch', e); });
 }
@@ -2743,7 +2773,7 @@ function giftLeftTick() {
 /** RECEVEUR, bot libre : aller ramasser la pièce laissée au sol, une seule fois. → true si j'y suis allé. Jamais de throw. */
 async function giftLeftStep(gen) {
   const g = _rdvBusy || _giftRecvBusy ? null : giftLeftNow();
-  if (!g || mateGateNow(null, true, _distTo(g.left) <= 12)) return false;
+  if (!g || mateGateNow(null, true, { near: _distTo(g.left) <= 12 })) return false;
   const { left, via } = g;
   const tok = taskToken && !taskToken.cancelled ? taskToken : { cancelled: false };   // planner en pause : son jeton est mort
   const t0 = Date.now();
@@ -2794,17 +2824,25 @@ function rdvReceiverTick() {
     const offers = rdvOffers();
     if (!offers.length) return;
     const skill = _skillInFlight > 0 && _curGoal ? _curGoal.skill : null;
-    const why = mateGateNow(skill, !!rdvSafeNow());
+    const why = mateGateNow(skill, !!rdvSafeNow(), { guarded: true });
     if (why) {
       if (now - _rdvSaidAt > 10000) { _rdvSaidAt = now; emit({ type: 'rdv', role: 'receiver', phase: 'not_now', from: offers[0], why, skill }); }
       return;
     }
     _rdvPending = { at: now, cut: false };
   }
-  if (now - _rdvPending.at > rdvPure.ANSWER_MS) { _rdvPending = null; return; }        // jamais libéré : le donneur est reparti
+  const answer = () => { _rdvPending.cut = true; _teamClaims.tryClaim(rdvPure.answerKey(bot.username)); };   // « j'arrive », dès la coupe
+  if (now - _rdvPending.at > rdvPure.ANSWER_MS) { _rdvPending = null; _teamClaims.release(rdvPure.answerKey(bot.username)); return; }   // jamais libéré : le donneur est reparti
+  if (_shelterInFlight) {                                      // muré loin de ma base : l'abri rend la main, /home safe me sort du trou
+    if (_rdvPending.cut || !_shelterTok) return;
+    emit({ type: 'rdv', role: 'receiver', phase: 'cut', goal: null, skill: 'shelter' });
+    _shelterTok.cancelled = true;
+    answer();
+    return;
+  }
   if (_skillInFlight > 0 && _curGoal) {
     if (_rdvPending.cut || !rdvPure.CUTTABLE.has(_curGoal.skill)) return;
-    if (cutSkillForMate({ type: 'rdv', role: 'receiver' })) _rdvPending.cut = true;
+    if (cutSkillForMate({ type: 'rdv', role: 'receiver' })) answer();
     return;
   }
   // Planner en pause : personne ne tient le bot. (Entre deux buts, le prochain passage du planner s'en charge.)
@@ -2817,14 +2855,15 @@ function rdvReceiverTick() {
  */
 async function rdvReceiveStep(gen) {
   for (let i = 0; _rdvBusy && i < 300; i++) await sleep(500);
+  const ans = rdvPure.answerKey(bot.username);
   if (!_rdvPending || lifeStale(gen)) { _rdvPending = null; return false; }
+  const cut = _rdvPending.cut;
   _rdvPending = null;
   const offers = rdvOffers();
-  if (!offers.length || _rdvBusy || !_teamClaims) return false;
+  if (!offers.length || _rdvBusy || !_teamClaims) { if (cut && !_rdvBusy) _teamClaims.release(ans); return false; }
   const t0 = Date.now();
   const worn0 = _wornArmor().size;
   const tripBusy0 = _caveTripBusy;
-  const ans = rdvPure.answerKey(bot.username);
   let away = false;
   let end = 'no_home';
   _rdvBusy = true;
@@ -2832,7 +2871,7 @@ async function rdvReceiveStep(gen) {
   try {
     const safe = rdvSafeNow();
     const p = bot.entity.position;
-    const there = !!safe && Math.hypot(safe.x - p.x, safe.z - p.z) <= 16 && Math.abs(safe.y - p.y) <= 8;
+    const there = atMyBase();
     if (!safe) return false;
     if (!there && !rdvBookmarkWork()) { end = 'no_work_home'; return false; }
     _teamClaims.tryClaim(ans);                                 // « j'arrive »
@@ -2840,8 +2879,9 @@ async function rdvReceiveStep(gen) {
     if (!there) {
       const w = await safeWarpHome(HOME_SAFE, { ctx: 'rdv' });
       if (lifeStale(gen)) { end = 'died'; return true; }
-      if (!w || !w.warped) { _rdvNoHomeUntil = Date.now() + rdvPure.RETRY_REST_MS; return false; }
+      if (!w || !w.warped) { _rdvNoHomeUntil = Date.now() + rdvPure.NO_HOME_REST_MS; return false; }
       away = true;
+      bot._mcaShelterCell = null; bot._mcaShelterPending = null;   // sorti de mon trou par /home : plus rien à rouvrir
     }
     const at = Date.now();
     let seen = false;
@@ -9812,6 +9852,7 @@ async function holdForNight(g) {
   try {
     for (;;) {
       if (taskToken.cancelled || migrationOwnsBot()) { reason = 'cancelled'; return { held, cancelled: true }; }
+      if (typeof _rdvPending !== 'undefined' && _rdvPending && !_shelterInFlight) { await rdvReceiveStep(_lifeGen); continue; }   // un donneur en armure m'attend à ma base
       if (!nightLockdownNow() && !(typeof nightTuckedNow === 'function' && nightTuckedNow())) {
         reason = (bot.time && bot.time.timeOfDay != null && isNight(bot)) ? 'armored' : 'dawn';
         break;
@@ -9896,6 +9937,7 @@ async function runSkillWithTelemetry(g) {
   try { _preShelterGoal = g; } catch (e) { /* bacs à sable de test */ }   // lu par maybeNightShelter (nuit du mineur diamant)
   if (!(typeof aidGoesNow === 'function' && aidGoesNow(g)) && await maybeNightShelter() && (taskToken.cancelled || lifeStale(_gen))) return { ok: false, reason: 'cancelled' };
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };   // l'abri peut durer : re-vérifier
+  if (typeof _rdvPending !== 'undefined' && _rdvPending && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
   // Blessé, sorti de son abri pour descendre, descente ratée (`lastShelterT` à zéro) : il se remet à l'abri, il ne part pas
   // travailler dehors en pleine nuit. Borné par nightTried : après quatre essais, l'abri le garde.
   if (typeof hurtOutsideAtNight === 'function' && hurtOutsideAtNight()) return { held: 'night' };
@@ -11902,6 +11944,7 @@ function imminentVerdictNow(s) {
 function safeHomeVeto(ctx) {
   if (_safeWet) return { veto: true, why: 'wet' };   // il dépose dans l'eau : personne n'y retourne avant re-pose
   if (ctx === 'rdv') return null;   // un donneur en armure est SUR PLACE et n'appelle que si le coin est calme (meetAtBase)
+  if (ctx === 'iron_aid' && _wornArmor().size >= 4 && bot.health >= 12) return null;   // et lui, complet et en forme, y va
   try {
     if (!_safeHomePos) return null;
     const now = Date.now();
