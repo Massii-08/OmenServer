@@ -16189,8 +16189,8 @@ async function guardSpawn() {
 
 // ─── RÉAPPARU CONTRE UN MONSTRE : LA COURSE (respawnDash.js, 23/12) ───────────────────────────────
 // carteC12/NethBot2 : huit morts en 70 s, un zombie à 0,7-2,1 blocs, cinq systèmes sur ses jambes. Ici UN maître, du premier
-// tick jusqu'au calme : le but est verrouillé, escapeMaster() rend 'respawn', et butin, abri, garde, repas, duel et planner
-// attendent (respawnDashSettled, en tête de onSpawn). ⚠️ NIVEAU MODULE (piège #56).
+// tick jusqu'au calme : le but est verrouillé et VIDE, les touches suivent le chemin (dashSteerTick), escapeMaster() rend
+// 'respawn', et butin, abri, garde, repas, duel et planner attendent (respawnDashSettled, en tête de onSpawn). ⚠️ NIVEAU MODULE (piège #56).
 const DASH_TICK_MS = 50;
 const DASH_LOOK_MS = 800;              // les monstres arrivent quelques centaines de ms après la réapparition
 const DASH_REPLAN_MS = 400;
@@ -16234,16 +16234,30 @@ function dashPlan(d, self) {
   return r;
 }
 
-/** Pose la jambe à travers le verrou. */
+/** Pose la jambe ; le pathfinder n'a pas de but tant qu'elle dure. */
 function dashLeg(d, r, self, now) {
-  Object.assign(d, { legAt: now, mark: self, markAt: now, stalled: false });
+  Object.assign(d, { legAt: now, mark: self, markAt: now, stalled: false, path: r.path, at: 0, off: false });
   d.dest = { x: r.x, y: r.y, z: r.z };
   d.gap = r.gap;
   d.legs++;
   holdGoal(_creeperHold, now + respawnDash.MAX_MS + 500, 'respawn');
-  lavaGuard.strictFor(respawnDash.MAX_MS, now);
-  holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(r.x, r.y, r.z, 1));
-  bot.setControlState('sprint', true);
+  if (d.legs === 1) holdSetGoal(bot.pathfinder, _creeperHold, null);
+}
+
+/** Chaque tick de physique : le regard et les touches le long du chemin. La garde des bords passe après et garde le dernier mot. */
+function dashSteerTick() {
+  const d = _respawnDash;
+  const e = bot.entity;
+  if (!d || !d.path || !e || !e.position || d.gen !== _lifeGen || _creeperHold.owner !== 'respawn') return;
+  try {
+    const s = respawnDash.dashSteer({ path: d.path, i: d.at, self: e.position, kindAt: respawnDash.worldKinds(bot), onGround: e.onGround, blocked: !!e.isCollidedHorizontally });
+    d.at = s.i;
+    d.off = s.off;
+    Promise.resolve(bot.look(s.yaw, 0, true)).catch((err) => swallow('dash:look', err));
+    for (const k of ['back', 'left', 'right']) bot.setControlState(k, false);
+    for (const k of ['forward', 'sprint']) bot.setControlState(k, s.forward);
+    bot.setControlState('jump', s.jump);
+  } catch (err) { swallow('dash:steer', err); }
 }
 
 /** Deux morts récentes ici : le point de réapparition est un camp → { x, z }, ou null. */
@@ -16269,7 +16283,7 @@ function dashStart(foe, threats, self, now) {
   }
   if (_shelterInFlight) abortShelterOnDeath();       // un trou à peine commencé, souvent par le planner de la vie d'avant
   if (_creeperHold.owner && _creeperHold.owner !== 'respawn') releaseGoalHold(_creeperHold);   // le verrou d'une vie finie
-  _respawnDash = d;                                  // avant le but : la garde du pathfinder doit déjà parler
+  _respawnDash = d;
   if (_skelRushBusy) skeletonRushYield('respawn_dash');
   if (bot.pvp && bot.pvp.target) bot.pvp.stop();
   if (bot.targetDigBlock) bot.stopDigging();
@@ -16289,8 +16303,7 @@ function dashEnd(why, now) {
   if (why === 'warped') dashWatchOpen('warp');       // arrivé ailleurs : on regarde de nouveau autour
   if (_escapeGen === d.esc) _escaping = false;
   try {
-    if (_creeperHold.owner === 'respawn') holdSetGoal(bot.pathfinder, _creeperHold, null);
-    bot.setControlState('sprint', false);
+    for (const k of ['forward', 'sprint', 'jump']) bot.setControlState(k, false);
   } catch (e) { swallow('dash:release', e); } finally { if (_creeperHold.owner === 'respawn') releaseGoalHold(_creeperHold); }
   const dist = Math.round(Math.hypot(d.last.x - d.from.x, d.last.z - d.from.z));
   _dashLast = { gen: d.gen, why, clear: why === 'calm', dist, camp: d.camp };
@@ -16312,7 +16325,7 @@ function respawnDashTick() {
       if (!bootDone) { w.until = now + SPAWN_SENSE_MS; return; }   // première connexion : le pathfinder n'est pas encore réglé
       const able = w.why === 'warp' ? bot.health > DASH_WARP_HP : _wornArmor().size >= SPAWN_DANGER_MIN_WORN;
       if (now > w.until || w.gen !== _lifeGen || able) { _dashWatch = null; return; }
-      if (now < (w.retryAt || 0) || !(bot.health > 0) || escapeMaster() || _meleePillar || bot.vehicle || isInWater(bot)) return;
+      if (now < (w.retryAt || 0) || !(bot.health > 0) || !clientLoaded.placed() || escapeMaster() || _meleePillar || bot.vehicle || isInWater(bot)) return;
       if (_shelterInFlight && (w.why === 'warp' || shelterHoldNow())) return;   // blessé ou déjà dans sa case : l'abri va au bout
       const threats = dashThreatsNow(self);
       const foe = respawnDash.dashDanger({ self, threats });
@@ -16336,7 +16349,7 @@ function respawnDashTick() {
       d.avoid.push({ x: Math.floor(self.x + 1.6 * (d.dest.x + 0.5 - self.x) / n), y: Math.floor(self.y), z: Math.floor(self.z + 1.6 * (d.dest.z + 0.5 - self.z) / n) });
     } else {
       if (since >= respawnDash.STUCK_MS) { d.mark = self; d.markAt = now; }
-      const again = step === 'leg' || !bot.pathfinder.goal || respawnDash.dashBarred({ dash: d, self, threats: d.threats });
+      const again = step === 'leg' || d.off || respawnDash.dashBarred({ dash: d, self, threats: d.threats });
       if (!again || now - d.legAt < DASH_REPLAN_MS) return;
     }
     const r = dashPlan(d, self);
@@ -18268,8 +18281,6 @@ async function onSpawn() {
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
       emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2] });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
-      // COURSE DE RÉAPPARITION (respawnDash.js) : ni creuser, ni poser, ni frôler un monstre tant qu'elle dure.
-      for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) respawnDash.installDashGuard(m, () => (_respawnDash ? _respawnDash.threats : null));
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) { guardFurnaces(m, isMyFurnace); guardFloorMoves(m, bot); }
       if (!bot._mcaFurnaceEye) { bot._mcaFurnaceEye = true; bot.on('blockUpdate', noteFurnaceDug); }
@@ -19404,7 +19415,7 @@ const bot = mineflayer.createBot(botOpts);
 installVanillaHitbox(bot, (ok) => emit({ type: 'vanilla_hitbox', ok }));
 installLightFix(bot, (state) => emit({ type: 'light_fix', state }));
 // Sans cette annonce, le serveur ignore les 3 premières secondes d'actions après chaque spawn : blocs fantômes (#82).
-installClientLoaded(bot, { onSent: (ms) => emit({ type: 'client_loaded', ms }) });
+const clientLoaded = installClientLoaded(bot, { onSent: (ms, fast) => emit({ type: 'client_loaded', ms, fast }) });
 // Garde d'oxygène : mineflayer écrit bot.oxygenLevel pour toute entité (zombie noyé…) → fausses noyades.
 let _oxyForeignAt = 0; // niveau module : lu par le callback ci-dessous
 installOxygenGuard(bot, { onForeign: () => {
@@ -20542,7 +20553,7 @@ bot.on('spawn', () => { try { installEndermanGuard(); } catch (e) {} });
 // ANTI-VIDE (22/10) : instant du respawn (attribue un TP au-dessus du vide au point de respawn) et, à
 // CHAQUE position imposée par le serveur (respawn, /home, /tpa, correction), rattrapage si le sol est à
 // > 3 blocs : physique gelée + remblai sous soi (rescueVoidAfterTeleport, rend la main aussitôt sinon).
-bot.on('spawn', () => { _lastSpawnAt = Date.now(); });
+for (const ev of ['respawn', 'spawn']) bot.on(ev, () => { _lastSpawnAt = Date.now(); });   // la position arrive entre les deux
 bot.on('forcedMove', () => {
   rescueVoidAfterTeleport().catch((e) => emit({ type: 'error', message: 'void_rescue: ' + String((e && e.message) || e) }));
 });
@@ -21608,6 +21619,10 @@ setInterval(() => { creeperMoveTick(); }, CREEPER_MOVE_TICK_MS);
 setInterval(witchTick, AURA_TICK_MS);
 setInterval(lavaExitTick, LAVA_EXIT_TICK_MS);
 setInterval(respawnDashTick, DASH_TICK_MS);
+bot.on('physicsTick', dashSteerTick);
+// Le calcul de la course, tenu chaud : 100 à 200 ms au premier appel, 10 ensuite.
+for (let i = 0; i < 8; i++) setTimeout(respawnDash.warm, 1000 + i * 250);
+bot.on('death', () => { setImmediate(respawnDash.warm); });
 setInterval(() => { try { deepWorkTick(); } catch (e) { /* best-effort */ } }, 15000);   // chantier de diamant (deepWork.js)
 // CARTOGRAPHIE EN PASSANT (survey.js, Massii 24/10 : plus de cartographes, les MINEURS nourrissent la carte) :
 // biomes en surface, minerais des chunks chargés sous terre. Throttlé 45 s dans le module ; jamais pendant un
