@@ -30,7 +30,7 @@ function sandbox(o = {}) {
     ASK_TTL_MS: 300000, FOOD_WANT_POINTS: 18, _foodGiven: new Map(), grazeStep: async () => { sb.calls.push('graze'); },
     boundedTask: async (f) => f({ cancelled: false }), tunnelTo: async (b, t) => { sb.calls.push('tunnel'); if (o.tunnels) { b.entity.position = V(t.x + 2, t.y, t.z); b.players.NethBot2 = { entity: { position: V(t.x, t.y, t.z) } }; return { ok: true }; } return { ok: false, reason: 'dig_failed' }; }, rdvPure: require('./rendezvous'), Infinity, String,
     GIFT_PIECES: FULL, _homeRefusedAt: {}, safeHomeVeto: () => null, _stillBusy: false, recoverLowHp: async () => { sb.calls.push('recover'); if (o.heals) sb.bot.health = 20; },
-    _skelRushBusy: false, _shelterInFlight: null, _nightHold: 0, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false,
+    _skelRushBusy: false, _shelterInFlight: null, _nightHold: 0, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _forgeWait: false, _migrating: false,
     _escaping: false, _deathDebtBusy: false, _foodTripBusy: false, _craftDepth: 0, _huntCookBusy: 0, _skillInFlight: 0, _curGoal: null, isInWater: () => !!o.water,
     criticalGesture: () => false, HOME_WORK: 'work', _workSet: !!o.workSet, _workPos: null, _noteWorkDepth() {}, _botXZ: () => ({ x: sb.bot.entity.position.x, z: sb.bot.entity.position.z }),
     homewarp: { bookmark: (b, n) => { sb.calls.push('bookmark:' + n); return true; } },
@@ -668,6 +668,24 @@ test('receveur : skill de minage coupé (jeton du SKILL seulement), signet, /hom
   assert.deepStrictEqual(seq, ['claim:rdvok:NethBot3', 'bookmark:work', 'claim:rdvok:NethBot3', 'safe:rdv', 'release:rdvok:NethBot3', 'return:rdv'], 'il répond dès la coupe');
   const end = rdv(sb, 'receiver').find((e) => e.phase === 'end');
   assert.deepStrictEqual([end.why, end.gained, sb.G('_rdvBusy'), sb._caveTripBusy], ['done', 1, false, false]);
+});
+
+// carteC13 20.64 : le plastron attendait à la base, NethBot1 restait devant un four qui ne s'ouvrait pas (« busy », 59 s de retard).
+test('receveur debout devant son four (forge entre deux buts) : pas occupé, il y va ; un craft ou une fenêtre ouverte se finit', () => {
+  const at = (o) => {
+    const sb = receiver();
+    const planner = { cancelled: false, skillParent: null };
+    const forge = { cancelled: false, skillParent: planner };
+    Object.assign(sb, { taskToken: forge, _skillInFlight: 1, _curGoal: null, _armorBusy: true, _forgeWait: true, stopMotion: () => sb.calls.push('stop') }, o);
+    sb.G('_rdvGoalRuns = 1');
+    if (o && o.win) sb.bot.currentWindow = { type: 'minecraft:furnace' };
+    sb.G('rdvReceiverTick')();
+    return [forge.cancelled, planner.cancelled, rdv(sb, 'receiver').map((e) => e.phase + ':' + (e.why || e.skill)).join(), sb.calls.includes('claim:rdvok:NethBot3')];
+  };
+  assert.deepStrictEqual(at(), [true, false, 'cut:forge', true]);
+  assert.deepStrictEqual(at({ _forgeWait: false }), [false, false, 'not_now:busy', false]);
+  assert.deepStrictEqual(at({ _craftDepth: 1 }), [false, false, 'not_now:busy', false]);
+  assert.deepStrictEqual(at({ win: true }), [false, false, 'not_now:busy', false]);
 });
 
 test('receveur nu à la base, un squelette en vue et pas de donneur : il repart tout de suite, et répond au rappel suivant', async () => {

@@ -3099,7 +3099,7 @@ function mateGateNow(skill, hasSafe, { near = false, guarded = false } = {}) {
   const walled = guarded && !!_shelterInFlight;
   return rdvPure.receiverGate({ hp: near ? 20 : bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill, guarded: guarded && !(walled && atMyBase()),
     fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe,
-    busy: (_stillBusy && !walled) || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
+    busy: (_stillBusy && !walled) || _imminentBusy || _smeltOppBusy || (_armorBusy && !_forgeWait) || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
       || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow });
 }
 
@@ -3115,8 +3115,8 @@ function cutSkillForMate(say) {
   let t = taskToken;
   while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
   if (!t || !t.skillParent) return false;
-  _rdvPreempted = _curGoal.name;
-  emit(Object.assign(say, { phase: 'cut', goal: _curGoal.name, skill: _curGoal.skill }));
+  _rdvPreempted = _curGoal ? _curGoal.name : null;             // sans but en cours : la forge entre deux buts
+  emit(Object.assign(say, { phase: 'cut', goal: _curGoal ? _curGoal.name : null, skill: _curGoal ? _curGoal.skill : 'forge' }));
   t.cancelled = true;
   if (!criticalGesture()) stopMotion();
   return true;
@@ -3218,8 +3218,8 @@ function rdvReceiverTick() {
     answer();
     return;
   }
-  if (_skillInFlight > 0 && _curGoal) {
-    if (_rdvPending.cut || !rdvPure.CUTTABLE.has(_curGoal.skill)) return;
+  if (_skillInFlight > 0 && (_curGoal || _forgeWait)) {        // debout devant son four : il cuit sans moi, ou il est éteint (carteC13)
+    if (_rdvPending.cut || (_curGoal && !rdvPure.CUTTABLE.has(_curGoal.skill))) return;
     if (cutSkillForMate({ type: 'rdv', role: 'receiver' })) answer();
     return;
   }
@@ -10865,6 +10865,7 @@ async function finishFurnaceJob(why, maxWaitMs = 90000, opts = {}) {
 // entre deux buts (forgeFrontier), dans le hook du branch-mine et entre deux diamants (mineForgeTick).
 // ⚠️ NIVEAU MODULE (piège #56).
 let _forgeRetryAt = 0;            // forge sans progrès → 3 min sans retenter
+let _forgeWait = false;           // fonte de la forge entre deux buts : une attente debout, pas un geste (mateGateNow)
 const FORGE_RETRY_MS = 180000;
 const FORGE_MAX_MS = 180000;
 const FUEL_GOALS = new Set(['armor_fuel', 'ingot_fuel', 'help_fuel', 'gift_fuel', 't1_coal', 'ingot_coal', 'help_coal', 'gift_coal']);
@@ -11099,10 +11100,11 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   _skillInFlight++;                                            // le chien de garde et la migration le voient comme un skill
   let r = null;
   if (where !== 'shelter' && typeof plugStep === 'function') await plugStep('forge');
+  _forgeWait = where === 'frontier' && plan.act === 'smelt';
   try { r = await boundedTask(() => ensureArmor(armorOpts), ms, { name: 'forge', own: true }); }
-  finally { _skillInFlight--; _armorBusy = wasBusy; }
+  finally { _skillInFlight--; _armorBusy = wasBusy; _forgeWait = false; }
   const worn = _wornArmor().size;
-  if (worn <= before) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
+  if (worn <= before && !(_rdvPending && _rdvPending.cut)) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;   // coupée pour un donneur : elle reprend au retour
   emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: worn > before, worn, reason: worn > before ? null : ((r && (r.why || r.reason)) || 'no_piece'),
     took_ms: Date.now() - t0 });
 }
@@ -11267,6 +11269,7 @@ async function runSkillWithTelemetry(g) {
   const _worn0 = typeof ironAidShareStep === 'function' ? _wornArmor().size : 4;
   if (typeof forgeFrontier === 'function') { try { await forgeFrontier(g); } catch (e) { swallow('forge:frontier', e); } }
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  if (typeof _rdvPending !== 'undefined' && _rdvPending && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };   // la fonte coupée pour un donneur
   // La forge vient de poser la DERNIÈRE pièce : le but choisi avant elle n'a plus lieu d'être (comb2 21.8 : 4/4,
   // puis 4 min de `mountain_iron` pour rien). On rend la main, le planner re-dérive et l'aide commence.
   if (_worn0 < 4 && _wornArmor().size >= 4 && typeof g.met === 'function' && world.objective && world.objective.type === 'iron_armor') {
