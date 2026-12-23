@@ -2938,7 +2938,7 @@ let _grazeOk = false;
 let _foodLooted = 0;               // points de viande ramassés à la chasse (même avalés aussitôt) : le vrai verdict d'une sortie
 let _foodSterileAt = null;         // { x, z, at } — où la dernière sortie est revenue bredouille
 let _grazeDay = { day: null, spent: 0, cuts: 0, tries: 0, triedAt: 0 };
-let _pack = { day: null, life: null, tries: 0, at: 0 };   // la bonne chasse (packWhy) : par jour et par vie
+let _pack = { day: null, life: null, donor: false, tries: 0, at: 0 };   // la bonne chasse (packWhy) : par jour, par vie, et à part pour le donneur
 let _grazePreempted = null;        // nom du but coupé pour une bête à deux pas / la réserve du soir (lu par runSkillWithTelemetry)
 let _grazeSaidAt = 0;
 let _foodHungryAt = 0;             // depuis quand j'ai faim sans rien en poche : demande publiée, sans attendre
@@ -3169,7 +3169,7 @@ function nightHuntIdle() {
 }
 
 /** Que chasser MAINTENANT ? → { mode:'graze'|'dusk'|null, why, cost, herd }. `cut` : un but est en cours. */
-function grazeLook(cut) {
+function grazeLook(cut, delivering) {
   const p = bot.entity && bot.entity.position;
   const known = !!(bot.time && bot.time.timeOfDay != null);
   if (!p) return { mode: null, why: 'no_pos' };
@@ -3181,10 +3181,11 @@ function grazeLook(cut) {
   const s = { points, y: p.y, isDay: known ? !cautionNightNow() : null, food: bot.food, hostileDist: _nearestThreatDist(), armed: !!bestWeapon(bot) };
   const why = grazeWhy({ ...s, preyDist: cost, lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now(), spentMs: _grazeDay.spent, cut });
   // LA BONNE CHASSE d'abord : un troupeau à portée en début de journée, ou un donneur sans trois repas.
-  if (known && (_pack.day !== bot.time.day || _pack.life !== _lifeGen)) _pack = { day: bot.time.day, life: _lifeGen, tries: 0, at: 0 };
   const worn = _wornArmor().size;
+  if (known && (_pack.day !== bot.time.day || _pack.life !== _lifeGen || _pack.donor !== (worn >= 4))) _pack = { day: bot.time.day, life: _lifeGen, donor: worn >= 4, tries: 0, at: 0 };
   const pack = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _pack.tries, lastAt: _pack.at, now: Date.now(), cost, worn, meals: foodStock(),
     flat: near ? Math.hypot(near.prey.position.x - p.x, near.prey.position.z - p.z) : null, group: near ? preyGroup(bot, near.prey) : 0 };
+  if (delivering) return why ? { mode: null, why, cost } : { mode: 'graze', why: null, cost };   // une pièce en main : une bête à deux pas, jamais une expédition
   let pw = packWhy(pack);
   let known0 = null;
   if (pw === 'far' && worn >= 4 && !cut) {
@@ -3215,7 +3216,7 @@ function grazeLook(cut) {
 async function grazeStep(g) {
   try {
     if (!NO_GIVE || IS_MAPPER || (g && g.skill === 'huntCook') || _huntCookBusy > 0 || _foodRunBusy) return null;
-    const look = grazeLook(false);
+    const look = grazeLook(false, !!g && (g.name === 'help_deliver' || g.skill === 'deliverIronAid'));
     const t0 = Date.now();
     if (!look.mode) {
       if (look.why !== 'stocked' && t0 - _grazeSaidAt > 60000) {
@@ -3225,7 +3226,6 @@ async function grazeStep(g) {
       return null;
     }
     const pack = look.mode === 'early' || look.mode === 'donor';
-    if (look.mode === 'donor' && g && g.skill === 'deliverIronAid') return null;   // une pièce en main : la livraison d'abord
     const dusk = pack || look.mode === 'dusk';
     if (pack) { _pack.tries++; _pack.at = t0; } else if (dusk) { _grazeDay.tries++; _grazeDay.triedAt = t0; } else _grazeAt = t0;
     const ms = pack ? 60000 : dusk ? Math.max(25000, Math.min(bot.time.timeOfDay < DUSK_FROM ? 35000 : 55000, 90000 - _grazeDay.spent)) : Math.min(30000, Math.max(10000, 60000 - _grazeDay.spent));
@@ -3247,7 +3247,7 @@ async function grazeStep(g) {
     } finally { _huntCookBusy--; if (!pack) _grazeDay.spent += Date.now() - t0; }
     if (pack) {
       if (Date.now() - t0 < 3000 && !(r && r.kills)) _pack.tries--;           // rien n'est parti
-      else if (foodPoints(buildCtxInv(bot)) >= GRAZE_POINTS) _pack.tries = 9;   // faite : on n'y pense plus aujourd'hui
+      else if (look.mode === 'early' && foodPoints(buildCtxInv(bot)) >= GRAZE_POINTS) _pack.tries = 9;   // faite : on n'y pense plus aujourd'hui
     } else if (!dusk) _grazeOk = !!(r && r.ok);
     else if (Date.now() - t0 < 3000 && !(r && r.kills)) _grazeDay.tries--;   // rien n'est parti
     emit({ type: 'graze_done', mode: look.mode, goal: g && g.name, kills: (r && r.kills) || 0, loot: _foodLooted - looted0, causes: (r && r.causes) || undefined,
