@@ -2114,6 +2114,7 @@ async function receiveGiftFrom(donor, opts = {}) {
   // AIDE D'UN MINEUR (22/12) : un don d'UNE pièce ou de lingots — on repart dès qu'il est en poche, sans
   // attendre les 30 s « plus aucune pièce ne manque » faites pour le set complet d'un cartographe.
   const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot', 'raw_iron'] : null;
+  if (typeof closeStrayWindow === 'function') { try { await closeStrayWindow('gift_receive'); } catch (e) { swallow('gift:window', e); } }   // sinon il ne voit pas ce qu'il ramasse
   const had = aidNames ? _pocketCount(aidNames) + wornBefore : 0;
   const readyKey = 'recv:' + bot.username;
   const claims = typeof _teamClaims !== 'undefined' ? _teamClaims : null;
@@ -2149,9 +2150,13 @@ async function receiveGiftFrom(donor, opts = {}) {
     if (claims) claims.tryClaim(readyKey);                       // prêt : il peut lancer
     let donorSeen = false;
     let donorGoneAt = 0;
+    let claimed = false;                                         // j'ai vu `iron:<moi>` tenue…
+    let freeAt = 0;                                              // …puis rendue : il a fini, ou renoncé
     for (;;) {
       if (lifeStale(gen)) { outcome = 'life_changed'; break; }
       const now = Date.now();
+      const c = opts.aid && claims ? claims.peek('iron:' + bot.username) : null;
+      if (c && c.by !== bot.username) { claimed = true; freeAt = 0; } else if (claimed && !freeAt) freeAt = now;
       const me = bot.entity && bot.entity.position;
       const dEnt = bot.players && bot.players[donor] && bot.players[donor].entity;
       const near = !!(me && dEnt && dEnt.position && me.distanceTo(dEnt.position) <= 8);
@@ -2167,6 +2172,7 @@ async function receiveGiftFrom(donor, opts = {}) {
       const step = receiverNext({ elapsedMs: now - t0, gotAll, groundLeft: ground.length, donorSeen,
         donorGoneMs: donorGoneAt ? now - donorGoneAt : 0 });
       if (step === 'done' || step === 'donor_left' || step === 'timeout') { outcome = step; break; }
+      if (freeAt && !ground.length && now - freeAt >= 1000) { outcome = 'released'; break; }
       if (step === 'collect' && holdFree()) {
         const g = ground.find((q) => fetch && q.id === fetch.id) || ground[0];
         if (!fetch || fetch.id !== g.id) fetch = { id: g.id, at: now, r: null };
@@ -2261,14 +2267,26 @@ function incomingLeave(have) {
   return ironAidPure.leaveToHelpers({ missing, incoming: _incomingCache.list });
 }
 
+/** Fenêtre que personne n'utilise : un four sans les méthodes d'openFurnace, une table hors d'un craft. */
+function windowIsStray(w) {
+  const type = String(w.type || '');
+  return /furnace|smoker/.test(type) ? typeof w.takeOutput !== 'function' : /crafting/.test(type) && !(_craftDepth > 0);
+}
+
 /** Une fenêtre (four) restée ouverte fausse la poche lue et fait échouer le craft (integ4 29.4 : no_recipe). */
 async function closeStrayWindow(ctx) {
   const w = bot.currentWindow;
-  if (!w || _stillBusy) return false;                          // _stillBusy : une fonte l'utilise vraiment
+  if (!w || (_stillBusy && !windowIsStray(w))) return false;   // une fonte l'utilise vraiment
   try { bot.closeWindow(w); } catch (e) { swallow('iron_aid:close_window', e); return false; }
   emit({ type: 'window_closed', ctx, win: String(w.type || w.id) });
   await sleep(400);
   return true;
+}
+
+/** Un bloc posé contre un four ou une table les OUVRE, et tout ce qu'on ramasse ensuite reste invisible (carteB11 16.87 : 3 min). */
+async function strayWindowGuard(w) {
+  await sleep(1000);
+  if (w && bot.currentWindow === w && windowIsStray(w)) await closeStrayWindow('stray');
 }
 
 /** Suit l'avancée des coéquipiers ; aucun effet en 25 min d'aide → les autres passent devant pendant 15 min. */
@@ -3907,7 +3925,10 @@ async function receiveFoodFrom(donor) {
   const gen = _lifeGen; const t0 = Date.now();
   const before = foodPoints(buildCtxInv(bot));
   const readyKey = 'recv:' + bot.username;
+  let claimed = false; let freeAt = 0;                         // `food:<moi>` vue tenue, puis rendue : il a fini, ou renoncé
   try {
+    if (typeof closeStrayWindow === 'function') await closeStrayWindow('gift_receive');
+    const had = foodPoints(buildCtxInv(bot));
     const free = () => !(_creeperHold.until > Date.now() && _creeperHold.owner && _creeperHold.owner !== 'gift_receive');
     if (free()) { holdGoal(_creeperHold, t0 + 20000, 'gift_receive'); holdSetGoal(bot.pathfinder, _creeperHold, null); }
     while (Date.now() - t0 < 20000 && !lifeStale(gen)) {
@@ -3916,7 +3937,9 @@ async function receiveFoodFrom(donor) {
       _teamClaims.tryClaim(readyKey);                          // à l'arrêt : il peut lancer (waitGiftReady)
       const p = bot.entity && bot.entity.position;
       const it = p && _groundItems().map((x) => Object.assign(x, { d: Math.hypot(x.x - p.x, x.y - p.y, x.z - p.z) })).filter((x) => x.d <= 6).sort((a, b) => a.d - b.d)[0];
-      if (!it && foodPoints(buildCtxInv(bot)) > before) break;
+      const c = _teamClaims.peek('food:' + bot.username);
+      if (c && c.by !== bot.username) { claimed = true; freeAt = 0; } else if (claimed && !freeAt) freeAt = Date.now();
+      if (!it && (foodPoints(buildCtxInv(bot)) > had || (freeAt && Date.now() - freeAt >= 1000))) break;
       if (it && free()) holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(it.x, it.y, it.z, 0));
     }
   } finally {
@@ -18760,6 +18783,7 @@ installOxygenGuard(bot, { onForeign: () => {
   emit({ type: 'oxygen_foreign_ignored' });
 } });
 bot.once('spawn', () => emit({ type: 'oxygen_guard_on' }));
+bot.on('windowOpen', (w) => { strayWindowGuard(w).catch((e) => { swallow('window:stray', e); }); });
 // SANS-GIVE : filtre dur sur TOUTE commande sortante (défense en profondeur — même un chemin
 // oublié qui tenterait /give //tp //effect est coupé ici, avec un event pour l'observabilité).
 // ⚠️ bot.chat n'existe PAS synchroniquement après createBot (injecté par les plugins mineflayer,

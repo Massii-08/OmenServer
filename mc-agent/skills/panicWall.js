@@ -10,6 +10,7 @@
 // sur le bloc-sol DU BOT (toujours solide : le bot se tient dessus). Ce remblai devient le support
 // du mur. Sur sol plein le bridge est sauté et on a un mur 4 côtés classique (jusqu'à 8 blocs).
 const { Vec3 } = require('vec3');
+const { USABLE_BLOCK } = require('../furnaceJob');
 
 // Candidats de bloc-mur (1er match dans l'inventaire), + tout *_planks.
 const WALL_CANDIDATES = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack', 'stone', 'deepslate'];
@@ -59,7 +60,7 @@ async function panicWall(bot, opts = {}) {
     const belowN = bot.blockAt(new Vec3(fp.x + dx, fp.y - 1, fp.z + dz));
     if (!solid(belowN)) {
       const floor = bot.blockAt(new Vec3(fp.x, fp.y - 1, fp.z)); // le bloc sous les pieds du bot
-      if (solid(floor)) {
+      if (solid(floor) && !USABLE_BLOCK.test(floor.name || '')) {
         await equip();
         try { await bot.placeBlock(floor, new Vec3(dx, 0, dz)); } catch (e) { /* skip */ }
       }
@@ -70,7 +71,7 @@ async function panicWall(bot, opts = {}) {
       const target = new Vec3(fp.x + dx, fp.y + dy, fp.z + dz);
       if (!air(bot.blockAt(target))) continue;
       const ref = bot.blockAt(new Vec3(fp.x + dx, fp.y + dy - 1, fp.z + dz));
-      if (!solid(ref) || stop()) continue;
+      if (!solid(ref) || USABLE_BLOCK.test(ref.name || '') || stop()) continue;   // un four, une table : le clic les ouvre
       await equip();
       try { await bot.placeBlock(ref, new Vec3(0, 1, 0)); placed++; } catch (e) { /* skip */ }
     }
