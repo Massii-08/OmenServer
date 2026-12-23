@@ -10463,7 +10463,7 @@ function ironCaveCtx(opts = {}) {
   if (!caveIronPick.ironCaveObjectiveOk(objT, opts)) return null;
   const now = Date.now();
   if (now - _ironCaveCache.at < IRON_CAVE_CACHE_MS) return _ironCaveCache.cave;
-  let cave = null;
+  let cave = null, tight = false;               // tight : budget épuisé, un donneur garde le fer qu'il VOIT tout près
   try {
     const p = bot && bot.entity && bot.entity.position;
     if (p && _caveInvTier() >= 2) {
@@ -10490,11 +10490,11 @@ function ironCaveCtx(opts = {}) {
           _caveDisabledEmitted = off;
           emit({ type: 'cave_disabled', until: off, breaks: breaks.length });
         }
-      } else if (!_caveBudgetBlocks(now)) {
+      } else if (!(tight = _caveBudgetBlocks(now)) || objT === 'iron_help') {
         const w = _caveWorld();
         const from = { x: p.x, y: p.y, z: p.z };   // COPIE : bot.entity.position est muté en place
         const maxY = typeof caveNightMaxY === 'function' ? caveNightMaxY(from.y) : null;
-        const ranked = caveIronPick.rankIronCaves((w && Array.isArray(w.ores)) ? w.ores : [], from, {
+        const ranked = caveIronPick.rankIronCaves((!tight && w && Array.isArray(w.ores)) ? w.ores : [], from, {
           now,
           fails,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
@@ -10507,7 +10507,7 @@ function ironCaveCtx(opts = {}) {
         const pick = caveIronPick.pickReachableCave(ranked, from);
         // FER VU (24/10) : mêmes exclusions (ratées, claimées, confine, noyées) ; à score égal, celle qu'on voit.
         const live = caveIronPick.pickLiveIronCave(_caveLiveIronScan(), from, {
-          now, fails,
+          now, fails, reach: tight ? caveIronPick.HELP_NEAR_3D : 0,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
           confine: CONFINE || _confineDyn, maxY,
         });
@@ -11127,11 +11127,13 @@ function donorStaysUp() {
   return !!mountainIronForPlanner();
 }
 
-/** Galerie d'un donneur : finie au compte, ou dès que le jour rend le fer de montagne accessible. */
+/** Galerie d'un donneur : finie au compte, au plan du MOMENT (pièce payée, plus personne à aider), ou dès que du fer se voit
+ *  mieux : grappe à portée, jour qui rend celui de montagne (carteC7/NethBot1 : 15,8 min de galerie, compte figé au départ). */
 function helpDeepStop(count) {
   const have = () => { const inv = buildCtxInv(bot); return (inv.raw_iron || 0) + (inv.iron_ingot || 0); };
   const goal = have() + count;
-  return () => have() >= goal || !!surfaceIronForPlanner();
+  const cave = ironCaveWatch('iron_deep');
+  return () => have() >= goal || helpIronLeftNow() <= 0 || cave() || !!surfaceIronForPlanner();
 }
 
 /** Note la grappe comme essayée (mémo base, FUSION) : plus visée pendant 30 min. */

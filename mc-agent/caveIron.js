@@ -482,6 +482,7 @@ const LIVE_IRON_SCAN_DIST = 64;
 const LIVE_IRON_SCAN_COUNT = 48;
 const LIVE_SMALL_NEAR = 24;      // blocs 3D : en dessous, 1-2 minerais vus suffisent
 const LIVE_MAX_3D = 64;
+const HELP_NEAR_3D = 32;         // un donneur y va même budget épuisé : 1,3 à 3,1 fers/min jusque-là, 0,2 en galerie (23/12)
 
 /** PUR — le fer de grotte s'applique-t-il à cet objectif ? */
 function ironCaveObjectiveOk(objT, opts = {}) {
@@ -508,14 +509,14 @@ function liveIronOres(scanned, isWet) {
 /**
  * PUR — la meilleure grappe parmi le fer VU (liveIronOres) : ≤ LIVE_MAX_3D blocs 3D, et soit une vraie
  * grappe (≥ CAVE_MIN_ORES), soit à ≤ LIVE_SMALL_NEAR blocs. Mêmes exclusions que la carte (noyée,
- * ratée < 30 min, claimée, hors confine). `src: 'live'`.
+ * ratée < 30 min, claimée, hors confine). `src: 'live'`. `o.reach` : portée plus courte (budget épuisé, donneur).
  */
 function pickLiveIronCave(live, from, o = {}) {
   if (!_valid(from)) return null;
   const ranked = rankIronCaves(live, from, Object.assign({}, o, { minOres: 1, maxDist: LIVE_MAX_3D, maxDrop: LIVE_MAX_3D }));
   for (const c of ranked) {
     const d3 = Math.hypot(c.x - from.x, c.y - from.y, c.z - from.z);
-    if (d3 > LIVE_MAX_3D) continue;
+    if (d3 > (Number(o.reach) || LIVE_MAX_3D)) continue;
     if (c.count >= CAVE_MIN_ORES || d3 <= LIVE_SMALL_NEAR) return Object.assign({}, c, { src: 'live' });
   }
   return null;
@@ -529,7 +530,7 @@ function chooseIronCave(mapCave, liveCave) {
 }
 
 module.exports = {
-  IRON_CAVE_OBJECTIVES, LIVE_IRON_SCAN_DIST, LIVE_IRON_SCAN_COUNT, LIVE_SMALL_NEAR, LIVE_MAX_3D,
+  IRON_CAVE_OBJECTIVES, LIVE_IRON_SCAN_DIST, LIVE_IRON_SCAN_COUNT, LIVE_SMALL_NEAR, LIVE_MAX_3D, HELP_NEAR_3D,
   ironCaveObjectiveOk, liveIronOres, pickLiveIronCave, chooseIronCave,
   IRON_ORES, CAVE_LINK, CAVE_MIN_ORES, CAVE_MAX_DIST, CAVE_MAX_DROP, CAVE_FAIL_TTL_MS, CAVE_FAIL_NEAR, CAVE_CELL,
   DEPTH_K, WET_SHARE_MAX, CAVE_FAILS_CAP,
