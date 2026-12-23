@@ -53,13 +53,16 @@ function healFirst({ hp, food, points, restUntil = 0, now = 0, was = false } = {
 }
 
 const FILL_MAX = 4;                   // galerie : la marche d'où l'on vient et le front. Au-delà, un trou coûte moins de blocs
+const HOME_FOE_DIST = 16;
 /**
  * Se mettre à l'abri d'un coup avant de manger (23/12) → 'closed' (il l'est déjà) | 'fill' (boucher la galerie) | 'pit' (un trou
- * sous ses pieds et un toit) | 'none' (dans l'eau, ou devant un donneur : pas un bloc entre lui et moi).
+ * sous ses pieds et un toit) | 'none' (dans l'eau, ou devant un donneur : pas un bloc entre lui et moi) | 'home' (/home safe d'abord :
+ * une grotte ouverte et du monde autour ; carteE2/NethBot1, 2,75 : 4 PV, cinq monstres, neuf ouvertures, dix secondes de blocs pour rien).
  */
-function healCover({ open = 9, under = false, covered = false, wet = false, still = false, blocks = 0 } = {}) {
+function healCover({ open = 9, under = false, covered = false, wet = false, still = false, blocks = 0, foe = null, home = false } = {}) {
   if (wet || still) return 'none';
   if (!(open > 0)) return 'closed';
+  if (home && under && open > FILL_MAX && typeof foe === 'number' && foe <= HOME_FOE_DIST) return 'home';
   return under || (covered && open <= FILL_MAX && blocks >= open) ? 'fill' : 'pit';
 }
 
