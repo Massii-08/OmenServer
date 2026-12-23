@@ -1,0 +1,130 @@
+'use strict';
+// Le VRAI mineflayer-pathfinder et la VRAIE physique sur de petits terrains, avec et sans la foulée. L'horloge est
+// virtuelle (50 ms par tick, un peu plus à chaque lecture) : le calcul par tranches et les délais sont reproductibles.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { performance } = require('node:perf_hooks');
+const { Vec3 } = require('vec3');
+const { Physics, PlayerState } = require('prismarine-physics');
+const PF = require('mineflayer-pathfinder');
+const { installStride, glides } = require('./stride');
+
+const registry = require('prismarine-registry')('1.21.4');
+const Block = require('prismarine-block')(registry);
+const KIND = {};
+const make = (name) => KIND[name] || (KIND[name] = registry.blocksByName[name].defaultState);
+
+/** `world(x,y,z)` → nom de bloc. `ghost(x,y,z)` : mur que seule la physique connaît (désync, rive trop haute…). */
+function makeBot(world, from, ghost = null) {
+  const bot = new EventEmitter(); bot.setMaxListeners(0);
+  const ctl = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+  const block = (p, name) => { const f = p.floored(); const b = Block.fromStateId(make(name || world(f.x, f.y, f.z)), 0); b.position = f; return b; };
+  Object.assign(bot, {
+    registry, version: '1.21.4', game: { minY: -64, height: 384 }, entities: {}, health: 20, food: 20, jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0,
+    inventory: { items: () => [], slots: [] }, controlState: ctl, blockAt: (p) => block(p), stopDigging() {},
+    setControlState: (k, v) => { ctl[k] = v; }, getControlState: (k) => ctl[k], clearControlStates: () => { for (const k in ctl) ctl[k] = false; },
+    entity: { position: new Vec3(from[0], from[1], from[2]), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false, isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, height: 1.8, width: 0.6, attributes: {}, effects: {}, metadata: [] },
+    look: async (y) => { bot.entity.yaw = y; }, lookAt: async () => {},
+  });
+  const real = { getBlock: (p) => { const f = p.floored(); return ghost && ghost(f.x, f.y, f.z) ? block(p, 'stone') : block(p); } };
+  bot.physics = Physics(registry, real);
+  bot.step = () => { bot.physics.simulatePlayer(new PlayerState(bot, ctl), real).apply(bot); bot.emit('physicsTick'); };
+  PF.pathfinder(bot);
+  const m = new PF.Movements(bot); m.canDig = false; m.allow1by1towers = false;
+  bot.pathfinder.setMovements(m);
+  return bot;
+}
+
+async function walk(world, from, goal, { stride = false, ticks = 600, ghost = null, perRead = 0.002, stop = () => false } = {}) {
+  const realNow = performance.now; let t = 0;
+  Object.defineProperty(performance, 'now', { value: () => (t += perRead), configurable: true, writable: true });
+  try {
+    const bot = makeBot(world, from, ghost); const ev = [], resets = {}; let done = false, hits = 0;
+    if (stride) installStride(bot, { onEvent: (type, o) => ev.push(Object.assign({ type }, o)) });
+    bot.on('path_reset', (why) => { resets[why] = (resets[why] || 0) + 1; });
+    bot.on('goal_reached', () => { done = true; });
+    bot.pathfinder.setGoal(goal);
+    let i = 0;
+    for (; i < ticks && !done && !stop(bot); i++) {
+      t = Math.max(t, i * 50); bot.step(); await null;
+      if (bot.entity.isCollidedHorizontally) hits++;
+    }
+    return { done, ticks: i, hits, resets, ev, bot };
+  } finally { Object.defineProperty(performance, 'now', { value: realNow, configurable: true, writable: true }); }
+}
+const flat = (top = 64) => (x, y) => (y < top ? 'stone' : 'air');
+const node = (x, y, z) => Object.assign(new Vec3(x, y, z), { toBreak: [], toPlace: [] });
+
+test('des marches espacées : sautées en courant, sans percuter la face', async () => {
+  const steps = (x, y) => (y < 64 + Math.floor(x / 7) ? 'stone' : 'air');
+  const goal = () => new PF.goals.GoalNearXZ(40, 0, 1);
+  const old = await walk(steps, [0.5, 64, 0.5], goal());
+  const neu = await walk(steps, [0.5, 64, 0.5], goal(), { stride: true });
+  assert.ok(old.done && neu.done);
+  assert.ok(old.hits >= 5, `témoin : la bibliothèque percute (${old.hits})`);
+  assert.strictEqual(neu.hits, 0);
+  assert.ok(neu.ticks <= old.ticks - 20, `${old.ticks} → ${neu.ticks} ticks`);
+});
+
+test('un angle : coupé là où c\'est libre, sans frotter le mur', async () => {
+  const wall = (x, y, z) => (y < 64 || (y < 67 && x >= 3 && x <= 12 && z >= 2 && z <= 9) ? 'stone' : 'air');
+  const goal = () => new PF.goals.GoalNearXZ(14, 12, 1);
+  const old = await walk(wall, [0.5, 64, 0.5], goal());
+  const neu = await walk(wall, [0.5, 64, 0.5], goal(), { stride: true });
+  assert.ok(old.done && neu.done && neu.ticks <= old.ticks && neu.hits <= old.hits, `${old.ticks}/${old.hits} → ${neu.ticks}/${neu.hits}`);
+});
+
+test('glides : jamais à travers un trou, l\'eau, une case pénalisée (lave voisine) ou un bloc à éviter', () => {
+  const at = (over) => {
+    const world = (x, y, z) => over(x, y, z) || flat()(x, y, z);
+    const bot = makeBot(world, [0.5, 64, 0.5]);
+    return { bot, ok: (areas = []) => { const m = bot.pathfinder.movements; m.exclusionAreasStep = areas; return glides(bot, { getBlock: bot.blockAt }, m, new Map(), node(6.5, 64, 0.5), false); } };
+  };
+  assert.strictEqual(at(() => null).ok(), true, 'témoin : terrain nu');
+  assert.strictEqual(at((x, y) => (x === 3 && y < 64 ? 'air' : null)).ok(), false, 'trou');
+  assert.strictEqual(at((x, y) => (x === 3 && y === 63 ? 'water' : null)).ok(), false, 'eau');
+  assert.strictEqual(at((x, y) => (x === 3 && y === 63 ? 'lava' : null)).ok(), false, 'lave');
+  assert.strictEqual(at((x, y) => (x === 3 && y === 64 ? 'fire' : null)).ok(), false, 'feu');
+  assert.strictEqual(at(() => null).ok([(b) => (b.position.x === 3 ? 40 : 0)]), false, 'case pénalisée par une garde');
+});
+
+test('un long calcul pendant qu\'on avance n\'est plus pris pour un blocage', async () => {
+  // Grand plateau troué : l'A* cherche plusieurs secondes. Témoin : `stuck` toutes les 3,5 s alors que le bot court.
+  const field = (x, y, z) => (y < 64 ? 'stone' : y < 66 && x > 6 && ((x * 7 + z * 13) % 5 === 0) ? 'stone' : 'air');
+  const goal = () => ({ heuristic: (n) => Math.abs(n.x - 300) * 0.2, isEnd: () => false, isValid: () => true, hasChanged: () => false });
+  const o = { ticks: 160, perRead: 0.4 };
+  const old = await walk(field, [0.5, 64, 0.5], goal(), o);
+  const neu = await walk(field, [0.5, 64, 0.5], goal(), Object.assign({ stride: true }, o));
+  assert.ok((old.resets.stuck || 0) >= 1, 'témoin : ' + JSON.stringify(old.resets));
+  assert.strictEqual(neu.resets.stuck || 0, 0, JSON.stringify(neu.resets));
+  assert.ok(neu.bot.entity.position.x > 10, 'il avance : ' + neu.bot.entity.position);
+});
+
+test('une case qu\'il n\'atteint pas est évitée au 2e essai, au lieu du même chemin sans fin', async () => {
+  const ghost = (x, y, z) => x === 5 && y >= 64 && y < 67 && z >= -1 && z <= 1;   // la bibliothèque ne voit pas ce mur
+  const goal = () => new PF.goals.GoalNearXZ(12, 0, 1);
+  const old = await walk(flat(), [0.5, 64, 0.5], goal(), { ghost, ticks: 500 });
+  const neu = await walk(flat(), [0.5, 64, 0.5], goal(), { ghost, ticks: 500, stride: true });
+  assert.strictEqual(old.done, false, 'témoin : 25 s contre le mur');
+  assert.strictEqual(neu.done, true, JSON.stringify(neu.ev));
+  assert.ok(neu.ev.some((e) => e.type === 'stride_avoid' && e.x === 5));
+});
+
+test('un trajet simple finit comme avant : même arrivée, aucune case écartée', async () => {
+  const goal = () => new PF.goals.GoalBlock(9, 64, 4);
+  const old = await walk(flat(), [0.5, 64, 0.5], goal());
+  const neu = await walk(flat(), [0.5, 64, 0.5], goal(), { stride: true });
+  assert.ok(old.done && neu.done && neu.ticks <= old.ticks);
+  assert.ok(neu.bot.entity.position.floored().equals(new Vec3(9, 64, 4)));
+  assert.deepStrictEqual(neu.ev.filter((e) => e.type === 'stride_avoid'), []);
+});
+
+test('index.js charge la foulée derrière le pathfinder', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+  const at = src.indexOf('bot.loadPlugin(pathfinder);');
+  const call = src.indexOf('installStride(', at);
+  assert.ok(at > 0 && call > at && call - at < 500);
+});
