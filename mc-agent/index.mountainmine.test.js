@@ -30,7 +30,7 @@ function sandbox(o = {}) {
     mountainIronForPlanner: () => ({ key: 'k', x: 4, y: 70, z: 0, count: ores.size, dist: 4, visible: ores.size, ores: [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z }; }) }),
     _mountainNoteTried: (k, w) => sb.notes.push(w), descentSurvivalTick: async () => {}, branchSurvivalTick: async () => { throw new Error('de nuit seulement'); },
     tossJunkBehind: async () => {}, isInWater: () => false, escapeWater: async () => {}, stopMotion() {}, _caveSettle: async () => true,
-    ground: 0, picks: [], handBusy: () => null,
+    ground: 0, picks: [], handBusy: () => null, _oreGrabBusy: false,
     collectDrops: async (b, cells, fam, op) => { sb.picks.push({ cells: cells.length, fam }); while (sb.ground && !op.token.cancelled && !op.stop()) { sb.ground--; add('raw_iron', 1); sb.t += 400; } },
     floodFillVein: async () => 0, _diamondFaceVisible: () => true, bmNeighborsHaveLava: () => null, bestToolFor: () => items[0],
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { (sb.moves = sb.moves || []).push(t); return fn(); },
@@ -45,6 +45,8 @@ function sandbox(o = {}) {
       inventory: { items: () => items, emptySlotCount: () => 20 },
       pvp: { target: o.prey ? { name: o.prey } : null, forceStop() { sb.forced++; } },
       equip: async (it) => { sb.bot.heldItem = it; }, stopDigging() {},
+      registry: { blocksByName: { iron_ore: { id: 1 }, deepslate_iron_ore: { id: 2 } } },
+      findBlocks: () => [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return V(x, y, z); }),
       blockAt: (q) => ({ name: ores.has([q.x, q.y, q.z].join(',')) ? 'iron_ore' : 'air', position: q }),
       dig: async (b) => { sb.t += 1500; ores.delete([b.position.x, b.position.y, b.position.z].join(',')); if (o.fall) sb.ground++; else add('raw_iron', 1); if (sb.onDig) sb.onDig(); },
       pathfinder: { goal: null, setGoal(g) { this.goal = g; }, goto: async (g) => { sb.goals.push(g); sb.t += 3000; if (o.noPath && sb.goals.length <= o.noPath) throw Object.assign(new Error('Took to long to decide path to goal!'), { name: 'Timeout' }); sb.bot.entity.position = V(g.x - 2, g.y, g.z); } },
@@ -53,8 +55,9 @@ function sandbox(o = {}) {
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
     grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'), grab(/^const MOUNTAIN_ROUTE_MIN = .+$/m, 'MOUNTAIN_ROUTE_MIN'),
-    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', 'ironShortNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainRoute', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
-    'this.go = runMountainIron; this.gain = skillExpiredGain; this.short = ironShortNow;'].join('\n'), sb);
+    grab(/^const ROUTE_STALL_MS = .+$/m, 'ROUTE_STALL_MS'), grab(/^let _routeBusy = .+$/m, '_routeBusy'),
+    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', 'ironShortNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_ironAtHand', '_mountainRoute', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    'this.busy = () => _routeBusy; this.go = runMountainIron; this.gain = skillExpiredGain; this.short = ironShortNow;'].join('\n'), sb);
   return sb;
 }
 const done = (sb) => sb.events.find((e) => e.type === 'mountain_iron' && e.phase === 'done');
@@ -247,4 +250,53 @@ test('de nuit sous la roche : pas de trajet par dehors', async () => {
   sb.branchSurvivalTick = async () => {};
   await sb.go();
   assert.strictEqual(sb.routed, undefined);
+});
+
+// ─── LA MAIN ET LE SOL SONT AU TRAJET CALCULÉ (23/12, carteD4 : 13 trajets ratés sur 21, tous parmi ceux qui posent) ───
+test('en route, le ramassage et `unjam` se taisent ; à l arrivée comme en cas d échec, ils reprennent', async () => {
+  for (const noPath of [0, 1]) {
+    const sb = sandbox({ ores: [[30, 74, 0]], items: [{ name: 'cobblestone', count: 20 }], route: trip(32, 74), noPath });
+    const seen = [];
+    const goto = sb.bot.pathfinder.goto;
+    sb.bot.pathfinder.goto = async function (g) { seen.push(sb.busy()); return goto.call(this, g); };
+    await sb.go();
+    assert.deepStrictEqual(seen, noPath ? [true, false] : [true]);
+    assert.strictEqual(sb.busy(), false);
+    const e = sb.events.find((q) => q.type === 'mountain_route');
+    assert.deepStrictEqual([e.ok, e.why], noPath ? [false, 'Timeout'] : [true, undefined], 'un raté dit pourquoi');
+  }
+});
+
+test('carteD4/NethBot2 2,57 : le fer à portée de bras se prend avant de partir, le trajet se calcule ensuite', async () => {
+  const sb = sandbox({ ores: [[30, 74, 0], [2, 70, 0]], items: [{ name: 'cobblestone', count: 20 }], route: (ore) => { sb.left = sb.ores.size; return trip(32, 74)(ore); } });
+  const all = sb.mountainIronForPlanner;
+  sb.mountainIronForPlanner = () => { const t = all(); return Object.assign(t, { ores: t.ores.filter((q) => q.x === 30) }); };
+  sb._oreGrabBusy = true;                                      // le ramassage au passage est en plein coup : on le laisse finir
+  sb.sleep = async (ms) => { sb.t += ms; sb.waited = (sb.waited || 0) + ms; if (sb.waited >= 300) sb._oreGrabBusy = false; };
+  assert.strictEqual((await sb.go()).iron_got, 2);
+  assert.strictEqual(sb.left, 1, 'déjà en poche au moment du calcul');
+  assert.strictEqual(sb.waited, 300);
+});
+
+test('trajet calculé : ni pas ni coup de pioche pendant 8 s → il rend la main à l ancienne approche', async () => {
+  const sb = sandbox({ ores: [[30, 74, 0]], items: [{ name: 'cobblestone', count: 20 }], route: trip(32, 74) });
+  const beats = [];
+  sb.setInterval = (f) => { beats.push(f); return f; }; sb.clearInterval = (f) => { beats.splice(beats.indexOf(f), 1); };
+  const goto = sb.bot.pathfinder.goto;
+  let stuck = 0;
+  sb.bot.pathfinder.goto = async function (g) {
+    if (!g.route) return goto.call(this, g);
+    this.goal = g;
+    for (let i = 0; i < 60 && this.goal === g; i++) {
+      sb.t += 500; stuck = i;
+      if (i === 5) sb.bot.targetDigBlock = {};                 // il creuse : ce n'est pas un arrêt
+      if (i === 25) sb.bot.targetDigBlock = null;
+      for (const f of beats) f();
+    }
+    throw Object.assign(new Error('The goal was changed before it could be completed!'), { name: 'GoalChanged' });
+  };
+  assert.strictEqual((await sb.go()).ok, true);
+  assert.ok(stuck >= 40 && stuck <= 42, `rendu au bout de ${stuck} demi-secondes`);
+  const e = sb.events.find((q) => q.type === 'mountain_route');
+  assert.deepStrictEqual([e.ok, e.why], [false, 'Stalled'], 'pas `interrupted` : la suite est essayée tout de suite');
 });
