@@ -10,6 +10,12 @@ const MELEE = new Set(['zombie', 'husk', 'zombie_villager', 'drowned', 'spider',
 const FAST = new Set(['spider', 'cave_spider']);     // aussi rapides qu'un sprint : on ne les sème pas longtemps
 const RETREAT_MAX_MS = 5000;
 const REST_MS = 6000;               // repli fini : pas un autre tout de suite
+const CLEAR_REST_MS = 500;          // semés : s'ils reviennent, on repart aussitôt
+const PURSUIT_DIST = CROWD_RADIUS + 3;
+const CLOSE_DIST = 6;               // au bout du trajet, un poursuivant à cette distance : on continue
+const LEGS_MAX = 3;
+const RUNS_MAX = 3;                 // autant de replis en RUNS_MS : ils nous retrouvent, on fait face
+const RUNS_MS = 30000;
 
 // Dégâts en Hard (x1,5) avant armure. dig1/NethBot3 : 2 coups de 9,594 PV = pelle de fer (9,75) sous 2 points d'armure.
 const BASE = { zombie: 3, husk: 3, zombie_villager: 3, drowned: 3, spider: 2, cave_spider: 2, silverfish: 1, vindicator: 5, wither_skeleton: 5 };
@@ -91,19 +97,45 @@ function awayPoint(self, foes, dist = 14) {
 }
 
 /** PUR — où se replier ? Sans sprint (faim ≤ 6) ou devant des araignées, seul un couloir vaut le coup. null = tenir. */
-function retreatTarget({ blockAt, self, foes, food = 20 } = {}) {
+function retreatTarget({ blockAt, self, foes, food = 20, route = null } = {}) {
   const spot = chokeSpot(blockAt, self, foes);
   if (spot) return Object.assign({ kind: 'choke' }, spot);
   if (food <= 6 || foes.every((f) => FAST.has(f.name))) return null;
+  const way = route && route();                             // un couloir ouvert, sans rien creuser
+  if (way) return { kind: 'run', x: way.x, y: way.y, z: way.z };
   return Object.assign({ kind: 'away' }, awayPoint(self, foes));
 }
 
 /** PUR — le repli en cours est-il fini ? null = non, sinon 'arrived' | 'clear' | 'stuck' | 'max'. */
 function retreatDone({ target, self, foesNear, elapsedMs, movedLast = Infinity } = {}) {
   if (!foesNear) return 'clear';
-  if (Math.hypot(target.x + (target.kind === 'choke' ? 0.5 : 0) - self.x, target.z + (target.kind === 'choke' ? 0.5 : 0) - self.z) <= (target.kind === 'choke' ? 0.6 : 2)) return 'arrived';
+  const mid = target.kind === 'away' ? 0 : 0.5;              // 'choke' et 'run' visent une case, 'away' un point
+  if (Math.hypot(target.x + mid - self.x, target.z + mid - self.z) <= ({ choke: 0.6, run: 1 }[target.kind] || 2)) return 'arrived';
   if (elapsedMs >= 1200 && movedLast < 1) return 'stuck';
   return elapsedMs >= RETREAT_MAX_MS ? 'max' : null;
 }
 
-module.exports = { crowdPlan, chokeSpot, awayPoint, retreatTarget, retreatDone, mobHit, retreatBelow, MELEE, CROWD_RADIUS, REST_MS, RETREAT_MAX_MS, HEAVY_HIT };
+/**
+ * PUR — les poursuivants encore proches : ceux qu'on voit, et ceux qu'on a vus pendant CE repli même cachés par un coin.
+ * carteB3/NethBot2 7,73 : `clear` dès le premier virage, les zombies à 2 blocs ; le bot s'arrêtait et perdait 9 PV.
+ * `foes` = [{ id, x, y, z, seen }] ; `known` = Set d'id, complété ici.
+ */
+function pursuers(foes, known, self) {
+  for (const f of foes) if (f.seen) known.add(f.id);
+  return foes.filter((f) => known.has(f.id) && Math.hypot(f.x - self.x, f.y - self.y, f.z - self.z) <= PURSUIT_DIST);
+}
+
+/** PUR — au bout d'un trajet, repartir pour un autre ? Toujours talonnés, encore du souffle, et on avançait. */
+function retreatAgain({ why, kind, near = [], self, legs = 1, food = 20 } = {}) {
+  if ((why !== 'arrived' && why !== 'max') || kind === 'choke' || legs >= LEGS_MAX || food <= 6) return false;
+  return near.some((f) => Math.hypot(f.x - self.x, f.y - self.y, f.z - self.z) <= CLOSE_DIST);
+}
+
+/** PUR — le repli est fini : combien de temps sans en refaire un, et fait-on face ? */
+function afterRetreat({ why, runs = 1 } = {}) {
+  if (why === 'preempted') return { restMs: REST_MS, fight: false };
+  if (why === 'clear' && runs < RUNS_MAX) return { restMs: CLEAR_REST_MS, fight: false };
+  return { restMs: REST_MS, fight: true };
+}
+
+module.exports = { pursuers, retreatAgain, afterRetreat, PURSUIT_DIST, RUNS_MS, crowdPlan, chokeSpot, awayPoint, retreatTarget, retreatDone, mobHit, retreatBelow, MELEE, CROWD_RADIUS, REST_MS, RETREAT_MAX_MS, HEAVY_HIT };

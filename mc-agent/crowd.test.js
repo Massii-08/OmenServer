@@ -50,6 +50,7 @@ test('retreatTarget : sans sprint ou devant des araignées seules, on ne court p
   assert.strictEqual(C.retreatTarget({ blockAt: flat, self: me, foes: [f('zombie', 3, 0)], food: 5 }), null);
   assert.strictEqual(C.retreatTarget({ blockAt: flat, self: me, foes: [f('spider', 3, 0), f('spider', 0, 3)] }), null);
   assert.strictEqual(C.retreatTarget({ blockAt: flat, self: me, foes: [f('zombie', 3, 0)] }).kind, 'away');
+  assert.deepStrictEqual(C.retreatTarget({ blockAt: flat, self: me, foes: [f('zombie', 3, 0)], route: () => ({ x: -9, y: 64, z: 0, dist: 12 }) }), { kind: 'run', x: -9, y: 64, z: 0 });
   assert.strictEqual(C.retreatTarget({ blockAt: world, self: me, foes: [f('zombie', 4, 0)], food: 3 }).kind, 'choke');
 });
 
@@ -60,4 +61,23 @@ test('retreatDone : arrivé, semés, coincé, borné', () => {
   assert.strictEqual(C.retreatDone({ target: t, self: me, foesNear: 2, elapsedMs: 1300, movedLast: 0.2 }), 'stuck');
   assert.strictEqual(C.retreatDone({ target: t, self: me, foesNear: 2, elapsedMs: 900, movedLast: 3 }), null);
   assert.strictEqual(C.retreatDone({ target: t, self: me, foesNear: 2, elapsedMs: 5000, movedLast: 3 }), 'max');
+});
+
+test('pursuers : vus pendant le repli, ils comptent même derrière un coin ; un inconnu caché ou loin, non', () => {
+  const known = new Set([1]);
+  const at = (id, x, seen) => ({ id, x, y: 64, z: 0.5, seen });
+  assert.deepStrictEqual(C.pursuers([at(1, 2.5, false), at(2, 3, false), at(3, 4, true), at(1, 30, false)], known, me).map((e) => e.id), [1, 3]);
+  assert.ok(known.has(3));
+});
+
+test('retreatAgain / afterRetreat : talonné on repart, au plus 3 trajets ; sinon on fait face', () => {
+  const near = [{ x: 3, y: 64, z: 0.5 }];
+  assert.strictEqual(C.retreatAgain({ why: 'arrived', kind: 'run', near, self: me, legs: 1 }), true);
+  assert.strictEqual(C.retreatAgain({ why: 'arrived', kind: 'choke', near, self: me, legs: 1 }), false);
+  assert.strictEqual(C.retreatAgain({ why: 'stuck', kind: 'run', near, self: me, legs: 1 }), false);
+  assert.strictEqual(C.retreatAgain({ why: 'max', kind: 'away', near, self: me, legs: 3 }), false);
+  assert.strictEqual(C.afterRetreat({ why: 'clear', runs: 1 }).fight, false);
+  assert.ok(C.afterRetreat({ why: 'clear', runs: 1 }).restMs <= 1000);
+  assert.deepStrictEqual(C.afterRetreat({ why: 'clear', runs: 3 }), { restMs: 6000, fight: true });
+  assert.strictEqual(C.afterRetreat({ why: 'stuck' }).fight, true);
 });

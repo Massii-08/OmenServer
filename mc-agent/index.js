@@ -12586,11 +12586,20 @@ async function provisionStartKit() {
 // Tick de survie COURT exécuté PENDANT le branch-mining (hole E — la survie ne tournait qu'ENTRE
 // les appels branchMine ; une branche de plusieurs minutes laissait le bot sans défense). Une action
 // de survie (combat/fuite) + manger + re-stocker des torches. Borné par nature (1 action/appel).
+/** La fuite dédiée qui tient déjà le bot, ou null. */
+function escapeMaster() {
+  if (_creeperFlee) return 'creeper';
+  return _crowd ? 'crowd' : null;
+}
+
 /**
  * Fuite « tunnel-aware » (module, piège #56 : lue par les réflexes ET les ticks de survie). Dans un couloir
  * souterrain : tenir (armé) ou se murer (tunnelGuard) ; partout ailleurs : fleeFrom, inchangé.
+ * UN SEUL MAÎTRE (23/12) : pendant une fuite dédiée, celle-ci lâcherait ses touches (stopMotion) ou poserait un but
+ * dans la roche ; carteB3/NethBot2 7,72 : `tunnel_hold` en plein `crowd_retreat`.
  */
 function tunnelAwareFlee(b) {
+  if (typeof escapeMaster === 'function' && escapeMaster()) return true;
   if (skeletonAwareFlee(b, 'tunnel_flee')) return true;
   return tunnelFlee(b || bot, { fleeFrom, emit, stopMotion: () => stopMotion(), eat, withTimeout });
 }
@@ -18664,6 +18673,7 @@ const _duelLock = duel.createDuelLock();
 const _duelStats = duel.createDuelStats();
 let _crowd = null;                     // repli en cours { target, t0, from, markAt }
 let _crowdRestUntil = 0;
+let _crowdRuns = [];                    // débuts des replis récents
 let _duelBack = false;                 // on tient la touche « reculer »
 let _duelSprint = false;               // course sur un tireur en cours
 let _duelWiredBot = null;              // bot déjà enveloppé
@@ -18808,7 +18818,34 @@ function crowdFoes(r) {
   return Object.values(bot.entities || {})
     .filter((e) => e && e.position && e.isValid !== false && crowd.MELEE.has(e.name)
       && Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z) <= r && canSeeEntityNow(e))
-    .map((e) => ({ name: e.name, held: foeHeldName(e), x: e.position.x, y: e.position.y, z: e.position.z }));
+    .map((e) => ({ id: e.id, name: e.name, held: foeHeldName(e), x: e.position.x, y: e.position.y, z: e.position.z }));
+}
+
+/** Poursuivants du repli en cours, cachés par un coin compris (crowd.pursuers). */
+function crowdPursuers(self) {
+  const all = Object.values(bot.entities || {})
+    .filter((e) => e && e.position && e.isValid !== false && crowd.MELEE.has(e.name))
+    .map((e) => ({ id: e.id, name: e.name, held: foeHeldName(e), x: e.position.x, y: e.position.y, z: e.position.z,
+      seen: e.position.distanceTo(bot.entity.position) <= crowd.PURSUIT_DIST && canSeeEntityNow(e) }));
+  return crowd.pursuers(all, _crowd.known, self);
+}
+
+/** Choisit où se replier d'ici et pose le but, sous le verrou 'crowd'. null = nulle part (rien n'est posé). */
+function crowdGo(self, foes, now) {
+  const blockAt = (x, y, z) => bot.blockAt(vec3Lib(x, y, z));
+  const near = foes.slice().sort((a, b) => Math.hypot(a.x - self.x, a.y - self.y, a.z - self.z) - Math.hypot(b.x - self.x, b.y - self.y, b.z - self.z));
+  const target = crowd.retreatTarget({ blockAt, self, foes, food: bot.food,
+    route: () => creeperEscape.escapeRoute({ blockAt, self, creeper: near[0], foes: near.slice(1), keep: 14 }) });
+  if (!target) return null;
+  if (bot.pvp && bot.pvp.target) bot.pvp.stop();
+  duelRelease();
+  if (_creeperHold.owner !== 'crowd') releaseGoalHold(_creeperHold);
+  holdGoal(_creeperHold, now + crowd.RETREAT_MAX_MS + 500, 'crowd');
+  lavaGuard.strictFor(crowd.RETREAT_MAX_MS, now);
+  holdSetGoal(bot.pathfinder, _creeperHold, target.kind === 'away' ? new pfGoals.GoalNearXZ(target.x, target.z, 2)
+    : new pfGoals.GoalBlock(target.x, target.y, target.z));
+  if (bot.food > 6) bot.setControlState('sprint', true);
+  return target;
 }
 
 /** Repli devant un groupe (crowd.js) : un couloir où un seul m'atteint, sinon loin de tous. Puis on fait face. */
@@ -18818,19 +18855,27 @@ function crowdTick(now) {
   if (_crowd) {
     const c = _crowd;
     const movedLast = Math.hypot(self.x - c.mark.x, self.z - c.mark.z);
+    const near = crowdPursuers(self);
     const end = _creeperHold.owner !== 'crowd' ? 'preempted'
-      : crowd.retreatDone({ target: c.target, self, foesNear: crowdFoes(crowd.CROWD_RADIUS + 3).length, elapsedMs: now - c.t0,
+      : crowd.retreatDone({ target: c.target, self, foesNear: near.length, elapsedMs: now - c.legAt,
         movedLast: now - c.markAt >= 1200 ? movedLast : Infinity });
     if (!end) {
       if (now - c.markAt >= 1200) { c.mark = self; c.markAt = now; }
       return;
     }
+    // Toujours talonné au bout du trajet : on repart, sans rendre la main entre les deux.
+    if (crowd.retreatAgain({ why: end, kind: c.target.kind, near, self, legs: c.legs, food: bot.food })) {
+      const target = crowdGo(self, near, now);
+      if (target) { Object.assign(c, { target, legAt: now, legs: c.legs + 1, mark: self, markAt: now }); return; }
+    }
     _crowd = null;
-    _crowdRestUntil = now + crowd.REST_MS;
+    const after = crowd.afterRetreat({ why: end, runs: _crowdRuns.length });
+    _crowdRestUntil = now + after.restMs;
     if (_creeperHold.owner === 'crowd') { releaseGoalHold(_creeperHold); bot.pathfinder.setGoal(null); }
     bot.setControlState('sprint', false);
-    if (end !== 'clear' && end !== 'preempted') _fightBreaker.grant({ t: now, ms: 8000 });   // dos au mur : on se bat, sans relâcher
-    emit({ type: 'crowd_retreat', phase: 'end', why: end, to: c.target.kind, hp: Math.round(bot.health * 10) / 10, took_ms: now - c.t0 });
+    if (after.fight) _fightBreaker.grant({ t: now, ms: 8000 });   // dos au mur : on se bat, sans relâcher
+    emit({ type: 'crowd_retreat', phase: 'end', why: end, to: c.target.kind, hp: Math.round(bot.health * 10) / 10, took_ms: now - c.t0,
+      legs: c.legs, near: near.length });
     return;
   }
   if (now < _crowdRestUntil || duelBusy() || _skelBusy || _waterEscape || (goalHeld(_creeperHold, now) && _creeperHold.owner !== 'duel')) return;
@@ -18839,18 +18884,11 @@ function crowdTick(now) {
   _duelStats.foes(foes.length);
   const plan = crowd.crowdPlan({ foes, self, hp: bot.health, armorPieces: armorPieces(bot), armorPts: armorPoints(bot) });
   if (plan.act !== 'retreat') return;
-  const target = crowd.retreatTarget({ blockAt: (x, y, z) => bot.blockAt(vec3Lib(x, y, z)), self, foes, food: bot.food });
+  const target = crowdGo(self, foes, now);
   if (!target) { _crowdRestUntil = now + 1500; return; }
-  if (bot.pvp && bot.pvp.target) bot.pvp.stop();
   if (bot.targetDigBlock) bot.stopDigging();
-  duelRelease();
-  releaseGoalHold(_creeperHold);
-  holdGoal(_creeperHold, now + crowd.RETREAT_MAX_MS + 500, 'crowd');
-  lavaGuard.strictFor(crowd.RETREAT_MAX_MS, now);
-  holdSetGoal(bot.pathfinder, _creeperHold, target.kind === 'choke' ? new pfGoals.GoalBlock(target.x, target.y, target.z)
-    : new pfGoals.GoalNearXZ(target.x, target.z, 2));
-  if (bot.food > 6) bot.setControlState('sprint', true);
-  _crowd = { target, t0: now, mark: self, markAt: now };
+  _crowdRuns = _crowdRuns.filter((t) => now - t < crowd.RUNS_MS).concat(now);
+  _crowd = { target, t0: now, legAt: now, legs: 1, known: new Set(foes.map((f) => f.id)), mark: self, markAt: now };
   emit({ type: 'crowd_retreat', phase: 'start', to: target.kind, n: plan.n, worst_hit: plan.worstHit, hp: Math.round(bot.health * 10) / 10,
     mobs: foes.map((f) => f.name) });
 }

@@ -110,3 +110,16 @@ test('le hook de descente demande des torches (charbon de bois au besoin) AVANT 
   const body = fnSrc('runGoalSkill');
   assert.match(body, /ensureTorches\(\{ charcoal: true \}\)/);
 });
+
+test('tunnelAwareFlee : une fuite dédiée tient déjà le bot → il ne lâche pas ses touches (carteB3/NethBot2 7,72)', () => {
+  for (const k of ['_crowd', '_creeperFlee']) {
+    let tf = 0;
+    const sb = { bot: {}, emit() {}, eat() {}, withTimeout() {}, stopMotion() {}, fleeFrom() {}, tunnelFlee: () => { tf++; }, skeletonAwareFlee: () => { tf++; return false; },
+      _crowd: null, _creeperFlee: null, _witchFlee: null, _lavaExit: null, _witchFightUntil: 0, [k]: {} };
+    vm.createContext(sb);
+    if (SRC.includes('function escapeMaster(')) run(sb, fnSrc('escapeMaster'));
+    run(sb, fnSrc('tunnelAwareFlee'));
+    assert.strictEqual(run(sb, 'tunnelAwareFlee(bot)'), true, k);
+    assert.strictEqual(tf, 0, k);
+  }
+});
