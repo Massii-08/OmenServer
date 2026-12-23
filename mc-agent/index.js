@@ -3213,7 +3213,7 @@ async function kitReady(to) {
   if (!_teamClaims || !_teamClaims.tryClaim('kit:' + to)) return null;
   let k = kitNow();
   if (k && k.craft) {
-    try { await craftSmart({ name: 'stone_pickaxe', count: 1 }); } catch (e) { swallow('kit:craft', e); }
+    try { await withTimeout(craftSmart({ name: 'stone_pickaxe', count: 1 }), 20000, () => {}); } catch (e) { swallow('kit:craft', e); }
     k = kitNow();
   }
   if (!k || k.craft) { _teamClaims.release('kit:' + to); return null; }

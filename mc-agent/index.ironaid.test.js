@@ -40,7 +40,7 @@ function sandbox(o = {}) {
     _pocketCount: (l) => sb.items.filter((i) => l.includes(i.name)).reduce((n, i) => n + i.count, 0),
     _giftPocket: () => ({ good: sb.items.map((i) => i.name).filter((n) => FULL.includes(n)) }),
     _furnaceJob: null, _caveTripBusy: false, donorStaysUp: () => !!o.staysUp, rebuildPickHere: async (w) => { sb.calls.push('pick'); return !o.noPick; }, furnaceJobNear: () => false, _teamLatchActive: () => !!o.latched, _beatNow: () => sb.calls.push('beat'),
-    craftSmart: async ({ name }) => { sb.calls.push('craft:' + name); sb.items.push(it(name)); return { ok: true }; },
+    withTimeout: (p) => p, craftSmart: async ({ name }) => { sb.calls.push('craft:' + name); sb.items.push(it(name)); return { ok: true }; },
     isLowHpSkip: () => false, _lifeGen: 1, lifeStale: () => false, taskToken: { cancelled: false }, _lastGoalAt: 0,
     markWorkBeforeTrip: () => sb.calls.push('mark'), returnToWork: async () => sb.calls.push('return'), stopMotion() {},
     awaitWarp: async () => ({ warped: !!o.warp }), safeWarpHome: async () => { sb.calls.push('safe'); sb.bot.entity.position = V(40, 70, 40); return { warped: true }; },
