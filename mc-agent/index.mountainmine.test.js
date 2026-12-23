@@ -49,8 +49,8 @@ function sandbox(o = {}) {
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
     grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'),
-    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
-    'this.go = runMountainIron; this.gain = skillExpiredGain;'].join('\n'), sb);
+    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', 'ironShortNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    'this.go = runMountainIron; this.gain = skillExpiredGain; this.short = ironShortNow;'].join('\n'), sb);
   return sb;
 }
 const done = (sb) => sb.events.find((e) => e.type === 'mountain_iron' && e.phase === 'done');
@@ -140,10 +140,33 @@ test('donneur : le fer au four, tout près, compte aussi', async () => {
   assert.strictEqual((await sb.go()).iron_got, 3);
 });
 
-// ─── PRENDRE DE L'AVANCE (23/12) : 8 chantiers arrêtés au compte, 41 minerais laissés, les deux autres bots nus ───────────
+// ─── PRENDRE DE L'AVANCE (23/12) : 11 chantiers arrêtés au compte, au moins 42 minerais laissés, l'équipe incomplète ───────
 const MATE = (name, o) => Object.assign({ name, role: 'miner', at: 1e12, armor: 0, missing: FULL4.slice(), iron: 0 }, o);
 const NAKED = [MATE('NethBot2'), MATE('NethBot3')];
-test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, les deux autres nus → il finit la grappe sous sa main, un plastron d avance', async () => {
+// ─── LA GRAPPE D'À CÔTÉ PENDANT LA CUISSON (23/12) ────────────────────────────────────────────────────────────────────────
+test('fer qui manque au-delà de la poche et du four : le mien, puis celui de l équipe', () => {
+  const at = (o, job) => { const sb = sandbox({ mates: NAKED, ...o }); sb._furnaceJob = job || null; return sb.short(); };
+  assert.strictEqual(at({ worn: FULL4, aid: PLAN() }), 48);
+  assert.strictEqual(at({ worn: FULL4, aid: PLAN(), items: [{ name: 'raw_iron', count: 10 }] }, { count: 8 }), 30);
+  assert.strictEqual(at({ worn: FULL4, aid: PLAN(), mates: [MATE('NethBot2', { missing: ['iron_helmet'], iron: 0 })] }, { count: 5 }), 0);
+  assert.strictEqual(at({ worn: FULL4.slice(1), mates: [], items: [{ name: 'iron_pickaxe', count: 1 }] }), 5, 'mon casque');
+});
+test('chantier d à côté : cible et échéance données, arrêt au compte de l équipe, jamais mis de côté faute de temps', async () => {
+  const target = { key: 'cote', x: 4, y: 70, z: 0, count: 12, dist: 4, ores: VEIN(12).map(([x, y, z]) => ({ x, y, z })) };
+  const run = async (o, a = {}) => {
+    const sb = sandbox({ worn: FULL4, ores: VEIN(12), aid: PLAN(), ...o });
+    sb._furnaceJob = { count: 8 };
+    sb.mountainIronForPlanner = () => { throw new Error('la cible est déjà choisie'); };
+    const r = await sb.go({ target, tok: { cancelled: false }, deadline: sb.t + 60000, ...a });
+    return [r.iron_got || 0, done(sb).outcome, sb.notes.length];
+  };
+  assert.deepStrictEqual(await run({ mates: NAKED }), [12, 'done', 1], 'le plan est au four, l équipe en attend 40 de plus');
+  assert.deepStrictEqual(await run({ mates: [MATE('NethBot2', { missing: ['iron_leggings', 'iron_boots'] })] }), [3, 'enough', 0]);
+  assert.deepStrictEqual(await run({ mates: NAKED }, { deadline: 1e12 + 5000 }), [0, 'timeout', 0]);
+  assert.deepStrictEqual(await run({ mates: NAKED }, { tok: { cancelled: true } }), [0, 'cancelled', 0]);
+});
+
+test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, l équipe incomplète → il finit la grappe sous sa main, un plastron d avance', async () => {
   const me = (o) => Object.assign({ worn: FULL4.filter((p) => p !== 'iron_chestplate'), ores: VEIN(14),
     items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'raw_iron', count: 5 }] }, o);
   const run = async (o) => { const sb = sandbox(me(o)); const r = await sb.go(); return [r.iron_got, done(sb).outcome, sb.events.filter((e) => e.type === 'mountain_extra').length]; };

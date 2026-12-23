@@ -4,8 +4,6 @@
 // sur place et le dig du palier suivant tombe hors range (~6 blocs max, mineflayer).
 // Anti-lave codé en dur : scan 5 voisins (devant, devant-bas, devant-haut, devant×2, devant-bas×2)
 // avant CHAQUE dig. Vise Y target (-54 par défaut, juste au-dessus de la nappe de lave Y=-55→-63).
-const { bestToolFor } = require('../tools');
-const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop, WATER } = require('./fallCheck');     // saut « joueur réel » vs pont
 const { swallow } = require('../swallow');
 const { createTeleportWatcher } = require('../teleport');
@@ -47,7 +45,8 @@ const DEFAULT_MAX_DROP = 4;
 // on attend que la main soit libre et on retente le MÊME bloc, borné. Une erreur non transitoire
 // (bloc incassable → « dig time … is Infinity ») échoue tout de suite. L'échec porte `err`.
 // La reprise elle-même vit dans digRetry.js (partagée avec branchMine).
-const { digPersist, waitHandFree, isTransientDigError, DIG_ATTEMPTS } = require('./digRetry');
+const { digPersist, waitHandFree, isTransientDigError, toolFor, hasPick, DIG_ATTEMPTS } = require('./digRetry');
+const { createStepper } = require('./stepTo');                // le pas direct, pathfinder en repli
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MOVED_MAX = 6;                // emporté loin de sa marche (fuite, recul) : on repart d'où l'on est, borné
 
@@ -243,7 +242,13 @@ const TP_JUMP = 8;
 async function descendDiagonal(bot, opts = {}, token = null) {
   const spent = { survival: 0, hand: 0, dig: 0, walk: 0, forced: 0 };
   const holes = { n: 0, turn: 0, flat: 0, bridge: 0, ms: 0 };  // trous rencontrés, ce qui les a passés, temps jusqu'au bloc suivant
-  const run = async (tp) => Object.assign(await _descend(bot, opts, token, tp, spent, holes), { spent }, holes.n ? { holes } : null);
+  const run = async (tp) => {
+    const tok = { get cancelled() { return !!(token && token.cancelled) || tp(); } };
+    const legs = createStepper(bot, { token: tok, busy: opts.handBusy });
+    let r;
+    try { r = await _descend(bot, opts, token, tp, spent, holes, legs); } finally { legs.end(); }
+    return Object.assign(r, { spent }, holes.n ? { holes } : null, legs.stats.n ? { legs: legs.stats } : null);
+  };
   if (typeof bot.on !== 'function' || typeof bot.removeListener !== 'function') return run(() => false);
   const watch = createTeleportWatcher({ threshold: TP_JUMP });
   const see = () => watch.update(bot.entity && bot.entity.position);
@@ -255,7 +260,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null } = {}, outer, teleported, spent, holes = {}) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null } = {}, outer, teleported, spent, holes, legs) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -310,6 +315,10 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // Une bouchée, un duel ou une fuite tient le bot : ni coup de pioche ni but par-dessus, on reprend après.
     if (handBusy) { await clock('hand', () => waitHandFree(bot, { token, busy: handBusy, stepMs: Math.min(100, digRetryMs) })); if (token.cancelled) return out(); }
     let stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
+    // POSÉ D'ABORD (23/12) : `goal_reached` et la fin du pas tombent au début de la chute. Lu en l'air, aucun bloc n'est « en
+    // vue » : l'escalier n'en creusait aucun et pathfinder faisait tout, dans le temps compté comme de la marche.
+    await clock('walk', () => legs.land());
+    if (token.cancelled) return out();
     const p = bot.entity.position;
     const fx = Math.floor(p.x);
     const fy = Math.floor(p.y);
@@ -379,6 +388,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // la chute. Survivable (dégâts ≤ ½ PV, ou EAU en bas) ET pas d'overshoot sous targetY →
     // on SAUTE (la chute est un raccourci de descente, bien plus rapide qu'un pont). Sinon
     // on tourne, on pose un bloc contre une paroi ou on va à plat ; rien de tout ça → drop_ahead.
+    let down = flat ? 0 : 1;                                 // de combien ce pas fait descendre (2 ou 3 : un trou sans dégât)
     if (!flat) {
       const under1 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }));
       const under2 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 2, z: aheadLow.z }));
@@ -406,14 +416,16 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
             if (detour(FLAT_MAX)) continue;
             return { ok: false, reachedY, reason: landingWater ? 'water_ahead' : 'drop_ahead' };
           }
-        }
+        } else down = Math.min(3, a.depth + 1);
         // sinon : on laisse le pas se faire — le bot tombe, la boucle reprend du nouveau y
-      }
+      } else if (under1 && VOID.has(under1.name)) down = 2;
     }
 
     // SANS PIOCHE : on ne creuse JAMAIS la roche à la main (~9 s/bloc deepslate, absurde —
     // vécu V3Res4). L'appelant déclenche la récupération de pioche. Relu avant CHAQUE bloc : elle casse en pleine marche.
-    const noPick = () => !((bot.inventory && bot.inventory.items()) || []).some((i) => i.name && i.name.endsWith('_pickaxe'));
+    const noPick = () => !hasPick(bot);
+    // Pioche la moins chère pour la roche (durabilité fer > gain de vitesse, vécu V3Res1), rechoisie à chaque reprise.
+    const hold = async (b) => { const tool = toolFor(bot, b); return !tool || holdTool(bot, tool.name, token, digRetryMs); };
     if (noPick()) return { ok: false, reachedY, reason: 'no_pickaxe' };
     // DEVANT-HAUT D'ABORD (23/12) : passer la marche demande trois cases, la troisième était laissée au pathfinder, qui
     // recalculait un chemin et creusait lui-même à chaque marche ; son dig et le nôtre se coupaient l'un l'autre.
@@ -432,20 +444,18 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       // Reachability « vrai joueur » : pas de minage en diagonale à travers un coin.
       if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(t)) continue; // re-tenté après le bloc visible
       if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(t)) continue;
-      // Pioche la moins chère pour la roche (durabilité fer > gain de vitesse, vécu V3Res1) +
-      // equip avec cache (phase 3) : ne ré-équipe pas l'outil déjà en main.
-      const pickName = cheapestPickFor((bot.inventory && bot.inventory.items()) || [], t.name);
-      let tool = pickName ? ((bot.inventory && bot.inventory.items()) || []).find((i) => i.name === pickName) : null;
-      if (!tool) tool = bestToolFor(bot, t);
-      if (tool && !(await clock('dig', () => holdTool(bot, tool.name, token, digRetryMs)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
+      if (!(await clock('dig', () => hold(t)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
       const g0 = Date.now();
       while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
-      const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, tool ? () => holdTool(bot, tool.name, token, digRetryMs) : null, stalled));
+      // Tête et pieds ouverts : il s'avance sur sa marche pendant qu'il la creuse, comme un joueur.
+      if (t.position.y === aheadLow.y) legs.start(ahead, { down });
+      const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, async (b) => !noPick() && hold(b), stalled));
       stepT0 += d.waited || 0;
       spent.dig -= d.waited || 0; spent.hand += d.waited || 0;
       if (d.cancelled || token.cancelled) return out();
       if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
       if (d.expired) return giveUp();
+      if (d.noTool) return { ok: false, reachedY, reason: noPick() ? 'no_pickaxe' : 'tool_refused', err: whySlow(bot) };
       if (d.moved && ++moved <= MOVED_MAX) { carried = true; break; }
       if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
     }
@@ -455,7 +465,11 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // déplacer le bot horizontalement en prod (mineflayer écrase toute mutation directe de
     // bot.entity.position au tick suivant). En tests, le fake-bot simule le téléport.
     if (token.cancelled) return out();                      // annulé pendant le dernier dig
-    if (bot.pathfinder && bot.pathfinder.goto) {
+    // Le pas direct (commencé pendant le creusage, ou maintenant) ; pathfinder seulement s'il n'aboutit pas.
+    const low = flat ? null : bot.blockAt(_at(aheadLow));
+    const stepped = (flat || (low && VOID.has(low.name))) && await clock('walk', async () => { if (!legs.cell) legs.start(ahead, { down }); return legs.arrive(); });
+    if (!stepped) legs.stop();
+    if (!stepped && !token.cancelled && bot.pathfinder && bot.pathfinder.goto) {
       const _g0 = Date.now();
       try {
         const to = flat ? ahead : aheadLow;

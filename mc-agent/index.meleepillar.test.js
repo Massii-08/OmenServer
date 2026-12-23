@@ -151,7 +151,8 @@ test('sans bloc en poche, armé pour gagner (boldFightAdvised), ou fuite creeper
 });
 
 test('meleePillarTick : ne part pas pendant un abri déjà en cours (zombies sur le toit à ≤ 4 blocs)', async () => {
-  const sb = sandbox();
+  // Les zombies partent au 3e tour : sinon l'attente en haut du pilier tourne à vide jusqu'à sa limite réelle (90 s).
+  const sb = sandbox({ onSleep: (s) => { if (s.ticks >= 3) for (const k of Object.keys(s.bot.entities)) delete s.bot.entities[k]; } });
   sb._shelterInFlight = Promise.resolve();
   sb.meleePillarTick();
   await new Promise((r) => setImmediate(r));

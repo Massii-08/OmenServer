@@ -79,6 +79,31 @@ test('wantBackStep : seulement contre un marcheur collé', () => {
   assert.strictEqual(D.wantBackStep('creeper', 1.2), false);
 });
 
+test('wantBackStep : épée vide, on garde trois blocs ; prête, on le laisse arriver dessus', () => {
+  assert.strictEqual(D.wantBackStep('zombie', 2.8, false), true);
+  assert.strictEqual(D.wantBackStep('zombie', 2.8, true), false);
+  assert.strictEqual(D.wantBackStep('zombie', 3.3, false), false);
+  assert.strictEqual(D.wantBackStep('skeleton', 2.8, false), false);
+});
+
+test('createDuelLock : un combat où l on touche n est jamais abandonné à 15 s', () => {
+  const l = D.createDuelLock();
+  let t = 1000;
+  assert.strictEqual(l.touch(true, t), 'start');
+  for (; t < 40000; t += 100) { if (t % 700 === 0) l.hit(t); assert.strictEqual(l.touch(true, t), null); assert.ok(l.active(t)); }
+});
+
+test('bilan du duel : à quelle distance il a été pris en main, et qui a frappé le premier', () => {
+  const s = D.createDuelStats();
+  s.start({ mob: 'zombie', hp: 20, now: 0, held: 'iron_sword', from: 6.123 });
+  s.hit('stone_sword', 500); s.hp(8);
+  const a = s.end({ hp: 8, now: 1000 });
+  assert.strictEqual(a.from, 6.1); assert.strictEqual(a.first, 'me');
+  s.start({ mob: 'zombie', hp: 20, now: 0 });
+  s.hp(8); s.hit('stone_sword', 500);
+  assert.strictEqual(s.end({ hp: 8, now: 1000 }).first, 'mob');
+});
+
 test('followRangeFor : on laisse venir un marcheur, on colle un tireur qui recule', () => {
   // GoalFollow ne rafraîchit la cible que si elle bouge de PLUS que la distance de suivi : à 2, un squelette qui
   // recule de 1 à 2 blocs laissait le bot planté à 4-5 blocs, sous les flèches et hors de portée d'épée.
@@ -97,7 +122,7 @@ test('createDuelStats : bilan du duel (coups, armes, intervalle, PV)', () => {
   assert.deepStrictEqual(s.end({ hp: 14.4, now: 4000 }), {
     mob: 'zombie', took_s: 3, hp0: 20, hp: 14.4, hits: { stone_sword: 2, stone_pickaxe: 1 }, min_gap_ms: 150,
     hurt: 2, lost: 6.6, digs_cut: 1, back: true,
-    foes: 3, mob_held: 'iron_shovel', waits: { range: 2 },
+    foes: 3, mob_held: 'iron_shovel', from: null, first: 'me', waits: { range: 2 },
   });
   assert.strictEqual(s.end({ hp: 14.4, now: 5000 }), null);
 });

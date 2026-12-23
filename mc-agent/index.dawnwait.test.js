@@ -206,6 +206,19 @@ test('maybeNightShelter : pas de nuit, équipé, rien à craindre → ne s abrit
 });
 
 // ═════════════════════ 3bis. NUIT DU CARTOGRAPHE (live 21/10) ══════════════════════════════════════
+// dixp1/NethBot2 4,51 : 20 PV, plein jour, au fond de son trou de mine → enterré 20 s à cause d'un creeper seul.
+test('maybeNightShelter : de jour, un creeper seul ne terre pas (il a sa propre fuite) ; un zombie dans le noir, si', async () => {
+  const day = (name) => {
+    const sb = shelterSandbox({ worn: 0 });
+    sb.isNight = () => false; sb.bot.time = { timeOfDay: 5400, day: 1 }; sb.bot.blockAt = () => ({ light: 0, skyLight: 0 });
+    const m = { name, kind: 'Hostile mobs', position: { distanceTo: () => 3 } };
+    sb.bot.nearestEntity = (f) => (f(m) ? m : null);
+    return sb;
+  };
+  const cr = day('creeper'); assert.strictEqual(await cr.maybeNightShelter(), false); assert.strictEqual(cr.captured.calls.length, 0);
+  const zo = day('zombie'); assert.strictEqual(await zo.maybeNightShelter(), true);
+});
+
 test('maybeNightShelter (cartographe) : home sain → /home safe puis abri, mapper_night dusk/home puis dawn', async () => {
   const sb = shelterSandbox({ worn: 0, mapper: {} });
   assert.strictEqual(await sb.maybeNightShelter(true), true);

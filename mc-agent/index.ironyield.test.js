@@ -187,6 +187,7 @@ function stairSandbox(o = {}) {
     },
     withTempMovements: async (b, M, cfg, fn) => fn(),
     withTimeout: async (p) => p,
+    _caveGo: async (g) => sb.bot.pathfinder.goto(g), CAVE_WALK_IDLE_MS: 10000, CAVE_DIG_IDLE_MS: 15000,
     stopMotion() {},
     descentSurvivalTick: async () => {},
     descendDiagonal: async (b, opts) => {

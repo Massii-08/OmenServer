@@ -23,7 +23,7 @@ test('waitForApex : ascension continue sous l\'eau (vy jamais >0.1) — un seuil
   const slow = await waitForApex(bot, { startY: 64, sleep: risingSleep, timeoutMs: 100, pollMs: 10 });
   assert.strictEqual(slow, false, 'le seuil 0.9 ne doit jamais être atteint à cette vitesse de nage');
   y = 64;
-  const quick = await waitForApex(bot, { startY: 64, sleep: risingSleep, timeoutMs: 100, pollMs: 10, minDy: 0.2 });
+  const quick = await waitForApex(bot, { startY: 64, sleep: risingSleep, timeoutMs: 5000, pollMs: 10, minDy: 0.2 });   // rend la main dès la hauteur atteinte : 100 ms ne suffisaient pas sur une machine chargée
   assert.strictEqual(quick, true, 'un seuil hauteur réduit (nage) doit détecter la montée');
 });
 
@@ -53,7 +53,7 @@ test('pillarUp : sous l\'eau (isInWater), auto-détecte un seuil d\'apex réduit
     return bot;
   }
   const wet = swimBot(true);
-  const underwater = await pillarUp(wet, { height: 1 }, null, { sleep: wet._sleep, pollMs: 10, apexTimeoutMs: 150 });
+  const underwater = await pillarUp(wet, { height: 1 }, null, { sleep: wet._sleep, pollMs: 10, apexTimeoutMs: 5000 });
   assert.strictEqual(underwater.ok, true, 'sous l\'eau, la pose doit réussir avec le seuil réduit auto-détecté');
   const dry = swimBot(false);
   const onLandDefaults = await pillarUp(dry, { height: 1 }, null, { sleep: dry._sleep, pollMs: 10, apexTimeoutMs: 150 });

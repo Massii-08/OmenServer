@@ -103,6 +103,18 @@ test('cookMeatLot : échec → meat_cooked {count:0, reason} et 3 min sans reten
   assert.strictEqual(sb.smelts.length, 0, 'cooldown');
 });
 
+// 23/12, six parties : huit cuissons debout de donneurs (35 à 51 s), toutes entre 17 et 20 de faim, un équipier attendant son fer.
+test('complet, un équipier attend du fer → pas de cuisson debout non plus ; muré, si', async () => {
+  const worn = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
+  const sb = sandbox({ inv: { beef: 5, furnace: 1, coal: 40 }, worn, objective: 'iron_help' });
+  sb.aidOverMeal = () => true;
+  assert.strictEqual(await sb.cookMeatLot('goal'), 0);
+  assert.strictEqual(sb.plan().reason, 'armor_first');
+  assert.strictEqual(sb.plan({ sealed: true }).go, true);
+  sb.aidOverMeal = () => false;
+  assert.strictEqual(sb.plan().go, true);
+});
+
 test('armure de fer pas finie → on ne reste pas debout pour de la viande, et le cru se mange sans attendre', async () => {
   const sb = sandbox({ inv: { beef: 5, furnace: 1, coal: 40 }, worn: ['iron_helmet'] });
   for (const via of ['goal', 'mine', 'hunt', 'net']) assert.strictEqual(await sb.cookMeatLot(via), 0);

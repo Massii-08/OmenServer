@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { huntPassive } = require('./hunt');
+const { huntPassive, cheapestPrey, preyGroup } = require('./hunt');
 
 const at = (x) => ({ x, y: 64, z: 0, distanceTo(o) { return Math.abs(this.x - o.x); } });
 function fakeBot(entities) {
@@ -75,6 +75,48 @@ test('huntPassive : enchaîne les bêtes proches jusqu à count', async () => {
   const bot = fakeBot([{ name: 'pig', position: at(3), isValid: true }, { name: 'pig', position: at(8), isValid: true }, { name: 'sheep', position: at(12), isValid: true }]);
   const r = await huntPassive(bot, { count: 3, maxDistance: 96 }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true });
   assert.strictEqual(r.kills, 3);
+});
+
+test('huntPassive : `between` (une bouchée) est attendu après chaque prise, avant la bête suivante ; `enough` arrête la chasse', async () => {
+  const bot = fakeBot([3, 8, 12].map((x) => ({ name: 'pig', position: at(x), isValid: true })));
+  const log = [];
+  const kill = bot.pvp.attack;
+  bot.pvp.attack = (e) => { log.push('coup'); kill(e); };
+  let bites = 0;
+  const r = await huntPassive(bot, { count: 3, maxDistance: 96 }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true,
+    onPrey: () => log.push('prise'), between: async () => { await new Promise((ok) => setTimeout(ok, 5)); bites++; log.push('bouchée'); }, enough: () => bites >= 2 });
+  assert.deepStrictEqual(log, ['coup', 'prise', 'bouchée', 'coup', 'prise', 'bouchée']);
+  assert.strictEqual(r.kills, 2);
+});
+
+const pos = (x) => ({ x, y: 64, z: 0, distanceTo(o) { return Math.hypot(this.x - o.x, this.z - o.z); } });
+const meadow = (list, o) => Object.assign(fakeBot(list), { entity: { position: pos(0) }, entities: Object.fromEntries(list.map((e, i) => [i, Object.assign(e, { id: i, isValid: true })])), food: 20, health: 20 }, o);
+
+// 81 lapins poursuivis (23/12) : 906 s, 72 points de faim, soit 0,9 par bête contre 4,5 pour une vache ou un cochon, au même prix (11 s).
+test('lapin : nourri et en forme, on le laisse ; affamé, blessé ou demandé par `names`, on le prend', async () => {
+  const see = (o, names) => { const c = cheapestPrey(meadow([{ name: 'rabbit', position: pos(6) }], o), { radius: 64, names }); return c && c.prey.name; };
+  assert.deepStrictEqual([see({}), see({ food: 9 }), see({ food: 8 }), see({ food: 15, health: 10 }), see({}, ['rabbit'])], [null, null, 'rabbit', 'rabbit', 'rabbit']);
+  const bot = meadow([{ name: 'rabbit', position: pos(4) }, { name: 'cow', position: pos(20) }, { name: 'rabbit', position: pos(21) }]);
+  const r = await huntPassive(bot, { count: 4, maxDistance: 64 }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true });
+  assert.deepStrictEqual([bot.attacked, r.kills, r.fails], [['cow'], 1, 0]);
+  assert.strictEqual(preyGroup(bot, { position: pos(20) }), 0, 'la vache est morte, un lapin ne fait pas un troupeau');
+});
+
+// carteD1, 1,6 à 2,0 min : NethBot2 et NethBot3 frappent les quatre mêmes bêtes ; le premier ramasse tout, l'autre a couru 26 s pour rien.
+test('chacun sa bête : celle d un équipier est laissée sans compter un raté, la mienne est réservée puis rendue', async () => {
+  const held = { 'prey:0': 'NethBot2' }; const log = [];
+  const claims = { tryClaim: (k) => { if (held[k] && held[k] !== 'NethBot3') return false; held[k] = 'NethBot3'; log.push('+' + k); return true; },
+    peek: (k) => (held[k] ? { by: held[k] } : null), release: (k) => { if (held[k] === 'NethBot3') { delete held[k]; log.push('-' + k); } return true; } };
+  const go = async (c) => {
+    const bot = meadow([{ name: 'cow', position: pos(5) }, { name: 'cow', position: pos(9) }], { username: 'NethBot3', _teamClaims: c });
+    const seen = [];
+    const r = await huntPassive(bot, { count: 4, maxDistance: 64 }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true, onPrey: (o) => seen.push(o.outcome) });
+    return [bot.attacked.length, r.fails, seen.join()];
+  };
+  assert.deepStrictEqual(await go(claims), [1, 0, 'mate,kill']);
+  assert.deepStrictEqual([log, held], [['+prey:1', '-prey:1'], { 'prey:0': 'NethBot2' }]);
+  assert.deepStrictEqual(await go({ tryClaim: () => false, peek: () => null, release: () => false }), [2, 0, 'kill,kill'], 'fichier illisible : on chasse quand même');
+  assert.deepStrictEqual(await go(null), [2, 0, 'kill,kill']);
 });
 
 test('huntPassive : jeton coupé pendant l approche → arrêt propre, aucune attaque', async () => {

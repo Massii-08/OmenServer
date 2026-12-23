@@ -442,7 +442,9 @@ const COAL_RESERVE = 16;
 const BED = require('./bed');
 const BED_GOAL = {
   name: 'bed',
-  met: (c) => BED.bedGoalMet(Object.assign({}, c, { planksOk: plankable((c && c.inv) || {}, BED.BED_PLANKS) })),
+  // Le mouton, seulement armure complète (23/12) : 26 parties, 37,5 min de recherche pour 4 lits posés, et /home ou /back
+  // ramènent un mort chez lui en 6 s. Laine ou lit déjà en poche : trois secondes, on le fait.
+  met: (c) => BED.bedGoalMet(Object.assign({}, c, { planksOk: plankable((c && c.inv) || {}, BED.BED_PLANKS), sheepNear: !!(c && c.sheepNear) && IA(c) })),
   skill: 'ensureBed',
 };
 const IRON_ARMOR_CHAIN = [

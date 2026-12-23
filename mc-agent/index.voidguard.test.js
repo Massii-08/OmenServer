@@ -25,7 +25,7 @@ const run = (sb, code) => vm.runInContext("'use strict';\n" + code, sb);
 
 const GLUE = ['_groundHere', '_vgBlockAt', '_chunkLoadedBelow', 'stepToSafeGround', '_voidAnchors', 'moveOffAnchorsBeforeDescent',
   'descendDiagonal', 'mineDown', '_voidFiller', 'rescueVoidAfterTeleport', 'invalidateVoidHome', 'noteFallDeath',
-  'reanchorAfterVoid', 'anchorSpawnpoint', '_campedAt'];
+  'reanchorAfterVoid', 'anchorSpawnpoint', '_campedAt', 'saySteps'];
 
 // Monde : puits d'air x=-344,z=358 de y43 à y74 ; plein jusqu'à y74 ailleurs (surface y75).
 function mkWorld() {

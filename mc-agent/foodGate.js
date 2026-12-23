@@ -32,6 +32,8 @@ const STARVING_HUNGER = 6;              // faim ≤ 6 et poche vide : sortie lon
 const STARVING_LONG_TRIP_MS = 15 * 60000;   // une longue tentée depuis < 15 min : on reprend les règles habituelles
 const STARVING_MAX_REFUSALS = 16;           // refus « starving » au plus sur 30 min, puis on descend
 const UNDER_HUNGER = 8;
+const FED_HUNGER = 14;                  // repu et indemne, refuser n'a jamais rien rapporté (six refus relevés, aucune viande)…
+const FED_HP = 10;                      // …blessé, si : 8 à 18 points, quatre fois sur cinq
 const FAMINE_HUNGER = 4;                // surface STÉRILE : on descend quand même, sauf faim ≤ 4 à 0 point
 const UNDER_TRIP_COOLDOWN_MS = 4 * 60 * 1000;
 
@@ -52,8 +54,9 @@ function _times(arr, now, windowMs) {
  * s = { points, y, refusals: number[] (horodatages persistés), now, noPrey: bool (la chasse d'avant n'a vu aucune proie),
  *       hunger: number (bot.food), longTripAt: ms (dernière sortie longue tentée, mémo de base),
  *       herdNear: bool (un troupeau connu à ≤ 200 blocs),
- *       herdTried: bool (ce troupeau est déjà marqué raté) }
- * → { allow, reason: 'stocked'|'underground'|'herd_known'|'herd_idle'|'herd_gate_spent'|'no_prey'|'gate'|'gate_spent', refusals: number[] (à persister), need }
+ *       herdTried: bool (ce troupeau est déjà marqué raté),
+ *       hp: number (bot.health), donor: bool (armure complète : jamais en bas sans trois repas) }
+ * → { allow, reason: 'stocked'|'underground'|'fed'|'herd_known'|'herd_idle'|'herd_gate_spent'|'no_prey'|'gate'|'gate_spent', refusals: number[] (à persister), need }
  * Sous la surface on ne bloque jamais (il n'y a plus rien à chasser : c'est la porte 2 qui s'en occupe).
  */
 // SURFACE STÉRILE (25/10, monde de 8 h) : 10 refus en 10 min (`herd_known` / `starving`) alors qu'il ne
@@ -99,6 +102,7 @@ function descentFoodGate(s = {}) {
   if (points >= need) return { allow: true, reason: 'stocked', refusals, need };
   if (!(Number.isFinite(s.y) && s.y >= SURFACE_Y)) return { allow: true, reason: 'underground', refusals, need };
   if (barrenOk) return { allow: true, reason: 'barren_surface', refusals, need };
+  if (s.donor !== true && Number.isFinite(s.hp) && s.hp > FED_HP && hunger >= FED_HUNGER) return { allow: true, reason: 'fed', refusals, need };
   // 23/10 : ZÉRO point en poche et un troupeau CONNU à portée de marche (`herdNear`, huntReach.knownHerdNear
   // ≤ 200 blocs) → descendre, c'est mourir de faim au fond (NethBot1 15:40, NethBot3 15:45 : `gate_spent`
   // puis « starved to death » alors que `herds_seen` rapportait 6-12 bêtes). La porte ne se dépense plus :

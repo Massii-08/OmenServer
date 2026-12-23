@@ -192,7 +192,7 @@ test('un collect qui JETTE synchroniquement restaure aussi, et l erreur remonte'
 
 test('deux collects IMBRIQUÉS : on ne restaure qu à la fin du DERNIER', { skip: SKIP }, async () => {
   const { bot, nominal, cb } = setup();
-  const outer = cb.collect('a', { delayMs: 40 });
+  const outer = cb.collect('a', { delayMs: 600 });           // large : machine chargée, le premier ne doit jamais finir avant
   await sleep(5);
   const inner = cb.collect('b', { delayMs: 10 });
   await inner;                                               // le second finit pendant le premier
@@ -205,7 +205,7 @@ test('collects qui se CHEVAUCHENT dans l autre ordre : restauration à la fin du
   const { bot, nominal, cb } = setup();
   const first = cb.collect('a', { delayMs: 10 });
   await sleep(2);
-  const second = cb.collect('b', { delayMs: 40 });
+  const second = cb.collect('b', { delayMs: 600 });
   await first;
   assert.strictEqual(bot.pathfinder.movements, cb.movements);
   await second;

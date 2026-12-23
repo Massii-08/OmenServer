@@ -368,14 +368,18 @@ function shelterWaitWhy(s = {}) {
   return null;
 }
 
-/** La case (1×1×2) est-elle CLOSE ? Côtés (pieds et tête) et toit pleins. Case illisible, eau, trou → false. (pur) */
-function cellSealed(feet, isSolid) {
+/**
+ * La case (1×1×2) est-elle CLOSE ? Côtés (pieds et tête) et toit pleins. Case illisible, eau, trou → false. (pur)
+ * `isAir` : une niche laissée par un four ou une table repris, pleine tout autour, ne l'ouvre pas (cf. shelterLeaks).
+ */
+function cellSealed(feet, isSolid, isAir) {
   if (!feet || typeof isSolid !== 'function') return false;
   const x = Math.floor(feet.x), y = Math.floor(feet.y), z = Math.floor(feet.z);
   try {
     if (!isSolid({ x, y: y + 2, z })) return false;
-    for (const dy of [0, 1]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!isSolid({ x: x + dx, y: y + dy, z: z + dz })) return false;
-    return true;
+    const open = [];
+    for (const dy of [0, 1]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const c = { x: x + dx, y: y + dy, z: z + dz }; if (!isSolid(c)) open.push(c); }
+    return !open.length || (typeof isAir === 'function' && open.every(isAir) && !shelterLeaks(open, feet, isSolid).length);
   } catch (e) { return false; }
 }
 

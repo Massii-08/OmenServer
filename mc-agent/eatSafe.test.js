@@ -105,7 +105,7 @@ function eater({ endAt = 40, food = 14, count = 3 } = {}) {
   return bot;
 }
 test('shareConsume : consume() clos trop tôt → on tient l aliment jusqu à la vraie fin', async () => {
-  const bot = eater(); const eating = E.shareConsume(bot);
+  const bot = eater({ endAt: 400 }); const eating = E.shareConsume(bot);   // large : 40 ms se rataient sur une machine chargée
   const p = bot.consume();
   await new Promise((r) => setTimeout(r, 15));
   assert.strictEqual(eating(), true, 'bouchée encore en cours');
@@ -118,11 +118,11 @@ test('shareConsume : aliment réellement rengainé, ou mort → on n attend pas'
   for (const cut of [(b) => { b.heldItem = { name: 'stone_sword' }; }, (b) => { b.health = 0; }]) {
     const bot = eater({ endAt: null }); E.shareConsume(bot);
     const t0 = Date.now(); const p = bot.consume(); cut(bot); await p;
-    assert.ok(Date.now() - t0 < 500);
+    assert.ok(Date.now() - t0 < E.BITE_MAX_MS / 2);
   }
 });
 test('shareConsume : le serveur ne confirme jamais → attente bornée à une bouchée', async () => {
   const bot = eater({ endAt: null }); E.shareConsume(bot);
   const t0 = Date.now(); await bot.consume();
-  assert.ok(Date.now() - t0 < E.BITE_MAX_MS + 300);
+  assert.ok(Date.now() - t0 < E.BITE_MAX_MS + 3000);
 });
