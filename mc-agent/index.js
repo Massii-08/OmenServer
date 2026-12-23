@@ -1162,8 +1162,7 @@ setInterval(() => {
     // `_nightHold` idem (discipline de nuit, 19/10 soir) : un /home de rappel arracherait le bot nu à
     // l'abri qu'il est en train de reprendre — la nuit, c'est la discipline qui possède le bot.
     // `_caveTripBusy` idem (23/12) : un trajet vers le fer n'est pas une dérive. Ni le mineur à son chantier, sous terre (atWorkSite).
-    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0
-      || _caveTripBusy || atWorkSite({ pos: p, work: _workSet ? _workPos : null });
+    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0 || _caveTripBusy || atWorkSite({ pos: p, work: _workSet ? _workPos : null });
     // `_confineGraceUntil` (fix run10) : un trek lointain arrivé noyé/sous terre n'a pas posé sa base ;
     // le rappeler à l'ancre le renverrait dans la zone morte qu'il vient de quitter (18 cas mesurés).
     const graceHold = Date.now() < _confineGraceUntil;
