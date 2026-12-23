@@ -491,3 +491,22 @@ test('stairGains : un cap qui rapproche, ou n\'importe lequel s\'il reste de la 
   assert.strictEqual(C.stairGains({ x: 0, y: 19, z: 0 }, t, { dx: 0, dz: 1 }), false);
   assert.strictEqual(C.stairGains(null, t, { dx: 0, dz: 1 }), true, 'position inconnue : aucun avis');
 });
+
+test('grappe tenue par des monstres : 10 min de côté et non 30, partagée une fois, sans écho', () => {
+  const now = 1_800_000_000_000, MIN = 60_000;
+  const held = C.caveFailsAdd([], { x: 39, y: 9, z: 79 }, 'interrupted', now);
+  const other = C.caveFailsAdd(held, { x: 0, y: 40, z: 0 }, 'unreachable', now);
+  assert.strictEqual(C.caveFailsPrune(other, now + 9 * MIN).length, 2);
+  assert.deepStrictEqual(C.caveFailsPrune(other, now + 11 * MIN).map((f) => f.why), ['unreachable']);
+  assert.deepStrictEqual(C.caveCuts(other, now + MIN), [{ x: 39, y: 9, z: 79, at: now }], 'un échec de terrain reste à moi');
+  const got = C.caveCutsMerge([], C.caveCuts(other, now + MIN), 'NethBot2', now + MIN);
+  assert.strictEqual(got.fresh, 1);
+  assert.strictEqual(C.caveCutsMerge(got.fails, C.caveCuts(other, now + 2 * MIN), 'NethBot2', now + 2 * MIN).fresh, 0);
+  assert.deepStrictEqual(C.caveCuts(got.fails, now + 2 * MIN), [], 'ce qu on m a dit n est pas redit');
+  assert.strictEqual(C.caveCutsMerge([], [{ x: 1 }, null, { x: 1, y: 2, z: 3, at: now + 5 * MIN }], 'NethBot2', now).fresh, 0);
+  const ores = [0, 2, 4].map((i) => ({ material: 'iron_ore', x: 38 + i, y: 9, z: 79, exposed: true }));
+  const from = { x: 40, y: 12, z: 60 };
+  assert.strictEqual(C.rankIronCaves(ores, from, { now: now + MIN }).length, 1);
+  assert.strictEqual(C.rankIronCaves(ores, from, { now: now + MIN, fails: got.fails }).length, 0);
+  assert.strictEqual(C.rankIronCaves(ores, from, { now: now + 11 * MIN, fails: got.fails }).length, 1);
+});

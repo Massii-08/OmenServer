@@ -207,3 +207,20 @@ test('descente visée (escalier vers une grotte) : son cap n est pas touché ; u
   const b = stairWorld({ nests: [{ x: 10, y: 60, z: 0, underground: false }] });
   assert.deepStrictEqual((await b.sb.descendDiagonal(b.bot, { targetY: 16 })).dir, { dx: 1, dz: 0 });
 });
+
+test('une grappe d où un équipier s est fait chasser : de côté pour moi aussi, une seule trace, gardée au mémo', () => {
+  const { w, sb } = world();
+  sb.caveIronPick = require('./caveIron'); sb._ironCaveCache = { at: 5, cave: {} };
+  vm.runInContext(fnSrc('shareCaveCuts'), sb);
+  const cut = { x: 39, y: 9, z: 79, at: w.t - 1000 };
+  const mates = [{ name: 'NethBot2', cuts: [{ x: 0, y: 0, z: 0, at: w.t }] }, { name: 'NethBot1' }, null, { name: 'NethBot3', cuts: [cut] }];
+  sb.shareCaveCuts(mates); sb.shareCaveCuts(mates);
+  assert.deepStrictEqual(w.of('cave_cut_shared').map((e) => [e.from, e.n]), [['NethBot3', 1]]);
+  assert.deepStrictEqual(w.disk.memo.caveFails.map((f) => [f.x, f.why, f.from]), [[39, 'interrupted', 'NethBot3']]);
+  assert.strictEqual(sb._ironCaveCache.at, 0, 'la cible est rechoisie');
+});
+
+test('index.js : le battement de présence dit les grappes tenues et lit celles des autres', () => {
+  assert.match(SRC, /shareCaveCuts\(presence\.list\(\)\);/);
+  assert.match(SRC, /cuts: caveIronPick\.caveCuts\(loadCaveFails\(Date\.now\(\)\), Date\.now\(\)\)/);
+});
