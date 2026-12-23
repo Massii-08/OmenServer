@@ -45,3 +45,13 @@ test('shiftTarget : 30-50 blocs, cap différent à chaque graine, yaw tourné ve
   }
   assert.notDeepStrictEqual([a.x, a.z], [b.x, b.z]);
 });
+
+// carteC1/NethBot1 (23/12) : relogé deux fois « à pied » dans la roche, resté au même (97,43,93).
+test('tunnelAsideTargets : 4 côtés à plat, celui du cap voulu d\'abord', () => {
+  const { tunnelAsideTargets } = require('./dropAhead');
+  const l = tunnelAsideTargets({ x: 97.5, y: 43.2, z: 93.5 }, { x: 100, z: 60 });
+  assert.deepStrictEqual(l[0], { x: 97, y: 43, z: 77 });
+  assert.strictEqual(new Set(l.map((t) => t.x + ',' + t.z)).size, 4);
+  assert.deepStrictEqual(l[3], { x: 97, y: 43, z: 109 }, 'l\'opposé en dernier');
+  assert.deepStrictEqual(tunnelAsideTargets(null, null), []);
+});

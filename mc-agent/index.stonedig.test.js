@@ -23,7 +23,8 @@ function sandbox(o = {}) {
     items: (o.items || []).map((i) => Object.assign({}, i)),
     IS_MAPPER: !!o.isMapper,
     taskToken: { cancelled: false },
-    pickTier: S.pickTier, stoneBatchWant: S.stoneBatchWant, stoneStairPlan: S.stoneStairPlan,
+    pickTier: S.pickTier, stoneBatchWant: S.stoneBatchWant, stoneStairPlan: S.stoneStairPlan, stoneStairRetry: S.stoneStairRetry,
+    turnYaw: (y) => y + 1, swallow() {},
     survivalTick: async () => {}, eat: async () => {}, fleeFrom: () => {},
     addCobble(n) {
       const c = sb.items.find((i) => i.name === 'cobblestone');
@@ -31,16 +32,19 @@ function sandbox(o = {}) {
     },
     descendDiagonal: async (bot, a, tok) => {
       sb.calls.push(['descend', a.targetY, a.maxDepth]);
-      for (let k = 0; k < (o.stairSteps == null ? 99 : o.stairSteps); k++) {
+      const n = sb.calls.filter((c) => c[0] === 'descend').length;
+      const steps = o.stairStepsBy ? o.stairStepsBy[n - 1] : o.stairSteps;
+      for (let k = 0; k < (steps == null ? 99 : steps); k++) {
         if (a.stopWhen()) return { ok: true, stopped: true, reachedY: 50 };
         sb.addCobble(2);
       }
-      return { ok: false, reason: o.stairReason || 'water_ahead', reachedY: 60 };
+      return { ok: false, reason: o.stairReason || 'water_ahead', reachedY: 60, err: o.stairErr };
     },
     mineDown: async () => { sb.calls.push('mineDown'); return { ok: true }; },
     gather: async (bot, a) => { sb.calls.push(['gather', a.name, a.count, a.explore]); return o.gatherResult || { ok: true, got: a.count }; },
     bot: {
-      entity: { position: { x: 0, y: o.y == null ? 70 : o.y, z: 0 } },
+      look: async (yaw) => { sb.calls.push(['look', yaw]); },
+      entity: { yaw: 0, position: { x: 0, y: o.y == null ? 70 : o.y, z: 0 } },
       inventory: { items: () => sb.items },
       registry: { blocksByName: { stone: { id: 1 } } },
       findBlock: () => (o.stoneNear ? { position: {} } : null),
@@ -100,4 +104,24 @@ test('repli en échec mais lot partiel de l\'escalier en poche → ok (le partie
 
 test('câblage : le but gather pierre passe par gatherStone', () => {
   assert.match(SRC, /if \(goal\.args\.name === 'stone'\) return gatherStone\(goal\);/);
+});
+
+// carteC1/NethBot3 (23/12) : escalier coupé par un combat (`dig_failed`), puis 8 min de pierres sans chemin.
+test('escalier raté par le geste → un second, tourné, avant tout collect', async () => {
+  const sb = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], stairStepsBy: [1, 99], stairReason: 'dig_failed', stairErr: 'Digging aborted' });
+  const r = await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', sb);
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(sb.calls, [['descend', 20, 40], ['look', 1], ['descend', 20, 40]]);
+  assert.strictEqual(sb.events[0].err, 'Digging aborted', 'la cause est dans le journal');
+});
+
+test('gather `path_stuck` → un escalier neuf, puis on rend la main (jamais de boucle)', async () => {
+  const ok = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], stairStepsBy: [0, 99], gatherResult: { ok: false, got: 0, reason: 'path_stuck' }, stoneNear: true });
+  assert.strictEqual((await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', ok)).ok, true);
+  const ko = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], stairSteps: 0, stairReason: 'dig_failed', gatherResult: { ok: false, got: 0, reason: 'path_stuck' }, stoneNear: true });
+  const r = await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', ko);
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(ko.calls.filter((c) => c[0] === 'descend').length, 3);
+  assert.strictEqual(ko.calls.filter((c) => c[0] === 'gather').length, 1);
+  assert.match(fnSrc('gatherStone'), /maxPathFails: 3/);
 });

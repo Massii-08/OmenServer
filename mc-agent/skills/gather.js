@@ -112,12 +112,19 @@ async function defendIfNeeded(bot) {
   return true;
 }
 
+/** PUR — le collect a-t-il échoué faute de CHEMIN (et non au coup de pioche) ? */
+function isPathFailure(e) {
+  return /took to long to decide path|no path to the goal/i.test(String((e && e.message) || e || ''));
+}
+
 /** Récolte `count`× le bloc `name` le + proche. {ok, reason?/got}. `token` = annulation. */
+// `maxPathFails` (carteC1/NethBot3, 23/12 : 37 pierres essayées en 8 min, chacune 2 × 5 s de recherche de chemin) :
+// autant de blocs de SUITE sans chemin = c'est la place du bot qui est bouchée → `path_stuck`, à l'appelant de bouger.
 // `danger` (optionnel, () => bool) : relu avant chaque bloc et pendant l'exploration ; vrai → on rend la
 // main TOUT DE SUITE avec reason 'danger' (ok:true si on a déjà récolté quelque chose : le lot partiel
 // compte). `fell` (bois, 22/12) : abattre l'arbre entier depuis son pied (fellTree) ; le chemin bûche par
 // bûche ne sert plus que sans tronc abattable en vue. `exploreShape` ({step, maxRadius}) est passé tel quel à explore (cf. woodExploreShape).
-async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false } = {}, token = null) {
+async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false, maxPathFails = 0 } = {}, token = null) {
   if (!name || (Array.isArray(name) && name.length === 0)) return { ok: false, reason: 'no_block' };
   // collectBlock.collect peut geler INDÉFINIMENT (cible inminable après approche : lave, désync — aucun
   // timeout interne) → branchMine (opportunisme) figé jusqu'à 900s, HORS de portée des watchdogs
@@ -141,6 +148,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
   const dead = _deadMap(bot);
   const keyOf = (p) => `${p.x},${p.y},${p.z}`;
   const isDead = (p) => !!p && deadBlockIsLive(dead, keyOf(p), Date.now());
+  let pathFails = 0;
   let fellFails = 0;
   let fellSoft = 0;
   let softKey = null;
@@ -218,7 +226,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
     if (tool) { try { await bot.equip(tool, 'hand'); } catch (e) {} }
     // resolveBiome : en 1.21.4 block.biome.name est '' → résolu via registry (sinon material_found muet)
     const biomeName = resolveBiome(bot, block).name;    // capturé avant collect (le bloc devient air)
-    try { await collectBounded(block); got++; fellFails = 0; }   // on a bougé et ça marche : retour à l'arbre entier
+    try { await collectBounded(block); got++; fellFails = 0; pathFails = 0; }   // on a bougé et ça marche : retour à l'arbre entier
     catch (e) {
       // Skill annulé/expiré : c'est l'arrêt du mouvement qui a rejeté — retenter piloterait le bot par-dessus le suivant.
       if (token && token.cancelled) return { ok: true, got, cancelled: true };
@@ -228,7 +236,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
       try {
         const tool2 = bestToolFor(bot, block);
         if (tool2) { try { await bot.equip(tool2, 'hand'); } catch (e2) {} }
-        await collectBounded(block); got++;
+        await collectBounded(block); got++; pathFails = 0;
       } catch (e2) {
         swallow('gather:collect', e2);
         if (isTeleportDigError(e2)) { stopResidual(bot); return { ok: got > 0, got, reason: 'teleported' }; }
@@ -237,6 +245,8 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
         // planner refait l'outil. Ce bloc-ci n'est pas mort, il attend la pioche.
         if (/harvestable tool/i.test(String((e2 && e2.message) || e2))) return { ok: got > 0, got, reason: 'no_tool' };
         dead.set(keyOf(block.position), Date.now());   // ne plus viser cette cible morte (persiste DEAD_BLOCK_TTL_MS)
+        pathFails = isPathFailure(e2) ? pathFails + 1 : 0;
+        if (maxPathFails > 0 && pathFails >= maxPathFails) return { ok: got > 0, got, reason: 'path_stuck' };
         if (doExplore && explorations <= count) { i--; continue; } // l'explore du tour suivant cherche AILLEURS
         if (got === 0) return { ok: false, reason: 'collect_failed' };
         break;
@@ -251,5 +261,5 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
   return { ok: true, got };
 }
 
-module.exports = { gather, deadBlockIsLive, DEAD_BLOCK_TTL_MS, nearbyHostile, defendIfNeeded, woodExpeditionCount, WOOD_EXPEDITION, NO_MELEE,
+module.exports = { gather, isPathFailure, deadBlockIsLive, DEAD_BLOCK_TTL_MS, nearbyHostile, defendIfNeeded, woodExpeditionCount, WOOD_EXPEDITION, NO_MELEE,
   woodExploreShape, WOOD_NAKED_STEP, WOOD_NAKED_MAX_RADIUS };

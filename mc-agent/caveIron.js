@@ -289,6 +289,7 @@ function rankIronCaves(ores, from, o = {}) {
   const minOres = Number.isFinite(o.minOres) ? o.minOres : CAVE_MIN_ORES;
   const fails = caveFailsPrune(o.fails, now);
   if (caveCooldownUntil(fails, now)) return [];
+  const maxY = Number.isFinite(o.maxY) ? o.maxY : Infinity;   // de nuit sous terre : rien au-dessus de la poche
   const isClaimed = typeof o.isClaimed === 'function' ? o.isClaimed : () => false;
   const conf = o.confine && Number.isFinite(o.confine.x) && Number.isFinite(o.confine.radius) ? o.confine : null;
   // Pré-filtre grossier par distance : on ne regroupe pas les minerais de l'autre bout de la carte.
@@ -300,6 +301,7 @@ function rankIronCaves(ores, from, o = {}) {
     if (dry.length < minOres) continue;
     if ((g.length - dry.length) / g.length >= WET_SHARE_MAX) continue;      // grotte inondée
     const c = centroid(dry);
+    if (c.y > maxY) continue;
     const dist = Math.hypot(c.x - from.x, c.y - from.y, c.z - from.z);
     // Portée : 80 blocs À PLAT et 80 de dénivelé (22/10). Mesurer la portée en 3D excluait tout le fer
     // sous y≈0 depuis la surface, alors qu'un escalier de 70 marches n'est que 3 min de pioche.

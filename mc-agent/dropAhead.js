@@ -59,4 +59,19 @@ function shiftTarget(pos, seed = 0) {
   };
 }
 
-module.exports = { noteDropAhead, turnYaw, shiftTarget, RADIUS, WINDOW_MS, SHIFT_AT, SHIFT_MIN, SHIFT_MAX };
+// SOUS TERRE, ON NE « MARCHE » PAS 40 BLOCS (carteC1/NethBot1, 23/12 : deux relogements de 30-50 blocs dans la roche, bot
+// au même (97,43,93) après chacun, donc même nappe, 5 `water_ahead` de suite). On y perce une galerie courte.
+const TUNNEL_ASIDE_Y = 50;
+const TUNNEL_ASIDE_DIST = 16;
+const TUNNEL_ASIDE_MIN = 8;         // déplacement réel sous lequel le côté est réputé bouché
+
+/** PUR — les 4 bouts de galerie possibles, le plus proche du cap voulu (`toward`) d'abord. */
+function tunnelAsideTargets(pos, toward, dist = TUNNEL_ASIDE_DIST) {
+  if (!_ok(pos)) return [];
+  const vx = _ok(toward) ? toward.x - pos.x : 1, vz = _ok(toward) ? toward.z - pos.z : 0;
+  return [[1, 0], [0, 1], [-1, 0], [0, -1]]
+    .map(([dx, dz]) => ({ x: Math.floor(pos.x) + dx * dist, y: Math.floor(pos.y), z: Math.floor(pos.z) + dz * dist, s: dx * vx + dz * vz }))
+    .sort((a, b) => b.s - a.s).map(({ x, y, z }) => ({ x, y, z }));
+}
+
+module.exports = { tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_DIST, TUNNEL_ASIDE_MIN, noteDropAhead, turnYaw, shiftTarget, RADIUS, WINDOW_MS, SHIFT_AT, SHIFT_MIN, SHIFT_MAX };
