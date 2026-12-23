@@ -127,7 +127,7 @@ async function runHuntCook(d, target, opts = {}) {
   if (before >= goal) return { ok: true, got: before };          // assez en poche : rien à faire, rien à tracer
   if (cancelled()) return { ok: false, reason: 'cancelled' };
 
-  const stats = { kills: 0, cooked: 0, fished: 0 };
+  const stats = { kills: 0, cooked: 0, fished: 0, loot: 0 };   // loot : points RAMASSÉS (une bouchée avalée aussitôt compte)
   const causes = {};                  // bêtes ratées, par cause (skills/hunt.js) — `hunt_failed` seul ne disait rien
   let why = 'no_passive';             // la raison d'échec la plus précise connue, affinée au fil des phases
   let tripWhy = null;                 // QUI occupait le bot (`trip:'busy'`)
@@ -144,7 +144,7 @@ async function runHuntCook(d, target, opts = {}) {
     if (!t || t.closed) return;
     t.closed = true;
     let got = 0;
-    try { got = points() - t.pts0; } catch (e) { got = 0; }
+    try { got = Math.max(points() - t.pts0, stats.loot - t.loot0); } catch (e) { got = 0; }
     const kills = stats.kills - t.kills0;
     if (t.locked) { try { d.tripUnlock(); } catch (e) { /* best-effort : le verrou ne doit pas masquer la suite */ } }
     const ev = { type: 'food_trip_done', got: Math.max(0, got), took_ms: now() - t.t0, kills, arrived: t.arrived, legs: t.legs };
@@ -172,6 +172,7 @@ async function runHuntCook(d, target, opts = {}) {
       kills: stats.kills, cooked: stats.cooked, fished: stats.fished,
       ok: !!res.ok, reason: res.reason || null,
     };
+    if (stats.loot > 0) ev.loot = stats.loot;
     if (stats.strings != null) ev.strings = stats.strings;
     if (tripReason) ev.trip = tripReason;   // « pourquoi il n'est pas parti » : sans ça `no_prey:no_passive` reste muet
     if (Object.keys(causes).length) ev.causes = causes;
@@ -220,7 +221,7 @@ async function runHuntCook(d, target, opts = {}) {
       if (typeof d.tripLock === 'function' && d.tripLock() === false) { tripReason = 'trip_busy'; return false; }
       tripReason = afterFail ? 'went_after_fail' : 'went';
       trip = {
-        cell, t0: now(), pts0: points(), kills0: stats.kills,
+        cell, t0: now(), pts0: points(), kills0: stats.kills, loot0: stats.loot,
         locked: typeof d.tripLock === 'function', closed: false, arrived: false, legs: null,
         long: lim.long, walked: false,
       };
@@ -277,6 +278,7 @@ async function runHuntCook(d, target, opts = {}) {
       ctl.cancel();
       if (cancelled()) return finish({ ok: false, reason: 'cancelled' });
       if (r && r.kills) stats.kills += r.kills;
+      if (r && r.loot > 0) stats.loot += r.loot;
       if (r && r.causes) { for (const [k, n] of Object.entries(r.causes)) causes[k] = (causes[k] || 0) + n; }
       if (r && r.reason === 'timeout') causes.hard_timeout = (causes.hard_timeout || 0) + 1;
       if (!r || !r.ok) {
@@ -355,7 +357,8 @@ async function runHuntCook(d, target, opts = {}) {
     if (cancelled()) return finish({ ok: false, reason: 'cancelled' });
 
     const after = points();
-    if (after >= goal || after > before) return finish({ ok: true, got: after });
+    // Viande ramassée puis mangée pendant la sortie : la sortie a nourri (6 des 10 « prises sans gain », 23/12).
+    if (after >= goal || after > before || stats.loot > 0) return finish({ ok: true, got: after });
     return finish({ ok: false, reason: `no_prey:${why}` });
   } finally {
     // L'expédition se ferme avec la SORTIE (finish) : le verrou couvre donc aussi la cuisson et la pêche —

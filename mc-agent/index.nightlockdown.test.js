@@ -671,6 +671,17 @@ test('NOURRITURE : nu de nuit, affamé et à sec → PAS de quête (chasse, warp
   assert.strictEqual(sb._foodRunBusy, false);
 });
 
+test('NOURRITURE : de nuit sans armure complète → chasse en vraie famine seulement, vers une bête proche', async () => {
+  const go = async (worn, food, cost) => {
+    const sb = foodSandbox({ worn, cheapestPrey: () => (cost == null ? null : { cost }), nightHuntOk: require('./hungerFirst').nightHuntOk });
+    run(sb, fnSrc('foodNightBlocked'));
+    sb.bot.food = food;
+    await sb.foodRunTick();
+    return sb.log.ensure;
+  };
+  assert.deepStrictEqual([await go(2, 10, 5), await go(2, 4, 60), await go(0, 4, 20), await go(0, 1, null), await go(4, 10, null)], [0, 0, 1, 1, 1]);
+});
+
 test('NOURRITURE : armé de nuit, ou nu de JOUR → la quête part comme avant', async () => {
   for (const sb of [foodSandbox({ worn: 2 }), foodSandbox({ worn: 0, timeOfDay: DAY })]) {
     await sb.foodRunTick();

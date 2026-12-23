@@ -17,7 +17,7 @@ const NIGHT_WAIT_MAX_MS = 12 * 60000; // une nuit ≈ 9 min : au-delà on rend l
 const RELEASE_MS = 10 * 60000;        // relâché : 10 min de travail avant d'y revenir
 const WAIT_GIFT_MS = 45000;           // un donneur connu : on l'attend au plus 45 s, puis on chasse
 const FOOD_WANT_POINTS = 18;          // de quoi repasser à 18 de faim et garder une bouchée
-const DONOR_MIN_POINTS = 24;          // un donneur garde toujours DONOR_KEEP_POINTS
+const DONOR_MIN_POINTS = 18;          // un donneur garde toujours DONOR_KEEP_POINTS ; 24 = 4 vaches crues, jamais atteint en partie
 const DONOR_KEEP_POINTS = 12;
 const ASK_TTL_MS = 5 * 60000;
 const MATE_FRESH_MS = 3 * 60000;
@@ -31,6 +31,18 @@ const GRAZE_CLIMB = 2.5;              // un bloc de dénivelé coûte 2,5 blocs 
 const GRAZE_MIN_Y = 58;
 const GRAZE_EVERY_MS = 45000;
 const GRAZE_FAIL_MS = 3 * 60000;
+const GRAZE_UNARMED = 10;             // à mains nues : seulement une bête à nos pieds
+const GRAZE_DAY_MS = 60000;           // temps de chasse au passage par jour, tout compris
+const CUT_MARGIN = 4;                 // couper un but en cours : un peu plus près encore qu'entre deux buts
+// AVANT LA NUIT (23/12, dep1 : faim 10 à 13-15 min, poche vide, nuit à 11 min ; deux morts de faim). Une nuit sous
+// terre coûte ~8 points de faim : sous 26 (faim + réserve), une sortie, une seule, vers le troupeau le plus accessible.
+const DUSK_FROM = 8500;               // tick du jour : ~7 min
+const DUSK_TO = 11800;                // après, on ne serait plus rentré avant les monstres (13 000)
+const DUSK_NEED = 26;
+const DUSK_COST = 64;
+const DUSK_HERD_DIST = 110;
+const NIGHT_FAMINE = 4;
+const NIGHT_NEAR = 32;
 
 const _n = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -111,18 +123,53 @@ function foodTossPlan(items, points) {
   return out;
 }
 
-/** Une bête à deux pas, de jour, en surface, sans hostile : deux coups d'épée maintenant évitent une expédition. */
-function grazeNow({ points, y, isDay, preyDist, preyDy, food, hostileDist, armed, lastAt, lastOk, now } = {}) {
-  if (!_n(points) || points >= GRAZE_POINTS) return false;
-  if (!_n(y) || y < GRAZE_MIN_Y || isDay !== true || armed !== true) return false;
-  const reach = _n(food) && food <= GRAZE_HUNGER ? GRAZE_DIST_HUNGRY : GRAZE_DIST;
-  if (!_n(preyDist) || preyDist + (_n(preyDy) ? GRAZE_CLIMB * Math.abs(preyDy) : 0) > reach) return false;   // perchée = pas « à côté »
-  if (_n(hostileDist) && hostileDist <= 12) return false;
-  return !(lastAt > 0 && now - lastAt < (lastOk ? GRAZE_EVERY_MS : GRAZE_FAIL_MS));
+/**
+ * Une bête à deux pas, de jour, en surface, sans hostile : deux coups d'épée maintenant évitent une expédition.
+ * → null (on y va) ou la RAISON du refus : ce refus muet a caché toute une partie sans une seule chasse au passage.
+ * `cut` : il faudrait couper le but en cours.
+ */
+function grazeWhy({ points, y, isDay, preyDist, preyDy, food, hostileDist, armed, lastAt, lastOk, now, spentMs, cut } = {}) {
+  if (!_n(points) || points >= GRAZE_POINTS) return 'stocked';
+  if (!_n(y) || y < GRAZE_MIN_Y) return 'underground';
+  if (isDay !== true) return 'night';
+  if (!_n(preyDist)) return 'no_prey';
+  const reach = armed !== true ? GRAZE_UNARMED : (_n(food) && food <= GRAZE_HUNGER ? GRAZE_DIST_HUNGRY : GRAZE_DIST) - (cut ? CUT_MARGIN : 0);
+  if (preyDist + (_n(preyDy) ? GRAZE_CLIMB * Math.abs(preyDy) : 0) > reach) return armed !== true ? 'unarmed' : 'far';   // perchée = pas « à côté »
+  if (_n(hostileDist) && hostileDist <= 12) return 'hostile';
+  if (_n(spentMs) && spentMs >= GRAZE_DAY_MS) return 'budget';
+  if (lastAt > 0 && now - lastAt < (lastOk ? GRAZE_EVERY_MS : GRAZE_FAIL_MS)) return 'cooldown';
+  return null;
+}
+function grazeNow(s) { return grazeWhy(s) === null; }
+
+/** La réserve avant la nuit : null (on sort, une seule fois) ou la raison du refus. `cost` = bête en vue, `herdDist` = troupeau mémorisé. */
+function duskWhy({ tod, isDay, done, points, food, y, hostileDist, armed, cost, herdDist } = {}) {
+  if (!_n(tod) || tod < DUSK_FROM || tod > DUSK_TO || isDay !== true) return 'not_dusk';
+  if (done) return 'done';
+  if (!_n(points) || !_n(food) || points + food >= DUSK_NEED) return 'stocked';
+  if (!_n(y) || y < GRAZE_MIN_Y) return 'underground';
+  if (armed !== true) return 'unarmed';
+  if (_n(hostileDist) && hostileDist <= 12) return 'hostile';
+  if (_n(cost) && cost <= DUSK_COST) return null;
+  return _n(herdDist) && herdDist <= DUSK_HERD_DIST ? null : 'far';
+}
+
+/** De nuit, sans armure complète : chasser en surface seulement en vraie famine, vers une bête toute proche (ou à l'agonie). */
+function nightHuntOk({ worn, food, cost } = {}) {
+  if (worn >= 4) return true;
+  if (!_n(food)) return false;
+  return food <= 1 || (food <= NIGHT_FAMINE && _n(cost) && cost <= NIGHT_NEAR);
+}
+
+/** Sortie bredouille : même endroit = mêmes bêtes injoignables. On attend, sauf si on a bougé. */
+function sterileHere({ at, pos, from, now, food } = {}) {
+  if (!(at > 0) || !pos || !from) return false;
+  if (now - at >= (_n(food) && food <= STARVING_FOOD ? 90000 : 3 * 60000)) return false;
+  return Math.hypot(pos.x - from.x, pos.z - from.z) < 32;
 }
 
 module.exports = {
-  needsFoodFirst, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow,
+  needsFoodFirst, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
-  DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS,
+  DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST,
 };
