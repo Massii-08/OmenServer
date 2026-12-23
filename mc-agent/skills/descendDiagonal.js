@@ -37,6 +37,7 @@ const DEFAULT_MAX_DROP = 4;
 // La reprise elle-même vit dans digRetry.js (partagée avec branchMine).
 const { digPersist, waitHandFree, isTransientDigError, toolFor, hasPick, DIG_ATTEMPTS } = require('./digRetry');
 const { createStepper } = require('./stepTo');                // le pas direct, pathfinder en repli
+const { sinkCheck, lidFaces, OPEN_MAX, LID_MS, OFF, DOWN, PLUMB } = require('./shaft');   // droit sous ses pieds, un bloc par niveau
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MOVED_MAX = 6;                // emporté loin de sa marche (fuite, recul) : on repart d'où l'on est, borné
 
@@ -91,12 +92,14 @@ async function gotoBounded(bot, goal, ms) {
   } finally { clearTimeout(timer); }
 }
 
-/** Creuse `t`, repris sur place après une coupure. → { ok:true } | { ok:false, err, cancelled?, fluid?, moved? } */
-function digStep(bot, t, token, retryMs, busy, hold, expired) {
-  return digPersist(bot, t, { token, busy, retryMs, prepare: hold, expired,
+/** Creuse `t`, repris sur place après une coupure. `aim` : sous ses pieds, le regard déjà baissé. → { ok:true } | { ok:false, err, cancelled?, fluid?, moved? } */
+function digStep(bot, t, token, retryMs, busy, hold, expired, aim = null) {
+  return digPersist(bot, t, { token, busy, retryMs, prepare: hold, expired, aim,
     // Relu à chaque reprise : un autre a pu miner le bloc, ou de l'eau/lave a coulé dedans.
     reread: () => {
       const cur = bot.blockAt(_at(t.position));
+      const p = bot.entity.position;
+      if (aim && (Math.floor(p.x) !== t.position.x || Math.floor(p.z) !== t.position.z)) return { stop: { moved: true } };   // il n'est plus dessus
       if (!cur || VOID.has(cur.name)) return { done: true };
       if (isWater(cur.name) || DANGER.has(cur.name)) return { stop: { fluid: cur.name } };
       if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(cur)) return { stop: { moved: true } };
@@ -109,7 +112,8 @@ function isLava(name) { return name === 'lava' || name === 'flowing_lava'; }
 function isWater(name) { return WATER.has(name); }
 
 // Blocs de remblai pour ponter un vide (mêmes matériaux que le murage anti-lave de branchMine).
-const BRIDGE_BLOCKS = ['cobblestone', 'cobbled_deepslate', 'dirt'];
+const BRIDGE_BLOCKS = ['cobblestone', 'cobbled_deepslate', 'dirt', 'andesite', 'diorite', 'granite', 'tuff'];
+const BRIDGE_FACES = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]];
 
 /** Les pieds ou la tête du bot sont-ils dans l'eau ? */
 function inWater(bot, x, y, z) {
@@ -121,12 +125,12 @@ function inWater(bot, x, y, z) {
  * 5 s par face refusée. Jamais contre la marche elle-même (la face d'au-dessus) : on clique à travers la roche, et
  * au-dessus d'une grande grotte l'escalier finit perché sur ce bloc (carteC9, 23/12).
  */
-async function bridgeGap(bot, where, ms = BRIDGE_MS) {
+async function bridgeGap(bot, where, ms = BRIDGE_MS, faces = BRIDGE_FACES) {
   const items = (bot.inventory && bot.inventory.items()) || [];
   const mat = items.find((i) => BRIDGE_BLOCKS.includes(i.name));
   if (!mat || typeof bot.placeBlock !== 'function') return false;
   const t0 = Date.now();
-  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+  for (const [dx, dy, dz] of faces) {
     const ref = bot.blockAt(_at({ x: where.x - dx, y: where.y - dy, z: where.z - dz }));
     if (!ref || ref.boundingBox !== 'block') continue;
     const left = ms - (Date.now() - t0);
@@ -156,6 +160,8 @@ function buildGoal(x, y, z) {
   }
   return { x, y, z };
 }
+
+const CAPS = [{ dx: 1, dz: 0 }, { dx: -1, dz: 0 }, { dx: 0, dz: 1 }, { dx: 0, dz: -1 }];
 
 // L'ESCALIER TOURNE (22/12, `maxTurns`) : l'eau ou le vide devant n'occupe souvent qu'un côté. Rendre
 // `water_ahead` faisait marcher le bot 30-50 blocs puis rejouer toute la préparation (ref1 B1 : 5 fois en 7 min).
@@ -232,6 +238,8 @@ function findWay(bot, p, dir, max, capOk = null, strict = false) {
 // TÉLÉPORTÉ PENDANT LA DESCENTE (23/12, butp1/NethBot3 : /home safe sur un tireur à y 33 → l'escalier repartait
 // depuis la base). Un échantillon de position qui saute de plus de TP_JUMP blocs (la marche et la chute font moins
 // d'un bloc à 4 blocs par tick) : ce chantier est ailleurs, on rend la main avec `teleported`.
+// `shaft` (23/12) : droit sous ses pieds partout où c'est sûr (shaft.js), la marche sinon. `capOk(pieds, PLUMB)` dit non près d'un
+// nid, ou quand il faut encore avancer vers la cible. Bilan `shaft` { levels, ms, lids, why } : niveaux, temps, têtes couvertes, refus.
 const TP_JUMP = 8;
 // `spent` (23/12) : où est passé le temps (ms) — survie, attente de la main, creusage (outil compris), marche — et
 // `forced`, les positions imposées par le serveur (piège #82 : 5 par seconde = chaque pas refusé).
@@ -242,8 +250,9 @@ async function descendDiagonal(bot, opts = {}, token = null) {
     const tok = { get cancelled() { return !!(token && token.cancelled) || tp(); } };
     const legs = createStepper(bot, { token: tok, busy: opts.handBusy });
     let r;
-    try { r = await _descend(bot, opts, token, tp, spent, holes, legs); } finally { legs.end(); }
-    return Object.assign(r, { spent }, holes.n ? { holes } : null, legs.stats.n ? { legs: legs.stats } : null);
+    const sunk = { levels: 0, ms: 0, lids: 0, why: {} };
+    try { r = await _descend(bot, opts, token, tp, spent, holes, legs, sunk); } finally { legs.end(); }
+    return Object.assign(r, { spent }, holes.n ? { holes } : null, legs.stats.n ? { legs: legs.stats } : null, opts.shaft ? { shaft: sunk } : null);
   };
   if (typeof bot.on !== 'function' || typeof bot.removeListener !== 'function') return run(() => false);
   const watch = createTeleportWatcher({ threshold: TP_JUMP });
@@ -256,7 +265,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null, steer = null } = {}, outer, teleported, spent, holes, legs) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null, steer = null, shaft = false } = {}, outer, teleported, spent, holes, legs, sunk) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -291,6 +300,66 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
   let way = null;                                            // { dir, left } : pas à plat qui restent avant la prochaine marche
   let holeAt = 0;
   let noBridge = false;
+  let stepT0 = 0;
+  let col = null;                                            // { x, z, top, lid, tried, shut } : sa colonne, le palier d'où il y est entré
+  let lastY = -Infinity;
+  let sinkAt = 0;
+
+  // SANS PIOCHE : on ne creuse JAMAIS la roche à la main (~9 s/bloc deepslate, absurde —
+  // vécu V3Res4). L'appelant déclenche la récupération de pioche. Relu avant CHAQUE bloc : elle casse en pleine marche.
+  const noPick = () => !hasPick(bot);
+  // Pioche la moins chère pour la roche (durabilité fer > gain de vitesse, vécu V3Res1), rechoisie à chaque reprise.
+  const hold = async (b) => { const tool = toolFor(bot, b); return !tool || holdTool(bot, tool.name, token, digRetryMs); };
+  /** Casse `t`, outil en main et posé au sol. null = c'est fait, 'carried' = emporté loin de lui, sinon le résultat à rendre. */
+  const cut = async (t, { start = null, aim = null } = {}) => {
+    if (noPick()) return { ok: false, reachedY, reason: 'no_pickaxe' };
+    if (stalled()) return giveUp();
+    if (!(await clock('dig', () => hold(t)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
+    const g0 = Date.now();
+    while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
+    if (start) start();
+    const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, async (b) => !noPick() && hold(b), stalled, aim));
+    stepT0 += d.waited || 0;
+    spent.dig -= d.waited || 0; spent.hand += d.waited || 0;
+    if (d.cancelled || token.cancelled) return out();
+    if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
+    if (d.expired) return giveUp();
+    if (d.noTool) return { ok: false, reachedY, reason: noPick() ? 'no_pickaxe' : 'tool_refused', err: whySlow(bot) };
+    if (d.moved && ++moved <= MOVED_MAX) return 'carried';
+    return d.ok ? null : { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
+  };
+  const at = (x, y, z) => bot.blockAt(_at({ x, y, z }));
+  const liked = (p, d) => { try { return !capOk || !!capOk(p, d); } catch (e) { return true; } };
+  /** Un niveau droit sous ses pieds. 'sunk' = le bloc est parti, null = pas ici (une marche), sinon ce que rend `cut`. */
+  const sink = async (x, y, z) => {
+    const no = (why) => { sunk.why[why] = (sunk.why[why] || 0) + 1; return null; };
+    const p = { x, y, z };
+    const s = sinkCheck(at, x, y, z);
+    if (s.why) return no(s.why);
+    // Pas vers un nid, sauf s'il y en a de tous les côtés ; dirigé, c'est la profondeur à garder pour avancer, et elle ne se discute pas.
+    if (!liked(p, PLUMB) && (steer || CAPS.some((d) => liked(p, d)))) return no('way');
+    if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(s.block)) return no('reach');
+    if (col.top - y >= OPEN_MAX && !col.lid) {
+      if (col.tried) return no('open');
+      col.tried = true;
+      const roof = at(x, y + 2, z);
+      if (!(roof && roof.boundingBox === 'block')) {
+        if (!(await clock('dig', () => bridgeGap(bot, { x, y: y + 2, z }, LID_MS, lidFaces(bot.entity.yaw || 0))))) return no('open');
+        sunk.lids++;
+      }
+      col.lid = true;
+    }
+    const e = bot.entity.position;
+    if (Math.max(Math.abs(e.x - x - 0.5), Math.abs(e.z - z - 0.5)) > OFF && !(await clock('walk', () => legs.center()))) return token.cancelled ? out() : no('edge');
+    const r = await cut(s.block, { aim: () => bot.look(bot.entity.yaw || 0, DOWN) });
+    if (r && r.err === 'void_below') { col.shut = true; return no('guard'); }   // la garde du sol (floorGuard.js) en sait plus que lui
+    if (r) return r;
+    legs.fell();
+    return 'sunk';
+  };
+  const late = () => { slow = Date.now() - stepT0 >= slowStepMs ? slow + 1 : 0; return slow >= SLOW_STEPS; };
+  const tooSlow = () => ({ ok: false, reachedY, reason: 'too_slow', err: whySlow(bot), steps });
+  const carriedOff = () => { bestY = Infinity; stagnant = 0; deadCaps = new Set(); way = null; };
 
   while (steps < maxDepth) {
     if (token.cancelled) return out();
@@ -310,10 +379,12 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     // Une bouchée, un duel ou une fuite tient le bot : ni coup de pioche ni but par-dessus, on reprend après.
     if (handBusy) { await clock('hand', () => waitHandFree(bot, { token, busy: handBusy, stepMs: Math.min(100, digRetryMs) })); if (token.cancelled) return out(); }
-    let stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
+    stepT0 = Date.now();                                   // après la survie : un combat n'est pas une marche lente
     // POSÉ D'ABORD (23/12) : `goal_reached` et la fin du pas tombent au début de la chute. Lu en l'air, aucun bloc n'est « en
     // vue » : l'escalier n'en creusait aucun et pathfinder faisait tout, dans le temps compté comme de la marche.
     await clock('walk', () => legs.land());
+    const landed = Date.now();
+    if (sinkAt) { sunk.ms += landed - sinkAt; sinkAt = 0; }
     if (token.cancelled) return out();
     const p = bot.entity.position;
     const fx = Math.floor(p.x);
@@ -339,6 +410,21 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       let d = null;
       try { d = steer({ x: fx, y: fy, z: fz }, dir); } catch (e) { swallow('descend:steer', e); }
       if (d && (d.dx !== dir.dx || d.dz !== dir.dz) && !deadCaps.has(d.dx + ',' + d.dz) && dryAhead(bot, { x: fx, y: fy, z: fz }, d)) dir = d;
+    }
+
+    // TOUT DROIT D'ABORD : un bloc au lieu de trois.
+    if (!col || col.x !== fx || col.z !== fz) col = { x: fx, z: fz, top: Math.max(fy, lastY) };
+    lastY = fy;
+    if (shaft && !flat && !col.shut && legs.able && bot.entity.onGround === true) {
+      const r = await sink(fx, fy, fz);
+      if (r === 'sunk') { sunk.levels++; sinkAt = landed; steps++; if (late()) return tooSlow(); continue; }
+      if (r === 'carried') { carriedOff(); continue; }
+      if (r) return r;
+      // Pas ici : la marche part, sans cible à rejoindre, du côté où il pourra reprendre tout droit.
+      const p0 = { x: fx, y: fy, z: fz };
+      const d = steer || way ? null : [dir, { dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }].find((c) => !deadCaps.has(c.dx + ',' + c.dz)
+        && liked(p0, c) && sideClear(bot, p0, c) && !sinkCheck(at, fx + c.dx, fy - 1, fz + c.dz).why);
+      if (d) dir = d;
     }
 
     // 5 sondages anti-lave/anti-cave : devant-bas (cible escalier), devant (yeux), devant-haut,
@@ -422,11 +508,6 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       } else if (under1 && VOID.has(under1.name)) down = 2;
     }
 
-    // SANS PIOCHE : on ne creuse JAMAIS la roche à la main (~9 s/bloc deepslate, absurde —
-    // vécu V3Res4). L'appelant déclenche la récupération de pioche. Relu avant CHAQUE bloc : elle casse en pleine marche.
-    const noPick = () => !hasPick(bot);
-    // Pioche la moins chère pour la roche (durabilité fer > gain de vitesse, vécu V3Res1), rechoisie à chaque reprise.
-    const hold = async (b) => { const tool = toolFor(bot, b); return !tool || holdTool(bot, tool.name, token, digRetryMs); };
     if (noPick()) return { ok: false, reachedY, reason: 'no_pickaxe' };
     // DEVANT-HAUT D'ABORD (23/12) : passer la marche demande trois cases, la troisième était laissée au pathfinder, qui
     // recalculait un chemin et creusait lui-même à chaque marche ; son dig et le nôtre se coupaient l'un l'autre.
@@ -440,27 +521,15 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       if (VOID.has(t.name)) continue;                         // déjà air → rien à faire
       if (isWater(t.name)) return { ok: false, reachedY, reason: 'water_ahead' };  // ne JAMAIS creuser dans l'eau
       if (DANGER.has(t.name)) return { ok: false, reachedY, reason: 'lava_ahead' };
-      if (noPick()) return { ok: false, reachedY, reason: 'no_pickaxe' };
-      if (stalled()) return giveUp();
       // Reachability « vrai joueur » : pas de minage en diagonale à travers un coin.
       if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(t)) continue; // re-tenté après le bloc visible
       if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(t)) continue;
-      if (!(await clock('dig', () => hold(t)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
-      const g0 = Date.now();
-      while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
       // Tête et pieds ouverts : il s'avance sur sa marche pendant qu'il la creuse, comme un joueur.
-      if (t.position.y === aheadLow.y) legs.start(ahead, { down });
-      const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, async (b) => !noPick() && hold(b), stalled));
-      stepT0 += d.waited || 0;
-      spent.dig -= d.waited || 0; spent.hand += d.waited || 0;
-      if (d.cancelled || token.cancelled) return out();
-      if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
-      if (d.expired) return giveUp();
-      if (d.noTool) return { ok: false, reachedY, reason: noPick() ? 'no_pickaxe' : 'tool_refused', err: whySlow(bot) };
-      if (d.moved && ++moved <= MOVED_MAX) { carried = true; break; }
-      if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
+      const r = await cut(t, { start: t.position.y === aheadLow.y ? () => legs.start(ahead, { down }) : null });
+      if (r === 'carried') { carried = true; break; }
+      if (r) return r;
     }
-    if (carried) { bestY = Infinity; stagnant = 0; deadCaps = new Set(); way = null; continue; }
+    if (carried) { carriedOff(); continue; }
 
     // AVANCE : pathfinder.goto vers la marche (devant-bas) — c'est le seul moyen FIABLE de
     // déplacer le bot horizontalement en prod (mineflayer écrase toute mutation directe de
@@ -482,8 +551,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       }
     }
 
-    slow = Date.now() - stepT0 >= slowStepMs ? slow + 1 : 0;
-    if (slow >= SLOW_STEPS) return { ok: false, reachedY, reason: 'too_slow', err: whySlow(bot), steps };
+    if (late()) return tooSlow();
     if (flat) {
       // Un pas à plat réussi est un progrès : ni surplace, ni marche de comptée (l'appelant borne la profondeur, pas le détour).
       const q = bot.entity.position;

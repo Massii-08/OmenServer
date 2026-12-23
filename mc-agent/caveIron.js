@@ -279,11 +279,15 @@ function stairDir(pos, t, dir = null) {
   return way || { dx: dir.dz, dz: dir.dx };
 }
 
-/** PUR — ce cap rapproche-t-il de `t`, ou reste-t-il assez de profondeur pour descendre à côté ? (contourner un trou ou de l'eau) */
+/**
+ * PUR — ce cap rapproche-t-il de `t`, ou reste-t-il assez de profondeur pour descendre à côté ? (contourner un trou ou de l'eau)
+ * Tout droit (cap nul, skills/shaft.js) : un niveau de plus que de chemin à plat, le reste se fait en escalier vers elle.
+ */
 function stairGains(pos, t, d) {
   if (!_valid(pos) || !_valid(t)) return true;
   const dx = Math.floor(t.x) - Math.floor(pos.x), dz = Math.floor(t.z) - Math.floor(pos.z);
-  return d.dx * dx + d.dz * dz > 0 || Math.floor(pos.y) - Math.floor(t.y) - Math.abs(dx) - Math.abs(dz) >= 2;
+  const spare = Math.floor(pos.y) - Math.floor(t.y) - Math.abs(dx) - Math.abs(dz);
+  return d.dx * dx + d.dz * dz > 0 || spare >= (d.dx || d.dz ? 2 : 1);
 }
 
 const STAIR_ARRIVE_DY = 1;               // pieds à la couche de la grappe ± 1…
