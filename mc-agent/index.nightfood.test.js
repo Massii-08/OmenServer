@@ -21,6 +21,14 @@ test('nightHuntIdle : armé, la nuit, 17 de faim → pas de lapin avant de desce
   assert.match(fnSrc('runGoalSkill'), /_noNightHunt = [\s\S]{0,220}nightHuntIdle\(\)/);
 });
 
+test('descente de nuit, sortie interdite à 5 de faim, deux pièces ou plus → ni chasse ni porte (carteC7/NethBot1 17,2 : douze refus sans rien faire)', () => {
+  const src = fnSrc('runGoalSkill').match(/const _noNightHunt = [\s\S]*?;\n/)[0];
+  const at = (night, blocked, food) => vm.runInContext(src + '_noNightHunt', vm.createContext({ bot: { food }, isNight: () => night, nightLockdownNow: () => false, foodNightBlocked: () => blocked, nightHuntIdle: () => night && food > 6 }));
+  assert.strictEqual(at(true, true, 5), true);
+  assert.strictEqual(at(true, false, 1), false, 'vraie famine : la chasse, puis la porte');
+  assert.strictEqual(at(false, true, 5), false, 'petit matin, blessé : quarante secondes, on ne descend pas à jeun pour ça');
+});
+
 test('stashRetryStep : de jour, sans pioche, but bois → le coffre de la base, une fois par 3 min', async () => {
   const mk = (o = {}) => {
     const sb = { n: 0, t: 1e9, items: o.items || [], _stashRetryAt: 0, isNight: () => !!o.night, loadBaseState: () => ({ stash: o.none ? null : { x: 80, y: 87, z: 28 } }), Date: { now: () => sb.t } };

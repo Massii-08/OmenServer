@@ -16,6 +16,13 @@ test('descentFoodGate : 0 point en surface → refus, horodatage ajouté (à per
   assert.deepStrictEqual(r.refusals, [T]);
 });
 
+// 23/12 : repu et indemne, six refus relevés, aucune viande ensuite (carteD2/NethBot1 5,74 : 233 s en surface) ; blessé, quatre sur cinq rapportent.
+test('descentFoodGate : 14 de faim, plus de 10 PV → on descend (fed) ; blessé, plus faim, en armure complète → la porte garde son sens', () => {
+  const g = (o) => { const r = G.descentFoodGate({ points: 0, y: 70, refusals: [], now: T, herdNear: true, hunger: 18, hp: 11.2, ...o }); return r.allow + ':' + r.reason; };
+  assert.deepStrictEqual([g(), g({ hunger: 14, herdNear: false })], ['true:fed', 'true:fed']);
+  assert.deepStrictEqual([g({ hp: 5.8 }), g({ hunger: 13 }), g({ donor: true }), g({ hp: undefined })], Array(4).fill('false:herd_known'));
+});
+
 test('descentFoodGate : 2 refus dans les 10 min → on descend quand même (pas de boucle en zone sans gibier)', () => {
   const r = G.descentFoodGate({ points: 0, y: 70, refusals: [T - 60000, T - 30000], now: T });
   assert.deepStrictEqual([r.allow, r.reason], [true, 'gate_spent']);
