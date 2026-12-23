@@ -54,6 +54,7 @@ const {
   HANDOFF_RECEIVE_WAIT_MS, HANDOFF_RETREAT_DIST, retreatCell, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
 } = require('./handoff');   // remise en main propre d'une pièce d'armure (24/10)
 const rescue = require('./rescue');   // équipier coincé : nourriture, derniers blocs, lieu de mort
+const lavaExit = require('./lavaExit');   // sortir de la lave au premier contact, puis s'éteindre
 const creeperEscape = require('./creeperEscape');
 const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être entamé
 const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold, resume: resumeGoalHold, isHeld: goalHeld } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
@@ -9274,7 +9275,9 @@ async function workNearFurnace(until, tok) {
       continue;
     }
     const t0 = Date.now();
-    const r = await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 12000 }, t),
+    // Travail d'APPOINT : jamais au bord de la lave (carteC2/NethBot1 et 2, 23/12 : deux morts autour du four).
+    lavaGuard.strictFor(Math.min(left, 30000), t0);
+    const r = await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 12000, lavaClear: 2 }, t),
       left, { name: 'near_furnace', parent: tok || undefined });
     // Une sorte qui rend se refait tant que le four cuit ; ratée, ou rendue sans rien faire : plus avant la fin.
     if (!(r && r.ok && r.got !== 0) || Date.now() - t0 < 1000) tried.push(w.kind);
@@ -12588,6 +12591,7 @@ async function provisionStartKit() {
 // de survie (combat/fuite) + manger + re-stocker des torches. Borné par nature (1 action/appel).
 /** La fuite dédiée qui tient déjà le bot, ou null. */
 function escapeMaster() {
+  if (_lavaExit) return 'lava';
   if (_creeperFlee) return 'creeper';
   return _crowd ? 'crowd' : null;
 }
@@ -14308,7 +14312,7 @@ function meleePillarPlanNow() {
     return meleePillar.meleePillarPlan({
       self, entities, fightAdvised, inWater, headroom,
       blocks: meleePillar.scaffoldCount(bot.inventory.items(), SCAFFOLD),
-      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && !!_crowd),   // fuite creeper en cours : elle tient le verrou de but
+      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit)),   // fuite creeper en cours : elle tient le verrou de but
       now: Date.now(), lastFailAt: _meleePillarFailAt,
     });
   } catch (e) { return { act: 'none', reason: 'error' }; }
@@ -14552,6 +14556,7 @@ async function moveOffAnchorsBeforeDescent(ctx) {
 /** Qui tient le bot (repas, duel, fuite, panique) ? Le creusage attend au lieu d'échouer (skills/digRetry.js, 23/12). */
 function handBusy() {
   if (eatLockActive()) return 'eat';
+  if (_lavaExit) return 'lava';
   if (_creeperFlee) return 'creeper';
   if (panicInFlight) return 'panic';
   if (_meleePillar) return 'pillar';
@@ -17867,7 +17872,7 @@ let _eatBackoffUntil = 0;
 // bouchée : un hostile à ≤ 3,5 blocs et un coup possible (ou PV > 4). Trace `eat_held_combat` au plus / 5 s.
 let _combatEatHeldEmitAt = -Infinity;
 function _combatEatHeld(tag, { sealed = false } = {}) {
-  if (typeof _creeperFlee !== 'undefined' && _creeperFlee && !sealed) return true;   // on court ou on mure : les mains sont prises
+  if (typeof escapeMaster === 'function' && escapeMaster() && !sealed) return true;   // on court ou on mure : les mains sont prises
   let nearestDist = null;
   try {
     const me = bot.entity && bot.entity.position;
@@ -18472,6 +18477,9 @@ let _auraReadyAt = 0;                  // dernière arme sortie « à l'approche
 let _auraEvAt = {};                    // throttle des events par type
 let _creeperFlee = null;               // fuite en cours : { startedAt, lastSetAt, fusing } | null
 let _creeperWalledUntil = 0;
+let _lavaExit = null;                  // sortie de lave en cours : { t0, hp0, phase, lease, ... } | null
+let _dousing = false;                  // seau d'eau en main
+let _burnCheckAt = 0;
 const _creeperHold = createHoldState();   // verrou de but pendant la fuite (goalHold.js)
 
 /** emit throttlé (≤ 1 / AURA_EVENT_EVERY_MS par type). */
@@ -18612,7 +18620,7 @@ function creeperTick() {
   try {
     const now = Date.now();
     const p = bot.entity && bot.entity.position;
-    if (!p) return;
+    if (!p || _lavaExit) return;               // dans la lave : sortir d'abord
     const self = { x: p.x, y: p.y, z: p.z };   // COPIE (Vec3 muté en place)
     let best = null, bestD = Infinity;
     for (const e of Object.values(bot.entities || {})) {
@@ -18664,6 +18672,146 @@ function creeperTick() {
     _auraEmit('creeper_flee', { dist, fusing, mode: _creeperFlee.mode });
   } catch (e) { /* best-effort */ }
 }
+// ── LAVE : SORTIR AU PREMIER CONTACT (lavaExit.js, 23/12) ─────────────────────────────────────────
+const LAVA_EXIT_TICK_MS = 50;
+const LAVA_EXIT_MAX_MS = 8000;
+const BURN_CHECK_MS = 500;
+const BURN_ALONE_HP = 14;              // en feu sans lave (flèche, zombie) : au-dessus, le travail continue
+
+/** 'lava' | 'fire' (les pieds dedans) | 'burning' (en feu) | null. */
+function burnState() {
+  const ent = bot.entity;
+  if (ent.isInLava) return 'lava';
+  const p = ent.position;
+  const feet = bot.blockAt(vec3Lib(Math.floor(p.x), Math.floor(p.y + 0.01), Math.floor(p.z)));
+  if (feet && lavaGuard.isFireName(feet.name)) return 'fire';
+  const flags = ent.metadata && ent.metadata[0];
+  return typeof flags === 'number' && (flags & 0x01) && !ent.isInWater ? 'burning' : null;
+}
+
+/** Rend les touches, le bail et le but. Le skill interrompu re-choisit sa cible : son trajet passait par là. */
+function lavaExitEnd(why, now) {
+  const x = _lavaExit;
+  _lavaExit = null;
+  _burnCheckAt = now + (why === 'max' || why === 'preempted' ? 3000 : BURN_CHECK_MS);
+  try {
+    if (_creeperHold.owner === 'lava_exit') holdSetGoal(bot.pathfinder, _creeperHold, null);
+    for (const k of ['forward', 'jump', 'sprint']) bot.setControlState(k, false);
+  } catch (e) { swallow('lava:release', e); } finally {
+    if (_creeperHold.owner === 'lava_exit') releaseGoalHold(_creeperHold);
+    if (x.lease) _waterLock.release(x.lease);
+  }
+  emit({ type: 'lava_exit', why, took_ms: now - x.t0, lava_ms: x.lavaMs, hp0: Math.round(x.hp0 * 10) / 10,
+    hp: Math.round((bot.health || 0) * 10) / 10, to: x.to, bucket: x.bucket });
+}
+
+/** Seau d'eau aux pieds : éteint tout de suite, puis on reprend l'eau. Borné, jamais deux à la fois. */
+async function douseWithBucket() {
+  const it = bot.inventory.items().find((i) => i.name === 'water_bucket');
+  if (!it || _dousing) return;
+  _dousing = true;
+  try {
+    await withTimeout((async () => {
+      await bot.equip(it, 'hand');
+      const p = bot.entity.position;
+      await bot.lookAt(vec3Lib(Math.floor(p.x) + 0.5, Math.floor(p.y + 0.01), Math.floor(p.z) + 0.5), true);
+      bot.activateItem();
+      await sleep(400);
+      if (bot.heldItem && bot.heldItem.name === 'bucket') bot.activateItem();
+      await sleep(150);
+    })(), 2000, () => {});
+  } catch (e) { swallow('lava:bucket', e); } finally { _dousing = false; }
+}
+
+/** Un pas de sortie aux touches : viser la case suivante, remonter dans la lave, sauter une marche. */
+function lavaSteer(route, self) {
+  const n = route.next;
+  const dx = n.x + 0.5 - self.x; const dz = n.z + 0.5 - self.z;
+  const far = Math.hypot(dx, dz) > 0.15;
+  if (far) Promise.resolve(bot.look(Math.atan2(-dx, -dz), 0, true)).catch((e) => swallow('lava:look', e));
+  bot.setControlState('sneak', false);
+  bot.setControlState('back', false);
+  bot.setControlState('forward', far);
+  bot.setControlState('jump', !!bot.entity.isInLava || n.y > Math.floor(self.y + 0.01));
+}
+
+/**
+ * Lave ou feu (carteC2, 23/12 : deux morts sans la moindre réaction avant 2,5 PV). Dedans → les touches jusqu'à la case
+ * sûre la plus proche ; encore en feu → seau d'eau, sinon l'eau à ≤ 22 pas. Prioritaire sur tout, borné ; rend la main seul.
+ */
+function lavaExitTick() {
+  if (!bot || !bot.entity || !bot.entity.position) return;
+  const now = Date.now();
+  try {
+    if (!(bot.health > 0)) { if (_lavaExit) lavaExitEnd('dead', now); return; }
+    const p = bot.entity.position;
+    const self = { x: p.x, y: p.y, z: p.z };
+    const blockAt = (x, y, z) => bot.blockAt(vec3Lib(x, y, z));
+    const st = burnState();
+    const inside = st === 'lava' || st === 'fire';
+    const bucket = () => bot.inventory.items().some((i) => i.name === 'water_bucket');
+    if (!_lavaExit) {
+      if (!st) return;
+      if (!inside) {
+        if (now < _burnCheckAt || bot.health > BURN_ALONE_HP || _shelterInFlight || escapeMaster()
+            || (goalHeld(_creeperHold, now) && _creeperHold.owner !== 'duel')) return;
+        _burnCheckAt = now + BURN_CHECK_MS;
+        if (!bucket() && !lavaExit.waterRoute({ blockAt, self })) return;     // rien pour s'éteindre : on continue
+      }
+      const doing = bot.targetDigBlock ? 'dig:' + bot.targetDigBlock.name : escapeMaster() || _creeperHold.owner || null;
+      stopMotion({ force: true, vital: 'lava_escape', arm: true });
+      bot._eatLockUntil = 0;
+      _lavaExit = { t0: now, hp0: bot.health, lavaMs: 0, lastAt: now, phase: inside ? 'lava' : 'burn', dest: null, to: null, bucket: false, warped: false,
+        lease: _waterLock.acquire('lava_exit', WATER_PRIO.SURVIVAL, LAVA_EXIT_MAX_MS + 2000) };
+      releaseGoalHold(_creeperHold);                       // la fuite en cours se verra « preempted »
+      holdGoal(_creeperHold, now + LAVA_EXIT_MAX_MS + 500, 'lava_exit');
+      holdSetGoal(bot.pathfinder, _creeperHold, null);
+      emit({ type: 'lava_contact', state: st, hp: Math.round(bot.health * 10) / 10, doing, x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
+    }
+    const x = _lavaExit;
+    if (inside) x.lavaMs += now - x.lastAt;
+    x.lastAt = now;
+    if (_creeperHold.owner !== 'lava_exit') { lavaExitEnd('preempted', now); return; }
+    if (now - x.t0 >= LAVA_EXIT_MAX_MS) { lavaExitEnd('max', now); return; }
+    if (inside) {
+      if (x.dest) { x.dest = null; holdSetGoal(bot.pathfinder, _creeperHold, null); }
+      x.phase = 'lava';
+    }
+    if (x.phase === 'lava' && (inside || !bot.entity.onGround)) {             // en l'air au-dessus de la mare : on continue
+      const route = lavaExit.exitRoute({ blockAt, self });
+      if (route) { x.to = x.to || { x: route.x, y: route.y, z: route.z, steps: route.steps }; lavaSteer(route, self); return; }
+      bot.setControlState('jump', true);
+      if (!x.warped && bot.health <= 10) {                 // aucune sortie : le /home, tant qu'il reste de quoi arriver
+        x.warped = true;
+        safeWarpHome('safe', { ctx: 'imminent', tactic: 'none' }).catch((e) => swallow('lava:warp', e));
+      }
+      return;
+    }
+    if (x.phase === 'lava') {
+      x.phase = 'burn';
+      for (const k of ['forward', 'jump']) bot.setControlState(k, false);
+    }
+    if (bot.entity.isInWater) { lavaExitEnd('doused', now); return; }
+    if (st !== 'burning') { lavaExitEnd('out', now); return; }
+    if (_dousing) return;
+    if (!x.bucket && bucket()) {
+      if (!bot.entity.onGround) return;
+      x.bucket = true;
+      douseWithBucket();
+      return;
+    }
+    if (!x.dest) {
+      x.dest = lavaExit.waterRoute({ blockAt, self });
+      if (!x.dest) { lavaExitEnd('out_burning', now); return; }
+      lavaGuard.strictFor(LAVA_EXIT_MAX_MS, now);
+      holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalBlock(x.dest.x, x.dest.y, x.dest.z));
+    }
+  } catch (e) {
+    swallow('lava:exit', e);
+    if (_lavaExit) lavaExitEnd('error', now);
+  }
+}
+
 // ── DUEL AU CONTACT (duel.js, 22/12) ─────────────────────────────────────────────────────────────
 // Un ennemi visible à ≤ 4,5 blocs et une arme : on LÂCHE LE MINAGE (chaque balancement du bras remet la
 // recharge d'attaque à zéro côté serveur : 14 à 18 coups d'épée pour un zombie au lieu de 5), les outils et
@@ -18682,7 +18830,7 @@ let _pvpSwingAt = 0;                   // coup de mineflayer-pvp en route
 
 /** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
 function duelBusy() {
-  return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftDepth > 0 || !!_crowd
+  return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftDepth > 0 || !!_crowd || !!_lavaExit
     || !!(_respawnFlee && !_respawnFlee.stuck);
 }
 function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
@@ -18943,6 +19091,7 @@ function foeHeldName(e) {
 }
 setInterval(() => { try { duelTick(); } catch (e) { swallow('tick:duel', e); } auraTick(); }, DUEL_TICK_MS);
 setInterval(() => { creeperTick(); }, AURA_TICK_MS);
+setInterval(lavaExitTick, LAVA_EXIT_TICK_MS);
 setInterval(() => { try { deepWorkTick(); } catch (e) { /* best-effort */ } }, 15000);   // chantier de diamant (deepWork.js)
 // CARTOGRAPHIE EN PASSANT (survey.js, Massii 24/10 : plus de cartographes, les MINEURS nourrissent la carte) :
 // biomes en surface, minerais des chunks chargés sous terre. Throttlé 45 s dans le module ; jamais pendant un

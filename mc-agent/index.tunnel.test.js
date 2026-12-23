@@ -112,7 +112,7 @@ test('le hook de descente demande des torches (charbon de bois au besoin) AVANT 
 });
 
 test('tunnelAwareFlee : une fuite dédiée tient déjà le bot → il ne lâche pas ses touches (carteB3/NethBot2 7,72)', () => {
-  for (const k of ['_crowd', '_creeperFlee']) {
+  for (const k of ['_crowd', '_creeperFlee', '_lavaExit']) {
     let tf = 0;
     const sb = { bot: {}, emit() {}, eat() {}, withTimeout() {}, stopMotion() {}, fleeFrom() {}, tunnelFlee: () => { tf++; }, skeletonAwareFlee: () => { tf++; return false; },
       _crowd: null, _creeperFlee: null, _witchFlee: null, _lavaExit: null, _witchFightUntil: 0, [k]: {} };

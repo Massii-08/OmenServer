@@ -212,3 +212,17 @@ test('gather : plus d\'outil capable (pioche cassée) → rend la main tout de s
   assert.strictEqual(calls.collect.length, 2, 'un essai et une seule reprise');
   assert.strictEqual(calls.goto.length, 0, 'aucune exploration');
 });
+
+// carteC2 (23/12) : collectBlock refuse un bloc collé à la lave sans rejeter → `gather` marchait au bord, ne cassait rien
+// et comptait une récolte ; en travail d'appoint (`lavaClear: 2`), on ne s'approche même pas.
+test('lave : ni visée contre le bloc, ni à 2 blocs en travail d appoint', async () => {
+  const run = async (lavaAt, opts) => {
+    const b = makeBot({ target: pos(5, 70, 0) });
+    b.bot.blockAt = (p) => (p.x === lavaAt.x && p.y === lavaAt.y && p.z === lavaAt.z ? { name: 'lava' } : { name: 'stone' });
+    const r = await gather(b.bot, Object.assign({ name: 'oak_log', count: 1 }, opts));
+    return { r, n: b.calls.collect.length };
+  };
+  assert.deepStrictEqual(await run({ x: 6, y: 70, z: 0 }, {}), { r: { ok: false, reason: 'not_found' }, n: 0 });
+  assert.strictEqual((await run({ x: 7, y: 70, z: 0 }, {})).n, 1);
+  assert.strictEqual((await run({ x: 7, y: 70, z: 0 }, { lavaClear: 2 })).n, 0);
+});

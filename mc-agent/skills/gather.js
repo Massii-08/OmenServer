@@ -1,6 +1,7 @@
 'use strict';
 const { swallow } = require('../swallow');
 const { isTeleportDigError } = require('../digBound');
+const lavaGuard = require('../lavaGuard');
 // `take <bloc> [n]` : récolte n× le bloc le + proche avec le meilleur outil, en se défendant.
 const { bestToolFor, bestWeapon } = require('../tools');
 const { NEUTRAL_NO_PROVOKE } = require('../survival');   // bug #3 (Massii) : jamais l'enderman (neutre)
@@ -124,7 +125,7 @@ function isPathFailure(e) {
 // main TOUT DE SUITE avec reason 'danger' (ok:true si on a déjà récolté quelque chose : le lot partiel
 // compte). `fell` (bois, 22/12) : abattre l'arbre entier depuis son pied (fellTree) ; le chemin bûche par
 // bûche ne sert plus que sans tronc abattable en vue. `exploreShape` ({step, maxRadius}) est passé tel quel à explore (cf. woodExploreShape).
-async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false, maxPathFails = 0 } = {}, token = null) {
+async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false, maxPathFails = 0, lavaClear = 1 } = {}, token = null) {
   if (!name || (Array.isArray(name) && name.length === 0)) return { ok: false, reason: 'no_block' };
   // collectBlock.collect peut geler INDÉFINIMENT (cible inminable après approche : lave, désync — aucun
   // timeout interne) → branchMine (opportunisme) figé jusqu'à 900s, HORS de portée des watchdogs
@@ -147,7 +148,14 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
   // racharne pas — findBlock les ignore → l'explore/directed peut chercher AILLEURS.
   const dead = _deadMap(bot);
   const keyOf = (p) => `${p.x},${p.y},${p.z}`;
-  const isDead = (p) => !!p && deadBlockIsLive(dead, keyOf(p), Date.now());
+  // `lavaClear` (23/12) : 1 = pas de lave contre le bloc (collectBlock refuse déjà de le casser, mais le bot y ALLAIT, et
+  // ce refus muet comptait comme une récolte) ; 2 = pas de lave à ≤ 2 blocs (travail d'appoint, il y en a d'autre ailleurs).
+  const nearLava = (p) => {
+    if (typeof bot.blockAt !== 'function') return false;
+    const at = (q) => bot.blockAt(q);
+    return lavaClear > 1 ? lavaGuard.lavaWithin(at, p, lavaClear) : lavaGuard.lavaAdjacent(at, p);
+  };
+  const isDead = (p) => !!p && (deadBlockIsLive(dead, keyOf(p), Date.now()) || nearLava(p));
   let pathFails = 0;
   let fellFails = 0;
   let fellSoft = 0;
@@ -234,6 +242,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
       if (isTeleportDigError(e)) { stopResidual(bot); return { ok: got > 0, got, reason: 'teleported' }; }
       // #2 retours live : un dig peut être interrompu (aggro/mouvement/désync) → re-équipe et retente UNE fois
       try {
+        if (nearLava(block.position)) throw new Error('lava_near');   // découverte par le premier essai
         const tool2 = bestToolFor(bot, block);
         if (tool2) { try { await bot.equip(tool2, 'hand'); } catch (e2) {} }
         await collectBounded(block); got++; pathFails = 0;

@@ -38,9 +38,10 @@ function stepTo(blockAt, c, dx, dz) {
 
 /**
  * PUR — la case où courir SANS creuser, ou null (cul-de-sac, monde inconnu). La première à ≥ `keep` blocs du creeper ;
- * à défaut la plus éloignée, si elle met hors de portée de la mèche. → { x, y, z, steps, dist }
+ * à défaut la plus éloignée, si elle met hors de portée de la mèche. `stopAt(case)` (sorcière) : une case qui suffit déjà,
+ * parce qu'elle sort de sa vue. → { x, y, z, steps, dist }
  */
-function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP } = {}) {
+function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP, stopAt = null } = {}) {
   if (typeof blockAt !== 'function' || !okPos(self) || !okPos(creeper)) return null;
   const far = (c, p) => Math.hypot(c.x + 0.5 - p.x, c.y - p.y, c.z + 0.5 - p.z);
   const start = { x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z), steps: 0 };
@@ -51,6 +52,7 @@ function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP } =
   for (let i = 0; i < queue.length && i < MAX_NODES; i++) {
     const c = queue[i];
     if (c.steps && c.dist >= ESCAPE_MIN && (!best || c.dist > best.dist)) best = c;
+    if (c.steps && stopAt && stopAt(c)) { best = c; break; }
     if (best && best.dist >= keep) break;
     for (const [dx, dz] of DIRS) {
       const n = stepTo(blockAt, c, dx, dz);
@@ -75,4 +77,4 @@ function keepRoute({ dest, creeper, self, movedLast = Infinity } = {}) {
   return gap(self) > 1 && gap(creeper) >= ESCAPE_MIN && gap(self) < gap(creeper) && movedLast >= 0.8;
 }
 
-module.exports = { escapeRoute, keepRoute, ESCAPE_MIN, ESCAPE_KEEP };
+module.exports = { stepTo, escapeRoute, keepRoute, ESCAPE_MIN, ESCAPE_KEEP };

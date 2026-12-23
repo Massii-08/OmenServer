@@ -60,6 +60,16 @@ function lavaFaces(blockAt, pos) {
 }
 function lavaAdjacent(blockAt, pos) { return lavaFaces(blockAt, pos).length > 0; }
 
+/** PUR — de la lave à ≤ `r` blocs de `pos` (cube) ? Pour un travail d'appoint : il y en a d'autre ailleurs. */
+function lavaWithin(blockAt, pos, r) {
+  if (typeof blockAt !== 'function' || !pos) return false;
+  const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z);
+  for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) {
+    if (isLavaName(_name(_read(blockAt, x + dx, y + dy, z + dz)))) return true;
+  }
+  return false;
+}
+
 /**
  * PUR — pénalité d'un pas dans la case `block` (exclusionAreasStep). La lib l'appelle sur la case des pieds
  * ET celle de la tête : chacune est jugée sur ses 6 faces (lave dessous = sol de lave, à côté = rebord).
@@ -189,6 +199,6 @@ function createAvoidedThrottle(ms = 10000) {
 
 module.exports = {
   FACES, LAVA_STEP_PENALTY, LAVA_STEP_STRICT,
-  isLavaName, isFireName, lavaFaces, lavaAdjacent, lavaStepPenalty, installLavaGuard,
+  isLavaName, isFireName, lavaFaces, lavaAdjacent, lavaWithin, lavaStepPenalty, installLavaGuard,
   strictFor, isStrict, strafeCell, lateralHazard, createAvoidedThrottle, _resetStrict,
 };
