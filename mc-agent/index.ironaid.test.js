@@ -546,6 +546,15 @@ test('carteE1/NethBot1, 14,59 : 9 PV, faim 14, le casque d un équipier au four 
   sb.bot.food = 6;
   assert.strictEqual(first(), false);
 });
+test('un équipier attend-il des pièces de moi ? un plan en cours, pas la phase diamant ni une équipe servie', () => {
+  const sb = sandbox();
+  sb.G('ironAidNow')(true);
+  assert.strictEqual(sb.G('aidOwedNow')(), true);
+  sb.world.objective.type = 'diamond';
+  assert.strictEqual(sb.G('aidOwedNow')(), false);
+  sb.world.objective.type = 'iron_help'; sb.mates[0] = NEEDY({ missing: [], armor: 4, need: 0 }); sb.G('ironAidNow')(true);
+  assert.strictEqual(sb.G('aidOwedNow')(), false);
+});
 test('ma faim peut-elle attendre ? repu ou à demi, oui ; affamé, ou blessé à jeun sans rien à lui forger, non ; sans équipier, jamais', () => {
   const at = (food, health, items = [], f = () => {}) => {
     const sb = dyingDonor({ items });
