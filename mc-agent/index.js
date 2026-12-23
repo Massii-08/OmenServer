@@ -54,6 +54,7 @@ const {
   HANDOFF_RECEIVE_WAIT_MS, HANDOFF_RETREAT_DIST, retreatCell, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
 } = require('./handoff');   // remise en main propre d'une pièce d'armure (24/10)
 const rescue = require('./rescue');   // équipier coincé : nourriture, derniers blocs, lieu de mort
+const witchEscape = require('./witchEscape');   // sorcière : couloir ouvert, sinon épée ou muret
 const lavaExit = require('./lavaExit');   // sortir de la lave au premier contact, puis s'éteindre
 const creeperEscape = require('./creeperEscape');
 const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être entamé
@@ -12593,7 +12594,9 @@ async function provisionStartKit() {
 function escapeMaster() {
   if (_lavaExit) return 'lava';
   if (_creeperFlee) return 'creeper';
-  return _crowd ? 'crowd' : null;
+  if (_witchFlee) return 'witch';
+  if (_crowd) return 'crowd';
+  return Date.now() < _witchFightUntil ? 'witch_fight' : null;
 }
 
 /**
@@ -14312,7 +14315,7 @@ function meleePillarPlanNow() {
     return meleePillar.meleePillarPlan({
       self, entities, fightAdvised, inWater, headroom,
       blocks: meleePillar.scaffoldCount(bot.inventory.items(), SCAFFOLD),
-      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit)),   // fuite creeper en cours : elle tient le verrou de but
+      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit || !!_witchFlee)),   // fuite creeper en cours : elle tient le verrou de but
       now: Date.now(), lastFailAt: _meleePillarFailAt,
     });
   } catch (e) { return { act: 'none', reason: 'error' }; }
@@ -14558,6 +14561,7 @@ function handBusy() {
   if (eatLockActive()) return 'eat';
   if (_lavaExit) return 'lava';
   if (_creeperFlee) return 'creeper';
+  if (_witchFlee) return 'witch';
   if (panicInFlight) return 'panic';
   if (_meleePillar) return 'pillar';
   return duelActive() ? 'duel' : null;
@@ -16234,7 +16238,7 @@ async function onSpawn() {
         const ent = bot.entity;
         if (!ent) return;
         const wasCurbed = !!bot._sprintCurbEpisode;
-        const foodOk = sprintAllowed({ food: bot.food, curbed: wasCurbed, urgent: !!_creeperFlee || !!_crowd });
+        const foodOk = sprintAllowed({ food: bot.food, curbed: wasCurbed, urgent: !!_creeperFlee || !!_crowd || !!_witchFlee });
         if (!foodOk) {
           if (!wasCurbed) {
             bot._sprintCurbEpisode = true;
@@ -18480,6 +18484,10 @@ let _creeperWalledUntil = 0;
 let _lavaExit = null;                  // sortie de lave en cours : { t0, hp0, phase, lease, ... } | null
 let _dousing = false;                  // seau d'eau en main
 let _burnCheckAt = 0;
+let _witchFlee = null;                 // fuite de sorcière en cours | null
+let _witchRuns = [];                   // débuts des fuites récentes
+let _witchRestUntil = 0;
+let _witchFightUntil = 0;              // on l'achève : les réflexes de fuite se taisent
 const _creeperHold = createHoldState();   // verrou de but pendant la fuite (goalHold.js)
 
 /** emit throttlé (≤ 1 / AURA_EVENT_EVERY_MS par type). */
@@ -18812,6 +18820,119 @@ function lavaExitTick() {
   }
 }
 
+// ── SORCIÈRE (witchEscape.js, 23/12) ──────────────────────────────────────────────────────────────
+const WITCH_REPLAN_MS = 600;
+const WITCH_DIG_MS = 3000;             // fuite en creusant : reposer le but annule le bloc en cours
+const WITCH_REST_MS = 1500;
+const WITCH_FIGHT_MS = 10000;
+
+function witchFleeEnd(why, now, dist) {
+  const f = _witchFlee;
+  _witchFlee = null;
+  _witchRestUntil = now + WITCH_REST_MS;
+  try {
+    if (_creeperHold.owner === 'witch') holdSetGoal(bot.pathfinder, _creeperHold, null);
+    bot.setControlState('sprint', false);
+  } finally { if (_creeperHold.owner === 'witch') releaseGoalHold(_creeperHold); }
+  emit({ type: 'witch_flee_end', why, mode: f.mode, dist: dist == null ? null : Math.round(dist * 10) / 10, took_ms: now - f.t0,
+    hp0: Math.round(f.hp0 * 10) / 10, hp: Math.round((bot.health || 0) * 10) / 10 });
+}
+
+/** Deux blocs entre elle et nous, une fois par fuite. Raté : le pas suivant se bat ou creuse. */
+async function witchWall(w) {
+  const f = _witchFlee;
+  f.walling = true;
+  try {
+    holdSetGoal(bot.pathfinder, _creeperHold, null);
+    bot._eatLockUntil = 0;
+    const r = await withTimeout(takeCover(bot, w), 2500, () => {});
+    f.walled = !!(r && r.ok) && !canSeeEntityNow(w);
+  } catch (e) { swallow('witch:wall', e); } finally { f.walling = false; f.wallTried = true; f.lastSetAt = 0; }
+}
+
+/** Le geste (witchEscape.witchPlan) : un couloir ouvert hors de sa vue, sinon l'épée au contact, sinon un muret. */
+function witchStep(w, dist, self, now) {
+  const f = _witchFlee;
+  const c = { x: w.position.x, y: w.position.y, z: w.position.z };
+  const eye = { x: c.x, y: c.y + 1.6, z: c.z };
+  const blockAt = (x, y, z) => bot.blockAt(vec3Lib(x, y, z));
+  const safe = (n) => {
+    const d = Math.hypot(n.x + 0.5 - c.x, n.y - c.y, n.z + 0.5 - c.z);
+    return d >= witchEscape.FAR_DIST || (d >= witchEscape.HIDE_MIN
+      && !hasLineOfSight(eye, { x: n.x + 0.5, y: n.y + 1.2, z: n.z + 0.5 }, (q) => blockAt(q.x, q.y, q.z)));
+  };
+  const moved = f.mark ? Math.hypot(self.x - f.mark.x, self.y - f.mark.y, self.z - f.mark.z) : Infinity;
+  f.mark = self;
+  f.lastSetAt = now;
+  // Le trajet vaut encore et on avance : reposer le but arrêterait le bot.
+  if (bot.pathfinder.goal && ((f.mode === 'run' && moved >= 0.8 && safe(f.dest)) || (f.mode === 'dig' && now - f.digAt < WITCH_DIG_MS))) return;
+  const foes = Object.values(bot.entities || {}).filter((e) => e && e !== w && e.position && e.isValid !== false && isThreatHostile(e)).map((e) => e.position);
+  const route = creeperEscape.escapeRoute({ blockAt, self, creeper: c, foes, keep: witchEscape.FAR_DIST, stopAt: safe });
+  const act = witchEscape.witchPlan({ dist: Math.min(dist, witchEscape.START_DIST), seen: true, route, hasBlock: !f.wallTried && !!pickCoverBlock(bot),
+    armed: !!bestWeapon(bot), hp: bot.health, runs: _witchRuns.length });
+  f.mode = act;
+  if (act === 'fight') {
+    witchFleeEnd('fight', now, dist);
+    _witchFightUntil = _witchRestUntil = now + WITCH_FIGHT_MS;
+    _fightBreaker.grant({ t: now, ms: WITCH_FIGHT_MS });
+    bot.pvp.attack(w);
+    return;
+  }
+  if (act === 'wall') { witchWall(w); return; }
+  f.dest = route || creeperAwayPoint(self, c, witchEscape.FAR_DIST);
+  if (!f.dest) return;
+  if (!route) f.digAt = now;
+  lavaGuard.strictFor(witchEscape.MAX_MS, now);
+  holdSetGoal(bot.pathfinder, _creeperHold, route ? new pfGoals.GoalBlock(f.dest.x, f.dest.y, f.dest.z) : new pfGoals.GoalNearXZ(f.dest.x, f.dest.z, 1), false);
+  bot.setControlState('sprint', true);
+}
+
+/** Un tick sorcière : elle nous voit à ≤ 10 blocs → on sort de sa vue ; le minage et le duel attendent. */
+function witchTick() {
+  if (!bot || !bot.entity || !bot.entity.position) return;
+  const now = Date.now();
+  try {
+    const p = bot.entity.position;
+    const self = { x: p.x, y: p.y, z: p.z };
+    let w = null; let dist = null;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e || e.name !== 'witch' || e.isValid === false || !e.position) continue;
+      const d = Math.hypot(e.position.x - self.x, e.position.y - self.y, e.position.z - self.z);
+      if (dist == null || d < dist) { w = e; dist = d; }
+    }
+    if (!w) _witchFightUntil = 0;                          // morte ou partie
+    const blocked = !(bot.health > 0) || !!_lavaExit || !!_creeperFlee || !!_shelterInFlight || !!_meleePillar || !!_waterEscape || !!_crowd;
+    if (_witchFlee) {
+      const f = _witchFlee;
+      if (blocked || _creeperHold.owner !== 'witch') { witchFleeEnd('preempted', now, dist); return; }
+      const seen = !!w && canSeeEntityNow(w);
+      if (seen) f.seenAt = now;
+      const why = witchEscape.witchFleeDone({ dist, seen, hiddenMs: now - f.seenAt, walled: !!f.walled, elapsedMs: now - f.t0 });
+      if (why) { witchFleeEnd(why, now, dist); return; }
+      // Arrivé derrière un coin trop proche d'elle : plus de but, on repart.
+      if (!f.walling && now - f.lastSetAt >= WITCH_REPLAN_MS && (seen || !bot.pathfinder.goal)) witchStep(w, dist, self, now);
+      return;
+    }
+    if (!w || blocked || IS_MAPPER || now < _witchRestUntil || dist > witchEscape.START_DIST || !canSeeEntityNow(w)) return;
+    if (_skelBusy || (goalHeld(_creeperHold, now) && _creeperHold.owner !== 'duel')) return;
+    if (bot.pvp && bot.pvp.target) bot.pvp.stop();
+    if (bot.targetDigBlock) bot.stopDigging();
+    duelRelease();
+    bot._eatLockUntil = 0;
+    releaseGoalHold(_creeperHold);
+    holdGoal(_creeperHold, now + witchEscape.MAX_MS + 500, 'witch');
+    _witchFlee = { t0: now, hp0: bot.health, seenAt: now, lastSetAt: 0, dest: null, mode: null, mark: null, walling: false, walled: false, wallTried: false };
+    _witchRuns = _witchRuns.filter((t) => now - t < witchEscape.RUNS_MS);
+    witchStep(w, dist, self, now);
+    if (!_witchFlee) return;                               // on l'attaque
+    _witchRuns.push(now);
+    emit({ type: 'witch_flee', dist: Math.round(dist * 10) / 10, mode: _witchFlee.mode, hp: Math.round(bot.health * 10) / 10 });
+  } catch (e) {
+    swallow('witch:tick', e);
+    if (_witchFlee) witchFleeEnd('error', now, null);
+  }
+}
+
 // ── DUEL AU CONTACT (duel.js, 22/12) ─────────────────────────────────────────────────────────────
 // Un ennemi visible à ≤ 4,5 blocs et une arme : on LÂCHE LE MINAGE (chaque balancement du bras remet la
 // recharge d'attaque à zéro côté serveur : 14 à 18 coups d'épée pour un zombie au lieu de 5), les outils et
@@ -18830,7 +18951,7 @@ let _pvpSwingAt = 0;                   // coup de mineflayer-pvp en route
 
 /** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
 function duelBusy() {
-  return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftDepth > 0 || !!_crowd || !!_lavaExit
+  return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftDepth > 0 || !!_crowd || !!_lavaExit || !!_witchFlee
     || !!(_respawnFlee && !_respawnFlee.stuck);
 }
 function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
@@ -19091,6 +19212,7 @@ function foeHeldName(e) {
 }
 setInterval(() => { try { duelTick(); } catch (e) { swallow('tick:duel', e); } auraTick(); }, DUEL_TICK_MS);
 setInterval(() => { creeperTick(); }, AURA_TICK_MS);
+setInterval(witchTick, AURA_TICK_MS);
 setInterval(lavaExitTick, LAVA_EXIT_TICK_MS);
 setInterval(() => { try { deepWorkTick(); } catch (e) { /* best-effort */ } }, 15000);   // chantier de diamant (deepWork.js)
 // CARTOGRAPHIE EN PASSANT (survey.js, Massii 24/10 : plus de cartographes, les MINEURS nourrissent la carte) :
