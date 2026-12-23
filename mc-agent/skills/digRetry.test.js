@@ -51,7 +51,7 @@ test('la main est prise juste APRÈS la coupure (la fuite lève son drapeau ensu
   let busy = null; let cuts = 0;
   const dig = bot.dig;
   bot.dig = async (b) => {
-    if (cuts < 6) { cuts++; setTimeout(() => { busy = 'creeper'; setTimeout(() => { busy = null; }, 30); }, 20); throw new Error('Digging aborted'); }
+    if (cuts < 6) { cuts++; setTimeout(() => { busy = 'creeper'; setTimeout(() => { busy = null; }, 90); }, 20); throw new Error('Digging aborted'); }
     return dig(b);
   };
   const r = await digPersist(bot, block, { reread, retryMs: 120, busy: () => busy });
