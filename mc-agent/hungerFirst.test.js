@@ -265,6 +265,32 @@ test('foodFirstStep : une pièce à livrer et la vie du trajet → la livraison 
   assert.strictEqual(weak.runs, 1);
 });
 
+// 23/12, pausep1/NethBot3 et carteE1/NethBot2 : 15,6 min enterrés, la pièce de l'équipier en poche ou son fer à fondre.
+const dyingDonor = (o = {}) => {
+  const sb = perte2(Object.assign({ worn: ['a', 'b', 'c', 'd'] }, o));
+  Object.assign(sb.bot, { health: 4.4, food: 9 });
+  sb.asked = [];
+  sb.dyingAidStep = (g) => { sb.asked.push(sb.clock.t); return o.step ? o.step(sb, g) : null; };
+  return sb;
+};
+test('foodFirstStep, mourant, pièce prête et base à portée → la livraison part, ni trou ni chasse ; autre but → le planner choisit', async () => {
+  const sb = dyingDonor({ step: () => 'go' });
+  assert.strictEqual(await ff(sb, 'deliverIronAid'), null);
+  assert.deepStrictEqual([sb.runs, sb.seals, sb.sheltered], [0, 0, undefined]);
+  const other = dyingDonor({ step: () => 'call' });
+  const r = await ff(other, 'smeltIron');
+  assert.deepStrictEqual([r.wait, r.outcome, other.seals], [true, 'aid_ready', 0]);
+});
+test('foodFirstStep, mourant, retenu sous terre : il fond et forge pour son équipier, et ne part qu une fois le travail fini', async () => {
+  const sb = dyingDonor({ step: (s) => (s.forge >= 3 ? 'call' : null) });
+  sb.forge = 0;
+  sb.donorPitStep = async () => { assert.ok(sb._nightHold > 0 && sb.seals >= 1, 'muré d abord'); sb.forge++; return sb.forge < 3; };
+  const r = await ff(sb, 'craft');
+  assert.deepStrictEqual([sb.forge, r.outcome], [3, 'aid_ready']);
+  assert.strictEqual(sb.asked.length, 2, 'rien demandé pendant qu il travaille');
+  assert.strictEqual(sb._nightHold, 0);
+});
+
 test('foodFirstStep : la survie tient encore le bot (warp, eau) → on attend, sans brûler d’essai (sec1 : six sorties à vide) ; jamais sans fin', async () => {
   const sb = ffSandbox({ busy: (s) => (s.clock.t < T0 + 9000 ? 'imminent' : null), onRun: (s) => { s.points = 6; } });
   await ff(sb);
@@ -285,11 +311,11 @@ test('panicThreatNear : pas de mur de panique quand personne n’est là (il vol
   assert.ok(body.indexOf('panicThreatNear()') > body.indexOf('panic_swim_up') && body.indexOf('panicThreatNear()') < body.indexOf("vital: 'panic_wall'"));
 });
 
-// ── carteB3 (23/12) : descendu à 6 PV, à jeun, pioche en main → il mine, il n'attend pas l'aube en bas non plus ──
+// ── carteB3 (23/12) : descendu blessé (7 PV ; à 6 et moins, dyingHungry), à jeun, pioche en main → il mine, il n'attend pas l'aube en bas ──
 const miner = (o = {}) => {
   const sb = perte2(o);
-  Object.assign(sb, { nightMine: H.nightMine, holdsPick: () => o.pick !== false, _nightMineAt: 0 });
-  sb.bot.health = 6;
+  Object.assign(sb, { nightMine: H.nightMine, holdsPick: () => o.pick !== false, _nightMineAt: 0, foodNightBlocked: () => sb.isNight() });
+  sb.bot.health = 7;
   return sb;
 };
 test('sous terre, la nuit, blessé à jeun, pioche en main → le but part tout de suite ; à l aube la chasse est neuve', async () => {
@@ -301,15 +327,14 @@ test('sous terre, la nuit, blessé à jeun, pioche en main → le but part tout 
   assert.strictEqual((await ff(sb)).outcome, 'fed', 'le jour venu, il va manger');
   assert.strictEqual(sb.runs, 1);
 });
-test('sous terre sans pioche → muré comme avant ; un monstre à 5 blocs → 30 s muré, puis il mine ailleurs', async () => {
-  const bare = miner({ pick: false, onRun: (s) => { s.points = 6; } });
-  assert.strictEqual((await ff(bare)).outcome, 'fed');
-  assert.ok(bare.seals >= 1);
+test('sous terre à 6 PV tout rond → muré jusqu’à l’aube, même la pioche en main ; à 7 PV, un monstre à 5 blocs ne l’arrête pas', async () => {
+  const six = miner({ onRun: (s) => { s.points = 6; } }); six.bot.health = 6;
+  assert.strictEqual((await ff(six)).outcome, 'fed');
+  assert.ok(six.seals >= 1);
   const sb = miner();
   sb._nearestThreatDist = () => 5;
   assert.strictEqual(await ff(sb), null);
-  assert.ok(sb.seals >= 1);
-  assert.ok(sb.clock.t - T0 >= H.MINE_SEAL_MS && sb.clock.t - T0 < H.MINE_SEAL_MS + 10000, String(sb.clock.t - T0));
+  assert.deepStrictEqual([sb.seals, sb.clock.t - T0], [0, 0]);
 });
 test('sous terre, un donneur connu → on demande et on attend 45 s, puis on mine', async () => {
   const sb = miner({ mates: [{ name: 'B', at: T0 + 60000, foodStock: 40 }] });
@@ -332,7 +357,7 @@ test('trois expéditions de suite sans un pas → relâché, pas seize essais (c
 // ── escp1/NethBot2 (23/12) : 1 PV, faim 12, poche vide → `help_mountain`, `furnace`, `iron_ore`, chute mortelle ──
 test('dyingHungry : sous 6 PV sans rien pour remonter, tenu jusqu à 10 PV ou 18 de faim', () => {
   const d = (health, food, points, was) => H.dyingHungry({ health, food, points, was });
-  assert.deepStrictEqual([d(1, 12, 0), d(5.9, 17, 0), d(6, 12, 0), d(8, 12, 0, true), d(10, 12, 0, true)], [true, true, false, true, false]);
+  assert.deepStrictEqual([d(1, 12, 0), d(6, 17, 0), d(6.1, 12, 0), d(8, 12, 0, true), d(10, 12, 0, true)], [true, true, false, true, false]);   // 6,0 compris (pausep1/NethBot2)
   assert.deepStrictEqual([d(1, 18, 0), d(1, 12, 3), d(1, null, 0), d(0, 12, 0)], [false, false, false, false]);
 });
 

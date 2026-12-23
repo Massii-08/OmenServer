@@ -77,6 +77,18 @@ test('huntPassive : enchaîne les bêtes proches jusqu à count', async () => {
   assert.strictEqual(r.kills, 3);
 });
 
+test('huntPassive : `between` (une bouchée) est attendu après chaque prise, avant la bête suivante ; `enough` arrête la chasse', async () => {
+  const bot = fakeBot([3, 8, 12].map((x) => ({ name: 'pig', position: at(x), isValid: true })));
+  const log = [];
+  const kill = bot.pvp.attack;
+  bot.pvp.attack = (e) => { log.push('coup'); kill(e); };
+  let bites = 0;
+  const r = await huntPassive(bot, { count: 3, maxDistance: 96 }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true,
+    onPrey: () => log.push('prise'), between: async () => { await new Promise((ok) => setTimeout(ok, 5)); bites++; log.push('bouchée'); }, enough: () => bites >= 2 });
+  assert.deepStrictEqual(log, ['coup', 'prise', 'bouchée', 'coup', 'prise', 'bouchée']);
+  assert.strictEqual(r.kills, 2);
+});
+
 test('huntPassive : jeton coupé pendant l approche → arrêt propre, aucune attaque', async () => {
   const bot = fakeBot([{ name: 'pig', position: at(30), isValid: true }]);
   const token = { cancelled: false };

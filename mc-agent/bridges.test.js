@@ -230,7 +230,7 @@ function workerMoves(bot, { guard = true, placeCost = 45 } = {}) {
 }
 const placesInto = (moves, x, z) => moves.some((mv) => mv.toPlace.length && mv.x === x && mv.z === z);
 function astar(moves, start, goal) {
-  const a = new real.AStar(start, moves, goal, 5000, 40, 256);   // searchRadius = PATHFINDER_SEARCH_RADIUS
+  const a = new real.AStar(start, moves, goal, 60000, 40, 256);   // 60 s : la suite tourne en basse priorité, 0,5 s de calcul peut en durer 5 ; rayon = PATHFINDER_SEARCH_RADIUS
   let r = a.compute();
   while (r.status === 'partial') r = a.compute();
   return r;

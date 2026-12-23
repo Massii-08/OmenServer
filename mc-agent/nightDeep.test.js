@@ -15,6 +15,13 @@ test('duskDeepPlan : de jour, sous terre ou armé (≥ 2 pièces) → rien à d�
   assert.strictEqual(plan({ worn: 2 }).action, 'none');
 });
 
+test('duskDeepPlan : 4 pièces portées mais blessé → il descend travailler comme un bot nu, il ne s enterre pas jusqu à l aube', () => {
+  assert.strictEqual(plan({ dusk: false, night: true, worn: 4, hurt: true }).action, 'work_home');
+  assert.strictEqual(plan({ dusk: false, night: true, worn: 4, hurt: true, work: null }).action, 'descend');
+  assert.strictEqual(plan({ worn: 4 }).action, 'none');
+  assert.strictEqual(plan({ worn: 2, hurt: true }).action, 'none');
+});
+
 test('duskDeepPlan : nu au crépuscule avec chantier profond → /home work', () => {
   assert.deepStrictEqual(plan({}), { action: 'work_home', why: 'work' });
   assert.strictEqual(plan({ dusk: false, night: true, worn: 1 }).action, 'work_home');

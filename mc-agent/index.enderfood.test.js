@@ -353,3 +353,17 @@ test('foodRunTick : remonté et nourri → retour /home work ; remonté bredouil
   await run(empty, 'foodRunTick()');
   assert.deepStrictEqual(empty.log.back, []);
 });
+
+// carteE1/NethBot2, 20,06 : 0,15 PV, faim 18, `work_return why food` vers y 14, mort une seconde après.
+test('foodRunTick : nourri là-haut mais à 6 PV ou moins → soigné d abord ; toujours à 6 PV → il ne redescend pas', async () => {
+  const go = async (hp, healed, call = 'foodRunTick()') => {
+    const sb = foodTickSandbox({ y: 15, food: 6, points: 4, tripAt: 1 });
+    Object.assign(sb, { HOLD_HP: 6, healDueNow: () => sb.bot.health <= 6, healFirstStep: async () => { sb.log.heal = (sb.log.heal || 0) + 1; sb.bot.health = healed; } });
+    sb.bot.health = hp;
+    run(sb, fnSrc('returnFed'));
+    await run(sb, call);
+    return [sb.log.heal || 0, sb.log.back.length, sb.events.filter((e) => e.type === 'work_return_held').length].join();
+  };
+  assert.deepStrictEqual([await go(0.15, 10), await go(0.15, 4), await go(9, 9)], ['1,1,0', '1,0,1', '0,1,0']);
+  assert.strictEqual(await go(5, 10, 'foodRunTick({ inGoal: true })'), '0,0,1', 'appelé par la récupération elle-même : c est elle qui soigne');
+});

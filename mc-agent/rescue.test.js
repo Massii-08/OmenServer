@@ -19,6 +19,21 @@ test('healFirst : 0,99 PV et 9 points en poche → guérir ; rien à manger ni r
   assert.strictEqual(R.healFirst({ hp: 0.99, food: 12, points: 0 }), false);
   assert.strictEqual(R.healFirst({ hp: 12, food: 12, points: 9 }), false);
   assert.strictEqual(R.healFirst({ hp: 2, food: 12, points: 9, now: T0, restUntil: T0 + 1 }), false);
+  // pausep1/NethBot2 : 6,0 PV tout rond n'était « pas blessé ». Commencé, le soin va jusqu'à 10.
+  const h = (hp, was) => R.healFirst({ hp, food: 12, points: 9, was });
+  assert.deepStrictEqual([h(6), h(6.1), h(9.9, true), h(10, true)], [true, false, true, false]);
+});
+
+test('healCover : se mettre à l abri d un coup — deux blocs en galerie, un trou en surface, rien dans l eau ni devant un donneur', () => {
+  const c = (o) => R.healCover({ open: 9, blocks: 20, ...o });
+  assert.strictEqual(c({}), 'pit', 'à découvert, de jour');
+  assert.strictEqual(c({ open: 0 }), 'closed');
+  assert.strictEqual(c({ under: true, open: 6 }), 'fill', 'au fond : jamais un puits');
+  assert.strictEqual(c({ covered: true, open: 2 }), 'fill', 'galerie de montagne');
+  assert.strictEqual(c({ covered: true, open: 2, blocks: 1 }), 'pit', 'rien pour boucher : le trou donne ses blocs');
+  assert.strictEqual(c({ covered: true, open: 7 }), 'pit', 'grande salle');
+  assert.strictEqual(c({ wet: true }), 'none');
+  assert.strictEqual(c({ still: true }), 'none', 'on me tend une pièce : pas un bloc entre lui et moi');
 });
 
 // 23/12, escp1/NethBot2 : 8,35 PV, faim 4, rien à manger, armure complète, plastron en poche → 22 attentes de 15 à 34 s, dix minutes.
@@ -79,25 +94,90 @@ test('wallCells : la paroi du receveur muré ; rien si on se voit ; jamais une p
   assert.strictEqual(R.wallCells((x, y, z) => (z === 1 ? WATER : two(x, y, z)), a, b), null);
 });
 
-// Le vrai texte de healFirstStep (index.js) : guérir, puis rendre la main sans échec ; sans effet, ne pas s'y enfermer.
-test('healFirstStep : muré, soigné à 10 PV, puis le planner re-décide ; sans gain → le but repart', async () => {
-  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
-  const i = src.indexOf('async function healFirstStep(');
-  const mk = (gain) => {
-    const sb = { rescue: R, calls: [], _healRestUntil: 0, Date: { now: () => T0 }, bot: { health: 0.99, food: 12 }, foodPoints: () => 9, buildCtxInv: () => ({}),
-      nightUndergroundNow: () => true, nightSealOpen: () => [1], stopMotion() {}, withTimeout: (p) => p, nightSeal: async () => { sb.calls.push('seal'); },
-      recoverLowHp: async (n, o) => { sb.calls.push(n + ':' + o.targetHp); sb.bot.health += gain; return { outcome: gain ? 'healed' : 'timeout' }; } };
-    const vm = require('node:vm');
-    vm.createContext(sb);
-    vm.runInContext(src.slice(i, src.indexOf('\n}\n', i) + 2), sb);
-    return sb;
-  };
-  const ok = mk(9.5);
+// Le vrai texte de healFirstStep (index.js) : à l'abri, guérir, puis rendre la main sans échec ; sans effet, ne pas s'y enfermer.
+const vm = require('node:vm');
+const SRC = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
+const fnSrc = (name) => { const i = SRC.search(new RegExp('^(async )?function ' + name + '\\(', 'm')); assert.ok(i >= 0, name); return SRC.slice(i, SRC.indexOf('\n}\n', i) + 2); };
+function healSandbox(o = {}) {
+  const clock = { t: T0 };
+  const sb = { rescue: R, calls: [], events: [], clock, lastShelterT: 0, HEAL_EXIT_WAIT_MS: 20000, _healRestUntil: 0, _healing: false, _lifeGen: 1, lifeStale: () => false, Date: { now: () => clock.t }, Math,
+    bot: { health: 0.99, food: 12, entity: { position: { x: 0, y: o.under === false ? 70 : 45, z: 0 } }, time: { timeOfDay: 4000 }, ...o.bot },
+    foodPoints: () => (o.points == null ? 9 : o.points), buildCtxInv: () => ({}), taskToken: { cancelled: false }, isInWater: () => !!o.wet, giftHoldsStill: () => false,
+    nightUndergroundNow: () => o.under !== false, rockAbove: () => o.under !== false, cellBlockCount: () => 20, spawnDangerNow: () => null, cellSealedNow: () => sb.closed === true,
+    nightSealOpen: () => (sb.closed ? [] : Array.from({ length: o.open || 2 })), stopMotion() {}, withTimeout: (p) => p, nightSeal: async () => { sb.calls.push('seal'); sb.closed = true; },
+    hideFromThreat: async (why, d, opt) => { sb.calls.push('trou:' + why); if (o.pitFails) return { ok: false, reason: 'no_fall' }; await opt.inside({ sealed: true, mode: 'pit', depth: 3, token: { cancelled: !!o.called } }); sb.calls.push('dehors'); return { ok: true }; },
+    recoverLowHp: async (n, opt) => { sb.calls.push(n + ':' + opt.targetHp + (opt.sealed ? ':clos' : '')); clock.t += 20000; const g = o.gain == null ? 9.5 : o.gain; sb.bot.health += g; return { outcome: sb.bot.health >= 10 ? 'healed' : 'timeout' }; } };
+  sb.emit = (e) => sb.events.push(e);
+  vm.createContext(sb);
+  vm.runInContext([fnSrc('healDueNow'), fnSrc('healFirstStep')].join('\n'), sb);
+  return sb;
+}
+
+test('healFirstStep : en galerie, muré, soigné à 10 PV, puis le planner re-décide ; sans gain → le but repart', async () => {
+  const ok = healSandbox();
   const r = await ok.healFirstStep({ name: 'iron_deep' });
-  assert.deepStrictEqual([ok.calls.join(), r.wait, r.reason], ['seal,iron_deep:10', true, 'recovering']);
+  assert.deepStrictEqual([ok.calls.join(), r.wait, r.reason], ['seal,iron_deep:10:clos', true, 'recovering']);
+  const e = ok.events.find((x) => x.type === 'heal_first');
+  assert.deepStrictEqual([e.how, e.hp0, e.goal, e.took_ms, e.outcome], ['fill', 0.99, 'iron_deep', 20000, 'healed']);
   assert.strictEqual(await ok.healFirstStep({ name: 'iron_deep' }), null, 'guéri : le but part tout de suite');
-  const no = mk(0);
+  const no = healSandbox({ gain: 0 });
   await no.healFirstStep({ name: 'iron_deep' });
   assert.strictEqual(await no.healFirstStep({ name: 'iron_deep' }), null);
-  assert.ok(src.indexOf('await healFirstStep(g)') < src.indexOf('runGoalSkill(g, _gen)'));
+  assert.ok(SRC.indexOf('await healFirstStep(g)') < SRC.indexOf('runGoalSkill(g, _gen)'));
+});
+
+test('healFirstStep : en surface, il mange DANS un trou couvert ; trou raté → il se soigne quand même', async () => {
+  const sb = healSandbox({ under: false, open: 9 });
+  await sb.healFirstStep({ name: 'logs' });
+  assert.strictEqual(sb.calls.join(), 'trou:heal,logs:10:clos,dehors');
+  const bad = healSandbox({ under: false, open: 9, pitFails: true });
+  await bad.healFirstStep({ name: 'logs' });
+  assert.strictEqual(bad.calls.join(), 'trou:heal,logs:10');
+  assert.strictEqual(bad.events.at(-1).how, 'open');
+  const wet = healSandbox({ under: false, wet: true });
+  await wet.healFirstStep({ name: 'logs' });
+  assert.strictEqual(wet.calls.join(), 'logs:10');
+});
+
+test('healFirstStep : interrompu (un donneur l appelle, une fuite) → pas de soin à découvert, et on y revient dans dix secondes, pas trois minutes', async () => {
+  const sb = healSandbox({ under: false, open: 9, called: true });
+  assert.strictEqual((await sb.healFirstStep({ name: 'logs' })).outcome, 'cancelled');
+  assert.strictEqual(sb.calls.join(), 'trou:heal,dehors');
+  assert.strictEqual(await sb.healFirstStep({ name: 'logs' }), null, 'le but passe');
+  sb.clock.t += 10000;
+  assert.ok(await sb.healFirstStep({ name: 'logs' }));
+});
+
+test('healFirstStep : ça remonte encore quand la minute est passée → il continue, il ne repart pas à 7 PV', async () => {
+  const sb = healSandbox({ gain: 5 });
+  await sb.healFirstStep({ name: 'iron_deep' });
+  assert.strictEqual(sb.calls.join(), 'seal,iron_deep:10:clos,iron_deep:10:clos');
+  assert.ok(sb.bot.health >= 10);
+});
+
+// ── carteB10/NethBot1 18,9 : 3 PV, sa galerie continue ; pausep1/NethBot1 15,74 : 2,56 PV et de la chair en poche, il descend ──
+const HF = require('./hungerFirst');
+function cutSandbox(o = {}) {
+  const skill = { cancelled: false, skillParent: { cancelled: false } };
+  const sb = { events: [], NO_GIVE: true, IS_MAPPER: false, rescue: R, dyingHungry: HF.dyingHungry, _dying: false, _dyingSaidAt: 0, _healing: false, _healRestUntil: 0, Date: { now: () => T0 },
+    _skillInFlight: 1, _curGoal: { name: 'iron_deep', skill: 'branchMine', at: T0 - 20000 }, _grazePreempted: null, _foodRunBusy: false, _huntCookBusy: 0, _rdvBusy: false, _stillBusy: false,
+    _imminentBusy: false, _armorBusy: false, _migrating: false, _escaping: false, _deathDebtBusy: false, _foodTripBusy: false, _craftDepth: 0, _nightHold: 0, _shelterInFlight: null,
+    bot: { health: o.hp, food: o.food, entity: { position: { x: 0, y: 14, z: 0 } }, pvp: {}, currentWindow: null }, foodPoints: () => o.points || 0, buildCtxInv: () => ({}),
+    isInWater: () => false, criticalGesture: () => false, stopMotion() { sb.stopped = true; }, taskToken: skill, skill };
+  Object.assign(sb, o.over);
+  sb.emit = (e) => sb.events.push(e);
+  vm.createContext(sb);
+  vm.runInContext([SRC.match(/^const DYING_CUT = .*$/m)[0], fnSrc('dyingNow'), fnSrc('healDueNow'), fnSrc('dyingCutTick'), 'dyingCutTick();'].join('\n'), sb);
+  return sb;
+}
+
+test('dyingCutTick : 3 PV en pleine galerie → le but est coupé, qu il ait de quoi se soigner ou non', () => {
+  const b10 = cutSandbox({ hp: 3, food: 11 });
+  assert.deepStrictEqual([b10.skill.cancelled, b10.stopped, b10.events[0].type, b10._grazePreempted], [true, true, 'food_only_cut', 'iron_deep']);
+  const heal = cutSandbox({ hp: 2.56, food: 16, points: 4, over: { _curGoal: { name: 'descend_y16', skill: 'descendDiagonal', at: T0 - 20000 } } });
+  assert.deepStrictEqual([heal.skill.cancelled, heal.events[0].type, heal.events[0].goal], [true, 'heal_cut', 'descend_y16']);
+  assert.strictEqual(cutSandbox({ hp: 5, food: 20 }).events[0].type, 'heal_cut', 'la vie remonte : on l attend à l abri');
+  for (const o of [{ hp: 8, food: 11 }, { hp: 3, food: 16, points: 4, over: { _healRestUntil: T0 + 1000 } }, { hp: 3, food: 16, points: 4, over: { bot: { health: 3, food: 16, entity: {}, pvp: { target: {} }, currentWindow: null } } }]) {
+    assert.strictEqual(cutSandbox(o).events.length, 0);
+  }
 });

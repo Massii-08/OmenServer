@@ -15,7 +15,7 @@ const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\
 const constSrc = (n) => grab(new RegExp(`^const ${n} = [^;]+;`, 'm'), n);
 const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
-const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'furnaceCraftable',
+const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'craftHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
   'furnaceReach', 'furnaceCarve', 'furnaceMakeWay'];
@@ -48,7 +48,7 @@ function sandbox(o = {}) {
     Date: { now: () => clock.t }, Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error, Infinity,
     ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor, armorNeed,
     world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false },
-    _craftDepth: 0, _fillCapBusy: false, _oreGrabBusy: false, _tpCount: 0, CRAFT_COMBAT_WAIT_MS: 8000,
+    _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _fillCapBusy: false, _oreGrabBusy: false, _tpCount: 0, CRAFT_COMBAT_WAIT_MS: 8000,
     _nearestThreatDist: () => (sb.foe == null ? null : sb.foe), craftCombatNow: () => !!sb.fight,
     _mountainGo: async (g) => { clock.t += 1000; Object.assign(pos, { x: g.x + 0.5, y: g.y, z: g.z + 1.5 }); }, _caveLegsTo: async () => false, _caveSettle: async () => true,
     pfGoals: { GoalNear: function G(x, y, z) { Object.assign(this, { x, y, z }); } }, vec3Lib: (x, y, z) => ({ x, y, z }),

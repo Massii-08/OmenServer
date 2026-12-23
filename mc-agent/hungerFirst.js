@@ -87,7 +87,7 @@ function wantsFood({ health, food, points } = {}) {
  */
 function dyingHungry({ health, food, points, was } = {}) {
   if (!_n(health) || !_n(food) || !_n(points) || !(health > 0) || points > 0 || food > REGEN_FOOD) return false;
-  return health < (was === true ? DYING_OUT_HP : DYING_HP);
+  return was === true ? health < DYING_OUT_HP : health <= DYING_HP;
 }
 
 /** Le dernier essai n'a rien trouvé à chasser : rien n'a changé depuis ? v = { at, x, z, day }, s = { pos, day, preyInView, now }. */

@@ -149,7 +149,7 @@ function pickMobAssist({ self, mates, hostiles, isFleeOnly, opts = {} } = {}) {
     for (const mate of (mates || [])) {
       if (!mate || typeof mate.x !== 'number') continue;
       const d = Math.hypot(m.x - mate.x, m.z - mate.z);
-      if (d <= threatR && d < dVictim) { victim = mate.name; dVictim = d; }
+      if (d <= (m.ranged ? Math.max(threatR, opts.shooterRadius || 0) : threatR) && d < dVictim) { victim = mate.name; dVictim = d; }
     }
     if (!victim) continue;
     if (!best || dMe < best.dist) best = { mob: m, mate: victim, dist: Math.round(dMe) };

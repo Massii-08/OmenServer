@@ -46,9 +46,21 @@ function rescueFoodPoints({ points = 0, food = 0, hurt = false } = {}) {
   return Math.max(0, points - (food > REGEN_FOOD ? 0 : hurt ? 6 : 12));   // il est blessé : je ne garde qu'un repas
 }
 
-/** Blessé avec de quoi guérir (nourriture ou régénération en cours) : on guérit AVANT de reprendre. */
-function healFirst({ hp, food, points, restUntil = 0, now = 0 } = {}) {
-  return typeof hp === 'number' && hp > 0 && hp < HURT_HP && now >= restUntil && (points > 0 || food > REGEN_FOOD);
+/** Blessé avec de quoi guérir (nourriture ou régénération en cours) : on guérit AVANT de reprendre. `was` = déjà commencé : jusqu'à 10 PV. */
+function healFirst({ hp, food, points, restUntil = 0, now = 0, was = false } = {}) {
+  const hurt = typeof hp === 'number' && hp > 0 && (hp <= HURT_HP || (was && hp < HEAL_TO));
+  return hurt && now >= restUntil && (points > 0 || food > REGEN_FOOD);
+}
+
+const FILL_MAX = 4;                   // galerie : la marche d'où l'on vient et le front. Au-delà, un trou coûte moins de blocs
+/**
+ * Se mettre à l'abri d'un coup avant de manger (23/12) → 'closed' (il l'est déjà) | 'fill' (boucher la galerie) | 'pit' (un trou
+ * sous ses pieds et un toit) | 'none' (dans l'eau, ou devant un donneur : pas un bloc entre lui et moi).
+ */
+function healCover({ open = 9, under = false, covered = false, wet = false, still = false, blocks = 0 } = {}) {
+  if (wet || still) return 'none';
+  if (!(open > 0)) return 'closed';
+  return under || (covered && open <= FILL_MAX && blocks >= open) ? 'fill' : 'pit';
 }
 
 /**
@@ -111,4 +123,4 @@ function roomCells(blockAt, from, away, len = 3) {
   return best;
 }
 
-module.exports = { donorTrip, tripHp, MAX_RESTS, pinnedWhy, rescueFoodPoints, healFirst, deadlySpot, wallCells, roomCells, HURT_HP, HEAL_TO, DEATH_MS, DEATH_RADIUS, SEE_RADIUS };
+module.exports = { donorTrip, tripHp, MAX_RESTS, pinnedWhy, rescueFoodPoints, healFirst, healCover, deadlySpot, wallCells, roomCells, HURT_HP, HEAL_TO, DEATH_MS, DEATH_RADIUS, SEE_RADIUS };

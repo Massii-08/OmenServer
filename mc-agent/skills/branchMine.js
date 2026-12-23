@@ -1,6 +1,7 @@
 'use strict';
 const { swallow } = require('../swallow');
 const { digPersist, waitHandFree } = require('./digRetry');
+const { createStepper } = require('./stepTo');                 // le pas direct, pathfinder en repli
 const veinMine = require('./veinMine');
 // Branch mining déterministe à Y target (-54 par défaut, juste au-dessus de la nappe de lave
 // du diamant — cf. spec §3). Tunnel principal 1×2 + branches latérales 1×2 espacées de
@@ -685,19 +686,21 @@ async function safeDigAndOpportunism(bot, target, token, debug, loopOpts) {
  *  - opts.torchEvery (déf 0=off) : torche au sol tous les N paliers du tunnel principal.
  */
 async function branchMine(bot, opts = {}, token = null) {
+  const legs = createStepper(bot, { token, busy: opts && opts.handBusy });   // le bot suit son front d'un pas direct (stepTo.js)
   // RETOUR VIDE (24/10, NethBot2/NethBot3 en iron_help) : `stats.digs` compte les coups de pioche TENTÉS.
   // Un retour sans aucun coup ni minerai est marqué `empty` (cf. bmBail) : l'appelant le dit (`bm_bail`) et
   // le compte comme un échec, au lieu d'une boucle silencieuse goal → enter → goal ×4 → retry 90 s.
   const stats = { digs: 0 };
   try {
-    const r = await _branchMine(bot, Object.assign({}, opts || {}, { _stats: stats }), token);
+    const r = await _branchMine(bot, Object.assign({}, opts || {}, { _stats: stats, _legs: legs }), token);
+    if (r && typeof r === 'object' && legs.stats.n) r.legs = legs.stats;
     if (r && typeof r === 'object' && stats.digs === 0) {
       const o = r.ores || {};
       if (!((o.diamond || 0) + (o.iron || 0) + (o.coal || 0))) r.empty = true;
     }
     return r;
   }
-  finally { setPhase('idle', null, null); }
+  finally { legs.end(); setPhase('idle', null, null); }
 }
 
 /**
@@ -839,6 +842,25 @@ async function _branchMine(bot, opts0 = {}, token = null) {
   const oy = Math.floor(origin.y);
   const oz = Math.floor(origin.z);
 
+  // LE BOT SUIT SON FRONT (23/12 : `bm_approach` de rayon 1, 859 appels et 1360 s sur les parties). `from` = la case ouverte
+  // juste derrière le bloc à creuser. Tout droit, il s'y avance en creusant ; à un coude il y arrive d'abord, l'angle lui
+  // cache le bloc. Le bot sans physique (tests) et le pas refusé gardent l'approche par pathfinder.
+  const legs = opts._legs;
+  const stepUp = async (target, h) => {
+    if (!legs || !legs.able) return approach(bot, target, 3, opts);
+    if (legs.cell) await legs.arrive();
+    await legs.land();
+    if (stale()) return null;
+    const at = bot.entity.position;
+    const from = { x: target.x - h.dx, y: target.y, z: target.z - h.dz };
+    const mx = from.x - Math.floor(at.x), mz = from.z - Math.floor(at.z);
+    const level = Math.floor(at.y + 0.01) === from.y;
+    if (level && !mx && !mz) return null;
+    const ahead = level && mx * h.dz === 0 && mz * h.dx === 0 && mx * h.dx + mz * h.dz > 0;   // derrière le front, dans son axe
+    if (level && legs.start(from) && (ahead || await legs.arrive())) return null;
+    return ahead ? approach(bot, target, 3, opts) : approach(bot, from, 0, opts);
+  };
+
   let i = 1;
   let stopReason = null;
   let nextTorchAt = torchEvery > 0 ? torchEvery : Infinity;   // 1re torche après ~torchEvery paliers
@@ -917,7 +939,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       if (onSurvivalTick && n % survivalEvery === 0) { setPhase('survival', null, opts); await survive(n); }
       const footTarget = p(cx + heading.dx, oy, cz + heading.dz);
       const headTarget = p(footTarget.x, footTarget.y + 1, footTarget.z);
-      try { await approach(bot, footTarget, 3, opts); } catch (e) { /* dig direct prendra le relais */ }
+      try { await stepUp(footTarget, heading); } catch (e) { /* dig direct prendra le relais */ }
       if (stale()) return staleOut();
       // Anti-chute : trou sous la prochaine case (grotte/ravin) → on ne s'y jette PAS, on TOURNE
       // (le serpentin contourne au lieu de tomber/stopper — plus robuste qu'un break sur 1er trou).
@@ -928,7 +950,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       let hardStop = false;
       let wetTurn = false;
       let missed = false;
-      for (const t of [footTarget, headTarget]) {
+      for (const t of legs && legs.able ? [headTarget, footTarget] : [footTarget, headTarget]) {   // tout près, la tête cache les pieds
         let r;
         try { r = await digStep(t); }
         catch (e) { r = { ok: false, reason: 'threw' }; }
@@ -1020,12 +1042,12 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     const headTarget = p(footTarget.x, footTarget.y + 1, footTarget.z);
     if (debug) dbg('iter', { phase: 'branchMine:iter', i, footTarget: { x: footTarget.x, y: footTarget.y, z: footTarget.z } });
     // Approche AVANT le dig : sinon hors range à i>=6 (cf. risque #5). GoalNear 3 = arrive à ≤3 blocs.
-    try { await approach(bot, footTarget, 3, opts); } catch (e) { if (debug) dbg('iter', { phase: 'branchMine:approachThrew', err: String(e).slice(0,150) }); }
+    try { await stepUp(footTarget, dir); } catch (e) { if (debug) dbg('iter', { phase: 'branchMine:approachThrew', err: String(e).slice(0,150) }); }
     if (stale()) return staleOut();
     // Sol manquant sous la prochaine case (grotte) → ponté, sinon on arrête le tunnel ici (anti-chute).
     try { if (!(await ensureFloor(bot, footTarget))) { stopReason = 'drop'; break; } } catch (e) { /* best-effort */ }
     let stepWet = false;
-    for (const t of [footTarget, headTarget]) {
+    for (const t of legs && legs.able ? [headTarget, footTarget] : [footTarget, headTarget]) {
       let r;
       try { r = await digStep(t); }
       catch (e) { if (debug) dbg('iter', { phase: 'branchMine:safeDigThrew', err: String(e).slice(0,150) }); r = { ok: false, reason: 'threw' }; }
@@ -1074,14 +1096,14 @@ async function _branchMine(bot, opts0 = {}, token = null) {
           const ft = p(footTarget.x + side.dx * j, footTarget.y, footTarget.z + side.dz * j);
           const ht = p(ft.x, ft.y + 1, ft.z);
           // Approche aussi avant la branche — j peut monter à 8, donc range hors limite sans goto.
-          await approach(bot, ft, 3, opts);
+          await stepUp(ft, side);
           if (stale()) return staleOut();
           // Anti-chute : trou de grotte dans la branche → ponté, sinon la branche s'arrête là.
           let floorOk = true;
           try { floorOk = await ensureFloor(bot, ft); } catch (e) { /* best-effort */ }
           if (!floorOk) break;                                         // branche suivante
           let branchWet = false;
-          for (const t of [ft, ht]) {
+          for (const t of legs && legs.able ? [ht, ft] : [ft, ht]) {
             const r = await digStep(t);
             if (!r.ok && r.reason === 'water_ahead') branchWet = true;  // scellé best-effort
             if (!r.ok && r.reason === 'lava_unwallable') { stopReason = 'lava'; break outer; }

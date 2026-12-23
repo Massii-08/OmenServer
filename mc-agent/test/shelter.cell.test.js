@@ -156,6 +156,35 @@ describe('abri : la cellule fermée, dans un monde qui joue la physique', () => 
     assert.ok(events.some((e) => e.action === 'roofed'));
   });
 
+  it('`inside` (se soigner) : appelé une fois la cellule FERMÉE, puis il ressort, de jour comme de nuit, sans attendre l aube', async () => {
+    for (const night of [false, true]) {
+      const w = world({ night });
+      const events = [];
+      let at = null;
+      const r = await shelterUntilDawn(w.bot, { cancelled: false }, { emit: (e) => events.push(e), sleep: w.sleep, spotMemory: createSpotMemory(),
+        pillarUp: async (b, { height }) => { b.entity.position.y += height; return { ok: true, placed: height }; },
+        inside: async (info) => { at = { ...cell(w), sealed: info.sealed }; await w.sleep(20000); } });
+      assert.equal(r.ok, true);
+      assert.deepEqual([at.roof, at.sides, at.sealed], [true, true, true]);
+      assert.ok(events.some((e) => e.action === 'out'));
+      assert.ok(w.clock.t < 40000, 'pas une nuit entière : ' + w.clock.t);
+    }
+    const w = world({ night: false });
+    const token = { cancelled: false };
+    const r = await shelterUntilDawn(w.bot, token, { emit() {}, sleep: w.sleep, spotMemory: createSpotMemory(), inside: async () => { token.cancelled = true; } });
+    assert.deepEqual([r.ok, r.reason], [false, 'cancelled']);
+  });
+
+  it('avec la garde du sol (floorGuard, posée sur tout `bot.dig`) : mêmes trois coups, aucun refus', async () => {
+    const w = world();
+    const said = [];
+    require('../floorGuard').guardFloorDig(w.bot, { emit: (e) => said.push(e) });
+    const { sealed } = await buildCell(w);
+    assert.equal(sealed.sealed, true, JSON.stringify(sealed));
+    assert.deepEqual(w.log.digs, ['0,63,0', '0,62,0', '0,61,0']);
+    assert.deepEqual(said, []);
+  });
+
   it('respawn : chunks pas encore chargés (blockAt → null) → on ATTEND le monde au lieu d abandonner en void_below', async () => {
     const w = world({ loadedAt: 1200, at: { x: 4.5, y: GROUND + 1, z: -2.5 } });
     const { sealed } = await buildCell(w);

@@ -65,7 +65,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
   };
   vm.createContext(sb);
   for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_KNOWN_MS', '_creeperHold']) run(sb, constSrc(c));
-  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperKnown', '_craftDepth', '_respawnFlee', '_lavaExit']) run(sb, letSrc(l));
+  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperKnown', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit']) run(sb, letSrc(l));
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
@@ -97,6 +97,14 @@ test('auraTick : arme en poche, bûche en main → équipe (pas de coup ce tick,
   sb.clock.t += 700;
   run(sb, 'auraTick()');
   assert.deepStrictEqual(sb.calls, ['equip:stone_sword', 'attack:zombie']);
+});
+
+test('auraTick : fabrication en attente → frappe ; fenêtre ouverte → rien', () => {
+  const sb = sandbox({ entities: [mob('zombie', 2)], held: 'stone_sword', items: ['stone_sword'] });
+  run(sb, '_craftDepth = 1; _craftHands = 1; auraTick()');
+  assert.deepStrictEqual(sb.calls, []);
+  run(sb, '_craftHands = 0; auraTick()');
+  assert.deepStrictEqual(sb.calls, ['attack:zombie']);
 });
 
 test('auraTick : creuse avec une pioche → frappe AVEC la pioche, sans changer d objet', () => {
