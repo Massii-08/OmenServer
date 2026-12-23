@@ -12,8 +12,8 @@ function pickCounts(items) {
 
 /** PUR — cause probable. `left` = coups restants à la dernière lecture (null = illisible). */
 function lossWhy({ left, tossedAgoMs, window }) {
-  if (tossedAgoMs != null && tossedAgoMs <= SETTLE_MS * 2) return 'tossed';
   if (left != null && left <= 2) return 'broken';
+  if (tossedAgoMs != null && tossedAgoMs <= SETTLE_MS * 2) return 'tossed';
   return window ? 'window' : 'unknown';
 }
 
