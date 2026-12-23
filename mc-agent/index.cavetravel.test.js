@@ -377,7 +377,7 @@ test('escalier arrêté par l\'eau, même en plein duel : c\'est le terrain, aut
 test('câblage : ni rappel à la base ni verdict de zone en plein trajet vers le fer, ni rappel d\'un mineur à son chantier', () => {
   const timer = SRC.slice(SRC.indexOf('// ENFORCEMENT confine no-give'), SRC.indexOf('// VERDICT DE ZONE (Massii 27/07)'));
   const busy = timer.match(/const busy = [^;]+;/)[0];
-  assert.match(busy, /_caveTripBusy \|\| atWorkSite\(\{ pos: p, work: _workSet \? _workPos : null \}\)/);
+  assert.match(busy, /_caveTripBusy \|\| _furnaceJobBusy \|\| atWorkSite\(\{ pos: p, work: _workSet \? _workPos : null \}\)/);
   const zone = fnSrc('checkZoneVerdict');
   const at = (x) => { const i = zone.indexOf(x); assert.ok(i > 0, x); return i; };
   // Le fer miné reste relevé chaque minute (perdu à la mort, il compterait zéro pour la zone) ; seul le jugement attend.

@@ -18,7 +18,7 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
-  'furnaceReach', 'furnaceMakeWay'];
+  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
 /** o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
@@ -59,7 +59,7 @@ function sandbox(o = {}) {
     withTimeout: (p) => p, boundedTask: async (start) => start(sb.taskToken), lavaGuard: { strictFor() {} }, homewarp: { goWork() {}, bookmark: () => false }, awaitWarp: async () => ({}),
     placeBlockNear: async () => { sb.depth.push(sb._craftDepth); clock.t += 200; const p = { x: 1, y: 64, z: 0 }; put(p); return { ok: true, pos: p }; },
     placeAt: async (b, n, s) => { sb.depth.push(sb._craftDepth); clock.t += 200; if (o.noExtra) return { ok: false, reason: 'refused' }; put(s.cell); return { ok: true, pos: s.cell }; },
-    bodyIn: () => false,
+    bodyIn: () => false, FURNACE_CARVE_DIST: 20, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
     reclaimBlock: async (p) => {
       sb.depth.push(sb._craftDepth); clock.t += 1500;
       const v = ovens.get(key(p));
@@ -81,7 +81,7 @@ function sandbox(o = {}) {
       health: 20, entity: { position: pos, onGround: true },
       inventory: { items: () => Object.keys(bag).filter((n) => bag[n] > 0).map((name) => ({ name, count: bag[name] })) },
       registry: { itemsByName: Object.fromEntries(Object.entries(IDS).map(([k, id]) => [k, { id }])), blocksByName: { furnace: { id: 50 }, stone: { id: 52 } } },
-      findBlock: () => null, blockAt: (p) => block(p), pathfinder: { goto: async () => {} },
+      findBlock: () => null, findBlocks: () => [], blockAt: (p) => block(p), pathfinder: { goto: async () => {} },
       openFurnace: async (b) => {
         opens++; clock.t += 150; sb.depth.push(sb._craftDepth);
         if (o.onOpen) o.onOpen(sb, b.position, opens);
@@ -101,7 +101,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_parkedFurnaces'), constSrc('NEAR_WORK_NAMES')].concat(FNS.map(fnSrc))
+  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), constSrc('NEAR_WORK_NAMES')].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.parked = () => _parkedFurnaces;').join('\n'), sb);
   return sb;
 }
