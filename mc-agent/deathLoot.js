@@ -107,7 +107,8 @@ function debtAfterTrip(debt, { got = 0, left = 0, seen = false, now } = {}) {
  * De jour ou sous terre dès qu'on est remis ; de nuit en surface, seulement au dernier moment.
  */
 function planRetry({ debt, now, night = null, hp = 20 } = {}) {
-  if (!debt || !(num(debt.tries) > 0) || !debt.exact || !isPos(debt)) return { go: false, reason: 'none', drop: false };
+  // `held` : gardé sans voyage (point de réapparition campé, respawnDash) — même attente qu'un butin déjà visité.
+  if (!debt || !(num(debt.tries) > 0 || debt.held) || !debt.exact || !isPos(debt)) return { go: false, reason: 'none', drop: false };
   if (num(debt.tries) >= maxTries(debt.value)) return { go: false, reason: 'already_tried', drop: true };
   const left = TTL_MS - TTL_MARGIN_MS - lootAge(debt, now);
   if (left <= 0) return { go: false, reason: 'despawned', drop: true };
