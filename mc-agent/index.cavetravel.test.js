@@ -75,7 +75,7 @@ function world(o = {}) {
     caveLegWaypoint: legWaypoint, caveApproachBudgetMs: approachBudgetMs,
     progressClock: (d) => caveTravel.progressClock(d, () => ck.t), resumeTrip: caveTravel.resumeTrip, tripCut: caveTravel.tripCut,
     goalHeld: goalHoldLib.isHeld, _creeperHold: goalHoldLib.createHoldState(), _goalTrace: { lastInterrupter: () => 'fuite@test' },
-    escapeMaster: () => sb.alert, handBusy: () => sb.alert || sb.busy, _waterLock: { holder: () => null },
+    canSeeEntityNow: (e) => !e.hidden, escapeMaster: () => sb.alert, handBusy: () => sb.alert || sb.busy, _waterLock: { holder: () => null },
     _skelRushBusy: false, _imminentBusy: false, _escaping: false, panicInFlight: false, _ironCaveCache: null,
     stopMotion() { pf.setGoal(null); },
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { const c = pf.canDig; pf.canDig = t.canDig; try { return await fn(); } finally { pf.canDig = c; } },
@@ -94,7 +94,7 @@ function world(o = {}) {
     floodFillVein: async (b, q) => { sb.digs.push(sb.at()); left.delete([q.x, q.y, q.z].join(',')); items.push({ name: 'raw_iron', count: 1 }); }, branchSurvivalTick: async () => {}, _caveTorch: async () => {},
     _caveBudgetRecord: (r) => { sb.book = caveIronPick.caveBudgetRecord(sb.book, { why: r.reason || 'done', iron: r.iron_got, took_s: r.took_s }, ck.t); sb.budget = sb.book.attempts.map((a) => a.why); }, noteCaveTried: (c, why) => sb.noted.push(why),
     bot: {
-      health: 20, _worldKey: 'overworld', look: async () => {}, entity: { position: pos }, inventory: { items: () => items }, canSeeBlock: () => true,
+      health: 20, _worldKey: 'overworld', pvp: { target: null }, look: async () => {}, entity: { position: pos }, inventory: { items: () => items }, canSeeBlock: () => true,
       blockAt: (q) => ({ name: left.has([q.x, q.y, q.z].join(',')) ? 'iron_ore' : 'stone' }), pathfinder: pf,
     },
   };
@@ -174,6 +174,24 @@ test('chassé à chaque retour : 3 reprises sans s\'être rapproché, puis la gr
   assert.ok(sb.at() < 90, `${sb.at()} s`);
 });
 
+// Entre deux calculs de chemin, un bot qui poursuit un zombie paraît à l'arrêt : le trajet lui reprenait le but (`pvp_dropped goal_taken`).
+test('combat engagé (cible pvp hostile et visible) : on repart après lui, pas entre deux pas de la poursuite', async () => {
+  const sb = world();
+  sb.ck.set(() => { sb.bot.pvp.target = { kind: 'Hostile mobs', name: 'zombie' }; sb.bot.pathfinder.setGoal(null); }, 10000);
+  let after = null;
+  sb.ck.set(() => { sb.bot.pvp.target = null; after = sb.pos.x; }, 17000);
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.ok(after < 12, `reparti pendant le combat : x ${after}`);
+  assert.deepStrictEqual(of(sb, 'cave_resume').map((e) => [e.act, e.alert]), [['go', 'fight']]);
+  for (const t of [{ kind: 'Hostile mobs', name: 'zombie', hidden: true }, { kind: 'Passive mobs', name: 'cow' }]) {
+    const s2 = world();
+    s2.bot.pvp.target = t;                                     // derrière la roche, ou une chasse oubliée : pas un combat
+    assert.strictEqual((await s2.ck.run(s2.go())).ok, true);
+    assert.strictEqual(of(s2, 'cave_resume').length, 0);
+  }
+});
+
 test('téléporté ou blessé (moins de 12 PV) pendant l\'alerte : on ne repart pas', async () => {
   for (const hit of [(s) => s.tp(), (s) => { s.bot.health = 7; }]) {
     const sb = world();
@@ -192,6 +210,7 @@ test('grappe vidée par un coéquipier pendant l\'alerte : on n\'y retourne pas'
   const r = await sb.ck.run(sb.go());
   assert.strictEqual(r.reason, 'all_gone');
   assert.ok(sb.at() < 20);
+  assert.deepStrictEqual(of(sb, 'ore_gone').map((e) => [e.world, e.x, e.y, e.z]), [['overworld', 30, 40, 0]], 'retiré de la carte partagée');
 });
 
 test('long trajet : la réservation est tenue en route (elle s\'éteint à 120 s)', async () => {

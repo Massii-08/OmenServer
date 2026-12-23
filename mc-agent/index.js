@@ -10633,6 +10633,9 @@ function _caveAlert() {
   if (_imminentBusy) return 'imminent';
   if (_escaping) return 'escaping';
   if (goalHeld(_creeperHold, Date.now())) return _creeperHold.owner || 'hold';
+  // Poursuite engagée : entre deux calculs de chemin le bot paraît à l'arrêt, reposer notre but là lâchait le monstre dans son dos.
+  const foe = bot.pvp && bot.pvp.target;
+  if (foe && foe.kind === 'Hostile mobs' && canSeeEntityNow(foe)) return 'fight';
   return _waterLock.holder() ? 'water' : null;
 }
 
@@ -10964,7 +10967,9 @@ function _caveResumable(d, tok, mineTok, gave) {
   d.travel = async (c) => {
     const r = await run(tok, c.ores, (errs) => {
       const left = c.ores.filter((q) => d.oreState(q) !== 'gone');   // un coéquipier a pu passer pendant l'alerte
-      return left.length ? travel(Object.assign({}, c, { ores: left }), errs) : 'all_gone';
+      if (left.length) return travel(Object.assign({}, c, { ores: left }), errs);
+      for (const q of c.ores) emit({ type: 'ore_gone', world: d.world, x: q.x, y: q.y, z: q.z });   // retirés de la carte partagée
+      return 'all_gone';
     });
     gave.why = r.why;
     return r.r;
