@@ -49,6 +49,54 @@ test('batteryPlan : la réserve de pierre (anti-lave) reste en poche, le deepsla
   assert.strictEqual(F.batteryPlan({ items: bag({ furnace: 1, cobblestone: 4, cobbled_deepslate: 16, coal: 9 }), count: 8, canCraft: true }).n, 3);
 });
 
+// LES PIERRES D'ABORD (23/12, dixs1) : 12 fers dans un four = 167 s, 9 dans un four = 94 s ; huit pierres se cassent en huit secondes.
+const WOOD = { crafting_table: 1, stick: 4 };
+test('batteryPlan : au jour, quatre pierres suffisent en réserve ; sous terre, seize restent contre la lave', () => {
+  const o = { items: bag({ cobblestone: 28, coal: 9 }), count: 12, canCraft: true };
+  const p = F.batteryPlan(Object.assign({ keep: F.STONE_SPARE_KEEP }, o));
+  assert.deepStrictEqual([p.n, p.craft, p.stone], [3, 3, 0]);
+  assert.strictEqual(F.batteryPlan(o).n, 1);
+});
+
+test('batteryPlan : les pierres qui manquent se prennent avant d allumer, trois fours dès la première fournée', () => {
+  const dig = { canCraft: true, keep: 4, dig: 28 };
+  const p = F.batteryPlan({ items: bag({ ...WOOD, cobblestone: 11, oak_planks: 12 }), count: 12, ...dig });
+  assert.deepStrictEqual([p.n, p.craft, p.stone, p.cookMs], [3, 3, 17, 40000]);
+  const q = F.batteryPlan({ items: bag({ ...WOOD, furnace: 1, cobblestone: 3, oak_planks: 12 }), count: 9, ...dig });
+  assert.deepStrictEqual([q.n, q.craft, q.stone], [3, 2, 17]);
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, cobblestone: 3, coal: 9 }), count: 7, ...dig }).n, 3, 'même sans de quoi faire le premier');
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, furnace: 3, coal: 9 }), count: 9, ...dig }).stone, 0, 'les fours sont en poche');
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, furnace: 1, coal: 9 }), count: 3, ...dig }).stone, 0, 'trois fers : un four suffit');
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, furnace: 1, coal: 9 }), count: 9, canCraft: true, keep: 4 }).n, 1, 'rien à casser ici');
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, furnace: 1, coal: 9 }), count: 9, canCraft: false, keep: 4, dig: 28 }).stone, 0, 'sans table');
+});
+
+test('batteryPlan : des pierres trop chères, ou trop nombreuses, et on allume avec ce qu on a', () => {
+  const items = bag({ ...WOOD, furnace: 1, coal: 9 });
+  assert.strictEqual(F.batteryPlan({ items, count: 6, canCraft: true, keep: 4, dig: 28, digMs: 9000 }).stone, 0);
+  assert.strictEqual(F.batteryPlan({ items, count: 4, canCraft: true, keep: 4, dig: 28 }).stone, 0, 'quatre fers : 12 s de pierre pour 20 s de cuisson');
+  assert.strictEqual(F.batteryPlan({ items, count: 6, canCraft: true, keep: 4, dig: 28 }).n, 3, 'six : on y gagne déjà');
+  assert.strictEqual(F.batteryPlan({ items, count: 9, canCraft: true, keep: 4, dig: 13 }).n, 2, 'treize pierres : un four de plus');
+});
+
+test('batteryPlan : trois fers, deux planches ; aussi peu de bois en plusieurs fours qu en un seul (dixr1 : 9 fers, 116 s)', () => {
+  const plan = (furnace, planks, count) => F.batteryPlan({ items: bag({ ...WOOD, furnace, oak_planks: planks }), count });
+  assert.deepStrictEqual(plan(2, 6, 9).units.map((u) => [u.count, u.load.qty]), [[6, 4], [3, 2]]);
+  assert.deepStrictEqual(plan(2, 7, 9).units.map((u) => u.count), [5, 4], 'assez de bois : parts égales');
+  assert.deepStrictEqual(plan(3, 6, 9).units.map((u) => u.count), [3, 3, 3]);
+  assert.deepStrictEqual(plan(3, 8, 12).units.map((u) => u.count), [6, 6], 'un troisième four n irait pas plus vite');
+  assert.deepStrictEqual(plan(3, 9, 12).units.map((u) => u.count), [4, 4, 4]);
+  assert.deepStrictEqual(plan(3, 5, 7).units.map((u) => u.count), [3, 3, 1]);
+});
+
+test('batteryWhy : ce qui a manqué pour un four de plus', () => {
+  const o = { count: 9, canCraft: true, keep: 4 };
+  assert.strictEqual(F.batteryWhy({ ...o, items: bag({ ...WOOD, furnace: 1, coal: 9 }) }, 1), 'stone');
+  assert.strictEqual(F.batteryWhy({ ...o, items: bag({ ...WOOD, furnace: 3, oak_planks: 2 }) }, 1), 'fuel');
+  assert.strictEqual(F.batteryWhy({ ...o, canCraft: false, items: bag({ furnace: 1, cobblestone: 40, coal: 9 }) }, 1), 'table');
+  assert.strictEqual(F.batteryWhy({ ...o, items: bag({ ...WOOD, furnace: 3, coal: 9 }) }, 1), 'placed', 'le calcul en voulait plus : la pose');
+});
+
 test('batteryPlan : sans table, seulement les fours en poche', () => {
   assert.strictEqual(F.batteryPlan({ items: bag({ furnace: 1, cobblestone: 64, coal: 9 }), count: 8, canCraft: false }).n, 1);
   const p = F.batteryPlan({ items: bag({ furnace: 3, coal: 9 }), count: 8, canCraft: false });
