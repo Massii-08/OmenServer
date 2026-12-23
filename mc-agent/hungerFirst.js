@@ -234,8 +234,9 @@ function duskWhy({ tod, isDay, tries = 0, lastAt = 0, now, points, food, y, host
  * Début de journée : un troupeau (≥ 2 bêtes) à portée, deux essais. Complet (`worn` ≥ 4) avec moins de trois aliments : aussi une
  * bête seule ou le troupeau mémorisé (escp1/NethBot2 : 4 pièces à 24,6 min, rien en poche, reparti en montagne, mort de faim à 44,7).
  */
-function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDist, tries = 0, lastAt = 0, now, worn = 0, meals = 0 } = {}) {
+function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDist, tries = 0, lastAt = 0, now, worn = 0, meals = 0, aid = false } = {}) {
   const donor = worn >= 4;
+  if (donor && aid) return 'aid_first';                                // un équipier attend son fer et ma faim peut attendre (index.aidOverMeal)
   if (donor && meals >= DONOR_MEALS) return 'stocked';
   if (isDay !== true) return 'night';
   if (!donor && !(_n(tod) && tod < DUSK_FROM)) return 'late';           // ensuite, c'est la réserve du soir
@@ -248,9 +249,12 @@ function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDis
   return donor && _n(herdDist) && herdDist <= DUSK_HERD_DIST ? null : 'far';
 }
 
-/** De nuit, sans armure complète : chasser en surface seulement en vraie famine, vers une bête toute proche (ou à l'agonie). */
-function nightHuntOk({ worn, food, cost } = {}) {
-  if (worn >= 4) return true;
+/**
+ * De nuit, sans armure complète : chasser en surface seulement en vraie famine, vers une bête toute proche (ou à l'agonie).
+ * Complet mais blessé, pareil (carteE1/NethBot1, 14,6 min : 9 PV, faim 14, remonté chasser un poulet entre deux squelettes, mort 50 s après).
+ */
+function nightHuntOk({ worn, food, cost, health } = {}) {
+  if (worn >= 4 && !(health <= HURT_HP)) return true;
   if (!_n(food)) return false;
   return food <= 1 || (food <= NIGHT_FAMINE && _n(cost) && cost <= NIGHT_NEAR);
 }

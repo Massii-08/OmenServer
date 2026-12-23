@@ -242,6 +242,21 @@ test('un donneur complet sans trois repas chasse avant de repartir en montagne ;
   assert.strictEqual(fed.hunts.length, 0);
 });
 
+// 23/12 : quatre chasses de donneurs à 13-20 de faim pendant qu'un équipier attendait, trois sans rien (pausep1/NethBot3 : 62 s, trois lapins, 6 de faim perdus).
+test('un équipier attend son fer et ma faim peut attendre → ni expédition ni réserve du soir ; une bête à deux pas, si', async () => {
+  const o = { cost: 90, herd: { x: 80, z: 0, dist: 80 }, worn: 4, meals: 0 };
+  for (const tod of [4600, 9500]) {
+    const sb = sandbox({ ...o, tod });
+    sb.aidOverMeal = () => true;
+    await sb.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+    assert.deepStrictEqual([sb.walks.length, sb.hunts.length, sb.events.at(-1).type, sb.events.at(-1).pack], [0, 0, 'graze_skip', 'aid_first'], String(tod));
+  }
+  const near = sandbox({ ...o, cost: 12, tod: 4600 });
+  near.aidOverMeal = () => true;
+  await near.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+  assert.deepStrictEqual([near.hunts.length, near.events.at(-1).mode], [1, 'graze']);
+});
+
 test('pickFoodDonor : cloué et blessé, un équipier qui a deux repas suffit (carteC9 : 5 min à 3,3 PV, NethBot3 avait 13 points)', () => {
   const mates = [{ name: 'C', at: T0, foodStock: 13 }];
   assert.strictEqual(H.pickFoodDonor({ mates, selfName: 'A', now: T0 }), null);
