@@ -56,6 +56,13 @@ function exposed({ self, foe, clear }) {
 /** PUR — ce mur protège-t-il ? Toute la ligne bouchée, et le creeper à plus de 3 blocs du corps. */
 function wallHolds({ dist, open }) { return !open && dist > WALLED_MIN; }
 
+/** PUR — les deux cases du mur (`plan` = pieds et tête, cover.coverPlan). Au pied d'une marche la première est déjà pleine : on monte d'une case, sinon le haut reste ouvert. */
+function wallCells({ blockAt, plan }) {
+  if (!plan) return null;
+  const foot = plan[0], b = blockAt(foot.x, foot.y, foot.z);
+  return b && b.boundingBox === 'block' ? plan.map((c) => ({ ...c, y: c.y + 1 })) : plan;
+}
+
 /**
  * PUR — le geste du moment :
  *   'strike' : lui faire face et le frapper (seul et armé ; ou coincé, avec ce qu'on a en main) ;
@@ -138,6 +145,6 @@ function createFoeMemo() {
 }
 
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, creeperMove, strikeStep, createVain, drawFirst, crowds, createFoeMemo,
+  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, drawFirst, crowds, createFoeMemo,
   REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };
