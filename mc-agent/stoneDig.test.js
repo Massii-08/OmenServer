@@ -17,6 +17,10 @@ test('stoneBatchWant : pioche pierre → on complète le LOT (32), jamais moins 
   assert.strictEqual(S.stoneBatchWant({ count: 12, have: 30, tier: 'stone' }), 12, 'le but prime quand le lot est déjà là');
 });
 
+test('stoneBatchWant : fer en vue → le besoin du but, le reste se ramasse là-bas', () => {
+  assert.strictEqual(S.stoneBatchWant({ count: 8, have: 0, tier: 'stone', ironSeen: true }), 8);
+});
+
 test('stoneBatchWant : pioche en bois (fragile) ou cartographe → le besoin du but seulement', () => {
   assert.strictEqual(S.stoneBatchWant({ count: 3, have: 0, tier: 'wood' }), 3);
   assert.strictEqual(S.stoneBatchWant({ count: 8, have: 0, tier: 'stone', isMapper: true }), 8);
