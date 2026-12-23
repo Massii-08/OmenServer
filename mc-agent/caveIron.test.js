@@ -180,6 +180,39 @@ test('stairPlan : départ `drop` blocs avant la grappe sur l\'axe principal, cap
   assert.strictEqual(C.stairPlan(null, { x: 0, y: 0, z: 0 }), null);
 });
 
+// 23/12 : l'escalier gardait son cap de départ et sortait une douzaine de blocs à côté de la grappe dans 8 descentes sur 13
+// (carteB11/NethBot3 15,33 : 54 blocs restants pour 24 possibles), finies au pathfinder à 3 s le bloc.
+test('stairDir : une marche par bloc de dénivelé, l\'escalier finit sur la grappe quel que soit le départ, sans demi-tour', () => {
+  const t = { x: 0, y: 20, z: 0 };
+  for (let dx = -14; dx <= 14; dx++) for (let dz = -14; dz <= 14; dz++) for (const drop of [5, 9, 16, 30, 41]) {
+    const p = { x: dx, y: 20 + drop, z: dz };
+    const flat = Math.abs(dx) + Math.abs(dz);
+    let dir = C.stairPlan(p, t).dir;
+    while (p.y > t.y) {
+      const next = C.stairDir(p, t, dir);
+      assert.strictEqual(Math.abs(next.dx) + Math.abs(next.dz), 1);
+      assert.ok(next.dx * dir.dx + next.dz * dir.dz >= 0, `demi-tour en ${JSON.stringify(p)}`);
+      dir = next; p.x += dir.dx; p.z += dir.dz; p.y--;
+    }
+    const left = Math.abs(p.x) + Math.abs(p.z);
+    assert.ok(left <= Math.max(3, flat - drop), `départ ${dx},${dz} dénivelé ${drop} : ${left} blocs à côté`);
+  }
+});
+
+test('stairDir : poussé de côté par l\'eau ou le vide, il revient vers la grappe ; sans position, il garde son cap', () => {
+  const t = { x: 30, y: 10, z: 0 };
+  const east = { dx: 1, dz: 0 }, south = { dx: 0, dz: 1 };
+  assert.deepStrictEqual(C.stairDir({ x: 10, y: 30, z: 4 }, t, south), east, 'le détour passé, il reprend l\'axe le plus long');
+  assert.deepStrictEqual(C.stairDir({ x: 30, y: 14, z: 4 }, t, east), { dx: 0, dz: -1 }, 'à l\'aplomb sur un axe : l\'autre');
+  assert.deepStrictEqual(C.stairDir(null, t, south), south);
+  assert.strictEqual(C.stairDir(null, t), null);
+});
+
+test('stairPlan : `flat` = ce qui resterait à plat sans marcher d\'abord vers le départ', () => {
+  assert.strictEqual(C.stairPlan({ x: 0, y: 70, z: 0 }, { x: 50, y: 20, z: 10 }).flat, 10);
+  assert.strictEqual(C.stairPlan({ x: 0, y: 70, z: 0 }, { x: 6, y: 33, z: 25 }).flat, 0, '37 de dénivelé pour 31 à plat : rien');
+});
+
 test('portée : 80 à plat ET 80 de dénivelé (pas 80 en 3D — le fer profond sous la surface restait hors de portée)', () => {
   assert.ok(C.pickIronCave(wall(60, -6, 0, 4), FROM), '63 à plat, 70 de dénivelé (3D ≈ 95) : ciblable');
   assert.strictEqual(C.pickIronCave(wall(84, 60, 0, 4), FROM), null, '> 80 à plat');
@@ -448,4 +481,13 @@ test('chooseIronCave : la plus rentable des deux (carte / vue) ; à score égal,
   assert.strictEqual(C.chooseIronCave(null, live), live);
   assert.strictEqual(C.chooseIronCave(map, null), map);
   assert.strictEqual(C.chooseIronCave(null, null), null);
+});
+
+test('stairGains : un cap qui rapproche, ou n\'importe lequel s\'il reste de la profondeur à revendre', () => {
+  const t = { x: 14, y: 4, z: 0 };
+  const p = { x: 0, y: 10, z: 0 };
+  assert.deepStrictEqual([[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => C.stairGains(p, t, { dx, dz })), [true, false, false, false]);
+  assert.strictEqual(C.stairGains({ x: 0, y: 20, z: 0 }, t, { dx: 0, dz: 1 }), true, 'deux marches de trop : autant descendre à côté');
+  assert.strictEqual(C.stairGains({ x: 0, y: 19, z: 0 }, t, { dx: 0, dz: 1 }), false);
+  assert.strictEqual(C.stairGains(null, t, { dx: 0, dz: 1 }), true, 'position inconnue : aucun avis');
 });

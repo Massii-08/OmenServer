@@ -12397,6 +12397,7 @@ async function _digDiamondAt(t, tok) {
  * ESCALIER DIRIGÉ vers un minerai de grotte plus bas que le bot (22/10). Plan PUR (caveIron.stairPlan) :
  * marcher jusqu'au point de départ (sans creuser, borné), se tourner vers la grappe, descendre l'escalier
  * de descendDiagonal (1 bloc en avant par bloc descendu : eau/lave/vide devant → il s'arrête net).
+ * Le cap se relit à chaque marche (23/12, caveIron.stairDir) : l'escalier finit sur la grappe, plus à côté.
  * ARRÊT relu à CHAQUE marche (caveIron.stairArrived) : pieds à la couche de la grappe (± 1) ou à ≤ 4 blocs
  * d'elle — et sur toute téléportation (mort, /home, /tpa : l'escalier ne continue pas ailleurs).
  * Eau/lave/vide/surplace → autre cap, on reprend d'où l'on est. Trop bas (dépassement) → on remonte vers
@@ -12413,11 +12414,12 @@ async function _caveStairTo(t, tok) {
   const pos = () => bot.entity && bot.entity.position;
   const arrived = () => caveIronPick.stairArrived(pos(), t);
   const stop = () => { try { stopMotion(); } catch (e) {} };
-  emit({ type: 'cave_stair', x: t.x, y: t.y, z: t.z, drop: plan.drop, dx: plan.dir.dx, dz: plan.dir.dz });
+  emit({ type: 'cave_stair', x: t.x, y: t.y, z: t.z, drop: plan.drop, dx: plan.dir.dx, dz: plan.dir.dz, flat: plan.flat });
   const down = typeof _caveDown !== 'undefined';               // lu par la nuit (caveGoingDown)
   const top = down && _caveDown ? _caveDown.top : -Infinity;   // trajet repris à mi-chemin : la surface reste celle du premier départ
   if (down) _caveDown = { y0: p0.y, top, start: plan.start, dig: false };
-  if (Math.hypot(p0.x - plan.start.x, p0.z - plan.start.z) > 3) {
+  // Marcher ne sert que s'il y a plus de chemin à plat que de marches ; sinon l'escalier part d'ici et tourne (stairDir).
+  if (plan.flat > caveIronPick.STAIR_WALK_FLAT && Math.hypot(p0.x - plan.start.x, p0.z - plan.start.z) > 3) {
     // De nuit, dans sa poche : la marche s'arrête avant la surface (carteC10/NethBot2 12.20 : squelette dehors, 20 → 8 PV), jamais pendant une fuite.
     const out = typeof nightTuckedNow === 'function' && nightTuckedNow() ? setInterval(() => { if (!nightUndergroundNow() && !_caveAlert()) stop(); }, 250) : null;
     // Refusée ou calée, on descend d'où l'on est ; _caveGo ne laisse pas son but posé (il creusait pendant l'escalier, qui y perdait sa pioche).
@@ -12426,24 +12428,27 @@ async function _caveStairTo(t, tok) {
   }
   const yStart = pos() ? pos().y : p0.y;
   if (down) _caveDown = { y0: yStart, top: Math.max(yStart, top), start: null, dig: true, at: Date.now() };
-  const perp = { dx: plan.dir.dz, dz: plan.dir.dx };
-  const dirs = [plan.dir, perp, { dx: -perp.dx, dz: -perp.dz }];
+  let cap = plan.dir;                                        // celui de la dernière marche
+  let side = null;                                           // arrêté par un obstacle : un côté, puis l'autre
   let last = null;
   let picks = 0;
   let alert = null;
   let alertAt = 0;
   const look = () => { const a = typeof _caveAlert === 'function' ? _caveAlert() : null; if (a && a !== 'eat') { alert = a; alertAt = Date.now(); } };
   const spent = {};                                          // où est passé le temps, tous caps confondus (descendDiagonal)
-  for (let i = 0; i < dirs.length && !tok.cancelled && !teleported() && !arrived(); i++) {
+  for (let i = 0; i < 3 && !tok.cancelled && !teleported() && !arrived(); i++) {
     const p = pos();
     if (!p || caveIronPick.stairOvershot(p, t)) break;
-    try { await bot.look(caveIronPick.yawOf(dirs[i]), 0, true); } catch (e) { /* le cap reste celui du regard */ }
+    let hold = side ? 4 : 0;                                 // ce côté-là se tient quelques marches : la grappe est derrière l'obstacle
+    try { await bot.look(caveIronPick.yawOf(side || caveIronPick.stairDir(p, t, cap)), 0, true); } catch (e) { /* le cap reste celui du regard */ }
     // Jeton DÉRIVÉ : withTimeout n'annule rien — sans lui l'escalier continuerait de creuser après l'échéance.
     const sub = { cut: false };
     const subTok = { get cancelled() { return !!(tok.cancelled || sub.cut); } };
     last = await withTimeout(descendDiagonal(bot, {
       aimed: true, targetY: t.y - 1, maxDepth: Math.ceil(p.y - t.y) + 12, onSurvivalTick: async () => { await descentSurvivalTick(); if (down) await caveNightSeal(); },
       stopWhen: () => { look(); return teleported() || arrived(); },
+      steer: (q, d) => { cap = d; return hold-- > 0 ? null : caveIronPick.stairDir(q, t, d); },
+      capOk: (q, d) => caveIronPick.stairGains(q, t, d),
     }, subTok), 240000, () => { sub.cut = true; stop(); });
     look();
     for (const k of Object.keys((last && last.spent) || {})) spent[k] = (spent[k] || 0) + last.spent[k];
@@ -12454,6 +12459,7 @@ async function _caveStairTo(t, tok) {
     if (alert && Date.now() - alertAt < 15000 && !/water|lava|drop|air_at/.test(String(last && last.reason))) break;   // coupé, pas raté
     alert = null;
     if (!(last && /water|lava|drop|no_progress|air_at|dig_failed|timeout/.test(String(last.reason || 'timeout')))) break;
+    side = side ? { dx: -side.dx, dz: -side.dz } : { dx: cap.dz, dz: cap.dx };
   }
   if (down && _caveDown) _caveDown.dig = false;
   const tpd = teleported();
