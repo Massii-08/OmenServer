@@ -27,7 +27,8 @@
 // anti-noyade mort). `canchor`/`wsite` sont retirés : `safe` EST l'ancre, `work` EST le chantier.
 
 const { isForbiddenCheat } = require('./nogive');
-const { HOMES, HOME_SAFE, HOME_WORK, HOME_DEATH } = require('./homes');
+const { HOMES, HOME_SAFE, HOME_WORK, HOME_DEATH, SAFE_HOME_MIN_Y } = require('./homes');
+const { drySpot, SAFE_RADIUS, WORK_RADIUS } = require('./dryGround');
 const { groundCheck } = require('./voidGuard');
 
 const RESERVED = HOMES.slice();
@@ -68,6 +69,16 @@ function bookmark(bot, name) {
       try { if (typeof bot._mcaOnBookmarkRefused === 'function') bot._mcaOnBookmarkRefused(info); } catch (e) {}
       return false;
     }
+    // SOL SEC (secp1, 23/12) : `safe` ni dans l'eau, ni au-dessus, ni à côté, ni au fond d'un trou ; `work` pas
+    // dans l'eau ni contre elle (sous terre un trou est normal). Refusé → l'ancien signet reste en place.
+    const wet = groundVerdict(bot, n);
+    if (wet && wet.ok === false) {
+      const p = bot.entity.position;
+      const info = { name: n, reason: wet.why, wet: true, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z), at: Date.now() };
+      try { bot._mcaBookmarkRefused = info; } catch (e) {}
+      try { if (typeof bot._mcaOnBookmarkRefused === 'function') bot._mcaOnBookmarkRefused(info); } catch (e) {}
+      return false;
+    }
   }
   if (!_send(bot, '/sethome ' + n)) return false;
   try { bot._mcaLastSethome = { name: n, at: Date.now() }; } catch (e) {}
@@ -80,6 +91,22 @@ function bookmark(bot, name) {
     }
   } catch (e) { /* best-effort */ }
   return n;
+}
+
+/** Lecteur de blocs `({x,y,z}) → bloc` autour du bot (Vec3 fabriqué depuis sa position). */
+function blockReader(bot) {
+  const p = bot.entity.position;
+  return (q) => bot.blockAt(_vec(p, q));
+}
+
+/** Verdict « sol sec » pour poser <name> à la position courante → { ok, why } ou null (illisible). */
+function groundVerdict(bot, name) {
+  try {
+    const p = bot && bot.entity && bot.entity.position;
+    if (!p || typeof bot.blockAt !== 'function') return null;
+    const safe = sanitizeName(name) === HOME_SAFE;
+    return drySpot(blockReader(bot), p, { radius: safe ? SAFE_RADIUS : WORK_RADIUS, pit: safe && p.y >= SAFE_HOME_MIN_Y });
+  } catch (e) { return null; }
 }
 
 /** {x,y,z} → objet passable à bot.blockAt (Vec3 si la position du bot en est un : `offset`). */
@@ -347,7 +374,7 @@ function dropsWithin(entities, center, radius) {
 }
 
 module.exports = {
-  refusedSethome, bookmark, goHome, goSpawn, goSafe: goSpawn, goWork, delhome,
+  refusedSethome, bookmark, groundVerdict, blockReader, goHome, goSpawn, goSafe: goSpawn, goWork, delhome,
   sanitizeName, RESERVED, classifyImminent, dropsWithin,
   IMMINENT_HP, SWARM_ESCAPE_HP, swarmEscapeEarly, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
   isNoHomeSet, missingHome,

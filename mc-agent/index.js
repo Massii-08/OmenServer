@@ -76,6 +76,7 @@ const { runPlanner } = require('./planner');
 const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, diamondArmorPlanOf, swordPlanOf } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
+const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
 const deathLoot = require('./deathLoot');
 const voidGuard = require('./voidGuard'); // anti-vide : sol sous les homes/spawnpoint, descente loin de la base, rattrapage post-TP // couche warp LÉGITIME sans-give (/sethome+/home ; goSpawn=/home safe)
 const { secureSpot } = require('./skills/secureSpot'); // secure-then-warp : pilier/se murer/flotter AVANT le /home
@@ -132,7 +133,7 @@ const { recordAnchor, pickDryAnchor } = require('./anchors'); // ancres profonde
 const { runMapper, createExpiringSet } = require('./mapper');   // createExpiringSet : liste noire des tables inutilisables (withCraftingTable)
 // (LOCATE_KINDS / parseLocateResponse ne sont plus importés : /locate est retiré des bots, cf. plus bas.
 //  structureFoundEvent est émis par mapper.js depuis les signatures VUES.)
-const { isInWater, escapeWater: _escapeWaterRaw, findLandTarget, isFloatingStuck, recoverFloating, isFrozenDesync,
+const { isInWater, eyeInWater, escapeWater: _escapeWaterRaw, findLandTarget, isFloatingStuck, recoverFloating, isFrozenDesync,
   escapePlan, escapeReached, canReanchorSpawn, ESCAPE_SAFE_RADIUS,
   // Fuite dès le spawn + historique de morts persisté (live 19/10, MapBot1) — décisions PURES, cf. unstuck.js.
   spawnDanger, SPAWN_DANGER_MIN_WORN, hostilesWithin, deathTimesPrune, deathTimesLoad, deathMemoWith, escapeArmed, deathLoopTripped,
@@ -1340,6 +1341,9 @@ async function safeWarpHome(name, opts = {}) {
     try { await withTimeout(secureSpot(bot, tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
   }
   try { stopMotion(); } catch (e) {}    // IMMOBILE pendant l'éventuel warmup (sinon annulation)
+  // …mais À FLOT : stopMotion relâche `jump`, et l'attente du /home (jusqu'à 9 s) coulait le bot (secp1, 28,1 min).
+  const float = () => { if (tactic === 'float') { try { bot.setControlState('jump', true); } catch (e) {} } };
+  float();
   // goHome re-consulte le veto (la nuit a pu tomber pendant la mise en sécurité) : un /home NON ENVOYÉ
   // ne s'attend pas (9 s pour rien) et ne compte pas comme un /home muet — ce n'est pas un signet cassé.
   const NOT_SENT = { warped: false, cancelled: false, notSent: true };
@@ -1348,9 +1352,10 @@ async function safeWarpHome(name, opts = {}) {
     emit({ type: 'safe_warp_retry', name, tactic });
     try { await withTimeout(secureSpot(bot, tactic === 'none' ? 'seal' : tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
     try { stopMotion(); } catch (e) {}
+    float();
     r = homewarp.goHome(bot, name, goOpts) ? await awaitWarp(opts) : NOT_SENT;
   }
-  if (tactic === 'float') { try { bot.setControlState('jump', false); } catch (e) {} }
+  if (tactic === 'float' && !_waterLock.holder()) { try { bot.setControlState('jump', false); } catch (e) {} }
   emit({ type: 'safe_warp', name, tactic, warped: !!r.warped, ...(r.notSent ? { sent: false } : {}) });
   // /home safe SILENCIEUX depuis sous terre (warped:false, non annulé, aucun message de refus reconnu
   // par refusedHome) = signet safe cassé → le bot reste piégé en profondeur, /home safe ne le
@@ -12187,10 +12192,48 @@ function escapeWater(b, o) {
   if (!lease) return join();
   const me = { lease, ownGoal: false, promise: null };
   _waterEscape = me;
+  // UN SEUL BUT pendant la nage (secp1, 23/12) : chaque setGoal d'un autre (planner, food_run, fuite) relâche
+  // toutes les touches et renvoie le bot au fond. goalHold les suspend ; la fuite d'un creeper garde la main.
+  const OWNER = 'water_escape';
+  const grip = (ms) => {
+    const now = Date.now();
+    const other = goalHeld(_creeperHold, now) && _creeperHold.owner !== OWNER && _creeperHold.owner !== 'duel';
+    if (other && !(opts.vital && _creeperHold.owner !== 'creeper')) return false;
+    const fresh = _creeperHold.owner !== OWNER;
+    holdGoal(_creeperHold, now + Math.min(ms || 5000, 5000), OWNER);
+    if (fresh) holdSetGoal(b.pathfinder, _creeperHold, null);
+    return true;
+  };
+  const swimTo = async (p) => {
+    if (!grip()) return;
+    let dead = false;
+    const goal = new pfGoals.GoalNear(p.x, p.y + 1, p.z, 1);
+    const onPath = (r) => { if (r && (r.status === 'noPath' || r.status === 'timeout')) dead = true; };
+    b.on('path_update', onPath);
+    try {
+      holdSetGoal(b.pathfinder, _creeperHold, goal);
+      const end = Date.now() + 14000;
+      while (!dead && Date.now() < end && _waterLock.renew(lease, WATER_LEASE_MS) && grip()) {
+        if (goal.isEnd(b.entity.position.floored()) || (!isInWater(b) && b.entity.onGround)) break;
+        if (eyeInWater(b)) b.setControlState('jump', true);
+        await sleep(150);
+      }
+    } finally {
+      b.removeListener('path_update', onPath);
+      if (_waterLock.held(lease) && _creeperHold.owner === OWNER) holdSetGoal(b.pathfinder, _creeperHold, null);
+    }
+  };
+  grip();
   me.promise = Promise.resolve(_escapeWaterRaw(b, Object.assign({}, opts, {
-    hold: (ms) => _waterLock.renew(lease, ms || WATER_LEASE_MS),
+    hold: (ms) => { if (!_waterLock.renew(lease, ms || WATER_LEASE_MS)) return false; grip(ms); return true; },
+    goto: swimTo,
     onOwnGoal: (v) => { me.ownGoal = v; },
-  }))).catch((e) => { swallow('water:escape', e); throw e; }).finally(() => { _waterLock.release(lease); });
+  }))).catch((e) => { swallow('water:escape', e); throw e; }).finally(() => {
+    _waterLock.release(lease);
+    if (_waterEscape !== me) return;        // une nage de survie a pris la suite : ses verrous sont à elle
+    _waterEscape = null;
+    if (_creeperHold.owner === OWNER) { holdSetGoal(b.pathfinder, _creeperHold, null); releaseGoalHold(_creeperHold); }
+  });
   // Supplanté par une nage de survie : l'appelant attend CELLE-LÀ, sinon il repartirait marcher par-dessus.
   return me.promise.then((r) => (r && r.preempted ? join() : r));
 }
@@ -15852,6 +15895,17 @@ async function onSpawn() {
             emit({ type: 'water_rescue_no_warp', ctx: 'migration', drowning });
             try { await escapeWater(bot, { emit }); } catch (e) { /* best-effort */ }
             return;
+          }
+          // SURFACE À PORTÉE (secp1, 23/12 : /home attendu 9 s, immobile, avec l'air 4-5 blocs plus haut) : on nage,
+          // comme un joueur. Le /home ne sert que sous un plafond, ou si la nage n'a pas rendu l'air.
+          if (drowning) {
+            let up = null;
+            try { up = dryGround.waterAbove(homewarp.blockReader(bot), bot.entity.position); } catch (e) { swallow('water:above', e); }
+            if (up !== null) {
+              emit({ type: 'water_rescue_swim', depth: up });
+              try { await escapeWater(bot, { emit, vital: true, timeoutMs: 20000 }); } catch (e) { swallow('water:swim', e); }
+              if (!(typeof bot.oxygenLevel === 'number' && bot.oxygenLevel <= 4)) return;
+            }
           }
           if (persistentlyWet || drowning) {
             waterStuckTimes = []; waterEscapeFails = 0;

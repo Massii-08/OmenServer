@@ -63,7 +63,7 @@ function setup({ health = 9, skel = { x: 2.8, y: 64, z: 0 }, zombie = null, item
     sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))),
     fleeFrom: () => { calls.flee++; return true; }, _fightBreaker: fb,
     rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, taskCtl, FOODS, EMERGENCY_FOODS,
-    holdGoal: goalHold.hold, releaseGoalHold: goalHold.release, _creeperHold: goalHold.createHoldState(),
+    holdGoal: goalHold.hold, releaseGoalHold: goalHold.release, goalHeld: goalHold.isHeld, holdSetGoal: goalHold.holdSetGoal, _creeperHold: goalHold.createHoldState(),
     lavaNearby: (b) => !!b._lavaNear,
     _escapeWaterRaw: async () => { calls.escapeWater = (calls.escapeWater || 0) + 1; return { ok: true }; },
     _waterLock: require('./waterLock').createWaterLock(), WATER_PRIO: require('./waterLock').WATER_PRIO, WATER_LEASE_MS: 30000, clearTimeout,
