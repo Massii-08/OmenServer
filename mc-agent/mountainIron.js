@@ -111,7 +111,7 @@ function mountainFailAdd(fails, key, why, now) {
 
 /**
  * PUR — la grappe de fer de montagne à viser, ou null.
- * opts = { now, fails, isClaimed(key), maxDist, maxClimb }.
+ * opts = { now, fails, isClaimed(key), maxDist, maxClimb, minCount }.
  * RENDEMENT (26/10) = minerais / (sortie fixe + distance 3D + la moitié de la montée). Avant : distance −
  * 3 par minerai, qui préférait un minerai isolé à 10 blocs à une grappe de 4 à 30 — or une sortie coûte
  * ~40 blocs de trajet en fixe (mesuré) : 1,3 fer/min sur les petites grappes, 3,2 sur les grosses.
@@ -125,6 +125,7 @@ function pickMountainIron(ores, from, opts = {}) {
   const failed = new Set(mountainFailsPrune(opts.fails, now).map((f) => f.key));
   let best = null;
   for (const comp of mountainClusters(ores)) {
+    if (comp.length < (opts.minCount || 1)) continue;
     const key = mountainKey(comp);
     if (failed.has(key)) continue;
     try { if (typeof opts.isClaimed === 'function' && opts.isClaimed(key)) continue; } catch (e) { /* non claimée */ }
@@ -185,25 +186,26 @@ function mountainStop(sig = {}) {
 // Rendement mesuré sur 19 parties : montagne 3,3 fers/min, grotte 1,8, galerie 0,2 (la même de y 16 à y -20, rien dessous).
 const SURFACE_TRIP_REST_MS = 6 * 60 * 1000;   // revenu bredouille : la mine d'abord, on n'enchaîne pas les /home
 const SURFACE_NEAR_BASE = 40;                 // déjà en surface et si près : le bot voit ce fer lui-même
-const SURFACE_LAST_START = 9600;              // un chantier de 4 min doit finir avant le coucher
+const SURFACE_LAST_START = 9600;              // un chantier de 4 min doit finir avant le coucher (sauf pour un 4 pièces : la nuit ne l'arrête pas)
+const SURFACE_MIN_ORES = 3;                   // 17 remontées lues (23/12) : 10 des 11 pour un seul minerai ne l'ont pas revu, les 6 pour 4 et plus oui
 
 /**
  * PUR — du fond, vaut-il la peine de rentrer à la base pour le fer de montagne CONNU autour d'elle ?
- * sig = { ores (carte), base, pos, tod, hp, pickTier, lastAt, now, fails, isClaimed } → la grappe, ou null.
+ * sig = { ores (carte), base, pos, tod, hp, worn, pickTier, lastAt, now, fails, isClaimed } → la grappe, ou null.
  */
 function surfaceIronTarget(sig = {}) {
   const s = sig || {};
   if (!_valid(s.base) || !_valid(s.pos) || !_fin(s.tod) || !_fin(s.now)) return null;
-  if (s.tod >= SURFACE_LAST_START && s.tod < MOUNTAIN_NIGHT_END) return null;
+  if (s.tod >= SURFACE_LAST_START && s.tod < MOUNTAIN_NIGHT_END && !(s.worn >= 4)) return null;
   if (!(s.pickTier >= 2) || (_fin(s.hp) && s.hp < MOUNTAIN_MIN_HP)) return null;
   if (_fin(s.lastAt) && s.now - s.lastAt < SURFACE_TRIP_REST_MS) return null;
   if (s.pos.y >= MOUNTAIN_BOT_MIN_Y && Math.hypot(s.pos.x - s.base.x, s.pos.z - s.base.z) <= SURFACE_NEAR_BASE) return null;
   const near = (Array.isArray(s.ores) ? s.ores : []).filter((o) => o && !o.wet && Math.hypot(o.x - s.base.x, o.z - s.base.z) <= MOUNTAIN_MAX_DIST);
-  return pickMountainIron(mountainOres(near), s.base, { now: s.now, fails: s.fails, isClaimed: s.isClaimed });
+  return pickMountainIron(mountainOres(near), s.base, { now: s.now, fails: s.fails, isClaimed: s.isClaimed, minCount: SURFACE_MIN_ORES });
 }
 
 module.exports = {
-  surfaceIronTarget, SURFACE_TRIP_REST_MS, SURFACE_LAST_START,
+  surfaceIronTarget, SURFACE_TRIP_REST_MS, SURFACE_LAST_START, SURFACE_MIN_ORES,
   mountainStop, MOUNTAIN_DUSK_TICK, MOUNTAIN_LAST_START,
   mountainOres, mountainClusters, mountainKey, mountainFailsPrune, mountainFailAdd, pickMountainIron, mountainGate,
   MOUNTAIN_MIN_Y, MOUNTAIN_SCAN_DIST, MOUNTAIN_SCAN_COUNT, MOUNTAIN_MAX_DIST, MOUNTAIN_BOT_MIN_Y, MOUNTAIN_MIN_HP,

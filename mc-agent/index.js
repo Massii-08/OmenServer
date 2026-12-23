@@ -11996,7 +11996,7 @@ function forgetGoneIron() {
     if (b && !mountainIronPick.IRON_NAMES.has(b.name)) _ownIron.delete(k);
   }
 }
-/** Donneur au fond, de jour : la grappe de montagne que la carte connaît près de la base, ou null. Cache 30 s. */
+/** Donneur au fond : la grappe de montagne (3 minerais ou plus) que la carte connaît près de la base, ou null. Cache 30 s. */
 function surfaceIronForPlanner() {
   const now = Date.now();
   if (!(world && world.objective && world.objective.type === 'iron_help') || !_ironAid || !_safeHomePos) return null;
@@ -12006,7 +12006,7 @@ function surfaceIronForPlanner() {
     const p = bot.entity && bot.entity.position;
     if (p && !safeHomeVeto('surface_iron')) {
       target = mountainIronPick.surfaceIronTarget({ ores: [..._ownIron.values()].concat(_caveWorldOres()), base: _safeHomePos, pos: p, now,
-        tod: bot.time ? bot.time.timeOfDay : null, hp: bot.health, pickTier: _caveInvTier(), lastAt: _surfaceIron.tripAt,
+        tod: bot.time ? bot.time.timeOfDay : null, hp: bot.health, worn: _wornArmor().size, pickTier: _caveInvTier(), lastAt: _surfaceIron.tripAt,
         fails: (loadBaseState() || {}).mountainFails,
         isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); } });
     }
@@ -12031,13 +12031,14 @@ async function surfaceIronTripSkill() {
   }
   _mountainCache = { at: 0, target: null, visible: 0 };
   const seen = w.warped ? mountainIronForPlanner() : null;
+  if (w.warped && !seen) _mountainNoteTried(t.key, 'unseen');   // revenu deux fois pour le même minerai, jamais revu (carteC3)
   emit({ type: 'surface_iron', warped: !!w.warped, x: t.x, y: t.y, z: t.z, ores: t.count, seen: !!seen });
   return w.warped ? { ok: true } : { ok: false, reason: 'not_warped' };
 }
 
-/** Livré en surface, de jour, du fer de montagne en vue : la pièce suivante se mine ici, pas au fond. */
+/** Livré en surface, du fer de montagne en vue : la pièce suivante se mine ici, pas au fond. De nuit, à 4 pièces portées seulement. */
 function donorStaysUp() {
-  if (!(bot.time && bot.time.timeOfDay != null) || isNight(bot)) return false;
+  if (!(bot.time && bot.time.timeOfDay != null) || (isNight(bot) && _wornArmor().size < 4)) return false;
   _mountainCache = { at: 0, target: null, visible: 0 };
   return !!mountainIronForPlanner();
 }
