@@ -46,6 +46,7 @@ test('rescueFoodPoints : repu → tout ce qu il a ; affamé → il garde sa rés
   assert.strictEqual(R.rescueFoodPoints({ points: 8, food: 20 }), 8);
   assert.strictEqual(R.rescueFoodPoints({ points: 8, food: 12 }), 0);
   assert.strictEqual(R.rescueFoodPoints({ points: 20, food: 12 }), 8);
+  assert.strictEqual(R.rescueFoodPoints({ points: 13, food: 12, hurt: true }), 7, 'lui est blessé : je garde un repas');
 });
 
 test('deadlySpot : rdvp1/NethBot1 44,08 — mort il y a 40 s, monstres sur place → pas maintenant', () => {
