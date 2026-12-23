@@ -47,6 +47,16 @@ function _send(bot, cmd) {
 }
 
 /**
+ * `work` dans un NID DE MONSTRES (23/12, carteC7/NethBot2 : re-posé là où il venait de mourir, puis `/home work` au
+ * milieu de 4 squelettes) : `bot._mcaWorkVeto(op)`, posé par index.js, rend le nid (op 'set' : je le pose ici ; 'go' :
+ * il m'y ramène) ou null. Un veto qui lève ne bloque rien.
+ */
+function _workNest(bot, n, op) {
+  if (n !== HOME_WORK || !bot || typeof bot._mcaWorkVeto !== 'function') return null;
+  try { return bot._mcaWorkVeto(op) || null; } catch (e) { return null; }
+}
+
+/**
  * Pose (ou écrase) le signet <name> à la position courante. Retourne le nom nettoyé, ou false.
  * GARDE ANTI-VIDE (live 22/10, NethBot3) : jamais un home (hors `death`, qui marque juste le lieu où
  * ramasser) au-dessus d'une colonne qui n'a pas 2 blocs pleins sous les pieds — un /home vers ce point
@@ -79,9 +89,18 @@ function bookmark(bot, name) {
       try { if (typeof bot._mcaOnBookmarkRefused === 'function') bot._mcaOnBookmarkRefused(info); } catch (e) {}
       return false;
     }
+    if (_workNest(bot, n, 'set')) {
+      const p = bot.entity.position;
+      const info = { name: n, reason: 'nest', nest: true, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z), at: Date.now() };
+      try { bot._mcaBookmarkRefused = info; } catch (e) {}
+      try { if (typeof bot._mcaOnBookmarkRefused === 'function') bot._mcaOnBookmarkRefused(info); } catch (e) {}
+      return false;
+    }
   }
   if (!_send(bot, '/sethome ' + n)) return false;
   try { bot._mcaLastSethome = { name: n, at: Date.now() }; } catch (e) {}
+  // Où /home work mène VRAIMENT : l'abandon du chantier par index.js ne supprime pas le home du serveur.
+  if (n === HOME_WORK && bot.entity && bot.entity.position) bot._mcaWorkHome = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
   // Signet POSÉ : prévenir le bot (index.js tient le mémo `deepWork` à jour — un `/sethome work` posé en
   // surface remplace le chantier profond, cf. deepWork.js). Best-effort, jamais bloquant.
   try {
@@ -141,6 +160,7 @@ function goHome(bot, name, opts) {
     try { held = !!bot._mcaWarpHold(n, opts); } catch (e) { held = false; }
     if (held) return false;
   }
+  if (_workNest(bot, n, 'go')) return false;
   if (!_send(bot, '/home ' + n)) return false;
   try { bot._mcaLastHome = { name: n, at: Date.now() }; bot._mcaLastSethome = null; } catch (e) {}
   return n;

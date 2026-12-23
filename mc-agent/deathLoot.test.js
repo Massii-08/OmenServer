@@ -128,3 +128,15 @@ test('leaveCamp : butin repris, on ne s attarde pas au milieu d un camp', () => 
   assert.strictEqual(leaveCamp(['zombie', 'zombie']), false);
   assert.strictEqual(leaveCamp([]), false);
 });
+
+// 23/12, 42 butins repris sur 16 parties : 11 suivis d'une autre mort au même endroit en moins de 6 min.
+test('leaveAfterLoot : on quitte un nid (camp en vue, tueurs à la mort, déjà mort là), pas après un zombie ou une chute', () => {
+  const { leaveAfterLoot } = require('./deathLoot');
+  assert.strictEqual(leaveAfterLoot({ camp: ['witch'], mobs: [], nest: false }), 'camp');
+  assert.strictEqual(leaveAfterLoot({ camp: [], mobs: ['skeleton', 'creeper', 'zombie', 'creeper'], nest: false }), 'mobs');
+  assert.strictEqual(leaveAfterLoot({ camp: [], mobs: ['creeper'], nest: false }), 'mobs');
+  assert.strictEqual(leaveAfterLoot({ camp: [], mobs: [], nest: true }), 'nest', 'chute au bord du même nid (carteC7 25,05)');
+  assert.strictEqual(leaveAfterLoot({ camp: ['zombie'], mobs: ['zombie'], nest: false }), null);
+  assert.strictEqual(leaveAfterLoot({ camp: [], mobs: [], nest: false }), null);
+  assert.strictEqual(leaveAfterLoot(), null);
+});
