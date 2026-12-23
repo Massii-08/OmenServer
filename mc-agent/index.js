@@ -5177,7 +5177,7 @@ async function withCraftingTable(fn, opts = {}) {
       return { ok: false, reason: 'no_table:no_wood_for_table' };
     }
   }
-  const cell = inPlace && typeof cellPlaceOpts === 'function' ? cellPlaceOpts() : {};
+  const cell = (inPlace || (typeof pluggedHere === 'function' && pluggedHere())) && typeof cellPlaceOpts === 'function' ? cellPlaceOpts() : {};
   let place = await placeBlockNear(bot, 'crafting_table', cell);
   if (!place.ok && !inPlace && typeof goToShoreForPlace === 'function' && await goToShoreForPlace(taskToken)) {
     place = await placeBlockNear(bot, 'crafting_table', cell);
@@ -5662,7 +5662,7 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
  */
 async function placeFurnace(where) {
   const tok = taskToken;
-  const cell = where === 'shelter' ? cellPlaceOpts() : {};           // muré : sur place ou pas du tout
+  const cell = where === 'shelter' || (typeof pluggedHere === 'function' && pluggedHere()) ? cellPlaceOpts() : {};   // muré : sur place ou pas du tout
   const put = (o) => furnaceHands(() => placeBlockNear(bot, 'furnace', o));
   let place = await put(cell);
   if (where !== 'shelter' && !place.ok && place.reason === 'no_space' && !place.unloaded && !(tok && tok.cancelled)) {
@@ -9040,7 +9040,8 @@ const _nightDeferAt = {};         // throttle des events `night_defer` : 1×/min
 const _nightDeferReturnAt = {};   // holdForNight : dernière main rendue au planner pour un but différé
 const NIGHT_DEFER_RETURN_MS = 30000;
 const NIGHT_WORK_DESCENT_MS = 90000;   // ~12 paliers ≈ 30 s (≤ 45 s sur 85 descentes) ; `too_slow` rend la main bien avant
-const { cellBlockItem: _nightCellItem, placeRoof: _nightPlaceRoof } = require('./skills/shelter');
+const { cellBlockItem: _nightCellItem, cellBlockCount, placeRoof: _nightPlaceRoof } = require('./skills/shelter');
+const { plugWanted, plugSpot } = require('./plug');
 
 function _nightId() { return (bot && bot.time && bot.time.day != null) ? bot.time.day : null; }
 
@@ -9205,6 +9206,76 @@ async function nightSeal() {
   return n;
 }
 
+// ─── BOUCHER LE PASSAGE AVANT DE FABRIQUER (plug.js, 23/12, carteC10/NethBot2) ───────────────────
+// Un four puis deux pioches fabriqués devant une grotte ouverte, deux squelettes cachés à 9 blocs, neuf monstres 25 s plus
+// tard. Deux ou trois blocs d'abord, puis on travaille : ce n'est pas un abri. ⚠️ NIVEAU MODULE (piège #56).
+const PLUG_SKILLS = new Set(['craft', 'craftPlanks', 'ensurePick', 'ensureArmor', 'sword', 'smeltIron', 'smeltCharcoal',
+  'diaArmor', 'craftDiamondArmor', 'craftIronAid', 'craftGiftSet']);
+const PLUG_RETRY_MS = 20000;
+const PLUG_MAX_MS = 8000;
+let _plugRetryAt = 0;          // essai raté : on n'insiste pas
+let _plugged = null;           // la case fermée { x, y, z }
+
+/** De la roche au-dessus de la tête (≥ 2 blocs pleins sur 24, hors feuillage) ? */
+function rockAbove(p) {
+  let solid = 0;
+  for (let dy = 2; dy <= 24 && solid < 2; dy++) {
+    const b = bot.blockAt(vec3Lib(Math.floor(p.x), Math.floor(p.y) + dy, Math.floor(p.z)));
+    if (b && b.boundingBox === 'block' && !/leaves$/.test(b.name)) solid++;
+  }
+  return solid >= 2;
+}
+
+/** Dans la case qu'il a bouchée : la table et le four s'encastrent dans la roche, pas dans le bouchon (cellPlaceOpts). */
+function pluggedHere() {
+  const p = bot.entity && bot.entity.position;
+  return !!_plugged && !!p && Math.floor(p.x) === _plugged.x && Math.floor(p.z) === _plugged.z && Math.abs(p.y - _plugged.y) < 1;
+}
+
+/** Des monstres rôdent, même cachés, et le travail se fait sur place : fermer d'abord. true = fermé. Jamais de throw. */
+async function plugStep(goal) {
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p || Date.now() < _plugRetryAt || _shelterInFlight || isInWater(bot) || !rockAbove(p)) return false;
+    if (typeof giftHoldsStill === 'function' && giftHoldsStill()) return false;   // pas un bloc entre le donneur et moi
+    const foes = Object.values(bot.entities || {}).filter((e) => e && e.position && e !== bot.entity && e.isValid !== false
+      && isFleeHostile(e) && !NEUTRAL_NO_PROVOKE.has(e.name)).map((e) => ({ x: e.position.x, y: e.position.y, z: e.position.z }))
+      .map((f) => Object.assign(f, { d: Math.hypot(f.x - p.x, f.y - p.y, f.z - p.z) })).filter((f) => f.d <= 24).sort((a, b) => a.d - b.d);
+    if (!plugWanted({ foes: foes.map((f) => f.d), hp: bot.health, brave: nestBrave() })) return false;
+    const at = (c, dy = 0) => bot.blockAt(vec3Lib(c.x, c.y + dy, c.z));
+    const free = (b) => !!b && b.boundingBox === 'empty' && !/water|lava/.test(b.name || '');
+    const spot = plugSpot({ from: p, foes, blocks: cellBlockCount(bot),
+      standAt: (c) => free(at(c)) && free(at(c, 1)) && (at(c, -1) || {}).boundingBox === 'block',
+      holesAt: (c) => nightSealCells({ x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, (q) => free(at(q))).length });
+    const near = Math.round(foes[0].d * 10) / 10;
+    if (!spot) {
+      _plugRetryAt = Date.now() + PLUG_RETRY_MS;
+      emit({ type: 'passage_plugged', ok: false, why: 'too_open', goal, foes: foes.length, near, open: nightSealOpen().length, y: Math.round(p.y) });
+      return false;
+    }
+    const cell = { x: spot.x, y: spot.y, z: spot.z };
+    if (!spot.steps && !spot.holes) { _plugged = cell; return true; }     // déjà fermé
+    const t0 = Date.now();
+    const tok = taskToken;   // CAPTURÉ
+    stopMotion();
+    if (spot.steps) {
+      await withTimeout(bot.pathfinder.goto(new pfGoals.GoalBlock(spot.x, spot.y, spot.z)), 4000, () => { try { stopMotion(); } catch (e) { swallow('plug:stop', e); } });
+    }
+    let placed = 0;
+    // Le côté du monstre le plus proche d'abord.
+    const side = (c) => (c.x + 0.5 - p.x) * (foes[0].x - p.x) + (c.z + 0.5 - p.z) * (foes[0].z - p.z);
+    for (const c of nightSealOpen().sort((a, b) => side(b) - side(a))) {
+      if (tok.cancelled || Date.now() - t0 > PLUG_MAX_MS) break;
+      if (await withTimeout(_nightFill(c), 1500, () => {}) === true) placed++;
+    }
+    const open = nightSealOpen().length;
+    _plugged = open ? null : cell;
+    _plugRetryAt = open ? Date.now() + PLUG_RETRY_MS : 0;
+    emit({ type: 'passage_plugged', ok: !open, goal, foes: foes.length, near, moved: spot.steps, placed, open, hp: Math.round(bot.health), y: spot.y, took_ms: Date.now() - t0 });
+    return !open;
+  } catch (e) { swallow('plug', e); return false; }
+}
+
 /** Torche au sol, sous les pieds (même geste que _caveTorch, sans son rationnement). */
 async function nightTorch() {
   try {
@@ -9352,7 +9423,7 @@ async function _shelterRecenter(anchor) {
 
 /** Où creuser la niche du four ou de la table DANS l'abri : jamais contre l'eau ou la lave, la grotte en dernier. */
 function cellPlaceOpts() {
-  if (!_shelterInFlight) return {};
+  if (!_shelterInFlight && !(typeof pluggedHere === 'function' && pluggedHere())) return {};
   const p = bot.entity.position;
   const fx = Math.floor(p.x), fz = Math.floor(p.z);
   return { rank: (c) => {
@@ -10289,6 +10360,7 @@ async function workNearFurnace(until, tok) {
       } catch (e) { swallow('furnace:near_work', e); w = null; }
     }
     if (!w) {
+      if (typeof plugStep === 'function') await plugStep('furnace_wait');
       _furnaceWaitUntil = Date.now() + 2500;                   // immobile exprès : `unjam` cassait « le bloc devant », le four
       await settleSurvivalKit();                               // debout devant le four : riposte, fuite, manger
       await sleep(Math.max(0, Math.min(1000, until - Date.now())));
@@ -10414,6 +10486,7 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   _armorBusy = true;                                           // ni /tpa d'équipe ni autre forge pendant ce temps
   _skillInFlight++;                                            // le chien de garde et la migration le voient comme un skill
   let r = null;
+  if (where !== 'shelter' && typeof plugStep === 'function') await plugStep('forge');
   try { r = await boundedTask(() => ensureArmor(armorOpts), ms, { name: 'forge', own: true }); }
   finally { _skillInFlight--; _armorBusy = wasBusy; }
   const worn = _wornArmor().size;
@@ -10522,6 +10595,7 @@ async function runSkillWithTelemetry(g) {
   await foodTripYield();                                      // expédition vers le gibier en cours : on n'y vole pas le pathfinder
   // Mon armure est restée au sol et le moment est bon : elle passe avant tout but (deathLoot.planRetry).
   if (typeof lootRetryStep === 'function' && await lootRetryStep()) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'death_loot' };
+  if (typeof plugStep === 'function' && PLUG_SKILLS.has(g.skill)) await plugStep(g.name);   // des monstres rôdent : fermer avant de fabriquer
   await settleSurvivalKit();                                  // survie d'abord, le craft ensuite
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // DISCIPLINE DE NUIT : nu + nuit connue → l'abri AU LIEU du skill (cf. holdForNight). Retenu, on rend
