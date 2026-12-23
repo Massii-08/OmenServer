@@ -6925,6 +6925,9 @@ async function maybeNightShelter(proactive = false, opts = {}) {
     try { down = await _nightWorkRun; } catch (e) { swallow('night:work_join', e); }
     if (down) return true;
   }
+  // Un escalier de grotte est en cours : pas de trou creusé par-dessus (carteC10/NethBot3 11.08), il est déjà en train de s'enterrer.
+  const goingDown = () => typeof caveGoingDown === 'function' && caveGoingDown();
+  if (goingDown()) return false;
   // ARMURE DIAMANT COMPLÈTE (Massii 24/10) : sous terre il travaille, sans abri. EN SURFACE la nuit
   // (correctif 24/10 soir — morts de nuit et à l'aube en surface, squelettes/creepers) : il n'y reste que
   // pour un VRAI besoin (nourriture critique, bois indispensable), sinon il redescend au chantier
@@ -7020,6 +7023,8 @@ async function maybeNightShelter(proactive = false, opts = {}) {
       if (await _duskDeepStep(sig)) return true;
     }
   } catch (e) { /* best-effort : l'abri historique */ }
+  // Attendre les mains libres prend 10 s : un escalier ou un skill parti entre-temps n'a pas de trou creusé par-dessus (`night_work busy`).
+  if (goingDown() || (typeof nightHandToPlanner === 'function' && _skillInFlight > 0 && !(_nightHold > 0) && await nightHandToPlanner())) return false;
   if (shouldShelter(sig).shelter && Date.now() - lastShelterT > _shelterGap) {
     lastShelterT = Date.now();
     emit({ type: 'shelter_why', reason: shouldShelter(sig).reason, light: lightLevel, hostile: hostilesNear, hp: bot.health, daylight: sig.daylight });
@@ -8321,6 +8326,7 @@ let _nightPreempted = null;            // nom du but coupé par nightHandToPlann
  */
 async function nightHandToPlanner() {
   if (_nightHold > 0 || _nightWorkRun || _nightDash.busy) return true;
+  if (typeof caveGoingDown === 'function' && caveGoingDown()) return true;   // son escalier de grotte le met sous terre : on le laisse (23/12)
   if (typeof _foodRunBusy !== 'undefined' && _foodRunBusy) return true;   // sortie de famine autorisée (foodNightBlocked) : on ne mure pas par-dessus
   if (typeof _rdvBusy !== 'undefined' && _rdvBusy) return true;   // au rendez-vous, un donneur en armure à côté
   if (!(_skillInFlight > 0) || !_curGoal || !nightLockdownNow() || nightUndergroundNow()) return false;
@@ -8566,6 +8572,7 @@ async function nightHandsFree() {
   while (_skillInFlight > 0 || bot.targetDigBlock) {
     const waited = Date.now() - t0;
     if (waited >= NIGHT_HANDS_MAX_MS) return false;
+    if (typeof caveGoingDown === 'function' && caveGoingDown()) return false;   // il s'enterre déjà : on ne coupe pas son escalier
     // Seul le jeton du SKILL (dérivé : `skillParent`) est annulé ; le planner vit et rejoint cette descente.
     if (!asked && waited >= NIGHT_HANDS_CANCEL_MS && _skillInFlight > 0 && skillTok && skillTok.skillParent && !criticalGesture()) {
       asked = true;
@@ -10363,6 +10370,8 @@ let _tpCount = 0;                    // téléportations vues (onTeleport) — l
 let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
 let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours — lu par le timer du ramassage (oregrab.grabScope)
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
+let _caveDown = null;                // escalier de grotte de l'essai en cours : { y0, start (marche d'approche), dig, sealed }
+const CAVE_DUSK_WALK = 16;           // blocs : la première marche est à deux pas, on y va même à la nuit
 let _caveInterrupts = {};            // key de grappe → [instants des coupures]
 const CAVE_INTERRUPT_WINDOW_MS = 10 * 60 * 1000;
 const CAVE_SAME_ALERT_MS = 60 * 1000;   // deux coupures plus rapprochées = la même alerte, comptée une fois (23/12)
@@ -10862,12 +10871,15 @@ async function _caveStairTo(t, tok) {
   const arrived = () => caveIronPick.stairArrived(pos(), t);
   const stop = () => { try { stopMotion(); } catch (e) {} };
   emit({ type: 'cave_stair', x: t.x, y: t.y, z: t.z, drop: plan.drop, dx: plan.dir.dx, dz: plan.dir.dz });
+  const down = typeof _caveDown !== 'undefined';               // lu par la nuit (caveGoingDown)
+  if (down) _caveDown = { y0: p0.y, start: plan.start, dig: false };
   if (Math.hypot(p0.x - plan.start.x, p0.z - plan.start.z) > 3) {
     await withTempMovements(bot, Movements, { canDig: false }, async () => {
       try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(plan.start.x, plan.start.z, 2)), 90000, stop); } catch (e) { /* on descend d'où l'on est */ }
     });
   }
   const yStart = pos() ? pos().y : p0.y;
+  if (down) _caveDown = { y0: yStart, start: null, dig: true };
   const perp = { dx: plan.dir.dz, dz: plan.dir.dx };
   const dirs = [plan.dir, perp, { dx: -perp.dx, dz: -perp.dz }];
   let last = null;
@@ -10884,7 +10896,7 @@ async function _caveStairTo(t, tok) {
     const sub = { cut: false };
     const subTok = { get cancelled() { return !!(tok.cancelled || sub.cut); } };
     last = await withTimeout(descendDiagonal(bot, {
-      targetY: t.y - 1, maxDepth: Math.ceil(p.y - t.y) + 12, onSurvivalTick: descentSurvivalTick,
+      targetY: t.y - 1, maxDepth: Math.ceil(p.y - t.y) + 12, onSurvivalTick: async () => { await descentSurvivalTick(); if (down) await caveNightSeal(); },
       stopWhen: () => { look(); return teleported() || arrived(); },
     }, subTok), 240000, () => { sub.cut = true; stop(); });
     look();
@@ -10897,6 +10909,7 @@ async function _caveStairTo(t, tok) {
     alert = null;
     if (!(last && /water|lava|drop|no_progress|air_at|dig_failed|timeout/.test(String(last.reason || 'timeout')))) break;
   }
+  if (down && _caveDown) _caveDown.dig = false;
   const tpd = teleported();
   let overshot = !tpd && !tok.cancelled && caveIronPick.stairOvershot(pos(), t);
   if (overshot) {
@@ -10928,6 +10941,29 @@ async function ironCaveBeforeGather(goal) {
     const r = await runCaveIron({ force: true });
     return (r && r.ok) ? r : null;
   } catch (e) { return null; }
+}
+
+/**
+ * Un essai de grotte est-il en train de s'enterrer ? Escalier en cours, première marche à deux pas, ou déjà 6 blocs plus bas.
+ * La nuit ne change rien sous terre : ni coupure ni abri par-dessus (nightHandToPlanner, maybeNightShelter ; 23/12).
+ */
+function caveGoingDown() {
+  const p = bot.entity && bot.entity.position;
+  const d = _caveTripBusy && _caveDown;
+  if (!d || !p || p.y > d.y0 + 2) return false;
+  if (d.start) return Math.hypot(p.x - d.start.x, p.z - d.start.z) <= CAVE_DUSK_WALK;
+  return d.dig || p.y <= d.y0 - 6;
+}
+
+/** De nuit, 8 blocs sous la surface : les ouvertures derrière lui rebouchées une fois, l'escalier continue. */
+async function caveNightSeal() {
+  const p = bot.entity && bot.entity.position;
+  const d = _caveDown;
+  if (!d || d.sealed || !p || p.y > d.y0 - 8 || !nightLockdownNow() || nightUndergroundNow()) return;
+  d.sealed = true;
+  const n = await withTimeout(nightSeal(), 5000, () => {});
+  _nightWork = { surfaceY: Math.floor(d.y0), night: _nightId(), at: Date.now() };   // comme night_work : le planner le sait sous terre
+  emit({ type: 'night_work', phase: 'cave_sealed', y: Math.round(p.y), sealed: Number.isFinite(n) ? n : 0 });
 }
 
 /**
@@ -10999,6 +11035,7 @@ async function runCaveIron(opts = {}) {
   const pulled = () => tpMine !== null && _tpCount !== tpMine;
   const mineTok = { get cancelled() { return tok.cancelled || pulled(); } };
   _caveTripBusy = true;
+  _caveDown = null;
   const gave = { why: null };
   try {
     r = await caveIronSkill(_caveResumable({
@@ -11075,6 +11112,7 @@ async function runCaveIron(opts = {}) {
     if (r && r.reason === 'cancelled' && !tok.cancelled && pulled()) r = Object.assign({}, r, { reason: 'interrupted' });
   } finally {
     _caveTripBusy = false;
+    _caveDown = null;
     // Grappe ratée pour de bon : la réservation n'est pas rendue, elle s'éteint seule (claims TTL) — un coéquipier
     // ne va pas perdre la même minute au même endroit.
     const dud = !!r && !r.ok && ['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason);
