@@ -3247,6 +3247,14 @@ function pauseShelterForGift() {
   return true;
 }
 
+const OWN_ARMOR_MS = 45000;            // un rendez-vous en prend autant ou plus
+/** Tout ce qui manque à mon armure cuit déjà à côté, bientôt prêt (carteD6/NethBot1 8,02 : trois fours et 30 s à attendre, coupés pour un plastron reçu 80 s plus tard). */
+function ownArmorCooking(now = Date.now()) {
+  if (_sos || !_furnaceJob || !furnaceJobNear() || !(_furnaceJob.readyAt - now <= OWN_ARMOR_MS)) return false;
+  const inv = buildCtxInv(bot);
+  return (inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) >= armorNeed({ inv, worn: [..._wornArmor()] }, 3);
+}
+
 /** RECEVEUR (2 s) : quelqu'un m'appelle à ma base → je me libère. Le planner reste maître : il exécute le trajet. */
 function rdvReceiverTick() {
   if (_rdvBusy) return;
@@ -3255,7 +3263,7 @@ function rdvReceiverTick() {
     const offers = rdvOffers();
     if (!offers.length) return;
     const skill = _skillInFlight > 0 && _curGoal ? _curGoal.skill : null;
-    const why = mateGateNow(skill, !!rdvSafeNow(), { guarded: true });
+    const why = mateGateNow(skill, !!rdvSafeNow(), { guarded: true }) || (typeof ownArmorCooking === 'function' && ownArmorCooking(now) ? 'own_iron' : null);
     if (why) {
       if (now - _rdvSaidAt > 10000) { _rdvSaidAt = now; emit({ type: 'rdv', role: 'receiver', phase: 'not_now', from: offers[0], why, skill }); }
       return;
