@@ -779,3 +779,60 @@ test('câblage 23/12 : descente ratée depuis l abri → se terrer aussitôt ; f
   assert.match(fnSrc('withCraftingTable'), /cellPlaceOpts\(\)/);
   assert.match(fnSrc('placeFurnace'), /where !== 'shelter'/);
 });
+
+// ─── aubep1 et aube1 / NethBot3 (23/12) : four cassé par la pose de la table, abri quitté sans le savoir ───────
+test('abri : le four qui cuit compte comme possédé — pas de second four', async () => {
+  const sb = fin1();
+  sb.items.push({ name: 'cobblestone', count: 30 }, { name: 'crafting_table', count: 1 }, { name: 'stone_pickaxe', count: 1 });
+  for (let i = 0; i < 3; i++) await sb.shelterWhileSealed(PIT(99));
+  assert.ok(sb.job(), 'ça cuit');
+  assert.ok(!(sb.crafted || []).includes('furnace'), JSON.stringify(sb.crafted));
+});
+
+test('abri : four disparu pendant la cuisson → vu au pas suivant, pas à la fin', async () => {
+  const sb = fin1();
+  await sb.shelterWhileSealed(PIT(99));
+  assert.ok(sb.job());
+  await sb.reclaimBlock();                                   // quelqu'un le casse
+  sb.clock.t += 5000;
+  await sb.shelterWhileSealed(PIT(99));
+  const lost = sb.events.find((e) => e.phase === 'lost');
+  assert.ok(lost && lost.cause === 'gone');
+  assert.strictEqual(sb.job(), null);
+});
+
+test('abri : la paroi du four n est jamais choisie pour la table', () => {
+  const sb = sandbox({ pos: { y: 60 }, world: { '0,60,0': 'air', '1,60,0': 'furnace' } });
+  sb._shelterInFlight = Promise.resolve();
+  assert.strictEqual(sb.cellPlaceOpts().rank({ x: 1, y: 60, z: 0 }), null);
+});
+
+test('abri : ramené 3 blocs plus haut par un /home, ou dans l eau deux pas de suite → leave_open, 3 fois par nuit', async () => {
+  const sb = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }] });
+  const info = PIT(99);
+  sb.bot.entity.position.y = 102;
+  for (let i = 0; i < 3; i++) assert.strictEqual(await sb.shelterWhileSealed(info), 'leave_open');
+  assert.notStrictEqual(await sb.shelterWhileSealed(info), 'leave_open');
+  const w = fin1();
+  w.isInWater = () => true;
+  assert.strictEqual(await w.shelterWhileSealed(info), null);
+  assert.strictEqual(await w.shelterWhileSealed(info), 'leave_open');
+});
+
+test('abri : fuite pas rebouchée → reprise au pas suivant', async () => {
+  const sb = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }] });
+  let n = 0;
+  const info = PIT(99);
+  await sb.shelterWhileSealed(info);
+  sb.shelterCraft().leak = 2;
+  sb.shelterLeaks = () => { n++; return n === 1 ? [{ x: 1, y: 99, z: 0 }] : []; };
+  sb._nightCellItem = () => null;
+  await sb.shelterWhileSealed(info);
+  assert.strictEqual(n, 1);
+  await sb.shelterWhileSealed(info);
+  assert.strictEqual(n, 2);
+});
+
+test('câblage : reshelter → la rive si mouillé, puis se terrer aussitôt', () => {
+  assert.match(fnSrc('maybeNightShelter'), /handoff === 'reshelter'[\s\S]{0,300}reachDryLand\('shelter'\)[\s\S]{0,200}lastShelterT = 0;/);
+});

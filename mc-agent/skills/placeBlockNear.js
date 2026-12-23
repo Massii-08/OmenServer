@@ -28,8 +28,10 @@ const REPLACEABLE = new Set([
 ]);
 
 // Blocs qu'on ne peut PAS creuser même si boundingBox === 'block'
+// …ni ce qui SERT (23/12, aubep1/NethBot3) : la table posée dans l'abri creusait la paroi où cuisaient 12 fers.
 const NON_DIGGABLE = new Set([
   'bedrock', 'water', 'lava', 'flowing_water', 'flowing_lava',
+  'furnace', 'blast_furnace', 'smoker', 'crafting_table', 'chest', 'trapped_chest', 'barrel',
 ]);
 
 // ── ENCOMBREMENT CASSABLE (fleurs, pousses, champignons, lichen…) ─────────────────────────────────

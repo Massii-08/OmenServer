@@ -400,4 +400,44 @@ describe('abri du bot nu : la terre d abord', () => {
     const legacy = await run(false);
     assert.ok(legacy >= 12000 && legacy < 12800, `sans holdDusk : sortie au crépuscule (${legacy})`);
   });
+
+  // aube1/NethBot3 (23/12) : `safe` au-dessus de l'eau, 3,5 PV — puits creusé contre l'eau, dans l'eau 3 s plus tard.
+  const touchesWater = (w) => w.log.digs.some((k) => {
+    const [x, y, z] = k.split(',').map(Number);
+    return [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some(([a, b, c]) => w.nameAt(x + a, y + b, z + c) === 'water');
+  });
+  it('eau contre le futur puits → on creuse à côté, au sec', async () => {
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 }, over: { '1,61,0': 'water' } });
+    const { sealed } = await buildCell(w);
+    assert.equal(sealed.sealed, true, JSON.stringify(sealed));
+    assert.equal(sealed.mode, 'pit');
+    assert.equal(sealed.moved, true);
+    assert.equal(touchesWater(w), false);
+  });
+  it('nappe d eau sous 5 blocs à la ronde → on marche jusqu au sec', async () => {
+    const over = {};
+    for (let x = -5; x <= 5; x++) for (let z = -5; z <= 5; z++) over[`${x},61,${z}`] = 'water';
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 }, over });
+    const { sealed } = await buildCell(w);
+    assert.equal(sealed.mode, 'pit', JSON.stringify(sealed));
+    assert.equal(sealed.sealed, true);
+    assert.equal(touchesWater(w), false);
+  });
+  it('de l eau partout → aucun puits, il se mure en surface', async () => {
+    const over = {};
+    for (let x = -14; x <= 14; x++) for (let z = -14; z <= 14; z++) over[`${x},61,${z}`] = 'water';
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 }, over, items: [{ name: 'dirt', count: 32 }] });
+    const { sealed } = await buildCell(w);
+    assert.equal(sealed.mode, 'walled', JSON.stringify(sealed));
+    assert.equal(w.nameAt(0, GROUND - 1, 0), 'dirt', 'le sol n est pas percé');
+  });
+  it('`leave_open` : abri inondé → on ressort et l appelant se ré-abrite ailleurs', async () => {
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 } });
+    const events = [];
+    const r = await shelterUntilDawn(w.bot, { cancelled: false }, { emit: (e) => events.push(e), sleep: w.sleep, spotMemory: createSpotMemory(), maxWaitMs: 200, whileSealed: async () => 'leave_open' });
+    assert.equal(r.handoff, 'reshelter');
+    assert.ok(events.some((e) => e.action === 'handoff' && e.to === 'reshelter'));
+    assert.ok(!events.some((e) => e.action === 'dawn'));
+    assert.equal(w.bot._mcaShelterPending || null, null);
+  });
 });
