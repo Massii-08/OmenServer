@@ -1055,3 +1055,45 @@ test('safeDigAndOpportunism : case déjà vide → le diamant VISIBLE dans sa pa
   assert.strictEqual(r.ok, true);
   assert.deepStrictEqual(collected, ['1,-55,0'], 'le diamant adjacent à la galerie doit être miné');
 });
+
+// ─── iron_deep, 23/12 ─────────────────────────────────────────────────────────────────────────────
+test('44 s de forge dans la survie ne sont pas un blocage (dig1/NethBot3 : faux `stalled`)', async () => {
+  const { bot } = makeBot({ y: 16 });
+  let t = 0; let held = 0;
+  const go = bot.pathfinder.goto;                            // la forge a pris 44 s, puis l'approche suivante n'aboutit pas
+  bot.pathfinder.goto = async (g) => { if (held > 0) { held--; return; } return go.call(bot.pathfinder, g); };
+  const r = await branchMine(bot, { targetY: 16, mainLength: 9, branchSpacing: 3, branchLength: 0, serpentine: true, rng: () => 0,
+    now: () => t, stallMs: 30000, survivalEvery: 2, onSurvivalTick: async () => { t += 44000; held = 1; } });
+  assert.notStrictEqual(r.reason, 'stalled');
+});
+
+test('coup de pioche coupé pendant une bouchée → repris sur la même case', async () => {
+  const { bot } = makeBot({ y: 16 });
+  const dig = bot.dig; const seen = []; let cuts = 0; let busy = null;
+  bot.dig = async (b) => {
+    seen.push([b.position.x, b.position.y, b.position.z].join());
+    if (cuts < 4) { cuts++; busy = 'eat'; setTimeout(() => { busy = null; }, 5); throw new Error('Digging aborted'); }
+    return dig.call(bot, b);
+  };
+  await branchMine(bot, { targetY: 16, mainLength: 2, branchSpacing: 3, branchLength: 0, serpentine: true, rng: () => 0, digRetryMs: 1, handBusy: () => busy });
+  assert.deepStrictEqual(new Set(seen.slice(0, 5)).size, 1, seen.slice(0, 6).join(' '));
+});
+
+test('case restée pleine → le front n avance pas derrière la roche', async () => {
+  const { bot } = makeBot({ y: 16 });
+  const seen = [];
+  bot.dig = async (b) => { seen.push([b.position.x, b.position.z].join()); throw new Error('dig time is Infinity'); };
+  await branchMine(bot, { targetY: 16, mainLength: 5, branchSpacing: 3, branchLength: 0, serpentine: true, rng: () => 0 });
+  const p = bot.entity.position;
+  for (const k of seen) { const [x, z] = k.split(',').map(Number); assert.ok(Math.abs(x) + Math.abs(z) <= 2, k); }
+  assert.ok(p);
+});
+
+test('stopWhen remplace le compte et arrête la galerie', async () => {
+  const { bot, calls } = makeBot({ y: 16 });
+  let n = 0;
+  const r = await branchMine(bot, { targetY: 16, mainLength: 30, branchSpacing: 3, branchLength: 0, serpentine: true, rng: () => 0,
+    stopOre: { items: ['raw_iron'], count: 1 }, stopWhen: () => ++n > 3 });
+  assert.strictEqual(r.ok, true);
+  assert.ok(calls.dig.length >= 2 && calls.dig.length <= 12, String(calls.dig.length));
+});

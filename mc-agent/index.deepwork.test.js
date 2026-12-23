@@ -106,7 +106,7 @@ test('câblage descend_y54 : /home work vers le chantier persisté AVANT l escal
   assert.ok(i > 0);
   const body = SRC.slice(i, i + 5000);
   const a = body.indexOf('deepWorkWarpPlan(');
-  const b = body.indexOf('descendDiagonal(bot, goal.args');
+  const b = body.indexOf('descendDiagonal(bot, _dArgs');
   assert.ok(a > 0 && a < b, 'le plan /home work passe avant l escalier');
   assert.ok(body.indexOf("_forgetDeepWork(_wet ? 'landed_wet' : 'not_landed')") > a);
   assert.ok(body.indexOf('_recentDeathPositions()') > 0 && body.indexOf('_recentDeathPositions()') < b, 'camp de mort consulté');

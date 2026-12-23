@@ -214,7 +214,7 @@ test('descendDiagonal : stopWhen vrai → arrêt net avec stopped:true (escalier
   const r = await descendDiagonal(bot, { targetY: 20, maxDepth: 40, stopWhen: () => (++checks) > 3 });
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.stopped, true);
-  assert.ok(calls.dig.length > 0 && calls.dig.length <= 6, `3 paliers creusés au plus (digs=${calls.dig.length})`);
+  assert.ok(calls.dig.length > 0 && calls.dig.length <= 9, `3 paliers creusés au plus (digs=${calls.dig.length})`);
   assert.ok(r.reachedY > 58, `reachedY=${r.reachedY}`);
 });
 
@@ -474,4 +474,70 @@ test('trou « sûr » mais plus profond que ce que pathfinder descend → ponté
   const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30 });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.ok((calls.placeBlock || []).length >= 1);
+});
+
+// ─── REPRISE APRÈS COUPURE (23/12, dig1 et butp1 : « Digging aborted » faisait échouer le but en 2-6 s) ───────────
+test('repas ou fuite qui coupe tout pendant longtemps → on attend la main, puis on finit la descente', async () => {
+  const { bot, calls, world } = makeBot({ startY: 10 });
+  let busy = null; let cuts = 0; let dugBusy = 0;
+  bot.dig = async (block) => {
+    if (busy) dugBusy++;
+    calls.dig.push(block.position);
+    if (cuts < 5) { cuts++; busy = 'creeper'; setTimeout(() => { busy = null; }, 15); throw new Error('Digging aborted'); }
+    world[`${block.position.x},${block.position.y},${block.position.z}`] = 'air';
+  };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 20, digRetryMs: 1, handBusy: () => busy });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(cuts, 5);
+  assert.strictEqual(dugBusy, 0, 'jamais un coup de pioche pendant la fuite');
+});
+
+test('emporté hors de portée par la fuite → l escalier repart d où il est, pas de dig_failed', async () => {
+  const { bot, calls, world } = makeBot({ startY: 10 });
+  let first = true;
+  bot.canDigBlock = (b) => Math.hypot(b.position.x - bot.entity.position.x, b.position.z - bot.entity.position.z) < 5;
+  bot.dig = async (block) => {
+    calls.dig.push(block.position);
+    if (first) { first = false; bot.entity.position = pos(7, 10, 0); throw new Error('Digging aborted'); }
+    world[`${block.position.x},${block.position.y},${block.position.z}`] = 'air';
+  };
+  const r = await descendDiagonal(bot, { targetY: 6, maxDepth: 20, digRetryMs: 1 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+});
+
+test('attendre la fin d un combat n est pas une marche lente (too_slow)', async () => {
+  const { bot, calls, world } = makeBot({ startY: 10 });
+  let busy = null; const cut = new Set();
+  bot.dig = async (block) => {
+    const k = `${block.position.x},${block.position.y},${block.position.z}`;
+    calls.dig.push(block.position);
+    if (!cut.has(k)) { cut.add(k); busy = 'duel'; setTimeout(() => { busy = null; }, 40); throw new Error('Digging aborted'); }
+    world[k] = 'air';
+  };
+  const r = await descendDiagonal(bot, { targetY: 6, maxDepth: 20, digRetryMs: 1, slowStepMs: 60, handBusy: () => busy });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+});
+
+test('les trois cases du passage sont ouvertes par l escalier, tête d abord (rien pour le pathfinder)', async () => {
+  const { bot, calls } = makeBot({ startY: 10 });
+  await descendDiagonal(bot, { targetY: 9, maxDepth: 3 });
+  assert.deepStrictEqual(calls.dig.map((p) => p.y), [11, 10, 9]);
+});
+
+test('butp1/NethBot3 : creusage sans réponse après un /home, dig borné → `teleported`, pas 15 min', async () => {
+  const { EventEmitter } = require('node:events');
+  const { bot } = makeBot({ startY: 33 });
+  const { Vec3 } = require('vec3');
+  const at = bot.blockAt;
+  bot.blockAt = (q) => { const b = at(q); b.position = new Vec3(q.x, q.y, q.z); return b; };
+  bot.entity.position = new Vec3(0, 33, 0);
+  const ee = new EventEmitter();
+  Object.assign(bot, { on: ee.on.bind(ee), removeListener: ee.removeListener.bind(ee), listeners: ee.listeners.bind(ee), emit: ee.emit.bind(ee),
+    digTime: () => 20, stopDigging() {} });
+  bot.dig = () => { setTimeout(() => { bot.entity.position = new Vec3(60, 75, 0); bot.emit('forcedMove'); }, 10); return new Promise(() => {}); };
+  require('../digBound').boundBotDig(bot, { marginMs: 100 });
+  const t0 = Date.now();
+  const r = await descendDiagonal(bot, { targetY: 16, maxDepth: 60, digRetryMs: 1 });
+  assert.strictEqual(r.reason, 'teleported', JSON.stringify(r));
+  assert.ok(Date.now() - t0 < 8000);
 });
