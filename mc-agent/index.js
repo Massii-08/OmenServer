@@ -272,7 +272,7 @@ const { panicWall } = require('./skills/panicWall');
 const { tunnelFlee } = require('./skills/tunnelGuard');
 // COUVERT anti-squelette (tueur n°1 des bots nus, preuve live world_ax4 25/07) : couper la
 // ligne de vue d'un tireur au lieu de charger/fuir à découvert. Décision pure dans cover.js.
-const { shouldTakeCover } = require('./cover');
+const { shouldTakeCover, coverPlan } = require('./cover');
 // DISCIPLINE DE TORCHE calée sur la capture réelle (131/97 torches en 33 min chez les humains,
 // torche en main ~10 % du temps) — le bot n'éclairait QUE le tunnel de branch-mine.
 const { shouldPlaceTorch, nearestTorchDist, sharedTorchRegistry } = require('./torches');
@@ -21102,7 +21102,8 @@ async function creeperWall(creeper) {
   try {
     holdSetGoal(bot.pathfinder, _creeperHold, null);
     bot._eatLockUntil = 0;                       // une bouchée retiendrait le bloc jusqu'à 2,6 s
-    const r = await withTimeout(takeCover(bot, creeper), 2500, () => {});
+    const plan = creeperFight.wallCells({ blockAt: blockReader(), plan: coverPlan(bot.entity.position, creeper.position) });
+    const r = await withTimeout(takeCover(bot, creeper, { plan }), 2500, () => {});
     const p = bot.entity.position, q = creeper.position;
     f.walled = !!(r && r.ok) && creeperFight.wallHolds({ dist: Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), open: creeperOpenLine(creeper, { x: p.x, y: p.y, z: p.z }) });
     emit({ type: 'creeper_wall', ok: f.walled, placed: (r && r.placed) || 0, ...coverWhy(r) });

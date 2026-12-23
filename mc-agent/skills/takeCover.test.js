@@ -56,6 +56,14 @@ describe('takeCover', () => {
     assert.equal(bot._blockMap['1,65,0'].boundingBox, 'block');
   });
 
+  it('plan imposé (un mur contre un creeper au-dessus, dans un escalier) → ces cases-là', async () => {
+    const blocks = Object.assign({}, GROUND, { '1,64,0': { name: 'stone', boundingBox: 'block' } });   // la marche
+    const bot = makeBot({ position: [0.5, 64, 0.5], blocks, inventory: ['cobblestone'] });
+    const r = await takeCover(bot, { position: new Vec3(6, 69, 0) }, { plan: [{ x: 1, y: 65, z: 0 }, { x: 1, y: 66, z: 0 }] });
+    assert.deepEqual([r.ok, r.placed, bot._placed.length], [true, 2, 2]);
+    assert.equal(bot._blockMap['1,66,0'].boundingBox, 'block');
+  });
+
   it('sans bloc en poche → no_block, aucune pose tentée', async () => {
     const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['diamond'] });
     const r = await takeCover(bot, { position: new Vec3(14, 64, 0) });

@@ -114,6 +114,15 @@ test('exposed / wallHolds : un mur ne vaut que si pieds ET tête sont masqués, 
   assert.strictEqual(F.wallHolds({ dist: 5, open: true }), false);
 });
 
+// carteE3/NethBot3 7,3 : dans un escalier, « pieds et tête » tombe sur la marche (déjà pleine) et laisse le haut ouvert.
+test('wallCells : au pied d une marche, le mur commence une case plus haut ; en plaine il ne change pas', () => {
+  const plan = [{ x: 1, y: 64, z: 0 }, { x: 1, y: 65, z: 0 }];
+  const world = (full) => (x, y, z) => ({ name: 'x', boundingBox: full.includes([x, y, z].join()) ? 'block' : 'empty' });
+  assert.deepStrictEqual(F.wallCells({ blockAt: world([]), plan }), plan);
+  assert.deepStrictEqual(F.wallCells({ blockAt: world(['1,64,0']), plan }), [{ x: 1, y: 65, z: 0 }, { x: 1, y: 66, z: 0 }]);
+  assert.strictEqual(F.wallCells({ blockAt: world([]), plan: null }), null);
+});
+
 test('isDead : le corps d un creeper tué reste une seconde ; PV inconnus → vivant', () => {
   const m = []; m[9] = 0;
   assert.strictEqual(F.isDead({ metadata: m }), true);

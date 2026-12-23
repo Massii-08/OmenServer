@@ -56,7 +56,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     creeperPlan: CR.creeperPlan, isCreeperFusing: CR.isCreeperFusing, creeperAwayPoint: CR.awayPoint,
     creeperFleeDone: CR.fleeDone, CREEPER_FLEE_KEEP: CR.FLEE_KEEP,
     createHoldState: GH.createHoldState, holdSetGoal: GH.holdSetGoal, holdGoal: GH.hold, releaseGoalHold: GH.release, resumeGoalHold: GH.resume,
-    creeperEscape: require('./creeperEscape'), creeperFight: require('./creeperFight'), duel: require('./duel'), cooldownReady: A.cooldownReady, isThreatHostile: () => true, RANGED: new Set(['skeleton']), coverWhy: () => ({}), swallow: (c, e) => { throw e; },
+    coverPlan: require('./cover').coverPlan, creeperEscape: require('./creeperEscape'), creeperFight: require('./creeperFight'), duel: require('./duel'), cooldownReady: A.cooldownReady, isThreatHostile: () => true, RANGED: new Set(['skeleton']), coverWhy: () => ({}), swallow: (c, e) => { throw e; },
     withTimeout: (p) => p, pickCoverBlock: () => sb.block || null, takeCover: async () => { sb.calls.push('wall'); if (sb.onWall) sb.onWall(); return { ok: true, placed: 2 }; },
     vec3Lib: (x, y, z) => ({ x, y, z }),
     pfGoals: { GoalNearXZ: function (x, z, r) { this.x = x; this.z = z; this.r = r; }, GoalBlock: function (x, y, z) { this.x = x; this.y = y; this.z = z; this.who = 'case ' + [x, y, z]; } },
@@ -430,6 +430,17 @@ test('creeperTick : coincé sans arme, le creeper à 6 blocs → un mur, compté
   assert.strictEqual(sb.calls.filter((c) => c.startsWith('goal:')).pop(), 'goal:iron_cave');
   sb.bot.entities[0].position.x = 4; sb.clock.t += 250; run(sb, 'creeperTick()');
   assert.strictEqual(sb.events.filter((e) => e.type === 'creeper_flee_end').length + sb.calls.filter((c) => c === 'wall').length, 2, 'pas de seconde fuite');
+});
+test('creeperTick : sans arme au fond d un escalier, le creeper en haut → le mur bouche les deux cases au-dessus de la marche', async () => {
+  const sb = sandbox({ entities: [mob('creeper', 5, { position: { x: -3.5, y: 74, z: 0.5 } })] });
+  sb._wornArmor = () => new Set(); sb.block = { name: 'cobblestone' };
+  const put = new Set();
+  sb.bot.blockAt = (q) => (put.has([q.x, q.y, q.z].join()) || !(q.z === 0 && q.x <= 0 && q.x >= -12 && q.y >= 70 - q.x && q.y <= 72 - q.x) ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' });
+  near(sb, 0.5, 70);
+  sb.takeCover = async (b, c, o) => { sb.calls.push('wall'); sb.plan = o.plan; for (const p of o.plan) put.add([p.x, p.y, p.z].join()); return { ok: true, placed: 2 }; };
+  run(sb, 'creeperTick()'); await flush(); await flush();
+  assert.strictEqual(JSON.stringify(sb.plan), '[{"x":-1,"y":71,"z":0},{"x":-1,"y":72,"z":0}]');
+  assert.strictEqual(sb.events.find((e) => e.type === 'creeper_wall').ok, true, 'et il masque tout');
 });
 test('creeperTick : jamais deux murs de suite contre le même creeper → le deuxième coup, on lui fait face', async () => {
   const cr = mob('creeper', 6);
