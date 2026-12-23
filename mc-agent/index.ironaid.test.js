@@ -416,6 +416,43 @@ test('receveur : donneur absent (mort en route) → reparti en ~8 s, et cet appe
   assert.ok(!sb.calls.some((c) => c.startsWith('safe')));
 });
 
+// carteC11/NethBot1 16,87 → 18,49 : signet refusé (il venait de mourir là), 24 appels abandonnés d'affilée, son minage coupé toutes les 2 s.
+test('receveur : signet de retour refusé → il vient quand même, et /back le ramène d où il est parti', async () => {
+  const sb = receiver();
+  sb.homewarp.bookmark = () => { sb.calls.push('refused'); return false; };
+  sb.awaitWarp = async () => ({ warped: true });
+  sb.bot.chat = (m) => { sb.calls.push(m); if (m === '/back') sb.bot.entity.position = V(158, 20, 21); };
+  schedule(sb, [[3000, () => { sb.worn = FULL; delete sb.table['rdv:NethBot3:NethBot1']; }]]);
+  sb.G('_rdvPending = { at: Date.now(), cut: true }');
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  assert.deepStrictEqual(sb.calls.filter((c) => c !== 'beat'), ['refused', 'claim:rdvok:NethBot3', 'safe:rdv', 'release:rdvok:NethBot3', '/back']);
+  assert.strictEqual(rdv(sb, 'receiver').find((e) => e.phase === 'end').gained, 1);
+  const back = sb.events.find((e) => e.type === 'work_return');
+  assert.deepStrictEqual([back.why, back.warped, back.via, back.off], ['rdv', true, 'back', 1]);
+});
+
+test('receveur : une erreur en route ne le fait pas repartir toutes les 2 s pour le même appel', async () => {
+  const sb = receiver();
+  sb.swallow = () => {};
+  sb.safeWarpHome = async () => { throw new Error('coupure'); };
+  sb.G('_rdvPending = { at: Date.now(), cut: true }');
+  await sb.G('rdvReceiveStep')(1);
+  assert.strictEqual(rdv(sb, 'receiver').find((e) => e.phase === 'end').why, 'error');
+  assert.deepStrictEqual([...sb.G('rdvOffers')()], []);
+});
+
+test('receveur : la pièce au sol à ma base, signet refusé → il y va aussi, /back le ramène', async () => {
+  const left = { to: 'NethBot3', pieces: ['iron_helmet'], x: 44, y: 70, z: 44, at: T0 - 10000 };
+  const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, left }] });
+  delete sb.table['rdv:NethBot3:NethBot1'];
+  sb.homewarp.bookmark = () => false;
+  sb.awaitWarp = async () => ({ warped: true });
+  sb._sweepDeathLoot = async () => { sb.worn = FULL; return 'done'; };
+  assert.strictEqual(await sb.G('giftLeftStep')(1), true);
+  assert.deepStrictEqual(sb.calls.filter((c) => c !== 'beat'), ['safe:rdv', 'walk', 'armor', '/back']);
+  assert.strictEqual(sb.events.find((x) => x.type === 'gift_left_fetch' && x.phase === 'end').gained, 1);
+});
+
 test('receveur : /home refusé, mort à la base, combat, abri, craft, donneur déconnecté → jamais bloqué', async () => {
   const no = receiver({ noHome: true });
   no.G('rdvReceiverTick')();

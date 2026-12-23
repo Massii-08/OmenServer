@@ -2844,7 +2844,7 @@ function rdvOffers() {
   });
 }
 
-/** Signet de retour : ICI, sauf si le chantier mémorisé est à deux pas. false = je ne saurais pas revenir. */
+/** Signet de retour : ICI, sauf si le chantier mémorisé est à deux pas. false = refusé (vide, eau, lieu de mort) : /back me ramènera. */
 function rdvBookmarkWork() {
   const p = bot.entity.position;
   if (_workSet && (p.y >= 50 || (_workPos && Math.hypot(_workPos.x - p.x, _workPos.z - p.z) <= 6))) return true;
@@ -2852,6 +2852,19 @@ function rdvBookmarkWork() {
   _workSet = true; _workPos = _botXZ(); _noteWorkDepth();
   emit({ type: 'work_bookmarked', why: 'rdv' });
   return true;
+}
+
+/** Retour d'un aller-retour à ma base : /home work, ou /back si le signet a été refusé (il rend le lieu du dernier téléport). */
+async function rdvReturn(why, from, marked, gen) {
+  if (marked) {
+    if ((await returnToWork(why)) || lifeStale(gen)) return;
+    await sleep(2000);
+    if (!lifeStale(gen)) await returnToWork(why + '_retry');
+    return;
+  }
+  bot.chat('/back');
+  const w = await awaitWarp({ maxMs: 6000 });
+  emit({ type: 'work_return', why, warped: !!w.warped, via: 'back', off: Math.round(_distTo(from)) });
 }
 
 /**
@@ -2916,21 +2929,24 @@ async function giftLeftStep(gen) {
   const tok = taskToken && !taskToken.cancelled ? taskToken : { cancelled: false };   // planner en pause : son jeton est mort
   const t0 = Date.now();
   const worn0 = _wornArmor().size;
+  const from = { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
   let away = false;
+  let marked = false;
   let why = 'unreachable';
   _giftLeftDone.add(left.at);
   _rdvBusy = true;                                             // comme au rendez-vous : le planner attend, rien ne m'abrite ailleurs
   emit({ type: 'gift_left_fetch', phase: 'go', from: left.from, pieces: left.pieces, via, dist: Math.round(_distTo(left)), age_s: Math.round((t0 - left.at) / 1000) });
   try {
     if (via === 'home') {
-      away = rdvBookmarkWork();
-      const w = away ? await safeWarpHome(HOME_SAFE, { ctx: 'rdv' }) : null;
-      if (!w || !w.warped) { away = false; why = 'no_home'; return false; }
+      marked = rdvBookmarkWork();
+      const w = await safeWarpHome(HOME_SAFE, { ctx: 'rdv' });
+      if (!w || !w.warped) { why = 'no_home'; return false; }
+      away = true;
     }
     if (await walkToPoint(left, tok, gen)) why = await _sweepDeathLoot({ x: left.x, y: left.y, z: left.z }, gen);
     if (!lifeStale(gen)) await ensureArmor({ ironKeep: 0, equipOnly: true });
   } catch (e) { why = 'error'; swallow('gift_left:fetch', e); } finally {
-    if (away && !lifeStale(gen)) await returnToWork('gift_left');
+    if (away && !lifeStale(gen)) await rdvReturn('gift_left', from, marked, gen);
     _rdvBusy = false;
     emit({ type: 'gift_left_fetch', phase: 'end', from: left.from, why, gained: _wornArmor().size - worn0, took_ms: Date.now() - t0 });
     try { if (_beatNow) _beatNow(); } catch (e) { swallow('gift_left:beat', e); }
@@ -3002,18 +3018,21 @@ async function rdvReceiveStep(gen) {
   const t0 = Date.now();
   const worn0 = _wornArmor().size;
   const tripBusy0 = _caveTripBusy;
+  const p = bot.entity.position;
+  const from = { x: p.x, y: p.y, z: p.z };
   let away = false;
+  let marked = false;
+  let seen = false;
   let end = 'no_home';
   _rdvBusy = true;
   _caveTripBusy = true;                                        // pas de /tpa d'équipe pendant l'échange
   try {
-    const safe = rdvSafeNow();
-    const p = bot.entity.position;
     const there = atMyBase();
-    if (!safe) return false;
-    if (!there && !rdvBookmarkWork()) { end = 'no_work_home'; return false; }
+    if (!rdvSafeNow()) return false;
+    // Signet refusé : j'y vais quand même (carteC11 16.87 → 18.49 : 24 appels abandonnés d'affilée, mon minage coupé à chaque fois).
+    marked = !there && rdvBookmarkWork();
     _teamClaims.tryClaim(ans);                                 // « j'arrive »
-    emit({ type: 'rdv', role: 'receiver', phase: 'go', from: offers[0], y: Math.round(p.y) });
+    emit({ type: 'rdv', role: 'receiver', phase: 'go', from: offers[0], y: Math.round(from.y) });
     if (!there) {
       const w = await safeWarpHome(HOME_SAFE, { ctx: 'rdv' });
       if (lifeStale(gen)) { end = 'died'; return true; }
@@ -3022,7 +3041,6 @@ async function rdvReceiveStep(gen) {
       bot._mcaShelterCell = null; bot._mcaShelterPending = null;   // sorti de mon trou par /home : plus rien à rouvrir
     }
     const at = Date.now();
-    let seen = false;
     for (;;) {
       if (lifeStale(gen)) { end = 'died'; break; }
       _lastGoalAt = Date.now();
@@ -3035,10 +3053,10 @@ async function rdvReceiveStep(gen) {
       if (end !== 'stay') break;
       await sleep(500);
     }
-    if (!seen) for (const n of offers) _rdvFailAt.set(n, Date.now());   // personne : cet appel-là ne me reprendra pas
   } catch (e) { end = 'error'; swallow('rdv:receive', e); } finally {
+    if (!seen && end !== 'died') for (const n of offers) _rdvFailAt.set(n, Date.now());   // pas de donneur vu : cet appel-là ne me reprendra pas
     _teamClaims.release(ans);
-    if (away && !lifeStale(gen) && !(await returnToWork('rdv')) && !lifeStale(gen)) { await sleep(2000); await returnToWork('rdv_retry'); }
+    if (away && !lifeStale(gen)) await rdvReturn('rdv', from, marked, gen);
     _caveTripBusy = tripBusy0;
     _rdvBusy = false;
     emit({ type: 'rdv', role: 'receiver', phase: 'end', from: offers[0], why: end, gained: _wornArmor().size - worn0, took_ms: Date.now() - t0 });
