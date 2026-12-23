@@ -509,6 +509,17 @@ test('battement : 0,99 PV → « je ne peux pas venir » ; et la nuit dans son t
   assert.strictEqual(sb.G('ironAidBeat')({}).pinned, 'sealed');
 });
 
+// 23/12, carteB1 27.7 et carteB5 28.1 : le trajet, puis « rien à lancer ».
+test('la pièce a quitté le sac avant le départ : on ne part pas, le plan est refait, et ce n est pas un échec', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')] });
+  sb.rebuildPickHere = async () => { sb.items.length = 0; return true; };      // enfilée, triée, volée : peu importe
+  const r = await sb.G('deliverIronAidSkill')();
+  assert.deepStrictEqual([r.ok, r.reason], [false, 'iron_aid:piece_missing']);
+  assert.ok(!sb.calls.includes('walk') && !sb.calls.includes('safe') && !gifts(sb).length, sb.calls.join());
+  assert.deepStrictEqual([...sb.events.find((e) => e.type === 'aid_piece_missing').pieces], ['iron_chestplate']);
+  assert.ok(sb.t - T0 < 3000);
+});
+
 test('rendez-vous sans appel (monstres à la base) : 15 s et la vraie cause ; il se blesse pendant l attente → `pinned`', async () => {
   const mk = (o) => { const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } }); claimsOf(sb, {});
     sb.gotoWithTimeout = async (b, g, ms) => { if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; }; return Object.assign(sb, o); };

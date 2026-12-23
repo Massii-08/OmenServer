@@ -2542,6 +2542,11 @@ async function aidPickReady() {
   try { if (!(await rebuildPickHere('help_deliver'))) emit({ type: 'aid_no_pick' }); } catch (e) { swallow('iron_aid:pick', e); }
 }
 
+/** Avant de partir : ce que je vais livrer est-il encore dans mon sac ? (enfilé, trié, repris par la mort…) → les absents. */
+function aidMissing(aid) {
+  return (aid.pieces.length ? aid.pieces : ['iron_ingot']).filter((n) => !_pocketCount([n]));
+}
+
 /** Le don lui-même : trajet, réservation `iron:<nom>` (le receveur la lit pour s'arrêter), remise prouvée, retour. */
 async function deliverIronAidSkill() {
   const _tok = taskToken;                                      // CAPTURÉ
@@ -2566,6 +2571,9 @@ async function deliverIronAidSkill() {
     // Il a faim et je n'ai rien : une bête à deux pas sur le départ, jamais une expédition.
     if (mateWantsFood(to) && foodPoints(buildCtxInv(bot)) < 6) await grazeStep({ name: 'help_deliver' });
     if (!_tok.cancelled && !lifeStale(gen)) await aidPickReady();
+    const gone = aidMissing(aid);
+    if (gone.length) emit({ type: 'aid_piece_missing', to, pieces: gone, worn: [..._wornArmor()], since_ms: Date.now() - t0 });
+    if (gone.length === names.length && !_tok.cancelled && !lifeStale(gen)) { _ironAidAt = 0; return { ok: false, reason: 'iron_aid:piece_missing' }; }   // rien à porter : le plan se refait
     via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen, trip === 'base'));
     if (via && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);
     if (via && !_tok.cancelled && !lifeStale(gen)) {
