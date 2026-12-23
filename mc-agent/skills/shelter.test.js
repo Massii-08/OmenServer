@@ -202,3 +202,33 @@ test('shouldShelter : en plein jour, nu à l ombre ou un hostile à 8 blocs → 
   assert.strictEqual(shouldShelter({ ...day, lowHp: true, hostilesNear: true }).shelter, true);
   assert.strictEqual(shouldShelter({ ...day, night: true, daylight: false }).shelter, true);
 });
+
+// 23/12, carteB11/NethBot3 16,7 : abri creusé à côté du four d'un équipier. Un clic droit OUVRE un four au lieu d'y poser :
+// 12 s de pose, et sa fenêtre restée ouverte trois minutes (poche figée, armure pas enfilée).
+test('colmatage, toit et mur d urgence : jamais contre un four ou une table, un autre appui à côté', async () => {
+  const { Vec3 } = require('vec3');
+  const { sealSides, placeRoof } = require('./shelter');
+  const { panicWall } = require('./panicWall');
+  const world = (over) => {
+    const cells = {};
+    const key = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+    const nameAt = (p) => cells[key(p)] || over[key(p)] || (Math.floor(p.y) < 64 ? 'stone' : 'air');
+    const refs = [];
+    const inv = [{ name: 'dirt', count: 64 }];
+    const bot = { entity: { position: new Vec3(0.5, 64, 0.5) }, heldItem: null, inventory: { items: () => inv }, equip: async (i) => { bot.heldItem = i; },
+      blockAt: (p) => { const name = nameAt(p); return { name, position: new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)), boundingBox: name === 'air' ? 'empty' : 'block' }; },
+      placeBlock: async (ref, f) => { refs.push(ref.name); if (/furnace|crafting_table/.test(ref.name)) throw new Error('fenêtre'); cells[key(ref.position.plus(f))] = 'dirt'; } };
+    return { bot, refs, nameAt };
+  };
+  const feet = new Vec3(0, 64, 0);
+  const s = world({ '2,64,0': 'furnace', '1,63,0': 'crafting_table', '1,65,1': 'stone' });
+  await sealSides(s.bot, feet);
+  assert.ok(!s.refs.some((r) => /furnace|crafting_table/.test(r)), s.refs.join());
+  assert.strictEqual(s.nameAt(new Vec3(1, 65, 0)), 'dirt', 'l appui voisin a servi');
+  const r = world({ '1,66,0': 'furnace', '1,65,0': 'furnace', '-1,65,0': 'stone' });
+  assert.strictEqual((await placeRoof(r.bot, feet)).ok, true);
+  assert.ok(!r.refs.includes('furnace'), r.refs.join());
+  const p = world({ '1,63,0': 'furnace' });
+  await panicWall(p.bot);
+  assert.ok(p.refs.length && !p.refs.includes('furnace'), p.refs.join());
+});

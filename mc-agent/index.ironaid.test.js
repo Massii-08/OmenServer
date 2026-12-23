@@ -361,13 +361,34 @@ test('fenêtre du four restée ouverte : fermée avant la forge du don ; pas pen
   for (const busy of [false, true]) {
     const sb = sandbox({ items: [it('iron_ingot', 8)] });
     sb._stillBusy = busy;
-    sb.bot.currentWindow = { type: 'minecraft:furnace' };
+    sb.bot.currentWindow = { type: 'minecraft:furnace', takeOutput() {} };
     sb.bot.closeWindow = () => { sb.calls.push('close'); sb.bot.currentWindow = null; };
     sb.G('ironAidNow')(true);
     await sb.G('craftIronAidSkill')();
     assert.strictEqual(sb.calls.includes('close'), !busy);
     if (!busy) assert.ok(sb.calls.indexOf('close') < sb.calls.indexOf('craft:iron_chestplate'));
   }
+});
+
+// carteB11/NethBot3 16,87 → 19,85 : un bloc de son abri posé contre le four de NethBot2 (72,85,1) en ouvre la fenêtre. Trois minutes
+// aveugle : vivres, plastron et lingots ramassés sans qu'il les voie, à 0,7 PV.
+test('fenêtre que personne n a demandée : refermée au bout d une seconde, même terré ; celle d une fonte ou d un craft reste', async () => {
+  const run = async (win, set = () => {}) => {
+    const sb = sandbox();
+    sb._stillBusy = true;
+    sb.bot.currentWindow = win;
+    sb.bot.closeWindow = () => { sb.bot.currentWindow = null; };
+    set(sb);
+    await sb.G('strayWindowGuard')(win);
+    assert.ok(sb.t - T0 <= 2000);
+    return sb.bot.currentWindow === null ? sb.events.filter((e) => e.type === 'window_closed').map((e) => e.ctx + ' ' + e.win).join() : 'ouverte';
+  };
+  assert.strictEqual(await run({ type: 'minecraft:furnace' }), 'stray minecraft:furnace');
+  assert.strictEqual(await run({ type: 'minecraft:crafting3x3' }), 'stray minecraft:crafting3x3');
+  assert.strictEqual(await run({ type: 'minecraft:furnace', takeOutput() {} }), 'ouverte', 'openFurnace : une fonte s en sert');
+  assert.strictEqual(await run({ type: 'minecraft:crafting3x3' }, (s) => { s._craftDepth = 1; }), 'ouverte');
+  assert.strictEqual(await run({ type: 'minecraft:generic_9x3' }), 'ouverte', 'un coffre : on ne sait pas');
+  assert.match(SRC, /bot\.on\('windowOpen', \(w\) => \{ strayWindowGuard\(w\)/);
 });
 
 test('surplus : la pièce remise, le fer en trop suit (réserve de pioche gardée)', async () => {

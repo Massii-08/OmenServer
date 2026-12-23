@@ -445,6 +445,10 @@ test('RECEVEUR de vivres : lui aussi dit quand il est prêt (`recv:<moi>`), sino
   assert.ok(log.indexOf('ouvre') < log.indexOf('+recv:NethBot2'), 'la paroi d abord, prêt ensuite');
 });
 
+test('RECEVEUR : une fenêtre restée ouverte se ferme avant de recevoir, sinon il ne voit pas ce qu il ramasse', () => {
+  for (const n of ['receiveGiftFrom', 'receiveFoodFrom']) assert.match(fnSrc(n), /closeStrayWindow\('gift_receive'\)/);
+});
+
 // 23/12, escp1 35.37 : NethBot1 à 0,2 PV dit `gift_receive_wait`, et son abri continue de se construire : 8 blocs entre lui et le donneur.
 test('receveur : une remise suspend l abri en construction et le rebouchage, sauf ennemi au contact', async () => {
   const sb = { events: [], emit: (e) => sb.events.push(e), Number, Date, _giftRecvBusy: false, _foodRecvBusy: false, foe: null, _seenThreatDist: () => sb.foe,
