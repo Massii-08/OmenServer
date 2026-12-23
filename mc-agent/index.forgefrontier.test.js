@@ -51,7 +51,7 @@ function sandbox(o = {}) {
     placeBlockNear: async () => { if (o.noSpace) return { ok: false, reason: 'no_space', around: ['stone'], under: ['stone'] }; bag.furnace--; sb.standing = true; return { ok: true, pos: { x: 1, y: 64, z: 0 } }; },
     reclaimBlock: async () => { sb.reclaimed = { raw: oven.raw, out: oven.out }; sb.standing = false; bag.furnace = 1; },
     craftSmart: async (a) => { const log = a.name.replace('_planks', '_log'); bag[log] -= a.count; add(a.name, a.count * 4); return { ok: true }; },
-    gather: async (bot, a) => { sb.gathers.push(a); clock.t += 15000; if (o.onGather) o.onGather(sb); return { ok: true }; },
+    gather: async (bot, a) => { sb.gathers.push(a); clock.t += o.gatherMs == null ? 15000 : o.gatherMs; if (o.onGather) o.onGather(sb); return o.gatherRes || { ok: true, got: 4 }; },
     require: () => ({ scanExposedOres: (b, q) => (o.ores || []).filter((x) => q.names.includes(x.name)) }),
     fuelNames: () => ['coal', 'oak_planks', 'oak_log'], logsToConvert: require('./skills/smelt').logsToConvert,
     smelt: async () => sb.smeltResult, smeltWithFurnace: async (i, out, n) => { sb.direct = n; return { ok: true, got: n }; },
@@ -85,11 +85,19 @@ test('le four cuit pendant que je travaille : 5 fers au BOIS, minerai ramassé �
   const r = await sb.cookIron(5, 'armor', { work: true });
   assert.strictEqual(r.ok, true); assert.strictEqual(r.got, 5);
   assert.strictEqual(sb.fuel, 'oak_planks', 'les bûches sont devenues des planches');
-  assert.strictEqual(sb.gathers.length, 1);
+  assert.ok(sb.gathers.length >= 2, 'le minerai qui rend se refait tant que le four cuit');
   assert.strictEqual(sb.gathers[0].explore, false);
   assert.ok(sb.gathers[0].maxDistance <= 24);
   assert.deepStrictEqual({ ...sb.reclaimed }, { raw: 0, out: 0 }, 'four cassé VIDE');
   assert.strictEqual(sb.job(), null);
+});
+
+test('à côté du four : une sorte ratée, ou rendue sans rien faire, n\'est pas retentée', async () => {
+  for (const o of [{ gatherRes: { ok: false, reason: 'collect_failed' } }, { gatherMs: 0 }]) {
+    const sb = sandbox({ ...o, bag: { raw_iron: 5, coal: 20, stone_pickaxe: 1 }, ores: [{ name: 'iron_ore' }] });
+    assert.strictEqual((await sb.cookIron(5, 'armor', { work: true })).got, 5);
+    assert.strictEqual(sb.gathers.length, 1);
+  }
 });
 
 test('nu, de nuit, en surface : on attend devant le four au lieu de s\'éloigner', async () => {

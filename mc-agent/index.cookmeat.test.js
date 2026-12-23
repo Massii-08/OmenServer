@@ -27,6 +27,8 @@ function sandbox(o = {}) {
     fuelUnits, fuelNames: () => ['coal', 'charcoal', 'oak_planks', 'oak_log'],
     armorNeed: G.armorNeed, buildCtxInv: G.buildCtxInv,
     _wornArmor: () => new Set(o.worn || []),
+    nextArmorCost: G.nextArmorCost, wantsOpportunisticArmor: G.wantsOpportunisticArmor, ironKeepNow: () => 0,
+    world: { objective: { type: o.objective || 'iron_armor' } },
     _furnaceJob: o.job || null, furnaceJobNear: () => o.jobNear !== false,
     taskToken: { cancelled: false },
     stopMotion() {},
@@ -47,7 +49,7 @@ function sandbox(o = {}) {
   };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [letSrc('_cookBusy'), letSrc('_cookFailUntil'),
-    fnSrc('_invTotal'), fnSrc('meatCookAccess'), fnSrc('meatCookPlanNow'), fnSrc('cookMeatLot'),
+    fnSrc('_invTotal'), fnSrc('forgeSig'), fnSrc('meatCookAccess'), fnSrc('meatCookPlanNow'), fnSrc('cookMeatLot'),
     'this.cookMeatLot = cookMeatLot; this.meatCookAccess = meatCookAccess; this.plan = meatCookPlanNow;'].join('\n'), sb);
   return sb;
 }
@@ -64,7 +66,7 @@ test('cookMeatLot : 3 moutons, four en poche, 2 charbons, armure finie → cuit 
 });
 
 test('cookMeatLot : le combustible du FER passe avant (2 pièces d armure, 1 charbon) → pas de cuisson', async () => {
-  const sb = sandbox({ inv: { beef: 5, furnace: 1, coal: 1, raw_iron: 4 }, worn: ['iron_helmet', 'iron_boots'] });
+  const sb = sandbox({ inv: { beef: 5, furnace: 1, coal: 1, raw_iron: 4 }, worn: ['iron_helmet', 'iron_boots'], objective: 'rien_a_forger' });
   assert.strictEqual(await sb.cookMeatLot('goal'), 0);
   assert.strictEqual(sb.smelts.length, 0);
   assert.strictEqual(sb.plan().reason, 'no_fuel');
@@ -99,4 +101,12 @@ test('cookMeatLot : échec → meat_cooked {count:0, reason} et 3 min sans reten
   sb.clock += C.COOK_FAIL_COOLDOWN_MS - 1;
   assert.strictEqual(await sb.cookMeatLot('goal'), 0);
   assert.strictEqual(sb.smelts.length, 0, 'cooldown');
+});
+
+test('armure de fer pas finie → on ne reste pas debout pour de la viande, et le cru se mange sans attendre', async () => {
+  const sb = sandbox({ inv: { beef: 5, furnace: 1, coal: 40 }, worn: ['iron_helmet'] });
+  for (const via of ['goal', 'mine', 'hunt', 'net']) assert.strictEqual(await sb.cookMeatLot(via), 0);
+  assert.strictEqual(sb.plan().reason, 'armor_first');
+  assert.strictEqual(sb.events.length, 0, 'ni échec ni cooldown');
+  assert.strictEqual(C.rawEatAllowed({ food: 14, canCook: sb.plan().go }), true);
 });

@@ -57,8 +57,10 @@ function ironFuelReserve({ rawIron = 0, smeltNeed = 0 } = {}) {
 
 /**
  * PUR — que cuire maintenant ?
- * sig = { items, furnace: 'pocket'|'placed'|null, fuelUnits, reserveUnits, maxMs? }
- * → { go, reason: 'ok'|'few_raw'|'no_furnace'|'no_fuel'|'no_time', pieces, lots:[{name,out,count}] }
+ * sig = { items, furnace: 'pocket'|'placed'|null, fuelUnits, reserveUnits, armorFirst, maxMs? }
+ * armorFirst (23/12) : une pièce de fer reste à forger → pas de cuisson debout (40-48 s par lot, 2 à 4 par bot
+ * et par partie) ; `go:false` rend aussi le cru mangeable tout de suite (rawEatAllowed, canCook faux).
+ * → { go, reason: 'ok'|'armor_first'|'few_raw'|'no_furnace'|'no_fuel'|'no_time', pieces, lots:[{name,out,count}] }
  */
 function cookLotPlan(sig = {}) {
   const s = sig || {};
@@ -66,6 +68,7 @@ function cookLotPlan(sig = {}) {
   const stacks = rawMeatStacks(s.items);
   const raw = stacks.reduce((a, st) => a + st.count, 0);
   if (raw < COOK_LOT_MIN) return no('few_raw');
+  if (s.armorFirst) return no('armor_first');
   if (s.furnace !== 'pocket' && s.furnace !== 'placed') return no('no_furnace');
   const fuel = Number(s.fuelUnits);
   const reserve = Math.max(0, Number(s.reserveUnits) || 0);

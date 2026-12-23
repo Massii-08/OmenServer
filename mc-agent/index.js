@@ -4483,6 +4483,7 @@ function meatCookPlanNow({ walk = true } = {}) {
   return cookLotPlan({
     items, furnace: meatCookAccess({ walk }), fuelUnits: fuel,
     reserveUnits: ironFuelReserve({ rawIron, smeltNeed: need }),
+    armorFirst: forgeSig().nextCost !== null,
   });
 }
 
@@ -8036,10 +8037,11 @@ async function workNearFurnace(until, tok) {
       await sleep(Math.max(0, Math.min(1000, until - Date.now())));
       continue;
     }
-    tried.push(w.kind);
     const t0 = Date.now();
-    const r = await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 20000 }, t),
+    const r = await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 12000 }, t),
       left, { name: 'near_furnace', parent: tok || undefined });
+    // Une sorte qui rend se refait tant que le four cuit ; ratée, ou rendue sans rien faire : plus avant la fin.
+    if (!(r && r.ok && r.got !== 0) || Date.now() - t0 < 1000) tried.push(w.kind);
     emit({ type: 'near_furnace_work', kind: w.kind, ok: !!(r && r.ok), reason: (r && r.reason) || null, took_ms: Date.now() - t0,
       left_ms: Math.max(0, until - Date.now()) });
   }
