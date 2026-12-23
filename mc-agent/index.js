@@ -2107,6 +2107,7 @@ let _rdvGoalRuns = 0;                  // buts du planner en cours, préparatifs
 let _rdvSaidAt = 0;
 let _aidBeatAt = 0;
 let _aidDeath = null;                  // { x, y, z, at } : ma dernière mort (pas de livraison au milieu de ses monstres)
+let _aidRests = 0;                     // donneur blessé : refus « je me soigne » d'affilée (deux au plus, rescue.donorTrip)
 let _healRestUntil = 0;                // guérison d'abord sans effet : on ne la rejoue pas tout de suite
 let _incomingCache = { at: 0, list: [] };
 
@@ -2385,8 +2386,41 @@ async function meetAtBase(to, plan, base, tok, gen) {
   }
 }
 
-/** Rejoint `to` par la route la plus rapide. → la route qui a abouti, ou null. */
-async function reachMate(to, tok, gen) {
+/** Ma vie permet-elle de livrer à `to` ? 'any' | 'base' (par /home et le rendez-vous seulement) | 'rest'. */
+function aidTripNow(to) {
+  const m = (presence.list() || []).find((x) => x && x.name === to);
+  const safe = rdvSafeNow(true);
+  const base = !!(_teamClaims && safe && m && m.safe && Number.isFinite(m.safe.y) && (!m.pinned || rdvPure.atBase(m))
+    && Math.hypot(safe.x - m.safe.x, safe.z - m.safe.z) <= rdvPure.BASE_WALK_MAX);
+  return rescue.donorTrip({ hp: bot.health, worn: wornIronCount([..._wornArmor()]), food: bot.food, points: foodPoints(buildCtxInv(bot)), base, rests: _aidRests });
+}
+
+/** Une pièce à livrer et la vie du trajet : ni la chasse ni l'abri de nuit ne passent devant (escp1 : 72 s de sorties à vide). */
+function aidGoesNow(g) {
+  return !!g && g.skill === 'deliverIronAid' && !!_ironAid && !(bot.food <= 0) && aidTripNow(_ironAid.to) !== 'rest';
+}
+
+/** Donneur blessé : finir le combat au contact, guérir si c'est possible, sinon partir. Jamais plus de deux refus de suite. */
+async function aidHurtStep(to, tok, gen) {
+  const dead = () => tok.cancelled || lifeStale(gen);
+  const contact = () => { const d = _seenThreatDist(); return Number.isFinite(d) && d <= 5; };
+  if (bot.health >= rescue.HEAL_TO) { _aidRests = 0; return 'any'; }
+  for (let i = 0; i < 16 && contact() && !dead(); i++) { _lastGoalAt = Date.now(); await sleep(500); }
+  const foe = contact() && _aidRests < rescue.MAX_RESTS;
+  let trip = foe ? 'rest' : aidTripNow(to);
+  if (trip === 'rest' && !foe && !dead()) {
+    await recoverLowHp('help_deliver', { targetHp: rescue.tripHp({ worn: wornIronCount([..._wornArmor()]) }) });   // manger, se murer
+    if (!dead()) trip = aidTripNow(to);
+  }
+  if (dead()) return 'rest';
+  const rests = _aidRests;
+  _aidRests = trip === 'rest' ? rests + 1 : 0;
+  if (trip !== 'rest') emit({ type: 'aid_hurt_go', to, trip, hp: Math.round(bot.health * 10) / 10, food: bot.food, points: foodPoints(buildCtxInv(bot)), rests });
+  return trip;
+}
+
+/** Rejoint `to` par la route la plus rapide ; `baseOnly` (donneur blessé) : par les bases, jamais vers le fond. → la route, ou null. */
+async function reachMate(to, tok, gen, baseOnly = false) {
   const p = bot.entity.position;
   const m = (presence.list() || []).find((x) => x && x.name === to) || null;
   const ent = bot.players[to] && bot.players[to].entity;
@@ -2397,7 +2431,7 @@ async function reachMate(to, tok, gen) {
   const latest = () => (presence.list() || []).find((x) => x && x.name === to) || m;
   const rdvPlan = (mate) => rdvPure.tripPlan({ self: bot.entity.position, mate: mate || (latest() && latest().pinned ? latest() : null), safe: rdvSafeNow(true), mateSafe: base,
     rested: Date.now() - (_rdvFailAt.get(to) || -Infinity) > rdvPure.RETRY_REST_MS });
-  if (!route && rdvPlan(m).mode !== 'rdv') return null;
+  if (!route && !baseOnly && rdvPlan(m).mode !== 'rdv') return null;
   if (route !== 'hand') markWorkBeforeTrip('iron_aid');
   if (route === 'tpa') {
     try { stopMotion(); } catch (e) { swallow('iron_aid:stop', e); }
@@ -2409,6 +2443,15 @@ async function reachMate(to, tok, gen) {
   }
   if (tok.cancelled || lifeStale(gen)) return null;
   const meet = async (plan) => (await meetAtBase(to, plan, base, tok, gen)) && walkToMate(to, tok, gen);
+  if (baseOnly && route !== 'hand') {
+    const there = rdvPure.atBase(latest());                    // il y est déjà : il reste quelques pas
+    const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: there ? null : { ...m, pinned: null }, safe: rdvSafeNow(true), mateSafe: base });
+    const viaHome = plan.viaHome || _distTo(base || m) > 16;
+    emit({ type: 'aid_trip', to, mode: there ? 'walk' : 'rdv', via_home: viaHome, walk_s: null, rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, hurt: true });
+    if (!there) return base && (await meet({ ...plan, viaHome })) ? 'rdv' : null;
+    if (viaHome) await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
+    return (await walkToMate(to, tok, gen)) ? 'safe_walk' : null;
+  }
   if (route !== 'hand') {
     const plan = rdvPlan(m);
     emit({ type: 'aid_trip', to, mode: plan.mode, via_home: plan.viaHome, walk_s: Number.isFinite(plan.walkS) ? Math.round(plan.walkS) : null,
@@ -2480,11 +2523,9 @@ async function deliverIronAidSkill() {
   const gen = _lifeGen;
   const aid = ironAidNow(true);
   if (!aid || !aid.ready) return { ok: true };                 // le plan a bougé : le planner re-dérive
-  if (!(bot.health >= 10)) {
-    await recoverLowHp('help_deliver', { targetHp: 10 });      // manger, se murer… au lieu d'attendre les bras croisés
-    if (lifeStale(gen) || _tok.cancelled) return { ok: false, reason: 'cancelled' };
-    if (!(bot.health >= 10)) return { ok: false, reason: 'recovering', wait: true };
-  }
+  const trip = await aidHurtStep(aid.to, _tok, gen);           // blessé : guérir vite, ou partir quand même
+  if (lifeStale(gen) || _tok.cancelled) return { ok: false, reason: 'cancelled' };
+  if (trip === 'rest') return { ok: false, reason: 'recovering', wait: true };
   const to = aid.to;
   const key = 'iron:' + to;
   const t0 = Date.now();
@@ -2500,7 +2541,7 @@ async function deliverIronAidSkill() {
     // Il a faim et je n'ai rien : une bête à deux pas sur le départ, jamais une expédition.
     if (mateWantsFood(to) && foodPoints(buildCtxInv(bot)) < 6) await grazeStep({ name: 'help_deliver' });
     if (!_tok.cancelled && !lifeStale(gen)) await aidPickReady();
-    via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen));
+    via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen, trip === 'base'));
     if (via && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);
     if (via && !_tok.cancelled && !lifeStale(gen)) {
       if (_teamClaims && !(await claimHandOff(key, _tok, gen))) ho = { given: 0, reason: 'receiver_busy' };
@@ -3120,6 +3161,7 @@ async function foodFirstStep(g, gen) {
   // PV critiques : même un craft passe APRÈS la nourriture. Refaire une pioche = remonter en surface, et les
   // autres crafts sont refusés à ces PV (banc 22/12 : `spare_sticks` refusé 20 fois de suite, puis la mort).
   if ((bot.health <= HOLD_HP ? FOOD_FIRST_SKIP_CRITICAL : FOOD_FIRST_SKIP).test(String(g.skill || ''))) return null;
+  if (typeof aidGoesNow === 'function' && aidGoesNow(g)) return null;   // la pièce d'abord, à deux pas d'une base ; la chasse après
   const _tok = taskToken;
   let acted = false;
   for (;;) {
@@ -9752,7 +9794,7 @@ async function runSkillWithTelemetry(g) {
   // NUIT + (mort récente OU PV bas) pendant le kit → ABRI jusqu'à l'aube (vécu Surv4 : 7 morts
   // nocturnes en boucle ; un trou couvert coûte 2 blocs et sauve le kit).
   try { _preShelterGoal = g; } catch (e) { /* bacs à sable de test */ }   // lu par maybeNightShelter (nuit du mineur diamant)
-  if (await maybeNightShelter() && (taskToken.cancelled || lifeStale(_gen))) return { ok: false, reason: 'cancelled' };
+  if (!(typeof aidGoesNow === 'function' && aidGoesNow(g)) && await maybeNightShelter() && (taskToken.cancelled || lifeStale(_gen))) return { ok: false, reason: 'cancelled' };
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };   // l'abri peut durer : re-vérifier
   // Blessé, sorti de son abri pour descendre, descente ratée (`lastShelterT` à zéro) : il se remet à l'abri, il ne part pas
   // travailler dehors en pleine nuit. Borné par nightTried : après quatre essais, l'abri le garde.
