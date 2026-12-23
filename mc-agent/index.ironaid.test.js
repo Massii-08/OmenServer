@@ -39,7 +39,7 @@ function sandbox(o = {}) {
     _wornArmor: () => new Set(o.worn || FULL),
     _pocketCount: (l) => sb.items.filter((i) => l.includes(i.name)).reduce((n, i) => n + i.count, 0),
     _giftPocket: () => ({ good: sb.items.map((i) => i.name).filter((n) => FULL.includes(n)) }),
-    _furnaceJob: null, _caveTripBusy: false, furnaceJobNear: () => false, _teamLatchActive: () => !!o.latched, _beatNow: () => sb.calls.push('beat'),
+    _furnaceJob: null, _caveTripBusy: false, donorStaysUp: () => !!o.staysUp, rebuildPickHere: async (w) => { sb.calls.push('pick'); return !o.noPick; }, furnaceJobNear: () => false, _teamLatchActive: () => !!o.latched, _beatNow: () => sb.calls.push('beat'),
     craftSmart: async ({ name }) => { sb.calls.push('craft:' + name); sb.items.push(it(name)); return { ok: true }; },
     isLowHpSkip: () => false, _lifeGen: 1, lifeStale: () => false, taskToken: { cancelled: false }, _lastGoalAt: 0,
     markWorkBeforeTrip: () => sb.calls.push('mark'), returnToWork: async () => sb.calls.push('return'), stopMotion() {},
@@ -69,7 +69,7 @@ test('8 lingots → forge le plastron, remonte par /home safe, marche, remet, re
   sb.items.splice(0, 1);
   assert.strictEqual(sb.G('ironAidNow')().ready, true);
   assert.ok((await sb.G('deliverIronAidSkill')()).ok);
-  assert.deepStrictEqual(sb.calls.filter((c) => c !== 'beat'), ['craft:iron_chestplate', 'mark', 'safe', 'walk',
+  assert.deepStrictEqual(sb.calls.filter((c) => c !== 'beat'), ['craft:iron_chestplate', 'pick', 'mark', 'safe', 'walk',
     'claim:iron:NethBot2', 'hand:NethBot2:iron_chestplate', 'release:iron:NethBot2', 'return']);
   assert.strictEqual(gifts(sb)[0].ok, true);
   sb.items.length = 0;
@@ -479,4 +479,24 @@ test('secp1 34.3 : l A* s épuise sur le trajet entier → une étape à 24 bloc
   await no.G('deliverIronAidSkill')();
   const e = no.events.find((x) => x.type === 'aid_walk_stalled');
   assert.ok(e && e.why === 'no_path' && e.dist > 24, JSON.stringify(no.events));
+});
+
+test('le donneur part avec une pioche, et la refait avant de percer', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')] });
+  await sb.G('deliverIronAidSkill')();
+  assert.ok(sb.calls.indexOf('pick') >= 0 && sb.calls.indexOf('pick') < sb.calls.indexOf('safe'), sb.calls.join(' '));
+  const st = sandbox({ items: [it('iron_chestplate')], stuck: true, tunnels: true, mates: [NEEDY({ x: 50, y: 64, z: 40 })] });
+  await st.G('deliverIronAidSkill')();
+  const i = st.calls.indexOf('tunnel');
+  assert.ok(i > 0 && st.calls[i - 1] === 'pick', st.calls.join(' '));
+  const no = sandbox({ items: [it('iron_chestplate')], noPick: true });
+  assert.ok((await no.G('deliverIronAidSkill')()).ok, 'sans de quoi la faire, on livre quand même');
+  assert.ok(no.events.some((e) => e.type === 'aid_no_pick'));
+});
+
+test('livré, et du fer de montagne en vue de jour : il reste en haut au lieu de redescendre', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], staysUp: true });
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(!sb.calls.includes('return'));
+  assert.ok(sb.events.some((e) => e.type === 'work_return_skipped'));
 });

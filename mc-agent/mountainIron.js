@@ -178,7 +178,30 @@ function mountainStop(sig = {}) {
   return s.tod >= limit && s.tod < MOUNTAIN_NIGHT_END ? 'dusk' : null;
 }
 
+// ─── LE DONNEUR REMONTE AU FER CONNU (23/12, secp1/NethBot2) ────────────────────────────────────
+// 14 min de galerie pour 6 fers, de jour, alors que la carte connaissait des grappes à 30 blocs de la base (y 81 à 105).
+// Rendement mesuré sur 19 parties : montagne 3,3 fers/min, grotte 1,8, galerie 0,2 (la même de y 16 à y -20, rien dessous).
+const SURFACE_TRIP_REST_MS = 6 * 60 * 1000;   // revenu bredouille : la mine d'abord, on n'enchaîne pas les /home
+const SURFACE_NEAR_BASE = 40;                 // déjà en surface et si près : le bot voit ce fer lui-même
+const SURFACE_LAST_START = 9600;              // un chantier de 4 min doit finir avant le coucher
+
+/**
+ * PUR — du fond, vaut-il la peine de rentrer à la base pour le fer de montagne CONNU autour d'elle ?
+ * sig = { ores (carte), base, pos, tod, hp, pickTier, lastAt, now, fails, isClaimed } → la grappe, ou null.
+ */
+function surfaceIronTarget(sig = {}) {
+  const s = sig || {};
+  if (!_valid(s.base) || !_valid(s.pos) || !_fin(s.tod) || !_fin(s.now)) return null;
+  if (s.tod >= SURFACE_LAST_START && s.tod < MOUNTAIN_NIGHT_END) return null;
+  if (!(s.pickTier >= 2) || (_fin(s.hp) && s.hp < MOUNTAIN_MIN_HP)) return null;
+  if (_fin(s.lastAt) && s.now - s.lastAt < SURFACE_TRIP_REST_MS) return null;
+  if (s.pos.y >= MOUNTAIN_BOT_MIN_Y && Math.hypot(s.pos.x - s.base.x, s.pos.z - s.base.z) <= SURFACE_NEAR_BASE) return null;
+  const near = (Array.isArray(s.ores) ? s.ores : []).filter((o) => o && !o.wet && Math.hypot(o.x - s.base.x, o.z - s.base.z) <= MOUNTAIN_MAX_DIST);
+  return pickMountainIron(mountainOres(near), s.base, { now: s.now, fails: s.fails, isClaimed: s.isClaimed });
+}
+
 module.exports = {
+  surfaceIronTarget, SURFACE_TRIP_REST_MS, SURFACE_LAST_START,
   mountainStop, MOUNTAIN_DUSK_TICK, MOUNTAIN_LAST_START,
   mountainOres, mountainClusters, mountainKey, mountainFailsPrune, mountainFailAdd, pickMountainIron, mountainGate,
   MOUNTAIN_MIN_Y, MOUNTAIN_SCAN_DIST, MOUNTAIN_SCAN_COUNT, MOUNTAIN_MAX_DIST, MOUNTAIN_BOT_MIN_Y, MOUNTAIN_MIN_HP,

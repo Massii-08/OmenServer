@@ -1338,7 +1338,7 @@ async function safeWarpHome(name, opts = {}) {
     const veto = safeHomeVeto(opts.ctx || 'safe_warp');
     if (veto) return { warped: false, cancelled: false, camped: true, why: veto.why };
   }
-  if (/^(iron_aid|rdv|wood_trip)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
+  if (/^(iron_aid|rdv|wood_trip|surface_iron)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
   const goOpts = { ctx: opts.ctx || 'safe_warp' };
   // Mort pendant la mise en sécurité : ce /home appartient à la vie d'avant. Envoyé quand même, il arrachait le bot
   // de son butin où /back venait de le poser (secp1/NethBot3, 36,6 min : armure complète perdue).
@@ -1554,6 +1554,7 @@ function ctxExtra() {
     ironCave: ironCaveForPlanner(),
     // Fer des montagnes (25/10) : grappe de fer VISIBLE au-dessus de y 64 (null → but `mountain_iron` sauté).
     mountainIron: (typeof mountainIronForPlanner === 'function') ? mountainIronForPlanner() : null,
+    surfaceIron: (typeof surfaceIronForPlanner === 'function') ? surfaceIronForPlanner() : null,
     // Bûcheron : la demande réservée à servir (LUMBERJACK_CHAIN.lj_deliver). Null hors rôle.
     woodRequest: isLumberjackObjective() ? _ljContext() : null,
     ljOwnArmor: ljArmor ? ljArmor.own : null,
@@ -2155,6 +2156,7 @@ async function walkToMate(to, tok, gen) {
     // Tout près d'un équipier muré, le pathfinder s'épuise (rdvp1 : 2 min à 8 blocs) : on creuse tout droit jusqu'à lui, une fois.
     if ((stalled || Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3) && !dug && _distTo(m) <= 24) {
       dug = true;
+      await aidPickReady();
       const r = await boundedTask((tk) => tunnelTo(bot, { x: m.x, y: Number.isFinite(m.y) ? m.y : p.y, z: m.z }, { maxSteps: 40 }, tk), 45000, { name: 'aid_tunnel', parent: tok });
       emit({ type: 'aid_tunnel', to, ok: !!(r && r.ok), why: (r && r.reason) || null, dist: Math.round(_distTo(m)) });
       if (tok.cancelled || lifeStale(gen)) return false;
@@ -2320,6 +2322,11 @@ async function claimHandOff(key, tok, gen) {
   return true;
 }
 
+/** Une pioche avant de partir (ou de percer) : la dernière casse souvent en ramenant le fer (secp1 53.7 : `aid_tunnel no_pickaxe`). */
+async function aidPickReady() {
+  try { if (!(await rebuildPickHere('help_deliver'))) emit({ type: 'aid_no_pick' }); } catch (e) { swallow('iron_aid:pick', e); }
+}
+
 /** Le don lui-même : trajet, réservation `iron:<nom>` (le receveur la lit pour s'arrêter), remise prouvée, retour. */
 async function deliverIronAidSkill() {
   const _tok = taskToken;                                      // CAPTURÉ
@@ -2345,6 +2352,7 @@ async function deliverIronAidSkill() {
     // Le trajet n'est PAS réservé (23/12) : NethBot2 a perdu 2 min 30 en `recovering` parce que NethBot1 marchait déjà.
     // Il a faim et je n'ai rien : une bête à deux pas sur le départ, jamais une expédition.
     if (mateWantsFood(to) && foodPoints(buildCtxInv(bot)) < 6) await grazeStep({ name: 'help_deliver' });
+    if (!_tok.cancelled && !lifeStale(gen)) await aidPickReady();
     via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen));
     if (via && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);
     if (via && !_tok.cancelled && !lifeStale(gen)) {
@@ -2375,7 +2383,7 @@ async function deliverIronAidSkill() {
       ingots: aid.ingots + (extra ? (extra.iron_ingot || 0) + (extra.raw_iron || 0) : 0) };
     _ironAidFails.delete(to);
     _ironAidPasses += 1;
-    if (via !== 'hand') await returnToWork('iron_aid');
+    if (via !== 'hand') { if (donorStaysUp()) emit({ type: 'work_return_skipped', why: 'mountain_iron' }); else await returnToWork('iron_aid'); }
     return { ok: true };
   }
   const fails = (_ironAidFails.get(to) || 0) + 1;
@@ -5096,7 +5104,7 @@ const SKILL_TIMEOUT_MS = Number(args.skillTimeout || 90000);
 // proche connue) a son propre plafond, hors du budget de 60 s — un garde-fou de 90 s la couperait en route.
 // smeltIron / ensureArmor (22/12) : 10 s par fer + pose + craft + reprise. À 90 s par défaut, un plastron
 // (8 fers) ou un surplus de 24 étaient coupés en pleine cuisson.
-const SKILL_TIMEOUTS = { descendDiagonal: 900000, branchMine: 900000, caveHunt: 900000, caveIron: 600000, mountainIron: 300000, huntCook: 90000 + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, ensureBed: 240000, smeltCharcoal: 300000, smeltIron: 360000, ensureArmor: 420000, gather: 480000, gatherLog: 180000, ensurePick: 480000, fish: 300000, deliverWood: 120000, lumberjackIdle: 330000, lumberjackArmor: 160000, lumberjackForestTrip: LJ_FOREST_TRIP_MS + 20000, deliverMapperArmor: 180000, deliverIronAid: 540000 };   // /tpa 20 s + remise prouvée ≤ 2 × ~40 s (24/10)
+const SKILL_TIMEOUTS = { descendDiagonal: 900000, branchMine: 900000, caveHunt: 900000, caveIron: 600000, mountainIron: 300000, huntCook: 90000 + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, ensureBed: 240000, smeltCharcoal: 300000, smeltIron: 360000, ensureArmor: 420000, gather: 480000, gatherLog: 180000, ensurePick: 480000, fish: 300000, deliverWood: 120000, lumberjackIdle: 330000, lumberjackArmor: 160000, lumberjackForestTrip: LJ_FOREST_TRIP_MS + 20000, deliverMapperArmor: 180000, deliverIronAid: 540000, surfaceIronTrip: 90000 };   // /tpa 20 s + remise prouvée ≤ 2 × ~40 s (24/10)
 function timeoutFor(skill) { return SKILL_TIMEOUTS[skill] || SKILL_TIMEOUT_MS; }
 /** Champs « pourquoi » d'un résultat takeCover pour l'event `take_cover` (22/10 : `placed:0 ok:false`
  *  sans raison, session 155 — on ne savait pas si rien n'était posable, refusé, ou expiré). */
@@ -6123,6 +6131,7 @@ async function runGoalSkill(goal, gen) {
   // fer-capable AVANT de miner (expédition bois + bootstrap bois→pierre), au lieu de boucler
   // iron_deep → no_pickaxe. recoverPickaxe rend {ok:true} immédiatement s'il a déjà une pioche.
   if (goal.skill === 'ensurePick') return recoverPickaxe();
+  if (goal.skill === 'surfaceIronTrip') return surfaceIronTripSkill();
   if (goal.skill === 'craftIronAid') return craftIronAidSkill();
   if (goal.skill === 'deliverIronAid') return deliverIronAidSkill();
   if (goal.skill === 'smeltIron') return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || goal.args.count || 3, 'smelt_goal', { work: true });
@@ -6338,7 +6347,8 @@ async function runGoalSkill(goal, gen) {
     // branchMine randomise déjà l'intervalle sur [N, 2N[ → une torche tous les 8 à 15 paliers,
     // largement de quoi tenir la lumière d'un tunnel (un humain les espace comme ça).
     // LACETS (22/10) : le tracé reprend au FRONT mémorisé (même cap, même phase), cf. ironLawnStart.
-    const _stopWhen = !(goal.args && goal.args.stopOre) && (_obj === 'iron_armor' || _obj === 'diamond_armor') ? ironDeepStop(goal.name) : null;
+    const _stopWhen = !(goal.args && goal.args.stopOre) && (_obj === 'iron_armor' || _obj === 'diamond_armor') ? ironDeepStop(goal.name)
+      : _obj === 'iron_help' && stopOre && typeof helpDeepStop === 'function' ? helpDeepStop(stopOre.count) : null;
     const _lawnState = (goal.args && goal.args.lawn) ? ironLawnStart() : null;
     const rBM = await branchMine(bot, Object.assign(
       { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
@@ -10670,6 +10680,77 @@ function mountainIronForPlanner() {
   } catch (e) { target = null; }
   _mountainCache = { at: now, target, visible };
   return target;
+}
+
+let _surfaceIron = { at: 0, target: null, tripAt: -Infinity };
+// Ce que CE bot a vu lui-même au-dessus de 64 : la carte partagée n'est écrite que par le backend, et avec du retard.
+const _ownIron = new Map();                     // 'x,y,z' → minerai
+const OWN_IRON_MAX = 600;
+function noteOwnIron(ores) {
+  for (const o of ores || []) {
+    if (!o || o.wet || o.y < mountainIronPick.MOUNTAIN_MIN_Y || !mountainIronPick.IRON_NAMES.has(o.material)) continue;
+    _ownIron.set(o.x + ',' + o.y + ',' + o.z, { material: o.material, x: o.x, y: o.y, z: o.z, wet: false });
+  }
+  while (_ownIron.size > OWN_IRON_MAX) _ownIron.delete(_ownIron.keys().next().value);
+}
+/** Oublie ce qui a été miné depuis : bloc chargé et qui n'est plus du fer. */
+function forgetGoneIron() {
+  for (const [k, o] of _ownIron) {
+    const b = bot.blockAt(vec3Lib(o.x, o.y, o.z));
+    if (b && !mountainIronPick.IRON_NAMES.has(b.name)) _ownIron.delete(k);
+  }
+}
+/** Donneur au fond, de jour : la grappe de montagne que la carte connaît près de la base, ou null. Cache 30 s. */
+function surfaceIronForPlanner() {
+  const now = Date.now();
+  if (!(world && world.objective && world.objective.type === 'iron_help') || !_ironAid || !_safeHomePos) return null;
+  if (now - _surfaceIron.at < MOUNTAIN_CACHE_MS) return _surfaceIron.target;
+  let target = null;
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (p && !safeHomeVeto('surface_iron')) {
+      target = mountainIronPick.surfaceIronTarget({ ores: [..._ownIron.values()].concat(_caveWorldOres()), base: _safeHomePos, pos: p, now,
+        tod: bot.time ? bot.time.timeOfDay : null, hp: bot.health, pickTier: _caveInvTier(), lastAt: _surfaceIron.tripAt,
+        fails: (loadBaseState() || {}).mountainFails,
+        isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); } });
+    }
+  } catch (e) { swallow('surface_iron:target', e); }
+  _surfaceIron.at = now;
+  _surfaceIron.target = target;
+  return target;
+}
+
+/** Rentrer à la base : `help_mountain` prend la suite dès que le fer est en vue. Un seul essai par 6 min. */
+async function surfaceIronTripSkill() {
+  const gen = _lifeGen;
+  const t = surfaceIronForPlanner();
+  _surfaceIron = { at: 0, target: null, tripAt: Date.now() };
+  if (!t) return { ok: false, reason: 'no_mountain_target' };
+  markWorkBeforeTrip('surface_iron');
+  const w = await safeWarpHome(HOME_SAFE, { ctx: 'surface_iron' });
+  if (lifeStale(gen)) return { ok: false, reason: 'cancelled' };
+  if (w.warped) {
+    await sleep(2000);                          // les chunks de la base arrivent
+    try { forgetGoneIron(); } catch (e) { swallow('surface_iron:forget', e); }
+  }
+  _mountainCache = { at: 0, target: null, visible: 0 };
+  const seen = w.warped ? mountainIronForPlanner() : null;
+  emit({ type: 'surface_iron', warped: !!w.warped, x: t.x, y: t.y, z: t.z, ores: t.count, seen: !!seen });
+  return w.warped ? { ok: true } : { ok: false, reason: 'not_warped' };
+}
+
+/** Livré en surface, de jour, du fer de montagne en vue : la pièce suivante se mine ici, pas au fond. */
+function donorStaysUp() {
+  if (!(bot.time && bot.time.timeOfDay != null) || isNight(bot)) return false;
+  _mountainCache = { at: 0, target: null, visible: 0 };
+  return !!mountainIronForPlanner();
+}
+
+/** Galerie d'un donneur : finie au compte, ou dès que le jour rend le fer de montagne accessible. */
+function helpDeepStop(count) {
+  const have = () => { const inv = buildCtxInv(bot); return (inv.raw_iron || 0) + (inv.iron_ingot || 0); };
+  const goal = have() + count;
+  return () => have() >= goal || !!surfaceIronForPlanner();
 }
 
 /** Note la grappe comme essayée (mémo base, FUSION) : plus visée pendant 30 min. */
@@ -18481,7 +18562,7 @@ setInterval(() => { try { deepWorkTick(); } catch (e) { /* best-effort */ } }, 1
 // CARTOGRAPHIE EN PASSANT (survey.js, Massii 24/10 : plus de cartographes, les MINEURS nourrissent la carte) :
 // biomes en surface, minerais des chunks chargés sous terre. Throttlé 45 s dans le module ; jamais pendant un
 // combat, un dig, un craft, un abri, une fuite de creeper ou un pilier. ⚠️ NIVEAU MODULE (piège #56).
-const _survey = createSurvey({ worldKey: () => (bot && bot._worldKey) || 'overworld', emit: (e) => emit(e) });
+const _survey = createSurvey({ worldKey: () => (bot && bot._worldKey) || 'overworld', emit: (e) => { if (e && e.type === 'ores_found') { try { noteOwnIron(e.ores); } catch (err) { swallow('surface_iron:note', err); } } emit(e); } });
 function surveyBusyNow() {
   try {
     if (!bot || !bot.entity) return true;

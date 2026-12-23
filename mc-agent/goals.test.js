@@ -1233,3 +1233,11 @@ test('table laissée debout : même règle dans la chaîne pierre et le kit du c
     assert.strictEqual(g.met({ inv: {}, hasTable: true }), false);
   }
 });
+
+test('IRON_HELP_CHAIN : du fer de montagne connu à la base passe avant la grotte et la galerie, pas avant celui qu on voit', () => {
+  const ctx = { inv: { stone_pickaxe: 1 }, y: 12, worn: [], ironAid: { to: 'NethBot1', pieces: ['iron_leggings'], need: 7 }, ironCave: { x: 1, y: 2, z: 3 }, surfaceIron: { x: 78, y: 99, z: 43 } };
+  assert.strictEqual(firstUnmet(IRON_HELP_CHAIN, ctx).name, 'help_surface');
+  assert.strictEqual(firstUnmet(IRON_HELP_CHAIN, { ...ctx, mountainIron: { x: 1, y: 80, z: 1 } }).name, 'help_mountain');
+  assert.strictEqual(firstUnmet(IRON_HELP_CHAIN, { ...ctx, surfaceIron: null }).name, 'help_cave');
+  assert.notStrictEqual(firstUnmet(IRON_HELP_CHAIN, { ...ctx, inv: { stone_pickaxe: 1, raw_iron: 7 } }).name, 'help_surface');
+});
