@@ -134,11 +134,15 @@ test('grazeWhy : la raison du refus ; à mains nues seulement à nos pieds ; un 
 });
 
 test('duskWhy : une sortie avant la nuit, seulement si la réserve ne tient pas et que quelque chose est accessible', () => {
-  const s = { tod: 9000, isDay: true, done: false, points: 0, food: 14, y: 70, hostileDist: null, armed: true, cost: 50 };
+  const s = { tod: 9000, isDay: true, tries: 0, lastAt: 0, now: T0, points: 0, food: 14, y: 70, hostileDist: null, armed: true, cost: 50 };
   assert.strictEqual(H.duskWhy(s), null);
-  for (const [o, why] of [[{ tod: 5000 }, 'not_dusk'], [{ tod: 12500 }, 'not_dusk'], [{ done: true }, 'done'], [{ points: 12 }, 'stocked'],
+  for (const [o, why] of [[{ tod: 5000 }, 'not_dusk'], [{ tod: 12500 }, 'not_dusk'], [{ tries: 2 }, 'done'], [{ tries: 1, lastAt: T0 - 5000 }, 'cooldown'], [{ points: 12 }, 'stocked'],
     [{ cost: 90 }, 'far'], [{ cost: null }, 'far'], [{ y: 40 }, 'underground']]) assert.strictEqual(H.duskWhy({ ...s, ...o }), why);
   assert.strictEqual(H.duskWhy({ ...s, cost: 90, herdDist: 80 }), null);
+  // 23/12 : dès 5 min (outils faits), une bête accessible ; mais pas d'expédition vers un troupeau à cette heure-là
+  assert.strictEqual(H.duskWhy({ ...s, tod: 6500, cost: 40 }), null);
+  assert.strictEqual(H.duskWhy({ ...s, tod: 6500, cost: 55 }), 'far');
+  assert.strictEqual(H.duskWhy({ ...s, tod: 6500, cost: 90, herdDist: 80 }), 'far');
 });
 
 test('sterileHere : même endroit → on attend 3 min (90 s en famine) ; ailleurs → tout de suite', () => {
@@ -157,7 +161,7 @@ function sandbox(o = {}) {
     events: [], hunts: [], walks: [], stops: 0, NO_GIVE: true, IS_MAPPER: false, HUNT_SIGHT_RADIUS: 96, console,
     foodPoints: () => o.points || 0, buildCtxInv: () => ({}), cautionNightNow: () => false, _nearestThreatDist: () => null, bestWeapon: () => (o.armed === false ? null : {}),
     cheapestPrey: () => (o.cost == null ? null : { cost: o.cost }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
-    knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST,
+    knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST, DUSK_FROM: H.DUSK_FROM,
     _huntCookBusy: 0, _foodRunBusy: false, _foodTripBusy: false, _skillInFlight: 0, _curGoal: null, taskToken: { cancelled: false },
     _rdvBusy: false, _rdvPending: null, _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false, _escaping: false,
     _deathDebtBusy: false, _craftDepth: 0, _nightHold: 0, _shelterInFlight: null, isInWater: () => false, criticalGesture: () => false, stopMotion: () => { sb.stops++; },
@@ -221,6 +225,8 @@ function giftSandbox({ mate, tpa = false } = {}) {
     buildCtxInv: () => Object.fromEntries(pocket.map((i) => [i.name, i.count])), _nearestThreatDist: () => null, isNight: () => false, _wornArmor: () => new Map(),
     peerDonorSafe: require('./lumberjack').peerDonorSafe, swallow: (c, e) => { throw e; }, sleep: async () => {}, _distTo: (q) => sb.bot.entity.position.distanceTo(q),
     _teamClaims: { tryClaim: (k) => { sb.claims.push(k); return true; }, release: (k) => sb.claims.push('-' + k) },
+    rdvSafeNow: () => null, HOME_SAFE: 'safe', warps: [], back: [], markWorkBeforeTrip: () => true, returnToWork: async (w) => { sb.back.push(w); return true; },
+    safeWarpHome: async (n) => { sb.warps.push(n); sb.bot.entity.position = new Vec3(200, 64, 5); return { warped: true }; },
     matePos: () => ({ pos: new Vec3(mate.x, mate.y, mate.z), seen: true }), pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } } },
     gotoWithTimeout: async (b, g) => { b.entity.position = new Vec3(g.x - 2, g.y, g.z); },
     handOffPieces: async (to, names, counts) => { sb.handed.push([to, { ...counts }]); pocket[0].count -= counts.beef; return { given: 1 }; },
@@ -228,7 +234,7 @@ function giftSandbox({ mate, tpa = false } = {}) {
   };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext(['foodMatesNear', 'foodGiftOnFoot', 'peerFoodGiftStep'].map(fnSrc).join('\n'), sb);
+  vm.runInContext(['foodMatesNear', 'foodMatesByHome', 'foodCallPick', 'foodGiftOnFoot', 'peerFoodGiftStep'].map(fnSrc).join('\n'), sb);
   return sb;
 }
 
@@ -241,4 +247,64 @@ test('partage SANS /tpa : l’affamé est à 30 blocs → j’y vais à pied et 
   const far = giftSandbox({ mate: { ...mate, x: 90 } });
   await vm.runInContext('peerFoodGiftStep(0)', far);
   assert.strictEqual(far.handed.length, 0);
+});
+
+test('don : un blessé cloué passe avant ma réserve et avant les autres ; repu, je donne tout', () => {
+  const at = 1e12;
+  const mates = [{ name: 'A', at, foodWant: 18, foodAt: at - 9000 }, { name: 'B', at, foodWant: 18, foodAt: at - 1000, pinned: 'hurt' }];
+  const pick = (points, food) => H.pickFoodGift({ mates, selfName: 'moi', now: at, points, food });
+  assert.deepStrictEqual(pick(15, 14), { to: 'B', points: 9 }, 'sec1 : quinze points en poche, personne n’y avait droit');
+  assert.deepStrictEqual(pick(15, 19), { to: 'B', points: 15 });
+  assert.strictEqual(pick(8, 14), null, 'moins d’une pièce à donner');
+  assert.deepStrictEqual(H.pickFoodGift({ mates: [mates[0]], selfName: 'moi', now: at, points: 15, food: 19 }), null, 'pas blessé : la réserve tient');
+});
+
+test('don par la base : l’équipier blessé est terré près de ma base, à 200 blocs → /home safe, remise, retour ; valide ou loin de la base → rien', async () => {
+  const mate = { name: 'B', at: Date.now(), x: 210, y: 64, z: 0, foodStock: 0, foodWant: 18, foodAt: Date.now() - 1000, pinned: 'hurt' };
+  const home = { x: 200, y: 64, z: 5 };
+  const sb = giftSandbox({ mate }); sb.rdvSafeNow = () => home;
+  await vm.runInContext('peerFoodGiftStep(0)', sb);
+  assert.deepStrictEqual([sb.warps, sb.handed.length, sb.back, sb.events.at(-1).via], [['safe'], 1, ['peer_food_gift'], 'home']);
+  for (const m of [{ ...mate, pinned: undefined }, { ...mate, x: 300 }]) {
+    const no = giftSandbox({ mate: m }); no.rdvSafeNow = () => home;
+    await vm.runInContext('peerFoodGiftStep(0)', no);
+    assert.deepStrictEqual([no.warps, no.handed.length], [[], 0]);
+  }
+  const lost = giftSandbox({ mate }); lost.rdvSafeNow = () => home; lost.safeWarpHome = async () => ({ warped: false });
+  await vm.runInContext('peerFoodGiftStep(0)', lost);
+  assert.deepStrictEqual([lost.handed.length, lost.events.at(-1).reason], [0, 'no_warp']);
+});
+
+test('donneur terré : il n’est appelé que sain et assez armé ; l’abri rend la main sans s’ouvrir', () => {
+  const mate = { name: 'B', at: Date.now(), x: 210, y: 64, z: 0, foodStock: 0, foodWant: 18, foodAt: Date.now() - 1000, pinned: 'hurt' };
+  const sb = giftSandbox({ mate }); sb.rdvSafeNow = () => ({ x: 200, y: 64, z: 5 });
+  assert.strictEqual(vm.runInContext('foodCallPick()', sb), null, 'nu : il reste dans son trou');
+  sb._wornArmor = () => new Map([['a', 1], ['b', 1]]);
+  assert.strictEqual(vm.runInContext('foodCallPick()', sb).to, 'B');
+  sb.bot.health = 9;
+  assert.strictEqual(vm.runInContext('foodCallPick()', sb), null);
+});
+
+test('nightBiteOk : une bête à deux pas, personne autour, assez de PV', () => {
+  const s = { hp: 5, cost: 9, threatDist: null, armed: true, lastAt: 0, now: 1e12 };
+  assert.strictEqual(H.nightBiteOk(s), true);
+  for (const o of [{ hp: 0.3 }, { cost: 30 }, { cost: null }, { threatDist: 18 }, { armed: false }, { lastAt: 1e12 - 60000 }]) assert.strictEqual(H.nightBiteOk({ ...s, ...o }), false, JSON.stringify(o));
+});
+
+test('réserve : une sortie qui rend la main tout de suite ne compte pas ; deux vraies au plus', async () => {
+  const sb = sandbox({ cost: 50, tod: 9500 });
+  sb.huntPassive = async () => ({ ok: false, kills: 0 });       // 0 ms : rien n'est parti (secp1/NethBot3, 8,0 min)
+  await sb.G('grazeStep({ name: "x" })');
+  assert.strictEqual(sb.G('_grazeDay.tries'), 0);
+  assert.strictEqual(sb.G('grazeLook(false).dusk'), 'cooldown', 'mais pas de boucle : une minute avant de réessayer');
+  sb.G('_grazeDay.triedAt = 1; _grazeDay.tries = 2');
+  assert.strictEqual(sb.G('grazeLook(false).dusk'), 'done');
+});
+
+test('réserve de jour (dès 5 min) : 35 s au plus, pour ne pas retarder le fer', async () => {
+  for (const [tod, max] of [[6500, 35000], [9500, 55000]]) {
+    const sb = sandbox({ cost: 40, tod });
+    await sb.G('grazeStep({ name: "x" })');
+    assert.ok(sb.hunts[0].ms <= max && sb.hunts[0].ms > max - 1000, String(sb.hunts[0].ms));
+  }
 });

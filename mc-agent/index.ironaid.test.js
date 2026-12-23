@@ -45,7 +45,7 @@ function sandbox(o = {}) {
     markWorkBeforeTrip: () => sb.calls.push('mark'), returnToWork: async () => sb.calls.push('return'), stopMotion() {},
     awaitWarp: async () => ({ warped: !!o.warp }), safeWarpHome: async () => { sb.calls.push('safe'); sb.bot.entity.position = V(40, 70, 40); return { warped: true }; },
     HOME_SAFE: 'safe', _safeHomeSurface: true, _safeHomePos: { x: 40, y: 70, z: 40 },
-    pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }, GoalNearXZ: class {} },
+    pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { x, z }); } } }, stagePoint: require('./skills/hunt').stagePoint,
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
@@ -461,4 +461,22 @@ test('même lieu, mais il peut venir : rendez-vous à sa base, ailleurs', async 
   schedule(sb, [[4000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
   assert.ok((await sb.G('deliverIronAidSkill')()).ok);
   assert.strictEqual(gifts(sb)[0].via, 'rdv');
+});
+
+test('secp1 34.3 : l A* s épuise sur le trajet entier → une étape à 24 blocs, et on arrive ; tout échoue → la raison est dite', async () => {
+  const far = () => sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 100, y: 64, z: 40 })] });
+  const go = (sb, steps) => { sb.swallow = () => {}; sb.legs = []; sb.gotoWithTimeout = async (b, g) => {
+    sb.legs.push(g); sb.t += 5000;
+    const stage = g.y === undefined;
+    const d = Math.hypot(g.x - b.entity.position.x, g.z - b.entity.position.z);
+    if ((stage && steps) || (!stage && d < 30)) { b.entity.position = V(g.x, 64, g.z); if (!stage) b.players.NethBot2 = { entity: { position: V(g.x, 64, g.z) } }; return; }
+    throw new Error('Took to long to decide path to goal!');
+  }; };
+  const sb = far(); go(sb, true);
+  await sb.G('deliverIronAidSkill')();
+  assert.ok(gifts(sb)[0].ok, JSON.stringify(sb.events));
+  const no = far(); go(no, false);
+  await no.G('deliverIronAidSkill')();
+  const e = no.events.find((x) => x.type === 'aid_walk_stalled');
+  assert.ok(e && e.why === 'no_path' && e.dist > 24, JSON.stringify(no.events));
 });

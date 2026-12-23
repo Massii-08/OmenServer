@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const homewarp = require('./homewarp');
+const HR = require('./huntReach');
 const F = require('./food');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
@@ -513,7 +514,8 @@ function huntGlue(over = {}) {
     buildCtxInv: () => ({ ...w.items }),
     bot: w.bot,
     nearestPassive: (b, r) => { if (w.passiveThrows) throw new Error('monde illisible'); w.lastRadius = r; return w.passive; },
-    HUNT_SIGHT_RADIUS: F.HUNT_SIGHT_RADIUS, HUNT_MAX_FAILS: 4, HUNT_HARD_EXTRA_MS: 30000,
+    cheapestPrey: (b, o) => { if (w.passiveThrows) throw new Error('monde illisible'); w.lastRadius = o.radius; return w.passive ? { prey: w.passive, cost: w.preyCost || 20 } : null; },
+    HUNT_RUN_RADIUS: HR.HUNT_RUN_RADIUS, HUNT_RUN_COST: HR.HUNT_RUN_COST, HUNT_MAX_FAILS: 4, HUNT_HARD_EXTRA_MS: 30000,
     withTimeout: async (p, ms, onTimeout) => { w.timeouts.push([ms, onTimeout]); return p; },
     huntPassive: async (b, o, token) => { w.hunts.push([o, token]); return { ok: true, kills: 1 }; },
     stopMotion: () => { w.stops++; },
@@ -553,11 +555,13 @@ test('huntCookGoal (câblage) : jeton CAPTURÉ à l entrée, target et options r
   assert.deepStrictEqual(w.capturedArgs, [4, {}]);
 });
 
-test('huntCookGoal (câblage) : proie en vue = nearestPassive à 96 blocs (portée de suivi du serveur) ; lecture impossible → false', async () => {
+test('huntCookGoal (câblage) : proie à portée = 64 d’effort au plus (au-delà 1 prise sur 30) ; lecture impossible → false', async () => {
   const w = huntGlue();
   await w.huntCookGoal(4);
   assert.strictEqual(w.captured.passiveInView(), true);
-  assert.strictEqual(w.lastRadius, 96);
+  assert.strictEqual(w.lastRadius, 64);
+  w.preyCost = 90;
+  assert.strictEqual(w.captured.passiveInView(), false, 'vue, mais trop loin ou trop haut : on marche vers le troupeau');
   w.passive = null;
   assert.strictEqual(w.captured.passiveInView(), false);
   w.passiveThrows = true;
@@ -570,7 +574,7 @@ test('huntCookGoal (câblage) : la chasse relaie le jeton dérivé à huntPassiv
   const ctl = F.boundedToken(w.taskToken);
   const r = await w.captured.hunt({ count: 4, token: ctl.token, ms: 45000, cancel: ctl.cancel });
   assert.deepStrictEqual(r, { ok: true, kills: 1 });
-  assert.deepStrictEqual(w.hunts[0][0], { count: 4, maxDistance: 96, maxFails: 4, ms: 45000 });   // échéance tenue par la chasse
+  assert.deepStrictEqual(w.hunts[0][0], { count: 4, maxDistance: 64, maxCost: 64, maxFails: 4, ms: 45000 });   // échéance tenue par la chasse
   assert.strictEqual(w.hunts[0][1], ctl.token);
   assert.strictEqual(w.timeouts[0][0], 75000, 'filet : échéance + 30 s (bête presque rejointe, ramassage)');
   // à l expiration du délai : le jeton est coupé ET le mouvement stoppé

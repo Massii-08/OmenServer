@@ -616,7 +616,7 @@ test('index.js : huntCookGoal — une vague, borné, jeton CAPTURÉ, plus de tra
   const calls = body.match(/huntSpidersGoal\([^)]*\)/g) || [];
   assert.deepStrictEqual(calls, ['huntSpidersGoal({ token, totalMs: ms, maxDistance: STRING_HUNT_RADIUS, count: 2 })']);
   assert.match(body, /maxDistance: FISH_RADIUS|FISH_RADIUS/);
-  assert.match(body, /nearestPassive\(bot, HUNT_SIGHT_RADIUS\)/);
+  assert.match(body, /cheapestPrey\(bot, \{ radius: HUNT_RUN_RADIUS \}\)/);
 });
 
 test('index.js : fishGoal accepte des options (rayon, durée) sans changer le skill « fish »', () => {

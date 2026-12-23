@@ -96,7 +96,7 @@ const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
-const { huntPassive, cheapestPrey } = require('./skills/hunt');
+const { huntPassive, cheapestPrey, stagePoint } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
 const { nearestPassive, survivalTick, nearbyHostiles, lavaNearby, armorPoints, weaponDamage, PASSIVE_FOOD_MOBS } = require('./survival');
 const { loadWorld, saveWorld, setObjective, clearObjective } = require('./worldModel');
@@ -227,7 +227,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, wantsFood, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, wantsFood, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -304,7 +304,7 @@ const {
 } = require('./foodTrip');
 // TROUPEAUX VUS (22/10, huntReach.js) : chaque animal de bot.entities (jusqu'à 96 blocs) est noté par
 // cellule de 32 dans le mémo de base ; l'expédition vise le troupeau connu le plus proche AVANT les biomes.
-const { herdSightings, herdsLoad, herdsObserve, herdsForget, herdsChanged, pickHerd, knownHerdNear, herdToMarkAfterFail, HERD_MEMO_KEY, HERD_CELL } = require('./huntReach');
+const { herdSightings, herdsLoad, herdsObserve, herdsForget, herdsChanged, pickHerd, knownHerdNear, herdToMarkAfterFail, HUNT_RUN_RADIUS, HUNT_RUN_COST, HERD_WALK_MIN, HERD_MEMO_KEY, HERD_CELL } = require('./huntReach');
 const { shelterCraftThrottled } = require('./lowhp');
 
 function parseArgs(argv) {
@@ -2082,6 +2082,7 @@ function _distTo(q) {
   return Math.hypot(q.x - p.x, Number.isFinite(q.y) ? q.y - p.y : 0, q.z - p.z);
 }
 
+const WALK_TURNS = [0, 45, -45];
 /** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
 async function walkToMate(to, tok, gen) {
   const t0 = Date.now();
@@ -2090,7 +2091,7 @@ async function walkToMate(to, tok, gen) {
   let claimAt = 0;
   let stalled = false;
   let dug = false;
-  while (Date.now() - t0 < IRON_AID_WALK_MS && stuck < 3) {
+  while (Date.now() - t0 < IRON_AID_WALK_MS && stuck < 1 + WALK_TURNS.length) {
     if (tok.cancelled || lifeStale(gen)) return false;
     const me = bot.entity.position;
     const w = matePos(to);
@@ -2099,7 +2100,11 @@ async function walkToMate(to, tok, gen) {
     if (w.seen && _distTo(m) <= 4) return true;
     const from = { x: me.x, y: me.y, z: me.z };
     _lastGoalAt = Date.now();                                  // trajet légitime : pas de relance « stale »
-    const goal = Number.isFinite(m.y) ? new pfGoals.GoalNear(m.x, m.y, m.z, 3) : new pfGoals.GoalNearXZ(m.x, m.z, 3);
+    // Pas un bloc de fait : l'A* s'épuise sur tout le trajet (secp1/NethBot3 : trois livraisons « unreachable » en 19 s).
+    // On vise une étape à 24 blocs dans la même direction, puis un peu de côté.
+    const step = stuck ? stagePoint(me, m, WALK_TURNS[stuck - 1]) : null;
+    const goal = step ? new pfGoals.GoalNearXZ(step.x, step.z, 4)
+      : Number.isFinite(m.y) ? new pfGoals.GoalNear(m.x, m.y, m.z, 3) : new pfGoals.GoalNearXZ(m.x, m.z, 3);
     const stop = () => {
       if (tok.cancelled || lifeStale(gen)) return true;
       const ent = bot.players[to] && bot.players[to].entity;
@@ -2126,6 +2131,8 @@ async function walkToMate(to, tok, gen) {
     stuck = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3 ? stuck + 1 : 0;
     if (stuck) await sleep(1500);
   }
+  const last = matePos(to);
+  emit({ type: 'aid_walk_stalled', to, why: 'no_path', dist: last ? Math.round(_distTo(last.pos)) : null, took_ms: Date.now() - t0 });
   return false;
 }
 
@@ -2877,7 +2884,7 @@ let _grazeAt = 0;
 let _grazeOk = false;
 let _foodLooted = 0;               // points de viande ramassés à la chasse (même avalés aussitôt) : le vrai verdict d'une sortie
 let _foodSterileAt = null;         // { x, z, at } — où la dernière sortie est revenue bredouille
-let _grazeDay = { day: null, spent: 0, cuts: 0, dusk: false };
+let _grazeDay = { day: null, spent: 0, cuts: 0, tries: 0, triedAt: 0 };
 let _grazePreempted = null;        // nom du but coupé pour une bête à deux pas / la réserve du soir (lu par runSkillWithTelemetry)
 let _grazeSaidAt = 0;
 let _foodHungryAt = 0;             // depuis quand j'ai faim sans rien en poche : demande publiée, sans attendre
@@ -2917,6 +2924,7 @@ function foodHerdKnown() {
  * (rien à faire, ou épisode RELÂCHÉ : jamais d'immobilité sans fin) ; sinon { wait:true } → le planner re-dérive.
  */
 const FOOD_FIRST_BLOCKED_MS = 5000;
+const FOOD_FIRST_BUSY_MAX_MS = 60000;
 async function foodFirstStep(g, gen) {
   if (!NO_GIVE || IS_MAPPER || !g) return null;
   // PV critiques : même un craft passe APRÈS la nourriture. Refaire une pioche = remonter en surface, et les
@@ -2956,6 +2964,7 @@ async function foodFirstStep(g, gen) {
       emit({ type: 'food_ask', to: donor, hp: bot.health, food: bot.food });
       try { if (_beatNow) _beatNow(); } catch (e) { swallow('food_first:beat', e); }
     } else if (step === 'hold') {
+      if (typeof nightBite === 'function' && !nightUndergroundNow() && await nightBite()) continue;
       if (!_ff.heldMs) emit({ type: 'food_first_hold', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) });
       _nightHold++;
       try {
@@ -2976,6 +2985,14 @@ async function foodFirstStep(g, gen) {
       await sleep(1000);
     } else {
       if (_foodRunBusy || _huntCookBusy > 0) { await sleep(1000); continue; }
+      // La survie tient encore le bot (warp, eau, combat) : la sortie rendrait la main en quelques ms (sec1 21,1 : six essais à vide).
+      const held = (_ff.busyMs || 0) < FOOD_FIRST_BUSY_MAX_MS ? foodTripState().busyWhy : null;
+      if (held) {
+        if (!_ff.busyMs) emit({ type: 'food_first_wait', why: held });
+        _ff.busyMs = (_ff.busyMs || 0) + 1000;
+        await sleep(1000);
+        continue;
+      }
       _ff.runs += 1;
       _foodRunBusy = true;                                  // le timer ne lance pas une 2e sortie par-dessus
       const before = foodPoints(buildCtxInv(bot));
@@ -3039,7 +3056,7 @@ function grazeLook(cut) {
   const p = bot.entity && bot.entity.position;
   const known = !!(bot.time && bot.time.timeOfDay != null);
   if (!p) return { mode: null, why: 'no_pos' };
-  if (known && _grazeDay.day !== bot.time.day) _grazeDay = { day: bot.time.day, spent: 0, cuts: 0, dusk: false };
+  if (known && _grazeDay.day !== bot.time.day) _grazeDay = { day: bot.time.day, spent: 0, cuts: 0, tries: 0, triedAt: 0 };
   const points = foodPoints(buildCtxInv(bot));
   if (points >= GRAZE_POINTS) return { mode: null, why: 'stocked' };
   const near = cheapestPrey(bot, { radius: HUNT_SIGHT_RADIUS });
@@ -3048,7 +3065,7 @@ function grazeLook(cut) {
   const why = grazeWhy({ ...s, preyDist: cost, lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now(), spentMs: _grazeDay.spent, cut });
   if (!why) return { mode: 'graze', why: null, cost };
   let herd = null;
-  const dusk = { ...s, tod: known ? bot.time.timeOfDay : null, done: _grazeDay.dusk, cost };
+  const dusk = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _grazeDay.tries, lastAt: _grazeDay.triedAt, now: Date.now(), cost };
   let dw = duskWhy(dusk);
   if (dw === 'far') {                                          // rien d'accessible en vue : le troupeau mémorisé
     const now = Date.now(); const st = loadBaseState() || {};
@@ -3059,7 +3076,7 @@ function grazeLook(cut) {
 }
 
 /**
- * Entre deux buts : une bête à deux pas (≤ 30 s, 3 prises au plus), ou — une fois par jour, avant la tombée de la nuit
+ * Entre deux buts : une bête à deux pas (≤ 30 s, 3 prises au plus), ou — deux fois par jour au plus, avant la tombée de la nuit
  * et réserve insuffisante — une sortie courte (≤ 55 s) vers le troupeau connu le plus accessible.
  */
 async function grazeStep(g) {
@@ -3075,8 +3092,8 @@ async function grazeStep(g) {
       return null;
     }
     const dusk = look.mode === 'dusk';
-    if (dusk) _grazeDay.dusk = true; else _grazeAt = t0;
-    const ms = dusk ? Math.max(25000, Math.min(55000, 90000 - _grazeDay.spent)) : Math.min(30000, Math.max(10000, 60000 - _grazeDay.spent));
+    if (dusk) { _grazeDay.tries++; _grazeDay.triedAt = t0; } else _grazeAt = t0;
+    const ms = dusk ? Math.max(25000, Math.min(bot.time.timeOfDay < DUSK_FROM ? 35000 : 55000, 90000 - _grazeDay.spent)) : Math.min(30000, Math.max(10000, 60000 - _grazeDay.spent));
     const looted0 = _foodLooted;
     let walked = null;
     let r = null;
@@ -3094,6 +3111,7 @@ async function grazeStep(g) {
       }, ms + 15000, { name: 'graze' });
     } finally { _huntCookBusy--; _grazeDay.spent += Date.now() - t0; }
     if (!dusk) _grazeOk = !!(r && r.ok);
+    else if (Date.now() - t0 < 3000 && !(r && r.kills)) _grazeDay.tries--;   // rien n'est parti
     emit({ type: 'graze_done', mode: look.mode, goal: g && g.name, kills: (r && r.kills) || 0, loot: _foodLooted - looted0, causes: (r && r.causes) || undefined,
       walked: walked ? walked.moved : undefined, points: foodPoints(buildCtxInv(bot)), food: bot.food, took_ms: Date.now() - t0 });
     return r;
@@ -3131,9 +3149,48 @@ function foodMatesNear(mates) {
     && Math.hypot(m.x - p.x, m.z - p.z) <= 48 && (!Number.isFinite(m.y) || Math.abs(m.y - p.y) <= 12));
 }
 
+/** …et le blessé cloué près de MA base (≤ 40 blocs) : `/home safe` m'y pose, le reste se marche. sec1 : de la viande en poche
+ *  à 130 blocs de deux affamés terrés près de la base. */
+function foodMatesByHome(mates) {
+  const s = rdvSafeNow(true);
+  if (!s) return [];
+  return (mates || []).filter((m) => m && m.pinned === 'hurt' && Number.isFinite(m.x) && Number.isFinite(m.z)
+    && Math.hypot(m.x - s.x, m.z - s.z) <= 40 && (!Number.isFinite(m.y) || Math.abs(m.y - s.y) <= 16));
+}
+
+/** Terré pour la nuit, sain, avec de quoi : un équipier blessé à jeun près de la base ? (le /home sort du trou, toit intact) */
+function foodCallPick() {
+  if (IS_MAPPER || !presence || !_teamClaims || _migrating || migrationOwnsBot() || isAllowed('/tpa x', whitelist)) return null;
+  const now = Date.now();
+  for (const [n, at] of _foodGiven) { if (now - at > FOOD_GIVEN_TTL_MS) _foodGiven.delete(n); }
+  const pick = pickFoodGift({ mates: foodMatesByHome(presence.list()), selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), food: bot.food, skip: _foodGiven });
+  if (!pick || !peerDonorSafe({ health: bot.health, food: bot.food, hostilesNear: 0, isNight: true, worn: _wornArmor().size })) return null;
+  return pick;
+}
+
+/** Blessé à jeun, la nuit, en surface : la bête à deux pas avant de se terrer (hungerFirst.nightBiteOk). → true si prise. */
+async function nightBite() {
+  const near = cheapestPrey(bot, { radius: 20 });
+  if (!nightBiteOk({ hp: bot.health, cost: near ? near.cost : null, threatDist: _nearestThreatDist(), armed: !!bestWeapon(bot), lastAt: _ff.biteAt, now: Date.now() })) return false;
+  _ff.biteAt = Date.now();
+  _huntCookBusy++;
+  let r = null;
+  try {
+    r = await boundedTask((tok) => huntPassive(bot, { count: 2, maxDistance: 20, maxCost: 20, ms: 20000 }, tok,
+      { graceMs: 0, makeRoom: () => huntMakeRoom(), onPrey: (o) => noteHuntPrey(o, 'night') }), 30000, { name: 'night_bite' });
+  } finally { _huntCookBusy--; }
+  return !!(r && r.kills > 0);
+}
+
 /** DONNEUR à pied (aucun /tpa) : ≤ 25 s de marche, puis la remise en main propre du fer (preuve de ramassage). */
-async function foodGiftOnFoot(pick, gen) {
+async function foodGiftOnFoot(pick, gen, viaHome = false) {
   const _tok = taskToken;
+  if (viaHome) {
+    markWorkBeforeTrip('peer_food_gift');
+    const w = await safeWarpHome(HOME_SAFE, { ctx: 'peer_food_gift' });
+    if (_tok.cancelled || lifeStale(gen)) return null;
+    if (!w.warped) { _foodGiven.set(pick.to, Date.now()); emit({ type: 'food_gift', to: pick.to, via: 'home', ok: false, points: 0, reason: 'no_warp' }); return null; }
+  }
   const t0 = Date.now();
   const key = 'food:' + pick.to;
   const dead = () => _tok.cancelled || lifeStale(gen);
@@ -3162,7 +3219,8 @@ async function foodGiftOnFoot(pick, gen) {
       } finally { _teamClaims.release(key); }
     }
   } catch (e) { swallow('food_gift:foot', e); }
-  emit({ type: 'food_gift', to: pick.to, via: 'foot', ok: ho.given > 0, points, reason: ho.given > 0 ? null : ho.reason || 'unconfirmed', took_ms: Date.now() - t0 });
+  emit({ type: 'food_gift', to: pick.to, via: viaHome ? 'home' : 'foot', ok: ho.given > 0, points, reason: ho.given > 0 ? null : ho.reason || 'unconfirmed', took_ms: Date.now() - t0 });
+  if (viaHome && !dead()) await returnToWork('peer_food_gift');
   return { given: ho.given };
 }
 
@@ -3176,12 +3234,15 @@ async function peerFoodGiftStep(gen) {
     if (_migrating || migrationOwnsBot()) return null;
     const byTpa = isAllowed('/tpa x', whitelist);
     for (const [n, at] of _foodGiven) { if (now - at > FOOD_GIVEN_TTL_MS) _foodGiven.delete(n); }
-    const pick = pickFoodGift({ mates: byTpa ? presence.list() : foodMatesNear(presence.list()), selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), skip: _foodGiven });
+    const ask = { selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), food: bot.food, skip: _foodGiven };
+    let pick = pickFoodGift({ ...ask, mates: byTpa ? presence.list() : foodMatesNear(presence.list()) });
+    const viaHome = !pick && !byTpa;
+    if (viaHome) pick = pickFoodGift({ ...ask, mates: foodMatesByHome(presence.list()) });
     if (!pick) return null;
     const td = _nearestThreatDist();
     if (!peerDonorSafe({ health: bot.health, food: bot.food, hostilesNear: td != null && td <= 12 ? 1 : 0,
       isNight: (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : false, worn: _wornArmor().size })) return null;
-    if (!byTpa) return await foodGiftOnFoot(pick, gen);
+    if (!byTpa) return await foodGiftOnFoot(pick, gen, viaHome);
     if (!isAllowed('/tpa ' + pick.to, whitelist) || !_teamClaims.tryClaim('food:' + pick.to)) return null;
     let given = 0;
     let warped = false;
@@ -5305,7 +5366,7 @@ function foodTripCell(o = {}) {
   const avoid = triedCellsLoad(st, now);
   // Sortie LONGUE (24/10) : portée élargie (≤ 400 blocs). Les troupeaux arrivés-bredouilles sont déjà
   // oubliés (foodTripMark → herdsForget) et les cibles ratées écartées 20 min (mémo de base).
-  const herdOpts = { avoid, now };
+  const herdOpts = { avoid, now, minDist: HERD_WALK_MIN };
   if (o.long && Number.isFinite(o.maxDist)) herdOpts.maxDist = o.maxDist;
   // Un troupeau VU (herdScanTick) bat une cellule de biome où il y a « probablement » des bêtes.
   const herd = pickHerd(herdsLoad(st, now), { x: p.x, z: p.z }, herdOpts);
@@ -5500,13 +5561,13 @@ async function huntCookGoal(target, opts = {}) {
     return await runHuntCook({
       token: tok,
       inventory: () => buildCtxInv(bot),
-      passiveInView: () => { try { return !!nearestPassive(bot, HUNT_SIGHT_RADIUS); } catch (e) { return false; } },
+      passiveInView: () => { try { const c = cheapestPrey(bot, { radius: HUNT_RUN_RADIUS }); return !!c && c.cost <= HUNT_RUN_COST; } catch (e) { return false; } },
       // Le plafond est RÉEL : à l'expiration `cancel()` coupe le jeton dérivé que huntPassive relit à
       // chaque proie (withTimeout seul rend la main mais laisse la chasse tourner en fond).
       hunt: ({ count, token, ms, cancel }) => withTimeout(
         // `ms` : la chasse tient ELLE-MÊME son échéance et rend ses prises ; withTimeout n'est plus qu'un filet
         // (prises et causes étaient perdues à 45 s pile : `kills:0` avec 4 bœufs en poche, banc 22/12).
-        huntPassive(bot, { count, maxDistance: HUNT_SIGHT_RADIUS, maxFails: HUNT_MAX_FAILS, ms }, token,
+        huntPassive(bot, { count, maxDistance: HUNT_RUN_RADIUS, maxCost: HUNT_RUN_COST, maxFails: HUNT_MAX_FAILS, ms }, token,
           { onPrey: (o) => noteHuntPrey(o), makeRoom: () => huntMakeRoom() }),
         ms + HUNT_HARD_EXTRA_MS, () => { try { cancel(); } catch (e) {} try { stopMotion(); } catch (e) {} }),
       // Piles de viande crue, la plus abondante d'abord : le four se pose (puis se reprend) une fois par
@@ -6869,6 +6930,11 @@ async function maybeNightShelter(proactive = false, opts = {}) {
           if (_shelterCraft) _shelterCraft.handoff = null;
           try { await tryNightWork({ fromShelter: ho }); } catch (e) { /* best-effort */ }
         }
+        if (sres && sres.handoff === 'food_call' && !shTok.cancelled && !taskToken.cancelled) {
+          const pick = foodCallPick();
+          try { if (pick) await foodGiftOnFoot(pick, _lifeGen, true); } catch (e) { swallow('food_gift:call', e); }
+          lastShelterT = 0;                                              // de retour : se terrer aussitôt, pas dans dix minutes
+        }
         if (IS_MAPPER) {
           const reason = (sres && sres.reason) || null;
           // borne de 13 min atteinte = nuit passée terré ; tâche annulée (mort, ordre) ≠ trou raté
@@ -8181,6 +8247,12 @@ function nightSkipGoal(g, ctx) {
   return d;
 }
 
+/** Un monstre assez près pour justifier un mur de panique (un arc porte à 16). */
+function panicThreatNear() {
+  const d = _nearestThreatDist();
+  return typeof d === 'number' && d <= 24;
+}
+
 /** Distance du plus proche hostile à craindre (null si aucun). Jamais de throw. */
 function _nearestThreatDist() {
   try {
@@ -8389,6 +8461,8 @@ async function shelterWhileSealed(info) {
   // `night_craft torch low_hp_skip` — la garde refusait le craft « parce qu'il y a à manger » et rien
   // ne mangeait). Muré : on mange même avec un zombie derrière la paroi.
   try { if (await hungerNetTick('shelter', { sealed: true })) return null; } catch (e) { /* best-effort */ }
+  // Un équipier blessé à jeun près de la base et de quoi le nourrir : l'aube n'attend pas (23/12).
+  if (typeof foodCallPick === 'function') { try { if (foodCallPick()) return 'leave_food'; } catch (e) { swallow('food_gift:call', e); } }
   const items = (bot.inventory && bot.inventory.items()) || [];
   const inv = items.map((i) => ({ name: i.name, count: i.count }));
   const next = shelterCraftNext(inv, { cellMode: info.mode, skip: st.failed });
@@ -15716,6 +15790,9 @@ async function onSpawn() {
             try { await withTimeout(eat(bot), 2500, () => {}); } catch (e) {}
             return;
           }
+          // Personne autour : ces PV viennent de la faim ou d'un combat fini. Le mur se posait quand même toutes les 8 s et
+          // volait le but de la chasse qui devait le nourrir (sec1/NethBot2 et 3 : `goal_stolen`, 23/12).
+          if (!panicThreatNear()) { try { await withTimeout(eat(bot), 2500, () => {}); } catch (e) { swallow('panic:eat', e); } return; }
           try { stopMotion({ force: true, vital: 'panic_wall' }); } catch (e) {}
           // panicWall (module dédié, hole C) : mur ROBUSTE même en grotte ouverte (pontage sur le
           // bloc-sol du bot) — l'ancien inline échouait en silence là où les mobs essaiment.

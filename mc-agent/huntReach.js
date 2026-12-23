@@ -31,6 +31,12 @@ function maxDyAt(horiz) {
   return Math.max(HUNT_MAX_DY, Math.min(HUNT_SLOPE_MAX_DY, (Number(horiz) || 0) * HUNT_SLOPE));
 }
 
+// CE QU'ON VISE ≠ CE QU'ON VOIT (23/12, 73 bêtes dont on connaît le dénivelé) : jusqu'à 64 d'effort (à plat + 2,5 par bloc de dénivelé) une
+// sur deux est prise ; au-delà, 1 sur 30, à 15 s l'essai. Plus loin on ne « chasse » pas : on marche vers le troupeau.
+const HUNT_RUN_RADIUS = 64;
+const HUNT_RUN_COST = 64;
+const HERD_WALK_MIN = 40;               // un troupeau trop haut perché pour la chasse reste une cible de marche
+
 const PASSIVE_NAMES = Object.freeze(['cow', 'pig', 'chicken', 'sheep', 'rabbit', 'mooshroom']);
 const _PASSIVE = new Set(PASSIVE_NAMES);
 
@@ -180,7 +186,7 @@ function herdToMarkAfterFail(list, from, { avoid = null, now = Date.now() } = {}
 }
 
 module.exports = {
-  HERD_FAIL_MARK_DIST, herdToMarkAfterFail,
+  HERD_FAIL_MARK_DIST, herdToMarkAfterFail, HUNT_RUN_RADIUS, HUNT_RUN_COST, HERD_WALK_MIN,
   KNOWN_HERD_GATE_DIST, knownHerdNear,
   HUNT_REACH_RADIUS, HUNT_MAX_DY, HUNT_SLOPE_MAX_DY, maxDyAt, PASSIVE_NAMES,
   HERD_MEMO_KEY, HERD_CELL, HERD_TTL_MS, HERD_CAP, HERD_MAX_DIST, HERD_MIN_DIST, HERD_FORGET_RADIUS,

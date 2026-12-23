@@ -95,7 +95,7 @@ test('index.js : câblage (niveau module, planner, présence, tpa, chasse)', () 
   assert.ok(body.indexOf('foodFirstStep(g, _gen)') < body.indexOf('runGoalSkill(g, _gen)'));
   assert.match(SRC, /st\.foodStock = foodPoints\(invB\)/);
   assert.match(SRC, /peek\('food:' \+ bot\.username\)/);
-  assert.match(SRC, /huntPassive\(bot, \{ count, maxDistance: HUNT_SIGHT_RADIUS, maxFails: HUNT_MAX_FAILS, ms \}, token/);
+  assert.match(SRC, /huntPassive\(bot, \{ count, maxDistance: HUNT_RUN_RADIUS, maxCost: HUNT_RUN_COST, maxFails: HUNT_MAX_FAILS, ms \}, token/);
 });
 
 // ── foodFirstStep exécuté (vrai texte d'index.js, bac à sable) ────────────────────────────────────
@@ -117,7 +117,7 @@ function ffSandbox(o = {}) {
     _nightHold: 0, _lastGoalAt: 0, seals: 0, nightSealOpen: () => [], _nearestThreatDist: () => null, stopMotion: () => {}, withTimeout: async (p) => p, nightSeal: async () => { sb.seals++; }, maybeNightShelter: async () => { sb.sheltered = true; },
     needsFoodFirst: H.needsFoodFirst, hungerFirstStep: H.hungerFirstStep, pickFoodDonor: H.pickFoodDonor,
     _ff: { since: 0, runs: 0, releasedAt: 0 }, _foodAsk: null, _foodRunBusy: false, _huntCookBusy: 0, _lastFoodRunAt: 0,
-    FOOD_FIRST_BLOCKED_MS: 5000, FOOD_RUN_TIMEOUT_MS: 1, FOOD_TRIP_MS: 1, FOOD_TRIP_LONG_EXTRA_MS: 1, COOK_LOT_HARD_MS: 1,
+    FOOD_FIRST_BLOCKED_MS: 5000, FOOD_FIRST_BUSY_MAX_MS: 60000, foodTripState: () => ({ busyWhy: o.busy ? o.busy(sb) : null }), FOOD_RUN_TIMEOUT_MS: 1, FOOD_TRIP_MS: 1, FOOD_TRIP_LONG_EXTRA_MS: 1, COOK_LOT_HARD_MS: 1,
     boundedTask: async (f) => f(), swallow: (c, e) => { throw e; },
     sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
     ensureFood: async () => { sb.runs++; clock.t += o.runMs ? o.runMs(sb) : 50000; if (o.onRun) o.onRun(sb); },
@@ -240,4 +240,24 @@ test('wantsFood : blessé sans régénération possible → il le dit à 16 de f
   assert.strictEqual(H.wantsFood({ health: 0.99, food: 16, points: 0 }), true);
   assert.strictEqual(H.wantsFood({ health: 20, food: 10, points: 0 }), true);
   for (const o of [{ health: 20, food: 16, points: 0 }, { health: 2, food: 18, points: 0 }, { health: 2, food: 12, points: 3 }]) assert.strictEqual(H.wantsFood(o), false, JSON.stringify(o));
+});
+
+test('foodFirstStep : la survie tient encore le bot (warp, eau) → on attend, sans brûler d’essai (sec1 : six sorties à vide) ; jamais sans fin', async () => {
+  const sb = ffSandbox({ busy: (s) => (s.clock.t < T0 + 9000 ? 'imminent' : null), onRun: (s) => { s.points = 6; } });
+  await ff(sb);
+  assert.strictEqual(sb.runs, 1);
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'food_first_wait').map((e) => e.why), ['imminent']);
+  const stuck = ffSandbox({ busy: () => 'water', onRun: (s) => { s.points = 6; } });
+  await ff(stuck);
+  assert.strictEqual(stuck.runs, 1, 'au bout d’une minute on tente quand même');
+});
+
+test('panicThreatNear : pas de mur de panique quand personne n’est là (il volait le but de la chasse toutes les 8 s)', () => {
+  for (const [d, want] of [[null, false], [30, false], [15, true], [3, true]]) {
+    const sb = { _nearestThreatDist: () => d };
+    vm.createContext(sb); vm.runInContext(fnSrc('panicThreatNear'), sb);
+    assert.strictEqual(vm.runInContext('panicThreatNear()', sb), want, String(d));
+  }
+  const i = SRC.indexOf('onPanic: () => {'); const body = SRC.slice(i, SRC.indexOf('onDefensive:', i));
+  assert.ok(body.indexOf('panicThreatNear()') > body.indexOf('panic_swim_up') && body.indexOf('panicThreatNear()') < body.indexOf("vital: 'panic_wall'"));
 });
