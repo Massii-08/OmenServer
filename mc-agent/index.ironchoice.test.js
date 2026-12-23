@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { routeToOre, kindOf } = require('./oreRoute');
+const { routeToOre, routeSnags, kindOf } = require('./oreRoute');
 const { shortlist, settle, lateOres } = require('./ironWorth');
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (n) => { const m = SRC.match(new RegExp(`^(?:async )?function ${n}\\([\\s\\S]*?^\\}$`, 'm')); assert.ok(m, n); return m[0]; };
@@ -20,12 +20,12 @@ const pile = (key, x, n, y = 80) => ({ key, x, y, z: 0, count: n, ores: Array.fr
 const CHAIN = [{ name: 'mountain_iron', skill: 'mountainIron', met: (c) => !c.mountainIron }, { name: 'iron_cave', skill: 'caveIron', met: (c) => !c.ironCave }, { name: 'descend_y16', skill: 'descendDiagonal', met: () => false }];
 const HILL = CHAIN[0]; const CAVE = CHAIN[1]; const free = () => false;
 function bench({ hills = [], caves = [], cell = flat, night = false, short = 27 } = {}) {
-  const ev = []; let t = 1e6; let calls = 0;
+  const ev = []; let t = 1e6; let calls = 0; let last = null;
   const sb = {
     Date: { now: () => t }, Math, Number, console, setImmediate, shortlist, settle, lateOres, _furnaceJob: null, furnaceJobNear: () => true,
     bot: { entity: { position: { x: 0.5, y: 80, z: 0.5 } }, inventory: { items: () => [{ name: 'cobblestone', count: 20 }] } },
     SCAFFOLD: ['cobblestone'], CAVE_ROUTE_BOX: { r: 80, down: 96, up: 24 }, mountainIronPick: { MOUNTAIN_MIN_Y: 65 },
-    routeToOre: (...a) => { calls++; return routeToOre(...a); }, _routeCell: () => cell, ironShortNow: () => short,
+    routeToOre: (...a) => { calls++; last = a; return routeToOre(...a); }, _routeCell: () => cell, _routeSnags: routeSnags(), ironShortNow: () => short,
     nightUndergroundNow: () => night, nightLockdownNow: () => night, nightTuckedNow: () => false,
     swallow: (c, e) => { throw e; }, emit: (e) => ev.push(e), _ironCaveCache: null, _mountainCache: null,
   };
@@ -33,7 +33,7 @@ function bench({ hills = [], caves = [], cell = flat, night = false, short = 27 
   vm.runInContext("'use strict';\n" + BLOCK + '\nthis.step = ironChoiceStep; this.waits = hillWaits; this.short = ironShortlist; this.taken = ironPickTaken;', sb);
   sb.mountainIronForPlanner = () => (hills.length ? sb.short('hill', hills[0], hills) : null);
   sb.ironCaveForPlanner = () => (caves.length ? sb.short('cave', caves[0], caves) : null);
-  return { sb, ev, calls: () => calls, wait: (ms) => { t += ms; } };
+  return { sb, ev, calls: () => calls, last: () => last, wait: (ms) => { t += ms; } };
 }
 
 test('neuf minerais de grotte à la même distance que trois de montagne : le but montagne rend la main, la grotte part', async () => {
@@ -119,4 +119,15 @@ test('câblage : le choix se fait au moment de partir, les deux classements le s
   assert.match(fnSrc('mountainIronForPlanner'), /ironShortlist\('hill', target, all\)/);
   for (const f of ['runCaveIron', 'runMountainIron']) assert.match(fnSrc(f), /ironPickTaken\(\)/);
   assert.match(SRC, /const skip = \(g, ctx\) => held\(g, ctx\) \|\| \(typeof hillWaits === 'function' && hillWaits\(g, ctx, chain, held\)\);/);
+});
+
+test('le choix voit le monde du trajet : l endroit qui en a arrêté deux, et là où le serveur refuse de poser', async () => {
+  const b = bench({ hills: [pile('h', 20, 3)], caves: [pile('c', -20, 9, 64)] });
+  b.sb.bot._mcaNoPlace = (x) => x === 7;
+  for (let i = 0; i < 2; i++) b.sb._routeSnags.note({ x: 5.5, y: 80, z: 0.5 }, 'Stalled', 1e6);
+  await b.sb.step(HILL);
+  const [cell, , , o] = b.last();
+  assert.notStrictEqual(cell(5, 80, 0), FREE);
+  assert.strictEqual(cell(4, 80, 0), FREE);
+  assert.deepStrictEqual([o.noPut(7, 80, 0), o.noPut(8, 80, 0)], [true, false]);
 });

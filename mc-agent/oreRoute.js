@@ -388,7 +388,7 @@ function routeSnags() {
     },
     noPut(also, now) {
       const no = new Set(); for (const s of closed(now)) if (!s.h) no.add(name(s.x, s.y, s.z));
-      return (x, y, z) => no.has(name(x, y, z)) || (!!also && also(x, y, z));
+      return (x, y, z) => (no.size > 0 && no.has(name(x, y, z))) || (!!also && also(x, y, z));
     },
   };
 }
