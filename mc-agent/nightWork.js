@@ -143,6 +143,7 @@ function nightWoodDash(sig = {}) {
 // paroi de terre (placeBlockNear pass 2) ; dans une cellule murée au sol, creuser la paroi l'ouvrirait.
 const SHELTER_CRAFT_3X3 = new Set(['wooden_pickaxe', 'stone_pickaxe', 'stone_sword', 'furnace']);
 const SHELTER_TORCH_TARGET = 16;
+const SHELTER_FILL_KEEP = 8;           // pierres gardées pour reboucher
 
 function _cnt(inv, re) {
   let n = 0;
@@ -204,7 +205,9 @@ function shelterCraftNext(inv, ctx = {}) {
   const coal = _cnt(inv, /^(coal|charcoal)$/);
   const torches = _cnt(inv, /^torch$/);
   const wood = planks + 4 * logs;
-  const tableOk = hasTable;
+  // `full` (23/12) : la nuit entière devant soi — la table se refait si le bois le permet, et une pioche de rechange.
+  const full = c.full === true && big;
+  const tableOk = hasTable || (full && wood >= 4 && ok('crafting_table'));
   const stickStep = (n) => {
     if (sticks >= n) return null;
     if (!ok('stick')) return 'stop';
@@ -217,15 +220,58 @@ function shelterCraftNext(inv, ctx = {}) {
   if (!hasSword && cobble >= (onlyWood && wants.length ? 5 : 2) && tableOk) wants.push({ name: 'stone_sword', sticks: 1, wood: 2 });
   if (!hasFurnace && cobble >= 8 && tableOk) wants.push({ name: 'furnace', sticks: 0, wood: 0 });
   if (coal >= 1 && torches < SHELTER_TORCH_TARGET) wants.push({ name: 'torch', sticks: 1, wood: 2 });
+  if (full && !onlyWood && tableOk && _cnt(inv, /_pickaxe$/) === 1 && cobble >= 3 + SHELTER_FILL_KEEP) wants.push({ name: 'stone_pickaxe', sticks: 2, wood: 2 });
   for (const w of wants) {
     if (!ok(w.name)) continue;
-    if (w.sticks > 0 && sticks < w.sticks && wood < w.wood) continue;   // pas de bois pour les bâtons
+    const needTable = !hasTable && SHELTER_CRAFT_3X3.has(w.name);
+    if (w.sticks > 0 && sticks < w.sticks && wood < w.wood + (needTable ? 4 : 0)) continue;   // pas de bois pour les bâtons
+    if (needTable) {
+      if (planks >= 4) return { name: 'crafting_table', count: 1 };
+      const pl = planksFor(4);
+      if (pl) return pl;
+      continue;
+    }
     const st = stickStep(w.sticks);
     if (st === 'stop') continue;
     if (st) return st;
     return { name: w.name, count: 1 };
   }
   return null;
+}
+
+// ─── LA NUIT À L'ABRI SERT (23/12, 19 parties : 211 min-bot murées sans rien faire) ───────────────
+const SHELTER_SMELT_BATCH = 12;        // comme furnaceJob.SMELT_BATCH : la première pièce tôt
+const SHELTER_SMELT_MIN = 3;
+const SHELTER_DAWN_TICK = 23200;       // fin de nuit de shelter.isNightTime
+
+/**
+ * PUR — combien de fer brut mettre au four dans l'abri ? need = fer de tout ce qui manque (pièces, pioche),
+ * nextCost = la prochaine pièce (null = rien à forger), timeOfDay : ce qui sera cuit avant l'aube, 10 s le lingot,
+ * pour ne pas laisser un four plein au fond du trou. 0 = pas la peine de poser le four.
+ */
+function shelterSmeltCount({ raw = 0, ingots = 0, need = 0, nextCost = null, timeOfDay = null } = {}) {
+  if (!(nextCost > 0)) return 0;
+  const left = timeOfDay == null ? Infinity : Math.floor((SHELTER_DAWN_TICK - timeOfDay) / 200) - 1;
+  const n = Math.min(raw, need - ingots, SHELTER_SMELT_BATCH, left);
+  if (n < 1) return 0;
+  return n >= SHELTER_SMELT_MIN || (ingots < nextCost && ingots + n >= nextCost) ? n : 0;
+}
+
+/**
+ * PUR — parmi les cases ouvertes autour du bot (nightSealCells), celles qui OUVRENT l'abri : le toit, ou une niche
+ * dont une autre paroi est vide. Une niche aux parois pleines (four ou table repris) agrandit l'abri d'un bloc.
+ */
+function shelterLeaks(cells, feet, isSolid) {
+  if (!Array.isArray(cells) || !feet || typeof isSolid !== 'function') return [];
+  const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z);
+  const inside = (x, y, z) => (x === fx && z === fz && (y === fy || y === fy + 1)) || cells.some((c) => c.x === x && c.y === y && c.z === z);
+  return cells.filter((c) => {
+    if (c.x === fx && c.z === fz) return true;
+    return [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]].some(([dx, dy, dz]) => {
+      const x = c.x + dx, y = c.y + dy, z = c.z + dz;
+      return !inside(x, y, z) && !isSolid({ x, y, z });
+    });
+  });
 }
 
 /**
@@ -287,5 +333,5 @@ module.exports = {
   nightImpossibleGoal, nightWoodDash, NIGHT_DASH_TREE_DIST, NIGHT_DASH_TRIES,
   NIGHT_TRY_MAX, NIGHT_TRY_GAP_MS, NIGHT_DESCENT_TURNS, nightTryNote, nightTried, nightRetryable,
   nightWorkTargetY, nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells,
-  shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET,
+  shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST,
 };

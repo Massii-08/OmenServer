@@ -196,7 +196,12 @@ async function placeBlockNear(bot, itemName, opts = {}) {
   ];
   // Les cases où un corps déborde passent en dernier (ordre inchangé sinon).
   const busy = compass.map((d) => _bodyIn(bot, base.plus(d)));
-  const dirs = compass.filter((d, i) => !busy[i]).concat(compass.filter((d, i) => busy[i]));
+  let dirs = compass.filter((d, i) => !busy[i]).concat(compass.filter((d, i) => busy[i]));
+  // `opts.rank(case)` (23/12, abri) : la paroi préférée d'abord (le plus petit), null = jamais celle-là.
+  if (typeof opts.rank === 'function') {
+    const rk = new Map(dirs.map((d) => [d, opts.rank(base.plus(d))]));
+    dirs = dirs.filter((d) => rk.get(d) != null).sort((a, b) => rk.get(a) - rk.get(b));
+  }
 
   // ── Pass 0 : MONDE PAS ENCORE CHARGÉ (22/10, NethBot3 session 246) — `no_space` ×4 en 6 ms, `around`/
   // `under` = « unloaded » ×8, juste après un `/tpa` de regroupement de 453 blocs : les chunks
