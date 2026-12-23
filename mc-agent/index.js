@@ -1929,6 +1929,7 @@ let _rdvBusy = false;                  // je suis au rendez-vous : le planner at
 let _rdvGoalRuns = 0;                  // buts du planner en cours, préparatifs compris (0 = en pause ou éteint)
 let _rdvSaidAt = 0;
 let _aidBeatAt = 0;
+let _healRestUntil = 0;                // guérison d'abord sans effet : on ne la rejoue pas tout de suite
 let _incomingCache = { at: 0, list: [] };
 
 /** Mon home sûr, en surface et utilisable. `mine` = pour m'y rendre MOI maintenant (veto du home campé compris). */
@@ -2953,6 +2954,22 @@ async function foodFirstStep(g, gen) {
       } else await sleep(1000);
     }
   }
+}
+
+/**
+ * Sous 6 PV avec de quoi guérir : muré dans son trou, on mange et on attend 10 PV ; le but repart juste après.
+ * (rdvp1/NethBot3, 42,05 : 0,99 PV, trois côtelettes en poche, `iron_deep` lancé aussitôt, mort 6 s plus tard.)
+ */
+async function healFirstStep(g) {
+  if (!rescue.healFirst({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), restUntil: _healRestUntil, now: Date.now() })) return null;
+  const hp0 = bot.health;
+  if (nightUndergroundNow() && nightSealOpen().length) {
+    stopMotion();
+    await withTimeout(nightSeal(), 10000, () => {});
+  }
+  const rec = await recoverLowHp(g && g.name, { targetHp: rescue.HEAL_TO });
+  if (!(bot.health > hp0 + 0.5)) _healRestUntil = Date.now() + 3 * 60000;   // rien ne revient : le but repart
+  return { ok: false, reason: 'recovering', wait: true, outcome: rec.outcome };
 }
 
 /** Une bête chassée : la trace, et ce qu'elle a vraiment mis en poche. */
@@ -8876,6 +8893,9 @@ async function runSkillWithTelemetry(g) {
   const _food = typeof foodFirstStep === 'function' ? await foodFirstStep(g, _gen) : null;
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_food) return _food;
+  const _heal = typeof healFirstStep === 'function' ? await healFirstStep(g) : null;
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  if (_heal) return _heal;
   if (typeof grazeStep === 'function') await grazeStep(g);
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _wood = (await woodWaitStep(g)) || (await woodGoalRequestStep(g));

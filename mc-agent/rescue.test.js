@@ -56,3 +56,26 @@ test('wallCells : la paroi du receveur muré ; rien si on se voit ; jamais une p
   assert.deepStrictEqual(R.wallCells((x, y) => (y < 45 ? STONE : AIR), a, b), []);
   assert.strictEqual(R.wallCells((x, y, z) => (z === 1 ? WATER : two(x, y, z)), a, b), null);
 });
+
+// Le vrai texte de healFirstStep (index.js) : guérir, puis rendre la main sans échec ; sans effet, ne pas s'y enfermer.
+test('healFirstStep : muré, soigné à 10 PV, puis le planner re-décide ; sans gain → le but repart', async () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
+  const i = src.indexOf('async function healFirstStep(');
+  const mk = (gain) => {
+    const sb = { rescue: R, calls: [], _healRestUntil: 0, Date: { now: () => T0 }, bot: { health: 0.99, food: 12 }, foodPoints: () => 9, buildCtxInv: () => ({}),
+      nightUndergroundNow: () => true, nightSealOpen: () => [1], stopMotion() {}, withTimeout: (p) => p, nightSeal: async () => { sb.calls.push('seal'); },
+      recoverLowHp: async (n, o) => { sb.calls.push(n + ':' + o.targetHp); sb.bot.health += gain; return { outcome: gain ? 'healed' : 'timeout' }; } };
+    const vm = require('node:vm');
+    vm.createContext(sb);
+    vm.runInContext(src.slice(i, src.indexOf('\n}\n', i) + 2), sb);
+    return sb;
+  };
+  const ok = mk(9.5);
+  const r = await ok.healFirstStep({ name: 'iron_deep' });
+  assert.deepStrictEqual([ok.calls.join(), r.wait, r.reason], ['seal,iron_deep:10', true, 'recovering']);
+  assert.strictEqual(await ok.healFirstStep({ name: 'iron_deep' }), null, 'guéri : le but part tout de suite');
+  const no = mk(0);
+  await no.healFirstStep({ name: 'iron_deep' });
+  assert.strictEqual(await no.healFirstStep({ name: 'iron_deep' }), null);
+  assert.ok(src.indexOf('await healFirstStep(g)') < src.indexOf('runGoalSkill(g, _gen)'));
+});
