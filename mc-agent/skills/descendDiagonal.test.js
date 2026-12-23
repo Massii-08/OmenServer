@@ -705,3 +705,79 @@ test('sans maxTurns (appelant ancien) : ni virage ni palier à plat, drop_ahead 
   assert.strictEqual(r.reason, 'drop_ahead');
   assert.strictEqual(m.calls.goto.length, 0);
 });
+
+// ─── ESCALIER DIRIGÉ (23/12) : `steer(pieds, cap)` relu à chaque marche ─────────────────────────────────────────────
+const steerTo = (t) => (p, dir) => require('../caveIron').stairDir(p, t, dir);
+
+test('steer : l escalier tourne quand un axe est fini et arrive sur la cible, au lieu de douze blocs à côté', async () => {
+  const t = { x: 9, y: 10, z: 11 };
+  const { bot } = makeBot({ startY: 30, yaw: 0 });
+  const r = await descendDiagonal(bot, { targetY: t.y, maxDepth: 40, maxTurns: 6, steer: steerTo(t) });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  const p = bot.entity.position;
+  assert.ok(Math.abs(p.x - t.x) + Math.abs(p.z - t.z) <= 1, `fini en ${p.x},${p.y},${p.z}`);
+});
+
+test('steer : juste au-dessus de la cible, il descend à côté et revient dessous ; aucune chute, jamais deux fois sa colonne', async () => {
+  const t = { x: 0, y: 10, z: 0 };
+  const m = makeCave(() => false, { startY: 34, yaw: EAST });
+  const r = await descendDiagonal(m.bot, { targetY: t.y, maxDepth: 40, maxTurns: 6, steer: steerTo(t) });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  const p = m.bot.entity.position;
+  assert.ok(Math.abs(p.x) + Math.abs(p.z) <= 3, `fini en ${p.x},${p.y},${p.z}`);
+  assert.ok(Math.max(...m.falls) <= 1, 'aucun trou creusé sous ses propres marches : ' + m.falls);
+});
+
+test('steer : jamais vers de l eau ; l obstacle passé, il reprend le cap demandé', async () => {
+  const t = { x: 14, y: 10, z: 0 };
+  const m = makeCave((x, y, z) => x >= 5 && x <= 6 && Math.abs(z) <= 2, { startY: 30, yaw: EAST }, 'water');
+  const r = await descendDiagonal(m.bot, { targetY: t.y, maxDepth: 40, maxTurns: 6, steer: steerTo(t) });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(!m.calls.goto.some((g) => g.x >= 5 && g.x <= 6 && Math.abs(g.z) <= 2), 'jamais dans la nappe');
+  const p = m.bot.entity.position;
+  assert.ok(Math.abs(p.x - t.x) + Math.abs(p.z - t.z) <= 4, `fini en ${p.x},${p.y},${p.z}`);
+});
+
+test('steer : un cap refusé par pathfinder n est pas redemandé avant d avoir gagné une marche ; un steer qui lève est ignoré', async () => {
+  const { bot, calls } = makeBot({ startY: 12, yaw: EAST });
+  const go = bot.pathfinder.goto;
+  bot.pathfinder.goto = async (g) => { if (g.x === 1 && g.z === 0) { calls.goto.push({ x: g.x, y: g.y, z: g.z }); throw new Error('No path'); } return go(g); };
+  const r = await descendDiagonal(bot, { targetY: 8, maxDepth: 30, maxTurns: 6, digRetryMs: 1, steer: () => ({ dx: 1, dz: 0 }) });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(calls.goto.filter((g) => g.x === 1 && g.z === 0).length <= 3, 'pas huit fois la même marche refusée');
+  const b2 = makeBot({ startY: 10, yaw: EAST }).bot;
+  assert.strictEqual((await descendDiagonal(b2, { targetY: 5, steer: () => { throw new Error('x'); } })).ok, true);
+});
+
+// Le toit d'une grotte entre lui et la grappe (terrain de carteB10/NethBot2 9.97) : il tournait le dos à la grappe et n'y revenait plus.
+const gains = (t) => (p, d) => require('../caveIron').stairGains(p, t, d);
+const roofAhead = (x, y) => y <= 8 && x >= 1 && x <= 3;
+
+test('steer : toit d une grotte vers la cible → à plat par-dessus, jamais un virage qui l en éloigne', async () => {
+  const t = { x: 14, y: 4, z: 0 };
+  const m = makeCave(roofAhead, { startY: 10, yaw: EAST });
+  delete m.bot.placeBlock;
+  const r = await descendDiagonal(m.bot, { targetY: t.y, maxDepth: 40, maxTurns: 6, steer: steerTo(t), capOk: gains(t) });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  const p = m.bot.entity.position;
+  assert.ok(Math.abs(p.x - t.x) + Math.abs(p.z - t.z) <= 5, `fini en ${p.x},${p.y},${p.z}`);
+  assert.ok(Math.max(...m.falls) <= 1, String(m.falls));
+});
+
+test('steer : même toit, mais de la profondeur à revendre → il descend à côté, sans un pas à plat', async () => {
+  const t = { x: 5, y: -8, z: 0 };
+  const m = makeCave(roofAhead, { startY: 10, yaw: EAST });
+  delete m.bot.placeBlock;
+  const r = await descendDiagonal(m.bot, { targetY: t.y, maxDepth: 60, maxTurns: 6, steer: steerTo(t), capOk: gains(t) });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(r.holes.flat, 0, JSON.stringify(r));
+  assert.ok(Math.max(...m.falls) <= 1, String(m.falls));
+});
+
+test('steer : le vide partout du bon côté → n importe quel côté plutôt que d abandonner', async () => {
+  const t = { x: 14, y: 4, z: 0 };
+  const m = makeCave((x, y) => y <= 9 && x >= 1, { startY: 10, yaw: EAST });
+  delete m.bot.placeBlock;
+  const r = await descendDiagonal(m.bot, { targetY: t.y, maxDepth: 40, maxTurns: 6, steer: steerTo(t), capOk: gains(t) });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+});
