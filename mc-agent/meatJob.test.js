@@ -64,7 +64,7 @@ function sandbox(bag, o = {}) {
   };
   vm.createContext(sb);
   vm.runInContext([line(/^let _meatJob = [^;]+;/m), ...['_invTotal', '_distToJob', 'emptyFurnace', '_jobHas', 'isMyFurnace', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceLit', 'loadFurnace',
-    'takeFurnace', 'openMyFurnace', 'meatBeside', 'meatJobCollect'].map(fnSrc)].join('\n'), sb);
+    'takeFurnace', 'lastItems', 'openMyFurnace', 'meatBeside', 'meatJobCollect'].map(fnSrc)].join('\n'), sb);
   sb.G = (c) => vm.runInContext(c, sb);
   return sb;
 }
