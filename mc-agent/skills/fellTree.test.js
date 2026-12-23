@@ -139,6 +139,21 @@ test('gather fell : trois bûches en poche → l appelant s outille au milieu de
   assert.deepStrictEqual(s2, [], 'hache en poche : rien à faire au milieu');
 });
 
+// carteD6/NethBot2, dixt1/NethBot3 (23/12) : une bûche restée au sol, deux en poche à la troisième coupée. L'appelant refuse, et tout le tronc
+// partait à la main : l'essai était dépensé.
+test('gather fell : une bûche restée au sol → la hache se fait à la quatrième, pas après tout l arbre', async () => {
+  const { bot, calls, inv } = world({ trees: [{ x: 8, z: 0, h: 7 }] });
+  const dig = bot.dig, seen = [];
+  bot.dig = async (b) => { await dig(b); if (calls.dig.length === 1) inv.pop(); };
+  let axe = false;
+  await gather(bot, { name: ['oak_log'], count: 6, fell: true, afterTree: async () => {
+    if (axe || inv.length < 3) return false;
+    seen.push(calls.dig.length); axe = true;
+    return true;
+  } });
+  assert.deepStrictEqual(seen, [4]);
+});
+
 test('gather fell : le compte y est → il laisse la cime quand il en reste plus de deux', async () => {
   const a = world({ trees: [{ x: 8, z: 0, h: 7 }] });
   assert.strictEqual((await gather(a.bot, { name: ['oak_log'], count: 3, fell: true })).got, 3);
