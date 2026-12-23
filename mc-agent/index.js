@@ -91,6 +91,7 @@ const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelter
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
+const { createStallHold } = require('./stallHold');
 const { huntPassive } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
 const { nearestPassive, survivalTick, nearbyHostiles, lavaNearby, armorPoints, weaponDamage } = require('./survival');
@@ -13830,11 +13831,13 @@ async function runAutonomousBody(sender, objType, myTok) {
   if (objType === 'resource') return startResource(); // mine les ores EXPOSÉS de la carte du groupe
   // Cible diamant (24/10) : 192 par défaut, surchargée par l'objectif persisté (`target`).
   const chain = chainFor(objType, { diamondTarget: diamondTargetOf(world.objective) });
+  const stalls = createStallHold({ chain });
+  const skip = (g, ctx) => optionalGoalHeld(g) || nightSkipGoal(g, ctx) || stalls.skip(g, ctx);
   const runChain = () => runPlanner(bot, {
     chain,
     // NUIT AU TRAVAIL : les buts de surface attendent l'aube, la chaîne continue.
     // + buts `optional` (pioche de rechange du diamant) ratés < 10 min : sautés, jamais un stall.
-    skip: (g, ctx) => optionalGoalHeld(g) || nightSkipGoal(g, ctx),
+    skip,
     // Avant chaque but : déposer le kit de secours si c'est le moment (1 relevé/min, jamais de throw).
     runSkill: async (g) => {
       try { await stashKitIfReady(); } catch (e) { /* best-effort */ }
@@ -13850,10 +13853,24 @@ async function runAutonomousBody(sender, objType, myTok) {
   // momentanément stérile, proie absente) ne doit PAS figer le bot à vie — pause 90 s puis le
   // planner re-dérive depuis l'état RÉEL. Les morts/exits restent couverts par le self-healing.
   while (NO_GIVE && res && res.stalled && !myTok.cancelled) {
-    emit({ type: 'autonomous_retry', goal: res.goal, in_s: 90 });
-    // Pause INTERRUPTIBLE (fix 18/08) : une préemption pendant ces 90 s (migration, ordre) doit
+    // UN AUTRE BUT D'ABORD (23/12) : le but calé est mis de côté 90 s et la chaîne repart tout de suite s'il
+    // reste un but faisable sans lui. Sinon seulement, la pause (30, 60 puis 90 s pour un même but).
+    const wait = stalls.stalled(chain.find((g) => g.name === res.goal));
+    let alt = null;
+    try {
+      const ctx = Object.assign({ inv: buildCtxInv(bot) }, ctxExtra());
+      const g = firstUnmet(chain, ctx, skip);
+      if (g && !skip(g, ctx)) alt = g;
+    } catch (e) { swallow('planner:alt', e); }
+    if (alt) {
+      emit({ type: 'autonomous_alt', stalled: res.goal, goal: alt.name });
+      res = await runChain();
+      continue;
+    }
+    emit({ type: 'autonomous_retry', goal: res.goal, in_s: wait });
+    // Pause INTERRUPTIBLE (fix 18/08) : une préemption pendant cette pause (migration, ordre) doit
     // libérer le runner tout de suite — migrateZone attend qu'il ait rendu la main pour marcher.
-    for (let s = 0; s < 90 && !myTok.cancelled; s++) await sleep(1000);
+    for (let s = 0; s < wait && !myTok.cancelled; s++) await sleep(1000);
     if (myTok.cancelled) return;
     res = await runChain();
   }
