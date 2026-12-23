@@ -10732,18 +10732,20 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
     if (!iron || Date.now() - t0 > 3 * ms) break;
     if (!bare() && dist() > d1 - Math.max(3, (Date.now() - t1) / 10000)) break;
   }
-  const above = () => { const p = bot.entity && bot.entity.position; return !!p && t.y - p.y > 2; };   // tunnelTo ne monte pas
+  const above = () => { const p = bot.entity && bot.entity.position; return !!p && t.y - p.y > 2; };
   const legs = async () => {
     if ((dist() > 8 || above()) && await ready('legs')) await _caveLegsTo(t, tok, log, Date.now() + Math.min(90000, 2 * ms), 4, CAVE_LEG_IDLE_MS);
   };
   const tunnel = async () => {
-    if (dist() > 12 || above() || !(await ready('tunnel'))) return;
+    if (dist() > 12 || !(await ready('tunnel'))) return;
     await rebuildPickHere('cave_tunnel');           // sans effet si une pioche reste ; sinon tunnelTo rendait `no_pickaxe`
     if (tok.cancelled) return;
-    const r = await boundedTask((tk) => tunnelTo(bot, t, { maxSteps: 16, handBusy }, tk), 30000, { name: 'cave_tunnel', parent: tok });
-    emit({ type: 'cave_tunnel', ok: near(), reason: (r && r.reason) || null });
+    const y0 = bot.entity.position.y;
+    // Minerai plus haut : des marches montantes (3 blocs à ouvrir chacune), là où elle rendait `target_above`.
+    const r = await boundedTask((tk) => tunnelTo(bot, t, { maxSteps: above() ? 24 : 16, climb: 12, handBusy }, tk), above() ? 50000 : 30000, { name: 'cave_tunnel', parent: tok });
+    emit({ type: 'cave_tunnel', ok: near(), reason: (r && r.reason) || null, up: Math.max(0, Math.round(bot.entity.position.y - y0)), err: r && r.err });
   };
-  if (iron) for (const by of dist() <= 12 && !above() ? [tunnel, legs] : [legs, tunnel]) await by();
+  if (iron) for (const by of dist() <= 12 ? [tunnel, legs] : [legs, tunnel]) await by();
   const took = Math.round((Date.now() - t0) / 1000);
   if (iron && (!near() || took >= 15)) emit({ type: 'cave_reach', ok: near(), x: t.x, y: t.y, z: t.z, d0: Math.round(d0), d1: Math.round(dist()), took_s: took, steps: steps.join('>') });
   return near();
