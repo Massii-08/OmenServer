@@ -10,6 +10,7 @@ const vm = require('node:vm');
 const A = require('./aura');
 const D = require('./duel');
 const G = require('./goalHold');
+const C = require('./crowd');
 const { PVP } = require('mineflayer-pvp/lib/PVP');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
@@ -54,12 +55,14 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     auraTarget: A.auraTarget, canSeeEntityNow: () => true, eatLockActive: () => false,
     _shelterInFlight: shelter, _meleePillar: null, panicInFlight: false, _imminentBusy: false, _respawnFlee: null, _creeperFlee: null, _craftDepth: 0, _auraLastHitAt: 0,
     duel: D, _creeperHold: G.createHoldState(), goalHeld: G.isHeld, holdGoal: G.hold, holdSetGoal: G.holdSetGoal, releaseGoalHold: G.release, resumeGoalHold: G.resume,
+    crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
+    pfGoals: { GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
     _waterEscape: null, _skelBusy: false, _shieldRaised: false,
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_duelLock', '_duelStats', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt']) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'wireDuel', 'duelFoe', 'duelRelease', 'duelChase', 'duelTick']) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['_duelLock', '_duelStats', '_crowd', '_crowdRestUntil', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt']) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdTick', 'wireDuel', 'duelFoe', 'duelRelease', 'duelChase', 'duelTick']) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -260,4 +263,30 @@ test('bilan : arme du mob et ce qui a retenu les coups', async () => {
   const e = sb.events.find((x) => x.type === 'duel');
   assert.strictEqual(e.mob_held, 'iron_shovel');
   assert.strictEqual(e.waits.range, 3);
+});
+
+test('groupe : repli avant d être entamé, un seul maître, puis face à eux au bout', () => {
+  const sb = sandbox({ target: foe('zombie', 3), digging: false, held: 'stone_sword' });
+  sb.bot.entities[8] = Object.assign(foe('zombie', 4), { id: 8 });
+  sb.bot.entities[9] = Object.assign(foe('spider', 5), { id: 9 });
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb._creeperHold.owner, 'crowd');
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'away');
+  assert.ok(sb.bot.pathfinder.goal.x < 0, 'loin des trois');
+  sb.bot.pathfinder.setGoal({ name: 'fuite', mcaVital: true });
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'away', 'survie et réflexes ne se disputent plus le but');
+  assert.ok(!sb.calls.includes('back:true'));
+  for (let i = 0; i < 30 && run(sb, '!!_crowd'); i++) { sb.clock.t += 100; run(sb, 'duelTick()'); }
+  assert.ok(sb.calls.includes('grant:8000'), 'coincé : on se bat');
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'crowd_retreat').map((e) => e.phase), ['start', 'end']);
+  assert.strictEqual(sb._creeperHold.owner === 'crowd', false);
+});
+
+test('groupe en armure à 20 PV : on se bat', () => {
+  const sb = sandbox({ target: foe('zombie', 3), digging: false, held: 'stone_sword' });
+  sb.pieces = 4;
+  sb.bot.entities[8] = Object.assign(foe('zombie', 4), { id: 8 });
+  sb.bot.entities[9] = Object.assign(foe('spider', 5), { id: 9 });
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb._creeperHold.owner, 'duel');
 });
