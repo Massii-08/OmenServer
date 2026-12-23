@@ -106,6 +106,7 @@ function caveSandbox(o = {}) {
     HOME_WORK: 'work', _workSet: false, _workPos: null, _botXZ: () => ({ x: 0, z: 0 }),
     caveIronSkill: async (opts) => { sb.captured = opts; return sb.results.shift() || { ok: false, reason: 'interrupted' }; },
     oresScan: { scanExposedOres: () => [], isWaterAdjacent: () => false },   // fer VU (24/10) : rien en vue ici
+    placeHeld: require('./skills/caveTravel').placeHeld,
   };
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);

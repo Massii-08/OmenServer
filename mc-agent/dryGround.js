@@ -4,6 +4,8 @@
 // dans l'eau »), jamais ce qu'il y a dessous, à côté, ni si l'on est dans un trou.
 // Module PUR : lit des blocs par `blockAt({x,y,z})`, ne touche à rien. Bloc illisible → ne condamne jamais.
 
+const { enclosed } = require('./footReach');
+
 const WET_NAMES = new Set(['water', 'flowing_water', 'bubble_column', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant']);
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const SAFE_RADIUS = 2;    // le serveur décale l'arrivée d'un /home : 2 blocs mesurés sur secp1 (86 → 88)
@@ -24,7 +26,7 @@ function cellOf(pos) { return { x: Math.floor(pos.x), y: Math.floor(pos.y + 0.00
 
 /**
  * Peut-on poser un signet ici ? → { ok: true|false|null, why }. ok:null = pieds ou sol illisibles.
- * why : in_water | over_water | near_water | pit (murs de tous côtés, ou plafond) | no_floor.
+ * why : in_water | over_water | near_water | pit (murs de tous côtés, plafond, ou nulle part où aller à pied) | no_floor.
  * opts : radius (eau à côté), pit (refuser un trou ; à ne demander qu'en surface).
  */
 function drySpot(blockAt, pos, opts = {}) {
@@ -44,6 +46,7 @@ function drySpot(blockAt, pos, opts = {}) {
     const solid = (b) => isFull(b) && !isCanopy(b);
     if (SIDES.every(([dx, dz]) => solid(at(dx, 0, dz)))) return { ok: false, why: 'pit' };
     if ([2, 3].some((dy) => solid(at(0, dy, 0)))) return { ok: false, why: 'pit' };
+    if (enclosed((x, y, z) => at(x - c.x, y - c.y, z - c.z), c)) return { ok: false, why: 'pit' };   // fosse à la paroi percée (carteC7)
   }
   if (opts.floor && !isFull(floor)) return { ok: false, why: 'no_floor' };
   return { ok: true, why: null };
@@ -65,7 +68,7 @@ function findDrySpot(blockAt, pos, opts = {}) {
     const p = { x: c.x + dx, y: c.y + dy, z: c.z + dz };
     if (!isFull(at(p.x, p.y - 1, p.z)) || isCanopy(at(p.x, p.y - 1, p.z))) continue;
     if (!isOpen(at(p.x, p.y, p.z)) || !isOpen(at(p.x, p.y + 1, p.z))) continue;
-    if (drySpot(blockAt, p, { radius: SAFE_RADIUS, pit: true, floor: true }).ok === true && (!opts.accept || opts.accept(p))) return p;
+    if ((!opts.accept || opts.accept(p)) && drySpot(blockAt, p, { radius: SAFE_RADIUS, pit: true, floor: true }).ok === true) return p;
   }
   return null;
 }

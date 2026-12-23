@@ -331,6 +331,44 @@ test('creeperTick : un squelette en vue à 8 blocs ou un zombie à 5 → pas de 
     assert.strictEqual(sb.events.find((e) => e.type === 'creeper_flee').mode, mode, name + ' ' + dx);
   }
 });
+// 23/12 : 36 fins de « strike », dont 32 plantés face à lui sans un coup (autre hauteur, marches, coude).
+const box = (cells) => (q) => (cells(q) ? { name: 'air', boundingBox: 'empty' } : { name: 'stone', boundingBox: 'block' });
+const near = (sb, x, y, z = 0.5) => { sb.bot.entity.position = { x, y, z }; };
+test('creeperTick : seul et armé, mais il est perché ou au fond d une fosse → on part, on ne le regarde pas', () => {
+  for (const [y, x, cells] of [[73, 6.5, (q) => q.y >= (q.x >= 3 ? 73 : 70) && q.y < 78], [67, 5.9, (q) => q.y >= (q.x === 5 ? 67 : 70) && q.y < 78]]) {
+    const sb = sandbox({ entities: [mob('creeper', 3.9, { position: { x, y, z: 0.5 } })], held: 'stone_sword', items: ['stone_sword'] });
+    sb.bot.blockAt = box(cells); near(sb, 2.5, 70);
+    sb.hasLineOfSight = () => true;
+    run(sb, 'creeperTick()');
+    assert.strictEqual(sb.events.find((e) => e.type === 'creeper_flee').mode, 'run', 'creeper en y ' + y);
+  }
+});
+test('creeperTick : une seconde face à lui sans un coup possible → on change de geste, et on n y revient pas avant 4 s', () => {
+  const sb = sandbox({ entities: [mob('creeper', 4.5, { position: { x: 4.5, y: 70, z: 0.5 } })], held: 'stone_sword', items: ['stone_sword'] });
+  sb.bot.blockAt = flat; near(sb, 0.5, 70);
+  run(sb, 'creeperTick()');
+  const modes = [];
+  for (let i = 0; i < 100; i++) { move(sb); if (i % 5 === 4) { run(sb, 'creeperTick()'); modes.push(run(sb, '_creeperFlee && _creeperFlee.mode')); } }
+  const ev = sb.events.find((e) => e.type === 'creeper_switch');
+  assert.deepStrictEqual([ev.to, ev.why, ev.dist], ['run', 'vain', 4]);
+  assert.ok(modes.indexOf('run') <= 5, 'en une seconde et quart au plus : ' + modes.join(' '));
+  assert.ok(!modes.slice(modes.indexOf('run'), modes.indexOf('run') + 15).includes('strike'), modes.join(' '));
+  assert.ok(!sb.events.some((e) => e.type === 'creeper_flee_end' && e.why === 'standoff'));
+});
+test('creeperMoveTick : il attend plus haut dans l escalier → on monte jusqu à lui, en sautant les marches, et on le frappe à portée', () => {
+  const cr = mob('creeper', 4.5, { position: { x: 4.5, y: 74, z: 0.5 } });
+  const sb = sandbox({ entities: [cr], held: 'stone_sword', items: ['stone_sword'] });
+  sb.bot.blockAt = box((q) => q.z === 0 && q.x >= -1 && q.x <= 12 && q.y >= 70 + q.x && q.y <= 72 + q.x); near(sb, 0.7, 70);
+  sb.hasLineOfSight = () => true;
+  run(sb, 'creeperTick()');
+  assert.strictEqual(run(sb, '_creeperFlee.mode'), 'strike');
+  move(sb); assert.strictEqual(sb.keys.forward, false, 'il est loin : on l attend');
+  for (let i = 0; i < 24; i++) { move(sb); if (i % 5 === 4) run(sb, 'creeperTick()'); }
+  assert.deepStrictEqual([sb.keys.forward, sb.keys.jump, sb.keys.back], [true, true, false]);
+  near(sb, 2.2, 72);
+  run(sb, 'creeperTick()'); move(sb); move(sb);
+  assert.ok(sb.calls.includes('attack:creeper'), 'portée : ' + sb.calls.join('|'));
+});
 // carteB12/NethBot3, 9,10-9,38 : cinq murs de suite, le creeper à 2,2-3,9 blocs, mort derrière le cinquième.
 test('creeperTick : coincé, le creeper à moins de 5 blocs → jamais de mur : on le repousse avec ce qu on a', () => {
   for (const dx of [2.2, 2.9, 3.9, 4.9]) {

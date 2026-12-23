@@ -38,6 +38,29 @@ test('creeperMove : mèche trop avancée → on court si on peut ; caché → on
   assert.strictEqual(F.creeperMove({ ...o, wet: true, route: () => null }), 'away');
 });
 
+// carteC13/NethBot1, 5,52-5,62 : six secondes face à un creeper sur une autre hauteur, de 6,8 à 3,5 blocs, aucun coup.
+test('creeperMove : hors d atteinte → jamais « strike » : on court ; coincé, deux blocs s il est à plus de 3, sinon on creuse à l opposé', () => {
+  const o = { dist: 4, seen: true, fusing: false, armed: true, alone: true, hp: 20, route: () => ({}), blocks: true, can: () => false };
+  assert.strictEqual(F.creeperMove(o), 'run');
+  assert.strictEqual(F.creeperMove({ ...o, route: () => null }), 'wall');
+  assert.strictEqual(F.creeperMove({ ...o, route: () => null, blocks: false }), 'away');
+  assert.strictEqual(F.creeperMove({ ...o, route: () => null, dist: 2.9 }), 'away');
+  assert.strictEqual(F.creeperMove({ ...o, armed: false, route: () => null }), 'wall');
+  assert.strictEqual(F.creeperMove({ ...o, can: () => true }), 'strike');
+  assert.strictEqual(F.creeperMove({ ...o, seen: false, can: () => { throw new Error('caché : on ne le calcule pas'); } }), 'watch');
+});
+
+test('createVain : une seconde l arme chargée, à moins de 5 blocs, sans coup possible → on change de geste pendant 4 s', () => {
+  const run = (n, every = {}) => { const v = F.createVain(); let gave = 0, t = 0; for (let i = 0; i < n; i++) { t += 50; if (v.tick({ now: t, gap: 3.5, ready: true, hit: false, ...(i % 15 === 14 ? every : {}) })) gave = gave || t; } return { v, gave, t }; };
+  const { v, gave } = run(40);
+  assert.strictEqual(gave, 1050);
+  assert.deepStrictEqual([v.on(gave + 3900), v.on(gave + 4100)], [true, false]);
+  assert.strictEqual(run(60, { hit: true }).gave, 0, 'les coups portent');
+  assert.strictEqual(run(60, { ready: false }).gave, 0, 'la recharge n est pas une seconde perdue');
+  assert.strictEqual(run(60, { gap: 6 }).gave, 0, 'il est encore loin : on l attend');
+  assert.strictEqual(F.createVain().tick({ now: 1, gap: 6, ready: true, hit: false, idleMs: 3600 }), true, 'mais pas éternellement');
+});
+
 test('strikeStep : il approche → charge à ≤ 4,8, coup à portée, puis à reculons le temps de recharger', () => {
   const at = (gap, o = {}) => F.strikeStep({ gap, reach: gap - 0.3, fusing: false, ready: true, room: true, ...o });
   assert.strictEqual(at(6), 'hold');

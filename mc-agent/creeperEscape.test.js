@@ -80,3 +80,27 @@ test('lineOk : un trou, de la lave ou un mur sur la ligne → non', () => {
   assert.strictEqual(lineOk(flat, at(2, 1), { x: 7, y: 10, z: 1 }), false);
   assert.strictEqual(lineOk(flat, at(2, 2), { x: 7, y: 11, z: 2 }), false);
 });
+
+// 23/12, 36 fins de « strike » dont 32 sans un coup : on ne chargeait qu'au même niveau, tout droit.
+const { approachPath } = require('./creeperEscape');
+const reach3 = (foe) => (n) => Math.hypot(n.x + 0.5 - foe.x, n.y - foe.y, n.z + 0.5 - foe.z) <= 3;
+/** Escalier vers +x : la marche k a son sol en y = 9 + k ; 3 de haut. */
+const stairs = (n) => (x, y, z) => (z === 0 && x >= 0 && x <= n && y >= 10 + x && y <= 12 + x ? { name: 'air', boundingBox: 'empty' } : { name: 'stone', boundingBox: 'block' });
+test('approachPath : tout droit, par un coude ou dans un escalier → le chemin jusqu à portée ; déjà à portée → vide', () => {
+  const droit = approachPath({ blockAt: cave(['####################', '#..................#', '####################']), self: at(5, 1), hits: reach3(at(11, 1)) });
+  assert.deepStrictEqual([droit.length, droit[droit.length - 1].x], [3, 8]);
+  const coude = approachPath({ blockAt: cave(['#######', '#....##', '####.##', '####.##', '#######']), self: at(1, 1), hits: reach3(at(4, 3)) });
+  assert.ok(coude && coude.length >= 1);
+  const up = approachPath({ blockAt: stairs(12), self: { x: 2.5, y: 12, z: 0.5 }, hits: reach3({ x: 7.5, y: 17, z: 0.5 }) });
+  assert.deepStrictEqual(up.map((c) => c.y - c.x), up.map(() => 10), 'une marche à la fois');
+  assert.ok(approachPath({ blockAt: stairs(12), self: { x: 9.5, y: 19, z: 0.5 }, hits: reach3({ x: 4.5, y: 14, z: 0.5 }) }), 'et en descendant');
+  assert.deepStrictEqual(approachPath({ blockAt: stairs(12), self: { x: 2.5, y: 12, z: 0.5 }, hits: () => true }), []);
+});
+test('approachPath : perché sur un rebord, au fond d une fosse ou derrière la roche → null (jamais on ne saute dans le trou)', () => {
+  const perche = (x, y, z) => (y < (x >= 6 ? 13 : 10) || y > 16 || z < 0 || z > 2 || x < 0 || x > 12 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' });
+  assert.strictEqual(approachPath({ blockAt: perche, self: { x: 2.5, y: 10, z: 1.5 }, hits: reach3({ x: 8.5, y: 13, z: 1.5 }) }), null);
+  assert.strictEqual(approachPath({ blockAt: perche, self: { x: 10.5, y: 13, z: 1.5 }, hits: reach3({ x: 3.5, y: 10, z: 1.5 }) }), null);
+  assert.strictEqual(approachPath({ blockAt: cave(['######', '#..#.#', '######']), self: at(1, 1), hits: reach3(at(8, 1)) }), null);
+  assert.strictEqual(approachPath({ blockAt: () => null, self: at(5, 1), hits: () => false }), null);
+  assert.strictEqual(approachPath({}), null);
+});

@@ -165,6 +165,8 @@ test('fer qui manque au-delà de la poche et du four : le mien, puis celui de l 
   assert.strictEqual(at({ worn: FULL4, aid: PLAN(), items: [{ name: 'raw_iron', count: 10 }] }, { count: 8 }), 30);
   assert.strictEqual(at({ worn: FULL4, aid: PLAN(), mates: [MATE('NethBot2', { missing: ['iron_helmet'], iron: 0 })] }, { count: 5 }), 0);
   assert.strictEqual(at({ worn: FULL4.slice(1), mates: [], items: [{ name: 'iron_pickaxe', count: 1 }] }), 5, 'mon casque');
+  const paid = [MATE('NethBot2', { missing: ['iron_chestplate'], iron: 8 })];
+  assert.strictEqual(at({ worn: FULL4, aid: PLAN({ spare: true }), mates: paid }, { count: 5 }), 3, 'pièce d avance : ce qui manque à la mienne');
 });
 test('chantier d à côté : cible et échéance données, arrêt au compte de l équipe, jamais mis de côté faute de temps', async () => {
   const target = { key: 'cote', x: 4, y: 70, z: 0, count: 12, dist: 4, ores: VEIN(12).map(([x, y, z]) => ({ x, y, z })) };
