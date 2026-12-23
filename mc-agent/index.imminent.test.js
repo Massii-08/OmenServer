@@ -108,6 +108,12 @@ test('planner : grotte sautée sous 12 PV (event throttlé 1 / min), visée au-d
   assert.deepStrictEqual({ ...sb.api.ironCaveForPlanner() }, { key: 'c1' });
 });
 
+test('planner : le donneur en fer complet va à la grotte dès 8 PV (carteC7 NethBot3 33.5 : 9,6 PV, 5,8 min de galerie à côté du fer)', () => {
+  assert.deepStrictEqual({ ...glue({ health: 9.6, worn: 4 }).api.ironCaveForPlanner() }, { key: 'c1' });
+  assert.strictEqual(glue({ health: 9.6, worn: 3 }).api.ironCaveForPlanner(), null);
+  assert.strictEqual(glue({ health: 6.6, worn: 4 }).api.ironCaveForPlanner(), null);
+});
+
 test('le ctx du planner lit ironCaveForPlanner (pas ironCaveCtx en direct)', () => {
   assert.match(SRC, /^\s*ironCave: ironCaveForPlanner\(\),$/m);
 });

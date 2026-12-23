@@ -255,6 +255,14 @@ test('caveHpOk : grotte seulement à ≥ 12 PV ; PV inconnus → on ne bloque pa
   assert.strictEqual(C.caveHpOk(NaN), true);
 });
 
+// 23/12 : 25 minutes de galerie de donneurs entre 8 et 12 PV, du fer visible à côté. Quatre pièces de fer arrêtent la moitié d'un coup.
+test('caveHpOk : à 4 pièces portées, 8 PV suffisent ; à 3 pièces, toujours 12', () => {
+  assert.strictEqual(C.caveHpOk(8, 4), true);
+  assert.strictEqual(C.caveHpOk(7.9, 4), false);
+  assert.strictEqual(C.caveHpOk(11.9, 3), false);
+  assert.strictEqual(C.caveHpOk(12, 0), true);
+});
+
 // ── BUDGET DE GROTTES (23/10, chrono NethBot2 : 25 iron_cave, 20 ratés, 1 seul fer en 77 min) ──
 const MIN = 60000;
 const T = 10_000_000;
