@@ -24,12 +24,13 @@ function _findFurnace(bot) {
  *  output: nom attendu en sortie (info ; le four décide) (ex. 'iron_ingot')
  *  count : combien d'items fondre (borné par l'inventaire)
  *  fuel  : liste de noms de combustibles acceptés (ex. ['coal','charcoal','oak_planks',...])
+ *  keep  : { nom: quantité } à ne pas brûler
  *  maxMs : plafond du poll (défaut : 3 min, ou le temps vanilla de `count` objets s'il est plus long)
  * Retour : { ok:true, got } | { ok:false, got, reason, left, want }
  *  reason : window_closed (fenêtre fermée par autre chose), cancelled, timeout, no_fuel_left, put_failed,
  *           take_failed ; `left` = objets restés DANS le four (0 = tout est revenu en poche).
  */
-async function smelt(bot, { input, output, count = 1, fuel = [], pollMs = 1000, maxMs = null } = {}, token = null) {
+async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, pollMs = 1000, maxMs = null } = {}, token = null) {
   const inId = _itemId(bot, input);
   if (inId == null) return { ok: false, reason: 'unknown_item' };
   const fblock = _findFurnace(bot);
@@ -40,7 +41,9 @@ async function smelt(bot, { input, output, count = 1, fuel = [], pollMs = 1000, 
   // `fuelUnits` = SOURCE UNIQUE du combustible-équivalent dispo (coal=8, planches/bûches=1.5, …).
   // On ne charge JAMAIS plus d'input qu'on ne peut fondre. Fonte PARTIELLE assumée (want borné)
   // plutôt qu'abort dur : ce qui est fondu est banké.
-  const items0 = (bot.inventory && bot.inventory.items()) || [];
+  // `keep` : quantités à ne jamais brûler, par nom (une pioche et une table à refaire, cf. furnaceJob.fuelKeep).
+  const spare = () => spareItems((bot.inventory && bot.inventory.items()) || [], keep);
+  const items0 = spare();
   const affordable = Math.floor(fuelUnits(items0, fuel));
   if (affordable < 1) return { ok: false, reason: 'no_fuel' };   // 0 combustible utile
   const want = Math.min(count, have, affordable);                 // borné par ce qu'on peut fondre
@@ -48,7 +51,7 @@ async function smelt(bot, { input, output, count = 1, fuel = [], pollMs = 1000, 
   // Combustible choisi par PRIORITÉ de la liste `fuel` (ordonnée coal→charcoal→planks→logs par
   // l'appelant), pas par ordre d'inventaire → le charbon est brûlé AVANT le bois (§0-bis anti-churn
   // bois : le bois reste dispo pour les outils/bâtons, le charbon miné en descendant fait la fonte).
-  const pickFuel = () => pickFuelByPriority((bot.inventory && bot.inventory.items()) || [], fuel);
+  const pickFuel = () => pickFuelByPriority(spare(), fuel);
 
   let furnace;
   try { furnace = await bot.openFurnace(fblock); }
@@ -168,6 +171,19 @@ function pickFuelByPriority(items, fuel) {
   return null;
 }
 
+/** PUR — la poche moins ce qu'il faut garder : [{name, count}], chaque pile réduite de son dû. */
+function spareItems(items, keep) {
+  const due = Object.assign({}, keep || {});
+  const out = [];
+  for (const i of items || []) {
+    if (!i) continue;
+    const held = Math.min(due[i.name] || 0, i.count || 0);
+    if (held > 0) due[i.name] -= held;
+    if ((i.count || 0) - held > 0) out.push({ name: i.name, count: i.count - held });
+  }
+  return out;
+}
+
 // Combustible-équivalent (nb d'items qu'UN exemplaire fond) — mécaniques MC standard (wiki Smelting).
 // Le bois (toutes essences : planks/log/wood/stem/hyphae) = 1.5 ; charbon/charcoal = 8 ; etc.
 const FUEL_BURN = {
@@ -177,6 +193,7 @@ const FUEL_BURN = {
 function burnValue(name) {
   if (name == null) return 0;
   if (Object.prototype.hasOwnProperty.call(FUEL_BURN, name)) return FUEL_BURN[name];
+  if (/^wooden_(pickaxe|sword|axe|shovel|hoe)$/.test(name)) return 1;
   if (/_(planks|log|wood|stem|hyphae)$/.test(name)) return 1.5;   // toutes essences de bois
   return 0;                                                       // pas un combustible connu
 }
@@ -217,4 +234,4 @@ function logsToConvert(items, wantSmelts = 1, opts = {}) {
   return { convert: true, name: logName, logs };
 }
 
-module.exports = { smelt, pickFuelByPriority, fuelUnits, burnValue, logsToConvert, PLANKS_PER_LOG };
+module.exports = { smelt, spareItems, pickFuelByPriority, fuelUnits, burnValue, logsToConvert, PLANKS_PER_LOG };

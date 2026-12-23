@@ -68,8 +68,8 @@ function furnaceJobPlan(sig = {}) {
   if (s.job) {
     const d = Number(s.dist);
     if (now - (Number(s.job.at) || 0) > SMELT_JOB_ABANDON_MS) return { act: 'abandon', why: 'old' };
-    // Loin : le fer ATTEND dans le four (on y repassera, cf. furnaceCollectRoute). On ne l'abandonne
-    // que si l'on peut relancer un four ICI (sinon on perdrait le vieux sans rien gagner).
+    // Loin : le fer ATTEND dans le four (on y repassera, cf. furnaceCollectRoute). On n'en change que si l'on
+    // peut relancer un four ICI ; l'ancien passe alors dans la liste des fours en attente (furnaceParkAdd).
     if (s.dist != null && Number.isFinite(d) && d > SMELT_JOB_ABANDON_DIST) {
       const raw = Math.max(0, Number(s.raw) || 0);
       const fuel = raw >= min && s.hasFurnace ? fuelPrepPlan(s.items, Math.min(raw, SMELT_JOB_MAX)) : null;
@@ -110,7 +110,8 @@ function furnaceJobRestore(memo, now) {
 /**
  * PUR — comment aller ramasser le four de mine ?
  * sig = { dist (3D, null = ?), dy (bot.y - four.y), workDist (chantier `work` ↔ four, XZ ; null = pas de
- * chantier), inWater } → 'here' | 'walk' | 'warp_work' | 'later'.
+ * chantier), workDy (chantier.y - four.y, null = ?), inWater, trip ('walk' | 'warp_work' : un trajet déjà jugé
+ * rentable par furnaceTripPlan) } → 'here' | 'walk' | 'warp_work' | 'later'.
  * Vécu 22/10 (NethBot1) : four 40 blocs SOUS la surface, bot remonté au /home safe → 40 s de pathfinder
  * vers le four à chaque but, 8 ouvertures ratées, fonte d'armure bloquée 14 min. Le chantier `work`
  * était posé à côté du four : un /home work et on y est.
@@ -122,10 +123,79 @@ function furnaceCollectRoute(sig = {}) {
   if (d <= 3.5) return 'here';
   const dy = Number(s.dy) || 0;            // signé : > 0 = le bot est AU-DESSUS du four (remonté en surface)
   const w = Number(s.workDist);
-  const workAtFurnace = s.workDist != null && Number.isFinite(w) && w <= FURNACE_WORK_NEAR && !s.inWater;
+  const workAtFurnace = s.workDist != null && Number.isFinite(w) && w <= FURNACE_WORK_NEAR && !s.inWater
+    && !(s.workDy != null && Math.abs(Number(s.workDy)) > FURNACE_WORK_NEAR);   // même XZ mais 40 blocs plus haut : inutile
   if (workAtFurnace && (d > 24 || dy > 8)) return 'warp_work';
   if (d <= SMELT_JOB_COLLECT_DIST) return 'walk';
-  return 'later';
+  if (s.trip === 'warp_work' && !s.inWater) return 'warp_work';
+  return s.trip === 'walk' ? 'walk' : 'later';
+}
+
+// ─── NE PLUS LAISSER DE FER DANS UN FOUR (23/12 : 77 fers abandonnés, 14 fours « disparus » sur 15 parties) ───
+const IRON_MINE_MS = 20000;               // miner un fer de remplacement coûte environ 20 s
+const TRIP_MIN_IRON = 4;                  // la pièce la moins chère (des bottes)
+const TRIP_MAX_DIST = 240;                // au-delà, le trajet à pied est trop incertain pour être estimé
+const PARKED_MAX = 4;
+const LEAVE_NEAR = 32;                    // plus loin que ça, on est déjà parti
+const LEAVE_WAIT_MS = 45000;
+
+/**
+ * PUR — aller rechercher un four loin d'ici vaut-il le trajet ? On compare l'aller-retour au temps de reminer le
+ * même fer. sig = { count (fer dedans), need (fer qui manque encore), dist, dy, workDist, workDy, inWater }
+ * → { via: 'walk' | 'warp_work', ms, worth } | null
+ */
+function furnaceTripPlan(sig = {}) {
+  const s = sig || {};
+  const iron = Math.min(Number(s.count) || 0, Number(s.need) || 0);
+  if (iron < TRIP_MIN_IRON || s.dist == null || !Number.isFinite(Number(s.dist))) return null;
+  const worth = iron * IRON_MINE_MS;
+  const opts = [];
+  const d = Number(s.dist);
+  // À pied : 3 blocs/s à plat, et 1,5 s par bloc de dénivelé (escalier creusé), aller et retour.
+  if (d <= TRIP_MAX_DIST) opts.push({ via: 'walk', ms: Math.round(2 * (d / 3 + Math.abs(Number(s.dy) || 0) * 1.5) * 1000), worth });
+  // Par /home work : le trajet restant se fait dans la roche, et l'on est déjà rendu au chantier.
+  if (s.workDist != null && Number.isFinite(Number(s.workDist)) && !s.inWater) {
+    opts.push({ via: 'warp_work', ms: Math.round(8000 + (Number(s.workDist) + Math.abs(Number(s.workDy) || 0)) * 1500), worth });
+  }
+  opts.sort((a, b) => a.ms - b.ms);
+  return opts.length && opts[0].ms < worth ? opts[0] : null;
+}
+
+const _samePos = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y && a.z === b.z;
+
+/** PUR — range un four dans la liste des fours en attente (sans doublon, les plus garnis d'abord, bornée). */
+function furnaceParkAdd(list, job) {
+  const out = (list || []).filter((j) => j && !_samePos(j.pos, job && job.pos));
+  if (job && job.pos) out.push(job);
+  return out.sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, PARKED_MAX);
+}
+
+/** PUR — relit la liste du mémo : chaque four passe les mêmes contrôles que le four courant. */
+function furnaceParkRestore(memo, now) {
+  const l = memo && memo.parkedFurnaces;
+  return Array.isArray(l) ? l.filter((j) => furnaceJobRestore({ furnaceJob: j }, now)).slice(0, PARKED_MAX) : [];
+}
+
+/**
+ * PUR — avant de quitter le secteur : { job, now, dist, threatDist, hp, hurry }
+ * → 'go' (rien à faire, loin, ou en danger : le four reste en mémoire) | 'wait' (presque cuit) | 'take' (cuit, ou
+ * trop long : on reprend lingots ET fer cru). `hurry` : ne jamais attendre la cuisson.
+ */
+function furnaceLeavePlan({ job, now, dist, threatDist = null, hp = 20, hurry = false } = {}) {
+  if (!job || dist == null || dist > LEAVE_NEAR) return 'go';
+  if ((threatDist != null && threatDist <= 10) || hp <= 8) return 'go';
+  const left = (Number(job.readyAt) || 0) - (Number(now) || 0);
+  return left > 0 && left <= LEAVE_WAIT_MS && !hurry ? 'wait' : 'take';
+}
+
+/**
+ * Le pathfinder ne traverse plus NOS fours pleins : la lib n'interdit de casser que les coffres, et un trajet
+ * « travail à côté du four » passait au travers. `isOurs(pos)` est relu à chaque bloc. → true si posé.
+ */
+function guardFurnaces(moves, isOurs) {
+  if (!moves || !Array.isArray(moves.exclusionAreasBreak)) return false;
+  moves.exclusionAreasBreak.push((b) => (b && b.position && isOurs(b.position) ? 100 : 0));
+  return true;
 }
 
 // ─── AU BOIS COMME AU CHARBON (22/12, le propriétaire : « ils peuvent aussi utiliser le bois dans les fours ») ──
@@ -191,9 +261,51 @@ function fuelPrepPlan(items, count) {
   }
   if (wood && (!coal || wood.smeltable > coal.smeltable)) return wood;
   if (coal) return coal;
+  // Bâtons en trop (23/12) : 0,5 fonte pièce, deux restent pour une pioche. Seulement s'ils font toute la fournée.
+  if (want <= 32 && (t.stick || 0) - 2 >= want * 2) return { convert: null, load: { name: 'stick', qty: want * 2 }, smeltable: want };
   // Bûches écorcées : aucune recette de planches (cf. planks.logBase), elles brûlent telles quelles.
   const raw = fuelLoadPlan((items || []).filter((i) => i && /^stripped_.*_log$/.test(i.name || '')), want);
   return raw.loads.length ? { convert: null, load: raw.loads[0], smeltable: raw.smeltable } : none;
+}
+
+// ─── TOUT CE QUI BRÛLE (23/12, le propriétaire : bois, planches, bâtons, outils en bois en trop) ──────────────
+const WOODEN_TOOL = /^wooden_(pickaxe|sword|axe|shovel|hoe)$/;
+
+/**
+ * PUR — ce qu'on ne brûle pas, par nom : 2 bâtons et de quoi refaire une table (woodReserve), l'outil en bois
+ * qui est le seul de sa sorte. → { [nom]: quantité gardée }
+ */
+function fuelKeep(items) {
+  const t = _totals(items);
+  const keep = { stick: 2 };
+  let left = woodReserve(items);
+  const woods = Object.keys(t).filter((n) => n.endsWith('_planks')).sort((a, b) => t[b] - t[a])
+    .concat(Object.keys(t).filter((n) => n.endsWith('_log')).sort((a, b) => t[b] - t[a]));
+  for (const n of woods) {
+    if (left <= 0) break;
+    const per = n.endsWith('_log') ? PLANKS_PER_LOG : 1;
+    keep[n] = Math.min(t[n], Math.ceil(left / per));
+    left -= keep[n] * per;
+  }
+  for (const n of Object.keys(t)) {
+    const m = WOODEN_TOOL.exec(n);
+    if (!m || m[1] === 'hoe') continue;
+    if (!Object.keys(t).some((o) => o !== n && o.endsWith('_' + m[1]))) keep[n] = 1;
+  }
+  return keep;
+}
+
+/** PUR — fontes possibles avec TOUT le combustible en trop (un four surveillé se recharge, sorte après sorte). */
+function spareFuelUnits(items) {
+  const t = _totals(items);
+  const keep = fuelKeep(items);
+  let u = 0;
+  for (const n of Object.keys(t)) {
+    const free = Math.max(0, t[n] - (keep[n] || 0));
+    const v = n === 'stick' ? 0.5 : WOODEN_TOOL.test(n) ? 1 : n.endsWith('_log') && !n.startsWith('stripped_') ? PLANKS_PER_LOG * 1.5 : fuelValue(n);
+    u += free * v;
+  }
+  return Math.floor(u);
 }
 
 // ─── LE FOUR CUIT PENDANT QUE JE TRAVAILLE (22/12) ───────────────────────────────────────────────
@@ -251,6 +363,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 }
 
 module.exports = {
+  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, PLANKS_PER_LOG,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
