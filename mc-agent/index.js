@@ -4802,9 +4802,10 @@ async function rescueFurnace(pos, left, input, tok) {
   const dist = () => { const q = bot.entity && bot.entity.position; return q ? Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) : Infinity; };
   const keep = (why) => {
     const now = Date.now();
-    const saved = input === 'raw_iron' && !_furnaceJob;      // un four déjà en mémoire n'est jamais écrasé
+    const saved = input === 'raw_iron';
     const j = { pos: p, count: left, at: now, readyAt: jobReadyAt(now, left) };
-    if (saved) setFurnaceJob(j);
+    if (saved && !_furnaceJob) setFurnaceJob(j);
+    else if (saved) setParkedFurnaces(furnaceParkAdd(_parkedFurnaces, j));   // un four déjà en mémoire n'est jamais écrasé
     emit({ type: 'furnace_rescue', ok: false, why, left, saved, x: p.x, y: p.y, z: p.z });
     return null;
   };
@@ -8319,21 +8320,58 @@ function restoreFurnaceJob() {
   try {
     const j = furnaceJobRestore(loadBaseState(), Date.now());
     if (j) { _furnaceJob = j; emit({ type: 'smelt_while_mining', phase: 'restored', count: j.count, x: j.pos.x, y: j.pos.y, z: j.pos.z }); }
+    if (typeof furnaceParkRestore === 'function') _parkedFurnaces = furnaceParkRestore(loadBaseState(), Date.now());
   } catch (e) { /* best-effort */ }
 }
 
 // ─── NE PLUS LAISSER DE FER DANS UN FOUR (23/12) ─────────────────────────────────────────────────
 // Un four remplacé par un autre n'est plus oublié : il attend dans une liste (persistée), et redevient le four
 // courant quand le bot repasse à côté ou quand aller le chercher coûte moins cher que reminer. NIVEAU MODULE.
+let _parkedFurnaces = [];
+
+function setParkedFurnaces(list) {
+  _parkedFurnaces = list;
+  try {
+    saveBaseState(Object.assign({}, loadBaseState() || {}, { parkedFurnaces: list }));
+  } catch (e) { swallow('furnace:park', e); }
+}
+
+/** Le four courant laisse la place : gardé en attente, jamais oublié. */
+function parkFurnaceJob() {
+  const j = _furnaceJob;
+  if (!j) return;
+  setParkedFurnaces(furnaceParkAdd(_parkedFurnaces, j));
+  setFurnaceJob(null);
+  emit({ type: 'smelt_while_mining', phase: 'parked', count: j.count, x: j.pos.x, y: j.pos.y, z: j.pos.z });
+}
+
+/** Le four `j` de la liste devient le four courant (qui prend sa place dans la liste). */
+function adoptFurnace(j, why) {
+  const cur = _furnaceJob;
+  let list = _parkedFurnaces.filter((x) => x !== j);
+  if (cur) list = furnaceParkAdd(list, cur);
+  setParkedFurnaces(list);
+  setFurnaceJob(j);
+  emit({ type: 'smelt_while_mining', phase: 'adopted', why, count: j.count, x: j.pos.x, y: j.pos.y, z: j.pos.z });
+}
+
 function _distToJob(j) {
   const p = bot.entity && bot.entity.position;
   return p ? Math.hypot(p.x - j.pos.x, p.y - j.pos.y, p.z - j.pos.z) : Infinity;
 }
 
+/** Je repasse près d'un four en attente, et le four courant n'est pas là → je le reprends. */
+function adoptNearbyFurnace() {
+  if (!_parkedFurnaces.length || (_furnaceJob && _distToJob(_furnaceJob) <= SMELT_JOB_COLLECT_DIST)) return;
+  const now = Date.now();
+  const j = _parkedFurnaces.find((x) => _distToJob(x) <= SMELT_JOB_COLLECT_DIST && !(x.retryAt && now < x.retryAt));
+  if (j) adoptFurnace(j, 'nearby');
+}
+
 /** Une case est-elle un de mes fours pleins ? Lu par le pathfinder à chaque bloc qu'il voudrait casser. */
 function isMyFurnace(p) {
   const at = (j) => !!j && j.pos.x === p.x && j.pos.y === p.y && j.pos.z === p.z;
-  return at(_furnaceJob);
+  return at(_furnaceJob) || _parkedFurnaces.some(at);
 }
 
 /** J'ai cassé mon propre four (galerie, minage) : son fer est au sol, inutile d'attendre la cuisson. */
@@ -8394,6 +8432,49 @@ async function furnaceReach(j, maxMs, tok) {
     if (dist() > d0 - 1.5) return dist() <= 5 ? null : 'no_path';
   }
   return null;
+}
+
+/** Fer qui manque encore, poche déduite : ce que vaut un four laissé derrière. */
+function ironMissingNow() {
+  const inv = buildCtxInv(bot);
+  const have = (inv.iron_ingot || 0) + (inv.raw_iron || 0);
+  if (world.objective && world.objective.type === 'iron_help') return _ironAid ? Math.max(0, (_ironAid.deficit || 0) - have) : 0;
+  return Math.max(0, ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [..._wornArmor()] }, 3) - have);
+}
+
+/** Entre deux buts : un four plein est resté loin. Aller le chercher s'il coûte moins que reminer. Jamais de throw. */
+async function furnaceTripStep(g) {
+  try {
+    if (_furnaceJobBusy || (!_furnaceJob && !_parkedFurnaces.length) || IS_MAPPER || isLumberjackObjective()) return;
+    if (g && /^deliver/.test(String(g.skill || ''))) return;
+    adoptNearbyFurnace();
+    if (_furnaceJob && _distToJob(_furnaceJob) <= SMELT_JOB_COLLECT_DIST) return;   // à portée : finishFurnaceJob s'en charge
+    const foe = _nearestThreatDist();
+    if (bot.health <= 10 || (bot.food != null && bot.food <= 6) || (foe != null && foe <= 12)) return;
+    const p = bot.entity && bot.entity.position;
+    if (!p) return;
+    const w = _workAt();
+    const now = Date.now();
+    const need = ironMissingNow();
+    const wet = isInWater(bot);
+    const night = nightLockdownNow();
+    let best = null;
+    for (const j of [_furnaceJob, ..._parkedFurnaces]) {
+      if (!j || (j.retryAt && now < j.retryAt)) continue;
+      const plan = furnaceTripPlan({ count: j.count, need, dist: _distToJob(j), dy: p.y - j.pos.y, inWater: wet,
+        workDist: w && w.y != null ? Math.hypot(w.x - j.pos.x, w.z - j.pos.z) : null, workDy: w && w.y != null ? w.y - j.pos.y : null });
+      if (!plan || (night && !(j.pos.y <= 45 && (plan.via === 'warp_work' ? w.y <= 45 : p.y <= 45)))) continue;   // nu, de nuit : par le fond seulement
+      if (!best || plan.ms < best.plan.ms) best = { j, plan };
+    }
+    if (!best) return;
+    if (best.j !== _furnaceJob) adoptFurnace(best.j, 'trip');
+    emit({ type: 'smelt_while_mining', phase: 'trip', via: best.plan.via, count: best.j.count, need, dist: Math.round(_distToJob(best.j)),
+      cost_s: Math.round(best.plan.ms / 1000), worth_s: Math.round(best.plan.worth / 1000) });
+    _furnaceJobBusy = true;
+    _lastGoalAt = Date.now();                                  // trajet légitime : pas un planner figé
+    try { await collectFurnaceJob('trip', { trip: best.plan.via, maxMs: Math.min(180000, Math.max(60000, best.plan.ms)) }); }
+    finally { _furnaceJobBusy = false; }
+  } catch (e) { swallow('furnace:trip', e); }
 }
 
 /** Ouverture impossible (four inaccessible, chunk pas chargé, trop loin) : job GARDÉ, nouvel essai dans 3 min, puis de
@@ -8508,6 +8589,7 @@ async function furnaceJobTick() {
     const p = bot.entity && bot.entity.position;
     if (!p || !bot.inventory) return;
     if (_furnaceJob && _furnaceJob.dug) { await collectFurnaceJob('dug'); return; }
+    adoptNearbyFurnace();
     const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
     const cnt = (n) => items.reduce((s, i) => s + (i.name === n ? i.count : 0), 0);
     const plan = furnaceJobPlan({ job: _furnaceJob, raw: cnt('raw_iron'), hasFurnace: cnt('furnace') > 0,
@@ -8519,6 +8601,8 @@ async function furnaceJobTick() {
       await startFurnaceJob(plan.count);
     } else if (plan.act === 'collect') {
       await collectFurnaceJob('ready');
+    } else if (plan.act === 'abandon' && plan.why === 'far') {
+      parkFurnaceJob();
     } else if (plan.act === 'abandon') {
       emit({ type: 'smelt_while_mining', phase: 'abandon', why: plan.why, count: _furnaceJob && _furnaceJob.count });
       setFurnaceJob(null);
@@ -8863,6 +8947,8 @@ async function runSkillWithTelemetry(g) {
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // Four de mine en cours et but qui n'est pas du minage : ramasser les lingots d'abord (21/10).
   // En surface aussi (22/12) : seul un but sur place laisse cuire ; les autres attendent en travaillant à côté.
+  if (typeof furnaceTripStep === 'function') await furnaceTripStep(g);   // un four resté loin : le chercher s'il vaut le trajet
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_furnaceJob && typeof furnaceHolds === 'function') {
     if (!furnaceHolds(g)) { try { await finishFurnaceJob('goal', 150000, { work: true }); } catch (e) { swallow('furnace:finish', e); } }
   } else if (_furnaceJob && !FURNACE_JOB_KEEP_SKILLS.has(g.skill)) { try { await finishFurnaceJob('goal'); } catch (e) { swallow('furnace:finish', e); } }
