@@ -59,7 +59,8 @@ async function runEnsureFood(d) {
   //    caution.surfaceTripNeeded (plus rien de comestible) ET sous SURFACE_TRIP_POINTS.
   let y = d.y();
   if (points() < F.SURFACE_TRIP_POINTS && budget.left() >= F.MIN_PHASE_MS
-      && surfaceTripNeeded({ y, food: d.hunger(), foodItems: d.foodItems(), hurt: safe(d.hurt, false) })) {
+      && surfaceTripNeeded({ y, food: d.hunger(), foodItems: d.foodItems(), hurt: safe(d.hurt, false),
+        enclosed: safe(d.enclosed, false), homeDist: typeof d.homeDist === 'function' ? d.homeDist() : undefined })) {
     try {
       await d.surfaceTrip({ ms: budget.take(F.SURFACE_TRIP_MS), y, food: d.hunger() });
       out.steps.push('trip');
@@ -150,7 +151,10 @@ async function runHuntCook(d, target, opts = {}) {
     const ev = { type: 'food_trip_done', got: Math.max(0, got), took_ms: now() - t.t0, kills, arrived: t.arrived, legs: t.legs };
     if (aborted) ev.aborted = true;
     if (t.long) ev.long = true;
+    if (t.still) ev.still = true;
     emit(ev);
+    // Pas un pas : le DÉPART est coincé, le troupeau n'y est pour rien (46 marches sur 134 ratées en moins de 6 s, 23/12).
+    if (t.still) return;
     // 24/10 : une marche COMPLÈTE sans arriver puis coupée (`arrived:false, aborted:true`) est aussi un échec
     // de la cible — sinon elle était re-visée au tour suivant (TRIP.tripFailed).
     const failed = TRIP.tripFailed({ kills, got, aborted, walked: t.walked, arrived: t.arrived });
@@ -244,6 +248,7 @@ async function runHuntCook(d, target, opts = {}) {
       trip.walked = !!r;
       trip.arrived = !!(r && r.arrived);
       trip.legs = r && r.legs != null ? r.legs : null;
+      trip.still = !!(r && r.legs > 0 && !r.arrived && typeof r.moved === 'number' && r.moved < 2 && !cancelled());
       // Après une chasse ratée, le reste du budget est souvent nul : une marche de 75 s pour ne pas chasser
       // à l'arrivée serait perdue. Une vague complète au moins.
       budget = F.createBudget(afterFail ? Math.max(leftBefore, huntMs) : leftBefore, now);

@@ -728,7 +728,10 @@ const canMineIron = (c) => invCount(c.inv, 'stone_pickaxe') >= 1 || invCount(c.i
 const HN = (c) => (c.ironAid && Number.isFinite(c.ironAid.need) && c.ironAid.need > 0) ? c.ironAid.need : HELP_STOCK;
 const aidIdle = (c) => c.ironAid === null || !!(c.ironAid && c.ironAid.ready);   // rien à produire
 const helpIron = (c) => invCount(c.inv, 'raw_iron') + invCount(c.inv, 'iron_ingot') + (Number(c.furnaceIron) || 0);
-const helpMined = (c) => aidIdle(c) || helpIron(c) >= HN(c);
+// Fer encore à trouver (0 = le compte y est). UN SEUL compte : index.js le lit pour arrêter un chantier ou une galerie
+// (23/12 : il s'arrêtait sur un autre, le but restait ouvert et repartait quatre fois à vide).
+const helpIronLeft = (c) => (aidIdle(c) ? 0 : Math.max(0, HN(c) - helpIron(c)));
+const helpMined = (c) => helpIronLeft(c) === 0;
 const helpSmelted = (c) => aidIdle(c) || invCount(c.inv, 'iron_ingot') >= HN(c);
 const helpFuelOk = (c) => helpSmelted(c) || (Number(c.furnaceIron) || 0) + fuelUnits(c) >= HN(c) - invCount(c.inv, 'iron_ingot');
 const IRON_HELP_CHAIN = [
@@ -1107,4 +1110,4 @@ function firstUnmet(chain, ctx, skip) {
 
 module.exports = {
   BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, craftableFromPocket, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
-  IRON_HELP_CHAIN, HELP_STOCK, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
+  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };

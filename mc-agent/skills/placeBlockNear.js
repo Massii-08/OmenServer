@@ -11,6 +11,7 @@
 const { Vec3 } = require('vec3');
 const { bestToolFor } = require('../tools');
 const { swallow } = require('../swallow');
+const { USABLE_BLOCK } = require('../furnaceJob');
 
 // Noms de blocs qu'on peut REMPLACER sans creuser (case traitée comme "libre")
 // ⚠️ L'EAU EN FAIT PARTIE (mesure live world_mn11, 28/07 : `no_table:no_space` ×8 sur `furnace`
@@ -82,6 +83,7 @@ const SUPPORT_BLOCKS = new Set([
 const MAX_PLACE_REACH = 5; // ~4.5 depuis les yeux + coussin (les refs ici sont adjacentes de toute façon)
 function _refOk(bot, ref) {
   if (!ref || ref.boundingBox !== 'block') return false;
+  if (USABLE_BLOCK.test(ref.name || '')) return false;     // four, table, coffre (23/12) : le clic droit les ouvre au lieu de poser
   const p = ref.position;
   if (p && p.distanceTo && bot.entity && bot.entity.position) {
     if (p.distanceTo(bot.entity.position) > MAX_PLACE_REACH) return false;
@@ -98,6 +100,27 @@ async function _confirmPlaced(bot, pos, name, tries = 6, delayMs = 200) {
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return false;
+}
+
+// POSE REFUSÉE (23/12) : le serveur ne dit rien, et mineflayer attend 5 s un changement de bloc qui ne viendra pas. Un
+// appel enchaînait jusqu'à 16 refus (aprp1/NethBot1 : 115 s debout, son four en main ; carteB5/NethBot3 : 180 s). Une
+// pose acceptée se voit en 100 ms : on n'attend que PLACE_MS, et après MAX_REFUSED refus l'endroit n'y est pour rien.
+const PLACE_MS = 1500;
+const MAX_REFUSED = 4;
+async function _place(bot, ref, face, name, st) {
+  if (st.refused >= MAX_REFUSED) throw new Error('place_refused');
+  let timer = null;
+  try {
+    const p = Promise.resolve(bot.placeBlock(ref, face));
+    p.catch((e) => { if (timer === null) swallow('place:late', e); });   // rejet tardif de mineflayer : déjà compté
+    await Promise.race([p, new Promise((_, no) => { timer = setTimeout(() => no(new Error('place_timeout')), st.ms); })]);
+  } catch (e) {
+    const q = ref.position;
+    const b = q ? bot.blockAt(new Vec3(q.x + face.x, q.y + face.y, q.z + face.z)) : null;
+    if (b && (name ? b.name === name : b.boundingBox === 'block')) return;   // posé, l'événement s'est perdu
+    st.refused++;
+    throw e;
+  } finally { clearTimeout(timer); timer = null; }
 }
 
 // PRENDRE EN MAIN (23/12) : `bot.equip(item)` clique la CASE notée dans l'objet passé. Lu au début de la pose puis
@@ -190,6 +213,8 @@ async function placeBlockNear(bot, itemName, opts = {}) {
   await _settle(bot);
   const base = bot.entity.position.floored();
   let lastErr = null;                      // dernière pose refusée : dite dans l'échec (`error`)
+  const st = { refused: 0, ms: opts.placeMs || PLACE_MS };
+  const giveUp = () => st.refused >= MAX_REFUSED;
   const compass = [
     new Vec3(1, 0, 0),
     new Vec3(-1, 0, 0),
@@ -222,6 +247,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
 
   // ── Pass 1 : cherche une case libre/replaceable avec sol solide ──────────
   for (const d of dirs) {
+    if (giveUp()) break;
     const groundPos = base.plus(d).offset(0, -1, 0);
     const targetPos = base.plus(d);
     const ground = bot.blockAt(groundPos);
@@ -234,7 +260,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
     try {
       if (!_refOk(bot, ground)) continue;            // #6 : jamais de pose sans référence pleine
       await _hold(bot, itemName);
-      await bot.placeBlock(ground, new Vec3(0, 1, 0));
+      await _place(bot, ground, new Vec3(0, 1, 0), itemName, st);
       if (!(await _confirmPlaced(bot, targetPos, itemName))) continue;  // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
     } catch (e) { lastErr = e; /* essaie la direction suivante */ }
@@ -245,6 +271,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
   // sans outil), puis on pose comme en Pass 1. Placée AVANT la Pass 2 : casser une fleur ne coûte
   // rien, creuser un mur si. ──
   for (const d of dirs) {
+    if (giveUp()) break;
     const groundPos = base.plus(d).offset(0, -1, 0);
     const targetPos = base.plus(d);
     const ground = bot.blockAt(groundPos);
@@ -258,7 +285,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       const ref = bot.blockAt(groundPos);
       if (!_refOk(bot, ref)) continue;                         // #6 : re-vérifie la référence après le dig
       await _hold(bot, itemName);                           // re-equip after dig
-      await bot.placeBlock(ref, new Vec3(0, 1, 0));
+      await _place(bot, ref, new Vec3(0, 1, 0), itemName, st);
       if (!(await _confirmPlaced(bot, targetPos, itemName))) continue;   // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
     } catch (e) { lastErr = e; /* essaie la direction suivante */ }
@@ -266,12 +293,13 @@ async function placeBlockNear(bot, itemName, opts = {}) {
 
   // ── Pass 2 : creuse une case solide adjacente puis pose ──────────────────
   for (const d of dirs) {
+    if (giveUp()) break;
     const groundPos = base.plus(d).offset(0, -1, 0);
     const targetPos = base.plus(d);
     const ground = bot.blockAt(groundPos);
     const target = bot.blockAt(targetPos);
 
-    if (!ground || ground.boundingBox !== 'block') continue;
+    if (!ground || ground.boundingBox !== 'block' || USABLE_BLOCK.test(ground.name || '')) continue;
     if (!target) continue;                               // unloaded → skip
     if (target.boundingBox !== 'block') continue;        // not a solid block to dig
     if (NON_DIGGABLE.has(target.name)) continue;         // can't dig this
@@ -283,7 +311,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       await bot.dig(target);
       if (!_refOk(bot, bot.blockAt(groundPos))) continue;  // #6 : re-vérifie après le dig
       await _hold(bot, itemName);                     // re-equip after dig
-      await bot.placeBlock(ground, new Vec3(0, 1, 0));
+      await _place(bot, ground, new Vec3(0, 1, 0), itemName, st);
       if (!(await _confirmPlaced(bot, targetPos, itemName))) continue;  // #6 : pose fantôme → autre direction
       return { ok: true, pos: base.plus(d) };
     } catch (e) { lastErr = e; /* essaie la direction suivante */ }
@@ -293,10 +321,11 @@ async function placeBlockNear(bot, itemName, opts = {}) {
   // le cobble). On comble le sol d'une case voisine avec un bloc de remblai (posé contre la face
   // LATÉRALE du bloc sous les pieds = seul solide adjacent garanti), puis on pose la table dessus. ──
   const floor = bot.blockAt(base.offset(0, -1, 0));        // bloc sous les pieds (solide : le bot est dessus)
-  if (floor && floor.boundingBox === 'block') {
+  if (floor && floor.boundingBox === 'block' && !USABLE_BLOCK.test(floor.name || '')) {
     const support = bot.inventory.items().find((i) => SUPPORT_BLOCKS.has(i.name));
     if (support) {
       for (const d of dirs) {
+        if (giveUp()) break;
         const cellPos = base.plus(d);                      // case voisine (niveau pieds) → ira la table
         const underPos = base.plus(d).offset(0, -1, 0);    // sol manquant (== floor.position + d)
         const under = bot.blockAt(underPos);
@@ -319,13 +348,13 @@ async function placeBlockNear(bot, itemName, opts = {}) {
           // 1) poser le remblai pour combler underPos (réf = floor, face = d → floor + d == underPos)
           if (!_refOk(bot, floor)) continue;             // #6 : le sol sous les pieds doit être plein
           await _hold(bot, support.name);
-          await bot.placeBlock(floor, d);
+          await _place(bot, floor, d, null, st);
           if (!(await _confirmPlaced(bot, underPos))) continue;   // #6 : remblai fantôme → stop
           // 2) poser la table sur le remblai fraîchement posé
           const sup = bot.blockAt(underPos);
           if (!_refOk(bot, sup)) continue;               // #6 : référence pleine obligatoire
           await _hold(bot, itemName);
-          await bot.placeBlock(sup, new Vec3(0, 1, 0));
+          await _place(bot, sup, new Vec3(0, 1, 0), itemName, st);
           if (!(await _confirmPlaced(bot, cellPos, itemName))) continue;    // #6 : pose fantôme → autre direction
           return { ok: true, pos: cellPos };
         } catch (e) { lastErr = e; /* essaie la direction suivante */ }
@@ -351,6 +380,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
     if (!clutter && !REPLACEABLE.has(cell.name)) continue;
     let cleared = !clutter;                                  // l'encombrement ne se casse QU'UNE fois
     for (const s of SIDES) {
+      if (giveUp()) break;
       const refPos = cellPos.plus(s);
       const ref = bot.blockAt(refPos);
       if (!ref || ref.boundingBox !== 'block') continue;     // il faut une face pleine où s'accrocher
@@ -360,7 +390,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       }
       try {
         await _hold(bot, itemName);
-        await bot.placeBlock(ref, s.scaled(-1));             // ref + (−s) == cellPos
+        await _place(bot, ref, s.scaled(-1), itemName, st);  // ref + (−s) == cellPos
         if (!(await _confirmPlaced(bot, cellPos, itemName))) continue;
         return { ok: true, pos: cellPos };
       } catch (e) { lastErr = e; /* face suivante */ }
@@ -372,11 +402,12 @@ async function placeBlockNear(bot, itemName, opts = {}) {
   // table DESSUS le bloc des pieds (référence pleine garantie, face +Y). Case de tête déjà libre → pose
   // directe ; pleine → on la creuse (outil adapté) ; jamais un fluide ni ce qu'on pose.
   for (const d of dirs) {
+    if (giveUp()) break;
     const refPos = base.plus(d);                                   // voisin au niveau des pieds
     const headPos = refPos.offset(0, 1, 0);                        // case de tête voisine → la niche
     const ref = bot.blockAt(refPos);
     const head = bot.blockAt(headPos);
-    if (!ref || ref.boundingBox !== 'block' || !head) continue;
+    if (!ref || ref.boundingBox !== 'block' || !head || USABLE_BLOCK.test(ref.name || '')) continue;
     if (head.boundingBox === 'block') {
       if (NON_DIGGABLE.has(head.name) || head.name === itemName) continue;
       try {
@@ -391,7 +422,7 @@ async function placeBlockNear(bot, itemName, opts = {}) {
       const r2 = bot.blockAt(refPos);
       if (!_refOk(bot, r2)) continue;
       await _hold(bot, itemName);
-      await bot.placeBlock(r2, new Vec3(0, 1, 0));
+      await _place(bot, r2, new Vec3(0, 1, 0), itemName, st);
       if (!(await _confirmPlaced(bot, headPos, itemName))) continue;
       return { ok: true, pos: headPos };
     } catch (e) { lastErr = e; /* direction suivante */ }
@@ -402,8 +433,34 @@ async function placeBlockNear(bot, itemName, opts = {}) {
   const diag = _surroundings(bot, base, compass);
   const out = { ok: false, reason: 'no_space', around: diag.around, under: diag.under };
   if (lastErr) out.error = String(lastErr.message || lastErr).slice(0, 120);
+  if (st.refused) out.refused = st.refused;
   if (diag.around.concat(diag.under).includes('unloaded')) out.unloaded = true;
   return out;
 }
 
-module.exports = { placeBlockNear, isBreakableClutter };
+/**
+ * Pose `itemName` dans une case choisie par l'appelant (furnaceJob.furnaceSpots) : { cell, ref, face, dig }.
+ * → {ok:true, pos} | {ok:false, reason, error?}. Jamais de throw.
+ */
+async function placeAt(bot, itemName, spot, opts = {}) {
+  const v = (c) => new Vec3(c.x, c.y, c.z);
+  const cell = v(spot.cell);
+  try {
+    if (spot.dig) {
+      const b = bot.blockAt(cell);
+      const tool = bestToolFor(bot, b);
+      if (tool) await bot.equip(tool, 'hand');
+      await bot.dig(b);
+    }
+    const ref = bot.blockAt(v(spot.ref));
+    if (!_refOk(bot, ref)) return { ok: false, reason: 'bad_ref' };
+    await _hold(bot, itemName);
+    await _place(bot, ref, v(spot.face), itemName, { refused: 0, ms: opts.placeMs || PLACE_MS });
+    return (await _confirmPlaced(bot, cell, itemName)) ? { ok: true, pos: cell } : { ok: false, reason: 'unconfirmed' };
+  } catch (e) { return { ok: false, reason: 'refused', error: String((e && e.message) || e).slice(0, 120) }; }
+}
+
+/** Le corps du bot ou d'une créature déborde-t-il sur cette case ? */
+function bodyIn(bot, cell) { return _bodyIn(bot, cell); }
+
+module.exports = { placeBlockNear, placeAt, bodyIn, isBreakableClutter };

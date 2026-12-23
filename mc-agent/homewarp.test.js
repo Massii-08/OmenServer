@@ -438,3 +438,47 @@ test('classifyImminent : un squelette isolé qui voit le bot → escape (≤ 6 P
   assert.strictEqual(classifyImminent({ health: 9, shooterSees: true, armorPieces: 0 }), null);
   assert.strictEqual(classifyImminent({ health: 5, shooterSees: false }), 'bookmark');
 });
+
+// ── NID DE MONSTRES (23/12) : carteC7/NethBot2 téléporté par /home work au milieu de 4 squelettes ──────────────────
+function nestBot(nest) {
+  const bot = fakeBot();
+  bot.entity = { position: { x: 41, y: -18, z: 76 } };
+  bot.asked = [];
+  bot._mcaWorkVeto = (op) => { bot.asked.push(op); return nest; };
+  return bot;
+}
+
+test('/sethome work refusé dans un nid : rien n est envoyé, la raison est dite', () => {
+  const bot = nestBot({ x: 51, y: -3, z: 69 });
+  let said = null;
+  bot._mcaOnBookmarkRefused = (i) => { said = i; };
+  assert.strictEqual(bookmark(bot, 'work'), false);
+  assert.deepStrictEqual(bot.sent, []);
+  assert.deepStrictEqual([said.name, said.reason, said.nest, said.x, said.y, said.z], ['work', 'nest', true, 41, -18, 76]);
+  assert.strictEqual(bookmark(bot, 'death'), 'death', 'le signet du butin garde ses règles');
+  assert.strictEqual(bookmark(bot, 'safe'), 'safe');
+  assert.deepStrictEqual(bot.asked, ['set']);
+});
+
+test('/home work refusé quand il mène dans un nid ; safe et death ne sont pas concernés', () => {
+  const bot = nestBot({ x: 51, y: -3, z: 69 });
+  assert.strictEqual(goHome(bot, 'work'), false);
+  assert.strictEqual(goWork(bot), false);
+  assert.deepStrictEqual(bot.sent, []);
+  goHome(bot, 'death'); goSpawn(bot);
+  assert.deepStrictEqual(bot.sent, ['/home death', '/home safe']);
+  assert.deepStrictEqual(bot.asked, ['go', 'go']);
+});
+
+test('pas de nid, pas de crochet, ou un crochet qui lève : comme avant ; la vraie position du chantier est retenue', () => {
+  const ok = nestBot(null);
+  assert.strictEqual(bookmark(ok, 'work'), 'work');
+  assert.strictEqual(goWork(ok), 'work');
+  assert.deepStrictEqual(ok._mcaWorkHome, { x: 41, y: -18, z: 76 });
+  const bad = nestBot(null);
+  bad._mcaWorkVeto = () => { throw new Error('x'); };
+  assert.strictEqual(bookmark(bad, 'work'), 'work');
+  assert.strictEqual(goWork(bad), 'work');
+  const bare = fakeBot();
+  assert.strictEqual(goWork(bare), 'work');
+});

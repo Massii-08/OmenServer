@@ -227,8 +227,8 @@ test('foodRunTick : la remontée sous terre (undergroundFoodTripDue) contourne l
   const body = fnSrc('foodRunTick');
   assert.match(body, /undergroundFoodTripDue\(/);
   assert.match(body, /returnToWork\('food'\)/);
-  const ens = fnSrc('ensureFood');
-  assert.match(ens, /markWorkBeforeTrip\('food'\)/);
+  assert.match(fnSrc('ensureFood'), /foodWarpHome\(/);
+  assert.match(fnSrc('foodWarpHome'), /markWorkBeforeTrip\('food'\)/);
 });
 
 // ── 3. DROP_AHEAD ────────────────────────────────────────────────────────────────────────────
@@ -279,6 +279,14 @@ test('runGoalSkill : la descente traite no_progress/max_depth comme drop_ahead ;
   assert.match(body, /DESCEND_POSITIONAL_RE\.test\(String\(r\.reason \|\| ''\)\)\) await onDropAhead\(r\.reason\)/);
   assert.match(body, /descend_relocate[\s\S]{0,800}GoalNearXZ\(_tx, _tz, 3\)/);
   assert.doesNotMatch(body, /descend_relocate'[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\s*try \{ await withTimeout\(bot\.pathfinder\.goto\(new pfGoals\.GoalNear\(_tx, Math/);
+});
+
+test('runGoalSkill : un trou au bord même où /home work nous a posés → chantier oublié au premier échec (carteC9/NethBot2)', () => {
+  const body = fnSrc('runGoalSkill');
+  assert.match(body, /_viaWork = true;\s*\n\s*emit\(\{ type: 'descend_via_home_work' \}\)/);
+  assert.match(body, /recordWorkStuck\(_workStuckTimes, Date\.now\(\), _viaWork && r\.reason === 'drop_ahead' \? \{ threshold: 1 \} : undefined\)/);
+  assert.strictEqual(require('./workStuck').recordWorkStuck([], 1000, { threshold: 1 }).abandon, true);
+  assert.strictEqual(require('./workStuck').recordWorkStuck([], 1000, undefined).abandon, false);
 });
 
 test('applyDescendHeading : cap périmé (> 10 min) → ignoré', async () => {

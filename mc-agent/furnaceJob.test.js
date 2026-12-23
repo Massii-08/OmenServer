@@ -62,6 +62,14 @@ test('furnaceJobRestore : relit le four du mémo (relance du process), refuse un
   assert.strictEqual(F.furnaceJobRestore({ furnaceJob: Object.assign({}, j, { at: 5000 }) }, 2000), null, 'futur = mémo d un autre monde');
 });
 
+test('autour du four : 12 blocs, 3 plus bas au plus ; bien dessous, le signet work vaut mieux que la marche', () => {
+  const j = { pos: { x: 0, y: 64, z: 0 } };
+  const A = (x, y, z) => F.furnaceAround(j, { x, y, z });
+  assert.deepStrictEqual([A(12, 64, 0), A(13, 64, 0), A(2, 61, 2), A(2, 60, 2), A(2, 69, 2), A(2, 70, 2)], [true, false, true, false, true, false]);
+  assert.strictEqual(F.furnaceAround(null, { x: 0, y: 0, z: 0 }), false);
+  assert.strictEqual(F.furnaceCollectRoute({ dist: 17, dy: -17, workDist: 1, workDy: 0 }), 'warp_work');
+});
+
 test('furnaceCollectRoute : à côté / à pied / par /home work / plus tard', () => {
   const R = F.furnaceCollectRoute;
   assert.strictEqual(R({ dist: 2, dy: 0, workDist: null }), 'here');

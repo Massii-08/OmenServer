@@ -96,6 +96,19 @@ test('wireFightBreaker : le gibier n\'est jamais filtré', () => {
   assert.deepStrictEqual(h.attacked, ['cow']);
 });
 
+test('fightGateDeps : tous les ticks de survie ne regardent que ce qui est en vue', () => {
+  const h = setup();
+  h.sb.api.wireFightBreaker();
+  h.sb.canSeeEntityNow = (e) => e.name === 'zombie';
+  const d = h.sb.api.fightGateDeps();
+  assert.strictEqual(d.seenOnly, true);
+  assert.deepStrictEqual([d.canSee({ name: 'zombie' }), d.canSee({ name: 'spider' })], [true, false]);
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
+  const calls = src.match(/survivalTick\(bot, \{[^}]*\}/g) || [];
+  assert.ok(calls.length >= 4);
+  for (const c of calls) assert.match(c, /\.\.\.fightGateDeps\(\)/, c);
+});
+
 test('fightGateDeps : vide pour un cartographe', () => {
   const h = setup();
   h.sb.IS_MAPPER = true;

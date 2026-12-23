@@ -125,7 +125,7 @@ function isPathFailure(e) {
 // main TOUT DE SUITE avec reason 'danger' (ok:true si on a déjà récolté quelque chose : le lot partiel
 // compte). `fell` (bois, 22/12) : abattre l'arbre entier depuis son pied (fellTree) ; le chemin bûche par
 // bûche ne sert plus que sans tronc abattable en vue. `exploreShape` ({step, maxRadius}) est passé tel quel à explore (cf. woodExploreShape).
-async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false, afterTree = null, maxPathFails = 0, lavaClear = 1 } = {}, token = null) {
+async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false, afterTree = null, maxPathFails = 0, lavaClear = 1, skip = null } = {}, token = null) {
   if (!name || (Array.isArray(name) && name.length === 0)) return { ok: false, reason: 'no_block' };
   // collectBlock.collect peut geler INDÉFINIMENT (cible inminable après approche : lave, désync — aucun
   // timeout interne) → branchMine (opportunisme) figé jusqu'à 900s, HORS de portée des watchdogs
@@ -155,7 +155,8 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
     const at = (q) => bot.blockAt(q);
     return lavaClear > 1 ? lavaGuard.lavaWithin(at, p, lavaClear) : lavaGuard.lavaAdjacent(at, p);
   };
-  const isDead = (p) => !!p && (deadBlockIsLive(dead, keyOf(p), Date.now()) || nearLava(p));
+  // `skip(p)` : place refusée par l'appelant (travail d'appoint : trop loin du four).
+  const isDead = (p) => !!p && (deadBlockIsLive(dead, keyOf(p), Date.now()) || (typeof skip === 'function' && skip(p)) || nearLava(p));
   let pathFails = 0;
   let fellFails = 0;
   let fellSoft = 0;

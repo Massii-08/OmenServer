@@ -368,6 +368,20 @@ test('maxTurns : vide profond devant, sans remblai → il tourne au lieu de drop
   assert.strictEqual(r.ok, true, JSON.stringify(r));
 });
 
+// 23/12 : tourner devant l'eau ne doit pas envoyer l'escalier dans le nid où le bot vient de mourir.
+test('capOk : à terrain égal, il tourne vers le côté sans nid ; aucun côté sans nid → il tourne quand même', async () => {
+  const run = async (capOk) => {
+    const { bot, calls } = makeBot({ startY: 10, world: { '2,9,0': 'water' }, yaw: EAST });
+    const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6, capOk });
+    assert.strictEqual(r.ok, true, JSON.stringify(r));
+    return calls.goto[0].z;
+  };
+  const free = await run(undefined);
+  assert.strictEqual(await run((p, d) => d.dz !== free), -free);
+  assert.strictEqual(await run(() => false), free);
+  assert.strictEqual(await run(() => { throw new Error('x'); }), free);
+});
+
 test('maxTurns : lave devant → jamais de virage, on s arrête', async () => {
   const { bot } = makeBot({ startY: 10, world: { '1,10,0': 'lava' }, yaw: EAST });
   assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 })).reason, 'lava_ahead');
@@ -584,4 +598,110 @@ test('dernière pioche cassée au milieu d une marche → no_pickaxe tout de sui
   const r = await descendDiagonal(bot, { targetY: 5 });
   assert.strictEqual(r.reason, 'no_pickaxe');
   assert.strictEqual(calls.dig.length, 1);
+});
+
+// ─── UN TROU N ARRÊTE PAS UN JOUEUR (23/12, carteC9/NethBot2 : 4 `drop_ahead` au même endroit, 5 min à y 43-45) ─────
+// Le bot descendait sur le TOIT d'une grande grotte : vide sous la marche des quatre côtés, la roche à 4 blocs.
+/** `cave(x, y, z)` vrai = vide ; les blocs creusés ou posés priment. Le pas fait tomber jusqu'au premier sol. */
+function makeCave(cave, opts, name = 'cave_air') {
+  const m = makeBot(opts);
+  const at = m.bot.blockAt;
+  m.bot.blockAt = (p) => (!m.world[`${p.x},${p.y},${p.z}`] && cave(p.x, p.y, p.z) ? { name, position: p, boundingBox: 'empty' } : at(p));
+  m.falls = [];
+  m.bot.health = 20;
+  m.bot.pathfinder.goto = async (g) => {
+    let y = g.y;
+    while (y > g.y - 40 && m.bot.blockAt(pos(g.x, y - 1, g.z)).boundingBox !== 'block') y--;
+    m.falls.push(m.bot.entity.position.y - y);
+    m.calls.goto.push({ x: g.x, y, z: g.z });
+    m.bot.entity.position = pos(g.x, y, g.z);
+  };
+  return m;
+}
+const CAPS = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+
+test('toit d une grande grotte : quelques pas à plat jusqu à la roche, puis l escalier reprend', async () => {
+  for (const yaw of CAPS) {
+    const m = makeCave((x, y) => y <= 8 && x <= 3, { startY: 10, yaw });
+    const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 12, maxTurns: 6 });
+    assert.strictEqual(r.ok, true, yaw + ' ' + JSON.stringify(r));
+    assert.ok(Math.max(...m.falls) <= 1, 'aucune chute : ' + m.falls);
+    assert.strictEqual(r.holes.flat, 3);
+    assert.ok(!m.calls.placeBlock, 'rien à ponter au-dessus d un vide sans paroi');
+  }
+});
+
+test('toit en pente (la vraie grotte de carteC9) : à plat, une marche, à plat… sans jamais rendre la main', async () => {
+  const roof = (x) => (x <= 3 ? 8 : x <= 6 ? 7 : x <= 9 ? 6 : x <= 11 ? 5 : -99);
+  for (const yaw of CAPS) {
+    const m = makeCave((x, y) => y <= roof(x), { startY: 10, yaw });
+    const r = await descendDiagonal(m.bot, { targetY: -5, maxDepth: 27, maxTurns: 6 });
+    assert.strictEqual(r.ok, true, yaw + ' ' + JSON.stringify(r));
+    assert.ok(Math.max(...m.falls) <= 3, 'pas une chute qui blesse : ' + m.falls);
+  }
+});
+
+test('vide devant et des deux côtés, après plusieurs marches → demi-tour sous son propre escalier', async () => {
+  const m = makeCave((x, y, z) => y <= 15 && (z >= 3 || x !== 0), { startY: 20, yaw: 0 });
+  const r = await descendDiagonal(m.bot, { targetY: 10, maxDepth: 20, maxTurns: 6 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(Math.max(...m.falls) <= 1, String(m.falls));
+});
+
+test('escalier en colimaçon dans un pilier de 2×2 : trente virages, le compte repart à chaque bloc gagné', async () => {
+  const m = makeCave((x, y, z) => !(x >= 0 && x <= 1 && z >= 0 && z <= 1), { startY: 40, yaw: EAST });
+  delete m.bot.placeBlock;
+  const r = await descendDiagonal(m.bot, { targetY: 10, maxDepth: 60, maxTurns: 6 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(r.turns > 6);
+  assert.ok(Math.max(...m.falls) <= 1, String(m.falls));
+});
+
+test('nappe d eau sous la marche des quatre côtés → à plat jusqu au sec, jamais dans l eau', async () => {
+  const m = makeCave((x, y, z) => y === 8 && Math.abs(x) <= 3 && Math.abs(z) <= 3, { startY: 10, yaw: EAST }, 'water');
+  delete m.bot.placeBlock;
+  const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 20, maxTurns: 6 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(Math.max(...m.falls) <= 1, String(m.falls));
+});
+
+test('petit trou à parois, pose qui ne répond jamais → bornée, puis une autre voie', async () => {
+  const m = makeCave((x, y, z) => y <= 8 && Math.abs(x) + Math.abs(z) === 1, { startY: 10, yaw: EAST });
+  let asked = 0;
+  m.bot.placeBlock = () => { asked++; return new Promise(() => {}); };
+  const t0 = Date.now();
+  const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 20, maxTurns: 6, bridgeMs: 30 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(asked >= 1 && asked <= 2, `poses=${asked}`);
+  assert.ok(Date.now() - t0 < 1500);
+});
+
+test('perché sur un pilier au milieu du vide : sans bloc, drop_ahead tout de suite ; avec, il descend le long en posant', async () => {
+  const pillar = (x, y, z) => y <= 9 && (x !== 0 || z !== 0);
+  const m = makeCave(pillar, { startY: 10, yaw: EAST });
+  m.bot.inventory.items = () => [{ name: 'stone_pickaxe', count: 1 }];
+  const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 20, maxTurns: 6 });
+  assert.strictEqual(r.reason, 'drop_ahead');
+  assert.strictEqual(m.calls.dig.length + m.calls.goto.length, 0);
+  const n = makeCave(pillar, { startY: 10, yaw: EAST });
+  const r2 = await descendDiagonal(n.bot, { targetY: 4, maxDepth: 20, maxTurns: 6 });
+  assert.strictEqual(r2.ok, true, JSON.stringify(r2));
+  assert.ok(Math.max(...n.falls) <= 1, String(n.falls));
+});
+
+test('à plat : ni sol qui tombe (gravier sur le vide), ni eau ou lave voisine', async () => {
+  for (const [k, bad] of [['1,9,0', 'gravel'], ['1,9,0', 'water'], ['2,10,0', 'lava'], ['1,10,1', 'water'], ['1,12,0', 'lava']]) {
+    const m = makeCave((x, y, z) => y <= 8 && Math.abs(x) <= 3 && Math.abs(z) <= 12, { startY: 10, yaw: EAST, world: { [k]: bad } });
+    const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 20, maxTurns: 6 });
+    assert.ok(!m.calls.goto.some((g) => g.x === 1 && g.z === 0), k + bad);
+    assert.ok(r.ok || r.reason === 'lava_ahead', JSON.stringify(r));      // de la lave devant : l escalier rend la main, comme avant
+  }
+});
+
+test('sans maxTurns (appelant ancien) : ni virage ni palier à plat, drop_ahead comme avant', async () => {
+  const m = makeCave((x, y) => y <= 8 && x <= 3, { startY: 10, yaw: EAST });
+  delete m.bot.placeBlock;
+  const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 12 });
+  assert.strictEqual(r.reason, 'drop_ahead');
+  assert.strictEqual(m.calls.goto.length, 0);
 });

@@ -219,6 +219,21 @@ test('hideFromThreat : borne custom (bois 60 s) et abri raté → rendu tel quel
   assert.ok(sb.events.some((e) => e.type === 'threat_hide_done' && e.reason === 'spot_failed'));
 });
 
+test('hideFromThreat : nu, de nuit, un arbre à portée et personne en vue → il ne s enterre pas, le planner va au bois (23/12, carteC10/NethBot2)', async () => {
+  const go = hideSandbox({ night: true });
+  go.nightDashPlanNow = () => ({ go: true, why: 'ok', bare: true });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(await go.hideFromThreat('spawn', null))), { ok: false, reason: 'bare_calm' });
+  assert.strictEqual(go.captured.calls.length, 0, 'pas de trou');
+  assert.strictEqual(go.lastShelterT, 0, 'le planner décide tout de suite, sans mini-écart');
+  assert.ok(go.events.some((e) => e.type === 'threat_hide_skipped' && e.why === 'bare_calm'));
+  for (const [night, plan] of [[true, { go: false, why: 'threat' }], [true, { go: true, why: 'ok', bare: false }], [false, { go: true, why: 'ok', bare: true }]]) {
+    const sb = hideSandbox({ night });
+    sb.nightDashPlanNow = () => plan;
+    await sb.hideFromThreat('spawn', { mob: 'zombie', dist: 5 });
+    assert.strictEqual(sb.captured.calls.length, 1, JSON.stringify([night, plan]));
+  }
+});
+
 // ═════════════════════════════ 3. escapeDeathCamp : une menace en route coupe la course ═════════════
 test('escapeDeathCamp : un danger qui surgit pendant la course → stopMotion, death_camp_escape_threat, pas d ancrage', async () => {
   let rejectGoto;

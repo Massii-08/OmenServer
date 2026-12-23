@@ -65,6 +65,8 @@ const SLOW_STEPS = 2;
 // (un vrai duel dure 15 s au plus, un repas 2 s), et l'escalier rend la main.
 const STALL_WORK_MS = 25000;
 const STALL_MS = 45000;
+const BRIDGE_MS = 1200;             // un pont se pose en 0,3 s ; au-delà on passe à autre chose
+const FLAT_MAX = 8;                 // pas à plat d'affilée pour contourner un trou (~1,3 s le pas)
 
 /** Met `name` en main et le vérifie. false = la main ne suit pas (borné : HOLD_TRIES × 2 × retryMs). */
 async function holdTool(bot, name, token, retryMs) {
@@ -125,20 +127,27 @@ function inWater(bot, x, y, z) {
   return [y, y + 1].some((k) => { const b = bot.blockAt(_at({ x, y: k, z })); return !!b && isWater(b.name); });
 }
 
-/** Pose un bloc de remblai à `where` contre une face solide adjacente. true si posé. */
-async function bridgeGap(bot, where) {
+/**
+ * Pose un bloc de remblai à `where` contre une paroi du trou. true si posé. Borné à `ms` en tout : `placeBlock` attend
+ * 5 s par face refusée. Jamais contre la marche elle-même (la face d'au-dessus) : on clique à travers la roche, et
+ * au-dessus d'une grande grotte l'escalier finit perché sur ce bloc (carteC9, 23/12).
+ */
+async function bridgeGap(bot, where, ms = BRIDGE_MS) {
   const items = (bot.inventory && bot.inventory.items()) || [];
   const mat = items.find((i) => BRIDGE_BLOCKS.includes(i.name));
   if (!mat || typeof bot.placeBlock !== 'function') return false;
-  const dirs = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-  for (const [dx, dy, dz] of dirs) {
+  const t0 = Date.now();
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
     const ref = bot.blockAt(_at({ x: where.x - dx, y: where.y - dy, z: where.z - dz }));
     if (!ref || ref.boundingBox !== 'block') continue;
+    const left = ms - (Date.now() - t0);
+    if (left <= 0) return false;
+    let timer = null;
+    const job = (async () => { await bot.equip(mat, 'hand'); await bot.placeBlock(ref, { x: dx, y: dy, z: dz }); return true; })();
     try {
-      await bot.equip(mat, 'hand');
-      await bot.placeBlock(ref, { x: dx, y: dy, z: dz });
-      return true;
-    } catch (e) { /* autre face */ }
+      if (await Promise.race([job, new Promise((r) => { timer = setTimeout(() => r(false), left); })])) return true;
+      job.catch((e) => swallow('descend:bridge_late', e));
+    } catch (e) { /* autre face */ } finally { clearTimeout(timer); }
   }
   return false;
 }
@@ -176,11 +185,50 @@ function sideClear(bot, p, d) {
   }
   return !VOID.has(at(ax, p.y - 2, az).name);            // un sol sous la marche (l'eau est écartée plus haut)
 }
-function sideTurn(bot, p, dir, fresh, dead = null) {
+// `capOk(p, d)` : l'appelant préfère ce côté (pas de nid de monstres sur sa route) ; sans lui, n'importe quel côté libre.
+function sideTurn(bot, p, dir, fresh, dead = null, capOk = null) {
   const sides = [{ dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }];
   if (fresh) sides.push({ dx: -dir.dx, dz: -dir.dz });   // demi-tour : seulement avant la 1re marche
   if (dead) dead.add(dir.dx + ',' + dir.dz);
-  return sides.find((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d)) || null;
+  const free = sides.filter((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d));
+  const liked = (d) => { try { return !capOk || !!capOk(p, d); } catch (e) { return true; } };
+  return free.find(liked) || free[0] || null;
+}
+
+// UN TROU N'ARRÊTE PAS UN JOUEUR (23/12, carteC9/NethBot2 : quatre `drop_ahead` au même endroit, 5 min perdues à y 43-45).
+// L'escalier arrivait sur le TOIT d'une grande grotte : vide sous la marche des quatre côtés, rien contre quoi poser. Un
+// joueur longe la grotte de niveau jusqu'à la roche, puis reprend sa descente. Ordre : tourner, poser un bloc contre une
+// paroi, aller à plat, et seulement alors rendre la main.
+const FALLING = new Set(['gravel', 'sand', 'red_sand', 'suspicious_gravel', 'suspicious_sand']);
+const isBad = (b) => !b || isWater(b.name) || isLava(b.name) || DANGER.has(b.name);
+
+/** Un pas à plat de `p` vers `d` : sol plein (qui ne tombera pas), aucun liquide autour des deux cases à ouvrir. */
+function flatClear(bot, p, d) {
+  const at = (x, y, z) => bot.blockAt(_at({ x, y, z }));
+  const ax = p.x + d.dx, az = p.z + d.dz;
+  const floor = at(ax, p.y - 1, az), under = at(ax, p.y - 2, az);
+  if (isBad(floor) || floor.boundingBox !== 'block' || (FALLING.has(floor.name) && (!under || VOID.has(under.name)))) return false;
+  const cells = [[ax, p.y + 2, az]];
+  for (const y of [p.y, p.y + 1]) cells.push([ax, y, az], [ax + d.dx, y, az + d.dz], [ax + d.dz, y, az + d.dx], [ax - d.dz, y, az - d.dx]);
+  return cells.every(([x, y, z]) => !isBad(at(x, y, z)));
+}
+
+/** Par où reprendre la descente : le cap qui demande le moins de pas à plat avant une marche au sol ferme. → { dir, left } | null */
+function findWay(bot, p, dir, max, capOk = null) {
+  const caps = [dir, { dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }, { dx: -dir.dx, dz: -dir.dz }];
+  const scan = (dirs) => {
+    let best = null;
+    for (const d of dirs) {
+      for (let k = 0; k <= max && (!best || k < best.left); k++) {
+        const c = { x: p.x + k * d.dx, y: p.y, z: p.z + k * d.dz };
+        if (sideClear(bot, c, d)) { best = { dir: d, left: k }; break; }
+        if (!flatClear(bot, c, d)) break;
+      }
+    }
+    return best;
+  };
+  const liked = capOk ? caps.filter((d) => { try { return !!capOk(p, d); } catch (e) { return true; } }) : caps;   // pas vers un nid, sauf s'il n'y a que ça
+  return scan(liked) || (liked.length < caps.length ? scan(caps) : null);
 }
 
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
@@ -194,7 +242,8 @@ const TP_JUMP = 8;
 // `forced`, les positions imposées par le serveur (piège #82 : 5 par seconde = chaque pas refusé).
 async function descendDiagonal(bot, opts = {}, token = null) {
   const spent = { survival: 0, hand: 0, dig: 0, walk: 0, forced: 0 };
-  const run = async (tp) => Object.assign(await _descend(bot, opts, token, tp, spent), { spent });
+  const holes = { n: 0, turn: 0, flat: 0, bridge: 0, ms: 0 };  // trous rencontrés, ce qui les a passés, temps jusqu'au bloc suivant
+  const run = async (tp) => Object.assign(await _descend(bot, opts, token, tp, spent, holes), { spent }, holes.n ? { holes } : null);
   if (typeof bot.on !== 'function' || typeof bot.removeListener !== 'function') return run(() => false);
   const watch = createTeleportWatcher({ threshold: TP_JUMP });
   const see = () => watch.update(bot.entity && bot.entity.position);
@@ -206,7 +255,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS } = {}, outer, teleported, spent) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null } = {}, outer, teleported, spent, holes = {}) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -236,6 +285,11 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
   const giveUp = () => ({ ok: false, reachedY, reason: 'too_slow', steps,
     err: `${whySlow(bot)} stall=${Math.round((Date.now() - gainAt) / 1000)}s work=${Math.round((work() - gainWork) / 1000)}s` });
   let deadCaps = new Set();                                  // caps déjà essayés sans succès depuis la dernière marche
+  let levelTurns = 0;                                        // virages et pas à plat depuis le dernier bloc gagné : un colimaçon en fait un par marche
+  let levelFlats = 0;
+  let way = null;                                            // { dir, left } : pas à plat qui restent avant la prochaine marche
+  let holeAt = 0;
+  let noBridge = false;
 
   while (steps < maxDepth) {
     if (token.cancelled) return out();
@@ -262,11 +316,20 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     const fz = Math.floor(p.z);
     reachedY = p.y;
     if (p.y <= targetY) return turns ? { ok: true, reachedY, turns } : { ok: true, reachedY };
-    if (fy < bestY) { bestY = fy; stagnant = 0; deadCaps = new Set(); gainAt = Date.now(); gainWork = work(); }
+    if (fy < bestY) {
+      bestY = fy; stagnant = 0; deadCaps = new Set(); gainAt = Date.now(); gainWork = work();
+      levelTurns = 0; levelFlats = 0; way = null; noBridge = false;
+      if (holeAt) { holes.ms += Date.now() - holeAt; holeAt = 0; }
+    }
     else if (stalled()) return giveUp();
     else if (++stagnant >= NO_PROGRESS_STEPS) return { ok: false, reachedY, reason: 'no_progress', steps };
     // DANS L'EAU et ça n'avance plus : pathfinder ne descend jamais dans un liquide, aucun cap n'y changera rien.
     if (stagnant >= STUCK_TURN_STEPS && inWater(bot, fx, fy, fz)) return { ok: false, reachedY, reason: 'water_ahead', err: 'in_water', steps };
+
+    // PAS À PLAT en cours (contourner un trou) : relu à chaque pas, le terrain a pu changer.
+    if (way && way.left > 0 && !flatClear(bot, { x: fx, y: fy, z: fz }, way.dir)) way = null;
+    const flat = !!(way && way.left > 0);
+    if (flat) dir = way.dir;
 
     // 5 sondages anti-lave/anti-cave : devant-bas (cible escalier), devant (yeux), devant-haut,
     // devant×2 (à voir si grotte plus loin), devant-bas×2 (idem niveau pied).
@@ -277,17 +340,28 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     const ahead2Low = { x: ahead2.x, y: fy - 1, z: ahead2.z };
 
     const turn = (stuck = false) => {
-      if (turns >= maxTurns || fy <= -45) return false;
-      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null);
+      if (levelTurns >= maxTurns || fy <= -45) return false;
+      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null, capOk);
       if (!d) return false;
-      dir = d; turns++;
+      dir = d; turns++; levelTurns++; way = null;
+      return true;
+    };
+    /** Une autre voie que la marche d'avant : un virage (max = 0), ou des pas à plat puis une marche. */
+    const detour = (max) => {
+      if (maxTurns <= 0 || levelTurns >= maxTurns || levelFlats >= FLAT_MAX * 2 || fy <= -45) return false;
+      const w = findWay(bot, { x: fx, y: fy, z: fz }, dir, max, capOk);
+      if (!w) return false;
+      if (!holeAt) { holeAt = Date.now(); holes.n++; }
+      if (w.dir.dx !== dir.dx || w.dir.dz !== dir.dz) { turns++; levelTurns++; holes.turn++; }
+      way = w; dir = w.dir; stagnant = 0;
       return true;
     };
 
     if (stagnant >= STUCK_TURN_STEPS && stagnant % STUCK_TURN_STEPS === 0 && lastTurnAt !== steps && turn(true)) { lastTurnAt = steps; continue; }
 
-    const probes = [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));
-    if (maxTurns > 0 && probes.some((b) => b && isWater(b.name)) && !probes.some((b) => b && isLava(b.name)) && turn()) continue;
+    // À plat, `flatClear` a déjà tout regardé.
+    const probes = flat ? [] : [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));
+    if (maxTurns > 0 && probes.some((b) => b && isWater(b.name)) && !probes.some((b) => b && isLava(b.name)) && (turn() || detour(FLAT_MAX))) continue;
     for (const b of probes) {
       if (b && isLava(b.name)) return { ok: false, reachedY, reason: 'lava_ahead' };
       // EAU devant (anti-noyade descente, BUG live 16/06) : une poche d'aquifère localisée → on
@@ -304,8 +378,8 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // ANTI-CHUTE « joueur réel » (affinage Massii 07/06) : vide ≥2 sous la marche → on évalue
     // la chute. Survivable (dégâts ≤ ½ PV, ou EAU en bas) ET pas d'overshoot sous targetY →
     // on SAUTE (la chute est un raccourci de descente, bien plus rapide qu'un pont). Sinon
-    // pont (remblai) ; pose impossible → drop_ahead (l'appelant tourne).
-    {
+    // on tourne, on pose un bloc contre une paroi ou on va à plat ; rien de tout ça → drop_ahead.
+    if (!flat) {
       const under1 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }));
       const under2 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 2, z: aheadLow.z }));
       // De l'eau JUSTE sous la marche, ou un seul bloc d'air plus bas : la marche donne dans la mare (23/12, rdvp1/NethBot1,
@@ -323,9 +397,15 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
         const maxDrop = mv && Number.isFinite(mv.maxDropDown) ? mv.maxDropDown : DEFAULT_MAX_DROP;
         const tooDeep = a.depth + 2 > maxDrop;               // sol à (fy − 2 − depth) : pathfinder refuse, on ponte ou on tourne
         if (landingWater || tooDeep || !(safeToDrop(a, bot.health) && noOvershoot)) {
-          const bridged = await bridgeGap(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z });
-          if (!bridged && turn()) continue;
-          if (!bridged) return { ok: false, reachedY, reason: landingWater ? 'water_ahead' : 'drop_ahead' };
+          if (!holeAt) { holeAt = Date.now(); holes.n++; }
+          if (detour(0)) continue;
+          const bridged = !noBridge && await clock('dig', () => bridgeGap(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }, bridgeMs));
+          if (bridged) holes.bridge++;
+          else {
+            noBridge = true;                                 // une pose refusée le reste : pas une seconde de plus par pas à plat
+            if (detour(FLAT_MAX)) continue;
+            return { ok: false, reachedY, reason: landingWater ? 'water_ahead' : 'drop_ahead' };
+          }
         }
         // sinon : on laisse le pas se faire — le bot tombe, la boucle reprend du nouveau y
       }
@@ -340,7 +420,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // Cibles à miner : DEVANT (les yeux, face adjacente visible) PUIS devant-bas — l'ordre
     // inverse minait la marche À TRAVERS LE COIN (irréaliste, vécu V3Res3). Chaque dig est
     // gaté reachability (ligne de vue + portée) quand mineflayer expose les checks.
-    const targets = [aheadHigh, ahead, aheadLow].map((q) => bot.blockAt(_at(q)));
+    const targets = (flat ? [aheadHigh, ahead] : [aheadHigh, ahead, aheadLow]).map((q) => bot.blockAt(_at(q)));
     let carried = false;
     for (const t of targets) {
       if (!t) continue;                                       // unloaded → skip
@@ -369,7 +449,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       if (d.moved && ++moved <= MOVED_MAX) { carried = true; break; }
       if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
     }
-    if (carried) { bestY = Infinity; stagnant = 0; deadCaps = new Set(); continue; }
+    if (carried) { bestY = Infinity; stagnant = 0; deadCaps = new Set(); way = null; continue; }
 
     // AVANCE : pathfinder.goto vers la marche (devant-bas) — c'est le seul moyen FIABLE de
     // déplacer le bot horizontalement en prod (mineflayer écrase toute mutation directe de
@@ -378,7 +458,8 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     if (bot.pathfinder && bot.pathfinder.goto) {
       const _g0 = Date.now();
       try {
-        await clock('walk', () => gotoBounded(bot, buildGoal(aheadLow.x, aheadLow.y, aheadLow.z), gotoMs));
+        const to = flat ? ahead : aheadLow;
+        await clock('walk', () => gotoBounded(bot, buildGoal(to.x, to.y, to.z), gotoMs));
       } catch (e) {
         // Inaccessible ponctuellement : on retente au tour suivant. Rejeté AUSSITÔT = un autre vient de changer le
         // but : souffler, sinon les paliers sans progrès brûlent tous en moins d'une seconde (22/12, comb1 B1).
@@ -388,6 +469,14 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     slow = Date.now() - stepT0 >= slowStepMs ? slow + 1 : 0;
     if (slow >= SLOW_STEPS) return { ok: false, reachedY, reason: 'too_slow', err: whySlow(bot), steps };
+    if (flat) {
+      // Un pas à plat réussi est un progrès : ni surplace, ni marche de comptée (l'appelant borne la profondeur, pas le détour).
+      const q = bot.entity.position;
+      if (Math.floor(q.x) === ahead.x && Math.floor(q.z) === ahead.z) {
+        way.left--; levelFlats++; holes.flat++; stagnant = 0; gainAt = Date.now(); gainWork = work();
+      }
+      continue;
+    }
     steps++;
   }
 

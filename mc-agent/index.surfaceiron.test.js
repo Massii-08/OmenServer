@@ -22,6 +22,8 @@ function world(o = {}) {
     swallow: (c, e) => { throw e; }, emit: (e) => sb.events.push(e), markWorkBeforeTrip: (w) => sb.calls.push('mark'), HOME_SAFE: 'safe', _lifeGen: 1,
     safeWarpHome: async (n, x) => { sb.calls.push('safe:' + x.ctx); if (o.dies) sb._lifeGen++; else sb.bot.entity.position = { x: 86, y: 65, z: 21 }; return { warped: !o.dies }; },
     lifeStale: (g) => g !== sb._lifeGen, sleep: async () => {}, mountainIronForPlanner: () => (o.blind ? null : { x: 1 }), buildCtxInv: () => sb.inv,
+    _wornArmor: () => new Set(Array.from({ length: o.worn || 0 }, (_, i) => i)), _mountainNoteTried: (k, w) => sb.calls.push('tried:' + w),
+    helpIronLeftNow: () => (sb.left == null ? 6 : sb.left), ironCaveWatch: () => () => !!sb.cave,
     isNight: (b) => b.time.timeOfDay >= 12800 && b.time.timeOfDay < 23200, Date: { now: () => sb.t } };
   vm.createContext(sb);
   vm.runInContext(['noteOwnIron', 'forgetGoneIron', 'surfaceIronForPlanner', 'surfaceIronTripSkill', 'donorStaysUp', 'helpDeepStop'].map(fnSrc).join('\n'), sb);
@@ -60,10 +62,31 @@ test('la galerie du donneur s arrête au compte, ou à l aube quand le fer de mo
   assert.strictEqual(stop(), true);
 });
 
+// 23/12, carteC7/NethBot1 : 15,8 min de galerie, arrêt calculé au départ ; ni quatre fers en poche ni une grappe en vue ne la coupaient.
+test('la galerie d un donneur suit le plan du moment : pièce payée, plus personne à aider, ou grappe apparue → il sort', () => {
+  const sb = world({ tod: 15000 });
+  const stop = sb.helpDeepStop(8);
+  assert.strictEqual(stop(), false);
+  sb.left = 0;
+  assert.strictEqual(stop(), true);
+  sb.left = 5; sb.cave = true;
+  assert.strictEqual(stop(), true);
+});
+
 test('donorStaysUp : de jour avec du fer en vue seulement', () => {
   assert.strictEqual(world().donorStaysUp(), true);
   assert.strictEqual(world({ tod: 15000 }).donorStaysUp(), false);
   assert.strictEqual(world({ blind: true }).donorStaysUp(), false);
+});
+
+// 23/12 : la nuit prenait 11 minutes sur 20 au donneur, qui porte pourtant ses 4 pièces ; et deux remontées pour le même minerai jamais revu.
+test('4 pièces portées : la nuit n arrête ni la remontée au fer connu ni la suite sur place ; rentré sans le revoir → mis de côté', async () => {
+  assert.ok(world({ tod: 15000, worn: 4 }).surfaceIronForPlanner());
+  assert.strictEqual(world({ tod: 15000, worn: 4 }).donorStaysUp(), true);
+  const sb = world({ blind: true });
+  assert.strictEqual((await sb.surfaceIronTripSkill()).ok, true);
+  assert.deepStrictEqual(sb.calls, ['mark', 'safe:surface_iron', 'tried:unseen']);
+  assert.strictEqual(sb.events[0].seen, false);
 });
 
 test('sans carte partagée (banc) : ce que le bot a vu lui-même suffit ; ce qui a été miné s oublie à l arrivée', async () => {

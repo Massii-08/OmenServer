@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const {
   parseConfine, confineSpreadCommand,
   CONFINE_HOME, shouldEnforceConfine, pickAnchorNow, DEFAULT_CONFINE_RADIUS, ANCHOR_WOOD_GRACE_MS,
-  shouldTravelToAnchor, canAnchorHere, effectiveConfine,
+  shouldTravelToAnchor, canAnchorHere, effectiveConfine, atWorkSite,
 } = require('./confine');
 const { RESERVED } = require('./homewarp');
 
@@ -228,4 +228,14 @@ test('canAnchorHere : distance non numérique → refus (jamais d ancrage à l a
 test('shouldEnforceConfine : avec la squad (coéquipier à côté) → false, même très loin de l ancre', () => {
   assert.strictEqual(shouldEnforceConfine({ dist: 362, radius: 140, busy: false, now: 1000000, lastAt: 0, withSquad: true }), false);
   assert.strictEqual(shouldEnforceConfine({ dist: 362, radius: 140, busy: false, now: 1000000, lastAt: 0, withSquad: false }), true);
+});
+
+// 23/12, carteC7/NethBot1 : chantier (-14, 14, 217) à 178 blocs de l'ancre, limite 175 → rappelé à 34.8, 37.8, 50.6 et 53.6.
+test('atWorkSite : le mineur sous terre autour de son chantier n\'est pas une dérive ; en surface, loin ou sans chantier, si', () => {
+  const work = { x: -14, z: 217 };
+  assert.strictEqual(atWorkSite({ pos: { x: -14, y: 14, z: 217 }, work }), true);
+  assert.strictEqual(atWorkSite({ pos: { x: -40, y: 16, z: 236 }, work }), true, 'au front de sa galerie (207 blocs de l\'ancre)');
+  assert.strictEqual(atWorkSite({ pos: { x: -14, y: 66, z: 217 }, work }), false, 'remonté en surface');
+  assert.strictEqual(atWorkSite({ pos: { x: 60, y: 14, z: 217 }, work }), false, 'parti loin de son chantier');
+  for (const o of [undefined, {}, { pos: { x: 0, y: 10, z: 0 }, work: null }, { pos: null, work }]) assert.strictEqual(atWorkSite(o), false);
 });
