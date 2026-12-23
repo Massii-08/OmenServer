@@ -846,3 +846,25 @@ describe('la main tient-elle bien l\'objet à poser ? (23/12, 40 table_unconfirm
     assert.deepEqual(bot.placed, ['crafting_table']);
   });
 });
+
+describe('placeBlockNear — `rank` : l\'abri choisit la paroi du four', () => {
+  const stone = { name: 'stone', boundingBox: 'block' };
+  const pit = () => {
+    const blocks = { '0,60,0': { name: 'air', boundingBox: 'empty' } };
+    for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { blocks[`${x},60,${z}`] = stone; blocks[`${x},59,${z}`] = stone; }
+    return makeBot({ position: [0.5, 60, 0.5], blocks, inventory: ['furnace'] });
+  };
+  it('la meilleure paroi d\'abord, une paroi refusée jamais', async () => {
+    const bot = pit();
+    const r = await placeBlockNear(bot, 'furnace', { rank: (c) => (c.x === 1 ? null : c.z === -1 ? 0 : 1) });
+    assert.equal(r.ok, true);
+    assert.deepEqual([r.pos.x, r.pos.z], [0, -1]);
+  });
+  it('toutes refusées : rien n\'est creusé', async () => {
+    const bot = pit();
+    const r = await placeBlockNear(bot, 'furnace', { rank: () => null });
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'no_space');
+    assert.equal(bot._digCalls.length, 0);
+  });
+});

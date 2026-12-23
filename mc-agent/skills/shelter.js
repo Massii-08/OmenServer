@@ -722,6 +722,7 @@ async function _buildCell(bot, token, deps, sleep, emit) {
  * deps.dawnWaitMaxMs / deps.dawnCheckMs : borne (déf 120 s) et pas (déf 3 s) de cette attente.
  * deps.whileSealed (async ({mode, depth, anchor}) => null | 'leave_down') : travail DANS le trou pendant
  * l'attente de nuit (crafts) ; 'leave_down' → {ok:true, reason:'night_work', handoff:'night_work'} SANS sortie.
+ * 'leave_armed' → sortie normale sans attendre l'aube (event `armed`).
  * deps.endWhenDisplaced (booléen ou () => booléen, relu au délogement) : un bot DÉLOGÉ de son trou (cf.
  * shelterDisplaced) termine l'abri → {ok:false, reason:'displaced'} (sans lui : comportement d'origine).
  */
@@ -779,6 +780,7 @@ async function _shelterUntilDawn(bot, token, deps) {
   // `deps.holdDusk` (bot nu abrité au crépuscule, 25/10) : le crépuscule compte comme la nuit, sinon un
   // abri ouvert à 12000 ressortirait aussitôt (« aube » immédiate) juste avant l'arrivée des monstres.
   const dark = () => isNight(bot) || (!!deps.holdDusk && isDusk(bot));
+  let armed = false;
   while (dark() && Date.now() - t0 < maxWaitMs) {
     if (token && token.cancelled) return { ok: false, reason: 'cancelled' };
     await sleep(5000);
@@ -798,6 +800,7 @@ async function _shelterUntilDawn(bot, token, deps) {
         _clearShelterPending(bot);
         return { ok: true, reason: 'food_call', handoff: 'food_call', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
       }
+      if (act === 'leave_armed') { armed = true; break; }   // armure finie dans le trou (23/12) : il n'a plus à se cacher
       if (act === 'leave_down') {
         emit({ type: 'shelter', action: 'handoff', to: 'night_work', mode: cellRes.mode, depth: cellRes.depth || 0 });
         _clearShelterPending(bot);
@@ -805,11 +808,11 @@ async function _shelterUntilDawn(bot, token, deps) {
       }
     }
   }
-  emit({ type: 'shelter', action: 'dawn' });
+  emit({ type: 'shelter', action: armed ? 'armed' : 'dawn' });
 
   // 3bis) L'AUBE N'EST PAS LA FIN DES MONSTRES : bot nu + hostiles dehors → on reste (borné 120 s).
   // Branchement explicite : sans `deps.hostilesNear` l'attente n'existe pas (comportement d'origine).
-  if (typeof deps.hostilesNear === 'function' || typeof deps.exitThreats === 'function') {
+  if (!armed && (typeof deps.hostilesNear === 'function' || typeof deps.exitThreats === 'function')) {
     const w = await _waitOutDawnMobs(bot, token, deps, emit, sleep, left);
     if (w.cancelled) return { ok: false, reason: 'cancelled' };
     if (w.displaced) { _clearShelterPending(bot); return { ok: false, reason: 'displaced' }; }

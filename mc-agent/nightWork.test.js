@@ -189,6 +189,49 @@ test('nightTryNote / nightTried : 4 descentes par nuit, espacées de 40 s, remis
   assert.strictEqual(N.nightTried(st, null, 5000), false, 'nuit inconnue : jamais « tenté », comme avant');
 });
 
+// ─── LA NUIT À L'ABRI SERT (23/12) ─────────────────────────────────────────────────────────────────
+test('shelterCraftNext full : du bois mais pas de table en poche → la table d abord, puis le four', () => {
+  const base = [{ name: 'stone_pickaxe', count: 1 }, { name: 'stone_sword', count: 1 }, { name: 'stick', count: 4 }, { name: 'cobblestone', count: 9 }];
+  const next = (extra, full) => N.shelterCraftNext(base.concat(extra), { cellMode: 'pit', full });
+  assert.strictEqual(next([{ name: 'oak_log', count: 1 }], false), null, 'sans `full` : comme avant');
+  assert.deepStrictEqual(next([{ name: 'oak_log', count: 1 }], true), { name: 'oak_planks', count: 1 });
+  assert.deepStrictEqual(next([{ name: 'oak_planks', count: 4 }], true), { name: 'crafting_table', count: 1 });
+  assert.deepStrictEqual(next([{ name: 'crafting_table', count: 1 }], true), { name: 'furnace', count: 1 });
+  assert.strictEqual(next([], true), null);
+});
+
+test('shelterCraftNext full : une seule pioche de rechange, en gardant 8 pierres pour reboucher', () => {
+  const next = (picks, cobble, full) => N.shelterCraftNext([{ name: 'stone_pickaxe', count: picks }, { name: 'stone_sword', count: 1 }, { name: 'furnace', count: 1 },
+    { name: 'crafting_table', count: 1 }, { name: 'stick', count: 4 }, { name: 'cobblestone', count: cobble }], { cellMode: 'pit', full });
+  assert.deepStrictEqual(next(1, 11, true), { name: 'stone_pickaxe', count: 1 });
+  assert.strictEqual(next(2, 40, true), null);
+  assert.strictEqual(next(1, 10, true), null);
+  assert.strictEqual(next(1, 40, false), null, 'sans `full` : comme avant');
+});
+
+test('shelterLeaks : une niche aux parois pleines reste fermée ; ouverte derrière, ou le toit parti : à boucher', () => {
+  const feet = { x: 0.5, y: 60, z: 0.5 };
+  const niche = { x: 1, y: 60, z: 0 };
+  const leaks = (cells, ...air) => N.shelterLeaks(cells, feet, (c) => !air.includes(`${c.x},${c.y},${c.z}`));
+  assert.deepStrictEqual(leaks([niche], '0,60,0', '0,61,0', '1,60,0'), []);
+  assert.deepStrictEqual(leaks([niche], '0,60,0', '0,61,0', '1,60,0', '2,60,0'), [niche], 'une grotte derrière');
+  assert.deepStrictEqual(leaks([niche], '0,60,0', '0,61,0', '1,60,0', '1,59,0'), [niche], 'le vide dessous');
+  assert.deepStrictEqual(leaks([{ x: 0, y: 62, z: 0 }], '0,62,0'), [{ x: 0, y: 62, z: 0 }]);
+  assert.deepStrictEqual(leaks(null), []);
+});
+
+test('shelterSmeltCount : ce qui manque à l armure et à la pioche, jamais une poignée inutile', () => {
+  const n = (raw, ingots, need, nextCost) => N.shelterSmeltCount({ raw, ingots, need, nextCost });
+  assert.strictEqual(n(12, 0, 15, 7), 12, 'fin1/NethBot2');
+  assert.strictEqual(n(30, 0, 24, 4), 12, 'par fournées : la première pièce tôt');
+  assert.strictEqual(n(2, 2, 24, 4), 2, 'il ne manque que ça');
+  assert.strictEqual(n(2, 0, 24, 4), 0);
+  assert.strictEqual(n(9, 4, 4, 4), 0, 'assez de lingots : on forge');
+  assert.strictEqual(n(9, 0, 0, null), 0);
+  const late = (timeOfDay) => N.shelterSmeltCount({ raw: 12, ingots: 0, need: 24, nextCost: 4, timeOfDay });
+  assert.deepStrictEqual([late(14000), late(22000), late(22500), late(23000)], [12, 5, 0, 0], 'rien qui cuirait encore à l aube');
+});
+
 test('nightRetryable : terrain ou bras interrompu → autre cap ; sans pioche, près de la base → non', () => {
   for (const r of ['no_progress', 'dig_failed', 'water_ahead', 'drop_ahead', 'lava_ahead']) assert.strictEqual(N.nightRetryable(r), true, r);
   for (const r of ['no_pickaxe', 'near_base', 'max_depth', undefined]) assert.strictEqual(N.nightRetryable(r), false, String(r));

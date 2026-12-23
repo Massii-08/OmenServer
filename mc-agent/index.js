@@ -91,7 +91,7 @@ const { watchPickLoss } = require('./pickWatch');
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
-const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelterCraftNext, nightImpossibleGoal, nightWoodDash,
+const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
@@ -4548,7 +4548,8 @@ async function withCraftingTable(fn, opts = {}) {
       return { ok: false, reason: 'no_table:no_wood_for_table' };
     }
   }
-  let place = await placeBlockNear(bot, 'crafting_table');
+  const cell = inPlace && typeof cellPlaceOpts === 'function' ? cellPlaceOpts() : {};
+  let place = await placeBlockNear(bot, 'crafting_table', cell);
   if (!place.ok && place.reason === 'no_space' && !place.unloaded) {
     // JAMAIS DEUX FOIS LA MÊME CASE (22/10) : 2 échecs `no_space` au même endroit → se décaler de 2-4
     // blocs dans le tunnel (avancer/reculer) avant de re-tenter, comme un joueur.
@@ -4579,7 +4580,7 @@ async function withCraftingTable(fn, opts = {}) {
   let tableSeen = await waitForBlock(place.pos, 'crafting_table'); // #3 : ne pas ouvrir la table avant qu'elle existe
   // Pose annulée par le serveur (22/12, `table_unconfirmed`) : la table est revenue en poche → la re-poser une fois.
   if (!tableSeen && ((bot.inventory && bot.inventory.items()) || []).some((i) => i.name === 'crafting_table')) {
-    const again = await placeBlockNear(bot, 'crafting_table');
+    const again = await placeBlockNear(bot, 'crafting_table', cell);
     if (again && again.ok) { place = again; tableSeen = await waitForBlock(place.pos, 'crafting_table'); }
     emit({ type: 'table_replaced', ok: tableSeen });
   }
@@ -4913,7 +4914,7 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
   let near = fdef ? bot.findBlock({ matching: [fdef.id], maxDistance: 4 }) : null;
   // Four PERDU (reclaim raté lors d'une fonte précédente — vécu live Surv1) : avant d'échouer ou
   // de re-crafter, on va RÉCUPÉRER un four posé à ≤24 blocs (le nôtre, abandonné).
-  if (!near && !bot.inventory.items().some((i) => i.name === 'furnace')) {
+  if (!near && !opts.sealed && !bot.inventory.items().some((i) => i.name === 'furnace')) {
     const lost = fdef ? bot.findBlock({ matching: [fdef.id], maxDistance: 24 }) : null;
     if (lost) {
       try {
@@ -4925,7 +4926,7 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
   }
   let pos = null;
   if (!near) {
-    const place = await placeFurnace('smelt');
+    const place = await placeFurnace(opts.sealed ? 'shelter' : 'smelt');
     if (!place.ok) return { ok: false, reason: 'no_furnace', why: place.reason };
     pos = place.pos;
   }
@@ -4982,8 +4983,9 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
  */
 async function placeFurnace(where) {
   const tok = taskToken;
-  let place = await placeBlockNear(bot, 'furnace');
-  if (!place.ok && place.reason === 'no_space' && !place.unloaded && !(tok && tok.cancelled)) {
+  const cell = where === 'shelter' ? cellPlaceOpts() : {};           // muré : sur place ou pas du tout
+  let place = await placeBlockNear(bot, 'furnace', cell);
+  if (where !== 'shelter' && !place.ok && place.reason === 'no_space' && !place.unloaded && !(tok && tok.cancelled)) {
     if (await stepAsideForTable()) place = await placeBlockNear(bot, 'furnace');
     const spot = (!place.ok && where !== 'mine' && !(tok && tok.cancelled)) ? findLandTarget(bot, 24) : null;
     if (spot) {
@@ -4993,7 +4995,7 @@ async function placeFurnace(where) {
     }
   }
   if (place.ok && !(await waitForBlock(place.pos, 'furnace'))) {     // #3 : pose async côté serveur
-    const again = await placeBlockNear(bot, 'furnace');              // refusée par le serveur : revenu en poche
+    const again = await placeBlockNear(bot, 'furnace', cell);        // refusée par le serveur : revenu en poche
     if (again.ok && await waitForBlock(again.pos, 'furnace')) place = again;
     else place = { ok: false, reason: 'furnace_unconfirmed', around: again.around, under: again.under };
   }
@@ -5197,7 +5199,7 @@ function meatCookAccess({ walk = true } = {}) {
 }
 
 /** Le plan de cuisson pour l'instant présent (combustible au-delà de la réserve du fer). */
-function meatCookPlanNow({ walk = true } = {}) {
+function meatCookPlanNow({ walk = true, sealed = false } = {}) {
   let items = [];
   try { items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count })); } catch (e) { items = []; }
   let fuel = 0;
@@ -5211,7 +5213,7 @@ function meatCookPlanNow({ walk = true } = {}) {
   return cookLotPlan({
     items, furnace: meatCookAccess({ walk }), fuelUnits: fuel,
     reserveUnits: ironFuelReserve({ rawIron, smeltNeed: need }),
-    armorFirst: forgeSig().nextCost !== null,
+    armorFirst: !sealed && forgeSig().nextCost !== null,   // muré, le fer en poche est déjà fait
   });
 }
 
@@ -5241,12 +5243,12 @@ function netCookFree() {
  * Cuit le lot de viande crue (≥ 3 pièces), borné ~45 s (dur : COOK_LOT_HARD_MS). Rend le nombre cuit.
  * Toujours tracé (`meat_cooked`), jamais de throw. Un four OUVERT bloque le reste : on borne tout.
  */
-async function cookMeatLot(tag = 'goal', { walk = true } = {}) {
+async function cookMeatLot(tag = 'goal', { walk = true, sealed = false } = {}) {
   const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   if (_cookBusy) return 0;
   if (Date.now() < _cookFailUntil) return 0;
   let plan = null;
-  try { plan = meatCookPlanNow({ walk }); } catch (e) { plan = null; }
+  try { plan = meatCookPlanNow({ walk, sealed }); } catch (e) { plan = null; }
   if (!plan || !plan.go) return 0;
   _cookBusy = true;
   const t0 = Date.now();
@@ -5259,7 +5261,7 @@ async function cookMeatLot(tag = 'goal', { walk = true } = {}) {
         const left = COOK_LOT_MAX_MS - (Date.now() - t0);
         const n = Math.min(lot.count, Math.floor((left - 2000) / 10000));
         if (n < 1) break;
-        const r = await smeltWithFurnace(lot.name, lot.out, n, undefined, { maxMs: n * 10000 + 3000 });
+        const r = await smeltWithFurnace(lot.name, lot.out, n, undefined, { maxMs: n * 10000 + 3000, sealed });
         const g = Number(r && (r.got != null ? r.got : (r.ok ? n : 0))) || 0;
         got += g;
         if (!g) { reason = (r && r.reason) || 'no_output'; break; }
@@ -6940,7 +6942,9 @@ async function maybeNightShelter(proactive = false, opts = {}) {
         if (sres && sres.handoff === 'night_work' && !shTok.cancelled && !taskToken.cancelled) {
           const ho = (_shelterCraft && _shelterCraft.handoff) || { cellMode: sres.mode };
           if (_shelterCraft) _shelterCraft.handoff = null;
-          try { await tryNightWork({ fromShelter: ho }); } catch (e) { /* best-effort */ }
+          let down = false;
+          try { down = await tryNightWork({ fromShelter: ho }); } catch (e) { swallow('night:from_shelter', e); }
+          if (!down) lastShelterT = 0;                                   // raté : se terrer aussitôt, pas dans dix minutes
         }
         if (sres && sres.handoff === 'food_call' && !shTok.cancelled && !taskToken.cancelled) {
           const pick = foodCallPick();
@@ -8197,6 +8201,16 @@ const { cellBlockItem: _nightCellItem } = require('./skills/shelter');
 
 function _nightId() { return (bot && bot.time && bot.time.day != null) ? bot.time.day : null; }
 
+/**
+ * Descendu travailler cette nuit et armure incomplète (23/12) : en remontant il se retrouverait dehors ou de nouveau
+ * terré, l'abri valant pour moins de 4 pièces. Les buts de surface attendent donc l'aube, comme pour un bot nu.
+ */
+function nightTuckedNow() {
+  if (!_nightWork || _nightWork.night !== _nightId() || diamondFreeNow() || _wornArmor().size >= 4) return false;
+  const t = bot.time && bot.time.timeOfDay;
+  return t != null && (isNight(bot) || isDuskTime(t)) && nightUndergroundNow();
+}
+
 /** Le bot est-il « sous terre » pour la discipline de nuit ? y < 45, ou descendu et scellé cette nuit. */
 function nightUndergroundNow() {
   const p = bot && bot.entity && bot.entity.position;
@@ -8238,7 +8252,7 @@ function noteOptionalGoalResult(g, r) {
 
 function nightSkipGoal(g, ctx) {
   let lockdown = false;
-  try { lockdown = nightLockdownNow(); } catch (e) { lockdown = false; }
+  try { lockdown = nightLockdownNow() || (typeof nightTuckedNow === 'function' && nightTuckedNow()); } catch (e) { lockdown = false; }
   if (!lockdown) return false;
   // caveIron (26/10) : la grappe visée au-dessus de la poche de nuit = sortir dehors → différé à l'aube.
   let targetY = null, y = null;
@@ -8461,10 +8475,87 @@ async function _shelterRecenter(anchor) {
   } catch (e) { /* best-effort */ }
 }
 
-/** Hook `whileSealed` de l'abri : → null (rester) | 'leave_down' (pioche en main, descendre). */
+/** Où creuser la niche du four ou de la table DANS l'abri : jamais contre l'eau ou la lave, la grotte en dernier. */
+function cellPlaceOpts() {
+  if (!_shelterInFlight) return {};
+  const p = bot.entity.position;
+  const fx = Math.floor(p.x), fz = Math.floor(p.z);
+  return { rank: (c) => {
+    let r = 0;
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+      if (c.x + dx === fx && c.z + dz === fz) continue;        // le bot lui-même
+      const b = bot.blockAt(vec3Lib(c.x + dx, c.y + dy, c.z + dz));
+      if (b && /water|lava/.test(b.name)) return null;
+      if (b && b.boundingBox !== 'block') r = 1;
+    }
+    return r;
+  } };
+}
+
+/** Après un geste dans l'abri : revenir sur sa case, boucher la niche si elle donne dehors. */
+async function _shelterReseal(info) {
+  await _shelterRecenter(info.anchor);
+  const p = bot.entity && bot.entity.position;
+  if (!p) return;
+  const solid = (c) => { const b = bot.blockAt(vec3Lib(c.x, c.y, c.z)); return !b || b.boundingBox === 'block'; };
+  const leaks = shelterLeaks(nightSealOpen(), { x: p.x, y: p.y, z: p.z }, solid);
+  if (!leaks.length) return;
+  let filled = 0;
+  for (const c of leaks) if (await _nightFill(c)) filled++;
+  emit({ type: 'shelter_reseal', open: leaks.length, filled, mode: info.mode });
+}
+
+// LA NUIT À L'ABRI SERT (23/12, fin1/NethBot2 : 12 fers bruts, 2 charbons, un four, et 7,3 min muré sans un geste ;
+// secp1/NethBot1 : 6 min). Le hook sortait dès 2 pièces portées, alors que l'abri vaut pour moins de 4.
+const SHELTER_SMELT_RETRY_MS = 60000;
+
+/**
+ * Le fer de la poche, DANS l'abri, un geste par pas : reprendre le four cuit, sinon charger le four, sinon forger et
+ * enfiler. Le four cuit pendant les pas suivants (l'aube et l'aide gardent la main). → 'acted' | 'cooking' | null
+ */
+async function _shelterForge(info, st, canOpen) {
+  if (_furnaceJobBusy) return 'cooking';
+  const d = _furnaceDist();
+  const mine = !!_furnaceJob && d != null && d <= 5;
+  if (mine && (_furnaceJob.dug || Date.now() >= (_furnaceJob.readyAt || 0))) {
+    if (!canOpen) return 'cooking';
+    _furnaceJobBusy = true;
+    let got = false;
+    try { got = await collectFurnaceJob('shelter'); } finally { _furnaceJobBusy = false; }
+    await _shelterReseal(info);
+    return got ? 'acted' : 'cooking';
+  }
+  if (!canOpen) return mine ? 'cooking' : null;
+  if (_furnaceJob && !furnaceJobNear()) parkFurnaceJob();      // un four laissé au loin n'empêche pas celui-ci
+  const sig = forgeSig();
+  const hasFurnace = bot.inventory.items().some((i) => i.name === 'furnace');
+  const n = _furnaceJob || !hasFurnace || Date.now() < (st.smeltAt || 0) ? 0
+    : shelterSmeltCount({ raw: sig.raw, ingots: sig.ingots, need: ironNeedNow(), nextCost: sig.nextCost, timeOfDay: bot.time.timeOfDay });
+  if (n > 0) {
+    _furnaceJobBusy = true;
+    let ok = false;
+    try { ok = await startFurnaceJob(n, { where: 'shelter' }); } finally { _furnaceJobBusy = false; }
+    await _shelterReseal(info);
+    if (ok) return 'acted';
+    st.smeltAt = Date.now() + SHELTER_SMELT_RETRY_MS;          // rien à brûler, ou pas de paroi : le reste d'abord
+    emit({ type: 'night_craft', goal: 'iron_ingot', count: n, ok: false, reason: 'smelt_not_started', mode: info.mode });
+    if (taskToken.cancelled) return 'acted';
+  }
+  const plan = forgePlan(sig);
+  if (plan && plan.act === 'craft' && Date.now() >= _forgeRetryAt && !craftLowHpBlocked()) {
+    await _forgeRun('shelter', plan, { ironKeep: sig.ironKeep, noSmelt: true, inPlace: true }, 60000, null);
+    await _shelterReseal(info);
+    return 'acted';
+  }
+  return mine ? 'cooking' : null;
+}
+
+/**
+ * Hook `whileSealed` de l'abri : → null (rester) | 'leave_down' (plus rien à faire ici, descendre travailler) |
+ * 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici).
+ */
 async function shelterWhileSealed(info) {
   if (IS_MAPPER || !info) return null;
-  try { if (!nightLockdownNow()) return null; } catch (e) { return null; }
   if (taskToken.cancelled || migrationOwnsBot()) return null;
   let wet = false;
   try { wet = isInWater(bot); } catch (e) { wet = false; }
@@ -8472,15 +8563,34 @@ async function shelterWhileSealed(info) {
   const night = _nightId();
   if (!_shelterCraft || _shelterCraft.night !== night) _shelterCraft = { night, failed: new Set(), handoff: null, lowHpSkipAt: 0 };
   const st = _shelterCraft;
+  const worn = _wornArmor().size;
+  if (st.anchor !== info.anchor) { st.anchor = info.anchor; st.worn0 = worn; }   // nouvel abri
+  if (worn >= 4 && st.worn0 >= 4) return null;                // déjà complet : terré pour ses PV ou après une mort
+  const lockdown = nightLockdownNow();
   // MANGER AVANT TOUT (22/10, NethBot3 : PV bas dans son abri, faim < 18, de quoi manger, et 56
   // `night_craft torch low_hp_skip` — la garde refusait le craft « parce qu'il y a à manger » et rien
   // ne mangeait). Muré : on mange même avec un zombie derrière la paroi.
   try { if (await hungerNetTick('shelter', { sealed: true })) return null; } catch (e) { /* best-effort */ }
   // Un équipier blessé à jeun près de la base et de quoi le nourrir : l'aube n'attend pas (23/12).
-  if (typeof foodCallPick === 'function') { try { if (foodCallPick()) return 'leave_food'; } catch (e) { swallow('food_gift:call', e); } }
+  if (typeof foodCallPick === 'function') {
+    try {
+      if (foodCallPick()) { await furnaceBeforeLeaving('food', { hurry: true }); return 'leave_food'; }
+    } catch (e) { swallow('food_gift:call', e); }
+  }
+  const threat = _nearestThreatDist();
+  const alone = threat == null || threat > NIGHT_WALLED_CLEAR_DIST;
+  if (worn >= 4) {
+    if (!alone || !(bot.health > 10)) return null;
+    await furnaceBeforeLeaving('armed', { hurry: true });
+    return 'leave_armed';
+  }
+  // Un puits s'agrandit sans s'ouvrir ; un mur posé au sol, seulement si personne n'est là et qu'on peut le refaire.
+  const canOpen = info.mode === 'pit' || (alone && !!_nightCellItem(bot));
+  const forge = await _shelterForge(info, st, canOpen);
+  if (forge === 'acted' || taskToken.cancelled) return null;
   const items = (bot.inventory && bot.inventory.items()) || [];
   const inv = items.map((i) => ({ name: i.name, count: i.count }));
-  const next = shelterCraftNext(inv, { cellMode: info.mode, skip: st.failed });
+  const next = shelterCraftNext(inv, { cellMode: canOpen ? 'pit' : info.mode, skip: st.failed, full: true });
   if (next) {
     // PV critiques : un craft refusé n'est retenté qu'une fois par minute (lowhp.shelterCraftThrottled).
     let blocked = false;
@@ -8493,14 +8603,23 @@ async function shelterWhileSealed(info) {
     // PV critiques : refus passager, pas un verdict sur la recette (on retentera dans une minute).
     if (!ok && !(r && r.reason === 'low_hp_skip')) st.failed.add(next.name);
     emit({ type: 'night_craft', goal: next.name, count: next.count, ok, reason: ok ? null : ((r && r.reason) || 'unknown'), mode: info.mode });
-    await _shelterRecenter(info.anchor);
+    await _shelterReseal(info);
     return null;
   }
+  if (forge === 'cooking') return null;                       // le four cuit : on l'attend, on ne le laisse pas
+  if (canOpen && meatCookPlanNow({ walk: false, sealed: true }).go && Date.now() >= (st.meatAt || 0)) {
+    const got = await cookMeatLot('shelter', { walk: false, sealed: true });
+    if (_shelterInFlight) _stillBusy = true;                  // smeltWithFurnace l'a rendu : on est toujours terré
+    if (!got) st.meatAt = Date.now() + 5 * SHELTER_SMELT_RETRY_MS;
+    await _shelterReseal(info);
+    return null;
+  }
+  if (!lockdown && !(bot.health > 10)) return null;           // blessé : on se refait d'abord
   const p = bot.entity && bot.entity.position;
   if (!p) return null;
   const a = info.anchor;
   const plan = nightWorkPlan({
-    y: p.y, hasPick: items.some((i) => i && /_pickaxe$/.test(i.name)), inWater: false,
+    y: p.y, hasPick: bot.inventory.items().some((i) => i && /_pickaxe$/.test(i.name)), inWater: false,
     isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(),
     triedThisNight: nightTried(_nightWorkTriedNight, night, Date.now()),
     triedFromShelter: nightTried(_nightWorkShelterTriedNight, night, Date.now()),
@@ -8701,6 +8820,12 @@ async function furnaceReach(j, maxMs, tok) {
 }
 
 /** Fer qui manque encore, poche déduite : ce que vaut un four laissé derrière. */
+/** Fer de tout ce qui manque (pièces + pioche), sans compter la poche. */
+function ironNeedNow() {
+  const inv = buildCtxInv(bot);
+  return ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [..._wornArmor()] }, 3);
+}
+
 function ironMissingNow() {
   const inv = buildCtxInv(bot);
   const have = (inv.iron_ingot || 0) + (inv.raw_iron || 0);
@@ -8774,7 +8899,7 @@ function deferFurnaceJob(reason, why, cut) {
   emit({ type: 'smelt_while_mining', phase: 'open_failed', why, reason, cut: cut || undefined, dist: d == null ? null : Math.round(d) });
 }
 
-async function startFurnaceJob(count) {
+async function startFurnaceJob(count, opts = {}) {
   const items = () => ((bot.inventory && bot.inventory.items()) || []).map((i) => ({ name: i.name, count: i.count }));
   const prep = fuelPrepPlan(items(), count);
   if (!prep.load || prep.smeltable < 1) return false;
@@ -8786,7 +8911,7 @@ async function startFurnaceJob(count) {
   const held = items().reduce((s, i) => s + (i.name === prep.load.name ? i.count : 0), 0);
   const fuel = held >= prep.load.qty ? { loads: [prep.load], smeltable: prep.smeltable } : fuelLoadPlan(items(), count);
   if (!fuel.loads.length || fuel.smeltable < 1) return false;
-  const place = await placeFurnace(bot.entity.position.y > 30 ? 'surface' : 'mine');
+  const place = await placeFurnace(opts.where || (bot.entity.position.y > 30 ? 'surface' : 'mine'));
   if (!place || !place.ok || !place.pos) return false;
   const pos = { x: place.pos.x, y: place.pos.y, z: place.pos.z };
   const fb = bot.blockAt(vec3Lib(pos.x, pos.y, pos.z));
@@ -9172,7 +9297,7 @@ async function holdForNight(g) {
   try {
     for (;;) {
       if (taskToken.cancelled || migrationOwnsBot()) { reason = 'cancelled'; return { held, cancelled: true }; }
-      if (!nightLockdownNow()) {
+      if (!nightLockdownNow() && !(typeof nightTuckedNow === 'function' && nightTuckedNow())) {
         reason = (bot.time && bot.time.timeOfDay != null && isNight(bot)) ? 'armored' : 'dawn';
         break;
       }
@@ -10622,6 +10747,7 @@ function mountainIronForPlanner() {
     // la montagne, le fer au-dessus de 64 reste visible — on le creuse, à portée courte, sans remonter.
     let underground = false;
     try { underground = night && typeof nightUndergroundNow === 'function' && nightUndergroundNow(); } catch (e) { underground = false; }
+    if (underground && typeof nightTuckedNow === 'function' && nightTuckedNow()) worn = Math.min(worn, 1);   // même poche, même portée courte
     const gate = mountainIronPick.mountainGate({
       objectiveOk: caveIronPick.ironCaveObjectiveOk(objT, {}), pickTier: _caveInvTier(), tod: known ? bot.time.timeOfDay : null,
       hp: bot && bot.health, y: p ? p.y : null, night, worn, inWater, underground,

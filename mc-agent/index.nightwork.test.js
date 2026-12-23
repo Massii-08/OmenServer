@@ -32,7 +32,10 @@ function sandbox(o = {}) {
     Date: { now: () => clock.t },
     Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error,
     nightWorkPlan: NW.nightWorkPlan, nightUnderground: NW.nightUnderground, nightDeferGoal: NW.nightDeferGoal, nightImpossibleGoal: NW.nightImpossibleGoal, woodGoalShortage: require('./lumberjack').woodGoalShortage,
-    nightSealCells: NW.nightSealCells, shelterCraftNext: NW.shelterCraftNext,
+    nightSealCells: NW.nightSealCells, shelterCraftNext: NW.shelterCraftNext, shelterLeaks: NW.shelterLeaks, shelterSmeltCount: NW.shelterSmeltCount,
+    NIGHT_WALLED_CLEAR_DIST: 16, _wornArmor: () => new Set(o.worn || []), _shelterInFlight: null, _stillBusy: true, _forgeRetryAt: 0,
+    forgeSig: () => ({ ingots: 0, raw: 0, nextCost: null, ironKeep: 0 }), ironNeedNow: () => 0, meatCookPlanNow: () => ({ go: false }), cookMeatLot: async () => 0,
+    diamondFreeNow: () => false, isNight: () => true, isDuskTime: () => false,
     nightTryNote: NW.nightTryNote, nightTried: NW.nightTried, nightRetryable: NW.nightRetryable, NIGHT_DESCENT_TURNS: NW.NIGHT_DESCENT_TURNS,
     _skillInFlight: 0, criticalGesture: () => false,
     migrationOwnsBot: () => false,
@@ -108,6 +111,8 @@ function sandbox(o = {}) {
     fnSrc('tryNightWork'), fnSrc('_nightWorkDescend'), letSrc('_lastPickRebuildWhy'), fnSrc('rebuildPickHere'),
     letSrc('_shelterCraft'), constSrc('SHELTER_CRAFT_MS'), fnSrc('_shelterRecenter'), fnSrc('shelterWhileSealed'),
     'this.shelterWhileSealed = shelterWhileSealed; this.shelterCraft = () => _shelterCraft;',
+    ...['_shelterReseal', 'cellPlaceOpts', '_shelterForge', 'nightTuckedNow', 'furnaceBeforeLeaving'].map(fnSrc), constSrc('SHELTER_SMELT_RETRY_MS'),
+    'this.nightTuckedNow = nightTuckedNow; this.cellPlaceOpts = cellPlaceOpts; this.reseal = _shelterReseal;',
     letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_parkedFurnaces'),
     ...['setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
     fnSrc('_furnaceDist'), fnSrc('furnaceJobNear'), fnSrc('setFurnaceJob'), letSrc('_furnaceJobRestored'), fnSrc('restoreFurnaceJob'),
@@ -332,7 +337,7 @@ test('trou de nuit : cellule murée avec un hostile à 9 blocs, cartographe, hor
   const b = sandbox({ items: [{ name: 'wooden_pickaxe', count: 1 }], pos: { y: 67 } });
   b.IS_MAPPER = true;
   assert.strictEqual(await b.shelterWhileSealed(PIT(67)), null);
-  const c = sandbox({ lockdown: false, items: [{ name: 'oak_log', count: 3 }], pos: { y: 67 } });
+  const c = sandbox({ lockdown: false, worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'], items: [{ name: 'oak_log', count: 3 }], pos: { y: 67 } });
   c.craftSmart = async () => { throw new Error('ne doit pas crafter'); };
   assert.strictEqual(await c.shelterWhileSealed(PIT(67)), null);
 });
@@ -615,4 +620,162 @@ test('nuit au travail : tombé dans une mare → il en sort AVANT le cap suivant
   sb.escapeWater = async () => { order.push('sortie'); wet = false; };
   assert.strictEqual(await sb.tryNightWork(), true);
   assert.deepStrictEqual(order, ['descente', 'sortie', 'descente']);
+});
+
+// ─── LA NUIT À L'ABRI SERT (23/12, fin1/NethBot2 : 2 pièces, 12 fers bruts, 7,3 min muré sans rien faire) ──────
+const TWO = ['iron_boots', 'iron_helmet'];
+const FIN1 = () => [{ name: 'stone_pickaxe', count: 1 }, { name: 'stone_sword', count: 1 }, { name: 'raw_iron', count: 12 },
+  { name: 'furnace', count: 1 }, { name: 'coal', count: 2 }, { name: 'torch', count: 16 }];
+/** L'abri de fin1 : 2 pièces portées, donc hors discipline de nuit ; four posé à (1, 99, 0). */
+function fin1(o = {}) {
+  const sb = sandbox(Object.assign({ lockdown: false, worn: TWO, items: FIN1(), pos: { y: 99 } }, o));
+  const cnt = (n) => sb.items.reduce((s, i) => s + (i.name === n ? i.count : 0), 0);
+  const drop = (n) => { sb.items = sb.items.filter((i) => i.name !== n); };
+  let furnaceAt = false;
+  sb.bot.health = 20;
+  sb.asked = [];
+  sb.placeBlockNear = async (b, name, opt) => { sb.asked.push([name, opt]); furnaceAt = true; drop('furnace'); return { ok: true, pos: { x: 1, y: 99, z: 0 } }; };
+  sb.reclaimBlock = async () => { sb.reclaimed = true; furnaceAt = false; sb.items.push({ name: 'furnace', count: 1 }); return true; };
+  const at = sb.bot.blockAt;
+  sb.bot.blockAt = (v) => (furnaceAt && v.x === 1 && v.y === 99 && v.z === 0 ? { name: 'furnace', boundingBox: 'block', position: v } : at(v));
+  const open = sb.bot.openFurnace;
+  sb.bot.openFurnace = async () => { const f = await open(); const put = f.putInput; f.putInput = async (...a) => { await put(...a); drop('raw_iron'); }; return f; };
+  sb.forgeSig = () => ({ ingots: cnt('iron_ingot'), raw: cnt('raw_iron'), nextCost: 7, ironKeep: 0 });
+  sb.ironNeedNow = () => 15;
+  sb.forged = [];
+  sb._forgeRun = async (where, plan, opts) => { sb.forged.push([where, plan.act, opts]); drop('iron_ingot'); };
+  return sb;
+}
+
+test('abri, 2 pièces : 12 fers bruts et 2 charbons → la fonte part au premier pas, sans marcher', async () => {
+  const sb = fin1();
+  sb.stepAsideForTable = async () => { throw new Error('jamais de marche depuis l abri'); };
+  sb.findLandTarget = () => { throw new Error('jamais de marche depuis l abri'); };
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), null);
+  const st = sb.events.find((e) => e.type === 'smelt_while_mining' && e.phase === 'start');
+  assert.ok(st, 'four posé et chargé');
+  assert.strictEqual(st.raw, 12);
+  assert.strictEqual(sb.asked[0][0], 'furnace');
+});
+
+test('abri : un four laissé à 200 blocs est gardé en mémoire et n empêche pas d en charger un ici', async () => {
+  const sb = fin1({ memo: { furnaceJob: { pos: { x: 200, y: 64, z: 0 }, count: 5, at: T0 - 200000, readyAt: T0 - 60000 } } });
+  sb.restoreFurnaceJob();
+  assert.ok(sb.job());
+  await sb.shelterWhileSealed(PIT(99));
+  assert.strictEqual(sb.job().count, 12);
+  assert.ok(sb.events.some((e) => e.phase === 'parked' && e.count === 5));
+});
+
+test('abri, 2 pièces : ça cuit → on reste ; cuit → four repris, pièce forgée sur place, puis on descend', async () => {
+  const sb = fin1();
+  await sb.shelterWhileSealed(PIT(99));
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), null, 'ça cuit : on reste');
+  assert.ok(sb.job());
+  sb.clock.t += 130000;
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), null);
+  assert.strictEqual(sb.job(), null, 'four vidé');
+  assert.strictEqual(sb.reclaimed, true);
+  assert.strictEqual(sb.forged.length, 0, 'un geste par pas');
+  await sb.shelterWhileSealed(PIT(99));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(sb.forged)), [['shelter', 'craft', { ironKeep: 0, noSmelt: true, inPlace: true }]]);
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), 'leave_down', 'plus rien à fondre, il manque du fer');
+});
+
+test('abri, 2 pièces, rien en poche, y 102 → descendre travailler, buts de surface différés ; blessé → rester', async () => {
+  const sb = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }] });
+  assert.strictEqual(sb.nightTuckedNow(), false, 'en surface : rien de changé');
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), 'leave_down');
+  assert.strictEqual(await sb.tryNightWork({ fromShelter: sb.shelterCraft().handoff }), true);
+  assert.strictEqual(sb.descended.targetY, 90);
+  assert.strictEqual(sb.nightTuckedNow(), true);
+  assert.strictEqual(sb.nightSkipGoal({ name: 'plank_buffer', skill: 'gatherLog' }), true);
+  assert.strictEqual(sb.nightSkipGoal({ name: 'iron_deep', skill: 'branchMine' }), false);
+  sb._wornArmor = () => new Set(['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots']);
+  assert.strictEqual(sb.nightTuckedNow(), false, 'complet : libre');
+  const hurt = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }] });
+  hurt.bot.health = 7;
+  assert.strictEqual(await hurt.shelterWhileSealed(PIT(99)), null);
+});
+
+test('abri : la 4e pièce posée pendant l abri → sortir ; entré déjà complet → rester (mort récente, PV bas)', async () => {
+  const sb = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }, { name: 'iron_ingot', count: 8 }] });
+  let worn = TWO;
+  sb._wornArmor = () => new Set(worn);
+  sb._forgeRun = async () => { worn = TWO.concat(['iron_leggings', 'iron_chestplate']); };
+  const info = PIT(99);
+  assert.strictEqual(await sb.shelterWhileSealed(info), null);
+  sb._nearestThreatDist = () => 6;
+  assert.strictEqual(await sb.shelterWhileSealed(info), null, 'un monstre à 6 blocs : on attend');
+  sb._nearestThreatDist = () => null;
+  assert.strictEqual(await sb.shelterWhileSealed(info), 'leave_armed');
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), null, 'autre abri, entré complet');
+});
+
+test('abri muré au sol : four seulement si personne à 16 blocs et de quoi reboucher', async () => {
+  const wall = { mode: 'walled', depth: 0, anchor: { x: 0.5, y: 99, z: 0.5 } };
+  const cobble = { name: 'cobblestone', count: 6 };
+  const near = fin1({ items: FIN1().concat([cobble]) });
+  near._nearestThreatDist = () => 9;
+  assert.strictEqual(await near.shelterWhileSealed(wall), null);
+  assert.strictEqual(near.asked.length, 0);
+  const bare = fin1();
+  await bare.shelterWhileSealed(wall);
+  assert.strictEqual(bare.asked.length, 0, 'rien pour reboucher');
+  const ok = fin1({ items: FIN1().concat([cobble]) });
+  await ok.shelterWhileSealed(wall);
+  assert.strictEqual(ok.asked.length, 1);
+});
+
+test('abri : la niche du four repris est rebouchée si elle donne dehors, laissée sinon', async () => {
+  const cell = { '0,60,0': 'air', '0,61,0': 'air', '1,60,0': 'air' };
+  const shut = sandbox({ pos: { y: 60 }, world: cell });
+  await shut.reseal(PIT(60));
+  assert.strictEqual(shut.placed, undefined);
+  const open = sandbox({ pos: { y: 60 }, world: Object.assign({ '2,60,0': 'air' }, cell) });
+  await open.reseal(PIT(60));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(open.placed)), [{ x: 1, y: 60, z: 0 }]);
+});
+
+test('abri : équipier affamé → four vidé avant de partir ; four refusé → pas retenté à chaque pas', async () => {
+  const sb = fin1();
+  await sb.shelterWhileSealed(PIT(99));
+  sb.foodCallPick = () => ({ mate: 'NethBot1' });
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), 'leave_food');
+  assert.strictEqual(sb.job(), null);
+  const ko = fin1();
+  let n = 0;
+  ko.placeBlockNear = async () => { n++; return { ok: false, reason: 'no_space' }; };
+  await ko.shelterWhileSealed(PIT(99));
+  const n1 = n;
+  assert.ok(n1 > 0);
+  await ko.shelterWhileSealed(PIT(99));
+  assert.strictEqual(n, n1);
+});
+
+test('abri : la viande crue est cuite une fois le fer fait ; le drapeau d immobilité est reposé', async () => {
+  const sb = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }, { name: 'furnace', count: 1 }, { name: 'beef', count: 4 }] });
+  const calls = [];
+  sb._shelterInFlight = Promise.resolve();
+  sb.meatCookPlanNow = (x) => { calls.push(x); return { go: true }; };
+  sb.cookMeatLot = async (tag, x) => { calls.push([tag, x]); sb._stillBusy = false; return 4; };
+  assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), null);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls)), [{ walk: false, sealed: true }, ['shelter', { walk: false, sealed: true }]]);
+  assert.strictEqual(sb._stillBusy, true);
+});
+
+test('abri : paroi du four et de la table — jamais l eau, la grotte en dernier', () => {
+  const sb = sandbox({ pos: { y: 60 }, world: { '0,60,0': 'air', '2,60,0': 'water', '0,60,2': 'air' } });
+  assert.deepStrictEqual(Object.keys(sb.cellPlaceOpts()), [], 'hors abri : pose ordinaire');
+  sb._shelterInFlight = Promise.resolve();
+  const { rank } = sb.cellPlaceOpts();
+  assert.deepStrictEqual([rank({ x: 1, y: 60, z: 0 }), rank({ x: 0, y: 60, z: 1 }), rank({ x: -1, y: 60, z: 0 })], [null, 1, 0]);
+});
+
+test('câblage 23/12 : descente ratée depuis l abri → se terrer aussitôt ; fer de montagne à portée courte ; planner retenu', () => {
+  assert.match(fnSrc('maybeNightShelter'), /if \(!down\) lastShelterT = 0;/);
+  assert.match(fnSrc('mountainIronForPlanner'), /nightTuckedNow\(\)\) worn = Math\.min\(worn, 1\)/);
+  assert.match(fnSrc('holdForNight'), /!nightLockdownNow\(\) && !\(typeof nightTuckedNow === 'function' && nightTuckedNow\(\)\)/);
+  assert.match(fnSrc('withCraftingTable'), /cellPlaceOpts\(\)/);
+  assert.match(fnSrc('placeFurnace'), /where !== 'shelter'/);
 });

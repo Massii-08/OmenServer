@@ -510,6 +510,25 @@ describe('abri : `whileSealed` — crafts dans le trou, sortie PAR LE BAS', () =
     assert.equal(bot._mcaShelterPending, null);
   });
 
+  it('\'leave_armed\' → armure finie dans le trou : sortie normale tout de suite, sans attendre le jour', async () => {
+    const events = [];
+    const bot = movableBot();
+    let naps = 0;
+    let asked = 0;
+    const r = await shelterUntilDawn(bot, null, {
+      emit: (e) => events.push(e),
+      sleep: async () => { if (++naps > 200) throw new Error('il attend encore'); },
+      mineDown: descend,
+      exitThreats: () => { asked++; return { hostiles: 0, creepers: 0 }; },
+      whileSealed: async () => 'leave_armed',
+    });
+    assert.equal(r.ok, true);
+    assert.ok(actions(events).includes('armed'));
+    assert.equal(actions(events).includes('dawn'), false);
+    assert.ok(actions(events).includes('out'));
+    assert.equal(asked, 0, 'l\'attente du plein jour le retiendrait toute la nuit');
+  });
+
   it('hook qui lève → ignoré, l\'abri attend l\'aube comme avant', async () => {
     const sleeps = [];
     const bot = movableBot();
