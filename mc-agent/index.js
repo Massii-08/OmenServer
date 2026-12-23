@@ -337,7 +337,7 @@ const XRAY = args.xray === '1' || args.xray === 'true';
 // (idée Massii 25/07). ÉTEINT par défaut — à activer explicitement, run par run.
 const REGROUP = args.regroup === '1' || args.regroup === 'true';
 // Confinement arène (--confine "X Z R") : garde le bot dans R de l'ancre sèche (cf. confine.js).
-const { parseConfine, confineSpreadCommand, CONFINE_HOME, DEFAULT_CONFINE_RADIUS, shouldEnforceConfine, pickAnchorNow, canAnchorHere, effectiveConfine } = require('./confine');
+const { parseConfine, confineSpreadCommand, CONFINE_HOME, DEFAULT_CONFINE_RADIUS, shouldEnforceConfine, atWorkSite, pickAnchorNow, canAnchorHere, effectiveConfine } = require('./confine');
 let CONFINE = parseConfine(args['confine']);   // ← 'let' : la base PERSISTEE le remplace au boot (effectiveConfine)
 // Provider LLM enfichable : MC_AGENT_LLM=gemini (gratuit) sinon Anthropic (défaut). Cf. ./llm.js
 const provider = (process.env.MC_AGENT_LLM || 'anthropic').toLowerCase();
@@ -1062,7 +1062,9 @@ setInterval(() => {
     // 160 blocs) ; l'enforcement la ramènerait en /home au milieu de la marche ou de la chasse.
     // `_nightHold` idem (discipline de nuit, 19/10 soir) : un /home de rappel arracherait le bot nu à
     // l'abri qu'il est en train de reprendre — la nuit, c'est la discipline qui possède le bot.
-    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0;
+    // `_caveTripBusy` idem (23/12) : un trajet vers le fer n'est pas une dérive. Ni le mineur à son chantier, sous terre (atWorkSite).
+    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0
+      || _caveTripBusy || atWorkSite({ pos: p, work: _workSet ? _workPos : null });
     // `_confineGraceUntil` (fix run10) : un trek lointain arrivé noyé/sous terre n'a pas posé sa base ;
     // le rappeler à l'ancre le renverrait dans la zone morte qu'il vient de quitter (18 cas mesurés).
     const graceHold = Date.now() < _confineGraceUntil;
@@ -8212,6 +8214,9 @@ function checkZoneVerdict() {
   // le cas qu'elle doit résoudre. L'horloge de zone démarre au spawn, pas à l'ancrage.
   if (!_zoneAnchoredAt) return;
   sampleZoneIron();
+  // Du fer en vue et un trajet lancé : la zone n'est pas épuisée, elle est jugée à la minute suivante (carteC3/NethBot2 66.7 :
+  // migration `exhausted` en plein escalier vers 3 minerais visibles).
+  if (_caveTripBusy || _mountainBusy) return;
   const now = Date.now();
   // BÛCHERON SANS ARBRES (23/10) : 3 `lj_stock not_found` en 10 min → migration bois vers une forêt
   // CONNUE, sans attendre l'hystérésis de zone (pensée pour le minerai) — cf. lumberjack.ljWoodMigrationDue.
