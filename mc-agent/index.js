@@ -8413,6 +8413,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
   try { dusk = !!(bot.time && bot.time.timeOfDay != null && isDuskTime(bot.time.timeOfDay)); } catch (e) { dusk = false; }
   const sig = { night: isNight(bot), dusk, lightLevel, naked, lowHp: (bot.health != null && bot.health <= 10), hostilesNear, proactive, underground: nightUndergroundNow() };
   sig.daylight = !!(bot.time && bot.time.timeOfDay != null && bot.time.timeOfDay < 12000) && !sig.night && !dusk;   // après 12000 le ciel baisse
+  sig.armed = !!bot.inventory && bot.inventory.items().some((i) => /_(sword|axe)$/.test(i.name));
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) { inWater = false; }
   const lockdown = !inWater && nightLockdownNow();

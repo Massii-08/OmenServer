@@ -199,6 +199,10 @@ test('shouldShelter : en plein jour, nu à l ombre ou un hostile à 8 blocs → 
   assert.strictEqual(shouldShelter({ ...day, lightLevel: 0 }).shelter, false);
   assert.strictEqual(shouldShelter({ ...day, hostilesNear: true }).shelter, false);
   assert.strictEqual(shouldShelter({ ...day, lightLevel: 0, hostilesNear: true }).shelter, true);
+  // carteD6/NethBot3 5,44 (20 PV, épée de pierre, un zombie, dans une galerie) : 24 s sous terre
+  assert.strictEqual(shouldShelter({ ...day, lightLevel: 0, hostilesNear: true, armed: true }).shelter, false);
+  assert.strictEqual(shouldShelter({ ...day, lightLevel: 0, hostilesNear: true, armed: true, lowHp: true }).shelter, true);
+  assert.strictEqual(shouldShelter({ ...day, night: true, daylight: false, armed: true }).shelter, true);
   assert.strictEqual(shouldShelter({ ...day, lowHp: true, hostilesNear: true }).shelter, true);
   assert.strictEqual(shouldShelter({ ...day, night: true, daylight: false }).shelter, true);
 });
