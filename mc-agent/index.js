@@ -137,7 +137,7 @@ const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en gr
 const { progressClock, resumeTrip, tripCut } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
-const { collectDrops } = require('./skills/veinMine');
+const { collectDrops, standGoal } = require('./skills/veinMine');
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -12160,6 +12160,12 @@ function _diamondFaceVisible(t) {
   } catch (e) { /* inconnu = non visible */ }
   return false;
 }
+/** Se placer d'où ce minerai se voit et se touche, creuser permis. (GoalLookAtBlock compte la hauteur des yeux à l'envers.) */
+async function _standAt(o, ms, stop) {
+  await withTempMovements(bot, Movements, { canDig: true }, async () => {
+    try { await withTimeout(bot.pathfinder.goto(standGoal(bot, [o])), ms, stop); } catch (e) { swallow('cave:stand', e); }   // on relit l'état
+  });
+}
 async function _digDiamondAt(t, tok) {
   const at = vec3Lib(t.x, t.y, t.z);
   const stop = () => { try { stopMotion(); } catch (e) {} };
@@ -12170,11 +12176,7 @@ async function _digDiamondAt(t, tok) {
     eye: () => { const p = bot.entity && bot.entity.position; return p ? { x: p.x, y: p.y + 1.62, z: p.z } : null; },
     canSee: () => _diamondFaceVisible(t),
     // Se placer d'où la face est à portée ET en vue — NOS Movements (lavaGuard/bridgeGuard), creuser permis.
-    approachLook: async () => {
-      await withTempMovements(bot, Movements, { canDig: true }, async () => {
-        try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalLookAtBlock(at, bot.world, { reach: 4.3 })), 20000, stop); } catch (e) { /* on relit l'état */ }
-      });
-    },
+    approachLook: () => _standAt(t, 20000, stop),
     clearLava: async () => {
       let left = bmNeighborsHaveLava(bot, t);
       for (let pass = 0; left && pass < 6; pass++) {
@@ -12469,11 +12471,7 @@ async function runCaveIron(opts = {}) {
         return typeof bot.canSeeBlock === 'function' ? _diamondFaceVisible(o) : true;
       },
       // Même geste que devant un diamant : se placer d'où une face est à portée et en vue, creuser permis.
-      reveal: async (o) => {
-        await withTempMovements(bot, Movements, { canDig: true }, async () => {
-          try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalLookAtBlock(vec3Lib(o.x, o.y, o.z), bot.world, { reach: 4.3 })), 12000, stop); } catch (e) { swallow('cave:reveal', e); }
-        });
-      },
+      reveal: (o) => _standAt(o, 12000, stop),
       mineVein: async (o) => {
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return 0; }
         const before = rawIron();
