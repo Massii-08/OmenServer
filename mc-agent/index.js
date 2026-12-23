@@ -6772,7 +6772,10 @@ async function runGoalSkill(goal, gen) {
   if (goal.skill === 'surfaceIronTrip') return surfaceIronTripSkill();
   if (goal.skill === 'craftIronAid') return craftIronAidSkill();
   if (goal.skill === 'deliverIronAid') return deliverIronAidSkill();
-  if (goal.skill === 'smeltIron') return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || goal.args.count || 3, 'smelt_goal', { work: true });
+  if (goal.skill === 'smeltIron') {
+    const left = Math.max(1, (goal.args.count || 3) - (buildCtxInv(bot).iron_ingot || 0));   // ce qui MANQUE au but, pas un lot de plus
+    return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || left, 'smelt_goal', { work: true });
+  }
   if (goal.skill === 'smeltCharcoal') return smeltCharcoalGoal(goal.args.count || 2);
   if (goal.skill === 'huntCook') return huntCookGoal(goal.args.target || 4);
   if (goal.skill === 'ensureBed') return ensureBedGoal();
@@ -10041,6 +10044,17 @@ const FUEL_GOALS = new Set(['armor_fuel', 'ingot_fuel', 'help_fuel', 'gift_fuel'
 const FORGE_SKIP_SKILLS = new Set(['smeltIron', 'ensureArmor', 'craft', 'craftPlanks', 'craftGiftSet', 'huntCook', 'ensurePick',
   'smeltCharcoal', 'diaArmor', 'craftDiamondArmor', 'deliverMapperArmor', 'deliverWood', 'craftIronAid', 'deliverIronAid']);
 
+// AU BOUT DE LA CHAÎNE TOUT LE FER EST LÀ (23/12) : la pièce d'armure d'abord, la pioche en fer ensuite. carteB5/NethBot2 et
+// carteB9/NethBot3 : 17 et 13 lingots repris, puis 4 fers recuits pour la pioche, plastron 65 et 112 s plus tard.
+const ARMOR_FIRST_GOALS = new Set(['iron_ingot', 'iron_pickaxe']);
+function armorFirst(g) { return !!g && ARMOR_FIRST_GOALS.has(g.name) && !!world.objective && world.objective.type === 'iron_armor'; }
+
+/** Le but, relu sur la poche de MAINTENANT (il a été choisi avant la fonte, la forge ou l'attente). */
+function goalMetNow(g) {
+  if (!g || typeof g.met !== 'function') return false;
+  try { return !!g.met(Object.assign({ inv: buildCtxInv(bot) }, ctxExtra())); } catch (e) { swallow('goal:met', e); return false; }
+}
+
 /** Un skill du planner (ou une boucle autonome) possède-t-il le bot ? Les timers ne bougent alors rien. */
 function plannerBusy() { return _skillInFlight > 0 || _autoRunners > 0; }
 
@@ -10217,7 +10231,7 @@ async function fetchForgeFuel(g) {
 
 /** Entre deux buts : pioche manquante, puis la prochaine pièce d'armure si le fer en poche la paie. */
 async function forgeFrontier(g) {
-  if (!g || FORGE_SKIP_SKILLS.has(g.skill) || taskToken.cancelled || craftLowHpBlocked()) return;
+  if (!g || (FORGE_SKIP_SKILLS.has(g.skill) && !armorFirst(g)) || taskToken.cancelled || craftLowHpBlocked()) return;
   await pickFrontier();
   if (Date.now() < _forgeRetryAt || taskToken.cancelled) return;
   const sig = forgeSig();
@@ -10347,6 +10361,7 @@ async function runSkillWithTelemetry(g) {
   // Vie du lancement (cf. _lifeGen) : les « taskToken.cancelled » ci-dessous lisent le GLOBAL, qui après un
   // respawn porte le jeton vivant du runner suivant — la génération, elle, ne ment pas.
   const _gen = _lifeGen;
+  const _begin = Date.now();
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(typeof nightLockdownNow === 'function' && nightLockdownNow() ? null : g);   // avant que l'abri ou la faim n'emmène le bot
   // Un donneur m'attend à ma base (rendezvous.js). Au retour, le but choisi avant n'est plus forcément le bon.
@@ -10416,6 +10431,11 @@ async function runSkillWithTelemetry(g) {
     let done = false;
     try { done = !!g.met(Object.assign({ inv: buildCtxInv(bot) }, ctxExtra())); } catch (e) { swallow('iron_aid:met', e); }
     if (done) return { ok: true, why: 'armor_done' };
+  }
+  // Fonte, forge ou attente ont pris du temps : une pièce est passée devant, ou le but est déjà atteint. Le planner re-dérive.
+  if (Date.now() - _begin > 2000 && typeof goalMetNow === 'function') {
+    if (armorFirst(g) && _wornArmor().size > _worn0) return { ok: true, why: 'forged_first' };
+    if (goalMetNow(g)) { emit({ type: 'goal_already_met', name: g.name, took_ms: Date.now() - _begin }); return { ok: true, why: 'already_met' }; }
   }
   // ENTRAIDE FER (22/12) : un coéquipier incomplet est à deux pas et j'ai des lingots en trop → je les lui passe.
   if (typeof ironAidShareStep === 'function') await ironAidShareStep(_gen);
@@ -13283,7 +13303,10 @@ async function ensureArmor(opts = {}) {
     // attendu et repris par pièce.
     const total = ARMOR_PIECES.filter((pc) => !worn.has(pc.name) && !items().some((i) => i.name === pc.name))
       .reduce((n, pc) => n + pc.ingots, 0) - cnt('iron_ingot');
-    const batch = smeltBatch({ need: plan0.need, raw: Math.min(cnt('raw_iron'), cnt('raw_iron') + cnt('iron_ingot') - ironKeep), total });
+    const raw = Math.min(cnt('raw_iron'), cnt('raw_iron') + cnt('iron_ingot') - ironKeep);
+    // À plusieurs fours, tout ce qui servira cuit d'un coup : 18 fers dans 3 fours = 60 s, un seul arrêt.
+    const ovens = opts.work ? batteryPlan({ items: items().map((i) => ({ name: i.name, count: i.count })), count: Math.min(raw, total), canCraft: furnaceCraftable() }) : null;
+    const batch = smeltBatch({ need: plan0.need, raw, total, furnaces: ovens ? ovens.n : 1 });
     // event diagnostic (fix n°4 water-wall) : l'échec de fonte était AVALÉ → armor_no_progress
     // en boucle sans cause visible (vécu live NethBot3 : 0 combustible, indevinable des events).
     let sm = null;
