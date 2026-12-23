@@ -114,6 +114,33 @@ test('furnaceJobOf : le total du job est la somme des fours ; plus de four → n
   assert.strictEqual(F.furnaceJobOf(j, []), null);
 });
 
+test('chaque four garde l heure de sa fin ; l heure du lot est celle du dernier qui reste', () => {
+  const [a, b, c] = [1, 2, 3].map((x) => ({ x, y: 2, z: 3 }));
+  const j = F.furnaceJobOf({ at: 0, readyAt: 1 }, [{ pos: a, count: 3, end: 30000 }, { pos: b, count: 3, end: 30500 }, { pos: c, count: 2, end: 21000 }]);
+  assert.strictEqual(j.readyAt, 30500);
+  assert.deepStrictEqual(F.furnaceUnits(j).map((u) => u.end), [30000, 30500, 21000]);
+  assert.strictEqual(F.furnaceJobOf(j, F.furnaceUnits(j).filter((u) => u.pos !== b)).readyAt, 30000);
+  assert.strictEqual(F.furnaceJobOf(j, [{ pos: a, count: 0 }]).readyAt, 30500, 'fours vides : l heure du lot ne bouge pas');
+  assert.deepStrictEqual(F.furnaceUnits(F.furnaceJobRestore({ furnaceJob: j }, 40000)).map((u) => u.end), [30000, 30500, 21000], 'après une relance aussi');
+});
+
+test('takeFrom : se mettre à vider quand le premier est prêt, si les autres finissent pendant ce temps', () => {
+  const at = (...ends) => ({ pos: { x: 0, y: 0, z: 0 }, count: ends.length, readyAt: Math.max(...ends), end: ends[0],
+    extra: ends.slice(1).map((end, i) => ({ pos: { x: i + 1, y: 0, z: 0 }, count: 1, end })) });
+  assert.strictEqual(F.takeFrom(at(30000, 30500, 31000)), 30000);
+  assert.strictEqual(F.takeFrom(at(30000, 30200, 40000)), 39000, 'le dernier commande');
+  assert.strictEqual(F.takeFrom({ pos: { x: 0, y: 0, z: 0 }, count: 8, readyAt: 83000 }), 83000, 'job d avant : son heure');
+});
+
+test('doneEarly : le four à deux fers est prêt dix secondes avant ceux qui en ont trois', () => {
+  const j = F.furnaceJobOf({ at: 0 }, [{ pos: { x: 1, y: 2, z: 3 }, count: 3, end: 30000 }, { pos: { x: 2, y: 2, z: 3 }, count: 2, end: 21000 }]);
+  assert.strictEqual(F.doneEarly(j, 20000), null);
+  assert.strictEqual(F.doneEarly(j, 21000).pos.x, 2);
+  assert.strictEqual(F.doneEarly(j, 28500), null, 'les autres finissent : tout ensemble');
+  assert.strictEqual(F.doneEarly(F.furnaceJobOf(j, [{ pos: { x: 1, y: 2, z: 3 }, count: 3, end: 30000 }]), 31000), null, 'un seul four');
+  assert.strictEqual(F.doneEarly(null, 0), null);
+});
+
 test('furnaceJobRestore : un four d appoint illisible est retiré, les autres restent', () => {
   const now = 1000000;
   const j = { pos: { x: 1, y: 2, z: 3 }, count: 5, at: now - 1000, readyAt: now, extra: [{ pos: { x: 2, y: 2, z: 3 }, count: 2 }, { pos: null, count: 1 }, { pos: { x: 'a' }, count: 1 }] };
