@@ -21,7 +21,8 @@ test('edgeHazard : la chute compte pour un blessé, la lave pour tous', () => {
   assert.strictEqual(at(cliff(27), 5.4), 'fall');
   assert.strictEqual(at(cliff(4), 1.7), 'fall');
   assert.strictEqual(at(cliff(3), 1.7), null, 'trois blocs ne font pas mal');
-  assert.strictEqual(at(cliff(27), 20), null, 'en forme, il saute s il veut');
+  assert.strictEqual(at(cliff(27), 20), 'fall', 'en forme non plus, on ne marche pas dans un trou de 27 blocs');
+  assert.strictEqual(at(cliff(5), 20), null, 'en forme, une petite descente reste permise');
   assert.strictEqual(at(cliff(1, LAVA), 20), 'lava');
   assert.strictEqual(at(cliff(27), 5.4, 0.5), null, 'loin du bord');
 });
@@ -52,18 +53,19 @@ test('le vrai pathfinder : une marche de 3 blocs, sans dégât, reste permise à
   assert.ok(falls(moves(cliff(3), 1.7)).length > 0);
 });
 
-test('le vrai pathfinder : pas de saut par-dessus la lave ; par-dessus un trou, seulement en forme', () => {
+test('le vrai pathfinder : pas de saut par-dessus la lave ni un trou profond ; un petit trou, en forme', () => {
   const gap = (fill, deep) => (x, y) => (x === 3 ? (y < 64 - deep ? STONE : y < 64 ? fill : AIR) : y < 64 ? STONE : AIR);
   const jump = (w, hp) => falls(moves(w, hp)).some((n) => n.x === 4 && n.parkour);
   assert.strictEqual(jump(gap(LAVA, 2)), true, 'd origine');
   assert.strictEqual(jump(gap(LAVA, 2), 20), false);
-  assert.strictEqual(jump(gap(AIR, 20), 20), true);
+  assert.strictEqual(jump(gap(AIR, 20), 20), false);
+  assert.strictEqual(jump(gap(AIR, 5), 20), true);
   assert.strictEqual(jump(gap(AIR, 20), 5), false);
 });
 
 // La vraie physique : un sprint vers le vide s'arrête-t-il au bord ?
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
-for (const [nom, world, hp, stays] of [['27 blocs de vide à 5,4 PV', cliff(27), 5.4, true], ['lave à 20 PV', cliff(0, LAVA), 20, true], ['27 blocs à 20 PV', cliff(27), 20, false]]) {
+for (const [nom, world, hp, stays] of [['27 blocs de vide à 5,4 PV', cliff(27), 5.4, true], ['lave à 20 PV', cliff(0, LAVA), 20, true], ['27 blocs à 20 PV', cliff(27), 20, true], ['5 blocs à 20 PV', cliff(5), 20, false]]) {
   test(`edgeGuardTick, vraie physique : ${nom} → ${stays ? 'retenu' : 'libre'}`, () => {
     const data = require('minecraft-data')('1.21.4');
     const Block = require('prismarine-block')('1.21.4');

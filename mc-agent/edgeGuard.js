@@ -9,6 +9,7 @@
 
 const CAREFUL_HP = 8;
 const HP_MARGIN = 4;                // une chute ne doit jamais laisser moins que ça
+const WALK_DROP = 6;                // en pleine forme : au-delà, on ne marche pas dans le vide
 const SCAN_DOWN = 24;
 const LOOK_AHEAD_TICKS = 2.5;
 const GUARDED = Symbol.for('mca.edgeGuard.guarded');
@@ -36,8 +37,17 @@ function below(blockAt, x, y, z, max = SCAN_DOWN) {
 }
 
 /**
+ * PUR — un trou où l'on ne va pas. En forme aussi (carteC3/NethBot3 24,27 : y 8 → −18 après un filon), l'eau exceptée.
+ * Même règle pour le bord et pour les sauts : freiné au bord d'un trou qu'il voulait sauter, le bot tomberait dedans.
+ */
+function tooDeep(b, hp) {
+  if (b.on === 'unknown' || !Number.isFinite(hp)) return false;
+  return hp <= CAREFUL_HP ? b.depth > safeDrop(hp) : b.on !== 'water' && b.depth > WALK_DROP;
+}
+
+/**
  * PUR — l'élan du bot (`vel`, blocs par tick) l'emmène-t-il au-dessus de la lave ou d'une chute trop chère ?
- * → null | 'lava' | 'fall'. Bot blessé seulement pour la chute : en pleine forme, un saut par-dessus un ravin est permis.
+ * → null | 'lava' | 'fall'. En pleine forme, seule une vraie chute compte (les sauts ne passent pas par ici).
  */
 function edgeHazard({ blockAt, pos, vel, hp } = {}) {
   if (typeof blockAt !== 'function' || !pos || !vel) return null;
@@ -49,13 +59,12 @@ function edgeHazard({ blockAt, pos, vel, hp } = {}) {
   if (isFull(blockAt(x, y, z))) return null;               // un mur : on n'y tombera pas
   const b = below(blockAt, x, y, z);
   if (b.on === 'lava') return 'lava';
-  if (b.on === 'unknown' || !Number.isFinite(hp) || hp > CAREFUL_HP) return null;
-  return b.depth > safeDrop(hp) ? 'fall' : null;
+  return tooDeep(b, hp) ? 'fall' : null;
 }
 
 /**
  * Refuse dans une Movements les descentes trop chères pour les PV du moment, eau comprise, et les sauts par-dessus la
- * lave (blessé : par-dessus un trou aussi). Lu à chaque calcul, donc aucun réglage à rendre. Idempotent ; les copies
+ * lave ou d'un trou profond. Lu à chaque calcul, donc aucun réglage à rendre. Idempotent ; les copies
  * `Object.assign` (withTempMovements) en héritent. `blockAt` reçoit x, y, z.
  */
 function installFallGuard(moves, blockAt, hp) {
@@ -83,7 +92,7 @@ function installFallGuard(moves, blockAt, hp) {
     for (let i = 1; i < n; i++) {
       const b = below(blockAt, node.x + dx * i, node.y, node.z + dz * i);
       if (b.on === 'lava') return false;
-      if (hp() <= CAREFUL_HP && b.on !== 'unknown' && b.depth > safeDrop(hp())) return false;
+      if (tooDeep(b, hp())) return false;
     }
     return true;
   });
