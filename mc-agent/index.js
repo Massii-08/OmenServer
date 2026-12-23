@@ -205,7 +205,7 @@ const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
 const { runResource } = require('./skills/resource');
 const { planSmeltRaw } = require('./bank');   // fonte périodique du brut or/fer → lingots bankables
-const { tunnelTo } = require('./skills/tunnelTo');
+const { tunnelTo: _tunnelToRaw } = require('./skills/tunnelTo');   // enveloppé plus bas (bilan des pas)
 const { carveTo } = require('./skills/carveTo');
 const { junkItems, ITEMS_FOR } = require('./quota');
 const { Y_OPT, pickaxePlan, pickaxeRecraftPlan, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, shieldPlan, smeltPlan, smeltReady, isNearlyBroken } = require('./gear');
@@ -16077,9 +16077,15 @@ async function descendDiagonal(b, opts, token) {
     const capOk = typeof turnFromNests === 'function' ? await turnFromNests(b, opts) : null;
     const r = await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk }, opts), token);   // contourne l'eau et le vide (22/12)
     if (r && r.holes) emit(Object.assign({ type: 'stair_holes', ok: !!r.ok, reason: r.reason || null, y: Math.round(r.reachedY) }, r.holes));
-    return r;
+    return saySteps('stair', r);
   } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
 }
+/** Bilan des pas directs (skills/stepTo.js) : essayés, aboutis, et ce qui a coupé les autres (pathfinder a pris la suite). */
+function saySteps(skill, r) {
+  if (r && r.legs) emit({ type: 'steps', skill, n: r.legs.n, ok: r.legs.ok, fail: r.legs.fail });
+  return r;
+}
+const tunnelTo = async (b, target, opts, token) => saySteps('tunnel', await _tunnelToRaw(b, target, Object.assign({ handBusy }, opts), token));   // un repas ou un duel ne coupe plus le tunnel
 
 /** Persiste la marque de position du branch-mine (mémo base, FUSION). `force` ignore le throttle. */
 function _bmPersistMark(phase, force) {
@@ -16166,7 +16172,7 @@ async function branchMine(b, opts, token) {
     }
   } catch (e) { emit({ type: 'bm_crash_guard_error', err: String((e && e.message) || e).slice(0, 160) }); }
   try {
-    const r = await _branchMineRaw(b, o, token);
+    const r = saySteps('gallery', await _branchMineRaw(b, o, token));
     // RETOUR VIDE (24/10) : aucun coup de pioche, aucun minerai → `bm_bail {reason}` et, hors jeton
     // annulé, un ÉCHEC pour le planner (goal_failed + failStreak) au lieu d'un ok:true silencieux qui
     // relançait le même but ×4 en 300 ms puis retry 90 s, à vie (NethBot2/NethBot3 en iron_help).
@@ -18771,6 +18777,8 @@ bot.loadPlugin(collectBlock);
 // HOME `safe` CAMPÉ (live 19/10) : TOUT /home safe passe par homewarp.goHome, qui consulte ce veto avant
 // d'envoyer la commande (point d'entrée unique : goSpawn, safeWarpHome et les appels directs).
 bot._mcaSafeVeto = (ctx) => !!safeHomeVeto(ctx);
+// Qui tient les jambes ou la main ? Lu à chaque tick par le pas direct (skills/stepTo.js) : il lâche tout aussitôt.
+bot._mcaMoveHeld = () => escapeMaster() || handBusy() || (_waterLock.holder() ? 'swim' : null) || (goalHeld(_creeperHold, Date.now()) ? _creeperHold.owner || 'hold' : null);
 // ANTI-VIDE (22/10) : homewarp.bookmark refuse un home au-dessus du vide — on le DIT (jamais en silence).
 bot._mcaWarpHold = (n, o) => _deathDebtBusy && !(o && (o.ctx === 'death_loot' || o.ctx === 'imminent'));   // cf. recoverDeathLoot
 bot._mcaOnBookmarked = (i) => _onBookmarked(i);   // mémo deepWork (un /sethome work ailleurs remplace le chantier)

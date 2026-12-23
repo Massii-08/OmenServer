@@ -48,6 +48,7 @@ const DEFAULT_MAX_DROP = 4;
 // (bloc incassable → « dig time … is Infinity ») échoue tout de suite. L'échec porte `err`.
 // La reprise elle-même vit dans digRetry.js (partagée avec branchMine).
 const { digPersist, waitHandFree, isTransientDigError, DIG_ATTEMPTS } = require('./digRetry');
+const { createStepper } = require('./stepTo');                // le pas direct, pathfinder en repli
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MOVED_MAX = 6;                // emporté loin de sa marche (fuite, recul) : on repart d'où l'on est, borné
 
@@ -243,7 +244,13 @@ const TP_JUMP = 8;
 async function descendDiagonal(bot, opts = {}, token = null) {
   const spent = { survival: 0, hand: 0, dig: 0, walk: 0, forced: 0 };
   const holes = { n: 0, turn: 0, flat: 0, bridge: 0, ms: 0 };  // trous rencontrés, ce qui les a passés, temps jusqu'au bloc suivant
-  const run = async (tp) => Object.assign(await _descend(bot, opts, token, tp, spent, holes), { spent }, holes.n ? { holes } : null);
+  const run = async (tp) => {
+    const tok = { get cancelled() { return !!(token && token.cancelled) || tp(); } };
+    const legs = createStepper(bot, { token: tok, busy: opts.handBusy });
+    let r;
+    try { r = await _descend(bot, opts, token, tp, spent, holes, legs); } finally { legs.end(); }
+    return Object.assign(r, { spent }, holes.n ? { holes } : null, legs.stats.n ? { legs: legs.stats } : null);
+  };
   if (typeof bot.on !== 'function' || typeof bot.removeListener !== 'function') return run(() => false);
   const watch = createTeleportWatcher({ threshold: TP_JUMP });
   const see = () => watch.update(bot.entity && bot.entity.position);
@@ -255,7 +262,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null } = {}, outer, teleported, spent, holes = {}) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null } = {}, outer, teleported, spent, holes, legs) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -310,6 +317,10 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // Une bouchée, un duel ou une fuite tient le bot : ni coup de pioche ni but par-dessus, on reprend après.
     if (handBusy) { await clock('hand', () => waitHandFree(bot, { token, busy: handBusy, stepMs: Math.min(100, digRetryMs) })); if (token.cancelled) return out(); }
     let stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
+    // POSÉ D'ABORD (23/12) : `goal_reached` et la fin du pas tombent au début de la chute. Lu en l'air, aucun bloc n'est « en
+    // vue » : l'escalier n'en creusait aucun et pathfinder faisait tout, dans le temps compté comme de la marche.
+    await clock('walk', () => legs.land());
+    if (token.cancelled) return out();
     const p = bot.entity.position;
     const fx = Math.floor(p.x);
     const fy = Math.floor(p.y);
@@ -379,6 +390,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // la chute. Survivable (dégâts ≤ ½ PV, ou EAU en bas) ET pas d'overshoot sous targetY →
     // on SAUTE (la chute est un raccourci de descente, bien plus rapide qu'un pont). Sinon
     // on tourne, on pose un bloc contre une paroi ou on va à plat ; rien de tout ça → drop_ahead.
+    let down = flat ? 0 : 1;                                 // de combien ce pas fait descendre (2 ou 3 : un trou sans dégât)
     if (!flat) {
       const under1 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }));
       const under2 = bot.blockAt(_at({ x: aheadLow.x, y: aheadLow.y - 2, z: aheadLow.z }));
@@ -406,9 +418,9 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
             if (detour(FLAT_MAX)) continue;
             return { ok: false, reachedY, reason: landingWater ? 'water_ahead' : 'drop_ahead' };
           }
-        }
+        } else down = Math.min(3, a.depth + 1);
         // sinon : on laisse le pas se faire — le bot tombe, la boucle reprend du nouveau y
-      }
+      } else if (under1 && VOID.has(under1.name)) down = 2;
     }
 
     // SANS PIOCHE : on ne creuse JAMAIS la roche à la main (~9 s/bloc deepslate, absurde —
@@ -440,6 +452,8 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       if (tool && !(await clock('dig', () => holdTool(bot, tool.name, token, digRetryMs)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
       const g0 = Date.now();
       while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
+      // Tête et pieds ouverts : il s'avance sur sa marche pendant qu'il la creuse, comme un joueur.
+      if (t.position.y === aheadLow.y) legs.start(ahead, { down });
       const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, tool ? () => holdTool(bot, tool.name, token, digRetryMs) : null, stalled));
       stepT0 += d.waited || 0;
       spent.dig -= d.waited || 0; spent.hand += d.waited || 0;
@@ -455,7 +469,11 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // déplacer le bot horizontalement en prod (mineflayer écrase toute mutation directe de
     // bot.entity.position au tick suivant). En tests, le fake-bot simule le téléport.
     if (token.cancelled) return out();                      // annulé pendant le dernier dig
-    if (bot.pathfinder && bot.pathfinder.goto) {
+    // Le pas direct (commencé pendant le creusage, ou maintenant) ; pathfinder seulement s'il n'aboutit pas.
+    const low = flat ? null : bot.blockAt(_at(aheadLow));
+    const stepped = (flat || (low && VOID.has(low.name))) && await clock('walk', async () => { if (!legs.cell) legs.start(ahead, { down }); return legs.arrive(); });
+    if (!stepped) legs.stop();
+    if (!stepped && !token.cancelled && bot.pathfinder && bot.pathfinder.goto) {
       const _g0 = Date.now();
       try {
         const to = flat ? ahead : aheadLow;
