@@ -1,5 +1,7 @@
 'use strict';
-// LES MINUTEURS QUI CREUSENT PENDANT UN TRAJET : le VRAI texte d'index.js, dans un monde de poche.
+// LA MAIN ET LE SOL PENDANT UN TRAJET QUI POSE (23/12, carteD4). Le pathfinder se hisse sur ses blocs ; le ramassage au passage
+// ressortait la pioche toutes les deux secondes (NethBot2 2,72 → 2,99 : 9 coups lâchés sur le même minerai ; 9,07 → 9,23 : 5 sur
+// un charbon), puis `unjam` creusait le mur devant lui. Le VRAI texte des deux minuteurs d'index.js, dans un monde de poche.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -35,7 +37,36 @@ function scene(ore) {
   Object.assign(bot, { nearestEntity: () => null, entities: {}, players: {} });
   return { w, bot, events };
 }
+const pickup = (s, more) => timer(cut('let _oreGrabBusy = false;', '// ── FAIM : FILET INDÉPENDANT'), s.bot, s.events, more);
 const unjam = (s, more) => timer(cut('let _jamEsc = null;', '// Anti-stuck FLOTTANT'), s.bot, s.events, more);
+
+test('ramassage au passage : il prend le minerai à portée, sauf pendant un trajet calculé ou tant que le pathfinder a un bloc à poser', async () => {
+  for (const [more, placing, dug] of [[{}, null, 1], [{}, () => false, 1], [{ _routeBusy: true }, null, 0], [{}, () => true, 0]]) {
+    const s = scene('coal_ore');
+    s.bot.pathfinder.goal = { trip: true };
+    if (placing) s.bot._mcaPlacing = placing;
+    const tick = pickup(s, more);
+    for (let i = 0; i < 3; i++) { await tick(); await waitTicks(s.bot, 16); }
+    assert.strictEqual(s.bot.dug.length, dug, JSON.stringify([more, !!placing, s.events]));
+    s.w.stop();
+  }
+});
+
+test('la pose commence pendant que le ramassage sort sa pioche : il ne donne pas le coup', async () => {
+  const s = scene('coal_ore');
+  s.bot.pathfinder.goal = { trip: true };
+  const pick = s.bot.registry.itemsByName.stone_pickaxe;      // sans la pioche qu'il faut, le ramassage passe au suivant
+  pick.type = pick.id;
+  let placing = false;
+  s.bot._mcaPlacing = () => placing;
+  await pickup(s, { bestToolFor: () => pick, _routeBusy: false })();
+  assert.strictEqual(s.bot.dug.length, 1, 'témoin');
+  s.w.set(2, 64, 0, 'coal_ore');
+  s.bot.equip = async () => { placing = true; };
+  await pickup(s, { bestToolFor: () => pick })();
+  assert.strictEqual(s.bot.dug.length, 1);
+  s.w.stop();
+});
 
 test('unjam : il casse DEVANT lui, où qu il regarde (au nord et au sud, il cassait derrière)', async () => {
   for (const [yaw, x, z] of [[0, 0, -1], [Math.PI, 0, 1], [Math.PI / 2, -1, 0], [-Math.PI / 2, 1, 0]]) {
@@ -47,6 +78,19 @@ test('unjam : il casse DEVANT lui, où qu il regarde (au nord et au sud, il cass
     const tick = unjam(s);
     for (let i = 0; i < 3; i++) { await tick(); await waitTicks(s.bot, 120); }
     assert.deepStrictEqual(s.bot.dug.map(([a, , b]) => [a, b]), [[x, z], [x, z], [x, z]], `cap ${yaw}`);
+    s.w.stop();
+  }
+});
+
+test('unjam : 7 s sans avancer, il saute et creuse ; jamais pendant un trajet calculé, qui a sa propre limite', async () => {
+  for (const [more, jams] of [[{}, 1], [{ _routeBusy: true }, 0]]) {
+    const s = scene('coal_ore');
+    s.bot.pathfinder.goal = { trip: true };
+    s.bot.entity.yaw = Math.PI;                                // face à la paroi
+    const tick = unjam(s, more);
+    for (let i = 0; i < 3; i++) { await tick(); await waitTicks(s.bot, 120); }
+    assert.strictEqual(s.events.filter((e) => e.type === 'unjam').length, jams, JSON.stringify(s.events));
+    assert.strictEqual(s.bot.dug.length > 0, jams > 0);
     s.w.stop();
   }
 });

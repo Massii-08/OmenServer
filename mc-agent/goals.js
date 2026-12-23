@@ -467,18 +467,41 @@ const BED_GOAL = {
   met: (c) => BED.bedGoalMet(Object.assign({}, c, { planksOk: plankable((c && c.inv) || {}, BED.BED_PLANKS), sheepNear: !!(c && c.sheepNear) && IA(c) })),
   skill: 'ensureBed',
 };
+// LE FER D'ABORD (23/12) : 24 départs, 36 à 42 s d'escalier vers le bas pour 30 pierres avant de partir, puis 10 à 30 blocs à
+// remonter vers un fer déjà en vue, et 32 à 330 pierres en poche à la fin. Dès la pioche en pierre, une grappe connue : de quoi se
+// hisser ou se murer (8 blocs), et on y va. Le four se taille là-bas, quand il y a de quoi faire une pièce ; deux si la pierre y est
+// (8 fers : 40 s au lieu de 80). Rechange et réserve anti-lave attendent qu'il n'y ait plus rien en vue : l'escalier du fond les donne.
+const ironSeen = (c) => !!(c.mountainIron || c.ironCave);
+const CLIMB_BLOCKS = 8;
+const FIRST_IRON = 4;
+const FURNACE_COBBLE = 8;
+const fillers = (c) => posableCount(c.inv) - anyPlanks(c.inv);          // le bois ne sert pas à grimper
+const pieceIron = (c) => invCount(c.inv, 'raw_iron') >= FIRST_IRON;
+const noOven = (c) => !F(c) && !I(c);                                  // début de partie, ou tout perdu
+const goForIron = (c) => ironSeen(c) && noOven(c) && pickCount(c) >= 1 && invCount(c.inv, 'raw_iron') + invCount(c.inv, 'iron_ingot') < FIRST_IRON;
+const stonesFor = (c) => (goForIron(c) ? CLIMB_BLOCKS - fillers(c) : FURNACE_COBBLE * (pieceIron(c) ? 2 : 1) - (ironSeen(c) ? invCount(c.inv, 'cobblestone') : 0));
+const T1_SWORD = { name: 't1_sword', met: (c) => hasSword(c.inv) || invCount(c.inv, 'cobblestone') < 2 || invCount(c.inv, 'stick') < 1 || IA(c),
+  skill: 'craft', args: { name: 'stone_sword', count: 1 } };
+const _START = {
+  cobble_furnace: (g) => [T1_SWORD,                                    // la table de la pioche est encore debout
+    Object.assign({}, g, { need: (c) => Math.max(1, stonesFor(c)),
+      met: (c) => (goForIron(c) ? stonesFor(c) <= 0 : g.met(c) && !(ironSeen(c) && noOven(c) && stonesFor(c) > 0)) }),
+    { name: 'mountain_iron', met: (c) => ironOK(c) || !c.mountainIron || !goForIron(c), skill: 'mountainIron', args: {} },
+    { name: 'iron_cave',     met: (c) => ironOK(c) || !c.ironCave || !goForIron(c), skill: 'caveIron', args: {} }],
+  furnace: (g) => [Object.assign({}, g, { need: (c) => (pieceIron(c) && invCount(c.inv, 'cobblestone') >= 2 * FURNACE_COBBLE ? 2 : 1) })],
+};
 const IRON_ARMOR_CHAIN = [
-  ..._IRON_PREFIX.map((g) => withFinal(g, IA)),
-  { name: 'cobble_spare', met: (c) => invCount(c.inv, 'cobblestone') >= 6 || picksOK(c) || ironOK(c) || IA(c),
+  ..._IRON_PREFIX.flatMap((g) => (_START[g.name] ? _START[g.name](g) : [g])).map((g) => withFinal(g, IA)),
+  { name: 'cobble_spare', met: (c) => invCount(c.inv, 'cobblestone') >= 6 || picksOK(c) || (ironSeen(c) && pickCount(c) >= 1) || ironOK(c) || IA(c),
     skill: 'gather',      args: { name: 'stone', count: 6 } },
-  { name: 'spare_picks',  met: (c) => picksOK(c) || ironOK(c) || IA(c),
+  { name: 'spare_picks',  met: (c) => picksOK(c) || (ironSeen(c) && pickCount(c) >= 1) || ironOK(c) || IA(c),
     skill: 'craft',       args: { name: 'stone_pickaxe', count: 1 } },
   // NB : PAS de but food_stock BLOQUANT (vécu live : zone vidée de ses proies par les runs
   // précédents → no_prey ×16 → stall à vie en surface). La chasse est un HOOK best-effort borné
   // avant descendDiagonal (index.js) ; sous terre, une famine coûte une mort keepInventory
   // (respawn faim pleine, inventaire intact) — un stall coûte TOUT le run.
   // Réserve cobble pour murer la lave en branch-mine (le four a consommé les 8 du kit).
-  { name: 'cobble_lava',  met: (c) => invCount(c.inv, 'cobblestone') >= 12 || ironOK(c) || IA(c),
+  { name: 'cobble_lava',  met: (c) => invCount(c.inv, 'cobblestone') >= 12 || ironSeen(c) || ironOK(c) || IA(c),
     skill: 'gather',      args: { name: 'stone', count: 12 } },
   // Cycle 2 water-wall — BUFFER PLANCHES pré-descente (churn bois↔profondeur, frein #1) : table
   // perdue SOUS TERRE avec 0 planche/0 bûche → no_table:unknown_item ×∞ → but logs sous terre →
@@ -504,9 +527,7 @@ const IRON_ARMOR_CHAIN = [
   // 1 bâton, c'est le meilleur rapport survie/coût du début de partie. `met` est
   // SATISFIABLE-OU-SAUTABLE (matière absente ⇒ considéré atteint) : jamais bloquant, et il se
   // déclenche seul dès que le cobble et les bâtons sont là.
-  { name: 't1_sword',     met: (c) => hasSword(c.inv) || invCount(c.inv, 'cobblestone') < 2
-                                       || invCount(c.inv, 'stick') < 1 || IA(c),
-    skill: 'craft',       args: { name: 'stone_sword', count: 1 } },
+  T1_SWORD,
   // HACHE (analyse jeu humain 26/07) : `logs` est le but le plus sollicité du run (2001 tentatives).
   // À la main une bûche prend ~3 s, à la hache pierre ~0,75 s — ×4 sur le poste n°1 du bot, pour
   // 3 cobble + 2 bâtons. Même patron non bloquant que l'épée.

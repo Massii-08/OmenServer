@@ -137,3 +137,27 @@ test('branché dans index.js, une seule fois', () => {
   assert.strictEqual(installPillarPlace(w.bot), true);
   assert.strictEqual(installPillarPlace(w.bot), false);
 });
+
+test('la main reste au pathfinder tant qu il a un bloc à poser devant lui, et entre deux étages', () => {
+  let t = 0;
+  const w = world();
+  const { bot } = w;
+  pathfinder(bot);
+  installPillarPlace(bot, { now: () => t });
+  const node = (put) => ({ x: 0, y: 64, z: 0, toBreak: [], toPlace: put ? [{ x: 0, y: 63, z: 0 }] : [] });
+  const trip = [...Array.from({ length: 12 }, () => node()), node(true), node()];
+  assert.strictEqual(bot._mcaPlacing(), false, 'aucun trajet');
+  bot.pathfinder.setGoal({ isEnd: () => false, isValid: () => true, hasChanged: () => false });
+  bot.emit('path_update', { path: trip });
+  assert.strictEqual(bot._mcaPlacing(), false, 'la pose est à douze pas : la main est libre');
+  trip.splice(0, 9);                                           // la bibliothèque retire les pas faits du même tableau
+  assert.strictEqual(bot._mcaPlacing(), true);
+  bot.emit('path_update', { path: [node(), node()] });         // chemin recalculé sans pose : entre deux étages, il se refait à chaque bloc
+  t += 1000;
+  assert.strictEqual(bot._mcaPlacing(), true);
+  t += 1000;
+  assert.strictEqual(bot._mcaPlacing(), false);
+  bot.emit('path_update', { path: [node(true)] });
+  bot.pathfinder.setGoal(null);
+  assert.strictEqual(bot._mcaPlacing(), false, 'trajet fini');
+});

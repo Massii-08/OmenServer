@@ -85,3 +85,22 @@ test('le but d\'un autre n\'est jamais coupé', async () => {
   await reclaimPlaced(bot, new Vec3(1, 64, 0), 'crafting_table', { pickupMs: 50, fetchMs: 200 });
   assert.equal(bot.pathfinder.goal, other);
 });
+
+test('à la chaîne : le premier est cassé sans attendre, le dernier attend les deux', async () => {
+  const bot = world({ name: 'furnace', pocketAfterMs: 700 });
+  const t0 = Date.now();
+  assert.equal((await reclaimPlaced(bot, new Vec3(1, 64, 0), 'furnace', { noWait: true })).ok, true);
+  assert.ok(Date.now() - t0 < 400, 'pas d attente');
+  assert.equal(bot.digs, 1);
+  bot.placed = true;                                           // le second four, au même endroit pour l essai
+  const r = await reclaimPlaced(bot, new Vec3(1, 64, 0), 'furnace', { had: 0, due: 2 });
+  assert.deepEqual(r, { ok: true, got: true });
+  assert.equal(bot.inventory.items().length, 2, 'les deux sont en poche');
+});
+
+test('à la chaîne : un objet manque → on va le chercher, puis on dit combien', async () => {
+  const bot = world({ name: 'furnace', pocketAfterMs: null });
+  const r = await reclaimPlaced(bot, new Vec3(1, 64, 0), 'furnace', { had: 0, due: 2, pickupMs: 50, fetchMs: 200 });
+  assert.equal(r.reason, 'not_picked');
+  assert.ok(bot.goals.length >= 1);
+});

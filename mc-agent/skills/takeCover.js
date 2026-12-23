@@ -61,7 +61,7 @@ async function _takeCover(bot, shooter, opts) {
   if (typeof bot.placeBlock !== 'function') return { ok: false, placed: 0, reason: 'no_place' };
   const from = bot.entity && bot.entity.position;
   const to = shooter && shooter.position;
-  const plan = coverPlan(from, to);
+  const plan = opts.plan || coverPlan(from, to);
   if (!plan) return { ok: false, placed: 0, reason: 'no_direction' };
 
   // En train de MANGER (réflexe `eat` concurrent, session 155) : la main tient la nourriture et l'equip

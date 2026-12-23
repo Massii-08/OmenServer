@@ -1049,7 +1049,7 @@ test('T1 : pioche de rechange + 4 bâtons AVANT le fer (iron_cave/descend_y16/ir
   const names = ch.map((g) => g.name);
   for (const n of ['spare_sticks', 'spare_pick']) {
     assert.ok(names.indexOf(n) >= 0, n);
-    assert.ok(names.indexOf(n) < names.indexOf('iron_cave'), n + ' avant iron_cave');
+    assert.ok(names.indexOf(n) < names.lastIndexOf('iron_cave'), n + ' avant iron_cave');
     assert.ok(names.indexOf(n) < names.indexOf('descend_y16'), n + ' avant descend_y16');
   }
   const pick = ch.find((g) => g.name === 'spare_pick');
@@ -1163,7 +1163,7 @@ test('IRON_HELP_CHAIN: fer visible → help_cave AVANT descend_y16 / iron_deep ;
 test('T1 (25/10) : shield_early puis mountain_iron AVANT iron_cave / descend_y16 / iron_deep', () => {
   for (const obj of ['iron_armor', 'diamond_armor']) {
     const names = chainFor(obj).map((g) => g.name);
-    const i = (n) => names.indexOf(n);
+    const i = (n) => names.lastIndexOf(n);         // le premier `mountain_iron` est celui du départ (le fer d'abord)
     assert.ok(i('shield_early') >= 0 && i('mountain_iron') >= 0, obj);
     assert.ok(i('shield_early') < i('mountain_iron'), obj + ' bouclier avant le fer de montagne');
     assert.ok(i('mountain_iron') < i('iron_cave'), obj + ' montagne avant grotte');
@@ -1274,4 +1274,50 @@ test('logs et plank_buffer : la poche est comptée, une seule sortie au bois', (
   assert.strictEqual(buf.need({ inv: { ...tools, oak_log: 2 }, worn: [], y: 70 }), 5, '14 planches manquent, plus une bûche');
   assert.strictEqual(met({ oak_log: 1, coal: 3 }, { offhand: 'shield' }), true, 'charbon et bouclier : plus rien à couper');
   assert.strictEqual(met({}, { offhand: 'shield', worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings'] }), false, 'toujours de quoi refaire une table');
+});
+
+// ── LE FER D'ABORD (23/12) : 24 départs, 36 s d'escalier pour 30 pierres, puis 10 à 30 blocs à remonter vers un fer déjà en vue ──
+test('pioche en pierre et fer en vue : huit blocs pour grimper et on y va ; four, rechange et réserve là-bas', () => {
+  const ch = chainFor('iron_armor');
+  const kit = { stone_pickaxe: 1, wooden_pickaxe: 1, wooden_axe: 1, stone_sword: 1, crafting_table: 1, stick: 8, oak_log: 5 };
+  const next = (o, c = {}) => (firstUnmet(ch, { inv: { ...kit, ...o }, worn: [], y: 75, ...c }) || {}).name;
+  const mtn = { mountainIron: { count: 8 } }, cave = { ironCave: { count: 7 } };
+  assert.strictEqual(next({}, mtn), 'cobble_furnace');
+  assert.strictEqual(next({ dirt: 5, cobblestone: 3 }, mtn), 'mountain_iron');
+  assert.strictEqual(next({ oak_planks: 12 }, mtn), 'cobble_furnace', 'les planches ne servent pas à grimper');
+  assert.strictEqual(next({}, cave), 'cobble_furnace');
+  assert.strictEqual(next({ cobblestone: 8 }, cave), 'iron_cave');
+  assert.strictEqual(next({ raw_iron: 3, dirt: 8 }, mtn), 'mountain_iron', 'pas encore une pièce');
+  // De quoi faire une pièce : deux fours (40 s au lieu de 80 pour 8 fers), taillés sur place.
+  assert.strictEqual(next({ raw_iron: 8, cobblestone: 10 }, mtn), 'cobble_furnace');
+  assert.strictEqual(next({ raw_iron: 8, cobblestone: 16 }, mtn), 'furnace');
+  // Le four fait, une grappe encore en vue : une pioche de rechange, pas de lot de pierres.
+  assert.strictEqual(next({ furnace: 2, stone_axe: 1, dirt: 8 }, mtn), 'mountain_iron');
+  assert.strictEqual(next({ furnace: 2, stone_axe: 1, cobblestone: 8 }, mtn), 'spare_pick');
+  // Rien en vue : l'escalier mène au fer du fond, tout se fait comme avant.
+  assert.strictEqual(next({}), 'cobble_furnace');
+  assert.strictEqual(next({ cobblestone: 8 }), 'furnace');
+  assert.strictEqual(next({ cobblestone: 8, furnace: 1 }), 'spare_picks');
+  assert.strictEqual(next({ furnace: 1, stone_pickaxe: 3, stone_axe: 1, dirt: 8 }), 'cobble_lava');
+});
+
+test('cobble_furnace et furnace comptent ce qu il faut : de quoi grimper, un four, ou deux quand le fer est là', () => {
+  const ch = chainFor('iron_armor');
+  const stones = ch.find((g) => g.name === 'cobble_furnace'), oven = ch.find((g) => g.name === 'furnace');
+  const c = (inv, o = {}) => ({ inv: { stone_pickaxe: 1, ...inv }, worn: [], y: 75, ...o });
+  const mtn = { mountainIron: { count: 8 } };
+  assert.strictEqual(stones.need(c({ dirt: 3, cobblestone: 2 }, mtn)), 3);
+  assert.strictEqual(stones.need(c({ cobblestone: 2 })), 8, 'rien en vue : le but de toujours (le lot fait le reste)');
+  assert.strictEqual(stones.need(c({ raw_iron: 8, cobblestone: 5 }, mtn)), 11);
+  assert.strictEqual(oven.need(c({ cobblestone: 20 })), 1);
+  assert.strictEqual(oven.need(c({ raw_iron: 8, cobblestone: 20 })), 2);
+  assert.strictEqual(oven.need(c({ raw_iron: 8, cobblestone: 9 })), 1, 'la pierre d un seul');
+});
+
+test('t1_sword juste après la pioche en pierre : la table est encore là, et rien ne bloque sans pierre', () => {
+  const ch = chainFor('iron_armor');
+  const kit = { stone_pickaxe: 1, wooden_pickaxe: 1, wooden_axe: 1, crafting_table: 1, stick: 4, oak_log: 5 };
+  const next = (o) => firstUnmet(ch, { inv: { ...kit, ...o }, worn: [], y: 75 }).name;
+  assert.strictEqual(next({ cobblestone: 2 }), 't1_sword');
+  assert.strictEqual(next({ cobblestone: 1 }), 'cobble_furnace');
 });

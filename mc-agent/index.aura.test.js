@@ -56,7 +56,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     creeperPlan: CR.creeperPlan, isCreeperFusing: CR.isCreeperFusing, creeperAwayPoint: CR.awayPoint,
     creeperFleeDone: CR.fleeDone, CREEPER_FLEE_KEEP: CR.FLEE_KEEP,
     createHoldState: GH.createHoldState, holdSetGoal: GH.holdSetGoal, holdGoal: GH.hold, releaseGoalHold: GH.release, resumeGoalHold: GH.resume,
-    creeperEscape: require('./creeperEscape'), creeperFight: require('./creeperFight'), duel: require('./duel'), cooldownReady: A.cooldownReady, isThreatHostile: () => true, RANGED: new Set(['skeleton']), coverWhy: () => ({}), swallow: (c, e) => { throw e; },
+    coverPlan: require('./cover').coverPlan, creeperEscape: require('./creeperEscape'), creeperFight: require('./creeperFight'), duel: require('./duel'), cooldownReady: A.cooldownReady, isThreatHostile: () => true, RANGED: new Set(['skeleton']), coverWhy: () => ({}), swallow: (c, e) => { throw e; },
     withTimeout: (p) => p, pickCoverBlock: () => sb.block || null, takeCover: async () => { sb.calls.push('wall'); if (sb.onWall) sb.onWall(); return { ok: true, placed: 2 }; },
     vec3Lib: (x, y, z) => ({ x, y, z }),
     pfGoals: { GoalNearXZ: function (x, z, r) { this.x = x; this.z = z; this.r = r; }, GoalBlock: function (x, y, z) { this.x = x; this.y = y; this.z = z; this.who = 'case ' + [x, y, z]; } },
@@ -65,12 +65,12 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     lavaGuard: require('./lavaGuard'),   // fuite creeper : fenêtre stricte anti-lave (23/10)
   };
   vm.createContext(sb);
-  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_RELEASE_GAP', 'CREEPER_LEAVE_MAX_MS', 'CREEPER_ZONE_MS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
+  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_RELEASE_GAP', 'CREEPER_LEAVE_MAX_MS', 'CREEPER_TRAP_RADIUS', 'CREEPER_ZONE_MS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
   for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperZone', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit', '_shelterTok', 'lastShelterT', '_meleePillar']) run(sb, letSrc(l));
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
-  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'creeperCanCome', 'creeperZoneNow', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
+  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'creeperWalksTo', 'creeperCanCome', 'creeperTraps', 'creeperZoneNow', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
   return sb;
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -430,6 +430,30 @@ test('creeperTick : coincé sans arme, le creeper à 6 blocs → un mur, compté
   assert.strictEqual(sb.calls.filter((c) => c.startsWith('goal:')).pop(), 'goal:iron_cave');
   sb.bot.entities[0].position.x = 4; sb.clock.t += 250; run(sb, 'creeperTick()');
   assert.strictEqual(sb.events.filter((e) => e.type === 'creeper_flee_end').length + sb.calls.filter((c) => c === 'wall').length, 2, 'pas de seconde fuite');
+});
+// carteB13/NethBot3 17,25 : `creeper_ignored` à 11,9 dans son escalier, première réaction à 5,5, mort 2,4 s après.
+test('creeperTick : au fond d un escalier, un creeper en vue à 9 blocs → on réagit tout de suite ; en plaine, ou s il ne peut pas venir, non', () => {
+  const go = (blockAt) => {
+    const sb = sandbox({ entities: [mob('creeper', 9, { position: { x: -5.5, y: 76, z: 0.5 } })], held: 'stone_sword', items: ['stone_sword'] });
+    sb._wornArmor = () => new Set([1, 2, 3, 4]); sb.bot.blockAt = blockAt; near(sb, 0.5, 70);
+    run(sb, 'creeperTick()');
+    return [run(sb, '_creeperFlee && _creeperFlee.mode'), sb.events.some((e) => e.type === 'creeper_ignored')];
+  };
+  const stair = (q) => q.z === 0 && q.x <= 0 && q.x >= -12 && q.y >= 70 - q.x && q.y <= 72 - q.x;
+  assert.deepStrictEqual(go(box(stair)), ['strike', false]);
+  assert.deepStrictEqual(go(box((q) => stair(q) || (q.x === -3 && q.z === 0 && q.y >= 58 && q.y <= 75))), [null, true], 'un trou entre nous : il ne passe pas');
+  assert.deepStrictEqual(go(box((q) => stair(q) || (q.z === 0 && q.x >= 0 && q.x <= 20 && q.y >= 70 && q.y <= 72))), [null, true], 'une galerie dans le dos : rien ne presse');
+});
+test('creeperTick : sans arme au fond d un escalier, le creeper en haut → le mur bouche les deux cases au-dessus de la marche', async () => {
+  const sb = sandbox({ entities: [mob('creeper', 5, { position: { x: -3.5, y: 74, z: 0.5 } })] });
+  sb._wornArmor = () => new Set(); sb.block = { name: 'cobblestone' };
+  const put = new Set();
+  sb.bot.blockAt = (q) => (put.has([q.x, q.y, q.z].join()) || !(q.z === 0 && q.x <= 0 && q.x >= -12 && q.y >= 70 - q.x && q.y <= 72 - q.x) ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' });
+  near(sb, 0.5, 70);
+  sb.takeCover = async (b, c, o) => { sb.calls.push('wall'); sb.plan = o.plan; for (const p of o.plan) put.add([p.x, p.y, p.z].join()); return { ok: true, placed: 2 }; };
+  run(sb, 'creeperTick()'); await flush(); await flush();
+  assert.strictEqual(JSON.stringify(sb.plan), '[{"x":-1,"y":71,"z":0},{"x":-1,"y":72,"z":0}]');
+  assert.strictEqual(sb.events.find((e) => e.type === 'creeper_wall').ok, true, 'et il masque tout');
 });
 test('creeperTick : jamais deux murs de suite contre le même creeper → le deuxième coup, on lui fait face', async () => {
   const cr = mob('creeper', 6);

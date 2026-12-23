@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const S = require('./stoneDig');
+const { cardinalFromYaw } = require('./skills/descendDiagonal');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (name) => {
@@ -24,7 +25,8 @@ function sandbox(o = {}) {
     IS_MAPPER: !!o.isMapper,
     taskToken: { cancelled: false },
     pickTier: S.pickTier, stoneBatchWant: S.stoneBatchWant, stoneStairPlan: S.stoneStairPlan, stoneStairRetry: S.stoneStairRetry,
-    turnYaw: (y) => y + 1, swallow() {},
+    turnYaw: (y) => y + 1, swallow() {}, caveIronPick: require('./caveIron'),
+    mountainIronForPlanner: () => o.iron || null, ironCaveForPlanner: () => o.cave || null, woodCtx: () => ({ inv: Object.fromEntries(sb.items.map((i) => [i.name, i.count])) }),
     survivalTick: async () => {}, eat: async () => {}, fleeFrom: () => {},
     addCobble(n) {
       const c = sb.items.find((i) => i.name === 'cobblestone');
@@ -51,7 +53,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + fnSrc('gatherStone'), sb);
+  vm.runInContext("'use strict';\n" + fnSrc('ironInSight') + fnSrc('goalCount') + fnSrc('gatherStone'), sb);
   return sb;
 }
 const G = (count, name = 'cobble_furnace') => ({ name, skill: 'gather', args: { name: 'stone', count } });
@@ -124,4 +126,17 @@ test('gather `path_stuck` → un escalier neuf, puis on rend la main (jamais de 
   assert.strictEqual(ko.calls.filter((c) => c[0] === 'descend').length, 3);
   assert.strictEqual(ko.calls.filter((c) => c[0] === 'gather').length, 1);
   assert.match(fnSrc('gatherStone'), /maxPathFails: 3/);
+});
+
+// carteB13/NethBot1, dixq1/NethBot2 (23/12) : 30 pierres vers le bas, dans le sens du regard, puis 58 et 97 s pour remonter au fer.
+test('fer en vue : le compte du but seulement, et l escalier part vers le fer', async () => {
+  const sb = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], iron: { x: 30, y: 85, z: -12 } });
+  sb.goal = { ...G(8), need: () => 6 };
+  const r = await vm.runInContext('gatherStone(goal)', sb);
+  assert.deepStrictEqual([r.ok, r.got], [true, 6]);
+  assert.deepStrictEqual(sb.calls.map((c) => c[0]), ['look', 'descend']);
+  assert.deepStrictEqual(cardinalFromYaw(sb.calls[0][1]), { dx: 1, dz: 0 }, 'le cap que prend vraiment l escalier');
+  const cave = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], cave: { x: -5, y: 25, z: 40 } });
+  await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', cave);
+  assert.deepStrictEqual(cardinalFromYaw(cave.calls[0][1]), { dx: 0, dz: 1 });
 });
