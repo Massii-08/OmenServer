@@ -68,7 +68,7 @@ function glue({ disk = { memo: null }, clock = { t: T0 }, bot: botOver = {}, ...
     HOME_SAFE, SAFE_HOME_MIN_Y, DEFAULT_CONFINE_RADIUS: 140,
     // état de niveau module
     _deathPos: [], _deathPosLoaded: false, _hostileNearHomeAt: 0, _homeCampedEventAt: 0, _safeHomeMovedAt: 0,
-    _safeHomeSet: false, _safeHomeSurface: false, _safeHomePos: null,
+    _safeHomeSet: false, _safeHomeSurface: false, _safeHomePos: null, _safeWet: false,
     _homeMissingAt: {}, SAFE_MISSING_MEMO_KEY: 'safeHomeMissingAt',   // home inexistant côté serveur (20/10)
     _migrating: false, _escaping: false, _deathDebtBusy: false, _baseBusy: false, _imminentBusy: false, _stillBusy: false, _skelRushBusy: false,
     CONFINE: null, _confineDyn: null, _anchorSet: false, IS_MAPPER: true, NO_GIVE: true,
@@ -212,7 +212,7 @@ function warpGlue(extra = {}) {
     nearbyHostiles: () => [], SCAFFOLD: ['dirt'], stopMotion: () => calls.push('stop'),
     withTimeout: async (p) => p, secureSpot: async (b, t) => { calls.push('secure:' + t); },
     taskToken: { cancelled: false }, awaitWarp: async () => { calls.push('await'); return { warped: true }; },
-    isSilentSafeFailure, _safeNoopStreak: 0, SAFE_NOOP_MAX: 3, _homeRefusedAt: {},
+    isSilentSafeFailure, noteSafeArrival: async () => { calls.push('arrival'); }, _waterLock: { holder: () => null }, _safeNoopStreak: 0, SAFE_NOOP_MAX: 3, _homeRefusedAt: {},
     ...extra,
   });
   sb.bot.inventory = { items: () => [] };
@@ -238,6 +238,17 @@ test('safeWarpHome : home sain → comportement d avant (le /home part)', async 
   assert.strictEqual(r.warped, true);
   assert.deepStrictEqual(sb.chat, ['/home safe']);
   assert.ok(calls.includes('await'));
+});
+
+test('safeWarpHome dans l eau : jump tenu pendant l attente du /home (stopMotion le relâchait → le bot coulait)', async () => {
+  const c = {}; let pendant = null;
+  const { sb, calls } = warpGlue({ _safeHomePos: { x: 0, y: 70, z: 0 }, isInWater: () => true, stopMotion: () => { c.jump = false; },
+    awaitWarp: async () => { pendant = c.jump; return { warped: true }; } });
+  sb.homewarp = Object.assign({}, homewarp, { secureTactic: () => 'float' });
+  sb.bot.setControlState = (k, v) => { c[k] = v; };
+  await sb.safeWarpHome('safe');
+  assert.strictEqual(pendant, true); assert.strictEqual(c.jump, false, 'relâché à la fin, personne ne nage');
+  assert.ok(calls.includes('arrival'));
 });
 
 test('safeWarpHome(work) : le veto du home safe ne concerne pas les autres homes', async () => {
