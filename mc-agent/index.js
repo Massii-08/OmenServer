@@ -7417,7 +7417,7 @@ async function nightWoodDashStep() {
 const _nightDeferAt = {};         // throttle des events `night_defer` : 1×/min par but
 const _nightDeferReturnAt = {};   // holdForNight : dernière main rendue au planner pour un but différé
 const NIGHT_DEFER_RETURN_MS = 30000;
-const NIGHT_WORK_DESCENT_MS = 180000;   // ~12 paliers ≈ 30 s ; le garde-fou couvre une descente lente
+const NIGHT_WORK_DESCENT_MS = 90000;   // ~12 paliers ≈ 30 s (≤ 45 s sur 85 descentes) ; `too_slow` rend la main bien avant
 const { cellBlockItem: _nightCellItem } = require('./skills/shelter');
 
 function _nightId() { return (bot && bot.time && bot.time.day != null) ? bot.time.day : null; }
@@ -7640,7 +7640,7 @@ async function _nightWorkDescend(opts = {}) {
   if (_tok.cancelled) return false;
   const q = bot.entity && bot.entity.position;
   if (!q || q.y > plan.targetY + 1.5) {
-    emit({ type: 'night_work', phase: 'failed', y: q ? Math.round(q.y) : null, reason: (r && r.reason) || 'unknown' });
+    emit({ type: 'night_work', phase: 'failed', y: q ? Math.round(q.y) : null, reason: (r && r.reason) || 'unknown', err: r && r.err });
     return false;
   }
   _nightWork = { surfaceY: plan.surfaceY, night, at: Date.now() };

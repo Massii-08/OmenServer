@@ -32,7 +32,7 @@ const NIGHT_DEFER_SKILLS = new Set([...NIGHT_SURFACE_SKILLS, 'ensureBed']);
 const NIGHT_TRY_MAX = 4;
 const NIGHT_TRY_GAP_MS = 40000;
 const NIGHT_DESCENT_TURNS = 3;            // caps essayés dans une même descente
-const NIGHT_RETRY_RE = /^(no_progress|dig_failed|water_ahead|drop_ahead|lava_ahead)$/;
+const NIGHT_RETRY_RE = /^(no_progress|dig_failed|water_ahead|drop_ahead|lava_ahead|too_slow|tool_refused)$/;
 
 /** PUR — note un essai de descente cette nuit. state = { night, n, at } | null. */
 function nightTryNote(state, night, now) {

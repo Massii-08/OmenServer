@@ -382,3 +382,45 @@ test('goto rejeté aussitôt (un autre a changé le but) : on souffle au lieu de
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.ok(Date.now() - t0 >= 80, 'trois pauses de 30 ms');
 });
+
+// ─── MAUVAIS OUTIL, MARCHES LENTES (23/12, butp1/NethBot3 : 8 marches en 180 s) ─────────────────────
+test('fenêtre restée ouverte : equip sans effet → fermée, et la roche part à la pioche', async () => {
+  const { bot } = makeBot({ startY: 10 });
+  bot.heldItem = { name: 'dirt' };
+  bot.currentWindow = { type: 'minecraft:crafting' };
+  bot.closeWindow = () => { bot.currentWindow = null; };
+  bot.equip = async (it) => { if (!bot.currentWindow) bot.heldItem = { name: it.name }; };
+  const held = []; const dig = bot.dig;
+  bot.dig = async (b) => { held.push(bot.heldItem.name); return dig(b); };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 20, digRetryMs: 1 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(held.length && held.every((h) => h === 'stone_pickaxe'), held.join());
+});
+
+test('la main ne suit jamais → tool_refused avec la cause, rien n est creusé à la main', async () => {
+  const { bot, calls } = makeBot({ startY: 10 });
+  bot.heldItem = { name: 'dirt' };
+  bot.equip = async () => { throw new Error('equip_blocked'); };
+  const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 20, digRetryMs: 1 });
+  assert.strictEqual(r.reason, 'tool_refused');
+  assert.match(r.err, /held=dirt/);
+  assert.strictEqual(calls.dig.length, 0);
+});
+
+test('deux marches de suite trop lentes → too_slow, sans attendre la limite', async () => {
+  const { bot } = makeBot({ startY: 40 });
+  const dig = bot.dig;
+  bot.dig = async (b) => { await new Promise((r) => setTimeout(r, 15)); return dig(b); };
+  const r = await descendDiagonal(bot, { targetY: 5, slowStepMs: 20 });
+  assert.strictEqual(r.reason, 'too_slow');
+  assert.ok(r.reachedY >= 38);
+});
+
+test('goto qui ne rend jamais la main → borné, notre but coupé, no_progress', async () => {
+  const { bot } = makeBot({ startY: 10 });
+  let cut = 0;
+  bot.pathfinder = { goal: null, goto: (g) => { bot.pathfinder.goal = g; return new Promise(() => {}); }, setGoal: (g) => { cut++; bot.pathfinder.goal = g; } };
+  const r = await descendDiagonal(bot, { targetY: 5, gotoMs: 5, digRetryMs: 1 });
+  assert.strictEqual(r.reason, 'no_progress');
+  assert.ok(cut > 0);
+});

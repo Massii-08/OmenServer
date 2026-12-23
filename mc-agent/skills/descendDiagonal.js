@@ -7,6 +7,7 @@
 const { bestToolFor } = require('../tools');
 const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop } = require('./fallCheck');     // saut « joueur réel » vs pont
+const { swallow } = require('../swallow');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
 // Vrai Vec3 pour bot.blockAt (leçon dcd874d, déjà appliquée à branchMine/tunnelTo — PAS ici :
 // un POJO nu throw .floored en vrai mineflayer → mineFor 'error' en boucle, vécu phase 2).
@@ -42,6 +43,50 @@ const DIG_ATTEMPTS = 3;
 const FOREIGN_DIG_WAIT_MS = 3000;   // dig d'un autre en cours : on le laisse finir (minerai = ~1-2 s)
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function isTransientDigError(msg) { return /aborted/i.test(String(msg || '')); }
+
+// NE JAMAIS CREUSER AVEC LE MAUVAIS OBJET (23/12, butp1/NethBot3 : 8 marches en 180 s au lieu de 30 s). `equip` ratait
+// en silence (fenêtre de craft restée ouverte, charge sur squelette) et la roche partait à la main, 7,5 s le bloc.
+// En l'air, mineflayer compte aussi 5 fois le temps : on attend d'être posé. Et une marche dure 2-4 s : deux de suite
+// au-delà de SLOW_STEP_MS = quelque chose cloche, on le dit au lieu d'attendre la limite de l'appelant.
+const HOLD_TRIES = 6;
+const GROUND_WAIT_MS = 1000;
+const GOTO_MS = 8000;
+const SLOW_STEP_MS = 10000;
+const SLOW_STEPS = 2;
+
+/** Met `name` en main et le vérifie. false = la main ne suit pas (borné : HOLD_TRIES × 2 × retryMs). */
+async function holdTool(bot, name, token, retryMs) {
+  for (let i = 0; i < HOLD_TRIES; i++) {
+    if (bot.heldItem && bot.heldItem.name === name) return true;
+    if (token && token.cancelled) return true;             // l'appelant voit l'annulation juste après
+    if (i > 0) await _sleep(retryMs * 2);
+    const it = ((bot.inventory && bot.inventory.items()) || []).find((x) => x.name === name);
+    if (!it) return true;                                  // cassé ou perdu : relu à la marche suivante
+    try { await bot.equip(it, 'hand'); } catch (e) { swallow('descend:equip', e); }
+    if (!('heldItem' in bot)) return true;
+    if (!(bot.heldItem && bot.heldItem.name === name) && bot.currentWindow && typeof bot.closeWindow === 'function') bot.closeWindow(bot.currentWindow);
+  }
+  return !!(bot.heldItem && bot.heldItem.name === name);
+}
+
+/** L'état qui explique une descente lente, en une ligne. */
+function whySlow(bot) {
+  const e = bot.entity || {};
+  const win = bot.currentWindow ? (bot.currentWindow.type || 'open') : 'none';
+  return `held=${bot.heldItem ? bot.heldItem.name : 'none'} ground=${e.onGround !== false} water=${!!e.isInWater} win=${win}`;
+}
+
+/** `goto` borné : à l'échéance on coupe SON but (jamais celui d'un autre) et la boucle re-décide. */
+async function gotoBounded(bot, goal, ms) {
+  let timer = null;
+  const late = new Promise((r) => { timer = setTimeout(() => r('late'), ms); });
+  const job = bot.pathfinder.goto(goal);
+  try {
+    if (await Promise.race([job, late]) !== 'late') return;
+    Promise.resolve(job).catch((e) => swallow('descend:goto_late', e));
+    if (bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null);
+  } finally { clearTimeout(timer); }
+}
 
 /** Attend que personne d'autre ne creuse (borné). */
 async function waitHandFree(bot, maxMs, stepMs) {
@@ -141,7 +186,7 @@ function sideTurn(bot, p, dir, fresh) {
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
 // {ok:true, stopped:true}. Sert à l'escalier « pierre » (stoneDig.js) : un joueur qui veut 30 cobble
 // creuse un escalier jusqu'à les avoir, il ne descend pas jusqu'à Y16. Un prédicat qui lève = « non ».
-async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0 } = {}, token = null) {
+async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS } = {}, token = null) {
   let reachedY = bot.entity && bot.entity.position ? bot.entity.position.y : 0;
   if (reachedY <= targetY) return { ok: true, reachedY };
 
@@ -157,6 +202,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
   // échec NOMMÉ `no_progress` (positionnel → l'appelant tourne/se décale, cf. dropAhead.js).
   let bestY = Infinity;
   let stagnant = 0;
+  let slow = 0;
 
   while (steps < maxDepth) {
     if (token && token.cancelled) return { ok: true, reachedY, cancelled: true };
@@ -173,6 +219,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
       try { await onSurvivalTick(steps); } catch (e) { /* survie best-effort */ }
     }
 
+    const stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
     const p = bot.entity.position;
     const fx = Math.floor(p.x);
     const fy = Math.floor(p.y);
@@ -259,9 +306,9 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
       const pickName = cheapestPickFor((bot.inventory && bot.inventory.items()) || [], t.name);
       let tool = pickName ? ((bot.inventory && bot.inventory.items()) || []).find((i) => i.name === pickName) : null;
       if (!tool) tool = bestToolFor(bot, t);
-      if (tool && !(bot.heldItem && bot.heldItem.name === tool.name)) {
-        try { await bot.equip(tool, 'hand'); } catch (e) {}
-      }
+      if (tool && !(await holdTool(bot, tool.name, token, digRetryMs))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
+      const g0 = Date.now();
+      while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
       const d = await digStep(bot, t, token, digRetryMs);
       if (d.cancelled) return { ok: true, reachedY, cancelled: true };
       if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
@@ -275,7 +322,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
     if (bot.pathfinder && bot.pathfinder.goto) {
       const _g0 = Date.now();
       try {
-        await bot.pathfinder.goto(buildGoal(aheadLow.x, aheadLow.y, aheadLow.z));
+        await gotoBounded(bot, buildGoal(aheadLow.x, aheadLow.y, aheadLow.z), gotoMs);
       } catch (e) {
         // Inaccessible ponctuellement : on retente au tour suivant. Rejeté AUSSITÔT = un autre vient de changer le
         // but : souffler, sinon les paliers sans progrès brûlent tous en moins d'une seconde (22/12, comb1 B1).
@@ -283,6 +330,8 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
       }
     }
 
+    slow = Date.now() - stepT0 >= slowStepMs ? slow + 1 : 0;
+    if (slow >= SLOW_STEPS) return { ok: false, reachedY, reason: 'too_slow', err: whySlow(bot), steps };
     steps++;
   }
 
