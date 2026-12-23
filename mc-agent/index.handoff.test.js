@@ -45,7 +45,7 @@ function sandbox(o = {}) {
       for (const it of inv) if (PIECES.includes(it.name) && it.count > 0) { worn.add(it.name); it.count = 0; }
     },
     pickJunkToToss,
-    ground, inv, worn, listeners,
+    ground, inv, worn, listeners, swallow: (c, e) => { throw new Error(c + ': ' + (e && e.stack)); },
     bot: {
       username: o.me || 'NethBot3',
       entity: { id: 1, position: new Vec3(0, 64, 0) },
@@ -89,9 +89,10 @@ function sandbox(o = {}) {
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [
     `const { HANDOFF_MAX_TRIES, HANDOFF_ENTITY_WAIT_MS, HANDOFF_APPROACH_MS, HANDOFF_POLL_MS, HANDOFF_BEAT_CHECK_MS,
-      HANDOFF_RECEIVE_WAIT_MS, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext } = H;`,
+      HANDOFF_RECEIVE_WAIT_MS, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
+      HANDOFF_RETREAT_DIST, retreatCell } = H;`,
     "const GIFT_PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];", letSrc('_giftRecvBusy'), fnSrc('_groundItems'), fnSrc('_pocketCount'), fnSrc('_waitPlayerEntity'),
-    fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'),
+    fnSrc('stepAwayFromGift'), fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'),
     'this.handOffPieces = handOffPieces; this.receiveGiftFrom = receiveGiftFrom;'].join('\n'),
   Object.assign(sb, { H }));
   return sb;
@@ -245,4 +246,22 @@ test('handler /tpaccept : une livraison qui me vise déclenche receiveGiftFrom',
 
 test('deliverMapperArmor : budget de skill élargi (TP + remise prouvée + 1 nouvel essai ne tiennent pas en 90 s)', () => {
   assert.match(SRC, /deliverMapperArmor: 180000[ ,]/);
+});
+
+test('integ4 39.2 : galerie coudée → le donneur tourne au coude (≥ 3 blocs) au lieu de reculer dans la paroi', async () => {
+  const sb = sandbox({ me: 'NethBot1', inv: [{ name: 'iron_helmet', count: 1 }], players: { NethBot3: { x: 0.5, y: 15, z: 0.5 } } });
+  sb.bot.entity.position = new Vec3(1.5, 15, 0.5);
+  const open = new Set(['0,0', '1,0', '1,1', '1,2', '1,3', '1,4']);
+  sb.bot.blockAt = (p) => { const f = p.floored(); const air = (f.y === 15 || f.y === 16) && open.has(f.x + ',' + f.z);
+    return { name: air ? 'air' : 'stone', boundingBox: air ? 'empty' : 'block' }; };
+  sb.onGoto = (s, g) => { s.bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); };
+  let tossed = false;
+  sb.onToss = () => { tossed = true; };
+  sb.onTick = (s) => { if (tossed) { tossed = false; s.collect('NethBot3', 'iron_helmet'); } };
+  let backs = 0;
+  sb.bot.setControlState = () => { backs += 1; };
+  assert.strictEqual((await sb.handOffPieces('NethBot3', ['iron_helmet'])).given, 1);
+  const p = sb.bot.entity.position;
+  assert.ok(p.x === 1.5 && p.z >= 3.5, String(p));
+  assert.strictEqual(backs, 0);
 });
