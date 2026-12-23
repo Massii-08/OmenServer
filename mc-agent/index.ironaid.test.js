@@ -49,7 +49,7 @@ function sandbox(o = {}) {
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
-    _nearestThreatDist: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
+    respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null,
   };
@@ -437,4 +437,28 @@ test('trou d une case : paroi ouverte puis 3 blocs de recul creusés AVANT le je
   assert.strictEqual(sb.events.length, 0, 'la place est faite : on ne creuse plus');
   open.delete('1,46,0'); sb._nearestThreatDist = () => 4;
   assert.strictEqual(await sb.G('openToMate')('NethBot2'), false, 'un monstre à côté : on n ouvre pas');
+});
+
+test('rdvp1/NethBot1 44,08 : mort ici il y a 40 s, cinq monstres → ni retour tout droit, ni longue attente ; partis → on livre', async () => {
+  const mk = (o = {}) => { const sb = sandbox({ items: [it('iron_leggings')], heals: true, mates: [NEEDY({ x: 160, y: 20, z: 24, missing: ['iron_leggings'], ...o })], players: { NethBot2: {} } });
+    claimsOf(sb, {}); sb.threats = [1, 2, 3, 4, 5].map((i) => ({ x: 158 + i, y: 20, z: 22 })); sb.G('_aidDeath = { x: 160, y: 20, z: 22, at: Date.now() - 40000 }'); sb.bot.health = 12; return sb; };
+  const sb = mk();
+  const r = await sb.G('deliverIronAidSkill')();
+  assert.deepStrictEqual([r.ok, r.wait, !!gifts(sb).length], [false, true, false]);
+  assert.ok(sb.calls.includes('safe') && sb.calls.includes('recover') && !sb.calls.includes('walk'), sb.calls.join());
+  assert.strictEqual(sb.G('ironAidNow')(true), null, 'autre chose pendant 45 s');
+  sb.t += 60000; sb.mates[0].at = sb.t; sb.threats = [];
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  const moved = mk({ x: 90 });                                   // il a bougé : rien ne retient la livraison
+  assert.ok((await moved.G('deliverIronAidSkill')()).ok);
+});
+
+test('même lieu, mais il peut venir : rendez-vous à sa base, ailleurs', async () => {
+  const sb = sandbox({ items: [it('iron_leggings')], mates: [NEEDY({ x: 160, y: 20, z: 24, missing: ['iron_leggings'], safe: { x: 46, y: 70, z: 46 } })], players: { NethBot2: {} } });
+  claimsOf(sb, {}); sb.threats = [{ x: 160, y: 20, z: 22 }, { x: 161, y: 20, z: 22 }];
+  sb.G('_aidDeath = { x: 160, y: 20, z: 22, at: Date.now() - 40000 }');
+  sb.gotoWithTimeout = async (b, g) => { b.entity.position = V(g.x, g.y, g.z); };
+  schedule(sb, [[4000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.strictEqual(gifts(sb)[0].via, 'rdv');
 });

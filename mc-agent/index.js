@@ -1929,6 +1929,7 @@ let _rdvBusy = false;                  // je suis au rendez-vous : le planner at
 let _rdvGoalRuns = 0;                  // buts du planner en cours, préparatifs compris (0 = en pause ou éteint)
 let _rdvSaidAt = 0;
 let _aidBeatAt = 0;
+let _aidDeath = null;                  // { x, y, z, at } : ma dernière mort (pas de livraison au milieu de ses monstres)
 let _healRestUntil = 0;                // guérison d'abord sans effet : on ne la rejoue pas tout de suite
 let _incomingCache = { at: 0, list: [] };
 
@@ -2236,6 +2237,36 @@ async function reachMate(to, tok, gen) {
   return plan.mode === 'rdv' && (await meet(plan)) ? 'rdv' : null;
 }
 
+/** Livrer à `to` me ramènerait-il au milieu des monstres qui viennent de me tuer ? → raison | null */
+function aidDeadlyNow(to) {
+  const w = _aidDeath && matePos(to);
+  if (!w) return null;
+  const near = _distTo(_aidDeath) <= rescue.SEE_RADIUS;
+  const seen = near ? respawnThreatsNow().filter((t) => Math.hypot(t.x - _aidDeath.x, t.z - _aidDeath.z) <= 24).length : null;
+  return rescue.deadlySpot({ death: _aidDeath, mate: w.pos, now: Date.now(), hp: bot.health, seen });
+}
+
+/**
+ * Ne pas y retourner tout droit : me mettre à l'abri et remonter mes PV, puis me faire rejoindre à la base du receveur si
+ * elle est ailleurs. → 'rdv' s'il est venu, sinon null (l'appelant passe à autre chose 45 s, puis on re-regarde).
+ */
+async function aidAwayFromDeath(to, why, tok, gen) {
+  const away = (q) => !!q && Math.hypot(q.x - _aidDeath.x, q.z - _aidDeath.z) > rescue.DEATH_RADIUS;
+  const safe = rdvSafeNow(true);
+  emit({ type: 'aid_deadly', to, why, hp: bot.health, since_s: Math.round((Date.now() - _aidDeath.at) / 1000) });
+  if (away(safe) && !away(bot.entity.position)) {
+    markWorkBeforeTrip('iron_aid');
+    await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
+  }
+  if (!tok.cancelled && !lifeStale(gen) && bot.health < 16) await recoverLowHp('help_deliver', { targetHp: 16 });
+  if (tok.cancelled || lifeStale(gen)) return null;
+  const m = (presence.list() || []).find((x) => x && x.name === to);
+  if (!m || m.pinned || !m.safe || !Number.isFinite(m.safe.y) || !away(m.safe) || !_teamClaims) return null;
+  if (Date.now() - (_rdvFailAt.get(to) || -Infinity) <= rdvPure.RETRY_REST_MS) return null;
+  const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: m, safe, mateSafe: m.safe });
+  return Number.isFinite(plan.rdvS) && (await meetAtBase(to, plan, m.safe, tok, gen)) && (await walkToMate(to, tok, gen)) ? 'rdv' : null;
+}
+
 /** Mon tour de remettre : `iron:<nom>` arrête le receveur, un donneur à la fois. Attente courte, sur place. */
 async function claimHandOff(key, tok, gen) {
   const t0 = Date.now();
@@ -2265,13 +2296,14 @@ async function deliverIronAidSkill() {
   let via = null;
   let extra = null;
   let ho = { given: 0, reason: 'unreachable' };
+  const deadly = aidDeadlyNow(to);
   _ironAidBusy = true;
   _caveTripBusy = true;                                        // trySquad / tryRegroup ne nous arrachent pas au trajet
   try {
     // Le trajet n'est PAS réservé (23/12) : NethBot2 a perdu 2 min 30 en `recovering` parce que NethBot1 marchait déjà.
     // Il a faim et je n'ai rien : une bête à deux pas sur le départ, jamais une expédition.
     if (mateWantsFood(to) && foodPoints(buildCtxInv(bot)) < 6) await grazeStep({ name: 'help_deliver' });
-    via = _tok.cancelled || lifeStale(gen) ? null : await reachMate(to, _tok, gen);
+    via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen));
     if (via && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);
     if (via && !_tok.cancelled && !lifeStale(gen)) {
       if (_teamClaims && !(await claimHandOff(key, _tok, gen))) ho = { given: 0, reason: 'receiver_busy' };
@@ -2287,6 +2319,11 @@ async function deliverIronAidSkill() {
     if (_teamClaims) { _teamClaims.release(key); if (via === 'rdv') _teamClaims.release(rdvPure.offerKey(to, bot.username)); }
   }
   if (lifeStale(gen) || _tok.cancelled) return { ok: false, reason: 'cancelled' };
+  if (deadly && !via) {                                        // ni un échec, ni une attente : autre chose d'abord
+    _ironAidSkip.set(to, Date.now() + 45000);
+    _ironAidAt = 0;
+    return { ok: false, reason: 'recovering', wait: true };
+  }
   const ok = ho.given > 0;
   emit({ type: 'team_gift', to, pieces: aid.pieces.slice(), ingots: aid.ingots, ok, via, by: ho.by || null,
     reason: ok ? null : ho.reason || 'unconfirmed', took_ms: Date.now() - t0, extra: extra || undefined });
@@ -16563,6 +16600,7 @@ bot.on('death', () => {
   try { endLifeTasks('death'); } catch (e) { /* ce handler persiste l'historique : jamais de throw */ }
   const p = bot.entity && bot.entity.position;
   if (p) lastDeath = { x: p.x, y: p.y, z: p.z, t: Date.now() };
+  if (p) _aidDeath = { x: p.x, y: p.y, z: p.z, at: Date.now() };
   // Butin au sol : position exacte, valeur et danger, PERSISTÉS avant tout process.exit(2) (deathLoot.js).
   try { noteDeathLoot(p); } catch (e) { swallow('death_loot:note', e); }
   // LIEUX DE MORT RÉPÉTÉE (deathspots.js, toute cause confondue — chutes/ravins compris, ≠

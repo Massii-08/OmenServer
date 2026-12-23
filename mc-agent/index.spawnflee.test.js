@@ -238,7 +238,7 @@ function deathSandbox(opts = {}) {
   const sb = historySandbox({
     exits,
     bot: { entity: { position: { x: -3, y: 70, z: -1 } }, on(evt, fn) { handlers[evt] = fn; } },
-    lastDeath: null, noteDeathLoot: () => { sb.calls.push('loot'); },
+    lastDeath: null, _aidDeath: null, noteDeathLoot: () => { sb.calls.push('loot'); },
     deathSpots: { noteDeath: () => null },
     abandonWorkIfDeathSpot: () => {},
     abortShelterOnDeath: () => { sb.calls.push('shelter_abort'); },   // mort = fin de l'abri (22/10, cf. index.shelterhold.test.js)
