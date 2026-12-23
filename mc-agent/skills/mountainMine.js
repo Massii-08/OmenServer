@@ -7,6 +7,7 @@
 // Effets injectés (index.js, runMountainIron) : ce fichier ne décide que de l'ordre et de l'arrêt.
 
 const INTERRUPT_RETRIES = 2;      // un trajet COUPÉ (fuite, combat) n'est pas un verdict sur le minerai
+const MAX_CUTS = 12;              // coupé tant de fois : on rend la main, la grappe reste bonne
 const DEAD_ENDS = 3;              // minerais inatteignables d'affilée avant de quitter la grappe
 const LAST_CALL_MS = 8000;        // il reste moins que ça : on ne repart pas vers un autre minerai
 
@@ -39,7 +40,10 @@ async function mountainMine(d) {
     const why = halt();
     if (why) { r.outcome = why; break; }
     if (d.deadline - d.now() < LAST_CALL_MS) { r.outcome = 'timeout'; break; }
-    const ore = nearestOre(left, d.pos());
+    // Trois trajets coupés vers le même : un autre d'abord, on y reviendra par un autre côté.
+    const turn = (o) => Math.floor((tries.get(o) || 0) / (INTERRUPT_RETRIES + 1));
+    const first = Math.min(...left.map(turn));
+    const ore = nearestOre(left.filter((o) => turn(o) === first), d.pos());
     const st = d.stateOf(ore);
     if (st === 'gone') { r.gone++; drop(ore); continue; }
     if (!d.canMine()) { r.outcome = 'no_pick'; break; }
@@ -52,10 +56,11 @@ async function mountainMine(d) {
       if (step.cancelled) continue;
       r.why = go.why || null;
       if (go.interrupted) {
-        r.cut++;
-        const n = (tries.get(ore) || 0) + 1;
-        tries.set(ore, n);
-        if (n <= INTERRUPT_RETRIES) { await d.settle(step); continue; }
+        // La fuite a coupé, le chemin n'a rien dit : 9 des 11 grappes `unreachable` n'avaient que ça (30 min de mise de côté).
+        tries.set(ore, (tries.get(ore) || 0) + 1);
+        if (++r.cut >= MAX_CUTS) { r.outcome = 'interrupted'; break; }
+        await d.settle(step);
+        continue;
       }
       drop(ore);
       if (++dead >= DEAD_ENDS) { r.outcome = 'unreachable'; break; }
@@ -77,4 +82,4 @@ async function mountainMine(d) {
   return r;
 }
 
-module.exports = { mountainMine, nearestOre, INTERRUPT_RETRIES, DEAD_ENDS, LAST_CALL_MS };
+module.exports = { mountainMine, nearestOre, INTERRUPT_RETRIES, MAX_CUTS, DEAD_ENDS, LAST_CALL_MS };
