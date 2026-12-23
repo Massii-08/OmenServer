@@ -22160,7 +22160,7 @@ setInterval(async () => {
     _jamSample = null;
     emit({ type: 'unjam', x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
     const yaw = (bot.entity && bot.entity.yaw) || 0;
-    const jdx = Math.round(-Math.sin(yaw)), jdz = Math.round(Math.cos(yaw));
+    const jdx = Math.round(-Math.sin(yaw)), jdz = Math.round(-Math.cos(yaw));   // devant = (−sin, −cos) : `+cos` cassait le mur d'en face, au nord comme au sud
     // SAUTER D'ABORD (Massii 2026-07-26 : « ils doivent aussi tester de sauter et aller en avant si
     // c'est juste un bloc en dessous qui bloque le passage »). Une marche d'UN bloc se franchit en
     // sautant : c'est gratuit, instantané, et ça ne défigure pas le terrain. On ne creuse que si le
