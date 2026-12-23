@@ -5929,7 +5929,7 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
   const start = p0 ? { x: p0.x, z: p0.z } : null;
   let legs = 0;
   let stuck = 0;
-  let dug = false;
+  let digs = 0;                                                        // un seul escalier, sauf s'il montait encore quand le temps l'a coupé
   const canExit = typeof foodTripExit === 'function';
   const watch = setInterval(() => {
     try { if (token.cancelled) stopMotion(); } catch (e) { /* watcher : ne crash jamais */ }
@@ -5955,9 +5955,12 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
         const pn = bot.entity && bot.entity.position;
         const moved = pn ? Math.hypot(pn.x - from.x, pn.z - from.z) : 0;
         stuck = moved < LEG_STUCK_MIN ? stuck + 1 : 0;                // jambe sur place → cap dévié à la suivante
-        if (canExit && !dug && moved < 2 && !token.cancelled) {       // pas un pas : enfermé ? un escalier, une seule fois
-          dug = true;
-          if (await foodTripExit(token, left() / 2, true)) stuck = 0;
+        if (canExit && digs < 3 && moved < 2 && !token.cancelled) {   // pas un pas : enfermé ? un escalier
+          const y0 = pn ? pn.y : 0;
+          const out = await foodTripExit(token, left() / 2, true);
+          const climbed = bot.entity.position.y - y0 >= 3;
+          digs = climbed && !out ? digs + 1 : 3;
+          if (out || climbed) stuck = 0;
         }
       }
     });
@@ -14352,7 +14355,8 @@ async function digOutAndResume(why) {
     const from = p0 ? { x: Math.round(p0.x), y: Math.round(p0.y), z: Math.round(p0.z) } : null;
     const r = await digOutSkill(bot, { maxMs: DIG_OUT_MAX_MS, minY: SAFE_HOME_MIN_Y }, tok);
     emit({ type: 'dig_out', ok: !!r.ok, why, dir: r.dir || null, steps: r.steps || 0,
-      took_s: Math.round((Date.now() - t0) / 1000), reason: r.ok ? undefined : r.reason, from });
+      took_s: Math.round((Date.now() - t0) / 1000), reason: r.ok ? undefined : r.reason, from,
+      floors: r.floors, pillars: r.pillars, walked: r.walked, mined: r.mined });
     if (r.ok) {
       _jamEsc = null; _jamSample = null;
       try { saveBaseState(jamLoopCleared(loadBaseState())); } catch (e) { /* best-effort */ }
@@ -14416,7 +14420,9 @@ async function foodTripExit(token, maxMs, stuckLeg = false) {
     }
     if (!how) return false;
     const ok = !!(r && r.ok);
-    emit({ type: 'food_trip_exit', how, ok, reason: ok ? undefined : ((r && r.reason) || 'unknown'), from_y: y0, y: Math.round(bot.entity.position.y), took_ms: Date.now() - t0 });
+    const { steps, floors, pillars, walked, mined } = r || {};
+    emit({ type: 'food_trip_exit', how, ok, reason: ok ? undefined : ((r && r.reason) || 'unknown'), from_y: y0, y: Math.round(bot.entity.position.y), took_ms: Date.now() - t0,
+      steps, floors, pillars, walked, mined });
     return ok;
   } catch (e) { swallow('food:trip_exit', e); return false; }
 }

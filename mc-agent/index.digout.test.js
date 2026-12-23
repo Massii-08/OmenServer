@@ -359,7 +359,11 @@ function tripSandbox(o = {}) {
     cellSealedNow: () => st.sealed, stuckInPitNow: () => st.sealed, digOutIsOutside: () => !st.roofed,
     exitPendingShelter: async () => { sb.calls.push('shelter'); clock.t += 4000; if (!o.exitFails) { st.sealed = false; st.roofed = false; } return { ok: !o.exitFails }; },
     escapePit: async () => { sb.calls.push('pit'); clock.t += 4000; if (!o.exitFails) { st.sealed = false; st.roofed = false; } return { ok: !o.exitFails, reason: 'no_block' }; },
-    digOutSkill: async (b, a) => { sb.calls.push('dig'); clock.t += Math.min(20000, a.maxMs); if (!o.digFails) { st.sealed = false; st.roofed = false; } return { ok: !o.digFails, reason: 'timeout' }; },
+    digOutSkill: async (b, a) => {
+      sb.calls.push('dig'); clock.t += Math.min(20000, a.maxMs);
+      if (o.climbs && sb.calls.filter((c) => c === 'dig').length <= o.climbs) { pos.y += 5; return { ok: false, reason: 'timeout', steps: 2, pillars: 3 }; }
+      if (!o.digFails) { st.sealed = false; st.roofed = false; } return { ok: !o.digFails, reason: 'timeout' };
+    },
     bot: { time: { timeOfDay: 1000 }, _mcaShelterPending: o.sealed ? { mode: 'pit', depth: 3 } : null, entity: { position: pos }, blockAt: () => null,
       pathfinder: { goto: async (g) => { sb.calls.push('leg'); if (st.roofed) { clock.t += 60; return; } clock.t += 15000; pos.x = g.x; pos.z = g.z; } } } };
   vm.createContext(sb);
@@ -391,6 +395,18 @@ test('expédition nourriture : l escalier rate → un seul essai, borné, et la 
   assert.strictEqual(sb.calls.filter((c) => c === 'dig').length, 1);
   assert.strictEqual(r.moved, 0);
   assert.ok(sb.still() > 0 && sb.clock.t - t0 <= 75000);
+});
+test('expédition nourriture : l escalier montait encore quand le temps l a coupé → on le reprend, et l event compte les gestes', async () => {
+  const sb = tripSandbox({ tunnel: true, climbs: 1 });
+  const r = await sb.walk(GO());
+  assert.strictEqual(sb.calls.filter((c) => c === 'dig').length, 2);
+  assert.strictEqual(r.arrived, true);
+  const ev = sb.events.find((e) => e.type === 'food_trip_exit');
+  assert.deepStrictEqual([ev.ok, ev.reason, ev.steps, ev.pillars], [false, 'timeout', 2, 3]);
+  const never = tripSandbox({ tunnel: true, climbs: 99 });
+  const t0 = never.clock.t;
+  await never.walk(GO());
+  assert.ok(never.calls.filter((c) => c === 'dig').length <= 3 && never.clock.t - t0 <= 75000);
 });
 test('expédition nourriture : dehors, ou la nuit → aucun creusage', async () => {
   const out = tripSandbox();
