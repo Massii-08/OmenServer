@@ -3777,7 +3777,8 @@ async function healWarpHome() {
   _surfaceTripBusy = true;
   try {
     stopMotion();
-    const w = await withTimeout(safeWarpHome(HOME_SAFE, { ctx: 'heal' }), 15000, () => { try { stopMotion(); } catch (e) { swallow('heal:home', e); } });
+    // Sans mur d'abord (jusqu'à 7 s sous les coups) : on part justement parce que la case ne se ferme pas. Annulé par un coup, safeWarpHome se mure et réessaie.
+    const w = await withTimeout(safeWarpHome(HOME_SAFE, { ctx: 'heal', tactic: 'none' }), 15000, () => { try { stopMotion(); } catch (e) { swallow('heal:home', e); } });
     if (w && w.warped) await sleep(SURFACE_TRIP_SETTLE_MS);
     return !!(w && w.warped);
   } finally { _surfaceTripBusy = false; }

@@ -167,6 +167,17 @@ test('healFirstStep : grotte ouverte, monstres autour → /home safe, et le trou
   assert.strictEqual(no.calls.join(), 'home,seal,furnace:10:clos');
 });
 
+test('healWarpHome : /home tout de suite, sans se murer d abord (la grotte est trop ouverte pour ça) ; le verrou de remontée est rendu', async () => {
+  const calls = [];
+  const sb = vm.createContext({ _surfaceTripBusy: false, HOME_SAFE: 'safe', SURFACE_TRIP_SETTLE_MS: 1500, stopMotion() {}, swallow() {}, sleep: async () => {},
+    withTimeout: (p) => p, safeWarpHome: async (n, o) => { calls.push(`${n}:${o.ctx}:${o.tactic}`); return { warped: true }; } });
+  vm.runInContext(fnSrc('healWarpHome'), sb);
+  assert.strictEqual(await sb.healWarpHome(), true);
+  assert.deepStrictEqual([calls, sb._surfaceTripBusy], [['safe:heal:none'], false]);
+  sb._surfaceTripBusy = true;
+  assert.strictEqual(await sb.healWarpHome(), false, 'une remontée est déjà en route');
+});
+
 test('healFirstStep : chassé de sa case en plein soin → il se remet à l abri là où il est, trois fois au plus', async () => {
   const sb = healSandbox();
   let n = 0;
