@@ -698,8 +698,9 @@ async function _buildCell(bot, token, deps, sleep, emit) {
   const pitOk = located ? depth >= SHELTER_MIN_DEPTH : !!(down && down.ok);
   if (!pitOk) {
     const reason = (down && down.reason) || 'shallow';
-    const wr = await bounded(wallIn(bot), stageMs);
+    const wr = await bounded(wallIn(bot, { stop: () => !!(token && token.cancelled) }), stageMs);
     if (!wr.ok) _stopAll(bot);
+    if (token && token.cancelled) { line({ sealed: false, why: 'cancelled', mode: 'walled', depth }); return { ok: false, reason: 'cancelled' }; }
     const walled = wr.ok ? wr.value : null;
     if (!walled || !walled.ok) {
       // `dig_why` (25/10) : la cause brute d'un `dig_failed` (timeout, error, cancelled…) — 8 abandons

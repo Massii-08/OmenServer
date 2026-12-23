@@ -444,3 +444,38 @@ test('RECEVEUR de vivres : lui aussi dit quand il est prêt (`recv:<moi>`), sino
   assert.deepStrictEqual(log.filter((x) => x !== 'ouvre' && x !== '+recv:NethBot2'), ['-recv:NethBot2', 'mange']);
   assert.ok(log.indexOf('ouvre') < log.indexOf('+recv:NethBot2'), 'la paroi d abord, prêt ensuite');
 });
+
+// 23/12, escp1 35.37 : NethBot1 à 0,2 PV dit `gift_receive_wait`, et son abri continue de se construire : 8 blocs entre lui et le donneur.
+test('receveur : une remise suspend l abri en construction et le rebouchage, sauf ennemi au contact', async () => {
+  const sb = { events: [], emit: (e) => sb.events.push(e), Number, Date, _giftRecvBusy: false, _foodRecvBusy: false, foe: null, _seenThreatDist: () => sb.foe,
+    _shelterInFlight: null, _shelterTok: null, bot: { _mcaShelterPending: null }, lastShelterT: 5 };
+  vm.createContext(sb);
+  for (const n of ['giftHoldsStill', 'pauseShelterForGift']) vm.runInContext(fnSrc(n), sb);
+  const run = (code) => vm.runInContext(code, sb);
+  assert.strictEqual(run('giftHoldsStill()'), false);
+  sb._giftRecvBusy = true;
+  assert.strictEqual(run('giftHoldsStill()'), true);
+  sb.foe = 3;
+  assert.strictEqual(run('giftHoldsStill()'), false, 'un ennemi au contact : on se protège');
+  sb._shelterInFlight = {}; sb._shelterTok = { cancelled: false };
+  assert.strictEqual(run('pauseShelterForGift()'), false);
+  sb.foe = null;
+  assert.strictEqual(run('pauseShelterForGift()'), true);
+  assert.deepStrictEqual([sb._shelterTok.cancelled, sb.lastShelterT, sb.events[0].type], [true, 0, 'shelter_paused']);
+  sb._shelterTok = { cancelled: false }; sb.bot._mcaShelterPending = { mode: 'pit' };
+  assert.strictEqual(run('pauseShelterForGift()'), false, 'déjà terré : on ouvre la paroi, on ne perd pas l abri');
+  assert.match(SRC.slice(SRC.indexOf('async function receiveGiftFrom')), /pauseShelterForGift\(\)/);
+  assert.match(SRC.match(/^async function nightSeal\(\) \{[\s\S]*?^\}$/m)[0], /giftHoldsStill\(\)/);
+  assert.match(SRC.match(/^async function _shelterReseal\(info\) \{[\s\S]*?^\}$/m)[0], /giftHoldsStill\(\)/);
+  assert.match(SRC.match(/^async function maybeNightShelter\([\s\S]*?^\}$/m)[0].slice(0, 700), /giftHoldsStill\(\)/);
+});
+
+test('panicWall : arrêté en route (remise), il ne pose plus rien', async () => {
+  const { panicWall } = require('./skills/panicWall');
+  const V3 = require('vec3').Vec3;
+  let placed = 0;
+  const bot = { entity: { position: new V3(0.5, 64, 0.5) }, inventory: { items: () => [{ name: 'cobblestone', count: 64 }] }, equip: async () => {},
+    blockAt: (p) => (p.y < 64 ? { boundingBox: 'block', name: 'stone' } : { boundingBox: 'empty', name: 'air' }), placeBlock: async () => { placed += 1; } };
+  await panicWall(bot, { stop: () => placed >= 2 });
+  assert.strictEqual(placed, 2);
+});

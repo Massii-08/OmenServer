@@ -23,7 +23,10 @@ const STALE_IRON_MS = 6 * 60000;         // il a le fer mais rien n'est forgé d
 const GIVE_UP_MS = 25 * 60000;           // 25 min d'aide sans qu'une seule pièce apparaisse…
 const GIVE_UP_REST_MS = 15 * 60000;      // …→ 15 min au diamant avant de réessayer
 const MAX_FAILS = 3;                     // livraisons ratées d'affilée…
-const FAIL_REST_MS = 10 * 60000;         // …→ on le laisse 10 min
+const FAIL_REST_MS = 3 * 60000;          // …→ s'il est loin, on le laisse 3 min (10 avant le 23/12 : l'aide fermée pour la partie)
+const NEAR_DIST = 48;                    // s'il est à portée, jamais : 20 s, et on recommence
+const LEFT_TTL_MS = 270000;              // laissée au sol, une pièce disparaît à 5 min
+const LEFT_HOLD_MS = 90000;              // …et on ne lui en refait pas une pendant qu'il va la chercher
 const WALK_MAX = 256;                    // sans /tpa : plus loin, on n'y va pas à pied
 const HAND_DIST = 24;                    // coéquipier visible à ≤ 24 blocs : on marche, pas de /tpa
 
@@ -202,6 +205,32 @@ function noteMates({ seen = {}, mates, now, aiding = null, latched = false } = {
   return { seen: out, giveUp };
 }
 
+/** Livraison ratée `fails` fois de suite : { waitMs } = on recommence, { restMs } = on fait autre chose. */
+function afterFail({ fails, dist } = {}) {
+  if (fails < MAX_FAILS) return { waitMs: 5000 };
+  return dist <= NEAR_DIST ? { waitMs: 20000 } : { restMs: FAIL_REST_MS };
+}
+
+/** La pièce qu'un donneur a dû laisser au sol pour MOI (son battement `left`), encore utile, encore là. La plus récente. */
+function giftLeftFor({ me, mates, missing, now, done = null } = {}) {
+  let best = null;
+  for (const m of mates || []) {
+    const l = m && m.left;
+    if (!l || l.to !== me || !(now - num(l.at) < LEFT_TTL_MS) || (done && done.has(l.at)) || (best && best.at >= l.at)) continue;
+    const pieces = (l.pieces || []).filter((p) => !COST[p] || (missing || []).includes(p));
+    if (pieces.length) best = Object.assign({}, l, { pieces, from: m.name });
+  }
+  return best;
+}
+
+/** Par où aller la chercher avant qu'elle disparaisse ? 'walk' | 'home' (elle est près de ma base) | null. */
+function leftRoute({ left, self, safe = null, now } = {}) {
+  const s = (LEFT_TTL_MS - (now - left.at)) / 1000;
+  const to = (p) => Math.hypot(p.x - left.x, p.z - left.z) + (Number.isFinite(p.y) ? Math.abs(p.y - left.y) : 0);
+  if (to(self) <= NEAR_DIST && to(self) / 2 < s) return 'walk';
+  return safe && to(safe) <= NEAR_DIST && 10 + to(safe) / 2 < s ? 'home' : null;
+}
+
 /** Comment aller à lui : 'hand' (visible, tout près) | 'tpa' | 'safe_walk' (remonter par /home safe) | 'walk' | null. */
 function aidRoute({ self, mate, visibleDist = null, canTp = false, safe = null } = {}) {
   if (Number.isFinite(visibleDist) && visibleDist <= HAND_DIST) return 'hand';
@@ -239,5 +268,5 @@ function pickNearbyShare({ ingots, need, visible, mates, now, reserve = 0 } = {}
   return best ? { to: best.to, amount: best.amount } : null;
 }
 
-module.exports = { incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
+module.exports = { afterFail, giftLeftFor, leftRoute, LEFT_TTL_MS, LEFT_HOLD_MS, NEAR_DIST, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
   FRESH_MS, STALE_IRON_MS, GIVE_UP_MS, GIVE_UP_REST_MS, MAX_FAILS, FAIL_REST_MS, WALK_MAX, HAND_DIST, SHARE_DIST };

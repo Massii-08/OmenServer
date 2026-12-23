@@ -2101,6 +2101,7 @@ async function receiveGiftFrom(donor, opts = {}) {
   const had = aidNames ? _pocketCount(aidNames) + wornBefore : 0;
   const readyKey = 'recv:' + bot.username;
   const claims = typeof _teamClaims !== 'undefined' ? _teamClaims : null;
+  if (typeof pauseShelterForGift === 'function') pauseShelterForGift();
   const old = new Set(_groundItems().map((g) => g.id));          // déjà par terre avant lui
   const mine = [];                                               // ce que je jette pour faire de la place
   const skip = new Set();                                        // pas atteints : on ne s'acharne pas
@@ -2211,6 +2212,9 @@ let _rdvGoalRuns = 0;                  // buts du planner en cours, préparatifs
 let _rdvSaidAt = 0;
 let _aidBeatAt = 0;
 let _aidDeath = null;                  // { x, y, z, at } : ma dernière mort (pas de livraison au milieu de ses monstres)
+let _giftLeft = null;                  // { to, pieces, x, y, z, at } : la pièce que j'ai dû laisser au sol pour lui (publiée)
+let _giftLeftAt = 0;                   // receveur : dernière lecture (toutes les 4 s)
+const _giftLeftDone = new Set();       // …et les pièces au sol déjà cherchées (instant du jet)
 let _aidRests = 0;                     // donneur blessé : refus « je me soigne » d'affilée (deux au plus, rescue.donorTrip)
 let _healRestUntil = 0;                // guérison d'abord sans effet : on ne la rejoue pas tout de suite
 let _incomingCache = { at: 0, list: [] };
@@ -2267,6 +2271,7 @@ function computeIronAid(mates, now) {
   if (worn < 4) return null;
   const inv = buildCtxInv(bot);
   const canTp = isAllowed('/tpa x', whitelist);
+  const held = _giftLeft && now - _giftLeft.at < ironAidPure.LEFT_HOLD_MS ? { [_giftLeft.to]: { at: now, pieces: _giftLeft.pieces, ingots: 0 } } : {};   // il va la chercher
   // Un cartographe attend son armure : l'aide entre mineurs ne fait qu'une passe (règle d'avant, world_mn12).
   if (canTp && ironAidPure.mapperWaiting(mates, now)
     && (_ironAidPasses > 0 || !(world.objective && ['iron_help', 'iron_armor'].includes(world.objective.type)))) return null;
@@ -2275,7 +2280,7 @@ function computeIronAid(mates, now) {
     pocket: { pieces: _giftPocket().good, ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0,
       cooking: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 },
     latched: _teamLatchActive(), noForge: now < _ironAidNoForgeUntil,
-    skip: _ironAidSkip, seen: _ironAidSeen, delivered: _ironAidDelivered, current: _ironAid, safe: rdvSafeNow(true),
+    skip: _ironAidSkip, seen: _ironAidSeen, delivered: { ..._ironAidDelivered, ...held }, current: _ironAid, safe: rdvSafeNow(true),
   });
 }
 
@@ -2313,6 +2318,7 @@ function ironAidBeat(inv) {
   if (safe) out.safe = safe;
   const pinned = rescue.pinnedWhy({ hp: bot.health, sheltered: !!_shelterInFlight || _nightHold > 0 });
   if (pinned) out.pinned = pinned;                             // « je ne peux pas venir » : le donneur vient à moi
+  if (_giftLeft && Date.now() - _giftLeft.at < ironAidPure.LEFT_TTL_MS) out.left = _giftLeft;   // « ta pièce est par terre, là »
   return out;
 }
 
@@ -2678,14 +2684,25 @@ async function deliverIronAidSkill() {
     if (via !== 'hand') { if (donorStaysUp()) emit({ type: 'work_return_skipped', why: 'mountain_iron' }); else await returnToWork('iron_aid'); }
     return { ok: true };
   }
+  if (ho.left) {                                               // ni lui ni moi ne l'avons atteinte : il ira la chercher
+    _giftLeft = Object.assign({ to }, ho.left);
+    try { if (_beatNow) _beatNow(); } catch (e) { swallow('iron_aid:beat', e); }
+  }
+  // Un échec ne ferme pas l'aide (escp1 35.68 : dix minutes, jambières au sol) : à portée de lui, on recommence.
   const fails = (_ironAidFails.get(to) || 0) + 1;
   _ironAidFails.set(to, fails);
-  if (fails >= ironAidPure.MAX_FAILS) {
+  const him = matePos(to);
+  const dist = him ? _distTo(him.pos) : Infinity;
+  const next = ironAidPure.afterFail({ fails, dist });
+  if (next.restMs) {
     _ironAidFails.delete(to);
-    _ironAidSkip.set(to, Date.now() + ironAidPure.FAIL_REST_MS);
+    _ironAidSkip.set(to, Date.now() + next.restMs);
     emit({ type: 'iron_aid_give_up', to, why: 'delivery_failed' });
     await returnToWork('iron_aid_failed');
-  } else await sleep(5000);
+  } else {
+    if (fails >= ironAidPure.MAX_FAILS) emit({ type: 'iron_aid_again', to, fails, dist: Math.round(dist), reason: ho.reason || 'unconfirmed' });
+    await sleep(next.waitMs);
+  }
   return { ok: false, reason: 'iron_aid:' + (ho.reason || 'unconfirmed') };
 }
 
@@ -2784,6 +2801,95 @@ function rdvBookmarkWork() {
   return true;
 }
 
+/** Puis-je lâcher ce que je fais pour un équipier ? null = oui, sinon la raison (rendezvous.receiverGate). */
+function mateGateNow(skill, hasSafe, near = false) {
+  return rdvPure.receiverGate({ hp: near ? 20 : bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill,
+    fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe,
+    busy: _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
+      || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow });
+}
+
+/** Coupe le skill en cours : son jeton, jamais celui du planner (cf. nightHandToPlanner). `say` = l'événement. */
+function cutSkillForMate(say) {
+  let t = taskToken;
+  while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
+  if (!t || !t.skillParent) return false;
+  _rdvPreempted = _curGoal.name;
+  emit(Object.assign(say, { phase: 'cut', goal: _curGoal.name, skill: _curGoal.skill }));
+  t.cancelled = true;
+  if (!criticalGesture()) stopMotion();
+  return true;
+}
+
+/** Une pièce laissée au sol pour moi, et par où y aller. → { left, via } | null */
+function giftLeftNow() {
+  if (!presence || IS_MAPPER || !bot.entity || !bot.entity.position) return null;
+  const now = Date.now();
+  const have = [..._wornArmor(), ...bot.inventory.items().map((i) => i.name)];
+  const missing = GIFT_PIECES.filter((p) => !have.some((h) => String(h).endsWith(p.slice(4))));
+  const left = missing.length ? ironAidPure.giftLeftFor({ me: bot.username, mates: presence.list(), missing, now, done: _giftLeftDone }) : null;
+  const via = left && ironAidPure.leftRoute({ left, self: bot.entity.position, safe: rdvSafeNow(true), now });
+  return via ? { left, via } : null;
+}
+
+/** RECEVEUR : ma pièce est par terre → je coupe le minage en cours ; le planner ira la chercher avant qu'elle disparaisse. */
+function giftLeftTick() {
+  const now = Date.now();
+  if (_rdvBusy || _rdvPending || now - _giftLeftAt < 4000) return;
+  _giftLeftAt = now;
+  const g = giftLeftNow();
+  const skill = _skillInFlight > 0 && _curGoal ? _curGoal.skill : null;
+  if (!g || mateGateNow(skill, true, _distTo(g.left) <= 12)) return;   // à deux pas : même blessé, une pièce de plus le protège
+  if (skill) cutSkillForMate({ type: 'gift_left_fetch', from: g.left.from });
+  else if (!_rdvGoalRuns) giftLeftStep(_lifeGen).catch((e) => { swallow('gift_left:fetch', e); });
+}
+
+/** RECEVEUR, bot libre : aller ramasser la pièce laissée au sol, une seule fois. → true si j'y suis allé. Jamais de throw. */
+async function giftLeftStep(gen) {
+  const g = _rdvBusy || _giftRecvBusy ? null : giftLeftNow();
+  if (!g || mateGateNow(null, true, _distTo(g.left) <= 12)) return false;
+  const { left, via } = g;
+  const tok = taskToken && !taskToken.cancelled ? taskToken : { cancelled: false };   // planner en pause : son jeton est mort
+  const t0 = Date.now();
+  const worn0 = _wornArmor().size;
+  let away = false;
+  let why = 'unreachable';
+  _giftLeftDone.add(left.at);
+  _rdvBusy = true;                                             // comme au rendez-vous : le planner attend, rien ne m'abrite ailleurs
+  emit({ type: 'gift_left_fetch', phase: 'go', from: left.from, pieces: left.pieces, via, dist: Math.round(_distTo(left)), age_s: Math.round((t0 - left.at) / 1000) });
+  try {
+    if (via === 'home') {
+      away = rdvBookmarkWork();
+      const w = away ? await safeWarpHome(HOME_SAFE, { ctx: 'rdv' }) : null;
+      if (!w || !w.warped) { away = false; why = 'no_home'; return false; }
+    }
+    if (await walkToPoint(left, tok, gen)) why = await _sweepDeathLoot({ x: left.x, y: left.y, z: left.z }, gen);
+    if (!lifeStale(gen)) await ensureArmor({ ironKeep: 0, equipOnly: true });
+  } catch (e) { why = 'error'; swallow('gift_left:fetch', e); } finally {
+    if (away && !lifeStale(gen)) await returnToWork('gift_left');
+    _rdvBusy = false;
+    emit({ type: 'gift_left_fetch', phase: 'end', from: left.from, why, gained: _wornArmor().size - worn0, took_ms: Date.now() - t0 });
+    try { if (_beatNow) _beatNow(); } catch (e) { swallow('gift_left:beat', e); }
+  }
+  return true;
+}
+
+/** Une remise est en cours, personne au contact : on ne pose aucun bloc et on ne se mure pas. */
+function giftHoldsStill() {
+  if (!_giftRecvBusy && !_foodRecvBusy) return false;
+  const d = _seenThreatDist();
+  return !(Number.isFinite(d) && d <= 5);
+}
+
+/** L'abri EN CONSTRUCTION s'arrête (escp1 35.37 : 8 blocs posés entre le donneur et lui) ; terminé, on en ouvre la paroi. */
+function pauseShelterForGift() {
+  if (!_shelterInFlight || !_shelterTok || bot._mcaShelterPending || !giftHoldsStill()) return false;
+  _shelterTok.cancelled = true;
+  lastShelterT = 0;                                            // il pourra le reprendre aussitôt après
+  emit({ type: 'shelter_paused', why: 'gift' });
+  return true;
+}
+
 /** RECEVEUR (2 s) : quelqu'un m'appelle à ma base → je me libère. Le planner reste maître : il exécute le trajet. */
 function rdvReceiverTick() {
   if (_rdvBusy) return;
@@ -2792,10 +2898,7 @@ function rdvReceiverTick() {
     const offers = rdvOffers();
     if (!offers.length) return;
     const skill = _skillInFlight > 0 && _curGoal ? _curGoal.skill : null;
-    const why = rdvPure.receiverGate({ hp: bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill,
-      fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe: !!rdvSafeNow(),
-      busy: _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
-        || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow });
+    const why = mateGateNow(skill, !!rdvSafeNow());
     if (why) {
       if (now - _rdvSaidAt > 10000) { _rdvSaidAt = now; emit({ type: 'rdv', role: 'receiver', phase: 'not_now', from: offers[0], why, skill }); }
       return;
@@ -2805,15 +2908,7 @@ function rdvReceiverTick() {
   if (now - _rdvPending.at > rdvPure.ANSWER_MS) { _rdvPending = null; return; }        // jamais libéré : le donneur est reparti
   if (_skillInFlight > 0 && _curGoal) {
     if (_rdvPending.cut || !rdvPure.CUTTABLE.has(_curGoal.skill)) return;
-    // Le jeton du SKILL (celui juste sous le planner), jamais celui du planner (cf. nightHandToPlanner).
-    let t = taskToken;
-    while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
-    if (!t || !t.skillParent) return;
-    _rdvPending.cut = true;
-    _rdvPreempted = _curGoal.name;
-    emit({ type: 'rdv', role: 'receiver', phase: 'cut', goal: _curGoal.name, skill: _curGoal.skill });
-    t.cancelled = true;
-    if (!criticalGesture()) stopMotion();
+    if (cutSkillForMate({ type: 'rdv', role: 'receiver' })) _rdvPending.cut = true;
     return;
   }
   // Planner en pause : personne ne tient le bot. (Entre deux buts, le prochain passage du planner s'en charge.)
@@ -2910,6 +3005,7 @@ function ironAidReceiveTick() {
   if (REGROUP && _wornArmor().size < 4) {
     if (Date.now() - _aidBeatAt >= IRON_AID_BEAT_MS) { _aidBeatAt = Date.now(); if (_beatNow) _beatNow(); }
     rdvReceiverTick();
+    giftLeftTick();
   }
   const p = bot.entity.position;
   let near = false;
@@ -7274,6 +7370,7 @@ async function _duskDeepStep(sig) {
 }
 
 async function maybeNightShelter(proactive = false, opts = {}) {
+  if (typeof giftHoldsStill === 'function') for (let i = 0; i < 70 && giftHoldsStill(); i++) await sleep(500);   // une remise d'abord (≤ 35 s)
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
     return true;
@@ -8891,6 +8988,7 @@ function nightSealOpen() {
   return nightSealCells({ x: p.x, y: p.y, z: p.z }, isOpen);
 }
 async function nightSeal() {
+  if (typeof giftHoldsStill === 'function' && giftHoldsStill()) return 0;   // pas un bloc entre le donneur et moi
   let n = 0;
   for (const c of nightSealOpen()) {
     if (await _nightFill(c)) n++;
@@ -9063,6 +9161,7 @@ function cellPlaceOpts() {
 
 /** Après un geste dans l'abri : revenir sur sa case, boucher la niche si elle donne dehors. */
 async function _shelterReseal(info) {
+  if (typeof giftHoldsStill === 'function' && giftHoldsStill()) return;
   await _shelterRecenter(info.anchor);
   const p = bot.entity && bot.entity.position;
   if (!p) return;
@@ -10159,6 +10258,7 @@ async function runSkillWithTelemetry(g) {
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(typeof nightLockdownNow === 'function' && nightLockdownNow() ? null : g);   // avant que l'abri ou la faim n'emmène le bot
   // Un donneur m'attend à ma base (rendezvous.js). Au retour, le but choisi avant n'est plus forcément le bon.
   if (typeof rdvReceiveStep === 'function' && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
+  if (typeof giftLeftStep === 'function' && await giftLeftStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'gift_left' };
   await foodTripYield();                                      // expédition vers le gibier en cours : on n'y vole pas le pathfinder
   // Mon armure est restée au sol et le moment est bon : elle passe avant tout but (deathLoot.planRetry).
   if (typeof lootRetryStep === 'function' && await lootRetryStep()) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'death_loot' };
