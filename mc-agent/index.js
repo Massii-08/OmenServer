@@ -1109,6 +1109,13 @@ async function restartPlannerAfterFlee(tok, prevTask, evType = 'death_camp_flee_
   return true;
 }
 
+/** Le bot fait autre chose : poser le four couperait son trajet ou l'outil sous sa pioche (23/12, carteC11/NethBot3 4,41 : un
+ *  four au milieu de son escalier, 41 s de surplace ; 17 des 61 fours de camp relevés posés en pleine descente). */
+function campBusy() {
+  return _stairDepth > 0 || !!bot.targetDigBlock || !!bot.currentWindow || !!(bot.pathfinder && bot.pathfinder.goal) || !!handBusy()
+    || _caveTripBusy || _mountainBusy || _craftDepth > 0 || _ironAidBusy || _rdvBusy || _furnaceJobBusy;
+}
+
 // CAMP DE BASE (brique 3 v1, Massii 16/07) : à l'ancre, poser un FOUR (fixe, jamais reclaim —
 // smeltWithFurnace l'utilise sans le poser quand il le trouve à ≤4) + un COFFRE si en poche.
 // Le camp rend la poche auto-suffisante : fonte fiable au même endroit, stock au retour. Best-effort
@@ -1120,6 +1127,8 @@ async function tryEstablishCamp() {
     if (!conf) return;
     const p = bot.entity && bot.entity.position;
     if (!p || Math.hypot(p.x - conf.x, p.z - conf.z) > 24) return;   // seulement près de l'ancre
+    if (_safeHomePos && Math.abs(p.y - _safeHomePos.y) > 8) return;   // et à sa hauteur : pas 20 blocs dessous (23/12)
+    if (campBusy()) return;                                          // le timer repasse toutes les 45 s
     for (const it of ['furnace', 'chest']) {
       const def = bot.registry.blocksByName[it];
       if (!def) continue;
