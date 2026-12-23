@@ -18311,6 +18311,15 @@ function wireCombatLoot() {
   return true;
 }
 
+/** Un équipier tout près est en train de recevoir : ce qui traîne est à lui (23/12, vivres repris 2 s après le lancer par le donneur, ou par le troisième). */
+function giftAround() {
+  try {
+    if (!_teamClaims || _giftRecvBusy) return false;
+    return Object.values(bot.players || {}).some((q) => q && q.username !== bot.username && q.entity && q.entity.position && _distTo(q.entity.position) <= 16
+      && ['recv:', 'iron:', 'food:', 'wood:'].some((k) => !!_teamClaims.peek(k + q.username)));
+  } catch (e) { swallow('gift:around', e); return false; }
+}
+
 /** Rattrapage (25/10) : la chair d'un zombie tué pendant qu'un autre était encore là n'était jamais reprise. Une fois par process. */
 function wireFoodDropSweep() {
   if (_foodDropSweepWired) return false;
@@ -18338,7 +18347,7 @@ async function sweepFoodDrop() {
     }).filter((d) => !(d.entity && d.entity._mcaSweepTried));   // une tentative par objet : jamais de boucle sur un drop inatteignable
   } catch (e) { drops = []; }
   const pick = pickFoodDrop(drops);
-  if (!pick) return;
+  if (!pick || giftAround()) return;
   let hostilesNear = false;
   try { hostilesNear = nearbyHostiles(bot, COMBAT_LOOT_HOSTILE_RADIUS).length > 0; } catch (e) { hostilesNear = true; }
   let inWater = false;
@@ -18538,7 +18547,7 @@ async function lootAfterCombat(target) {
       goalActive: !!(bot.pathfinder && bot.pathfinder.goal),
       dropDist: drops.length ? drops[0].dist : null,
     });
-    if (!verdict.go) return;
+    if (!verdict.go || giftAround()) return;
     const got = await lootNearby({ radius: COMBAT_LOOT_RADIUS, maxItems: COMBAT_LOOT_ITEMS, budgetMs: COMBAT_LOOT_MS, abortOnFail: true });
     if (got) emit({ type: 'combat_loot', items: got, target: target && target.name });
   } finally { _combatLootBusy = false; }
