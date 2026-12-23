@@ -28,7 +28,7 @@ function sandbox(o = {}) {
   const bag = Object.assign({ furnace: 1 }, o.bag);
   const ovens = new Map();
   const add = (n, q) => { bag[n] = (bag[n] || 0) + q; };
-  const IDS = { raw_iron: 1, coal: 2, oak_planks: 3, oak_log: 4 };
+  const IDS = { raw_iron: 1, coal: 2, oak_planks: 3, oak_log: 4, birch_planks: 5 };
   const NAME = Object.fromEntries(Object.entries(IDS).map(([k, v]) => [v, k]));
   const itemMs = o.itemMs || 10000;
   const cook = (v) => {
@@ -105,16 +105,19 @@ function sandbox(o = {}) {
       findBlock: () => null, findBlocks: () => [], blockAt: (p) => block(p), pathfinder: { goto: async () => {} },
       openFurnace: async (b) => {
         opens++; clock.t += 150; sb.depth.push(sb._craftDepth);
+        for (const l of late.splice(0)) l.fn();                      // ouverte, la fenêtre montre la poche du serveur
         if (o.onOpen) o.onOpen(sb, b.position, opens);
+        const need = (n, q) => { if (!((bag[n] || 0) >= q)) throw new Error(`Can't find ${n} in slots [3 - 39]`); };
         if ((o.dead || []).includes(key(b.position))) throw new Error('timeout');
         const v = ovens.get(key(b.position));
         const mute = o.mute && o.mute === opens;                     // le serveur n'a rien reçu : tout revient en poche
         const back = [];
         return {
           outputItem: () => { cook(v); return v.out ? { count: v.out } : null; }, inputItem: () => (v.raw ? { count: v.raw } : null),
+          items: () => sb.bot.inventory.items(),
           fuelItem: () => (v.fuel && !v.at ? { count: 1 } : null),
-          putFuel: async (id, m, q) => { bag[NAME[id]] -= q; if (mute) back.push([NAME[id], q]); else { v.fuel = NAME[id]; v.heat += q * FJ.fuelValue(NAME[id]); } },
-          putInput: async (id, m, q) => { bag.raw_iron -= q; if (mute) back.push(['raw_iron', q]); else { v.raw += q; v.at = clock.t; } },
+          putFuel: async (id, m, q) => { need(NAME[id], q); bag[NAME[id]] -= q; if (mute) back.push([NAME[id], q]); else { v.fuel = NAME[id]; v.heat += q * FJ.fuelValue(NAME[id]); } },
+          putInput: async (id, m, q) => { need('raw_iron', q); bag.raw_iron -= q; if (mute) back.push(['raw_iron', q]); else { v.raw += q; v.at = clock.t; } },
           takeOutput: async () => { add('iron_ingot', v.out); v.out = 0; }, takeInput: async () => { add('raw_iron', v.raw); v.raw = 0; }, takeFuel: async () => {},
           close() { for (const [n, q] of back) add(n, q); },
         };
@@ -299,6 +302,47 @@ test('un four fabriqué qui n est pas posé dit pourquoi', async () => {
   const cold = sandbox({ bag: { ...T1, furnace: 3, raw_iron: 9, oak_planks: 2 } });
   await cold.startFurnaceJob(9);
   assert.strictEqual(few(cold)[0].why, 'fuel');
+});
+
+// LE COMBUSTIBLE SE RELIT AU CHARGEMENT (23/12, dixs1/NethBot2 4,23 : « Can't find birch_log in slots », four repris, 42 s).
+const swaps = (sb) => sb.events.filter((e) => e.type === 'furnace_fuel_swap').map((e) => [e.planned, e.fuel, e.count]);
+
+test('les planches arrivent après le choix : les deux fours partent aux planches, rien n est démonté (dixs1/NethBot2)', async () => {
+  const sb = sandbox({ bag: { ...T1, furnace: 2, cobblestone: 0, stone_pickaxe: 0, raw_iron: 7, oak_log: 4 }, lag: 9000 });
+  assert.strictEqual(await sb.startFurnaceJob(7), true);
+  const [s] = ph(sb, 'start');
+  assert.deepStrictEqual([s.ok, s.raw, s.furnaces], [true, 7, 2]);
+  assert.ok(/^oak_planksx3\+oak_planksx2$/.test(s.fuel), s.fuel);
+  assert.strictEqual(sb.ovens.size, 2);
+  clean(sb);
+});
+
+test('la conversion ratée ne met pas tout dans un seul four : les bûches brûlent telles quelles', async () => {
+  const sb = sandbox({ bag: { ...T1, furnace: 2, stone_pickaxe: 0, raw_iron: 6, oak_log: 5 } });
+  sb.craftSmart = async () => ({ ok: false, reason: 'window_failed' });
+  assert.strictEqual(await sb.startFurnaceJob(6), true);
+  assert.deepStrictEqual([ph(sb, 'start')[0].raw, ph(sb, 'start')[0].fuel], [6, 'oak_logx2+oak_logx2']);
+  clean(sb);
+});
+
+test('le charbon parti en torches entre le choix et le chargement : des planches dans le même four', async () => {
+  const sb = sandbox({ bag: { ...T1, furnace: 3, raw_iron: 9, coal: 9, oak_planks: 8 }, onOpen: (s, p, n) => { if (n === 2) s.bag.coal = 0; } });
+  assert.strictEqual((await sb.cookIron(9, 'armor', { work: true })).got, 9);
+  assert.strictEqual(ph(sb, 'start')[0].fuel, 'coalx1+oak_planksx2+oak_planksx2');
+  assert.deepStrictEqual(swaps(sb), [['coalx1', 'oak_planksx2', 3], ['coalx1', 'oak_planksx2', 3]]);
+  clean(sb);
+});
+
+test('plus rien à brûler au deuxième four : il reste vide, son fer en poche, et tout se reprend', async () => {
+  const sb = sandbox({ bag: { furnace: 2, stick: 2, raw_iron: 6, coal: 2, torch: 20 }, onOpen: (s, p, n) => { if (n === 2) s.bag.coal = 0; } });
+  assert.strictEqual(await sb.startFurnaceJob(6), true);
+  assert.deepStrictEqual([ph(sb, 'start')[0].raw, ph(sb, 'start')[0].furnaces], [3, 1]);
+  assert.strictEqual(sb.bag.raw_iron, 3);
+  assert.strictEqual(few(sb)[0].why, 'gone');
+  sb.clock.t = sb.job().readyAt + 1;
+  await sb.finishFurnaceJob('goal');
+  assert.deepStrictEqual([sb.bag.iron_ingot, sb.bag.raw_iron, sb.bag.furnace], [3, 3, 2]);
+  clean(sb);
 });
 
 test('pas de feu pour tout : ce qui brûle, réparti dans les trois fours, et il dit qu il manque du bois', async () => {

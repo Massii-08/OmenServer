@@ -89,6 +89,18 @@ test('batteryPlan : trois fers, deux planches ; aussi peu de bois en plusieurs f
   assert.deepStrictEqual(plan(3, 5, 7).units.map((u) => u.count), [3, 3, 1]);
 });
 
+test('fuelAtLoad : le combustible prévu s il est là, un autre dans le même four sinon, jamais plus de fer qu en poche', () => {
+  const at = (o, load, count) => F.fuelAtLoad(bag(o), { load, count });
+  const logs = { name: 'birch_log', qty: 5 };
+  assert.deepStrictEqual(at({ raw_iron: 7, birch_log: 5 }, logs, 7), { load: logs, count: 7 });
+  assert.deepStrictEqual(at({ raw_iron: 7, birch_planks: 20 }, logs, 7), { load: { name: 'birch_planks', qty: 5 }, count: 7 }, 'dixs1/NethBot2 : elles sont devenues des planches');
+  assert.deepStrictEqual(at({ raw_iron: 7, birch_planks: 2 }, logs, 7), { load: { name: 'birch_planks', qty: 2 }, count: 3 }, 'ce que ça fond');
+  assert.deepStrictEqual(at({ raw_iron: 2, coal: 3 }, { name: 'coal', qty: 1 }, 4), { load: { name: 'coal', qty: 1 }, count: 2 });
+  assert.strictEqual(at({ raw_iron: 7, dirt: 9 }, logs, 7), null);
+  assert.strictEqual(at({ coal: 9 }, { name: 'coal', qty: 1 }, 7), null, 'plus de fer');
+  assert.deepStrictEqual(F.fuelAtLoad(bag({ beef: 3, coal: 1 }), { item: 'beef', load: { name: 'oak_planks', qty: 2 }, count: 3 }), { load: { name: 'coal', qty: 1 }, count: 3 });
+});
+
 test('batteryWhy : ce qui a manqué pour un four de plus', () => {
   const o = { count: 9, canCraft: true, keep: 4 };
   assert.strictEqual(F.batteryWhy({ ...o, items: bag({ ...WOOD, furnace: 1, coal: 9 }) }, 1), 'stone');
