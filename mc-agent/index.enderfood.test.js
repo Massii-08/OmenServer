@@ -178,8 +178,15 @@ test('endermanTick : CARTOGRAPHE sans blocs, ou murage raté → fuite, jamais d
 });
 
 // ── 2. FAIM ──────────────────────────────────────────────────────────────────────────────────
+test('descentFoodGateCheck : repu et indemne → passe (fed), rien persisté ; blessé, ou en armure complète → refus', () => {
+  const go = (o, worn = 2) => { const sb = sandbox({ points: 0, food: 18, health: 11.2, ...o }); sb._wornArmor = () => new Set(['a', 'b', 'c', 'd'].slice(0, worn)); return [run(sb, 'descentFoodGateCheck()'), sb.calls.includes('save'), sb.events.map((e) => e.reason).join()].join(' '); };
+  assert.strictEqual(go({}), 'true false fed');
+  assert.strictEqual(go({ health: 6 }), 'false true gate');
+  assert.strictEqual(go({}, 4), 'false true gate');
+});
+
 test('descentFoodGateCheck : 0 point en surface → refus persisté + food_gate ; 3e fois → passe', () => {
-  const sb = sandbox({ points: 0 });
+  const sb = sandbox({ points: 0, food: 12 });
   assert.strictEqual(run(sb, 'descentFoodGateCheck()'), false);
   assert.deepStrictEqual(sb.base.foodGate.refusals, [sb.clock.t]);
   const ev = sb.events.find((e) => e.type === 'food_gate');
@@ -194,7 +201,7 @@ test('descentFoodGateCheck : stock suffisant → passe sans rien écrire ; le re
   const sb = sandbox({ points: 8, base: { deathDebt: { x: 1 } } });
   assert.strictEqual(run(sb, 'descentFoodGateCheck()'), true);
   assert.ok(!sb.calls.includes('save'));
-  const sb2 = sandbox({ points: 0, base: { deathDebt: { x: 1 } } });
+  const sb2 = sandbox({ points: 0, food: 12, base: { deathDebt: { x: 1 } } });
   run(sb2, 'descentFoodGateCheck()');
   assert.deepStrictEqual(sb2.base.deathDebt, { x: 1 }, 'saveBaseState fusionne');
 });
@@ -207,7 +214,7 @@ test('le hook de descente consulte la porte nourriture et rend food_gate', () =>
 });
 
 test('descentFoodGateCheck({noPrey}) : chasse sans proie en vue → passe aussitôt, rien persisté, food_gate no_prey', () => {
-  const sb = sandbox({ points: 0 });
+  const sb = sandbox({ points: 0, food: 12 });
   assert.strictEqual(run(sb, 'descentFoodGateCheck({ noPrey: true })'), true);
   assert.ok(!sb.calls.includes('save'), 'aucun refus persisté');
   assert.ok(sb.events.some((e) => e.type === 'food_gate' && e.allow && e.reason === 'no_prey'));

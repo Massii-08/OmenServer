@@ -6778,8 +6778,9 @@ async function runGoalSkill(goal, gen) {
       // (undergroundFoodTripDue) remonte à faim ≤ 8.
       // Affamé mais sortie interdite (foodNightBlocked) : pas de chasse non plus (rdvp1/NethBot1 12.6-14.3 : remonté de
       // y 51 à faim 4, renvoyé sous terre par la nuit, deux fois).
-      const _noNightHunt = nightLockdownNow() && (bot.food > 6 || (typeof foodNightBlocked === 'function' && foodNightBlocked()))
-        || (typeof nightHuntIdle === 'function' && nightHuntIdle());
+      // Quelle que soit l'armure (carteC7/NethBot1, 17,2 à 18,7 : scellé à y 52, faim 5, ni chasse possible ni descente permise, douze refus).
+      const _noNightHunt = isNight(bot) && typeof foodNightBlocked === 'function' && foodNightBlocked()
+        || nightLockdownNow() && bot.food > 6 || (typeof nightHuntIdle === 'function' && nightHuntIdle());
       if (_y >= 45 && !_noNightHunt && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
         try { _hunt = await withTimeout(huntCookGoal(4), HUNT_COOK_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
       }
@@ -20037,12 +20038,12 @@ function descentFoodGateCheck(opts = {}) {
   let herdBarren = false;
   try { herdBarren = herdBarrenRecent(st[HERD_BARREN_MEMO_KEY], Date.now()); } catch (e) { herdBarren = false; }
   const r = descentFoodGate({ points, y: p ? p.y : NaN, refusals: foodGateLoad(st).refusals, now: Date.now(), noPrey: !!opts.noPrey, herdNear: !!herd, herdTried,
-    hunger: bot.food, longTripAt, animalsInView, herdBarren });
+    hunger: bot.food, longTripAt, animalsInView, herdBarren, hp: bot.health, donor: typeof _wornArmor === 'function' && _wornArmor().size >= 4 });
   if (!r.allow) {
     saveBaseState(Object.assign({}, st, { foodGate: Object.assign({}, st.foodGate || {}, { refusals: r.refusals }) }));
     emit({ type: 'food_gate', need: r.need, points, allow: false, refusals: r.refusals.length, reason: r.reason, animals: animalsInView, herd_barren: herdBarren,
       herd: herd ? { x: herd.x, z: herd.z, dist: Math.round(herd.dist) } : undefined });
-  } else if ((r.reason === 'gate_spent' || r.reason === 'no_prey' || r.reason === 'some_food' || r.reason === 'gate_long_spent' || r.reason === 'starving_spent' || r.reason === 'barren_surface' || r.reason === 'herd_idle') && Date.now() - _foodGateEvAt >= 60000) {
+  } else if ((r.reason === 'gate_spent' || r.reason === 'no_prey' || r.reason === 'some_food' || r.reason === 'gate_long_spent' || r.reason === 'starving_spent' || r.reason === 'barren_surface' || r.reason === 'herd_idle' || r.reason === 'fed') && Date.now() - _foodGateEvAt >= 60000) {
     _foodGateEvAt = Date.now();
     emit({ type: 'food_gate', need: r.need, points, allow: true, reason: r.reason });
   }
