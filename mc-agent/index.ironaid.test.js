@@ -49,7 +49,7 @@ function sandbox(o = {}) {
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
-    respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
+    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null,
   };
@@ -85,14 +85,73 @@ test('/tpa permis mais refusé → à pied ; accepté → direct', async () => {
   assert.ok(!yes.calls.includes('walk') && gifts(yes)[0].via === 'tpa');
 });
 
-test('coéquipier inaccessible ou don perdu : 3 essais bornés puis abandon annoncé, plus de plan', async () => {
-  for (const o of [{ stuck: true }, { lost: true }]) {
-    const sb = sandbox(Object.assign({ items: [it('iron_chestplate')] }, o));
-    for (let i = 0; i < 3; i++) { sb.mates[0].at = sb.t; assert.strictEqual((await sb.G('deliverIronAidSkill')()).ok, false); }
-    assert.ok(sb.events.some((e) => e.type === 'iron_aid_give_up' && e.why === 'delivery_failed'));
+test('coéquipier inaccessible : 3 essais bornés puis une pause annoncée, trois minutes au plus', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], stuck: true });
+  for (let i = 0; i < 3; i++) { sb.mates[0].at = sb.t; assert.strictEqual((await sb.G('deliverIronAidSkill')()).ok, false); }
+  assert.ok(sb.events.some((e) => e.type === 'iron_aid_give_up' && e.why === 'delivery_failed'));
+  sb.mates[0].at = sb.t;
+  assert.strictEqual(sb.G('ironAidNow')(true), null);
+  assert.ok(sb.t - T0 < 10 * 60000);
+  sb.t += 180000; sb.mates[0].at = sb.t;
+  assert.ok(sb.G('ironAidNow')(true), 'l aide reprend');
+});
+
+test('remise ratée à côté de lui : le donneur ne renonce pas et ne repart pas, nouvel essai dans la minute (escp1 35.68)', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], lost: true });
+  for (let i = 0; i < 4; i++) {
     sb.mates[0].at = sb.t;
-    assert.strictEqual(sb.G('ironAidNow')(true), null);
-    assert.ok(sb.t - T0 < 10 * 60000);
+    const t = sb.t;
+    assert.strictEqual((await sb.G('deliverIronAidSkill')()).ok, false);
+    assert.ok(sb.t - t <= 60000, `${sb.t - t} ms`);
+  }
+  assert.ok(!sb.events.some((e) => e.type === 'iron_aid_give_up') && !sb.calls.includes('return'), sb.calls.join());
+  assert.ok(sb.events.some((e) => e.type === 'iron_aid_again' && e.fails === 3));
+  sb.mates[0].at = sb.t;
+  assert.ok(sb.G('ironAidNow')(true));
+});
+
+// escp1 35.4 : personne ne l'atteint → elle est à lui, et il le sait.
+test('pièce restée au sol : publiée au receveur, pas reforgée tout de suite', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')] });
+  sb.handOffPieces = async () => { sb.items.length = 0; return { given: 0, reason: 'on_ground', left: { pieces: ['iron_chestplate'], at: sb.t, x: 61, y: 64, z: -7 } }; };
+  assert.strictEqual((await sb.G('deliverIronAidSkill')()).ok, false);
+  const b = JSON.parse(JSON.stringify(sb.G('ironAidBeat')({}))).left;
+  assert.deepStrictEqual([b.to, b.pieces, b.x, b.z], ['NethBot2', ['iron_chestplate'], 61, -7]);
+  assert.ok(sb.calls.includes('beat'));
+  sb.mates[0].at = sb.t;
+  assert.strictEqual(sb.G('ironAidNow')(true), null, 'il va la chercher');
+  sb.t += 120000; sb.mates[0].at = sb.t;
+  assert.ok(sb.G('ironAidNow')(true), 'toujours pas prise : on en refait une');
+  sb.t += 300000;
+  assert.strictEqual(sb.G('ironAidBeat')({}).left, undefined, 'elle a disparu');
+});
+
+test('receveur : la pièce au sol à ma base → je coupe le minage, /home safe, je la ramasse, /home work ; une seule fois', async () => {
+  const left = { to: 'NethBot3', pieces: ['iron_helmet'], x: 44, y: 70, z: 44, at: T0 - 10000 };
+  const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, left }] });
+  delete sb.table['rdv:NethBot3:NethBot1'];                       // pas de rendez-vous : le donneur est reparti
+  const planner = { cancelled: false, skillParent: null };
+  const skill = { cancelled: false, skillParent: planner };
+  sb.taskToken = skill; sb._skillInFlight = 1; sb._curGoal = { name: 'iron_deep', skill: 'branchMine' };
+  sb.G('giftLeftTick')();
+  assert.deepStrictEqual([skill.cancelled, planner.cancelled, sb.G('_rdvPreempted')], [true, false, 'iron_deep']);
+  sb.taskToken = planner; sb._skillInFlight = 0; sb._curGoal = null;
+  sb._sweepDeathLoot = async (d) => { sb.calls.push('sweep:' + d.x + ',' + d.z); sb.worn = FULL; return 'done'; };
+  assert.strictEqual(await sb.G('giftLeftStep')(1), true);
+  assert.deepStrictEqual(sb.calls.filter((c) => c !== 'beat'), ['bookmark:work', 'safe:rdv', 'walk', 'sweep:44,44', 'armor', 'return:gift_left']);
+  const e = sb.events.find((x) => x.type === 'gift_left_fetch' && x.phase === 'end');
+  assert.deepStrictEqual([e.gained, e.why, sb.G('_rdvBusy')], [1, 'done', false]);
+  sb.worn = FULL.slice(1);
+  assert.strictEqual(await sb.G('giftLeftStep')(1), false, 'cette pièce-là ne le reprend plus');
+});
+
+test('receveur : la pièce au sol n est plus utile, trop loin, ou un combat en vue → il continue', async () => {
+  const left = { to: 'NethBot3', pieces: ['iron_helmet'], x: 44, y: 70, z: 44, at: T0 - 10000 };
+  for (const set of [(s) => { s.worn = FULL; }, (s) => { s._safeHomeSurface = false; }, (s) => { s._seenThreatDist = () => 5; }, (s) => { s.mates[0].left = { ...left, at: T0 - 280000 }; }]) {
+    const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, left }] });
+    set(sb);
+    assert.strictEqual(await sb.G('giftLeftStep')(1), false);
+    assert.ok(!sb.calls.some((c) => c.startsWith('safe')));
   }
 });
 

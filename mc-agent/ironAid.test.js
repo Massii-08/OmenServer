@@ -199,3 +199,31 @@ test('chaîne : renfort → fondre ce que j ai, puis livrer des lingots, jamais 
   assert.strictEqual(next(ctx({ raw_iron: 5 }, false)), next({ ...ctx({ raw_iron: 5 }, false), ironAid: AID({ pieces: [], ingots: 5, need: 5 }) }));
   assert.strictEqual(next(ctx({ iron_ingot: 5 }, true)), 'help_deliver');
 });
+
+// 23/12, escp1 35.4 : jambières lancées à la base, jamais ramassées ; le donneur est reparti au diamant, le receveur n'a rien su.
+test('giftLeftFor : la pièce au sol pour moi, encore utile et encore là, une seule fois', () => {
+  const left = { to: 'moi', pieces: ['iron_leggings'], x: 88, y: 66, z: 20, at: T0 - 20000 };
+  const at = (o = {}) => A.giftLeftFor({ me: 'moi', missing: ['iron_leggings', 'iron_boots'], now: T0, mates: [{ name: 'B', at: T0, left: { ...left, ...o } }] });
+  assert.deepStrictEqual([at().from, at().pieces, at().x], ['B', ['iron_leggings'], 88]);
+  assert.strictEqual(at({ to: 'autre' }), null);
+  assert.strictEqual(at({ at: T0 - A.LEFT_TTL_MS }), null, 'elle a disparu');
+  assert.strictEqual(at({ pieces: ['iron_helmet'] }), null, 'je l ai déjà');
+  assert.strictEqual(A.giftLeftFor({ me: 'moi', missing: ['iron_leggings'], now: T0, done: new Set([left.at]), mates: [{ name: 'B', left }] }), null);
+  assert.strictEqual(A.giftLeftFor({ me: 'moi', missing: [], now: T0, mates: null }), null);
+});
+
+test('leftRoute : à pied si c est près, par /home si elle est à ma base, rien si elle aura disparu', () => {
+  const left = { x: 88, y: 66, z: 20, at: T0 };
+  const r = (o) => A.leftRoute({ left, self: { x: 90, y: 66, z: 24 }, safe: { x: 94, y: 70, z: 31 }, now: T0, ...o });
+  assert.strictEqual(r(), 'walk');
+  assert.strictEqual(r({ self: { x: 167, y: 15, z: 5 } }), 'home');
+  assert.strictEqual(r({ self: { x: 167, y: 15, z: 5 }, safe: null }), null);
+  assert.strictEqual(r({ self: { x: 167, y: 15, z: 5 }, now: T0 + A.LEFT_TTL_MS - 8000 }), null);
+});
+
+test('afterFail : trois échecs près de lui → on recommence dans la minute ; loin → une pause de 3 min au plus', () => {
+  assert.deepStrictEqual(A.afterFail({ fails: 1, dist: 200 }), { waitMs: 5000 });
+  const near = A.afterFail({ fails: 3, dist: 20 });
+  assert.ok(near.waitMs <= 60000 && !near.restMs);
+  assert.ok(A.afterFail({ fails: 3, dist: 200 }).restMs <= 180000);
+});
