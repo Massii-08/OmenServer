@@ -202,3 +202,13 @@ test('jeton annulé PENDANT un collect (skill expiré) → pas de 2e collect, pa
   assert.strictEqual(calls.goto.length, 0);
   assert.strictEqual(res.cancelled, true);
 });
+
+test('gather : plus d\'outil capable (pioche cassée) → rend la main tout de suite, sans explorer ni insister', async () => {
+  const { bot, calls } = makeBot({ target: pos(3, 70, 0) });
+  bot.collectBlock.collect = async (b) => { calls.collect.push(b); throw new Error('Bot does not have a harvestable tool!'); };
+  const res = await gather(bot, { name: 'oak_log', count: 8, explore: true });
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.reason, 'no_tool');
+  assert.strictEqual(calls.collect.length, 2, 'un essai et une seule reprise');
+  assert.strictEqual(calls.goto.length, 0, 'aucune exploration');
+});

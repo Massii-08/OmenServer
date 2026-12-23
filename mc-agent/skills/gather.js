@@ -226,6 +226,9 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
       } catch (e2) {
         swallow('gather:collect', e2);
         stopResidual(bot);                       // collectBlock laisse son goal actif → creusage fantôme
+        // Plus de pioche (dep1/NethBot1 23/12 : 35 essais à mains nues, 2 min) : inutile d'essayer un autre bloc, le
+        // planner refait l'outil. Ce bloc-ci n'est pas mort, il attend la pioche.
+        if (/harvestable tool/i.test(String((e2 && e2.message) || e2))) return { ok: got > 0, got, reason: 'no_tool' };
         dead.set(keyOf(block.position), Date.now());   // ne plus viser cette cible morte (persiste DEAD_BLOCK_TTL_MS)
         if (doExplore && explorations <= count) { i--; continue; } // l'explore du tour suivant cherche AILLEURS
         if (got === 0) return { ok: false, reason: 'collect_failed' };
