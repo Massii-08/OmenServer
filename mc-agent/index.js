@@ -12464,7 +12464,7 @@ function ironShortNow() {
 
 let _mountainExtra = false;                      // avance déjà annoncée sur ce chantier
 /** Compte atteint, mais du minerai reste à ≤ 8 blocs et l'équipe en manque : 3 s par minerai, des minutes pour revenir (jourp1
- *  15,3 : 3 pris sur 15, les deux autres nus). `over` = fer déjà pris en plus ; un plastron d'avance, deux pour un donneur. */
+ *  15,3 : 3 pris sur 15, une pièce manquant à chacun des deux autres). `over` = fer déjà pris en plus ; un plastron d'avance, deux pour un donneur. */
 function mountainExtraOk(ores, over, cap) {
   const p = bot.entity && bot.entity.position;
   if (!p || !ores || over >= cap || over >= teamIronNow()) return false;
