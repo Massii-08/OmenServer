@@ -868,6 +868,7 @@ function tripGlue(over = {}) {
     herdToMarkAfterFail: HR.herdToMarkAfterFail,
     buildCtxInv: () => ({}),
     nearestPassive: () => null,
+    cheapestPrey: () => null, HUNT_RUN_RADIUS: HR.HUNT_RUN_RADIUS, HUNT_RUN_COST: HR.HUNT_RUN_COST, HERD_WALK_MIN: HR.HERD_WALK_MIN,
     HUNT_SIGHT_RADIUS: F.HUNT_SIGHT_RADIUS,
     huntPassive: async () => ({ ok: true, kills: 0 }),
     RAW2COOKED: {},

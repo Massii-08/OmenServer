@@ -304,7 +304,7 @@ const {
 } = require('./foodTrip');
 // TROUPEAUX VUS (22/10, huntReach.js) : chaque animal de bot.entities (jusqu'à 96 blocs) est noté par
 // cellule de 32 dans le mémo de base ; l'expédition vise le troupeau connu le plus proche AVANT les biomes.
-const { herdSightings, herdsLoad, herdsObserve, herdsForget, herdsChanged, pickHerd, knownHerdNear, herdToMarkAfterFail, HERD_MEMO_KEY, HERD_CELL } = require('./huntReach');
+const { herdSightings, herdsLoad, herdsObserve, herdsForget, herdsChanged, pickHerd, knownHerdNear, herdToMarkAfterFail, HUNT_RUN_RADIUS, HUNT_RUN_COST, HERD_WALK_MIN, HERD_MEMO_KEY, HERD_CELL } = require('./huntReach');
 const { shelterCraftThrottled } = require('./lowhp');
 
 function parseArgs(argv) {
@@ -2917,6 +2917,7 @@ function foodHerdKnown() {
  * (rien à faire, ou épisode RELÂCHÉ : jamais d'immobilité sans fin) ; sinon { wait:true } → le planner re-dérive.
  */
 const FOOD_FIRST_BLOCKED_MS = 5000;
+const FOOD_FIRST_BUSY_MAX_MS = 60000;
 async function foodFirstStep(g, gen) {
   if (!NO_GIVE || IS_MAPPER || !g) return null;
   // PV critiques : même un craft passe APRÈS la nourriture. Refaire une pioche = remonter en surface, et les
@@ -2976,6 +2977,14 @@ async function foodFirstStep(g, gen) {
       await sleep(1000);
     } else {
       if (_foodRunBusy || _huntCookBusy > 0) { await sleep(1000); continue; }
+      // La survie tient encore le bot (warp, eau, combat) : la sortie rendrait la main en quelques ms (sec1 21,1 : six essais à vide).
+      const held = (_ff.busyMs || 0) < FOOD_FIRST_BUSY_MAX_MS ? foodTripState().busyWhy : null;
+      if (held) {
+        if (!_ff.busyMs) emit({ type: 'food_first_wait', why: held });
+        _ff.busyMs = (_ff.busyMs || 0) + 1000;
+        await sleep(1000);
+        continue;
+      }
       _ff.runs += 1;
       _foodRunBusy = true;                                  // le timer ne lance pas une 2e sortie par-dessus
       const before = foodPoints(buildCtxInv(bot));
@@ -5305,7 +5314,7 @@ function foodTripCell(o = {}) {
   const avoid = triedCellsLoad(st, now);
   // Sortie LONGUE (24/10) : portée élargie (≤ 400 blocs). Les troupeaux arrivés-bredouilles sont déjà
   // oubliés (foodTripMark → herdsForget) et les cibles ratées écartées 20 min (mémo de base).
-  const herdOpts = { avoid, now };
+  const herdOpts = { avoid, now, minDist: HERD_WALK_MIN };
   if (o.long && Number.isFinite(o.maxDist)) herdOpts.maxDist = o.maxDist;
   // Un troupeau VU (herdScanTick) bat une cellule de biome où il y a « probablement » des bêtes.
   const herd = pickHerd(herdsLoad(st, now), { x: p.x, z: p.z }, herdOpts);
@@ -5500,13 +5509,13 @@ async function huntCookGoal(target, opts = {}) {
     return await runHuntCook({
       token: tok,
       inventory: () => buildCtxInv(bot),
-      passiveInView: () => { try { return !!nearestPassive(bot, HUNT_SIGHT_RADIUS); } catch (e) { return false; } },
+      passiveInView: () => { try { const c = cheapestPrey(bot, { radius: HUNT_RUN_RADIUS }); return !!c && c.cost <= HUNT_RUN_COST; } catch (e) { return false; } },
       // Le plafond est RÉEL : à l'expiration `cancel()` coupe le jeton dérivé que huntPassive relit à
       // chaque proie (withTimeout seul rend la main mais laisse la chasse tourner en fond).
       hunt: ({ count, token, ms, cancel }) => withTimeout(
         // `ms` : la chasse tient ELLE-MÊME son échéance et rend ses prises ; withTimeout n'est plus qu'un filet
         // (prises et causes étaient perdues à 45 s pile : `kills:0` avec 4 bœufs en poche, banc 22/12).
-        huntPassive(bot, { count, maxDistance: HUNT_SIGHT_RADIUS, maxFails: HUNT_MAX_FAILS, ms }, token,
+        huntPassive(bot, { count, maxDistance: HUNT_RUN_RADIUS, maxCost: HUNT_RUN_COST, maxFails: HUNT_MAX_FAILS, ms }, token,
           { onPrey: (o) => noteHuntPrey(o), makeRoom: () => huntMakeRoom() }),
         ms + HUNT_HARD_EXTRA_MS, () => { try { cancel(); } catch (e) {} try { stopMotion(); } catch (e) {} }),
       // Piles de viande crue, la plus abondante d'abord : le four se pose (puis se reprend) une fois par
@@ -8179,6 +8188,12 @@ function nightSkipGoal(g, ctx) {
     if (now - (_nightDeferAt[k] || 0) >= 60000) { _nightDeferAt[k] = now; emit({ type: 'night_defer', goal: k }); }
   }
   return d;
+}
+
+/** Un monstre assez près pour justifier un mur de panique (un arc porte à 16). */
+function panicThreatNear() {
+  const d = _nearestThreatDist();
+  return typeof d === 'number' && d <= 24;
 }
 
 /** Distance du plus proche hostile à craindre (null si aucun). Jamais de throw. */
@@ -15716,6 +15731,9 @@ async function onSpawn() {
             try { await withTimeout(eat(bot), 2500, () => {}); } catch (e) {}
             return;
           }
+          // Personne autour : ces PV viennent de la faim ou d'un combat fini. Le mur se posait quand même toutes les 8 s et
+          // volait le but de la chasse qui devait le nourrir (sec1/NethBot2 et 3 : `goal_stolen`, 23/12).
+          if (!panicThreatNear()) { try { await withTimeout(eat(bot), 2500, () => {}); } catch (e) { swallow('panic:eat', e); } return; }
           try { stopMotion({ force: true, vital: 'panic_wall' }); } catch (e) {}
           // panicWall (module dédié, hole C) : mur ROBUSTE même en grotte ouverte (pontage sur le
           // bloc-sol du bot) — l'ancien inline échouait en silence là où les mobs essaiment.
