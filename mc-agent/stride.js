@@ -5,6 +5,9 @@
 //   2. dans les angles, frottés un par un ;
 //   3. dans de faux `stuck` : tant que l'A* cherche, elle ne sait plus que le bot avance → calcul jeté toutes les 3,5 s ;
 //   4. sur une case qu'il n'atteindra pas (rive trop haute, bord gardé) : même chemin redonné sans fin, 3,5 s par essai.
+//   5. sur l'arête des cases : elle ne centre le chemin que jusqu'au premier bloc à ouvrir, et compte sur un nouveau calcul après
+//      chaque coup. Le bloc du haut d'une marche descendante (deux crans au-dessus de la case) n'en déclenche pas : il longeait la
+//      paroi jusqu'à la case d'à côté du but, et y restait (15 s, carte B).
 // Rien n'est changé dans node_modules : `path_update` donne le tableau VIVANT du chemin (même astuce que placeReturn.js).
 //
 // Couper court n'est permis que si la VRAIE physique, simulée d'ici, y va d'une traite : sans toucher un mur, sans eau, sans
@@ -30,6 +33,7 @@ const BAD_COST = 101;           // > 100 : la bibliothèque écarte la case
 
 const free = (n) => !!n && n.toBreak.length === 0 && n.toPlace.length === 0;
 const cellKey = (n) => Math.floor(n.x) + ',' + Math.floor(n.y + 0.01) + ',' + Math.floor(n.z);
+const center = (n) => { if (Number.isInteger(n.x) && Number.isInteger(n.z)) { n.x += 0.5; n.z += 0.5; } };
 
 /** Une colonne où passer le corps : rien d'évité ni de liquide aux pieds et à la tête, un sol sec à 4 blocs au plus. */
 function columnSafe(moves, cache, x, y, z) {
@@ -139,6 +143,7 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     if (!r || !Array.isArray(r.path)) return;
     const was = partial;
     path = r.path; partial = r.status === 'partial'; cache = new Map();
+    if (!partial) path.forEach(center);           // calcul en cours : ces cases sont encore les siennes
     if (!path.length) return;
     if (!partial) { cut(); return; }
     if (!was || !startAt) startAt = bot.entity.position.clone();
