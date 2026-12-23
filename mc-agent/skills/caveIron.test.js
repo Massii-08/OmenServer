@@ -180,3 +180,15 @@ test('cave_target porte la source (live = fer vu par le bot, map = carte) — me
   await caveIron(Object.assign({ cave: cave(1) }, d2));
   assert.strictEqual(d2.events[0].src, 'map');
 });
+
+test('à portée mais caché : se placer face au minerai, puis miner ; toujours caché → hidden', async () => {
+  const hidden = [20];
+  const d = deps({ hidden, over: { reveal: async () => { hidden.length = 0; } } });
+  const r = await caveIron(Object.assign({ cave: cave(1) }, d));
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.mined, 1);
+  let tries = 0;
+  const d2 = deps({ hidden: [20], over: { reveal: async () => { tries++; } } });
+  assert.strictEqual((await caveIron(Object.assign({ cave: cave(1) }, d2))).reason, 'hidden');
+  assert.strictEqual(tries, 1);
+});

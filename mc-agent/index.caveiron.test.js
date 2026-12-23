@@ -47,6 +47,7 @@ function sandbox(o = {}) {
       blockAt: (v) => (o.blockAt ? o.blockAt(v) : { name: 'iron_ore' }),
       canSeeBlock: () => o.canSee !== false,
     },
+    _diamondFaceVisible: (t) => !!sb.bot.blockAt(t) && sb.bot.canSeeBlock(),
     loadBaseState: () => sb.base,
     saveBaseState: (st) => { sb.base = st; return true; },
     _teamClaims: o.noClaims ? null : {
@@ -153,6 +154,15 @@ test('runCaveIron : échec persisté avec sa raison ; annulation NON persistée'
   const sb2 = sandbox({ ores: GRAPPE, skillResult: { ok: false, reason: 'cancelled' } });
   await sb2.runCaveIron();
   assert.strictEqual(sb2.base.caveFails, undefined);
+});
+
+test('runCaveIron : grappe ratée → réservation laissée (les autres l\'évitent) ; réussie ou annulée → rendue', async () => {
+  for (const [res, kept] of [[{ ok: false, reason: 'hidden' }, 1], [{ ok: false, reason: 'stair_missed' }, 1],
+    [{ ok: false, reason: 'cancelled' }, 0], [{ ok: true, mined: 3 }, 0]]) {
+    const sb = sandbox({ ores: GRAPPE, skillResult: res });
+    await sb.runCaveIron();
+    assert.strictEqual(Object.keys(sb.claims).length, kept, String(res.reason));
+  }
 });
 
 test('runCaveIron : claim refusée → cave_failed claimed, skill non lancé', async () => {

@@ -23,6 +23,7 @@ const TORCH_EVERY_ORES = 3;          // une torche tous les 3 minerais traités 
  *   oreState(ore)       → 'ore' | 'gone' | 'unknown'  (unknown = chunk non lu)
  *   approach(ore)       → bool   se met à portée du minerai (borné)
  *   canSee(ore)         → bool   ligne de vue (garde anti-« à travers la paroi »)
+ *   reveal(ore)         → bool   se place d'où une face est visible (borné, facultatif)
  *   mineVein(ore)       → number minerais bruts gagnés (filon compris)
  *   survivalTick()      → Promise  combat/fuite/manger (best-effort)
  *   placeTorch()        → Promise  (best-effort)
@@ -83,7 +84,14 @@ async function caveIron(o = {}, token = null) {
     st = await safe(() => o.oreState(ore), 'unknown');
     if (st === 'gone') { goneOre(ore); continue; }
     if (st !== 'ore') { stats.unreached++; continue; }
-    if (!(await safe(() => o.canSee(ore), false))) { stats.hidden++; continue; }
+    // À portée mais sans ligne de vue (23/12 : 18 échecs `hidden`, minerai à moins de 4,5 blocs) : se placer face à lui.
+    let seen = await safe(() => o.canSee(ore), false);
+    if (!seen && typeof o.reveal === 'function') {
+      await safe(() => o.reveal(ore), false);
+      if (cancelled()) continue;
+      seen = await safe(() => o.canSee(ore), false);
+    }
+    if (!seen) { stats.hidden++; continue; }
     const n = Number(await safe(() => o.mineVein(ore), 0)) || 0;
     if (n > 0) {
       stats.mined += n;

@@ -9442,7 +9442,8 @@ async function runCaveIron(opts = {}) {
         if (!tok.cancelled) { try { stair = await _caveStairTo(e, tok); } catch (err) { errs.push(err); } }
         if (tok.cancelled) return false;
         if (stair && stair.teleported) return 'interrupted';   // mort / TP en plein escalier : pas de verdict
-        const ok = await _caveGotoOre(e, tok, errs);
+        // Escalier raté : l'approche fine garde sa chance, mais courte (66 s perdues après un `drop_ahead` immédiat).
+        const ok = await _caveGotoOre(e, tok, errs, stair && stair.tried && !stair.reached ? 15000 : 60000);
         if (ok) return true;
         const p1 = bot.entity && bot.entity.position;
         const d1 = p1 ? Math.hypot(p1.x - e.x, p1.y - e.y, p1.z - e.z) : null;
@@ -9458,7 +9459,13 @@ async function runCaveIron(opts = {}) {
       canSee: (o) => {
         const b = bot.blockAt(vec3Lib(o.x, o.y, o.z));
         if (!b) return false;
-        return typeof bot.canSeeBlock === 'function' ? !!bot.canSeeBlock(b) : true;
+        return typeof bot.canSeeBlock === 'function' ? _diamondFaceVisible(o) : true;
+      },
+      // Même geste que devant un diamant : se placer d'où une face est à portée et en vue, creuser permis.
+      reveal: async (o) => {
+        await withTempMovements(bot, Movements, { canDig: true }, async () => {
+          try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalLookAtBlock(vec3Lib(o.x, o.y, o.z), bot.world, { reach: 4.3 })), 12000, stop); } catch (e) { swallow('cave:reveal', e); }
+        });
       },
       mineVein: async (o) => {
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return 0; }
@@ -9482,7 +9489,10 @@ async function runCaveIron(opts = {}) {
     }, tok);
   } finally {
     _caveTripBusy = false;
-    try { if (_teamClaims) _teamClaims.release(cave.key); } catch (e) {}
+    // Grappe ratée pour de bon : la réservation n'est pas rendue, elle s'éteint seule (claims TTL) — un coéquipier
+    // ne va pas perdre la même minute au même endroit.
+    const dud = !!r && !r.ok && ['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason);
+    try { if (_teamClaims && !dud) _teamClaims.release(cave.key); } catch (e) { swallow('cave:release', e); }
   }
   // BUDGET (23/10) : tout essai sauf cancelled compte (interrupted compris : ses minutes sont perdues
   // aussi) — cf. caveIron.caveBudgetRecord. Le verdict est rendu au prochain ironCaveCtx (cache vidé).
