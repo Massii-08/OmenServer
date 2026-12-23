@@ -63,6 +63,7 @@ const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: 
 const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH } = require('./aura');
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { gather, woodExpeditionCount, woodExploreShape } = require('./skills/gather');
+const { trunksOf } = require('./skills/fellTree');
 const { gotoWithTimeout } = require('./skills/explore');   // trajet borné ET interruptible (abortIf)
 // Kit de secours en coffre (run 10, 20/10) — décisions PURES, glue « KIT DE SECOURS EN COFFRE ».
 const { depositPlan, restorePlan, STASH_NEAR_BASE } = require('./stash');
@@ -12073,6 +12074,19 @@ async function establishBase(opts = {}) {
       const wet = (function () { try { return isInWater(bot); } catch (e) { return false; } })();
       return distFrom(pp) >= basecamp.MIN_BASE_DIST && isSurfaceSpot({ y: pp.y, inWater: wet });
     };
+    // EN ROUTE (23/12) : au premier bon site on s'arrête, au lieu d'aller jusqu'au point visé au hasard. Base commune
+    // seulement : la personnelle garde sa cible, choisie pour s'écarter des autres.
+    const logIds = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log')).map((n) => bot.registry.blocksByName[n].id);
+    let sited = false;
+    const _siteHere = () => {
+      const pp = bot.entity && bot.entity.position;
+      if (!pp || !bot.entity.onGround || distFrom(pp) < basecamp.SITE_MIN_DIST || !_atGoodSpot()) return false;
+      const at = (x, y, z) => { const b = _blockXYZ(x, y, z); return b ? { name: b.name, solid: b.boundingBox === 'block' } : null; };
+      const trunks = trunksOf(bot.findBlocks({ matching: logIds, maxDistance: basecamp.SITE_RADIUS, count: 256 }), at);
+      if (!basecamp.goodSite({ pos: pp, spawn: origin, surface: true, trunks })) return false;
+      emit({ type: 'base_site', x: Math.round(pp.x), y: Math.round(pp.y), z: Math.round(pp.z), d: Math.round(distFrom(pp)), trunks: trunks.length });
+      return true;
+    };
     for (const plan of plans) {
       if (_atGoodSpot()) break;
       spot = basecamp.pickBaseSpot({
@@ -12082,11 +12096,15 @@ async function establishBase(opts = {}) {
         type: 'base_establish_start', x: spot.x, z: spot.z,
         source: spot.source, biome: spot.biome || null, personal, dist: plan.dist,
       });
+      const watch = personal ? null : setInterval(() => {
+        try { if (!sited && !_baseAbort && _siteHere()) { sited = true; stopMotion(); } } catch (e) { swallow('base:site', e); }
+      }, 400);
       try {
         rGoto = await withTimeout(
-          bot.pathfinder.goto(new pfGoals.GoalNearXZ(spot.x, spot.z, 12)),
+          bot.pathfinder.goto(new pfGoals.GoalNearXZ(spot.x, spot.z, 12)).catch((e) => { if (!sited) throw e; }),
           90000, () => { try { stopMotion(); } catch (e) {} });
       } catch (e) { rGoto = { ok: false }; }   // NoPath → on retente ailleurs, pas d'abandon
+      finally { clearInterval(watch); }
       if (_baseAbort) return;
     }
     const p = bot.entity && bot.entity.position;
