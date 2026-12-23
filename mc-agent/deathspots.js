@@ -36,21 +36,28 @@ const NEST_MERGE = 12;                       // re-mort à deux pas : le même n
 const NEST_TTL_MS = 30 * 60 * 1000;
 const NEST_SURFACE_TTL_MS = 10 * 60 * 1000;  // le jour nettoie
 const NEST_MOBS = 3;                         // fuir devant autant de monstres = un nid
+// Simple fuite, personne n'est mort : plus petit, plus court, et ignoré par un bot en armure et en forme (`brave`), car les
+// grottes à fer sont là où sont les monstres. Une mort ferme le lieu à tous, armure ou pas (carteC2/NethBot1 : 4 pièces
+// et 20 PV, re-tué sur place 30 s après).
+const NEST_FLED_RADIUS = 16;
+const NEST_FLED_TTL_MS = 10 * 60 * 1000;
 const MAX_NESTS = 12;
 
 function _finite(n) { return typeof n === 'number' && Number.isFinite(n); }
 function _dist(ax, az, bx, bz) { return Math.hypot(ax - bx, az - bz); }
 /** Distance d'un nid à un point ; hauteur inconnue d'un côté → à plat. */
 function _nestDist(n, x, y, z) { return Math.hypot(n.x - x, _finite(n.y) && _finite(y) ? n.y - y : 0, n.z - z); }
-const _nestTtl = (n) => (n.surface ? NEST_SURFACE_TTL_MS : NEST_TTL_MS);
+const _fled = (n) => !!n.why && n.why !== 'death';
+const _nestTtl = (n) => (_fled(n) ? NEST_FLED_TTL_MS : n.surface ? NEST_SURFACE_TTL_MS : NEST_TTL_MS);
+const _nestRadius = (n) => (_fled(n) ? NEST_FLED_RADIUS : NEST_RADIUS);
 
 const CAPS = [{ dx: 1, dz: 0 }, { dx: 0, dz: 1 }, { dx: -1, dz: 0 }, { dx: 0, dz: -1 }];
-/** PUR — marches d'un escalier (un bloc en avant, un bloc plus bas) à ≤ NEST_RADIUS d'un nid. */
+/** PUR — marches d'un escalier (un bloc en avant, un bloc plus bas) à portée d'un nid. */
 function stairInNests({ from, toY, dir, nests }) {
   const X = Math.floor(from.x); const Y = Math.floor(from.y); const Z = Math.floor(from.z);
   let hits = 0;
   for (let k = 1; k <= Y - toY; k++) {
-    if (nests.some((n) => _nestDist(n, X + dir.dx * k, Y - k, Z + dir.dz * k) <= NEST_RADIUS)) hits++;
+    if (nests.some((n) => _nestDist(n, X + dir.dx * k, Y - k, Z + dir.dz * k) <= _nestRadius(n))) hits++;
   }
   return hits;
 }
@@ -102,13 +109,16 @@ function createDeathSpots(opts = {}) {
     nests = nests.filter((n) => t - n.at < _nestTtl(n));
     return nests;
   }
-  /** Ajoute ou prolonge ; rend true si c'est un nid de plus. */
+  /** Ajoute ou prolonge ; rend true si c'est un lieu de plus. La mort remplace les fuites du même endroit, pas l'inverse. */
   function _putNest(n) {
-    const same = nests.find((o) => _nestDist(o, n.x, n.y, n.z) <= NEST_MERGE && !!o.surface === !!n.surface);
+    const here = nests.filter((o) => _nestDist(o, n.x, n.y, n.z) <= NEST_MERGE && !!o.surface === !!n.surface);
+    const same = here.find((o) => _fled(o) === _fled(n));
     if (same) { if (n.at > same.at) same.at = n.at; return false; }
+    if (!_fled(n)) nests = nests.filter((o) => !here.includes(o));
     nests.push(n);
-    if (nests.length > MAX_NESTS) nests = nests.slice().sort((a, b) => a.at - b.at).slice(nests.length - MAX_NESTS);
-    return true;
+    const end = (o) => o.at + _nestTtl(o);
+    if (nests.length > MAX_NESTS) nests = nests.slice().sort((a, b) => end(a) - end(b)).slice(nests.length - MAX_NESTS);
+    return !(_fled(n) && here.length);
   }
 
   return {
@@ -120,19 +130,20 @@ function createDeathSpots(opts = {}) {
       return { ok: true, fresh: _putNest({ x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z), at: t, why: p.why || 'death', surface: !p.underground }) };
     },
 
-    /** Le nid le plus proche à ≤ NEST_RADIUS de ce point, ou null. */
-    nestAt(x, y, z) {
+    /** Le nid le plus proche qui couvre ce point, ou null. `brave` (en armure, en forme) : les simples fuites ne comptent pas. */
+    nestAt(x, y, z, { brave = false } = {}) {
       if (!_finite(x) || !_finite(z)) return null;
-      let best = null; let bestD = NEST_RADIUS;
+      let best = null; let bestD = Infinity;
       for (const n of _liveNests(now())) {
+        if (brave && _fled(n)) continue;
         const d = _nestDist(n, x, y, z);
-        if (d <= bestD) { best = n; bestD = d; }
+        if (d <= _nestRadius(n) && d < bestD) { best = n; bestD = d; }
       }
       return best ? Object.assign({}, best) : null;
     },
 
-    /** Copie des nids vivants (mémo de base, présence d'équipe). */
-    nests() { return _liveNests(now()).map((n) => Object.assign({}, n)); },
+    /** Copie des nids vivants (mémo de base, présence d'équipe) ; `brave` comme ci-dessus. */
+    nests({ brave = false } = {}) { return _liveNests(now()).filter((n) => !(brave && _fled(n))).map((n) => Object.assign({}, n)); },
 
     /** Nids d'un équipier ou d'avant un redémarrage, avec leur âge d'origine. → ceux qu'on ne connaissait pas. */
     addNests(list) {
@@ -215,6 +226,6 @@ function createDeathSpots(opts = {}) {
 
 module.exports = {
   createDeathSpots, stairHeading, stairInNests,
-  NEST_RADIUS, NEST_TTL_MS, NEST_SURFACE_TTL_MS, NEST_MOBS, MAX_NESTS,
+  NEST_RADIUS, NEST_TTL_MS, NEST_SURFACE_TTL_MS, NEST_FLED_RADIUS, NEST_FLED_TTL_MS, NEST_MOBS, MAX_NESTS,
   RADIUS, WINDOW_MS, TTL_MS, THRESHOLD, MAX_DEATHS, MAX_BANS,
 };

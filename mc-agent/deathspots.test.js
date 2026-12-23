@@ -330,6 +330,48 @@ test('nid : la liste d un équipier (ou du mémo) s ajoute sans rajeunir ni doub
   for (const bad of [null, 'x', [null, { x: 'a' }, { x: 1, z: 1 }]]) assert.equal(b.addNests(bad).length, 0);
 });
 
+// 23/12, rejoué sur 14 parties : 17 nids de simple fuite, 0 grotte à fer sur 286 fermée par eux ; 69 morts, 17 grottes
+// fermées (3 menaient à une nouvelle mort). Un joueur en armure retourne là où il a fui à moitié nu.
+const { NEST_FLED_RADIUS, NEST_FLED_TTL_MS } = require('./deathspots');
+const FUITE = { x: 139, y: 3, z: 89, why: 'crowd', underground: true };       // carteC7/NethBot2, 58,2 min
+test('nid de simple fuite : 16 blocs et 10 min, même sous terre ; une mort garde 24 blocs et 30 min', () => {
+  let t = 0;
+  const ds = createDeathSpots({ now: () => t });
+  ds.noteNest(FUITE);
+  ds.noteNest(MORT1);
+  assert.deepEqual([NEST_FLED_RADIUS, NEST_FLED_TTL_MS], [16, 10 * MIN]);
+  assert.ok(ds.nestAt(139, 3, 104));
+  assert.equal(ds.nestAt(139, 3, 107), null);
+  assert.ok(ds.nestAt(51, -3, 91), 'la mort : 22 blocs');
+  t = 10 * MIN + 1;
+  assert.equal(ds.nestAt(139, 3, 89), null);
+  assert.ok(ds.nestAt(51, -3, 69));
+});
+
+test('nid : en armure et en forme, le lieu d une fuite ne compte plus ; celui d une mort, si', () => {
+  const ds = createDeathSpots({ now: () => 1000 });
+  ds.noteNest(FUITE);
+  ds.noteNest(MORT1);
+  assert.equal(ds.nestAt(139, 3, 89, { brave: true }), null);
+  assert.ok(ds.nestAt(51, -3, 69, { brave: true }));
+  assert.equal(ds.nests({ brave: true }).length, 1);
+});
+
+test('nid : la mort au même endroit remplace la fuite (un seul nid) ; une fuite ne prolonge pas une mort', () => {
+  let t = 0;
+  const ds = createDeathSpots({ now: () => t });
+  ds.noteNest(Object.assign({}, FUITE, { x: 41, y: -19, z: 76 }));           // 34,0 : fuite
+  t = 30 * 1000;
+  const mort = ds.noteNest({ x: 41, y: -14, z: 82, why: 'death', underground: true });
+  assert.deepEqual([mort.fresh, ds.nests().map((n) => n.why)], [true, ['death']]);
+  t = 25 * MIN;
+  assert.equal(ds.noteNest(Object.assign({}, FUITE, { x: 41, y: -14, z: 82 })).fresh, false);
+  assert.ok(ds.nestAt(41, -14, 82, { brave: true }), 'toujours un nid de mort');
+  t = 31 * MIN;
+  assert.ok(ds.nestAt(41, -14, 82), 'la fuite de 25 min tient encore ses 10 min');
+  assert.equal(ds.nestAt(41, -14, 82, { brave: true }), null, 'mais le nid de mort est fini');
+});
+
 test('escalier : un nid sur la route → un autre cap ; aucun nid ou cap déjà bon → on ne touche à rien', () => {
   const from = { x: 0, y: 64, z: 0 };
   const est = { dx: 1, dz: 0 };
