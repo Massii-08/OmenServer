@@ -155,7 +155,7 @@ function createStepper(bot, { token = null, busy = null } = {}) {
   if (able) { bot.on('physicsTick', tick); bot.on('forcedMove', onForced); }
 
   return {
-    stats,
+    stats, able,
     get cell() { return job ? job.cell : null; },
     async land() {
       const e = bot.entity;

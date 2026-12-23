@@ -292,9 +292,40 @@ test('tunnel à plat puis en pente, vraie physique : pathfinder jamais appelé, 
   }
 });
 
-test('index.js : le pas direct sait qui tient les jambes, et chaque escalier dit ses pas et ses trous', () => {
+test('galerie : couloir, branches latérales et serpentin suivent leur front sans pathfinder dans le couloir, 34 ticks par bloc au plus', async () => {
+  const { branchMine } = require('./branchMine');
+  const rock = (x, y, z) => (y <= 39 || (y <= 45 && (x || z)) ? 'stone' : null);
+  // Couloir droit de 12 blocs, dans deux caps.
+  for (const heading of [{ dx: 1, dz: 0 }, { dx: 0, dz: -1 }]) {
+    const w = world(rock, { pos: [0.5, 40, 0.5], yaw: SOUTH });
+    const bot = miner(w);
+    const t0 = bot.ticks;
+    const r = await branchMine(bot, { targetY: 40, mainLength: 12, branchSpacing: 99, heading, sealCaves: false, approachTimeoutMs: 500 });
+    const per = (bot.ticks - t0) / 12;
+    assert.strictEqual(r.ok, true, JSON.stringify(r));
+    assert.strictEqual(bot.gotos, 0, JSON.stringify(r));
+    assert.strictEqual(bot.dug.length, 24);
+    assert.ok(per < 34, 'ticks par bloc : ' + per);
+    assert.ok(Math.abs(bot.entity.position.x - 0.5) + Math.abs(bot.entity.position.z - 0.5) >= 10, String(bot.entity.position));
+    assert.strictEqual(bot.keys.forward, false);
+    assert.strictEqual(bot.listenerCount('physicsTick'), 0);
+    w.stop();
+  }
+  // Serpentin : quatre virages au moins, et toujours aucun appel à pathfinder (au coude il arrive avant de creuser).
+  const w = world(rock, { pos: [0.5, 40, 0.5], yaw: SOUTH });
+  const bot = miner(w);
+  let k = 0; const rng = () => [0.1, 0.9, 0.2, 0.7][k++ % 4];
+  const r = await branchMine(bot, { targetY: 40, mainLength: 30, serpentine: true, heading: { dx: 1, dz: 0 }, sealCaves: false, rng, approachTimeoutMs: 500 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(bot.gotos, 0, JSON.stringify(r));
+  assert.ok(r.legs.ok >= 25, JSON.stringify(r.legs));
+  w.stop();
+});
+
+test('index.js : le pas direct sait qui tient les jambes ; escalier, tunnel et galerie disent leurs pas', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.js'), 'utf8');
   assert.ok(src.includes('bot._mcaMoveHeld = () => escapeMaster() || handBusy()'));
-  assert.ok(src.includes("emit({ type: 'steps', skill: 'stair'"));
+  assert.ok(src.includes("emit({ type: 'steps', skill, n: r.legs.n"));
+  assert.ok(src.includes("saySteps('stair', r)") && src.includes("saySteps('tunnel', await _tunnelToRaw(") && src.includes("saySteps('gallery', await _branchMineRaw("));
   assert.ok(src.includes("type: 'stair_holes'"));
 });
