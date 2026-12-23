@@ -19,6 +19,9 @@ const MELEE_RADIUS = 6;          // un zombie est plus lent que lui : plus loin,
 const WALL_MIN = 5;              // plus près, jamais de blocs à poser
 const WALLED_MIN = 3;            // un mur collé au creeper ne protège pas
 const SAFE_GAP = 12;             // le travail ne reprend pas avant
+const VAIN_MS = 1000;            // arme chargée, lui à moins de 5 blocs, et pas un coup possible : ce combat ne mène à rien
+const VAIN_FAR_MS = 3500;        // plus loin : il ne vient pas, et on ne l'atteint pas
+const VAIN_HOLD_MS = 4000;       // on y a renoncé : un autre geste, au moins ce temps-là
 const MEMO_MS = 60000;           // un seul mur par creeper dans la minute ; deux fuites : il nous harcèle
 const KNOWN_MS = 30000;          // attendu 4 s sans le voir venir : ignoré tant qu'il reste caché
 
@@ -57,14 +60,19 @@ function wallHolds({ dist, open }) { return !open && dist > WALLED_MIN; }
  * PUR — le geste du moment :
  *   'strike' : lui faire face et le frapper (seul et armé ; ou coincé, avec ce qu'on a en main) ;
  *   'run'    : courir sur un chemin praticable ;  'wall' : coincé et assez loin, deux blocs ;
- *   'watch'  : il est caché, on l'attend l'arme sortie ;  'away' : dans l'eau ou terrain inconnu, au pathfinder.
- * `route()` : le chemin de fuite ou null (cher : demandé seulement si la réponse en dépend).
+ *   'watch'  : il est caché, on l'attend l'arme sortie ;
+ *   'away'   : dans l'eau, terrain inconnu, ou coincé sans pouvoir ni le toucher ni murer : au pathfinder, qui creuse.
+ * `route()` : le chemin de fuite ou null ; `can()` : peut-on vraiment le frapper, d'ici ou par un chemin court à pied ? Une
+ * autre hauteur ne se franchit pas en le regardant (carteC13/NethBot1, 5,52 : 6 s face à lui, pas un coup). Chers tous les
+ * deux : demandés seulement si la réponse en dépend. `leave` : la fuite devait finir, mais il est encore tout près.
  */
-function creeperMove({ dist, seen, fusing, fuseMs = 0, armed, alone, hp, route = () => null, blocks, wet } = {}) {
+function creeperMove({ dist, seen, fusing, fuseMs = 0, armed, alone, hp, route = () => null, can = () => true, blocks, wet, leave } = {}) {
   if (wet) return route() ? 'run' : 'away';
   const brave = !!armed && !!alone && hp >= FIGHT_HP;
-  if (!seen && !fusing) return brave || !route() ? 'watch' : 'run';
+  if (leave && route()) return 'run';
+  if (!seen && !fusing) return leave ? 'away' : (brave && dist >= KEEP_GAP) || !route() ? 'watch' : 'run';
   if ((!brave || (fusing && fuseMs >= LATE_FUSE_MS)) && route()) return 'run';
+  if (!can()) return route() ? 'run' : dist > WALLED_MIN && blocks ? 'wall' : 'away';
   if (!brave && !fusing && dist >= WALL_MIN && blocks) return 'wall';
   return 'strike';
 }
@@ -82,6 +90,24 @@ function strikeStep({ gap, reach, fusing, fuseMs = 0, ready, room, idleMs = 0 } 
   }
   if (!ready) return room && gap < KEEP_GAP ? 'back' : 'hold';
   return gap <= CHARGE_GAP || idleMs >= IDLE_MS ? 'charge' : 'hold';
+}
+
+/**
+ * Un combat qui ne mène à rien : une seconde l'arme chargée à moins de 5 blocs sans coup possible, ou 3,5 s à se regarder de
+ * plus loin. `tick` → true à l'instant où l'on renonce ; `on(now)` : on vient de renoncer, un autre geste s'impose.
+ */
+function createVain() {
+  let since = null, until = 0;
+  return {
+    tick({ now, gap, ready, hit, idleMs = 0 }) {
+      if (now < until) return false;
+      if (hit || !ready || gap >= CHARGE_GAP) since = null; else if (since == null) since = now;
+      if ((since == null || now - since < VAIN_MS) && (hit || idleMs < VAIN_FAR_MS)) return false;
+      since = null; until = now + VAIN_HOLD_MS;
+      return true;
+    },
+    on: (now) => now < until,
+  };
 }
 
 /** PUR — sortir l'arme tout de suite, ou frapper d'abord avec ce qu'on tient ? Changer d'objet coûte 0,6 s de recharge. */
@@ -112,6 +138,6 @@ function createFoeMemo() {
 }
 
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, creeperMove, strikeStep, drawFirst, crowds, createFoeMemo,
+  reachTo, isDead, exposed, wallHolds, creeperMove, strikeStep, createVain, drawFirst, crowds, createFoeMemo,
   REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };

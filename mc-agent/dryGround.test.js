@@ -38,6 +38,9 @@ test('secp1 17,6 min : fond du puits d abri (y 62, à sec ce jour-là) → pit ;
   const puits = world({ '0,64,0': AIR, '0,63,0': AIR, '0,62,0': AIR });
   assert.strictEqual(D.drySpot(puits, at(0, 62, 0), SAFE).why, 'pit');
   assert.strictEqual(D.drySpot(world({ '0,67,0': STONE }), at(0, 65, 0), SAFE).why, 'pit');
+  // carteC7/NethBot2, 40.09 : deux parois percées par un équipier ne font pas du fond de la fosse un endroit où habiter
+  const percee = world({ '0,64,0': AIR, '0,63,0': AIR, '0,62,0': AIR, '0,61,0': AIR, '1,61,0': AIR, '1,62,0': AIR, '0,61,1': AIR, '0,62,1': AIR });
+  assert.strictEqual(D.drySpot(percee, at(0, 61, 0), SAFE).why, 'pit');
 });
 
 test('findDrySpot : la case sèche la plus proche, pas la berge ; aucune → null', () => {

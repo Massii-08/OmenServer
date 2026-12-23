@@ -80,3 +80,46 @@ test('lineOk : un trou, de la lave ou un mur sur la ligne → non', () => {
   assert.strictEqual(lineOk(flat, at(2, 1), { x: 7, y: 10, z: 1 }), false);
   assert.strictEqual(lineOk(flat, at(2, 2), { x: 7, y: 11, z: 2 }), false);
 });
+
+// 23/12, 36 fins de « strike » dont 32 sans un coup : on ne chargeait qu'au même niveau, tout droit.
+const { approachPath } = require('./creeperEscape');
+const reach3 = (foe) => (n) => Math.hypot(n.x + 0.5 - foe.x, n.y - foe.y, n.z + 0.5 - foe.z) <= 3;
+/** Escalier vers +x : la marche k a son sol en y = 9 + k ; 3 de haut. */
+const stairs = (n) => (x, y, z) => (z === 0 && x >= 0 && x <= n && y >= 10 + x && y <= 12 + x ? { name: 'air', boundingBox: 'empty' } : { name: 'stone', boundingBox: 'block' });
+test('approachPath : tout droit, par un coude ou dans un escalier → le chemin jusqu à portée ; déjà à portée → vide', () => {
+  const droit = approachPath({ blockAt: cave(['####################', '#..................#', '####################']), self: at(5, 1), hits: reach3(at(11, 1)) });
+  assert.deepStrictEqual([droit.length, droit[droit.length - 1].x], [3, 8]);
+  const coude = approachPath({ blockAt: cave(['#######', '#....##', '####.##', '####.##', '#######']), self: at(1, 1), hits: reach3(at(4, 3)) });
+  assert.ok(coude && coude.length >= 1);
+  const up = approachPath({ blockAt: stairs(12), self: { x: 2.5, y: 12, z: 0.5 }, hits: reach3({ x: 7.5, y: 17, z: 0.5 }) });
+  assert.deepStrictEqual(up.map((c) => c.y - c.x), up.map(() => 10), 'une marche à la fois');
+  assert.ok(approachPath({ blockAt: stairs(12), self: { x: 9.5, y: 19, z: 0.5 }, hits: reach3({ x: 4.5, y: 14, z: 0.5 }) }), 'et en descendant');
+  assert.deepStrictEqual(approachPath({ blockAt: stairs(12), self: { x: 2.5, y: 12, z: 0.5 }, hits: () => true }), []);
+});
+test('approachPath : perché sur un rebord, au fond d une fosse ou derrière la roche → null (jamais on ne saute dans le trou)', () => {
+  const perche = (x, y, z) => (y < (x >= 6 ? 13 : 10) || y > 16 || z < 0 || z > 2 || x < 0 || x > 12 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' });
+  assert.strictEqual(approachPath({ blockAt: perche, self: { x: 2.5, y: 10, z: 1.5 }, hits: reach3({ x: 8.5, y: 13, z: 1.5 }) }), null);
+  assert.strictEqual(approachPath({ blockAt: perche, self: { x: 10.5, y: 13, z: 1.5 }, hits: reach3({ x: 3.5, y: 10, z: 1.5 }) }), null);
+  assert.ok(approachPath({ blockAt: perche, self: { x: 10.5, y: 13, z: 1.5 }, hits: reach3({ x: 3.5, y: 10, z: 1.5 }), drop: 3 }), 'lui, il saute du rebord');
+  assert.strictEqual(approachPath({ blockAt: cave(['######', '#..#.#', '######']), self: at(1, 1), hits: reach3(at(8, 1)) }), null);
+  assert.strictEqual(approachPath({ blockAt: () => null, self: at(5, 1), hits: () => false }), null);
+  assert.strictEqual(approachPath({}), null);
+});
+
+// Main rendue près d'un creeper vivant : le trajet suivant repassait devant lui (86 nouvelles fuites dans les 10 s).
+const { installFoeZone } = require('./creeperEscape');
+test('installFoeZone : le trajet suivant contourne le creeper à 7 blocs, sans jamais devenir impossible ; idempotent, muet sans creeper', () => {
+  const moves = { exclusionAreasStep: [], exclusionAreasBreak: [] }; let foes = null;
+  assert.ok(installFoeZone(moves, () => foes) && installFoeZone(moves, () => foes));
+  assert.deepStrictEqual([moves.exclusionAreasStep.length, moves.exclusionAreasBreak.length], [1, 1]);
+  const [step] = moves.exclusionAreasStep; const [dig] = moves.exclusionAreasBreak;
+  const block = (x, y = 10) => ({ position: { x, y, z: 0 } });
+  assert.strictEqual(step(block(1)), 0);
+  foes = [{ x: 0.5, y: 10, z: 0.5 }];
+  const c = [1, 3, 5, 6, 8].map((x) => step(block(x)));
+  assert.ok(c[0] === c[1] && c[1] > c[2] && c[2] === c[3] && c[3] > 0 && c[4] === 0, c.join());
+  assert.ok(c[0] <= 40, 'cher, jamais interdit (> 100)');
+  assert.strictEqual(step(block(1, 18)), 0, 'l étage du dessus ne compte pas');
+  assert.ok(dig(block(2)) > 0 && dig(block(9)) === 0, 'on ne rouvre pas le mur');
+  assert.strictEqual(installFoeZone(null, () => foes), false);
+});

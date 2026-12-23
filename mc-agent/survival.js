@@ -307,6 +307,8 @@ const CONTACT_DIST = 2.5;        // collé : on frappe même si un coin de bloc 
 const HOLD_STRIKE_REACH = 3.5;   // frappe sur place : portée de coup d'un joueur (≈ 3)
 
 async function survivalTick(bot, deps = {}) {
+  // Une fuite tient déjà les jambes et les mains (creeper) : ici on ne ferait que les lui disputer.
+  if (typeof deps.held === 'function' && deps.held()) return null;
   const emit = deps.emit || (() => {});
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
   const self = bot.entity && bot.entity.position;

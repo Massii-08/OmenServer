@@ -6,7 +6,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { Vec3 } = require('vec3');
-const { inPit, pitClimbNeeded, escapePit, exitPendingShelter, PIT_STAIR_MAX } = require('../skills/shelter');
+const { inPit, pitClimbNeeded, escapePit, exitPendingShelter } = require('../skills/shelter');
 
 const GROUND = 66;   // surface pleine jusqu'à y=66 : un joueur dehors a les pieds à y=67
 
@@ -71,7 +71,7 @@ describe('escapePit : pilier vérifié, retenté, puis escalier', () => {
     const w = pitWorld();
     const r = await escapePit(w.bot, null, { pitStepUp: w.stepUp, sleep: async () => {} });
     assert.equal(r.escaped, true, JSON.stringify(r));
-    assert.ok(r.stairs >= 1 && r.stairs <= PIT_STAIR_MAX, `marches : ${r.stairs}`);
+    assert.ok(r.stairs >= 1 && r.stairs <= 3, `marches : ${r.stairs}`);
     assert.equal(r.placed, 0);
     assert.ok(Math.floor(w.bot.entity.position.y) >= 66, `pieds à ${w.bot.entity.position.y}`);
     assert.ok(w.log.digs.length > 0);

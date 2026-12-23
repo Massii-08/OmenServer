@@ -245,6 +245,17 @@ test('survivalTick : faim + rien à manger + cochon proche -> hunt (attaque le p
   assert.strictEqual(act, 'hunt');
   assert.deepStrictEqual(calls.attack, ['pig']);
 });
+// carteE3/NethBot3 10,8-11,4 : un `survival flee` toutes les 1,5 s pendant que la fuite du creeper tenait les jambes.
+test('survivalTick : une fuite tient déjà le bot (deps.held) → ni fuite, ni combat, ni repas, ni événement', async () => {
+  const { bot, calls } = fakeBot({ health: 6, food: 8, items: [['bread', 3], ['stone_sword', 1]], entities: [fakeEntity('zombie', 'Hostile mobs', { x: 2, y: 64, z: 0 })] });
+  const evs = []; let fled = 0, held = true;
+  const deps = { emit: (e) => evs.push(e), fleeFrom: () => { fled++; return true; }, held: () => held };
+  assert.strictEqual(await survivalTick(bot, deps), null);
+  assert.deepStrictEqual([fled, evs.length, calls.attack.length, calls.consume, calls.equip.length], [0, 0, 0, 0, 0]);
+  held = false;
+  assert.notStrictEqual(await survivalTick(bot, deps), null);
+});
+
 test('survivalTick : rien à signaler -> null', async () => {
   const { bot } = fakeBot();
   assert.strictEqual(await survivalTick(bot, { fleeFrom: () => true }), null);
