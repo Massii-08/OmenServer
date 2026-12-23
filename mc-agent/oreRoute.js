@@ -36,6 +36,7 @@ const BOX = { r: 12, down: 4, up: 32 };   // autour du départ, là où l'on peu
 const COLS = 14;                // tronçons de côté autour du départ : au-delà, rien n'est chargé
 
 const SNAG_MS = 5 * 60000;      // au-delà, le terrain a pu changer
+const REFUSED_MS = 60000;       // un pas refusé par le pathfinder : souvent une bête dans le passage
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DIAGS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const DANGER = /^(lava|kelp|kelp_plant|seagrass|tall_seagrass|bubble_column|cobweb|fire|soul_fire|powder_snow|sweet_berry_bush|cactus|magma_block|pointed_dripstone|campfire|soul_campfire|wither_rose|nether_portal|end_portal)$/;
@@ -350,22 +351,44 @@ async function routeToOre(cell, from, ore, o = {}) {
   return r && Object.assign({ path: r.path, cells: r.cells, ore: r.ore }, measure(r.g, r.path));
 }
 
+/** Les pas du trajet que le pathfinder ne sait pas faire : `next(case)` → celles où il irait depuis elle. → [[case, suivante]…], par tranches. */
+function refusedSteps(path, next, o) {
+  return sliced((function* () {
+    const bad = [];
+    for (let i = 0; i + 1 < path.length; i++) {
+      const b = path[i + 1];
+      if (!next(path[i]).some((n) => n.x === b.x && n.y === b.y && n.z === b.z)) bad.push([path[i], b]);
+      yield i;
+    }
+    return bad;
+  })(), o);
+}
+
 /**
- * OÙ LES TRAJETS SE SONT ARRÊTÉS (23/12, carteD5/NethBot3 : le même, 17 s, relancé sept fois). `note` après un échec ; `past` : le monde où
- * l'endroit qui en a arrêté deux pour la même raison est fermé. Le suivant passe ailleurs, ou part de la case d'à côté.
+ * OÙ LES TRAJETS SE SONT ARRÊTÉS (23/12, carteD5/NethBot3 : le même, 17 s, relancé sept fois). `note` après un échec, `refuse` pour un pas
+ * que le pathfinder ne sait pas faire ; `past` : le monde où sont fermés ces pas, et l'endroit qui en a arrêté deux pour la même
+ * raison ; `noPut` : là où ne pas se hisser. Le trajet suivant passe ailleurs, ou part de la case d'à côté.
  */
 function routeSnags() {
-  let seen = [];
-  const live = (now) => { seen = seen.filter((s) => now - s.at < SNAG_MS); return seen; };
+  let seen = [];                                                          // h : cases fermées en hauteur ; 0 = on y passe, on n'y pose pas
+  const closed = (now) => { seen = seen.filter((s) => now < s.until); return seen.filter((s) => s.n >= 2); };
   return {
     note(p, why, now) {
       const q = { x: Math.floor(p.x), y: Math.floor(p.y + 0.2), z: Math.floor(p.z) };   // debout sur un coffre : 0,875
-      const s = live(now).find((v) => v.why === why && Math.max(Math.abs(v.x - q.x), Math.abs(v.y - q.y), Math.abs(v.z - q.z)) <= 1);
-      if (s) { s.n++; s.at = now; } else seen.push(Object.assign(q, { why, n: 1, at: now }));
+      const s = seen.find((v) => v.why === why && now < v.until && Math.max(Math.abs(v.x - q.x), Math.abs(v.y - q.y), Math.abs(v.z - q.z)) <= 1);
+      if (s) { s.n++; s.until = now + SNAG_MS; } else seen.push(Object.assign(q, { why, h: 2, n: 1, until: now + SNAG_MS }));
+    },
+    refuse(a, b, now) {
+      const up = a.x === b.x && a.z === b.z ? b.y - a.y : 0;              // hissé : c'est la pose qui est refusée ; sous ses pieds : ce bloc seulement
+      seen.push({ x: b.x, y: up > 0 ? a.y : b.y, z: b.z, h: up > 0 ? 0 : up < 0 ? 1 : 2, n: 2, until: now + REFUSED_MS });
     },
     past(cell, now) {
-      const shut = new Set(); for (const s of live(now)) if (s.n >= 2) shut.add(name(s.x, s.y, s.z)).add(name(s.x, s.y + 1, s.z));
+      const shut = new Set(); for (const s of closed(now)) for (let i = 0; i < s.h; i++) shut.add(name(s.x, s.y + i, s.z));
       return shut.size ? (x, y, z) => (shut.has(name(x, y, z)) ? SHUT : cell(x, y, z)) : cell;
+    },
+    noPut(also, now) {
+      const no = new Set(); for (const s of closed(now)) if (!s.h) no.add(name(s.x, s.y, s.z));
+      return (x, y, z) => no.has(name(x, y, z)) || (!!also && also(x, y, z));
     },
   };
 }
@@ -403,4 +426,4 @@ function routeMoves({ dug, put }, moves) {
   };
 }
 
-module.exports = { kindOf, routeToOre, routeGoal, routeMoves, routeSnags, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER };
+module.exports = { kindOf, routeToOre, routeGoal, routeMoves, routeSnags, refusedSteps, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER };
