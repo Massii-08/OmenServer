@@ -11733,9 +11733,8 @@ async function _caveStairTo(t, tok) {
   if (Math.hypot(p0.x - plan.start.x, p0.z - plan.start.z) > 3) {
     // De nuit, dans sa poche : la marche s'arrête avant la surface (carteC10/NethBot2 12.20 : squelette dehors, 20 → 8 PV), jamais pendant une fuite.
     const out = typeof nightTuckedNow === 'function' && nightTuckedNow() ? setInterval(() => { if (!nightUndergroundNow() && !_caveAlert()) stop(); }, 250) : null;
-    await withTempMovements(bot, Movements, { canDig: false }, async () => {
-      try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(plan.start.x, plan.start.z, 2)), 90000, stop); } catch (e) { /* on descend d'où l'on est */ }
-    });
+    // Refusée ou calée, on descend d'où l'on est ; _caveGo ne laisse pas son but posé (il creusait pendant l'escalier, qui y perdait sa pioche).
+    await withTempMovements(bot, Movements, { canDig: false }, () => _caveGo(new pfGoals.GoalNearXZ(plan.start.x, plan.start.z, 2), 90000, [], { x: plan.start.x, y: p0.y, z: plan.start.z }, CAVE_WALK_IDLE_MS));
     if (out) clearInterval(out);
   }
   const yStart = pos() ? pos().y : p0.y;
@@ -11774,9 +11773,7 @@ async function _caveStairTo(t, tok) {
   let overshot = !tpd && !tok.cancelled && caveIronPick.stairOvershot(pos(), t);
   if (overshot) {
     // Descendu sous la grappe : on REMONTE vers elle en creusant (pas d'échec sec en 1 s).
-    await withTempMovements(bot, Movements, { canDig: true }, async () => {
-      try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNear(t.x, t.y, t.z, 2)), 60000, stop); } catch (e) { /* l'approche fine prend le relais */ }
-    });
+    await withTempMovements(bot, Movements, { canDig: true }, () => _caveGo(new pfGoals.GoalNear(t.x, t.y, t.z, 2), 60000, [], t, CAVE_DIG_IDLE_MS));   // refusée : l'approche fine prend le relais
   }
   const yEnd = pos() ? pos().y : yStart;
   const reached = !tpd && !!arrived();

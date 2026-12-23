@@ -373,6 +373,36 @@ test('escalier arrêté par l\'eau, même en plein duel : c\'est le terrain, aut
   assert.strictEqual(calls, 3);
 });
 
+// 23/12, pausep1/NethBot2 14.5, carteC11/NethBot1 11.5 et 18.5 : approche refusée (« No path to the goal! »), but resté posé. Le pathfinder
+// creusait son propre chemin pendant l'escalier et coupait chaque coup de pioche : 18 escaliers sur 173 perdus sans une marche.
+test('marche vers l\'escalier refusée : son but ne reste pas posé pendant qu\'on creuse ; calée, elle rend la main en 10 s', async () => {
+  const start = async (way) => {
+    let sb = null;
+    const seen = {};
+    sb = world({ from: { x: -20, y: 70 }, way: (g) => (g.y == null ? way : 1), stair: stairs(async () => {
+      if (seen.at === undefined) Object.assign(seen, { at: sb.at(), goal: sb.bot.pathfinder.goal });
+      return null;
+    }) });
+    sb.bot.sleep = sb.sleep;
+    assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+    return seen;
+  };
+  assert.deepStrictEqual(await start('NoPath'), { at: 1, goal: null });
+  const stuck = await start(0);
+  assert.strictEqual(stuck.goal, null);
+  assert.ok(stuck.at <= 12, `carteC11/NethBot3 3.2 : 59 s contre un mur ; ici ${stuck.at} s`);
+});
+
+test('descendu trop bas, remontée refusée : pas de but fantôme pendant le minage', async () => {
+  const goals = [];
+  const sb = world({ from: { x: 28, y: 48 }, way: () => 'NoPath', stair: async (b) => { b.entity.position.y = 37; return { ok: true }; } });
+  const mine = sb.floodFillVein;
+  sb.floodFillVein = async (b, q) => { goals.push(b.pathfinder.goal); return mine(b, q); };
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+  assert.strictEqual(of(sb, 'cave_stair_done')[0].overshot, true);
+  assert.deepStrictEqual(goals, [null]);
+});
+
 // ═════════════════════ 5. qui d'autre coupait ══════════════════════════════════════════════════════
 test('câblage : ni rappel à la base ni verdict de zone en plein trajet vers le fer, ni rappel d\'un mineur à son chantier', () => {
   const timer = SRC.slice(SRC.indexOf('// ENFORCEMENT confine no-give'), SRC.indexOf('// VERDICT DE ZONE (Massii 27/07)'));
