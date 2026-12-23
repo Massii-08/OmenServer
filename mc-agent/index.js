@@ -6670,7 +6670,9 @@ async function runGoalSkill(goal, gen) {
         emit({ type: 'deep_work_camped', x: _dw.x, y: _dw.y, z: _dw.z });
       }
     }
+    let _viaWork = false;
     if (NO_GIVE && _workSet && !workNest('go') && bot.entity && bot.entity.position && bot.entity.position.y > 30) {
+      _viaWork = true;
       emit({ type: 'descend_via_home_work' });
       // Pendant l'attente du TP + le settle (jusqu'à ~9 s), l'escalier compte déjà comme en cours : le
       // ramassage opportuniste ne part pas marcher/creuser le charbon du chantier (cf. _stairDepth).
@@ -6735,7 +6737,9 @@ async function runGoalSkill(goal, gen) {
       // SEC de workDrown (live NethBot4 world_mn9 : 15× descend_via_home_work→drop_ahead, 0 minerai).
       // Au seuil, on OUBLIE le chantier + on ARME le relocate (_descendWaterFails) → la re-descente creuse
       // un puits FRAIS 30-50 blocs plus loin au lieu de /home work → même drop_ahead.
-      const s = recordWorkStuck(_workStuckTimes, Date.now());
+      // L'escalier essaie déjà les quatre caps, le pont et le contournement à plat : un trou au bord même où /home work nous a
+      // posés y sera encore. Oublié au premier (23/12, carteC9/NethBot2 : deux retours au même bord, 5 min perdues).
+      const s = recordWorkStuck(_workStuckTimes, Date.now(), _viaWork && r.reason === 'drop_ahead' ? { threshold: 1 } : undefined);
       _workStuckTimes = s.times;
       if (s.abandon) { _workSet = false; _forgetDeepWork('stuck'); _descendWaterFails++; emit({ type: 'work_abandoned_stuck', reason: r.reason }); }
     }
@@ -15469,7 +15473,9 @@ async function descendDiagonal(b, opts, token) {
       return { ok: false, reachedY: y, reason: 'near_base' };
     }
     const capOk = typeof turnFromNests === 'function' ? await turnFromNests(b, opts) : null;
-    return await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk }, opts), token);   // contourne l'eau et le vide (22/12)
+    const r = await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk }, opts), token);   // contourne l'eau et le vide (22/12)
+    if (r && r.holes) emit(Object.assign({ type: 'stair_holes', ok: !!r.ok, reason: r.reason || null, y: Math.round(r.reachedY) }, r.holes));
+    return r;
   } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
 }
 

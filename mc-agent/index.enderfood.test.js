@@ -281,6 +281,14 @@ test('runGoalSkill : la descente traite no_progress/max_depth comme drop_ahead ;
   assert.doesNotMatch(body, /descend_relocate'[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n\s*try \{ await withTimeout\(bot\.pathfinder\.goto\(new pfGoals\.GoalNear\(_tx, Math/);
 });
 
+test('runGoalSkill : un trou au bord même où /home work nous a posés → chantier oublié au premier échec (carteC9/NethBot2)', () => {
+  const body = fnSrc('runGoalSkill');
+  assert.match(body, /_viaWork = true;\s*\n\s*emit\(\{ type: 'descend_via_home_work' \}\)/);
+  assert.match(body, /recordWorkStuck\(_workStuckTimes, Date\.now\(\), _viaWork && r\.reason === 'drop_ahead' \? \{ threshold: 1 \} : undefined\)/);
+  assert.strictEqual(require('./workStuck').recordWorkStuck([], 1000, { threshold: 1 }).abandon, true);
+  assert.strictEqual(require('./workStuck').recordWorkStuck([], 1000, undefined).abandon, false);
+});
+
 test('applyDescendHeading : cap périmé (> 10 min) → ignoré', async () => {
   const sb = sandbox();
   run(sb, '_descendHeading = { yaw: 1, at: Date.now() - DESCEND_HEADING_TTL_MS - 1 }');
