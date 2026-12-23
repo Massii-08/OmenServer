@@ -396,6 +396,19 @@ const picksOK = (c) => stonePicks(c) >= 3 || invCount(c.inv, 'iron_pickaxe') >= 
 const fuelUnits = (c) => (invCount(c.inv, 'coal') + invCount(c.inv, 'charcoal')) * 8 +
   (anyPlanks(c.inv) + anyLog(c.inv) * 4) * 1.5;      // une bûche est convertie en 4 planches avant de brûler
 const smeltNeed = (c) => Math.max(0, armorNeed(c, 3) - invCount(c.inv, 'iron_ingot'));
+/**
+ * PUR — bois encore nécessaire d'ici l'armure de fer, en planches : table, premiers outils, bâtons, bouclier, fonte du fer
+ * qui manque (charbon et four en cours déduits). Nu : 42 planches, 11 bûches. Un joueur compte une fois et coupe une fois.
+ */
+function woodNeed(c) {
+  const inv = (c && c.inv) || {};
+  const tooled = pickCount(c) >= 1;                    // pioche en pierre ou mieux : les outils de bois sont derrière nous
+  const has = (re) => tooled || Object.keys(inv).some((n) => inv[n] > 0 && re.test(n));
+  const sticks = Math.max(0, (tooled ? SPARE_STICKS : 16) - invCount(inv, 'stick'));
+  const melt = smeltNeed(c) - (Number(c.furnaceIron) || 0) - (invCount(inv, 'coal') + invCount(inv, 'charcoal')) * 8;
+  return (tableHeld(c) ? 0 : 4) + (has(/_pickaxe$/) ? 0 : 3) + (has(/_axe$/) ? 0 : 3) + (has(/_sword$/) ? 0 : 2)
+    + Math.ceil(sticks / 4) * 2 + (hasShield(c) ? 0 : 6) + Math.ceil(Math.max(0, melt) / 1.5);
+}
 /** Coût (lingots) de la pièce de fer la moins chère qui manque encore ; 0 = armure couverte. */
 function nextArmorCost(c) {
   const have = Object.keys(c.inv || {}).filter((n) => c.inv[n] > 0).concat(Array.from(c.worn || []));
@@ -1112,4 +1125,4 @@ function firstUnmet(chain, ctx, skip) {
 
 module.exports = {
   BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, craftableFromPocket, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
-  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
+  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };

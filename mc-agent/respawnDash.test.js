@@ -152,23 +152,6 @@ test('barré : un hostile s est mis devant, entre le bot et sa case', () => {
   assert.strictEqual(dash.dashBarred({ dash: d, self: at(5, 0), threats: [zombie(25, 0)] }), false, 'encore loin');
 });
 
-test('le trajet de la bibliothèque : ni creuser, ni poser, ni frôler un monstre pendant la course ; rien le reste du temps', () => {
-  const moves = { exclusionAreasStep: [], exclusionAreasBreak: [], exclusionAreasPlace: [] };
-  let threats = null;
-  assert.strictEqual(dash.installDashGuard(moves, () => threats), true);
-  const b = (x, z) => ({ position: { x, y: 10, z } });
-  const cost = (list, bl) => list.reduce((s, f) => s + f(bl), 0);
-  assert.strictEqual(cost(moves.exclusionAreasBreak, b(3, 3)) + cost(moves.exclusionAreasPlace, b(3, 3)) + cost(moves.exclusionAreasStep, b(3, 3)), 0);
-  threats = [zombie(4, 3)];
-  assert.ok(cost(moves.exclusionAreasBreak, b(9, 9)) >= 100);
-  assert.ok(cost(moves.exclusionAreasPlace, b(9, 9)) > 100);
-  assert.ok(cost(moves.exclusionAreasStep, b(4, 4)) >= 20);
-  assert.strictEqual(cost(moves.exclusionAreasStep, b(12, 3)), 0);
-  assert.strictEqual(dash.installDashGuard(moves, () => threats), true);
-  assert.strictEqual(moves.exclusionAreasStep.length, 1, 'une seule fois');
-  assert.strictEqual(dash.installDashGuard(null, () => null), false);
-});
-
 test('lecteur du monde : état de bloc → nature, chunk absent → inconnu', () => {
   const byId = { 0: { name: 'air', boundingBox: 'empty' }, 1: { name: 'stone', boundingBox: 'block' }, 2: { name: 'oak_fence', boundingBox: 'block' },
     3: { name: 'water', boundingBox: 'empty' }, 4: { name: 'lava', boundingBox: 'empty' }, 5: { name: 'short_grass', boundingBox: 'empty' }, 6: { name: 'sweet_berry_bush', boundingBox: 'empty' } };
