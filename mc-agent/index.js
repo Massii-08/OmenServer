@@ -76,6 +76,7 @@ const { runPlanner } = require('./planner');
 const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, diamondArmorPlanOf, swordPlanOf } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
+const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
 const deathLoot = require('./deathLoot');
 const voidGuard = require('./voidGuard'); // anti-vide : sol sous les homes/spawnpoint, descente loin de la base, rattrapage post-TP // couche warp LÉGITIME sans-give (/sethome+/home ; goSpawn=/home safe)
 const { secureSpot } = require('./skills/secureSpot'); // secure-then-warp : pilier/se murer/flotter AVANT le /home
@@ -132,7 +133,7 @@ const { recordAnchor, pickDryAnchor } = require('./anchors'); // ancres profonde
 const { runMapper, createExpiringSet } = require('./mapper');   // createExpiringSet : liste noire des tables inutilisables (withCraftingTable)
 // (LOCATE_KINDS / parseLocateResponse ne sont plus importés : /locate est retiré des bots, cf. plus bas.
 //  structureFoundEvent est émis par mapper.js depuis les signatures VUES.)
-const { isInWater, escapeWater: _escapeWaterRaw, findLandTarget, isFloatingStuck, recoverFloating, isFrozenDesync,
+const { isInWater, eyeInWater, escapeWater: _escapeWaterRaw, findLandTarget, isFloatingStuck, recoverFloating, isFrozenDesync,
   escapePlan, escapeReached, canReanchorSpawn, ESCAPE_SAFE_RADIUS,
   // Fuite dès le spawn + historique de morts persisté (live 19/10, MapBot1) — décisions PURES, cf. unstuck.js.
   spawnDanger, SPAWN_DANGER_MIN_WORN, hostilesWithin, deathTimesPrune, deathTimesLoad, deathMemoWith, escapeArmed, deathLoopTripped,
@@ -746,6 +747,10 @@ let presence = null;          // heartbeat de présence du groupe (positions-<gr
 let _lastMapperTpAt = 0;      // TP-au-mappeur : cooldown (1 tentative / 4 min)
 let _dzAlertHp = null;        // PV de la dernière alerte comptée (deathzones.freshAlert) ; null = remonté au-dessus du seuil
 let _dzones = [];             // camps de mort : zones où ≥2 alertes « mort imminente » (deathzones.js)
+let _safeWet = false;         // le dernier /home safe a déposé le bot dans l'eau : plus aucun /home safe avant re-pose au sec
+let _safeArrival = null;      // réparation en cours après une arrivée mouillée (promesse partagée)
+let _safeArrivalAt = 0;       // `at` du /home safe déjà jugé (un seul jugement par téléport)
+let _wetRefusalEvAt = {};     // throttle de `sethome_refused_wet` par nom
 let _safeHomePos = null;      // coords du dernier /sethome safe (pour fuir VERS lui si hors zone bannie)
 // HOME `safe` CAMPÉ (live 19/10, cf. homeSafety.js) — gardes de NIVEAU MODULE (piège #56) : le veto est
 // lu par homewarp.goHome depuis n'importe quel timer, la re-pose tourne dans un setInterval, le handler
@@ -1340,6 +1345,9 @@ async function safeWarpHome(name, opts = {}) {
     try { await withTimeout(secureSpot(bot, tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
   }
   try { stopMotion(); } catch (e) {}    // IMMOBILE pendant l'éventuel warmup (sinon annulation)
+  // …mais À FLOT : stopMotion relâche `jump`, et l'attente du /home (jusqu'à 9 s) coulait le bot (secp1, 28,1 min).
+  const float = () => { if (tactic === 'float') { try { bot.setControlState('jump', true); } catch (e) {} } };
+  float();
   // goHome re-consulte le veto (la nuit a pu tomber pendant la mise en sécurité) : un /home NON ENVOYÉ
   // ne s'attend pas (9 s pour rien) et ne compte pas comme un /home muet — ce n'est pas un signet cassé.
   const NOT_SENT = { warped: false, cancelled: false, notSent: true };
@@ -1348,9 +1356,10 @@ async function safeWarpHome(name, opts = {}) {
     emit({ type: 'safe_warp_retry', name, tactic });
     try { await withTimeout(secureSpot(bot, tactic === 'none' ? 'seal' : tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
     try { stopMotion(); } catch (e) {}
+    float();
     r = homewarp.goHome(bot, name, goOpts) ? await awaitWarp(opts) : NOT_SENT;
   }
-  if (tactic === 'float') { try { bot.setControlState('jump', false); } catch (e) {} }
+  if (tactic === 'float' && !_waterLock.holder()) { try { bot.setControlState('jump', false); } catch (e) {} }
   emit({ type: 'safe_warp', name, tactic, warped: !!r.warped, ...(r.notSent ? { sent: false } : {}) });
   // /home safe SILENCIEUX depuis sous terre (warped:false, non annulé, aucun message de refus reconnu
   // par refusedHome) = signet safe cassé → le bot reste piégé en profondeur, /home safe ne le
@@ -1372,6 +1381,7 @@ async function safeWarpHome(name, opts = {}) {
       _safeNoopStreak = 0;   // un warp qui déplace vraiment le bot prouve que le signet est sain
     }
   } catch (e) { /* best-effort */ }
+  if (r.warped && name === HOME_SAFE) await noteSafeArrival();   // arrivé dans l'eau → la rive, puis le signet là
   return r;
 }
 let _convoPauseUntil = 0;   // stop-pour-répondre : gèle les gotos pendant réflexion+frappe (HUMANIZE)
@@ -5844,8 +5854,10 @@ async function runGoalSkill(goal, gen) {
     if (!safeHomeVeto('wood_trip')) {
       try {
         if (!_workSet && !isInWater(bot)) {
-          homewarp.bookmark(bot, HOME_WORK); _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth();
-          emit({ type: 'work_bookmarked', why: 'wood_trip' });
+          if (homewarp.bookmark(bot, HOME_WORK)) {
+            _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth();
+            emit({ type: 'work_bookmarked', why: 'wood_trip' });
+          }
         }
         emit({
           type: 'wood_trip', goal: goal.name, y: Math.round(bot.entity.position.y),
@@ -6195,7 +6207,7 @@ async function runGoalSkill(goal, gen) {
       _descendWaterFails = 0;
       _workStuckTimes = [];
       // chantier profond atteint & SEC → mémoriser (les re-descentes suivantes = /home work, pas de creusage)
-      if (NO_GIVE && !isInWater(bot)) { try { homewarp.bookmark(bot, HOME_WORK); } catch (e) {} _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth(); _workDrownTimes = []; emit({ type: 'work_bookmarked' }); }
+      if (NO_GIVE && !isInWater(bot) && homewarp.bookmark(bot, HOME_WORK)) { _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth(); _workDrownTimes = []; emit({ type: 'work_bookmarked' }); }
     } else if (NO_GIVE && _workSet && r && r.ok === false && /drop_ahead|max_depth|no_progress|air_at_y|lava_ahead/i.test(String(r.reason || ''))) {
       // Le chantier mène en boucle à une impasse SÈCHE (grotte/vide/lave minée autour du puits) : miroir
       // SEC de workDrown (live NethBot4 world_mn9 : 15× descend_via_home_work→drop_ahead, 0 minerai).
@@ -6333,7 +6345,7 @@ async function runGoalSkill(goal, gen) {
           () => { try { stopMotion(); } catch (e) {} });
       } catch (e) {}
       if (isInWater(bot)) { _workSet = false; _forgetDeepWork('landed_wet'); try { await escapeWater(bot, { emit }); } catch (e) {} }
-      else { try { homewarp.bookmark(bot, HOME_WORK); _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth(); emit({ type: 'work_bookmarked', ctx: 'waterlocked_relocate' }); } catch (e) {} }
+      else { try { if (homewarp.bookmark(bot, HOME_WORK)) { _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth(); emit({ type: 'work_bookmarked', ctx: 'waterlocked_relocate' }); } } catch (e) {} }
     }
     return rBM;
   }
@@ -7803,8 +7815,11 @@ async function migrateZone(reason) {
       // `safe` et on le repose ICI (l'ordre compte : on a déjà vérifié qu'on est au sec, donc le
       // re-sethome qui suit ne peut pas échouer sur une destination noyée).
       try { homewarp.delhome(bot, HOME_WORK); } catch (e) { /* best-effort */ }
-      try { homewarp.delhome(bot, HOME_SAFE); } catch (e) { /* best-effort */ }
-      if (homewarp.bookmark(bot, HOME_SAFE)) noteSafeHome(p2, 'migration');   // sol déjà vérifié : ne refuse pas en pratique   // état du process + `safeHome` persisté (le process suivant doit le savoir)
+      // Sol mouillé ou trou : quelques pas vers le sec, sinon l'ancien reste et le watchdog repose au premier sol sec.
+      const _dryM = homewarp.groundVerdict(bot, HOME_SAFE);
+      if (!(_dryM && _dryM.ok === false) || await reachDryLand('migration')) { try { homewarp.delhome(bot, HOME_SAFE); } catch (e) { /* best-effort */ } }
+      else _safeHomeSet = false;
+      if (homewarp.bookmark(bot, HOME_SAFE)) noteSafeHome(bot.entity.position, 'migration');   // sol déjà vérifié : ne refuse pas en pratique   // état du process + `safeHome` persisté (le process suivant doit le savoir)
       anchorSpawnpoint('migration');   // jamais dans un camp (homeSafety.spawnpointVeto)
       const base = { x: Math.round(p2.x), y: Math.round(p2.y), z: Math.round(p2.z) };
       const st = loadBaseState() || {};
@@ -10967,6 +10982,7 @@ function recordDeathPosition(p) {
  */
 function noteSafeHome(p, why) {
   if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return false;
+  _safeWet = false;
   _safeHomeSet = true;
   _safeHomeSurface = Number.isFinite(p.y) && p.y >= SAFE_HOME_MIN_Y;
   _safeHomePos = { x: p.x, y: p.y, z: p.z };   // COPIE : bot.entity.position est muté en place
@@ -10981,6 +10997,88 @@ function noteSafeHome(p, why) {
     delete memo[SAFE_MISSING_MEMO_KEY];
     return saveBaseState(memo) !== false;
   } catch (e) { return false; }
+}
+
+/**
+ * Rejoint la terre ferme : sortir de l'eau (nage vitale), puis ≤ 6 s de marche vers la case sèche la plus proche
+ * (dryGround.findDrySpot). Le but de marche passe par le verrou goalHold ; un verrou déjà pris a la priorité.
+ * → true si l'on finit sur un sol où un signet peut être posé.
+ */
+async function reachDryLand(ctx) {
+  const gen = _lifeGen;
+  if (isInWater(bot) || eyeInWater(bot)) {
+    try { await escapeWater(bot, { emit, vital: true, timeoutMs: 25000 }); } catch (e) { swallow('dry_land:swim', e); }
+  }
+  if (gen !== _lifeGen || bot.isAlive === false || isInWater(bot)) return false;
+  const dry = () => { const v = homewarp.groundVerdict(bot, HOME_SAFE); return !!v && v.ok === true; };
+  if (dry()) return true;
+  let to = null;
+  try { to = dryGround.findDrySpot(homewarp.blockReader(bot), bot.entity.position); } catch (e) { swallow('dry_land:scan', e); }
+  if (!to || goalHeld(_creeperHold, Date.now())) return false;
+  const t0 = Date.now();
+  emit({ type: 'dry_land_walk', ctx, x: to.x, y: to.y, z: to.z });
+  try {
+    holdGoal(_creeperHold, t0 + DRY_WALK_MS, 'dry_land');
+    holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(to.x, to.y, to.z, 0));
+    while (Date.now() - t0 < DRY_WALK_MS && gen === _lifeGen && _creeperHold.owner === 'dry_land' && !(dry() && bot.entity.onGround)) await sleep(150);
+  } finally {
+    if (_creeperHold.owner === 'dry_land') {
+      holdSetGoal(bot.pathfinder, _creeperHold, null);
+      releaseGoalHold(_creeperHold);
+    }
+  }
+  return gen === _lifeGen && dry();
+}
+const DRY_WALK_MS = 6000;
+
+/**
+ * Arrivée d'un /home safe (toutes les voies : appelé à chaque téléport et par safeWarpHome). Dans l'eau → le signet
+ * est condamné (safeHomeVeto « wet » : jamais deux fois), le bot gagne la rive et repose `safe` là. Si la rive
+ * manque, le watchdog 1 s le reposera à la première surface sèche.
+ */
+function noteSafeArrival() {
+  if (_safeArrival) return _safeArrival;
+  const h = bot._mcaLastHome;
+  if (!h || h.name !== HOME_SAFE || h.at === _safeArrivalAt || Date.now() - h.at > 15000) return Promise.resolve(false);
+  _safeArrivalAt = h.at;
+  const gen = _lifeGen;
+  _safeArrival = (async () => {
+    await sleep(600);                       // position et blocs de l'arrivée reçus
+    if (gen !== _lifeGen || bot.isAlive === false || !isInWater(bot)) return false;
+    _safeWet = true;
+    _safeHomeSet = false;
+    _safeHomeSurface = false;
+    try { saveBaseState(Object.assign({}, loadBaseState() || {}, { [SAFE_MISSING_MEMO_KEY]: Date.now() })); } catch (e) { swallow('safe_wet:memo', e); }
+    const a = bot.entity.position;
+    emit({ type: 'safe_home_wet', x: Math.round(a.x), y: Math.round(a.y), z: Math.round(a.z) });
+    const ok = await reachDryLand('safe_wet');
+    if (!ok || gen !== _lifeGen || !_safeWet) return ok;
+    const p = bot.entity.position;
+    if (p.y >= SAFE_HOME_MIN_Y && homewarp.bookmark(bot, HOME_SAFE)) {
+      delete _homeRefusedAt.safe;
+      noteSafeHome(p, 'wet_repair');
+      emit({ type: 'safe_home_repaired', x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) });
+    }
+    return ok;
+  })().catch((e) => { swallow('safe_wet', e); return false; }).finally(() => { _safeArrival = null; });
+  return _safeArrival;
+}
+
+/** Réapparu dans l'eau ou au bord : la terre ferme AVANT butin, garde et planner. Un hostile proche → garde d'abord. */
+async function landFirstAtSpawn() {
+  let v = null;
+  for (let i = 0; i < 10; i++) {            // sol pas encore reçu : ≤ 2 s
+    v = homewarp.groundVerdict(bot, HOME_SAFE);
+    if (isInWater(bot) || (v && v.ok !== null)) break;
+    await sleep(200);
+  }
+  const wet = isInWater(bot);
+  if (!wet && !(v && v.ok === false && /water/.test(v.why))) return false;
+  if (!wet && spawnDangerNow()) return false;
+  emit({ type: 'spawn_land_first', why: wet ? 'in_water' : v.why });
+  const ok = await reachDryLand('spawn');
+  emit({ type: 'spawn_land_done', ok });
+  return ok;
 }
 
 /** Hostile « vrai » : même prédicat que spawnDangerNow (kind OU nom listé), moins les neutres (enderman). */
@@ -11055,6 +11153,7 @@ function imminentVerdictNow(s) {
  * Un /home safe tapé sur ORDRE (commande LLM/joueur) ne passe pas par ici : il n'est jamais bloqué.
  */
 function safeHomeVeto(ctx) {
+  if (_safeWet) return { veto: true, why: 'wet' };   // il dépose dans l'eau : personne n'y retourne avant re-pose
   if (ctx === 'rdv') return null;   // un donneur en armure est SUR PLACE et n'appelle que si le coin est calme (meetAtBase)
   try {
     if (!_safeHomePos) return null;
@@ -11144,7 +11243,7 @@ function poseSafeHomeAtSpawn() {
   if (_safeHomeSet && (_safeHomeSurface || !atSurface)) return;   // rien à poser ni à améliorer
   const act = spawnSafeHomeAction({
     here: p, deaths: _recentDeathPositions(), now: Date.now(), hasSafe: _safeHomeSet,
-    persisted: safeHomeLoad(loadBaseState()),
+    persisted: (() => { const m = loadBaseState(); return m && Number.isFinite(m[SAFE_MISSING_MEMO_KEY]) ? null : safeHomeLoad(m); })(),   // absent ou noyé : jamais adopté
   });
   if (act.act === 'keep') {
     emit({ type: 'safe_home_kept', camped: true, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) });
@@ -12261,10 +12360,48 @@ function escapeWater(b, o) {
   if (!lease) return join();
   const me = { lease, ownGoal: false, promise: null };
   _waterEscape = me;
+  // UN SEUL BUT pendant la nage (secp1, 23/12) : chaque setGoal d'un autre (planner, food_run, fuite) relâche
+  // toutes les touches et renvoie le bot au fond. goalHold les suspend ; la fuite d'un creeper garde la main.
+  const OWNER = 'water_escape';
+  const grip = (ms) => {
+    const now = Date.now();
+    const other = goalHeld(_creeperHold, now) && _creeperHold.owner !== OWNER && _creeperHold.owner !== 'duel';
+    if (other && !(opts.vital && _creeperHold.owner !== 'creeper')) return false;
+    const fresh = _creeperHold.owner !== OWNER;
+    holdGoal(_creeperHold, now + Math.min(ms || 5000, 5000), OWNER);
+    if (fresh) holdSetGoal(b.pathfinder, _creeperHold, null);
+    return true;
+  };
+  const swimTo = async (p) => {
+    if (!grip()) return;
+    let dead = false;
+    const goal = new pfGoals.GoalNear(p.x, p.y + 1, p.z, 1);
+    const onPath = (r) => { if (r && (r.status === 'noPath' || r.status === 'timeout')) dead = true; };
+    b.on('path_update', onPath);
+    try {
+      holdSetGoal(b.pathfinder, _creeperHold, goal);
+      const end = Date.now() + 14000;
+      while (!dead && Date.now() < end && _waterLock.renew(lease, WATER_LEASE_MS) && grip()) {
+        if (goal.isEnd(b.entity.position.floored()) || (!isInWater(b) && b.entity.onGround)) break;
+        if (eyeInWater(b)) b.setControlState('jump', true);
+        await sleep(150);
+      }
+    } finally {
+      b.removeListener('path_update', onPath);
+      if (_waterLock.held(lease) && _creeperHold.owner === OWNER) holdSetGoal(b.pathfinder, _creeperHold, null);
+    }
+  };
+  grip();
   me.promise = Promise.resolve(_escapeWaterRaw(b, Object.assign({}, opts, {
-    hold: (ms) => _waterLock.renew(lease, ms || WATER_LEASE_MS),
+    hold: (ms) => { if (!_waterLock.renew(lease, ms || WATER_LEASE_MS)) return false; grip(ms); return true; },
+    goto: swimTo,
     onOwnGoal: (v) => { me.ownGoal = v; },
-  }))).catch((e) => { swallow('water:escape', e); throw e; }).finally(() => { _waterLock.release(lease); });
+  }))).catch((e) => { swallow('water:escape', e); throw e; }).finally(() => {
+    _waterLock.release(lease);
+    if (_waterEscape !== me) return;        // une nage de survie a pris la suite : ses verrous sont à elle
+    _waterEscape = null;
+    if (_creeperHold.owner === OWNER) { holdSetGoal(b.pathfinder, _creeperHold, null); releaseGoalHold(_creeperHold); }
+  });
   // Supplanté par une nage de survie : l'appelant attend CELLE-LÀ, sinon il repartirait marcher par-dessus.
   return me.promise.then((r) => (r && r.preempted ? join() : r));
 }
@@ -12827,7 +12964,7 @@ async function _recoverPickaxeInner() {
   // SANS-GIVE : /spreadplayers (relocateToRegion) est BLOQUÉ → on marque le chantier puis on monte au
   // spawn sûr (surface avec arbres) par /home safe. Retour au chantier par /home work (cf. plus bas).
   if (NO_GIVE) {
-    if (p0) { homewarp.bookmark(bot, HOME_WORK); emit({ type: 'work_bookmarked', ctx: 'pick_recovery', x: p0.x, y: p0.y, z: p0.z }); }
+    if (p0 && homewarp.bookmark(bot, HOME_WORK)) { emit({ type: 'work_bookmarked', ctx: 'pick_recovery', x: p0.x, y: p0.y, z: p0.z }); }
     // Home campé (veto, 19/10) → pas de /home : on cherche le bois depuis ici (gather explore).
     if (homewarp.goSpawn(bot, { ctx: 'pick_recovery' })) await sleep(3500);
   } else {
@@ -15930,6 +16067,17 @@ async function onSpawn() {
             try { await escapeWater(bot, { emit }); } catch (e) { /* best-effort */ }
             return;
           }
+          // SURFACE À PORTÉE (secp1, 23/12 : /home attendu 9 s, immobile, avec l'air 4-5 blocs plus haut) : on nage,
+          // comme un joueur. Le /home ne sert que sous un plafond, ou si la nage n'a pas rendu l'air.
+          if (drowning) {
+            let up = null;
+            try { up = dryGround.waterAbove(homewarp.blockReader(bot), bot.entity.position); } catch (e) { swallow('water:above', e); }
+            if (up !== null) {
+              emit({ type: 'water_rescue_swim', depth: up });
+              try { await escapeWater(bot, { emit, vital: true, timeoutMs: 20000 }); } catch (e) { swallow('water:swim', e); }
+              if (!(typeof bot.oxygenLevel === 'number' && bot.oxygenLevel <= 4)) return;
+            }
+          }
           if (persistentlyWet || drowning) {
             waterStuckTimes = []; waterEscapeFails = 0;
             emit({ type: 'water_rescue_warp', reason: drowning ? 'drowning' : 'persistent_wet' });
@@ -16010,7 +16158,7 @@ async function onSpawn() {
     tpWatch.anchor(bot.entity && bot.entity.position);
     wireTeleportDetection(bot, tpWatch, {
       emit,
-      onTeleport: () => { try { stopMotion(); } catch (e) {} _floatSettleUntil = Date.now() + 15000; _tpCount++; },
+      onTeleport: () => { try { stopMotion(); } catch (e) {} noteSafeArrival(); _floatSettleUntil = Date.now() + 15000; _tpCount++; },
     });
     await tryAuth();
     // ─── WATCHDOG PV « à une seconde de mourir » (warp légitime, NO_GIVE only) ──────────────────
@@ -16083,11 +16231,11 @@ async function onSpawn() {
           // surface sèche : un signet noyé/absent = filet de secours mort pour toute la session.
           if ((_homeRefusedAt.safe || !_safeHomeSet) && bot.entity && bot.entity.position && bot.entity.onGround
               && bot.entity.position.y >= 58 && !isInWater(bot)) {
-            const okR = homewarp.bookmark(bot, 'safe');
+            const okR = !_shelterInFlight && !_safeArrival && homewarp.bookmark(bot, 'safe');   // jamais au fond d'un abri
             const pR = bot.entity.position;
             if (okR) delete _homeRefusedAt.safe;
             if (okR) noteSafeHome(pR, 'reset');   // y ≥ 58 vérifié ci-dessus → safe de surface
-            emit({ type: 'safe_home_reset', x: Math.round(pR.x), y: Math.round(pR.y), z: Math.round(pR.z) });
+            if (okR) emit({ type: 'safe_home_reset', x: Math.round(pR.x), y: Math.round(pR.y), z: Math.round(pR.z) });
           }
           const s = imminentState();
           // Verdict DÉGRADÉ si le /home safe vient d'être refusé ou si le home est campé : cf.
@@ -16158,6 +16306,7 @@ async function onSpawn() {
   // — une seule décision par spawn, quelle que soit la raison (rafale, historique hérité, danger vu).
   // LE BUTIN D'ABORD (23/12) : avant tout autre téléport (/back rend le dernier lieu quitté) et avant l'abri.
   let _loot = null;
+  try { await landFirstAtSpawn(); } catch (e) { swallow('spawn:land', e); }   // au bord de l'eau : la terre d'abord
   try { _loot = await recoverDeathLoot(); } catch (e) { swallow('death_loot', e); }
   if (spawnGen !== _spawnGen || (_loot && _loot.reason === 'died')) {   // mort en route : la vie suivante a son propre onSpawn
     emit({ type: 'spawn_superseded', gen: spawnGen, current: _spawnGen });
@@ -16687,7 +16836,12 @@ bot._mcaSafeVeto = (ctx) => !!safeHomeVeto(ctx);
 // ANTI-VIDE (22/10) : homewarp.bookmark refuse un home au-dessus du vide — on le DIT (jamais en silence).
 bot._mcaWarpHold = (n, o) => _deathDebtBusy && !(o && (o.ctx === 'death_loot' || o.ctx === 'imminent'));   // cf. recoverDeathLoot
 bot._mcaOnBookmarked = (i) => _onBookmarked(i);   // mémo deepWork (un /sethome work ailleurs remplace le chantier)
-bot._mcaOnBookmarkRefused = (i) => { try { emit({ type: 'sethome_refused_void', name: i.name, reason: i.reason, solid: i.solid, x: i.x, y: i.y, z: i.z }); } catch (e) {} };
+bot._mcaOnBookmarkRefused = (i) => { try {
+  if (i.wet) {   // le watchdog réessaie chaque seconde : 1 trace / 30 s / nom
+    if (i.at - (_wetRefusalEvAt[i.name] || 0) >= 30000) { _wetRefusalEvAt[i.name] = i.at; emit({ type: 'sethome_refused_wet', name: i.name, reason: i.reason, x: i.x, y: i.y, z: i.z }); }
+    return;
+  }
+  emit({ type: 'sethome_refused_void', name: i.name, reason: i.reason, solid: i.solid, x: i.x, y: i.y, z: i.z }); } catch (e) {} };
 // Mort par CHUTE annoncée par le serveur → home/base de la même colonne condamnés, boucle détectée.
 bot.on('messagestr', (msg) => {
   try {

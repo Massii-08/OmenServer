@@ -9,6 +9,8 @@ let pfGoals; try { pfGoals = require('mineflayer-pathfinder').goals; } catch (e)
 // et se noyer (vécu live : 9-14 noyades/35 min). No-op si flottant (pas de support sous les pieds).
 let _pillarUp; try { _pillarUp = require('./skills/pillarUp').pillarUp; } catch (e) { _pillarUp = null; }
 
+const { waterAbove } = require('./dryGround');
+
 const WATER = new Set(['water', 'flowing_water', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column']);
 
 /** Le bot est-il dans l'eau ? (flag mineflayer, fallback bloc aux pieds) */
@@ -81,7 +83,7 @@ function findLandTarget(bot, maxDistance = 48, opts = {}) {
     posns = bot.findBlocks({
       matching: (b) => !!(b && b.boundingBox === 'block' && !WATER.has(b.name)),
       maxDistance,
-      count: 200,
+      count: 600,   // 200 : sous l'eau, le fond du lac remplissait la liste avant la rive
     }) || [];
   } catch (e) { return null; }
   const self = bot.entity.position;
@@ -138,11 +140,15 @@ async function escapeWater(bot, opts = {}) {
   // cap de nage FIXE quand aucune terre n'est en vue (vécu Surv7 : fond d'un trou inondé, 25 échecs
   // en re-scannant sur place) — on nage AVEC PERSISTANCE dans une direction en re-scannant la terre.
   let swimYaw = null;
+  // D'ABORD L'AIR (secp1, 23/12 : noyé à y 58, surface 4-5 blocs plus haut) : tête sous l'eau et colonne libre
+  // jusqu'à l'air → on monte droit, sans but. Chaque changement de but du pathfinder relâche toutes les touches.
+  if (!lost && eyeInWater(bot)) lost = !(await _swimUp());
   let noLand = 0;
   let stalls = 0;              // gotos vers la rive qui n'ont PAS fait bouger le bot (bord trop haut)
   let mode = mode0;
   while (mode !== 'dry' && Date.now() - t0 < timeoutMs) {
     if (!hold()) { lost = true; break; }
+    try { if (isInWater(bot)) bot.setControlState('jump', true); } catch (e) {}   // un but qui finit relâche tout
     const head = mode === 'head';
     const land = findLandTarget(bot, opts.maxDistance || 48, head ? { minDist: 1.5 } : {});
     // Tête sous l'eau sans rive, ou rive inatteignable 2× (bord trop haut, trou 1×1) : MONTER en
@@ -186,6 +192,21 @@ async function escapeWater(bot, opts = {}) {
   const ok = _wetMode(bot) === 'dry';
   emit({ type: 'unstuck_done', cause: 'water', ok, mode: mode0, took_ms: Date.now() - t0 });
   return { ok };
+
+  // Monte droit tant que la tête est sous l'eau et la surface à portée (borné). false = bail perdu.
+  async function _swimUp() {
+    const col = () => { try { const p = bot.entity.position; return waterAbove((q) => bot.blockAt(p.offset ? p.offset(q.x - p.x, q.y - p.y, q.z - p.z).floored() : q), p); } catch (e) { return null; } };
+    const depth = col();
+    if (!depth) return true;
+    emit({ type: 'water_swim_up', depth });
+    const end = Date.now() + Math.min(10000, 2500 + depth * 700);
+    while (Date.now() < end && Date.now() - t0 < timeoutMs && eyeInWater(bot) && col()) {
+      if (!hold()) return false;
+      try { bot.setControlState('jump', true); } catch (e) {}
+      await sleep(150);
+    }
+    return true;
+  }
 
   // pas de terre en vue : nage persistante au cap fixe (jump maintenu = surface), 3s par segment
   async function _swimHeading() {
