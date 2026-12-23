@@ -12599,7 +12599,7 @@ async function _digDiamondAt(t, tok) {
 }
 
 const CAVE_ROUTE_BOX = { r: 80, down: 96, up: 24 };   // en grotte on ouvre partout, vers le bas surtout ; la montagne n'ouvre que près du départ
-const CAVE_ROUTE_CELLS = 40000;                       // par bout ; avec ces deux réglages, 3 vrais départs sur 52 restent sans trajet au lieu de 15
+const CAVE_ROUTE_CELLS = 40000;                       // par bout ; avec ces deux réglages, 3 vrais départs sur 56 restent sans trajet au lieu de 15
 /**
  * TRAJET CALCULÉ VERS UNE GRAPPE (23/12, oreRoute.js, comme la montagne) : le plus court EN SECONDES jusqu'à l'un de ces minerais, à pied
  * par les grottes, en n'ouvrant que ce qui sépare. Au banc, 21 vrais départs : 883 s par l'escalier, 511 s ainsi. → arrivé ?
