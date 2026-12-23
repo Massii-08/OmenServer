@@ -28,6 +28,7 @@ function sandbox(o = {}) {
     turnYaw: (y) => y + 1, swallow() {}, caveIronPick: require('./caveIron'),
     mountainIronForPlanner: () => o.iron || null, ironCaveForPlanner: () => o.cave || null, woodCtx: () => ({ inv: Object.fromEntries(sb.items.map((i) => [i.name, i.count])) }),
     survivalTick: async () => {}, eat: async () => {}, fleeFrom: () => {},
+    stoneStart: async (tier) => { sb.sites = (sb.sites || []).concat(tier); return o.site || null; },
     addCobble(n) {
       const c = sb.items.find((i) => i.name === 'cobblestone');
       if (c) c.count += n; else sb.items.push({ name: 'cobblestone', count: n });
@@ -53,7 +54,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + fnSrc('ironInSight') + fnSrc('goalCount') + fnSrc('gatherStone'), sb);
+  vm.runInContext("'use strict';\n" + fnSrc('ironInSight') + fnSrc('goalCtx') + fnSrc('goalCount') + fnSrc('gatherStone'), sb);
   return sb;
 }
 const G = (count, name = 'cobble_furnace') => ({ name, skill: 'gather', args: { name: 'stone', count } });
@@ -139,4 +140,47 @@ test('fer en vue : le compte du but seulement, et l escalier part vers le fer', 
   const cave = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], cave: { x: -5, y: 25, z: 40 } });
   await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', cave);
   assert.deepStrictEqual(cardinalFromYaw(cave.calls[0][1]), { dx: 0, dz: 1 });
+});
+
+// 57 départs (23/12) : 22 s pour trois pierres, l'escalier partait dans le sens du regard à travers quatre blocs de terre.
+test('rien en vue : on commence là où la terre est mince, et dans ce sens-là', async () => {
+  const sb = sandbox({ items: [{ name: 'wooden_pickaxe', count: 1 }], site: { dx: 0, dz: -1, walk_s: 1.6 } });
+  const r = await vm.runInContext('gatherStone(' + JSON.stringify(G(3, 'cobble_pick')) + ')', sb);
+  assert.ok(r.ok && r.got >= 3);
+  assert.deepStrictEqual(sb.sites, ['wood']);
+  assert.deepStrictEqual(sb.calls.map((c) => c[0]), ['look', 'descend']);
+  assert.deepStrictEqual(cardinalFromYaw(sb.calls[0][1]), { dx: 0, dz: -1 });
+  const seen = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], iron: { x: 30, y: 85, z: 0 }, site: { dx: 0, dz: -1 } });
+  await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', seen);
+  assert.strictEqual(seen.sites, undefined, 'le fer en vue décide du cap');
+});
+
+test('fer en vue : la terre compte aussi pour grimper, on s arrête dès que le but est atteint', async () => {
+  const sb = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], iron: { x: 30, y: 85, z: -12 } });
+  sb.goal = { ...G(8), need: () => 8, met: (c) => (c.inv.cobblestone || 0) >= 4 };
+  const r = await vm.runInContext('gatherStone(goal)', sb);
+  assert.deepStrictEqual([r.ok, r.got], [true, 4]);
+  assert.strictEqual(sb.calls.filter((c) => c[0] === 'gather').length, 0, 'pas de repli');
+});
+
+test('stoneStart : y aller s il le faut, borné, et le dire', async () => {
+  const run = async (at, boom) => {
+    const sb = { events: [], gone: [], Date, Object, taskToken: { cancelled: false }, tok: { cancelled: false }, emit(e) { sb.events.push(e); }, swallow(w) { sb.events.push({ swallowed: w }); },
+      routeKind: () => ({ k: 0, s: 0 }), _routeCell: (speed) => { sb.speed = speed; return () => null; }, stoneSite: (cell, from, o) => { sb.avoid = o.avoid; return at; }, sliced: async (g) => g,
+      withTimeout: (p, ms) => { sb.ms = ms; return p; }, surfaceWalk: (b, M, fn) => fn(), Movements: null, stopMotion() {}, pfGoals: { GoalBlock: function (x, y, z) { Object.assign(this, { x, y, z }); } },
+      bot: { username: 'A', entity: { position: { x: 0.5, y: 64, z: 0.5 } }, players: { A: { username: 'A', entity: { position: { x: 0, y: 64, z: 0 } } }, B: { username: 'B', entity: { position: { x: 5, y: 64, z: 5 } } }, C: { username: 'C' } },
+        pathfinder: { goto: async (g) => { if (boom) throw new Error('NoPath'); sb.gone.push([g.x, g.y, g.z]); } } } };
+    vm.createContext(sb);
+    vm.runInContext("'use strict';\n" + fnSrc('stoneStart'), sb);
+    sb.r = await vm.runInContext("stoneStart('wood', tok)", sb);
+    return sb;
+  };
+  const far = await run({ x: 8, y: 63, z: 0, dx: 1, dz: 0, walk_s: 2, s: 9.44, here_s: 20 });
+  assert.deepStrictEqual([far.gone, far.speed, far.avoid.length, far.ms <= 8000], [[[8, 63, 0]], 2, 1, true]);
+  const ev = far.events.find((e) => e.type === 'stone_site');
+  assert.deepStrictEqual([ev.x, ev.walk_s, ev.est_s, ev.here_s], [8, 2, 9.4, 20]);
+  const near = await run({ x: 0, y: 64, z: 0, dx: 0, dz: 1, walk_s: 0, s: 17, here_s: 17 });
+  assert.deepStrictEqual([near.gone, near.r.dz], [[], 1]);
+  assert.strictEqual((await run({ x: 8, y: 63, z: 0, dx: 1, dz: 0, walk_s: 2, s: 9, here_s: Infinity }, true)).r.dx, 1, 'chemin raté : on creuse d où l on est');
+  assert.strictEqual((await run(null)).r, null);
 });

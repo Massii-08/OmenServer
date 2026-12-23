@@ -65,6 +65,11 @@ const RABBIT_HUNGER = 8;
 const RABBIT_HP = 10;
 function worthIt(bot, e) { return e.name !== 'rabbit' || !(bot.food > RABBIT_HUNGER) || bot.health <= RABBIT_HP; }
 
+// Points crus en poche par prise, 290 prises relevées (23/12) ; le temps : 3 s pour tuer et ramasser, 4,3 blocs par seconde en route.
+const MEAT = { cow: 5, mooshroom: 5, pig: 6, sheep: 2, chicken: 2, rabbit: 0.6 };
+/** PUR — ce qu'une bête rapporte par seconde de chasse (`effort` = preyCost). */
+function preyRate(name, effort) { return (MEAT[name] || 2) / (3 + Math.max(0, effort) / 4.3); }
+
 /** Bêtes autour de celle-ci (elle comprise, ≤ 12 blocs) : un troupeau vaut le détour, pas une bête seule. */
 function preyGroup(bot, prey) {
   const at = prey && prey.position;
@@ -106,8 +111,8 @@ function stuckWhy(bot, st = {}) {
   return 'no_progress';
 }
 
-/** La proie la moins coûteuse, hors bêtes ratées pendant cette sortie (`avoid` = Set d'entités). */
-function _pickPrey(bot, { radius, names, avoid, maxCost = Infinity, at = Date.now() }) {
+/** La proie la moins coûteuse, hors bêtes ratées pendant cette sortie (`avoid` = Set d'entités). `worth` : celle qui rend le plus par seconde, et au moins ça. */
+function _pickPrey(bot, { radius, names, avoid, maxCost = Infinity, worth = 0, at = Date.now() }) {
   const self = bot.entity && bot.entity.position;
   if (!self) return null;
   const ok = (x) => !!x && !avoid.has(x) && (!!names || worthIt(bot, x))
@@ -120,8 +125,10 @@ function _pickPrey(bot, { radius, names, avoid, maxCost = Infinity, at = Date.no
       const missed = !!m && at - m.at < MISSED_TTL_MS;
       // Ratée d'ICI il y a moins de 3 min : le même essai donnerait le même échec (sauf si elle est venue à nous).
       if (missed && _dist(bot, e) > MISSED_NEAR && Math.hypot(self.x - m.x, self.z - m.z) < MISSED_MOVED) continue;
-      const c = preyCost(self, e.position, { missed }) - _herdBonus(bot, e) + (names ? 0 : SPECIES_COST[e.name] || 0);
-      if (preyCost(self, e.position) > maxCost) continue;
+      const effort = preyCost(self, e.position);
+      if (effort > maxCost || (worth > 0 && preyRate(e.name, effort) < worth)) continue;
+      const near = preyCost(self, e.position, { missed }) - _herdBonus(bot, e);
+      const c = worth > 0 ? -preyRate(e.name, near) : near + (names ? 0 : SPECIES_COST[e.name] || 0);
       if (c < bestCost) { best = e; bestCost = c; }
     }
     return best;
@@ -133,8 +140,8 @@ function _pickPrey(bot, { radius, names, avoid, maxCost = Infinity, at = Date.no
 }
 
 /** La bête la plus accessible en vue (coût réel, bêtes ratées d'ici écartées) → { prey, cost } | null. */
-function cheapestPrey(bot, { radius = 96, names = null } = {}) {
-  const prey = _pickPrey(bot, { radius, names, avoid: new Set() });
+function cheapestPrey(bot, { radius = 96, names = null, worth = 0 } = {}) {
+  const prey = _pickPrey(bot, { radius, names, avoid: new Set(), worth });
   return prey ? { prey, cost: preyCost(bot.entity.position, prey.position) } : null;
 }
 
@@ -347,13 +354,14 @@ function preyOutcome(s = {}) {
  *        `bot._teamClaims` (réservations d'équipe) : chacun sa bête ; celle d'un équipier est laissée (`mate`, pas un raté).
  *        between() (attendu après chaque prise : une bouchée si blessé), enough() → bool (réserve faite : on s'arrête), onPrey({name,outcome,dist,left,dy,took_ms,why?,loot?,full?}).
  * `maxCost` (optionnel) : effort maximal pour une bête (preyCost) — la chasse au passage.
+ * `worth` (optionnel, nombre ou fonction relue à chaque prise) : points par seconde au moins (preyRate).
  * `loot` (résultat, `kill`) : points de faim RAMASSÉS, même avalés avant la fin de la sortie.
  * `names` (optionnel) : ne chasser QUE ces espèces (ex. ['sheep'] pour la laine du lit, cf. bed.js).
  * `ms` (optionnel) : échéance de la chasse — elle rend elle-même la main avec ce qu'elle a tué. Coupée de
  * l'extérieur (withTimeout), ses prises et ses causes d'échec étaient perdues (`kills:0` avec de la viande en poche).
  * `causes` : { stuck | no_path | fight | timeout | lost | escaped | deadline | unreachable : n }.
  */
-async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, maxFails = 2, ms = null, maxCost = Infinity } = {}, token = null, deps = {}) {
+async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, maxFails = 2, ms = null, maxCost = Infinity, worth = 0 } = {}, token = null, deps = {}) {
   const sleep = deps.sleep || ((t) => new Promise((r) => setTimeout(r, t)));
   const now = deps.now || Date.now;
   const killTimeoutMs = deps.killTimeoutMs || KILL_TIMEOUT_MS;
@@ -394,7 +402,7 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
   while (kills < count && fails < maxFails && left() > 0) {
     if (cancelled()) break;
     if (typeof deps.enough === 'function' && deps.enough()) break;
-    const pick = () => _pickPrey(bot, { radius: maxDistance, names, avoid, maxCost });
+    const pick = () => _pickPrey(bot, { radius: maxDistance, names, avoid, maxCost, worth: typeof worth === 'function' ? worth() : worth });
     const prey = (forced && forced.isValid !== false && forced) || pick();
     forced = null;
     if (!prey) break;                                       // plus de proie → on rend ce qu'on a
@@ -493,4 +501,4 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
   return out;
 }
 
-module.exports = { huntPassive, preyGroup, preyOutcome, endFight, preyCost, cheapestPrey, stagePoint, stuckWhy, APPROACH_NEAR, APPROACH_MS, KILL_TIMEOUT_MS, STALL_MS, GRACE_MS };
+module.exports = { huntPassive, preyGroup, preyOutcome, endFight, preyCost, preyRate, cheapestPrey, stagePoint, stuckWhy, APPROACH_NEAR, APPROACH_MS, KILL_TIMEOUT_MS, STALL_MS, GRACE_MS };

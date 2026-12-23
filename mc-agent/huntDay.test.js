@@ -162,7 +162,7 @@ function sandbox(o = {}) {
     foodPoints: () => o.points || 0, buildCtxInv: () => ({}), cautionNightNow: () => false, _nearestThreatDist: () => null, bestWeapon: () => (o.armed === false ? null : {}),
     cheapestPrey: () => (o.cost == null ? null : { cost: o.cost, prey: { position: new Vec3(o.flat == null ? o.cost : o.flat, 70, 0) } }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
     HOLD_HP: H.HOLD_HP, hurtDawn: H.hurtDawn, packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
-    knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST, DUSK_FROM: H.DUSK_FROM,
+    knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, GRAZE_HUNGER: H.GRAZE_HUNGER, DUSK_COST: H.DUSK_COST, DUSK_FROM: H.DUSK_FROM,
     _huntCookBusy: 0, _foodRunBusy: false, _foodTripBusy: false, _skillInFlight: 0, _curGoal: null, taskToken: { cancelled: false },
     _rdvBusy: false, _rdvPending: null, _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false, _escaping: false,
     _deathDebtBusy: false, _craftDepth: 0, _nightHold: 0, _shelterInFlight: null, isInWater: () => false, criticalGesture: () => false, stopMotion: () => { sb.stops++; },
@@ -174,7 +174,7 @@ function sandbox(o = {}) {
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
   vm.runInContext(['let _grazeAt = 0; let _grazeOk = false; let _foodLooted = 0;', line(/^let _grazeDay = .*$/m), line(/^let _pack = .*$/m), line(/^let _grazePreempted = [^;]*;/m), 'let _grazeSaidAt = 0;',
-    fnSrc('noteHuntPrey'), fnSrc('huntMakeRoom'), fnSrc('grazeLook'), fnSrc('grazeStep'), line(/^const GRAZE_CUT = .*$/m), fnSrc('grazeCutTick')].join('\n'), sb);
+    fnSrc('noteHuntPrey'), fnSrc('huntMakeRoom'), fnSrc('huntWorth'), fnSrc('grazeLook'), fnSrc('grazeStep'), line(/^const GRAZE_CUT = .*$/m), line(/^const WOOD_FIRST_MS = .*$/m), fnSrc('grazeCutTick')].join('\n'), sb);
   sb.G = (c) => vm.runInContext(c, sb);
   return sb;
 }
@@ -335,6 +335,36 @@ test('grazeCutTick : coupe le but de surface (jeton du SKILL, pas du planner) ; 
   const no = [make({}, 'craft'), make({}, 'gatherLog', 1000), make({ cost: 40 }), make({ points: 15 })];
   const f = make(); f.sb.bot.pvp.target = {}; no.push(f);
   for (const n of no) { n.sb.G('grazeCutTick()'); assert.strictEqual(n.sk.cancelled, false); }
+});
+
+// Neuf départs avec la hache à la troisième bûche : armé plus tôt, il lâchait l'arbre entamé pour chasser ; bois en 63 à 87 s contre 34 à 48 sans chasse.
+test('le bois du départ se finit d abord : la chasse attend une minute, sauf s il a faim', () => {
+  const cut = (age, food, skill = 'gatherLog') => {
+    const sb = sandbox({ cost: 10, food }); const sk = { cancelled: false, skillParent: { cancelled: false } };
+    Object.assign(sb, { taskToken: sk, _skillInFlight: 1, _curGoal: { name: 'logs', skill, at: Date.now() - age } });
+    sb.G('grazeCutTick()');
+    return sk.cancelled;
+  };
+  assert.deepStrictEqual([cut(20000, 20), cut(61000, 20), cut(20000, 12), cut(20000, 20, 'mountainIron')], [false, true, true, true]);
+});
+
+test('de jour et sans faim, seule une bête qui rembourse le détour ; réserve faite, une vache à deux pas ; affamé ou au crépuscule, comme avant', async () => {
+  const asked = []; const look = (o) => { const sb = sandbox(o); const all = sb.cheapestPrey; sb.cheapestPrey = (b, q) => { asked.push(q.worth); return q.worth > 0 && o.poor ? null : all(); }; return sb; };
+  const poor = look({ cost: 17, food: 20, poor: true });
+  await poor.G('grazeStep({ name: "planks" })');
+  assert.deepStrictEqual([poor.hunts.length, poor.events.at(-1).why, poor.events.at(-1).cost], [0, 'poor', 17]);
+  const hungry = look({ cost: 17, food: 12, poor: true });
+  await hungry.G('grazeStep({ name: "planks" })');
+  assert.deepStrictEqual([hungry.hunts.length, hungry.G('huntWorth()')], [1, 0]);
+  const dusk = look({ cost: 40, food: 15, poor: true, tod: 9500 });
+  await dusk.G('grazeStep({ name: "x" })');
+  assert.deepStrictEqual([dusk.hunts.length, dusk.hunts[0].worth, dusk.events.at(-1).mode], [1, undefined, 'dusk']);
+  const early = look({ cost: 30, food: 20, group: 3, tod: 2500 });
+  await early.G('grazeStep({ name: "planks" })');
+  assert.deepStrictEqual([early.events.at(-1).mode, early.hunts[0].worth()], ['early', 0.35]);
+  early.foodPoints = () => 12;
+  assert.strictEqual(early.hunts[0].worth(), 0.6);
+  assert.strictEqual(look({ food: 20, worn: 4 }).G('huntWorth()'), 0, 'complet : trois repas avant de repartir');
 });
 
 test('planner : but coupé pour chasser → la chasse, puis { held } (ni échec ni succès)', () => {
