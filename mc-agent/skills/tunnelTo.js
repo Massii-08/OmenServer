@@ -13,7 +13,7 @@
 const { bestToolFor } = require('../tools');
 const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop } = require('./fallCheck');     // saut « joueur réel » vs pont
-const { digPersist } = require('./digRetry');
+const { digPersist, toolFor, hasPick } = require('./digRetry');
 const { createStepper } = require('./stepTo');                 // le pas direct, pathfinder en repli
 const { swallow } = require('../swallow');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
@@ -200,9 +200,15 @@ async function _tunnel(bot, target, opts, token, legs) {
       }
       if (descending && t === digBlocks[2]) legs.start(ahead, { down });   // il s'avance pendant qu'il creuse sa marche
       if (opts.handBusy) {                                    // un repas ou un duel coupe le creusage : on reprend le même bloc
-        const d = await digPersist(bot, t, { token, busy: opts.handBusy, prepare: async () => { if (tool) { try { await bot.equip(tool, 'hand'); } catch (e) { swallow('tunnel:equip', e); } } },
+        const d = await digPersist(bot, t, { token, busy: opts.handBusy, prepare: async (b) => {
+            if (!hasPick(bot)) return false;
+            const again = toolFor(bot, b);                    // celle d'avant a pu casser en plein coup
+            if (again && !(bot.heldItem && bot.heldItem.name === again.name)) { try { await bot.equip(again, 'hand'); } catch (e) { swallow('tunnel:equip', e); } }
+            return true;
+          },
           reread: () => { const b = bot.blockAt(_at(t.position)); return !b || VOID.has(b.name) ? { done: true } : isLava(b.name) || DANGER.has(b.name) ? { stop: {} } : { block: b }; } });
         if (d.cancelled) return { ok: true, cancelled: true };
+        if (d.noTool) return { ok: false, reachedDist: dist(), reason: 'no_pickaxe' };
         if (!d.ok) return { ok: false, reachedDist: dist(), reason: 'dig_failed', err: d.err };
         continue;
       }

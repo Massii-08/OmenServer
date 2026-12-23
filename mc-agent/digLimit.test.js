@@ -33,7 +33,7 @@ function world({ digMs = 30, y = 40, lookMs = 0 } = {}) {
     const p = new Vec3(Math.floor(q.x), Math.floor(q.y), Math.floor(q.z));
     const me = bot.entity.position.floored();
     const open = air.has(key(p)) || (p.x === me.x && p.z === me.z && (p.y === me.y || p.y === me.y + 1));
-    return { name: open ? 'air' : 'stone', type: open ? 0 : 1, position: p, diggable: true, boundingBox: open ? 'empty' : 'block', shapes: [], digTime: () => (typeof digMs === 'function' ? digMs() : digMs) };
+    return { name: open ? 'air' : 'stone', type: open ? 0 : 1, position: p, diggable: true, boundingBox: open ? 'empty' : 'block', shapes: [], digTime: (type) => (typeof digMs === 'function' ? digMs(type) : digMs) };
   };
   bot._updateBlockState = (p) => { if (sb.unloaded) return; air.add(key(p)); bot.emit(`blockUpdate:${p}`, null, { type: 0 }); };
   bot.pathfinder = { setGoal() {}, goto: async (g) => { sb.gotos++; await wait(1); bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); bot.emit('move'); } };
@@ -101,6 +101,79 @@ test('stopDigging et temps infini gardent leurs erreurs d\'origine', async () =>
   const inf = world({ digMs: Infinity });
   await assert.rejects(inf.bot.dig(inf.bot.blockAt(new Vec3(1, 40, 0))), /Infinity/);
   assert.strictEqual(boundBotDig(sb.bot), false, 'une seule enveloppe');
+});
+
+// L'OUTIL CHANGE PENDANT LE COUP (23/12) : 12 des 30 bots « floating » relevés l'étaient dans les 20 s après une pioche cassée.
+const PICK = 1;
+const byTool = (t) => (t === PICK ? 200 : 750);             // à la pioche, à la main
+const inHand = (sb, it) => { sb.bot.heldItem = it; sb.bot.emit('heldItemChanged', it); };
+
+test('pausep1/NethBot2 17,585 : la pioche casse pendant le coup → coupé, le bloc n est pas cru parti', async () => {
+  const sb = world({ digMs: byTool });
+  const b = sb.bot.blockAt(new Vec3(1, 40, 0));
+  const p = sb.bot.dig(b);
+  await wait(5);
+  inHand(sb, null);
+  await assert.rejects(p, /Digging aborted: tool/);
+  assert.deepStrictEqual([sb.bot.blockAt(b.position).name, sb.bot.targetDigBlock], ['stone', null]);
+  assert.deepStrictEqual(sb.events.map((e) => [e.type, e.why]), [['dig_aborted', 'tool']]);
+  clean(sb, b.position);
+  assert.strictEqual(sb.bot.listenerCount('heldItemChanged'), 0);
+});
+
+test('l outil change pendant le regard, ou juste avant la fin : coupé aussi', async () => {
+  const a = world({ digMs: byTool, lookMs: 40 });
+  const p = a.bot.dig(a.bot.blockAt(new Vec3(1, 40, 0)));
+  inHand(a, { name: 'furnace', type: 9, count: 1, enchants: [] });
+  await assert.rejects(p, /Digging aborted: tool/);
+  await wait(300);
+  assert.strictEqual(a.bot.blockAt(new Vec3(1, 40, 0)).name, 'stone', 'le coup parti après le rejet est arrêté');
+  const z = world({ digMs: byTool });
+  const q = z.bot.dig(z.bot.blockAt(new Vec3(1, 40, 0)));
+  setTimeout(() => inHand(z, null), 150);
+  await assert.rejects(q, /Digging aborted: tool/);
+});
+
+test('un objet qui ne ralentit pas la casse, ou une case relue de travers un instant : le coup continue', async () => {
+  const same = world({ digMs: () => 60 });                  // terre à la main, un caillou ramassé dans la main
+  same.bot.heldItem = null;
+  const p = same.bot.dig(same.bot.blockAt(new Vec3(1, 40, 0)));
+  inHand(same, { name: 'cobblestone', type: 4, count: 1, enchants: [] });
+  await p;
+  const blink = world({ digMs: (t) => 2 * byTool(t) });
+  const pick = blink.bot.heldItem;
+  const q = blink.bot.dig(blink.bot.blockAt(new Vec3(1, 40, 0)));
+  inHand(blink, null);
+  setTimeout(() => inHand(blink, pick), 20);
+  await q;
+  assert.deepStrictEqual([same.events.length, blink.events.length], [0, 0]);
+});
+
+/** Le sac du bot : `n` pioches. La première casse au `k`-ième coup, comme sur le serveur : juste après le départ du suivant. */
+function wearing(n, k) {
+  const sb = world({ digMs: byTool });
+  const bag = Array.from({ length: n }, () => ({ name: 'stone_pickaxe', type: PICK, count: 1, enchants: [] }));
+  sb.bot.inventory.items = () => bag;
+  sb.bot.heldItem = bag[0];
+  sb.bot.equip = async (it) => { if (bag.includes(it)) inHand(sb, it); };
+  sb.byHand = 0;
+  const write = sb.bot._client.write, update = sb.bot._updateBlockState;
+  let hits = 0;
+  sb.bot._client.write = (name, d) => { write(name, d); if (name === 'block_dig' && d.status === 0 && ++hits === k) setTimeout(() => { bag.shift(); inHand(sb, null); }, 5); };
+  sb.bot._updateBlockState = (q) => { if (!sb.bot.heldItem) sb.byHand++; update(q); };
+  return sb;
+}
+
+test('escalier : la pioche casse en plein coup → la suivante prend le relais, aucun bloc fini à la main', async () => {
+  const sb = wearing(2, 3);
+  const r = await descendDiagonal(sb.bot, { targetY: 37, digRetryMs: 20 });
+  assert.deepStrictEqual([r.ok, sb.byHand], [true, 0], JSON.stringify(r));
+});
+
+test('escalier : c était la dernière pioche → `no_pickaxe` aussitôt, pas un coup à la main', async () => {
+  const sb = wearing(1, 3);
+  const r = await descendDiagonal(sb.bot, { targetY: 30, digRetryMs: 20 });
+  assert.deepStrictEqual([r.ok, r.reason, sb.byHand], [false, 'no_pickaxe', 0]);
 });
 
 test('descente : /home pendant un coup → `teleported`, aucun bloc creusé à l\'arrivée', async () => {

@@ -4,6 +4,8 @@
 // fuite de creeper le coupe (« Digging aborted »). Trois essais en 2 s tombaient tous pendant la même bouchée ou la même
 // fuite (6 s). Une coupure EXPLIQUÉE (la main est prise, `busy`) ne compte donc pas comme un essai : on attend la main.
 const { swallow } = require('../swallow');
+const { bestToolFor } = require('../tools');
+const { cheapestPickFor } = require('../gear');
 let _emit; try { _emit = require('../io').emit; } catch (e) { _emit = () => {}; }
 
 const DIG_ATTEMPTS = 3;             // coupures sans explication
@@ -15,6 +17,14 @@ const BUSY_WAIT_MS = 15000;         // repas, duel, fuite : tous bornés plus co
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function isTransientDigError(msg) { return /aborted/i.test(String(msg || '')); }
+
+const _bag = (bot) => (bot.inventory && bot.inventory.items()) || [];
+const hasPick = (bot) => _bag(bot).some((i) => i && i.name && i.name.endsWith('_pickaxe'));
+/** L'outil à tenir pour ce bloc, relu dans le sac : celui du coup d'avant a pu casser. */
+function toolFor(bot, block) {
+  const name = cheapestPickFor(_bag(bot), block.name);
+  return (name && _bag(bot).find((i) => i.name === name)) || bestToolFor(bot, block);
+}
 
 /** Qui tient la main ? `busy()` (survie) ou un autre dig ; null = personne. */
 function handHolder(bot, busy) {
@@ -58,7 +68,8 @@ function cutterFromStack(stack) {
  * appelé `stopDigging`. Coupure expliquée (main prise au même instant ou juste après, ou appelant connu) → on reprend tant
  * que ça n'a pas coûté `freeMs` de pioche pour rien ; sans aucune explication → DIG_ATTEMPTS essais.
  *  reread() : relit le bloc avant un nouvel essai → { block } | { done:true } (parti) | { stop:{…} } (eau, hors de portée…).
- *  prepare(block) : remet l'outil en main avant un nouvel essai (la bouchée ou le duel l'a changé).
+ *  prepare(block) : remet l'outil en main avant un nouvel essai (la bouchée ou le duel l'a changé) ; faux = plus d'outil, on
+ *  s'arrête ({ noTool:true }) au lieu de finir à la main.
  *  expired() : vrai → on rend la main au prochain essai ({ expired:true }).
  * → { ok:true } | { ok:false, err, cancelled? } | { ok:false, err, …stop }, toujours avec `waited` (ms).
  * Événement `dig_cut` { by, n, ok, block } : un par bloc coupé par un système connu.
@@ -93,7 +104,7 @@ async function _persist(bot, block, { token, busy, retryMs, reread, prepare, exp
       if (r.done) return { ok: true, waited };
       if (r.stop) return Object.assign({ ok: false, err, waited }, r.stop);
       cur = r.block;
-      if (prepare) await prepare(cur);
+      if (prepare && (await prepare(cur)) === false) return { ok: false, err, waited, noTool: true };
     }
     let by = null;
     const onCut = () => { by = cutterFromStack(new Error().stack) || by; };
@@ -104,6 +115,7 @@ async function _persist(bot, block, { token, busy, retryMs, reread, prepare, exp
     catch (e) {
       err = (e && e.message) ? String(e.message).slice(0, 80) : String(e);
       if (!isTransientDigError(err)) return { ok: false, err, waited };
+      if (e && e.digAbort) by = e.digAbort;                    // coupé par digBound.js, qui dit pourquoi (outil changé…)
       if (by) { cuts.by = by; cuts.n++; }
       // Celui qui coupe lève souvent son drapeau juste après : on regarde pendant la pause. Appelant connu, main libre : on
       // reprend presque aussitôt, comme un joueur qui rappuie.
@@ -116,4 +128,4 @@ async function _persist(bot, block, { token, busy, retryMs, reread, prepare, exp
   return reread().done ? { ok: true, waited } : { ok: false, err, waited };   // le bloc a peut-être cédé côté serveur entre-temps
 }
 
-module.exports = { digPersist, waitHandFree, handHolder, isTransientDigError, cutterFromStack, DIG_ATTEMPTS, DIG_FREE_MS, BUSY_WAIT_MS };
+module.exports = { digPersist, waitHandFree, handHolder, isTransientDigError, cutterFromStack, toolFor, hasPick, DIG_ATTEMPTS, DIG_FREE_MS, BUSY_WAIT_MS };
