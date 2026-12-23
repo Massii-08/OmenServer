@@ -134,3 +134,33 @@ test('épées : pierre = 2 blocs (pas 1), diamant = 2 diamants + bâtons fabriqu
   const r = cp.planIntermediates('diamond_sword', { diamond: 2, oak_planks: 2 }, { tableAvailable: true });
   assert.deepStrictEqual(r.steps, [{ name: 'stick', count: 1 }]);
 });
+
+// ─── HACHE EN BOIS AU PREMIER ARBRE (23/12) ─────────────────────────────────────────────────────────
+// Départ mesuré en jeu : un arbre de 5 bûches = 17 s, dont moins de 2 s de marche ; tout le reste est la coupe à la main.
+test('firstAxeWanted : le premier arbre paie la hache quand il reste au moins 8 bûches à couper', () => {
+  const { firstAxeWanted } = require('./craftPlan');
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5 }, left: 11 }), true);
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5 }, left: 7 }), false, 'plus assez à couper : la hache ne se rembourse pas');
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 2 }, left: 14 }), false, 'table 4 + bâtons 2 + hache 3 = 9 planches');
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 2, crafting_table: 1 }, left: 14 }), true, 'table déjà en poche');
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5, wooden_axe: 1 }, left: 11 }), false);
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5, stone_axe: 1 }, left: 11 }), false);
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5, wooden_pickaxe: 1 }, left: 11 }), true, 'une pioche n est pas une hache');
+  assert.strictEqual(firstAxeWanted(), false);
+});
+
+test('index.js : firstAxeHook ne tente la hache qu une fois par expédition, et l expédition bois du planner le passe à gather', async () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+  const fn = src.match(/^function firstAxeHook\(\) \{[\s\S]*?^\}$/m)[0];
+  const calls = [], events = [];
+  const sb = { bot: { inventory: { items: () => [{ name: 'oak_log', count: 5 }] } }, firstAxeWanted: require('./craftPlan').firstAxeWanted,
+    craftSmart: async (a) => { calls.push(a); return { ok: false, reason: 'no_table:no_space' }; }, emit: (e) => events.push(e), Date };
+  vm.createContext(sb); vm.runInContext(fn + '; hook = firstAxeHook();', sb);
+  await sb.hook(4); assert.strictEqual(calls.length, 0);
+  await sb.hook(11); await sb.hook(9);
+  assert.deepStrictEqual(calls.map((c) => c.name), ['wooden_axe']);
+  assert.strictEqual(events.length, 1);
+  assert.deepStrictEqual([events[0].type, events[0].ok, events[0].reason, events[0].left], ['first_axe', false, 'no_table:no_space', 11]);
+  assert.match(src, /count: _count, explore: true, fell: true, afterTree: firstAxeHook\(\) \}/);
+});
