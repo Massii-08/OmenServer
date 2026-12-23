@@ -55,13 +55,15 @@ test('ramassage au passage : il prend le minerai à portée, sauf pendant un tra
 test('la pose commence pendant que le ramassage sort sa pioche : il ne donne pas le coup', async () => {
   const s = scene('coal_ore');
   s.bot.pathfinder.goal = { trip: true };
+  const pick = s.bot.registry.itemsByName.stone_pickaxe;      // sans la pioche qu'il faut, le ramassage passe au suivant
+  pick.type = pick.id;
   let placing = false;
   s.bot._mcaPlacing = () => placing;
-  await pickup(s, { bestToolFor: () => ({ name: 'stone_pickaxe' }), _routeBusy: false })();
+  await pickup(s, { bestToolFor: () => pick, _routeBusy: false })();
   assert.strictEqual(s.bot.dug.length, 1, 'témoin');
   s.w.set(2, 64, 0, 'coal_ore');
   s.bot.equip = async () => { placing = true; };
-  await pickup(s, { bestToolFor: () => ({ name: 'stone_pickaxe' }) })();
+  await pickup(s, { bestToolFor: () => pick })();
   assert.strictEqual(s.bot.dug.length, 1);
   s.w.stop();
 });
