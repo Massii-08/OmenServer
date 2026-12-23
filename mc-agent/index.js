@@ -104,7 +104,7 @@ const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
-const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
+const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, sideSite, SIDE_OVER_MS, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits,
   BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
@@ -10918,27 +10918,34 @@ function furnaceLit(pos) {
 
 /**
  * Charge un four posé, puis attend de le voir ALLUMÉ : c'est la preuve que le serveur a reçu fer et combustible. Resté
- * éteint, il est vidé et rechargé une fois. → { ok, closed (il ne s'ouvre pas), relit }
+ * éteint, il est vidé et rechargé une fois. Le combustible se relit fenêtre ouverte (furnaceJob.fuelAtLoad).
+ * → { ok, closed (il ne s'ouvre pas), empty (rien à y mettre), relit, load, count (ce qui y est) }
  */
 async function loadFurnace(pos, unit) {
   const id = (name) => bot.registry.itemsByName[name] && bot.registry.itemsByName[name].id;
+  let now = null;                                            // { load, count } : ce qui part vraiment au feu
   for (let k = 0; k < 2; k++) {
     const f = (await openMyFurnace(pos)) || (await openMyFurnace(pos));
     if (!f) return { ok: false, closed: k === 0, relit: k };
     let ok = false;
     try {
       if (k) await emptyFurnace(f);
-      await f.putFuel(id(unit.load.name), null, unit.load.qty);
-      await f.putInput(id(unit.item || 'raw_iron'), null, unit.count);
-      ok = true;
+      now = fuelAtLoad((typeof f.items === 'function' ? f : bot.inventory).items(), unit);
+      if (now) {
+        await f.putFuel(id(now.load.name), null, now.load.qty);
+        await f.putInput(id(unit.item || 'raw_iron'), null, now.count);
+        ok = true;
+      }
     } catch (e) { swallow('furnace:load', e); }
     try { f.close(); } catch (e) { swallow('furnace:close', e); }
-    if (!ok) return { ok: false, relit: k };
+    if (now && now.load.name !== unit.load.name) emit({ type: 'furnace_fuel_swap', planned: `${unit.load.name}x${unit.load.qty}`, fuel: `${now.load.name}x${now.load.qty}`, count: now.count });
+    if (!now) return { ok: false, relit: k, empty: true };
+    if (!ok) return Object.assign({ ok: false, relit: k }, now);
     const t0 = Date.now();
     while (furnaceLit(pos) === false && Date.now() - t0 < 1200) await sleep(100);
-    if (furnaceLit(pos) !== false) return { ok: true, relit: k };
+    if (furnaceLit(pos) !== false) return Object.assign({ ok: true, relit: k }, now);
   }
-  return { ok: false, relit: 1 };
+  return Object.assign({ ok: false, relit: 1 }, now);
 }
 
 /**
@@ -10967,10 +10974,7 @@ async function startFurnaceJob(count, opts = {}) {
       if (rp && rp.ok) await pocketShows(c.to, n0 + c.logs * PLANKS_PER_LOG);
       emit({ type: 'logs_to_planks', from: c.from, logs: c.logs, ok: !!(rp && rp.ok) });
     }
-    const again = planNow(max, false);
-    if (again && !again.convert.length) return again;
-    const raw = fuelLoadPlan(items(), count);                // conversion ratée : les bûches brûlent telles quelles
-    return raw.loads.length && raw.smeltable >= 1 ? { n: 1, craft: 0, convert: [], units: [{ count: raw.smeltable, load: raw.loads[0] }] } : null;
+    return planNow(max, false);                              // planches en retard, ou conversion ratée : loadFurnace relit la poche
   };
   const most = where === 'shelter' ? 1 : BATTERY_MAX;        // muré : une seule paroi à ouvrir
   let plan = planNow(most, true, true);
@@ -11012,10 +11016,11 @@ async function startFurnaceJob(count, opts = {}) {
     const r = await furnaceHands(() => loadFurnace(units[i].pos, u));
     relit += r.relit;
     if (r.closed && i === 0) break;
-    if (r.closed) continue;
-    units[i].count = u.count;
-    units[i].end = Date.now() + u.count * SMELT_ITEM_MS;      // vu allumé : l'heure est juste, sans marge (lastItems attend un serveur lent)
-    fuel.push(`${u.load.name}x${u.load.qty}`);
+    if (r.empty) short = short || 'gone';                     // le fer ou le feu prévus ne sont plus en poche
+    if (r.closed || r.empty) continue;
+    units[i].count = r.count;
+    units[i].end = Date.now() + r.count * SMELT_ITEM_MS;      // vu allumé : l'heure est juste, sans marge (lastItems attend un serveur lent)
+    fuel.push(`${r.load.name}x${r.load.qty}`);
     if (r.ok) lit++;
     readyAt = Math.max(readyAt, units[i].end);
     setFurnaceJob(furnaceJobOf({ at, readyAt }, units));

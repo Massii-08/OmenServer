@@ -56,6 +56,19 @@ function fuelLoadPlan(items, count) {
 }
 
 /**
+ * PUR — au moment de charger, fenêtre ouverte : ce que la poche a vraiment. Le combustible prévu s'il est là, sinon un autre dans le
+ * même four (dixs1/NethBot2, 23/12 : les bûches étaient devenues des planches, four repris, 42 s). → { load, count } | null
+ */
+function fuelAtLoad(items, { item = 'raw_iron', load = null, count = 0 } = {}) {
+  const have = (n) => (items || []).reduce((s, i) => s + (i && i.name === n ? i.count || 0 : 0), 0);
+  const want = Math.min(Math.max(0, Math.floor(Number(count) || 0)), have(item));
+  if (want < 1) return null;
+  if (load && have(load.name) >= load.qty) return { load, count: want };
+  const p = fuelLoadPlan(items, want);
+  return p.loads.length && p.smeltable >= 1 ? { load: p.loads[0], count: p.smeltable } : null;
+}
+
+/**
  * PUR — quoi faire du four de mine ?
  * sig = { job: {pos, count, at, readyAt} | null, raw, hasFurnace, items, now, dist (au four, null = ?),
  *         minRaw (défaut 8 ; le besoin de la prochaine pièce d'armure quand il est plus petit) }
@@ -649,5 +662,5 @@ module.exports = {
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, sideSite, SIDE_OVER_MS,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
-  fuelValue, fuelLoadPlan, furnaceJobPlan, jobReadyAt,
+  fuelValue, fuelLoadPlan, fuelAtLoad, furnaceJobPlan, jobReadyAt,
 };
