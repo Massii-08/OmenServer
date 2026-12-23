@@ -113,3 +113,14 @@ test('tunnelTo : lave sur un axe, libre sur l\'autre → contourne et continue',
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.ok(calls.dig.length > 0);
 });
+
+test('tunnelTo : creusage coupé par un repas → repris avec `handBusy` ; sans l option, dig_failed comme avant', async () => {
+  const go = async (opts) => {
+    const { bot } = makeBot({ start: [0, 30, 0] });
+    const dig = bot.dig; let busy = null; let cut = 0;
+    bot.dig = async (b) => { if (!cut++) { busy = 'eat'; setTimeout(() => { busy = null; }, 20); throw new Error('Digging aborted'); } return dig(b); };
+    return tunnelTo(bot, { x: 0, y: 30, z: 8 }, opts && { handBusy: () => busy });
+  };
+  assert.strictEqual((await go(true)).ok, true);
+  assert.strictEqual((await go(undefined)).reason, 'dig_failed');
+});

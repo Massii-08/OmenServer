@@ -49,7 +49,7 @@ function sandbox(o = {}) {
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
-    respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
+    respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null,
   };
@@ -312,7 +312,7 @@ test('receveur : /home refusé, mort à la base, combat, abri, craft, donneur d�
   assert.strictEqual(rdv(dead, 'receiver').find((e) => e.phase === 'end').why, 'died');
   assert.ok(!dead.calls.some((c) => c.startsWith('return')) && dead.G('_rdvBusy') === false);
 
-  for (const set of [(s) => { s._nearestThreatDist = () => 5; }, (s) => { s._nightHold = 1; }, (s) => { s._craftDepth = 1; },
+  for (const set of [(s) => { s._seenThreatDist = () => 5; }, (s) => { s._nightHold = 1; }, (s) => { s._craftDepth = 1; },
     (s) => { s._deathDebtBusy = true; }, (s) => { s._foodTripBusy = true; }, (s) => { s.bot.health = 4; }, (s) => { delete s.bot.players.NethBot1; }]) {
     const sb = receiver();
     set(sb);
@@ -499,4 +499,44 @@ test('livré, et du fer de montagne en vue de jour : il reste en haut au lieu de
   assert.ok((await sb.G('deliverIronAidSkill')()).ok);
   assert.ok(!sb.calls.includes('return'));
   assert.ok(sb.events.some((e) => e.type === 'work_return_skipped'));
+});
+
+// 23/12, carteB5/NethBot2 → NethBot3 : 61 s de marche calée à 49 blocs, 58 s à 25 blocs, don raté.
+test('donneur calé loin d un receveur sous terre : il perce au bout de 15 s, et remet la pièce', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], tunnels: true, mates: [NEEDY({ x: 159, y: 30, z: 50 })] });
+  sb.bot.entity.position = V(159, 55, 20);
+  sb.gotoWithTimeout = async (b, g, ms, stop) => { for (let t = 0; t < ms; t += 250) { sb.t += 250; if (stop()) return; } };
+  assert.strictEqual(await sb.G('walkToMate')('NethBot2', { cancelled: false }, 1), true);
+  assert.ok(sb.t - T0 < 20000, `${sb.t - T0} ms`);
+  assert.deepStrictEqual(sb.events.filter((e) => /^aid_/.test(e.type)).map((e) => e.type), ['aid_tunnel']);
+});
+
+test('percée ratée : la marche ne s éternise pas, une seule percée', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 159, y: 30, z: 50 })] });
+  sb.bot.entity.position = V(159, 55, 20);
+  sb.gotoWithTimeout = async (b, g, ms, stop) => { for (let t = 0; t < ms; t += 250) { sb.t += 250; if (stop()) return; } };
+  assert.strictEqual(await sb.G('walkToMate')('NethBot2', { cancelled: false }, 1), false);
+  assert.ok(sb.t - T0 <= 32000, `${sb.t - T0} ms`);
+  assert.strictEqual(sb.calls.filter((c) => c === 'tunnel').length, 1);
+});
+
+test('receveur : un monstre derrière la roche ou une vieille cible ne vaut pas « combat » ; un duel ou un tireur en vue, si', () => {
+  const gate = (set) => { const sb = receiver(); sb._skillInFlight = 1; sb._curGoal = { name: 'iron_cave', skill: 'caveIron' }; sb.taskToken = { cancelled: false, skillParent: { cancelled: false } };
+    set(sb); sb.G('rdvReceiverTick')(); return (rdv(sb, 'receiver')[0] || {}).phase; };
+  assert.strictEqual(gate((s) => { s._nearestThreatDist = () => 4; s.bot.pvp = { target: { name: 'zombie' } }; }), 'cut');
+  assert.strictEqual(gate((s) => { s.duelActive = () => true; }), 'not_now');
+  assert.strictEqual(gate((s) => { s._seenThreatDist = () => 6; }), 'not_now');
+  assert.strictEqual(gate((s) => { s.bot.pvp = { target: { name: 'skeleton' } }; s.canSeeEntityNow = () => true; }), 'not_now');
+});
+
+test('_seenThreatDist : seuls les monstres en vue ou collés comptent', () => {
+  const sb = { Object, Math, isThreatHostile: (e) => e.name !== 'cow', canSeeEntityNow: (e) => !!e.seen,
+    bot: { entity: { position: V(0, 30, 0) }, entities: { 1: { name: 'zombie', position: V(5, 30, 0) }, 2: { name: 'zombie', seen: true, position: V(9, 30, 0) }, 3: { name: 'cow', seen: true, position: V(1, 30, 0) } } } };
+  vm.createContext(sb);
+  vm.runInContext(SRC.match(/^function _seenThreatDist\(\) \{[\s\S]*?^\}$/m)[0], sb);
+  assert.strictEqual(vm.runInContext('_seenThreatDist()', sb), 9);
+  sb.bot.entities[4] = { name: 'zombie', position: V(2, 30, 0) };
+  assert.strictEqual(vm.runInContext('_seenThreatDist()', sb), 2);
+  sb.bot.entities = {};
+  assert.strictEqual(vm.runInContext('_seenThreatDist()', sb), null);
 });

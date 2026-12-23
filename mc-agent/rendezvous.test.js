@@ -92,3 +92,23 @@ test('recul après le jet : tourne au coude de la galerie, ne traverse pas le re
   assert.ok(c && c.x === 1 && c.z >= 3 && c.dist >= 3, JSON.stringify(c));
   assert.strictEqual(retreatCell({ from: { x: 1.5, y: 15, z: 0.5 }, away: { x: 0.5, y: 15, z: 0.5 }, walkable: cells([[0, 15, 0], [1, 15, 0], [-3, 15, 0]]) }), null);
 });
+
+// 23/12, carteB5 : calés 55 à 61 s à 25, 39 et 49 blocs d un receveur sous terre, alors que percer marche 3 fois sur 4.
+test('donneur bloqué : il perce après 15 s sans se rapprocher, jusqu à 50 blocs si l un des deux est sous terre', () => {
+  const o = { dist: 39, selfY: 67, mateY: 40, idleMs: 15000, moved: 10, tries: 0 };
+  const p = R.tunnelPlan(o);
+  assert.ok(p.maxSteps >= 60 && p.ms > 60000 && p.ms <= 110000, JSON.stringify(p));
+  assert.strictEqual(R.tunnelPlan({ ...o, idleMs: 14000 }), null, 'il avance encore');
+  assert.strictEqual(R.tunnelPlan({ ...o, idleMs: 14000, moved: 0 }), null, 'de loin, une étape de côté d abord');
+  assert.strictEqual(R.tunnelPlan({ ...o, dist: 51 }), null);
+  assert.strictEqual(R.tunnelPlan({ ...o, mateY: 70 }), null, 'tous deux en surface');
+  assert.strictEqual(R.tunnelPlan({ ...o, selfY: 20, mateY: 40 }), null, 'tunnelTo ne remonte pas');
+  assert.strictEqual(R.tunnelPlan({ ...o, tries: 2 }), null);
+  assert.deepStrictEqual(R.tunnelPlan({ ...o, dist: 8, idleMs: 0, moved: 0 }), { maxSteps: 40, ms: 45000 }, 'de près : comme avant');
+});
+
+test('suivi de marche : temps écoulé depuis le dernier progrès', () => {
+  const w = R.approachWatch({ now: 0 });
+  w.note(50, 1000); w.note(40, 5000); w.note(39, 9000);
+  assert.strictEqual(w.idle(20000), 15000);
+});

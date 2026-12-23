@@ -12,6 +12,8 @@
 const { bestToolFor } = require('../tools');
 const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop } = require('./fallCheck');     // saut « joueur réel » vs pont
+const { digPersist } = require('./digRetry');
+const { swallow } = require('../swallow');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
 
 let goals;
@@ -165,6 +167,13 @@ async function tunnelTo(bot, target, opts = {}, token = null) {
       if (!tool) tool = bestToolFor(bot, t);
       if (tool && !(bot.heldItem && bot.heldItem.name === tool.name)) {
         try { await bot.equip(tool, 'hand'); } catch (e) {}
+      }
+      if (opts.handBusy) {                                    // un repas ou un duel coupe le creusage : on reprend le même bloc
+        const d = await digPersist(bot, t, { token, busy: opts.handBusy, prepare: async () => { if (tool) { try { await bot.equip(tool, 'hand'); } catch (e) { swallow('tunnel:equip', e); } } },
+          reread: () => { const b = bot.blockAt(_at(t.position)); return !b || VOID.has(b.name) ? { done: true } : isLava(b.name) || DANGER.has(b.name) ? { stop: {} } : { block: b }; } });
+        if (d.cancelled) return { ok: true, cancelled: true };
+        if (!d.ok) return { ok: false, reachedDist: dist(), reason: 'dig_failed' };
+        continue;
       }
       try { await bot.dig(t); } catch (e) { return { ok: false, reachedDist: dist(), reason: 'dig_failed' }; }
     }

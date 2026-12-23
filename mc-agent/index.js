@@ -2128,7 +2128,7 @@ async function walkToMate(to, tok, gen) {
   let stuck = 0;
   let claimAt = 0;
   let stalled = false;
-  let dug = false;
+  let digs = 0;                                                // percées faites ; une ratée n'est pas retentée
   while (Date.now() - t0 < IRON_AID_WALK_MS && stuck < 1 + WALK_TURNS.length) {
     if (tok.cancelled || lifeStale(gen)) return false;
     const me = bot.entity.position;
@@ -2152,17 +2152,23 @@ async function walkToMate(to, tok, gen) {
       // En vue et tout près : ma réservation l'arrête (ironAidReceiveTick). Prise par un autre donneur → je continue.
       if (ent && d <= IRON_AID_RECEIVE_DIST && _teamClaims && now - claimAt > 2000) { claimAt = now; _teamClaims.tryClaim('iron:' + to); }
       if (watch.note(d, now)) { stalled = true; return true; }
+      if (rdvPure.tunnelPlan({ dist: d, selfY: bot.entity.position.y, mateY: q.y, idleMs: watch.idle(now), tries: digs })) return true;   // on perce
       return !w.seen && !!ent;                                 // il vient d'apparaître : la suite vise l'entité
     };
     try { await gotoWithTimeout(bot, goal, IRON_AID_LEG_MS, stop); } catch (e) { swallow('iron_aid:walk', e); }
     if (tok.cancelled || lifeStale(gen)) return false;
     const p = bot.entity.position;
     // Tout près d'un équipier muré, le pathfinder s'épuise (rdvp1 : 2 min à 8 blocs) : on creuse tout droit jusqu'à lui, une fois.
-    if ((stalled || Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3) && !dug && _distTo(m) <= 24) {
-      dug = true;
+    // De plus loin aussi, après 15 s sans se rapprocher (rendezvous.tunnelPlan).
+    const at = (matePos(to) || w).pos;
+    const dig = rdvPure.tunnelPlan({ dist: _distTo(at), selfY: p.y, mateY: at.y, idleMs: stalled ? Infinity : watch.idle(Date.now()),
+      moved: Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z), tries: digs });
+    if (dig) {
       await aidPickReady();
-      const r = await boundedTask((tk) => tunnelTo(bot, { x: m.x, y: Number.isFinite(m.y) ? m.y : p.y, z: m.z }, { maxSteps: 40 }, tk), 45000, { name: 'aid_tunnel', parent: tok });
-      emit({ type: 'aid_tunnel', to, ok: !!(r && r.ok), why: (r && r.reason) || null, dist: Math.round(_distTo(m)) });
+      const d0 = Math.round(_distTo(at));
+      const r = await boundedTask((tk) => tunnelTo(bot, { x: at.x, y: Number.isFinite(at.y) ? at.y : p.y, z: at.z }, { maxSteps: dig.maxSteps, handBusy }, tk), dig.ms, { name: 'aid_tunnel', parent: tok });
+      digs = r && r.ok ? digs + 1 : 2;
+      emit({ type: 'aid_tunnel', to, ok: !!(r && r.ok), why: (r && r.reason) || null, dist: Math.round(_distTo(at)), from: d0 });
       if (tok.cancelled || lifeStale(gen)) return false;
       if (r && r.ok) { stalled = false; stuck = 0; watch.reset(Date.now()); continue; }
     }
@@ -2504,8 +2510,8 @@ function rdvReceiverTick() {
     const offers = rdvOffers();
     if (!offers.length) return;
     const skill = _skillInFlight > 0 && _curGoal ? _curGoal.skill : null;
-    const why = rdvPure.receiverGate({ hp: bot.health, inWater: isInWater(bot), threat: _nearestThreatDist(), skill,
-      fighting: !!(bot.pvp && bot.pvp.target) || _skelRushBusy, sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe: !!rdvSafeNow(),
+    const why = rdvPure.receiverGate({ hp: bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill,
+      fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe: !!rdvSafeNow(),
       busy: _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
         || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow });
     if (why) {
@@ -8472,6 +8478,16 @@ function _nearestThreatDist() {
     }
     return best;
   } catch (e) { return null; }
+}
+
+/** Pareil, monstres EN VUE seulement : sous terre, il y en a toujours un derrière la roche à moins de 8 blocs (23/12). */
+function _seenThreatDist() {
+  const p = bot.entity && bot.entity.position;
+  if (!p) return null;
+  const d = Object.values(bot.entities || {}).filter((e) => e && e.position && isThreatHostile(e))
+    .map((e) => [e, Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z)])
+    .filter(([e, m]) => m <= 2.5 || (m <= 24 && canSeeEntityNow(e))).map((x) => x[1]);
+  return d.length ? Math.min(...d) : null;
 }
 
 /** Pose un bloc de remblai dans `cell` contre une face pleine voisine. true si posé. Jamais de throw. */

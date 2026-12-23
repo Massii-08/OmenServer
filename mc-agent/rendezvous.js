@@ -27,6 +27,9 @@ const RECEIVER_ALONE_MS = 8000;      // arrivé, aucun donneur en vue
 const RECEIVER_MAX_MS = 90000;       // tout compris, à la base
 const RETRY_REST_MS = 4 * 60000;     // rendez-vous manqué : on ne le retente pas tout de suite
 const STALL_MS = 30000;              // marche sans se rapprocher
+const TUNNEL_IDLE_MS = 15000;        // … on perce avant d'abandonner
+const TUNNEL_NEAR = 24;
+const TUNNEL_MAX = 50;
 const STALL_GAIN = 3;                // blocs gagnés qui comptent comme un progrès
 
 const fin = (p) => !!p && Number.isFinite(p.x) && Number.isFinite(p.z);
@@ -75,8 +78,21 @@ function approachWatch({ now, stallMs = STALL_MS, gain = STALL_GAIN } = {}) {
       return t - at >= stallMs;
     },
     best: () => best,
+    idle: (t) => t - at,
     reset(t) { best = Infinity; at = t; },
   };
+}
+
+/**
+ * Donneur qui ne se rapproche plus : percer jusqu'au receveur ? De près (≤ 24 blocs), dès qu'il ne bouge plus. De plus loin,
+ * après TUNNEL_IDLE_MS sans progrès, si l'un des deux est sous terre et que lui n'est pas plus haut (tunnelTo ne remonte pas).
+ * (23/12, carteB5 : 4 marches calées 31 à 61 s à 25-49 blocs.) → { maxSteps, ms } | null
+ */
+function tunnelPlan({ dist, selfY, mateY, idleMs = 0, moved = Infinity, tries = 0 } = {}) {
+  if (tries >= 2 || !(dist <= TUNNEL_MAX)) return null;
+  if (dist <= TUNNEL_NEAR) return moved < 3 || idleMs >= TUNNEL_IDLE_MS ? { maxSteps: 40, ms: 45000 } : null;
+  if (idleMs < TUNNEL_IDLE_MS || !(Math.min(selfY, mateY) < SURFACE_Y) || !(mateY - selfY <= 3)) return null;
+  return { maxSteps: Math.ceil(dist * 1.6), ms: Math.min(110000, Math.round(45000 + (dist - TUNNEL_NEAR) * 2500)) };
 }
 
 /** Donneur sur place : 'meet' | 'wait' | 'no_answer' | 'no_show' | 'gone' | 'pinned' (il ne peut pas venir) | 'not_calm' (jamais appelé : monstres). */
@@ -117,5 +133,5 @@ function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDis
   return 'stay';
 }
 
-module.exports = { tripPlan, walkSeconds, approachWatch, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
+module.exports = { tripPlan, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
   BASE_WALK_MAX, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, STALL_MS, STALL_GAIN };
