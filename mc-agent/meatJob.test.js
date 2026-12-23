@@ -45,7 +45,7 @@ function sandbox(bag, o = {}) {
   const sb = {
     events: [], calls: [], bag, clock, NO_GIVE: true, IS_MAPPER: false, ...FJ, ...M, Date: { now: () => clock.t }, Math, Object, Promise,
     emit(e) { sb.events.push(e); }, swallow: (c, e) => { throw e; }, sleep: async (ms) => { clock.t += ms; }, stopMotion() {}, withTimeout: (p) => p,
-    taskToken: { cancelled: false }, _furnaceJob: null, _parkedFurnaces: [], _craftDepth: 0, _nearestThreatDist: () => (o.threat == null ? null : o.threat), isInWater: () => false,
+    taskToken: { cancelled: false }, _furnaceJob: null, _parkedFurnaces: [], _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _nearestThreatDist: () => (o.threat == null ? null : o.threat), isInWater: () => false,
     vec3Lib: (x, y, z) => ({ x, y, z }), pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } } }, CRAFT_COMBAT_WAIT_MS: 8000,
     craftCombatNow: () => false, furnaceCraftable: () => (bag.crafting_table || 0) > 0, _mountainGo: async () => {},
     craftSmart: async (a) => { sb.calls.push('craft:' + a.name); if (a.name === 'furnace') { add('cobblestone', -8); add('furnace', 1); } return { ok: true }; },
@@ -63,7 +63,7 @@ function sandbox(bag, o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext([line(/^let _meatJob = [^;]+;/m), ...['_invTotal', '_distToJob', 'emptyFurnace', '_jobHas', 'isMyFurnace', 'furnaceHands', 'furnaceCalm', 'furnaceLit', 'loadFurnace',
+  vm.runInContext([line(/^let _meatJob = [^;]+;/m), ...['_invTotal', '_distToJob', 'emptyFurnace', '_jobHas', 'isMyFurnace', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceLit', 'loadFurnace',
     'takeFurnace', 'meatBeside', 'meatJobCollect'].map(fnSrc)].join('\n'), sb);
   sb.G = (c) => vm.runInContext(c, sb);
   return sb;

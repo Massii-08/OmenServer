@@ -144,8 +144,27 @@ test('craftSmart : PV sains → aucun impact (non-régression)', async () => {
   assert.ok(!sb.events.some((e) => e.type === 'craft_skipped_low_hp'));
 });
 
+test('craftItem : les mains ne sont prises que le temps des clics, et pas au milieu d un duel', async () => {
+  const sb = sandbox({ raw: async () => { sb.log.push('trajet:' + run(sb, '_craftHands')); return run(sb, "craftItem(bot, { name: 'stick' })"); } });
+  let duel = 3;
+  sb._auraBusy = false;
+  sb.duelActive = () => duel > 0 && duel-- > 0;
+  sb.craftClicks = async (b, a) => { sb.log.push('clics:' + run(sb, '_craftHands') + ':' + duel); if (a.name === 'raté') throw new Error('boom'); return { ok: true }; };
+  run(sb, letSrc('_craftHands')); run(sb, fnSrc('craftHands')); run(sb, fnSrc('craftItem'));
+  await run(sb, "craftSmart({ name: 'stick' })");
+  assert.deepStrictEqual(sb.log, ['trajet:0', 'clics:1:0'], 'le duel finit, puis on clique');
+  assert.strictEqual(run(sb, '_craftHands'), 0);
+  await assert.rejects(() => run(sb, "craftItem(bot, { name: 'raté' })"));
+  assert.strictEqual(run(sb, '_craftHands'), 0, 'rendues même sur exception');
+  sb.duelActive = () => true;                              // un duel sans fin : borné, la fabrication part
+  const t = sb.clock.t;
+  await run(sb, "craftItem(bot, { name: 'stick' })");
+  assert.ok(sb.clock.t - t >= 8000 && sb.clock.t - t <= 8200);
+});
+
 test('index.js : l aura et le /tpa de squad respectent un craft en cours', () => {
-  assert.match(fnSrc('auraTick'), /if \(_craftDepth > 0\) return;/);
+  assert.match(fnSrc('auraTick'), /if \(_craftHands > 0\) return;/);
+  assert.match(fnSrc('duelBusy'), /_craftHands > 0/);
   assert.match(SRC, /_foodTripBusy \|\| _exploreBusy( \|\| _caveTripBusy)? \|\| _craftDepth > 0( \|\| _skelRushBusy)?( \|\| _huntCookBusy > 0)?;\n  const pick = squadTarget\(/);
 });
 
