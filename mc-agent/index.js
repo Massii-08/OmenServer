@@ -91,6 +91,7 @@ const meleePillar = require('./meleePillar');
 const respawnCamp = require('./respawnCamp');
 const respawnEscape = require('./respawnEscape');   // sortir d'un point de réapparition campé (23/10)
 const { boundedDig, boundedEquip, boundBotDig } = require('./digBound');
+const { fixDigSpeed } = require('./digSpeed');               // 4,55 s par minerai de fer au lieu de 1,15 (23/12)
 const { watchPickLoss } = require('./pickWatch');
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
@@ -15926,6 +15927,7 @@ async function onSpawn() {
   // biais dirigé, le mapper skippe les cellules déjà mappées. _worldKey re-résolu à chaque spawn
   // (la dimension peut changer : portail nether/end) ; le label explicite (--world-label) prime.
   bot._emit = emit;
+  try { emit({ type: 'dig_speed_on', blocks: fixDigSpeed(bot.registry) }); } catch (e) { swallow('spawn:dig_speed', e); }
   boundBotDig(bot, { emit });          // avant wireDuel / wireEatLock : leurs attentes ne comptent pas comme du creusage
   watchPickLoss(bot, { emit });
   bot._worldMemory = worldMemoryBootstrap;
