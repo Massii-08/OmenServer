@@ -60,15 +60,16 @@ function world({ mobs = [], worn = 0, hp = 20, walls = [], ghost = [], deaths = 
     _wornArmor: () => new Set(['a', 'b', 'c', 'd'].slice(0, worn)), SPAWN_DANGER_MIN_WORN: 2,
     _lifeGen: 2, _escapeGen: 0, _escaping: false, _shelterInFlight: null, _meleePillar: null, _lavaExit: null, _creeperFlee: null,
     _witchFlee: null, _crowd: null, _witchFightUntil: 0, _skelRushBusy: false, skeletonRushYield() {}, duelRelease() { w.duelReleased = true; },
-    _tpCount: 4, loadBaseState: () => w.memo, _recentDeathPositions: () => deaths,
+    held: false, _shelterTok: null, _stillBusy: false, _tpCount: 4, loadBaseState: () => w.memo, _recentDeathPositions: () => deaths,
     _agedDebt: (d) => d, loadDeathDebt: () => w.debt, persistDeathDebt: (d) => { w.debt = d; }, settleDeathDebt: (r) => { w.debt = null; w.settled = r; }, _lootItemsNow: () => [],
   };
   sb.lifeStale = (g) => g != null && g !== sb._lifeGen;
+  sb.shelterHoldNow = () => sb.held;
   GH.installGoalHold(pf, sb._creeperHold, () => w.t);
   vm.createContext(sb);
   for (const c of ['SPAWN_SENSE_MS', 'DASH_TICK_MS', 'DASH_LOOK_MS', 'DASH_REPLAN_MS', 'DASH_STUCKS', 'DASH_WARP_HP']) run(sb, constSrc(c));
   for (const l of ['_respawnDash', '_dashWatch', '_dashLast']) run(sb, letSrc(l));
-  for (const f of ['escapeMaster', 'dashWatchOpen', 'dashThreatsNow', 'dashLeg', 'dashCampNow', 'dashStart', 'dashEnd', 'respawnDashTick', 'respawnDashSettled', 'dashJoin', 'deferDeathLoot']) run(sb, fnSrc(f));
+  for (const f of ['escapeMaster', 'abortShelterOnDeath', 'dashWatchOpen', 'dashThreatsNow', 'dashPlan', 'dashLeg', 'dashCampNow', 'dashStart', 'dashEnd', 'respawnDashTick', 'respawnDashSettled', 'dashJoin', 'deferDeathLoot']) run(sb, fnSrc(f));
   /** 50 ms : chacun fait son pas (bot 5,6 blocs/s vers son but, monstres 2,3 vers le bot), puis le tick. */
   w.step = () => {
     w.t += 50;
@@ -138,9 +139,36 @@ test('personne, monstre caché, bot en armure, abri en cours : pas de course, et
   }
   const { w, sb } = world({ mobs: [mob(1, 0)] });
   sb._shelterInFlight = {};
+  sb.held = true;                                        // dans sa case : on y reste
   sb.dashWatchOpen();
   sb.respawnDashTick();
   assert.strictEqual(w.events.length, 0);
+});
+
+test('banc du 23/12 : un trou a peine commence par le planner de la vie d avant ne retient pas la course ; sans chemin, il continue', () => {
+  const { w, sb, bot } = world({ mobs: [mob(2, 0)] });
+  const tok = { cancelled: false };
+  Object.assign(sb, { _shelterInFlight: {}, _shelterTok: tok });
+  sb.dashWatchOpen();
+  sb.respawnDashTick();
+  assert.ok(w.ev('respawn_dash', 'run'), JSON.stringify(w.events));
+  assert.deepStrictEqual([tok.cancelled, sb._shelterInFlight, sb._shelterTok], [true, null, null]);
+  assert.ok(bot.pathfinder.goal.x < 0);
+
+  const ring = [];
+  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) if (Math.max(Math.abs(x), Math.abs(z)) === 2) ring.push([x, z]);
+  const c = world({ mobs: [mob(1, 0)], walls: ring });
+  const t2 = { cancelled: false };
+  Object.assign(c.sb, { _shelterInFlight: {}, _shelterTok: t2 });
+  c.bot.targetDigBlock = {};
+  c.sb.dashWatchOpen();
+  c.sb.respawnDashTick();
+  assert.deepStrictEqual([t2.cancelled, c.w.digStops, c.w.pvpStops], [false, 0, 0], 'enferme : personne n est derange');
+  const h = world({ mobs: [mob(2, 0)], hp: 5 });
+  Object.assign(h.sb, { _shelterInFlight: {}, _shelterTok: { cancelled: false } });
+  h.sb.dashWatchOpen('warp');
+  h.sb.respawnDashTick();
+  assert.strictEqual(h.w.events.length, 0, 'rentre blesse : l abri commence reste le bon choix');
 });
 
 test('première connexion : la course attend que le pathfinder soit réglé, la veille aussi', () => {

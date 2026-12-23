@@ -205,6 +205,22 @@ test('maybeNightShelter : pas de nuit, équipé, rien à craindre → ne s abrit
   assert.strictEqual(sb.captured.calls.length, 0);
 });
 
+test('maybeNightShelter : mort pendant qu il se décide → pas d abri pour un mort, ni pour la vie suivante (banc 23/12 : 9 s de trou de la vie d avant)', async () => {
+  const again = shelterSandbox({ worn: 0 });
+  again._lifeGen = 1;
+  again.lifeStale = (g) => g != null && g !== again._lifeGen;
+  again._duskDeepStep = async () => { again._lifeGen = 2; return false; };
+  assert.strictEqual(await again.maybeNightShelter(true, { force: true }), false);
+  const dead = shelterSandbox({ worn: 0 });
+  dead.bot.health = 0;
+  assert.strictEqual(await dead.maybeNightShelter(true, { force: true }), false);
+  for (const sb of [again, dead]) {
+    assert.strictEqual(sb.captured.calls.length, 0);
+    assert.strictEqual(sb._shelterInFlight, null);
+    assert.strictEqual(sb.lastShelterT, 0, 'la vie suivante peut s abriter tout de suite');
+  }
+});
+
 // ═════════════════════ 3bis. NUIT DU CARTOGRAPHE (live 21/10) ══════════════════════════════════════
 test('maybeNightShelter (cartographe) : home sain → /home safe puis abri, mapper_night dusk/home puis dawn', async () => {
   const sb = shelterSandbox({ worn: 0, mapper: {} });

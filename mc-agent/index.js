@@ -7479,6 +7479,7 @@ async function _duskDeepStep(sig) {
 }
 
 async function maybeNightShelter(proactive = false, opts = {}) {
+  const _life = typeof _lifeGen === 'undefined' ? null : _lifeGen;
   if (typeof giftHoldsStill === 'function') for (let i = 0; i < 70 && giftHoldsStill(); i++) await sleep(500);   // une remise d'abord (≤ 35 s)
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
@@ -7589,6 +7590,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
   } catch (e) { /* best-effort : l'abri historique */ }
   // Attendre les mains libres prend 10 s : un escalier ou un skill parti entre-temps n'a pas de trou creusé par-dessus (`night_work busy`).
   if (typeof nightHandToPlanner === 'function' && _skillInFlight > 0 && !(_nightHold > 0) && await nightHandToPlanner()) return false;
+  if ((bot.health != null && bot.health <= 0) || (typeof lifeStale === 'function' && lifeStale(_life))) return false;   // mort en chemin : pas d'abri pour la vie suivante
   if (shouldShelter(sig).shelter && Date.now() - lastShelterT > _shelterGap) {
     lastShelterT = Date.now();
     emit({ type: 'shelter_why', reason: shouldShelter(sig).reason, light: lightLevel, hostile: hostilesNear, hp: bot.health, daylight: sig.daylight });
@@ -10422,7 +10424,7 @@ async function holdForNight(g) {
       if (step === 'shelter') {
         // NUIT AU TRAVAIL (21/10) : avec une pioche, descendre en escalier, sceller et MINER plutôt
         // qu'attendre l'aube dans un trou. Réussi → le tour suivant voit le bot « sous terre » ('run').
-        if (await tryNightWork()) continue;
+        if (await tryNightWork() || taskToken.cancelled) continue;
         // false = refusé à la marge (écart à la ms près, sous-sol tout juste atteint) : on re-décide.
         if (!(await maybeNightShelter(true, { force: true }))) await sleep(NIGHT_HOLD_POLL_MS);
         continue;
@@ -15671,13 +15673,17 @@ function dashThreatsNow(self) {
   return out;
 }
 
-/** Choisit la jambe suivante d'ici et pose le but à travers le verrou. false = aucun chemin. */
-function dashLeg(d, self, now) {
+/** La jambe suivante d'ici, sans rien toucher ; null = aucun chemin. */
+function dashPlan(d, self) {
   const t0 = Date.now();
   const r = respawnDash.dashRoute({ kindAt: respawnDash.worldKinds(bot), self, threats: d.threats, from: d.from, avoid: d.avoid });
   d.calc = Math.max(d.calc, Date.now() - t0);
+  return r;
+}
+
+/** Pose la jambe à travers le verrou. */
+function dashLeg(d, r, self, now) {
   Object.assign(d, { legAt: now, mark: self, markAt: now, stalled: false });
-  if (!r) return false;
   d.dest = { x: r.x, y: r.y, z: r.z };
   d.gap = r.gap;
   d.legs++;
@@ -15685,7 +15691,6 @@ function dashLeg(d, self, now) {
   lavaGuard.strictFor(respawnDash.MAX_MS, now);
   holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(r.x, r.y, r.z, 1));
   bot.setControlState('sprint', true);
-  return true;
 }
 
 /** Deux morts récentes ici : le point de réapparition est un camp → { x, z }, ou null. */
@@ -15701,6 +15706,15 @@ function dashStart(foe, threats, self, now) {
   const camp = w && w.why === 'warp' ? null : dashCampNow(self, now);
   const d = { gen: _lifeGen, t0: now, from: self, last: self, dest: null, minRun: camp ? respawnDash.CAMP_RUN : respawnDash.MIN_RUN, threats, avoid: [],
     legs: 0, stucks: 0, stalled: false, calc: 0, gap: null, mark: self, markAt: now, legAt: 0, camp, hp0: bot.health, esc: 0 };
+  const r = dashPlan(d, self);
+  if (!r) {
+    if (w && now - w.t0 < DASH_LOOK_MS - 100) { w.retryAt = now + 100; return; }   // le terrain arrive encore : on réessaie
+    _dashWatch = null;
+    _dashLast = { gen: d.gen, why: 'no_way', clear: false, dist: 0, camp };
+    emit({ type: 'respawn_dash', act: 'no_way', mob: foe.name, dist: Math.round(foe.d * 10) / 10, n: threats.length, calc_ms: d.calc });
+    return;
+  }
+  if (_shelterInFlight) abortShelterOnDeath();       // un trou à peine commencé, souvent par le planner de la vie d'avant
   if (_creeperHold.owner && _creeperHold.owner !== 'respawn') releaseGoalHold(_creeperHold);   // le verrou d'une vie finie
   _respawnDash = d;                                  // avant le but : la garde du pathfinder doit déjà parler
   if (_skelRushBusy) skeletonRushYield('respawn_dash');
@@ -15708,14 +15722,7 @@ function dashStart(foe, threats, self, now) {
   if (bot.targetDigBlock) bot.stopDigging();
   duelRelease();
   bot._eatLockUntil = 0;
-  if (!dashLeg(d, self, now)) {
-    _respawnDash = null;
-    if (w && now - w.t0 < DASH_LOOK_MS - 100) { w.retryAt = now + 100; return; }   // le terrain arrive encore : on réessaie
-    _dashWatch = null;
-    _dashLast = { gen: d.gen, why: 'no_way', clear: false, dist: 0, camp };
-    emit({ type: 'respawn_dash', act: 'no_way', mob: foe.name, dist: Math.round(foe.d * 10) / 10, n: threats.length, calc_ms: d.calc });
-    return;
-  }
+  dashLeg(d, r, self, now);
   d.esc = ++_escapeGen;
   _escaping = true;                                  // ni /home, ni /tpa automatique pendant la course
   emit({ type: 'respawn_dash', act: 'run', why: w ? w.why : null, mob: foe.name, dist: Math.round(foe.d * 10) / 10, n: threats.length, after_ms: w ? now - w.t0 : null,
@@ -15752,7 +15759,8 @@ function respawnDashTick() {
       if (!bootDone) { w.until = now + SPAWN_SENSE_MS; return; }   // première connexion : le pathfinder n'est pas encore réglé
       const able = w.why === 'warp' ? bot.health > DASH_WARP_HP : _wornArmor().size >= SPAWN_DANGER_MIN_WORN;
       if (now > w.until || w.gen !== _lifeGen || able) { _dashWatch = null; return; }
-      if (now < (w.retryAt || 0) || !(bot.health > 0) || escapeMaster() || _shelterInFlight || _meleePillar || bot.vehicle || isInWater(bot)) return;
+      if (now < (w.retryAt || 0) || !(bot.health > 0) || escapeMaster() || _meleePillar || bot.vehicle || isInWater(bot)) return;
+      if (_shelterInFlight && (w.why === 'warp' || shelterHoldNow())) return;   // blessé ou déjà dans sa case : l'abri va au bout
       const threats = dashThreatsNow(self);
       const foe = respawnDash.dashDanger({ self, threats });
       if (foe) dashStart(foe, threats, self, now);
@@ -15778,7 +15786,9 @@ function respawnDashTick() {
       const again = step === 'leg' || !bot.pathfinder.goal || respawnDash.dashBarred({ dash: d, self, threats: d.threats });
       if (!again || now - d.legAt < DASH_REPLAN_MS) return;
     }
-    if (!dashLeg(d, self, now)) dashEnd('no_way', now);
+    const r = dashPlan(d, self);
+    if (r) dashLeg(d, r, self, now);
+    else dashEnd('no_way', now);
   } catch (e) {
     swallow('dash:tick', e);
     if (_respawnDash) dashEnd('error', now);
