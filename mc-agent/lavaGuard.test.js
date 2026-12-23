@@ -249,7 +249,11 @@ test('index.js : zigzag de la charge squelette gardé contre la lave/le feu', ()
 });
 
 test('index.js : la fuite creeper ouvre la fenêtre stricte', () => {
-  const at = SRC.indexOf("_auraEmit('creeper_flee', { dist, fusing });");
+  const at = SRC.indexOf('function creeperFleeStep(');
   assert.ok(at > 0);
-  assert.match(SRC.slice(at - 1200, at), /strictFor\(/);
+  const step = SRC.slice(at, SRC.indexOf('\n}', at));
+  const goals = step.split('holdSetGoal(').slice(0, -1);
+  assert.strictEqual(goals.length, 2, 'course et fuite en creusant');
+  for (const before of goals) assert.match(before, /strictFor\(/, 'chaque but est précédé de sa fenêtre');
+  assert.strictEqual(SRC.split('creeperFleeStep(best, self, now);').length - 1, 2, 'au départ et à chaque re-visée');
 });

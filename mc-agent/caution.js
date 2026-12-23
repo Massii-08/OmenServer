@@ -286,6 +286,7 @@ function sprintAllowed(sig = {}) {
   const hasFood = !!sig && typeof sig.food === 'number' && Number.isFinite(sig.food);
   if (!hasFood) return true;
   const food = sig.food;
+  if (sig.urgent) return food > 6;                       // un creeper ou une horde aux trousses : on court (plancher du jeu)
   if (sig.curbed) return food >= SPRINT_HUNGER_RESUME;   // déjà coupé : ne reprend qu'à 14
   return food > SPRINT_HUNGER_FLOOR;                     // pas encore coupé : coupe dès 12
 }

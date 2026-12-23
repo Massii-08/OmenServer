@@ -206,7 +206,15 @@ function sweepStep({ elapsedMs, hp, hostiles = 0, shooters = 0, creeperDist = nu
   return elapsedMs < SWEEP_SETTLE_MS ? 'wait' : 'done';
 }
 
+const CAMP_RISK = 12;                // au-delà d'un creeper et d'un squelette, ou une sorcière : on ne reste pas
+/** PUR — butin repris : `mobs` = noms des monstres en vue. Quitter les lieux avant de reprendre le travail ? */
+function leaveCamp(mobs) {
+  const list = Array.isArray(mobs) ? mobs : [];
+  return list.includes('witch') || lootRisk({ mobs: list }) >= CAMP_RISK;
+}
+
 module.exports = {
+  leaveCamp, CAMP_RISK,
   itemValue, isThreat, lootValue, mergeDebt, maxTries, lootAge, debtAfterTrip, planRetry, lootRisk, planLootTrip, lootRoutes, pickDrop, sweepStep, SHOOTERS,
   TTL_MS, TTL_MARGIN_MS, SAME_SPOT, LAND_OK, HOME_OK, DIRECT_WALK, SWEEP_RADIUS, SWEEP_MAX_MS, SWEEP_SETTLE_MS,
   BIG_VALUE, BIG_TRIES, RETRY_GAP_MS, RETRY_HP, LAST_CALL_MS, LOADED_DIST, OFF_SITE,

@@ -367,3 +367,9 @@ test('eatWanted : blessé sous 16 PV (24/10, eatSafe.HEAL_HP) et faim < 18 → m
   assert.ok(lockSeen > Date.now() - 100, 'verrou posé pendant la bouchée');
   assert.ok(!(bot._eatLockUntil > Date.now()), 'verrou levé après');
 });
+
+test('sorcière : jamais de mêlée voulue (carteC1/NethBot2 29,81 : 9 PV perdus en 1,9 s, aucun coup porté)', () => {
+  const { isFleeOnlyMob } = require('./reflexes');
+  assert.strictEqual(isFleeOnlyMob('witch', 20), true);
+  assert.strictEqual(isFleeOnlyMob('zombie', 5), false);
+});

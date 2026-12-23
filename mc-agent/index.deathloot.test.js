@@ -67,7 +67,7 @@ function world(o = {}) {
   hold.installGoalHold(bot.pathfinder, sb._creeperHold, () => w.t);
   bot._mcaWarpHold = (n, x) => sb._deathDebtBusy && !(x && (x.ctx === 'death_loot' || x.ctx === 'imminent'));
   vm.createContext(sb);
-  vm.runInContext(['_lootItemsNow', '_groundItems', 'noteDeathLoot', '_deathInvKept', '_reachDeathLoot', '_sweepDeathLoot', 'recoverDeathLoot', '_agedDebt', 'ageDeathLoot', 'lootRetryStep'].map(fnSrc).join('\n'), sb);
+  vm.runInContext(['_lootItemsNow', '_groundItems', 'noteDeathLoot', '_deathInvKept', '_reachDeathLoot', '_sweepDeathLoot', '_mobsInSight', 'recoverDeathLoot', '_agedDebt', 'ageDeathLoot', 'lootRetryStep'].map(fnSrc).join('\n'), sb);
   w.die = (items = KIT) => { sb._aliveLoot = items.map((name) => ({ name, count: 1 })); return sb.noteDeathLoot(DEATH); };
   w.phase = (p) => w.events.find((e) => e.type === 'death_loot' && e.phase === p);
   return { w, sb, bot };
@@ -239,4 +239,18 @@ test('le /home d urgence d une vie finie ne part plus (murage de 6 s, mort entre
 test('le planner consulte lootRetryStep avant l abri et avant tout but', () => {
   const f = fnSrc('runSkillWithTelemetry');
   assert.ok(f.indexOf('await lootRetryStep()') > 0 && f.indexOf('await lootRetryStep()') < f.indexOf('await holdForNight(g)'));
+});
+
+test('butin repris au milieu d un camp (carteC1/NethBot2 29,8) → /home safe attendu avant de rendre la main ; un zombie seul ne suffit pas', async () => {
+  const mob = (name, dx) => ({ name, position: new Vec3(DEATH.x + dx, DEATH.y, DEATH.z + 9) });
+  const camp = world({ mobs: [mob('witch', 0), mob('zombie', 3)] });
+  camp.w.die();
+  const r = await camp.sb.recoverDeathLoot();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(camp.w.cmds.pop(), '/home safe');
+  assert.ok(camp.w.phase('done').camp.includes('witch'));
+  const calm = world({ mobs: [mob('zombie', 0)] });
+  calm.w.die(); await calm.sb.recoverDeathLoot();
+  assert.ok(!calm.w.cmds.includes('/home safe'));
+  assert.strictEqual(calm.w.phase('done').camp, undefined);
 });

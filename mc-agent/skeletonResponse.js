@@ -24,6 +24,7 @@ const FAR_RUSH_MIN_HP = 16;
 const FAR_RUSH_ARMOR = 12;     // points : trois grosses pièces de fer ou plus, l'ancienne règle suffit
 const RUSH_DESPERATE_HP = 4;  // sans couvert possible : courir dessus vaut mieux que courir devant lui
 const RUSH_FLOOR_HP = 4;
+const FINISH_MIN_HP = 8;       // un seul coup porté : il en reste trois à donner
 const MIN_WEAPON_DMG = 4;     // épée/hache de bois et mieux (attackDamage AltoClef) ; poing = 1
 const COVER_RADIUS = 3;       // cases cherchées autour du bot pour tourner un coin
 const SHOOTER_EYE = 1.5;
@@ -52,6 +53,12 @@ function decideSkeletonResponse(s = {}) {
   const dist = _num(s.dist) ? s.dist : 99;
   const hp = _num(s.health) ? s.health : 20;
   const armed = _num(s.attackDamage) && s.attackDamage >= MIN_WEAPON_DMG;
+  // ENTAMÉ (23/12) : lâcher un squelette qui n'a plus qu'un ou deux coups à prendre, c'est lui offrir la seconde qu'il
+  // lui faut (carteC1/NethBot2 18,42 : 3 coups portés, muret à 9 PV, mort). Un seul tireur, à portée d'un pas : on finit.
+  const lone = !_num(s.shooters) || s.shooters <= 1;
+  if (lone && armed && dist <= RUSH_HOLD_DIST && ((s.struck >= 2 && hp >= RUSH_FLOOR_HP) || (s.struck === 1 && hp >= FINISH_MIN_HP))) {
+    return { action: 'rush', reason: 'finish' };
+  }
   // AU CONTACT (live 23/10 : `cover no_los` à 2 blocs pendant 6 s, puis mort) : un squelette à portée
   // de coup fait le tour d'un muret d'un pas ; rester planté = attendre la flèche. On frappe — à l'épée,
   // et sans arme au poing / à la pioche plutôt que rien. Ligne de vue et PV ne changent rien ici.
@@ -257,6 +264,29 @@ function rushEquipBlocked({ rushing = false, itemName = null, dest = 'hand', wea
   return _RUSH_FORBIDDEN.test(itemName);
 }
 
+/** Coups d'épée portés, par cible (deux ticks frappent parfois au même instant : un seul compte). */
+const STRIKE_GAP_MS = 400;
+const STRIKE_MEMORY_MS = 12000;
+function createStrikeLog() {
+  let id = null; let n = 0; let at = -Infinity; const old = new Map();
+  return {
+    note(target, now) {
+      if (target !== id) { if (id != null) old.set(id, { n, at }); const o = old.get(target); id = target; n = o ? o.n : 0; at = o ? o.at : -Infinity; if (old.size > 8) old.clear(); }
+      if (now - at > STRIKE_MEMORY_MS) n = 0;
+      if (now - at >= STRIKE_GAP_MS) { n++; at = now; }
+    },
+    hits(target, now) {
+      const o = target === id ? { n, at } : old.get(target);
+      return o && now - o.at <= STRIKE_MEMORY_MS ? o.n : 0;
+    },
+  };
+}
+
+/** PUR — la charge en cours est-elle sur le point de tuer ? Le mur de panique attend : il lui tournait le dos à un coup près. */
+function rushFinishes({ rushing, dist, struck } = {}) {
+  return !!rushing && struck >= 1 && _num(dist) && dist <= RUSH_HOLD_DIST;
+}
+
 /** PUR — côté du pas de zigzag à `elapsedMs` depuis le début de la charge (alterne chaque période). */
 function zigzagSide(elapsedMs, periodMs = 400) {
   const k = Math.floor(Math.max(0, elapsedMs || 0) / Math.max(1, periodMs));
@@ -264,7 +294,7 @@ function zigzagSide(elapsedMs, periodMs = 400) {
 }
 
 module.exports = {
-  RUSH_DIST_SHIELD,
+  RUSH_DIST_SHIELD, createStrikeLog, rushFinishes,
   decideSkeletonResponse, rushMinHp, findCoverCell, zigzagSide, shooterSees,
   rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, REARM_MIN_GAP_MS, RUSH_ABORT_HP, RUSH_EAT_FOOD,
   RUSH_DIST, CONTACT_DIST, RUSH_MIN_HP_CONTACT, RUSH_MIN_HP_CLOSE, RUSH_DESPERATE_HP, MIN_WEAPON_DMG, COVER_RADIUS,

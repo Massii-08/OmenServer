@@ -361,3 +361,31 @@ test('23/12 : pas de course à découvert de > 5 blocs, armure incomplète et < 
   assert.strictEqual(d({ ...s, hasBlock: true, armorPoints: 15 }).action, 'rush');
   assert.strictEqual(d({ ...s, hasBlock: true, dist: 4.5 }).action, 'rush');
 });
+
+// 23/12, carteC1/NethBot2 18,42 : squelette touché 3 fois, à 4,3 blocs ; le bot, à 9 PV, lâche pour poser un muret et meurt.
+test('squelette déjà entamé et proche → on le finit, au lieu d un muret ou d un coin', () => {
+  const S = require('./skeletonResponse');
+  const base = { dist: 4.3, los: true, health: 9, attackDamage: 5, hasBlock: true, shooters: 1 };
+  assert.strictEqual(S.decideSkeletonResponse(base).action, 'block');
+  assert.deepStrictEqual(S.decideSkeletonResponse({ ...base, struck: 2 }), { action: 'rush', reason: 'finish' });
+  assert.strictEqual(S.decideSkeletonResponse({ ...base, struck: 1 }).reason, 'finish');
+  assert.strictEqual(S.decideSkeletonResponse({ ...base, dist: 1.3, health: 5, coverCell: true, struck: 2 }).reason, 'finish');
+  for (const no of [{ struck: 1, health: 6 }, { struck: 2, health: 3.5 }, { struck: 2, shooters: 2 }, { struck: 2, dist: 6 }]) {
+    assert.notStrictEqual(S.decideSkeletonResponse({ ...base, ...no }).reason, 'finish', JSON.stringify(no));
+  }
+});
+test('createStrikeLog : compte les vrais coups (pas deux au même instant), par cible, et oublie', () => {
+  const L = require('./skeletonResponse').createStrikeLog();
+  L.note(7, 1000); L.note(7, 1000); L.note(7, 1700); L.note(8, 1800);
+  assert.strictEqual(L.hits(7, 2000), 2);
+  assert.strictEqual(L.hits(8, 2000), 1);
+  assert.strictEqual(L.hits(7, 60000), 0);
+  assert.strictEqual(L.hits(9, 2000), 0);
+});
+test('rushFinishes : la charge au contact d un tireur entamé n est pas coupée par le mur de panique', () => {
+  const { rushFinishes } = require('./skeletonResponse');
+  assert.strictEqual(rushFinishes({ rushing: true, dist: 1.3, struck: 2 }), true);
+  assert.strictEqual(rushFinishes({ rushing: true, dist: 4.7, struck: 2 }), false);
+  assert.strictEqual(rushFinishes({ rushing: true, dist: 1.3, struck: 0 }), false);
+  assert.strictEqual(rushFinishes({ rushing: false, dist: 1.3, struck: 3 }), false);
+});

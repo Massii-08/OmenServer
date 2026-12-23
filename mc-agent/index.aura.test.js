@@ -53,19 +53,21 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     auraTarget: A.auraTarget, auraPlan: A.auraPlan, hasLineOfSight: TG.hasLineOfSight,
     creeperPlan: CR.creeperPlan, isCreeperFusing: CR.isCreeperFusing, creeperAwayPoint: CR.awayPoint,
     creeperFleeDone: CR.fleeDone, CREEPER_FLEE_KEEP: CR.FLEE_KEEP,
-    createHoldState: GH.createHoldState, holdSetGoal: GH.holdSetGoal, holdGoal: GH.hold, releaseGoalHold: GH.release,
+    createHoldState: GH.createHoldState, holdSetGoal: GH.holdSetGoal, holdGoal: GH.hold, releaseGoalHold: GH.release, resumeGoalHold: GH.resume,
+    creeperEscape: require('./creeperEscape'), isThreatHostile: () => true, coverWhy: () => ({}), swallow: (c, e) => { throw e; },
+    withTimeout: (p) => p, pickCoverBlock: () => sb.block || null, takeCover: async () => { sb.calls.push('wall'); if (sb.onWall) sb.onWall(); return { ok: true, placed: 2 }; },
     vec3Lib: (x, y, z) => ({ x, y, z }),
-    pfGoals: { GoalNearXZ: function (x, z, r) { this.x = x; this.z = z; this.r = r; } },
+    pfGoals: { GoalNearXZ: function (x, z, r) { this.x = x; this.z = z; this.r = r; }, GoalBlock: function (x, y, z) { this.x = x; this.y = y; this.z = z; this.who = 'case ' + [x, y, z]; } },
     _shelterInFlight: shelter, _stillBusy: false,
     lavaGuard: require('./lavaGuard'),   // fuite creeper : fenêtre stricte anti-lave (23/10)
   };
   vm.createContext(sb);
-  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', '_creeperHold']) run(sb, constSrc(c));
-  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_craftDepth', '_respawnFlee']) run(sb, letSrc(l));
+  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_WALL_EVERY_MS', 'CREEPER_WALLED_MS', '_creeperHold']) run(sb, constSrc(c));
+  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperWalledUntil', '_craftDepth', '_respawnFlee']) run(sb, letSrc(l));
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
-  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'creeperTick']) run(sb, fnSrc(f));
+  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'creeperWall', 'creeperFleeStep', 'creeperTick']) run(sb, fnSrc(f));
   return sb;
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -234,4 +236,38 @@ test('creeperTick : bot nu, creeper calme à 7,5 blocs → fuite s il est en vue
   assert.strictEqual(nu(7.5, false), 'creeper_flee');
   assert.strictEqual(nu(7.5, true), 'creeper_ignored');
   assert.strictEqual(nu(4, true), 'creeper_flee');
+});
+
+// ── 23/12 : ÉVASION PAR UN VRAI CHEMIN (creeperEscape.js) ──
+const tunnel = (from, to) => (q) => ((q.z === 0 && q.x >= from && q.x <= to && (q.y === 70 || q.y === 71)) ? { name: 'air', boundingBox: 'empty' } : { name: 'stone', boundingBox: 'block' });
+test('creeperTick : galerie ouverte → court vers une case praticable, et ne repose PAS le but tant qu il avance', () => {
+  const sb = sandbox({ entities: [mob('creeper', 4)] });
+  sb.bot.blockAt = tunnel(-20, 20);
+  run(sb, 'creeperTick()');
+  const goals = () => sb.calls.filter((c) => c.startsWith('goal:'));
+  assert.deepStrictEqual(goals(), ['goal:case -8,70,0']);
+  sb.clock.t += 1100; sb.bot.entity.position.x = -4;
+  run(sb, 'creeperTick()');
+  assert.strictEqual(goals().length, 1, 'reposer le but arrête le bot et annule le minage');
+  assert.strictEqual(sb.events.find((e) => e.type === 'creeper_flee').mode, 'run');
+});
+test('creeperTick : cul-de-sac → un mur, puis le travail suspendu reprend et le creeper caché est ignoré', async () => {
+  const sb = sandbox({ entities: [mob('creeper', 4)] });
+  let wall = false; const cave = tunnel(-1, 20);
+  sb.bot.blockAt = (q) => (wall && q.x === 1 ? { name: 'cobblestone', boundingBox: 'block' } : cave(q));
+  sb.block = { name: 'cobblestone' }; sb.onWall = () => { wall = true; sb.bot.pathfinder.setGoal({ who: 'iron_cave' }); };
+  run(sb, 'creeperTick()');
+  await flush(); await flush();
+  assert.ok(sb.calls.includes('wall') && sb.events.some((e) => e.type === 'creeper_wall' && e.ok));
+  sb.clock.t += 250; run(sb, 'creeperTick()');
+  assert.strictEqual(sb.events.find((e) => e.type === 'creeper_flee_end').why, 'walled');
+  assert.strictEqual(sb.calls.filter((c) => c.startsWith('goal:')).pop(), 'goal:iron_cave');
+  sb.clock.t += 250; run(sb, 'creeperTick()');
+  assert.strictEqual(sb.events.filter((e) => e.type === 'creeper_flee_end').length + sb.calls.filter((c) => c === 'wall').length, 2, 'pas de seconde fuite');
+});
+test('creeperTick : cul-de-sac sans bloc → tout droit, but reposé au plus toutes les 3 s (sinon il ne creuse jamais)', () => {
+  const sb = sandbox({ entities: [mob('creeper', 4)] });
+  sb.bot.blockAt = tunnel(-1, 20);
+  for (let i = 0; i < 12; i++) { run(sb, 'creeperTick()'); sb.clock.t += 250; }
+  assert.strictEqual(sb.calls.filter((c) => c.startsWith('goal:')).length, 1);
 });

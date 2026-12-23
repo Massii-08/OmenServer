@@ -41,7 +41,8 @@ const MELEE_RADIUS = 5;       // blocs — un assaillant au contact
 // hoglin/zoglin (repousse impossible, te « mangent ») seulement si déjà bas en PV (<10). Riposter ces
 // mobs pendant le branch-mine = cause documentée des morts Nether (T1 jamais bouclé). Source canonique
 // (survival.js l'importe pour combatDecision) pour éviter la duplication / l'import circulaire.
-const FLEE_ONLY_ALWAYS = new Set(['wither_skeleton']);
+// Sorcière (23/12) : elle garde ses distances, boit pour se soigner et chaque potion ignore l'armure.
+const FLEE_ONLY_ALWAYS = new Set(['wither_skeleton', 'witch']);
 const FLEE_ONLY_LOWHP = new Set(['hoglin', 'zoglin']);
 const FLEE_ONLY_LOWHP_THRESHOLD = 10;   // PV en dessous desquels hoglin/zoglin deviennent flee-only
 /** Ce mob doit-il être fui plutôt que combattu au contact ? (pur, testable) */
