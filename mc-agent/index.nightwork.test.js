@@ -884,11 +884,17 @@ function donor(o = {}) {
     sb.items.push({ name: a.name, count: 1 });
     return { ok: true };
   };
+  // La vraie garde des PV très bas, un zombie à deux blocs : la niche du four repris reste vide derrière lui.
+  let carved = false;
+  const at = sb.bot.blockAt;
+  sb.bot.blockAt = (v) => { const b = at(v); if (v.x !== 1 || v.y !== 99 || v.z !== 0) return b; carved = carved || b.name === 'furnace'; return carved && b.name === 'stone' ? { name: 'air', boundingBox: 'empty', position: v } : b; };
+  sb.cellSealed = NW.cellSealed;
+  sb.craftLowHpBlocked = () => require('./lowhp').craftBlockedAtLowHp({ health: sb.bot.health, food: sb.bot.food, hasFood: false, threatDist: o.foe === undefined ? 2 : o.foe, cellSealed: sb.cellSealedNow() });
   sb.ready = () => want.some((x) => cnt(x[0]) > 0);
   Object.assign(sb, { _ironAid: { to: 'NethBot3' }, _ironAidAt: 0, _plugged: null });
   sb.ironAidNow = () => ({ to: 'NethBot3', ready: sb.ready(), pieces: [] });
   sb.aidFirstNow = () => sb.ready() && sb.bot.health >= 4;
-  run(sb, ['donorForge', 'donorInShelter', 'donorPitStep'].map(fnSrc).concat([constSrc('DYING_AID_GAP_MS'), 'this.donorPitStep = donorPitStep;']).join('\n'));
+  run(sb, ['donorForge', 'donorInShelter', 'donorPitStep', 'cellSealedNow'].map(fnSrc).concat([constSrc('DYING_AID_GAP_MS'), 'this.donorPitStep = donorPitStep; this.cellSealedNow = cellSealedNow;']).join('\n'));
   return sb;
 }
 const steps = async (sb, info, n, ms = 5000) => { const out = []; for (let i = 0; i < n; i++) { out.push(await sb.shelterWhileSealed(info)); sb.clock.t += ms; } return out; };
@@ -946,6 +952,9 @@ test('donneur retenu sous terre par la faim : même travail, sa case fermée d a
   open.items = open.items.filter((i) => i.name !== 'cobblestone');           // rien pour fermer
   assert.strictEqual(await open.donorPitStep(), false);
   assert.strictEqual(open.crafts.length + open.asked.length, 0);
+  const poor = donor({ furnace: true, world: { '1,99,0': 'air', '2,99,0': 'air' } });
+  poor.items = poor.items.filter((i) => i.name !== 'raw_iron');
+  assert.deepStrictEqual([await poor.donorPitStep(), poor.placed], [false, undefined], 'pas de fer : il ne se mure pas');
 });
 
 test('câblage : la pièce prête sort le donneur de l abri sans l ouvrir, et le planner re-décide', () => {
@@ -953,7 +962,7 @@ test('câblage : la pièce prête sort le donneur de l abri sans l ouvrir, et le
   assert.match(fnSrc('maybeNightShelter'), /sres\.handoff === 'aid_ready'[^]*_aidHandoff = true/);
   assert.match(fnSrc('maybeNightShelter'), /aidFirst: typeof aidFirstNow === 'function' \? aidFirstNow : null/);
   const tick = fnSrc('foodRunTick');
-  assert.ok(tick.indexOf('aidFirstNow()') > 0 && tick.indexOf('aidFirstNow()') < tick.indexOf('foodRunTakeover()'), 'le minuteur de la faim aussi');
+  assert.ok(tick.indexOf('aidBeforeFood()') > 0 && tick.indexOf('aidBeforeFood()') < tick.indexOf('foodRunTakeover()'), 'le minuteur de la faim aussi');
   assert.match(fnSrc('runSkillWithTelemetry'), /_aidHandoff\) return \{ held: 'aid' \}/);
 });
 
