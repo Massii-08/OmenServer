@@ -868,3 +868,22 @@ describe('placeBlockNear — `rank` : l\'abri choisit la paroi du four', () => {
     assert.equal(bot._digCalls.length, 0);
   });
 });
+
+describe('placeBlockNear — un four en cuisson dans la paroi n\'est pas de la roche (aubep1/NethBot3, 23/12)', () => {
+  it('la table va dans une autre paroi, même sans `rank` ; four seul voisin → rien de cassé', async () => {
+    for (const only of [false, true]) {
+      const stone = { name: 'stone', boundingBox: 'block' };
+      const blocks = { '0,60,0': { name: 'air', boundingBox: 'empty' }, '0,59,0': stone };
+      for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const own = only || x === 1;
+        blocks[`${x},60,${z}`] = own ? { name: 'furnace', boundingBox: 'block' } : stone;
+        blocks[`${x},61,${z}`] = own ? { name: 'chest', boundingBox: 'block' } : stone;
+        blocks[`${x},59,${z}`] = stone;
+      }
+      const bot = makeBot({ position: [0.5, 60, 0.5], blocks, inventory: ['crafting_table'] });
+      const r = await placeBlockNear(bot, 'crafting_table');
+      assert.equal(r.ok, !only);
+      assert.ok(!bot._digCalls.some((d) => /furnace|chest/.test(d.block.name)), 'four et coffre intacts');
+    }
+  });
+});

@@ -8349,7 +8349,7 @@ async function _nightFill(cell) {
     if (!it) return false;
     for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
       const ref = bot.blockAt(vec3Lib(cell.x + dx, cell.y + dy, cell.z + dz));
-      if (!ref || ref.boundingBox !== 'block') continue;
+      if (!ref || ref.boundingBox !== 'block' || /furnace$|^crafting_table$|chest$/.test(ref.name)) continue;   // un clic l'ouvrirait
       try {
         await bot.equip(it, 'hand');
         await bot.placeBlock(ref, vec3Lib(-dx, -dy, -dz));
@@ -8528,6 +8528,8 @@ function cellPlaceOpts() {
   const fx = Math.floor(p.x), fz = Math.floor(p.z);
   return { rank: (c) => {
     let r = 0;
+    const own = bot.blockAt(vec3Lib(c.x, c.y, c.z));
+    if (own && /furnace$|^smoker$|^crafting_table$|chest$|^barrel$/.test(own.name)) return null;   // un four qui cuit n'est pas une paroi
     for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
       if (c.x + dx === fx && c.z + dz === fz) continue;        // le bot lui-même
       const b = bot.blockAt(vec3Lib(c.x + dx, c.y + dy, c.z + dz));
@@ -8563,7 +8565,11 @@ async function _shelterForge(info, st, canOpen) {
   if (_furnaceJobBusy) return 'cooking';
   const d = _furnaceDist();
   const mine = !!_furnaceJob && d != null && d <= 5;
-  if (mine && (_furnaceJob.dug || Date.now() >= (_furnaceJob.readyAt || 0))) {
+  // Cassé pendant la cuisson : vu tout de suite (aubep1/NethBot3 : 2 min 10 à attendre un four disparu).
+  const seen = mine ? bot.blockAt(vec3Lib(_furnaceJob.pos.x, _furnaceJob.pos.y, _furnaceJob.pos.z)) : null;
+  const gone = !!seen && seen.name !== 'furnace';
+  if (gone && _furnaceJob.retryAt) setFurnaceJob(Object.assign({}, _furnaceJob, { retryAt: 0 }));
+  if (mine && (gone || _furnaceJob.dug || Date.now() >= (_furnaceJob.readyAt || 0))) {
     if (!canOpen) return 'cooking';
     _furnaceJobBusy = true;
     let got = false;
@@ -8636,6 +8642,7 @@ async function shelterWhileSealed(info) {
   if (forge === 'acted' || taskToken.cancelled) return null;
   const items = (bot.inventory && bot.inventory.items()) || [];
   const inv = items.map((i) => ({ name: i.name, count: i.count }));
+  if (_furnaceJob && furnaceJobNear()) inv.push({ name: 'furnace', count: 1 });   // celui qui cuit dans la paroi est à lui
   const next = shelterCraftNext(inv, { cellMode: canOpen ? 'pit' : info.mode, skip: st.failed, full: true });
   if (next) {
     // PV critiques : un craft refusé n'est retenté qu'une fois par minute (lowhp.shelterCraftThrottled).
