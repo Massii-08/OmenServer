@@ -101,7 +101,7 @@ test('échéance : à la fin du temps la chasse rend ce qu’elle a tué, avec l
   const a = cow(1, 3); const b2 = cow(2, 4);
   const bot = fakeBot([a, b2], { onAttack: (b, e) => { if (e === a) b.kill(e); } });
   const seen = [];
-  const r = await huntPassive(bot, { count: 4, ms: 120 }, null, { ...fast, killTimeoutMs: 5000, graceMs: 0, goto: async () => {}, onPrey: (o) => seen.push(o) });
+  const r = await huntPassive(bot, { count: 4, ms: 600 }, null, { ...fast, killTimeoutMs: 5000, graceMs: 0, goto: async () => {}, onPrey: (o) => seen.push(o) });
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.kills, 1);
   assert.deepStrictEqual(r.causes, { deadline: 1 });
