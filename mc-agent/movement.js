@@ -109,8 +109,14 @@ async function withTempMovements(bot, MovementsCtor, tweaks, fn) {
   }
 }
 
+// CREUSER EN SURFACE (23/12). La bibliothèque compte un bloc de pierre cassé à la main comme 23 pas ; il prend 7,5 s, de
+// quoi en courir 40. En pente elle taillait donc droit dans la roche : 12 à 14 blocs à la main sur un trajet de 40. Banc,
+// cinq trajets en pente : 143 s → 110 s, rien ne change à plat. En surface seulement : sous terre, creuser EST le chemin.
+const SURFACE_DIG_COST = 3;
+const surfaceWalk = (bot, MovementsCtor, fn) => withTempMovements(bot, MovementsCtor, { digCost: SURFACE_DIG_COST }, fn);
+
 module.exports = {
   shouldSprint, SPRINT_MIN_FOOD, SPRINT_RESUME_FOOD,
   applyPathfinderBounds, PATHFINDER_SEARCH_RADIUS,
-  withTempMovements,
+  withTempMovements, surfaceWalk, SURFACE_DIG_COST,
 };

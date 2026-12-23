@@ -12,8 +12,9 @@
 const { swallow } = require('../swallow');
 const { bestToolFor } = require('../tools');
 const { stagePoint } = require('./hunt');
-let goals = null;
-try { goals = require('mineflayer-pathfinder').goals; } catch (e) { goals = null; }
+const { surfaceWalk } = require('../movement');
+let goals = null, Movements = null;
+try { ({ goals, Movements } = require('mineflayer-pathfinder')); } catch (e) { goals = null; }
 
 const TRUNK_REACH = 7;             // du pied (indice 0) à l'indice 6 : à portée de bras, debout dans le tronc
 const HAND_LOG_S = 3;              // une bûche à la main ; à la hache c'est plus court, l'ordre ne change pas
@@ -255,7 +256,7 @@ async function _fell(bot, opts, token, held) {
   const before = _logCount(bot);
   const dist = Math.hypot(tree.x + 0.5 - p0.x, tree.z + 0.5 - p0.z);
   if (dist > 2.5 || Math.abs(tree.y - p0.y) > 2) {
-    const w = await walkToTree(bot, tree, Object.assign({ goto, stop, sleep, arrived: () => inArm() }, opts.walk));
+    const w = await surfaceWalk(bot, Movements, () => walkToTree(bot, tree, Object.assign({ goto, stop, sleep, arrived: () => inArm() }, opts.walk)));
     if (w) {
       if (cancelled()) return { ok: false, reason: 'cancelled', tree };
       if (inDanger()) return { ok: false, reason: 'danger', tree };

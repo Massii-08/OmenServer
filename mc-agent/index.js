@@ -31,7 +31,7 @@ const { parseOrder } = require('./orders');
 const { createTaskController } = require('./tasks');
 const { createMemory } = require('./memory');
 const { bestWeapon, bestToolFor } = require('./tools');
-const { shouldSprint, applyPathfinderBounds, withTempMovements } = require('./movement');   // sprint « vrai joueur » ON par défaut (Massii 2026-06-22) + bornage A* (anti-OOM 2026-07-25)
+const { shouldSprint, applyPathfinderBounds, withTempMovements, surfaceWalk } = require('./movement');   // sprint « vrai joueur » ON par défaut (Massii 2026-06-22) + bornage A* (anti-OOM 2026-07-25)
 const { installBridgeGuard } = require('./bridges');   // pas de pont au-dessus d'une vallée / de l'eau (Massii 19/10)
 const lavaGuard = require('./lavaGuard');   // lave : ni creuser un bloc qui la retient, ni longer son bord (23/10)
 // `lava_avoided {where}` : au plus un par lieu toutes les 10 s (NIVEAU MODULE : appelé depuis des timers).
@@ -12103,7 +12103,7 @@ async function establishBase(opts = {}) {
       }, 400);
       try {
         rGoto = await withTimeout(
-          bot.pathfinder.goto(new pfGoals.GoalNearXZ(spot.x, spot.z, 12)).catch((e) => { if (!sited) throw e; }),
+          surfaceWalk(bot, Movements, () => bot.pathfinder.goto(new pfGoals.GoalNearXZ(spot.x, spot.z, 12))).catch((e) => { if (!sited) throw e; }),
           90000, () => { try { stopMotion(); } catch (e) {} });
       } catch (e) { rGoto = { ok: false }; }   // NoPath → on retente ailleurs, pas d'abandon
       finally { clearInterval(watch); }
