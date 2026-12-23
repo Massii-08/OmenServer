@@ -5723,10 +5723,13 @@ async function _craftPrereqs(args) {
   const name = args && args.name;
   if (!name || args._noPlan) return null;
   let announced = false;
+  // La même distance que withCraftingTable, jugée une fois (23/12) : la table d'un coéquipier à 20 blocs était comptée, puis il
+  // en refaisait une avec les planches de la hache (`no_recipe` après 7 s, carteB12 et carteB13).
+  const seek = args._inPlace ? TABLE_REACH : tableSeekDist();
   for (let i = 0; i < CRAFT_PLAN_MAX_STEPS; i++) {
     const items = (bot.inventory && typeof bot.inventory.items === 'function') ? bot.inventory.items() : [];
     const tableAvailable = items.some((it) => it && it.name === 'crafting_table')
-      || !!_nearestTable(bot, args._inPlace ? TABLE_REACH : TABLE_SEEK, { exclude: _badTables });
+      || !!_nearestTable(bot, seek, { exclude: _badTables });
     const plan = planIntermediates(name, items, { count: args.count || 1, tableAvailable });
     if (!plan.known) return null;
     if (!plan.ok) return { ok: false, reason: plan.reason };
@@ -5755,7 +5758,7 @@ async function _craftSmartRaw(args) {
     try {
       const items0 = (bot.inventory && bot.inventory.items()) || [];
       const n = woodCountFallback(args.name, items0, { count: args.count,
-        tableAvailable: items0.some((it) => it && it.name === 'crafting_table') || !!_nearestTable(bot, inPlace ? TABLE_REACH : TABLE_SEEK, { exclude: _badTables }) });
+        tableAvailable: items0.some((it) => it && it.name === 'crafting_table') || !!_nearestTable(bot, inPlace ? TABLE_REACH : tableSeekDist(), { exclude: _badTables }) });
       if (n < args.count) { emit({ type: 'craft_count_reduced', item: args.name, from: args.count, to: n }); args = Object.assign({}, args, { count: n }); }
     } catch (e) { /* best-effort : chemin historique */ }
   }
