@@ -159,6 +159,27 @@ test('au bord d un bloc (case des pieds vide dessous), le trajet part quand mêm
   assert.ok(r && r.path.length > 5 && r.path[0].x === -1);
 });
 
+test('en grotte (`box`) : la descente s ouvre depuis le bot aussi, le trajet passe par la galerie voisine', async () => {
+  const set = {}; for (let x = 6; x <= 40; x++) carve(set, x, 58, 0, 3);            // une galerie 12 blocs plus bas, à 6 blocs de là
+  carve(set, 0, 70, 0);
+  const cell = land(() => 200, set); const from = { x: 0.5, y: 70, z: 0.5 }; const ore = { x: 42, y: 59, z: 0 };
+  const r = await routeToOre(cell, from, ore, { blocks: 20, box: { r: 80, down: 96, up: 24 } });
+  assert.ok(r && r.path.filter((p) => p.y === 58).length >= 25, 'il descend jusqu à la galerie et la suit');
+  assert.ok(r.opens < 40, r.opens + ' blocs à ouvrir, contre 84 tout droit');
+  walkable(r.path);
+});
+
+test('une grappe : le trajet va au minerai le plus vite atteint, pas au plus proche à vol d oiseau', async () => {
+  const set = {}; for (let x = 0; x <= 20; x++) carve(set, x, 70, 0);                // couloir ; l'un des minerais est au bout, l'autre dans la roche
+  const near1 = { x: 9, y: 70, z: 9 }; const far = { x: 21, y: 70, z: 0 };
+  const from = { x: 0.5, y: 70, z: 0.5 }; const cell = land(() => 200, set);
+  const both = await routeToOre(cell, from, [near1, far]);
+  assert.ok(both && both.opens === 0 && near(last(both), far) <= 4.5, JSON.stringify(both && last(both)));
+  const one = await routeToOre(cell, from, [near1]);
+  assert.ok(total(both) < total(one) && one.opens > 0);
+  assert.deepStrictEqual(await routeToOre(cell, from, near1), one, 'un seul minerai, en liste ou non : le même trajet');
+});
+
 test('aucun trajet sous la limite de temps, ou bot dans une case inconnue : null', async () => {
   const set = {}; carve(set, 0, 0, 0);
   assert.strictEqual(await routeToOre(land(() => 80, set), { x: 0.5, y: 0, z: 0.5 }, { x: 60, y: 74, z: 0 }), null);
