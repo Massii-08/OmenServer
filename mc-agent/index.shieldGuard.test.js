@@ -7,7 +7,8 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { shieldItem, shieldStance, shieldAction } = require('./shieldGuard');
+const G = require('./shieldGuard');
+const { auraTarget } = require('./aura');
 const { shooterSees } = require('./skeletonResponse');
 const { RANGED } = require('./reflexes');
 
@@ -16,36 +17,43 @@ const grab = (re, label) => { const m = SRC.match(re); assert.ok(m, `${label} in
 const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), n);
 const constSrc = (n) => grab(new RegExp(`^const ${n} = [^;]+;`, 'm'), n);
 
-function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z: 0 }, wall = false, pvpTarget = null, using = false } = {}) {
-  const calls = { act: [], deact: 0, equip: [], look: 0 };
+function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z: 0 }, wall = false, pvpTarget = null, using = false, drawn = false, moving = false, flight = null } = {}) {
+  const calls = { sent: [], act: [], deact: 0, equip: [], look: 0 };
   const slots = []; slots[45] = offhand;
   const ents = {};
-  if (skel) ents[7] = { id: 7, name: 'skeleton', type: 'hostile', position: Object.assign({ offset: (a, b, c) => ({ x: skel.x + a, y: skel.y + b, z: skel.z + c }) }, skel) };
+  if (skel) ents[7] = { id: 7, name: 'skeleton', type: 'hostile', metadata: { 8: drawn ? 1 : 0 }, position: Object.assign({ offset: (a, b, c) => ({ x: skel.x + a, y: skel.y + b, z: skel.z + c }) }, skel) };
   const bot = {
-    health: 20, entity: { id: 1, position: { x: 0, y: 64, z: 0 } }, entities: ents,
+    health: 20, entity: { id: 1, position: { x: 0, y: 64, z: 0 }, yaw: 0, onGround: true }, entities: ents, handlers: {},
     inventory: { slots, items: () => bag },
     usingHeldItem: using,
     pvp: { target: pvpTarget },
-    pathfinder: { isMoving: () => false },
+    pathfinder: { isMoving: () => moving },
     blockAt: (v) => ({ boundingBox: (v.y <= 63 || (wall && v.x === 4 && v.y <= 66)) ? 'block' : 'empty', shapes: [[0, 0, 0, 1, 1, 1]] }),
     activateItem(off) { calls.act.push(!!off); this.usingHeldItem = true; },
     deactivateItem() { calls.deact++; this.usingHeldItem = false; },
     equip: async (it, dest) => { calls.equip.push([it.name, dest]); },
     lookAt: async () => { calls.look++; },
-    on() {},
+    on(ev, f) { this.handlers[ev] = f; },
+    _client: { on(ev, f) { bot.handlers['raw:' + ev] = f; }, write(n) { calls.sent.push(n); } },
   };
   const events = [];
-  const sb = { bot, RANGED, shooterSees, shieldItem, shieldStance, shieldAction, Date, Math, Object,
-    emit: (e) => events.push(e), vec3Lib: (x, y, z) => ({ x, y, z }) };
+  const clock = { t: 1_700_000_000_000 };
+  const sb = Object.assign({ bot, RANGED, shooterSees, Date: { now: () => clock.t }, Math, Object, auraTarget, canSeeEntityNow: () => true,
+    emit: (e) => events.push(e), vec3Lib: (x, y, z) => ({ x, y, z }), 
+    escapeMaster: () => flight, _waterEscape: null, _respawnFlee: null, eatLockActive: () => bot._eatLockUntil > clock.t }, G);
   vm.createContext(sb);
   vm.runInContext(`'use strict';
     ${constSrc('SKEL_RANGE')}
     let _shieldRaised = false; let _shieldGuardWant = false; let _shieldWrappedBot = null;
     let _shieldEquipAt = -Infinity; let _shieldEmitAt = -Infinity; let _shieldRaises = 0; let _skelRushBusy = false;
-    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldGuardTick'].map(fnSrc).join('\n')}
-    globalThis.api = { tick: shieldGuardTick, shield: _skelShield, release: shieldPulseRelease,
+    let _shieldThreats = []; let _shieldReadAt = 0; let _shieldRaisedAt = 0;
+    ${constSrc('_shieldWatch')}
+    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldOnArm', 'shieldFlight', 'arrowDue', 'underFire', 'shieldAim', 'noteArrow', 'shieldGuardTick'].map(fnSrc).join('\n')}
+    globalThis.api = { tick: shieldGuardTick, shield: _skelShield, release: shieldPulseRelease, aim: shieldAim, due: arrowDue, fire: underFire,
       get raised() { return _shieldRaised; }, get want() { return _shieldGuardWant; } };`, sb);
-  return { bot, sb, calls, events };
+  /** Ticks de 50 ms pendant `ms`, l'arc dans l'état `d`. */
+  const run = (ms, d) => { if (d != null && ents[7]) ents[7].metadata[8] = d ? 1 : 0; for (let i = 0; i < ms; i += 50) { clock.t += 50; sb.api.tick(); } };
+  return { bot, sb, calls, events, clock, run, api: sb.api };
 }
 
 test('_skelShield trouve le bouclier en MAIN SECONDAIRE (avant : null → jamais levé)', () => {
@@ -59,7 +67,7 @@ test('squelette qui voit le bot à 8 blocs → bouclier levé (main secondaire),
   assert.deepStrictEqual(h.calls.act, [true], 'pas de relance de use_item (délai vanilla de 5 ticks)');
   assert.strictEqual(h.sb.api.raised, true);
   assert.ok(h.events.some((e) => e.type === 'shield_guard' && e.act === 'raise'));
-  assert.ok(h.calls.look >= 1, 'face au tireur à l\'arrêt');
+  assert.ok(Math.abs(h.sb.api.aim().yaw - Math.atan2(-8, 0)) < 1e-6, 'face au tireur à l\'arrêt');
 });
 
 test('l\'impulsion historique de 2 s ne baisse PAS un bouclier que le garde tient', () => {
@@ -102,4 +110,108 @@ test('bouclier dans le SAC + tireur qui voit → équipé en main secondaire', (
   const h = setup({ offhand: null, bag: [{ name: 'shield' }] });
   h.sb.api.tick();
   assert.deepStrictEqual(h.calls.equip, [['shield', 'off-hand']]);
+});
+
+// ─── AU RYTHME DE L'ARC (23/12) ────────────────────────────────────────────────────────────────
+test('en marche : baissé tant que l arc est au repos, levé avant la flèche, baissé quand elle est passée', () => {
+  const h = setup({ moving: true });
+  h.run(300);
+  assert.deepStrictEqual(h.calls.act, [], 'il court');
+  assert.strictEqual(h.api.aim(), null, 'et regarde son chemin');
+  h.run(300, true);
+  assert.deepStrictEqual(h.calls.act, [], 'arc à peine bandé');
+  h.run(200);
+  assert.deepStrictEqual(h.calls.act, [true]);
+  assert.strictEqual(h.api.due(), true);
+  assert.ok(h.api.aim());
+  h.run(400); h.run(300, false);
+  assert.strictEqual(h.api.raised, true, 'elle vole');
+  h.run(400);
+  assert.strictEqual(h.api.raised, false);
+  assert.strictEqual(h.api.due(), false);
+});
+
+test('une bouchée en cours : la flèche passe avant, la bouchée est relâchée et son verrou aussi', () => {
+  const h = setup({ using: true, moving: true });
+  h.bot._eatLockUntil = h.clock.t + 2600;
+  h.run(100); h.run(500, true);
+  assert.strictEqual(h.calls.deact, 1);
+  assert.deepStrictEqual(h.calls.act, [true]);
+  assert.strictEqual(h.bot._eatLockUntil, 0);
+});
+
+test('au contact du tireur aussi, on pare la flèche avant de frapper', () => {
+  const h = setup({ skel: { x: 2, y: 64, z: 0 } });
+  h.bot.pvp.target = h.bot.entities[7];
+  h.run(100); h.run(500, true);
+  assert.deepStrictEqual(h.calls.act, [true]);
+});
+
+// Mesuré sur Paper (pose.js, 23/12) : poser un bloc baisse le bouclier côté serveur ; levé pendant une bouchée, il est ignoré ;
+// manger bouclier levé aussi. En arène, 9 flèches reçues de face « bouclier levé depuis 0,7 à 5,7 s », juste après un muret.
+test('un bloc posé fait baisser le bouclier au serveur : relevé au tick suivant', () => {
+  const h = setup();
+  h.run(100);
+  assert.deepStrictEqual(h.calls.act, [true]);
+  h.bot._client.write('position', {});
+  h.run(100);
+  assert.deepStrictEqual(h.calls.act, [true], 'un paquet ordinaire ne change rien');
+  h.bot._client.write('block_place', {});
+  assert.strictEqual(h.api.raised, false);
+  h.run(50);
+  assert.deepStrictEqual(h.calls.act, [true, true]);
+  assert.deepStrictEqual(h.calls.sent, ['position', 'block_place'], 'les paquets passent');
+});
+
+test('se servir de la main droite bouclier levé : il est baissé d abord, sinon le serveur ignore le geste', () => {
+  const h = setup();
+  h.run(100);
+  h.bot.activateItem();
+  assert.strictEqual(h.calls.deact, 1);
+  assert.strictEqual(h.api.raised, false);
+});
+
+test('un creeper le poursuit : les jambes d abord', () => {
+  const h = setup({ moving: true, flight: 'creeper' });
+  h.run(100); h.run(600, true);
+  assert.deepStrictEqual(h.calls.act, []);
+  assert.strictEqual(h.api.aim(), null);
+});
+
+test('un zombie au contact, l arc au repos : baissé pour le frapper', () => {
+  const h = setup();
+  h.run(50);
+  assert.strictEqual(h.api.raised, true);
+  h.bot.entities[8] = { id: 8, name: 'zombie', type: 'hostile', position: { x: 1.5, y: 64, z: 0 } };
+  h.run(50);
+  assert.strictEqual(h.api.raised, false);
+});
+
+test('sous le tir : un tireur qui voit le bot, à portée ; caché, non', () => {
+  const h = setup(); h.run(50);
+  assert.strictEqual(h.api.fire(), true);
+  const k = setup({ wall: true }); k.run(50);
+  assert.strictEqual(k.api.fire(), false);
+});
+
+test('chaque flèche laisse une trace : reçue (et pourquoi), ou parée', () => {
+  const h = setup({ moving: true });
+  h.run(100);
+  h.bot.handlers.entityHurt(h.bot.entity, h.bot.entities[7]);
+  h.run(500, true);
+  h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 29 });
+  h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 2 });
+  h.bot.handlers.entityHurt({ id: 9 }, h.bot.entities[7]);
+  const a = h.events.filter((e) => e.type === 'arrow');
+  assert.deepStrictEqual(a.map((e) => [e.got, e.up, e.why || null]), [['hit', false, 'rhythm'], ['blocked', true, null]]);
+  assert.strictEqual(a[0].dist, 8);
+  assert.strictEqual(a[0].ang, 90);
+});
+
+test('une flèche d un arc jamais vu bandé : ce tireur est tenu pour toujours prêt', () => {
+  const h = setup({ moving: true });
+  h.run(100);
+  h.bot.handlers.entitySpawn({ name: 'arrow', objectData: 7 });
+  h.run(50);
+  assert.deepStrictEqual(h.calls.act, [true]);
 });

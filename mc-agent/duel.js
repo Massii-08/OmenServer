@@ -19,6 +19,7 @@ const DUEL_REST_MS = 10000;    // … et on ne se laisse pas reprendre tout de s
 const PVP_ATTACK_RANGE = 3.2;  // centre à centre ; portée vanilla = 3 blocs jusqu'à la hitbox (demi-largeur 0,3)
 const SWING_PENDING_MS = 600;  // un coup de mineflayer-pvp met 100 à 250 ms à partir (bouclier, regard)
 const BACKSTEP_DIST = 2.2;     // plus près : le marcheur frappe (sa portée ≈ 1,4)
+const RECHARGE_DIST = 3;       // épée vide : 0,65 s à attendre, il fait 1,5 bloc pendant ce temps
 
 // Marcheurs de mêlée qui viennent d'eux-mêmes : on les laisse arriver sur l'épée.
 const WALKERS = new Set(['zombie', 'husk', 'zombie_villager', 'drowned']);
@@ -87,6 +88,8 @@ function createDuelLock() {
   let startedAt = null, lastNear = null, restUntil = -Infinity;
   return {
     active: (now) => startedAt != null && now - lastNear <= DUEL_LINGER_MS && now - startedAt <= DUEL_MAX_MS,
+    /** Un coup porté : ce combat avance, la borne repart. */
+    hit(now) { if (startedAt != null) startedAt = now; },
     touch(near, now) {
       if (startedAt == null) {
         if (!near || now < restUntil) return null;
@@ -104,9 +107,14 @@ function createDuelLock() {
   };
 }
 
-/** PUR — faut-il reculer d'un pas devant cet ennemi ? */
-function wantBackStep(name, dist) {
-  return WALKERS.has(name) && Number.isFinite(dist) && dist < BACKSTEP_DIST;
+/** PUR — faut-il reculer d'un pas devant cet ennemi ? `charged` = l'épée est prête : on le laisse arriver dessus. */
+function wantBackStep(name, dist, charged = true) {
+  return WALKERS.has(name) && Number.isFinite(dist) && dist < (charged ? BACKSTEP_DIST : RECHARGE_DIST);
+}
+
+/** PUR — l'arme est-elle en main et prête ? */
+function weaponCharged({ held, lastHitAt, now } = {}) {
+  return isWeapon(held) && cooldownReady(lastHitAt, now, held);
 }
 
 /**
@@ -156,17 +164,18 @@ const r1 = (x) => Math.round((x || 0) * 10) / 10;
 function createDuelStats() {
   let s = null;
   return {
-    start({ mob, hp, now, held }) { s = { mob, held: held || null, foes: 1, waits: {}, t: now, hp0: hp, last: hp, hits: {}, at: null, gap: null, hurt: 0, lost: 0, digs: 0, back: false }; },
+    start({ mob, hp, now, held, from }) { s = { mob, held: held || null, from: Number.isFinite(from) ? r1(from) : null, first: null, foes: 1, waits: {}, t: now, hp0: hp, last: hp, hits: {}, at: null, gap: null, hurt: 0, lost: 0, digs: 0, back: false }; },
     hit(held, now) {
       if (!s) return;
       const k = held || 'main_nue';
       s.hits[k] = (s.hits[k] || 0) + 1;
+      s.first = s.first || 'me';
       if (s.at != null) s.gap = Math.min(s.gap == null ? Infinity : s.gap, now - s.at);
       s.at = now;
     },
     hp(h) {
       if (!s || !Number.isFinite(h)) return;
-      if (h < s.last) { s.hurt += 1; s.lost += s.last - h; }
+      if (h < s.last) { s.hurt += 1; s.lost += s.last - h; s.first = s.first || 'mob'; }
       s.last = h;
     },
     dig() { if (s) s.digs += 1; },
@@ -177,7 +186,7 @@ function createDuelStats() {
       if (!s) return null;
       const o = { mob: s.mob, took_s: r1((now - s.t) / 1000), hp0: r1(s.hp0), hp: r1(hp), hits: s.hits, min_gap_ms: s.gap,
         hurt: s.hurt, lost: r1(s.lost), digs_cut: s.digs, back: s.back,
-        foes: s.foes, mob_held: s.held, waits: s.waits };
+        foes: s.foes, mob_held: s.held, from: s.from, first: s.first, waits: s.waits };
       s = null;
       return o;
     },
@@ -186,6 +195,6 @@ function createDuelStats() {
 
 module.exports = {
   weaponNear, createChaseWatch, CHASE_LOST_MS, CHASE_HIDDEN_MS,
-  swingPlan, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, followRangeFor, backStepOk, straightOk, createDuelStats,
+  swingPlan, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, weaponCharged, followRangeFor, backStepOk, straightOk, createDuelStats,
   DUEL_REACH, DUEL_LINGER_MS, DUEL_MAX_MS, DUEL_REST_MS, PVP_ATTACK_RANGE, WALKERS, SHOOTERS,
 };

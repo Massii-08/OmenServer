@@ -26,21 +26,24 @@ function shieldItem({ offhand, items } = {}) {
 
 /**
  * PUR — posture du bouclier : 'up' | 'down' | 'hold' (ne rien toucher).
- * @param {{hasShield:boolean, threats:Array<{dist:number, los:boolean}>, eating:boolean,
- *          strikeDist:number|null, range?:number, reach?:number}} s
- *   threats    = tireurs connus (squelettes/stray/bogged) avec leur distance et ligne de vue
- *   eating     = la main principale est en cours d'utilisation (repas) — on ne l'interrompt pas
+ * @param {{hasShield:boolean, threats:Array<{dist:number, los:boolean, hot?:boolean, due?:boolean}>, eating:boolean,
+ *          strikeDist:number|null, moving?:boolean, range?:number, reach?:number}} s
+ *   threats    = tireurs connus (squelettes/stray/bogged) avec leur distance et ligne de vue ; `due` : une flèche peut arriver
+ *   eating     = la main principale est en cours d'utilisation (repas) — interrompu seulement si une flèche arrive
  *   strikeDist = distance à la cible qu'on frappe (charge/riposte pvp), null si on ne frappe pas
+ *   moving     = on va quelque part : entre deux flèches, bouclier baissé, on court
+ *   flight     = fuite dédiée (creeper, lave, nage…) : derrière un bouclier on marche, on ne fuit pas
  */
-function shieldStance({ hasShield, threats, eating, strikeDist, range = GUARD_RANGE, reach = STRIKE_REACH } = {}) {
-  if (!hasShield) return 'down';
+function shieldStance({ hasShield, threats, eating, strikeDist, moving = false, flight = false, range = GUARD_RANGE, reach = STRIKE_REACH } = {}) {
+  if (!hasShield || flight) return 'down';
+  const seen = (Array.isArray(threats) ? threats : [])
+    .filter((t) => t && (t.los !== false || t.hot) && _num(t.dist) && t.dist <= range);
+  if (seen.some((t) => t.due)) return 'up';
   if (eating) return 'hold';
   // frapper : impossible bouclier levé → baissé le temps du coup (le tick suivant le relève si la cible
   // s'éloigne). C'est le « baisse, frappe, relève » du joueur.
   if (_num(strikeDist) && strikeDist <= reach) return 'down';
-  const seen = (Array.isArray(threats) ? threats : [])
-    .some((t) => t && t.los !== false && _num(t.dist) && t.dist <= range);
-  return seen ? 'up' : 'down';
+  return seen.length && !moving ? 'up' : 'down';
 }
 
 /** PUR — action à envoyer : 'raise' (transition seulement), 'lower', ou null. */
@@ -50,4 +53,98 @@ function shieldAction({ stance, raised } = {}) {
   return null;
 }
 
-module.exports = { shieldItem, shieldStance, shieldAction, GUARD_RANGE, STRIKE_REACH };
+// ─── AU RYTHME DE L'ARC, FACE AU TIREUR (23/12) ──────────────────────────────────────────────────────────────────────
+// Rejoué en arène (vrais squelettes, carteC10/NethBot3 22,49) : 13 flèches, 10 reçues, 0 parée. Le bouclier était levé trois
+// fois sur dix, mais le bot regardait son chemin (113 à 180° du tireur), ou il venait de le relever après un coup (16 à 96 ms ;
+// il couvre au bout de 250), ou il mangeait. Un joueur regarde l'arc : bandé, il lève et fait face ; la flèche passée, il a une
+// seconde pour frapper ou courir. L'arc bandé se voit de chez le client (metadata 8, bit 1) 0,9 à 0,95 s avant la flèche.
+const DRAW_UP_MS = 400;        // arc bandé depuis ce temps : on lève (0,25 s pour couvrir, le reste pour les à-coups)
+const ARROW_MS = 31;           // par bloc parcouru
+const AFTER_SHOT_MS = 200;     // l'arc se relâche à l'écran 70 ms après la flèche ; marge comprise
+const LOS_MS = 150;            // ligne de vue relue au plus à ce rythme : c'est elle qui coûte
+const HOT_MS = 3000;           // vue coupée, il garde l'arc bandé et tire dès qu'il nous revoit
+
+/** Les tireurs à portée, d'un tick à l'autre. `sees(e)` : ce tireur voit-il le bot ? */
+function createShooterWatch({ sees, range = GUARD_RANGE } = {}) {
+  const known = new Map();
+  let read = 0, missed = 0;    // flèches parties d'un arc vu bandé, ou vu au repos (serveur qui cache les arcs)
+  return {
+    scan(list, me, now) {
+      const out = [];
+      for (const e of list) {
+        const dist = Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z);
+        if (!(dist <= range)) continue;
+        let k = known.get(e.id);
+        const drawn = !!(Number(e.metadata && e.metadata[8]) & 1);
+        // Apparu l'arc déjà bandé : depuis quand ? Il peut lâcher tout de suite.
+        if (!k) known.set(e.id, k = { drawn, at: -Infinity, loosedAt: -Infinity, los: false, losAt: -Infinity, seenAt: -Infinity, blind: false });
+        if (drawn !== k.drawn) { if (!drawn) k.loosedAt = now; k.drawn = drawn; k.at = now; }
+        if (now - k.losAt >= LOS_MS) { k.los = !!sees(e); k.losAt = now; }
+        if (k.los) k.seenAt = now;
+        k.t = now;
+        const flying = !k.drawn && now - k.loosedAt <= dist * ARROW_MS + AFTER_SHOT_MS;
+        const due = k.blind || (missed >= 2 && missed > read) || flying || (k.drawn && now - k.at >= DRAW_UP_MS);
+        out.push({ id: e.id, e, dist, los: k.los, drawn: k.drawn, due, hot: (k.drawn || flying) && now - k.seenAt < HOT_MS + AFTER_SHOT_MS });
+      }
+      if (known.size > 32) for (const [id, k] of known) if (now - k.t > 10000) known.delete(id);
+      return out.sort((a, b) => a.dist - b.dist);
+    },
+    /** Une flèche de ce tireur vient d'apparaître. */
+    shot(id, now) {
+      const k = known.get(id);
+      if (!k) return;
+      if (k.drawn || now - k.loosedAt <= 1500) { read++; return; }
+      k.blind = true; missed++;
+    },
+  };
+}
+
+/** PUR — la flèche vise où l'on est ; à cette vitesse (blocs/s), elle tombe derrière. `foe`, `me` : positions. */
+function arrowMisses({ me, foe, v } = {}) {
+  const dx = foe.x - me.x, dz = foe.z - me.z, d = Math.hypot(dx, dz);
+  if (!v || !(d > 1)) return false;
+  const across = Math.abs(v.x * dz - v.z * dx) / d * (d * ARROW_MS / 1000);
+  return across >= 0.85 + 0.034 * d;      // demi-largeur touchable 0,6, un quart de bloc de marge, dispersion en Hard
+}
+
+const _wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const QUARTER = Math.PI / 2;
+
+/** PUR — où tourner le bouclier (lacet mineflayer) : la flèche qui arrive d'abord, sinon le plus proche ; entre deux tireurs d'un même quart. */
+function aimBearing(threats, me) {
+  const seen = threats.filter((t) => t.los || t.hot);
+  if (!seen.length) return null;
+  const first = seen.find((t) => t.due) || seen[0];
+  const yawTo = (t) => Math.atan2(me.x - t.e.position.x, me.z - t.e.position.z);
+  const base = yawTo(first);
+  let lo = 0, hi = 0;
+  for (const t of seen) {
+    const a = _wrap(yawTo(t) - base);
+    if (Math.max(hi, a) - Math.min(lo, a) <= QUARTER) { lo = Math.min(lo, a); hi = Math.max(hi, a); }
+  }
+  const p = first.e.position;
+  return { id: first.id, yaw: _wrap(base + (lo + hi) / 2), pitch: Math.atan2(p.y - me.y, Math.hypot(p.x - me.x, p.z - me.z)) };
+}
+
+const STEP = Math.PI / 4;
+const LEAN = 12.5 * Math.PI / 180;
+/**
+ * PUR — les touches et le regard pour aller vers `heading` (lacet) le bouclier vers `bearing`. Huit directions de marche : le
+ * regard tombe entre 10° d'un côté et 35° de l'autre, celui qui traîne ; la flèche vise où l'on était, elle tape l'arrière.
+ * `prev` = pas précédent (k), gardé tant qu'il convient : un cap qui tremble ne fait pas danser les touches.
+ */
+function guardSteer({ heading, bearing, prev = null } = {}) {
+  const keys = { forward: false, back: false, left: false, right: false };
+  if (!_num(heading)) return Object.assign(keys, { yaw: bearing, k: null });
+  const across = Math.sin(_wrap(heading - bearing));
+  const lean = Math.abs(across) < 0.26 ? 0 : across > 0 ? -LEAN : LEAN;
+  let k = null, best = Infinity;
+  for (let i = -3; i <= 4; i++) {
+    const miss = Math.abs(_wrap(heading - i * STEP - bearing - lean)) - (i === prev ? 0.12 : 0);
+    if (miss < best) { best = miss; k = i; }
+  }
+  const s = Math.sin(k * STEP), c = Math.cos(k * STEP);
+  return { forward: c > 0.1, back: c < -0.1, left: s > 0.1, right: s < -0.1, yaw: _wrap(heading - k * STEP), k };
+}
+
+module.exports = { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, aimBearing, guardSteer, GUARD_RANGE, STRIKE_REACH };

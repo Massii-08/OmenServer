@@ -73,16 +73,22 @@ function combatGlue(over = {}) {
     COMBAT_LOOT_MS: F.COMBAT_LOOT_MS,
     COMBAT_LOOT_HOSTILE_RADIUS: F.COMBAT_LOOT_HOSTILE_RADIUS,
     COMBAT_LOOT_SETTLE_MS: F.COMBAT_LOOT_SETTLE_MS,
+    FOOD_DROP_RADIUS: F.FOOD_DROP_RADIUS, pickFoodDrop: F.pickFoodDrop, stopMotion() {}, withTimeout: (p) => p,
+    pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } } }, swallow: (c, e) => { throw e; },
+    _teamClaims: w.held ? { peek: (k) => (w.held.has(k) ? { by: 'NethBot1', at: 0 } : null) } : null, _giftRecvBusy: false,
+    _distTo: (q) => Math.hypot(q.x - w.bot.entity.position.x, q.y - w.bot.entity.position.y, q.z - w.bot.entity.position.z),
   };
   const names = Object.keys(env);
   const factory = new Function(...names, `
+    let _foodDropSweepWired = false;
+    let _foodDropSweepAt = 0;
     let _combatLootWired = false;
     let _combatLootBusy = false;
     let _combatTarget = null;
     ${FLAGS.map((f) => `let ${f} = false;`).join('\n    ')}
     ${src}
     return {
-      wireCombatLoot, lootAfterCombat,
+      wireCombatLoot, lootAfterCombat, sweepFoodDrop,
       state: () => ({ wired: _combatLootWired, busy: _combatLootBusy, target: _combatTarget }),
       setFlag: (k, v) => { switch (k) { ${FLAGS.map((f) => `case '${f}': ${f} = v; break;`).join(' ')} default: throw new Error('flag inconnu ' + k); } },
     };
@@ -297,6 +303,31 @@ test('butin : rien ramassé (inatteignable) → pas d event combat_loot', async 
   await fight(w, ZOMBIE);
   assert.strictEqual(w.looted.length, 1);
   assert.deepStrictEqual(w.events, []);
+});
+
+// 23/12 : carteB5 33.63, le donneur reprend 2 s plus tard les vivres qu'il vient de lancer ; carteB11 17.50, c'est le troisième bot.
+test('butin : ce qui est lancé à un équipier est à lui, ni le balayage des vivres ni l après-combat ne le prennent', async () => {
+  const mk = (held, x = 3) => {
+    const w = combatGlue({ held });
+    w.walks = [];
+    w.bot.pathfinder.goto = async (g) => { w.walks.push(g.x); };
+    w.bot.username = 'NethBot1';
+    w.bot.players = { NethBot1: { username: 'NethBot1', entity: w.bot.entity }, NethBot2: { username: 'NethBot2', entity: { position: { x, y: 64, z: 0 } } } };
+    w.bot.entities = { 1: Object.assign(drop(2, 0), { getDroppedItem: () => ({ name: 'cooked_beef' }) }) };
+    return w;
+  };
+  for (const key of ['food:NethBot2', 'iron:NethBot2', 'recv:NethBot2', 'wood:NethBot2']) {
+    const w = mk(new Set([key]));
+    await w.glue.sweepFoodDrop();
+    assert.deepStrictEqual(w.walks, [], key);
+    w.glue.wireCombatLoot();
+    await fight(w, ZOMBIE);
+    assert.strictEqual(w.looted.length, 0, key);
+  }
+  for (const w of [mk(null), mk(new Set()), mk(new Set(['food:NethBot2']), 40), mk(new Set(['food:NethBot3']))]) {   // personne ne reçoit ici
+    await w.glue.sweepFoodDrop();
+    assert.deepStrictEqual(w.walks, [2]);
+  }
 });
 
 test('butin : le câblage est posé APRÈS le gardien de Movements — nominale rendue avant de marcher', () => {
@@ -775,7 +806,7 @@ function realCombatGlue(bot, over = {}) {
     lootNearby: async (o) => { w.looted.push(o); return 1; },
     emit: (e) => w.events.push(e),
     COMBAT_LOOT_RADIUS: F.COMBAT_LOOT_RADIUS, COMBAT_LOOT_ITEMS: F.COMBAT_LOOT_ITEMS, COMBAT_LOOT_MS: F.COMBAT_LOOT_MS,
-    COMBAT_LOOT_HOSTILE_RADIUS: F.COMBAT_LOOT_HOSTILE_RADIUS, COMBAT_LOOT_SETTLE_MS: F.COMBAT_LOOT_SETTLE_MS,
+    COMBAT_LOOT_HOSTILE_RADIUS: F.COMBAT_LOOT_HOSTILE_RADIUS, COMBAT_LOOT_SETTLE_MS: F.COMBAT_LOOT_SETTLE_MS, _teamClaims: null,
   };
   const names = Object.keys(env);
   w.glue = new Function(...names, `

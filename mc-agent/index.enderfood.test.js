@@ -178,8 +178,15 @@ test('endermanTick : CARTOGRAPHE sans blocs, ou murage raté → fuite, jamais d
 });
 
 // ── 2. FAIM ──────────────────────────────────────────────────────────────────────────────────
+test('descentFoodGateCheck : repu et indemne → passe (fed), rien persisté ; blessé, ou en armure complète → refus', () => {
+  const go = (o, worn = 2) => { const sb = sandbox({ points: 0, food: 18, health: 11.2, ...o }); sb._wornArmor = () => new Set(['a', 'b', 'c', 'd'].slice(0, worn)); return [run(sb, 'descentFoodGateCheck()'), sb.calls.includes('save'), sb.events.map((e) => e.reason).join()].join(' '); };
+  assert.strictEqual(go({}), 'true false fed');
+  assert.strictEqual(go({ health: 6 }), 'false true gate');
+  assert.strictEqual(go({}, 4), 'false true gate');
+});
+
 test('descentFoodGateCheck : 0 point en surface → refus persisté + food_gate ; 3e fois → passe', () => {
-  const sb = sandbox({ points: 0 });
+  const sb = sandbox({ points: 0, food: 12 });
   assert.strictEqual(run(sb, 'descentFoodGateCheck()'), false);
   assert.deepStrictEqual(sb.base.foodGate.refusals, [sb.clock.t]);
   const ev = sb.events.find((e) => e.type === 'food_gate');
@@ -194,7 +201,7 @@ test('descentFoodGateCheck : stock suffisant → passe sans rien écrire ; le re
   const sb = sandbox({ points: 8, base: { deathDebt: { x: 1 } } });
   assert.strictEqual(run(sb, 'descentFoodGateCheck()'), true);
   assert.ok(!sb.calls.includes('save'));
-  const sb2 = sandbox({ points: 0, base: { deathDebt: { x: 1 } } });
+  const sb2 = sandbox({ points: 0, food: 12, base: { deathDebt: { x: 1 } } });
   run(sb2, 'descentFoodGateCheck()');
   assert.deepStrictEqual(sb2.base.deathDebt, { x: 1 }, 'saveBaseState fusionne');
 });
@@ -207,7 +214,7 @@ test('le hook de descente consulte la porte nourriture et rend food_gate', () =>
 });
 
 test('descentFoodGateCheck({noPrey}) : chasse sans proie en vue → passe aussitôt, rien persisté, food_gate no_prey', () => {
-  const sb = sandbox({ points: 0 });
+  const sb = sandbox({ points: 0, food: 12 });
   assert.strictEqual(run(sb, 'descentFoodGateCheck({ noPrey: true })'), true);
   assert.ok(!sb.calls.includes('save'), 'aucun refus persisté');
   assert.ok(sb.events.some((e) => e.type === 'food_gate' && e.allow && e.reason === 'no_prey'));
@@ -339,6 +346,15 @@ test('foodRunTick : sous terre, faim 6, sac vide, sourdine 15 min active → la 
   assert.strictEqual(sb.log.ensure, 1);
 });
 
+test('foodRunTick : le fer d un équipier passe avant (deux morts de donneurs dans carteE1) ; depuis un but, la sortie demandée part', async () => {
+  const sb = foodTickSandbox({ y: 15, food: 8 });
+  sb.aidBeforeFood = () => true;
+  await run(sb, 'foodRunTick()');
+  assert.strictEqual(sb.log.ensure, 0);
+  await run(sb, 'foodRunTick({ inGoal: true })');
+  assert.strictEqual(sb.log.ensure, 1);
+});
+
 test('foodRunTick : en surface la sourdine reste respectée (comportement d\'avant)', async () => {
   const sb = foodTickSandbox({ y: 70, food: 6 });
   await run(sb, 'foodRunTick()');
@@ -352,4 +368,18 @@ test('foodRunTick : remonté et nourri → retour /home work ; remonté bredouil
   const empty = foodTickSandbox({ y: 15, food: 6, points: 0, tripAt: 1 });
   await run(empty, 'foodRunTick()');
   assert.deepStrictEqual(empty.log.back, []);
+});
+
+// carteE1/NethBot2, 20,06 : 0,15 PV, faim 18, `work_return why food` vers y 14, mort une seconde après.
+test('foodRunTick : nourri là-haut mais à 6 PV ou moins → soigné d abord ; toujours à 6 PV → il ne redescend pas', async () => {
+  const go = async (hp, healed, call = 'foodRunTick()') => {
+    const sb = foodTickSandbox({ y: 15, food: 6, points: 4, tripAt: 1 });
+    Object.assign(sb, { HOLD_HP: 6, healDueNow: () => sb.bot.health <= 6, healFirstStep: async () => { sb.log.heal = (sb.log.heal || 0) + 1; sb.bot.health = healed; } });
+    sb.bot.health = hp;
+    run(sb, fnSrc('returnFed'));
+    await run(sb, call);
+    return [sb.log.heal || 0, sb.log.back.length, sb.events.filter((e) => e.type === 'work_return_held').length].join();
+  };
+  assert.deepStrictEqual([await go(0.15, 10), await go(0.15, 4), await go(9, 9)], ['1,1,0', '1,0,1', '0,1,0']);
+  assert.strictEqual(await go(5, 10, 'foodRunTick({ inGoal: true })'), '0,0,1', 'appelé par la récupération elle-même : c est elle qui soigne');
 });

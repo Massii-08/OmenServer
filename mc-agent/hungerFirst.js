@@ -62,6 +62,8 @@ const PACK_GAP_MS = 60000;
 const PACK_POINTS = 20;               // trois ou quatre vaches
 const DONOR_MEALS = 3;                // en armure complète, on ne repart ni aider ni miner avec moins de trois aliments
 const DONOR_TRIES = 3;
+const NIGHT_HUNGRY = 6;               // armure complète, la nuit : 10 sorties relevées entre 7 et 17 de faim, aucune viande, deux morts
+const DAWN_TICK = 23200;              // fin de la nuit ; les monstres ne brûlent qu'un peu après, il en reste jusqu'au soleil levé (24 000)
 const NIGHT_FAMINE = 4;
 const NIGHT_NEAR = 32;
 const NIGHT_BITE_COST = 16;
@@ -87,7 +89,7 @@ function wantsFood({ health, food, points } = {}) {
  */
 function dyingHungry({ health, food, points, was } = {}) {
   if (!_n(health) || !_n(food) || !_n(points) || !(health > 0) || points > 0 || food > REGEN_FOOD) return false;
-  return health < (was === true ? DYING_OUT_HP : DYING_HP);
+  return was === true ? health < DYING_OUT_HP : health <= DYING_HP;
 }
 
 /** Le dernier essai n'a rien trouvé à chasser : rien n'a changé depuis ? v = { at, x, z, day }, s = { pos, day, preyInView, now }. */
@@ -231,11 +233,12 @@ function duskWhy({ tod, isDay, tries = 0, lastAt = 0, now, points, food, y, host
 
 /**
  * Une vraie chasse, de jour, avant le reste → null, ou la raison du refus.
- * Début de journée : un troupeau (≥ 2 bêtes) à portée, deux essais. Complet (`worn` ≥ 4) avec moins de trois aliments : aussi une
+ * Début de journée : un troupeau (≥ 2 bêtes) à portée, deux essais ; sur le départ pour le fer de montagne (`iron`), tout proche seulement. Complet (`worn` ≥ 4) avec moins de trois aliments : aussi une
  * bête seule ou le troupeau mémorisé (escp1/NethBot2 : 4 pièces à 24,6 min, rien en poche, reparti en montagne, mort de faim à 44,7).
  */
-function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDist, tries = 0, lastAt = 0, now, worn = 0, meals = 0 } = {}) {
+function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDist, tries = 0, lastAt = 0, now, worn = 0, meals = 0, aid = false, iron = false } = {}) {
   const donor = worn >= 4;
+  if (donor && aid) return 'aid_first';                                // un équipier attend son fer et ma faim peut attendre (index.aidOverMeal)
   if (donor && meals >= DONOR_MEALS) return 'stocked';
   if (isDay !== true) return 'night';
   if (!donor && !(_n(tod) && tod < DUSK_FROM)) return 'late';           // ensuite, c'est la réserve du soir
@@ -244,14 +247,17 @@ function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDis
   if (tries >= (donor ? DONOR_TRIES : PACK_TRIES)) return 'done';
   if (lastAt > 0 && now - lastAt < PACK_GAP_MS) return 'cooldown';
   if (_n(hostileDist) && hostileDist <= 12) return 'hostile';
-  if (_n(cost) && cost <= PACK_COST && (donor || (_n(flat) && flat <= PACK_FLAT && group >= 2))) return null;
+  if (_n(cost) && cost <= (iron && !donor ? GRAZE_DIST_HUNGRY : PACK_COST) && (donor || (_n(flat) && flat <= PACK_FLAT && group >= 2))) return null;
   return donor && _n(herdDist) && herdDist <= DUSK_HERD_DIST ? null : 'far';
 }
 
-/** De nuit, sans armure complète : chasser en surface seulement en vraie famine, vers une bête toute proche (ou à l'agonie). */
-function nightHuntOk({ worn, food, cost } = {}) {
-  if (worn >= 4) return true;
+/**
+ * De nuit : chasser en surface, complet et en forme, à 6 de faim ou moins ; sinon en vraie famine seulement, vers une bête toute proche (ou à l'agonie).
+ * Complet mais blessé, pareil (carteE1/NethBot1, 14,6 min : 9 PV, faim 14, remonté chasser un poulet entre deux squelettes, mort 50 s après).
+ */
+function nightHuntOk({ worn, food, cost, health } = {}) {
   if (!_n(food)) return false;
+  if (worn >= 4 && !(health <= HURT_HP)) return food <= NIGHT_HUNGRY;
   return food <= 1 || (food <= NIGHT_FAMINE && _n(cost) && cost <= NIGHT_NEAR);
 }
 
@@ -265,6 +271,11 @@ function nightBiteOk({ hp, cost, threatDist, armed, lastAt, now } = {}) {
 }
 
 /** Sortie bredouille : même endroit = mêmes bêtes injoignables. On attend, sauf si on a bougé. */
+/** Petit matin, blessé (≤ 10 PV) : la nuit n'est pas finie pour lui. */
+function hurtDawn({ hp, tod } = {}) {
+  return _n(hp) && hp <= HURT_HP && _n(tod) && tod % 24000 > DAWN_TICK;
+}
+
 function sterileHere({ at, pos, from, now, food } = {}) {
   if (!(at > 0) || !pos || !from) return false;
   if (now - at >= (_n(food) && food <= STARVING_FOOD ? 90000 : 3 * 60000)) return false;
@@ -274,7 +285,7 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 module.exports = {
   MAX_STILL_TRIPS, nightMine, MINE_THREAT_DIST, MINE_SEAL_MS, dyingHungry, vainStill, DYING_HP, DYING_OUT_HP, VAIN_MOVE, VAIN_MAX_MS,
   packWhy, PACK_COST, PACK_POINTS, DONOR_MEALS,
-  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, givable, sterileHere,
+  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, hurtDawn, nightBiteOk, givable, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
   DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM,
 };

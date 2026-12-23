@@ -46,6 +46,7 @@ function sandbox(o = {}) {
     Date: o.now ? { now: () => o.now } : Date,
     withTimeout: (p) => p,
     _nearestThreatDist: () => (o.threat == null ? null : o.threat),
+    ...('seen' in o ? { _seenThreatDist: () => o.seen } : {}),
     // PAS DE BOUCHÉE AU CONTACT (26/10) : `combat` = [{name, d}] hostiles autour, `atk` = dégât de l'arme.
     nearbyHostiles: () => (o.combat || []).map((h) => ({ name: h.name, position: { x: h.d, y: 0, z: 0 } })),
     attackDamage: () => (o.atk == null ? 6 : o.atk),
@@ -97,6 +98,11 @@ test('filet : blessé en plein corps-à-corps → attend (épée en main) ; affa
   assert.strictEqual(await sandbox({ food: 14, health: 5, items: ['beef'], threat: 3 }).hungerNetTick(), false);
   assert.strictEqual(await sandbox({ food: 14, health: 5, items: ['beef'], fighting: true }).hungerNetTick(), false);
   assert.strictEqual(await sandbox({ food: 6, health: 5, items: ['beef'], threat: 3 }).hungerNetTick(), true);
+});
+
+test('filet : un monstre derrière la roche ne coupe pas l appétit ; en vue, si', async () => {
+  assert.strictEqual(await sandbox({ food: 14, health: 5, items: ['beef'], threat: 5, seen: null }).hungerNetTick(), true);
+  assert.strictEqual(await sandbox({ food: 14, health: 5, items: ['beef'], threat: 5, seen: 5 }).hungerNetTick(), false);
 });
 
 test('filet : muré dans l abri (sealed) → le zombie derrière la paroi ne l empêche pas de manger', async () => {

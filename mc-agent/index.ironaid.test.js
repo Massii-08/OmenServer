@@ -49,7 +49,8 @@ function sandbox(o = {}) {
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
-    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
+    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], nightLockdownNow: () => !!o.bareNight, nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
+    bestWeapon: () => it('iron_sword'), isFleeOnlyMob: (n) => n === 'witch', DEFENSIVE_HEALTH: 10, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null,
   };
@@ -276,10 +277,92 @@ test('donneur mort en attendant : l appel est rendu, rien n est compté', async 
 test('donneur : n appelle pas un joueur nu au milieu des monstres', async () => {
   const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
   claimsOf(sb, {});
-  sb._nearestThreatDist = () => 6;
+  sb.foes = [{ name: 'creeper', dist: 14, ent: {} }];
   sb.gotoWithTimeout = async (b, g, ms) => { if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; };
   await sb.G('deliverIronAidSkill')();
   assert.ok(!sb.calls.includes('claim:rdv:NethBot2:NethBot3'));
+  assert.ok(!sb.events.some((e) => e.type === 'gift_cover'), 'un creeper ne s attaque pas');
+});
+
+/** Un monstre `name` à `dist` blocs, tué `ms` après le premier coup (Infinity = hors d'atteinte). */
+function foeAt(sb, name, dist, ms = 3000) {
+  const ent = { id: 7, name, isValid: true, position: V(46 + dist, 70, 46) };
+  sb.foes = [{ name, dist, ent }];
+  sb.bot.entities = { 7: ent };
+  sb.bot.equip = async () => {};
+  const at = { hit: null };
+  sb.bot.pvp = { target: null, attack(e) { this.target = e; if (at.hit == null) { at.hit = sb.t; sb.calls.push('attack:' + e.name); } }, stop() { this.target = null; } };
+  const sleep = sb.sleep;
+  sb.sleep = async (d) => { await sleep(d); if (at.hit != null && sb.t - at.hit >= ms && ent.isValid) { ent.isValid = false; sb.foes = []; sb.bot.entities = {}; sb.bot.pvp.target = null; } };
+  return ent;
+}
+const atBaseOnly = (sb) => async (b, g, ms) => { sb.calls.push('walk:' + g.x); if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; };
+
+// Coordination 23/12 : « on se couvre l'un l'autre au lieu de se fuir ».
+test('donneur en 4/4, un zombie ou un squelette en vue à la base : il le tue puis appelle, sans attendre 15 s', async () => {
+  for (const [name, dist] of [['zombie', 9], ['skeleton', 15]]) {
+    const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+    const table = claimsOf(sb, {});
+    sb.gotoWithTimeout = atBaseOnly(sb);
+    schedule(sb, [[7000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }], [9000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+    foeAt(sb, name, dist);
+    assert.ok((await sb.G('deliverIronAidSkill')()).ok, name);
+    const c = sb.events.find((e) => e.type === 'gift_cover');
+    assert.deepStrictEqual([c.mob, c.dist, c.killed, c.to], [name, dist, true, 'NethBot2']);
+    const call = rdv(sb, 'donor').find((e) => e.phase === 'call');
+    assert.ok(call.took_ms <= 5000, `${call.took_ms} ms`);
+    assert.ok(sb.calls.indexOf('attack:' + name) < sb.calls.indexOf('claim:rdv:NethBot2:NethBot3'));
+    assert.strictEqual(gifts(sb)[0].via, 'rdv');
+  }
+});
+
+test('appel sans réponse et un monstre arrive : appel retiré, il le tue, il rappelle ; déjà en route : l appel reste, il le couvre', async () => {
+  const mk = (answered) => {
+    const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+    const table = claimsOf(sb, {});
+    sb.gotoWithTimeout = atBaseOnly(sb);
+    const seen = { during: null };
+    schedule(sb, [[3000, () => { if (answered) table['rdvok:NethBot2'] = 'NethBot2'; }],
+      [5000, () => { foeAt(sb, 'zombie', 8); }], [7000, () => { seen.during = !!table['rdv:NethBot2:NethBot3']; }],
+      [12000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }], [14000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+    return [sb, seen];
+  };
+  const [a, sa] = mk(false);
+  assert.ok((await a.G('deliverIronAidSkill')()).ok);
+  assert.deepStrictEqual([sa.during, rdv(a, 'donor').map((e) => e.phase).join()], [false, 'call,hold,call']);
+  const [b, s] = mk(true);
+  assert.ok((await b.G('deliverIronAidSkill')()).ok);
+  assert.deepStrictEqual([s.during, rdv(b, 'donor').map((e) => e.phase).join(), b.calls.includes('attack:zombie')], [true, 'call', true]);
+});
+
+test('monstre hors d atteinte : 8 s de poursuite au plus, une fois, puis ailleurs (la marche) ; donneur trop faible : il n attaque pas', async () => {
+  const mk = (o) => { const sb = sandbox(Object.assign({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } }, o)); claimsOf(sb, {}); sb.gotoWithTimeout = atBaseOnly(sb); foeAt(sb, 'skeleton', 12, Infinity); return sb; };
+  const far = mk({});
+  await far.G('deliverIronAidSkill')();
+  const m = rdv(far, 'donor').find((e) => e.phase === 'missed');
+  const c = far.events.slice(0, far.events.indexOf(m)).filter((e) => e.type === 'gift_cover');
+  assert.deepStrictEqual([c.length, c[0].killed, c[0].took_ms <= 8500], [1, false, true]);
+  assert.deepStrictEqual([m.why, m.took_ms <= 18000, far.calls.includes('walk:152')], ['not_calm', true, true]);
+  const bare = mk({ worn: ['iron_helmet'] });
+  await bare.G('deliverIronAidSkill')();
+  assert.ok(!bare.events.some((e) => e.type === 'gift_cover') && !bare.calls.includes('attack:skeleton'));
+  const flee = mk({});
+  flee.escape = 'creeper';
+  await flee.G('deliverIronAidSkill')();
+  assert.ok(!flee.calls.includes('attack:skeleton'), 'une fuite tient déjà le but');
+});
+
+test('un équipier vient de mourir là : le premier monstre en vue compte, même à 20 blocs ; sinon non', async () => {
+  const run = async (nest) => {
+    const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} }, nest });
+    claimsOf(sb, {});
+    sb.gotoWithTimeout = atBaseOnly(sb);
+    sb.foes = [{ name: 'creeper', dist: 20, ent: {} }];
+    await sb.G('deliverIronAidSkill')();
+    return rdv(sb, 'donor')[0].phase === 'call';
+  };
+  assert.deepStrictEqual([await run(null), await run({ why: 'death', at: T0 - 60000 }), await run({ why: 'death', at: T0 - 600000 }), await run({ why: 'crowd', at: T0 - 60000 })],
+    [true, false, true, true]);
 });
 
 test('integ4 37.45 : un autre donneur remet déjà → j attends mon tour sur place, plus de `recovering`', async () => {
@@ -334,6 +417,100 @@ test('donneur à 6,5 PV : par /home et le rendez-vous, jamais à pied vers le fo
   assert.ok(!mute.calls.includes('walk:152'), 'blessé, il ne descend pas');
 });
 
+// ─── LE DONNEUR MOURANT (23/12) : 15,6 min perdues dans six parties, une pièce ou le fer de l équipe en poche ───
+// pausep1/NethBot3 12,57 : 4,4 PV, faim 9, rien à manger, nuit, plastron de NethBot1 en poche, 24 blocs de sa base.
+const dyingDonor = (o = {}) => {
+  const sb = sandbox(Object.assign({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 44, y: 70, z: 41, safe: { x: 42, y: 70, z: 42 } })] }, o));
+  sb.bot.health = 4.4; sb.bot.food = 9;
+  sb.night = true;
+  sb.isNight = () => sb.night;
+  sb.G('ironAidNow')(true);
+  return sb;
+};
+test('pausep1/NethBot3 : 4,4 PV, à jeun, la nuit, pièce prête et base commune → il part la remettre, une fois par 3 min', async () => {
+  const sb = dyingDonor();
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'branchMine' }), 'call', 'que le planner choisisse la livraison');
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'branchMine' }), null, 'sans insister');
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'deliverIronAid' }), 'go');
+  const e = sb.events.find((x) => x.type === 'aid_dying_go');
+  assert.deepStrictEqual([e.to, e.hp, e.food, e.night], ['NethBot2', 4.4, 9, true]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(sb.calls.includes('safe') && gifts(sb)[0].ok && !sb.calls.includes('recover'), sb.calls.join());
+  sb.items.push(it('iron_chestplate')); sb.mates[0].at = sb.t + 1000; sb.t += 60000;
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'deliverIronAid' }), null, 'un départ par 3 min');
+});
+test('donneur mourant : 2 PV la nuit, un monstre en vue, base ailleurs, faim à 0, rien de prêt → il reste ; 2 PV de jour → il part', () => {
+  const go = (f) => { const sb = dyingDonor(); f(sb); sb.G('ironAidNow')(true); return sb.G('dyingAidGo')(); };
+  assert.strictEqual(go(() => {}), true);
+  assert.strictEqual(go((sb) => { sb.bot.health = 2; }), false, 'une flèche coûte 4 PV');
+  assert.strictEqual(go((sb) => { sb.bot.health = 2; sb.night = false; }), true, 'le jour : 15 rendez-vous, aucune mort');
+  assert.strictEqual(go((sb) => { sb._seenThreatDist = () => 12; }), false);
+  assert.strictEqual(go((sb) => { sb.mates[0].safe = { x: 300, y: 70, z: 300 }; }), false, 'il faudrait marcher');
+  assert.strictEqual(go((sb) => { sb.bot.food = 0; }), false, 'il meurt de faim');
+  assert.strictEqual(go((sb) => { sb.items.length = 0; }), false);
+});
+test('carteE1/NethBot2 19,72 : à l aube, à 2,4 PV, une pièce prête → la remise passe avant la chasse ; affamé, ou parti il y a peu, l inverse', () => {
+  const sb = dyingDonor();
+  sb.dyingNow = () => sb.bot.health < 6;
+  sb.bot.health = 2.4; sb.bot.food = 17;
+  const first = () => sb.G('aidFirstNow')();
+  assert.strictEqual(first(), false, 'la nuit il reste');
+  sb.night = false;
+  assert.strictEqual(first(), true);
+  sb.G('dyingAidStep')({ skill: 'deliverIronAid' });
+  assert.strictEqual(first(), false, 'la remise vient d échouer : il mange');
+  sb.t += 181000; sb.mates[0].at = sb.t;
+  assert.strictEqual(first(), true);
+  sb.bot.food = 6;
+  assert.strictEqual(first(), false);
+  assert.strictEqual(sb.G('aidFirstNow')(0), true, 'terré la nuit, il ne chasserait pas de toute façon');
+  sb.bot.food = 17; sb.items.length = 0; sb.G('ironAidNow')(true);
+  assert.strictEqual(first(), false, 'rien de prêt');
+});
+test('carteE1/NethBot1, 14,59 : 9 PV, faim 14, le casque d un équipier au four → on ne le coupe pas pour chasser ; affamé, si', () => {
+  const sb = dyingDonor({ items: [it('raw_iron', 2)], mates: [NEEDY({ worn: 3, armor: 3, missing: ['iron_helmet'], need: 5 })] });
+  sb.dyingNow = () => sb.bot.health < 6;
+  Object.assign(sb.bot, { health: 9, food: 14 });
+  const first = () => { sb.G('ironAidNow')(true); return sb.G('aidBeforeFood')(); };
+  assert.strictEqual(first(), false, '2 fers : il manque le reste');
+  sb._furnaceJob = { count: 5, pos: { x: 0, y: 0, z: 0 } };
+  sb.furnaceJobNear = () => true;
+  assert.strictEqual(first(), true);
+  sb.bot.food = 6;
+  assert.strictEqual(first(), false);
+});
+test('ma faim peut-elle attendre ? repu ou à demi, oui ; affamé, ou blessé à jeun sans rien à lui forger, non ; sans équipier, jamais', () => {
+  const at = (food, health, items = [], f = () => {}) => {
+    const sb = dyingDonor({ items });
+    sb.dyingNow = () => sb.bot.health < 6;
+    Object.assign(sb.bot, { food, health }); f(sb);
+    sb.G('ironAidNow')(true);
+    return sb.G('aidOverMeal')();
+  };
+  assert.deepStrictEqual([at(20, 20), at(14, 18), at(20, 9)], [true, true, true]);
+  assert.deepStrictEqual([at(10, 20), at(14, 9)], [false, false]);
+  assert.deepStrictEqual([at(8, 20, [it('raw_iron', 8)]), at(14, 9, [it('raw_iron', 8)]), at(6, 20, [it('raw_iron', 8)])], [true, true, false], 'de quoi forger : jusqu à 6 de faim');
+  assert.strictEqual(at(20, 20, [], (sb) => { sb.mates.length = 0; }), false);
+});
+test('carteE1/NethBot2 : 18 fers bruts → plastron, puis jambières, puis plus rien que la poche paie', () => {
+  const sb = dyingDonor({ items: [it('raw_iron', 18)], mates: [NEEDY({ worn: 2, armor: 2, missing: ['iron_chestplate', 'iron_leggings'], need: 15 })] });
+  const next = () => { sb.G('ironAidNow')(true); return sb.G('donorHoleNow')(); };
+  assert.deepStrictEqual({ ...next() }, { to: 'NethBot2', piece: 'iron_chestplate', cost: 8 });
+  sb.items = [it('raw_iron', 10), it('iron_chestplate')];
+  assert.deepStrictEqual({ ...next() }, { to: 'NethBot2', piece: 'iron_leggings', cost: 7 }, 'la suivante, en attendant de pouvoir sortir');
+  sb.items = [it('raw_iron', 3), it('iron_chestplate'), it('iron_leggings')];
+  assert.strictEqual(next(), null);
+  sb.items = [it('raw_iron', 3)];
+  assert.strictEqual(next(), null, 'il faudrait miner');
+});
+test('blessé, enfermé dans son trou à 10 blocs de sa base : il en sort par /home, il ne creuse pas', async () => {
+  const sb = dyingDonor();
+  sb.bot.entity.position = V(46, 67, 46);
+  sb.cellSealedNow = () => true;
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(sb.calls.includes('safe'), sb.calls.join());
+});
+
 test('refus « je me soigne » : deux de suite au plus, au troisième il part ; un ennemi au contact, on finit d abord le combat', async () => {
   const sb = sandbox({ items: [it('iron_chestplate')] });
   sb.bot.health = 5; sb.bot.food = 20;
@@ -361,13 +538,34 @@ test('fenêtre du four restée ouverte : fermée avant la forge du don ; pas pen
   for (const busy of [false, true]) {
     const sb = sandbox({ items: [it('iron_ingot', 8)] });
     sb._stillBusy = busy;
-    sb.bot.currentWindow = { type: 'minecraft:furnace' };
+    sb.bot.currentWindow = { type: 'minecraft:furnace', takeOutput() {} };
     sb.bot.closeWindow = () => { sb.calls.push('close'); sb.bot.currentWindow = null; };
     sb.G('ironAidNow')(true);
     await sb.G('craftIronAidSkill')();
     assert.strictEqual(sb.calls.includes('close'), !busy);
     if (!busy) assert.ok(sb.calls.indexOf('close') < sb.calls.indexOf('craft:iron_chestplate'));
   }
+});
+
+// carteB11/NethBot3 16,87 → 19,85 : un bloc de son abri posé contre le four de NethBot2 (72,85,1) en ouvre la fenêtre. Trois minutes
+// aveugle : vivres, plastron et lingots ramassés sans qu'il les voie, à 0,7 PV.
+test('fenêtre que personne n a demandée : refermée au bout d une seconde, même terré ; celle d une fonte ou d un craft reste', async () => {
+  const run = async (win, set = () => {}) => {
+    const sb = sandbox();
+    sb._stillBusy = true;
+    sb.bot.currentWindow = win;
+    sb.bot.closeWindow = () => { sb.bot.currentWindow = null; };
+    set(sb);
+    await sb.G('strayWindowGuard')(win);
+    assert.ok(sb.t - T0 <= 2000);
+    return sb.bot.currentWindow === null ? sb.events.filter((e) => e.type === 'window_closed').map((e) => e.ctx + ' ' + e.win).join() : 'ouverte';
+  };
+  assert.strictEqual(await run({ type: 'minecraft:furnace' }), 'stray minecraft:furnace');
+  assert.strictEqual(await run({ type: 'minecraft:crafting3x3' }), 'stray minecraft:crafting3x3');
+  assert.strictEqual(await run({ type: 'minecraft:furnace', takeOutput() {} }), 'ouverte', 'openFurnace : une fonte s en sert');
+  assert.strictEqual(await run({ type: 'minecraft:crafting3x3' }, (s) => { s._craftDepth = 1; }), 'ouverte');
+  assert.strictEqual(await run({ type: 'minecraft:generic_9x3' }), 'ouverte', 'un coffre : on ne sait pas');
+  assert.match(SRC, /bot\.on\('windowOpen', \(w\) => \{ strayWindowGuard\(w\)/);
 });
 
 test('surplus : la pièce remise, le fer en trop suit (réserve de pioche gardée)', async () => {
@@ -405,6 +603,18 @@ test('receveur : skill de minage coupé (jeton du SKILL seulement), signet, /hom
   assert.deepStrictEqual([end.why, end.gained, sb.G('_rdvBusy'), sb._caveTripBusy], ['done', 1, false, false]);
 });
 
+test('receveur nu à la base, un squelette en vue et pas de donneur : il repart tout de suite, et répond au rappel suivant', async () => {
+  const sb = receiver({ absent: true });
+  sb.foes = [{ name: 'skeleton', dist: 14, ent: {} }];
+  sb.G('_rdvPending = { at: Date.now(), cut: true }');
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  const end = rdv(sb, 'receiver').find((e) => e.phase === 'end');
+  assert.deepStrictEqual([end.why, end.took_ms <= 2500], ['danger', true]);
+  assert.strictEqual(sb.G('rdvOffers')().length, 0);
+  sb.t += 10500;
+  assert.deepStrictEqual([...sb.G('rdvOffers')()], ['NethBot1'], 'le donneur a eu le temps de nettoyer');
+});
+
 test('receveur : donneur absent (mort en route) → reparti en ~8 s, et cet appel ne le reprend plus', async () => {
   const sb = receiver({ absent: true });
   sb.G('rdvReceiverTick')();
@@ -414,6 +624,49 @@ test('receveur : donneur absent (mort en route) → reparti en ~8 s, et cet appe
   sb.calls.length = 0;
   sb.G('rdvReceiverTick')();
   assert.ok(!sb.calls.some((c) => c.startsWith('safe')));
+});
+
+test('receveur nu, de nuit : il ne traverse pas 30 blocs pour une pièce au sol ; habillé, de jour ou à deux pas, il y va', async () => {
+  const left = { to: 'NethBot3', pieces: ['iron_helmet'], x: 70, y: 70, z: 44, at: T0 - 10000 };
+  const go = (o, l = {}) => { const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, left: { ...left, ...l } }], ...o }); delete sb.table['rdv:NethBot3:NethBot1']; const g = sb.G('giftLeftNow')(); return g && g.via; };
+  assert.deepStrictEqual([go({}), go({ bareNight: true }), go({ bareNight: true }, { x: 46 }), go({ bareNight: true }, { y: 20, x: 158, z: 22 })], ['home', null, 'home', 'walk']);
+});
+
+// carteC11/NethBot1 16,87 → 18,49 : signet refusé (il venait de mourir là), 24 appels abandonnés d'affilée, son minage coupé toutes les 2 s.
+test('receveur : signet de retour refusé → il vient quand même, et /back le ramène d où il est parti', async () => {
+  const sb = receiver();
+  sb.homewarp.bookmark = () => { sb.calls.push('refused'); return false; };
+  sb.awaitWarp = async () => ({ warped: true });
+  sb.bot.chat = (m) => { sb.calls.push(m); if (m === '/back') sb.bot.entity.position = V(158, 20, 21); };
+  schedule(sb, [[3000, () => { sb.worn = FULL; delete sb.table['rdv:NethBot3:NethBot1']; }]]);
+  sb.G('_rdvPending = { at: Date.now(), cut: true }');
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  assert.deepStrictEqual(sb.calls.filter((c) => c !== 'beat'), ['refused', 'claim:rdvok:NethBot3', 'safe:rdv', 'release:rdvok:NethBot3', '/back']);
+  assert.strictEqual(rdv(sb, 'receiver').find((e) => e.phase === 'end').gained, 1);
+  const back = sb.events.find((e) => e.type === 'work_return');
+  assert.deepStrictEqual([back.why, back.warped, back.via, back.off], ['rdv', true, 'back', 1]);
+});
+
+test('receveur : une erreur en route ne le fait pas repartir toutes les 2 s pour le même appel', async () => {
+  const sb = receiver();
+  sb.swallow = () => {};
+  sb.safeWarpHome = async () => { throw new Error('coupure'); };
+  sb.G('_rdvPending = { at: Date.now(), cut: true }');
+  await sb.G('rdvReceiveStep')(1);
+  assert.strictEqual(rdv(sb, 'receiver').find((e) => e.phase === 'end').why, 'error');
+  assert.deepStrictEqual([...sb.G('rdvOffers')()], []);
+});
+
+test('receveur : la pièce au sol à ma base, signet refusé → il y va aussi, /back le ramène', async () => {
+  const left = { to: 'NethBot3', pieces: ['iron_helmet'], x: 44, y: 70, z: 44, at: T0 - 10000 };
+  const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, left }] });
+  delete sb.table['rdv:NethBot3:NethBot1'];
+  sb.homewarp.bookmark = () => false;
+  sb.awaitWarp = async () => ({ warped: true });
+  sb._sweepDeathLoot = async () => { sb.worn = FULL; return 'done'; };
+  assert.strictEqual(await sb.G('giftLeftStep')(1), true);
+  assert.deepStrictEqual(sb.calls.filter((c) => c !== 'beat'), ['safe:rdv', 'walk', 'armor', '/back']);
+  assert.strictEqual(sb.events.find((x) => x.type === 'gift_left_fetch' && x.phase === 'end').gained, 1);
 });
 
 test('receveur : /home refusé, mort à la base, combat, abri, craft, donneur déconnecté → jamais bloqué', async () => {
@@ -539,7 +792,7 @@ test('la pièce a quitté le sac avant le départ : on ne part pas, le plan est 
 test('rendez-vous sans appel (monstres à la base) : 15 s et la vraie cause ; il se blesse pendant l attente → `pinned`', async () => {
   const mk = (o) => { const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } }); claimsOf(sb, {});
     sb.gotoWithTimeout = async (b, g, ms) => { if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; }; return Object.assign(sb, o); };
-  const loud = mk({ _nearestThreatDist: () => 6 });
+  const loud = mk({ foes: [{ name: 'creeper', dist: 6, ent: {} }] });
   await loud.G('deliverIronAidSkill')();
   const m = rdv(loud, 'donor').find((e) => e.phase === 'missed');
   assert.deepStrictEqual([m.why, m.took_ms <= 17000], ['not_calm', true]);

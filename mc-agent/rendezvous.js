@@ -30,6 +30,17 @@ const RECEIVER_MAX_MS = 90000;       // tout compris, à la base
 const RETRY_REST_MS = 60000;         // rendez-vous manqué : on ne le retente pas tout de suite (4 min avant : la marche ratait à la place)
 const RECALL_MS = 15000;             // …sauf s'il n'a seulement pas pu répondre
 const NO_HOME_REST_MS = 4 * 60000;   // mon /home safe n'est pas parti
+const DANGER_REST_MS = 10000;        // reparti devant un monstre : le temps que le donneur nettoie
+const DROPPED_MS = 3000;             // il a rendu sa réponse sans être là : il ne vient plus
+const CALL_MAX_MS = 75000;           // appels retirés puis refaits à cause des monstres, tout compris
+// Monstres EN VUE qui gênent une remise (23/12) : un tireur ou un creeper compte de plus loin, et tous là où l'on vient de mourir.
+const FOE_NEAR = 12;
+const FOE_FAR = 16;
+const FOE_NEST = 24;
+const NEST_FRESH_MS = 3 * 60000;
+const LONG_REACH = new Set(['creeper', 'skeleton', 'stray', 'bogged', 'pillager', 'witch']);
+const COVER_HP = 12;                 // en dessous, le donneur ne va pas au-devant d'un monstre
+const COVER_WORN = 3;
 const STALL_MS = 30000;              // marche sans se rapprocher
 const TUNNEL_IDLE_MS = 15000;        // … on perce avant d'abandonner
 const TUNNEL_NEAR = 24;
@@ -110,13 +121,24 @@ function tunnelPlan({ dist, selfY, mateY, idleMs = 0, moved = Infinity, tries = 
   return { maxSteps: Math.ceil(dist * 1.6), ms: Math.min(110000, Math.round(45000 + (dist - TUNNEL_NEAR) * 2500)) };
 }
 
-/** Donneur sur place : 'meet' | 'wait' | 'no_answer' | 'no_show' | 'gone' | 'pinned' (il ne peut pas venir) | 'not_calm' (jamais appelé : monstres). */
-function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = null, called = true, pinned = false } = {}) {
+/** Le monstre qui gêne une remise ici, ou null. `foes` = [{ name, dist }] EN VUE ; `nest` = l'un de nous vient de mourir là. */
+function spotFoe(foes, { nest = false } = {}) {
+  return (foes || []).find((f) => f.dist <= (nest ? FOE_NEST : LONG_REACH.has(f.name) ? FOE_FAR : FOE_NEAR)) || null;
+}
+
+/** Le donneur va-t-il le tuer au lieu de l'attendre ? En armure, en forme, armé ; jamais un creeper ni ce qu'on fuit. */
+function coverable({ mob, hp, worn, armed = true, fleeOnly = false } = {}) {
+  return !!armed && worn >= COVER_WORN && hp >= COVER_HP && mob !== 'creeper' && !fleeOnly;
+}
+
+/** Donneur sur place : 'meet' | 'wait' | 'no_answer' | 'no_show' | 'gone' | 'pinned' (il ne peut pas venir) | 'not_calm' (pas d'appel : monstres). */
+function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = null, called = true, pinned = false, totalMs = 0, dropped = false } = {}) {
   if (Number.isFinite(visibleDist) && visibleDist <= 24) return 'meet';
   if (!online) return 'gone';
+  if (answeredMs == null && totalMs >= CALL_MAX_MS) return called ? 'no_answer' : 'not_calm';
   if (!called) return waitedMs >= CALM_MS ? 'not_calm' : 'wait';
   if (pinned && answeredMs == null) return waitedMs >= PINNED_MS ? 'pinned' : 'wait';
-  if (answeredMs != null) return answeredMs >= ARRIVE_MS ? 'no_show' : 'wait';
+  if (answeredMs != null) return answeredMs >= (dropped ? DROPPED_MS : ARRIVE_MS) ? 'no_show' : 'wait';
   return waitedMs >= ANSWER_MS ? 'no_answer' : 'wait';
 }
 
@@ -139,17 +161,19 @@ function receiverGate({ hp, inWater = false, threat = null, fighting = false, bu
   return null;
 }
 
-/** Receveur à la base : 'stay' | 'done' | 'alone' | 'danger' | 'timeout'. */
+/** Receveur à la base : 'stay' | 'done' | 'alone' | 'danger' | 'timeout'. `threat` = distance du monstre qui gêne (spotFoe). */
 function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDist = null, hp = 20, threat = null } = {}) {
   if (receiving) return 'stay';                        // la remise en cours a sa propre borne (30 s)
   if (worn >= 4) return 'done';
   if (elapsedMs >= RECEIVER_MAX_MS) return 'timeout';
   const donorNear = Number.isFinite(donorDist) && donorDist <= 24;
-  if (!donorNear && ((hp < 6 && elapsedMs >= 3000) || (Number.isFinite(threat) && threat <= 10))) return 'danger';   // 3 s : le temps de le voir
+  // Le temps de le voir : 3 s blessé, 1 s devant un monstre qui n'est pas encore sur moi.
+  if (!donorNear && ((hp < 6 && elapsedMs >= 3000) || (Number.isFinite(threat) && (threat <= 5 || elapsedMs >= 1000)))) return 'danger';
   if (!offers) return elapsedMs < 2000 ? 'stay' : 'done';
   if (!donorNear && elapsedMs >= RECEIVER_ALONE_MS) return 'alone';
   return 'stay';
 }
 
-module.exports = { tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
+module.exports = { tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, spotFoe, coverable, offerKey, answerKey, CUTTABLE,
+  NEST_FRESH_MS, DANGER_REST_MS, CALL_MAX_MS,
   BASE_WALK_MAX, WALK_NEAR, SURFACE_Y, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, RECALL_MS, NO_HOME_REST_MS, STALL_MS, TUNNEL_IDLE_MS, STALL_GAIN };

@@ -258,6 +258,13 @@ test('cellSealed : quatre côtés aux pieds et à la tête, plus le toit ; un tr
   for (const h of ['0,66,0', '1,64,0', '0,65,-1']) { holes.clear(); holes.add(h); assert.strictEqual(require('./nightWork').cellSealed(at, solid), false, h); }
   assert.strictEqual(require('./nightWork').cellSealed(at, () => { throw new Error('monde'); }), false);
   assert.strictEqual(require('./nightWork').cellSealed(null, solid), false);
+  // Un four ou une table repris laisse une niche : pleine tout autour, elle n'ouvre pas la case (donneur mourant, 23/12).
+  const sealed = (open, air = () => true) => { holes.clear(); open.forEach((h) => holes.add(h)); return require('./nightWork').cellSealed(at, solid, air); };
+  assert.strictEqual(sealed(['1,64,0']), true);
+  assert.strictEqual(sealed(['1,64,0', '1,65,0']), true, 'deux niches superposées');
+  assert.strictEqual(sealed(['1,64,0', '2,64,0']), false, 'elle donne dans une galerie');
+  assert.strictEqual(sealed(['1,64,0'], () => false), false, 'eau, ou case illisible');
+  assert.strictEqual(sealed(['0,66,0']), false, 'le toit, jamais');
 });
 
 test('nightOpenCraft : du bois, personne à 16 blocs, au sec, plus de 6 PV → la pioche ici même', () => {

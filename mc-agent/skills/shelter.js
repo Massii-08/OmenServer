@@ -8,6 +8,7 @@ const { mineDown } = require('./mineDown');
 const { panicWall } = require('./panicWall');
 const { pillarUp } = require('./pillarUp');
 const { POSABLE } = require('../dirt');
+const { USABLE_BLOCK } = require('../furnaceJob');
 const { bestToolFor, toolCategoryFor } = require('../tools');
 const { boundedDig, boundedEquip, bounded, DIG_STEP_TIMEOUT_MS } = require('../digBound');
 const { isWet, findDrySpot } = require('../dryGround');
@@ -504,7 +505,7 @@ async function _sealSides(bot, feet) {
         const rp = t.offset(rx, ry, rz);
         if (inside(rp)) continue;
         const ref = bot.blockAt(rp);
-        if (!_solid(ref)) continue;
+        if (!_solid(ref) || USABLE_BLOCK.test(ref.name || '')) continue;   // un four, une table : le clic les ouvre au lieu de poser
         const item = cellBlockItem(bot);
         if (!item) return placed;
         try { await bot.equip(item, 'hand'); await bot.placeBlock(ref, new Vec3(-rx, -ry, -rz)); } catch (e) { continue; }
@@ -532,14 +533,14 @@ async function _placeRoof(bot, feet) {
   };
   for (const [dx, dz] of _CARD) {
     const ref = bot.blockAt(roof.offset(dx, 0, dz));
-    if (!_solid(ref)) continue;
+    if (!_solid(ref) || USABLE_BLOCK.test(ref.name || '')) continue;
     await put(ref, new Vec3(-dx, 0, -dz));
     if (_solid(bot.blockAt(roof))) return { ok: true, placed, how: 'wall' };
   }
   for (const [dx, dz] of _CARD) {
     const base = bot.blockAt(feet.offset(dx, 1, dz));
     const sup = roof.offset(dx, 0, dz);
-    if (!_solid(base) || !_clear(bot.blockAt(sup))) continue;
+    if (!_solid(base) || USABLE_BLOCK.test(base.name || '') || !_clear(bot.blockAt(sup))) continue;
     if (!(await put(base, new Vec3(0, 1, 0)))) continue;
     const support = bot.blockAt(sup);
     if (!_solid(support)) continue;
@@ -781,6 +782,7 @@ async function _buildCell(bot, token, deps, sleep, emit) {
  * l'attente de nuit (crafts) ; 'leave_down' → {ok:true, reason:'night_work', handoff:'night_work'} SANS sortie.
  * 'leave_open' (inondé, ou délogé) → ressort s'il est encore dedans, {handoff:'reshelter'} : se ré-abriter ailleurs.
  * 'leave_armed' → sortie normale sans attendre l'aube (event `armed`).
+ * deps.inside (async ({mode, depth, sealed, token})) : on se terre pour FAIRE quelque chose (se soigner), pas pour la nuit.
  * deps.endWhenDisplaced (booléen ou () => booléen, relu au délogement) : un bot DÉLOGÉ de son trou (cf.
  * shelterDisplaced) termine l'abri → {ok:false, reason:'displaced'} (sans lui : comportement d'origine).
  */
@@ -832,13 +834,26 @@ async function _shelterUntilDawn(bot, token, deps) {
     return true;
   };
 
+  // CE QU'ON VIENT Y FAIRE (23/12, `deps.inside`) : attendu une fois la case fermée (manger, remonter à 10 PV), puis la sortie,
+  // sans attendre l'aube. L'appelant borne lui-même ce qu'il fait.
+  if (typeof deps.inside === 'function') {
+    try { await deps.inside({ mode: cellRes.mode, depth: cellRes.depth || 0, sealed: cellRes.sealed, token }); }
+    catch (e) { emit({ type: 'shelter', action: 'inside_error', message: String((e && e.message) || e).slice(0, 80) }); }
+    if (token && token.cancelled) return { ok: false, reason: 'cancelled' };
+  }
+
   // 3) attendre l'aube (borné, annulable) — les réflexes survie tournent en parallèle. Un bot DÉLOGÉ
   // (cf. shelterDisplaced) n'attend plus rien : l'abri se termine, l'appelant décide (se ré-abriter).
   const t0 = Date.now();
   // `deps.holdDusk` (bot nu abrité au crépuscule, 25/10) : le crépuscule compte comme la nuit, sinon un
   // abri ouvert à 12000 ressortirait aussitôt (« aube » immédiate) juste avant l'arrivée des monstres.
-  const dark = () => isNight(bot) || (!!deps.holdDusk && isDusk(bot));
+  const dark = () => typeof deps.inside !== 'function' && (isNight(bot) || (!!deps.holdDusk && isDusk(bot)));
   let armed = false;
+  const leaveToAid = () => {
+    emit({ type: 'shelter', action: 'handoff', to: 'aid_ready', mode: cellRes.mode, depth: cellRes.depth || 0 });
+    _clearShelterPending(bot);
+    return { ok: true, reason: 'aid_ready', handoff: 'aid_ready', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
+  };
   while (dark() && Date.now() - t0 < maxWaitMs) {
     if (token && token.cancelled) return { ok: false, reason: 'cancelled' };
     await sleep(5000);
@@ -858,6 +873,7 @@ async function _shelterUntilDawn(bot, token, deps) {
         _clearShelterPending(bot);
         return { ok: true, reason: 'food_call', handoff: 'food_call', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
       }
+      if (act === 'leave_aid') return leaveToAid();   // porter sa pièce à un équipier : idem
       if (act === 'leave_open') {
         emit({ type: 'shelter', action: 'handoff', to: 'reshelter', mode: cellRes.mode, depth: cellRes.depth || 0 });
         if (!shelterDisplaced(anchor, bot.entity && bot.entity.position)) await _exitCell(bot, token, deps, cellRes, dugIn);
@@ -873,6 +889,8 @@ async function _shelterUntilDawn(bot, token, deps) {
     }
   }
   emit({ type: 'shelter', action: armed ? 'armed' : 'dawn' });
+  // Un donneur dont la pièce est prête : au jour il part par /home, sans attendre les monstres ni remonter son puits.
+  if (!armed && typeof deps.aidFirst === 'function' && deps.aidFirst()) return leaveToAid();
 
   // 3bis) L'AUBE N'EST PAS LA FIN DES MONSTRES : bot nu + hostiles dehors → on reste (borné 120 s).
   // Branchement explicite : sans `deps.hostilesNear` l'attente n'existe pas (comportement d'origine).
@@ -1111,7 +1129,8 @@ function shouldShelter(sig = {}) {
   // CRÉPUSCULE (25/10) : nu → se terrer avant la nuit, pas en plein dedans. Armé : rien ne change.
   if (sig.dusk && sig.naked) return { shelter: true, reason: 'dusk' };
   if (sig.daylight && !sig.lowHp && !(dark && sig.hostilesNear)) return { shelter: false, reason: 'daylight' };
-  if (dark && (sig.naked || sig.lowHp || sig.hostilesNear)) return { shelter: true, reason: 'dark' };
+  // Un mob à 8 blocs ne terre plus un bot en armure complète : il se bat (23/12, deux donneurs à 17,8 et 12,5 PV).
+  if (dark && (sig.naked || sig.lowHp)) return { shelter: true, reason: 'dark' };
   if (sig.hostilesNear && (sig.naked || sig.lowHp)) return { shelter: true, reason: 'hostiles' };
   return { shelter: false, reason: 'safe' };
 }
@@ -1124,7 +1143,7 @@ module.exports = {
   dawnExitPlan, DAWN_SAFE_EXIT_MAX_MS, DAWN_SAFE_CHECK_MS, DAY_SAFE_END,
   shelterDisplaced, SHELTER_DISPLACED_BLOCKS, shelterHold,
   SHELTER_PUSH_BLOCKS, SHELTER_TELEPORT_BLOCKS, SHELTER_PUSH_RETURNS,
-  createSpotMemory, cellBlockItem, placeRoof: _placeRoof, SHELTER_PIT_DEPTH, SHELTER_MIN_DEPTH, CELL_BLOCKS,
+  createSpotMemory, cellBlockItem, cellBlockCount, placeRoof: _placeRoof, SHELTER_PIT_DEPTH, SHELTER_MIN_DEPTH, CELL_BLOCKS,
   SHELTER_STAGE_MS, SHELTER_PILLAR_MS,
-  inPit, pitClimbNeeded, escapePit, PIT_PILLAR_TRIES, PIT_STAIR_MAX,
+  inPit, pitClimbNeeded, escapePit, PIT_PILLAR_TRIES, PIT_STAIR_MAX, sealSides: _sealSides,
 };
