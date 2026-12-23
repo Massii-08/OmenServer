@@ -5659,8 +5659,10 @@ async function runGoalSkill(goal, gen) {
       let _hunt = null;
       // LA NUIT, PAS DE CHASSE EN SURFACE (23/12, integ4/NethBot3 : sorti de sa cellule fermée à y 104 pour une
       // poule à 54 blocs, 15 à 20 de faim → 3 morts en 2 min 20). Sans armure et pas affamé : on descend, la porte 2
-      // (undergroundFoodTripDue) remonte à faim ≤ 8. Affamé (≤ 6) : règles d'avant.
-      const _noNightHunt = nightLockdownNow() && bot.food > 6;
+      // (undergroundFoodTripDue) remonte à faim ≤ 8.
+      // Affamé mais sortie interdite (foodNightBlocked) : pas de chasse non plus (rdvp1/NethBot1 12.6-14.3 : remonté de
+      // y 51 à faim 4, renvoyé sous terre par la nuit, deux fois).
+      const _noNightHunt = nightLockdownNow() && (bot.food > 6 || (typeof foodNightBlocked === 'function' && foodNightBlocked()));
       if (_y >= 45 && !_noNightHunt && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
         try { _hunt = await withTimeout(huntCookGoal(4), HUNT_COOK_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
       }
