@@ -77,6 +77,19 @@ function nightHold({ health, food, isNight } = {}) {
   return isNight === true && _n(health) && _n(food) && health > 0 && health <= HOLD_HP && food > 0 && food <= REGEN_FOOD;
 }
 
+const MINE_THREAT_DIST = 8;            // un monstre tout près : on mure d'abord…
+const MINE_SEAL_MS = 30000;            // …trente secondes au plus, puis on creuse ailleurs
+
+/**
+ * Blessé à jeun, de nuit, SOUS TERRE et pioche en main (23/12) : attendre ne rend aucun PV, il mine galerie fermée.
+ * La sortie nourriture, elle, attend toujours l'aube. s = { need, barred (la nuit interdit la sortie), underground, hasPick, threatDist, heldMs }
+ */
+function nightMine(s = {}) {
+  if (!s.need || !s.barred || !s.underground || !s.hasPick) return false;
+  const near = _n(s.threatDist) && s.threatDist <= MINE_THREAT_DIST;
+  return !near || (Number(s.heldMs) || 0) >= MINE_SEAL_MS;
+}
+
 /**
  * Un pas. s = { need, now, since, runs, askedAt, releasedAt, donor: nom|null, herdKnown, blocked (nuit sans armure) }
  * → 'none' | 'ask' | 'wait_gift' | 'hold' (abri jusqu'à l'aube, `nightHold` + `heldMs`) | 'food_run' | 'release' (fin d'épisode : on retourne travailler)
@@ -92,6 +105,7 @@ function hungerFirstStep(s = {}) {
     if (!(s.askedAt > 0) || now - s.askedAt >= ASK_TTL_MS) return 'ask';
     if (now - s.askedAt < WAIT_GIFT_MS) return 'wait_gift';
   }
+  if (s.nightMine) return 'none';                       // sous terre, pioche en main : miner vaut mieux qu'attendre
   if (s.nightHold) return held < NIGHT_WAIT_MAX_MS ? 'hold' : 'release';
   if (s.blocked) return 'none';                         // nu de nuit : la discipline de nuit décide, pas nous
   if ((Number(s.runs) || 0) >= (s.herdKnown ? MAX_RUNS : MAX_RUNS_BLIND)) return 'release';
@@ -203,6 +217,7 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 }
 
 module.exports = {
+  nightMine, MINE_THREAT_DIST, MINE_SEAL_MS,
   needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, givable, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
   DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM,

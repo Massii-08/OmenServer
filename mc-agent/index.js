@@ -96,7 +96,7 @@ const basecamp = require('./basecamp');                // base personnelle : s'�
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, nightImpossibleGoal, nightWoodDash,
-  nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS } = require('./nightWork');
+  nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
@@ -232,7 +232,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, wantsFood, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -2970,6 +2970,8 @@ function foodHerdKnown() {
  */
 const FOOD_FIRST_BLOCKED_MS = 5000;
 const FOOD_FIRST_BUSY_MAX_MS = 60000;
+let _nightMineAt = 0;              // dernier event `night_mine` (blessé à jeun, il mine quand même)
+function holdsPick() { return ((bot.inventory && bot.inventory.items()) || []).some((i) => i && /_pickaxe$/.test(i.name)); }
 async function foodFirstStep(g, gen) {
   if (!NO_GIVE || IS_MAPPER || !g) return null;
   // PV critiques : même un craft passe APRÈS la nourriture. Refaire une pioche = remonter en surface, et les
@@ -2981,7 +2983,11 @@ async function foodFirstStep(g, gen) {
     if (_tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     const now = Date.now();
     const need = foodFirstNeed();
-    if (need && !_ff.since && !(now - _ff.releasedAt < 10 * 60000)) {
+    const hold = need && lowHpNightHold();
+    const blocked = typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow();
+    const mine = need && typeof nightMine === 'function' && nightMine({ need, barred: hold || blocked,
+      underground: nightUndergroundNow(), hasPick: holdsPick(), threatDist: _nearestThreatDist(), heldMs: _ff.heldMs });
+    if (need && !mine && !_ff.since && !(now - _ff.releasedAt < 10 * 60000)) {
       _ff = { since: now, runs: 0, releasedAt: 0 };
       emit({ type: 'food_first', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) });
     }
@@ -2989,7 +2995,12 @@ async function foodFirstStep(g, gen) {
     try { donor = need && presence ? pickFoodDonor({ mates: isAllowed('/tpaccept', whitelist) ? presence.list() : foodMatesNear(presence.list()), selfName: bot.username, now }) : null; } catch (e) { donor = null; }
     const herdKnown = need && foodHerdKnown();
     const step = hungerFirstStep({ need, now, since: _ff.since, runs: _ff.runs, askedAt: _foodAsk ? _foodAsk.at : 0,
-      releasedAt: _ff.releasedAt, donor, herdKnown, blocked: typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow(), nightHold: need && lowHpNightHold(), heldMs: _ff.heldMs });
+      releasedAt: _ff.releasedAt, donor, herdKnown, blocked, nightHold: hold, nightMine: mine, heldMs: _ff.heldMs });
+    if (step === 'none' && mine) {                            // l'épisode de chasse commencera neuf à l'aube
+      if (Date.now() - _nightMineAt >= 60000) { _nightMineAt = Date.now(); emit({ type: 'night_mine', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) }); }
+      _ff = { since: 0, runs: 0, releasedAt: _ff.releasedAt };
+      return null;
+    }
     if (step === 'none' || step === 'release') {
       if (_ff.since && (step === 'release' || !need)) {
         emit({ type: 'food_first_done', outcome: step === 'release' ? 'released' : 'fed', runs: _ff.runs, herd_known: herdKnown,
@@ -4825,7 +4836,20 @@ function lowHpSignals() {
     foodRunTriedRecently: _lowHpFoodRunAt > 0 && Date.now() - _lowHpFoodRunAt < LOWHP_FOOD_RUN_TTL_MS,
     // Sous terre (25/10) : lowHpStep ne mure plus que l'urgence réelle (hostile collé à PV critiques).
     underground: (() => { try { return typeof nightUndergroundNow === 'function' && !!nightUndergroundNow(); } catch (e) { return false; } })(),
+    cellSealed: typeof cellSealedNow === 'function' && cellSealedNow(),
+    nightHold: typeof lowHpNightHold === 'function' && lowHpNightHold(),
   };
+}
+
+/** Enfermé dans une case close, au sec (nightWork.cellSealed) ? Jamais de throw. */
+function cellSealedNow() {
+  try {
+    if (isInWater(bot)) return false;
+    return cellSealed(bot.entity.position, (c) => {
+      const b = bot.blockAt(vec3Lib(c.x, c.y, c.z));
+      return !!b && b.boundingBox === 'block';
+    });
+  } catch (e) { return false; }
 }
 
 /** Garde de craftSmart : refuser le craft tant que la récupération a quelque chose à faire. */
@@ -8540,7 +8564,8 @@ async function _nightWorkDescend(opts = {}) {
   if (_tok.cancelled) return false;
   if (!fromShelter) _nightWorkTriedNight = nightTryNote(_nightWorkTriedNight, night, Date.now());
   else _nightWorkShelterTriedNight = nightTryNote(_nightWorkShelterTriedNight, night, Date.now());
-  emit({ type: 'night_work', phase: fromShelter ? 'from_shelter' : 'descend', y: Math.round(p0.y), target: plan.targetY });
+  emit(Object.assign({ type: 'night_work', phase: fromShelter ? 'from_shelter' : 'descend', y: Math.round(p0.y), target: plan.targetY },
+    { hp: bot.health, food: bot.food }, fromShelter && fromShelter.why ? { why: fromShelter.why } : {}));
   let r = null;
   for (let k = 0; k < NIGHT_DESCENT_TURNS; k++) {
     if (k > 0) {                                               // de la même marche, un autre cap
@@ -8671,6 +8696,21 @@ async function _shelterForge(info, st, canOpen) {
   return mine ? 'cooking' : null;
 }
 
+/** Blessé et terré : pourquoi rester (nightWork.shelterWaitWhy) ? `st` garde l'heure d'entrée et le dernier PV repris. */
+function shelterStayWhy(st) {
+  const now = Date.now();
+  if (!st.at) { st.at = now; st.hp = bot.health; st.hpAt = now; st.stay = null; }
+  if (bot.health > st.hp) st.hpAt = now;
+  st.hp = bot.health;
+  const points = foodPoints(buildCtxInv(bot));
+  let donor = null;
+  try {
+    const mates = presence ? presence.list() : [];
+    donor = points > 0 ? null : pickFoodDonor({ mates: isAllowed('/tpaccept', whitelist) ? mates : foodMatesNear(mates), selfName: bot.username, now });
+  } catch (e) { swallow('shelter:donor', e); }
+  return shelterWaitWhy({ hp: bot.health, food: bot.food, points, stuckMs: now - st.hpAt, donor, waitedMs: now - st.at });
+}
+
 /**
  * Hook `whileSealed` de l'abri : → null (rester) | 'leave_down' (plus rien à faire ici, descendre travailler) |
  * 'leave_open' (inondé ou délogé) | 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici).
@@ -8684,7 +8724,7 @@ async function shelterWhileSealed(info) {
   if (!_shelterCraft || _shelterCraft.night !== night) _shelterCraft = { night, failed: new Set(), handoff: null, lowHpSkipAt: 0 };
   const st = _shelterCraft;
   const worn = _wornArmor().size;
-  if (st.anchor !== info.anchor) { st.anchor = info.anchor; st.worn0 = worn; st.wet = 0; st.leak = 0; st.leakTries = 0; }   // nouvel abri
+  if (st.anchor !== info.anchor) { st.at = 0; st.anchor = info.anchor; st.worn0 = worn; st.wet = 0; st.leak = 0; st.leakTries = 0; }   // nouvel abri
   // PLUS DANS SON TROU (aube1/NethBot3, 23/12) : l'eau y entre, ou un /home l'a reposé 3 blocs plus haut, sur le toit.
   // Il y « attendait l'aube » dehors, à 3,5 PV. Un pas mouillé = une flaque qui s'écoule ; deux = inondé.
   st.wet = wet ? (st.wet || 0) + 1 : 0;
@@ -8743,7 +8783,13 @@ async function shelterWhileSealed(info) {
     await _shelterReseal(info);
     return null;
   }
-  if (!lockdown && !(bot.health > 10)) return null;           // blessé : on se refait d'abord
+  // BLESSÉ (23/12, carteB3) : rester n'a de sens que si les PV remontent, si un repas part ou si un équipier arrive.
+  const hurt = bot.health <= 10;
+  const stay = hurt ? shelterStayWhy(st) : (bot.health > 10 ? null : 'unknown');   // PV pas encore livrés : on ne bouge pas
+  if (!lockdown && stay) {
+    if (st.stay !== stay) { st.stay = stay; emit({ type: 'shelter_wait', why: stay, hp: bot.health, food: bot.food }); }
+    return null;
+  }
   const p = bot.entity && bot.entity.position;
   if (!p) return null;
   const a = info.anchor;
@@ -8756,7 +8802,7 @@ async function shelterWhileSealed(info) {
     surfaceY: a && Number.isFinite(a.y) ? a.y + (Number(info.depth) || 0) : null,
   });
   if (plan.action !== 'descend') return null;
-  st.handoff = { surfaceY: plan.surfaceY, cellMode: info.mode };
+  st.handoff = Object.assign({ surfaceY: plan.surfaceY, cellMode: info.mode }, hurt ? { why: stay ? 'lockdown' : 'no_regen' } : {});
   return 'leave_down';
 }
 
@@ -9481,6 +9527,12 @@ function woodHeld() {
   catch (e) { swallow('wood_held', e); return 0; }
 }
 
+/** Blessé, dehors, de nuit, avec un abri à refaire tout de suite ? */
+function hurtOutsideAtNight() {
+  if (lastShelterT !== 0 || !(bot.health <= 10) || IS_MAPPER) return false;
+  return !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) && !nightUndergroundNow() && _wornArmor().size < 4;
+}
+
 async function runSkillWithTelemetry(g) {
   // Vie du lancement (cf. _lifeGen) : les « taskToken.cancelled » ci-dessous lisent le GLOBAL, qui après un
   // respawn porte le jeton vivant du runner suivant — la génération, elle, ne ment pas.
@@ -9505,6 +9557,9 @@ async function runSkillWithTelemetry(g) {
   try { _preShelterGoal = g; } catch (e) { /* bacs à sable de test */ }   // lu par maybeNightShelter (nuit du mineur diamant)
   if (await maybeNightShelter() && (taskToken.cancelled || lifeStale(_gen))) return { ok: false, reason: 'cancelled' };
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };   // l'abri peut durer : re-vérifier
+  // Blessé, sorti de son abri pour descendre, descente ratée (`lastShelterT` à zéro) : il se remet à l'abri, il ne part pas
+  // travailler dehors en pleine nuit. Borné par nightTried : après quatre essais, l'abri le garde.
+  if (typeof hurtOutsideAtNight === 'function' && hurtOutsideAtNight()) return { held: 'night' };
   // BÛCHERON D'ÉQUIPE : un but bois → demander au bûcheron et attendre AU CHANTIER (≤ 4 min) au lieu
   // de remonter explorer une zone rasée. null = comportement historique (le skill tourne ci-dessous).
   // ENTRAIDE BOIS SANS BÛCHERON (23/10) : entre deux buts, un coéquipier qui a du stock dépanne la

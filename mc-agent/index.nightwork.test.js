@@ -109,7 +109,7 @@ function sandbox(o = {}) {
     fnSrc('_nightFill'), fnSrc('nightSealOpen'), fnSrc('nightSeal'), fnSrc('nightTorch'),
     letSrc('_nightWorkRun'), constSrc('NIGHT_HANDS_MAX_MS'), constSrc('NIGHT_HANDS_CANCEL_MS'), fnSrc('nightHandsFree'),
     fnSrc('tryNightWork'), fnSrc('_nightWorkDescend'), letSrc('_lastPickRebuildWhy'), fnSrc('rebuildPickHere'),
-    letSrc('_shelterCraft'), constSrc('SHELTER_CRAFT_MS'), fnSrc('_shelterRecenter'), fnSrc('shelterWhileSealed'),
+    letSrc('_shelterCraft'), constSrc('SHELTER_CRAFT_MS'), fnSrc('_shelterRecenter'), fnSrc('shelterStayWhy'), fnSrc('shelterWhileSealed'),
     'this.shelterWhileSealed = shelterWhileSealed; this.shelterCraft = () => _shelterCraft;',
     ...['_shelterReseal', 'cellPlaceOpts', '_shelterForge', 'nightTuckedNow', 'furnaceBeforeLeaving'].map(fnSrc), constSrc('SHELTER_SMELT_RETRY_MS'),
     'this.nightTuckedNow = nightTuckedNow; this.cellPlaceOpts = cellPlaceOpts; this.reseal = _shelterReseal;',
@@ -682,7 +682,7 @@ test('abri, 2 pièces : ça cuit → on reste ; cuit → four repris, pièce for
   assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), 'leave_down', 'plus rien à fondre, il manque du fer');
 });
 
-test('abri, 2 pièces, rien en poche, y 102 → descendre travailler, buts de surface différés ; blessé → rester', async () => {
+test('abri, 2 pièces, rien en poche, y 102 → descendre travailler, buts de surface différés', async () => {
   const sb = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }] });
   assert.strictEqual(sb.nightTuckedNow(), false, 'en surface : rien de changé');
   assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), 'leave_down');
@@ -693,9 +693,49 @@ test('abri, 2 pièces, rien en poche, y 102 → descendre travailler, buts de su
   assert.strictEqual(sb.nightSkipGoal({ name: 'iron_deep', skill: 'branchMine' }), false);
   sb._wornArmor = () => new Set(['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots']);
   assert.strictEqual(sb.nightTuckedNow(), false, 'complet : libre');
-  const hurt = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }] });
-  hurt.bot.health = 7;
-  assert.strictEqual(await hurt.shelterWhileSealed(PIT(99)), null);
+});
+
+// carteB3 (23/12) : 6 et 7,6 PV, poche vide, faim < 18, 5 à 9 min d'attente sans reprendre un PV.
+const hurtAt = (o = {}) => {
+  const sb = fin1({ items: [{ name: 'stone_pickaxe', count: 1 }] });
+  Object.assign(sb.bot, { health: 7, food: 14, username: 'moi' }, o.bot);
+  delete o.bot;
+  Object.assign(sb, { points: 0, mates: [], shelterWaitWhy: NW.shelterWaitWhy, foodPoints: () => sb.points, buildCtxInv: () => ({}), presence: { list: () => sb.mates },
+    isAllowed: () => true, whitelist: [], foodMatesNear: (m) => m, pickFoodDonor: require('./hungerFirst').pickFoodDonor }, o);
+  return sb;
+};
+const PITA = PIT(99);
+
+test('abri, blessé, rien à manger, faim < 18 → il descend tout de suite, et l event dit pourquoi', async () => {
+  const sb = hurtAt();
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
+  const ho = sb.shelterCraft().handoff;
+  assert.strictEqual(ho.why, 'no_regen');
+  assert.strictEqual(await sb.tryNightWork({ fromShelter: ho }), true);
+  const ev = sb.events.find((e) => e.type === 'night_work' && e.phase === 'from_shelter');
+  assert.deepStrictEqual([ev.hp, ev.food, ev.why], [7, 14, 'no_regen']);
+});
+
+test('abri, blessé mais ça remonte (faim 18) → rester ; plus un PV en 30 s → descendre', async () => {
+  const sb = hurtAt({ bot: { health: 5, food: 19 } });
+  for (let i = 0; i < 4; i++) {
+    assert.strictEqual(await sb.shelterWhileSealed(PITA), null, 'PV ' + sb.bot.health);
+    sb.clock.t += 20000; sb.bot.health += 1;
+  }
+  assert.strictEqual(sb.events.filter((e) => e.type === 'shelter_wait' && e.why === 'regen').length, 1, 'dit une fois');
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), null);
+  sb.clock.t += 31000;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
+});
+
+test('abri, blessé : un équipier a de quoi → 45 s, pas davantage', async () => {
+  const sb = hurtAt();
+  sb.mates = [{ name: 'B', at: T0 + 60000, foodStock: 40 }];
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), null);
+  sb.clock.t += 40000;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), null);
+  sb.clock.t += 6000;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
 });
 
 test('abri : la 4e pièce posée pendant l abri → sortir ; entré déjà complet → rester (mort récente, PV bas)', async () => {

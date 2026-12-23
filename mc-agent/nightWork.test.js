@@ -236,3 +236,26 @@ test('nightRetryable : terrain ou bras interrompu → autre cap ; sans pioche, p
   for (const r of ['no_progress', 'dig_failed', 'water_ahead', 'drop_ahead', 'lava_ahead']) assert.strictEqual(N.nightRetryable(r), true, r);
   for (const r of ['no_pickaxe', 'near_base', 'max_depth', undefined]) assert.strictEqual(N.nightRetryable(r), false, String(r));
 });
+
+test('shelterWaitWhy : on n attend que si les PV remontent, si un repas part ou si un équipier arrive', () => {
+  const w = require('./nightWork').shelterWaitWhy;
+  assert.strictEqual(w({ hp: 7.6, food: 14, points: 0 }), null, 'carteB3 : rien ne reviendra');
+  assert.strictEqual(w({ hp: 7, food: 18, points: 0, stuckMs: 5000 }), 'regen');
+  assert.strictEqual(w({ hp: 7, food: 20, points: 0, stuckMs: 30000 }), null, 'faim pleine mais plus un PV');
+  assert.strictEqual(w({ hp: 7, food: 12, points: 6, waitedMs: 1000 }), 'eat');
+  assert.strictEqual(w({ hp: 7, food: 12, points: 6, waitedMs: 60000 }), null, 'le repas ne part pas');
+  assert.strictEqual(w({ hp: 7, food: 12, points: 0, donor: 'B', waitedMs: 44000 }), 'donor');
+  assert.strictEqual(w({ hp: 7, food: 12, points: 0, donor: 'B', waitedMs: 45000 }), null);
+  assert.strictEqual(w({ hp: 10.5, food: 3, points: 0 }), null);
+  assert.strictEqual(w({}), 'unknown');
+});
+
+test('cellSealed : quatre côtés aux pieds et à la tête, plus le toit ; un trou ou une case illisible → non', () => {
+  const holes = new Set();
+  const solid = (c) => !holes.has([c.x, c.y, c.z].join());
+  const at = { x: 0.6, y: 64, z: 0.4 };
+  assert.strictEqual(require('./nightWork').cellSealed(at, solid), true);
+  for (const h of ['0,66,0', '1,64,0', '0,65,-1']) { holes.clear(); holes.add(h); assert.strictEqual(require('./nightWork').cellSealed(at, solid), false, h); }
+  assert.strictEqual(require('./nightWork').cellSealed(at, () => { throw new Error('monde'); }), false);
+  assert.strictEqual(require('./nightWork').cellSealed(null, solid), false);
+});

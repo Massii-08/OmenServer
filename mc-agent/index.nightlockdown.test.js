@@ -819,3 +819,15 @@ test('câblage freeRoam : les gardes de nuit bois / nourriture / migration lisen
   assert.match(fnSrc('maybeNightShelter'), /if \(diamondFreeNow\(\)\) \{/);
   assert.match(SRC, /isNight: \(bot\.time && bot\.time\.timeOfDay != null\) \? cautionNightNow\(\) : null,   \/\/ diamant complet : migre de nuit/);
 });
+
+test('PLANNER : blessé, descente ratée depuis l abri, encore dehors → il se remet à l abri au lieu de partir travailler', async () => {
+  const sb = plannerSandbox({ worn: 2, shelterStub: (s) => { s.lastShelterT = 0; return true; } });
+  sb.IS_MAPPER = false;
+  run(sb, fnSrc('hurtOutsideAtNight'));
+  sb.bot.health = 6;
+  assert.deepStrictEqual(plain(await sb.runSkillWithTelemetry({ name: 'iron_deep', skill: 'branchMine' })), { held: 'night' });
+  assert.deepStrictEqual(sb.log.skills, []);
+  sb.bot.health = 18;
+  await sb.runSkillWithTelemetry({ name: 'iron_deep', skill: 'branchMine' });
+  assert.strictEqual(sb.log.skills.length, 1, 'en forme : rien de changé');
+});

@@ -261,3 +261,36 @@ test('panicThreatNear : pas de mur de panique quand personne n’est là (il vol
   const i = SRC.indexOf('onPanic: () => {'); const body = SRC.slice(i, SRC.indexOf('onDefensive:', i));
   assert.ok(body.indexOf('panicThreatNear()') > body.indexOf('panic_swim_up') && body.indexOf('panicThreatNear()') < body.indexOf("vital: 'panic_wall'"));
 });
+
+// ── carteB3 (23/12) : descendu à 6 PV, à jeun, pioche en main → il mine, il n'attend pas l'aube en bas non plus ──
+const miner = (o = {}) => {
+  const sb = perte2(o);
+  Object.assign(sb, { nightMine: H.nightMine, holdsPick: () => o.pick !== false, _nightMineAt: 0 });
+  sb.bot.health = 6;
+  return sb;
+};
+test('sous terre, la nuit, blessé à jeun, pioche en main → le but part tout de suite ; à l aube la chasse est neuve', async () => {
+  const sb = miner({ onRun: (s) => { s.points = 6; } });
+  for (let i = 0; i < 5; i++) { assert.strictEqual(await ff(sb), null); sb.clock.t += 60000; }
+  assert.deepStrictEqual([sb.runs, sb.seals], [0, 0]);
+  assert.ok(sb.events.every((e) => e.type === 'night_mine') && sb.events.length >= 4);
+  sb.clock.t = T0 + 8 * 60000;
+  assert.strictEqual((await ff(sb)).outcome, 'fed', 'le jour venu, il va manger');
+  assert.strictEqual(sb.runs, 1);
+});
+test('sous terre sans pioche → muré comme avant ; un monstre à 5 blocs → 30 s muré, puis il mine ailleurs', async () => {
+  const bare = miner({ pick: false, onRun: (s) => { s.points = 6; } });
+  assert.strictEqual((await ff(bare)).outcome, 'fed');
+  assert.ok(bare.seals >= 1);
+  const sb = miner();
+  sb._nearestThreatDist = () => 5;
+  assert.strictEqual(await ff(sb), null);
+  assert.ok(sb.seals >= 1);
+  assert.ok(sb.clock.t - T0 >= H.MINE_SEAL_MS && sb.clock.t - T0 < H.MINE_SEAL_MS + 10000, String(sb.clock.t - T0));
+});
+test('sous terre, un donneur connu → on demande et on attend 45 s, puis on mine', async () => {
+  const sb = miner({ mates: [{ name: 'B', at: T0 + 60000, foodStock: 40 }] });
+  assert.strictEqual(await ff(sb), null);
+  assert.strictEqual(sb.events[0].type, 'food_ask');
+  assert.ok(sb.clock.t - T0 >= H.WAIT_GIFT_MS && sb.clock.t - T0 < H.WAIT_GIFT_MS + 5000);
+});

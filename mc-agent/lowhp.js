@@ -89,9 +89,19 @@ function lowHpTargetFor(reason) {
   return (typeof reason === 'string' && /(^|:)low_hp$/.test(reason)) ? LOWHP_CAVE_TARGET : null;
 }
 
-/** Le craft doit-il être refusé ? (garde de craftSmart) */
+const CELL_INSIDE_DIST = 0.55;               // plus près que ça : le monstre est DANS la case (1×1) ; derrière la paroi, il est à ≥ 0,6
+
+/**
+ * Le craft doit-il être refusé ? (garde de craftSmart)
+ * `cellSealed` (23/12, carteC3/NethBot1) : 8 minutes de `night_craft … low_hp_skip` au fond d'un trou fermé, donc
+ * pas de pioche, donc pas de descente. La garde protège d'un COMBAT ; dans une case close, il n'y en a pas.
+ * `nightHold` + sous terre : la sortie nourriture est interdite jusqu'à l'aube, l'attendre ne débloquera rien.
+ */
 function craftBlockedAtLowHp(s) {
+  const inside = !!s && typeof s.threatDist === 'number' && s.threatDist <= CELL_INSIDE_DIST;
+  if (s && s.cellSealed === true && !inside) return false;
   const st = lowHpStep(s);
+  if (st === 'food_run' && s.nightHold && s.underground) return false;
   return st !== 'ok' && st !== 'proceed';
 }
 
@@ -110,6 +120,6 @@ function shelterCraftThrottled({ blocked, lastSkipAt, now } = {}) {
 
 module.exports = {
   shelterCraftThrottled, LOWHP_SKIP_RETRY_MS,
-  lowHpStep, craftBlockedAtLowHp, isCritical, isLowHpSkip, lowHpTargetFor, LOWHP_CAVE_TARGET,
+  lowHpStep, craftBlockedAtLowHp, CELL_INSIDE_DIST, isCritical, isLowHpSkip, lowHpTargetFor, LOWHP_CAVE_TARGET,
   LOWHP_THREAT_RADIUS, LOWHP_SEAL_RADIUS, LOWHP_UNDERGROUND_SEAL_DIST, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_MAX_EAT_FAILS,
 };

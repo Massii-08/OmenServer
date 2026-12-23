@@ -97,3 +97,18 @@ test('lowHpStep sous terre : pas de mur sauf hostile collé à PV critiques (Mas
   // en surface : inchangé
   assert.strictEqual(lowHpStep({ health: 4, food: 13, threatDist: 5, underground: false }), 'seal');
 });
+
+test('case close : le craft passe même à PV critiques (carteC3 : 8 min sans pioche) ; un monstre DANS la case le bloque', () => {
+  const base = { health: 5.3, food: 13 };
+  assert.strictEqual(craftBlockedAtLowHp(base), true, 'à découvert : inchangé');
+  assert.strictEqual(craftBlockedAtLowHp({ ...base, cellSealed: true }), false);
+  assert.strictEqual(craftBlockedAtLowHp({ ...base, cellSealed: true, threatDist: 1.2 }), false, 'derrière la paroi');
+  assert.strictEqual(craftBlockedAtLowHp({ ...base, cellSealed: true, threatDist: 0.4 }), true);
+  assert.strictEqual(craftBlockedAtLowHp({ ...base, cellSealed: false, threatDist: 5 }), true);
+});
+test('sous terre la nuit, sortie nourriture interdite, personne : le craft n attend pas l aube ; un monstre en vue, si', () => {
+  const s = { health: 5, food: 13, nightHold: true, underground: true };
+  assert.strictEqual(craftBlockedAtLowHp(s), false);
+  assert.strictEqual(craftBlockedAtLowHp({ ...s, threatDist: 10 }), true);
+  assert.strictEqual(craftBlockedAtLowHp({ ...s, underground: false }), true);
+});

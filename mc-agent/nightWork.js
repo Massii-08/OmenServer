@@ -328,7 +328,42 @@ function nightSealCells(feet, isOpen) {
   return out;
 }
 
+// ─── ATTENDRE L'AUBE SEULEMENT SI ÇA SOIGNE (23/12) ──────────────────────────────────────────────
+// carteB3 : deux bots à 6 et 7,6 PV, poche vide, faim < 18, 5 à 9 min dans leur trou sans reprendre un seul PV.
+// Un joueur blessé sans nourriture creuse : il mine galerie fermée, il ne regarde pas le mur.
+const SHELTER_REGEN_STALL_MS = 30000;   // faim ≥ 18 : un PV toutes les 4 s ; rien en 30 s = ça ne remonte pas
+const SHELTER_EAT_MS = 60000;           // de quoi manger mais le repas ne part pas
+const SHELTER_DONOR_MS = 45000;         // = hungerFirst.WAIT_GIFT_MS
+const SHELTER_HURT_HP = 10;
+
+/**
+ * Blessé dans son abri : pourquoi rester ? 'regen' | 'eat' | 'donor' | null (rien ne reviendra : descendre). (pur)
+ * s = { hp, food, points, stuckMs (depuis le dernier PV repris), donor, waitedMs (depuis l'entrée dans CET abri) }
+ */
+function shelterWaitWhy(s = {}) {
+  const hp = Number(s.hp);
+  if (s.hp == null || !Number.isFinite(hp)) return 'unknown';           // PV pas encore livrés : on ne bouge pas
+  if (hp > SHELTER_HURT_HP) return null;
+  const waited = Number(s.waitedMs) || 0;
+  if (Number(s.food) >= 18 && (Number(s.stuckMs) || 0) < SHELTER_REGEN_STALL_MS) return 'regen';
+  if (Number(s.points) > 0 && waited < SHELTER_EAT_MS) return 'eat';
+  if (s.donor && waited < SHELTER_DONOR_MS) return 'donor';
+  return null;
+}
+
+/** La case (1×1×2) est-elle CLOSE ? Côtés (pieds et tête) et toit pleins. Case illisible, eau, trou → false. (pur) */
+function cellSealed(feet, isSolid) {
+  if (!feet || typeof isSolid !== 'function') return false;
+  const x = Math.floor(feet.x), y = Math.floor(feet.y), z = Math.floor(feet.z);
+  try {
+    if (!isSolid({ x, y: y + 2, z })) return false;
+    for (const dy of [0, 1]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!isSolid({ x: x + dx, y: y + dy, z: z + dz })) return false;
+    return true;
+  } catch (e) { return false; }
+}
+
 module.exports = {
+  shelterWaitWhy, cellSealed, SHELTER_REGEN_STALL_MS, SHELTER_EAT_MS, SHELTER_DONOR_MS,
   NIGHT_COVERED_Y, NIGHT_POCKET_CLIMB, NIGHT_WORK_DEPTH, NIGHT_WORK_SLACK, NIGHT_WORK_TTL_MS, NIGHT_WORK_FLEE_DIST, NIGHT_DEFER_SKILLS,
   nightImpossibleGoal, nightWoodDash, NIGHT_DASH_TREE_DIST, NIGHT_DASH_TRIES,
   NIGHT_TRY_MAX, NIGHT_TRY_GAP_MS, NIGHT_DESCENT_TURNS, nightTryNote, nightTried, nightRetryable,
