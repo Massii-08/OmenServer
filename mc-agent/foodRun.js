@@ -125,7 +125,8 @@ async function runHuntCook(d, target, opts = {}) {
 
   const t0 = now();
   const before = points();
-  if (before >= goal) return { ok: true, got: before };          // assez en poche : rien à faire, rien à tracer
+  // `enough` (dep) : blessé, il a de quoi remonter la faim à 18 → ni autre vague, ni four : il va se soigner (pausep1/NethBot2).
+  if (before >= goal || safe(d.enough, false)) return { ok: true, got: before };   // assez en poche : rien à faire, rien à tracer
   if (cancelled()) return { ok: false, reason: 'cancelled' };
 
   const stats = { kills: 0, cooked: 0, fished: 0, loot: 0 };   // loot : points RAMASSÉS (une bouchée avalée aussitôt compte)
@@ -271,7 +272,7 @@ async function runHuntCook(d, target, opts = {}) {
     let retried = false;
     for (let wave = 0; wave < waves; wave++) {
       if (cancelled()) return finish({ ok: false, reason: 'cancelled' });
-      if (points() >= goal) break;
+      if (points() >= goal || safe(d.enough, false)) break;
       if (budget.left() < F.MIN_PHASE_MS) { why = 'no_time'; break; }
       if (!safe(d.passiveInView, false)) break;                   // illisible → pas de proie : on ne part pas à l'aveugle
       why = 'no_gain';
@@ -297,6 +298,8 @@ async function runHuntCook(d, target, opts = {}) {
         break;
       }
     }
+
+    if (!cancelled() && safe(d.enough, false)) return finish({ ok: true, got: points() });
 
     // 2) CUISSON — un four EN POCHE, ≥ 2 crus du même type, du temps ET un but pas encore atteint : cuire
     //    est un MOYEN d'y arriver (3 → 8 points la pièce), pas un rituel. Le cru qui atteint déjà le but

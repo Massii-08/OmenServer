@@ -125,7 +125,7 @@ function isPathFailure(e) {
 // main TOUT DE SUITE avec reason 'danger' (ok:true si on a déjà récolté quelque chose : le lot partiel
 // compte). `fell` (bois, 22/12) : abattre l'arbre entier depuis son pied (fellTree) ; le chemin bûche par
 // bûche ne sert plus que sans tronc abattable en vue. `exploreShape` ({step, maxRadius}) est passé tel quel à explore (cf. woodExploreShape).
-async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false, maxPathFails = 0, lavaClear = 1, skip = null } = {}, token = null) {
+async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplore = false, collectTimeoutMs = 90000, danger = null, exploreShape = null, fell = false, afterTree = null, maxPathFails = 0, lavaClear = 1, skip = null } = {}, token = null) {
   if (!name || (Array.isArray(name) && name.length === 0)) return { ok: false, reason: 'no_block' };
   // collectBlock.collect peut geler INDÉFINIMENT (cible inminable après approche : lave, désync — aucun
   // timeout interne) → branchMine (opportunisme) figé jusqu'à 900s, HORS de portée des watchdogs
@@ -187,6 +187,8 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
       if (f.ok) {
         fellSoft = 0;
         if (f.got > 0) fellFails = 0; else fellFails++;
+        // Il en reste à couper : l'appelant peut s'outiller avec ce qu'il vient de ramasser (hache au premier arbre).
+        if (f.got > 0 && got < count && typeof afterTree === 'function') { try { await afterTree(count - got); } catch (e) { swallow('gather:after_tree', e); } }
         i = got - 1;                                // `i` suit les bûches EN POCHE
         continue;
       }

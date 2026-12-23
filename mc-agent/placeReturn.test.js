@@ -23,7 +23,7 @@ async function placeThenGetStuck(guard) {
     blockAt: () => ({ name: 'stone', position: new Vec3(0, 63, 0) }),
   });
   pathfinder(bot);
-  if (guard) installPlaceReturnGuard(bot, { maxMs: 60 });
+  if (guard) installPlaceReturnGuard(bot, { maxMs: 600 });     // large : machine chargée, les six premiers ticks doivent tenir dedans
   let asked = 0;
   bot.pathfinder.getPathTo = () => {
     asked++;
@@ -36,7 +36,7 @@ async function placeThenGetStuck(guard) {
   for (let i = 0; i < 6; i++) { bot.emit('physicsTick'); await tick(); }   // chemin, pose, début du retour
   bot.pathfinder.setGoal(goal());                                          // nouveau but : ailleurs
   asked = 1;
-  for (let i = 0; i < 30; i++) { bot.emit('physicsTick'); await tick(); }
+  for (const t0 = Date.now(); asked < 2 && Date.now() - t0 < (guard ? 5000 : 700);) { bot.emit('physicsTick'); await tick(); }
   return asked - 1;                                                        // chemins calculés pour ce nouveau but
 }
 

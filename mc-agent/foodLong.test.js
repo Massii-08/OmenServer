@@ -132,6 +132,17 @@ test('sortie longue due → marche de 4 min, portée 400, event food_trip long:t
   assert.ok(w.outcomes.length === 1 && w.outcomes[0].long === true, 'longAt persisté par index.js');
 });
 
+// pausep1/NethBot2, 9,37 à 9,76 : 6 PV, faim 9, trois vaches de suite (12 points), pas une bouchée, puis un zombie.
+test('blessé, de quoi remonter la faim à 18 (`enough`) → ni autre vague, ni four, ni pêche, ni expédition : il va se soigner', async () => {
+  const w = world({ passive: true, huntGives: { beef: 4 } });
+  Object.assign(w.deps, { cookLot: async () => { w.calls.push('four'); return 0; }, hasRod: () => true, fish: async () => { w.calls.push('peche'); return null; }, enough: () => w.inv.beef >= 4 });
+  const r = await runHuntCook(w.deps, 6, { waves: 3, goalPoints: 40 });
+  assert.deepStrictEqual([r.ok, w.calls.map((c) => c[0] === 'cell' || c[0] === 'walk' ? c[0] : c).join()], [true, 'hunt']);
+  w.calls.length = 0;
+  assert.strictEqual((await runHuntCook(w.deps, 6, { goalPoints: 40 })).ok, true);
+  assert.strictEqual(w.calls.length, 0, 'il l a déjà en poche');
+});
+
 test('arrivé au troupeau → on fait le PLEIN (≥ 20 points, plusieurs vagues), pas un repas', async () => {
   const w = world();
   const r = await runHuntCook(w.deps, 4);      // but historique 12 points

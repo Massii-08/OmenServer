@@ -28,6 +28,14 @@ test('cheapestPickFor : roche → la moins chère (durabilité fer > gain vitess
   assert.strictEqual(cheapestPickFor([], 'stone'), null);
 });
 
+test('cheapestPickFor : la pierre est gratuite et casse deux fois plus vite que le bois (carteB11/NethBot2 13,2)', () => {
+  const bag = (...n) => n.map((k) => ({ name: k + '_pickaxe', count: 1 }));
+  assert.strictEqual(cheapestPickFor(bag('wooden', 'stone'), 'stone'), 'stone_pickaxe');
+  assert.strictEqual(cheapestPickFor(bag('wooden', 'golden', 'iron'), 'deepslate'), 'golden_pickaxe');
+  assert.strictEqual(cheapestPickFor(bag('wooden', 'iron'), 'stone'), 'wooden_pickaxe', 'le fer ne s use pas sur de la roche');
+  assert.strictEqual(cheapestPickFor(bag('wooden'), 'stone'), 'wooden_pickaxe');
+});
+
 test('pickaxePlan : tier 3 manquant + lingots → craft iron_pickaxe', () => {
   const items = [{ name: 'stone_pickaxe', count: 1 }, { name: 'iron_ingot', count: 5 }, { name: 'stick', count: 8 }];
   const plan = pickaxePlan(items, ['diamond', 'iron']);

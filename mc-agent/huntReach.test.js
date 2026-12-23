@@ -68,6 +68,13 @@ test('pickHerd : le plus proche hors portée de vue, ni trop loin, ni dans une c
   assert.strictEqual(H.pickHerd([], { x: 0, z: 0 }, { now }), null);
 });
 
+test('pickHerd : des lapins seuls ne sont pas un troupeau (ni expédition, ni porte de descente)', () => {
+  const now = 1000;
+  const list = [{ x: 0, z: 80, n: 3, species: ['rabbit'], at: now }, { x: 0, z: 150, n: 2, species: ['pig', 'rabbit'], at: now }];
+  assert.strictEqual(H.pickHerd(list, { x: 0, z: 0 }, { now }).z, 150);
+  assert.strictEqual(H.knownHerdNear(list.slice(0, 1), { x: 0, z: 0 }, { now }), null);
+});
+
 test('herdsObserve : un troupeau mémorisé tout près qu on ne voit plus est oublié ; un lointain reste', () => {
   const now = 5000;
   const list = [{ x: 10, z: 10, n: 3, at: now - 1000 }, { x: 200, z: 0, n: 2, at: now - 1000 }];

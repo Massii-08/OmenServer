@@ -13,7 +13,8 @@
 const { bestToolFor } = require('../tools');
 const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop } = require('./fallCheck');     // saut « joueur réel » vs pont
-const { digPersist } = require('./digRetry');
+const { digPersist, toolFor, hasPick } = require('./digRetry');
+const { createStepper } = require('./stepTo');                 // le pas direct, pathfinder en repli
 const { swallow } = require('../swallow');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
 const { stairStep, DIRS } = require('./digOut');
@@ -67,12 +68,19 @@ function climbStep(bot, pos, dxT, dzT) {
 }
 
 /**
- * tunnelTo(bot, target, opts, token) → {ok:true[, cancelled]} | {ok:false, reachedDist, reason}
+ * tunnelTo(bot, target, opts, token) → {ok:true[, cancelled]} | {ok:false, reachedDist, reason}, plus `legs` (bilan des pas directs).
  * S'arrête à ≤3 blocs de la cible (le collect — portée dig ~6 — prend le relais).
  * opts.climb : marches montantes permises (0 par défaut).
  * reasons : lava_ahead | water_ahead | dig_failed (err) | target_above | max_steps | no_pos
  */
 async function tunnelTo(bot, target, opts = {}, token = null) {
+  const legs = createStepper(bot, { token, busy: opts.handBusy });
+  let r;
+  try { r = await _tunnel(bot, target, opts, token, legs); } finally { legs.end(); }
+  return Object.assign(r, legs.stats.n ? { legs: legs.stats } : null);
+}
+
+async function _tunnel(bot, target, opts, token, legs) {
   const maxSteps = opts.maxSteps || 320;
   let lastDir = null;   // hystérésis de cap : on garde l'axe tant qu'il reste utile (anti-spirale)
   let climbs = 0;
@@ -85,6 +93,7 @@ async function tunnelTo(bot, target, opts = {}, token = null) {
 
   for (let steps = 0; steps < maxSteps; steps++) {
     if (token && token.cancelled) return { ok: true, cancelled: true };
+    await legs.land();                                         // lu en l'air, aucun bloc n'est « en vue » (cf. descendDiagonal)
     const p = bot.entity && bot.entity.position;
     if (!p) return { ok: false, reachedDist: Infinity, reason: 'no_pos' };
     if (dist() <= 3) return { ok: true };
@@ -127,7 +136,8 @@ async function tunnelTo(bot, target, opts = {}, token = null) {
     // ne barrent souvent qu'un côté — vécu live : 10/10 aborts par "lava" qui étaient de
     // l'EAU d'aquifère), sinon abandon avec la VRAIE raison.
     const probes = up ? [] : [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));   // stairStep a déjà sondé
-    const digTargets = up ? up.dig : descending ? [aheadLow, ahead] : [ahead, aheadHigh];
+    // La tête d'abord : le bloc du bas est caché derrière elle, et la troisième case d'une marche revenait à pathfinder.
+    const digTargets = up ? up.dig : descending ? [aheadHigh, ahead, aheadLow] : [aheadHigh, ahead];
     const stepCell = up ? up.to : descending ? aheadLow : ahead;
     const digBlocks = digTargets.map((q) => bot.blockAt(_at(q)));
     const liquid = probes.find((b) => b && isLava(b.name))
@@ -144,6 +154,7 @@ async function tunnelTo(bot, target, opts = {}, token = null) {
     // ANTI-CHUTE « joueur réel » (affinage Massii 07/06) : vide ≥2 sous la case du pas →
     // chute SURVIVABLE (≤ ½ PV / eau en bas) sans dépasser la cible → on SAUTE (raccourci).
     // Sinon PONT ; pose impossible → on tourne comme pour un liquide.
+    let down = descending ? 1 : 0;                             // de combien ce pas fait descendre
     {
       const u1 = bot.blockAt(_at({ x: stepCell.x, y: stepCell.y - 1, z: stepCell.z }));
       const u2 = bot.blockAt(_at({ x: stepCell.x, y: stepCell.y - 2, z: stepCell.z }));
@@ -161,9 +172,9 @@ async function tunnelTo(bot, target, opts = {}, token = null) {
             }
             return { ok: false, reachedDist: dist(), reason: 'drop_ahead' };
           }
-        }
+        } else down += a.depth;
         // sinon : chute acceptée — le pas se fait, on retombe plus près de la cible
-      }
+      } else if (u1 && VOID.has(u1.name)) down++;
     }
 
     // SANS PIOCHE : jamais de roche à la main (vécu V3Res4) → bail, l'appelant récupère.
@@ -187,17 +198,29 @@ async function tunnelTo(bot, target, opts = {}, token = null) {
       if (tool && !(bot.heldItem && bot.heldItem.name === tool.name)) {
         try { await bot.equip(tool, 'hand'); } catch (e) {}
       }
+      if (descending && t === digBlocks[2]) legs.start(ahead, { down });   // il s'avance pendant qu'il creuse sa marche
       if (opts.handBusy) {                                    // un repas ou un duel coupe le creusage : on reprend le même bloc
-        const d = await digPersist(bot, t, { token, busy: opts.handBusy, prepare: async () => { if (tool) { try { await bot.equip(tool, 'hand'); } catch (e) { swallow('tunnel:equip', e); } } },
+        const d = await digPersist(bot, t, { token, busy: opts.handBusy, prepare: async (b) => {
+            if (!hasPick(bot)) return false;
+            const again = toolFor(bot, b);                    // celle d'avant a pu casser en plein coup
+            if (again && !(bot.heldItem && bot.heldItem.name === again.name)) { try { await bot.equip(again, 'hand'); } catch (e) { swallow('tunnel:equip', e); } }
+            return true;
+          },
           reread: () => { const b = bot.blockAt(_at(t.position)); return !b || VOID.has(b.name) ? { done: true } : isLava(b.name) || DANGER.has(b.name) ? { stop: {} } : { block: b }; } });
         if (d.cancelled) return { ok: true, cancelled: true };
+        if (d.noTool) return { ok: false, reachedDist: dist(), reason: 'no_pickaxe' };
         if (!d.ok) return { ok: false, reachedDist: dist(), reason: 'dig_failed', err: d.err };
         continue;
       }
       try { await bot.dig(t); } catch (e) { return { ok: false, reachedDist: dist(), reason: 'dig_failed', err: String((e && e.message) || e).slice(0, 80) }; }
     }
 
-    // AVANCE d'un pas via pathfinder (seul déplacement fiable en prod, cf. descendDiagonal).
+    // AVANCE d'un pas, droit sur la case ouverte ; pathfinder seulement si ce pas n'aboutit pas.
+    if (token && token.cancelled) return { ok: true, cancelled: true };
+    if (!up) {                                                 // une marche montante se saute : pathfinder s'en charge
+      if (!legs.cell) legs.start(ahead, { down });
+      if (await legs.arrive()) continue;
+    }
     if (bot.pathfinder && bot.pathfinder.goto) {
       try { await bot.pathfinder.goto(buildGoal(stepCell.x, stepCell.y, stepCell.z)); }
       catch (e) { /* pas raté ponctuel — on retentera au prochain tour */ }

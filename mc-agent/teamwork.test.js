@@ -184,6 +184,15 @@ test('mob qui traîne LOIN du coéquipier → on ne bouge pas (il n\'agresse per
   assert.strictEqual(r, null, 'à 7 blocs du copain, il ne le menace pas');
 });
 
+// carteB3 36.46 : pendant la remise un squelette à 7 blocs prend 5 PV au receveur ; à plus de 5 blocs, personne n'y allait.
+test('remise en cours : un tireur en vue menace l autre jusqu à 14 blocs ; hors remise, ou en vue de personne, comme avant', () => {
+  const run = (o, opts) => pickMobAssist({ self: SELF, mates: COPAIN, hostiles: [Object.assign({ name: 'skeleton', x: -2, z: 0, ranged: true }, o)], opts });
+  assert.strictEqual(run({}, { shooterRadius: 14 }).mate, 'NethBot3');
+  assert.strictEqual(run({}), null);
+  assert.strictEqual(run({ ranged: false }, { shooterRadius: 14 }), null);
+  assert.strictEqual(run({ x: -5 }, { shooterRadius: 14 }), null);
+});
+
 test('je suis moi-même en danger → je me sauve, on ne meurt pas à deux', () => {
   const r = pickMobAssist({
     self: { ...SELF, health: ASSIST_MIN_HEALTH - 1 }, mates: COPAIN,

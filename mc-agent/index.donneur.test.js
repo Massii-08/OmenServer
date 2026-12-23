@@ -76,3 +76,40 @@ test('un donneur en 4/4 choisit où il mine ; un bot qui s arme, sans rien en co
 test('le retour forcé passe par le four avant le /home', () => {
   assert.match(fnSrc('safeWarpHome'), /confine_enforce[^\n]*\.test\(opts\.ctx[^\n]*furnaceBeforeLeaving/);
 });
+
+// ─── LA NUIT D'UN DONNEUR BLESSÉ ──────────────────────────────────────────────────────────────
+// carteC2/NethBot1, 31,23 min : 4 pièces, 8,1 PV, de nuit à la base, deux coéquipiers à équiper. Un trou jusqu'à l'aube :
+// 8,2 min. Le même bot nu serait redescendu à la mine.
+function nuit(o = {}) {
+  const sb = {
+    events: [], warps: [], stairs: 0, swallow: (c, e) => { throw e; }, Date: { now: () => T0 }, Math, Object,
+    emit: (e) => sb.events.push(e), taskToken: { cancelled: false }, IS_MAPPER: false, HOME_WORK: 'work',
+    bot: { health: o.hp == null ? 8.1 : o.hp, inventory: { items: () => [{ name: 'stone_pickaxe', count: 1 }] }, entity: { position: V(105, 62, 83) } },
+    _wornArmor: () => new Set(FULL.slice(0, o.worn == null ? 4 : o.worn)), _recentDeathPositions: () => [],
+    loadBaseState: () => ({ workDepth: o.noWork ? null : { x: 105, y: 9, z: 108, at: T0 - 60000 } }), _nightId: () => 1,
+    isInWater: () => false, isLumberjackObjective: () => false, nightDeep: require('./nightDeep'),
+    _duskDeepTriedNight: null, _workSet: true, _workPos: null, _nightWork: null, _stairDepth: 0, _botXZ: () => ({ x: 105, z: 108 }),
+    furnaceBeforeLeaving: async () => { sb.warps.push('four'); }, awaitWarp: async () => {}, sleep: async () => {}, nightTorch: async () => true,
+    homewarp: { goHome: (b, n) => { sb.warps.push(n); b.entity.position = V(105, 9, 108); return true; } },
+    tryNightWork: async () => { sb.stairs++; return true; },
+  };
+  vm.createContext(sb);
+  vm.runInContext(`'use strict';\n${fnSrc('_duskDeepStep')}\nthis.step = _duskDeepStep;`, sb);
+  return sb;
+}
+
+test('donneur blessé dehors la nuit : son four repris, puis la mine par /home work, pas un trou jusqu à l aube', async () => {
+  const sb = nuit();
+  assert.strictEqual(await sb.step({ night: true, dusk: false, underground: false, lowHp: true }), true);
+  assert.deepStrictEqual(sb.warps, ['four', 'work']);
+  assert.strictEqual(sb.events[0].type, 'night_go_deep');
+  assert.strictEqual(sb.events[0].who, 'hurt');
+  assert.strictEqual(sb.events[1].type, 'deep_work_landed');
+  const stairs = nuit({ noWork: true });
+  assert.strictEqual(await stairs.step({ night: true, lowHp: true }), true);
+  assert.strictEqual(stairs.stairs, 1, 'sans chantier connu : l escalier');
+  const naked = nuit({ worn: 0 });
+  await naked.step({ night: true, lowHp: true });
+  assert.strictEqual(naked.events[0].who, 'naked', 'le bot nu garde son étiquette');
+  assert.strictEqual(await nuit({ worn: 3 }).step({ night: true, lowHp: true }), false, '2 ou 3 pièces : rien ne change ici');
+});

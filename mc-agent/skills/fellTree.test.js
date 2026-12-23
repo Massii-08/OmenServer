@@ -107,6 +107,14 @@ test('gather fell : bûches cassées mais non ramassées → pas compté, pas de
   assert.strictEqual(calls.dig.length, 5);
 });
 
+test('gather fell : après chaque arbre l appelant sait combien il en reste (hache au premier arbre) ; un raté ne coupe pas la récolte', async () => {
+  const { bot } = world({ trees: [{ x: 8, z: 0, h: 5 }, { x: 12, z: 3, h: 7 }] });
+  const left = [];
+  const r = await gather(bot, { name: ['oak_log'], count: 12, fell: true, afterTree: async (n) => { left.push(n); throw new Error('craft raté'); } });
+  assert.strictEqual(r.got, 12);
+  assert.deepStrictEqual(left, [5], 'le tronc de 7 d abord ; plus rien à couper après le second : pas d appel');
+});
+
 test('gather sans fell : chemin historique inchangé', async () => {
   const { bot, calls } = world({ trees: [{ x: 8, z: 0, h: 5 }] });
   await gather(bot, { name: ['oak_log'], count: 1 });

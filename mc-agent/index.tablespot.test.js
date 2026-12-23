@@ -116,7 +116,7 @@ test('table debout : planches à refaire entre deux crafts → elle reste', asyn
 test('withCraftingTable({stay}) : posée une fois pour deux crafts ; un craft raté la reprend', async () => {
   let table = null;
   const sb = sandbox({ nearestTable: () => (table ? { position: table } : null), items: [{ name: 'crafting_table', count: 1 }] });
-  sb.places = 0; sb.findLandTarget = () => null; sb.craftItem = async () => ({ ok: true }); sb.blacklistBadTable = () => {};
+  sb.places = 0; sb.findLandTarget = () => null; sb.craftItem = async () => ({ ok: true }); sb.craftHands = (f) => f(); sb.blacklistBadTable = () => {};
   sb.tablePlan = require('./skills/craft').tablePlan;
   sb.placeBlockNear = async () => { sb.places++; table = v(1, 15, 0); return { ok: true, pos: table }; };
   sb.waitForBlock = async () => true;

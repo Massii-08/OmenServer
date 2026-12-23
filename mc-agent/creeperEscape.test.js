@@ -52,3 +52,31 @@ test('keepRoute : on garde un trajet qui avance (reposer le but coupe le pathfin
   assert.strictEqual(keepRoute({ dest: null, creeper: at(2, 1), self: at(6, 1) }), false);
   assert.ok(ESCAPE_MIN > 7, 'la mèche ne s éteint qu au-delà de 7 blocs');
 });
+
+// 23/12 : la course se fait aux touches, sans attendre le pathfinder (pausep1 : 2,8 blocs en 3,6 s de « fuite »).
+const { steer, lineOk } = require('./creeperEscape');
+test('escapeRoute rend le trajet case par case ; steer vise la plus lointaine rejointe tout droit', () => {
+  const b = cave(['####################', '#..................#', '####################']);
+  const r = escapeRoute({ blockAt: b, self: at(5, 1), creeper: at(1, 1) });
+  assert.strictEqual(r.path.length, r.steps);
+  assert.deepStrictEqual(r.path[r.path.length - 1], { x: r.x, y: r.y, z: r.z });
+  const s = steer({ blockAt: b, self: at(5, 1), path: r.path });
+  assert.ok(s.x >= 9 && s.sprint && !s.jump, JSON.stringify(s));
+  assert.strictEqual(steer({ blockAt: b, self: at(r.x, r.z), path: r.path }), null, 'arrivé');
+});
+test('steer : au coude, on ne coupe pas à travers la roche ; une marche se saute', () => {
+  const rows = ['############', '#......#####', '######.#####'].concat(Array(12).fill('######.#####'), ['############']);
+  const r = escapeRoute({ blockAt: cave(rows), self: at(4, 1), creeper: at(1, 1) });
+  const s = steer({ blockAt: cave(rows), self: at(4, 1), path: r.path });
+  assert.deepStrictEqual([s.x, s.z], [6.5, 1.5]);
+  const step = (x, y, z) => ({ name: y < 10 || (x >= 6 && y < 11) ? 'stone' : 'air', boundingBox: y < 10 || (x >= 6 && y < 11) ? 'block' : 'empty' });
+  const path = [{ x: 6, y: 11, z: 1 }, { x: 7, y: 11, z: 1 }];
+  assert.strictEqual(steer({ blockAt: step, self: at(5, 1), path }).jump, true);
+  assert.strictEqual(steer({ blockAt: step, self: { x: 6.5, y: 11, z: 1.5 }, path }).jump, false);
+});
+test('lineOk : un trou, de la lave ou un mur sur la ligne → non', () => {
+  const flat = cave(['##########', '#...L....#', '#........#', '##########']);
+  assert.strictEqual(lineOk(flat, at(2, 2), { x: 7, y: 10, z: 2 }), true);
+  assert.strictEqual(lineOk(flat, at(2, 1), { x: 7, y: 10, z: 1 }), false);
+  assert.strictEqual(lineOk(flat, at(2, 2), { x: 7, y: 11, z: 2 }), false);
+});

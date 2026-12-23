@@ -161,7 +161,7 @@ function sandbox(o = {}) {
     events: [], hunts: [], walks: [], stops: 0, NO_GIVE: true, IS_MAPPER: false, HUNT_SIGHT_RADIUS: 96, console,
     foodPoints: () => o.points || 0, buildCtxInv: () => ({}), cautionNightNow: () => false, _nearestThreatDist: () => null, bestWeapon: () => (o.armed === false ? null : {}),
     cheapestPrey: () => (o.cost == null ? null : { cost: o.cost, prey: { position: new Vec3(o.flat == null ? o.cost : o.flat, 70, 0) } }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
-    packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
+    HOLD_HP: H.HOLD_HP, hurtDawn: H.hurtDawn, packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
     knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST, DUSK_FROM: H.DUSK_FROM,
     _huntCookBusy: 0, _foodRunBusy: false, _foodTripBusy: false, _skillInFlight: 0, _curGoal: null, taskToken: { cancelled: false },
     _rdvBusy: false, _rdvPending: null, _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false, _escaping: false,
@@ -178,6 +178,34 @@ function sandbox(o = {}) {
   sb.G = (c) => vm.runInContext(c, sb);
   return sb;
 }
+
+test('entre deux bêtes : blessé ou affamé, il mange ce qu il vient de ramasser ; indemne, il enchaîne', async () => {
+  const bite = async (health, food, points) => {
+    const sb = { bot: { health, food }, bites: 0, foodPoints: () => points, buildCtxInv: () => ({}), HOLD_HP: 6, HURT_BITE_HP: 10, hungerNetTick: async () => { sb.bites++; } };
+    vm.createContext(sb);
+    vm.runInContext(fnSrc('huntBite') + '\n' + fnSrc('huntHealReady'), sb);
+    await sb.huntBite();
+    return [sb.bites, sb.huntHealReady()];
+  };
+  assert.deepStrictEqual(await bite(6, 9, 3), [1, false], 'une vache : pas encore de quoi remonter à 18');
+  assert.deepStrictEqual(await bite(6, 12, 9), [1, true], 'de quoi : la chasse s arrête');
+  assert.deepStrictEqual(await bite(18, 7, 9), [1, false]);
+  assert.deepStrictEqual(await bite(18, 14, 9), [0, false]);
+  assert.deepStrictEqual(await bite(5, 9, 0), [0, false], 'rien ramassé');
+  assert.deepStrictEqual(await bite(5, 20, 0), [0, true], 'repu : la vie remonte');
+  for (const f of ['huntCookGoal', 'grazeStep']) assert.match(fnSrc(f), /between: \(\) => huntBite\(\)/);
+  assert.match(fnSrc('huntCookGoal'), /enough: \(\) => huntHealReady\(\)/);
+});
+
+test('grazeLook : à 6 PV et moins, aucune bête « au passage » (le soin ou le repas d abord) ; à 7, si', async () => {
+  const sb = sandbox({ cost: 5 });
+  sb.bot.health = 6;
+  assert.deepStrictEqual([sb.G('grazeLook(false).mode'), sb.G('grazeLook(false).why')], [null, 'hurt']);
+  await sb.G('grazeStep({ name: "logs" })');
+  assert.strictEqual(sb.hunts.length, 0);
+  sb.bot.health = 7;
+  assert.strictEqual(sb.G('grazeLook(false).mode'), 'graze');
+});
 
 test('grazeStep : bête à deux pas → chasse, le butin est compté ; bête loin → refus TRACÉ, une fois par minute', async () => {
   const sb = sandbox({ cost: 12 });
@@ -228,6 +256,12 @@ test('la bonne chasse passe avant le fer, une fois par jour ; elle ne coupe pas 
   assert.deepStrictEqual([cut('gatherLog', 36), cut('gatherLog', 48), cut('mountainIron', 36)], [true, false, false]);
 });
 
+// Lancées au moment de partir pour le fer (carteD1/NethBot3, dixp1/NethBot1) : deux sur deux sans une bête, 37 et 24 s, `astar_timeout` à 39 blocs.
+test('sur le départ pour le fer de montagne, la bonne chasse ne va qu à un troupeau tout proche ; avant un autre but, comme avant', async () => {
+  const go = async (skill, cost) => { const sb = sandbox({ cost, flat: cost, group: 4, tod: 2500 }); await sb.G('grazeStep({ name: "x", skill: "' + skill + '" })'); return sb.hunts.length; };
+  assert.deepStrictEqual([await go('mountainIron', 39), await go('mountainIron', 30), await go('gatherLog', 39)], [0, 1, 1]);
+});
+
 test('un donneur complet sans trois repas chasse avant de repartir en montagne ; une livraison en main passe d’abord', async () => {
   const o = { cost: 90, herd: { x: 80, z: 0, dist: 80 }, tod: 4600, worn: 4, meals: 0 };
   const sb = sandbox(o);
@@ -240,6 +274,46 @@ test('un donneur complet sans trois repas chasse avant de repartir en montagne ;
   const fed = sandbox({ ...o, meals: 3 });
   await fed.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
   assert.strictEqual(fed.hunts.length, 0);
+});
+
+// 23/12 : quatre chasses de donneurs à 13-20 de faim pendant qu'un équipier attendait, trois sans rien (pausep1/NethBot3 : 62 s, trois lapins, 6 de faim perdus).
+test('un équipier attend son fer et ma faim peut attendre → ni expédition ni réserve du soir ; une bête à deux pas, si', async () => {
+  const o = { cost: 90, herd: { x: 80, z: 0, dist: 80 }, worn: 4, meals: 0 };
+  for (const tod of [4600, 9500]) {
+    const sb = sandbox({ ...o, tod });
+    sb.aidOverMeal = () => true;
+    await sb.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+    assert.deepStrictEqual([sb.walks.length, sb.hunts.length, sb.events.at(-1).type, sb.events.at(-1).pack], [0, 0, 'graze_skip', 'aid_first'], String(tod));
+  }
+  const near = sandbox({ ...o, cost: 12, tod: 4600 });
+  near.aidOverMeal = () => true;
+  await near.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+  assert.deepStrictEqual([near.hunts.length, near.events.at(-1).mode], [1, 'graze']);
+});
+
+// carteC10/NethBot3 (39,4 min) : complet, faim 9, jamais mangé de la partie, une bête à 104 et un troupeau connu à 45 ; `graze_skip far`,
+// parti livrer en montagne, mort de faim à 44,3. L'aube : à 8,7 PV, il attend le soleil levé.
+test('carteC10 : complet, faim 9, rien en poche → il va au troupeau connu avant de repartir ; blessé, au soleil levé', async () => {
+  const go = async (tod, hp) => {
+    const sb = sandbox({ cost: 104, food: 9, herd: { x: -45, z: 0, dist: 45 }, tod, worn: 4, meals: 0 });
+    sb.bot.health = hp;
+    await sb.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+    return [sb.walks.length, sb.hunts.length, sb.events.length ? sb.events.at(-1).mode || sb.events.at(-1).why : null].join(' ');
+  };
+  assert.deepStrictEqual([await go(23280, 20), await go(200, 8.7), await go(23280, 8.7)], ['1 1 donor', '1 1 donor', '0 0 night']);
+});
+
+// 23 rafales relevées, 234 s, trois suivies d'un repas : `pvp.attack` sur la bête la plus proche, dix fois 1,5 s, sans ramasser ni s'arrêter.
+test('avant un but, la survie se bat, fuit et mange, mais ne chasse plus (grazeStep s en charge) ; le cartographe, si', async () => {
+  const go = async (o) => {
+    const sb = { NO_GIVE: true, IS_MAPPER: false, taskToken: {}, bot: {}, emit() {}, skeletonFirstFlee: 1, shelterHoldNow: 2, strikeInPlace: 3, fightGateDeps: () => ({}), sleep: async () => {}, deps: null, ...o };
+    sb.survivalTick = async (b, d) => { sb.deps = d; return null; };
+    vm.createContext(sb);
+    vm.runInContext(fnSrc('settleSurvivalKit'), sb);
+    await sb.settleSurvivalKit();
+    return sb.deps.hunt;
+  };
+  assert.deepStrictEqual([await go({}), await go({ IS_MAPPER: true }), await go({ NO_GIVE: false })], [false, true, true]);
 });
 
 test('pickFoodDonor : cloué et blessé, un équipier qui a deux repas suffit (carteC9 : 5 min à 3,3 PV, NethBot3 avait 13 points)', () => {
@@ -369,4 +443,27 @@ test('réserve : le fer de montagne à prendre passe avant, sauf vraie faim', ()
   assert.strictEqual(sb.G('grazeLook(true).dusk'), 'iron_first', 'nui1 : la marche vers la grappe était coupée');
   sb.G('bot.food = 7');
   assert.strictEqual(sb.G('grazeLook(false).mode'), 'dusk');
+});
+
+// Défaut vu en relisant (23/12) : un seul compteur pour les deux chasses. Celle du matin réussie interdisait celle du donneur.
+test('complet dans la même journée après la bonne chasse du matin, et la poche vidée → il rechasse avant de repartir', async () => {
+  const o = { cost: 54, flat: 40, group: 4, tod: 2500 };
+  const sb = sandbox(o);
+  sb.foodPoints = () => (sb.hunts.length === 1 && !o.eaten ? 15 : 0);
+  await sb.G('grazeStep({ name: "logs" })');
+  assert.deepStrictEqual([sb.hunts.length, sb.events.at(-1).mode], [1, 'early']);
+  Object.assign(o, { eaten: true, worn: 4, meals: 0 });
+  await sb.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+  assert.deepStrictEqual([sb.hunts.length, sb.events.at(-1).mode], [2, 'donor']);
+});
+
+test('une pièce à livrer : une bête à deux pas, oui ; une expédition, jamais', async () => {
+  for (const g of ['{ name: "help_deliver" }', '{ name: "help_deliver", skill: "deliverIronAid" }']) {
+    const far = sandbox({ cost: 90, herd: { x: 80, z: 0, dist: 80 }, tod: 9500, worn: 4 });
+    await far.G(`grazeStep(${g})`);
+    assert.deepStrictEqual([far.walks.length, far.hunts.length], [0, 0], g);
+    const near = sandbox({ cost: 12, tod: 4600, worn: 4 });
+    await near.G(`grazeStep(${g})`);
+    assert.deepStrictEqual([near.hunts.length, near.hunts[0].count, near.events.at(-1).mode], [1, 3, 'graze'], g);
+  }
 });

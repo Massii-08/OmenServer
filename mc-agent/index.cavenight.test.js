@@ -136,7 +136,8 @@ test('de nuit, la marche d\'approche ne ressort pas de sa poche : arrêtée avan
         const iv = setInterval(() => { if (!fail) return clearInterval(iv); pos.y += 1; if (pos.y >= 84) { clearInterval(iv); fail = null; Object.assign(pos, { x: 27, z: 115 }); ok(); } }, 60);
       }) } },
       caveIronPick: require('./caveIron'), _tpCount: 0, emit: (e) => log.push(e), stopMotion() { const f = fail; fail = null; if (f) f(new Error('The goal was changed')); },
-      Date, Math, Object, Number, String, setInterval, clearInterval, withTimeout: (p) => p.catch(() => null), Movements: function () {},
+      Date, Math, Object, Number, String, setInterval, clearInterval, withTimeout: (p) => p.catch(() => null), _caveGo: (g) => sb.bot.pathfinder.goto(g).catch(() => null), CAVE_WALK_IDLE_MS: 10000,
+      Movements: function () {},
       withTempMovements: async (b, M, t, fn) => fn(), pfGoals: { GoalNearXZ: function (x, z) { Object.assign(this, { x, z }); } },
       descendDiagonal: async () => { log.push({ type: 'dig', y: pos.y }); return { ok: true }; }, descentSurvivalTick: async () => {}, rebuildPickHere: async () => false,
       nightTuckedNow: () => tucked, nightUndergroundNow: () => pos.y <= 76, _caveAlert: () => (flee ? 'creeper' : null),

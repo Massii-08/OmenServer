@@ -200,6 +200,16 @@ test('hideFromThreat : fuit AVANT de creuser (fleeBeforeHide), puis creuse ; noF
   assert.deepStrictEqual(sb2.calls, []);
 });
 
+test('hideFromThreat : `inside` (se soigner dans le trou) arrive jusqu à l abri, qui a le temps qu il faut', async () => {
+  const inside = async () => {};
+  const sb = hideSandbox({ shelter: (b, tok, deps) => { sb.captured.calls.push(deps.inside); return new Promise((r) => setTimeout(() => r({ ok: !tok.cancelled }), 30)); } });
+  const waits = [];
+  sb.withTimeout = (p, ms) => { waits.push(ms); return p; };
+  assert.strictEqual((await sb.hideFromThreat('heal', null, { maxWaitMs: 20000, inside })).ok, true);
+  assert.strictEqual(sb.captured.calls[0], inside);
+  assert.ok(waits[0] >= 4 * 60000, 'trois passes d une minute, et la sortie : ' + waits[0]);
+});
+
 test('hideFromThreat : un abri déjà en cours est REJOINT (jamais deux trous)', async () => {
   let release;
   const inFlight = new Promise((r) => { release = r; });
@@ -390,7 +400,7 @@ test('woodThreatNow : rayon 16 (pas 12), nu seulement, et un mur coupe la ligne 
 
 test('index.js : la branche gatherLog passe par gatherWoodSafely (plus d appel nu à gather pour le bois)', () => {
   // (20/10 soir) l'objet d'appel peut recevoir le `collectTimeoutMs` du but (bûcheron) par Object.assign.
-  assert.match(SRC, /return gatherWoodSafely\(Object\.assign\(\{ name: logNames\.length \? logNames : 'oak_log', count: _count, explore: true, fell: true \}, _ct\)\);/);
+  assert.match(SRC, /return gatherWoodSafely\(Object\.assign\(\{ name: logNames\.length \? logNames : 'oak_log', count: _count, explore: true, fell: true, afterTree: firstAxeHook\(\) \}, _ct\)\);/);
   assert.ok(!/return gather\(bot, \{ name: logNames\.length/.test(SRC));
 });
 

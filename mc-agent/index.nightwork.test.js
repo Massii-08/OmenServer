@@ -46,7 +46,7 @@ function sandbox(o = {}) {
     furnaceJobPlan: FJ.furnaceJobPlan, fuelLoadPlan: FJ.fuelLoadPlan, jobReadyAt: FJ.jobReadyAt,
     SMELT_JOB_ABANDON_DIST: FJ.SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST: FJ.SMELT_JOB_COLLECT_DIST,
     furnaceJobRestore: FJ.furnaceJobRestore, furnaceCollectRoute: FJ.furnaceCollectRoute, FURNACE_RETRY_MS: FJ.FURNACE_RETRY_MS,
-    ...FJ, _tpCount: 0, _craftDepth: 0, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, _nearestThreatDist: () => null,
+    ...FJ, _tpCount: 0, _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, _nearestThreatDist: () => null,
     placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveSettle: async () => true, _invTotal: () => 0,
     memo: o.memo || {},
     loadBaseState: () => sb.memo,
@@ -117,7 +117,7 @@ function sandbox(o = {}) {
     letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), constSrc('FURNACE_CARVE_DIST'),
     'const carveTo = async () => ({ ok: false }); const handBusy = () => null;',
     ...['setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach', 'furnaceCarve',
-      '_jobHas', 'furnacePocket', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
+      '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
     fnSrc('_furnaceDist'), fnSrc('furnaceJobNear'), fnSrc('setFurnaceJob'), letSrc('_furnaceJobRestored'), fnSrc('restoreFurnaceJob'),
     fnSrc('deferFurnaceJob'), fnSrc('placeFurnace'), fnSrc('emptyFurnace'), fnSrc('startFurnaceJob'), fnSrc('collectFurnaceJob'), fnSrc('furnaceJobTick'), fnSrc('finishFurnaceJob'),
     'this.tryNightWork = tryNightWork; this.nightUndergroundNow = nightUndergroundNow; this.nightSkipGoal = nightSkipGoal;',
@@ -853,6 +853,117 @@ test('abri : la 4e pièce posée pendant l abri → sortir ; entré déjà compl
   sb._nearestThreatDist = () => null;
   assert.strictEqual(await sb.shelterWhileSealed(info), 'leave_armed');
   assert.strictEqual(await sb.shelterWhileSealed(PIT(99)), null, 'autre abri, entré complet');
+});
+
+// ─── UN DONNEUR COMPLET, BLESSÉ, TERRÉ (23/12, carteE1/NethBot2 : 0,35 PV, 18 fers bruts, du charbon, ses trois fours restés au fond) ──────
+const FOUR = TWO.concat(['iron_leggings', 'iron_chestplate']);
+function donor(o = {}) {
+  const items = [{ name: 'iron_pickaxe', count: 1 }, { name: 'raw_iron', count: 18 }, { name: 'coal', count: 6 }, { name: 'cobblestone', count: 30 }, { name: 'crafting_table', count: 1 }];
+  const sb = fin1(Object.assign({ items: items.concat(o.furnace ? [{ name: 'furnace', count: 1 }] : []), worn: FOUR }, o));
+  const cnt = (n) => sb.items.reduce((s, i) => s + (i.name === n ? i.count : 0), 0);
+  const take = (n, q) => { let left = q; for (const i of sb.items) if (i.name === n && left > 0) { const k = Math.min(left, i.count); i.count -= k; left -= k; } sb.items = sb.items.filter((i) => i.count > 0); };
+  Object.assign(sb.bot, { health: 0.35, food: 17 });
+  let want = [['iron_chestplate', 8], ['iron_leggings', 7]];
+  let cooking = 0;
+  const open = sb.bot.openFurnace;
+  sb.bot.openFurnace = async () => {
+    const f = await open();
+    f.putInput = async (id, m, q) => { take('raw_iron', q); cooking = q; };
+    f.outputItem = () => (cooking ? { count: cooking } : null);
+    f.takeOutput = async () => { sb.items.push({ name: 'iron_ingot', count: cooking }); cooking = 0; return {}; };
+    return f;
+  };
+  sb.forgeSig = () => ({ ingots: cnt('iron_ingot'), raw: cnt('raw_iron'), nextCost: null, ironKeep: 0 });
+  sb.donorHoleNow = () => { const w = want.find((x) => cnt(x[0]) === 0 && cnt('iron_ingot') + cnt('raw_iron') + cooking >= x[1]); return w ? { to: 'NethBot3', piece: w[0], cost: w[1] } : null; };
+  sb.crafts = [];
+  sb.craftSmart = async (a) => {
+    sb.crafts.push(a.name); assert.strictEqual(a._inPlace, true, 'jamais hors du trou');
+    if (o.noTable) return { ok: false, reason: 'no_table:no_wood_for_table' };
+    const w = want.find((x) => x[0] === a.name);
+    if (w) take('iron_ingot', w[1]); else take('cobblestone', 8);
+    sb.items.push({ name: a.name, count: 1 });
+    return { ok: true };
+  };
+  // La vraie garde des PV très bas, un zombie à deux blocs : la niche du four repris reste vide derrière lui.
+  let carved = false;
+  const at = sb.bot.blockAt;
+  sb.bot.blockAt = (v) => { const b = at(v); if (v.x !== 1 || v.y !== 99 || v.z !== 0) return b; carved = carved || b.name === 'furnace'; return carved && b.name === 'stone' ? { name: 'air', boundingBox: 'empty', position: v } : b; };
+  sb.cellSealed = NW.cellSealed;
+  sb.craftLowHpBlocked = () => require('./lowhp').craftBlockedAtLowHp({ health: sb.bot.health, food: sb.bot.food, hasFood: false, threatDist: o.foe === undefined ? 2 : o.foe, cellSealed: sb.cellSealedNow() });
+  sb.ready = () => want.some((x) => cnt(x[0]) > 0);
+  Object.assign(sb, { _ironAid: { to: 'NethBot3' }, _ironAidAt: 0, _plugged: null });
+  sb.ironAidNow = () => ({ to: 'NethBot3', ready: sb.ready(), pieces: [] });
+  sb.aidFirstNow = () => sb.ready() && sb.bot.health >= 4;
+  run(sb, ['donorForge', 'donorInShelter', 'donorPitStep', 'cellSealedNow'].map(fnSrc).concat([constSrc('DYING_AID_GAP_MS'), 'this.donorPitStep = donorPitStep; this.cellSealedNow = cellSealedNow;']).join('\n'));
+  return sb;
+}
+const steps = async (sb, info, n, ms = 5000) => { const out = []; for (let i = 0; i < n; i++) { out.push(await sb.shelterWhileSealed(info)); sb.clock.t += ms; } return out; };
+
+test('carteE1/NethBot2, muré à 0,35 PV : il se fait un four, fond et forge les deux pièces de son équipier ; il ne sort qu à 4 PV', async () => {
+  const sb = donor();
+  const info = PIT(99);
+  const out = await steps(sb, info, 60);
+  assert.deepStrictEqual(sb.crafts, ['furnace', 'iron_chestplate', 'iron_leggings']);
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'gift_craft').map((e) => [e.item, e.to, e.aid, e.where]),
+    [['iron_chestplate', 'NethBot3', true, 'shelter'], ['iron_leggings', 'NethBot3', true, 'shelter']]);
+  assert.ok(out.every((x) => x === null), 'à 0,35 PV, la nuit, il reste');
+  assert.strictEqual(sb.forged.length, 0, 'rien pour lui');
+  sb.bot.health = 4.4;
+  assert.strictEqual(await sb.shelterWhileSealed(info), 'leave_aid');
+  assert.strictEqual(await sb.shelterWhileSealed(info), null, 'un départ par 3 min');
+  sb.clock.t += 181000;
+  assert.strictEqual(await sb.shelterWhileSealed(info), 'leave_aid');
+});
+
+test('abri, donneur : tant que ça cuit il attend la pièce ; ni table ni bois → un essai, puis il part avec ce qui est prêt', async () => {
+  const sb = donor({ furnace: true });
+  sb.bot.health = 8;
+  sb.items.push({ name: 'iron_chestplate', count: 1 });
+  const info = PIT(99);
+  assert.deepStrictEqual(await steps(sb, info, 2), [null, null], 'les jambières cuisent : une seule sortie pour les deux');
+  sb.clock.t += 90000;
+  const out = await steps(sb, info, 3);
+  assert.strictEqual(out.at(-1), 'leave_aid');
+  assert.deepStrictEqual(sb.crafts, ['iron_leggings']);
+  const ko = donor({ noTable: true });
+  ko.bot.health = 8;
+  ko.items.push({ name: 'iron_chestplate', count: 1 });
+  assert.deepStrictEqual(await steps(ko, PIT(99), 2), [null, 'leave_aid']);
+  assert.deepStrictEqual(ko.crafts, ['furnace']);
+});
+
+test('abri, donneur guéri et personne autour → il ressort travailler ; un monstre à 6 blocs → il attend', async () => {
+  const sb = donor({ items: [{ name: 'iron_pickaxe', count: 1 }] });
+  sb.bot.health = 12;
+  sb._nearestThreatDist = () => 6;
+  const info = PIT(99);
+  assert.strictEqual(await sb.shelterWhileSealed(info), null);
+  sb._nearestThreatDist = () => null;
+  assert.strictEqual(await sb.shelterWhileSealed(info), 'leave_armed');
+});
+
+test('donneur retenu sous terre par la faim : même travail, sa case fermée d abord', async () => {
+  const sb = donor({ furnace: true });
+  let n = 0;
+  while (await sb.donorPitStep() && n++ < 200) sb.clock.t += 2000;
+  assert.deepStrictEqual(sb.crafts, ['iron_chestplate', 'iron_leggings']);
+  assert.ok(n < 100, n + ' pas');
+  const open = donor({ furnace: true, world: { '1,99,0': 'air', '2,99,0': 'air' } });
+  open.items = open.items.filter((i) => i.name !== 'cobblestone');           // rien pour fermer
+  assert.strictEqual(await open.donorPitStep(), false);
+  assert.strictEqual(open.crafts.length + open.asked.length, 0);
+  const poor = donor({ furnace: true, world: { '1,99,0': 'air', '2,99,0': 'air' } });
+  poor.items = poor.items.filter((i) => i.name !== 'raw_iron');
+  assert.deepStrictEqual([await poor.donorPitStep(), poor.placed], [false, undefined], 'pas de fer : il ne se mure pas');
+});
+
+test('câblage : la pièce prête sort le donneur de l abri sans l ouvrir, et le planner re-décide', () => {
+  assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, 'skills/shelter.js'), 'utf8'), /act === 'leave_aid'\) return leaveToAid\(\)/);   // joué en entier dans test/shelter.test.js
+  assert.match(fnSrc('maybeNightShelter'), /sres\.handoff === 'aid_ready'[^]*_aidHandoff = true/);
+  assert.match(fnSrc('maybeNightShelter'), /aidFirst: typeof aidFirstNow === 'function' \? aidFirstNow : null/);
+  const tick = fnSrc('foodRunTick');
+  assert.ok(tick.indexOf('aidBeforeFood()') > 0 && tick.indexOf('aidBeforeFood()') < tick.indexOf('foodRunTakeover()'), 'le minuteur de la faim aussi');
+  assert.match(fnSrc('runSkillWithTelemetry'), /_aidHandoff\) return \{ held: 'aid' \}/);
 });
 
 test('abri muré au sol : four seulement si personne à 16 blocs et de quoi reboucher', async () => {

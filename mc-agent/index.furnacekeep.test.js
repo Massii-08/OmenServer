@@ -19,7 +19,7 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'restoreFurnaceJob', 'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob',
   'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'bookmarkFurnace', 'furnaceReach', 'furnaceCarve', 'ironMissingNow', 'furnaceTripStep',
   'furnaceBeforeLeaving', 'deferFurnaceJob', 'emptyFurnace', 'collectFurnaceJob', 'furnaceJobTick', '_invTotal',
-  '_jobHas', 'furnacePocket', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
+  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
 
 /** o.go(sb, goal, errs) : ce que fait un trajet du pathfinder. o.legs : idem pour les jambes creusées. */
 function sandbox(o = {}) {
@@ -29,7 +29,7 @@ function sandbox(o = {}) {
   const sb = {
     events: [], clock, bag, oven, emit(e) { sb.events.push(e); }, swallow(c, e) { sb.errors = (sb.errors || []).concat(c + ':' + (e && e.message)); },
     Date: { now: () => clock.t }, ...FJ, buildCtxInv, armorNeed, sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
-    _craftDepth: 0, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, FURNACE_CARVE_DIST: 20, handBusy: () => null, rebuildPickHere: async () => !o.noPick,
+    _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, FURNACE_CARVE_DIST: 20, handBusy: () => null, rebuildPickHere: async () => !o.noPick,
     boundedTask: async (f) => f(sb.taskToken), carveTo: async (b, t, opts) => { sb.carves = (sb.carves || 0) + 1; clock.t += 8000; if (o.carve) o.carve(sb, t, opts); return { ok: !!o.carve, reason: o.carve ? null : 'no_progress' }; },
     IS_MAPPER: false, NO_GIVE: true, HOME_WORK: 'work', isLumberjackObjective: () => false, _loadDeepWork: () => null, _ironAid: null,
     world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false }, _tpCount: 0, _lastGoalAt: 0, _wornArmor: () => new Set(),
@@ -326,7 +326,7 @@ test('coffre de base : les planches de la fonte à venir ne sont pas déposées'
 
 test('câblage : trajet entre deux buts, départs, et jamais de sortie nue la nuit pour un four', () => {
   assert.match(fnSrc('runSkillWithTelemetry'), /furnaceTripStep\(g\)/);
-  assert.match(fnSrc('foodWarpHome'), /furnaceBeforeLeaving\('food'/);
+  assert.match(fnSrc('ensureFood'), /foodWarpHome\(/); assert.match(fnSrc('foodWarpHome'), /furnaceBeforeLeaving\('food'/);
   assert.match(fnSrc('safeWarpHome'), /iron_aid\|rdv\|wood_trip[\s\S]*furnaceBeforeLeaving/);
   assert.match(fnSrc('_duskDeepStep'), /furnaceBeforeLeaving\('night'/);
   assert.match(fnSrc('safeWarpHome'), /confine_enforce/);

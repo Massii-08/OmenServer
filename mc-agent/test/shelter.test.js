@@ -529,6 +529,29 @@ describe('abri : `whileSealed` — crafts dans le trou, sortie PAR LE BAS', () =
     assert.equal(asked, 0, 'l\'attente du plein jour le retiendrait toute la nuit');
   });
 
+  // carteE1/NethBot2 (23/12) : l'aube à 19,4 min, la pièce de son équipier en poche, puis le toit, le pilier et la chasse.
+  it('donneur : pièce prête la nuit (\'leave_aid\') ou à l\'aube (`aidFirst`) → il part sans rien ouvrir ni attendre les monstres', async () => {
+    for (const night of [true, false]) {
+      const events = [];
+      const digs = [];
+      const bot = movableBot();
+      { const dig0 = bot.dig; bot.dig = async (b) => { digs.push(b); return dig0(b); }; }
+      let naps = 0;
+      const r = await shelterUntilDawn(bot, null, {
+        emit: (e) => events.push(e),
+        sleep: async () => { if (++naps === 2 && !night) bot.time.timeOfDay = 1000; if (naps > 200) throw new Error('il attend encore'); },
+        mineDown: descend,
+        hostilesNear: () => 3, worn: () => 4, exitThreats: () => ({ hostiles: 3, creepers: 0 }),
+        whileSealed: async () => (night ? 'leave_aid' : null),
+        aidFirst: () => true,
+      });
+      assert.deepEqual([r.ok, r.handoff, r.mode, digs.length], [true, 'aid_ready', 'pit', 0]);
+      assert.equal(actions(events).includes('out'), false);
+      assert.ok(events.some((e) => e.action === 'handoff' && e.to === 'aid_ready'));
+      assert.equal(bot._mcaShelterPending, null);
+    }
+  });
+
   it('hook qui lève → ignoré, l\'abri attend l\'aube comme avant', async () => {
     const sleeps = [];
     const bot = movableBot();

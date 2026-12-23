@@ -25,6 +25,7 @@ const GIVE_UP_REST_MS = 15 * 60000;      // …→ 15 min où les autres équipi
 const MAX_FAILS = 3;                     // livraisons ratées d'affilée…
 const FAIL_REST_MS = 3 * 60000;          // …→ s'il est loin, 3 min où les autres passent d'abord ; on ne le lâche pas (23/12, escp1)
 const NEAR_DIST = 48;                    // s'il est à portée, jamais : 20 s, et on recommence
+const BARE_NIGHT_DIST = 16;              // nu, dehors, de nuit : on ne traverse pas pour une pièce au sol, le donneur revient
 const LEFT_TTL_MS = 270000;              // laissée au sol, une pièce disparaît à 5 min
 const LEFT_HOLD_MS = 90000;              // …et on ne lui en refait pas une pendant qu'il va la chercher
 const WALK_MAX = 256;                    // sans /tpa : plus loin, on n'y va pas à pied
@@ -244,12 +245,13 @@ function giftLeftFor({ me, mates, missing, now, done = null } = {}) {
   return best;
 }
 
-/** Par où aller la chercher avant qu'elle disparaisse ? 'walk' | 'home' (elle est près de ma base) | null. */
-function leftRoute({ left, self, safe = null, now } = {}) {
+/** Par où aller la chercher avant qu'elle disparaisse ? 'walk' | 'home' (elle est près de ma base) | null. `bareNight` : nu, dehors, de nuit. */
+function leftRoute({ left, self, safe = null, now, bareNight = false } = {}) {
+  const reach = bareNight ? BARE_NIGHT_DIST : NEAR_DIST;
   const s = (LEFT_TTL_MS - (now - left.at)) / 1000;
   const to = (p) => Math.hypot(p.x - left.x, p.z - left.z) + (Number.isFinite(p.y) ? Math.abs(p.y - left.y) : 0);
-  if (to(self) <= NEAR_DIST && to(self) / 2 < s) return 'walk';
-  return safe && to(safe) <= NEAR_DIST && 10 + to(safe) / 2 < s ? 'home' : null;
+  if (to(self) <= reach && to(self) / 2 < s) return 'walk';
+  return safe && to(safe) <= reach && 10 + to(safe) / 2 < s ? 'home' : null;
 }
 
 /** Comment aller à lui : 'hand' (visible, tout près) | 'tpa' | 'safe_walk' (remonter par /home safe) | 'walk' | null. */

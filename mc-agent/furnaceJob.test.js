@@ -183,6 +183,29 @@ test('nearWorkPick : fer visible, puis charbon, bois, pierre ; rien d utile → 
   assert.strictEqual(F.nearWorkPick({ ...base, outside: false }), null, 'nuit nue en surface : on ne s éloigne pas');
 });
 
+// 23/12, six parties : 78 fontes de 50 s, où un donneur travaille 6 % du temps ; 16 fois sur 27 il partait ensuite à une grappe voisine.
+test('sideSite : la grappe d à côté se mine pendant la cuisson, pas celle d en face', () => {
+  const at = (x, y, z, count, dist, left) => F.sideSite({ job: { pos: { x: 0, y: 100, z: 0 } }, site: { x, y, z, count, dist }, left });
+  assert.strictEqual(at(3, 91, 0, 6, 10, 28000), true, 'carteC11/NethBot2 14,9');
+  assert.strictEqual(at(12, 97, 0, 6, 12, 40000), true, 'pausep1/NethBot3 5,7');
+  assert.strictEqual(at(17, 110, 0, 8, 20, 48000), true, 'pausep1/NethBot3 3,6');
+  assert.strictEqual(at(17, 110, 0, 8, 20, 15000), false, 'plus le temps');
+  assert.strictEqual(at(10, 100, 0, 8, 10, 15000), false, 'le retour au four mangerait le gain');
+  assert.strictEqual(at(37, 114, 0, 8, 39, 38000), false, 'carteD1/NethBot1 5,0 : à 37 blocs');
+  assert.strictEqual(at(16, 86, 0, 4, 21, 38000), false, 'carteB11/NethBot2 5,8 : 14 blocs plus bas');
+  assert.strictEqual(at(10, 100, 0, 2, 10, 38000), false, 'deux minerais ne valent pas le détour');
+  assert.strictEqual(F.sideSite({ job: null, site: null, left: 40000 }), false);
+});
+test('nearWorkPick : fer visible, puis la grappe d à côté ; à court de charbon, le charbon d abord', () => {
+  const base = { seen: { site: true, coal: true, stone: true }, hasPick: true, ironWanted: true, coal: 5, tried: [] };
+  assert.strictEqual(F.nearWorkPick(base).kind, 'site');
+  assert.strictEqual(F.nearWorkPick({ ...base, seen: { ...base.seen, iron: true } }).kind, 'iron');
+  assert.strictEqual(F.nearWorkPick({ ...base, coal: 2 }).kind, 'coal', 'un charbon par four, trois fours');
+  assert.strictEqual(F.nearWorkPick({ ...base, coal: 1, seen: { site: true } }).kind, 'site');
+  assert.strictEqual(F.nearWorkPick({ ...base, tried: ['site'] }).kind, 'coal');
+  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false }).kind, 'coal');
+});
+
 test('nearestFuel : le plus proche des deux ; le charbon exige une pioche', () => {
   assert.strictEqual(F.nearestFuel({ coal: 8, wood: 20, hasPick: true }), 'coal');
   assert.strictEqual(F.nearestFuel({ coal: 30, wood: 10, hasPick: true }), 'wood');
