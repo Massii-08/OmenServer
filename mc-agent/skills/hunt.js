@@ -344,6 +344,7 @@ function preyOutcome(s = {}) {
  * huntPassive(bot, {count, maxDistance, names, maxFails, ms}, token, deps) → {ok, kills, fails, causes?, lost?}
  * deps : sleep, goto (ramassage), approach(prey,{ms,token})→true|false|cause, killTimeoutMs, approachMs, pickupMs,
  *        pickupGotoMs, retargetMs, now, tick, makeRoom() (poche pleine : jeter un déchet avant de ramasser),
+ *        `bot._teamClaims` (réservations d'équipe) : chacun sa bête ; celle d'un équipier est laissée (`mate`, pas un raté).
  *        between() (attendu après chaque prise : une bouchée si blessé), enough() → bool (réserve faite : on s'arrête), onPrey({name,outcome,dist,left,dy,took_ms,why?,loot?,full?}).
  * `maxCost` (optionnel) : effort maximal pour une bête (preyCost) — la chasse au passage.
  * `loot` (résultat, `kill`) : points de faim RAMASSÉS, même avalés avant la fin de la sortie.
@@ -377,6 +378,18 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
   const onDead = (e) => { try { dead.add(e); } catch (err) {} };
   if (tracked) { try { bot.on('entityDead', onDead); } catch (e) {} }
   const cancelled = () => !!(token && token.cancelled);
+  // CHACUN SA BÊTE (carteD1/NethBot3 : quatre bêtes frappées à deux, 26 s, rien ramassé). false = un équipier est déjà dessus.
+  let held = null;
+  const hold = (e) => {
+    const c = bot._teamClaims; const k = c && e && e.id != null ? 'prey:' + e.id : null;
+    try {
+      if (held && held !== k) { c.release(held); held = null; }
+      if (!k) return true;
+      if (c.tryClaim(k)) { held = k; return true; }
+      const o = c.peek(k);
+      return !(o && o.by !== bot.username);                  // réservations illisibles : on chasse quand même
+    } catch (err) { swallow('hunt:claim', err); return true; }
+  };
   try {
   while (kills < count && fails < maxFails && left() > 0) {
     if (cancelled()) break;
@@ -396,11 +409,12 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
     };
     const miss = (cause) => {
       const here = (bot.entity && bot.entity.position) || { x: 0, z: 0 };
-      avoid.add(prey); _missedAt.set(prey, { at: Date.now(), x: here.x, z: here.z }); fails++;
+      avoid.add(prey); _missedAt.set(prey, { at: Date.now(), x: here.x, z: here.z }); fails++; hold(null);
       if (cause === 'lost') lost++;
       causes[cause] = (causes[cause] || 0) + 1;
       report(cause, info.why ? { why: info.why } : null);
     };
+    if (!hold(prey)) { avoid.add(prey); report('mate'); continue; }
     const aMs = Math.min(approachMs, left());
     const near = deps.approach
       ? await deps.approach(prey, { ms: aMs, token })
@@ -469,6 +483,7 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
     if (typeof deps.between === 'function' && !cancelled()) { try { await deps.between(); } catch (e) { swallow('hunt:between', e); } sample(); }
   }
   } finally {
+    hold(null);
     if (tracked) { try { (bot.removeListener || bot.off).call(bot, 'entityDead', onDead); } catch (e) {} }
   }
   const out = { ok: kills > 0, kills, fails };
