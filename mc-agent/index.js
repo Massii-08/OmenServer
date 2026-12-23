@@ -18650,7 +18650,7 @@ async function onSpawn() {
       // CHUTES selon les PV du moment, et pas de saut par-dessus la lave (edgeGuard.js). Mêmes 3 Movements.
       const fallOn = [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
-      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2] });
+      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld) });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) { guardFurnaces(m, isMyFurnace); guardFloorMoves(m, bot); }
@@ -21085,6 +21085,7 @@ let _lavaExit = null;                  // sortie de lave en cours : { t0, hp0, p
 let _dousing = false;                  // seau d'eau en main
 let _burnCheckAt = 0;
 let _edgeSneak = false;                // c'est NOUS qui tenons l'accroupi
+let _edgeHeldAt = 0;
 let _witchFlee = null;                 // fuite de sorcière en cours | null
 let _witchRuns = [];                   // débuts des fuites récentes
 let _witchRestUntil = 0;
@@ -21552,6 +21553,14 @@ function lavaExitTick() {
     swallow('lava:exit', e);
     if (_lavaExit) lavaExitEnd('error', now);
   }
+}
+
+/** Accroupi au bord, la physique de mineflayer le laissait tomber : la règle du jeu l'a retenu (edgeGuard.installSneakHold). */
+function edgeHeld(why, p) {
+  const now = Date.now();
+  if (now - _edgeHeldAt < 3000) return;
+  _edgeHeldAt = now;
+  _auraEmit('edge_held', { why, hp: Math.round(bot.health * 10) / 10, x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
 }
 
 /** Au bord de la lave ou, blessé, d'une chute trop chère : accroupi, le jeu interdit de tomber (edgeGuard.js). */

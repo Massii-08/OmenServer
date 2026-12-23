@@ -7,13 +7,19 @@
 // interdit alors de tomber. Même geste au bord d'une mare de lave, quels que soient les PV.
 // PUR : `blockAt(x, y, z)` et les PV sont injectés. Câblage : index.js (Movements d'onSpawn, physicsTick).
 
+const vec3 = require('vec3');
+
 const CAREFUL_HP = 8;
 const HP_MARGIN = 4;                // une chute ne doit jamais laisser moins que ça
 const FRAIL_HP = 6;                 // en dessous (escp1/NethBot1 et 2 : 1,7 et 1 PV, tués par 5 et 7 blocs) : aucun saut par-dessus un trou
 const WALK_DROP = 6;                // en pleine forme : au-delà, on ne marche pas dans le vide
 const SCAN_DOWN = 24;
 const LOOK_AHEAD_TICKS = 2.5;
+const HANG = 0.6;                   // accroupi, le jeu laisse descendre une demi-marche, pas plus
+const BACK = 0.05;                  // et il recule de ça jusqu'à l'appui
+const NUDGE = 0.75;                 // une position écrite à la main ; plus loin, c'est une téléportation
 const GUARDED = Symbol.for('mca.edgeGuard.guarded');
+const HELD = Symbol.for('mca.edgeGuard.sneakHold');
 
 const isLava = (b) => !!b && (b.name === 'lava' || b.name === 'flowing_lava');
 const isFull = (b) => !!b && b.boundingBox === 'block';
@@ -102,4 +108,67 @@ function installFallGuard(moves, blockAt, hp) {
   return true;
 }
 
-module.exports = { safeDrop, below, edgeHazard, installFallGuard, CAREFUL_HP };
+/** PUR — un corps posé en (x, y, z) a-t-il de quoi le porter à moins d'une demi-marche sous lui ? Un mur qu'il touche ne porte pas. */
+function carried(blockAt, x, y, z, half = 0.3) {
+  const e = 1e-6;
+  const x0 = x - half + e; const x1 = x + half - e; const z0 = z - half + e; const z1 = z + half - e; const low = y - HANG - e;
+  for (let bx = Math.floor(x0); bx <= Math.floor(x1); bx++) {
+    for (let bz = Math.floor(z0); bz <= Math.floor(z1); bz++) {
+      for (let by = Math.floor(low) - 1; by <= Math.floor(y); by++) {
+        const b = blockAt(bx, by, bz);
+        if (!b) return true;                               // pas chargé : on ne retient rien
+        if ((b.shapes || []).some((s) => bx + s[3] > x0 && bx + s[0] < x1 && bz + s[5] > z0 && bz + s[2] < z1 && by + s[4] > low && by + s[1] < y)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Accroupi, un joueur ne tombe pas d'un bord. La physique de mineflayer compte pour appui le MUR que touche le corps : dans une
+ * galerie, un bot que la garde accroupissait passait le bord quand même. On refait ici la règle du jeu, par-dessus la sienne.
+ * Pareil quand une main écrit sa position : en fin de trajet, mineflayer-pathfinder recentre le bot dans la case de son CENTRE,
+ * or un accroupi déborde du bord d'un tiers de bloc : il le posait au-dessus du vide.
+ * `onHold(pourquoi, pos)` : il serait tombé ('edge' : le bord, 'centre' : recentré). Rend false si la physique n'est pas
+ * encore là. Idempotent.
+ */
+function installSneakHold(bot, onHold = () => {}) {
+  const ph = bot && bot.physics;
+  if (!ph || typeof ph.simulatePlayer !== 'function') return false;
+  if (ph[HELD]) return true;
+  const base = ph.simulatePlayer;
+  let last = null;                   // où il était posé à la fin du dernier tick, avant que les autres y touchent
+  let keys = null; let mine = null;  // les touches du vrai bot : mineflayer-pathfinder et stride.js simulent aussi des trajets
+  bot.prependListener('physicsTick', () => {
+    const e = bot.entity; mine = keys;
+    last = e && e.onGround ? { x: e.position.x, y: e.position.y, z: e.position.z } : null;
+  });
+  bot.on('forcedMove', () => { last = null; });
+  ph.simulatePlayer = function sneakHeld(st, world) {
+    const c = st.control; keys = c;
+    if (!c || !c.sneak || c.jump || !st.onGround || st.isInWater || st.isInLava) return base.call(this, st, world);
+    const p = st.pos;
+    const y = p.y;
+    const holds = (x, z) => carried((a, b, d) => world.getBlock(vec3(a, b, d)), x, y, z, ph.playerHalfWidth);
+    if (last && last.y === y && (last.x !== p.x || last.z !== p.z) && Math.hypot(last.x - p.x, last.z - p.z) < NUDGE && !holds(p.x, p.z) && holds(last.x, last.z)) {
+      p.x = last.x; p.z = last.z;
+      if (c === mine) onHold('centre', p);
+    }
+    const x0 = p.x; const z0 = p.z;
+    const out = base.call(this, st, world);
+    if (p.y > y || holds(p.x, p.z) || !holds(x0, z0)) return out;
+    const cut = (d) => (Math.abs(d) <= BACK ? 0 : d - Math.sign(d) * BACK);
+    let dx = p.x - x0; let dz = p.z - z0;
+    while (dx && !holds(x0 + dx, z0)) dx = cut(dx);
+    while (dz && !holds(x0, z0 + dz)) dz = cut(dz);
+    while (dx && dz && !holds(x0 + dx, z0 + dz)) { dx = cut(dx); dz = cut(dz); }
+    if (x0 + dx !== p.x) { p.x = x0 + dx; st.vel.x = 0; }
+    if (z0 + dz !== p.z) { p.z = z0 + dz; st.vel.z = 0; }
+    if (c === mine) onHold('edge', p);
+    return out;
+  };
+  ph[HELD] = true;
+  return true;
+}
+
+module.exports = { safeDrop, below, edgeHazard, installFallGuard, carried, installSneakHold, CAREFUL_HP };
