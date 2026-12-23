@@ -47,7 +47,7 @@ function progressClock(d0, now = Date.now, step = 1) {
  * attempt() → 'interrupted' (coupé) ou un verdict définitif, rendu tel quel.
  * fx : closest() plus petite distance atteinte · calm() attend la fin de l'alerte (borné) → bool · blocked() raison de ne pas
  *      repartir (téléporté, blessé…) ou null · cancelled() · now() · say(act, info) journal
- * → { r, why } ; why = pourquoi on n'est pas reparti : blocked() | 'alert' | 'no_progress' | 'too_long' | null
+ * → { r, why, cuts } ; why = pourquoi on n'est pas reparti : blocked() | 'alert' | 'no_progress' | 'too_long' | null ; cuts = coupures
  */
 async function resumeTrip(attempt, fx, o = {}) {
   const tries = o.tries || RESUME_TRIES;
@@ -67,8 +67,22 @@ async function resumeTrip(attempt, fx, o = {}) {
       why = fx.blocked() || (!calm ? 'alert' : ++idle > tries ? 'no_progress' : fx.now() - t0 > maxMs ? 'too_long' : null);
     }
     fx.say(why ? 'stop' : 'go', Object.assign({ n, waited_ms: fx.now() - w0 }, why ? { why } : {}));
-    if (why) return { r, why };
+    if (why) return { r, why, cuts: n };
   }
 }
 
-module.exports = { progressClock, resumeTrip, tripCut, RESUME_TRIES, RESUME_GAIN, TRIP_MAX_MS };
+/** PUR — coupé pour de bon : des monstres tiennent-ils l'endroit ? Non pour un seul mauvais coup en route, un échange, une pioche perdue. */
+function placeHeld({ why, cuts } = {}) {
+  return why === 'no_progress' || why === 'too_long' || (why === 'alert' && cuts >= 1) || (why === 'low_hp' && cuts >= 2);
+}
+
+const FOOD_CUTS_TRIP = 7;                // sous 7 de faim, il mange d'abord
+const HP_CUTS_TRIP = 6;                  // sous 6 PV sans régénération aussi (= caution.FOOD_RUN_DYING_HP)
+
+/** PUR — une sortie nourriture attend-elle la fin de la sortie de grotte ? Oui passé la moitié du chemin (`d` sur `d0`), ou déjà au minage. */
+function foodWaits({ food, hp, d0, d, mining = false } = {}) {
+  if (!(food >= FOOD_CUTS_TRIP) || hp < HP_CUTS_TRIP) return false;
+  return mining || d <= d0 / 2;
+}
+
+module.exports = { progressClock, resumeTrip, tripCut, foodWaits, placeHeld, RESUME_TRIES, RESUME_GAIN, TRIP_MAX_MS };

@@ -36,6 +36,8 @@ const MAX_STOLEN = 3;
 const ARM_FLAT = 3.5;              // assez près à plat pour que tout le tronc soit à portée une fois dedans
 const PICKUP_MAX = 6;
 const TURNS = [0, 45, -45, 90];
+const OUTFIT_LOGS = 3;             // trois bûches = table, bâtons, hache et pioche de bois
+const TOP_LEFT = 2;                // le compte y est : il finit le tronc s'il n'en reste que deux
 const NEARER = 4;                  // rapproché d'au moins 4 blocs : l'arbre n'est pas inatteignable, le trajet est à finir
 
 const _k = (x, y, z) => x + ',' + y + ',' + z;
@@ -127,6 +129,9 @@ function claimTree(claims, trunks, ctx, self) {
   return { tree: order[0] || null, key: null };
 }
 
+function _axeHeld(bot) {
+  try { return bot.inventory.items().some((i) => i && /_axe$/.test(i.name)); } catch (e) { return true; }
+}
 function _logCount(bot) {
   try { return bot.inventory.items().reduce((s, i) => s + (i && /_log$/.test(i.name) ? i.count : 0), 0); } catch (e) { return 0; }
 }
@@ -210,7 +215,8 @@ function _droppedLog(bot, base, skip = null) {
  * Abat le meilleur tronc en vue. → { ok:true, got, dug, tree, … } | { ok:false, reason, tree? }
  *   reason : 'no_tree' (rien d'abattable en vue → chemin historique), 'unreachable', 'closer' (raté mais nettement
  *   rapproché) et 'interrupted' (un autre minuteur a pris le but) : l'arbre reste bon, on re-choisit d'ici ; 'no_dig', 'danger', 'cancelled'.
- * opts = { ids, want, maxDistance, isDead(pos), goto(bot, goal, ms, abortIf), danger(), defend(), claims }.
+ * opts = { ids, want, maxDistance, isDead(pos), goto(bot, goal, ms, abortIf), danger(), defend(), claims,
+ *          outfit(bûches ramassées) → true si quelque chose a été fabriqué }.
  */
 async function fellNearestTree(bot, opts = {}, token = null) {
   const held = { key: null };
@@ -282,11 +288,27 @@ async function _fell(bot, opts, token, held) {
   };
   const left = () => { for (let i = 0; i < tree.n; i++) { const b = at3(tree.x, tree.y + i, tree.z); if (b && ids.includes(b.type)) return true; } return false; };
   let inside = false;
-  for (let pass = 0; pass < 3 && left(); pass++) {
+  // LA HACHE AU MILIEU DU PREMIER ARBRE (23/12) : le tronc entier à la main prenait 17 à 27 s (3 s la bûche, 1,5 s à la hache).
+  let outfit = typeof opts.outfit === 'function' && !_axeHeld(bot) ? opts.outfit : null;
+  let spent = 0;                                              // bûches parties dans l'outil : elles restent comptées
+  const picked = () => _logCount(bot) - before + spent;
+  const enough = () => picked() >= want && [...Array(tree.n).keys()].filter((i) => { const b = at3(tree.x, tree.y + i, tree.z); return b && ids.includes(b.type); }).length > TOP_LEFT;
+  for (let pass = 0; pass < 3 && left() && !enough(); pass++) {
     for (let i = 0; i < tree.n; i++) {
-      if (stop()) break;
+      if (stop() || enough()) break;
       if (typeof defend === 'function') await defend();
-      await digAt(i);
+      const cut = await digAt(i);
+      if (outfit && inside && cut === 'dug' && dug >= OUTFIT_LOGS && left() && !stop()) {
+        for (let w = 0; w < 8 && picked() < OUTFIT_LOGS; w++) await sleep(100);        // la dernière tombe encore
+        const had = _logCount(bot), go = outfit;
+        outfit = null;
+        try {
+          if (await go(picked())) {
+            spent += Math.max(0, had - _logCount(bot));
+            if (!stop()) await goto(bot, new goals.GoalBlock(tree.x, tree.y, tree.z), 4000, stop);   // il a repris sa table à côté
+          }
+        } catch (e) { swallow('fell:outfit', e); }
+      }
       // Les deux premières parties : on entre dans le tronc, le reste se casse au-dessus de la tête.
       if (i === 1 && !inside && !stop()) {
         inside = true;
@@ -306,7 +328,7 @@ async function _fell(bot, opts, token, held) {
       await sleep(250);
     }
   }
-  const got = Math.max(0, _logCount(bot) - before);
+  const got = Math.max(0, picked());
   const res = { got, dug, tree, n: tree.n, dist: Math.round(dist), walk_ms: walkMs, took_ms: Date.now() - t0 };
   if (cancelled()) return Object.assign(res, { ok: got > 0, reason: 'cancelled' });
   if (inDanger()) return Object.assign(res, { ok: got > 0, reason: 'danger' });

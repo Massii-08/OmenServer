@@ -112,6 +112,7 @@ test('smelt : charge juste ce qu il faut de combustible (1 charbon fond 8 objets
   const bot = fakeFurnaceBot({ outputStacks: [4] });
   const f = await bot.openFurnace();
   f.putFuel = async (id, meta, n) => { put.push(n); };
+  f.fuelItem = () => null;                                 // rien dedans à l'ouverture, allumé aussitôt chargé
   bot.openFurnace = async () => f;
   await smelt(bot, { input: 'raw_iron', output: 'iron_ingot', count: 4, fuel: ['coal'], pollMs: 1 });
   assert.deepStrictEqual(put, [1]);
@@ -122,6 +123,7 @@ test('smelt : charge juste ce qu il faut de combustible (1 charbon fond 8 objets
   bot2.inventory.items = () => [{ name: 'raw_iron', count: 8 }, { name: 'oak_planks', count: 10 }];
   const f2 = await bot2.openFurnace();
   f2.putFuel = async (id, meta, n) => { put2.push(n); };
+  f2.fuelItem = () => null;
   bot2.openFurnace = async () => f2;
   await smelt(bot2, { input: 'raw_iron', output: 'iron_ingot', count: 4, fuel: ['oak_planks'], pollMs: 1 });
   assert.deepStrictEqual(put2, [3]);                       // ceil(4 / 1,5)
@@ -214,4 +216,94 @@ test('smelt : prise impossible (poche pleine) → take_failed, sans boucler jusq
 test('logsToConvert : un seul charbon ne suffit pas pour 12 → on convertit ce qui manque', () => {
   const plan = logsToConvert([{ name: 'coal', count: 1 }, { name: 'oak_log', count: 5 }], 12);
   assert.deepStrictEqual(plan, { convert: true, name: 'oak_log', logs: 1 });
+});
+
+// ─── LE COMBUSTIBLE SE CHOISIT DANS LA FENÊTRE OUVERTE (23/12, carteC13/NethBot1) ────────────────────
+// `bot.inventory` ne bouge plus tant que le four est ouvert : la seule planche, déjà brûlée, était reproposée chaque seconde
+// (« Can't find birch_planks in slots [3 - 39] », 121 fois) devant un four éteint, bâtons en poche.
+const BURN = { birch_planks: 3, stick: 1, coal: 16, oak_planks: 3 };   // en demi-objets
+function staleOven({ pocket, seen = null, inFuel = null, refuse = [] }) {
+  const f = new EventEmitter();
+  const names = ['raw_iron', 'iron_ingot', 'coal', 'birch_planks', 'stick', 'oak_planks'];
+  const real = Object.assign({}, pocket);
+  const list = (o) => Object.entries(o).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count }));
+  let shown = Object.assign({}, seen || pocket);                 // ce que rend bot.inventory
+  const s = { in: 0, fuel: inFuel && Object.assign({}, inFuel), out: 0, flame: 0, prog: 0, cold: 0, polls: 0, tried: [] };
+  const bot = {
+    s, real,
+    registry: { itemsByName: Object.fromEntries(names.map((n, i) => [n, { id: i + 1 }])), blocksByName: { furnace: { id: 9 } } },
+    inventory: { items: () => list(shown) },
+    findBlock: () => ({ position: { x: 0, y: 64, z: 0 } }),
+    currentWindow: null,
+    openFurnace: async () => { bot.currentWindow = f; return f; },
+  };
+  const light = () => { if (!s.flame && s.fuel && s.in) { s.flame = BURN[s.fuel.name]; if (--s.fuel.count < 1) s.fuel = null; } };
+  const take = (n, q) => {
+    if (!(real[n] >= q)) throw new Error(`Can't find ${n} in slots [3 - 39]`);
+    real[n] -= q;
+  };
+  Object.assign(f, {
+    fuel: null,
+    items: () => list(real),
+    putInput: async (id, m, q) => { take('raw_iron', q); s.in += q; light(); },
+    putFuel: async (id, m, q) => {
+      const n = names[id - 1];
+      s.tried.push(n);
+      if (refuse.includes(n)) throw new Error('server rejected');
+      if (s.fuel && s.fuel.name !== n) throw new Error('destination full');
+      take(n, q);
+      s.fuel = { name: n, count: ((s.fuel && s.fuel.count) || 0) + q };
+      light();
+    },
+    inputItem: () => (s.in ? { name: 'raw_iron', count: s.in } : null),
+    fuelItem: () => (s.fuel ? { name: s.fuel.name, count: s.fuel.count } : null),
+    outputItem: () => {                                          // un relevé = un demi-objet cuit
+      s.polls++;
+      if (s.in && s.flame) { s.flame--; if (++s.prog === 2) { s.prog = 0; s.in--; s.out++; } } else if (s.in) s.cold++;
+      light();
+      f.fuel = s.flame ? 0.5 : 0;
+      return s.out ? { name: 'iron_ingot', count: s.out } : null;
+    },
+    takeOutput: async () => { const n = s.out; real.iron_ingot = (real.iron_ingot || 0) + n; s.out = 0; return { name: 'iron_ingot', count: n }; },
+    takeInput: async () => { real.raw_iron += s.in; s.in = 0; },
+    takeFuel: async () => { real[s.fuel.name] = (real[s.fuel.name] || 0) + s.fuel.count; s.fuel = null; },
+    close: () => { if (bot.currentWindow === f) { bot.currentWindow = null; shown = real; f.emit('close'); } },
+  });
+  return bot;
+}
+const MIX = { input: 'raw_iron', output: 'iron_ingot', count: 4, fuel: ['coal', 'birch_planks', 'oak_planks', 'stick'], pollMs: 1, maxMs: 3000 };
+
+test('smelt : une planche puis des bâtons → chaque sorte à son tour, jamais deux fois une planche déjà brûlée', async () => {
+  const bot = staleOven({ pocket: { raw_iron: 4, birch_planks: 1, stick: 6 } });
+  const r = await smelt(bot, MIX);
+  assert.deepStrictEqual(r, { ok: true, got: 4 });
+  assert.deepStrictEqual(bot.s.tried, ['birch_planks', 'stick']);
+  assert.strictEqual(bot.s.cold, 0, 'la flamme ne s éteint pas entre deux sortes : le fer refroidit deux fois plus vite qu il ne cuit');
+});
+
+test('smelt : la poche annonçait plus que la fenêtre → on fond ce qui est payé, sans attendre devant un four éteint', async () => {
+  const bot = staleOven({ pocket: { raw_iron: 4, birch_planks: 1 }, seen: { raw_iron: 4, birch_planks: 3 } });
+  const r = await smelt(bot, MIX);
+  assert.strictEqual(r.got, 1);
+  assert.strictEqual(bot.real.raw_iron, 3, 'le reste n a pas quitté la poche');
+  assert.ok(bot.s.polls < 12, `${bot.s.polls} relevés`);
+});
+
+test('smelt : une sorte refusée une fois est écartée, la suivante sert ; plus rien → no_fuel_left et le fer cru revient', async () => {
+  const ok = staleOven({ pocket: { raw_iron: 4, birch_planks: 3, oak_planks: 3 }, refuse: ['birch_planks'] });
+  assert.deepStrictEqual(await smelt(ok, MIX), { ok: true, got: 4 });
+  assert.deepStrictEqual(ok.s.tried, ['birch_planks', 'oak_planks']);
+  const out = staleOven({ pocket: { raw_iron: 4, birch_planks: 3 }, refuse: ['birch_planks'] });
+  const r = await smelt(out, MIX);
+  assert.strictEqual(r.reason, 'no_fuel_left');
+  assert.deepStrictEqual(out.s.tried, ['birch_planks']);
+  assert.strictEqual(r.left, 0);
+  assert.strictEqual(out.real.raw_iron, 4);
+  assert.ok(out.s.polls < 6, `${out.s.polls} relevés devant un four froid`);
+});
+
+test('smelt : four retrouvé avec son combustible → il compte, et rien d autre n est poussé dans sa case', async () => {
+  const bot = staleOven({ pocket: { raw_iron: 4, birch_planks: 1 }, inFuel: { name: 'coal', count: 1 } });
+  assert.deepStrictEqual(await smelt(bot, MIX), { ok: true, got: 4 });
+  assert.deepStrictEqual(bot.s.tried, []);
 });

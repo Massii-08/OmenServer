@@ -140,7 +140,10 @@ test('épées : pierre = 2 blocs (pas 1), diamant = 2 diamants + bâtons fabriqu
 test('firstAxeWanted : le premier arbre paie la hache quand il reste au moins 8 bûches à couper', () => {
   const { firstAxeWanted } = require('./craftPlan');
   assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5 }, left: 11 }), true);
-  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5 }, left: 7 }), false, 'plus assez à couper : la hache ne se rembourse pas');
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 3 }, left: 8 }), true, 'trois bûches paient table, bâtons, hache et pioche');
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5 }, left: 4 }), true, 'pas de pioche : la table sert de toute façon');
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5 }, left: 3 }), false);
+  assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5, wooden_pickaxe: 1 }, left: 7 }), false, 'plus assez à couper : la hache ne rembourse pas la table');
   assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 2 }, left: 14 }), false, 'table 4 + bâtons 2 + hache 3 = 9 planches');
   assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 2, crafting_table: 1 }, left: 14 }), true, 'table déjà en poche');
   assert.strictEqual(firstAxeWanted({ inventory: { oak_log: 5, wooden_axe: 1 }, left: 11 }), false);
@@ -157,10 +160,23 @@ test('index.js : firstAxeHook ne tente la hache qu une fois par expédition, et 
   const sb = { bot: { inventory: { items: () => [{ name: 'oak_log', count: 5 }] } }, firstAxeWanted: require('./craftPlan').firstAxeWanted,
     craftSmart: async (a) => { calls.push(a); return { ok: false, reason: 'no_table:no_space' }; }, emit: (e) => events.push(e), Date };
   vm.createContext(sb); vm.runInContext(fn + '; hook = firstAxeHook();', sb);
-  await sb.hook(4); assert.strictEqual(calls.length, 0);
-  await sb.hook(11); await sb.hook(9);
+  assert.strictEqual(await sb.hook(3), false); assert.strictEqual(calls.length, 0);
+  assert.strictEqual(await sb.hook(11), true); assert.strictEqual(await sb.hook(9), false);
   assert.deepStrictEqual(calls.map((c) => c.name), ['wooden_axe']);
   assert.strictEqual(events.length, 1);
   assert.deepStrictEqual([events[0].type, events[0].ok, events[0].reason, events[0].left], ['first_axe', false, 'no_table:no_space', 11]);
   assert.match(src, /count: _count, explore: true, fell: true, afterTree: firstAxeHook\(\) \}/);
+  // La hache faite : la pioche à la même table, puis on la reprend. Pioche déjà en poche, ou plus de quoi : la hache seule.
+  const inv = { oak_planks: 3, stick: 2 };
+  const made = [];
+  const ok = { ...sb, bot: { inventory: { items: () => [{ name: 'oak_log', count: 3 }, ...Object.entries(inv).map(([name, count]) => ({ name, count }))] } },
+    planIntermediates: require('./craftPlan').planIntermediates, reclaimStandingTable: async (g) => made.push('table:' + g),
+    craftSmart: async (a) => { made.push(a.name + (a._stay ? '+' : '')); return { ok: true }; }, emit: (e) => events.push(e) };
+  vm.createContext(ok); vm.runInContext(fn + '; hook = firstAxeHook();', ok);
+  await ok.hook(8);
+  assert.deepStrictEqual(made, ['wooden_axe+', 'wooden_pickaxe+', 'table:null']);
+  assert.strictEqual(events[1].pick, true);
+  made.length = 0; inv.stone_pickaxe = 1;
+  vm.runInContext('hook = firstAxeHook();', ok); await ok.hook(8);
+  assert.deepStrictEqual(made, ['wooden_axe+', 'table:null']);
 });

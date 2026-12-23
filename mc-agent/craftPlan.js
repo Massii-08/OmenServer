@@ -182,14 +182,17 @@ function woodCountFallback(item, inventory, opts) {
   return (one.known && one.ok) ? 1 : count;
 }
 
-// HACHE EN BOIS AU PREMIER ARBRE (23/12) : 3 s la bûche à la main, 1,5 s à la hache, et le départ en demande 16. La table et
-// les bâtons servent de toute façon juste après ; il faut donc rembourser surtout la pose et la reprise de la table.
+// HACHE EN BOIS AU PREMIER ARBRE (23/12) : 3 s la bûche à la main, 1,5 s à la hache. Sans pioche en poche, la table et les
+// bâtons servent de toute façon (la pioche se fait à la même table) : trois planches et une seconde, remboursées dès la 3e
+// bûche. Une pioche déjà faite : il faut rembourser aussi la pose et la reprise de la table.
 const FIRST_AXE_MIN_LEFT = 8;
+const FIRST_AXE_MIN_LEFT_NO_PICK = 4;
 
-/** PUR — l'arbre qu'on vient d'abattre paie-t-il une hache en bois pour les `left` bûches qui restent à couper ? */
+/** PUR — le bois en poche paie-t-il une hache en bois pour les `left` bûches qui restent à couper ? */
 function firstAxeWanted({ inventory, left, tableAvailable = false } = {}) {
   const inv = toCounts(inventory);
-  if (!(left >= FIRST_AXE_MIN_LEFT) || Object.keys(inv).some((n) => n.endsWith('_axe') && inv[n] > 0)) return false;
+  const held = (re) => Object.keys(inv).some((n) => re.test(n) && inv[n] > 0);
+  if (!(left >= (held(/_pickaxe$/) ? FIRST_AXE_MIN_LEFT : FIRST_AXE_MIN_LEFT_NO_PICK)) || held(/_axe$/)) return false;
   const plan = planIntermediates('wooden_axe', inv, { tableAvailable: tableAvailable || inv.crafting_table > 0 });
   return plan.known && plan.ok;
 }

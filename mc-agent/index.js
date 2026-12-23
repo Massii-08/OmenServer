@@ -81,7 +81,7 @@ const { equipItem, eat } = require('./skills/equip');
 const { loiter } = require('./skills/loiter');
 const fs = require('fs');
 const { runPlanner } = require('./planner');
-const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket } = require('./goals');
+const { chainFor, buildCtxInv, firstUnmet, armorNeed, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
 const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
@@ -135,7 +135,7 @@ const loopGuard = require('./loopGuard');   // sync_loop_capped + loop_lag (gels
 const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStrikes, nearSkipped: caveNearSkipped, approachBudgetMs: caveApproachBudgetMs, legWaypoint: caveLegWaypoint } = require('./skills/caveHunt');   // cave-first diamant (Massii 26/07)
 const { digVisibleOre, oreStateOf: diamondOreStateOf, DIAMOND_ORES } = require('./skills/diamondDig');   // casse VÉRIFIÉE d'un diamant visible (25/10)
 const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en grotte (Massii 20/10)
-const { progressClock, resumeTrip, tripCut } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
+const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
 const { collectDrops, standGoal } = require('./skills/veinMine');
@@ -208,6 +208,7 @@ const { installClientLoaded } = require('./clientLoaded');   // annonce « monde
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
+const { installPillarPlace } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
 const { routeToOre, routeGoal, routeMoves, kindOf: routeKind } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
@@ -786,6 +787,19 @@ function shareNests(mates) {
   if (!fresh) return;
   saveBaseState(Object.assign({}, loadBaseState() || {}, { nests: deathSpots.nests() }));
   dropWorkInNest();
+}
+
+/** Les grappes d'où des monstres ont chassé un équipier : de côté pour moi aussi (carteC13 : la même, trois essais, deux bots, 172 s et une mort). */
+function shareCaveCuts(mates) {
+  for (const m of mates || []) {
+    if (!m || m.name === bot.username || !Array.isArray(m.cuts)) continue;
+    const st = loadBaseState() || {};
+    const { fails, fresh } = caveIronPick.caveCutsMerge(st.caveFails, m.cuts, m.name, Date.now());
+    if (!fresh) continue;
+    saveBaseState(Object.assign({}, st, { caveFails: fails }));
+    _ironCaveCache = { at: 0, cave: null };
+    emit({ type: 'cave_cut_shared', from: m.name, n: fresh });
+  }
 }
 
 /** Descente libre : si l'escalier longerait un nid, il part d'un autre côté. → capOk pour ses virages. */
@@ -5757,10 +5771,13 @@ async function _craftPrereqs(args) {
   const name = args && args.name;
   if (!name || args._noPlan) return null;
   let announced = false;
+  // La même distance que withCraftingTable, jugée une fois (23/12) : la table d'un coéquipier à 20 blocs était comptée, puis il
+  // en refaisait une avec les planches de la hache (`no_recipe` après 7 s, carteB12 et carteB13).
+  const seek = args._inPlace ? TABLE_REACH : tableSeekDist();
   for (let i = 0; i < CRAFT_PLAN_MAX_STEPS; i++) {
     const items = (bot.inventory && typeof bot.inventory.items === 'function') ? bot.inventory.items() : [];
     const tableAvailable = items.some((it) => it && it.name === 'crafting_table')
-      || !!_nearestTable(bot, args._inPlace ? TABLE_REACH : TABLE_SEEK, { exclude: _badTables });
+      || !!_nearestTable(bot, seek, { exclude: _badTables });
     const plan = planIntermediates(name, items, { count: args.count || 1, tableAvailable });
     if (!plan.known) return null;
     if (!plan.ok) return { ok: false, reason: plan.reason };
@@ -5789,7 +5806,7 @@ async function _craftSmartRaw(args) {
     try {
       const items0 = (bot.inventory && bot.inventory.items()) || [];
       const n = woodCountFallback(args.name, items0, { count: args.count,
-        tableAvailable: items0.some((it) => it && it.name === 'crafting_table') || !!_nearestTable(bot, inPlace ? TABLE_REACH : TABLE_SEEK, { exclude: _badTables }) });
+        tableAvailable: items0.some((it) => it && it.name === 'crafting_table') || !!_nearestTable(bot, inPlace ? TABLE_REACH : tableSeekDist(), { exclude: _badTables }) });
       if (n < args.count) { emit({ type: 'craft_count_reduced', item: args.name, from: args.count, to: n }); args = Object.assign({}, args, { count: n }); }
     } catch (e) { /* best-effort : chemin historique */ }
   }
@@ -7301,8 +7318,10 @@ async function runGoalSkill(goal, gen) {
     // grappiller 3 bûches. Un lot partiel est rendu ok par gather (got>0) → jamais de sur-boucle.
     const _logIds = logNames.map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((d) => d.id);
     const _localWood = !!(_logIds.length && bot.findBlock({ matching: _logIds, maxDistance: 48 }));
-    const _count = woodExpeditionCount(goal.args.count, _localWood);
-    if (_count !== goal.args.count) emit({ type: 'wood_expedition', batch: _count });
+    const _ask = logsWanted(goal);
+    const _count = woodExpeditionCount(_ask, _localWood);
+    if (_count !== _ask) emit({ type: 'wood_expedition', batch: _count });
+    else if (goal.need) emit({ type: 'wood_batch', goal: goal.name, logs: _count, held: woodHeld() });
     // Bois SANS MOURIR (run 10) : repli à l'abri si un hostile menace un bot nu, exploration courte.
     // collectTimeoutMs (bûcheron, 20/10) : une bûche hors d'atteinte gelait le collect 90 s ×2 = tout le budget.
     const _ct = Number(goal.args && goal.args.collectTimeoutMs) > 0 ? { collectTimeoutMs: Number(goal.args.collectTimeoutMs) } : {};
@@ -11065,6 +11084,12 @@ async function fetchForgeFuel(g) {
   return ok;
 }
 
+/** De quoi fondre `need` fers, réserve de bois déduite (four laissé seul, ou surveillé sorte après sorte) ? */
+function forgeBurns(need) {
+  const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+  return fuelPrepPlan(items, need).smeltable >= need || spareFuelUnits(items) >= need;
+}
+
 /** Entre deux buts : pioche manquante, puis la prochaine pièce d'armure si le fer en poche la paie. */
 async function forgeFrontier(g) {
   if (!g || (FORGE_SKIP_SKILLS.has(g.skill) && !armorFirst(g)) || taskToken.cancelled || craftLowHpBlocked()) return;
@@ -11074,10 +11099,9 @@ async function forgeFrontier(g) {
   const plan = forgePlan(sig);
   if (!plan || (_furnaceJob && plan.act !== 'craft' && !furnaceMakeWay())) return;
   if (plan.act === 'smelt') {
-    const items = () => bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
-    const burns = () => fuelPrepPlan(items(), plan.need).smeltable >= plan.need || spareFuelUnits(items()) >= plan.need;
-    if (!furnaceAtHand(items(), furnaceCraftable())) return;
-    if (!burns() && !((await fetchForgeFuel(g)) && burns())) return;
+    const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+    if (!furnaceAtHand(items, furnaceCraftable())) return;
+    if (!forgeBurns(plan.need) && !((await fetchForgeFuel(g)) && forgeBurns(plan.need))) return;
     if (taskToken.cancelled) return;
   }
   await _forgeRun('frontier', plan, { ironKeep: sig.ironKeep, work: true }, FORGE_MAX_MS, g.name);
@@ -11104,7 +11128,11 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   try { r = await boundedTask(() => ensureArmor(armorOpts), ms, { name: 'forge', own: true }); }
   finally { _skillInFlight--; _armorBusy = wasBusy; _forgeWait = false; }
   const worn = _wornArmor().size;
-  if (worn <= before && !(_rdvPending && _rdvPending.cut)) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;   // coupée pour un donneur : elle reprend au retour
+  // Panne sèche en pleine fonte : le fer cru est revenu, la frontière suivante va chercher du combustible (son propre délai).
+  const left = worn <= before ? forgePlan(forgeSig()) : null;
+  const dry = !!left && left.act === 'smelt' && !forgeBurns(left.need);
+  const cut = !!(_rdvPending && _rdvPending.cut);              // coupée pour un donneur : elle reprend au retour
+  if (worn <= before && !dry && !cut) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
   emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: worn > before, worn, reason: worn > before ? null : ((r && (r.why || r.reason)) || 'no_piece'),
     took_ms: Date.now() - t0 });
 }
@@ -11188,6 +11216,14 @@ async function holdForNight(g) {
 function woodHeld() {
   try { return ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i && /_log$/.test(i.name) ? i.count : 0), 0); }
   catch (e) { swallow('wood_held', e); return 0; }
+}
+
+/**
+ * Le bois coupé par une bête au passage se finit tout de suite (23/12, carteD3/NethBot3) : à 5 bûches le but se croit atteint,
+ * et le bot revenait à la forêt une minute plus tard. Une seule reprise par tour, de jour, s'il manque au moins deux bûches.
+ */
+function woodToFinish(g) {
+  return g.skill === 'gatherLog' && typeof g.need === 'function' && !g.again && !cautionNightNow() && logsWanted(g) >= 3;
 }
 
 /** Blessé, dehors, de nuit, avec un abri à refaire tout de suite ? */
@@ -11325,6 +11361,11 @@ async function runSkillWithTelemetry(g) {
   if (typeof _grazePreempted !== 'undefined' && _grazePreempted) {
     const mine = _grazePreempted === g.name;
     _grazePreempted = null;
+    if (mine && !lifeStale(_gen) && !taskToken.cancelled && typeof woodToFinish === 'function' && woodToFinish(g)) {
+      await grazeStep(g);
+      if (lifeStale(_gen) || taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+      return runSkillWithTelemetry(Object.assign({}, g, { met: () => false, again: true }));
+    }
     if (mine && !lifeStale(_gen) && !taskToken.cancelled) { await grazeStep(g); return { held: 'graze' }; }
   }
   // Temps de MINAGE effectif : c'est le dénominateur du rendement de la zone (verdict 'exhausted').
@@ -11977,6 +12018,7 @@ let _tpCount = 0;                    // téléportations vues (onTeleport) — l
 let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
 let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours — lu par le timer du ramassage (oregrab.grabScope)
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
+let _caveWay = null;                 // sortie de grotte en cours : { d0, dist(), mining } — lu par foodHeldBy (timer de faim)
 let _caveDown = null;                // escalier de grotte de l'essai en cours : { y0, top (1re marche de l'essai), start (marche d'approche), dig, at, sealed }
 const CAVE_DUSK_WALK = 16;           // blocs : la première marche est à deux pas, on y va même à la nuit
 const CAVE_DIG_START_MS = 45000;     // un escalier qui n'a pas gagné 3 blocs d'ici là ne met personne à l'abri
@@ -12625,13 +12667,16 @@ function _caveResumable(d, tok, mineTok, gave) {
     } finally { clearInterval(watch); }
   };
   d.travel = async (c) => {
+    const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.min(...c.ores.map((q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z))) : Infinity; };
+    const way = _caveWay = { d0: dist(), dist, mining: false };
     const r = await run(tok, c.ores, (errs) => {
       const left = c.ores.filter((q) => d.oreState(q) !== 'gone');   // un coéquipier a pu passer pendant l'alerte
       if (left.length) return travel(Object.assign({}, c, { ores: left }), errs);
       for (const q of c.ores) emit({ type: 'ore_gone', world: d.world, x: q.x, y: q.y, z: q.z });   // retirés de la carte partagée
       return 'all_gone';
     });
-    gave.why = r.why;
+    Object.assign(gave, { why: r.why, cuts: r.cuts });
+    way.mining = r.r === true;
     return r.r;
   };
   d.approach = async (q) => (await run(mineTok, [q], async (errs) => (await approach(q, errs)) || (errs.some(tripCut) ? 'interrupted' : false),
@@ -12734,9 +12779,10 @@ async function runCaveIron(opts = {}) {
   } finally {
     _caveTripBusy = false;
     _caveDown = null;
+    _caveWay = null;
     // Grappe ratée pour de bon : la réservation n'est pas rendue, elle s'éteint seule (claims TTL) — un coéquipier
     // ne va pas perdre la même minute au même endroit.
-    const dud = !!r && !r.ok && ['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason);
+    const dud = !!r && !r.ok && (['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason) || (r.reason === 'interrupted' && placeHeld(gave)));
     try { if (_teamClaims && !dud) _teamClaims.release(cave.key); } catch (e) { swallow('cave:release', e); }
   }
   // BUDGET (23/10) : tout essai compte, sauf annulé ou coupé en route (23/12) — cf. caveIron.caveBudgetRecord. Le verdict
@@ -12750,8 +12796,13 @@ async function runCaveIron(opts = {}) {
     if (!again) _caveCutAt = now;
     const recent = (_caveInterrupts[cave.key] || []).filter((t) => now - t < CAVE_INTERRUPT_WINDOW_MS).concat(again ? [] : [now]);
     _caveInterrupts[cave.key] = recent;
-    // Repris plusieurs fois sans s'en approcher : l'endroit est tenu, on change de cible tout de suite.
-    if (recent.length >= 2 || gave.why === 'no_progress' || gave.why === 'too_long') noteCaveTried(cave, 'interrupted');   // mise de côté 30 min, hors disjoncteur
+    // Des monstres tiennent l'endroit : on change de cible tout de suite, et les équipiers aussi.
+    const held = placeHeld(gave);
+    if (recent.length >= 2 || held) noteCaveTried(cave, 'interrupted');   // mise de côté 10 min, hors disjoncteur
+    if (held) {
+      emit({ type: 'cave_held', x: cave.x, y: cave.y, z: cave.z, why: gave.why, cuts: gave.cuts });
+      try { if (_beatNow) _beatNow(); } catch (e) { swallow('cave:beat', e); }
+    }
   } else if (r && r.reason !== 'cancelled') noteCaveTried(cave, r.ok ? 'done' : r.reason);
   return r;
 }
@@ -16494,8 +16545,8 @@ async function guardSpawn() {
 
 // ─── RÉAPPARU CONTRE UN MONSTRE : LA COURSE (respawnDash.js, 23/12) ───────────────────────────────
 // carteC12/NethBot2 : huit morts en 70 s, un zombie à 0,7-2,1 blocs, cinq systèmes sur ses jambes. Ici UN maître, du premier
-// tick jusqu'au calme : le but est verrouillé, escapeMaster() rend 'respawn', et butin, abri, garde, repas, duel et planner
-// attendent (respawnDashSettled, en tête de onSpawn). ⚠️ NIVEAU MODULE (piège #56).
+// tick jusqu'au calme : le but est verrouillé et VIDE, les touches suivent le chemin (dashSteerTick), escapeMaster() rend
+// 'respawn', et butin, abri, garde, repas, duel et planner attendent (respawnDashSettled, en tête de onSpawn). ⚠️ NIVEAU MODULE (piège #56).
 const DASH_TICK_MS = 50;
 const DASH_LOOK_MS = 800;              // les monstres arrivent quelques centaines de ms après la réapparition
 const DASH_REPLAN_MS = 400;
@@ -16539,16 +16590,30 @@ function dashPlan(d, self) {
   return r;
 }
 
-/** Pose la jambe à travers le verrou. */
+/** Pose la jambe ; le pathfinder n'a pas de but tant qu'elle dure. */
 function dashLeg(d, r, self, now) {
-  Object.assign(d, { legAt: now, mark: self, markAt: now, stalled: false });
+  Object.assign(d, { legAt: now, mark: self, markAt: now, stalled: false, path: r.path, at: 0, off: false });
   d.dest = { x: r.x, y: r.y, z: r.z };
   d.gap = r.gap;
   d.legs++;
   holdGoal(_creeperHold, now + respawnDash.MAX_MS + 500, 'respawn');
-  lavaGuard.strictFor(respawnDash.MAX_MS, now);
-  holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(r.x, r.y, r.z, 1));
-  bot.setControlState('sprint', true);
+  if (d.legs === 1) holdSetGoal(bot.pathfinder, _creeperHold, null);
+}
+
+/** Chaque tick de physique : le regard et les touches le long du chemin. La garde des bords passe après et garde le dernier mot. */
+function dashSteerTick() {
+  const d = _respawnDash;
+  const e = bot.entity;
+  if (!d || !d.path || !e || !e.position || d.gen !== _lifeGen || _creeperHold.owner !== 'respawn') return;
+  try {
+    const s = respawnDash.dashSteer({ path: d.path, i: d.at, self: e.position, kindAt: respawnDash.worldKinds(bot), onGround: e.onGround, blocked: !!e.isCollidedHorizontally });
+    d.at = s.i;
+    d.off = s.off;
+    Promise.resolve(bot.look(s.yaw, 0, true)).catch((err) => swallow('dash:look', err));
+    for (const k of ['back', 'left', 'right']) bot.setControlState(k, false);
+    for (const k of ['forward', 'sprint']) bot.setControlState(k, s.forward);
+    bot.setControlState('jump', s.jump);
+  } catch (err) { swallow('dash:steer', err); }
 }
 
 /** Deux morts récentes ici : le point de réapparition est un camp → { x, z }, ou null. */
@@ -16574,7 +16639,7 @@ function dashStart(foe, threats, self, now) {
   }
   if (_shelterInFlight) abortShelterOnDeath();       // un trou à peine commencé, souvent par le planner de la vie d'avant
   if (_creeperHold.owner && _creeperHold.owner !== 'respawn') releaseGoalHold(_creeperHold);   // le verrou d'une vie finie
-  _respawnDash = d;                                  // avant le but : la garde du pathfinder doit déjà parler
+  _respawnDash = d;
   if (_skelRushBusy) skeletonRushYield('respawn_dash');
   if (bot.pvp && bot.pvp.target) bot.pvp.stop();
   if (bot.targetDigBlock) bot.stopDigging();
@@ -16594,8 +16659,7 @@ function dashEnd(why, now) {
   if (why === 'warped') dashWatchOpen('warp');       // arrivé ailleurs : on regarde de nouveau autour
   if (_escapeGen === d.esc) _escaping = false;
   try {
-    if (_creeperHold.owner === 'respawn') holdSetGoal(bot.pathfinder, _creeperHold, null);
-    bot.setControlState('sprint', false);
+    for (const k of ['forward', 'sprint', 'jump']) bot.setControlState(k, false);
   } catch (e) { swallow('dash:release', e); } finally { if (_creeperHold.owner === 'respawn') releaseGoalHold(_creeperHold); }
   const dist = Math.round(Math.hypot(d.last.x - d.from.x, d.last.z - d.from.z));
   _dashLast = { gen: d.gen, why, clear: why === 'calm', dist, camp: d.camp };
@@ -16617,7 +16681,7 @@ function respawnDashTick() {
       if (!bootDone) { w.until = now + SPAWN_SENSE_MS; return; }   // première connexion : le pathfinder n'est pas encore réglé
       const able = w.why === 'warp' ? bot.health > DASH_WARP_HP : _wornArmor().size >= SPAWN_DANGER_MIN_WORN;
       if (now > w.until || w.gen !== _lifeGen || able) { _dashWatch = null; return; }
-      if (now < (w.retryAt || 0) || !(bot.health > 0) || escapeMaster() || _meleePillar || bot.vehicle || isInWater(bot)) return;
+      if (now < (w.retryAt || 0) || !(bot.health > 0) || !clientLoaded.placed() || escapeMaster() || _meleePillar || bot.vehicle || isInWater(bot)) return;
       if (_shelterInFlight && (w.why === 'warp' || shelterHoldNow())) return;   // blessé ou déjà dans sa case : l'abri va au bout
       const threats = dashThreatsNow(self);
       const foe = respawnDash.dashDanger({ self, threats });
@@ -16641,7 +16705,7 @@ function respawnDashTick() {
       d.avoid.push({ x: Math.floor(self.x + 1.6 * (d.dest.x + 0.5 - self.x) / n), y: Math.floor(self.y), z: Math.floor(self.z + 1.6 * (d.dest.z + 0.5 - self.z) / n) });
     } else {
       if (since >= respawnDash.STUCK_MS) { d.mark = self; d.markAt = now; }
-      const again = step === 'leg' || !bot.pathfinder.goal || respawnDash.dashBarred({ dash: d, self, threats: d.threats });
+      const again = step === 'leg' || d.off || respawnDash.dashBarred({ dash: d, self, threats: d.threats });
       if (!again || now - d.legAt < DASH_REPLAN_MS) return;
     }
     const r = dashPlan(d, self);
@@ -17496,15 +17560,26 @@ function woodDangerNow() {
   return t ? Object.assign({ flee: true, reason: 'naked_hostile_near' }, t) : null;
 }
 
-/** Hache en bois au premier arbre d'une expédition (craftPlan.firstAxeWanted) : un seul essai, la table revient en poche. */
+/** Hache en bois au premier arbre d'une expédition (craftPlan.firstAxeWanted), et la pioche à la même table : un seul essai, la table revient en poche. */
 function firstAxeHook() {
   let tried = false;
   return async (left) => {
-    if (tried || !firstAxeWanted({ inventory: bot.inventory.items(), left })) return;
+    if (tried || !firstAxeWanted({ inventory: bot.inventory.items(), left })) return false;
     tried = true;
     const t0 = Date.now();
-    const r = await craftSmart({ name: 'wooden_axe', count: 1 });
-    emit({ type: 'first_axe', ok: !!(r && r.ok), reason: (r && r.reason) || undefined, left, took_ms: Date.now() - t0 });
+    const r = await craftSmart({ name: 'wooden_axe', count: 1, _stay: true });
+    let pick;
+    if (r && r.ok) {
+      const items = bot.inventory.items();
+      const plan = planIntermediates('wooden_pickaxe', items, { tableAvailable: true });
+      if (!items.some((i) => /_pickaxe$/.test(i.name)) && plan.ok) {
+        const p = await craftSmart({ name: 'wooden_pickaxe', count: 1, _stay: true });
+        pick = !!(p && p.ok);
+      }
+      await reclaimStandingTable(null);
+    }
+    emit({ type: 'first_axe', ok: !!(r && r.ok), reason: (r && r.reason) || undefined, left, pick, took_ms: Date.now() - t0 });
+    return true;
   };
 }
 
@@ -17589,13 +17664,20 @@ function _stashedDiff(before, after, planned) {
   return out;
 }
 
-/** Planches à garder pour fondre le fer qui manque (rdvp1 : 16 déposées au coffre, puis `no_fuel` avec 6 fers en poche). */
-function ironFuelPlanks() {
-  try {
-    const inv = buildCtxInv(bot);
-    const iron = armorNeed({ inv, worn: [..._wornArmor()] }, 3) - (inv.iron_ingot || 0);
-    return Math.max(0, Math.ceil((iron - ((inv.coal || 0) + (inv.charcoal || 0)) * 8) / 1.5));
-  } catch (e) { swallow('stash:fuel', e); return 0; }
+/** Ce que goals.woodNeed lit : la poche, l'armure portée, le bouclier en main, la table debout, le four qui cuit. */
+function woodCtx() {
+  const off = bot.inventory.slots && bot.inventory.slots[45];
+  return { inv: buildCtxInv(bot), worn: [..._wornArmor()], offhand: off && off.name, tableStanding: !!standingTableBlock(),
+    furnaceIron: (_furnaceJob && furnaceJobNear()) ? Number(_furnaceJob.count) || 0 : 0 };
+}
+/** Bois encore dû d'ici l'armure, en planches. rdvp1 : 16 planches au coffre, puis `no_fuel` avec 6 fers en poche. */
+function woodStillNeeded() {
+  try { return woodNeed(woodCtx()); } catch (e) { swallow('wood:need', e); return 0; }
+}
+/** Bûches à couper pour ce but : le besoin réel quand il sait le compter (`need`, goals.logsToCut), sinon le lot de la chaîne. */
+function logsWanted(goal) {
+  if (typeof goal.need !== 'function') return goal.args.count;
+  try { return goal.need(woodCtx()); } catch (e) { swallow('wood:want', e); return goal.args.count; }
 }
 
 /** Hook du planner (avant chaque but) : dépose le kit quand c'est le moment. Jamais de throw. */
@@ -17612,7 +17694,8 @@ async function stashKitIfReady() {
   const inv = _invSnapshot();
   const night = !!(bot.time && bot.time.timeOfDay != null && isNight(bot));
   const safe = !!p && p.y >= SAFE_HOME_MIN_Y && !night && !woodDangerNow();
-  const plan = depositPlan({ inv, hasFurnace: inv.some((i) => i.name === 'furnace'), stash: st.stash || null, nearBase, safe, fuelPlanks: ironFuelPlanks() });
+  const plan = depositPlan({ inv, hasFurnace: inv.some((i) => i.name === 'furnace'), stash: st.stash || null, nearBase, safe,
+    fuelPlanks: woodStillNeeded(), chestPlanks: inv.some((i) => i.name === 'chest') ? 0 : 8 });
   if (plan.act !== 'deposit') return plan;
   _stashBusy = true;
   try {
@@ -18289,8 +18372,9 @@ async function onSpawn() {
         try { _dia = buildCtxInv(bot).diamond || 0; } catch (e) { _dia = 0; }
         presence.beat(Math.round(pB.x), Math.round(pB.z), role,
           Object.assign({}, st || {}, { y: Math.round(pB.y), ironZone: _zoneIronMined, diamonds: _dia,
-            phaseLatched: _teamLatchActive() }, deathSpots.nests().length ? { nests: deathSpots.nests() } : null));
+            phaseLatched: _teamLatchActive(), cuts: caveIronPick.caveCuts(loadCaveFails(Date.now()), Date.now()) }, deathSpots.nests().length ? { nests: deathSpots.nests() } : null));
         shareNests(presence.list());
+        shareCaveCuts(presence.list());
       } catch (e) { /* best-effort */ }
     };
     _beatNow = _beat;
@@ -18573,8 +18657,6 @@ async function onSpawn() {
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
       emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2] });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
-      // COURSE DE RÉAPPARITION (respawnDash.js) : ni creuser, ni poser, ni frôler un monstre tant qu'elle dure.
-      for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) respawnDash.installDashGuard(m, () => (_respawnDash ? _respawnDash.threats : null));
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) { guardFurnaces(m, isMyFurnace); guardFloorMoves(m, bot); }
       if (!bot._mcaFurnaceEye) { bot._mcaFurnaceEye = true; bot.on('blockUpdate', noteFurnaceDug); }
@@ -19709,7 +19791,7 @@ const bot = mineflayer.createBot(botOpts);
 installVanillaHitbox(bot, (ok) => emit({ type: 'vanilla_hitbox', ok }));
 installLightFix(bot, (state) => emit({ type: 'light_fix', state }));
 // Sans cette annonce, le serveur ignore les 3 premières secondes d'actions après chaque spawn : blocs fantômes (#82).
-installClientLoaded(bot, { onSent: (ms) => emit({ type: 'client_loaded', ms }) });
+const clientLoaded = installClientLoaded(bot, { onSent: (ms, fast) => emit({ type: 'client_loaded', ms, fast }) });
 // Garde d'oxygène : mineflayer écrit bot.oxygenLevel pour toute entité (zombie noyé…) → fausses noyades.
 let _oxyForeignAt = 0; // niveau module : lu par le callback ci-dessous
 installOxygenGuard(bot, { onForeign: () => {
@@ -19740,6 +19822,7 @@ if (NO_GIVE) {
 bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('find:corners', e) }));   // arbres et tables aux coins de sections, invisibles pour mineflayer
 bot.loadPlugin(pathfinder);
 installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
+bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit }));   // refusée trop bas : 5 s perdues par étage hissé
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
 bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised,
@@ -20282,6 +20365,8 @@ setInterval(async () => {
         name: blk.name, dist: blk.position.distanceTo(bot.entity.position), maxDist: scope.maxDist,
       });
       if (!plan) continue;
+      const pick = bestToolFor(bot, blk);                // sans la pioche qu'il faut, on n'y marche même pas (10 départs sur 24)
+      if (!oregrab.canHarvest(blk, pick ? pick.type : (bot.heldItem && bot.heldItem.type))) continue;
       if (plan === 'walk') {
         try {
           await oreGrabGoto(new pfGoals.GoalNear(blk.position.x, blk.position.y, blk.position.z, 1), 12000);
@@ -20559,6 +20644,19 @@ let _foodRunCooldownMs = FOOD_RUN_COOLDOWN_MS;
 // gère avec ce qu'on a en poche (filet « manger » ci-dessus) ou la chair de zombie ramassée après un
 // combat (wireCombatLoot). Le rationnement n'est PAS consommé : à l'aube la quête part au 1er tick.
 let _foodRunSterile = 0;   // sorties sans aucun gain d'affilée (niveau MODULE, piège #56)
+let _foodAlertHolds = 0;   // ticks de suite retenus par une alerte (trois au plus : un verrou jamais rendu affamerait le bot)
+/**
+ * Ce qui retient une sortie nourriture due, ou null (23/12). Une alerte : prendre la main arrête la fuite (carteE3/NethBot3 7.37,
+ * creeper à 4,6 blocs, mort 6 s après). Une sortie de grotte passée la moitié : carteC13/NethBot2 16.8, 79 s perdues à 8 blocs de 11 fers.
+ */
+function foodHeldBy() {
+  const who = _caveAlert();
+  _foodAlertHolds = who ? _foodAlertHolds + 1 : 0;
+  if (who && _foodAlertHolds <= 3) return who;
+  _foodAlertHolds = 0;
+  const w = _caveWay;
+  return w && foodWaits({ food: bot.food, hp: bot.health, d0: w.d0, d: w.dist(), mining: w.mining }) ? 'iron_cave' : null;
+}
 /** `inGoal` : appelée DEPUIS un but du planner (recoverLowHp) — il tient déjà la main, l'attendre serait s'attendre soi-même (30 s perdues, 4 fois sur 4). */
 async function foodRunTick({ inGoal = false } = {}) {
   if (_foodRunBusy) return;
@@ -20590,6 +20688,8 @@ async function foodRunTick({ inGoal = false } = {}) {
     // Bredouille ICI il y a peu : les mêmes bêtes sont toujours hors d'atteinte (dep1 : 5 sorties vides de suite).
     if (!underDue && typeof _foodSterileAt !== 'undefined' && _foodSterileAt
       && sterileHere({ at: _foodSterileAt.at, from: _foodSterileAt, pos: bot.entity.position, now: Date.now(), food: bot.food })) return;
+    const heldBy = !inGoal && typeof foodHeldBy === 'function' ? foodHeldBy() : null;
+    if (heldBy) { emit({ type: 'food_wait', why: heldBy, food: bot.food, hp: bot.health }); return; }
     const looted0 = typeof _foodLooted === 'number' ? _foodLooted : 0;
     _foodRunBusy = true;
     _lastFoodRunAt = Date.now();
@@ -20847,7 +20947,7 @@ bot.on('spawn', () => { try { installEndermanGuard(); } catch (e) {} });
 // ANTI-VIDE (22/10) : instant du respawn (attribue un TP au-dessus du vide au point de respawn) et, à
 // CHAQUE position imposée par le serveur (respawn, /home, /tpa, correction), rattrapage si le sol est à
 // > 3 blocs : physique gelée + remblai sous soi (rescueVoidAfterTeleport, rend la main aussitôt sinon).
-bot.on('spawn', () => { _lastSpawnAt = Date.now(); });
+for (const ev of ['respawn', 'spawn']) bot.on(ev, () => { _lastSpawnAt = Date.now(); });   // la position arrive entre les deux
 bot.on('forcedMove', () => {
   rescueVoidAfterTeleport().catch((e) => emit({ type: 'error', message: 'void_rescue: ' + String((e && e.message) || e) }));
 });
@@ -21922,6 +22022,10 @@ setInterval(() => { creeperMoveTick(); }, CREEPER_MOVE_TICK_MS);
 setInterval(witchTick, AURA_TICK_MS);
 setInterval(lavaExitTick, LAVA_EXIT_TICK_MS);
 setInterval(respawnDashTick, DASH_TICK_MS);
+bot.on('physicsTick', dashSteerTick);
+// Le calcul de la course, tenu chaud : 100 à 200 ms au premier appel, 10 ensuite.
+for (let i = 0; i < 8; i++) setTimeout(respawnDash.warm, 1000 + i * 250);
+bot.on('death', () => { setImmediate(respawnDash.warm); });
 setInterval(() => { try { deepWorkTick(); } catch (e) { /* best-effort */ } }, 15000);   // chantier de diamant (deepWork.js)
 // CARTOGRAPHIE EN PASSANT (survey.js, Massii 24/10 : plus de cartographes, les MINEURS nourrissent la carte) :
 // biomes en surface, minerais des chunks chargés sous terre. Throttlé 45 s dans le module ; jamais pendant un

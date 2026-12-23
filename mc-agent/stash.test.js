@@ -24,6 +24,23 @@ test('depositPlan : outils pierre + four, à la base, au calme → dépose le SU
   assert.ok(!poor.items.some((i) => i.name === 'stone_pickaxe'), 'sans cobble : pas de rechange, la seule pioche reste en poche');
 });
 
+// 23/12, 32 dépôts relus : 21 suivis d'un retour au bois dans les 2,5 min (62 s chacun), 3 kits repris. carteD3/NethBot2
+// arrive à la base avec 16 bûches, en laisse 12 et 8 planches de coffre, et repart couper ce qu'il vient de ranger.
+test('depositPlan : le bois de la suite et les 8 planches du coffre passent avant le kit', () => {
+  const have = (inv, items = []) => inv.reduce((s, i) => {
+    const n = i.count - items.filter((d) => d.name === i.name).reduce((a, d) => a + d.count, 0);
+    return s + (i.name.endsWith('_log') ? 4 * n : i.name.endsWith('_planks') ? n : 0);
+  }, 0);
+  const inv = (logs, planks) => [{ name: 'stone_pickaxe', count: 2 }, { name: 'dark_oak_log', count: logs }, { name: 'dark_oak_planks', count: planks }, { name: 'stick', count: 5 }];
+  const big = ready(inv(16, 3), { fuelPlanks: 24, chestPlanks: 8 });
+  assert.strictEqual(big.act, 'deposit');
+  assert.ok(have(inv(16, 3), big.items) - 8 >= 24 + 8, 'reste ' + (have(inv(16, 3), big.items) - 8) + ' planches après le coffre');
+  assert.deepStrictEqual(big.items.filter((i) => i.name === 'dark_oak_log'), [{ name: 'dark_oak_log', count: 6 }]);
+  const poor = ready(inv(8, 2), { fuelPlanks: 24, chestPlanks: 8 });
+  assert.deepStrictEqual([poor.act, poor.reason], ['skip', 'no_surplus'], 'le coffre serait payé avec le bois de la suite');
+  assert.strictEqual(ready(inv(8, 2), { fuelPlanks: 24, chestPlanks: 0 }).act, 'deposit', 'coffre déjà en poche : la rechange y va, pas le bois');
+});
+
 test('depositPlan : 2 pioches pierre → l une part au coffre ; cobble + bâtons → pioche de rechange à fabriquer', () => {
   const two = ready(kitInv([{ name: 'stone_pickaxe', count: 1 }]));
   assert.ok(two.items.some((i) => i.name === 'stone_pickaxe' && i.count === 1));
