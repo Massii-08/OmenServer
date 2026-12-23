@@ -289,3 +289,26 @@ test('teamIronNeed : ce qui manque aux autres, moins leur fer et celui des équi
   assert.strictEqual(n([M('NethBot3', need([C], 0)), M('MapBot1', Object.assign({ role: 'mapper' }, need([C], 0))), M('NethBot2', Object.assign(need([C], 0), { at: T0 - 10 * 60000 }))]), 0);
   assert.strictEqual(A.teamIronNeed({ selfName: 'x', now: T0 }), 0);
 });
+
+// 23/12, carteC7 55.6 → 59.8 : NethBot1 annonce jambières (7 fers), plastron (8), puis plastron et bottes (12). Le receveur voit neuf annonces.
+test('une pièce que mon fer paie se finit : le fer trouvé en plus s y ajoute, il ne la remplace pas', () => {
+  const m = M('NethBot2', need([B, H, L, C]));
+  const go = (raw, ingots, current) => plan({ pocket: { raw, ingots }, current, mates: [m] });
+  let p = go(7, 0, null);
+  assert.deepStrictEqual(p.pieces, [L]);
+  p = go(8, 0, p);
+  assert.deepStrictEqual([p.pieces, p.need], [[L], 7], 'le huitième fer ne fait pas passer au plastron');
+  assert.deepStrictEqual(go(12, 0, p).pieces, [L, H], 'de quoi en faire une deuxième : elle s ajoute');
+  assert.deepStrictEqual(go(5, 7, p).pieces, [L], 'les lingots sont prêts : on forge, on n attend pas la suivante');
+  assert.deepStrictEqual(plan({ pocket: { raw: 8 }, current: p, mates: [M('NethBot2', need([B, H, C]))] }).pieces, [C], 'il a eu ses jambières ailleurs');
+});
+
+test('deux donneurs sur la même pièce : celui qui l a en poche la garde, puis celui qui a le fer, puis le plus petit nom', () => {
+  const m = M('NethBot2', need([H, C]));
+  const other = (o) => M('NethBot1', { aidTo: 'NethBot2', aidPieces: [H], ...o });
+  const me = (pocket, o) => plan({ pocket, current: { to: 'NethBot2', pieces: [H] }, mates: [m, other(o)] });
+  assert.deepStrictEqual([me({ pieces: [H] }).pieces, me({ pieces: [H] }).ready], [[H], true], 'NethBot1 n a rien : je livre mon casque');
+  assert.deepStrictEqual(me({ raw: 5 }).pieces, [H]);
+  assert.deepStrictEqual(me({ raw: 5 }, { iron: 5 }).pieces, [C], 'à égalité, le nom');
+  assert.deepStrictEqual(me({ raw: 5 }, { iron: 5, aidHeld: true }).pieces, [C]);
+});

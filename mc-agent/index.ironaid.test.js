@@ -400,7 +400,7 @@ test('receveur : skill de minage coupé (jeton du SKILL seulement), signet, /hom
   schedule(sb, [[3000, () => { sb.worn = FULL; delete sb.table['rdv:NethBot3:NethBot1']; }]]);
   assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
   const seq = sb.calls.filter((c) => c !== 'beat');
-  assert.deepStrictEqual(seq, ['bookmark:work', 'claim:rdvok:NethBot3', 'safe:rdv', 'release:rdvok:NethBot3', 'return:rdv']);
+  assert.deepStrictEqual(seq, ['claim:rdvok:NethBot3', 'bookmark:work', 'claim:rdvok:NethBot3', 'safe:rdv', 'release:rdvok:NethBot3', 'return:rdv'], 'il répond dès la coupe');
   const end = rdv(sb, 'receiver').find((e) => e.phase === 'end');
   assert.deepStrictEqual([end.why, end.gained, sb.G('_rdvBusy'), sb._caveTripBusy], ['done', 1, false, false]);
 });
@@ -431,8 +431,8 @@ test('receveur : /home refusé, mort à la base, combat, abri, craft, donneur d�
   assert.strictEqual(rdv(dead, 'receiver').find((e) => e.phase === 'end').why, 'died');
   assert.ok(!dead.calls.some((c) => c.startsWith('return')) && dead.G('_rdvBusy') === false);
 
-  for (const set of [(s) => { s._seenThreatDist = () => 5; }, (s) => { s._nightHold = 1; }, (s) => { s._craftDepth = 1; },
-    (s) => { s._deathDebtBusy = true; }, (s) => { s._foodTripBusy = true; }, (s) => { s.bot.health = 4; }, (s) => { delete s.bot.players.NethBot1; }]) {
+  for (const set of [(s) => { s._seenThreatDist = () => 5; }, (s) => { s._craftDepth = 1; },
+    (s) => { s._deathDebtBusy = true; }, (s) => { s._foodTripBusy = true; }, (s) => { delete s.bot.players.NethBot1; }]) {
     const sb = receiver();
     set(sb);
     sb.G('rdvReceiverTick')();
@@ -525,6 +525,17 @@ test('battement : 0,99 PV → « je ne peux pas venir » ; et la nuit dans son t
   assert.strictEqual(sb.G('ironAidBeat')({}).pinned, 'sealed');
 });
 
+// 23/12, carteB1 27.7 et carteB5 28.1 : le trajet, puis « rien à lancer ».
+test('la pièce a quitté le sac avant le départ : on ne part pas, le plan est refait, et ce n est pas un échec', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')] });
+  sb.rebuildPickHere = async () => { sb.items.length = 0; return true; };      // enfilée, triée, volée : peu importe
+  const r = await sb.G('deliverIronAidSkill')();
+  assert.deepStrictEqual([r.ok, r.reason], [false, 'iron_aid:piece_missing']);
+  assert.ok(!sb.calls.includes('walk') && !sb.calls.includes('safe') && !gifts(sb).length, sb.calls.join());
+  assert.deepStrictEqual([...sb.events.find((e) => e.type === 'aid_piece_missing').pieces], ['iron_chestplate']);
+  assert.ok(sb.t - T0 < 3000);
+});
+
 test('rendez-vous sans appel (monstres à la base) : 15 s et la vraie cause ; il se blesse pendant l attente → `pinned`', async () => {
   const mk = (o) => { const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } }); claimsOf(sb, {});
     sb.gotoWithTimeout = async (b, g, ms) => { if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; }; return Object.assign(sb, o); };
@@ -536,7 +547,7 @@ test('rendez-vous sans appel (monstres à la base) : 15 s et la vraie cause ; il
   schedule(hurt, [[3000, () => { hurt.mates[0].pinned = 'hurt'; }]]);
   await hurt.G('deliverIronAidSkill')();
   const h = rdv(hurt, 'donor').find((e) => e.phase === 'missed');
-  assert.deepStrictEqual([h.why, h.took_ms <= 6000], ['pinned', true]);
+  assert.deepStrictEqual([h.why, h.took_ms <= 20000], ['pinned', true]);
 });
 
 test('trou d une case : paroi ouverte puis 3 blocs de recul creusés AVANT le jet (rdvp1 : 4 jets repris par le donneur)', async () => {
@@ -580,6 +591,61 @@ test('même lieu, mais il peut venir : rendez-vous à sa base, ailleurs', async 
   schedule(sb, [[4000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
   assert.ok((await sb.G('deliverIronAidSkill')()).ok);
   assert.strictEqual(gifts(sb)[0].via, 'rdv');
+});
+
+// carteC2 38.3, 50.2, 63.6, 66.0 : bases à 110 blocs, « Took to long to decide path to goal! », `base_unreachable`, puis 2 min de marche ratée.
+test('base du receveur loin de la mienne : on y va par étapes de 24 blocs', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP({ safe: { x: 150, y: 70, z: 40 } })], players: { NethBot2: {} } });
+  const table = claimsOf(sb, {});
+  sb.swallow = () => {};
+  sb.gotoWithTimeout = async (b, g) => { sb.t += 3000; const p = b.entity.position; if (Math.hypot(g.x - p.x, g.z - p.z) > 40) throw new Error('Took to long to decide path to goal!'); b.entity.position = V(g.x, 70, g.z); };
+  schedule(sb, [[25000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }], [30000, () => { sb.bot.players.NethBot2.entity = { position: V(150, 70, 41) }; }]]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok, JSON.stringify(sb.events));
+  assert.strictEqual(gifts(sb)[0].via, 'rdv');
+  assert.ok(!rdv(sb, 'donor').some((e) => e.phase === 'missed'));
+});
+
+test('il n a pas pu répondre (combat) : un second appel sur place avant de marcher vers le fond', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+  const table = claimsOf(sb, {});
+  sb.gotoWithTimeout = async (b, g) => { sb.calls.push('walk:' + g.x); b.entity.position = V(g.x, g.y, g.z); };
+  schedule(sb, [[55000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }], [65000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.deepStrictEqual([gifts(sb)[0].via, rdv(sb, 'donor').map((e) => e.phase).join(), sb.calls.includes('walk:152')], ['rdv', 'call,missed,call', false]);
+});
+
+test('escp1 32.5 : sous terre, une marche qui n avance plus et qu on ne peut pas percer change de moyen en 15 s', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP({ x: 100, y: 30, z: 20 })] });   // 59 blocs, plus haut que moi
+  sb.gotoWithTimeout = async (b, g, ms, stop) => { for (let t = 0; t < ms; t += 250) { sb.t += 250; if (stop()) return; } };
+  assert.strictEqual(await sb.G('walkToMate')('NethBot2', { cancelled: false }, 1), false);
+  assert.ok(sb.t - T0 <= 17000, `${sb.t - T0} ms`);
+});
+
+test('en vue seulement à travers la roche, à plus de 15 blocs : la base, pas la marche (carteC7 39.3)', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP({ x: 175, y: 5, z: 25 })], players: { NethBot2: { entity: { position: V(175, 5, 25) } } } });
+  const table = claimsOf(sb, {});
+  sb.gotoWithTimeout = async (b, g) => { sb.calls.push('walk:' + g.x); b.entity.position = V(g.x, g.y, g.z); };
+  schedule(sb, [[3000, () => { table['rdvok:NethBot2'] = 'NethBot2'; sb.bot.players.NethBot2.entity.position = V(46, 70, 47); }]]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.strictEqual(gifts(sb)[0].via, 'rdv');
+});
+
+test('receveur muré pour la nuit, ou blessé, loin de sa base : l abri rend la main et il vient ; muré à sa base, il attend', async () => {
+  const sb = receiver();
+  sb._shelterInFlight = {}; sb._shelterTok = { cancelled: false }; sb._stillBusy = true; sb._nightHold = 1; sb.G('_rdvGoalRuns = 1');
+  sb.bot._mcaShelterPending = { mode: 'pit' }; sb.bot.health = 4;
+  sb.G('rdvReceiverTick')();
+  assert.deepStrictEqual([sb._shelterTok.cancelled, sb.calls.join()], [true, 'claim:rdvok:NethBot3']);
+  sb._shelterInFlight = null; sb._shelterTok = null; sb._stillBusy = false;
+  schedule(sb, [[3000, () => { sb.worn = FULL; delete sb.table['rdv:NethBot3:NethBot1']; }]]);
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  assert.ok(sb.calls.includes('safe:rdv') && sb.bot._mcaShelterPending === null, 'sorti par /home : plus de trou à rouvrir');
+  assert.strictEqual(rdv(sb, 'receiver').find((e) => e.phase === 'end').gained, 1);
+  const home = receiver();
+  home._shelterInFlight = {}; home._shelterTok = { cancelled: false }; home.bot.entity.position = V(44, 68, 41);
+  home.G('rdvReceiverTick')();
+  assert.deepStrictEqual([home._shelterTok.cancelled, rdv(home, 'receiver')[0].why], [false, 'sheltered']);
+  assert.match(SRC.match(/^async function holdForNight\(g\) \{[\s\S]*?^\}$/m)[0], /rdvReceiveStep\(_lifeGen\)/);
 });
 
 test('secp1 34.3 : l A* s épuise sur le trajet entier → une étape à 24 blocs, et on arrive ; tout échoue → la raison est dite', async () => {

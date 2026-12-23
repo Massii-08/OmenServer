@@ -71,6 +71,13 @@ function leaveToHelpers({ missing, incoming } = {}) {
   return inc.length && inc.length < (missing || []).length ? inc : [];
 }
 
+/** Deux aidants sur la même pièce : elle est à celui qui l'a en poche, puis à celui qui a le fer, puis au plus petit nom. */
+function mineFirst(p, { good, total, selfName }, o) {
+  const me = good.includes(p) ? 2 : total >= COST[p] ? 1 : 0;
+  const him = o.aidHeld ? 2 : ironOf(o) >= COST[p] ? 1 : 0;
+  return me !== him ? me > him : selfName < o.name;
+}
+
 /** Fer en trop du donneur, à remettre avec la pièce : lingots d'abord, puis brut. null = pas la peine. */
 function surplusGift({ ingots = 0, raw = 0, reserve = 0, deficit = 0 } = {}) {
   let left = Math.min(num(ingots) + num(raw) - num(reserve), num(deficit));
@@ -136,7 +143,7 @@ function planIronAid({ selfName, selfWorn, self, pocket, mates, now, canTp = fal
       if (o.aidHeld) held += (Array.isArray(o.aidPieces) ? o.aidPieces.length : 0);
       if (o.aidSupport && !o.aidHeld) continue;          // un renfort sans fer ne couvre encore rien
       for (const p of (Array.isArray(o.aidPieces) ? o.aidPieces : [])) {
-        if (!mine.includes(p) || o.name < selfName) taken.push(p);
+        if (!(mine.includes(p) || good.includes(p)) || !mineFirst(p, { good, total, selfName }, o)) taken.push(p);
       }
       extraIron += num(o.aidIngots);
     }
@@ -181,9 +188,12 @@ function planIronAid({ selfName, selfWorn, self, pocket, mates, now, canTp = fal
     return out([], n, n, num(pk.ingots) >= n);
   }
   const wanted = s.short.slice().reverse();              // la plus chère d'abord
-  const payable = [];
-  let left = total;
-  for (const p of wanted) if (left >= COST[p]) { payable.push(p); left -= COST[p]; }
+  // Une pièce que mon fer paie se finit (carteC7 55.6 → 59.8 : jambières, plastron, plastron et bottes) : le fer trouvé en plus
+  // en ajoute une autre, il ne la remplace pas. Et dès que ses lingots sont prêts, on forge sans attendre la suivante.
+  const begun = current && current.to === m.name ? current.pieces.filter((p) => s.short.includes(p)) : [];
+  const payable = begun.length && total >= sum(begun) ? begun : [];
+  let left = total - sum(payable);
+  if (!payable.length || num(pk.ingots) < sum(payable)) for (const p of wanted) if (!payable.includes(p) && left >= COST[p]) { payable.push(p); left -= COST[p]; }
   if (payable.length) return out(payable, 0, sum(payable), false);
   // Il ne lui manque que quelques lingots pour SA dernière pièce et je les ai : les donner tels quels.
   if (s.short.length === 1 && s.left > 0 && total >= s.deficit) {
