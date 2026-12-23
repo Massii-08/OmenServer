@@ -24,6 +24,7 @@ function sandbox(o = {}) {
     _mountainCache: {}, mountainIronPick: require('./mountainIron'), caveIronPick: require('./caveIron'),
     mountainMine: require('./skills/mountainMine').mountainMine, armorNeed: require('./goals').armorNeed, buildCtxInv: require('./goals').buildCtxInv,
     helpIronLeft: G.helpIronLeft, world: { objective: { type: o.aid === undefined ? 'iron_armor' : 'iron_help' } }, ironAidNow: () => (typeof o.aid === 'function' ? o.aid(sb) : o.aid),
+    ironAidPure: require('./ironAid'), presence: { list: () => { sb.reads = (sb.reads || 0) + 1; return o.mates || []; } },
     PASSIVE_FOOD_MOBS: require('./survival').PASSIVE_FOOD_MOBS, caveApproachBudgetMs: require('./skills/caveHunt').approachBudgetMs,
     caveTravelVerdict: () => (sb.verdict || false), _wornArmor: () => new Set(o.worn || []), _caveInvTier: () => 2,
     mountainIronForPlanner: () => ({ key: 'k', x: 4, y: 70, z: 0, count: ores.size, dist: 4, visible: ores.size, ores: [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z }; }) }),
@@ -35,6 +36,7 @@ function sandbox(o = {}) {
     pfGoals: { GoalNear: function (x, y, z) { Object.assign(this, { x, y, z }); } },
     _caveLegsTo: async (t) => { sb.legs = (sb.legs || 0) + 1; sb.bot.entity.position = V(t.x - 3, t.y, t.z); return true; },
     bot: {
+      username: 'NethBot1',
       time: { timeOfDay: o.tod == null ? 3000 : o.tod }, entity: { position: V(0, 70, 0) }, entities: {}, heldItem: null,
       inventory: { items: () => items, emptySlotCount: () => 20 },
       pvp: { target: o.prey ? { name: o.prey } : null, forceStop() { sb.forced++; } },
@@ -46,7 +48,8 @@ function sandbox(o = {}) {
   };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
-    ...['helpIronLeftNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'),
+    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
     'this.go = runMountainIron; this.gain = skillExpiredGain;'].join('\n'), sb);
   return sb;
 }
@@ -135,4 +138,29 @@ test('donneur : le fer au four, tout près, compte aussi', async () => {
   assert.strictEqual((await sb.go()).held, 'enough');
   sb.furnaceJobNear = () => false;
   assert.strictEqual((await sb.go()).iron_got, 3);
+});
+
+// ─── PRENDRE DE L'AVANCE (23/12) : 8 chantiers arrêtés au compte, 41 minerais laissés, les deux autres bots nus ───────────
+const MATE = (name, o) => Object.assign({ name, role: 'miner', at: 1e12, armor: 0, missing: FULL4.slice(), iron: 0 }, o);
+const NAKED = [MATE('NethBot2'), MATE('NethBot3')];
+test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, les deux autres nus → il finit la grappe sous sa main, un plastron d avance', async () => {
+  const me = (o) => Object.assign({ worn: FULL4.filter((p) => p !== 'iron_chestplate'), ores: VEIN(14),
+    items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'raw_iron', count: 5 }] }, o);
+  const run = async (o) => { const sb = sandbox(me(o)); const r = await sb.go(); return [r.iron_got, done(sb).outcome, sb.events.filter((e) => e.type === 'mountain_extra').length]; };
+  assert.deepStrictEqual(await run({ mates: NAKED }), [11, 'enough', 1]);
+  assert.deepStrictEqual(await run({ mates: [] }), [3, 'enough', 0]);
+  assert.deepStrictEqual(await run({ mates: [MATE('NethBot2', { missing: [] }), MATE('NethBot3', { missing: ['iron_boots'], iron: 4 })] }), [3, 'enough', 0], 'plus rien à trouver');
+  assert.deepStrictEqual(await run({ mates: [MATE('NethBot2', { missing: ['iron_boots'], iron: 1 })] }), [6, 'enough', 1], 'il lui manque 3 fers');
+  assert.deepStrictEqual(await run({ mates: NAKED, ores: VEIN(3).concat([[30, 80, 0]]) }), [3, 'enough', 0], 'le reste est loin : non');
+});
+
+test('donneur : pièce payée, minerai sous la main, équipe nue → 16 fers au plus ; le soir coupe toujours celui qui est nu', async () => {
+  const aid = (sb) => PLAN({ need: Math.min(8, Math.max(4, sb.items.reduce((n, i) => n + (i.name === 'raw_iron' ? i.count : 0), 0))) });
+  const d = sandbox({ worn: FULL4, items: [{ name: 'raw_iron', count: 3 }], ores: VEIN(24), aid, mates: NAKED });
+  assert.strictEqual((await d.go()).iron_got, 13);
+  assert.ok(d.reads <= 12, 'la présence prend un verrou : relue toutes les 8 s, pas à chaque geste (' + d.reads + ')');
+  const n = sandbox({ worn: [], items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'raw_iron', count: 24 }], ores: VEIN(6), mates: NAKED, tod: 9000 });
+  n.onDig = () => { n.bot.time.timeOfDay = 12100; };
+  await n.go();
+  assert.strictEqual(done(n).outcome, 'dusk');
 });

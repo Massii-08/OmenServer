@@ -11153,18 +11153,42 @@ function helpIronLeftNow() {
   return helpIronLeft({ inv: buildCtxInv(bot), ironAid: ironAidNow(), furnaceIron: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 });
 }
 
+let _teamIron = { at: -Infinity, n: 0 };         // la présence prend un verrou : relue toutes les 8 s
+/** Fer que les autres attendent encore (ironAid.teamIronNeed). */
+function teamIronNow() {
+  const now = Date.now();
+  if (now - _teamIron.at < 8000) return _teamIron.n;
+  let n = 0;
+  try { n = presence ? ironAidPure.teamIronNeed({ selfName: bot.username, mates: presence.list(), now }) : 0; } catch (e) { swallow('mountain:team_iron', e); }
+  _teamIron = { at: now, n };
+  return n;
+}
+
+let _mountainExtra = false;                      // avance déjà annoncée sur ce chantier
+/** Compte atteint, mais du minerai reste à ≤ 8 blocs et l'équipe en manque : 3 s par minerai, des minutes pour revenir (jourp1
+ *  15,3 : 3 pris sur 15, les deux autres nus). `over` = fer déjà pris en plus ; un plastron d'avance, deux pour un donneur. */
+function mountainExtraOk(ores, over, cap) {
+  const p = bot.entity && bot.entity.position;
+  if (!p || !ores || over >= cap || over >= teamIronNow()) return false;
+  const near = ores.filter((q) => { const b = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) <= 8 && bot.blockAt(vec3Lib(q.x, q.y, q.z)); return b && caveIronPick.isIronOre(b.name); }).length;
+  if (near && !_mountainExtra) { _mountainExtra = true; emit({ type: 'mountain_extra', near, over, team: teamIronNow() }); }
+  return near > 0;
+}
+
 /** S'arrêter et aller fondre ? Même compte que les buts fer de goals.js (sinon le but resterait ouvert). */
-function _mountainStopNow(night) {
+function _mountainStopNow(night, ores) {
   const inv = buildCtxInv(bot);
   const worn = _wornArmor();
   const raw = inv.raw_iron || 0;
   // Donneur : le compte du PLAN. Le sien vaut 3 (la pioche de fer qu'il n'a presque jamais) : 6 parties sur 9 en « enough »
   // devant le filon, sans rien miner (carteC7/NethBot1 25,5 : 9 minerais laissés, puis 15 min de galerie).
   const helping = !!world.objective && world.objective.type === 'iron_help';
-  return mountainIronPick.mountainStop({
-    left: helping ? helpIronLeftNow() : undefined,
-    need: ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [...worn] }, 3),
-    have: raw + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0), raw, worn: worn.size, night,
+  const left = helping ? helpIronLeftNow() : undefined;
+  const need = ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [...worn] }, 3);
+  const have = raw + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0);
+  const reached = helping ? left <= 0 : need > 0 && have >= need;
+  return mountainIronPick.mountainStop({ left, need, have, raw, worn: worn.size, night,
+    more: reached && mountainExtraOk(ores, helping ? have : have - need, helping ? 16 : 8),
     tod: bot.time && bot.time.timeOfDay != null ? bot.time.timeOfDay : null,
   });
 }
@@ -11276,6 +11300,7 @@ async function runMountainIron() {
   const t0 = Date.now();
   const iron0 = _rawIron();
   _mountainIron0 = iron0;
+  _mountainExtra = false;
   const p0 = bot.entity && bot.entity.position;
   emit({ type: 'mountain_iron', phase: 'start', visible: target.visible, x: target.x, y: target.y, z: target.z,
     ores: target.count, dist: target.dist, from_y: p0 ? Math.round(p0.y) : null, night: !!target.night });
@@ -11291,7 +11316,7 @@ async function runMountainIron() {
       ores: target.ores, tok, deadline: t0 + mountainIronPick.MOUNTAIN_MAX_MS, now: Date.now,
       pos: () => bot.entity && bot.entity.position,
       stateOf: (q) => { const b = bot.blockAt(vec3Lib(q.x, q.y, q.z)); return b && !caveIronPick.isIronOre(b.name) ? 'gone' : 'ore'; },
-      stop: () => _mountainStopNow(!!target.night), moved: () => _tpCount !== tp0,
+      stop: () => _mountainStopNow(!!target.night, target.ores), moved: () => _tpCount !== tp0,
       canMine: () => _caveInvTier() >= 2,       // pioche pierre+ (toolGuard)
       // De jour, en surface : se battre, fuir, manger. Torches et four de mine (jusqu'à 90 s) sont pour le sous-sol.
       survival: async () => {

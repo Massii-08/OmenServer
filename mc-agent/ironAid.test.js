@@ -252,3 +252,12 @@ test('l autre donneur tient la pièce, ou a tout le fer : alors seulement je sui
   for (const o of [{ iron: 8 }, { aidHeld: true }]) assert.strictEqual(plan({ mates: [m, M('NethBot2', { aidTo: 'NethBot1', aidPieces: [C], ...o })] }), null);
   assert.ok(plan({ mates: [m, M('NethBot2', { aidTo: 'NethBot1', aidPieces: [C], iron: 5 })] }).support);
 });
+
+test('teamIronNeed : ce qui manque aux autres, moins leur fer et celui des équipiers complets ; ni moi, ni un absent, ni un cartographe', () => {
+  const n = (mates) => A.teamIronNeed({ selfName: 'NethBot3', mates, now: T0 });
+  assert.strictEqual(n([M('NethBot1', need([H, C, L, B])), M('NethBot2', need([C], 3))]), 24 + 5);
+  assert.strictEqual(n([M('NethBot1', need([C], 20)), M('NethBot2', need([L], 0))]), 7, 'le trop-plein de l un ne sert pas à l autre');
+  assert.strictEqual(n([M('NethBot1', need([C], 0)), M('NethBot2', { armor: 4, missing: [], iron: 6 })]), 2);
+  assert.strictEqual(n([M('NethBot3', need([C], 0)), M('MapBot1', Object.assign({ role: 'mapper' }, need([C], 0))), M('NethBot2', Object.assign(need([C], 0), { at: T0 - 10 * 60000 }))]), 0);
+  assert.strictEqual(A.teamIronNeed({ selfName: 'x', now: T0 }), 0);
+});

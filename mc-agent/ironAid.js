@@ -46,6 +46,12 @@ function teamDeficit(m, helpers) {
   return Math.max(0, sum(missingOf(m)) - ironOf(m) - helpers.reduce((n, o) => n + ironOf(o), 0));
 }
 
+/** Fer que l'équipe attend encore : ce qui manque à chacun des autres, moins son fer et celui des équipiers complets. */
+function teamIronNeed({ selfName, mates, now } = {}) {
+  const fresh = (mates || []).filter((m) => m && m.name && m.name !== selfName && m.role !== 'mapper' && now - num(m.at) <= FRESH_MS);
+  return Math.max(0, fresh.reduce((n, m) => n + (missingOf(m).length ? teamDeficit(m, []) : -ironOf(m)), 0));
+}
+
 /** Pièces que des coéquipiers m'apportent (`aidTo` = moi), encore manquantes. Le retardataire mine pour les AUTRES. */
 function incomingPieces({ me, mates, missing, now } = {}) {
   const out = new Set();
@@ -244,5 +250,5 @@ function pickNearbyShare({ ingots, need, visible, mates, now, reserve = 0 } = {}
   return best ? { to: best.to, amount: best.amount } : null;
 }
 
-module.exports = { incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
+module.exports = { teamIronNeed, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
   FRESH_MS, STALE_IRON_MS, GIVE_UP_MS, GIVE_UP_REST_MS, MAX_FAILS, FAIL_REST_MS, WALK_MAX, HAND_DIST, SHARE_DIST };
