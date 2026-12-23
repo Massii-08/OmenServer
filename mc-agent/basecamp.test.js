@@ -2,8 +2,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const {
-  needsBase, baseHeading, headingForName, pickBaseSpot, spawnAction,
-  MIN_BASE_DIST, BASE_DIST, BASE_MAX_DIST,
+  needsBase, baseHeading, headingForName, pickBaseSpot, spawnAction, goodSite,
+  MIN_BASE_DIST, BASE_DIST, BASE_MAX_DIST, SITE_MIN_DIST, SITE_TRUNKS,
 } = require('./basecamp');
 
 const SPAWN = { x: 0, z: 0 };
@@ -220,4 +220,50 @@ test('spawnAction : homeRadius surchargeable', () => {
 
 test('spawnAction : position inconnue → on ne décide rien de risqué (stay)', () => {
   assert.strictEqual(spawnAction({ base: { x: 150, z: 0 }, pos: null, spawn: SPAWN }), 'stay');
+});
+
+// ─── goodSite (23/12) : s'arrêter EN ROUTE au premier bon site ───────────────────────────────────
+// Carte habituelle : la cible, à 120 blocs, tombe au milieu d'un lac. Les trois bots traversaient un plateau boisé
+// (x 48, y 109), descendaient au bord de l'eau (43 à 66 s), puis remontaient vers ces mêmes arbres.
+
+const TREES = (n, y = 109, x = 80) => Array.from({ length: n }, (_, i) => ({ x: x + i * 3, y, z: 5 }));
+const SITE = { pos: { x: 70, y: 109, z: 0 }, spawn: SPAWN, surface: true, trunks: TREES(SITE_TRUNKS) };
+
+test('goodSite : assez loin du spawn, au sec en surface, des arbres autour → on s arrête là', () => {
+  assert.strictEqual(goodSite(SITE), true);
+});
+
+test('goodSite : trop près du spawn, sous l eau ou sous terre, ou sans arbres → on continue', () => {
+  assert.strictEqual(goodSite({ ...SITE, pos: { x: MIN_BASE_DIST, y: 109, z: 0 } }), false);
+  assert.strictEqual(goodSite({ ...SITE, surface: false }), false);
+  assert.strictEqual(goodSite({ ...SITE, trunks: TREES(SITE_TRUNKS - 1) }), false);
+  assert.strictEqual(goodSite({ ...SITE, trunks: [] }), false);
+});
+
+test('goodSite : des arbres au pied de la falaise ou trop loin ne comptent pas', () => {
+  assert.strictEqual(goodSite({ ...SITE, trunks: TREES(SITE_TRUNKS, 64) }), false);
+  assert.strictEqual(goodSite({ ...SITE, trunks: TREES(SITE_TRUNKS, 109, 140) }), false);
+});
+
+test('goodSite : position ou spawn inconnus → jamais d arrêt', () => {
+  assert.strictEqual(goodSite(), false);
+  assert.strictEqual(goodSite({ ...SITE, pos: null }), false);
+  assert.strictEqual(goodSite({ ...SITE, spawn: null }), false);
+});
+
+test('goodSite : la base posée là n est pas re-posée à la mort suivante (arrondi et derniers pas compris)', () => {
+  // needsBase compare la base ARRONDIE au seuil : s'arrêter pile dessus redonnait une marche d'installation après une mort.
+  assert.ok(SITE_MIN_DIST >= MIN_BASE_DIST + 3);
+  for (let a = 0; a < 2 * Math.PI; a += 0.1) {
+    const base = { x: Math.round(SITE_MIN_DIST * Math.cos(a)), z: Math.round(SITE_MIN_DIST * Math.sin(a)) };
+    assert.strictEqual(needsBase({ base, spawn: SPAWN }), false, JSON.stringify(base));
+  }
+});
+
+test('index.js : le trajet de la base COMMUNE surveille le site, celui de la base personnelle garde sa cible', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
+  const est = src.match(/^async function establishBase\([^)]*\) \{[\s\S]*?^\}$/m)[0];
+  assert.match(est, /basecamp\.goodSite\(/);
+  assert.match(est, /personal \? null : setInterval\(/);
+  assert.match(est, /finally \{ clearInterval\(watch\); \}/);
 });
