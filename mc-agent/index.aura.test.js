@@ -61,15 +61,16 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     vec3Lib: (x, y, z) => ({ x, y, z }),
     pfGoals: { GoalNearXZ: function (x, z, r) { this.x = x; this.z = z; this.r = r; }, GoalBlock: function (x, y, z) { this.x = x; this.y = y; this.z = z; this.who = 'case ' + [x, y, z]; } },
     _shelterInFlight: shelter, _stillBusy: false,
+    shelterInPit: require('./skills/shelter').inPit,
     lavaGuard: require('./lavaGuard'),   // fuite creeper : fenêtre stricte anti-lave (23/10)
   };
   vm.createContext(sb);
   for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
-  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit']) run(sb, letSrc(l));
+  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit', '_shelterTok', 'lastShelterT', '_meleePillar']) run(sb, letSrc(l));
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
-  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperTool', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
+  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
   return sb;
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -208,10 +209,37 @@ test('creeperTick : mort pendant la fuite (plus de creeper en vue) → verrou re
   assert.ok(sb.events.some((e) => e.type === 'creeper_flee_end' && e.why === 'safe'));
 });
 
-test('creeperTick : terré dans un abri → on ne sort pas du trou', () => {
+// Le puits d'un abri autour de (0,z=0) : `depth` blocs sous la surface (y 70), toit posé ou non.
+const pit = (depth, roof) => (q) => {
+  const inside = q.x === 0 && q.z === 0 && q.y >= 70 - depth;
+  return (roof && q.x === 0 && q.z === 0 && q.y === 70) || (q.y < 70 && !inside) ? { name: 'dirt', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' };
+};
+const digging = (depth, roof, cr) => {
+  const sb = sandbox({ entities: [cr], shelter: Promise.resolve() });
+  sb.bot.blockAt = pit(depth, roof); sb.bot.entity.position = { x: 0.5, y: 70 - depth, z: 0.5 };
+  run(sb, "_shelterTok = { cancelled: false }; lastShelterT = 5; creeperTick()");
+  return [run(sb, '_shelterTok.cancelled'), run(sb, 'lastShelterT'), !!run(sb, '_creeperFlee')];
+};
+test('creeperTick : terré dans un abri fermé, ou au fond d un puits bientôt fermé → on ne sort pas du trou', () => {
+  assert.deepStrictEqual(digging(3, true, fusingCreeper(4)), [false, 5, false]);
+  assert.deepStrictEqual(digging(2, false, fusingCreeper(1.5)), [false, 5, false], 'le toit va plus vite que la sortie');
   const sb = sandbox({ entities: [fusingCreeper(4)], shelter: Promise.resolve() });
-  run(sb, 'creeperTick()');
-  assert.deepStrictEqual(sb.calls, []);
+  run(sb, 'creeperTick()'); assert.deepStrictEqual(sb.calls, [], 'pas de jeton d abri : on n y touche pas');
+});
+// carteE2/NethBot1 3,49 et aprp1/NethBot2 9,84 : morts en creusant leur abri, la réponse au creeper était muette.
+test('creeperTick : l abri est à peine commencé et le creeper arrive → l abri s arrête, on court ou on frappe', () => {
+  assert.deepStrictEqual(digging(1, false, mob('creeper', 5)), [true, 0, true]);
+  assert.deepStrictEqual(digging(0, false, fusingCreeper(6)), [true, 0, true]);
+  assert.deepStrictEqual(digging(1, false, mob('creeper', 9)), [false, 5, false], 'encore loin : on finit de creuser');
+});
+test('creeperFirst : un abri attend la fin de la fuite avant de creuser, et jamais sans borne', async () => {
+  const sb = sandbox(); let n = 0;
+  sb.sleep = async () => { if (++n === 3) run(sb, '_creeperFlee = null'); };
+  run(sb, '_creeperFlee = {}'); await run(sb, 'creeperFirst()'); assert.strictEqual(n, 3);
+  sb.sleep = async () => { n++; }; n = 0; run(sb, '_creeperFlee = {}'); await run(sb, 'creeperFirst()'); assert.ok(n > 20 && n <= 80);
+  for (const f of ['maybeNightShelter', 'hideFromThreat']) {
+    const body = fnSrc(f); assert.ok(body.indexOf('creeperFirst()') > 0 && body.indexOf('creeperFirst()') < body.indexOf('if (_shelterInFlight)'), f);
+  }
 });
 
 test('index.js : les ticks aura/creeper sont armés au NIVEAU MODULE (setInterval) et l assistance d équipe ne vise jamais un creeper', () => {

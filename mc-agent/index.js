@@ -62,7 +62,7 @@ const creeperEscape = require('./creeperEscape');
 const creeperFight = require('./creeperFight');   // creeper : partir en sprint, ou le frapper puis reculer
 const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être entamé
 const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold, resume: resumeGoalHold, isHeld: goalHeld } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
-const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH, cooldownReady } = require('./aura');
+const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH } = require('./aura');
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { createApproach } = require('./approach');   // le marcheur qui vient, pris en main avant son premier coup
 const { gather, woodExpeditionCount, woodExploreShape, deadBlockIsLive } = require('./skills/gather');
@@ -137,6 +137,7 @@ const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en gr
 const { progressClock, resumeTrip, tripCut } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
+const { collectDrops, standGoal } = require('./skills/veinMine');
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -183,7 +184,7 @@ const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foo
 const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
 const { fleeTarget } = require('./skills/fleeFrom');
-const { shieldStance, shieldAction, createShooterWatch, arrowMisses, aimBearing, STRIKE_REACH } = require('./shieldGuard');
+const { shieldStance, shieldAction, createShooterWatch, aimBearing, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
 const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
 const { createFightBreaker, isZombieDuel, isLoneZombieContact, isArmoredLoneZombie, ARMORED_LONE_CREEPER_DIST } = require('./fightBreaker');
@@ -508,7 +509,6 @@ let _shieldRaises = 0;
 let _shieldRaisedAt = 0;
 let _shieldThreats = [];          // tireurs à portée au dernier relevé : lus par le garde, le duel, l'aura et les repas
 let _shieldReadAt = 0;
-let _shieldSpeed = null;          // vitesse du bot (blocs/s), mesurée par shieldSteer
 const _shieldWatch = createShooterWatch({ sees: (e) => skeletonSees(e) });
 setInterval(() => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } }, 150);   // filet : shieldSteer l'appelle à chaque tick
 let _skelPlannerPending = false;                // un startAutonomous est arrivé pendant la charge
@@ -3917,11 +3917,25 @@ async function foodFirstStep(g, gen) {
 }
 
 const HEAL_EXIT_WAIT_MS = 20000;   // soigné, un monstre sur le toit : on lui laisse vingt secondes
+const HEAL_ROUNDS = 3;             // chassé de sa case en plein soin : on se remet à l'abri là où l'on est, trois fois au plus
 let _healing = false;              // soin commencé : tenu jusqu'à 10 PV (rescue.healFirst)
 /** À 6 PV ou moins avec de quoi guérir (ou ça remonte déjà) ? */
 function healDueNow() {
   try { _healing = rescue.healFirst({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), restUntil: _healRestUntil, now: Date.now(), was: _healing }); } catch (e) { _healing = false; }
   return _healing;
+}
+
+/** Blessé dans une grotte ouverte, du monde autour : /home safe (3 s), le trou se creuse là-haut. Pas de signet : on ne revient pas ici. */
+async function healWarpHome() {
+  if (_surfaceTripBusy) return false;
+  _surfaceTripBusy = true;
+  try {
+    stopMotion();
+    // Sans mur d'abord (jusqu'à 7 s sous les coups) : on part justement parce que la case ne se ferme pas. Annulé par un coup, safeWarpHome se mure et réessaie.
+    const w = await withTimeout(safeWarpHome(HOME_SAFE, { ctx: 'heal', tactic: 'none' }), 15000, () => { try { stopMotion(); } catch (e) { swallow('heal:home', e); } });
+    if (w && w.warped) await sleep(SURFACE_TRIP_SETTLE_MS);
+    return !!(w && w.warped);
+  } finally { _surfaceTripBusy = false; }
 }
 
 /**
@@ -3933,9 +3947,10 @@ async function healFirstStep(g) {
   const gen = _lifeGen; const tok = taskToken;
   const t0 = Date.now(); const hp0 = bot.health; const food0 = bot.food;
   const open = nightSealOpen().length;
-  let how = rescue.healCover({ open, under: nightUndergroundNow(), covered: rockAbove(bot.entity.position), wet: isInWater(bot), still: giftHoldsStill(),
-    blocks: cellBlockCount(bot) });
-  let rec = null; let began = false;
+  let home = false;                                          // un seul /home par soin
+  const cover = () => rescue.healCover({ open: nightSealOpen().length, under: nightUndergroundNow(), covered: rockAbove(bot.entity.position), wet: isInWater(bot), still: giftHoldsStill(),
+    blocks: cellBlockCount(bot), foe: typeof lowHpSignals === 'function' ? lowHpSignals().threatDist : null, home: !home && typeof foodHomeDist === 'function' && foodHomeDist() > 16 });
+  let how = null; let rec = null; let began = false; let moved = 0;
   const heal = async (sealed, token) => {
     began = true;
     for (let i = 0; i < 3 && !tok.cancelled && !(token && token.cancelled) && !lifeStale(gen); i++) {   // ça remonte encore au bout d'une minute : on continue
@@ -3944,21 +3959,26 @@ async function healFirstStep(g) {
       if (rec.outcome !== 'timeout' || !(bot.health > hp + 0.5)) break;
     }
   };
-  if (how === 'pit') {
-    stopMotion();
-    const last = lastShelterT;
-    await hideFromThreat('heal', spawnDangerNow(), { maxWaitMs: HEAL_EXIT_WAIT_MS, inside: ({ sealed, token }) => heal(!!sealed, token) });
-    lastShelterT = last;                                       // un soin n'est pas l'abri de la nuit : il n'en arme pas le délai
-    if (!began) how = 'open';
-  } else if (how === 'fill') {
-    stopMotion();
-    await withTimeout(nightSeal(), 10000, () => {});
-  }
-  if (!began && !lifeStale(gen)) await heal((how === 'fill' || how === 'closed') && cellSealedNow());
+  do {
+    rec = null; began = false;
+    how = cover();
+    if (how === 'home') { home = true; await healWarpHome(); if (lifeStale(gen)) break; how = cover(); }
+    if (how === 'pit') {
+      stopMotion();
+      const last = lastShelterT;
+      await hideFromThreat('heal', spawnDangerNow(), { maxWaitMs: HEAL_EXIT_WAIT_MS, inside: ({ sealed, token }) => heal(!!sealed, token) });
+      lastShelterT = last;                                     // un soin n'est pas l'abri de la nuit : il n'en arme pas le délai
+      if (!began) how = 'open';
+    } else if (how === 'fill') {
+      stopMotion();
+      await withTimeout(nightSeal(), 10000, () => {});
+    }
+    if (!began && !lifeStale(gen)) await heal((how === 'fill' || how === 'closed') && cellSealedNow());
+  } while (rec && rec.outcome === 'moved' && ++moved < HEAL_ROUNDS && !tok.cancelled && !lifeStale(gen));
   const outcome = rec ? rec.outcome : 'cancelled';
   // Rien ne revient : le but repart, trois minutes. Interrompu (une fuite, un donneur qui appelle) : on y revient vite.
   if (!(bot.health > hp0 + 0.5)) _healRestUntil = Date.now() + (/^(no_regen|timeout)$/.test(outcome) ? 3 * 60000 : 10000);
-  emit({ type: 'heal_first', goal: g && g.name, how, open, hp0, hp: bot.health, food0, food: bot.food, outcome, took_ms: Date.now() - t0 });
+  emit({ type: 'heal_first', goal: g && g.name, how, open, hp0, hp: bot.health, food0, food: bot.food, outcome, took_ms: Date.now() - t0, home: home || undefined, moved: moved || undefined });
   return { ok: false, reason: 'recovering', wait: true, outcome };
 }
 
@@ -5896,11 +5916,19 @@ async function recoverLowHp(goalName, opts = {}) {
   let refused = 0;
   let outcome = 'timeout';
   if (typeof _eatBackoffUntil !== 'undefined') _eatBackoffUntil = 0;   // immobile, les mains libres : plus de raison d'espacer les essais
+  // DÉPLACÉ (une fuite, un /home) : ses blocs sont restés derrière. carteE2/NethBot1, 2,83 à 3,35 : « muré », soigné à découvert à 29 blocs d'eux.
+  const here = () => { const p = bot.entity && bot.entity.position; return p ? { x: p.x, y: p.y, z: p.z } : null; };
+  let at = here();
+  const gone = (d) => { const p = here(); return !!p && !!at && (Math.hypot(p.x - at.x, p.z - at.z) > d || Math.abs(p.y - at.y) > d + 1); };
   emit({ type: 'low_hp_recover', goal: goalName, hp: bot.health, food: bot.food, target: targetHp });
   try {
     while (Date.now() - t0 < LOWHP_RECOVERY_BUDGET_MS) {
       if (_tok.cancelled || (opts.token && opts.token.cancelled) || migrationOwnsBot()) { outcome = 'cancelled'; break; }
       if (!bot.entity || bot.health === 0) { outcome = 'dead'; break; }
+      if (gone(sealed ? 1.5 : 6)) {
+        sealed = false; at = here();
+        if (opts.noRun) { outcome = 'moved'; break; }         // healFirstStep le remet à l'abri là où il est
+      }
       // `noRun` : jamais de sortie nourriture depuis son trou, l'appelant décide.
       const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp, waitedMs: Date.now() - t0 }, opts.noRun ? { foodRunTriedRecently: true } : null));
       if (step === 'ok') { outcome = 'healed'; break; }
@@ -5927,6 +5955,7 @@ async function recoverLowHp(goalName, opts = {}) {
         sealed = true;
         try { stopMotion(); } catch (e) {}
         const n = await withTimeout(nightSeal(), 10000, () => {});
+        at = here();
         emit({ type: 'low_hp_seal', placed: typeof n === 'number' ? n : 0, hp: bot.health });
       } else if (step === 'food_run') {
         _lowHpFoodRunAt = Date.now();
@@ -7976,6 +8005,7 @@ async function _duskDeepStep(sig) {
 
 async function maybeNightShelter(proactive = false, opts = {}) {
   if (typeof giftHoldsStill === 'function') for (let i = 0; i < 70 && giftHoldsStill(); i++) await sleep(500);   // une remise d'abord (≤ 35 s)
+  if (typeof creeperFirst === 'function') await creeperFirst();
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
     return true;
@@ -12285,6 +12315,12 @@ function _diamondFaceVisible(t) {
   } catch (e) { /* inconnu = non visible */ }
   return false;
 }
+/** Se placer d'où ce minerai se voit et se touche, creuser permis. (GoalLookAtBlock compte la hauteur des yeux à l'envers.) */
+async function _standAt(o, ms, stop) {
+  await withTempMovements(bot, Movements, { canDig: true }, async () => {
+    try { await withTimeout(bot.pathfinder.goto(standGoal(bot, [o])), ms, stop); } catch (e) { swallow('cave:stand', e); }   // on relit l'état
+  });
+}
 async function _digDiamondAt(t, tok) {
   const at = vec3Lib(t.x, t.y, t.z);
   const stop = () => { try { stopMotion(); } catch (e) {} };
@@ -12295,11 +12331,7 @@ async function _digDiamondAt(t, tok) {
     eye: () => { const p = bot.entity && bot.entity.position; return p ? { x: p.x, y: p.y + 1.62, z: p.z } : null; },
     canSee: () => _diamondFaceVisible(t),
     // Se placer d'où la face est à portée ET en vue — NOS Movements (lavaGuard/bridgeGuard), creuser permis.
-    approachLook: async () => {
-      await withTempMovements(bot, Movements, { canDig: true }, async () => {
-        try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalLookAtBlock(at, bot.world, { reach: 4.3 })), 20000, stop); } catch (e) { /* on relit l'état */ }
-      });
-    },
+    approachLook: () => _standAt(t, 20000, stop),
     clearLava: async () => {
       let left = bmNeighborsHaveLava(bot, t);
       for (let pass = 0; left && pass < 6; pass++) {
@@ -12594,11 +12626,7 @@ async function runCaveIron(opts = {}) {
         return typeof bot.canSeeBlock === 'function' ? _diamondFaceVisible(o) : true;
       },
       // Même geste que devant un diamant : se placer d'où une face est à portée et en vue, creuser permis.
-      reveal: async (o) => {
-        await withTempMovements(bot, Movements, { canDig: true }, async () => {
-          try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalLookAtBlock(vec3Lib(o.x, o.y, o.z), bot.world, { reach: 4.3 })), 12000, stop); } catch (e) { swallow('cave:reveal', e); }
-        });
-      },
+      reveal: (o) => _standAt(o, 12000, stop),
       mineVein: async (o) => {
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return 0; }
         const before = rawIron();
@@ -12899,20 +12927,10 @@ async function _mountainGoto(ore, tok, leftMs) {
   return { reached: false, interrupted: cut(), why: last ? String(last.name || last.message).slice(0, 40) : 'no_progress' };
 }
 
-/** Ramasser ce qui est tombé autour (borné) : le compte de fer brut tranche. */
+/** Ramasser ce qui est tombé, d'une case voisine (skills/veinMine.js) ; `tok.grab` : le compte atteint n'arrête pas ce geste. */
 async function _mountainPickup(at, want, tok) {
-  const seen = new Set();
-  for (let k = 0; k < 5 && _rawIron() < want && !tok.cancelled; k++) {
-    await sleep(k ? 150 : 500);                                // le drop tombe, et n'est ramassable qu'après 10 ticks
-    if (_rawIron() >= want) return;
-    const here = bot.entity.position;
-    const drop = Object.values(bot.entities || {})
-      .filter((e) => e && e.position && e.name === 'item' && !seen.has(e.id) && at.some((q) => Math.hypot(e.position.x - q.x, e.position.y - q.y, e.position.z - q.z) < 4))
-      .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))[0];
-    if (!drop) return;
-    seen.add(drop.id);
-    await _mountainGo(new pfGoals.GoalNear(Math.floor(drop.position.x), Math.floor(drop.position.y), Math.floor(drop.position.z), 0), 5000, tok, []);
-  }
+  await collectDrops(bot, at, 'iron', { token: tok.grab || tok, busy: handBusy, until: Date.now() + 10000, stop: () => _rawIron() >= want,
+    lava: (c) => !!bmNeighborsHaveLava(bot, c) });
 }
 
 /** Casser d'ici tous les minerais de la grappe à portée ET en vue, puis ramasser une fois. → les minerais cassés. */
@@ -14803,7 +14821,17 @@ function wireShieldGuard() {
   if (typeof bot.activateItem !== 'function' || typeof bot.deactivateItem !== 'function') return false;
   _shieldWrappedBot = bot;
   const act = bot.activateItem, deact = bot.deactivateItem;
+  // Sondé sur Paper (23/12) : un clic droit sur un bloc (poser, ouvrir) arrête l'objet en usage côté serveur, bouclier
+  // compris, sans rien dire ; et bouclier levé, l'autre main ne sert à rien (la bouchée est ignorée).
+  const cl = bot._client, send = cl && cl.write;
+  if (typeof send === 'function') {
+    cl.write = function shieldTrackedWrite(name) {
+      if (name === 'block_place') _shieldRaised = bot.usingHeldItem = false;
+      return send.apply(this, arguments);
+    };
+  }
   bot.activateItem = function shieldTrackedActivate(offHand) {
+    if (!offHand && _shieldRaised) deact.call(bot);
     _shieldRaised = !!offHand && !!(bot.inventory && bot.inventory.slots && bot.inventory.slots[45]
       && bot.inventory.slots[45].name === 'shield');
     return act.apply(this, arguments);
@@ -14842,13 +14870,6 @@ function underFire() {
   return Date.now() - _shieldReadAt < 400 && _shieldThreats.some((t) => t.los);
 }
 
-/** Le prochain coup, prêt avant sa flèche, l'achève (20 PV) : on frappe au lieu de parer. */
-function lastBlow(t, now) {
-  const dmg = attackDamage(bot);
-  return dmg > 0 && t.dist <= STRIKE_REACH && (_strikes.hits(t.id, now) + 1) * dmg >= 20
-    && cooldownReady(_auraLastHitAt, now + 200, bot.heldItem ? bot.heldItem.name : null);
-}
-
 /** Où tourner le bouclier à ce tick ; null : le regard est aux autres. */
 function shieldAim() {
   return _shieldGuardWant && _shieldRaised ? aimBearing(_shieldThreats, bot.entity.position) : null;
@@ -14884,7 +14905,6 @@ function shieldGuardTick() {
   _shieldThreats = _shieldWatch.scan(mobs.filter((e) => RANGED.has(e.name)), me, now);
   _shieldReadAt = now;
   if (!_shieldThreats.length && !_shieldRaised) { _shieldGuardWant = false; return; }
-  for (const t of _shieldThreats) if (t.due && (arrowMisses({ me, foe: t.e.position, v: _shieldSpeed }) || lastBlow(t, now))) t.due = false;
   const nearest = _shieldThreats.find((t) => t.los) || null;
   // usingHeldItem retombe à faux sur n'importe quel entity_status : lever puis baisser le bouclier annulait la bouchée.
   const eating = (!!bot.usingHeldItem && !_shieldRaised) || eatLockActive();
@@ -14903,7 +14923,7 @@ function shieldGuardTick() {
   _shieldGuardWant = stance === 'up';
   const act = shieldAction({ stance, raised: _shieldRaised });
   if (act === 'raise') {
-    if (bot.usingHeldItem) bot.deactivateItem();   // une bouchée en cours : le serveur ignorerait le bouclier
+    if (eating || bot.usingHeldItem) bot.deactivateItem();   // une bouchée en cours : le serveur ignorerait le bouclier
     bot._eatLockUntil = 0;
     bot.activateItem(true);
     _shieldRaisedAt = now;
@@ -16205,6 +16225,7 @@ async function hideFromThreat(why, danger, opts = {}) {
   const DIED = { ok: false, reason: 'died' };
   // Une course de réapparition est en route : on attend sa fin. Semé → plus de raison de se terrer.
   if (typeof dashJoin === 'function' && await dashJoin()) return { ok: true, joined: true, reason: 'dash' };
+  if (typeof creeperFirst === 'function') await creeperFirst();
   if (dead()) return DIED;
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
@@ -19583,7 +19604,7 @@ installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse l
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
 bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised,
-  before: (v) => { _shieldSpeed = v; try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } } }));
+  before: () => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } } }));
 bot.loadPlugin(pvp);
 // FIN DE COMBAT (pvpStop.js) : pvp.stop() sans drapeau pathfinder ni attente de 5 s. `_creeperHold` n'est lu
 // qu'à l'appel (déclaré plus bas).
@@ -20933,6 +20954,15 @@ function creeperOpenLine(e, self) {
   return creeperFight.exposed({ self, foe: { x: p.x, y: p.y, z: p.z }, clear: (a, b) => hasLineOfSight(a, b, (q) => bot.blockAt(vec3Lib(q.x, q.y, q.z))) });
 }
 
+/** L'abri en cours n'est pas fermé et le creeper arrive ? Au fond d'un puits on reste : le toit va plus vite que la sortie. */
+function creeperAtOpenShelter(e, dist, self) {
+  if (!_shelterTok || _meleePillar || dist > (isCreeperFusing(e) ? 7 : creeperFight.FIGHT_RADIUS)) return false;
+  return !shelterInPit(blockReader(), { x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z) }) && creeperOpenLine(e, self);
+}
+
+/** Un abri ne se creuse pas pendant une fuite de creeper : ils se disputeraient les touches. */
+async function creeperFirst() { for (let i = 0; i < 60 && _creeperFlee; i++) await sleep(250); }
+
 /** Sans arme : l'outil qui frappe un creeper. */
 function creeperTool() { return bot.inventory.items().find((i) => /_(pickaxe|shovel)$/.test(i.name)) || null; }
 
@@ -21090,7 +21120,7 @@ function creeperFleeEnd(why, best, dist, now) {
 
 /**
  * Un tick creeper (20/10, refait le 23/12 : creeperFight.js). En vue à ≤ 6 blocs (8 sans armure), à ≤ 4,5 même caché, ou qui
- * gonfle à ≤ 7 : on lâche tout et on part en sprint jusqu'à 10 blocs ; seul avec une épée, on le frappe et on recule.
+ * gonfle à ≤ 7 : on lâche tout et on part en sprint jusqu'à 12 blocs ; seul avec une épée, on le frappe et on recule.
  * Le pathfinder est VERROUILLÉ (goalHold) : le planner, un goto, mineflayer-pvp ou un stopMotion ne reposent pas leur but
  * par-dessus (mesuré : `explore_waypoint` posé la même milliseconde que le but de fuite). Jamais de throw.
  */
@@ -21123,8 +21153,7 @@ function creeperTick() {
       creeperFleeStep(best, self, now);
       return;
     }
-    if (_shelterInFlight) return;   // terré dans l'abri : on ne sort pas du trou
-    if (!best) return;
+    if (!best || (_shelterInFlight && !creeperAtOpenShelter(best, bestD, self))) return;   // terré dans l'abri : on ne sort pas du trou
     // Nu (< 2 pièces) : une explosion tue — on réagit dès 8 blocs (creeper.NAKED_CLOSE_FLEE_RADIUS).
     let _cWorn = 4; try { _cWorn = _wornArmor().size; } catch (e) { /* inconnu → seuil d'origine */ }
     const fusing = isCreeperFusing(best);
@@ -21136,6 +21165,7 @@ function creeperTick() {
     const known = _creeperMemo.known(best.id, now);
     if (plan === 'flee' && !fusing && (!near || known) && !creeperOpenLine(best, self)) { _auraEmit('creeper_ignored', { dist, fusing, hidden: true }); return; }
     if (plan === 'ignore') { _auraEmit('creeper_ignored', { dist, fusing }); return; }
+    if (_shelterInFlight) { _shelterTok.cancelled = true; lastShelterT = 0; emit({ type: 'creeper_shelter_cut', dist, fusing }); }   // repris dès qu'il est loin
     skeletonRushYield('creeper_flee');
     if (bot.pvp && bot.pvp.target) { try { bot.pvp.stop(); } catch (e) {} }
     if (bot.targetDigBlock && typeof bot.stopDigging === 'function') { _auraLastHitAt = now; try { bot.stopDigging(); } catch (e) {} }   // le dernier coup de pioche a vidé la recharge

@@ -124,6 +124,18 @@ test('la vue est relue au plus toutes les 150 ms ; caché l arc bandé, il compt
   assert.equal(w.scan([bow(1, 8, false)], ME, 4500)[0].hot, false);
 });
 
+test('caché, la flèche déjà partie compte encore (arène : bouclier baissé au moment où l arc se relâchait, à 3,3 blocs)', () => {
+  let seen = true;
+  const w = createShooterWatch({ sees: () => seen });
+  w.scan([bow(1, 4, false)], ME, -50); w.scan([bow(1, 4, true)], ME, 0);
+  seen = false;
+  w.scan([bow(1, 4, true)], ME, 900);
+  const r = w.scan([bow(1, 4, false)], ME, 1000)[0];
+  assert.deepEqual([r.los, r.hot, r.due], [false, true, true]);
+  const later = w.scan([bow(1, 4, false)], ME, 1400)[0];
+  assert.deepEqual([later.hot, later.due], [false, false]);
+});
+
 test('hors de portée ou disparu : oublié ; trié du plus proche au plus loin', () => {
   const w = watch();
   assert.deepEqual(w.scan([bow(1, 20, true), bow(2, 12, false), bow(3, 5, false)], ME, 0).map((t) => t.id), [3, 2]);

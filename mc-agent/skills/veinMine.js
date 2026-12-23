@@ -211,15 +211,16 @@ async function mineVein(bot, start, token, o) {
   const at = (c) => bot.blockAt(new Vec3(c.x, c.y, c.z));
   const isVein = (b) => !!b && o.sameVein(b.name);
   const timed = async (field, fn) => { const t = now(); try { return await fn(); } finally { r[field] += now() - t; } };
-  // Arrêt net (rien n'est ramassé) ou fin du creusage (il reste le temps de ramasser).
+  // Arrêt net (rien n'est ramassé) ou fin du creusage (il reste le temps de ramasser : `token.grab` tient encore).
+  const grab = (token && token.grab) || token;
   const lost = () => {
-    if (token && token.cancelled) return 'cancelled';
+    if (grab && grab.cancelled) return 'cancelled';
     if (bot._mcaVeinGen !== gen) return 'superseded';
     if (bot.health <= 0) return 'dead';
     const p = bot.entity && bot.entity.position;
     return !p || Math.hypot(p.x - start.x, p.y - start.y, p.z - start.z) > FAR ? 'displaced' : null;
   };
-  const cut = () => lost() || (now() >= digUntil ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
+  const cut = () => lost() || (token && token.cancelled ? 'enough' : now() >= digUntil ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
 
   /** Relit le filon : les voisins par les faces d'une case ouverte, ou d'un minerai s'ils sont eux-mêmes en vue. → ce qui reste */
   const scan = () => {
@@ -270,7 +271,7 @@ async function mineVein(bot, start, token, o) {
   const pickup = () => timed('pick_ms', () => {
     const from = fresh;
     fresh = [];
-    return collectDrops(bot, from, o.family, { token, busy, stop: lost, until: endAt, now, sleep, lava: o.lava });
+    return collectDrops(bot, from, o.family, { token: grab, busy, stop: lost, until: endAt, now, sleep, lava: o.lava });
   });
 
   try {

@@ -211,6 +211,14 @@ test('jeton annulé pendant le filon : plus un coup de pioche', async () => {
   assert.strictEqual(w.last().why, 'cancelled');
 });
 
+// dixp1/NethBot1 14,29 : 6 minerais cassés, « enough » en plein ramassage, 5 fers laissés à ses pieds.
+test('compte atteint en plein filon : plus un coup de pioche, mais ce qui est tombé finit en poche', async () => {
+  const token = { cancelled: false, grab: { cancelled: false } };
+  const w = world({ solid: wall, blocks: ores([[3, 65, 0], [3, 65, 1], [3, 66, 1]]), onTick: (t) => { if (t >= 2300) token.cancelled = true; } });
+  assert.strictEqual(await w.mine([3, 65, 0], token), 2);
+  assert.deepStrictEqual([w.calls.dig.length, w.have('raw_iron'), w.last().why], [2, 2, 'enough']);
+});
+
 test('téléporté en plein filon : on ne revient pas à pied', async () => {
   const w = world({ solid: wall, blocks: ores([[3, 65, 0], [3, 65, 1]]), onTick: (t, bot) => { if (t === 1200) bot.entity.position = new Vec3(300.5, 64, 0.5); } });
   assert.strictEqual(await w.mine([3, 65, 0]), 1);
