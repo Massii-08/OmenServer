@@ -446,7 +446,20 @@ function _lootItemsNow() {
 }
 setInterval(() => {
   try { if (bot && bot.entity && bot.health > 0 && Date.now() - _bornAt > DEATH_INV_SETTLE_MS) _aliveLoot = _lootItemsNow(); } catch (e) { /* best-effort */ }
+  try { ageDeathLoot(); } catch (e) { swallow('death_loot:age', e); }
 }, 1000);
+let _lootFrozen = { at: 0, ms: 0, seen: 0 };   // temps passé loin du butin gardé, chunk endormi (cf. deathLoot.lootAge)
+/** Un butin gardé pour plus tard ne vieillit que si quelqu'un (moi, un équipier vu) tient son chunk éveillé. */
+function ageDeathLoot() {
+  const now = Date.now();
+  const dt = Math.min(5000, now - (_lootFrozen.seen || now));
+  _lootFrozen.seen = now;
+  const debt = _lootLater;
+  const p = bot && bot.entity && bot.entity.position;
+  if (!debt || !p) return;
+  if (_lootFrozen.at !== debt.at) { _lootFrozen.at = debt.at; _lootFrozen.ms = debt.frozen || 0; }
+  if (Math.hypot(p.x - debt.x, p.z - debt.z) > deathLoot.LOADED_DIST) _lootFrozen.ms += dt;
+}
 let _escapeOnSpawn = false; // anti-camping : 2 morts <60 s → au prochain spawn, escapeDeathCamp()
                             // (sans-give : fuite À PIED puis re-spawnpoint SEULEMENT si au calme)
                             // Lu et CONSOMMÉ par guardSpawn (qui observe aussi le danger visible au spawn) ; armé aussi par un
@@ -504,6 +517,7 @@ let _escapeGen = 0;
 let _safeHomeSet = false;     // warp légitime : /sethome safe posé (fallback = position de spawn courante)
 let _safeHomeSurface = false; // safe posé à une VRAIE surface (y≥58) → cible idéale pour goSpawn
 let _deathDebtBusy = false;   // récupération du butin en cours : le bot n'appartient qu'à elle (aucun /home, /tpa ni planner)
+let _lootLater = null;        // butin de valeur gardé pour un autre voyage (copie de la dette persistée)
 let _deathHomePos = null;     // où pointe vraiment le home `death` (null = inconnu ou /sethome refusé)
 // Buts qui exigent du BOIS ou une TABLE : introuvables sous terre (cf. wood_trip ci-dessous).
 const WOOD_GOALS = new Set(['logs', 'planks', 'plank_buffer', 'crafting_table', 'sticks', 'wooden_pickaxe']);
@@ -1326,6 +1340,12 @@ async function safeWarpHome(name, opts = {}) {
   }
   if (/^(iron_aid|rdv|wood_trip)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
   const goOpts = { ctx: opts.ctx || 'safe_warp' };
+  // Mort pendant la mise en sécurité : ce /home appartient à la vie d'avant. Envoyé quand même, il arrachait le bot
+  // de son butin où /back venait de le poser (secp1/NethBot3, 36,6 min : armure complète perdue).
+  const gen = typeof _lifeGen === 'undefined' ? null : _lifeGen;
+  const dead = () => gen != null && lifeStale(gen);
+  const DROPPED = { warped: false, cancelled: false, notSent: true, stale: true };
+  const drop = () => { emit({ type: 'safe_warp_dropped', name, ctx: goOpts.ctx, why: 'life_changed' }); return DROPPED; };
   const state = {
     inWater: (function () { try { return isInWater(bot); } catch (e) { return false; } })(),
     hostiles: (function () { try { return nearbyHostiles(bot, 8).length; } catch (e) { return 0; } })(),
@@ -1344,6 +1364,7 @@ async function safeWarpHome(name, opts = {}) {
     try { stopMotion(); } catch (e) {}
     try { await withTimeout(secureSpot(bot, tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
   }
+  if (dead()) return drop();
   try { stopMotion(); } catch (e) {}    // IMMOBILE pendant l'éventuel warmup (sinon annulation)
   // …mais À FLOT : stopMotion relâche `jump`, et l'attente du /home (jusqu'à 9 s) coulait le bot (secp1, 28,1 min).
   const float = () => { if (tactic === 'float') { try { bot.setControlState('jump', true); } catch (e) {} } };
@@ -1352,9 +1373,11 @@ async function safeWarpHome(name, opts = {}) {
   // ne s'attend pas (9 s pour rien) et ne compte pas comme un /home muet — ce n'est pas un signet cassé.
   const NOT_SENT = { warped: false, cancelled: false, notSent: true };
   let r = homewarp.goHome(bot, name, goOpts) ? await awaitWarp(opts) : NOT_SENT;
+  if (dead()) return drop();
   if (!r.warped && r.cancelled) {       // annulé (coup reçu/mouvement) → re-sécuriser + 1 retry
     emit({ type: 'safe_warp_retry', name, tactic });
     try { await withTimeout(secureSpot(bot, tactic === 'none' ? 'seal' : tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
+    if (dead()) return drop();
     try { stopMotion(); } catch (e) {}
     float();
     r = homewarp.goHome(bot, name, goOpts) ? await awaitWarp(opts) : NOT_SENT;
@@ -9234,6 +9257,8 @@ async function runSkillWithTelemetry(g) {
   // Un donneur m'attend à ma base (rendezvous.js). Au retour, le but choisi avant n'est plus forcément le bon.
   if (typeof rdvReceiveStep === 'function' && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
   await foodTripYield();                                      // expédition vers le gibier en cours : on n'y vole pas le pathfinder
+  // Mon armure est restée au sol et le moment est bon : elle passe avant tout but (deathLoot.planRetry).
+  if (typeof lootRetryStep === 'function' && await lootRetryStep()) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'death_loot' };
   await settleSurvivalKit();                                  // survie d'abord, le craft ensuite
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // DISCIPLINE DE NUIT : nu + nuit connue → l'abri AU LIEU du skill (cf. holdForNight). Retenu, on rend
@@ -10876,6 +10901,7 @@ function loadDeathDebt() {
 
 /** Écrit (ou efface avec null) la dette dans le memo base, en préservant le reste. */
 function persistDeathDebt(debt) {
+  _lootLater = debt && debt.exact && debt.tries > 0 ? debt : null;
   const st = loadBaseState() || {};
   const next = Object.assign({}, st);
   if (debt) next.deathDebt = debt; else delete next.deathDebt;
@@ -11296,6 +11322,7 @@ function _blockNameAt(dx, dy, dz) {
 function bookmarkDeathHere() {
   const p = bot.entity && bot.entity.position;
   if (!p || _deathDebtBusy) return false;   // on reprend un butin : sa dette ne s'écrase pas
+  if (typeof _lootLater !== 'undefined' && _lootLater) return false;   // ni celle d'une armure restée au sol, ni son signet
   const feet = _blockNameAt(0, 0, 0);
   const below = _blockNameAt(0, -1, 0);
   if (!canBookmarkDeath({ feet, below })) {
@@ -11307,6 +11334,11 @@ function bookmarkDeathHere() {
   const debt = openDebt(p, Date.now());
   persistDeathDebt(debt);
   return true;
+}
+
+/** La dette avec son temps de sommeil à jour. */
+function _agedDebt(debt) {
+  return debt && _lootFrozen.at === debt.at && _lootFrozen.ms > (debt.frozen || 0) ? Object.assign({}, debt, { frozen: _lootFrozen.ms }) : debt;
 }
 
 /** Lève la dette : /delhome death (le slot est rendu) + effacement du memo. */
@@ -11330,7 +11362,7 @@ function noteDeathLoot(p) {
   let underground = false;
   try { underground = !!nightUndergroundNow(); } catch (e) { underground = p.y < 45; }
   const lava = !canBookmarkDeath({ feet: _blockNameAt(0, 0, 0), below: _blockNameAt(0, -1, 0) });
-  const old = loadDeathDebt();
+  const old = _agedDebt(loadDeathDebt());
   const debt = deathLoot.mergeDebt(old, { x: p.x, y: p.y, z: p.z, at: Date.now(), exact: true,
     value: deathLoot.lootValue(items), mobs, underground, lava, tries: 0 }, Date.now());
   persistDeathDebt(debt);
@@ -11352,17 +11384,17 @@ async function _deathInvKept(value) {
 }
 
 /** Rejoint le butin par le premier chemin qui y mène VRAIMENT (distance mesurée à l'arrivée). → { ok, via, dist } */
-async function _reachDeathLoot(debt, gen) {
+async function _reachDeathLoot(debt, gen, retry = false) {
   const distNow = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - debt.x, p.y - debt.y, p.z - debt.z) : Infinity; };
   const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : false;
   const h = _deathHomePos;
-  const routes = deathLoot.lootRoutes({ dist: distNow(), night,
+  const routes = deathLoot.lootRoutes({ dist: distNow(), night, retry,
     homeDist: h ? Math.hypot(h.x - debt.x, h.y - debt.y, h.z - debt.z) : null });
   const tried = [];
   for (const via of routes) {
     if (lifeStale(gen)) return { ok: false, reason: 'died', tried };
     if (via === 'walk') {
-      const left = deathLoot.TTL_MS - (Date.now() - debt.at);
+      const left = deathLoot.TTL_MS - deathLoot.lootAge(debt, Date.now());
       try { await gotoWithTimeout(bot, new pfGoals.GoalNear(debt.x, debt.y, debt.z, 2), Math.max(2000, Math.min(60000, left))); }
       catch (e) { swallow('death_loot:walk', e); }
     } else {
@@ -11407,7 +11439,8 @@ async function _sweepDeathLoot(debt, gen) {
       if (cur && Date.now() - curAt > deathLoot.TARGET_MAX_MS) { skip.add(cur.id); cur = null; }
       const still = cur && drops.find((d) => d.id === cur.id);
       const target = still || deathLoot.pickDrop(drops, { hostiles, skip });
-      const step = deathLoot.sweepStep({ elapsedMs: Date.now() - t0, hp: bot.health, hostiles, shooters, creeperDist, target: !!target });
+      const step = deathLoot.sweepStep({ elapsedMs: Date.now() - t0, hp: bot.health, hostiles, shooters, creeperDist, target: !!target,
+        dist: Math.hypot(me.x - debt.x, me.y - debt.y, me.z - debt.z) });
       if (step !== 'wait' && step !== 'collect') { end = step; break; }
       if (step === 'collect' && mine()) {
         holdGoal(_creeperHold, Date.now() + 1500, OWNER);
@@ -11434,51 +11467,86 @@ async function _sweepDeathLoot(debt, gen) {
  * Pendant la reprise, `_deathDebtBusy` interdit les autres téléports (homewarp : bot._mcaWarpHold).
  * → null (rien à reprendre) | { ok, arrived, reason } ; ok = du butin repris, et le bot est resté sur place.
  */
-async function recoverDeathLoot() {
+async function recoverDeathLoot({ retry = false } = {}) {
   for (let i = 0; _deathDebtBusy && i < 50; i++) await sleep(200);   // la tentative d'une vie finie rend la main
-  const debt = loadDeathDebt();
+  let debt = _agedDebt(loadDeathDebt());
   if (!debt || _deathDebtBusy) return null;
   const gen = _lifeGen;
   const t0 = Date.now();
   const age = () => Math.round((Date.now() - debt.at) / 1000);
   _deathDebtBusy = true;
   try {
-    const kept = await _deathInvKept(debt.value || 0);
+    const kept = retry ? false : await _deathInvKept(debt.value || 0);
     if (lifeStale(gen)) return { ok: false, arrived: false, reason: 'died' };
     const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : null;
-    const plan = deathLoot.planLootTrip({ debt, now: Date.now(), night, kept });
+    const plan = deathLoot.planLootTrip({ debt: retry ? Object.assign({}, debt, { tries: 0 }) : debt, now: Date.now(), night, kept });
     if (!plan.go) {
-      settleDeathDebt(plan.reason);
+      if (plan.reason === 'later') persistDeathDebt(debt); else settleDeathDebt(plan.reason);
       emit({ type: 'death_loot', phase: 'skipped', reason: plan.reason, value: plan.value, risk: plan.risk, age_s: age() });
       return { ok: false, arrived: false, reason: plan.reason };
     }
-    persistDeathDebt(Object.assign({}, debt, { tries: (debt.tries || 0) + 1 }));
-    emit({ type: 'death_loot', phase: 'start', value: plan.value, risk: plan.risk, mobs: debt.mobs, night, age_s: age(),
+    debt = Object.assign({}, debt, { tries: (debt.tries || 0) + 1, triedAt: Date.now() });
+    persistDeathDebt(debt);
+    emit({ type: 'death_loot', phase: 'start', value: plan.value, risk: plan.risk, mobs: debt.mobs, night, age_s: age(), try: debt.tries,
       x: Math.round(debt.x), y: Math.round(debt.y), z: Math.round(debt.z) });
-    const reach = await _reachDeathLoot(debt, gen);
+    // Ce qui vaut encore un voyage reste noté (signet compris) ; le reste se solde. → la dette gardée, ou null
+    const close = (reason, o) => {
+      const rest = deathLoot.debtAfterTrip(_agedDebt(debt), Object.assign({ now: Date.now() }, o));
+      if (rest) persistDeathDebt(rest); else settleDeathDebt(reason);
+      return rest;
+    };
+    let reach = await _reachDeathLoot(debt, gen, retry);
     if (!reach.ok) {
-      if (reach.reason !== 'died') settleDeathDebt(reach.reason);   // mort en route : la dette (tentée) suit la mort
+      if (reach.reason !== 'died') close(reach.reason, {});   // mort en route : la dette (tentée) suit la mort
       emit({ type: 'death_loot', phase: 'aborted', reason: reach.reason, tried: reach.tried, took_ms: Date.now() - t0 });
       return { ok: false, arrived: false, reason: reach.reason };
     }
+    // Une armure : le signet reste sur place, au cas où il faudrait revenir (/back ne connaît que le dernier saut).
+    if (plan.value >= deathLoot.BIG_VALUE && homewarp.bookmark(bot, HOME_DEATH)) {
+      const p = bot.entity.position;
+      _deathHomePos = { x: p.x, y: p.y, z: p.z };
+    }
     const before = deathLoot.lootValue(_lootItemsNow());
-    const end = await _sweepDeathLoot(debt, gen);
+    let end = await _sweepDeathLoot(debt, gen);
+    if (end === 'moved') {   // un téléport l'a pris : /back ramène là d'où il vient d'être arraché
+      emit({ type: 'death_loot', phase: 'pulled_away', via: reach.via });
+      const again = await _reachDeathLoot(debt, gen);
+      if (again.ok) { reach = Object.assign(again, { tried: reach.tried.concat(again.tried) }); end = await _sweepDeathLoot(debt, gen); }
+      else if (again.reason === 'died') end = 'died';
+    }
     if (end === 'died') {
       emit({ type: 'death_loot', phase: 'aborted', reason: 'died', via: reach.via, took_ms: Date.now() - t0 });
       return { ok: false, arrived: true, reason: 'died' };
     }
     const got = Math.round((deathLoot.lootValue(_lootItemsNow()) - before) * 10) / 10;
-    const left = deathLoot.lootValue(_groundItems().filter((g) => Math.hypot(g.x - debt.x, g.y - debt.y, g.z - debt.z) <= deathLoot.SWEEP_RADIUS));
+    const left = end === 'moved' ? null : deathLoot.lootValue(_groundItems().filter((g) => Math.hypot(g.x - debt.x, g.y - debt.y, g.z - debt.z) <= deathLoot.SWEEP_RADIUS));
     if (end === 'escape') homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' });
     try { await withTimeout(ensureArmor({ ironKeep: 0, equipOnly: true }), 5000, () => {}); } catch (e) { swallow('death_loot:equip', e); }
-    const reason = end === 'escape' ? 'fled' : (got > 0 ? 'recovered' : 'nothing_found');
-    settleDeathDebt(reason);
-    emit({ type: 'death_loot', phase: 'done', reason, value: plan.value, got, left, via: reach.via, tried: reach.tried,
+    const reason = end === 'escape' ? 'fled' : (end === 'moved' ? 'pulled_away' : got > 0 ? 'recovered' : 'nothing_found');
+    const kept2 = close(reason, { got, left: left || 0, seen: end === 'done' || end === 'timeout' });
+    emit({ type: 'death_loot', phase: 'done', reason, value: plan.value, got, left, later: !!kept2, via: reach.via, tried: reach.tried,
       hp: bot.health, worn: _wornArmor().size, took_ms: Date.now() - t0 });
-    return { ok: end !== 'escape' && got > 0, arrived: true, reason };
+    return { ok: end !== 'escape' && end !== 'moved' && got > 0, arrived: end !== 'moved', reason };
   } finally {
     _deathDebtBusy = false;
   }
+}
+
+/**
+ * Entre deux buts : retourner à un butin de valeur laissé derrière soi (deathLoot.planRetry : remis, de jour ou
+ * sous terre, au dernier moment sinon). → true si le voyage a eu lieu (le planner re-dérive : on a peut-être son armure).
+ */
+async function lootRetryStep() {
+  const debt = _agedDebt(_lootLater);
+  if (!debt || _deathDebtBusy) return false;
+  const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : null;
+  const plan = deathLoot.planRetry({ debt, now: Date.now(), night, hp: bot.health });
+  if (plan.drop) { settleDeathDebt(plan.reason); return false; }
+  if (!plan.go) return false;
+  emit({ type: 'death_loot', phase: 'retry', why: plan.reason, value: debt.value, tries: debt.tries, age_s: Math.round(deathLoot.lootAge(debt, Date.now()) / 1000) });
+  stopMotion();
+  await recoverDeathLoot({ retry: true });
+  return true;
 }
 
 /**

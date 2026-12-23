@@ -42,11 +42,11 @@ function world(o = {}) {
     bot, deathLoot, homewarp, canBookmarkDeath, Date: ClockDate, Math, Object, Set, Infinity, console,
     HOME_DEATH: 'death', HOME_SAFE: 'safe', DEATH_INV_SETTLE_MS: 3000,
     _deathDebtBusy: false, _aliveLoot: null, _deathHomePos: o.home || null, _lifeGen: 1, _creeperHold: hold.createHoldState(),
-    lifeStale: (g) => g !== sb._lifeGen,
+    lifeStale: (g) => g !== sb._lifeGen, _lootLater: null, _lootFrozen: { at: 0, ms: 0, seen: 0 }, stopMotion() {},
     emit: (e) => w.events.push(e), swallow: (c, e) => { throw e; },
-    loadDeathDebt: () => w.debt, persistDeathDebt: (d) => { w.debt = d; },
-    settleDeathDebt: (r) => { w.debt = null; w.settled = r; },
-    isNight: () => !!o.night, nightUndergroundNow: () => true, _blockNameAt: () => o.feet || 'air',
+    loadDeathDebt: () => w.debt, persistDeathDebt: (d) => { w.debt = d; sb._lootLater = d && d.exact && d.tries > 0 ? d : null; },
+    settleDeathDebt: (r) => { w.debt = null; sb._lootLater = null; w.settled = r; },
+    isNight: () => !!o.night, nightUndergroundNow: () => !o.surface, _blockNameAt: () => o.feet || 'air',
     skeletonSees: () => true, installPickupEquip() {}, _wornArmor: () => new Set(),
     holdGoal: hold.hold, holdSetGoal: hold.holdSetGoal, releaseGoalHold: hold.release,
     pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } } },
@@ -67,7 +67,7 @@ function world(o = {}) {
   hold.installGoalHold(bot.pathfinder, sb._creeperHold, () => w.t);
   bot._mcaWarpHold = (n, x) => sb._deathDebtBusy && !(x && (x.ctx === 'death_loot' || x.ctx === 'imminent'));
   vm.createContext(sb);
-  vm.runInContext(['_lootItemsNow', '_groundItems', 'noteDeathLoot', '_deathInvKept', '_reachDeathLoot', '_sweepDeathLoot', 'recoverDeathLoot'].map(fnSrc).join('\n'), sb);
+  vm.runInContext(['_lootItemsNow', '_groundItems', 'noteDeathLoot', '_deathInvKept', '_reachDeathLoot', '_sweepDeathLoot', 'recoverDeathLoot', '_agedDebt', 'ageDeathLoot', 'lootRetryStep'].map(fnSrc).join('\n'), sb);
   w.die = (items = KIT) => { sb._aliveLoot = items.map((name) => ({ name, count: 1 })); return sb.noteDeathLoot(DEATH); };
   w.phase = (p) => w.events.find((e) => e.type === 'death_loot' && e.phase === p);
   return { w, sb, bot };
@@ -103,7 +103,11 @@ test('/back mène ailleurs et le signet est ancien → « unreachable », jamais
   const r = await sb.recoverDeathLoot();
   assert.strictEqual(r.reason, 'unreachable');
   assert.ok(!w.cmds.includes('/home death'));
-  assert.strictEqual(w.settled, 'unreachable');
+  assert.strictEqual(w.debt.tries, 1, 'une armure hors de portée reste due');
+  const b = world({ backTo: [400, 70, 400] });
+  b.w.die(['iron_boots', 'iron_ingot']);
+  await b.sb.recoverDeathLoot();
+  assert.strictEqual(b.w.settled, 'unreachable', 'un petit butin : une seule tentative');
 });
 
 test('/back mène ailleurs mais le signet est bon → /home death', async () => {
@@ -137,7 +141,7 @@ test('squelette sur place et PV bas → /home safe avec ce qui est pris, et l ev
   assert.ok(w.phase('done').got > 0 && w.phase('done').left > 0);
 });
 
-test('mort pendant la reprise : la dette garde sa tentative, la vie suivante renonce', async () => {
+test('mort pendant la reprise : la dette garde sa tentative, la vie suivante n y repart pas aussitôt', async () => {
   const { w, sb } = world({ tick: (s, ww) => { if (ww.pocket.length === 1 && !ww.killed) { ww.killed = true; s._lifeGen++; } } });
   w.die();
   assert.strictEqual((await sb.recoverDeathLoot()).reason, 'died');
@@ -145,7 +149,8 @@ test('mort pendant la reprise : la dette garde sa tentative, la vie suivante ren
   w.die();                          // re-mort au même endroit
   w.pocket.length = 0;
   const r = await sb.recoverDeathLoot();
-  assert.strictEqual(r.reason, 'already_tried');
+  assert.strictEqual(r.reason, 'later');
+  assert.ok(w.debt && w.debt.value >= 27, 'l armure restée au sol reste due');
   assert.strictEqual(w.cmds.filter((c) => c === '/back').length, 1, 'un seul voyage');
 });
 
@@ -172,4 +177,66 @@ test('le /home work d une vie finie n est plus envoyé (perte2 NethBot2 52.0)', 
   const g = f.indexOf('_tok.cancelled) return', f.indexOf('stone_pickaxe'));
   assert.ok(g > 0 && g < f.indexOf('homewarp.goHome(bot, HOME_WORK)'));
   assert.match(f, /const _tok = taskToken|_tok/);
+});
+
+test('secp1/NethBot3 36,6 : un téléport l arrache du butin → /back aussitôt, armure reprise', async () => {
+  let pulled = false;
+  const { w, sb } = world({ surface: true, night: true, tick: (s) => { if (!pulled) { pulled = true; s.bot.entity.position = new Vec3(SPAWN.x, SPAWN.y, SPAWN.z); } } });
+  w.die();
+  const r = await sb.recoverDeathLoot();
+  assert.strictEqual(r.reason, 'recovered');
+  assert.strictEqual(w.pocket.length, 5);
+  assert.strictEqual(w.cmds.filter((c) => c === '/back').length, 2);
+  assert.ok(w.phase('pulled_away'));
+});
+
+test('arraché encore et encore : la dette n est PAS soldée « nothing_found », et on y retourne au jour par le signet', async () => {
+  let on = true;
+  const { w, sb } = world({ surface: true, homeTo: [DEATH.x, DEATH.y, DEATH.z], tick: (s) => { if (on) { s.bot.entity.position = new Vec3(SPAWN.x, SPAWN.y, SPAWN.z); w.goal = null; } } });
+  w.die();
+  const r = await sb.recoverDeathLoot();
+  assert.deepStrictEqual([r.ok, r.arrived, r.reason], [false, false, 'pulled_away']);
+  assert.strictEqual(JSON.stringify([w.settled || null, w.debt && w.debt.value, w.debt && w.debt.tries]), '[null,27,1]');
+  assert.strictEqual(w.settled, undefined);
+  on = false;
+  sb.isNight = () => true;
+  w.t += 60000;
+  assert.strictEqual(await sb.lootRetryStep(), false, 'la nuit, en surface : pas encore');
+  sb.isNight = () => false;
+  assert.strictEqual(await sb.lootRetryStep(), true);
+  assert.ok(w.cmds.includes('/home death'));
+  assert.strictEqual(w.pocket.length, 5);
+  assert.strictEqual(w.settled, 'recovered');
+  assert.strictEqual(await sb.lootRetryStep(), false, 'soldé');
+});
+
+test('loin du butin gardé, son âge ne court pas', () => {
+  const { w, sb } = world();
+  sb.persistDeathDebt({ x: 500, y: 60, z: 500, at: w.t, exact: true, value: 50, tries: 1 });
+  for (let i = 0; i < 100; i++) { sb.ageDeathLoot(); w.t += 1000; }
+  assert.ok(sb._agedDebt(w.debt).frozen >= 98000);
+  sb.bot.entity.position = new Vec3(400, 60, 500);
+  const f = sb._agedDebt(w.debt).frozen;
+  for (let i = 0; i < 10; i++) { sb.ageDeathLoot(); w.t += 1000; }
+  assert.strictEqual(sb._agedDebt(w.debt).frozen, f);
+});
+
+test('le /home d urgence d une vie finie ne part plus (murage de 6 s, mort entre-temps)', async () => {
+  const cmds = [];
+  const ev = [];
+  const sb = { bot: { inventory: { items: () => [] }, entity: { position: new Vec3(0, 64, 0) }, blockAt: () => null, chat: (c) => cmds.push(c), setControlState() {} },
+    HOME_SAFE: 'safe', SCAFFOLD: [], _lifeGen: 1, taskToken: {}, safeHomeVeto: () => null, isInWater: () => false, nearbyHostiles: () => [],
+    homewarp: Object.assign({}, homewarp, { secureTactic: () => 'seal' }), secureSpot: async () => { sb._lifeGen = 3; }, withTimeout: (p) => p,
+    lifeStale: (g) => g !== sb._lifeGen, stopMotion() {}, emit: (e) => ev.push(e), awaitWarp: async () => ({ warped: true }), console };
+  vm.createContext(sb);
+  vm.runInContext(fnSrc('safeWarpHome'), sb);
+  const r = await sb.safeWarpHome('safe', { ctx: 'imminent' });
+  assert.strictEqual(r.warped, false);
+  assert.deepStrictEqual(cmds, []);
+  assert.strictEqual(ev[0].type, 'safe_warp_dropped');
+});
+
+test('le planner consulte lootRetryStep avant l abri et avant tout but', () => {
+  const f = fnSrc('runSkillWithTelemetry');
+  assert.ok(f.indexOf('await lootRetryStep()') > 0 && f.indexOf('await lootRetryStep()') < f.indexOf('await holdForNight(g)'));
 });

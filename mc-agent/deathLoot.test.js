@@ -24,7 +24,9 @@ test('renoncements : chacun dit sa raison', () => {
   assert.strictEqual(plan({ lava: true }).reason, 'lava');
   assert.strictEqual(plan({ value: 1 }).reason, 'worthless');
   assert.strictEqual(plan({ mobs: ['warden'], value: 200 }).reason, 'deadly_mob');
-  assert.strictEqual(plan({ tries: 1 }).reason, 'already_tried');
+  assert.strictEqual(plan({ tries: 1, value: 12 }).reason, 'already_tried');
+  assert.strictEqual(plan({ tries: 1 }).reason, 'later', 'une armure : un autre voyage, pas tout de suite');
+  assert.strictEqual(plan({ tries: 3 }).reason, 'already_tried');
   assert.strictEqual(plan({ value: 7, mobs: ['skeleton', 'skeleton'] }).reason, 'not_worth_it', 'perte1 NethBot1 52.3');
   assert.strictEqual(plan({}, { kept: true }).reason, 'kept_inventory');
   assert.strictEqual(plan({ exact: false }).reason, 'not_a_death');
@@ -73,4 +75,46 @@ test('sweepStep : attend les entités, ramasse, finit, décampe', () => {
   assert.strictEqual(D.sweepStep({ elapsedMs: 100, hp: 5, target: true }), 'collect', 'seul : on ramasse');
   assert.strictEqual(D.sweepStep({ elapsedMs: 100, hp: 20, creeperDist: 2, target: true }), 'escape');
   assert.strictEqual(D.sweepStep({ elapsedMs: 26000, hp: 20, target: true }), 'timeout');
+});
+
+test('une armure vaut trois voyages ; l âge ne court pas quand le chunk dort', () => {
+  assert.deepStrictEqual([D.maxTries(54.6), D.maxTries(12)], [3, 1]);
+  assert.strictEqual(D.lootAge({ at: NOW - 400000, frozen: 300000 }, NOW), 100000);
+  assert.strictEqual(plan({ at: NOW - 400000, frozen: 300000 }).go, true);
+});
+
+test('debtAfterTrip : arraché du lieu ou en fuite → la dette reste ; lieu fouillé et vide → soldée', () => {
+  const d = debt({ value: 54.6, tries: 1 });
+  assert.strictEqual(D.debtAfterTrip(d, { got: 0, seen: false, now: NOW }).value, 54.6, 'secp1 NethBot3 36.7');
+  assert.strictEqual(D.debtAfterTrip(d, { got: 0, left: 0, seen: true, now: NOW }), null);
+  assert.strictEqual(D.debtAfterTrip(d, { got: 3, left: 36, seen: true, now: NOW }).value, 36);
+  assert.strictEqual(D.debtAfterTrip(d, { got: 50, seen: false, now: NOW }), null, 'le reste ne vaut pas un voyage');
+  assert.strictEqual(D.debtAfterTrip(debt({ value: 54.6, tries: 3 }), { now: NOW }), null);
+  assert.strictEqual(D.debtAfterTrip(debt({ value: 54.6, tries: 1, at: NOW - 400000 }), { now: NOW }), null);
+});
+
+test('planRetry : souffler, être remis, attendre le jour en surface, ou le dernier moment', () => {
+  const r = (o, c) => D.planRetry(Object.assign({ debt: debt(Object.assign({ value: 54.6, tries: 1, triedAt: NOW - 60000, at: NOW - 60000, underground: false }, o)), now: NOW, night: true, hp: 20 }, c));
+  assert.strictEqual(r({}).reason, 'night');
+  assert.strictEqual(r({}, { night: false }).go, true);
+  assert.strictEqual(r({ underground: true }).go, true);
+  assert.strictEqual(r({ at: NOW - 220000 }).reason, 'last_call');
+  assert.strictEqual(r({ triedAt: NOW - 5000 }, { night: false }).reason, 'cooling');
+  assert.strictEqual(r({}, { night: false, hp: 9 }).reason, 'low_hp');
+  assert.strictEqual(r({ at: NOW - 400000 }).drop, true);
+  assert.strictEqual(r({ tries: 3 }).drop, true);
+  assert.strictEqual(r({ tries: 0 }).reason, 'none', 'un butin jamais tenté se décide à la réapparition');
+});
+
+test('mergeDebt : re-mort nu sur son armure → sa valeur, son âge et ses tentatives restent', () => {
+  const old = debt({ value: 54.6, tries: 1, at: NOW - 60000 });
+  const m = D.mergeDebt(old, debt({ x: 5, value: 0, at: NOW }), NOW);
+  assert.deepStrictEqual([m.value, m.tries, m.at], [54.6, 1, NOW - 60000]);
+  assert.strictEqual(D.mergeDebt(old, debt({ x: 300, value: 2 }), NOW), old, 'mort nu ailleurs');
+});
+
+test('plus tard, on passe par le signet, jamais par /back', () => {
+  assert.deepStrictEqual(D.lootRoutes({ dist: 110, homeDist: 2, retry: true }), ['home']);
+  assert.deepStrictEqual(D.lootRoutes({ dist: 80, retry: true }), ['walk']);
+  assert.strictEqual(D.sweepStep({ elapsedMs: 3000, hp: 20, dist: 110 }), 'moved');
 });

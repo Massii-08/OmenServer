@@ -7,7 +7,9 @@
 //   - un /sethome death refusé (en l'air, dans l'eau) laissait un vieux signet : « recovered » à 96 blocs du butin ;
 //   - on tentait d'abord de tuer tout le monde, nu, avant de ramasser.
 // Ici, la DÉCISION (pure) : y aller ou non, par où, que ramasser, quand décamper. UNE seule tentative par
-// butin : on n'y meurt pas deux fois. Le câblage (téléport, marche, ramassage) vit dans index.js.
+// butin ordinaire : on n'y meurt pas deux fois. Une ARMURE (≥ BIG_VALUE) vaut plusieurs voyages, espacés
+// (secp1/NethBot3, 36,6 min : 54,6 abandonnés après 2,9 s, un /home de la vie d'avant l'avait arraché du lieu).
+// Le câblage (téléport, marche, ramassage) vit dans index.js.
 
 const TTL_MS = 5 * 60 * 1000;        // disparition vanilla des objets au sol
 const TTL_MARGIN_MS = 15 * 1000;     // arriver 5 s avant la disparition ne sert à rien
@@ -33,6 +35,14 @@ const FORBIDDEN = new Set(['warden', 'wither', 'ender_dragon']);
 const SHOOTERS = new Set(['skeleton', 'stray', 'bogged', 'parched', 'pillager']);
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+// ─── UNE ARMURE COMPLÈTE MÉRITE PLUSIEURS VOYAGES (23/12) ────────────────────────────────────────
+const BIG_VALUE = 20;                // en lingots : trois pièces d'armure de fer
+const BIG_TRIES = 3;
+const RETRY_GAP_MS = 45 * 1000;      // le temps que les tueurs se dispersent
+const RETRY_HP = 14;
+const LAST_CALL_MS = 80 * 1000;      // de nuit, on n'attend plus l'aube quand il reste moins que ça
+const LOADED_DIST = 176;             // blocs : au-delà (simulation 10 chunks), le chunk dort et les objets ne vieillissent plus
+const OFF_SITE = 32;                 // plus loin que ça du butin : ce n'est pas « rien trouvé », c'est « pas là »
 const isPos = (p) => !!p && [p.x, p.y, p.z].every((v) => typeof v === 'number' && Number.isFinite(v));
 const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
@@ -74,6 +84,39 @@ function lootValue(items) {
   return Math.round(t * 10) / 10;
 }
 
+/** PUR — combien de voyages ce butin mérite. */
+function maxTries(value) { return num(value) >= BIG_VALUE ? BIG_TRIES : 1; }
+
+/** PUR — âge RÉEL des objets : le temps passé chunk endormi (`frozen`, ms) ne les fait pas vieillir. */
+function lootAge(debt, now) { return debt ? now - num(debt.at) - num(debt.frozen) : Infinity; }
+
+/**
+ * PUR — après un voyage : que reste-t-il à reprendre ? → la dette à garder, ou null (soldée).
+ * `seen` = le lieu a été fouillé jusqu'au bout (rien d'autre au sol) ; `left` = valeur vue au sol en partant.
+ */
+function debtAfterTrip(debt, { got = 0, left = 0, seen = false, now } = {}) {
+  if (!debt) return null;
+  const rest = Math.round((seen ? num(left) : Math.max(num(left), num(debt.value) - num(got))) * 10) / 10;
+  if (rest < BIG_VALUE || num(debt.tries) >= BIG_TRIES) return null;
+  if (lootAge(debt, now) > TTL_MS - TTL_MARGIN_MS) return null;
+  return Object.assign({}, debt, { value: rest, triedAt: now });
+}
+
+/**
+ * PUR — un butin gardé pour plus tard : y retourner MAINTENANT ? → { go, reason, drop }.
+ * De jour ou sous terre dès qu'on est remis ; de nuit en surface, seulement au dernier moment.
+ */
+function planRetry({ debt, now, night = null, hp = 20 } = {}) {
+  if (!debt || !(num(debt.tries) > 0) || !debt.exact || !isPos(debt)) return { go: false, reason: 'none', drop: false };
+  if (num(debt.tries) >= maxTries(debt.value)) return { go: false, reason: 'already_tried', drop: true };
+  const left = TTL_MS - TTL_MARGIN_MS - lootAge(debt, now);
+  if (left <= 0) return { go: false, reason: 'despawned', drop: true };
+  if (now - num(debt.triedAt) < RETRY_GAP_MS) return { go: false, reason: 'cooling', drop: false };
+  if (hp < RETRY_HP) return { go: false, reason: 'low_hp', drop: false };
+  if (night === true && !debt.underground && left > LAST_CALL_MS) return { go: false, reason: 'night', drop: false };
+  return { go: true, reason: night === true && !debt.underground ? 'last_call' : 'ready', drop: false };
+}
+
 /**
  * PUR — la dette à retenir quand on meurt : la nouvelle, sauf si l'ancienne, encore valable et jamais tentée,
  * vaut plus (mort nu, loin de son vrai butin). Une nouvelle mort près d'un butin déjà tenté HÉRITE de sa
@@ -81,10 +124,15 @@ function lootValue(items) {
  */
 function mergeDebt(old, next, now) {
   if (!next) return old || null;
-  const live = !!(old && old.exact && num(old.at) > 0 && now - old.at < TTL_MS - TTL_MARGIN_MS && isPos(old));
+  const live = !!(old && old.exact && num(old.at) > 0 && lootAge(old, now) < TTL_MS - TTL_MARGIN_MS && isPos(old));
   if (!live) return next;
   if (num(old.tries) > 0) {
-    return dist3(old, next) <= SAME_SPOT ? Object.assign({}, next, { tries: num(old.tries) }) : next;
+    const again = num(old.tries) < maxTries(old.value);
+    if (dist3(old, next) > SAME_SPOT) return again && num(old.value) > num(next.value) ? old : next;
+    // Re-mort sur son butin : ce qu'on n'a pas ramassé y est encore, avec son âge à lui.
+    const rest = again ? num(old.value) : 0;
+    const base = rest > num(next.value) ? { at: old.at, frozen: num(old.frozen), x: old.x, y: old.y, z: old.z } : {};
+    return Object.assign({}, next, base, { value: Math.round((rest + num(next.value)) * 10) / 10, tries: num(old.tries), triedAt: now });
   }
   return num(old.value) > num(next.value) ? old : next;
 }
@@ -111,21 +159,24 @@ function planLootTrip({ debt, now, night = null, kept = false } = {}) {
   if (!isPos(debt) || !Number.isFinite(debt.at)) return out(false, 'invalid');
   if (kept) return out(false, 'kept_inventory');
   if (!debt.exact) return out(false, 'not_a_death');
-  if (now - debt.at > TTL_MS - TTL_MARGIN_MS) return out(false, 'despawned');
+  if (lootAge(debt, now) > TTL_MS - TTL_MARGIN_MS) return out(false, 'despawned');
   if (debt.lava) return out(false, 'lava');
   if (value < MIN_VALUE) return out(false, 'worthless');
   const risk = lootRisk({ mobs: debt.mobs, night, underground: !!debt.underground });
   if (risk === Infinity) return out(false, 'deadly_mob', 99);
-  if (num(debt.tries) > 0) return out(false, 'already_tried', risk);
+  if (num(debt.tries) > 0) return out(false, num(debt.tries) < maxTries(value) ? 'later' : 'already_tried', risk);
   if (risk > 0 && value <= risk) return out(false, 'not_worth_it', risk);
   return out(true, 'worth_it', risk);
 }
 
 /** PUR — les chemins à essayer, dans l'ordre : 'walk' | 'back' | 'home'. Toujours vérifiés à l'arrivée. */
-function lootRoutes({ dist, homeDist = null, night = false } = {}) {
+function lootRoutes({ dist, homeDist = null, night = false, retry = false } = {}) {
   if (Number.isFinite(dist) && dist <= DIRECT_WALK) return ['walk'];
-  const r = ['back'];
-  if (Number.isFinite(homeDist) && homeDist <= HOME_OK) r.push('home');
+  const home = Number.isFinite(homeDist) && homeDist <= HOME_OK;
+  // Plus tard, /back ne connaît que le dernier téléport : le signet posé sur le butin passe devant.
+  if (retry && home) return ['home'];
+  const r = retry ? [] : ['back'];
+  if (home) r.push('home');
   if (Number.isFinite(dist) && dist <= (night ? WALK_MAX_NIGHT : WALK_MAX_DAY)) r.push('walk');
   return r;
 }
@@ -145,8 +196,9 @@ function pickDrop(drops, { hostiles = 0, skip = null } = {}) {
   return best;
 }
 
-/** PUR — un pas du ramassage : 'wait' | 'collect' | 'done' | 'escape' | 'timeout'. */
-function sweepStep({ elapsedMs, hp, hostiles = 0, shooters = 0, creeperDist = null, target = false } = {}) {
+/** PUR — un pas du ramassage : 'wait' | 'collect' | 'done' | 'escape' | 'timeout' | 'moved' (téléporté ailleurs). */
+function sweepStep({ elapsedMs, hp, hostiles = 0, shooters = 0, creeperDist = null, target = false, dist = 0 } = {}) {
+  if (dist > OFF_SITE) return 'moved';
   if (Number.isFinite(creeperDist) && creeperDist <= 3) return 'escape';
   if (hostiles > 0 && Number.isFinite(hp) && hp <= (shooters > 0 ? ESCAPE_HP_SHOOTER : ESCAPE_HP)) return 'escape';
   if (elapsedMs >= SWEEP_MAX_MS) return 'timeout';
@@ -155,7 +207,8 @@ function sweepStep({ elapsedMs, hp, hostiles = 0, shooters = 0, creeperDist = nu
 }
 
 module.exports = {
-  itemValue, isThreat, lootValue, mergeDebt, lootRisk, planLootTrip, lootRoutes, pickDrop, sweepStep, SHOOTERS,
+  itemValue, isThreat, lootValue, mergeDebt, maxTries, lootAge, debtAfterTrip, planRetry, lootRisk, planLootTrip, lootRoutes, pickDrop, sweepStep, SHOOTERS,
   TTL_MS, TTL_MARGIN_MS, SAME_SPOT, LAND_OK, HOME_OK, DIRECT_WALK, SWEEP_RADIUS, SWEEP_MAX_MS, SWEEP_SETTLE_MS,
+  BIG_VALUE, BIG_TRIES, RETRY_GAP_MS, RETRY_HP, LAST_CALL_MS, LOADED_DIST, OFF_SITE,
   TARGET_MAX_MS, ESCAPE_HP, ESCAPE_HP_SHOOTER, MIN_VALUE,
 };
