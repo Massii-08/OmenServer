@@ -509,13 +509,14 @@ const SIDE_DIST = 20;
 const SIDE_UP = 12;
 const SIDE_DOWN = 10;
 const SIDE_MIN_ORES = 3;
+const SIDE_MIN_LEFT_MS = 18000;           // moins : le retour au four mange le gain
 const SIDE_OVER_MS = 20000;               // le four attend le dernier minerai : revenir à la grappe coûterait plus
 /** PUR — cette grappe se mine-t-elle pendant ce qu'il reste de cuisson (`left`) ? Approche mesurée : environ 1,5 s par bloc. */
 function sideSite({ job, site, left } = {}) {
-  if (!job || !job.pos || !site || !(site.count >= SIDE_MIN_ORES)) return false;
+  if (!job || !job.pos || !site || !(site.count >= SIDE_MIN_ORES) || !(left >= SIDE_MIN_LEFT_MS)) return false;
   const dy = site.y - job.pos.y;
   if (Math.hypot(site.x - job.pos.x, site.z - job.pos.z) > SIDE_DIST || dy > SIDE_UP || dy < -SIDE_DOWN) return false;
-  return (Number(left) || 0) + SIDE_OVER_MS >= 1500 * site.dist + 12000;
+  return left + SIDE_OVER_MS >= 1500 * site.dist + 12000;
 }
 
 /**
