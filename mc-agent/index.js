@@ -13087,7 +13087,15 @@ async function runCaveIron(opts = {}) {
         if (!b) return 'unknown';
         return caveIronPick.isIronOre(b.name) ? 'ore' : 'gone';
       },
-      approach: (o, errs) => _caveGotoOre(o, mineTok, errs, 30000, { tunnel: true, walkMs: 15000 }),
+      approach: async (o, errs) => {
+        const p = bot.entity && bot.entity.position;
+        // Emporté loin du filon pendant le minage (carteE5/NethBot1, un creeper fui 20 blocs plus bas : 3 min de marche et de galeries) : trajet calculé.
+        if (p && Math.hypot(p.x - o.x, p.y - o.y, p.z - o.z) > 10) {
+          if (await _caveRouteTo([o], mineTok, errs, 60)) return true;
+          if (mineTok.cancelled || errs.some(tripCut)) return false;   // coupé : on repart de là une fois au calme
+        }
+        return _caveGotoOre(o, mineTok, errs, 30000, { tunnel: true, walkMs: 15000 });
+      },
       // Même garde que le ramassage opportuniste : jamais à travers la paroi (anti « x-ray »).
       canSee: (o) => {
         const b = bot.blockAt(vec3Lib(o.x, o.y, o.z));
