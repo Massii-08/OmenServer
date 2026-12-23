@@ -179,6 +179,24 @@ function sandbox(o = {}) {
   return sb;
 }
 
+test('entre deux bêtes : blessé ou affamé, il mange ce qu il vient de ramasser ; indemne, il enchaîne', async () => {
+  const bite = async (health, food, points) => {
+    const sb = { bot: { health, food }, bites: 0, foodPoints: () => points, buildCtxInv: () => ({}), HOLD_HP: 6, HURT_BITE_HP: 10, hungerNetTick: async () => { sb.bites++; } };
+    vm.createContext(sb);
+    vm.runInContext(fnSrc('huntBite') + '\n' + fnSrc('huntHealReady'), sb);
+    await sb.huntBite();
+    return [sb.bites, sb.huntHealReady()];
+  };
+  assert.deepStrictEqual(await bite(6, 9, 3), [1, false], 'une vache : pas encore de quoi remonter à 18');
+  assert.deepStrictEqual(await bite(6, 12, 9), [1, true], 'de quoi : la chasse s arrête');
+  assert.deepStrictEqual(await bite(18, 7, 9), [1, false]);
+  assert.deepStrictEqual(await bite(18, 14, 9), [0, false]);
+  assert.deepStrictEqual(await bite(5, 9, 0), [0, false], 'rien ramassé');
+  assert.deepStrictEqual(await bite(5, 20, 0), [0, true], 'repu : la vie remonte');
+  for (const f of ['huntCookGoal', 'grazeStep']) assert.match(fnSrc(f), /between: \(\) => huntBite\(\)/);
+  assert.match(fnSrc('huntCookGoal'), /enough: \(\) => huntHealReady\(\)/);
+});
+
 test('grazeLook : à 6 PV et moins, aucune bête « au passage » (le soin ou le repas d abord) ; à 7, si', async () => {
   const sb = sandbox({ cost: 5 });
   sb.bot.health = 6;
