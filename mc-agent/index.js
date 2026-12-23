@@ -14778,7 +14778,7 @@ function saySteps(skill, r) {
   if (r && r.legs) emit({ type: 'steps', skill, n: r.legs.n, ok: r.legs.ok, fail: r.legs.fail });
   return r;
 }
-const tunnelTo = async (b, target, opts, token) => saySteps('tunnel', await _tunnelToRaw(b, target, opts, token));
+const tunnelTo = async (b, target, opts, token) => saySteps('tunnel', await _tunnelToRaw(b, target, Object.assign({ handBusy }, opts), token));   // un repas ou un duel ne coupe plus le tunnel
 
 /** Persiste la marque de position du branch-mine (mémo base, FUSION). `force` ignore le throttle. */
 function _bmPersistMark(phase, force) {
