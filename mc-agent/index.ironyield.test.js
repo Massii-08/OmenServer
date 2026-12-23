@@ -111,7 +111,7 @@ function caveSandbox(o = {}) {
   vm.createContext(sb);
   run(sb, [constSrc('IRON_CAVE_CACHE_MS'), letSrc('_ironCaveCache'), constSrc('IRON_CAVE_OBJECTIVES'),
     letSrc('_caveCooldownEmitted'), letSrc('_caveDisabledEmitted'),
-    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
+    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveWay'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
     letSrc('_caveCutAt'), constSrc('CAVE_SAME_ALERT_MS'), letSrc('_caveDown'), fnSrc('_caveResumable'),
     letSrc('_caveLastRawIron'), letSrc('_caveTooFarEmitAt'),
     fnSrc('_caveRawIron'), fnSrc('_caveBudgetBlocks'), fnSrc('_caveBudgetRecord'),

@@ -135,7 +135,7 @@ const loopGuard = require('./loopGuard');   // sync_loop_capped + loop_lag (gels
 const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStrikes, nearSkipped: caveNearSkipped, approachBudgetMs: caveApproachBudgetMs, legWaypoint: caveLegWaypoint } = require('./skills/caveHunt');   // cave-first diamant (Massii 26/07)
 const { digVisibleOre, oreStateOf: diamondOreStateOf, DIAMOND_ORES } = require('./skills/diamondDig');   // casse VÉRIFIÉE d'un diamant visible (25/10)
 const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en grotte (Massii 20/10)
-const { progressClock, resumeTrip, tripCut } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
+const { progressClock, resumeTrip, tripCut, foodWaits } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
 const { collectDrops, standGoal } = require('./skills/veinMine');
@@ -11948,6 +11948,7 @@ let _tpCount = 0;                    // téléportations vues (onTeleport) — l
 let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
 let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours — lu par le timer du ramassage (oregrab.grabScope)
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
+let _caveWay = null;                 // sortie de grotte en cours : { d0, dist(), mining } — lu par foodHeldBy (timer de faim)
 let _caveDown = null;                // escalier de grotte de l'essai en cours : { y0, top (1re marche de l'essai), start (marche d'approche), dig, at, sealed }
 const CAVE_DUSK_WALK = 16;           // blocs : la première marche est à deux pas, on y va même à la nuit
 const CAVE_DIG_START_MS = 45000;     // un escalier qui n'a pas gagné 3 blocs d'ici là ne met personne à l'abri
@@ -12596,6 +12597,8 @@ function _caveResumable(d, tok, mineTok, gave) {
     } finally { clearInterval(watch); }
   };
   d.travel = async (c) => {
+    const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.min(...c.ores.map((q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z))) : Infinity; };
+    const way = _caveWay = { d0: dist(), dist, mining: false };
     const r = await run(tok, c.ores, (errs) => {
       const left = c.ores.filter((q) => d.oreState(q) !== 'gone');   // un coéquipier a pu passer pendant l'alerte
       if (left.length) return travel(Object.assign({}, c, { ores: left }), errs);
@@ -12603,6 +12606,7 @@ function _caveResumable(d, tok, mineTok, gave) {
       return 'all_gone';
     });
     gave.why = r.why;
+    way.mining = r.r === true;
     return r.r;
   };
   d.approach = async (q) => (await run(mineTok, [q], async (errs) => (await approach(q, errs)) || (errs.some(tripCut) ? 'interrupted' : false),
@@ -12705,6 +12709,7 @@ async function runCaveIron(opts = {}) {
   } finally {
     _caveTripBusy = false;
     _caveDown = null;
+    _caveWay = null;
     // Grappe ratée pour de bon : la réservation n'est pas rendue, elle s'éteint seule (claims TTL) — un coéquipier
     // ne va pas perdre la même minute au même endroit.
     const dud = !!r && !r.ok && ['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason);
@@ -20530,6 +20535,19 @@ let _foodRunCooldownMs = FOOD_RUN_COOLDOWN_MS;
 // gère avec ce qu'on a en poche (filet « manger » ci-dessus) ou la chair de zombie ramassée après un
 // combat (wireCombatLoot). Le rationnement n'est PAS consommé : à l'aube la quête part au 1er tick.
 let _foodRunSterile = 0;   // sorties sans aucun gain d'affilée (niveau MODULE, piège #56)
+let _foodAlertHolds = 0;   // ticks de suite retenus par une alerte (trois au plus : un verrou jamais rendu affamerait le bot)
+/**
+ * Ce qui retient une sortie nourriture due, ou null (23/12). Une alerte : prendre la main arrête la fuite (carteE3/NethBot3 7.37,
+ * creeper à 4,6 blocs, mort 6 s après). Une sortie de grotte passée la moitié : carteC13/NethBot2 16.8, 79 s perdues à 8 blocs de 11 fers.
+ */
+function foodHeldBy() {
+  const who = _caveAlert();
+  _foodAlertHolds = who ? _foodAlertHolds + 1 : 0;
+  if (who && _foodAlertHolds <= 3) return who;
+  _foodAlertHolds = 0;
+  const w = _caveWay;
+  return w && foodWaits({ food: bot.food, hp: bot.health, d0: w.d0, d: w.dist(), mining: w.mining }) ? 'iron_cave' : null;
+}
 /** `inGoal` : appelée DEPUIS un but du planner (recoverLowHp) — il tient déjà la main, l'attendre serait s'attendre soi-même (30 s perdues, 4 fois sur 4). */
 async function foodRunTick({ inGoal = false } = {}) {
   if (_foodRunBusy) return;
@@ -20561,6 +20579,8 @@ async function foodRunTick({ inGoal = false } = {}) {
     // Bredouille ICI il y a peu : les mêmes bêtes sont toujours hors d'atteinte (dep1 : 5 sorties vides de suite).
     if (!underDue && typeof _foodSterileAt !== 'undefined' && _foodSterileAt
       && sterileHere({ at: _foodSterileAt.at, from: _foodSterileAt, pos: bot.entity.position, now: Date.now(), food: bot.food })) return;
+    const heldBy = !inGoal && typeof foodHeldBy === 'function' ? foodHeldBy() : null;
+    if (heldBy) { emit({ type: 'food_wait', why: heldBy, food: bot.food, hp: bot.health }); return; }
     const looted0 = typeof _foodLooted === 'number' ? _foodLooted : 0;
     _foodRunBusy = true;
     _lastFoodRunAt = Date.now();

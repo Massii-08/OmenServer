@@ -355,6 +355,44 @@ test('foodRunTick : le fer d un équipier passe avant (deux morts de donneurs da
   assert.strictEqual(sb.log.ensure, 1);
 });
 
+test('foodRunTick : retenue (trajet presque fini, alerte) → rien ne part et rien n est consommé ; au tick suivant elle part', async () => {
+  const sb = foodTickSandbox({ y: 15, food: 8 });
+  let who = 'creeper';
+  sb.foodHeldBy = () => who;
+  const last = sb._lastFoodRunAt;
+  await run(sb, 'foodRunTick()');
+  assert.deepStrictEqual([sb.log.ensure, sb._lastFoodRunAt, sb.base.foodGate], [0, last, undefined]);
+  assert.deepStrictEqual(sb.events.map((e) => [e.type, e.why, e.food]), [['food_wait', 'creeper', 8]]);
+  who = null;
+  await run(sb, 'foodRunTick()');
+  assert.strictEqual(sb.log.ensure, 1);
+  who = 'iron_cave';
+  sb.clock.t += 5 * 60000;
+  await run(sb, 'foodRunTick({ inGoal: true })');
+  assert.strictEqual(sb.log.ensure, 2, 'demandée par un but : il a déjà décidé');
+  const full = foodTickSandbox({ y: 15, food: 18 });
+  full.foodHeldBy = () => 'iron_cave';
+  await run(full, 'foodRunTick()');
+  assert.strictEqual(full.events.length, 0, 'pas faim : rien à retenir, rien à dire');
+});
+
+test('foodHeldBy : une alerte retient trois ticks de suite au plus ; ensuite seul le trajet compte', () => {
+  const sb = { _caveAlert: () => sb.alert, alert: 'creeper', _caveWay: null, foodWaits: require('./skills/caveTravel').foodWaits, bot: { food: 9, health: 20 } };
+  vm.createContext(sb);
+  run(sb, SRC.match(/^let _foodAlertHolds = .+$/m)[0] + '\n' + fnSrc('foodHeldBy'));
+  const now = () => run(sb, 'foodHeldBy()');
+  assert.deepStrictEqual([now(), now(), now(), now()], ['creeper', 'creeper', 'creeper', null], 'un verrou jamais rendu n affame pas le bot');
+  assert.strictEqual(now(), 'creeper');
+  sb.alert = null;
+  assert.strictEqual(now(), null);
+  sb._caveWay = { d0: 30, dist: () => 20 };
+  assert.strictEqual(now(), null);
+  sb._caveWay.dist = () => 15;
+  assert.strictEqual(now(), 'iron_cave');
+  sb.bot.food = 6;
+  assert.strictEqual(now(), null);
+});
+
 test('foodRunTick : en surface la sourdine reste respectée (comportement d\'avant)', async () => {
   const sb = foodTickSandbox({ y: 70, food: 6 });
   await run(sb, 'foodRunTick()');
