@@ -2300,8 +2300,8 @@ function noteIronMates(mates, now) {
   }
 }
 
-/** Calcule un plan SANS rien réserver ni publier. */
-function computeIronAid(mates, now) {
+/** Calcule un plan SANS rien réserver ni publier. `inHand` = un plan dont les pièces sont déjà prêtes : que faire APRÈS elles ? */
+function computeIronAid(mates, now, inHand = null) {
   const p = bot && bot.entity && bot.entity.position;
   if (!REGROUP || IS_MAPPER || !presence || !p) return null;
   const worn = wornIronCount([..._wornArmor()]);
@@ -2314,10 +2314,11 @@ function computeIronAid(mates, now) {
     && (_ironAidPasses > 0 || !(world.objective && ['iron_help', 'iron_armor'].includes(world.objective.type)))) return null;
   return ironAidPure.planIronAid({
     selfName: bot.username, selfWorn: worn, self: { x: p.x, y: p.y, z: p.z }, mates, now, canTp,
-    pocket: { pieces: _giftPocket().good, ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0,
+    pocket: { pieces: _giftPocket().good.filter((x) => !(inHand && inHand.pieces.includes(x))), ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0,
       cooking: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 },
     latched: _teamLatchActive(), noForge: now < _ironAidNoForgeUntil,
-    skip: _ironAidSkip, rest: _ironAidRest, seen: _ironAidSeen, delivered: { ..._ironAidDelivered, ...held }, current: _ironAid, safe: rdvSafeNow(true),
+    skip: _ironAidSkip, rest: _ironAidRest, seen: _ironAidSeen, delivered: { ..._ironAidDelivered, ...held, ...(inHand ? { [inHand.to]: { at: now, pieces: inHand.pieces, ingots: 0 } } : {}) },
+    current: inHand ? null : _ironAid, safe: rdvSafeNow(true),
   });
 }
 
@@ -2561,6 +2562,57 @@ function aidGoesNow(g) {
   return !!g && g.skill === 'deliverIronAid' && !!_ironAid && !(bot.food <= 0) && aidTripNow(_ironAid.to) !== 'rest';
 }
 
+// ─── LE DONNEUR MOURANT (23/12) ───────────────────────────────────────────────────────────────────
+// Sous 6 PV, à jeun, il ne guérira pas seul. pausep1/NethBot3 : le plastron de NethBot1 en poche, à 24 blocs de sa base, 6,8 min
+// dans un trou. carteE1/NethBot2 : 18 fers bruts et du charbon, 8,8 min muré sans un geste. La remise par /home prend 7 à 28 s.
+const DYING_AID_HP = 4;                // de nuit : une flèche a coûté 4,1 PV à un bot en fer complet
+const DYING_AID_FOE = 16;
+const DYING_AID_GAP_MS = 180000;       // un départ par 3 min
+const DYING_AID_CALL_MS = 30000;
+let _dyingAidAt = 0;
+let _dyingAidCallAt = 0;
+let _aidHandoff = false;               // sorti de son abri pour livrer : le planner re-décide
+
+/** Mourant, une pièce prête : la remettre par ma base vaut-il mieux qu'attendre ici avec elle ? */
+function dyingAidGo() {
+  const aid = world.objective && world.objective.type === 'iron_help' ? ironAidNow() : null;
+  if (!aid || !aid.ready || bot.food <= 0 || (isNight(bot) && !(bot.health >= DYING_AID_HP))) return false;
+  const foe = _seenThreatDist();
+  return !(Number.isFinite(foe) && foe <= DYING_AID_FOE) && aidTripNow(aid.to) === 'base';
+}
+
+/** Mourant, avant de se terrer ou de chasser : 'go' (ce but livre : il part) | 'call' (au planner de choisir la livraison) | null. */
+function dyingAidStep(g) {
+  const now = Date.now();
+  if (now - _dyingAidAt < DYING_AID_GAP_MS || !dyingAidGo()) return null;
+  if (g.skill !== 'deliverIronAid') {
+    if (now - _dyingAidCallAt < DYING_AID_CALL_MS) return null;
+    _dyingAidCallAt = now;
+    return 'call';
+  }
+  _dyingAidAt = now;
+  emit({ type: 'aid_dying_go', to: _ironAid.to, hp: Math.round(bot.health * 10) / 10, food: bot.food, night: isNight(bot), y: Math.round(bot.entity.position.y) });
+  return 'go';
+}
+
+/** Une pièce prête et la vie du trajet : la remise passe avant la chasse (minuteur de la faim, abri). Affamé, l'inverse, sauf terré la nuit (0). */
+function aidFirstNow(minFood = 6) {
+  const aid = world.objective && world.objective.type === 'iron_help' ? ironAidNow() : null;
+  if (!aid || !aid.ready || !(bot.food > minFood)) return false;
+  return dyingNow() ? Date.now() - _dyingAidAt >= DYING_AID_GAP_MS && dyingAidGo() : aidGoesNow({ skill: 'deliverIronAid' });
+}
+
+/** Ce que ma poche paie encore pour un équipier, à forger sur place : { to, piece, cost } | null. Une pièce déjà prête : la suivante. */
+function donorHoleNow() {
+  let aid = ironAidNow();
+  if (aid && aid.ready) aid = aid.pieces.length && presence ? computeIronAid(presence.list().filter((m) => m && m.name !== bot.username), Date.now(), aid) : null;
+  if (!aid || aid.ready) return null;
+  const inv = buildCtxInv(bot);
+  const iron = (inv.iron_ingot || 0) + (inv.raw_iron || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0);
+  const piece = aid.pieces.find((x) => ironAidPure.COST[x] <= iron);
+  return piece ? { to: aid.to, piece, cost: ironAidPure.COST[piece] } : null;
+}
+
 /** Donneur blessé : finir le combat au contact, guérir si c'est possible, sinon partir. Jamais plus de deux refus de suite. */
 async function aidHurtStep(to, tok, gen) {
   const dead = () => tok.cancelled || lifeStale(gen);
@@ -2609,7 +2661,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   if (baseOnly && route !== 'hand') {
     const there = rdvPure.atBase(latest());                    // il y est déjà : il reste quelques pas
     const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: null, safe: rdvSafeNow(true), mateSafe: base });
-    const viaHome = plan.viaHome || _distTo(base || m) > 16;
+    const viaHome = plan.viaHome || _distTo(base || m) > 16 || (typeof cellSealedNow === 'function' && cellSealedNow());   // muré : /home sort du trou
     emit({ type: 'aid_trip', to, mode: there ? 'walk' : 'rdv', via_home: viaHome, walk_s: null, rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, hurt: true });
     if (!there) return base && (await meet({ ...plan, viaHome })) ? 'rdv' : null;
     if (viaHome) await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
@@ -3498,11 +3550,16 @@ async function foodFirstStep(g, gen) {
   if (g.skill === 'deliverIronAid' && canDie && !_dying && bot.food > 0 && _wornArmor().size >= 4) return null;
   const _tok = taskToken;
   let acted = false;
+  let forging = false;               // retenu sous terre, il fabrique pour un équipier
   for (;;) {
     if (_tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     const now = Date.now();
     const dying = canDie && dyingNow();
     const need = dying || foodFirstNeed();
+    // La pièce d'un équipier est prête et ma base à un /home : la lui porter d'abord, ni le trou ni la chasse ne me guériront plus vite.
+    const aid = dying && !forging && typeof dyingAidStep === 'function' ? dyingAidStep(g) : null;
+    if (aid) return aid === 'go' ? null : { ok: false, reason: 'recovering', wait: true, outcome: 'aid_ready' };
+    forging = false;
     // Mourant, la nuit : à l'abri jusqu'à l'aube, même relâché il y a peu (6 à 10 PV compris) ; 12 min au plus.
     const hold = need && (dying ? nightHold({ health: Math.min(bot.health, HOLD_HP), food: bot.food, isNight: !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) }) : lowHpNightHold());
     const blocked = typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow();
@@ -3568,6 +3625,7 @@ async function foodFirstStep(g, gen) {
             const placed = await withTimeout(nightSeal(), 10000, () => {});
             if (first || placed > 0) emit({ type: 'food_first_seal', placed: placed || 0, open: nightSealOpen().length, foe: typeof foe === 'number' ? Math.round(foe) : null, hp: bot.health });
           }
+          forging = typeof donorPitStep === 'function' && await donorPitStep();
         } else await maybeNightShelter(true, { force: true });
         await sleep(2000);
       } catch (e) { swallow('food_first:hold', e); await sleep(2000); }
@@ -7822,6 +7880,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
           exitThreats: dawnExitThreatsNow, onExit: exitAwayFromThreats,   // sortie sûre (fix 20/10)
           endWhenDisplaced: () => nightLockdownNow(),
           whileSealed: shelterWhileSealed,                                  // crafter dans le trou (22/10)
+          aidFirst: typeof aidFirstNow === 'function' ? aidFirstNow : null, // donneur, à l'aube : la remise avant tout (23/12)
           holdDusk: naked,                                                  // nu : le crépuscule compte comme la nuit (25/10)
         }), SHELTER_HARD_MAX_MS,
         () => { shTok.cancelled = true; emit({ type: 'shelter', action: 'hard_timeout' }); try { stopMotion({ arm: true }); } catch (e) {} });
@@ -7856,6 +7915,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
           try { if (pick) await foodGiftOnFoot(pick, _lifeGen, true); } catch (e) { swallow('food_gift:call', e); }
           lastShelterT = 0;                                              // de retour : se terrer aussitôt, pas dans dix minutes
         }
+        if (sres && sres.handoff === 'aid_ready') { _aidHandoff = true; lastShelterT = 0; }   // idem, la livraison est un but du planner
         if (IS_MAPPER) {
           const reason = (sres && sres.reason) || null;
           // borne de 13 min atteinte = nuit passée terré ; tâche annulée (mort, ordre) ≠ trou raté
@@ -9589,8 +9649,22 @@ async function _shelterForge(info, st, canOpen) {
   if (_furnaceJob && !furnaceJobNear()) parkFurnaceJob();      // un four laissé au loin n'empêche pas celui-ci
   const sig = forgeSig();
   const hasFurnace = bot.inventory.items().some((i) => i.name === 'furnace');
+  const team = typeof donorHoleNow === 'function' && _wornArmor().size >= 4 ? donorHoleNow() : null;   // complet : son fer est à l'équipe
+  if (team) {
+    const make = sig.ingots >= team.cost ? team.piece : !hasFurnace && !_furnaceJob && sig.raw > 0 ? 'furnace' : null;
+    if (make && st.failed.has(make)) return mine ? 'cooking' : null;
+    if (make && !craftLowHpBlocked()) {
+      const r = await withTimeout(craftSmart({ name: make, count: 1, _inPlace: true }), SHELTER_CRAFT_MS, () => { try { stopMotion(); } catch (e) { swallow('shelter:stop', e); } });
+      const ok = !!(r && r.ok);
+      if (!ok && !(r && r.reason === 'low_hp_skip')) st.failed.add(make);
+      if (ok && make === team.piece) { _ironAidAt = 0; emit({ type: 'gift_craft', item: make, to: team.to, aid: true, where: 'shelter' }); }
+      else emit({ type: 'night_craft', goal: make, count: 1, ok, reason: ok ? null : ((r && r.reason) || 'unknown'), mode: info.mode, to: team.to });
+      await _shelterReseal(info);
+      return 'acted';
+    }
+  }
   const n = _furnaceJob || !hasFurnace || Date.now() < (st.smeltAt || 0) ? 0
-    : shelterSmeltCount({ raw: sig.raw, ingots: sig.ingots, need: ironNeedNow(), nextCost: sig.nextCost, timeOfDay: bot.time.timeOfDay });
+    : shelterSmeltCount({ raw: sig.raw, ingots: sig.ingots, need: team ? team.cost : ironNeedNow(), nextCost: team ? team.cost : sig.nextCost, timeOfDay: bot.time.timeOfDay });
   if (n > 0) {
     _furnaceJobBusy = true;
     let ok = false;
@@ -9627,9 +9701,47 @@ function shelterStayWhy(st) {
   return why || (typeof dyingNow === 'function' && dyingNow() ? 'dying' : null);
 }
 
+/** Le fer de ma poche devient la pièce d'un équipier, un geste par pas. true = j'y travaille encore, ou ça cuit. */
+async function donorForge(info, st, canOpen) {
+  const did = await _shelterForge(info, st, canOpen);
+  return did === 'acted' || (did === 'cooking' && !!_furnaceJob && Date.now() < (_furnaceJob.readyAt || 0) + 10000);   // four bloqué : on ne l'attend pas
+}
+
+/**
+ * Entré dans l'abri avec ses 4 pièces (blessé, à jeun) : manger, fondre et forger pour un équipier, puis sortir la remettre dès que
+ * sa vie le permet. Guéri, il retourne travailler. → null | 'leave_aid' | 'leave_armed'
+ */
+async function donorInShelter(info, st) {
+  try { if (await hungerNetTick('shelter', { sealed: true })) return null; } catch (e) { swallow('shelter:donor_eat', e); }
+  const foe = _shelterFoeDist(info.mode);
+  const alone = foe == null || foe > NIGHT_WALLED_CLEAR_DIST;
+  if (st.leak > 0 && (st.leakTries || 0) < SHELTER_LEAK_TRIES) { st.leakTries = (st.leakTries || 0) + 1; await _shelterReseal(info); }
+  if (await donorForge(info, st, info.mode === 'pit' || (alone && !!_nightCellItem(bot))) || taskToken.cancelled) return null;
+  if (Date.now() - (st.aidAt || 0) >= DYING_AID_GAP_MS && aidFirstNow(0)) { st.aidAt = Date.now(); return 'leave_aid'; }
+  if (!alone || !(bot.health > 10) || !ironAidNow()) return null;
+  await furnaceBeforeLeaving('armed', { hurry: true });
+  return 'leave_armed';
+}
+
+/** Retenu sous terre par la faim (foodFirstStep), sa case fermée : le même travail que dans l'abri. true = il y travaille encore. */
+async function donorPitStep() {
+  const p = bot.entity && bot.entity.position;
+  if (!p || _wornArmor().size < 4) return false;
+  const night = _nightId();
+  if (!_shelterCraft || _shelterCraft.night !== night) _shelterCraft = { night, failed: new Set(), handoff: null, lowHpSkipAt: 0 };
+  const st = _shelterCraft;
+  if (!st.pit || Math.hypot(st.pit.x - p.x, st.pit.y - p.y, st.pit.z - p.z) > 2) st.pit = { x: p.x, y: p.y, z: p.z };
+  const info = { mode: 'pit', depth: 0, anchor: st.pit };
+  await _shelterReseal(info);
+  if (st.leak > 0) return false;
+  _plugged = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };   // table et four s'encastrent dans la roche (cellPlaceOpts)
+  return donorForge(info, st, true);
+}
+
 /**
  * Hook `whileSealed` de l'abri : → null (rester) | 'leave_down' (plus rien à faire ici, descendre travailler) |
- * 'leave_open' (inondé, délogé, ou case qui ne ferme pas) | 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici).
+ * 'leave_open' (inondé, délogé, ou case qui ne ferme pas) | 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici) |
+ * 'leave_aid' (donneur : la pièce d'un équipier est prête).
  */
 async function shelterWhileSealed(info) {
   if (IS_MAPPER || !info) return null;
@@ -9648,7 +9760,7 @@ async function shelterWhileSealed(info) {
   const lifted = !!(p0 && info.anchor && p0.y - info.anchor.y >= 1.5);
   if ((st.wet >= 2 || lifted) && (st.lost || 0) < 3) { st.lost = (st.lost || 0) + 1; return 'leave_open'; }
   if (wet) return null;
-  if (worn >= 4 && st.worn0 >= 4) return null;                // déjà complet : terré pour ses PV ou après une mort
+  if (worn >= 4 && st.worn0 >= 4) return typeof donorInShelter === 'function' ? donorInShelter(info, st) : null;   // entré complet : terré pour ses PV
   const lockdown = nightLockdownNow();
   // MANGER AVANT TOUT (22/10, NethBot3 : PV bas dans son abri, faim < 18, de quoi manger, et 56
   // `night_craft torch low_hp_skip` — la garde refusait le craft « parce qu'il y a à manger » et rien
@@ -10712,7 +10824,9 @@ async function runSkillWithTelemetry(g) {
   // NUIT + (mort récente OU PV bas) pendant le kit → ABRI jusqu'à l'aube (vécu Surv4 : 7 morts
   // nocturnes en boucle ; un trou couvert coûte 2 blocs et sauve le kit).
   try { _preShelterGoal = g; } catch (e) { /* bacs à sable de test */ }   // lu par maybeNightShelter (nuit du mineur diamant)
+  if (typeof _aidHandoff !== 'undefined') _aidHandoff = false;
   if (!(typeof aidGoesNow === 'function' && aidGoesNow(g)) && await maybeNightShelter() && (taskToken.cancelled || lifeStale(_gen))) return { ok: false, reason: 'cancelled' };
+  if (typeof _aidHandoff !== 'undefined' && _aidHandoff) return { held: 'aid' };   // il a quitté son trou, une pièce prête : la livraison
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };   // l'abri peut durer : re-vérifier
   if (typeof _rdvPending !== 'undefined' && _rdvPending && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
   // Blessé, sorti de son abri pour descendre, descente ratée (`lastShelterT` à zéro) : il se remet à l'abri, il ne part pas
@@ -19712,6 +19826,8 @@ async function foodRunTick({ inGoal = false } = {}) {
   // Une chasse déjà en vol (hook de descente du planner, kit…) : pas de 2e sortie par-dessus — elles se
   // voleraient le pathfinder l'une l'autre (23/10).
   if (_huntCookBusy > 0) return;
+  // carteE1/NethBot2, 19,72 : l'aube, 2,4 PV, une pièce à faire ; le minuteur l'a emmené chasser à 30 blocs, il en est mort.
+  if (!inGoal && typeof aidFirstNow === 'function' && aidFirstNow()) return;
   let _foodTok = null;   // jeton de la sortie quand elle a PRÉEMPTÉ le planner (cf. foodRun.foodRunPreempt)
   try {
     if (!bot.inventory || !bot.entity) return;
