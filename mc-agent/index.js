@@ -3763,6 +3763,14 @@ async function healFirstStep(g) {
   return { ok: false, reason: 'recovering', wait: true, outcome };
 }
 
+const HURT_BITE_HP = 10;
+/** Entre deux bêtes, blessé ou affamé : ce qu'il vient de ramasser se mange tout de suite (pausep1/NethBot2 : trois vaches à 6 PV, pas une bouchée). */
+async function huntBite() {
+  if ((bot.health <= HURT_BITE_HP || bot.food <= 8) && bot.food < 18 && foodPoints(buildCtxInv(bot)) > 0) await hungerNetTick('hunt');
+}
+/** À 6 PV ou moins, de quoi remonter la faim à 18 et un peu plus : on arrête de chasser, healFirstStep prend la suite. */
+function huntHealReady() { return bot.health <= HOLD_HP && bot.food + foodPoints(buildCtxInv(bot)) >= 20; }
+
 /**
  * Nourri là-haut : retour au chantier, soigné d'abord. (carteE1/NethBot2, 20,06 : 0,15 PV, faim 18, `/home work`, mort à y 14 une
  * seconde après.) Toujours à 6 PV : il reste en surface, le prochain but le soignera ou l'enverra manger.
@@ -3880,7 +3888,7 @@ async function grazeStep(g) {
         }
         return huntPassive(bot, { count: pack ? 6 : dusk ? 4 : 3, maxDistance: dusk ? HUNT_SIGHT_RADIUS : 48, maxCost: dusk ? DUSK_COST : GRAZE_DIST_HUNGRY + 8,
           ms: Math.max(10000, ms - (Date.now() - t0)) }, tok,
-        { graceMs: dusk ? 8000 : 0, enough: () => foodPoints(buildCtxInv(bot)) >= (pack ? PACK_POINTS : 18), makeRoom: () => huntMakeRoom(), onPrey: (o) => noteHuntPrey(o, dusk ? look.mode : 'graze') });
+        { graceMs: dusk ? 8000 : 0, enough: () => foodPoints(buildCtxInv(bot)) >= (pack ? PACK_POINTS : 18), makeRoom: () => huntMakeRoom(), between: () => huntBite(), onPrey: (o) => noteHuntPrey(o, dusk ? look.mode : 'graze') });
       }, ms + 15000, { name: 'graze' });
     } finally { _huntCookBusy--; if (!pack) _grazeDay.spent += Date.now() - t0; }
     if (pack) {
@@ -6557,8 +6565,9 @@ async function huntCookGoal(target, opts = {}) {
         // `ms` : la chasse tient ELLE-MÊME son échéance et rend ses prises ; withTimeout n'est plus qu'un filet
         // (prises et causes étaient perdues à 45 s pile : `kills:0` avec 4 bœufs en poche, banc 22/12).
         huntPassive(bot, { count, maxDistance: HUNT_RUN_RADIUS, maxCost: HUNT_RUN_COST, maxFails: HUNT_MAX_FAILS, ms }, token,
-          { onPrey: (o) => noteHuntPrey(o), makeRoom: () => huntMakeRoom() }),
+          { onPrey: (o) => noteHuntPrey(o), makeRoom: () => huntMakeRoom(), between: () => huntBite(), enough: () => huntHealReady() }),
         ms + HUNT_HARD_EXTRA_MS, () => { try { cancel(); } catch (e) {} try { stopMotion(); } catch (e) {} }),
+      enough: () => huntHealReady(),
       // Piles de viande crue, la plus abondante d'abord : le four se pose (puis se reprend) une fois par
       // TYPE de viande, on cuit donc le plus gros tas en premier.
       rawStacks: () => Object.entries(RAW2COOKED)

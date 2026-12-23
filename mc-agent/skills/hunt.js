@@ -340,7 +340,7 @@ function preyOutcome(s = {}) {
  * huntPassive(bot, {count, maxDistance, names, maxFails, ms}, token, deps) → {ok, kills, fails, causes?, lost?}
  * deps : sleep, goto (ramassage), approach(prey,{ms,token})→true|false|cause, killTimeoutMs, approachMs, pickupMs,
  *        pickupGotoMs, retargetMs, now, tick, makeRoom() (poche pleine : jeter un déchet avant de ramasser),
- *        enough() → bool (réserve faite : on s'arrête), onPrey({name,outcome,dist,left,dy,took_ms,why?,loot?,full?}).
+ *        between() (attendu après chaque prise : une bouchée si blessé), enough() → bool (réserve faite : on s'arrête), onPrey({name,outcome,dist,left,dy,took_ms,why?,loot?,full?}).
  * `maxCost` (optionnel) : effort maximal pour une bête (preyCost) — la chasse au passage.
  * `loot` (résultat, `kill`) : points de faim RAMASSÉS, même avalés avant la fin de la sortie.
  * `names` (optionnel) : ne chasser QUE ces espèces (ex. ['sheep'] pour la laine du lit, cf. bed.js).
@@ -462,6 +462,7 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
     while (now() - t1 < (deps.pickupMs != null ? deps.pickupMs : 800)) { await sleep(200); sample(); if (loot > loot0) break; }
     sample();
     report('kill', { loot: loot - loot0, ...(full ? { full: true } : {}) });
+    if (typeof deps.between === 'function' && !cancelled()) { try { await deps.between(); } catch (e) { swallow('hunt:between', e); } sample(); }
   }
   } finally {
     if (tracked) { try { (bot.removeListener || bot.off).call(bot, 'entityDead', onDead); } catch (e) {} }
