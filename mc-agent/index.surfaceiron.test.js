@@ -22,6 +22,7 @@ function world(o = {}) {
     swallow: (c, e) => { throw e; }, emit: (e) => sb.events.push(e), markWorkBeforeTrip: (w) => sb.calls.push('mark'), HOME_SAFE: 'safe', _lifeGen: 1,
     safeWarpHome: async (n, x) => { sb.calls.push('safe:' + x.ctx); if (o.dies) sb._lifeGen++; else sb.bot.entity.position = { x: 86, y: 65, z: 21 }; return { warped: !o.dies }; },
     lifeStale: (g) => g !== sb._lifeGen, sleep: async () => {}, mountainIronForPlanner: () => (o.blind ? null : { x: 1 }), buildCtxInv: () => sb.inv,
+    helpIronLeftNow: () => (sb.left == null ? 6 : sb.left), ironCaveWatch: () => () => !!sb.cave,
     isNight: (b) => b.time.timeOfDay >= 12800 && b.time.timeOfDay < 23200, Date: { now: () => sb.t } };
   vm.createContext(sb);
   vm.runInContext(['noteOwnIron', 'forgetGoneIron', 'surfaceIronForPlanner', 'surfaceIronTripSkill', 'donorStaysUp', 'helpDeepStop'].map(fnSrc).join('\n'), sb);
@@ -57,6 +58,17 @@ test('la galerie du donneur s arrête au compte, ou à l aube quand le fer de mo
   sb.inv = { raw_iron: 1 };
   sb.bot.time.timeOfDay = 23300;
   sb.t += 31000;
+  assert.strictEqual(stop(), true);
+});
+
+// 23/12, carteC7/NethBot1 : 15,8 min de galerie, arrêt calculé au départ ; ni quatre fers en poche ni une grappe en vue ne la coupaient.
+test('la galerie d un donneur suit le plan du moment : pièce payée, plus personne à aider, ou grappe apparue → il sort', () => {
+  const sb = world({ tod: 15000 });
+  const stop = sb.helpDeepStop(8);
+  assert.strictEqual(stop(), false);
+  sb.left = 0;
+  assert.strictEqual(stop(), true);
+  sb.left = 5; sb.cave = true;
   assert.strictEqual(stop(), true);
 });
 

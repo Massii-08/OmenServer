@@ -164,3 +164,11 @@ test('mountainStop : le donneur s arrête au compte du plan (`left`), jamais au 
   assert.strictEqual(at({ left: 5 }), null);
   assert.strictEqual(at({ left: 0, need: 24 }), 'enough');
 });
+
+test('mountainStop : `more` (minerai sous la main, équipe en manque) lève le compte, jamais le soir', () => {
+  const at = (o) => M.mountainStop(Object.assign({ need: 8, have: 8, raw: 8, tod: 3000, worn: 0, more: true }, o));
+  assert.strictEqual(at({}), null);
+  assert.strictEqual(at({ more: false }), 'enough');
+  assert.strictEqual(at({ left: 0 }), null);
+  assert.strictEqual(at({ tod: 11500 }), 'dusk');
+});

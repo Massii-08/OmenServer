@@ -85,17 +85,6 @@ test('/tpa permis mais refusé → à pied ; accepté → direct', async () => {
   assert.ok(!yes.calls.includes('walk') && gifts(yes)[0].via === 'tpa');
 });
 
-test('coéquipier inaccessible : 3 essais bornés puis une pause annoncée, trois minutes au plus', async () => {
-  const sb = sandbox({ items: [it('iron_chestplate')], stuck: true });
-  for (let i = 0; i < 3; i++) { sb.mates[0].at = sb.t; assert.strictEqual((await sb.G('deliverIronAidSkill')()).ok, false); }
-  assert.ok(sb.events.some((e) => e.type === 'iron_aid_give_up' && e.why === 'delivery_failed'));
-  sb.mates[0].at = sb.t;
-  assert.strictEqual(sb.G('ironAidNow')(true), null);
-  assert.ok(sb.t - T0 < 10 * 60000);
-  sb.t += 180000; sb.mates[0].at = sb.t;
-  assert.ok(sb.G('ironAidNow')(true), 'l aide reprend');
-});
-
 test('remise ratée à côté de lui : le donneur ne renonce pas et ne repart pas, nouvel essai dans la minute (escp1 35.68)', async () => {
   const sb = sandbox({ items: [it('iron_chestplate')], lost: true });
   for (let i = 0; i < 4; i++) {
@@ -153,6 +142,33 @@ test('receveur : la pièce au sol n est plus utile, trop loin, ou un combat en v
     assert.strictEqual(await sb.G('giftLeftStep')(1), false);
     assert.ok(!sb.calls.some((c) => c.startsWith('safe')));
   }
+});
+
+// 23/12, escp1/NethBot3 35,7 : troisième remise ratée → `iron_aid to:null` et diamant, avec les jambières en poche.
+test('coéquipier inaccessible : 3 essais bornés, annoncés, et il reste au service du même, sur place', async () => {
+  for (const o of [{ stuck: true }]) {
+    const sb = sandbox(Object.assign({ items: [it('iron_chestplate')] }, o));
+    for (let i = 0; i < 3; i++) { sb.mates[0].at = sb.t; assert.strictEqual((await sb.G('deliverIronAidSkill')()).ok, false); }
+    assert.ok(sb.events.some((e) => e.type === 'iron_aid_give_up' && e.why === 'delivery_failed'));
+    sb.mates[0].at = sb.t;
+    const aid = sb.G('ironAidNow')(true);
+    assert.deepStrictEqual([aid.to, aid.pieces.join(), aid.ready], ['NethBot2', 'iron_chestplate', true]);
+    assert.strictEqual(await sb.G('ironAidPhaseStep')('iron_help', sb.mates, sb.t), true);
+    assert.ok(!sb.calls.some((c) => c === 'return' || c.startsWith('switch:diamond')), sb.calls.join());
+    assert.ok(sb.t - T0 < 10 * 60000);
+  }
+});
+
+// carteC7/NethBot1 40,5 : reparti à 180 blocs par /home work, rappelé aussitôt pour la pièce suivante, déjà en poche.
+test('une autre pièce prête : pas de retour au chantier entre deux remises ; plus rien à donner : retour', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate'), it('iron_boots')], mates: [NEEDY({ missing: ['iron_boots'], need: 4 }), NEEDY({ name: 'NethBot4' })] });
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(!sb.calls.includes('return'), sb.calls.join());
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'work_return_skipped').map((e) => [e.why, e.to]), [['aid_ready', 'NethBot4']]);
+  const done = sandbox({ items: [it('iron_chestplate')] });
+  done.handOffPieces = async (to, p) => { done.items.length = 0; return { given: p.length, by: 'collected' }; };
+  assert.ok((await done.G('deliverIronAidSkill')()).ok);
+  assert.ok(done.calls.includes('return'));
 });
 
 test('au diamant alors qu un coéquipier n a pas fini → iron_help ; plus personne → diamant', async () => {

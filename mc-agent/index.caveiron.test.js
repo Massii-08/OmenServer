@@ -401,3 +401,18 @@ test('runCaveIron : téléporté pendant le minage → la suite s\'arrête, `int
   assert.strictEqual(r.reason, 'interrupted');
   assert.strictEqual(sb.base.caveFails, undefined);
 });
+
+// 23/12, carteC7/NethBot1 30,1 → 34,8 : budget épuisé (trois trajets coupés), 4,7 min de galerie avec ce fer nu à 11 blocs.
+test('budget de grottes épuisé : le donneur garde le fer qu il VOIT à portée ; le lointain, et un bot qui s arme, attendent', () => {
+  let b = null;
+  for (const min of [8, 5, 2]) b = caveIronPick.caveBudgetRecord(b, { why: 'empty', iron: 0, took_s: 40 }, T0 - min * 60000);
+  const seen = [LIVE(-38, 17, 194), LIVE(-38, 16, 195), LIVE(-38, 17, 195)];
+  const o = (x) => Object.assign({ objective: 'iron_help', pos: { x: -27, y: 16, z: 189 }, base: { caveBudget: b }, live: seen, ores: [] }, x);
+  const sb = sandbox(o({}));
+  const c = sb.ironCaveCtx();
+  assert.ok(sb.events.some((e) => e.type === 'cave_budget_exhausted'));
+  assert.strictEqual(c && c.count, 3);
+  assert.strictEqual(sandbox(o({ objective: 'iron_armor' })).ironCaveCtx(), null);
+  assert.strictEqual(sandbox(o({ live: seen.map((q) => LIVE(q.position ? q.position.x - 40 : q.x - 40, 17, 194)) })).ironCaveCtx(), null, 'à 50 blocs');
+  assert.strictEqual(sandbox(o({ live: [], ores: GRAPPE, pos: { x: 0, y: 50, z: 0 } })).ironCaveCtx(), null, 'une grappe de la carte n est pas vue');
+});

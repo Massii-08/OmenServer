@@ -1141,6 +1141,18 @@ function confineWithSquad() {
   } catch (e) { return false; }
 }
 
+/**
+ * Ce que le rappel à la base ne coupe jamais (23/12, carteC9/NethBot1 40,6 : 8 fers restés dans un four à 180 blocs, 12 s après
+ * l'avoir chargé) : une remise, un ramassage, une cuisson à portée, un filon en cours. Un donneur porte ses 4 pièces : il
+ * mine où est le fer. → le motif, ou null
+ */
+function confineHoldWhy() {
+  if (_ironAidBusy || _rdvBusy) return 'delivery';
+  if (_furnaceJobBusy || (_furnaceJob && furnaceJobNear())) return 'furnace';
+  if (_caveTripBusy || _mountainBusy) return 'ore';
+  return world.objective && world.objective.type === 'iron_help' && _wornArmor().size >= 4 ? 'donor' : null;
+}
+
 // ENFORCEMENT confine no-give (brique 1) : le bot a dérivé hors de sa poche (> rayon ×1.25) →
 // /home ancre (commande joueur, secure-then-warp inclus). C'est CE retour qui casse le pattern
 // mortel « atteint iron_deep → explore loin → eau → churn » (vécu world_ax2 toute la nuit).
@@ -1171,6 +1183,7 @@ setInterval(() => {
     // `_confineGraceUntil` (fix run10) : un trek lointain arrivé noyé/sous terre n'a pas posé sa base ;
     // le rappeler à l'ancre le renverrait dans la zone morte qu'il vient de quitter (18 cas mesurés).
     const graceHold = Date.now() < _confineGraceUntil;
+    if (confineHoldWhy()) return;                              // four, remise ou filon en cours (23/12)
     const dist = Math.hypot(p.x - conf.x, p.z - conf.z);
     const withSquad = confineWithSquad();
     if (withSquad && shouldEnforceConfine({ dist, radius: conf.radius, busy: busy || graceHold, now: Date.now(), lastAt: _lastConfineEnforceAt })
@@ -1448,7 +1461,7 @@ async function safeWarpHome(name, opts = {}) {
     const veto = safeHomeVeto(opts.ctx || 'safe_warp');
     if (veto) return { warped: false, cancelled: false, camped: true, why: veto.why };
   }
-  if (/^(iron_aid|rdv|wood_trip|surface_iron)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
+  if (/^(iron_aid|rdv|wood_trip|surface_iron|confine_enforce)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
   const goOpts = { ctx: opts.ctx || 'safe_warp' };
   // Mort pendant la mise en sécurité : ce /home appartient à la vie d'avant. Envoyé quand même, il arrachait le bot
   // de son butin où /back venait de le poser (secp1/NethBot3, 36,6 min : armure complète perdue).
@@ -2202,7 +2215,8 @@ let _ironAidBusy = false;              // livraison en cours : personne ne chang
 let _ironAidPasses = 0;                // livraisons depuis le début de cet objectif (cartographes : une passe)
 let _ironAidIdle = 0;                  // tours de phase consécutifs sans personne à aider
 let _ironShareAt = 0;
-const _ironAidSkip = new Map();        // nom → jusqu'à quand on le laisse
+const _ironAidSkip = new Map();        // nom → jusqu'à quand on le laisse (45 s : ses monstres viennent de me tuer)
+const _ironAidRest = new Map();        // nom → aide sans effet : un autre passe devant, mais on ne le lâche pas (23/12)
 const _ironAidFails = new Map();       // nom → livraisons ratées d'affilée
 const _rdvFailAt = new Map();          // nom → dernier rendez-vous manqué (donneur : lui ; receveur : le donneur absent)
 let _rdvNoHomeUntil = 0;               // mon /home safe n'est pas parti : je ne propose plus ma base jusque-là
@@ -2254,12 +2268,12 @@ async function closeStrayWindow(ctx) {
   return true;
 }
 
-/** Suit l'avancée des coéquipiers ; aucun effet en 25 min d'aide → on le laisse 15 min. */
+/** Suit l'avancée des coéquipiers ; aucun effet en 25 min d'aide → les autres passent devant pendant 15 min. */
 function noteIronMates(mates, now) {
   const n = ironAidPure.noteMates({ seen: _ironAidSeen, mates, now, latched: _teamLatchActive(), aiding: _ironAid ? _ironAid.to : null });
   _ironAidSeen = n.seen;
   for (const name of n.giveUp) {
-    _ironAidSkip.set(name, now + ironAidPure.GIVE_UP_REST_MS);
+    _ironAidRest.set(name, now + ironAidPure.GIVE_UP_REST_MS);
     emit({ type: 'iron_aid_give_up', to: name, why: 'no_progress' });
   }
 }
@@ -2281,7 +2295,7 @@ function computeIronAid(mates, now) {
     pocket: { pieces: _giftPocket().good, ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0,
       cooking: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 },
     latched: _teamLatchActive(), noForge: now < _ironAidNoForgeUntil,
-    skip: _ironAidSkip, seen: _ironAidSeen, delivered: { ..._ironAidDelivered, ...held }, current: _ironAid, safe: rdvSafeNow(true),
+    skip: _ironAidSkip, rest: _ironAidRest, seen: _ironAidSeen, delivered: { ..._ironAidDelivered, ...held }, current: _ironAid, safe: rdvSafeNow(true),
   });
 }
 
@@ -2623,6 +2637,15 @@ async function claimHandOff(key, tok, gen) {
   return true;
 }
 
+/** Retour au chantier après une remise. Pas tant qu'une pièce est prête : elle se donne d'abord (carteC7/NethBot1 40,5 : reparti
+ *  à 180 blocs, rappelé aussitôt), ratée comprise ; ni quand du fer de montagne est en vue ici. */
+async function aidBackToWork(why) {
+  const next = ironAidNow(true);
+  if (next && next.ready) emit({ type: 'work_return_skipped', why: 'aid_ready', to: next.to });
+  else if (donorStaysUp()) emit({ type: 'work_return_skipped', why: 'mountain_iron' });
+  else await returnToWork(why);
+}
+
 /** Une pioche avant de partir (ou de percer) : la dernière casse souvent en ramenant le fer (secp1 53.7 : `aid_tunnel no_pickaxe`). */
 async function aidPickReady() {
   try { if (!(await rebuildPickHere('help_deliver'))) emit({ type: 'aid_no_pick' }); } catch (e) { swallow('iron_aid:pick', e); }
@@ -2682,7 +2705,7 @@ async function deliverIronAidSkill() {
       ingots: aid.ingots + (extra ? (extra.iron_ingot || 0) + (extra.raw_iron || 0) : 0) };
     _ironAidFails.delete(to);
     _ironAidPasses += 1;
-    if (via !== 'hand') { if (donorStaysUp()) emit({ type: 'work_return_skipped', why: 'mountain_iron' }); else await returnToWork('iron_aid'); }
+    if (via !== 'hand') await aidBackToWork('iron_aid');
     return { ok: true };
   }
   if (ho.left) {                                               // ni lui ni moi ne l'avons atteinte : il ira la chercher
@@ -2697,9 +2720,9 @@ async function deliverIronAidSkill() {
   const next = ironAidPure.afterFail({ fails, dist });
   if (next.restMs) {
     _ironAidFails.delete(to);
-    _ironAidSkip.set(to, Date.now() + next.restMs);
+    _ironAidRest.set(to, Date.now() + next.restMs);
     emit({ type: 'iron_aid_give_up', to, why: 'delivery_failed' });
-    await returnToWork('iron_aid_failed');
+    await aidBackToWork('iron_aid_failed');
   } else {
     if (fails >= ironAidPure.MAX_FAILS) emit({ type: 'iron_aid_again', to, fails, dist: Math.round(dist), reason: ho.reason || 'unconfirmed' });
     await sleep(next.waitMs);
@@ -11115,7 +11138,7 @@ function ironCaveCtx(opts = {}) {
   if (!caveIronPick.ironCaveObjectiveOk(objT, opts)) return null;
   const now = Date.now();
   if (now - _ironCaveCache.at < IRON_CAVE_CACHE_MS) return _ironCaveCache.cave;
-  let cave = null;
+  let cave = null, tight = false;               // tight : budget épuisé, un donneur garde le fer qu'il VOIT tout près
   try {
     const p = bot && bot.entity && bot.entity.position;
     if (p && _caveInvTier() >= 2) {
@@ -11142,13 +11165,13 @@ function ironCaveCtx(opts = {}) {
           _caveDisabledEmitted = off;
           emit({ type: 'cave_disabled', until: off, breaks: breaks.length });
         }
-      } else if (!_caveBudgetBlocks(now)) {
+      } else if (!(tight = _caveBudgetBlocks(now)) || objT === 'iron_help') {
         const w = _caveWorld();
         const from = { x: p.x, y: p.y, z: p.z };   // COPIE : bot.entity.position est muté en place
         const maxY = typeof caveNightMaxY === 'function' ? caveNightMaxY(from.y) : null;
         let inNest = 0;
         const isNest = (c) => { const n = typeof nestAt === 'function' && nestAt(c); if (n) inNest++; return !!n; };
-        const ranked = caveIronPick.rankIronCaves((w && Array.isArray(w.ores)) ? w.ores : [], from, {
+        const ranked = caveIronPick.rankIronCaves((!tight && w && Array.isArray(w.ores)) ? w.ores : [], from, {
           now,
           fails,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
@@ -11161,7 +11184,7 @@ function ironCaveCtx(opts = {}) {
         const pick = caveIronPick.pickReachableCave(ranked, from);
         // FER VU (24/10) : mêmes exclusions (ratées, claimées, confine, noyées) ; à score égal, celle qu'on voit.
         const live = caveIronPick.pickLiveIronCave(_caveLiveIronScan(), from, {
-          now, fails,
+          now, fails, reach: tight ? caveIronPick.HELP_NEAR_3D : 0,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
           confine: CONFINE || _confineDyn, maxY, isNest,
         });
@@ -11936,11 +11959,13 @@ function donorStaysUp() {
   return !!mountainIronForPlanner();
 }
 
-/** Galerie d'un donneur : finie au compte, ou dès que le jour rend le fer de montagne accessible. */
+/** Galerie d'un donneur : finie au compte, au plan du MOMENT (pièce payée, plus personne à aider), ou dès que du fer se voit
+ *  mieux : grappe à portée, jour qui rend celui de montagne (carteC7/NethBot1 : 15,8 min de galerie, compte figé au départ). */
 function helpDeepStop(count) {
   const have = () => { const inv = buildCtxInv(bot); return (inv.raw_iron || 0) + (inv.iron_ingot || 0); };
   const goal = have() + count;
-  return () => have() >= goal || !!surfaceIronForPlanner();
+  const cave = ironCaveWatch('iron_deep');
+  return () => have() >= goal || helpIronLeftNow() <= 0 || cave() || !!surfaceIronForPlanner();
 }
 
 /** Note la grappe comme essayée (mémo base, FUSION) : plus visée pendant 30 min. */
@@ -11960,18 +11985,42 @@ function helpIronLeftNow() {
   return helpIronLeft({ inv: buildCtxInv(bot), ironAid: ironAidNow(), furnaceIron: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 });
 }
 
+let _teamIron = { at: -Infinity, n: 0 };         // la présence prend un verrou : relue toutes les 8 s
+/** Fer que les autres attendent encore (ironAid.teamIronNeed). */
+function teamIronNow() {
+  const now = Date.now();
+  if (now - _teamIron.at < 8000) return _teamIron.n;
+  let n = 0;
+  try { n = presence ? ironAidPure.teamIronNeed({ selfName: bot.username, mates: presence.list(), now }) : 0; } catch (e) { swallow('mountain:team_iron', e); }
+  _teamIron = { at: now, n };
+  return n;
+}
+
+let _mountainExtra = false;                      // avance déjà annoncée sur ce chantier
+/** Compte atteint, mais du minerai reste à ≤ 8 blocs et l'équipe en manque : 3 s par minerai, des minutes pour revenir (jourp1
+ *  15,3 : 3 pris sur 15, les deux autres nus). `over` = fer déjà pris en plus ; un plastron d'avance, deux pour un donneur. */
+function mountainExtraOk(ores, over, cap) {
+  const p = bot.entity && bot.entity.position;
+  if (!p || !ores || over >= cap || over >= teamIronNow()) return false;
+  const near = ores.filter((q) => { const b = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) <= 8 && bot.blockAt(vec3Lib(q.x, q.y, q.z)); return b && caveIronPick.isIronOre(b.name); }).length;
+  if (near && !_mountainExtra) { _mountainExtra = true; emit({ type: 'mountain_extra', near, over, team: teamIronNow() }); }
+  return near > 0;
+}
+
 /** S'arrêter et aller fondre ? Même compte que les buts fer de goals.js (sinon le but resterait ouvert). */
-function _mountainStopNow(night) {
+function _mountainStopNow(night, ores) {
   const inv = buildCtxInv(bot);
   const worn = _wornArmor();
   const raw = inv.raw_iron || 0;
   // Donneur : le compte du PLAN. Le sien vaut 3 (la pioche de fer qu'il n'a presque jamais) : 6 parties sur 9 en « enough »
   // devant le filon, sans rien miner (carteC7/NethBot1 25,5 : 9 minerais laissés, puis 15 min de galerie).
   const helping = !!world.objective && world.objective.type === 'iron_help';
-  return mountainIronPick.mountainStop({
-    left: helping ? helpIronLeftNow() : undefined,
-    need: ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [...worn] }, 3),
-    have: raw + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0), raw, worn: worn.size, night,
+  const left = helping ? helpIronLeftNow() : undefined;
+  const need = ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [...worn] }, 3);
+  const have = raw + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0);
+  const reached = helping ? left <= 0 : need > 0 && have >= need;
+  return mountainIronPick.mountainStop({ left, need, have, raw, worn: worn.size, night,
+    more: reached && mountainExtraOk(ores, helping ? have : have - need, helping ? 16 : 8),
     tod: bot.time && bot.time.timeOfDay != null ? bot.time.timeOfDay : null,
   });
 }
@@ -12084,6 +12133,7 @@ async function runMountainIron() {
   const t0 = Date.now();
   const iron0 = _rawIron();
   _mountainIron0 = iron0;
+  _mountainExtra = false;
   const p0 = bot.entity && bot.entity.position;
   emit({ type: 'mountain_iron', phase: 'start', visible: target.visible, x: target.x, y: target.y, z: target.z,
     ores: target.count, dist: target.dist, from_y: p0 ? Math.round(p0.y) : null, night: !!target.night });
@@ -12099,7 +12149,7 @@ async function runMountainIron() {
       ores: target.ores, tok, deadline: t0 + mountainIronPick.MOUNTAIN_MAX_MS, now: Date.now,
       pos: () => bot.entity && bot.entity.position,
       stateOf: (q) => { const b = bot.blockAt(vec3Lib(q.x, q.y, q.z)); return b && !caveIronPick.isIronOre(b.name) ? 'gone' : 'ore'; },
-      stop: () => _mountainStopNow(!!target.night), moved: () => _tpCount !== tp0,
+      stop: () => _mountainStopNow(!!target.night, target.ores), moved: () => _tpCount !== tp0,
       canMine: () => _caveInvTier() >= 2,       // pioche pierre+ (toolGuard)
       // De jour, en surface : se battre, fuir, manger. Torches et four de mine (jusqu'à 90 s) sont pour le sous-sol.
       survival: async () => {
