@@ -144,7 +144,7 @@ test('coupure : la CAUSE (goal_changed) et QUI a coupé (goalTrace) sont rendues
 });
 
 // ─── 25/10 : _digDiamondAt — le VRAI texte d'index.js (piège #56 : tout identifiant hors module casse ici) ──
-test('_digDiamondAt : arrivé à 6 blocs → se place (GoalLookAtBlock), équipe la pioche fer, casse, ramasse → mined', async () => {
+test('_digDiamondAt : arrivé à 6 blocs → se place (standGoal), équipe la pioche fer, casse, ramasse → mined', async () => {
   const vec3 = require('vec3');
   const dd = require('./skills/diamondDig');
   const T = { x: -386, y: -14, z: 322 };
@@ -161,7 +161,7 @@ test('_digDiamondAt : arrivé à 6 blocs → se place (GoalLookAtBlock), équipe
     equip: async (item) => { calls.push('equip:' + item.name); state.held = item; },
     dig: async (b, force, face) => { calls.push('dig:' + face); state.ore = 'air'; state.inv.push({ name: 'diamond', count: 1 }); },
     stopDigging() {},
-    pathfinder: { goto: async (g) => { calls.push('goto:' + g.kind); if (g.kind === 'look') bot.entity.position = vec3(-383.5, -14, 322.5); } },
+    pathfinder: { goto: async (g) => { calls.push('goto:' + (g.kind || 'look')); if (!g.kind) bot.entity.position = vec3(-383.5, -14, 322.5); } },
   };
   const sb = {
     Math, Promise, Number, Array, String, Object, JSON, Infinity,
@@ -169,7 +169,7 @@ test('_digDiamondAt : arrivé à 6 blocs → se place (GoalLookAtBlock), équipe
     bot, vec3Lib: vec3, events: [], emit(e) { sb.events.push(e); }, stopMotion() {},
     sleep: async () => {}, Movements: function () {},
     withTempMovements: async (b, M, t, fn) => fn(),
-    pfGoals: { GoalLookAtBlock: function () { this.kind = 'look'; }, GoalNear: function () { this.kind = 'near'; } },
+    pfGoals: { GoalNear: function () { this.kind = 'near'; } }, standGoal: require('./skills/veinMine').standGoal,
     bmNeighborsHaveLava: () => null, bmWallLava: async () => false,
     bestToolFor: () => state.inv[0],
     floodFillVein: async () => 0,
@@ -177,9 +177,34 @@ test('_digDiamondAt : arrivé à 6 blocs → se place (GoalLookAtBlock), équipe
   };
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
-  run(sb, [fnSrc('withTimeout'), constSrc('_DIA_FACES'), fnSrc('_diamondFaceVisible'), fnSrc('_digDiamondAt'),
+  run(sb, [fnSrc('withTimeout'), constSrc('_DIA_FACES'), fnSrc('_diamondFaceVisible'), fnSrc('_standAt'), fnSrc('_digDiamondAt'),
     'this.dig = _digDiamondAt;'].join('\n'));
   const r = await sb.dig(T, { cancelled: false });
   assert.deepStrictEqual([r.outcome, r.mined, r.broken], ['mined', 1, true]);
   assert.deepStrictEqual(calls.slice(0, 3), ['goto:look', 'equip:iron_pickaxe', 'dig:raycast']);
+});
+
+// GoalLookAtBlock mesure des pieds au bloc + 1,6 : la hauteur des yeux à l'envers. Au plafond, jamais « à portée ».
+test('_standAt : minerai 4 blocs au-dessus des pieds → sa place est ici, sans creuser ; grotte et diamant s en servent', async () => {
+  const vec3 = require('vec3');
+  const { RaycastIterator } = require('prismarine-world').iterators;
+  const { GoalLookAtBlock } = require('mineflayer-pathfinder').goals;
+  const ore = { x: 10, y: 14, z: 0 };
+  const world = { raycast(from, dir, range) {                // une salle de 4 de haut, le minerai au plafond
+    const it = new RaycastIterator(from, dir, range);
+    for (let q = from.floored(); q; q = it.next()) if (q.y >= 14 || q.y < 10) return { position: vec3(q.x, q.y, q.z), face: 0 };
+    return null;
+  } };
+  const here = vec3(10, 10, 1);
+  assert.strictEqual(new GoalLookAtBlock(vec3(10, 14, 0), world, { reach: 4.3 }).isEnd(here), false, 'le but d avant');
+  let goal = null;
+  const sb = { bot: { world, blockAt: () => ({ name: 'cave_air' }), pathfinder: { goto: async (g) => { goal = g; } } }, Movements: function () {}, Promise,
+    withTempMovements: async (b, M, t, fn) => { assert.strictEqual(t.canDig, true); return fn(); }, withTimeout: (q, ms) => { sb.ms = ms; return q; },
+    swallow: (c, e) => { throw e; }, standGoal: require('./skills/veinMine').standGoal };
+  vm.createContext(sb);
+  await run(sb, fnSrc('_standAt') + '; _standAt(' + JSON.stringify(ore) + ', 12000, () => {});');
+  assert.deepStrictEqual([sb.ms, goal.isEnd(here)], [12000, true]);
+  assert.match(SRC, /reveal: \(o\) => _standAt\(o, 12000, stop\)/);
+  assert.match(SRC, /approachLook: \(\) => _standAt\(t, 20000, stop\)/);
+  assert.ok(!/new pfGoals\.GoalLookAtBlock/.test(SRC));
 });
