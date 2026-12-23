@@ -701,6 +701,7 @@ function woodSandbox(opts = {}) {
     WOOD_GOALS: new Set(['logs', 'planks', 'plank_buffer', 'crafting_table', 'sticks', 'wooden_pickaxe']),
     WOOD_TRIP_NEVER_SKILLS: new Set(['branchMine', 'caveIron', 'caveHunt', 'descendDiagonal']),
     _needsWoodTrip: false, _lastWoodTripAt: 0,
+    buildCtxInv: () => opts.inv || {}, standingTableBlock: () => opts.table || null, craftableFromPocket: require('./goals').craftableFromPocket,
   }, opts));
   run(sb, fnSrc('woodTripWanted'));
   return sb;
@@ -742,6 +743,36 @@ test('TRAJET BOIS : le latch « bois prouvé absent » ne remonte JAMAIS un bot 
     .woodTripWanted({ name: 'help_pick', skill: 'ensurePick' }), true);
   assert.strictEqual(woodSandbox({ worn: 2, pos: { x: 0, y: 5, z: 0 } })
     .woodTripWanted({ name: 'logs', skill: 'gatherLog' }), true);
+});
+
+// POCHE SUFFISANTE (23/12) : 9 des 19 `wood_trip` relevés partaient pour `planks`, les bûches en poche. carteC7/NethBot2 à
+// 4.5 min : /home safe depuis sa grotte (y 44), planches faites 1,6 s plus tard sans couper un arbre, puis tout à refaire.
+test('TRAJET BOIS : la poche suffit pour fabriquer → on fabrique sur place, latch ou pas', () => {
+  const deep = (o) => woodSandbox({ worn: 2, pos: { x: 0, y: 44, z: 0 }, ...o });
+  const planks = { name: 'planks', skill: 'craftPlanks', args: { count: 6 } };
+  const table = { name: 'crafting_table', skill: 'craft', args: { name: 'crafting_table', count: 1 } };
+  const sticks = { name: 'sticks', skill: 'craft', args: { name: 'stick', count: 2 } };
+  const pick = { name: 'wooden_pickaxe', skill: 'craft', args: { name: 'wooden_pickaxe', count: 1 } };
+  assert.strictEqual(deep({ inv: { oak_log: 5 } }).woodTripWanted(planks), false);
+  assert.strictEqual(deep({ inv: { oak_planks: 4 } }).woodTripWanted(table), false);
+  assert.strictEqual(deep({ inv: { oak_planks: 2 } }).woodTripWanted(sticks), false);
+  assert.strictEqual(deep({ inv: { oak_planks: 3, stick: 2, crafting_table: 1 } }).woodTripWanted(pick), false);
+  assert.strictEqual(deep({ inv: { oak_planks: 3, stick: 2 }, table: { name: 'crafting_table' } }).woodTripWanted(pick), false, 'table laissée debout');
+  const sb = deep({ inv: { oak_log: 5 }, _needsWoodTrip: true });
+  assert.strictEqual(sb.woodTripWanted(planks), false);
+  assert.strictEqual(sb._needsWoodTrip, true, 'le besoin reste armé pour un but qui coupe un arbre');
+});
+
+test('TRAJET BOIS : poche insuffisante, ou but qui coupe un arbre → on remonte comme avant', () => {
+  const deep = (o) => woodSandbox({ worn: 2, pos: { x: 0, y: 44, z: 0 }, ...o });
+  const planks = { name: 'planks', skill: 'craftPlanks', args: { count: 6 } };
+  assert.strictEqual(deep({ inv: { cobblestone: 30 } }).woodTripWanted(planks), true);
+  assert.strictEqual(deep({ inv: { stripped_oak_log: 3 } }).woodTripWanted(planks), true, 'écorcée : la compétence ne sait pas la convertir');
+  // trois essences dépareillées : aucune recette ne passe (planks.js), la table n'est pas faisable ici
+  assert.strictEqual(deep({ inv: { oak_planks: 2, birch_planks: 2 } }).woodTripWanted({ name: 'crafting_table', skill: 'craft', args: { name: 'crafting_table', count: 1 } }), true);
+  assert.strictEqual(deep({ inv: { oak_planks: 3 } }).woodTripWanted({ name: 'wooden_pickaxe', skill: 'craft', args: { name: 'wooden_pickaxe', count: 1 } }), true, 'ni bâtons ni table');
+  assert.strictEqual(deep({ inv: { oak_log: 4 } }).woodTripWanted({ name: 'logs', skill: 'gatherLog', args: { count: 16 } }), true);
+  assert.strictEqual(deep({ inv: { oak_log: 4 } }).woodTripWanted({ name: 'plank_buffer', skill: 'gatherLog', args: { count: 6 } }), true);
 });
 
 test('index.js : runGoalSkill déclenche le trajet bois via woodTripWanted (et consomme le cooldown juste après)', () => {

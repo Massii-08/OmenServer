@@ -21,8 +21,9 @@ const LOWHP_SEAL_RADIUS = 8;           // assez près pour se murer plutôt qu'a
 const LOWHP_UNDERGROUND_SEAL_DIST = 3; // sous terre : seulement un hostile COLLÉ (urgence réelle)
 const LOWHP_RECOVERY_BUDGET_MS = 60000;   // une récupération rend la main au planner au bout d'1 min
 const LOWHP_FOOD_RUN_TTL_MS = 5 * 60000;  // une sortie nourriture tentée vaut pour 5 min
-const LOWHP_HOPELESS_WAIT_MS = 10000;  // menace en vue, aucune régénération possible : on cesse d'attendre
-const LOWHP_HOPELESS_MIN_DIST = 5;     // …sauf hostile presque au contact : sortir du trou serait pire
+const LOWHP_HIDDEN_DIST = 4;           // derrière la roche, un hostile ne compte que tout près
+const LOWHP_CONTACT_DIST = 5;          // il frappe dans la seconde : la défense d'abord
+const LOWHP_CONTACT_WAIT_MS = 4000;    // …quatre secondes au plus quand attendre ne rend aucun PV
 const LOWHP_MAX_EAT_FAILS = 3;         // eat_failed répété → on cesse d'essayer (pas de spin)
 
 function isCritical(health) {
@@ -40,9 +41,7 @@ function isCritical(health) {
  *   'eat'     de quoi manger et la faim coupe (ou coupera) la régénération ;
  *   'wait'    hostile en vue (≤ 16) OU régénération en cours (food ≥ 18) : rester immobile ;
  *   'food_run' rien à manger, pas de régénération : lancer la sortie nourriture bornée ;
- *   'proceed' rien à manger, sortie déjà tentée, personne en vue : attendre ne rendra AUCUN PV,
- *             et un craft sans menace ne coûte rien (il ne fait pas perdre de PV) — on le laisse
- *             partir plutôt que de figer le bot (l'intention de 0990f4c, c'est la MENACE).
+ *   'proceed' rien à manger, sortie déjà tentée : attendre ne rendra AUCUN PV — la main est rendue.
  */
 function lowHpStep(s = {}) {
   // `targetHp` (24/10) : seuil d'un skill PLUS exigeant que le critique (caveHunt refuse sous 12 PV, `low_hp`) —
@@ -52,6 +51,14 @@ function lowHpStep(s = {}) {
   const food = typeof s.food === 'number' ? s.food : null;
   const regen = food != null && food > REGEN_FOOD;
   const threat = typeof s.threatDist === 'number' && Number.isFinite(s.threatDist) ? s.threatDist : null;
+  // RIEN NE PEUT REVENIR (23/12, escp1/NethBot2 : 44 récupérations `no_regen` de 15 s et plus en 10 min, un plastron à livrer
+  // en main, puis mort de faim) : sous 18 de faim et sans rien à manger, ni l'attente ni un mur ne rendent de PV. Quel que
+  // soit le seuil demandé, on cherche à manger une fois, puis on rend la main.
+  const canEat = !!s.hasFood && (s.eatFails || 0) < LOWHP_MAX_EAT_FAILS;
+  if (food != null && !regen && !canEat) {
+    if (threat != null && threat <= LOWHP_CONTACT_DIST && (Number(s.waitedMs) || 0) < LOWHP_CONTACT_WAIT_MS) return 'wait';
+    return s.foodRunTriedRecently ? 'proceed' : 'food_run';
+  }
   // 24/10 : se murer AVANT de manger quand un hostile est collé — une bouchée rengaine l'arme 1,6 s et
   // le coup suivant tombe pendant le repas (« reculer/se murer d'abord »). Muré, on mange.
   // SOUS TERRE (Massii 25/10 : « s'ils passent leur temps sous terre à miner, pas besoin de se faire un
@@ -59,13 +66,8 @@ function lowHpStep(s = {}) {
   // il mange / attend en se défendant (l'aura), comme tout le reste du minage.
   const sealOk = !s.underground || (isCritical(s.health) && threat != null && threat <= LOWHP_UNDERGROUND_SEAL_DIST);
   if (threat != null && threat <= LOWHP_SEAL_RADIUS && !s.sealed && sealOk) return 'seal';
-  if (s.hasFood && !regen && (s.eatFails || 0) < LOWHP_MAX_EAT_FAILS) return 'eat';
-  // RIEN NE REVIENDRA (22/12, perte1/NethBot3 : 60 s d'attente ×9 devant un squelette à 7-9 blocs, faim 12, poche
-  // vide) : sans régénération ni nourriture, attendre ne rend aucun PV. `waitedMs` n'est fourni que par la
-  // récupération (recoverLowHp) : la garde de craft, elle, refuse toujours tant qu'une menace est en vue.
-  const hopeless = !regen && !s.hasFood && Number(s.waitedMs) >= LOWHP_HOPELESS_WAIT_MS
-    && !(threat != null && threat <= LOWHP_HOPELESS_MIN_DIST);
-  if (threat != null && threat <= LOWHP_THREAT_RADIUS && !hopeless) return 'wait';
+  if (canEat && !regen) return 'eat';
+  if (threat != null && threat <= LOWHP_THREAT_RADIUS) return 'wait';
   if (regen) return 'wait';
   if (!s.foodRunTriedRecently) return 'food_run';
   return 'proceed';
@@ -95,14 +97,15 @@ const CELL_INSIDE_DIST = 0.55;               // plus près que ça : le monstre 
  * Le craft doit-il être refusé ? (garde de craftSmart)
  * `cellSealed` (23/12, carteC3/NethBot1) : 8 minutes de `night_craft … low_hp_skip` au fond d'un trou fermé, donc
  * pas de pioche, donc pas de descente. La garde protège d'un COMBAT ; dans une case close, il n'y en a pas.
- * `nightHold` + sous terre : la sortie nourriture est interdite jusqu'à l'aube, l'attendre ne débloquera rien.
+ * 23/12 bis (carteC9/NethBot2, `sticks` ×9 puis `spare_sticks` ×7 à 6 PV) : fabriquer prend 0,1 s, seul un ennemi
+ * l'interdit. En vue si les PV peuvent remonter (on récupère d'abord) ; au contact seulement si rien ne reviendra.
  */
 function craftBlockedAtLowHp(s) {
-  const inside = !!s && typeof s.threatDist === 'number' && s.threatDist <= CELL_INSIDE_DIST;
-  if (s && s.cellSealed === true && !inside) return false;
-  const st = lowHpStep(s);
-  if (st === 'food_run' && s.nightHold && s.underground) return false;
-  return st !== 'ok' && st !== 'proceed';
+  if (!s || !isCritical(s.health)) return false;
+  const threat = typeof s.threatDist === 'number' && Number.isFinite(s.threatDist) ? s.threatDist : null;
+  if (threat == null || (s.cellSealed === true && threat > CELL_INSIDE_DIST)) return false;
+  const hopeless = typeof s.food === 'number' && s.food <= REGEN_FOOD && !s.hasFood;
+  return threat <= (hopeless ? LOWHP_CONTACT_DIST : LOWHP_THREAT_RADIUS);
 }
 
 // ─── LE TROU DE NUIT NE MARTÈLE PLUS UN CRAFT REFUSÉ (22/10) ─────────────────────────────────────
@@ -121,5 +124,6 @@ function shelterCraftThrottled({ blocked, lastSkipAt, now } = {}) {
 module.exports = {
   shelterCraftThrottled, LOWHP_SKIP_RETRY_MS,
   lowHpStep, craftBlockedAtLowHp, CELL_INSIDE_DIST, isCritical, isLowHpSkip, lowHpTargetFor, LOWHP_CAVE_TARGET,
+  LOWHP_HIDDEN_DIST, LOWHP_CONTACT_DIST, LOWHP_CONTACT_WAIT_MS,
   LOWHP_THREAT_RADIUS, LOWHP_SEAL_RADIUS, LOWHP_UNDERGROUND_SEAL_DIST, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_MAX_EAT_FAILS,
 };

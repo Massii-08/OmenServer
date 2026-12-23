@@ -227,8 +227,8 @@ test('foodRunTick : la remontée sous terre (undergroundFoodTripDue) contourne l
   const body = fnSrc('foodRunTick');
   assert.match(body, /undergroundFoodTripDue\(/);
   assert.match(body, /returnToWork\('food'\)/);
-  const ens = fnSrc('ensureFood');
-  assert.match(ens, /markWorkBeforeTrip\('food'\)/);
+  assert.match(fnSrc('ensureFood'), /foodWarpHome\(/);
+  assert.match(fnSrc('foodWarpHome'), /markWorkBeforeTrip\('food'\)/);
 });
 
 // ── 3. DROP_AHEAD ────────────────────────────────────────────────────────────────────────────

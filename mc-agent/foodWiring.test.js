@@ -382,7 +382,7 @@ function ensureGlue(over = {}) {
     NO_GIVE: false,
     ...over,
   };
-  const src = slice('async function ensureFood() {', '// Kit de départ DÉTERMINISTE');
+  const src = slice('async function foodWarpHome(', '// Kit de départ DÉTERMINISTE');
   const env = {
     runEnsureFood: async (d) => { w.captured = d; },
     buildCtxInv: () => ({ cooked_beef: 1 }),
@@ -434,7 +434,7 @@ test('ensureFood (câblage) : la chasse vise le MÊME seuil que la sortie antici
 test('ensureFood (câblage) : sans-give → canGive faux', async () => {
   const w = ensureGlue({ NO_GIVE: true });
   // l env du bac à sable lit NO_GIVE au moment de la création : on la recrée avec le drapeau levé
-  const src = slice('async function ensureFood() {', '// Kit de départ DÉTERMINISTE');
+  const src = slice('async function foodWarpHome(', '// Kit de départ DÉTERMINISTE');
   let captured = null;
   const f = new Function('runEnsureFood', 'buildCtxInv', 'bot', 'foodStock', 'lootNearby', 'emit', 'withTimeout', 'safeWarpHome',
     'HOME_SAFE', 'stopMotion', 'huntCookGoal', 'ENSURE_SKIP_POINTS', 'NO_GIVE',
@@ -468,7 +468,7 @@ test('ensureFood (câblage) : UNE seule remontée à la fois (appel concurrent =
 
 test('ensureFood (câblage) : le verrou de remontée est relâché même si le warp jette', async () => {
   const w = ensureGlue();
-  const src = slice('async function ensureFood() {', '// Kit de départ DÉTERMINISTE');
+  const src = slice('async function foodWarpHome(', '// Kit de départ DÉTERMINISTE');
   let captured = null;
   let warps = 0;
   const f = new Function('runEnsureFood', 'buildCtxInv', 'bot', 'foodStock', 'lootNearby', 'emit', 'withTimeout', 'safeWarpHome',
@@ -485,7 +485,7 @@ test('ensureFood (câblage) : le verrou de remontée est relâché même si le w
 
 test('ensureFood (câblage) : une exception de runEnsureFood ne remonte jamais (best-effort)', async () => {
   const w = ensureGlue();
-  const src = slice('async function ensureFood() {', '// Kit de départ DÉTERMINISTE');
+  const src = slice('async function foodWarpHome(', '// Kit de départ DÉTERMINISTE');
   const f = new Function('runEnsureFood', 'buildCtxInv', 'bot', 'foodStock', 'lootNearby', 'emit', 'withTimeout', 'safeWarpHome',
     'HOME_SAFE', 'stopMotion', 'huntCookGoal', 'ENSURE_SKIP_POINTS', 'NO_GIVE',
     `let _surfaceTripBusy = false;\nlet _foodSurfaceTripAt = 0;\n${src}\nreturn ensureFood;`)(

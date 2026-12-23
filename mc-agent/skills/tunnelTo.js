@@ -6,7 +6,8 @@
 // descendDiagonal (digs manuels + avance pathfinder d'1 bloc), mais ORIENTÉ vers la cible :
 //  - tant que la cible est ≥2 blocs plus bas → marche d'escalier descendante (devant-bas + devant) ;
 //  - sinon → corridor horizontal (devant + devant-haut) vers l'axe dominant ;
-//  - cible au-dessus (>2) → {ok:false, reason:'target_above'} (remonter = pathfinder, pas nous).
+//  - cible au-dessus (>2) → {ok:false, reason:'target_above'} (remonter = pathfinder, pas nous),
+//    sauf `opts.climb` (23/12) : escalier montant, une marche à la fois (celui de digOut), vers elle puis en tournant sous elle.
 // Anti-lave : mêmes 5 sondages que descendDiagonal avant CHAQUE pas ; lave → abandon propre
 // (le caller relâche la claim, un autre bot — ou un autre angle — retentera).
 const { bestToolFor } = require('../tools');
@@ -16,6 +17,7 @@ const { digPersist } = require('./digRetry');
 const { createStepper } = require('./stepTo');                 // le pas direct, pathfinder en repli
 const { swallow } = require('../swallow');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
+const { stairStep, DIRS } = require('./digOut');
 
 let goals;
 try { goals = require('mineflayer-pathfinder').goals; } catch (e) { goals = null; }
@@ -52,10 +54,24 @@ function buildGoal(x, y, z) {
   return { x, y, z };
 }
 
+/** Marche montante (opts.climb) : celle qui rapproche le plus à plat. Revenir sur ses pas n'a plus de sol : l'escalier tourne de lui-même. */
+function climbStep(bot, pos, dxT, dzT) {
+  const read = (x, y, z) => bot.blockAt(_at({ x, y, z }));
+  let best = null;
+  for (const d of DIRS) {
+    const cost = (dxT - d.dx) ** 2 + (dzT - d.dz) ** 2;
+    if (best && best.cost <= cost) continue;
+    const s = stairStep(read, pos, d);
+    if (s.act === 'step') best = { cost, dig: s.dig, to: s.to };
+  }
+  return best;
+}
+
 /**
  * tunnelTo(bot, target, opts, token) → {ok:true[, cancelled]} | {ok:false, reachedDist, reason}, plus `legs` (bilan des pas directs).
  * S'arrête à ≤3 blocs de la cible (le collect — portée dig ~6 — prend le relais).
- * reasons : lava_ahead | water_ahead | dig_failed | target_above | max_steps | no_pos
+ * opts.climb : marches montantes permises (0 par défaut).
+ * reasons : lava_ahead | water_ahead | dig_failed (err) | target_above | max_steps | no_pos
  */
 async function tunnelTo(bot, target, opts = {}, token = null) {
   const legs = createStepper(bot, { token, busy: opts.handBusy });
@@ -67,6 +83,7 @@ async function tunnelTo(bot, target, opts = {}, token = null) {
 async function _tunnel(bot, target, opts, token, legs) {
   const maxSteps = opts.maxSteps || 320;
   let lastDir = null;   // hystérésis de cap : on garde l'axe tant qu'il reste utile (anti-spirale)
+  let climbs = 0;
   let axisSwaps = 0;    // lave devant → on tente UNE fois l'axe perpendiculaire avant d'abandonner
   const dist = () => {
     const p = bot.entity && bot.entity.position;
@@ -85,7 +102,9 @@ async function _tunnel(bot, target, opts, token, legs) {
     const dxT = Math.floor(target.x) - fx;
     const dyT = Math.floor(target.y) - fy;
     const dzT = Math.floor(target.z) - fz;
-    if (dyT > 2 && Math.abs(dxT) <= 2 && Math.abs(dzT) <= 2) {
+    const up = dyT > 2 && climbs < (opts.climb || 0) ? climbStep(bot, { x: fx, y: fy, z: fz }, dxT, dzT) : null;
+    if (up) climbs++;
+    else if (dyT > 2 && Math.abs(dxT) <= 2 && Math.abs(dzT) <= 2) {
       return { ok: false, reachedDist: dist(), reason: 'target_above' };
     }
 
@@ -116,10 +135,10 @@ async function _tunnel(bot, target, opts, token, legs) {
     // bot). Dans les deux cas : on tente UNE fois l'axe perpendiculaire (les poches/aquifères
     // ne barrent souvent qu'un côté — vécu live : 10/10 aborts par "lava" qui étaient de
     // l'EAU d'aquifère), sinon abandon avec la VRAIE raison.
-    const probes = [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));
+    const probes = up ? [] : [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));   // stairStep a déjà sondé
     // La tête d'abord : le bloc du bas est caché derrière elle, et la troisième case d'une marche revenait à pathfinder.
-    const digTargets = descending ? [aheadHigh, ahead, aheadLow] : [aheadHigh, ahead];
-    const stepCell = descending ? aheadLow : ahead;
+    const digTargets = up ? up.dig : descending ? [aheadHigh, ahead, aheadLow] : [aheadHigh, ahead];
+    const stepCell = up ? up.to : descending ? aheadLow : ahead;
     const digBlocks = digTargets.map((q) => bot.blockAt(_at(q)));
     const liquid = probes.find((b) => b && isLava(b.name))
       || digBlocks.find((b) => b && DANGER.has(b.name));
@@ -184,16 +203,18 @@ async function _tunnel(bot, target, opts, token, legs) {
         const d = await digPersist(bot, t, { token, busy: opts.handBusy, prepare: async () => { if (tool) { try { await bot.equip(tool, 'hand'); } catch (e) { swallow('tunnel:equip', e); } } },
           reread: () => { const b = bot.blockAt(_at(t.position)); return !b || VOID.has(b.name) ? { done: true } : isLava(b.name) || DANGER.has(b.name) ? { stop: {} } : { block: b }; } });
         if (d.cancelled) return { ok: true, cancelled: true };
-        if (!d.ok) return { ok: false, reachedDist: dist(), reason: 'dig_failed' };
+        if (!d.ok) return { ok: false, reachedDist: dist(), reason: 'dig_failed', err: d.err };
         continue;
       }
-      try { await bot.dig(t); } catch (e) { return { ok: false, reachedDist: dist(), reason: 'dig_failed' }; }
+      try { await bot.dig(t); } catch (e) { return { ok: false, reachedDist: dist(), reason: 'dig_failed', err: String((e && e.message) || e).slice(0, 80) }; }
     }
 
     // AVANCE d'un pas, droit sur la case ouverte ; pathfinder seulement si ce pas n'aboutit pas.
     if (token && token.cancelled) return { ok: true, cancelled: true };
-    if (!legs.cell) legs.start(ahead, { down });
-    if (await legs.arrive()) continue;
+    if (!up) {                                                 // une marche montante se saute : pathfinder s'en charge
+      if (!legs.cell) legs.start(ahead, { down });
+      if (await legs.arrive()) continue;
+    }
     if (bot.pathfinder && bot.pathfinder.goto) {
       try { await bot.pathfinder.goto(buildGoal(stepCell.x, stepCell.y, stepCell.z)); }
       catch (e) { /* pas raté ponctuel — on retentera au prochain tour */ }

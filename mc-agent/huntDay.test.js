@@ -160,7 +160,8 @@ function sandbox(o = {}) {
   const sb = {
     events: [], hunts: [], walks: [], stops: 0, NO_GIVE: true, IS_MAPPER: false, HUNT_SIGHT_RADIUS: 96, console,
     foodPoints: () => o.points || 0, buildCtxInv: () => ({}), cautionNightNow: () => false, _nearestThreatDist: () => null, bestWeapon: () => (o.armed === false ? null : {}),
-    cheapestPrey: () => (o.cost == null ? null : { cost: o.cost }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
+    cheapestPrey: () => (o.cost == null ? null : { cost: o.cost, prey: { position: new Vec3(o.flat == null ? o.cost : o.flat, 70, 0) } }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
+    packWhy: H.packWhy, PACK_POINTS: H.PACK_POINTS, preyGroup: () => o.group || 1, _wornArmor: () => ({ size: o.worn || 0 }), foodStock: () => o.meals || 0, _lifeGen: 1,
     knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST, DUSK_FROM: H.DUSK_FROM,
     _huntCookBusy: 0, _foodRunBusy: false, _foodTripBusy: false, _skillInFlight: 0, _curGoal: null, taskToken: { cancelled: false },
     _rdvBusy: false, _rdvPending: null, _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false, _escaping: false,
@@ -172,7 +173,7 @@ function sandbox(o = {}) {
   };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext(['let _grazeAt = 0; let _grazeOk = false; let _foodLooted = 0;', line(/^let _grazeDay = .*$/m), line(/^let _grazePreempted = [^;]*;/m), 'let _grazeSaidAt = 0;',
+  vm.runInContext(['let _grazeAt = 0; let _grazeOk = false; let _foodLooted = 0;', line(/^let _grazeDay = .*$/m), line(/^let _pack = .*$/m), line(/^let _grazePreempted = [^;]*;/m), 'let _grazeSaidAt = 0;',
     fnSrc('noteHuntPrey'), fnSrc('huntMakeRoom'), fnSrc('grazeLook'), fnSrc('grazeStep'), line(/^const GRAZE_CUT = .*$/m), fnSrc('grazeCutTick')].join('\n'), sb);
   sb.G = (c) => vm.runInContext(c, sb);
   return sb;
@@ -194,6 +195,58 @@ test('avant la nuit : une seule sortie, vers la bête en vue ou le troupeau conn
   const ok = sandbox({ cost: 50, tod: 9500, points: 12 });
   await ok.G('grazeStep({ name: "x" })');
   assert.strictEqual(ok.hunts.length, 0);
+});
+
+// LA BONNE CHASSE (23/12) : neuf parties, première viande entre 2 et 22 min avec dix à vingt-sept bêtes autour du départ.
+test('packWhy : tôt, de jour, un troupeau à portée ; une fois ; complet sans trois repas → avant de repartir', () => {
+  const s = { isDay: true, tod: 2500, armed: true, y: 68, hostileDist: null, cost: 54, flat: 40, group: 4, tries: 0, lastAt: 0, now: T0, worn: 0, meals: 0 };
+  assert.strictEqual(H.packWhy(s), null, 'carteC9 : 54, 60 et 67 de coût après l’épée, refusés `far`');
+  for (const [o, why] of [[{ isDay: false }, 'night'], [{ tod: 9000 }, 'late'], [{ y: 40 }, 'underground'], [{ armed: false }, 'unarmed'], [{ tries: 2 }, 'done'],
+    [{ lastAt: T0 - 5000 }, 'cooldown'], [{ hostileDist: 9 }, 'hostile'], [{ cost: 90 }, 'far'], [{ flat: 60, cost: 60 }, 'far'], [{ group: 1 }, 'far'], [{ cost: null }, 'far']])
+    assert.strictEqual(H.packWhy({ ...s, ...o }), why, JSON.stringify(o));
+  const donor = { ...s, worn: 4, tod: 9500, group: 1 };
+  assert.strictEqual(H.packWhy(donor), null, 'complet : même tard, même une bête seule');
+  assert.strictEqual(H.packWhy({ ...donor, meals: 3 }), 'stocked');
+  assert.strictEqual(H.packWhy({ ...donor, cost: null, herdDist: 80 }), null, 'ou le troupeau mémorisé');
+  assert.strictEqual(H.packWhy({ ...s, cost: null, herdDist: 80 }), 'far', 'au début, pas d’expédition');
+});
+
+test('la bonne chasse passe avant le fer, une fois par jour ; elle ne coupe pas la montagne', async () => {
+  const sb = sandbox({ cost: 54, flat: 40, group: 4, tod: 2500 });
+  sb.mountainIronForPlanner = () => ({ x: 1 });
+  await sb.G('grazeStep({ name: "mountain_iron" })');
+  assert.deepStrictEqual([sb.hunts.length, sb.hunts[0].count, sb.events.at(-1).mode, sb.G('_grazeDay.spent')], [1, 6, 'early', 0]);
+  await sb.G('grazeStep({ name: "mountain_iron" })');
+  assert.strictEqual(sb.hunts.length, 1, 'une minute entre deux essais');
+  const cut = (skill, cost) => {
+    const c = sandbox({ cost, flat: cost, group: 4, tod: 2500 });
+    const sk = { cancelled: false, skillParent: { cancelled: false } };
+    Object.assign(c, { taskToken: sk, _skillInFlight: 1, _curGoal: { name: 'x', skill, at: Date.now() - 60000 } });
+    c.G('grazeCutTick()');
+    return sk.cancelled;
+  };
+  assert.deepStrictEqual([cut('gatherLog', 36), cut('gatherLog', 48), cut('mountainIron', 36)], [true, false, false]);
+});
+
+test('un donneur complet sans trois repas chasse avant de repartir en montagne ; une livraison en main passe d’abord', async () => {
+  const o = { cost: 90, herd: { x: 80, z: 0, dist: 80 }, tod: 4600, worn: 4, meals: 0 };
+  const sb = sandbox(o);
+  sb.mountainIronForPlanner = () => ({ x: 1 });
+  await sb.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+  assert.deepStrictEqual([sb.walks.length, sb.hunts.length, sb.events.at(-1).mode], [1, 1, 'donor']);
+  const del = sandbox(o);
+  await del.G('grazeStep({ name: "help_deliver", skill: "deliverIronAid" })');
+  assert.strictEqual(del.hunts.length, 0);
+  const fed = sandbox({ ...o, meals: 3 });
+  await fed.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+  assert.strictEqual(fed.hunts.length, 0);
+});
+
+test('pickFoodDonor : cloué et blessé, un équipier qui a deux repas suffit (carteC9 : 5 min à 3,3 PV, NethBot3 avait 13 points)', () => {
+  const mates = [{ name: 'C', at: T0, foodStock: 13 }];
+  assert.strictEqual(H.pickFoodDonor({ mates, selfName: 'A', now: T0 }), null);
+  assert.strictEqual(H.pickFoodDonor({ mates, selfName: 'A', now: T0, hurt: true }), 'C');
+  assert.strictEqual(H.pickFoodDonor({ mates: [{ name: 'C', at: T0, foodStock: 8 }], selfName: 'A', now: T0, hurt: true }), null);
 });
 
 test('grazeCutTick : coupe le but de surface (jeton du SKILL, pas du planner) ; ni un craft, ni un combat, ni un but tout neuf', () => {

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+const G = require('./goals');
 const grab = (re, l) => { const m = SRC.match(re); assert.ok(m, l + ' introuvable'); return m[0]; };
 const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), n);
 
@@ -22,6 +23,8 @@ function sandbox(o = {}) {
     vec3Lib: V, taskToken: { cancelled: false }, _tpCount: 0, _teamClaims: null, _caveTripBusy: false, _mountainBusy: false, _furnaceJob: null, furnaceJobNear: () => true,
     _mountainCache: {}, mountainIronPick: require('./mountainIron'), caveIronPick: require('./caveIron'),
     mountainMine: require('./skills/mountainMine').mountainMine, armorNeed: require('./goals').armorNeed, buildCtxInv: require('./goals').buildCtxInv,
+    helpIronLeft: G.helpIronLeft, world: { objective: { type: o.aid === undefined ? 'iron_armor' : 'iron_help' } }, ironAidNow: () => (typeof o.aid === 'function' ? o.aid(sb) : o.aid),
+    ironAidPure: require('./ironAid'), presence: { list: () => { sb.reads = (sb.reads || 0) + 1; return o.mates || []; } },
     PASSIVE_FOOD_MOBS: require('./survival').PASSIVE_FOOD_MOBS, caveApproachBudgetMs: require('./skills/caveHunt').approachBudgetMs,
     caveTravelVerdict: () => (sb.verdict || false), _wornArmor: () => new Set(o.worn || []), _caveInvTier: () => 2,
     mountainIronForPlanner: () => ({ key: 'k', x: 4, y: 70, z: 0, count: ores.size, dist: 4, visible: ores.size, ores: [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z }; }) }),
@@ -33,6 +36,7 @@ function sandbox(o = {}) {
     pfGoals: { GoalNear: function (x, y, z) { Object.assign(this, { x, y, z }); } },
     _caveLegsTo: async (t) => { sb.legs = (sb.legs || 0) + 1; sb.bot.entity.position = V(t.x - 3, t.y, t.z); return true; },
     bot: {
+      username: 'NethBot1',
       time: { timeOfDay: o.tod == null ? 3000 : o.tod }, entity: { position: V(0, 70, 0) }, entities: {}, heldItem: null,
       inventory: { items: () => items, emptySlotCount: () => 20 },
       pvp: { target: o.prey ? { name: o.prey } : null, forceStop() { sb.forced++; } },
@@ -44,7 +48,8 @@ function sandbox(o = {}) {
   };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
-    ...['_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'),
+    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
     'this.go = runMountainIron; this.gain = skillExpiredGain;'].join('\n'), sb);
   return sb;
 }
@@ -100,4 +105,62 @@ test('un seul maître : ni chasse ni marche opportuniste pendant un minage ou un
   assert.match(SRC, /rareHunt: _diamondHuntBusy \|\| _mountainBusy,/);
   assert.match(SRC, /r = skillExpiredGain\(g, r\);/);
   assert.match(SRC, /^let _mountainBusy = false;/m);
+});
+
+// ─── LE DONNEUR (23/12) : 6 parties sur 9, `enough` à 3 fers (sa pioche) puis quatre fois `enough` sans rien miner ───────
+const FULL4 = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
+const PLAN = (o) => Object.assign({ to: 'NethBot2', pieces: ['iron_chestplate'], ingots: 0, need: 8, ready: false, deficit: 8 }, o);
+const VEIN = (n) => Array.from({ length: n }, (_, i) => [3 + (i % 3), 70 + Math.floor(i / 3), 0]);
+const nextGoal = (sb, aid) => { const g = G.firstUnmet(G.IRON_HELP_CHAIN, { inv: G.buildCtxInv(sb.bot), y: 70, mountainIron: { key: 'k' }, ironAid: aid }); return g && g.name; };
+
+test('carteC7/NethBot1 25,5 : 4 pièces, 3 fers, un plastron à faire → il mine ce qui manque au PLAN, pas à lui', async () => {
+  const sb = sandbox({ worn: FULL4, items: [{ name: 'raw_iron', count: 3 }], ores: VEIN(5), aid: PLAN() });
+  assert.strictEqual(nextGoal(sb, PLAN()), 'help_mountain');
+  const r = await sb.go();
+  assert.deepStrictEqual([r.ok, r.iron_got], [true, 5]);
+  assert.notStrictEqual(nextGoal(sb, PLAN()), 'help_mountain');
+});
+
+test('donneur : quand le chantier dit `enough`, le but est atteint ; tant que le but est ouvert, il mine (tous les plans)', async () => {
+  for (const need of [4, 5, 7, 8, 15]) for (const have of [0, 3, 4, 7, 8]) for (const aid of [PLAN({ need }), PLAN({ need: 0, ready: true }), null]) {
+    const sb = sandbox({ worn: FULL4, items: have ? [{ name: 'raw_iron', count: have }] : [], ores: VEIN(6), aid });
+    const open = nextGoal(sb, aid) === 'help_mountain';
+    const r = await sb.go();
+    const label = JSON.stringify({ need, have, aid: aid && aid.ready });
+    if (open) assert.ok(r.ok && r.iron_got > 0, label); else assert.strictEqual(r.held, 'enough', label);
+    if (done(sb).outcome === 'enough') assert.notStrictEqual(nextGoal(sb, aid), 'help_mountain', label);
+  }
+});
+
+test('donneur : le fer au four, tout près, compte aussi', async () => {
+  const sb = sandbox({ worn: FULL4, ores: VEIN(3), aid: PLAN() });
+  sb._furnaceJob = { count: 8 };
+  assert.strictEqual((await sb.go()).held, 'enough');
+  sb.furnaceJobNear = () => false;
+  assert.strictEqual((await sb.go()).iron_got, 3);
+});
+
+// ─── PRENDRE DE L'AVANCE (23/12) : 8 chantiers arrêtés au compte, 41 minerais laissés, les deux autres bots nus ───────────
+const MATE = (name, o) => Object.assign({ name, role: 'miner', at: 1e12, armor: 0, missing: FULL4.slice(), iron: 0 }, o);
+const NAKED = [MATE('NethBot2'), MATE('NethBot3')];
+test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, les deux autres nus → il finit la grappe sous sa main, un plastron d avance', async () => {
+  const me = (o) => Object.assign({ worn: FULL4.filter((p) => p !== 'iron_chestplate'), ores: VEIN(14),
+    items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'raw_iron', count: 5 }] }, o);
+  const run = async (o) => { const sb = sandbox(me(o)); const r = await sb.go(); return [r.iron_got, done(sb).outcome, sb.events.filter((e) => e.type === 'mountain_extra').length]; };
+  assert.deepStrictEqual(await run({ mates: NAKED }), [11, 'enough', 1]);
+  assert.deepStrictEqual(await run({ mates: [] }), [3, 'enough', 0]);
+  assert.deepStrictEqual(await run({ mates: [MATE('NethBot2', { missing: [] }), MATE('NethBot3', { missing: ['iron_boots'], iron: 4 })] }), [3, 'enough', 0], 'plus rien à trouver');
+  assert.deepStrictEqual(await run({ mates: [MATE('NethBot2', { missing: ['iron_boots'], iron: 1 })] }), [6, 'enough', 1], 'il lui manque 3 fers');
+  assert.deepStrictEqual(await run({ mates: NAKED, ores: VEIN(3).concat([[30, 80, 0]]) }), [3, 'enough', 0], 'le reste est loin : non');
+});
+
+test('donneur : pièce payée, minerai sous la main, équipe nue → 16 fers au plus ; le soir coupe toujours celui qui est nu', async () => {
+  const aid = (sb) => PLAN({ need: Math.min(8, Math.max(4, sb.items.reduce((n, i) => n + (i.name === 'raw_iron' ? i.count : 0), 0))) });
+  const d = sandbox({ worn: FULL4, items: [{ name: 'raw_iron', count: 3 }], ores: VEIN(24), aid, mates: NAKED });
+  assert.strictEqual((await d.go()).iron_got, 13);
+  assert.ok(d.reads <= 12, 'la présence prend un verrou : relue toutes les 8 s, pas à chaque geste (' + d.reads + ')');
+  const n = sandbox({ worn: [], items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'raw_iron', count: 24 }], ores: VEIN(6), mates: NAKED, tod: 9000 });
+  n.onDig = () => { n.bot.time.timeOfDay = 12100; };
+  await n.go();
+  assert.strictEqual(done(n).outcome, 'dusk');
 });

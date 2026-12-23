@@ -61,6 +61,8 @@ test('le vrai pathfinder : pas de saut par-dessus la lave ni un trou profond ; u
   assert.strictEqual(jump(gap(AIR, 20), 20), false);
   assert.strictEqual(jump(gap(AIR, 5), 20), true);
   assert.strictEqual(jump(gap(AIR, 20), 5), false);
+  assert.strictEqual(jump(gap(AIR, 2), 7), true);
+  assert.strictEqual(jump(gap(AIR, 2), 5), false, 'sous 6 PV, aucun saut');
 });
 
 // La vraie physique : un sprint vers le vide s'arrête-t-il au bord ?

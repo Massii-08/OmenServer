@@ -908,8 +908,9 @@ test('index.js : le confine ET le squad comptent l expédition comme « occupé 
   const lines = SRC.split('\n').filter((l) => /const busy = !!bot\.targetDigBlock/.test(l));
   assert.strictEqual(lines.length, 2, 'les deux gardes busy historiques (confine + squad)');
   // (le squad ajoute `|| _craftDepth > 0` depuis le 20/10 : un /tpa pendant un craft abandonnait la table,
-  //  et `|| _caveTripBusy` depuis le 22/10 : un /tpa en plein trajet de grotte = faux `unreachable`)
-  for (const l of lines) assert.match(l, /_migrating \|\| _escaping \|\| _deathDebtBusy \|\| _foodTripBusy \|\| _exploreBusy( \|\| _caveTripBusy)?( \|\| _craftDepth > 0)?( \|\| _skelRushBusy)?( \|\| _huntCookBusy > 0)?;/, l);
+  //  et `|| _caveTripBusy` depuis le 22/10 : un /tpa en plein trajet de grotte = faux `unreachable` ; et `|| _furnaceJobBusy`
+  //  depuis le 23/12 : /home à 178 blocs du four qui cuit, 8 fers crus)
+  for (const l of lines) assert.match(l, /_migrating \|\| _escaping \|\| _deathDebtBusy \|\| _foodTripBusy \|\| _exploreBusy( \|\| _caveTripBusy)?( \|\| _craftDepth > 0)?( \|\| _skelRushBusy)?( \|\| _huntCookBusy > 0)?( \|\| _caveTripBusy \|\| _furnaceJobBusy \|\| atWorkSite\(.+\))?;/, l);
 });
 
 // ⚠️ Mesure live (run « zéro → fer » 21/10, 20:44-23:44) : NethBot1 (bûcheron élu) n'a obtenu AUCUNE
@@ -1557,7 +1558,7 @@ test('index.js : _huntCookBusy est au NIVEAU MODULE, et lu par le confine, le sq
   const ore = slice('setInterval(async () => {\n  if (_oreGrabBusy) return;', 'digging: !!bot.targetDigBlock');
   assert.match(ore, /_huntCookBusy > 0/);
   assert.match(ore, /_foodTripBusy/);
-  const tick = slice('async function foodRunTick() {', 'setInterval(() => { foodRunTick()');
+  const tick = slice('async function foodRunTick(', 'setInterval(() => { foodRunTick()');
   assert.match(tick, /_huntCookBusy > 0/, 'une chasse déjà en vol (hook de descente) : pas de 2e sortie par-dessus');
 });
 

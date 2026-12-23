@@ -65,7 +65,7 @@ function sandbox({ bot0 = { x: 121, y: -39, z: 105 }, reach = 10, script = null 
   vm.createContext(sb);
   sb._goalTrace = { lastInterrupter: () => sb.interrupter || null };
   run(sb, [letSrc('_tpCount'), constSrc('CAVE_PULLED_AWAY'), fnSrc('withTimeout'), fnSrc('caveTravelVerdict'), fnSrc('caveInterruptCause'),
-    fnSrc('_caveGotoOre'), fnSrc('_caveLegsTo'), fnSrc('diamondCaveGoto'),
+    fnSrc('_caveGo'), fnSrc('_caveGotoOre'), fnSrc('_caveLegsTo'), fnSrc('diamondCaveGoto'),
     'this.go = diamondCaveGoto; this.gotoOre = _caveGotoOre; this.tp = () => { _tpCount++; };'].join('\n'));
   return sb;
 }

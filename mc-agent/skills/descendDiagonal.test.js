@@ -368,6 +368,20 @@ test('maxTurns : vide profond devant, sans remblai → il tourne au lieu de drop
   assert.strictEqual(r.ok, true, JSON.stringify(r));
 });
 
+// 23/12 : tourner devant l'eau ne doit pas envoyer l'escalier dans le nid où le bot vient de mourir.
+test('capOk : à terrain égal, il tourne vers le côté sans nid ; aucun côté sans nid → il tourne quand même', async () => {
+  const run = async (capOk) => {
+    const { bot, calls } = makeBot({ startY: 10, world: { '2,9,0': 'water' }, yaw: EAST });
+    const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6, capOk });
+    assert.strictEqual(r.ok, true, JSON.stringify(r));
+    return calls.goto[0].z;
+  };
+  const free = await run(undefined);
+  assert.strictEqual(await run((p, d) => d.dz !== free), -free);
+  assert.strictEqual(await run(() => false), free);
+  assert.strictEqual(await run(() => { throw new Error('x'); }), free);
+});
+
 test('maxTurns : lave devant → jamais de virage, on s arrête', async () => {
   const { bot } = makeBot({ startY: 10, world: { '1,10,0': 'lava' }, yaw: EAST });
   assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 })).reason, 'lava_ahead');

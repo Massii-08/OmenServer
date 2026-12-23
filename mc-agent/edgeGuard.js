@@ -9,6 +9,7 @@
 
 const CAREFUL_HP = 8;
 const HP_MARGIN = 4;                // une chute ne doit jamais laisser moins que ça
+const FRAIL_HP = 6;                 // en dessous (escp1/NethBot1 et 2 : 1,7 et 1 PV, tués par 5 et 7 blocs) : aucun saut par-dessus un trou
 const WALK_DROP = 6;                // en pleine forme : au-delà, on ne marche pas dans le vide
 const SCAN_DOWN = 24;
 const LOOK_AHEAD_TICKS = 2.5;
@@ -87,6 +88,7 @@ function installFallGuard(moves, blockAt, hp) {
   wrap('getMoveDropDown', dropOk);
   wrap('getMoveDown', dropOk);
   wrap('getMoveParkourForward', (node, mv) => {
+    if (hp() < FRAIL_HP) return false;
     const n = Math.max(Math.abs(mv.x - node.x), Math.abs(mv.z - node.z));
     const dx = Math.sign(mv.x - node.x); const dz = Math.sign(mv.z - node.z);
     for (let i = 1; i < n; i++) {

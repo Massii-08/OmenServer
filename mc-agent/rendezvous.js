@@ -13,7 +13,8 @@
 // PUR : aucune dépendance au bot. Le câblage vit dans index.js.
 
 const WALK_BPS = 3;                  // marche en surface, détours compris
-const DIG_BPS = 1;                   // vers un bot sous terre (mesuré integ4 : 115 blocs en 118 s)
+const DIG_BPS = 0.4;                 // vers un bot sous terre (23/12, dix marches : 25 s prévues à 1 bloc/s → 70, 35 → 121, 36 → 86 et ratée)
+const WALK_NEAR = 15;                // à portée de pas : on y va, même en creusant
 const CLIMB_S = 0.4;                 // par bloc de dénivelé
 const SURFACE_Y = 55;
 const WARP_S = 8;                    // mise en sécurité + /home
@@ -22,10 +23,13 @@ const INTERRUPT_S = 20;              // ce que coûte au receveur de s'interromp
 const BASE_WALK_MAX = 160;           // au-delà, les deux bases ne sont pas voisines
 const ANSWER_MS = 40000;             // le donneur attend une réponse
 const CALM_MS = 15000;               // des monstres autour de la base : on ne l'appelle pas, et on n'attend pas 40 s pour rien
-const ARRIVE_MS = 35000;             // …puis l'arrivée de celui qui a répondu
+const PINNED_MS = 15000;             // …moins longtemps s'il se dit muré ou blessé : il répond en 2 s ou pas du tout
+const ARRIVE_MS = 45000;             // …puis l'arrivée de celui qui a répondu (il répond dès qu'il coupe son travail)
 const RECEIVER_ALONE_MS = 8000;      // arrivé, aucun donneur en vue
 const RECEIVER_MAX_MS = 90000;       // tout compris, à la base
-const RETRY_REST_MS = 4 * 60000;     // rendez-vous manqué : on ne le retente pas tout de suite
+const RETRY_REST_MS = 60000;         // rendez-vous manqué : on ne le retente pas tout de suite (4 min avant : la marche ratait à la place)
+const RECALL_MS = 15000;             // …sauf s'il n'a seulement pas pu répondre
+const NO_HOME_REST_MS = 4 * 60000;   // mon /home safe n'est pas parti
 const STALL_MS = 30000;              // marche sans se rapprocher
 const TUNNEL_IDLE_MS = 15000;        // … on perce avant d'abandonner
 const TUNNEL_NEAR = 24;
@@ -48,24 +52,35 @@ function walkSeconds(from, to) {
   return flat(from, to) / (dig ? DIG_BPS : WALK_BPS) + dy * CLIMB_S;
 }
 
+/** Est-il déjà à sa base (en surface, à deux pas du home qu'il publie) ? */
+function atBase(mate, safe = mate && mate.safe) {
+  return fin(mate) && fin(safe) && yOf(mate, 0) >= SURFACE_Y && flat(mate, safe) <= 16;
+}
+
 /**
- * Marcher jusqu'à lui, ou se retrouver à SA base ? `safe` = mon home sûr utilisable (ou null) ; `mateSafe` = le sien,
- * tel qu'il le publie (null = pas de rendez-vous) ; `rested` = pas de rendez-vous manqué récemment.
- * → { mode: 'walk' | 'rdv', viaHome, walkS, rdvS }. viaHome = prendre mon /home safe d'abord.
+ * Marcher jusqu'à lui, ou se retrouver à SA base ? La base est la règle (23/12, 26 remises : 8 réussies sur 10 par elle, 5 sur
+ * 10 à pied, et sous terre le double du temps prévu). On marche s'il est à deux pas, déjà à sa base, ou tous deux dehors.
+ * `safe` = mon home sûr utilisable (ou null) ; `mateSafe` = le sien, tel qu'il le publie (null = pas de rendez-vous) ;
+ * `rested` = pas de rendez-vous manqué récemment.
+ * → { mode: 'walk' | 'rdv', viaHome, walkS, rdvS, why }. viaHome = mon /home safe d'abord ; why = pourquoi à pied.
  */
 function tripPlan({ self, mate, safe = null, mateSafe = null, rested = true } = {}) {
   const walkS = walkSeconds(self, mate);
-  const out = { mode: 'walk', viaHome: false, walkS, rdvS: Infinity };
-  if (!rested || !fin(self) || !fin(mateSafe)) return out;
-  if (mate && mate.pinned) return out;                 // blessé ou muré : il ne viendra pas, c'est à moi d'y aller
-  // Déjà à sa base (en surface, à deux pas) : le rejoindre à pied EST le rendez-vous.
-  if (fin(mate) && yOf(mate, 0) >= SURFACE_Y && flat(mate, mateSafe) <= 16) return out;
-  const foot = yOf(self, 64) >= SURFACE_Y && flat(self, mateSafe) <= BASE_WALK_MAX ? walkSeconds(self, mateSafe) : Infinity;
-  const home = fin(safe) && flat(safe, mateSafe) <= BASE_WALK_MAX ? WARP_S + walkSeconds(safe, mateSafe) : Infinity;
-  out.viaHome = home < foot;
+  const out = { mode: 'walk', viaHome: false, walkS, rdvS: Infinity, why: null };
+  const walk = (why, viaHome = false) => Object.assign(out, { why, viaHome });
+  if (fin(self) && fin(mate) && Math.hypot(flat(self, mate), yOf(self, 64) - yOf(mate, yOf(self, 64))) <= WALK_NEAR) return walk('near');
+  if (!fin(self) || !fin(mateSafe)) return walk('no_base');
+  const deep = yOf(self, 64) < SURFACE_Y;
+  const there = atBase(mate, mateSafe);                // déjà à sa base (en surface, à deux pas) : le rejoindre EST le rendez-vous
+  const at = there ? mate : mateSafe;
+  const foot = !deep && flat(self, at) <= BASE_WALK_MAX ? walkSeconds(self, at) : Infinity;
+  const home = fin(safe) && flat(safe, at) <= BASE_WALK_MAX ? WARP_S + walkSeconds(safe, at) : Infinity;
+  if (there) return walk('at_base', home < foot);
   out.rdvS = Math.min(home, foot) + MEET_S;
-  if (out.rdvS + INTERRUPT_S < walkS) out.mode = 'rdv';
-  return out;
+  if (!rested) return walk('missed');
+  if (!Number.isFinite(out.rdvS)) return walk('far_bases');
+  if (!deep && fin(mate) && yOf(mate, 64) >= SURFACE_Y && walkS <= out.rdvS + INTERRUPT_S) return walk('surface');
+  return Object.assign(out, { mode: 'rdv', viaHome: home < foot });
 }
 
 /** Suivi d'une marche : `note(dist, now)` → true quand le donneur ne se rapproche plus depuis STALL_MS. */
@@ -100,7 +115,7 @@ function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = n
   if (Number.isFinite(visibleDist) && visibleDist <= 24) return 'meet';
   if (!online) return 'gone';
   if (!called) return waitedMs >= CALM_MS ? 'not_calm' : 'wait';
-  if (pinned && answeredMs == null) return 'pinned';
+  if (pinned && answeredMs == null) return waitedMs >= PINNED_MS ? 'pinned' : 'wait';
   if (answeredMs != null) return answeredMs >= ARRIVE_MS ? 'no_show' : 'wait';
   return waitedMs >= ANSWER_MS ? 'no_answer' : 'wait';
 }
@@ -108,14 +123,17 @@ function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = n
 /** Skills du receveur qu'on peut couper sans rien casser (minage, coupe) ; un craft ou un four se finit d'abord. */
 const CUTTABLE = new Set(['branchMine', 'caveIron', 'mountainIron', 'descendDiagonal', 'gather', 'gatherLog', 'ensurePick']);
 
-/** Le receveur peut-il partir maintenant ? null = oui, sinon la raison (il re-regarde 2 s plus tard). */
+/**
+ * Le receveur peut-il partir maintenant ? null = oui, sinon la raison (il re-regarde 2 s plus tard). `guarded` = un joueur en
+ * armure m'attend à ma base, et le coin est calme : blessé ou muré, j'y suis mieux que dans mon trou.
+ */
 function receiverGate({ hp, inWater = false, threat = null, fighting = false, busy = false, sheltered = false, skill = null,
-  hasSafe = false } = {}) {
+  hasSafe = false, guarded = false } = {}) {
   if (!hasSafe) return 'no_home';
-  if (!(hp >= 6)) return 'low_hp';
+  if (!guarded && !(hp >= 6)) return 'low_hp';
   if (inWater) return 'water';
   if (fighting || (Number.isFinite(threat) && threat <= 8)) return 'fight';
-  if (sheltered) return 'sheltered';
+  if (sheltered && !guarded) return 'sheltered';
   if (busy) return 'busy';
   if (skill && !CUTTABLE.has(skill)) return 'skill';
   return null;
@@ -127,11 +145,11 @@ function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDis
   if (worn >= 4) return 'done';
   if (elapsedMs >= RECEIVER_MAX_MS) return 'timeout';
   const donorNear = Number.isFinite(donorDist) && donorDist <= 24;
-  if (!donorNear && (hp < 6 || (Number.isFinite(threat) && threat <= 10))) return 'danger';
+  if (!donorNear && ((hp < 6 && elapsedMs >= 3000) || (Number.isFinite(threat) && threat <= 10))) return 'danger';   // 3 s : le temps de le voir
   if (!offers) return elapsedMs < 2000 ? 'stay' : 'done';
   if (!donorNear && elapsedMs >= RECEIVER_ALONE_MS) return 'alone';
   return 'stay';
 }
 
-module.exports = { tripPlan, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
-  BASE_WALK_MAX, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, STALL_MS, STALL_GAIN };
+module.exports = { tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
+  BASE_WALK_MAX, WALK_NEAR, SURFACE_Y, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, RECALL_MS, NO_HOME_REST_MS, STALL_MS, TUNNEL_IDLE_MS, STALL_GAIN };

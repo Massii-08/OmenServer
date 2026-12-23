@@ -254,3 +254,40 @@ test('butin repris au milieu d un camp (carteC1/NethBot2 29,8) → /home safe at
   assert.ok(!calm.w.cmds.includes('/home safe'));
   assert.strictEqual(calm.w.phase('done').camp, undefined);
 });
+
+// 23/12 : le butin repris, on ne se remet pas au travail au milieu du nid (carteC7/NethBot2 : 4 morts en 11 min).
+test('butin repris là où des monstres l ont tué → il rentre, même si plus personne n est en vue', async () => {
+  const mobs = [{ name: 'skeleton', position: new Vec3(DEATH.x + 9, DEATH.y, DEATH.z) }];
+  const { w, sb } = world({ mobs, tick: (s) => { delete s.bot.entities[50]; } });
+  w.die();
+  const r = await sb.recoverDeathLoot();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(w.cmds.pop(), '/home safe');
+  assert.deepStrictEqual([w.phase('done').away, w.phase('done').camp], ['mobs', undefined]);
+});
+
+test('déjà un nid avant cette mort (chute au bord du précédent) → il rentre aussi ; le nid de CETTE mort ne compte pas', async () => {
+  const { w, sb } = world();
+  sb.nestAt = () => ({ x: 90, y: 20, z: 100 });
+  w.die();
+  assert.strictEqual(w.debt.nest, true);
+  await sb.recoverDeathLoot();
+  assert.strictEqual(w.cmds.pop(), '/home safe');
+  assert.strictEqual(w.phase('done').away, 'nest');
+  const calm = world();
+  calm.sb.nestAt = () => null;
+  calm.w.die();
+  assert.strictEqual(calm.w.debt.nest, undefined);
+  await calm.sb.recoverDeathLoot();
+  assert.ok(!calm.w.cmds.includes('/home safe'));
+  assert.strictEqual(calm.w.phase('done').away, undefined);
+});
+
+test('mort chez soi : /home safe ramènerait au même endroit, il reste', async () => {
+  const mobs = [{ name: 'skeleton', position: new Vec3(DEATH.x + 9, DEATH.y, DEATH.z) }];
+  const { w, sb } = world({ mobs, tick: (s) => { delete s.bot.entities[50]; } });
+  sb._safeHomePos = { x: DEATH.x + 5, y: DEATH.y, z: DEATH.z };
+  w.die();
+  await sb.recoverDeathLoot();
+  assert.ok(!w.cmds.includes('/home safe'));
+});

@@ -186,11 +186,14 @@ function sideClear(bot, p, d) {
   }
   return !VOID.has(at(ax, p.y - 2, az).name);            // un sol sous la marche (l'eau est écartée plus haut)
 }
-function sideTurn(bot, p, dir, fresh, dead = null) {
+// `capOk(p, d)` : l'appelant préfère ce côté (pas de nid de monstres sur sa route) ; sans lui, n'importe quel côté libre.
+function sideTurn(bot, p, dir, fresh, dead = null, capOk = null) {
   const sides = [{ dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }];
   if (fresh) sides.push({ dx: -dir.dx, dz: -dir.dz });   // demi-tour : seulement avant la 1re marche
   if (dead) dead.add(dir.dx + ',' + dir.dz);
-  return sides.find((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d)) || null;
+  const free = sides.filter((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d));
+  const liked = (d) => { try { return !capOk || !!capOk(p, d); } catch (e) { return true; } };
+  return free.find(liked) || free[0] || null;
 }
 
 // UN TROU N'ARRÊTE PAS UN JOUEUR (23/12, carteC9/NethBot2 : quatre `drop_ahead` au même endroit, 5 min perdues à y 43-45).
@@ -212,16 +215,21 @@ function flatClear(bot, p, d) {
 }
 
 /** Par où reprendre la descente : le cap qui demande le moins de pas à plat avant une marche au sol ferme. → { dir, left } | null */
-function findWay(bot, p, dir, max) {
-  let best = null;
-  for (const d of [dir, { dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }, { dx: -dir.dx, dz: -dir.dz }]) {
-    for (let k = 0; k <= max && (!best || k < best.left); k++) {
-      const c = { x: p.x + k * d.dx, y: p.y, z: p.z + k * d.dz };
-      if (sideClear(bot, c, d)) { best = { dir: d, left: k }; break; }
-      if (!flatClear(bot, c, d)) break;
+function findWay(bot, p, dir, max, capOk = null) {
+  const caps = [dir, { dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }, { dx: -dir.dx, dz: -dir.dz }];
+  const scan = (dirs) => {
+    let best = null;
+    for (const d of dirs) {
+      for (let k = 0; k <= max && (!best || k < best.left); k++) {
+        const c = { x: p.x + k * d.dx, y: p.y, z: p.z + k * d.dz };
+        if (sideClear(bot, c, d)) { best = { dir: d, left: k }; break; }
+        if (!flatClear(bot, c, d)) break;
+      }
     }
-  }
-  return best;
+    return best;
+  };
+  const liked = capOk ? caps.filter((d) => { try { return !!capOk(p, d); } catch (e) { return true; } }) : caps;   // pas vers un nid, sauf s'il n'y a que ça
+  return scan(liked) || (liked.length < caps.length ? scan(caps) : null);
 }
 
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
@@ -254,7 +262,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS } = {}, outer, teleported, spent, holes, legs) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null } = {}, outer, teleported, spent, holes, legs) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -344,7 +352,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     const turn = (stuck = false) => {
       if (levelTurns >= maxTurns || fy <= -45) return false;
-      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null);
+      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null, capOk);
       if (!d) return false;
       dir = d; turns++; levelTurns++; way = null;
       return true;
@@ -352,7 +360,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     /** Une autre voie que la marche d'avant : un virage (max = 0), ou des pas à plat puis une marche. */
     const detour = (max) => {
       if (maxTurns <= 0 || levelTurns >= maxTurns || levelFlats >= FLAT_MAX * 2 || fy <= -45) return false;
-      const w = findWay(bot, { x: fx, y: fy, z: fz }, dir, max);
+      const w = findWay(bot, { x: fx, y: fy, z: fz }, dir, max, capOk);
       if (!w) return false;
       if (!holeAt) { holeAt = Date.now(); holes.n++; }
       if (w.dir.dx !== dir.dx || w.dir.dz !== dir.dz) { turns++; levelTurns++; holes.turn++; }
