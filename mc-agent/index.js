@@ -63,6 +63,7 @@ const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être 
 const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold, resume: resumeGoalHold, isHeld: goalHeld } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
 const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH } = require('./aura');
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
+const { createApproach } = require('./approach');   // le marcheur qui vient, pris en main avant son premier coup
 const { gather, woodExpeditionCount, woodExploreShape, deadBlockIsLive } = require('./skills/gather');
 const { trunksOf } = require('./skills/fellTree');
 const { gotoWithTimeout } = require('./skills/explore');   // trajet borné ET interruptible (abortIf)
@@ -20770,6 +20771,9 @@ function witchTick() {
 // les `dig` des skills attendent la fin du duel, mineflayer-pvp respecte la recharge, et on recule d'un pas
 // devant un marcheur collé. Ne s'applique ni à un abri / pilier / mur en cours, ni à une fuite.
 const _duelLock = duel.createDuelLock();
+const _approach = createApproach();    // les marcheurs qui viennent (approach.js)
+let _duelFoe = null;                   // l'ennemi de ce tick : le plus proche, ou celui qui arrive
+const HEAVY_READY_MS = 2200;           // zombie armé : le temps de monter ou de se boucher en plus
 const _duelStats = duel.createDuelStats();
 const _chaseWatch = duel.createChaseWatch();
 let _chaseAt = 0;                      // relu 4 fois par seconde : la ligne de vue coûte un lancer de rayon
@@ -20821,8 +20825,9 @@ function pvpDuelUpdate() {
     const near = duel.weaponNear(d, d <= duel.DUEL_REACH && canSeeEntityNow(pvp.target));
     if (chaseLost(pvp.target, d, near)) return;
     // Sa cible est hors de portée et un AUTRE ennemi colle : duelTick frappe celui-là (l'aura, elle, se tait dès
-    // qu'une cible pvp existe — un ennemi au contact pouvait taper sans jamais être touché).
-    if (!pvp.wasInRange && duelActive()) return;
+    // qu'une cible pvp existe — un ennemi au contact pouvait taper sans jamais être touché). Pareil s'il est juste plus près :
+    // le repousser d'abord, l'autre n'est pas encore là.
+    if ((!pvp.wasInRange || (_duelFoe && _duelFoe !== pvp.target && !duel.SHOOTERS.has(pvp.target.name))) && duelActive()) return;
     duelSwing(pvp.target, pvp.wasInRange, near);
   } catch (e) { swallow('duel:pvp', e); }
 }
@@ -20857,7 +20862,11 @@ function duelLead(foe, now) {
   holdGoal(_creeperHold, now + duel.DUEL_LINGER_MS + 300, 'duel');
   _creeperHold.foe = foe;
   const g = bot.pathfinder && bot.pathfinder.goal;
-  if (g && !g.mcaVital && !(g.entity && g.entity === (bot.pvp && bot.pvp.target))) holdSetGoal(bot.pathfinder, _creeperHold, null);
+  const target = bot.pvp && bot.pvp.target;
+  // Un marcheur qui vient : on l'attend. Marcher sur lui, c'est arriver collé, l'épée vide. S'il reste planté, on y va.
+  const wait = duel.WALKERS.has(foe.name) && _approach.coming(foe.id, now);
+  if (g && !g.mcaVital && (wait || !(g.entity && g.entity === target))) holdSetGoal(bot.pathfinder, _creeperHold, null);
+  else if (!g && !wait && target === foe) holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalFollow(foe, duel.followRangeFor(foe.name)), true);
 }
 
 /** Fin du duel : le travail suspendu reprend son but. */
@@ -20876,6 +20885,7 @@ function wireDuel() {
     if (target) _strikes.note(target.id, now);
     _auraLastHitAt = now;
     _pvpSwingAt = 0;
+    _duelLock.hit(now);
     _duelStats.hit(bot.heldItem ? bot.heldItem.name : null, now);
     return attack.apply(this, arguments);
   };
@@ -20901,11 +20911,21 @@ function wireDuel() {
   return true;
 }
 
-/** L'ennemi du duel : la cible pvp si elle est proche et visible, sinon le plus proche hostile frappable. */
+/** L'ennemi du duel : le plus proche hostile frappable, sinon le marcheur en vue qui sera là avant que l'épée soit prête. */
 function duelFoe() {
   const p = bot.entity.position;
   const self = { x: p.x, y: p.y, z: p.z };
-  return auraTarget(Object.values(bot.entities || {}), self, { reach: duel.DUEL_REACH, canSee: canSeeEntityNow });
+  const all = Object.values(bot.entities || {});
+  const walkers = all.filter((e) => e && e.position && e.isValid !== false && duel.WALKERS.has(e.name) && foeHeldName(e) !== 'trident');
+  const now = Date.now();
+  _approach.see(walkers, self, now);
+  return auraTarget(all, self, { reach: duel.DUEL_REACH, canSee: canSeeEntityNow })
+    || _approach.pick(walkers, now, { canSee: canSeeEntityNow, readyMs: (e) => (foeHeavy(e) ? HEAVY_READY_MS : undefined) });
+}
+
+/** Cet ennemi me tue-t-il en deux ou trois coups (son arme, mon armure) ? */
+function foeHeavy(e) {
+  return crowd.mobHit(e.name, foeHeldName(e), armorPoints(bot)) >= crowd.HEAVY_HIT;
 }
 
 function duelRelease() {
@@ -21029,13 +21049,14 @@ function duelTick() {
   crowdTick(now);
   const foe = !duelBusy() && bestWeapon(bot) ? duelFoe() : null;
   const step = _duelLock.touch(!!foe, now);
-  if (step === 'start') _duelStats.start({ mob: foe.name, hp: bot.health, now, held: foeHeldName(foe) });
+  if (step === 'start') _duelStats.start({ mob: foe.name, hp: bot.health, now, held: foeHeldName(foe), from: foe.position.distanceTo(bot.entity.position) });
   if (step === 'end') {
     duelLetGo(now);
     const o = _duelStats.end({ hp: bot.health, now });
     if (o && (o.hurt || Object.keys(o.hits).length)) emit(Object.assign({ type: 'duel' }, o));
   }
-  if (!foe || !_duelLock.active(now)) { duelRelease(); return; }
+  _duelFoe = _duelLock.active(now) ? foe : null;
+  if (!_duelFoe) { duelRelease(); return; }
   duelLead(foe, now);
   if (bot.targetDigBlock) {
     bot.stopDigging();
@@ -21044,16 +21065,20 @@ function duelTick() {
   }
   const me = bot.entity.position;
   const dist = foe.position.distanceTo(me);
+  const inReach = dist <= duel.PVP_ATTACK_RANGE;
+  const charged = duel.weaponCharged({ held: bot.heldItem ? bot.heldItem.name : null, lastHitAt: _auraLastHitAt, now });
   const ours = (bot.pvp && bot.pvp.target) || !(bot.pathfinder && bot.pathfinder.isMoving());
-  if (ours && !eatLockActive() && duel.wantBackStep(foe.name, dist)
+  if (ours && !eatLockActive() && duel.wantBackStep(foe.name, dist, charged)
       && duel.backStepOk((x, y, z) => bot.blockAt(vec3Lib(x, y, z)), me, foe.position)) {
     Promise.resolve(bot.lookAt(foe.position.offset(0, 1.5, 0), true)).catch((e) => swallow('duel:look', e));
     if (!_duelBack) { _duelBack = true; _duelStats.back(); }
     bot.setControlState('back', true);   // redit à chaque tick : un changement de but du pathfinder relâche toutes les touches
-  } else duelRelease();
-  const inReach = dist <= duel.PVP_ATTACK_RANGE;
+  } else {
+    duelRelease();
+    if (!inReach && !eatLockActive()) Promise.resolve(bot.lookAt(foe.position.offset(0, 1.5, 0))).catch((e) => swallow('duel:look', e));   // face à lui
+  }
   const t = bot.pvp && bot.pvp.target;
-  if (t !== foe && !(t && t.position && t.position.distanceTo(me) <= duel.PVP_ATTACK_RANGE)) duelSwing(foe, inReach);
+  if (t !== foe && !(t && t.position && duel.SHOOTERS.has(t.name) && t.position.distanceTo(me) <= duel.PVP_ATTACK_RANGE)) duelSwing(foe, inReach);
 }
 
 /** Objet tenu par un mob (paquet entity_equipment), ou null. Un zombie à la pelle de fer frappe à 9,75. */

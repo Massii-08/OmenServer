@@ -11,6 +11,7 @@ const A = require('./aura');
 const D = require('./duel');
 const G = require('./goalHold');
 const C = require('./crowd');
+const P = require('./approach');
 const { PVP } = require('mineflayer-pvp/lib/PVP');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
@@ -57,14 +58,15 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     duel: D, _creeperHold: G.createHoldState(), goalHeld: G.isHeld, holdGoal: G.hold, holdSetGoal: G.holdSetGoal, releaseGoalHold: G.release, resumeGoalHold: G.resume,
     creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null,
     crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
-    pfGoals: { GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
+    createApproach: P.createApproach,
+    pfGoals: { GoalFollow: class { constructor(entity, r) { Object.assign(this, { name: 'follow', entity, rangeSq: r * r }); } }, GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
     _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false,
     _strikes: require('./skeletonResponse').createStrikeLog(),
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'wireDuel', 'duelFoe', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -111,6 +113,92 @@ test('une fabrication qui attend la fin du combat laisse le duel se battre ; une
   open._craftDepth = 1; open._craftHands = 1;
   run(open, 'duelTick()'); await settle();
   assert.ok(!open.calls.some((c) => /^(attack|equip)/.test(c)), 'un clic sur la mauvaise fenêtre');
+});
+
+// ─── JAMAIS SURPRIS (23/12) ───────────────────────────────────────────────────────────────────────
+/** Le zombie avance de 2,33 blocs/s ; on note l'instant de chaque geste et la distance à ce moment. */
+async function arrive(sb, z, { from = 10, until = 1.2, speed = 2.33 } = {}) {
+  const log = [];
+  for (let x = from + 0.5; x - 0.5 > until; x -= speed / 10) {
+    z.position = vec(x, 64, 0.5);
+    const n = sb.calls.length;
+    run(sb, 'duelTick()'); await settle();
+    for (const c of sb.calls.slice(n)) log.push({ c, d: Math.round((x - 0.5) * 10) / 10, t: sb.clock.t });
+    if (log.some((l) => l.c.startsWith('attack:'))) break;
+    sb.clock.t += 100;
+  }
+  return log;
+}
+
+test('en plein minage, un zombie arrive : bloc lâché et épée prête avant qu il soit là, le premier coup est à nous', async () => {
+  const z = foe('zombie', 10.5);
+  const sb = sandbox({ target: z });
+  const log = await arrive(sb, z);
+  const at = (re) => log.find((l) => re.test(l.c));
+  assert.ok(at(/^stop_dig/).d > 5, JSON.stringify(log.slice(0, 6)));
+  assert.ok(at(/^equip:stone_sword/).d > 5);
+  assert.ok(at(/^attack:stone_sword/).d >= 2.9, 'un zombie frappe à 1,4 bloc');
+  assert.ok(at(/^attack:/).t - at(/^equip:/).t >= 625, 'coup chargé');
+});
+
+test('il tient une épée de fer : pris en main plus tôt encore, et le bilan dit à quelle distance', async () => {
+  const z = Object.assign(foe('zombie', 10.5), { equipment: [{ name: 'iron_sword' }] });
+  const sb = sandbox({ target: z });
+  const log = await arrive(sb, z);
+  assert.ok(log.find((l) => l.c === 'stop_dig').d > 7);
+  sb.bot.entities = {}; sb.clock.t += 1100;
+  run(sb, 'duelTick()');
+  const e = sb.events.find((x) => x.type === 'duel');
+  assert.ok(e.from > 7, JSON.stringify(e));
+  assert.strictEqual(e.first, 'me');
+});
+
+test('caché derrière la roche, ou planté à 6 blocs : le minage continue', async () => {
+  const hid = foe('zombie', 10.5);
+  const sb = sandbox({ target: hid });
+  sb.canSeeEntityNow = () => false;
+  assert.ok(!(await arrive(sb, hid)).some((l) => l.c === 'stop_dig'));
+  const still = sandbox({ target: foe('zombie', 6.5) });
+  for (let i = 0; i < 30; i++) { run(still, 'duelTick()'); still.clock.t += 100; }
+  assert.ok(!still.calls.includes('stop_dig'));
+});
+
+test('il vient : on l attend, l épée se recharge ; planté hors de portée, on y va', async () => {
+  const z = foe('zombie', 5);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb.bot.pvp.target = z;
+  for (let x = 5; x > 3.8; x -= 0.233) {
+    z.position = vec(x, 64, 0.5);
+    sb.bot.pathfinder.goal = { name: 'follow', entity: z };
+    run(sb, 'duelTick()'); sb.clock.t += 100;
+    assert.strictEqual(sb.bot.pathfinder.goal, null, 'à ' + x);
+  }
+  for (let i = 0; i < 25; i++) { run(sb, 'duelTick()'); sb.clock.t += 100; }
+  assert.strictEqual(sb.bot.pathfinder.goal.entity, z);
+});
+
+test('deux zombies à portée : le coup part sur le plus proche, pas sur la cible de mineflayer-pvp', async () => {
+  const far = foe('zombie', 3.5);
+  const near = Object.assign(foe('zombie', 2.1), { id: 8 });
+  const sb = sandbox({ target: far, digging: false, held: 'stone_sword' });
+  sb.bot.entities[8] = near;
+  sb.bot.pvp.target = far;
+  const hit = [];
+  const orig = sb.bot.attack;
+  sb.bot.attack = (e) => { hit.push(e.id); return orig(e); };
+  for (let i = 0; i < 20; i++) { run(sb, 'duelTick()'); sb.bot.pvp.update(); await settle(); sb.clock.t += 100; }
+  assert.ok(hit.length >= 2 && hit.every((id) => id === 8), hit.join());
+});
+
+test('épée vide, zombie à 2,8 blocs : on recule ; prête, on frappe sans reculer', async () => {
+  const z = foe('zombie', 3.3);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb._auraLastHitAt = sb.clock.t - 200;
+  run(sb, 'duelTick()'); await settle();
+  assert.ok(sb.calls.includes('back:true'));
+  sb.clock.t += 700; sb.calls.length = 0;
+  run(sb, 'duelTick()'); await settle();
+  assert.ok(sb.calls.includes('back:false') && sb.calls.some((c) => c.startsWith('attack:')), sb.calls.join());
 });
 
 test('ni creeper, ni bot sans arme, ni abri en cours : le minage n est pas coupé', () => {
@@ -212,8 +300,8 @@ test('un seul maître : le but du chantier est retiré, les suivants attendent, 
   const follow = { name: 'follow', entity: z };
   sb.bot.pathfinder.setGoal(follow, true);
   assert.strictEqual(sb.bot.pathfinder.goal, follow, 'la poursuite de l ennemi du duel passe');
-  run(sb, 'duelTick()');
-  assert.strictEqual(sb.bot.pathfinder.goal, follow);
+  for (let i = 0; i < 18; i++) { run(sb, 'duelTick()'); sb.clock.t += 100; }   // il ne bouge plus : on y va
+  assert.strictEqual(sb.bot.pathfinder.goal.entity, z);
   sb.bot.attack(z);
   sb.bot.entities = {}; sb.bot.pvp.target = null;
   sb.clock.t += D.DUEL_LINGER_MS + 100;
