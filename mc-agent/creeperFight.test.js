@@ -16,7 +16,8 @@ test('creeperMove : seul et armé → on lui fait face ; pas seul, sans arme ou 
   assert.strictEqual(F.creeperMove(o), 'strike');
   assert.strictEqual(F.creeperMove({ ...o, alone: false }), 'run');
   assert.strictEqual(F.creeperMove({ ...o, armed: false }), 'run');
-  assert.strictEqual(F.creeperMove({ ...o, hp: 5 }), 'run');
+  assert.deepStrictEqual([F.creeperMove({ ...o, hp: 13 }), F.creeperMove({ ...o, hp: 14 })], ['run', 'strike']);
+  assert.ok(F.SAFE_GAP >= 12, 'parti d un trait, 12 blocs au moins');
 });
 
 test('creeperMove : jamais de blocs à poser à moins de 5 blocs (carteC11, pausep1 : morts au pied du muret)', () => {
@@ -84,4 +85,23 @@ test('isDead : le corps d un creeper tué reste une seconde ; PV inconnus → vi
   assert.strictEqual(F.isDead({ metadata: m }), true);
   assert.strictEqual(F.isDead({ metadata: [] }), false);
   assert.strictEqual(F.isDead(null), false);
+});
+
+test('crowds : un tireur ou un autre creeper compte à 10 blocs, un zombie seulement à 6 (il est plus lent)', () => {
+  const at = (name, dist, ranged = false) => F.crowds({ name, ranged, dist });
+  assert.deepStrictEqual([at('zombie', 8), at('zombie', 5.5)], [false, true]);
+  assert.deepStrictEqual([at('skeleton', 9, true), at('creeper', 9), at('skeleton', 11, true)], [true, true, false]);
+});
+
+// dixp1/NethBot2, 3,85-5,55 : 22 murs contre le même creeper, 100 s perdues, le fer à 9 blocs.
+test('createFoeMemo : un seul mur par creeper et par minute ; deux fuites en une minute → il nous harcèle ; caché → connu 30 s', () => {
+  const m = F.createFoeMemo();
+  assert.deepStrictEqual([m.walled(7, 0), m.chased(7, 0), m.known(7, 0)], [false, false, false]);
+  m.noteWall(7, 1000); m.noteHidden(7, 1000);
+  assert.deepStrictEqual([m.walled(7, 40000), m.walled(8, 40000), m.walled(7, 62000)], [true, false, false]);
+  assert.deepStrictEqual([m.known(7, 30000), m.known(7, 32000)], [true, false]);
+  m.noteRun(7, 0); assert.strictEqual(m.chased(7, 5000), false);
+  m.noteRun(7, 8000); assert.deepStrictEqual([m.chased(7, 9000), m.chased(7, 61000), m.chased(8, 9000)], [true, false, false]);
+  for (let id = 100; id < 200; id++) m.noteRun(id, 9000);
+  assert.strictEqual(m.chased(7, 9000), false, 'mémoire bornée');
 });
