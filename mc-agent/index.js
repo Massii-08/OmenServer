@@ -5469,8 +5469,9 @@ async function reclaimStandingTable(g) {
   await reclaimBlock(t);
 }
 
-/** Jusqu'où marcher vers une table posée : loin seulement quand en refaire une est impossible (23/12). */
-const TABLE_WALK_CHEAP = 12;
+/** Jusqu'où marcher vers une table posée : loin seulement quand en refaire une est impossible (23/12).
+ *  Avec de quoi, seulement celle à portée de main : celle du voisin (10 blocs, carteD5) était reprise à notre arrivée. */
+const TABLE_WALK_CHEAP = 6;
 function tableSeekDist() {
   const items = (bot.inventory && bot.inventory.items()) || [];
   const n = (re) => items.reduce((s, i) => s + (re.test(i.name) ? i.count : 0), 0);
