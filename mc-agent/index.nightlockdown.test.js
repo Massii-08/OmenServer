@@ -699,6 +699,20 @@ test('NOURRITURE : de nuit sans armure complète → chasse en vraie famine seul
   assert.deepStrictEqual([await go(4, 13, 20), await go(4, 7, null), await go(4, 6, null)], [0, 0, 1]);
 });
 
+// carteC14/NethBot3 : complet à 11,7, sorti chasser seul à 13,4 (faim 6), mort à 14,5, quatre pièces perdues ; les deux autres à 24,4 et 26,6.
+test('NOURRITURE : complet et un équipier attend ses pièces → la nuit, il ne chasse qu en vraie famine, comme les autres', async () => {
+  const go = async (owed, food, cost) => {
+    const sb = foodSandbox({ worn: 4, aidOwedNow: () => owed, cheapestPrey: () => (cost == null ? null : { cost }), nightHuntOk: HF.nightHuntOk, hurtDawn: HF.hurtDawn });
+    run(sb, fnSrc('foodDark') + '\n' + fnSrc('foodNightBlocked'));
+    sb.bot.food = food;
+    await sb.foodRunTick();
+    return sb.log.ensure + ':' + ofType(sb, 'night_gate').map((e) => e.what).join();
+  };
+  assert.deepStrictEqual([await go(true, 6, 20), await go(true, 5, null), await go(true, 4, 60)], ['0:aid_fast,food_run', '0:aid_fast,food_run', '0:aid_fast,food_run']);
+  assert.deepStrictEqual([await go(true, 4, 20), await go(true, 1, null)], ['1:', '1:'], 'affamé : il y va');
+  assert.deepStrictEqual([await go(false, 6, 20), await go(true, 10, 5)], ['1:', '0:food_run'], 'personne à servir ; repu, c était déjà non');
+});
+
 test('NOURRITURE : petit matin, blessé → la sortie attend le soleil levé ; indemne, ou à 1 de faim, elle part', async () => {
   const go = async (hp, food, tod) => {
     const sb = foodSandbox({ worn: 2, timeOfDay: tod, cheapestPrey: () => null, nightHuntOk: HF.nightHuntOk, hurtDawn: HF.hurtDawn });

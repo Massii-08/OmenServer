@@ -2639,7 +2639,13 @@ async function meetAtBase(to, plan, base, tok, gen) {
     if (dead() || !w || !w.warped) return miss('no_home');
   }
   const served = () => aidMoot(to);
-  if (!(await walkToPoint(base, tok, gen, served))) return miss(served() ? 'served' : 'base_unreachable');
+  let there = await walkToPoint(base, tok, gen, served);
+  if (!there && !plan.viaHome && !served() && !dead()) {       // à deux pas, sans chemin (carteD1 : 1,4 bloc sous elle ; carteD4) : par /home
+    const w = await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
+    there = !dead() && !!(w && w.warped) && await walkToPoint(base, tok, gen, served);
+    if (there) emit({ type: 'rdv', role: 'donor', phase: 'home', to, took_ms: Date.now() - t0 });
+  }
+  if (!there) return miss(served() ? 'served' : 'base_unreachable');
   let offeredAt = 0;
   let refreshAt = 0;
   let answeredAt = null;
@@ -2748,6 +2754,9 @@ function donorHoleNow() {
  * le casque de NethBot3 cuit dans 7 s) et NethBot2 à 9,72 (5,6 PV, faim 17, 26 fers) ont été coupés pour chasser ; l'un mort, l'autre à 0,35 PV.
  */
 function aidBeforeFood() { return bot.food > 6 && (aidFirstNow() || !!donorHoleNow()); }
+
+/** Un équipier attend ses pièces et je suis à l'aide : la nuit, je ne sors pas chasser pour moi (foodNightBlocked). */
+function aidOwedNow() { return !!_ironAid && !!world.objective && world.objective.type === 'iron_help'; }
 
 /**
  * Complet, un équipier attend du fer de moi, et ma faim peut attendre : ni cuisson debout ni expédition de chasse. 23/12, six parties : huit cuissons
@@ -4078,7 +4087,15 @@ function foodNightBlocked() {
   let worn = 0; let near = null;
   try { worn = _wornArmor().size; } catch (e) { worn = 0; }   // inventaire illisible = nu (prudent)
   try { near = cheapestPrey(bot, { radius: 48 }); } catch (e) { swallow('food:night_prey', e); }
-  return !nightHuntOk({ worn, food: bot.food, cost: near ? near.cost : null, health: bot.health });
+  const s = { food: bot.food, cost: near ? near.cost : null, health: bot.health };
+  const ok = nightHuntOk({ ...s, worn });
+  // Complet et un équipier attend ses pièces : comme les autres, en vraie famine seulement. 80 parties, 31 sorties de nuit de bots complets :
+  // quatre nourries, cinq morts dans les trois minutes (carteC14/NethBot3 14,5 : l'équipe finit à 26,6 min).
+  if (ok && worn >= 4 && typeof aidOwedNow === 'function' && aidOwedNow() && !nightHuntOk({ ...s, worn: 0 })) {
+    nightGateNote('aid_fast', { food: bot.food, hp: Math.round(bot.health) });
+    return true;
+  }
+  return !ok;
 }
 
 /**
