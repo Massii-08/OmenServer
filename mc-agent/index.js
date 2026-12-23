@@ -71,7 +71,7 @@ const { depositPlan, restorePlan, STASH_NEAR_BASE } = require('./stash');
 const { mineDown: _mineDownRaw } = require('./skills/mineDown');   // gardé plus bas (anti-vide)
 const { guard } = require('./skills/guard');
 const { giveItem, giveAll } = require('./skills/give');
-const { craftItem } = require('./skills/craft');
+const { craftItem: craftClicks } = require('./skills/craft');   // seulement par craftItem, plus bas (les mains)
 const { planIntermediates, woodCountFallback, craftSignature, createCraftBackoff, logBase } = require('./craftPlan');
 const { respawnFleePlan, fleeStuck, RESPAWN_FLEE_LEGS, RESPAWN_FLEE_LEG_MS, RESPAWN_STUCK_MS } = require('./respawnFlee');
 const { deposit } = require('./skills/deposit');
@@ -5115,19 +5115,24 @@ async function withCraftingTable(fn, opts = {}) {
   // Marque une table INUTILISABLE : liste noire + UN event par table (pas un par tentative).
   const blacklistTable = blacklistBadTable;
   const seek = inPlace ? TABLE_REACH : tableSeekDist();
+  const put = (o) => craftHands(() => placeBlockNear(bot, 'crafting_table', o));
   const t = _nearestTable(bot, seek, { exclude: _badTables });
   if (t) {
+    let cut = false;                               // trajet coupé par un duel : on le finit, puis on y retourne
     try {
-      if (!inPlace && bot.entity.position.distanceTo(t.position) > 3) {
+      for (let i = 0; i < 2 && !inPlace && bot.entity.position.distanceTo(t.position) > 3; i++) {
         await withTimeout(
           bot.pathfinder.goto(new pfGoals.GoalNear(t.position.x, t.position.y, t.position.z, 2)),
           30000, () => { try { stopMotion(); } catch (e) {} }
         );
+        cut = duelActive();
+        if (!cut) break;
+        await craftHands(async () => {});
       }
       // ⚠️ `withTimeout` ne REJETTE jamais (timeout comme erreur, il RÉSOUT `{ ok:false, reason }`) :
       // le catch ci-dessous ne voit donc PAS un goto raté. Seule la DISTANCE dit si on est arrivé.
       // Resté trop loin pour crafter (> TABLE_REACH - 1) = inatteignable → plus jamais re-tentée.
-      if (bot.entity.position.distanceTo(t.position) > TABLE_REACH - 1) blacklistTable(t.position, 'unreachable');
+      if (!cut && bot.entity.position.distanceTo(t.position) > TABLE_REACH - 1) blacklistTable(t.position, 'unreachable');
     } catch (e) { /* pas de chemin → on tentera la table portable */ }
     const r0 = await fn();
     if (r0.ok) return r0;                          // table existante atteinte → craft passé
@@ -5177,9 +5182,9 @@ async function withCraftingTable(fn, opts = {}) {
     }
   }
   const cell = inPlace && typeof cellPlaceOpts === 'function' ? cellPlaceOpts() : {};
-  let place = await placeBlockNear(bot, 'crafting_table', cell);
+  let place = await put(cell);
   if (!place.ok && !inPlace && typeof goToShoreForPlace === 'function' && await goToShoreForPlace(taskToken)) {
-    place = await placeBlockNear(bot, 'crafting_table', cell);
+    place = await put(cell);
   }
   if (!place.ok && place.reason === 'no_space' && !place.unloaded) {
     // JAMAIS DEUX FOIS LA MÊME CASE (22/10) : 2 échecs `no_space` au même endroit → se décaler de 2-4
@@ -5187,7 +5192,7 @@ async function withCraftingTable(fn, opts = {}) {
     const here = bot.entity.position;
     _noSpaceMemo.note(here, Date.now());
     if (!inPlace && _noSpaceMemo.shouldShift(here, Date.now()) && await stepAsideForTable()) {
-      place = await placeBlockNear(bot, 'crafting_table');
+      place = await put();
     }
   }
   if (!place.ok) {
@@ -5199,7 +5204,7 @@ async function withCraftingTable(fn, opts = {}) {
         await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNear(spot.x, spot.y + 1, spot.z, 1)),
           30000, () => { try { stopMotion(); } catch (e) {} });
       } catch (e) {}
-      place = await placeBlockNear(bot, 'crafting_table');
+      place = await put();
     }
     if (!place.ok) {
       // `no_table:no_space` seul ne dit rien du terrain : around/under = les 4 voisins et les 4 sols
@@ -5211,7 +5216,7 @@ async function withCraftingTable(fn, opts = {}) {
   let tableSeen = await waitForBlock(place.pos, 'crafting_table'); // #3 : ne pas ouvrir la table avant qu'elle existe
   // Pose annulée par le serveur (22/12, `table_unconfirmed`) : la table est revenue en poche → la re-poser une fois.
   if (!tableSeen && ((bot.inventory && bot.inventory.items()) || []).some((i) => i.name === 'crafting_table')) {
-    const again = await placeBlockNear(bot, 'crafting_table', cell);
+    const again = await put(cell);
     if (again && again.ok) { place = again; tableSeen = await waitForBlock(place.pos, 'crafting_table'); }
     emit({ type: 'table_replaced', ok: tableSeen });
   }
@@ -5342,13 +5347,29 @@ async function _craftSmartRaw(args) {
 // armure/bouclier/torches à minuterie) pouvaient crafter EN MÊME TEMPS.
 // Donc : (1) une FILE — un craft attend la fin du précédent (borné : jamais plus de 20 s, un craft
 // coincé ne gèle pas les autres) ; (2) un hostile à ≤ 5 blocs ou un combat pvp en cours → on attend
-// qu'il soit réglé (borné 8 s, `craft_deferred`) ; (3) pendant le craft, `_craftDepth > 0` coupe l'aura
-// (equip/coup) et le /tpa de squad. ⚠️ NIVEAU MODULE (piège #56).
+// qu'il soit réglé (borné 8 s, `craft_deferred`) ; (3) pendant le craft, `_craftDepth > 0` coupe le /tpa de
+// squad et les tris de poche, et `_craftHands > 0` l'aura et le duel (equip/coup). ⚠️ NIVEAU MODULE (piège #56).
 const CRAFT_QUEUE_MAX_WAIT_MS = 20000;
 const CRAFT_COMBAT_WAIT_MS = 8000;
 const CRAFT_COMBAT_RADIUS = 5;
 let _craftTail = Promise.resolve();
 let _craftDepth = 0;
+// LES CLICS, PAS LE TRAJET (23/12, seizep2/NethBot1) : `_craftDepth` compte dès l'attente « fin du combat » et pendant la
+// marche vers la table. Le duel et l'aura le lisaient, donc se taisaient dans un combat que personne d'autre ne menait :
+// `hits {}`, deux coups de pelle de fer, mort. Ils ne cèdent plus la main que pour une pose, une fenêtre, des clics.
+let _craftHands = 0;
+
+/** La main pour une pose ou une fenêtre : un duel en cours finit d'abord (borné : un craft ne se bloque jamais). */
+async function craftHands(fn) {
+  const t0 = Date.now();
+  while ((duelActive() || _auraBusy) && Date.now() - t0 < CRAFT_COMBAT_WAIT_MS) await sleep(100);
+  _craftHands++;
+  try { return await fn(); }
+  finally { _craftHands = Math.max(0, _craftHands - 1); }
+}
+
+/** Les clics d'un craft (skills/craft). */
+async function craftItem(b, args) { return craftHands(() => craftClicks(b, args)); }
 
 /** Combat en cours à portée de craft ? (pvp actif, ou hostile non neutre à ≤ 5 blocs). Jamais de throw. */
 function craftCombatNow() {
@@ -9812,11 +9833,11 @@ function deferFurnaceJob(reason, why, cut) {
  * Un geste au four (poser, charger, vider, reprendre) : comme pendant un craft, la main et les fenêtres sont à lui. Un tri
  * de poche tombé en plein chargement fermait la fenêtre (carteB9/NethBot3, 23/12 : « chargé », et 0 lingot 112 s plus tard).
  */
-async function furnaceHands(fn) {
+async function furnaceHands(fn, { dig = false } = {}) {        // `dig` : le casser n'ouvre rien, un duel peut l'interrompre
   const t0 = Date.now();
   while (((typeof _fillCapBusy !== 'undefined' && _fillCapBusy) || (typeof _oreGrabBusy !== 'undefined' && _oreGrabBusy)) && Date.now() - t0 < 1500) await sleep(100);
   _craftDepth++;
-  try { return await fn(); }
+  try { return await (dig ? fn() : craftHands(fn)); }
   finally { _craftDepth = Math.max(0, _craftDepth - 1); }
 }
 
@@ -9945,7 +9966,7 @@ async function startFurnaceJob(count, opts = {}) {
   const ok = lit > 0;
   if (!fuel.length) {                                         // rien n'est entré : on reprend les fours et l'appelant fond debout
     setFurnaceJob(null);
-    for (const u of units) await furnaceHands(() => reclaimBlock(u.pos, 'furnace'));
+    for (const u of units) await furnaceHands(() => reclaimBlock(u.pos, 'furnace'), { dig: true });
     return false;
   }
   emit({ type: 'smelt_while_mining', phase: 'start', raw: units.reduce((n, u) => n + u.count, 0), fuel: fuel.join('+'), ok, furnaces: fuel.length, relit: relit || undefined });
@@ -10045,7 +10066,7 @@ async function collectFurnaceJob(why, opts = {}) {
     if (!(await furnaceCalm(tok))) { keep.push(...stand.slice(i)); break; }
     setFurnaceJob(furnaceJobOf(again, full.concat(keep, stand.slice(i + 1))));   // sorti du job AVANT le coup de pioche (noteFurnaceDug)
     if (typeof makeRoomForTableReclaim === 'function') await makeRoomForTableReclaim('furnace');
-    if ((await furnaceHands(() => reclaimBlock(stand[i].pos, 'furnace'))) === false) {
+    if ((await furnaceHands(() => reclaimBlock(stand[i].pos, 'furnace'), { dig: true })) === false) {
       const b = blockOf(stand[i]);
       if (b && b.name === 'furnace') keep.push(stand[i]);
     }
@@ -19874,7 +19895,7 @@ function canSeeEntityNow(e) {
 /** Un tick de frappe passive. Jamais de throw ; ne touche jamais au pathfinder ni au jeton de tâche. */
 function auraTick() {
   if (_auraBusy) return;
-  if (_craftDepth > 0) return;   // fenêtre de craft ouverte : un equip/coup la désynchronise (craftSmart)
+  if (_craftHands > 0) return;   // fenêtre de craft ouverte : un equip/coup la désynchronise (craftSmart)
   if (_respawnFlee && !_respawnFlee.stuck) return;   // fuite d'avant-abri : un coup casse le sprint (sauf coincé)
   if (typeof _crowd !== 'undefined' && _crowd) return;   // repli devant un groupe : pareil
   try {
@@ -20334,7 +20355,7 @@ let _pvpSwingAt = 0;                   // coup de mineflayer-pvp en route
 
 /** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
 function duelBusy() {
-  return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftDepth > 0 || !!_crowd || !!_lavaExit || !!_witchFlee
+  return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftHands > 0 || !!_crowd || !!_lavaExit || !!_witchFlee
     || !!(_respawnFlee && !_respawnFlee.stuck);
 }
 function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
