@@ -5956,8 +5956,9 @@ async function runGoalSkill(goal, gen) {
     }
     // Cap imposé par un `drop_ahead` répété (descendDiagonal prend son cap dans le yaw) : appliqué ICI,
     // juste avant l'appel — les pré-hooks (armure, chasse, steering) ont pu tourner la tête entre-temps.
+    const _dArgs = goal.name === 'descend_y16' ? Object.assign({}, goal.args, { stopWhen: ironCaveWatch(goal.name) }) : (goal.args || {});
     await applyDescendHeading();
-    let r = await descendDiagonal(bot, goal.args || {}, _tok);
+    let r = await descendDiagonal(bot, _dArgs, _tok);
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
     if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
     // Téléporté en pleine descente (23/12) : ni le terrain ni la zone n'ont échoué. `wait` : le planner re-dérive, et la
@@ -5968,9 +5969,11 @@ async function runGoalSkill(goal, gen) {
     }
     // Pioche cassée dans l'escalier : la refaire SUR PLACE et reprendre la descente (21/10).
     if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled && await rebuildPickHere('descend')) {
-      r = await descendDiagonal(bot, goal.args || {}, _tok);
+      r = await descendDiagonal(bot, _dArgs, _tok);
       if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
     }
+    // Du fer en vue en chemin : ce n'est pas un chantier profond, rien à mémoriser, `iron_cave` enchaîne.
+    if (r && r.stopped) { emit({ type: 'descend_iron_seen', y: Math.round(bot.entity.position.y) }); return r; }
     // Pioche absente ET irremplaçable (23/10, NethBot1 : 55 min de descend_y16 en boucle) : le dire, une
     // raison distincte (le planner ne relance pas la même descente comme si c'était un accident de terrain).
     if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled) {
@@ -6101,11 +6104,12 @@ async function runGoalSkill(goal, gen) {
     // branchMine randomise déjà l'intervalle sur [N, 2N[ → une torche tous les 8 à 15 paliers,
     // largement de quoi tenir la lumière d'un tunnel (un humain les espace comme ça).
     // LACETS (22/10) : le tracé reprend au FRONT mémorisé (même cap, même phase), cf. ironLawnStart.
+    const _stopWhen = !(goal.args && goal.args.stopOre) && (_obj === 'iron_armor' || _obj === 'diamond_armor') ? ironDeepStop(goal.name) : null;
     const _lawnState = (goal.args && goal.args.lawn) ? ironLawnStart() : null;
     const rBM = await branchMine(bot, Object.assign(
       { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
         onNoPickaxe: () => rebuildPickHere('branch'), handBusy },
-      goal.args || {}, stopOre ? { stopOre } : {}, _lawnState ? { lawnState: _lawnState } : {},
+      goal.args || {}, _stopWhen ? { stopWhen: _stopWhen } : {}, stopOre ? { stopOre } : {}, _lawnState ? { lawnState: _lawnState } : {},
       lifeGuardOpts('branchMine', _gen)), _tok);
     // Mort dans la galerie : ni front mémorisé (ce serait le point de réapparition), ni four du fond, ni
     // décalage — la nouvelle vie repart de zéro. (branchMine a déjà dit stale_task_dropped s'il l'a vu.)
@@ -13768,6 +13772,33 @@ function handBusy() {
   if (panicInFlight) return 'panic';
   if (_meleePillar) return 'pillar';
   return duelActive() ? 'duel' : null;
+}
+
+// Fer VU : 1,4 à 2,4 fers/min dans une grotte contre 0,7 en galerie (19 min mesurées, 23/12). La descente et la galerie
+// rendent la main dès qu'une grappe est à portée : le planner choisit alors `iron_cave`, placé avant elles.
+// Jamais pour une grappe DÉJÀ là au départ : le planner vient de la refuser, s'arrêter pour elle tournerait à vide.
+function ironCaveWatch(name) {
+  const ok = name === 'descend_y16' || name === 'iron_deep';
+  const seen = () => { try { return !!ironCaveForPlanner(); } catch (e) { swallow('cave:appeared', e); return false; } };
+  return ok && !seen() ? seen : () => false;
+}
+
+/** Fer encore à trouver : poche, pièces portées ou qu'un aidant apporte, pioche ET four à cuire tout près déduits. */
+function ironStillToFind() {
+  const inv = buildCtxInv(bot);
+  const worn = [..._wornArmor()];
+  const coming = typeof incomingLeave === 'function' ? incomingLeave(worn.concat(Object.keys(inv).filter((n) => inv[n] > 0))) : [];
+  const near = _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0;
+  return Math.max(0, ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: worn.concat(coming) }, 3)
+    - (inv.raw_iron || 0) - (inv.iron_ingot || 0) - near);
+}
+
+/** Fin de galerie pour l'armure : il ne manque plus rien, 16 de trouvés (on remonte forger), ou du fer en vue. */
+function ironDeepStop(name) {
+  const start = ironStillToFind();
+  if (start <= 0) return null;                             // le compte d'avant décide
+  const cave = ironCaveWatch(name);
+  return () => ironStillToFind() <= Math.max(0, start - 16) || cave();
 }
 
 /** descendDiagonal gardé : jamais un escalier/puits qui part dans la colonne de la base. */
