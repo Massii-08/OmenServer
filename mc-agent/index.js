@@ -7045,10 +7045,11 @@ async function gatherStone(goal) {
   const tok = taskToken;                                   // CAPTURÉ (une préemption ne nous le vole pas)
   const items = () => (bot.inventory && bot.inventory.items()) || [];
   const cobble = () => items().reduce((n, i) => n + (i && i.name === 'cobblestone' ? i.count : 0), 0);
-  const count = Number(goal.args && goal.args.count) || 1;
+  const iron = ironInSight();                              // l'escalier part vers lui, et ne creuse que le compte du but
+  const count = goalCount(goal);
   const tier = pickTier(items());
   const have0 = cobble();
-  const want = stoneBatchWant({ count, have: have0, tier, isMapper: IS_MAPPER });
+  const want = stoneBatchWant({ count, have: have0, tier, isMapper: IS_MAPPER, ironSeen: !!iron });
   const p = bot.entity && bot.entity.position;
   const plan = stoneStairPlan({ y: p ? p.y : undefined, tier });
   let got = 0;
@@ -7057,7 +7058,10 @@ async function gatherStone(goal) {
   const stair = async () => {
     const t0 = Date.now();
     let rs = null;
-    if (tries++ > 0) { try { await bot.look(turnYaw(bot.entity.yaw), 0, true); } catch (e) { swallow('stone:turn', e); } }
+    try {
+      if (tries++ > 0) await bot.look(turnYaw(bot.entity.yaw), 0, true);
+      else if (iron) await bot.lookAt(vec3Lib(iron.x, bot.entity.position.y, iron.z), true);
+    } catch (e) { swallow('stone:turn', e); }
     const pn = bot.entity && bot.entity.position;
     const pl = stoneStairPlan({ y: pn ? pn.y : undefined, tier: pickTier(items()) });
     if (!pl) return null;
@@ -7075,7 +7079,7 @@ async function gatherStone(goal) {
       }), tok);
     } catch (e) { rs = { ok: false, reason: 'error', err: String((e && e.message) || e) }; }
     got = Math.max(0, cobble() - have0);
-    emit({ type: 'stone_stair', goal: goal.name, want, got, ok: !!(rs && rs.ok), reason: (rs && rs.reason) || null,
+    emit({ type: 'stone_stair', goal: goal.name, want, got, iron: !!iron, ok: !!(rs && rs.ok), reason: (rs && rs.reason) || null,
       stopped: !!(rs && rs.stopped), took_ms: Date.now() - t0, tries, err: (rs && rs.err) || undefined });
     return (rs && rs.reason) || null;
   };
@@ -7399,7 +7403,7 @@ async function runGoalSkill(goal, gen) {
       }
       return r;
     }
-    return craftSmart(Object.assign({}, goal.args, { _stay: true }));    // pose une table portable si craft 3×3
+    return craftSmart(Object.assign({}, goal.args, { count: goalCount(goal), _stay: true }));    // pose une table portable si craft 3×3
   }
   // ENTRAIDE/CARTOGRAPHES (piège world_mn8 27/07) : un bot dont la pioche a cassé refait une pioche
   // fer-capable AVANT de miner (expédition bois + bootstrap bois→pierre), au lieu de boucler
@@ -12153,7 +12157,8 @@ function ironCaveCtx(opts = {}) {
   const objT = world && world.objective && world.objective.type;
   if (!caveIronPick.ironCaveObjectiveOk(objT, opts)) return null;
   const now = Date.now();
-  if (now - _ironCaveCache.at < IRON_CAVE_CACHE_MS) return _ironCaveCache.cave;
+  const tier = _caveInvTier();
+  if (now - _ironCaveCache.at < IRON_CAVE_CACHE_MS && !(tier > _ironCaveCache.tier)) return _ironCaveCache.cave;
   let cave = null, tight = false;               // tight : budget épuisé, un donneur garde le fer qu'il VOIT tout près
   try {
     const p = bot && bot.entity && bot.entity.position;
@@ -12215,7 +12220,7 @@ function ironCaveCtx(opts = {}) {
       }
     }
   } catch (e) { cave = null; }
-  _ironCaveCache = { at: now, cave };
+  _ironCaveCache = { at: now, cave, tier };
   return cave;
 }
 
@@ -12888,7 +12893,8 @@ function _mountainScan() {
 /** La grappe de fer de montagne visée par le but `mountain_iron`, ou null. Cache 30 s. */
 function mountainIronForPlanner() {
   const now = Date.now();
-  if (now - _mountainCache.at < MOUNTAIN_CACHE_MS && now >= _mountainCache.at) return _mountainCache.target;
+  const tier = _caveInvTier();                  // la pioche en pierre vient d'être faite : le « rien » d'avant ne vaut plus
+  if (now - _mountainCache.at < MOUNTAIN_CACHE_MS && now >= _mountainCache.at && !(tier > _mountainCache.tier)) return _mountainCache.target;
   let target = null;
   let visible = 0;
   try {
@@ -12926,7 +12932,7 @@ function mountainIronForPlanner() {
       emit({ type: 'mountain_iron', phase: 'skipped', why: 'night', worn });
     }
   } catch (e) { target = null; }
-  _mountainCache = { at: now, target, visible };
+  _mountainCache = { at: now, target, visible, tier };
   return target;
 }
 
@@ -17739,8 +17745,9 @@ function _stashedDiff(before, after, planned) {
 /** Ce que goals.woodNeed lit : la poche, l'armure portée, le bouclier en main, la table debout, le four qui cuit. */
 function woodCtx() {
   const off = bot.inventory.slots && bot.inventory.slots[45];
+  const oven = !!(_furnaceJob && furnaceJobNear());
   return { inv: buildCtxInv(bot), worn: [..._wornArmor()], offhand: off && off.name, tableStanding: !!standingTableBlock(),
-    furnaceIron: (_furnaceJob && furnaceJobNear()) ? Number(_furnaceJob.count) || 0 : 0 };
+    furnaceNear: oven, furnaceIron: oven ? Number(_furnaceJob.count) || 0 : 0 };
 }
 /** Bois encore dû d'ici l'armure, en planches. rdvp1 : 16 planches au coffre, puis `no_fuel` avec 6 fers en poche. */
 function woodStillNeeded() {
@@ -17750,6 +17757,19 @@ function woodStillNeeded() {
 function logsWanted(goal) {
   if (typeof goal.need !== 'function') return goal.args.count;
   try { return goal.need(woodCtx()); } catch (e) { swallow('wood:want', e); return goal.args.count; }
+}
+/** Le fer déjà en vue, de montagne sinon de grotte (goals.js, le fer d'abord), ou null. */
+function ironInSight() {
+  try { return mountainIronForPlanner() || ironCaveForPlanner(); } catch (e) { swallow('iron:sight', e); return null; }
+}
+/** Pierres ou fours pour ce but : le compte du moment quand il en a un (`need`), sinon celui de la chaîne. */
+function goalCount(goal) {
+  const fixed = Number(goal.args && goal.args.count) || 1;
+  if (typeof goal.need !== 'function') return fixed;
+  try {
+    const p = bot.entity && bot.entity.position;
+    return goal.need(Object.assign(woodCtx(), { y: p ? p.y : undefined, mountainIron: mountainIronForPlanner(), ironCave: ironCaveForPlanner() }));
+  } catch (e) { swallow('goal:count', e); return fixed; }
 }
 
 /** Hook du planner (avant chaque but) : dépose le kit quand c'est le moment. Jamais de throw. */

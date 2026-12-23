@@ -24,7 +24,8 @@ function sandbox(o = {}) {
     IS_MAPPER: !!o.isMapper,
     taskToken: { cancelled: false },
     pickTier: S.pickTier, stoneBatchWant: S.stoneBatchWant, stoneStairPlan: S.stoneStairPlan, stoneStairRetry: S.stoneStairRetry,
-    turnYaw: (y) => y + 1, swallow() {},
+    turnYaw: (y) => y + 1, swallow() {}, vec3Lib: (x, y, z) => ({ x, y, z }),
+    mountainIronForPlanner: () => o.iron || null, ironCaveForPlanner: () => o.cave || null, woodCtx: () => ({ inv: Object.fromEntries(sb.items.map((i) => [i.name, i.count])) }),
     survivalTick: async () => {}, eat: async () => {}, fleeFrom: () => {},
     addCobble(n) {
       const c = sb.items.find((i) => i.name === 'cobblestone');
@@ -44,6 +45,7 @@ function sandbox(o = {}) {
     gather: async (bot, a) => { sb.calls.push(['gather', a.name, a.count, a.explore]); return o.gatherResult || { ok: true, got: a.count }; },
     bot: {
       look: async (yaw) => { sb.calls.push(['look', yaw]); },
+      lookAt: async (p) => { sb.calls.push(['lookAt', p.x, p.z]); },
       entity: { yaw: 0, position: { x: 0, y: o.y == null ? 70 : o.y, z: 0 } },
       inventory: { items: () => sb.items },
       registry: { blocksByName: { stone: { id: 1 } } },
@@ -51,7 +53,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + fnSrc('gatherStone'), sb);
+  vm.runInContext("'use strict';\n" + fnSrc('ironInSight') + fnSrc('goalCount') + fnSrc('gatherStone'), sb);
   return sb;
 }
 const G = (count, name = 'cobble_furnace') => ({ name, skill: 'gather', args: { name: 'stone', count } });
@@ -124,4 +126,16 @@ test('gather `path_stuck` → un escalier neuf, puis on rend la main (jamais de 
   assert.strictEqual(ko.calls.filter((c) => c[0] === 'descend').length, 3);
   assert.strictEqual(ko.calls.filter((c) => c[0] === 'gather').length, 1);
   assert.match(fnSrc('gatherStone'), /maxPathFails: 3/);
+});
+
+// carteB13/NethBot1, dixq1/NethBot2 (23/12) : 30 pierres vers le bas, dans le sens du regard, puis 58 et 97 s pour remonter au fer.
+test('fer en vue : le compte du but seulement, et l escalier part vers le fer', async () => {
+  const sb = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], iron: { x: 30, y: 85, z: -12 } });
+  sb.goal = { ...G(8), need: () => 6 };
+  const r = await vm.runInContext('gatherStone(goal)', sb);
+  assert.deepStrictEqual([r.ok, r.got], [true, 6]);
+  assert.deepStrictEqual(sb.calls, [['lookAt', 30, -12], ['descend', 20, 40]]);
+  const cave = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], cave: { x: -5, y: 25, z: 40 } });
+  await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', cave);
+  assert.deepStrictEqual(cave.calls[0], ['lookAt', -5, 40]);
 });
