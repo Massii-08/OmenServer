@@ -140,7 +140,7 @@ test('donneur : le fer au four, tout près, compte aussi', async () => {
   assert.strictEqual((await sb.go()).iron_got, 3);
 });
 
-// ─── PRENDRE DE L'AVANCE (23/12) : 8 chantiers arrêtés au compte, 41 minerais laissés, les deux autres bots nus ───────────
+// ─── PRENDRE DE L'AVANCE (23/12) : 11 chantiers arrêtés au compte, au moins 42 minerais laissés, l'équipe incomplète ───────
 const MATE = (name, o) => Object.assign({ name, role: 'miner', at: 1e12, armor: 0, missing: FULL4.slice(), iron: 0 }, o);
 const NAKED = [MATE('NethBot2'), MATE('NethBot3')];
 // ─── LA GRAPPE D'À CÔTÉ PENDANT LA CUISSON (23/12) ────────────────────────────────────────────────────────────────────────
@@ -166,7 +166,7 @@ test('chantier d à côté : cible et échéance données, arrêt au compte de l
   assert.deepStrictEqual(await run({ mates: NAKED }, { tok: { cancelled: true } }), [0, 'cancelled', 0]);
 });
 
-test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, les deux autres nus → il finit la grappe sous sa main, un plastron d avance', async () => {
+test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, l équipe incomplète → il finit la grappe sous sa main, un plastron d avance', async () => {
   const me = (o) => Object.assign({ worn: FULL4.filter((p) => p !== 'iron_chestplate'), ores: VEIN(14),
     items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'raw_iron', count: 5 }] }, o);
   const run = async (o) => { const sb = sandbox(me(o)); const r = await sb.go(); return [r.iron_got, done(sb).outcome, sb.events.filter((e) => e.type === 'mountain_extra').length]; };
