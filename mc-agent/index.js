@@ -6104,7 +6104,7 @@ async function runGoalSkill(goal, gen) {
     const _lawnState = (goal.args && goal.args.lawn) ? ironLawnStart() : null;
     const rBM = await branchMine(bot, Object.assign(
       { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
-        onNoPickaxe: () => rebuildPickHere('branch') },
+        onNoPickaxe: () => rebuildPickHere('branch'), handBusy },
       goal.args || {}, stopOre ? { stopOre } : {}, _lawnState ? { lawnState: _lawnState } : {},
       lifeGuardOpts('branchMine', _gen)), _tok);
     // Mort dans la galerie : ni front mémorisé (ce serait le point de réapparition), ni four du fond, ni
@@ -13761,6 +13761,15 @@ async function moveOffAnchorsBeforeDescent(ctx) {
   } catch (e) { return true; }
 }
 
+/** Qui tient le bot (repas, duel, fuite, panique) ? Le creusage attend au lieu d'échouer (skills/digRetry.js, 23/12). */
+function handBusy() {
+  if (eatLockActive()) return 'eat';
+  if (_creeperFlee) return 'creeper';
+  if (panicInFlight) return 'panic';
+  if (_meleePillar) return 'pillar';
+  return duelActive() ? 'duel' : null;
+}
+
 /** descendDiagonal gardé : jamais un escalier/puits qui part dans la colonne de la base. */
 let _stairDepth = 0;   // NIVEAU MODULE (piège #56) : lu par le timer du ramassage opportuniste
 // `_stairDepth` (23/10, NethBot1 session 408 : dig_failed ×8) : > 0 pendant une descente en escalier →
@@ -13773,7 +13782,7 @@ async function descendDiagonal(b, opts, token) {
       const y = b && b.entity && b.entity.position ? b.entity.position.y : 0;
       return { ok: false, reachedY: y, reason: 'near_base' };
     }
-    return await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6 }, opts), token);   // contourne l'eau et le vide (22/12)
+    return await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, handBusy: typeof handBusy === 'function' ? handBusy : null }, opts), token);   // contourne l'eau et le vide (22/12)
   } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
 }
 

@@ -46,10 +46,10 @@ const DEFAULT_MAX_DROP = 4;
 // `stopDigging` → le dig de l'escalier rejette « Digging aborted ». Ce n'est pas une impasse du terrain :
 // on attend que la main soit libre et on retente le MÊME bloc, borné. Une erreur non transitoire
 // (bloc incassable → « dig time … is Infinity ») échoue tout de suite. L'échec porte `err`.
-const DIG_ATTEMPTS = 3;
-const FOREIGN_DIG_WAIT_MS = 3000;   // dig d'un autre en cours : on le laisse finir (minerai = ~1-2 s)
+// La reprise elle-même vit dans digRetry.js (partagée avec branchMine).
+const { digPersist, waitHandFree, isTransientDigError, DIG_ATTEMPTS } = require('./digRetry');
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function isTransientDigError(msg) { return /aborted/i.test(String(msg || '')); }
+const MOVED_MAX = 6;                // emporté loin de sa marche (fuite, recul) : on repart d'où l'on est, borné
 
 // NE JAMAIS CREUSER AVEC LE MAUVAIS OBJET (23/12, butp1/NethBot3 : 8 marches en 180 s au lieu de 30 s). `equip` ratait
 // en silence (fenêtre de craft restée ouverte, charge sur squelette) et la roche partait à la main, 7,5 s le bloc.
@@ -95,37 +95,18 @@ async function gotoBounded(bot, goal, ms) {
   } finally { clearTimeout(timer); }
 }
 
-/** Attend que personne d'autre ne creuse (borné). */
-async function waitHandFree(bot, maxMs, stepMs) {
-  const t0 = Date.now();
-  while (bot.targetDigBlock && Date.now() - t0 < maxMs) await _sleep(Math.max(1, stepMs));
+/** Creuse `t`, repris sur place après une coupure. → { ok:true } | { ok:false, err, cancelled?, fluid?, moved? } */
+function digStep(bot, t, token, retryMs, busy, hold) {
+  return digPersist(bot, t, { token, busy, retryMs, prepare: hold,
+    // Relu à chaque reprise : un autre a pu miner le bloc, ou de l'eau/lave a coulé dedans.
+    reread: () => {
+      const cur = bot.blockAt(_at(t.position));
+      if (!cur || VOID.has(cur.name)) return { done: true };
+      if (isWater(cur.name) || DANGER.has(cur.name)) return { stop: { fluid: cur.name } };
+      if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(cur)) return { stop: { moved: true } };
+      return { block: cur };
+    } });
 }
-
-/** Creuse `t` avec retry borné. → { ok:true } | { ok:false, err, cancelled? } */
-async function digStep(bot, t, token, retryMs) {
-  let lastErr = null;
-  for (let attempt = 0; attempt < DIG_ATTEMPTS; attempt++) {
-    if (token && token.cancelled) return { ok: false, cancelled: true, err: lastErr };
-    await waitHandFree(bot, FOREIGN_DIG_WAIT_MS, Math.min(100, retryMs));
-    // Relu à chaque essai : un autre a pu miner le bloc, ou de l'eau/lave a coulé dedans.
-    const cur = attempt === 0 ? t : bot.blockAt(_at(t.position));
-    if (!cur || VOID.has(cur.name)) return { ok: true };
-    if (attempt > 0) {
-      if (isWater(cur.name) || DANGER.has(cur.name)) return { ok: false, err: lastErr, fluid: cur.name };
-      if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(cur)) return { ok: false, err: lastErr, why: 'out_of_reach' };
-    }
-    try { await bot.dig(cur); return { ok: true }; }
-    catch (e) {
-      lastErr = (e && e.message) ? String(e.message).slice(0, 80) : String(e);
-      if (!isTransientDigError(lastErr)) return { ok: false, err: lastErr };
-      await _sleep(retryMs);
-    }
-  }
-  // Dernier essai avorté : le bloc a peut-être quand même cédé (dig fini côté serveur entre-temps).
-  const after = bot.blockAt(_at(t.position));
-  if (!after || VOID.has(after.name)) return { ok: true };
-  return { ok: false, err: lastErr };
-}   // paliers sans gagner 1 bloc de profondeur → `no_progress`
 
 function isLava(name) { return name === 'lava' || name === 'flowing_lava'; }
 // Algues, herbiers et bulles SONT de l'eau : un fond d'herbier passait pour de la roche à creuser.
@@ -215,7 +196,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', see); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS } = {}, outer = null, teleported = () => false) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null } = {}, outer = null, teleported = () => false) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -236,6 +217,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
   let stagnant = 0;
   let slow = 0;
   let lastTurnAt = -1;
+  let moved = 0;
   let deadCaps = new Set();                                  // caps déjà essayés sans succès depuis la dernière marche
 
   while (steps < maxDepth) {
@@ -254,7 +236,9 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       if (token.cancelled) return out();
     }
 
-    const stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
+    // Une bouchée, un duel ou une fuite tient le bot : ni coup de pioche ni but par-dessus, on reprend après.
+    if (handBusy) { await waitHandFree(bot, { token, busy: handBusy, stepMs: Math.min(100, digRetryMs) }); if (token.cancelled) return out(); }
+    let stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
     const p = bot.entity.position;
     const fx = Math.floor(p.x);
     const fy = Math.floor(p.y);
@@ -334,10 +318,13 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     if (!((bot.inventory && bot.inventory.items()) || []).some((i) => i.name && i.name.endsWith('_pickaxe'))) {
       return { ok: false, reachedY, reason: 'no_pickaxe' };
     }
+    // DEVANT-HAUT D'ABORD (23/12) : passer la marche demande trois cases, la troisième était laissée au pathfinder, qui
+    // recalculait un chemin et creusait lui-même à chaque marche ; son dig et le nôtre se coupaient l'un l'autre.
     // Cibles à miner : DEVANT (les yeux, face adjacente visible) PUIS devant-bas — l'ordre
     // inverse minait la marche À TRAVERS LE COIN (irréaliste, vécu V3Res3). Chaque dig est
     // gaté reachability (ligne de vue + portée) quand mineflayer expose les checks.
-    const targets = [ahead, aheadLow].map((q) => bot.blockAt(_at(q)));
+    const targets = [aheadHigh, ahead, aheadLow].map((q) => bot.blockAt(_at(q)));
+    let carried = false;
     for (const t of targets) {
       if (!t) continue;                                       // unloaded → skip
       if (VOID.has(t.name)) continue;                         // déjà air → rien à faire
@@ -354,11 +341,14 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       if (tool && !(await holdTool(bot, tool.name, token, digRetryMs))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
       const g0 = Date.now();
       while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
-      const d = await digStep(bot, t, token, digRetryMs);
+      const d = await digStep(bot, t, token, digRetryMs, handBusy, tool ? () => holdTool(bot, tool.name, token, digRetryMs) : null);
+      stepT0 += d.waited || 0;
       if (d.cancelled || token.cancelled) return out();
       if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
-      if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || d.why || 'unknown' };
+      if (d.moved && ++moved <= MOVED_MAX) { carried = true; break; }
+      if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
     }
+    if (carried) { bestY = Infinity; stagnant = 0; deadCaps = new Set(); continue; }
 
     // AVANCE : pathfinder.goto vers la marche (devant-bas) — c'est le seul moyen FIABLE de
     // déplacer le bot horizontalement en prod (mineflayer écrase toute mutation directe de

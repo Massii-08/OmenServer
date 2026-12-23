@@ -1,5 +1,6 @@
 'use strict';
 const { swallow } = require('../swallow');
+const { digPersist, waitHandFree } = require('./digRetry');
 // Branch mining déterministe à Y target (-54 par défaut, juste au-dessus de la nappe de lave
 // du diamant — cf. spec §3). Tunnel principal 1×2 + branches latérales 1×2 espacées de
 // `branchSpacing` blocs. Anti-lave : sondage 6-voisins avant chaque dig ; lave détectée → murage
@@ -606,10 +607,18 @@ async function safeDigAndOpportunism(bot, target, token, debug, loopOpts) {
       return { ok: false, reason: 'dig_failed' };
     }
   }
-  try {
-    await bot.dig(block);
-  } catch (e) {
-    if (debug) { try { dbg('safeDig', { phase: 'safeDig:fail', target: { x: target.x, y: target.y, z: target.z }, err: String(e && e.message || e).slice(0, 200) }); } catch (e2) {} }
+  // Une bouchée, un duel ou le pathfinder a coupé le coup de pioche : repris sur place (digRetry.js, 23/12).
+  const dug = await digPersist(bot, block, { token, busy: loopOpts && loopOpts.handBusy, retryMs: (loopOpts && loopOpts.digRetryMs) || 400,
+    prepare: () => equipCached(bot, tool),
+    reread: () => {
+      const cur = bot.blockAt(p(target.x, target.y, target.z));
+      if (!cur || /(^|_)air$/.test(cur.name)) return { done: true };
+      if (isLava(cur.name) || /water$/.test(cur.name)) return { stop: { fluid: true } };
+      if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(cur)) return { stop: { moved: true } };
+      return { block: cur };
+    } });
+  if (!dug.ok) {
+    if (debug) { try { dbg('safeDig', { phase: 'safeDig:fail', target: { x: target.x, y: target.y, z: target.z }, err: dug.err }); } catch (e2) {} }
     return { ok: false, reason: 'dig_failed' };
   }
 
@@ -785,7 +794,9 @@ async function _branchMine(bot, opts0 = {}, token = null) {
   // 24/10 : iron_help → iron_deep ×4 en 300 ms puis retry 90 s, 30 min, NethBot3 18 💎 / NethBot2 28 💎 —
   // et le repli « tunnel vers la grotte suivante » de caveHunt faisait pareil en phase diamant).
   const diamondStart = stopOre ? 0 : countItem(bot, 'diamond');
-  const stopReached = () => stopOre
+  // `opts.stopWhen` (23/12) : l'appelant sait mieux (four, pièces portées, grotte en vue). Il remplace le compte.
+  const callerStop = () => { try { return !!opts.stopWhen(); } catch (e) { swallow('branch_mine:stop', e); return false; } };
+  const stopReached = () => typeof opts.stopWhen === 'function' ? callerStop() : stopOre
     ? (countItems(bot, stopOre.items) - stopStart >= stopOre.count)
     : (countItem(bot, 'diamond') - diamondStart >= 1);
 
@@ -817,6 +828,14 @@ async function _branchMine(bot, opts0 = {}, token = null) {
   // Détection de stall FACTORISÉE (réutilisée boucle principale ET branches latérales — bug review
   // #4 : les for-j de branches, jusqu'à branchLength×2 cibles = plusieurs min, n'avaient NI survie NI
   // détection de stall → un bot coincé dans une branche stallait jusqu'au timeout 900s). true = stall.
+  // Fondre, forger, se battre n'est pas être coincé (23/12, dig1/NethBot3 : 44 s de forge → `stalled`, puis 50 blocs
+  // de marche loin du fer) : l'horloge s'arrête pendant la survie.
+  const survive = async (n) => {
+    const t0 = now();
+    try { await onSurvivalTick(n); } catch (e) { swallow('branch_mine:survival', e); }
+    try { await waitHandFree(bot, { token, busy: opts.handBusy }); } catch (e) { swallow('branch_mine:hand', e); }
+    lastProgressAt += Math.max(0, now() - t0);
+  };
   const checkStall = () => {
     const posKey = flooredPos();
     const oreNow = oreSignal();
@@ -853,6 +872,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     };
     const lawnOut = () => (lawn ? { lawn } : {});
     let stopReasonS = null;
+    let digMiss = 0;                                        // case non ouverte, plusieurs fois de suite
     let wetTurns = 0;                                       // demi-tours eau CONSÉCUTIFS (sans avancer) → waterlocked
     let nextTorchAtS = torchEvery > 0 ? torchEvery : Infinity;
     let lastTorchS = 0;                                     // pas de la dernière pose (torche au coude)
@@ -862,7 +882,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       if (checkStall()) { stopReasonS = 'stalled'; break; }
       if (cobbleLow()) { stopReasonS = 'cobble_low'; break; }
       if (stopReached()) break;                             // quota du type rempli
-      if (onSurvivalTick && n % survivalEvery === 0) { setPhase('survival', null, opts); try { await onSurvivalTick(n); } catch (e) { swallow('branch_mine:survival', e); /* best-effort */ } }
+      if (onSurvivalTick && n % survivalEvery === 0) { setPhase('survival', null, opts); await survive(n); }
       const footTarget = p(cx + heading.dx, oy, cz + heading.dz);
       const headTarget = p(footTarget.x, footTarget.y + 1, footTarget.z);
       try { await approach(bot, footTarget, 3, opts); } catch (e) { /* dig direct prendra le relais */ }
@@ -875,6 +895,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       if (!floorOk) { turnAway(); continue; }
       let hardStop = false;
       let wetTurn = false;
+      let missed = false;
       for (const t of [footTarget, headTarget]) {
         let r;
         try { r = await digStep(t); }
@@ -884,6 +905,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
         if (!r.ok && r.reason === 'water_ahead') { wetTurn = true; break; }
         if (!r.ok && r.reason === 'lava_unwallable') { stopReasonS = 'lava'; hardStop = true; break; }
         if (!r.ok && r.reason === 'no_pickaxe') { stopReasonS = 'no_pickaxe'; hardStop = true; break; }
+        if (!r.ok && r.reason === 'dig_failed') missed = true;
         if (stale()) return staleOut();
       }
       if (hardStop) break;
@@ -896,6 +918,10 @@ async function _branchMine(bot, opts0 = {}, token = null) {
         turnAway();
         continue;
       }
+      // La case n'est pas ouverte : le front n'avance PAS (23/12), sinon le bot vise une case derrière la roche et
+      // perd 20 s d'approche. On la reprend une fois, puis on tourne.
+      if (missed) { if (++digMiss >= 2) { digMiss = 0; turnAway(); } continue; }
+      digMiss = 0;
       wetTurns = 0;                                        // le front a avancé → l'eau n'enferme pas
       cx += heading.dx; cz += heading.dz;                  // le front a avancé (case minée)
       // Grotte percée sur le côté ou devant : on la BOUCHE ; devant → on tourne au lieu de la traverser.
@@ -954,7 +980,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
 
     // Survie/lumière PENDANT le tunnel (hole E) : tous les survivalEvery paliers, hook opt-in.
     if (onSurvivalTick && i % survivalEvery === 0) {
-      try { await onSurvivalTick(i); } catch (e) { swallow('branch_mine:survival', e); /* best-effort : ne casse pas le minage */ }
+      await survive(i);
     }
 
     // Tunnel 1×2 : pieds + tête. Targets calculés depuis origin (point fixe).
@@ -1011,7 +1037,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
           // plusieurs minutes laissait le bot sans défense (mobs) et un blocage stallait 900s.
           if (checkStall()) { stopReason = 'stalled'; break outer; }
           if (onSurvivalTick && (j === 1 || j % survivalEvery === 0)) {
-            try { await onSurvivalTick('branch' + j); } catch (e) { swallow('branch_mine:survival', e); /* best-effort */ }
+            await survive('branch' + j);
           }
           const ft = p(footTarget.x + side.dx * j, footTarget.y, footTarget.z + side.dz * j);
           const ht = p(ft.x, ft.y + 1, ft.z);
