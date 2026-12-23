@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const S = require('./stoneDig');
+const { cardinalFromYaw } = require('./skills/descendDiagonal');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (name) => {
@@ -24,7 +25,7 @@ function sandbox(o = {}) {
     IS_MAPPER: !!o.isMapper,
     taskToken: { cancelled: false },
     pickTier: S.pickTier, stoneBatchWant: S.stoneBatchWant, stoneStairPlan: S.stoneStairPlan, stoneStairRetry: S.stoneStairRetry,
-    turnYaw: (y) => y + 1, swallow() {}, vec3Lib: (x, y, z) => ({ x, y, z }),
+    turnYaw: (y) => y + 1, swallow() {}, caveIronPick: require('./caveIron'),
     mountainIronForPlanner: () => o.iron || null, ironCaveForPlanner: () => o.cave || null, woodCtx: () => ({ inv: Object.fromEntries(sb.items.map((i) => [i.name, i.count])) }),
     survivalTick: async () => {}, eat: async () => {}, fleeFrom: () => {},
     addCobble(n) {
@@ -45,7 +46,6 @@ function sandbox(o = {}) {
     gather: async (bot, a) => { sb.calls.push(['gather', a.name, a.count, a.explore]); return o.gatherResult || { ok: true, got: a.count }; },
     bot: {
       look: async (yaw) => { sb.calls.push(['look', yaw]); },
-      lookAt: async (p) => { sb.calls.push(['lookAt', p.x, p.z]); },
       entity: { yaw: 0, position: { x: 0, y: o.y == null ? 70 : o.y, z: 0 } },
       inventory: { items: () => sb.items },
       registry: { blocksByName: { stone: { id: 1 } } },
@@ -134,8 +134,9 @@ test('fer en vue : le compte du but seulement, et l escalier part vers le fer', 
   sb.goal = { ...G(8), need: () => 6 };
   const r = await vm.runInContext('gatherStone(goal)', sb);
   assert.deepStrictEqual([r.ok, r.got], [true, 6]);
-  assert.deepStrictEqual(sb.calls, [['lookAt', 30, -12], ['descend', 20, 40]]);
+  assert.deepStrictEqual(sb.calls.map((c) => c[0]), ['look', 'descend']);
+  assert.deepStrictEqual(cardinalFromYaw(sb.calls[0][1]), { dx: 1, dz: 0 }, 'le cap que prend vraiment l escalier');
   const cave = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }], cave: { x: -5, y: 25, z: 40 } });
   await vm.runInContext('gatherStone(' + JSON.stringify(G(8)) + ')', cave);
-  assert.deepStrictEqual(cave.calls[0], ['lookAt', -5, 40]);
+  assert.deepStrictEqual(cardinalFromYaw(cave.calls[0][1]), { dx: 0, dz: 1 });
 });
