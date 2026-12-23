@@ -21243,13 +21243,22 @@ function creeperFleeStep(best, self, now) {
     // Rien au-delà de 7,5 blocs : au moins un coin, hors de sa vue.
     return (f.dest = creeperEscape.escapeRoute(o) || (seen ? creeperEscape.escapeRoute({ ...o, stopAt: hiddenAt }) : null));
   };
+  // Peut-on vraiment le frapper ? D'ici, ou par un chemin court à pied (une demi-case de marge : on ne s'arrête pas au centre).
+  const hits = (q, m) => creeperFight.reachTo(q, c) <= creeperFight.REACH - m;
+  const can = () => {
+    if (f.vain.on(now)) return false;
+    f.way = creeperEscape.approachPath({ blockAt, self, hits: (n) => hits({ x: n.x + 0.5, y: n.y, z: n.z + 0.5 }, 0.3) });
+    return !!f.way || hits(self, 0);
+  };
   const mode = creeperFight.creeperMove({
-    dist: near(best), seen, fusing, fuseMs: fusing ? now - f.fuseAt : 0, route, hp: bot.health,
+    dist: near(best), seen, fusing, fuseMs: fusing ? now - f.fuseAt : 0, route, can, hp: bot.health,
     armed: !!bestWeapon(bot) || (_creeperMemo.chased(best.id, now) && !!creeperTool()),   // il revient toujours : à la pioche
     alone: !(now - f.crowdAt < 2000), blocks: !_creeperMemo.walled(best.id, now) && !!pickCoverBlock(bot),
     wet: !!bot.entity.isInWater || !blockAt(Math.floor(self.x), Math.floor(self.y + 0.01) - 1, Math.floor(self.z)),
   });
+  if (f.mode === 'strike' && mode !== 'strike') emit({ type: 'creeper_switch', dist: Math.round(near(best) * 10) / 10, to: mode, why: f.vain.on(now) ? 'vain' : !seen ? 'hidden' : 'plan' });
   if (mode === 'wall') {
+    if (f.keys) creeperKeys({});
     f.mode = mode;
     creeperWall(best);
     return;
@@ -21290,13 +21299,14 @@ function creeperRunKeys(f, self) {
   creeperKeys({ forward: true, sprint: s.sprint, jump: s.jump });
 }
 
-/** Combat : face à lui, un coup en sprint dès 3 blocs de portée (la mèche s'allume à 3 de centre à centre), puis à reculons. */
+/**
+ * Combat : face à lui, un coup en sprint dès 3 blocs de portée (la mèche s'allume à 3 de centre à centre), puis à reculons.
+ * Pas tout droit (marches, coude) : on suit le chemin de creeperFleeStep, et on ne regarde que lui une fois à portée.
+ */
 function creeperStrikeKeys(f, self, now) {
   const foe = f.foe, p = { x: foe.position.x, y: foe.position.y, z: foe.position.z };
   const flat = Math.hypot(p.x - self.x, p.z - self.z), gap = Math.hypot(flat, p.y - self.y);
   const aimed = now - (f.aimedAt || 0) <= 3 * CREEPER_MOVE_TICK_MS;   // le serveur connaît déjà notre regard : le recul part par là
-  f.aimedAt = now;
-  Promise.resolve(bot.look(Math.atan2(self.x - p.x, self.z - p.z), Math.atan2(p.y + 0.9 - self.y - 1.62, flat), true)).catch((e) => swallow('creeper:look', e));
   const held = bot.heldItem ? bot.heldItem.name : null;
   const w = bestWeapon(bot) || creeperTool();
   const ready = !_auraBusy && cooldownReady(_auraLastHitAt, now, held);
@@ -21307,13 +21317,22 @@ function creeperStrikeKeys(f, self, now) {
   }
   const seen = canSeeEntityNow(foe), fusing = isCreeperFusing(foe);
   const blockAt = blockReader();
+  const reach = seen ? creeperFight.reachTo(self, p) : Infinity;
   const step = creeperFight.strikeStep({
-    gap, reach: seen && aimed ? creeperFight.reachTo(self, p) : Infinity, fusing, fuseMs: fusing ? now - (f.fuseAt || now) : 0,
+    gap, reach: aimed ? reach : Infinity, fusing, fuseMs: fusing ? now - (f.fuseAt || now) : 0,
     ready: ready && !_auraBusy, room: duel.backStepOk(blockAt, self, p), idleMs: now - f.idleAt,
   });
-  const toward = (step === 'hit' || step === 'charge') && seen && creeperEscape.lineOk(blockAt, self, { x: Math.floor(p.x), y: Math.floor(p.y + 0.01), z: Math.floor(p.z) });
-  if (step !== 'hold' && !(step === 'charge' && !toward)) f.idleAt = now;
-  creeperKeys({ forward: toward, back: step === 'back', sprint: toward && step === 'charge' });
+  const go = step === 'hit' || step === 'charge';
+  const straight = go && seen && creeperEscape.lineOk(blockAt, self, { x: Math.floor(p.x), y: Math.floor(p.y + 0.01), z: Math.floor(p.z) });
+  const via = go && !straight && reach > creeperFight.REACH ? creeperEscape.steer({ blockAt, self, path: f.way }) : null;
+  const to = via || p;
+  if (!via) f.aimedAt = now;
+  Promise.resolve(bot.look(Math.atan2(self.x - to.x, self.z - to.z), via ? 0 : Math.atan2(p.y + 0.9 - self.y - 1.62, flat), true)).catch((e) => swallow('creeper:look', e));
+  const toward = straight || !!via;
+  // Loin et planté là, on va le chercher : l'attente court jusqu'à ce qu'il soit à portée de charge.
+  if (step !== 'hold' && !(step === 'charge' && (!toward || gap > creeperFight.CHARGE_GAP))) f.idleAt = now;
+  f.vain.tick({ now, gap, ready: ready && !_auraBusy, hit: step === 'hit', idleMs: now - f.idleAt });
+  creeperKeys({ forward: toward, back: step === 'back', sprint: toward && step === 'charge' && (!via || via.sprint), jump: !!via && via.jump });
   if (step !== 'hit') return;
   // Le coup en sprint double le recul ; le serveur coupe le sprint après chaque coup : on le relance juste avant.
   if (bot.food > 6) { bot.setControlState('sprint', false); bot.setControlState('sprint', true); }
@@ -21345,7 +21364,7 @@ function creeperFleeEnd(why, best, dist, now) {
   // Plus de but à nous (touches, mur, ou arrivé) : sans reprise, le goto du skill attendrait pour rien.
   const dropped = f.keys || f.walled || !bot.pathfinder.goal ? resumeGoalHold(bot.pathfinder, _creeperHold) : releaseGoalHold(_creeperHold);
   const foe = best || f.foe;
-  if (foe && (why === 'hidden' || why === 'walled' || why === 'standoff')) _creeperMemo.noteHidden(foe.id, now);
+  if (foe && (why === 'hidden' || why === 'walled')) _creeperMemo.noteHidden(foe.id, now);
   if (foe && (why === 'safe' || why === 'max')) _creeperMemo.noteRun(foe.id, now);
   const took = now - f.startedAt;
   emit({ type: 'creeper_flee_end', dist, took_ms: took, dropped, why, mode: f.mode, from: f.from });
@@ -21381,8 +21400,7 @@ function creeperTick() {
       if (best && (isCreeperFusing(best) || creeperOpenLine(best, self))) f.openAt = now;
       const why = creeperFleeDone(best, self, { safeDist: creeperFight.SAFE_GAP }) ? (f.kills && !best ? 'killed' : 'safe')
         : now - f.openAt >= CREEPER_WATCH_MS ? (f.walled ? 'walled' : 'hidden')
-          : f.mode === 'strike' && now - f.idleAt >= 5000 ? 'standoff'
-            : took >= (f.hits || f.mode === 'strike' ? CREEPER_FIGHT_MAX_MS : CREEPER_FLEE_MAX_MS) ? 'max' : null;
+          : took >= (f.hits || f.mode === 'strike' ? CREEPER_FIGHT_MAX_MS : CREEPER_FLEE_MAX_MS) ? 'max' : null;
       if (why) { creeperFleeEnd(why, best, dist, now); return; }
       creeperFleeStep(best, self, now);
       return;
@@ -21408,7 +21426,7 @@ function creeperTick() {
     // Fuite : la lave bordière devient un DERNIER recours dans l'A* (23/10 : creeper_flee puis la lave 0,5 s
     // après, NethBot2 ×2). Un sprint au bord d'une mare finit dedans au moindre écart.
     lavaGuard.strictFor(CREEPER_FLEE_MAX_MS + 1000, now);
-    _creeperFlee = { startedAt: now, lastSetAt: now, openAt: now, idleAt: now, crowdAt: 0, from: dist, min: bestD, hp0: bot.health, hits: 0, kills: 0, weapon: null, mode: null, keys: false, dest: null, mark: null };
+    _creeperFlee = { startedAt: now, lastSetAt: now, openAt: now, idleAt: now, crowdAt: 0, from: dist, min: bestD, hp0: bot.health, hits: 0, kills: 0, weapon: null, mode: null, keys: false, dest: null, mark: null, way: null, vain: creeperFight.createVain() };
     creeperFleeStep(best, self, now);
     creeperMoveTick();                                     // la première touche tout de suite
     _auraEmit('creeper_flee', { dist, fusing, mode: _creeperFlee.mode });
