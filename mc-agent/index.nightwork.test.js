@@ -719,7 +719,7 @@ test('abri, blessé, rien à manger, faim < 18 → il descend tout de suite, et 
 // carteC9/NethBot1, 13,70 à 18,70 : 3,3 PV, faim 12, poche vide ; `night_craft torch low_hp_skip` une fois par minute, et le pas
 // s'arrêtait là : la décision de partir, juste en dessous, n'était jamais atteinte. Nourri 7 min plus tard, à l'aube.
 test('abri, blessé : un craft refusé pour ses PV n empêche plus de décider de partir', async () => {
-  const sb = hurtAt({ bot: { health: 3.3, food: 12 } });
+  const sb = hurtAt({ bot: { health: 7, food: 12 } });
   sb.items = [{ name: 'stone_pickaxe', count: 1 }, { name: 'coal', count: 3 }, { name: 'stick', count: 4 }];
   const asked = [];
   sb.craftSmart = async (a) => { asked.push(a.name); return { ok: false, reason: 'low_hp_skip' }; };
@@ -730,6 +730,18 @@ test('abri, blessé : un craft refusé pour ses PV n empêche plus de décider d
   sb.clock.t += 5000;                                       // refus déjà noté : pas de second essai, et toujours la même décision
   assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
   assert.deepStrictEqual(asked, ['torch']);
+});
+
+test('abri, 3,3 PV et rien à manger → il attend l aube ou un don : descendre miner à ces PV l a tué (escp1/NethBot1)', async () => {
+  const sb = hurtAt({ bot: { health: 3.3, food: 12 } });
+  sb.dyingNow = () => sb.bot.health < 6;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), null);
+  sb.nightLockdownNow = () => true;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), null, 'nu de nuit non plus');
+  sb.nightLockdownNow = () => false;
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'shelter_wait').map((e) => e.why), ['dying']);
+  sb.bot.health = 7;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
 });
 
 test('abri, blessé mais ça remonte (faim 18) → rester ; plus un PV en 30 s → descendre', async () => {
