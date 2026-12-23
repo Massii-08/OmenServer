@@ -30,6 +30,8 @@ function sandbox(o = {}) {
     mountainIronForPlanner: () => ({ key: 'k', x: 4, y: 70, z: 0, count: ores.size, dist: 4, visible: ores.size, ores: [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z }; }) }),
     _mountainNoteTried: (k, w) => sb.notes.push(w), descentSurvivalTick: async () => {}, branchSurvivalTick: async () => { throw new Error('de nuit seulement'); },
     tossJunkBehind: async () => {}, isInWater: () => false, escapeWater: async () => {}, stopMotion() {}, _caveSettle: async () => true,
+    ground: 0, picks: [], handBusy: () => null,
+    collectDrops: async (b, cells, fam, op) => { sb.picks.push({ cells: cells.length, fam }); while (sb.ground && !op.token.cancelled && !op.stop()) { sb.ground--; add('raw_iron', 1); sb.t += 400; } },
     floodFillVein: async () => 0, _diamondFaceVisible: () => true, bmNeighborsHaveLava: () => null, bestToolFor: () => items[0],
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => fn(),
     withTimeout: (p) => Promise.resolve(p).catch(() => ({ ok: false })),
@@ -42,7 +44,7 @@ function sandbox(o = {}) {
       pvp: { target: o.prey ? { name: o.prey } : null, forceStop() { sb.forced++; } },
       equip: async (it) => { sb.bot.heldItem = it; }, stopDigging() {},
       blockAt: (q) => ({ name: ores.has([q.x, q.y, q.z].join(',')) ? 'iron_ore' : 'air', position: q }),
-      dig: async (b) => { sb.t += 1500; ores.delete([b.position.x, b.position.y, b.position.z].join(',')); add('raw_iron', 1); if (sb.onDig) sb.onDig(); },
+      dig: async (b) => { sb.t += 1500; ores.delete([b.position.x, b.position.y, b.position.z].join(',')); if (o.fall) sb.ground++; else add('raw_iron', 1); if (sb.onDig) sb.onDig(); },
       pathfinder: { goal: null, setGoal(g) { this.goal = g; }, goto: async (g) => { sb.goals.push(g); sb.t += 3000; if (o.noPath && sb.goals.length <= o.noPath) throw Object.assign(new Error('Took to long to decide path to goal!'), { name: 'Timeout' }); sb.bot.entity.position = V(g.x - 2, g.y, g.z); } },
     },
   };
@@ -78,6 +80,14 @@ test('le compte y est → arrêt, filon gardé pour plus tard, but réussi', asy
   const r = await sb.go();                                     // bottes : 4 fers, 3 en poche
   assert.deepStrictEqual([r.ok, r.iron_got, done(sb).outcome], [true, 1, 'enough']);
   assert.deepStrictEqual(sb.notes, []);
+});
+
+// 14 chantiers « enough » sur 32 rendaient moins de fer que cassé (carteD1/NethBot2 : 11 cassés, 3 en poche).
+test('le compte est atteint pendant le ramassage → tout ce qui est tombé finit quand même en poche', async () => {
+  const sb = sandbox({ fall: true, items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'iron_ingot', count: 3 }], worn: ['iron_helmet', 'iron_leggings', 'iron_chestplate'], ores: [[3, 70, 0], [3, 71, 0], [3, 72, 0]] });
+  const r = await sb.go();                                     // bottes : 4 fers, 3 en poche
+  assert.deepStrictEqual([r.ok, r.iron_got, sb.ground], [true, 3, 0]);
+  assert.deepStrictEqual(sb.picks, [{ cells: 3, fam: 'iron' }]);
 });
 
 test('le soir : avec du fer → ok ; les mains vides → ni échec ni succès', async () => {
