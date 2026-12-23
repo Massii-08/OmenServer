@@ -299,6 +299,7 @@ const DRY_WALK_BLOCKS = 10;         // eau sous les pieds : marcher jusque-là p
 const DRY_WALK_MS = 10000;
 const SPOT_RADIUS = 2;            // « au même endroit »
 const SPOT_TTL_MS = 10 * 60 * 1000;
+const CELL_PASSES = 2;            // toit puis côtés, deux fois : le toit d'une cellule murée attend ses murs
 const SPOT_MAX_FAILS = 2;         // 2 échecs au même endroit → plan B « mur sur place », sans re-creuser
 // Blocs de toit/paroi : SANS gravité (sable et gravier retomberaient sur la tête), la terre d'abord — elle
 // se reprend à la main à l'aube, la pierre non (sans pioche, rien ne tombe). Planches en dernier recours.
@@ -727,34 +728,46 @@ async function _buildCell(bot, token, deps, sleep, emit) {
   // ── 3) TOIT (au-dessus de la tête), avec les blocs qu'on vient de creuser. Le délai de ramassage (10 ticks)
   // impose d'ATTENDRE qu'ils soient en poche — assez pour le toit ET les côtés ouverts — au lieu de miner
   // les parois de son propre abri comme avant.
-  const feet = bot.entity.position.floored();
-  const roofed0 = _solid(bot.blockAt(feet.offset(0, 2, 0)));
-  // Un toit contre la paroi coûte 1 bloc ; sans paroi autour de la case (puits de 2, cellule murée), 2 (support + toit).
-  const roofDirect = _CARD.some(([dx, dz]) => _solid(bot.blockAt(feet.offset(dx, 2, dz))));
-  const need = (roofed0 ? 0 : (roofDirect ? 1 : 2)) + _openSides(bot, feet);
-  if (need > 0 && depth > 0) await _waitCellBlocks(bot, sleep, need);
-  const hadBlock = cellBlockCount(bot) > 0;
-  let roof = { ok: roofed0, placed: 0, how: 'natural' };
-  if (!roof.ok && hadBlock) {
-    const rr = await bounded(_placeRoof(bot, feet), stageMs);
-    roof = rr.ok && rr.value ? rr.value : { ok: false, placed: 0, how: null };
-  }
-  placed += roof.placed || 0;
-  if (roof.ok && roof.how !== 'natural') emit({ type: 'shelter', action: 'roofed', how: roof.how });
-  if (!roof.ok && !hadBlock) emit({ type: 'shelter', action: 'no_roof' });
-
+  // LES MURS AVANT LE TOIT d'une cellule murée (23/12, carteC9/NethBot1, cinq minutes à ciel ouvert à 3 PV) : le support du
+  // toit se pose sur un mur fini. Déplacé pendant qu'il se murait, il essayait le toit, dressait ses murs… et n'y revenait
+  // jamais. Et une 2e passe, si le bot a encore bougé d'une case pendant la pose.
+  let feet = null;
+  let hadBlock = false;
+  let roof = { ok: false, placed: 0, how: null };
   // ── 4) COLMATER ce qui reste ouvert aux pieds ou à la tête (grotte voisine, cellule murée incomplète)
-  if (_openSides(bot, feet) > 0 && cellBlockItem(bot)) {
+  const closeSides = async () => {
+    if (!(_openSides(bot, feet) > 0 && cellBlockItem(bot))) return;
     const sr = await bounded(seal(bot, feet), stageMs);
     const n = sr.ok ? sr.value : 0;
     placed += Number(n && n.placed != null ? n.placed : n) || 0;
+  };
+  for (let pass = 0; pass < CELL_PASSES; pass++) {
+    feet = bot.entity.position.floored();
+    const roofed0 = _solid(bot.blockAt(feet.offset(0, 2, 0)));
+    if (pass > 0 && ((roofed0 && _openSides(bot, feet) === 0) || !cellBlockItem(bot) || (token && token.cancelled))) break;
+    // Un toit contre la paroi coûte 1 bloc ; sans paroi autour de la case (puits de 2, cellule murée), 2 (support + toit).
+    const roofDirect = _CARD.some(([dx, dz]) => _solid(bot.blockAt(feet.offset(dx, 2, dz))));
+    const need = (roofed0 ? 0 : (roofDirect ? 1 : 2)) + _openSides(bot, feet);
+    if (pass === 0 && need > 0 && depth > 0) await _waitCellBlocks(bot, sleep, need);
+    hadBlock = cellBlockCount(bot) > 0;
+    if (roofed0 && pass === 0) roof = { ok: true, placed: 0, how: 'natural' };
+    if (mode === 'walled' || pass > 0) await closeSides();
+    if (!roofed0 && hadBlock) {
+      const rr = await bounded(_placeRoof(bot, feet), stageMs);
+      roof = rr.ok && rr.value ? rr.value : { ok: false, placed: 0, how: null };
+      placed += roof.placed || 0;
+      if (roof.ok && roof.how !== 'natural') emit({ type: 'shelter', action: 'roofed', how: roof.how });
+    }
+    if (!roof.ok && !hadBlock) emit({ type: 'shelter', action: 'no_roof' });
+    await closeSides();
   }
+  feet = bot.entity.position.floored();
   const open = _openSides(bot, feet);
   const roofed = _solid(bot.blockAt(feet.offset(0, 2, 0)));
   const sealed = roofed && open === 0;
   const why = sealed ? 'ok' : (!roofed ? (hadBlock ? 'roof_failed' : 'no_block') : 'open_sides');
   line({ sealed, why, mode, depth, open, roof: roof.how || null });
-  return { ok: true, mode, depth };
+  return { ok: true, mode, depth, sealed };
 }
 
 /**
@@ -763,7 +776,7 @@ async function _buildCell(bot, token, deps, sleep, emit) {
  * deps.hostilesNear (() => nb d'hostiles à portée) + deps.worn (() => nb de pièces portées) : l'attente
  * des monstres à l'aube (étape 3bis) — SANS hostilesNear injecté, elle est sautée (comportement d'origine).
  * deps.dawnWaitMaxMs / deps.dawnCheckMs : borne (déf 120 s) et pas (déf 3 s) de cette attente.
- * deps.whileSealed (async ({mode, depth, anchor}) => null | 'leave_down') : travail DANS le trou pendant
+ * deps.whileSealed (async ({mode, depth, anchor, sealed}) => null | 'leave_down') : travail DANS le trou pendant
  * l'attente de nuit (crafts) ; 'leave_down' → {ok:true, reason:'night_work', handoff:'night_work'} SANS sortie.
  * 'leave_open' (inondé, ou délogé) → ressort s'il est encore dedans, {handoff:'reshelter'} : se ré-abriter ailleurs.
  * 'leave_armed' → sortie normale sans attendre l'aube (event `armed`).
@@ -836,7 +849,7 @@ async function _shelterUntilDawn(bot, token, deps) {
     // ne remonte pas : aucune ouverture vers la surface la nuit. Hook qui lève = rien (attente normale).
     if (typeof deps.whileSealed === 'function' && cellRes.ok) {
       let act = null;
-      try { act = await deps.whileSealed({ mode: cellRes.mode, depth: cellRes.depth || 0, anchor }); }
+      try { act = await deps.whileSealed({ mode: cellRes.mode, depth: cellRes.depth || 0, anchor, sealed: cellRes.sealed }); }
       catch (e) { act = null; }
       if (token && token.cancelled) return { ok: false, reason: 'cancelled' };
       if (act === 'leave_food') {          // porter à manger : le /home sort du trou, rien n'est ouvert
@@ -1110,7 +1123,7 @@ module.exports = {
   dawnExitPlan, DAWN_SAFE_EXIT_MAX_MS, DAWN_SAFE_CHECK_MS, DAY_SAFE_END,
   shelterDisplaced, SHELTER_DISPLACED_BLOCKS, shelterHold,
   SHELTER_PUSH_BLOCKS, SHELTER_TELEPORT_BLOCKS, SHELTER_PUSH_RETURNS,
-  createSpotMemory, cellBlockItem, SHELTER_PIT_DEPTH, SHELTER_MIN_DEPTH, CELL_BLOCKS,
+  createSpotMemory, cellBlockItem, placeRoof: _placeRoof, SHELTER_PIT_DEPTH, SHELTER_MIN_DEPTH, CELL_BLOCKS,
   SHELTER_STAGE_MS, SHELTER_PILLAR_MS,
   inPit, pitClimbNeeded, escapePit, PIT_PILLAR_TRIES, PIT_STAIR_MAX,
 };

@@ -95,7 +95,7 @@ const { watchPickLoss } = require('./pickWatch');
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
-const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, nightImpossibleGoal, nightWoodDash,
+const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
@@ -8463,7 +8463,7 @@ const _nightDeferAt = {};         // throttle des events `night_defer` : 1×/min
 const _nightDeferReturnAt = {};   // holdForNight : dernière main rendue au planner pour un but différé
 const NIGHT_DEFER_RETURN_MS = 30000;
 const NIGHT_WORK_DESCENT_MS = 90000;   // ~12 paliers ≈ 30 s (≤ 45 s sur 85 descentes) ; `too_slow` rend la main bien avant
-const { cellBlockItem: _nightCellItem } = require('./skills/shelter');
+const { cellBlockItem: _nightCellItem, placeRoof: _nightPlaceRoof } = require('./skills/shelter');
 
 function _nightId() { return (bot && bot.time && bot.time.day != null) ? bot.time.day : null; }
 
@@ -8559,13 +8559,14 @@ function panicThreatNear() {
   return typeof d === 'number' && d <= 24;
 }
 
-/** Distance du plus proche hostile à craindre (null si aucun). Jamais de throw. */
-function _nearestThreatDist() {
+/** Distance du plus proche hostile à craindre (null si aucun). `floorDy` : ignorer ceux plus bas que ça. Jamais de throw. */
+function _nearestThreatDist(floorDy = -Infinity) {
   try {
     const p = bot.entity && bot.entity.position;
     if (!p) return null;
     let best = null;
     for (const t of respawnThreatsNow()) {
+      if (t.y - p.y < floorDy) continue;
       const d = Math.hypot(t.x - p.x, t.y - p.y, t.z - p.z);
       if (best == null || d < best) best = d;
     }
@@ -8597,9 +8598,16 @@ async function _nightFill(cell) {
         return true;
       } catch (e) { /* autre face */ }
     }
+    // LE TOIT à ciel ouvert : rien autour de la case (carteC9/NethBot1, 9 × `open:1 filled:0`) → un support sur un mur, puis le toit.
+    const p = bot.entity.position;
+    const f = vec3Lib(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+    if (cell.x === f.x && cell.z === f.z && cell.y === f.y + 2) return !!(await _nightPlaceRoof(bot, f)).ok;
   } catch (e) { /* best-effort */ }
   return false;
 }
+
+/** Le monstre qui compte vu de cet abri : d'une cellule murée au sol, pas celui de la grotte sous nos pieds (23/12). */
+function _shelterFoeDist(mode) { return _nearestThreatDist(mode === 'pit' ? undefined : NIGHT_WALLED_FOE_FLOOR); }
 
 /** Cases ouvertes autour du bot (pieds, tête, dessus) ; nightSeal les bouche et rend le nb de blocs posés. */
 function nightSealOpen() {
@@ -8689,7 +8697,7 @@ async function _nightWorkDescend(opts = {}) {
     const q = bot.entity.position;
     return {
       y: q.y, hasPick: items.some((i) => i && /_pickaxe$/.test(i.name)), inWater,
-      hostileDist: _nearestThreatDist(), isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(),
+      hostileDist: fromShelter ? _shelterFoeDist(fromShelter.cellMode || 'pit') : _nearestThreatDist(), isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(),
       triedThisNight: nightTried(_nightWorkTriedNight, night, Date.now()),
       triedFromShelter: nightTried(_nightWorkShelterTriedNight, night, Date.now()),
       fromShelter: !!fromShelter, cellMode: fromShelter ? (fromShelter.cellMode || 'pit') : undefined,
@@ -8863,7 +8871,7 @@ function shelterStayWhy(st) {
 
 /**
  * Hook `whileSealed` de l'abri : → null (rester) | 'leave_down' (plus rien à faire ici, descendre travailler) |
- * 'leave_open' (inondé ou délogé) | 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici).
+ * 'leave_open' (inondé, délogé, ou case qui ne ferme pas) | 'leave_food' (nourrir un équipier) | 'leave_armed' (la 4e pièce vient d'être enfilée ici).
  */
 async function shelterWhileSealed(info) {
   if (IS_MAPPER || !info) return null;
@@ -8874,7 +8882,7 @@ async function shelterWhileSealed(info) {
   if (!_shelterCraft || _shelterCraft.night !== night) _shelterCraft = { night, failed: new Set(), handoff: null, lowHpSkipAt: 0 };
   const st = _shelterCraft;
   const worn = _wornArmor().size;
-  if (st.anchor !== info.anchor) { st.at = 0; st.anchor = info.anchor; st.worn0 = worn; st.wet = 0; st.leak = 0; st.leakTries = 0; }   // nouvel abri
+  if (st.anchor !== info.anchor) { st.at = 0; st.anchor = info.anchor; st.worn0 = worn; st.wet = 0; st.leak = info.sealed === false ? 1 : 0; st.leakTries = 0; }   // nouvel abri
   // PLUS DANS SON TROU (aube1/NethBot3, 23/12) : l'eau y entre, ou un /home l'a reposé 3 blocs plus haut, sur le toit.
   // Il y « attendait l'aube » dehors, à 3,5 PV. Un pas mouillé = une flaque qui s'écoule ; deux = inondé.
   st.wet = wet ? (st.wet || 0) + 1 : 0;
@@ -8894,7 +8902,7 @@ async function shelterWhileSealed(info) {
       if (foodCallPick()) { await furnaceBeforeLeaving('food', { hurry: true }); return 'leave_food'; }
     } catch (e) { swallow('food_gift:call', e); }
   }
-  const threat = _nearestThreatDist();
+  const threat = _shelterFoeDist(info.mode);
   const alone = threat == null || threat > NIGHT_WALLED_CLEAR_DIST;
   if (worn >= 4) {
     if (!alone || !(bot.health > 10)) return null;
@@ -8903,27 +8911,27 @@ async function shelterWhileSealed(info) {
   }
   // Un puits s'agrandit sans s'ouvrir ; un mur posé au sol, seulement si personne n'est là et qu'on peut le refaire.
   const canOpen = info.mode === 'pit' || (alone && !!_nightCellItem(bot));
-  if (st.leak > 0 && (st.leakTries || 0) < 3) { st.leakTries = (st.leakTries || 0) + 1; await _shelterReseal(info); }
+  if (st.leak > 0 && (st.leakTries || 0) < SHELTER_LEAK_TRIES) { st.leakTries = (st.leakTries || 0) + 1; await _shelterReseal(info); }
   const forge = await _shelterForge(info, st, canOpen);
   if (forge === 'acted' || taskToken.cancelled) return null;
   const items = (bot.inventory && bot.inventory.items()) || [];
   const inv = items.map((i) => ({ name: i.name, count: i.count }));
   if (_furnaceJob && furnaceJobNear()) inv.push({ name: 'furnace', count: 1 });   // celui qui cuit dans la paroi est à lui
   const next = shelterCraftNext(inv, { cellMode: canOpen ? 'pit' : info.mode, skip: st.failed, full: true });
-  if (next) {
-    // PV critiques : un craft refusé n'est retenté qu'une fois par minute (lowhp.shelterCraftThrottled).
-    let blocked = false;
-    try { blocked = craftLowHpBlocked(); } catch (e) { blocked = false; }
-    if (shelterCraftThrottled({ blocked, lastSkipAt: st.lowHpSkipAt, now: Date.now() })) return null;
+  // PV critiques : un craft refusé n'est retenté qu'une fois par minute (lowhp.shelterCraftThrottled). Entre deux, la suite décide
+  // s'il vaut la peine de rester (carteC9/NethBot1 : 5 minutes à attendre de pouvoir faire une torche).
+  let blocked = false;
+  try { blocked = !!next && craftLowHpBlocked(); } catch (e) { blocked = false; }
+  if (next && !shelterCraftThrottled({ blocked, lastSkipAt: st.lowHpSkipAt, now: Date.now() })) {
     const r = await withTimeout(craftSmart({ name: next.name, count: next.count, _inPlace: true }), SHELTER_CRAFT_MS,
       () => { try { stopMotion(); } catch (e) {} });
     const ok = !!(r && r.ok);
-    if (r && r.reason === 'low_hp_skip') st.lowHpSkipAt = Date.now();
-    // PV critiques : refus passager, pas un verdict sur la recette (on retentera dans une minute).
-    if (!ok && !(r && r.reason === 'low_hp_skip')) st.failed.add(next.name);
+    const skipped = !!(r && r.reason === 'low_hp_skip');       // refus passager, pas un verdict sur la recette
+    if (skipped) st.lowHpSkipAt = Date.now();
+    if (!ok && !skipped) st.failed.add(next.name);
     emit({ type: 'night_craft', goal: next.name, count: next.count, ok, reason: ok ? null : ((r && r.reason) || 'unknown'), mode: info.mode });
     await _shelterReseal(info);
-    return null;
+    if (!skipped) return null;
   }
   if (forge === 'cooking') return null;                       // le four cuit : on l'attend, on ne le laisse pas
   if (canOpen && meatCookPlanNow({ walk: false, sealed: true }).go && Date.now() >= (st.meatAt || 0)) {
@@ -8948,10 +8956,16 @@ async function shelterWhileSealed(info) {
     isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(),
     triedThisNight: nightTried(_nightWorkTriedNight, night, Date.now()),
     triedFromShelter: nightTried(_nightWorkShelterTriedNight, night, Date.now()),
-    fromShelter: true, cellMode: info.mode, hostileDist: _nearestThreatDist(),
+    fromShelter: true, cellMode: info.mode, hostileDist: _shelterFoeDist(info.mode),
     surfaceY: a && Number.isFinite(a.y) ? a.y + (Number(info.depth) || 0) : null,
   });
-  if (plan.action !== 'descend') return null;
+  if (plan.action !== 'descend') {
+    // Il ne ferme pas et personne autour : ailleurs, avec d'autres blocs (3 fois par nuit, comme l'abri inondé).
+    if (st.leak > 0 && st.leakTries >= SHELTER_LEAK_TRIES && alone && (st.lost || 0) < 3) { st.lost = (st.lost || 0) + 1; return 'leave_open'; }
+    const why = hurt ? 'stuck:' + plan.why : null;             // blessé, rien ne remonte, et il ne peut pas descendre
+    if (why && st.stay !== why) { st.stay = why; emit({ type: 'shelter_wait', why, hp: bot.health, food: bot.food, foe: threat == null ? null : Math.round(threat) }); }
+    return null;
+  }
   st.handoff = Object.assign({ surfaceY: plan.surfaceY, cellMode: info.mode }, hurt ? { why: stay ? 'lockdown' : 'no_regen' } : {});
   return 'leave_down';
 }

@@ -24,6 +24,8 @@ const NIGHT_WORK_TTL_MS = 15 * 60 * 1000;
 // Un hostile plus près que ça au moment de descendre → on fuit d'abord (fleeBeforeHide).
 const NIGHT_WORK_FLEE_DIST = 8;
 const NIGHT_WALLED_CLEAR_DIST = 16;   // quitter une cellule murée : personne à moins que ça
+const NIGHT_WALLED_FOE_FLOOR = -5;    // …mais un monstre plus bas que ça est dans une grotte, sous nos pieds (23/12)
+const SHELTER_LEAK_TRIES = 3;         // abri qui ne ferme pas : trois essais, puis on en sort
 // Buts DIFFÉRÉS jusqu'à l'aube quand le bot travaille sous terre de nuit : ceux qui le ramènent à la
 // surface (bois, chasse, pioche par expédition, livraison) + le lit (il faut un mouton et sa base).
 const NIGHT_DEFER_SKILLS = new Set([...NIGHT_SURFACE_SKILLS, 'ensureBed']);
@@ -387,5 +389,5 @@ module.exports = {
   nightImpossibleGoal, nightWoodDash, NIGHT_DASH_TREE_DIST, NIGHT_DASH_TRIES,
   NIGHT_TRY_MAX, NIGHT_TRY_GAP_MS, NIGHT_DESCENT_TURNS, nightTryNote, nightTried, nightRetryable,
   nightWorkTargetY, nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells,
-  shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST,
+  shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES,
 };
