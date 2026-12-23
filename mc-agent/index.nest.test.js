@@ -10,6 +10,7 @@ const homewarp = require('./homewarp');
 const deathSpotsMod = require('./deathspots');
 const { cardinalFromYaw } = require('./skills/descendDiagonal');
 const { yawOf } = require('./caveIron');
+const { wornIronCount } = require('./lumberjack');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 function grab(re, label) {
@@ -19,11 +20,11 @@ function grab(re, label) {
 }
 const fnSrc = (name) => grab(new RegExp(`^(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), `function ${name}`);
 const letSrc = (name) => grab(new RegExp(`^let ${name} = [^;]+;`, 'm'), `let ${name}`);
-const NEST_FNS = ['loadNests', 'nestAt', 'workHomePos', 'noteNest', 'dropWorkInNest', 'workNest', 'shareNests', 'returnToWork'];
+const NEST_FNS = ['loadNests', 'nestBrave', 'nestAt', 'workHomePos', 'noteNest', 'dropWorkInNest', 'workNest', 'shareNests', 'returnToWork'];
 
 /** Un bot, son mémo de base, l'horloge simulée ; `disk` partagé = le même bot après un redémarrage. */
 function world(o = {}) {
-  const w = { events: [], t: o.t || 1_000_000, disk: o.disk || {}, beats: 0 };
+  const w = { events: [], t: o.t || 1_000_000, disk: o.disk || {}, beats: 0, worn: o.worn || [] };
   const sent = [];
   const bot = { username: o.name || 'NethBot2', health: 20, chat: (c) => sent.push(c), entity: { position: Object.assign({ x: 0, y: 64, z: 0 }, o.at || {}) } };
   class ClockDate extends Date { static now() { return w.t; } }
@@ -34,6 +35,7 @@ function world(o = {}) {
     emit: (e) => w.events.push(e), swallow: (c, e) => { throw e; },
     loadBaseState: () => w.disk.memo || null, saveBaseState: (st) => { w.disk.memo = JSON.parse(JSON.stringify(st)); return true; },
     nightUndergroundNow: () => bot.entity.position.y < 45,
+    _wornArmor: () => new Set(w.worn), wornIronCount,
     _workSet: !!o.work, _forgetDeepWork: (why) => { w.forgot = why; }, _beatNow: () => { w.beats++; },
     awaitWarp: async () => { w.waited = true; return { warped: true }; },
   };
@@ -98,7 +100,7 @@ test('30 min plus tard le nid est oublié : /home work redevient permis', () => 
 
 test('partage : le nid d un équipier ferme MON chantier ; rien à dire quand on le connaît déjà', () => {
   const a = world({ name: 'NethBot3', at: { x: 39, y: -18, z: 79 } });
-  a.sb.noteNest(a.bot.entity.position, 'flee', ['skeleton', 'skeleton', 'zombie']);
+  a.sb.noteNest(a.bot.entity.position, 'death', ['skeleton', 'skeleton', 'zombie']);
   assert.strictEqual(a.w.beats, 1, 'publié tout de suite');
   const entry = JSON.parse(JSON.stringify({ name: 'NethBot3', x: 39, z: 79, role: 'worker', nests: a.sb.deathSpots.nests() }));
   const b = world({ work: TRAVAIL });
@@ -109,6 +111,42 @@ test('partage : le nid d un équipier ferme MON chantier ; rien à dire quand on
   b.sb.shareNests([entry]);
   assert.strictEqual(b.w.of('nest_shared').length, 1);
   assert.strictEqual(b.w.disk.memo.nests.length, 1, 'gardé au redémarrage');
+});
+
+const FER3 = ['iron_helmet', 'iron_chestplate', 'iron_leggings'];
+test('simple fuite : /home work refusé le temps qu elle dure, mais le chantier n est pas oublié ; en armure et en forme, on y retourne', () => {
+  const { w, sb, bot, sent } = world({ work: TRAVAIL, at: { x: 41, y: -19, z: 80 } });
+  sb.noteNest(bot.entity.position, 'crowd', ['zombie', 'zombie', 'spider']);
+  assert.strictEqual(sb._workSet, true, 'il y reviendra');
+  assert.strictEqual(w.forgot, undefined);
+  w.go(60, 70, 60);
+  assert.strictEqual(homewarp.goHome(bot, 'work'), false);
+  w.worn = FER3; bot.health = 14;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), false, 'en armure mais blessé');
+  bot.health = 18;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), 'work');
+  w.worn = ['iron_helmet', 'leather_chestplate', 'iron_leggings'];
+  assert.strictEqual(homewarp.goHome(bot, 'work'), false, 'du cuir n est pas une armure');
+  w.t += deathSpotsMod.NEST_FLED_TTL_MS + 1000;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), 'work');
+  assert.deepStrictEqual(sent, ['/home work', '/home work']);
+});
+
+test('nid de mort : l armure n y change rien (carteC2/NethBot1, 4 pièces et 20 PV, re-mort 30 s après)', () => {
+  const { sb, bot } = world({ work: TRAVAIL, at: { x: 41, y: -19, z: 80 }, worn: FER3 });
+  sb.noteNest(bot.entity.position, 'death', []);
+  assert.strictEqual(sb._workSet, false);
+  assert.strictEqual(homewarp.goHome(bot, 'work'), false);
+});
+
+test('four : pas de trajet par /home work tant que le chantier est dans un nid', () => {
+  const { w, sb, bot } = world({ work: TRAVAIL, at: { x: 41, y: -19, z: 80 } });
+  vm.runInContext(letSrc('_workPos') + '\n' + fnSrc('_workAt') + '\n_workPos = { x: 41, z: 76 };', sb);
+  assert.ok(sb._workAt());
+  sb.noteNest(bot.entity.position, 'crowd', ['zombie', 'zombie', 'spider']);
+  assert.strictEqual(sb._workAt(), null);
+  w.t += deathSpotsMod.NEST_FLED_TTL_MS + 1000;
+  assert.ok(sb._workAt());
 });
 
 test('câblage : mort, fuites devant ≥ 3 monstres, crochets de homewarp, présence, grottes, crépuscule', () => {
@@ -122,16 +160,18 @@ test('câblage : mort, fuites devant ≥ 3 monstres, crochets de homewarp, prés
   assert.match(SRC, /shareNests\(presence\.list\(\)\)/);
   assert.strictEqual((fnSrc('ironCaveCtx').match(/isNest/g) || []).length >= 2, true);
   assert.match(fnSrc('_duskDeepStep'), /nestAt\(work\)/);
+  assert.match(SRC, /if \(NO_GIVE && _workSet && !workNest\('go'\) && bot\.entity/, 'descente : pas 9 s d attente pour un /home refusé');
+  assert.strictEqual((SRC.match(/warp && !workNest\('go'\)|'go_deep' && !workNest\('go'\)/g) || []).length, 2, 'chantier de diamant gardé');
 });
 
 // ── La descente ne repart pas vers le nid ───────────────────────────────────────────────────────────
-function stairWorld({ nests = [], at = { x: 0, y: 64, z: 0 }, yaw = -Math.PI / 2 } = {}) {
+function stairWorld({ nests = [], at = { x: 0, y: 64, z: 0 }, yaw = -Math.PI / 2, brave = false } = {}) {
   const ev = [];
   const ds = deathSpotsMod.createDeathSpots({ now: () => 1000 });
   for (const n of nests) ds.noteNest(Object.assign({ underground: true }, n));
   const bot = { entity: { position: at, yaw }, look: async (y) => { bot.entity.yaw = y; } };
   const sb = { bot, Math, Object, Number, deathSpots: ds, stairHeading: deathSpotsMod.stairHeading, stairInNests: deathSpotsMod.stairInNests,
-    cardinalFromYaw, caveIronPick: { yawOf }, loadNests() {}, emit: (e) => ev.push(e), swallow: (c, e) => { throw e; },
+    cardinalFromYaw, caveIronPick: { yawOf }, loadNests() {}, nestBrave: () => !!brave, emit: (e) => ev.push(e), swallow: (c, e) => { throw e; },
     _stairDepth: 0, moveOffAnchorsBeforeDescent: async () => true,
     _descendDiagonalRaw: async (b, o) => { sb.got = o; return { ok: true, dir: cardinalFromYaw(b.entity.yaw) }; } };
   vm.createContext(sb);
@@ -150,6 +190,14 @@ test('descente : un nid sous l escalier → il part d un autre côté ; sinon so
   const b = stairWorld({ nests: [] });
   assert.deepStrictEqual((await b.sb.descendDiagonal(b.bot, { targetY: 16 })).dir, { dx: 1, dz: 0 });
   assert.deepStrictEqual(b.ev, []);
+});
+
+test('descente : le nid d une simple fuite dévie un bot peu armé, pas un bot en armure', async () => {
+  const nid = { x: 40, y: 20, z: 0, why: 'crowd' };
+  const a = stairWorld({ nests: [nid] });
+  assert.notDeepStrictEqual((await a.sb.descendDiagonal(a.bot, { targetY: 16 })).dir, { dx: 1, dz: 0 });
+  const b = stairWorld({ nests: [nid], brave: true });
+  assert.deepStrictEqual((await b.sb.descendDiagonal(b.bot, { targetY: 16 })).dir, { dx: 1, dz: 0 });
 });
 
 test('descente visée (escalier vers une grotte) : son cap n est pas touché ; un nid de surface ne compte pas', async () => {

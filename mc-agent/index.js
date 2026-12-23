@@ -687,8 +687,8 @@ function abandonWorkIfDeathSpot(x, z) {
 // ── NIDS DE MONSTRES (deathspots.js, 23/12) ──────────────────────────────────────────────────────
 // carteC7/NethBot2 : tué quatre fois en 11 min dans le même nid, trois fois ramené là par son propre /home work (le ban
 // ci-dessus attend deux morts à 16 blocs, puis une mort DANS un lieu déjà banni n'abandonnait plus rien, et rien
-// n'empêchait de re-poser `work` sur place). Une mort, ou une fuite devant NEST_MOBS monstres, fait un nid : ni /home work,
-// ni /sethome work, ni grotte, ni escalier à 24 blocs, le temps qu'il se vide. Gardé au mémo, partagé par la présence.
+// n'empêchait de re-poser `work` sur place). Une mort (24 blocs, 30 min), ou une fuite devant NEST_MOBS monstres (16 blocs,
+// 10 min, sauf en armure), fait un nid : ni /home work, ni /sethome work, ni grotte, ni escalier. Gardé au mémo, partagé.
 let _nestsLoaded = false;
 let _nestEvAt = {};           // une trace / 30 s et par événement
 
@@ -698,11 +698,16 @@ function loadNests() {
   try { deathSpots.addNests((loadBaseState() || {}).nests); } catch (e) { swallow('nest:load', e); }
 }
 
+/** Au moins 3 pièces de fer et plus de 14 PV : il nettoie le lieu qu'il a fui à moitié nu. Là où l'on est mort, non. */
+function nestBrave() {
+  try { return bot.health > 14 && wornIronCount([..._wornArmor()]) >= 3; } catch (e) { return false; }
+}
+
 /** Le nid qui couvre ce point ({x,y,z}), ou null. */
 function nestAt(p) {
   if (!p) return null;
   loadNests();
-  return deathSpots.nestAt(p.x, p.y, p.z);
+  return deathSpots.nestAt(p.x, p.y, p.z, { brave: nestBrave() });
 }
 
 /** Où /home work mène vraiment : la dernière pose de ce process, sinon le mémo. */
@@ -711,10 +716,11 @@ function workHomePos() {
   try { return (loadBaseState() || {}).workDepth || null; } catch (e) { return null; }
 }
 
-/** Le chantier est dans un nid : il n'existe plus pour le planner. */
+/** On est mort près du chantier : il n'existe plus pour le planner. Après une simple fuite, il attend (workNest). */
 function dropWorkInNest() {
   const w = workHomePos();
-  if (!w || !nestAt(w)) return false;
+  const n = w && nestAt(w);
+  if (!n || n.why !== 'death') return false;
   const had = _workSet;
   _workSet = false; _forgetDeepWork('nest');
   if (had) emit({ type: 'work_abandoned_death_spot', why: 'nest', x: Math.round(w.x), y: Math.round(w.y), z: Math.round(w.z) });
@@ -763,7 +769,7 @@ function shareNests(mates) {
 /** Descente libre : si l'escalier longerait un nid, il part d'un autre côté. → capOk pour ses virages. */
 async function turnFromNests(b, opts) {
   loadNests();
-  const nests = deathSpots.nests().filter((n) => !n.surface);
+  const nests = deathSpots.nests({ brave: nestBrave() }).filter((n) => !n.surface);
   const p = b && b.entity && b.entity.position;
   if (!nests.length || !p || (opts && opts.aimed)) return null;
   const toY = opts && Number.isFinite(opts.targetY) ? opts.targetY : -54;
@@ -6526,7 +6532,7 @@ async function runGoalSkill(goal, gen) {
       let _deaths = [];
       try { _deaths = _recentDeathPositions(); } catch (e) { _deaths = []; }
       const plan = deepWorkWarpPlan({ deepWork: _dw, pos: { x: _p0.x, y: _p0.y, z: _p0.z }, now: Date.now(), deaths: _deaths });
-      if (plan.warp) {
+      if (plan.warp && !workNest('go')) {
         emit({ type: 'descend_via_deep_work', x: _dw.x, y: _dw.y, z: _dw.z, from_y: Math.round(_p0.y) });
         _stairDepth++;
         try {
@@ -6551,7 +6557,7 @@ async function runGoalSkill(goal, gen) {
         emit({ type: 'deep_work_camped', x: _dw.x, y: _dw.y, z: _dw.z });
       }
     }
-    if (NO_GIVE && _workSet && bot.entity && bot.entity.position && bot.entity.position.y > 30) {
+    if (NO_GIVE && _workSet && !workNest('go') && bot.entity && bot.entity.position && bot.entity.position.y > 30) {
       emit({ type: 'descend_via_home_work' });
       // Pendant l'attente du TP + le settle (jusqu'à ~9 s), l'escalier compte déjà comme en cours : le
       // ramassage opportuniste ne part pas marcher/creuser le charbon du chantier (cf. _stairDepth).
@@ -7191,7 +7197,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
       }
       return false;
     }
-    if (plan === 'go_deep') {
+    if (plan === 'go_deep' && !workNest('go')) {
       const dw = _loadDeepWork();
       emit({ type: 'night_go_deep', x: dw && dw.x, y: dw && dw.y, z: dw && dw.z,
         from_y: bot.entity && bot.entity.position ? Math.round(bot.entity.position.y) : null });
@@ -9250,9 +9256,9 @@ function noteFurnaceDug(b) {
   }
 }
 
-/** Le chantier `work` : { x, z, y } (y null si inconnue), ou null. */
+/** Le chantier `work` : { x, z, y } (y null si inconnue), ou null (dans un nid aussi : /home work y est refusé). */
 function _workAt() {
-  if (!_workSet || !_workPos) return null;
+  if (!_workSet || !_workPos || (typeof workHomePos === 'function' && nestAt(workHomePos()))) return null;
   const d = (loadBaseState() || {}).workDepth;
   const same = d && Math.hypot(d.x - _workPos.x, d.z - _workPos.z) <= 3;
   return { x: _workPos.x, z: _workPos.z, y: same ? d.y : null };
