@@ -9,7 +9,7 @@ const { swallow } = require('./swallow');
 const { Vec3 } = require('vec3');
 const { FOODS, FLEE_ONLY_ALWAYS, FLEE_ONLY_LOWHP, FLEE_ONLY_LOWHP_THRESHOLD, isFleeOnlyMob, REGEN_FOOD, NO_REGEN_HP_MARGIN } = require('./reflexes');
 const { bestWeapon } = require('./tools');
-const { creeperPlan } = require('./creeper');
+const { creeperPlan, isCreeperFusing } = require('./creeper');
 const { maxDyAt } = require('./huntReach');
 const { engageAllowedByHp, isZombieDuel, isLoneZombieContact, isArmoredLoneZombie, DUEL_MIN_HP } = require('./fightBreaker');
 
@@ -313,9 +313,16 @@ async function survivalTick(bot, deps = {}) {
   // CREEPER (AltoClef, 20/10) : un creeper CALME à > 4 blocs n'est ni une raison de fuir ni une cible —
   // il sort de la liste ; gonfle à ≤ 7 ou calme à ≤ 4 → `hasCreeper` (fuite / s'écarter, jamais de mêlée).
   const all = nearbyHostiles(bot, 10);
+  // canDealWith « audacieux » : hostiles non-creeper à ≤ 8 blocs ET visibles (deps.canSee injecté ;
+  // absent = visible ; qui lève = invisible).
+  const canSee = typeof deps.canSee === 'function' ? deps.canSee : null;
+  const inSight = (h) => { if (!canSee) return true; try { return !!canSee(h); } catch (e) { return false; } };
   let hasCreeper = false;
   const hostiles = [];
   for (const h of all) {
+    // `seenOnly` : caché et pas au contact, il n'est ni une cible ni une raison de fuir. Sous terre il y en a toujours un
+    // derrière la roche (23/12, 15 parties : 93 attentes sur place devant du vide, 22,6 min, 16 morts dans la minute).
+    if (deps.seenOnly && !isCreeperFusing(h) &&!(self && _d3(h.position, self) <= CONTACT_DIST) && !inSight(h)) continue;
     if (h && h.name === 'creeper') {
       const plan = creeperPlan(h, self);
       if (plan === 'flee' || plan === 'step_away') { hasCreeper = true; hostiles.push(h); }
@@ -329,11 +336,7 @@ async function survivalTick(bot, deps = {}) {
   const nearestDist = (hostiles.length && self) ? Math.min(...hostiles.map((h) => _d3(h.position, self))) : null;
   const fleeOnly = hasFleeOnly(hostiles, bot.health);   // wither_skeleton / hoglin bas-PV → jamais de mêlée
   const capability = combatCapability(armorPoints(bot), weaponDamage(bot));   // canDealWith (cautious-only)
-  // canDealWith « audacieux » : hostiles non-creeper à ≤ 8 blocs ET visibles (deps.canSee injecté ;
-  // absent = visible ; qui lève = invisible).
-  const canSee = typeof deps.canSee === 'function' ? deps.canSee : null;
-  const fighters = hostiles.filter((h) => h.name !== 'creeper' && self && _d3(h.position, self) <= FIGHT_COUNT_RADIUS &&
-    (!canSee || (() => { try { return !!canSee(h); } catch (e) { return false; } })()));
+  const fighters = hostiles.filter((h) => h.name !== 'creeper' && self && _d3(h.position, self) <= FIGHT_COUNT_RADIUS && inSight(h));
   const cdw = canDealWith(armorPoints(bot), attackDamage(bot));
   const night = _isNightTod(bot.time && bot.time.timeOfDay);
   // Duel : TOUS les hostiles proches (creeper calme compris — un creeper dans les parages n'est pas un duel).

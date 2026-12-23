@@ -18,6 +18,29 @@ function pinnedWhy({ hp, sheltered = false } = {}) {
   return sheltered ? 'sealed' : null;
 }
 
+const TRIP_HP = 8;                    // en armure complète, 8 PV en valent une vingtaine sans rien
+const BASE_HP = 6;                    // … et 6 suffisent quand le trajet passe par /home et le rendez-vous
+const MAX_RESTS = 2;                  // refus « je me soigne » d'affilée
+
+/** PV qu'il faut pour partir livrer. */
+function tripHp({ worn = 0, base = false } = {}) {
+  if (!(worn >= 4)) return HEAL_TO;
+  return base ? BASE_HP : TRIP_HP;
+}
+
+/**
+ * Un donneur blessé part-il ? (escp1/NethBot2 : plastron en poche, 8,35 PV, faim 4, rien à manger : 22 attentes, dix minutes.)
+ * `base` = le trajet peut passer par /home et le rendez-vous ; `rests` = refus de suite. Une vie qui ne remontera pas ne
+ * s'attend pas. → 'any' (tout trajet) | 'base' (par la base seulement) | 'rest'.
+ */
+function donorTrip({ hp, worn = 0, food = 0, points = 0, base = false, rests = 0 } = {}) {
+  if (hp >= tripHp({ worn })) return 'any';
+  const heals = food > REGEN_FOOD || points > 0;
+  if (base && (hp >= tripHp({ worn, base }) || !heals)) return 'base';
+  if (rests >= MAX_RESTS) return base ? 'base' : 'any';
+  return 'rest';
+}
+
 /** Points de nourriture qu'un donneur peut laisser : tout s'il est repu, sinon ce qui dépasse sa réserve. */
 function rescueFoodPoints({ points = 0, food = 0, hurt = false } = {}) {
   return Math.max(0, points - (food > REGEN_FOOD ? 0 : hurt ? 6 : 12));   // il est blessé : je ne garde qu'un repas
@@ -88,4 +111,4 @@ function roomCells(blockAt, from, away, len = 3) {
   return best;
 }
 
-module.exports = { pinnedWhy, rescueFoodPoints, healFirst, deadlySpot, wallCells, roomCells, HURT_HP, HEAL_TO, DEATH_MS, DEATH_RADIUS, SEE_RADIUS };
+module.exports = { donorTrip, tripHp, MAX_RESTS, pinnedWhy, rescueFoodPoints, healFirst, deadlySpot, wallCells, roomCells, HURT_HP, HEAL_TO, DEATH_MS, DEATH_RADIUS, SEE_RADIUS };

@@ -29,6 +29,7 @@ function air(b) { return !b || b.boundingBox === 'empty' || _AIR_NAMES.has(b.nam
 
 /**
  * Boxe le bot avec des blocs-murs, robuste aux grottes ouvertes.
+ * `opts.stop()` vrai → il s'arrête là (une remise commence : plus un bloc entre le donneur et lui).
  * @returns {Promise<{ok:boolean, placed:number, reason?:string}>}
  */
 async function panicWall(bot, opts = {}) {
@@ -49,8 +50,10 @@ async function panicWall(bot, opts = {}) {
 
   let placed = 0;
   const cardinals = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const stop = () => typeof opts.stop === 'function' && !!opts.stop();
 
   for (const [dx, dz] of cardinals) {
+    if (stop()) break;
     // ── (a) BRIDGE STEP (fix grotte ouverte) ────────────────────────────────
     // Si le sol du voisin manque, on le comble en s'ancrant sur le sol DU BOT.
     const belowN = bot.blockAt(new Vec3(fp.x + dx, fp.y - 1, fp.z + dz));
@@ -67,7 +70,7 @@ async function panicWall(bot, opts = {}) {
       const target = new Vec3(fp.x + dx, fp.y + dy, fp.z + dz);
       if (!air(bot.blockAt(target))) continue;
       const ref = bot.blockAt(new Vec3(fp.x + dx, fp.y + dy - 1, fp.z + dz));
-      if (!solid(ref)) continue;
+      if (!solid(ref) || stop()) continue;
       await equip();
       try { await bot.placeBlock(ref, new Vec3(0, 1, 0)); placed++; } catch (e) { /* skip */ }
     }

@@ -157,3 +157,28 @@ test('surfaceIronTarget : donneur au fond, de jour, fer connu près de la base �
   assert.strictEqual(go({ ores: ores.map((o) => Object.assign({}, o, { y: 20 })) }), null, 'sous 64 : pas ici');
   assert.strictEqual(go({ base: null }), null);
 });
+
+test('surfaceIronTarget : un ou deux minerais ne valent pas la remontée (10 des 11 pour un seul minerai : bredouilles) ; de nuit pour un 4 pièces', () => {
+  const at = (n) => [[78, 99, 43], [77, 99, 43], [78, 99, 44], [77, 99, 44]].slice(0, n).map(([x, y, z]) => ({ material: 'iron_ore', x, y, z, wet: false }));
+  const go = (o) => M.surfaceIronTarget(Object.assign({ ores: at(4), base: { x: 86, y: 65, z: 21 }, pos: { x: 214, y: 12, z: 100 }, tod: 1500, hp: 20, pickTier: 2, now: 1e9 }, o));
+  assert.strictEqual(go({ ores: at(2) }), null);
+  assert.strictEqual(go({ ores: at(3) }).count, 3);
+  assert.strictEqual(go({ tod: 14000, worn: 4 }).count, 4);
+  assert.strictEqual(go({ tod: 14000, worn: 3 }), null);
+  assert.strictEqual(go({ tod: 14000, worn: 4, hp: 6 }), null);
+});
+
+test('mountainStop : le donneur s arrête au compte du plan (`left`), jamais au sien', () => {
+  const at = (o) => M.mountainStop(Object.assign({ need: 3, have: 3, raw: 3, tod: 3000, worn: 4 }, o));
+  assert.strictEqual(at({}), 'enough', 'pour lui-même : sa pioche');
+  assert.strictEqual(at({ left: 5 }), null);
+  assert.strictEqual(at({ left: 0, need: 24 }), 'enough');
+});
+
+test('mountainStop : `more` (minerai sous la main, équipe en manque) lève le compte, jamais le soir', () => {
+  const at = (o) => M.mountainStop(Object.assign({ need: 8, have: 8, raw: 8, tod: 3000, worn: 0, more: true }, o));
+  assert.strictEqual(at({}), null);
+  assert.strictEqual(at({ more: false }), 'enough');
+  assert.strictEqual(at({ left: 0 }), null);
+  assert.strictEqual(at({ tod: 11500 }), 'dusk');
+});

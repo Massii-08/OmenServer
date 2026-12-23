@@ -45,7 +45,7 @@ test('donneur : attente bornée — pas de réponse, réponse puis personne, dé
   assert.strictEqual(R.donorStep({ waitedMs: 39000 }), 'wait');
   assert.strictEqual(R.donorStep({ waitedMs: 40000 }), 'no_answer');
   assert.strictEqual(R.donorStep({ waitedMs: 50000, answeredMs: 20000 }), 'wait');
-  assert.strictEqual(R.donorStep({ waitedMs: 80000, answeredMs: 35000 }), 'no_show');
+  assert.strictEqual(R.donorStep({ waitedMs: 80000, answeredMs: 45000 }), 'no_show');
   assert.strictEqual(R.donorStep({ waitedMs: 1000, online: false }), 'gone');
   assert.strictEqual(R.donorStep({ waitedMs: 1000, visibleDist: 6 }), 'meet');
 });
@@ -111,4 +111,31 @@ test('suivi de marche : temps écoulé depuis le dernier progrès', () => {
   const w = R.approachWatch({ now: 0 });
   w.note(50, 1000); w.note(40, 5000); w.note(39, 9000);
   assert.strictEqual(w.idle(20000), 15000);
+});
+
+// 23/12 : 26 remises. Par la base 8 réussies sur 10, à pied 5 sur 10, et sous terre la marche dure le double du prévu.
+test('receveur sous terre : la base, même quand la marche paraît aussi courte (carteB5 33.06, carteB2 43.05) ou qu il est muré', () => {
+  const o = { self: { x: 0, y: 66, z: 0 }, safe: { x: 4, y: 66, z: 4 }, mateSafe: { x: 24, y: 67, z: 10 } };
+  const mate = { x: 20, y: 40, z: 12 };
+  assert.strictEqual(R.tripPlan({ ...o, mate }).mode, 'rdv');
+  assert.ok(R.tripPlan({ ...o, mate }).walkS > 60, 'on creuse deux fois moins vite que prévu');
+  for (const pinned of ['sealed', 'hurt']) assert.strictEqual(R.tripPlan({ ...o, mate: { ...mate, pinned } }).mode, 'rdv');
+  const near = R.tripPlan({ ...o, self: { x: 12, y: 41, z: 8 }, mate });
+  assert.deepStrictEqual([near.mode, near.viaHome, near.why], ['walk', false, 'near']);
+  const up = R.tripPlan({ ...o, mate: { x: 60, y: 66, z: 30 } });
+  assert.deepStrictEqual([up.mode, up.why], ['walk', 'surface'], 'tous deux dehors : quelques secondes à pied');
+  const there = R.tripPlan({ ...o, self: { x: 90, y: 14, z: 0 }, mate: { x: 26, y: 67, z: 12 } });
+  assert.deepStrictEqual([there.mode, there.viaHome, there.why], ['walk', true, 'at_base'], 'du fond : mon /home, puis quelques pas');
+  assert.deepStrictEqual([R.tripPlan({ ...o, mate, rested: false }).why, R.tripPlan({ ...o, mate, mateSafe: null }).why], ['missed', 'no_base']);
+});
+
+test('appel : un receveur muré ou blessé a 15 s pour répondre ; un donneur en armure sur place lève ces deux refus', () => {
+  assert.strictEqual(R.donorStep({ waitedMs: 14000, pinned: true }), 'wait');
+  assert.strictEqual(R.donorStep({ waitedMs: 15000, pinned: true }), 'pinned');
+  assert.strictEqual(R.donorStep({ waitedMs: 20000, answeredMs: 5000, pinned: true }), 'wait');
+  const ok = { hp: 2, hasSafe: true, sheltered: true };
+  assert.strictEqual(R.receiverGate({ ...ok, guarded: true }), null);
+  assert.strictEqual(R.receiverGate({ ...ok, guarded: true, threat: 6 }), 'fight');
+  assert.strictEqual(R.receiverStep({ elapsedMs: 1000, worn: 1, offers: 1, hp: 3 }), 'stay', 'le temps de voir le donneur');
+  assert.strictEqual(R.receiverStep({ elapsedMs: 4000, worn: 1, offers: 1, hp: 3 }), 'danger');
 });

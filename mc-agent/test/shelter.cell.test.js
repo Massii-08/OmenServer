@@ -468,3 +468,45 @@ describe('abri : un endroit épuisé n est pas une impasse', () => {
     assert.deepEqual(noted, []);
   });
 });
+
+// carteC9/NethBot1 (23/12, 13,5 → 19,4 min) : arraché à l'eau pendant qu'il se murait, il a essayé le toit avant que les murs
+// ne soient debout, puis plus jamais : `sealed:false why:roof_failed open:0 placed:12`, cinq minutes à ciel ouvert à 3,3 PV.
+describe('abri muré : le toit une fois les murs debout', () => {
+  const bedrock = () => {
+    const over = {};
+    for (let dx = -9; dx <= 9; dx++) for (let dz = -9; dz <= 9; dz++) over[`${dx},63,${dz}`] = 'bedrock';
+    return over;
+  };
+  it('déplacé pendant la pose des murs (4 blocs restés ailleurs) → murs refaits ici, PUIS le toit', async () => {
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 }, over: bedrock(), items: [{ name: 'dirt', count: 20 }] });
+    const { sealed, events } = await buildCell(w, {
+      wallIn: async (bot) => { bot.entity.position = new Vec3(4.5, GROUND + 1, 0.5); return { ok: true, placed: 4 }; },
+    });
+    assert.equal(sealed.mode, 'walled');
+    assert.equal(cell(w).sides, true);
+    assert.equal(cell(w).roof, true, JSON.stringify(sealed));
+    assert.equal(sealed.sealed, true);
+    assert.equal(sealed.roof, 'support');
+    assert.equal(events.filter((e) => e.action === 'roofed').length, 1);
+  });
+  it('déplacé d une case PENDANT le colmatage → c est la case où il se trouve qui est fermée', async () => {
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 }, over: bedrock(), items: [{ name: 'dirt', count: 40 }] });
+    const place0 = w.bot.placeBlock;
+    let n = 0;
+    w.bot.placeBlock = async (ref, face) => { await place0(ref, face); if (++n === 5) w.bot.entity.position = new Vec3(5.5, GROUND + 1, 0.5); };
+    const { sealed } = await buildCell(w, { wallIn: async () => ({ ok: true, placed: 4 }) });
+    assert.equal(sealed.sealed, true, JSON.stringify(sealed));
+    assert.equal(cell(w).roof && cell(w).sides, true);
+  });
+  it('l état de la case arrive au hook : `sealed` vrai ou faux', async () => {
+    const seen = [];
+    const go = async (over, items) => {
+      const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 }, over, items });
+      await shelterUntilDawn(w.bot, { cancelled: false }, { emit: () => {}, sleep: w.sleep, spotMemory: createSpotMemory(), maxWaitMs: 200,
+        stepTo: async () => {}, whileSealed: async (info) => { seen.push(info.sealed); return 'leave_down'; } });
+    };
+    await go({}, []);
+    await go(bedrock(), [{ name: 'dirt', count: 5 }]);
+    assert.deepEqual(seen, [true, false]);
+  });
+});

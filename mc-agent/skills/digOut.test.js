@@ -91,7 +91,8 @@ test('digOut : eau dans la première direction → tourne et sort quand même', 
 });
 
 test('digOut : fluide partout autour → all_blocked:fluid, rien creusé', async () => {
-  const over = { '0,42,0': 'water' };   // au-dessus de la tête : H refusé dans les 4 directions
+  const over = {};                      // une nappe entière au-dessus de la tête : H refusé partout, pas de côté compris
+  for (let x = -8; x <= 8; x++) for (let z = -8; z <= 8; z++) over[`${x},42,${z}`] = 'water';
   const w = makeWorld({ over });
   const { bot, digs } = makeBot(w, { x: 0, y: 40, z: 0 });
   const r = await digOut(bot, { stepUp: teleportStep, sleep: async () => {} });

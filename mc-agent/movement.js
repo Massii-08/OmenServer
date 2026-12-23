@@ -21,7 +21,7 @@ const SPRINT_RESUME_FOOD = 7;
  * Faut-il sprinter cette frame ? PUR.
  * @param {object} state
  *   moving    {boolean} le bot avance (pathfinder en mouvement OU touche avant/arrière)
- *   onGround  {boolean} au sol (pas en chute/saut — le sprint en l'air ne sert à rien)
+ *   onGround  {boolean} au sol (en l'air on ne démarre pas de sprint, on garde celui en cours)
  *   inWater   {boolean} dans l'eau/la lave → pas de sprint (et on évite l'eau de toute façon)
  *   digging   {boolean} en train de miner un bloc → on ne sprinte pas, on mine
  *   sneaking  {boolean} accroupi (pose de bloc, bord) → incompatible sprint
@@ -31,7 +31,10 @@ const SPRINT_RESUME_FOOD = 7;
  */
 function shouldSprint(state) {
   const s = state || {};
-  if (!s.moving || !s.onGround) return false;
+  if (!s.moving) return false;
+  // En l'air, le jeu garde le sprint en cours : le couper à chaque bond cassait l'élan (334 bascules pour 10 trajets au
+  // banc) et le pathfinder le relançait au tick suivant. On n'en démarre pas un en l'air, on ne coupe plus celui qui court.
+  if (!s.onGround && !s.sprinting) return false;
   if (s.inWater || s.digging || s.sneaking) return false;
   const food = (typeof s.food === 'number') ? s.food : 20;
   if (s.sprinting) return food > SPRINT_MIN_FOOD;     // continue tant que faim > 6
@@ -106,8 +109,14 @@ async function withTempMovements(bot, MovementsCtor, tweaks, fn) {
   }
 }
 
+// CREUSER EN SURFACE (23/12). La bibliothèque compte un bloc de pierre cassé à la main comme 23 pas ; il prend 7,5 s, de
+// quoi en courir 40. En pente elle taillait donc droit dans la roche : 12 à 14 blocs à la main sur un trajet de 40. Banc,
+// cinq trajets en pente : 143 s → 110 s, rien ne change à plat. En surface seulement : sous terre, creuser EST le chemin.
+const SURFACE_DIG_COST = 3;
+const surfaceWalk = (bot, MovementsCtor, fn) => withTempMovements(bot, MovementsCtor, { digCost: SURFACE_DIG_COST }, fn);
+
 module.exports = {
   shouldSprint, SPRINT_MIN_FOOD, SPRINT_RESUME_FOOD,
   applyPathfinderBounds, PATHFINDER_SEARCH_RADIUS,
-  withTempMovements,
+  withTempMovements, surfaceWalk, SURFACE_DIG_COST,
 };

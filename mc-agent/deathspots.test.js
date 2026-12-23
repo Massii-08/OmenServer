@@ -252,3 +252,138 @@ test('deux instances createDeathSpots sont indépendantes (pas d\'état module p
   assert.equal(b.isBanned(0, 0), false);
   assert.deepEqual(b.spots(), []);
 });
+
+// ── NIDS DE MONSTRES (23/12) : carteC7/NethBot2, quatre morts dans un seul nid en 11 min ────────────────────────────
+const { stairHeading, NEST_RADIUS, NEST_TTL_MS, NEST_SURFACE_TTL_MS, MAX_NESTS } = require('./deathspots');
+const MORT1 = { x: 51, y: -3, z: 69, why: 'death', underground: true };       // 23,42 : squelette, zombie, 2 creepers
+const TRAVAIL = [41, -18, 76];                                                 // où /home work ramenait
+const MIN = 60 * 1000;
+
+test('nid : UNE mort suffit, le chantier posé à 20 blocs est dedans, un autre à 30 blocs non', () => {
+  const ds = createDeathSpots({ now: () => 1000 });
+  assert.equal(ds.nestAt(...TRAVAIL), null);
+  const r = ds.noteNest(MORT1);
+  assert.deepEqual([r.ok, r.fresh], [true, true]);
+  assert.ok(ds.nestAt(...TRAVAIL));
+  assert.equal(ds.nestAt(51, -3, 99), null);
+  assert.equal(ds.isBanned(51, 69), false, 'le ban historique (2 morts) reste à part');
+});
+
+test('nid : la distance compte la hauteur (la mine sous une mort de surface reste ouverte)', () => {
+  const ds = createDeathSpots({ now: () => 1000 });
+  ds.noteNest({ x: 100, y: 70, z: 100, why: 'death', underground: false });
+  assert.ok(ds.nestAt(105, 66, 100));
+  assert.equal(ds.nestAt(100, 16, 100), null);
+  assert.ok(ds.nestAt(100, null, 100), 'hauteur inconnue : à plat');
+});
+
+test('nid : 30 min sous terre, 10 min en surface (le jour nettoie)', () => {
+  let t = 0;
+  const ds = createDeathSpots({ now: () => t });
+  ds.noteNest(MORT1);
+  ds.noteNest({ x: 300, y: 68, z: 0, why: 'flee', underground: false });
+  t = NEST_SURFACE_TTL_MS + 1;
+  assert.equal(ds.nestAt(300, 68, 0), null);
+  assert.ok(ds.nestAt(51, -3, 69));
+  t = NEST_TTL_MS + 1;
+  assert.equal(ds.nestAt(51, -3, 69), null);
+  assert.deepEqual([NEST_RADIUS, NEST_TTL_MS, NEST_SURFACE_TTL_MS], [24, 30 * MIN, 10 * MIN]);
+});
+
+test('nid : re-mort sur place = le même nid, prolongé ; à 21 blocs = un deuxième', () => {
+  let t = 0;
+  const ds = createDeathSpots({ now: () => t });
+  ds.noteNest(MORT1);
+  t = 20 * MIN;
+  const again = ds.noteNest({ x: 52, y: -4, z: 70, why: 'death', underground: true });
+  assert.equal(again.fresh, false);
+  assert.equal(ds.nests().length, 1);
+  ds.noteNest({ x: 38, y: -18, z: 77, why: 'death', underground: true });
+  assert.equal(ds.nests().length, 2);
+  t = 45 * MIN;
+  assert.ok(ds.nestAt(51, -3, 69), 'prolongé par la 2e mort');
+});
+
+test('nid : positions absurdes ignorées, nombre borné, le plus ancien part', () => {
+  let t = 0;
+  const ds = createDeathSpots({ now: () => t });
+  for (const p of [null, {}, { x: NaN, y: 0, z: 0 }, { x: 0, y: 0 }]) assert.equal(ds.noteNest(p).ok, false);
+  assert.equal(ds.nestAt(NaN, 0, 0), null);
+  for (let i = 0; i <= MAX_NESTS; i++) { t += 1000; ds.noteNest({ x: i * 100, y: 0, z: 0, underground: true }); }
+  assert.equal(ds.nests().length, MAX_NESTS);
+  assert.equal(ds.nestAt(0, 0, 0), null);
+});
+
+test('nid : la liste d un équipier (ou du mémo) s ajoute sans rajeunir ni doublonner', () => {
+  let t = 60 * MIN;
+  const a = createDeathSpots({ now: () => t });
+  a.noteNest(MORT1);
+  const shared = JSON.parse(JSON.stringify(a.nests()));
+  const b = createDeathSpots({ now: () => t });
+  t += 10 * MIN;
+  assert.equal(b.addNests(shared).length, 1);
+  assert.equal(b.addNests(shared).length, 0, 'déjà connu');
+  assert.ok(b.nestAt(...TRAVAIL));
+  t += 21 * MIN;
+  assert.equal(b.nestAt(...TRAVAIL), null, 'l âge d origine compte');
+  assert.equal(b.addNests(shared).length, 0, 'périmé');
+  for (const bad of [null, 'x', [null, { x: 'a' }, { x: 1, z: 1 }]]) assert.equal(b.addNests(bad).length, 0);
+});
+
+// 23/12, rejoué sur 14 parties : 17 nids de simple fuite, 0 grotte à fer sur 286 fermée par eux ; 69 morts, 17 grottes
+// fermées (3 menaient à une nouvelle mort). Un joueur en armure retourne là où il a fui à moitié nu.
+const { NEST_FLED_RADIUS, NEST_FLED_TTL_MS } = require('./deathspots');
+const FUITE = { x: 139, y: 3, z: 89, why: 'crowd', underground: true };       // carteC7/NethBot2, 58,2 min
+test('nid de simple fuite : 16 blocs et 10 min, même sous terre ; une mort garde 24 blocs et 30 min', () => {
+  let t = 0;
+  const ds = createDeathSpots({ now: () => t });
+  ds.noteNest(FUITE);
+  ds.noteNest(MORT1);
+  assert.deepEqual([NEST_FLED_RADIUS, NEST_FLED_TTL_MS], [16, 10 * MIN]);
+  assert.ok(ds.nestAt(139, 3, 104));
+  assert.equal(ds.nestAt(139, 3, 107), null);
+  assert.ok(ds.nestAt(51, -3, 91), 'la mort : 22 blocs');
+  t = 10 * MIN + 1;
+  assert.equal(ds.nestAt(139, 3, 89), null);
+  assert.ok(ds.nestAt(51, -3, 69));
+});
+
+test('nid : en armure et en forme, le lieu d une fuite ne compte plus ; celui d une mort, si', () => {
+  const ds = createDeathSpots({ now: () => 1000 });
+  ds.noteNest(FUITE);
+  ds.noteNest(MORT1);
+  assert.equal(ds.nestAt(139, 3, 89, { brave: true }), null);
+  assert.ok(ds.nestAt(51, -3, 69, { brave: true }));
+  assert.equal(ds.nests({ brave: true }).length, 1);
+});
+
+test('nid : la mort au même endroit remplace la fuite (un seul nid) ; une fuite ne prolonge pas une mort', () => {
+  let t = 0;
+  const ds = createDeathSpots({ now: () => t });
+  ds.noteNest(Object.assign({}, FUITE, { x: 41, y: -19, z: 76 }));           // 34,0 : fuite
+  t = 30 * 1000;
+  const mort = ds.noteNest({ x: 41, y: -14, z: 82, why: 'death', underground: true });
+  assert.deepEqual([mort.fresh, ds.nests().map((n) => n.why)], [true, ['death']]);
+  t = 25 * MIN;
+  assert.equal(ds.noteNest(Object.assign({}, FUITE, { x: 41, y: -14, z: 82 })).fresh, false);
+  assert.ok(ds.nestAt(41, -14, 82, { brave: true }), 'toujours un nid de mort');
+  t = 31 * MIN;
+  assert.ok(ds.nestAt(41, -14, 82), 'la fuite de 25 min tient encore ses 10 min');
+  assert.equal(ds.nestAt(41, -14, 82, { brave: true }), null, 'mais le nid de mort est fini');
+});
+
+test('escalier : un nid sur la route → un autre cap ; aucun nid ou cap déjà bon → on ne touche à rien', () => {
+  const from = { x: 0, y: 64, z: 0 };
+  const est = { dx: 1, dz: 0 };
+  const nid = { x: 40, y: 20, z: 0 };                      // 44 marches plus bas, 40 blocs à l est
+  assert.equal(stairHeading({ from, toY: 16, dir: est, nests: [] }), null);
+  assert.equal(stairHeading({ from, toY: 16, dir: { dx: -1, dz: 0 }, nests: [nid] }), null);
+  const h = stairHeading({ from, toY: 16, dir: est, nests: [nid] });
+  assert.ok(h && !(h.dx === 1 && h.dz === 0), JSON.stringify(h));
+  assert.equal(stairHeading({ from, toY: 40, dir: est, nests: [nid] }), null, 'il s arrête avant : pas dans le nid');
+});
+
+test('escalier : parti de DANS le nid, il s en éloigne', () => {
+  const h = stairHeading({ from: { x: 41, y: -18, z: 76 }, toY: -54, dir: { dx: 1, dz: 0 }, nests: [{ x: 51, y: -3, z: 69 }, { x: 45, y: -18, z: 76 }] });
+  assert.deepEqual(h, { dx: -1, dz: 0 });
+});

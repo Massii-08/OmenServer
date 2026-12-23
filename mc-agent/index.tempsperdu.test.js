@@ -9,6 +9,7 @@ const DA = require('./dropAhead');
 const TS = require('./tableSpot');
 const CI = require('./caveIron');
 const NW = require('./nightWork');
+const CT = require('./skills/caveTravel');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (name) => {
@@ -96,11 +97,13 @@ function ironGoto(o = {}) {
   const sb = base({ limits: [], tunnels: 0, rebuildPickHere: async (w) => { sb.rebuilt = w; return true; }, openNeighborOf: () => null, Movements: function () {},
     pfGoals: { GoalNear: function () {} }, withTempMovements: async (b, M, c, fn) => fn(),
     withTimeout: async (p, ms) => { sb.limits.push(ms); try { return await p; } catch (e) { return { ok: false }; } },
-    handBusy: () => o.busy || null,
-    bot: { entity: { position: { x: o.x == null ? 26 : o.x, y: 35, z: 25 } }, pathfinder: { goto: async () => { const e = new Error('x'); e.name = o.err || 'NoPath'; throw e; } } } });
+    handBusy: () => o.busy || null, _caveAlert: () => o.busy || null, _caveSettle: async () => false, _caveLegsTo: async () => false,
+    CAVE_WALK_IDLE_MS: 10000, CAVE_DIG_IDLE_MS: 15000, CAVE_LEG_IDLE_MS: 8000, CAVE_CALM_MS: 30000, setInterval: () => 0, clearInterval() {},
+    progressClock: CT.progressClock, tripCut: CT.tripCut,
+    bot: { inventory: { items: () => [{ name: 'stone_pickaxe', count: 1 }] }, entity: { position: { x: o.x == null ? 26 : o.x, y: 35, z: 25 } }, pathfinder: { goto: async () => { const e = new Error('x'); e.name = o.err || 'NoPath'; throw e; } } } });
   sb.emit = (e) => sb.events.push(e);
   sb.tunnelTo = async (b, t) => { sb.tunnels++; b.entity.position = { x: t.x, y: t.y, z: t.z + 2 }; return { ok: true }; };
-  return load(sb, '_caveGotoOre');
+  return load(sb, '_caveGo', '_caveGotoOre');
 }
 const T = { x: 25, y: 36, z: 30 };
 
