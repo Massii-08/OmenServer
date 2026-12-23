@@ -135,8 +135,8 @@ test('withCraftingTable({stay}) : posée une fois pour deux crafts ; un craft ra
 
 test('tableSeekDist : loin seulement quand en refaire une est impossible', () => {
   const d = (items) => sandbox({ items }).tableSeekDist();
-  assert.strictEqual(d([{ name: 'crafting_table', count: 1 }]), 12);
-  assert.strictEqual(d([{ name: 'oak_log', count: 3 }]), 12);
+  assert.strictEqual(d([{ name: 'crafting_table', count: 1 }]), 6);
+  assert.strictEqual(d([{ name: 'oak_log', count: 3 }]), 6);
   assert.strictEqual(d([{ name: 'oak_planks', count: 5 }]), 48);
   assert.strictEqual(d([]), 48);
 });

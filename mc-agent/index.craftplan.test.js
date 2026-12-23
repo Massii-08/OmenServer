@@ -96,6 +96,15 @@ test('table d un coéquipier à 20 blocs, du bois en poche → la sienne est dan
   assert.deepStrictEqual(poor.crafts, ['stickx1', 'wooden_axex1'], 'pas assez pour en refaire une : on marche');
 });
 
+// carteD5, 23/12 : trois bots au premier bois, 11, 16 et 18 s pour deux outils au lieu de 5 à 6. Deux marchaient vers la table
+// du voisin (10 et 11 blocs), qui la reprenait à leur arrivée : bâtons perdus, pioche manquée, table ramassée par un autre.
+test('de quoi avoir sa table : on ne marche pas vers celle du voisin', () => {
+  const dist = (inv) => { const sb = craftSandbox({ inv }); sb.TABLE_REACH = 4; run(sb, constSrc('TABLE_WALK_CHEAP') + '\n' + fnSrc('tableSeekDist')); return run(sb, 'tableSeekDist()'); };
+  assert.ok(dist({ crafting_table: 1 }) <= 6, 'en poche : on la pose');
+  assert.ok(dist({ oak_log: 3 }) <= 6, 'trois bûches : table, hache et pioche');
+  assert.strictEqual(dist({ oak_planks: 5 }), 48, 'pas de quoi : on marche');
+});
+
 test('objet hors table de recettes → chemin historique intact', async () => {
   const sb = craftSandbox({ inv: { gold_ingot: 9 } });
   const r = await run(sb, "_craftSmartRaw({ name: 'golden_apple', count: 1 })");
