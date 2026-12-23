@@ -12925,18 +12925,18 @@ const CAVE_ROUTE_CELLS = 40000;                       // par bout ; avec ces deu
 /**
  * TRAJET CALCULÉ VERS UNE GRAPPE (23/12, oreRoute.js, comme la montagne) : le plus court EN SECONDES jusqu'à l'un de ces minerais, à pied
  * par les grottes, en n'ouvrant que ce qui sépare. Au banc, 21 vrais départs : 883 s par l'escalier, 511 s ainsi. → arrivé ?
- * Trace `cave_route` : ok true = au bout, false = pas arrivé (`why`), null = aucun trajet sous `maxS` secondes (l'escalier prend la suite).
+ * Trace `cave_route` : ok true = au bout, false = pas arrivé (`why`), null = aucun trajet sous `maxS` secondes (l'escalier prend la suite) ;
+ * `again` : « No path » en route, recalculé une seule fois d'où il est.
  */
-async function _caveRouteTo(ores, tok, errs, maxS = 90) {
+async function _caveRouteTo(ores, tok, errs, maxS = 90, again = false) {
   if (nightUndergroundNow() && (nightLockdownNow() || nightTuckedNow())) return false;   // la nuit dans sa poche : le plus court passerait dehors
   const t0 = Date.now();
-  const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
-  let r = null;
-  try { r = await routeToOre(_routeCell(), bot.entity.position, ores, { blocks, box: CAVE_ROUTE_BOX, maxCells: CAVE_ROUTE_CELLS, maxS }); } catch (e) { swallow('cave:route', e); }
+  let plan = { r: null };
+  try { plan = await _routePlan(ores, { box: CAVE_ROUTE_BOX, maxCells: CAVE_ROUTE_CELLS, maxS }, again); } catch (e) { swallow('cave:route', e); }
+  const { r, moves, refused, at, on } = plan;
   const calc = Date.now() - t0;
-  if (r && r.places > blocks) r = null;
   const n = errs.length;
-  let ok = null;
+  let ok = null, why;
   if (r && !tok.cancelled) {
     const y0 = bot.entity.position.y;
     const dive = r.path.find((q) => q.y <= y0 - 3);       // là où il s'enterre : la nuit qui tombe ne le coupe plus à deux pas de là (caveGoingDown)
@@ -12944,16 +12944,16 @@ async function _caveRouteTo(ores, tok, errs, maxS = 90) {
     const goal = routeGoal(pfGoals.Goal, r);
     _routeBusy = true;
     try {
-      await withTempMovements(bot, Movements, { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) },
+      await withTempMovements(bot, Movements, moves,
         () => _caveGo(goal, 10000 + 2500 * r.rest[0], errs, () => goal.heuristic(bot.entity.position.floored()) / 8, CAVE_DIG_IDLE_MS));
     } finally { _routeBusy = false; if (dive && _caveDown) _caveDown.start = null; }
     ok = errs.length === n && !tok.cancelled;
+    if (errs.length > n) why = _routeMissed(errs[errs.length - 1]);
     if (ok && dive) await caveNightSeal();
   }
-  const last = ok === false && errs[errs.length - 1];
   emit({ type: 'cave_route', x: ores[0].x, y: ores[0].y, z: ores[0].z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
-    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why: last ? String(last.name || last.message).slice(0, 40) : undefined });
-  return ok === true;
+    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why, again: again || undefined, refused, at, on });
+  return ok === true || (why === 'NoPath' && !again && !tok.cancelled && _caveRouteTo(ores, tok, errs, maxS, true));
 }
 
 /**
@@ -13330,7 +13330,7 @@ async function ironChoiceStep(g) {
     const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
     const need = Math.max(4, ironShortNow()); of = list.length;
     list = shortlist(list, from, need);
-    r = await routeToOre(_routeCell(), from, lateOres(list, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120 });
+    r = await routeToOre(_routeSnags.past(_routeCell(), t0), from, lateOres(list, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120, noPut: _routeSnags.noPut(bot._mcaNoPlace, t0) });
     if (r && r.places > blocks) r = null;
     hit = settle(list, from, need, r && r.ore ? { hit: list[r.ore.of], est: r.rest[0], full: r.cells >= 1.95 * IRON_PICK_CELLS } : {});
   } catch (e) { swallow('iron:choice', e); }
