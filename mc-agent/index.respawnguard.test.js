@@ -417,7 +417,7 @@ function stashSandbox({ memo = null, inv = [], pos = { x: 0, y: 70, z: 0 }, nigh
     },
     NO_GIVE: true, IS_MAPPER: false, SAFE_HOME_MIN_Y: 58, STASH_NEAR_BASE: S.STASH_NEAR_BASE,
     isNight: (b) => !!(b && b.time && b.time.timeOfDay >= 12800 && b.time.timeOfDay <= 23200),
-    depositPlan: S.depositPlan, restorePlan: S.restorePlan,
+    ironFuelPlanks: () => 0, depositPlan: S.depositPlan, restorePlan: S.restorePlan,
     loadBaseState: () => (disk.memo ? JSON.parse(JSON.stringify(disk.memo)) : null),
     saveBaseState: (st) => { disk.memo = JSON.parse(JSON.stringify(st)); return true; },
     woodDangerNow: () => (danger ? { mob: 'zombie', dist: 9 } : null),

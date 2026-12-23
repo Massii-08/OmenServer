@@ -61,7 +61,7 @@ function _take(inv, pred, want) {
  *   (null = aucun) ; nearBase : distance à la base ≤ STASH_NEAR_BASE ; safe : de jour, en surface, sans menace.
  * @returns {{act:'deposit'|'skip', reason:string, items?:[{name,count}], craftSparePick?:boolean}}
  */
-function depositPlan(o = {}) {
+function depositPlan(o = {}) {   // o.fuelPlanks : planches gardées en plus pour fondre le fer de l'armure
   const inv = _items(o.inv);
   if (o.stash && Array.isArray(o.stash.items) && o.stash.items.length) return { act: 'skip', reason: 'already_stashed' };
   if (!hasStonePick(inv)) return { act: 'skip', reason: 'no_stone_tools' };
@@ -77,7 +77,7 @@ function depositPlan(o = {}) {
   const stickHave = _sum(inv, (n) => n === 'stick');
   const craftSparePick = stonePicks < 2 && cobble >= 3 && stickHave >= KEEP.sticks + 2;
   items.push(..._take(inv, isLog, surplus(isLog, KEEP.logs, CAP.logs)));
-  items.push(..._take(inv, isPlank, surplus(isPlank, KEEP.planks, CAP.planks)));
+  items.push(..._take(inv, isPlank, surplus(isPlank, KEEP.planks + (Number(o.fuelPlanks) || 0), CAP.planks)));
   const sticks = Math.min(CAP.sticks, Math.max(0, stickHave - KEEP.sticks - (craftSparePick ? 2 : 0)));
   if (sticks > 0) items.push({ name: 'stick', count: sticks });
   items.push(..._take(inv, (n) => FOODS.has(n), surplus((n) => FOODS.has(n), KEEP.food, CAP.food)));

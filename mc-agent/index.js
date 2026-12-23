@@ -4665,6 +4665,8 @@ function fuelNames() {
   return names;
 }
 
+const IRON_EXTRA_FUEL = ['wooden_hoe', 'wooden_shovel', 'wooden_axe', 'wooden_sword', 'wooden_pickaxe', 'stick'];
+
 // Four PORTABLE (même esprit que la table) : pose un four à côté du bot si aucun à portée, fond, puis
 // le reprend → le bot garde 1 four en poche et fond où qu'il soit (surface OU fond du tunnel à fer).
 // `fuelOverride` : liste de combustibles imposée (ex. charbon de bois : EXCLURE les bûches, sinon
@@ -4713,6 +4715,9 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
   // fondent 6. Le charbon passe d'abord, sauf les deux derniers quand le bois couvre la fonte (torches) :
   // même décision que le four laissé à cuire (fuelPrepPlan). Best-effort : craft raté → on brûle comme avant.
   let fuel = fuelOverride || fuelNames();
+  // Le fer de l'armure brûle aussi bâtons et outils en bois EN TROP (23/12) ; de quoi refaire une pioche et une table reste.
+  const iron = !fuelOverride && input === 'raw_iron';
+  if (iron) fuel = fuel.concat(IRON_EXTRA_FUEL);
   try {
     const items = ((bot.inventory && bot.inventory.items()) || []).map((i) => ({ name: i.name, count: i.count }));
     const prep = fuelOverride ? null : fuelPrepPlan(items, count);
@@ -4725,7 +4730,8 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
       emit({ type: 'logs_to_planks', from: lp.name, logs: lp.logs || 1, ok: !!(rp && rp.ok) });
     }
   } catch (e) { swallow('smelt:fuel_prep', e); }
-  const r = await smelt(bot, { input, output, count, fuel, maxMs: opts.maxMs }, _tok);
+  const keep = iron ? fuelKeep(((bot.inventory && bot.inventory.items()) || []).map((i) => ({ name: i.name, count: i.count }))) : {};
+  const r = await smelt(bot, { input, output, count, fuel, keep, maxMs: opts.maxMs }, _tok);
   // FER JAMAIS PERDU (22/12) : fenêtre fermée, bot emmené, prise refusée → il reste quelque chose DANS le four.
   // À portée on y retourne le vider ; sinon il devient un « four laissé à cuire » (persisté). Jamais cassé plein.
   const at = pos || (near && near.position) || null;
@@ -8813,6 +8819,35 @@ async function pickFrontier() {
   finally { _pickFixBusy = false; }
 }
 
+let _forgeFuelAt = 0;             // sortie combustible sans résultat → 4 min sans retenter
+const FORGE_FUEL_RETRY_MS = 240000;
+const FORGE_FUEL_MS = 150000;
+
+/**
+ * Du fer pour une pièce, un four, et rien à brûler (rdvp1 : 6 à 10 fers portés sans combustible, puis perdus à la
+ * mort) : le charbon ou le bois le plus proche passe avant le but suivant. Le skill choisit lui-même (FUEL_GOALS).
+ */
+async function fetchForgeFuel(g) {
+  const p = bot.entity && bot.entity.position;
+  if (!p || Date.now() < _forgeFuelAt || FUEL_GOALS.has(g.name) || g.skill === 'gatherLog') return false;
+  const foe = _nearestThreatDist();
+  if (bot.health <= 8 || (foe != null && foe <= 12)) return false;
+  const deep = p.y <= 45 || nightUndergroundNow();
+  if (!deep && nightLockdownNow()) return false;
+  const t0 = Date.now();
+  const goal = deep ? { name: 'armor_fuel', skill: 'gather', args: { name: ['coal_ore', 'deepslate_coal_ore'], count: 3 } }
+    : { name: 'armor_fuel', skill: 'gatherLog', args: { count: 4 } };
+  _skillInFlight++;                                            // comme un skill : les timers ne touchent pas au bot
+  let r = null;
+  try { r = await boundedTask(() => runGoalSkill(goal, _lifeGen), FORGE_FUEL_MS, { name: 'forge_fuel', own: true }); }
+  catch (e) { swallow('forge:fuel', e); }
+  finally { _skillInFlight--; }
+  const ok = !!(r && r.ok);
+  if (!ok) _forgeFuelAt = Date.now() + FORGE_FUEL_RETRY_MS;
+  emit({ type: 'forge_fuel', ok, goal: g.name, skill: goal.skill, reason: ok ? null : ((r && r.reason) || 'error'), took_ms: Date.now() - t0 });
+  return ok;
+}
+
 /** Entre deux buts : pioche manquante, puis la prochaine pièce d'armure si le fer en poche la paie. */
 async function forgeFrontier(g) {
   if (!g || FORGE_SKIP_SKILLS.has(g.skill) || taskToken.cancelled || craftLowHpBlocked()) return;
@@ -8822,8 +8857,11 @@ async function forgeFrontier(g) {
   const plan = forgePlan(sig);
   if (!plan) return;
   if (plan.act === 'smelt') {
-    const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
-    if (!items.some((i) => i.name === 'furnace') || fuelPrepPlan(items, plan.need).smeltable < plan.need) return;
+    const items = () => bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+    const burns = () => fuelPrepPlan(items(), plan.need).smeltable >= plan.need || spareFuelUnits(items()) >= plan.need;
+    if (!items().some((i) => i.name === 'furnace')) return;
+    if (!burns() && !((await fetchForgeFuel(g)) && burns())) return;
+    if (taskToken.cancelled) return;
   }
   await _forgeRun('frontier', plan, { ironKeep: sig.ironKeep, work: true }, FORGE_MAX_MS, g.name);
 }
@@ -14258,6 +14296,15 @@ function _stashedDiff(before, after, planned) {
   return out;
 }
 
+/** Planches à garder pour fondre le fer qui manque (rdvp1 : 16 déposées au coffre, puis `no_fuel` avec 6 fers en poche). */
+function ironFuelPlanks() {
+  try {
+    const inv = buildCtxInv(bot);
+    const iron = armorNeed({ inv, worn: [..._wornArmor()] }, 3) - (inv.iron_ingot || 0);
+    return Math.max(0, Math.ceil((iron - ((inv.coal || 0) + (inv.charcoal || 0)) * 8) / 1.5));
+  } catch (e) { swallow('stash:fuel', e); return 0; }
+}
+
 /** Hook du planner (avant chaque but) : dépose le kit quand c'est le moment. Jamais de throw. */
 async function stashKitIfReady() {
   if (!NO_GIVE || IS_MAPPER || _stashBusy) return null;
@@ -14272,7 +14319,7 @@ async function stashKitIfReady() {
   const inv = _invSnapshot();
   const night = !!(bot.time && bot.time.timeOfDay != null && isNight(bot));
   const safe = !!p && p.y >= SAFE_HOME_MIN_Y && !night && !woodDangerNow();
-  const plan = depositPlan({ inv, hasFurnace: inv.some((i) => i.name === 'furnace'), stash: st.stash || null, nearBase, safe });
+  const plan = depositPlan({ inv, hasFurnace: inv.some((i) => i.name === 'furnace'), stash: st.stash || null, nearBase, safe, fuelPlanks: ironFuelPlanks() });
   if (plan.act !== 'deposit') return plan;
   _stashBusy = true;
   try {

@@ -19,7 +19,8 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'rescueFurnace',
   'startFurnaceJob', 'collectFurnaceJob', 'finishFurnaceJob', 'plannerBusy', 'gearGestureBusy', 'ironKeepNow', 'forgeSig', 'mineSmeltMin',
   'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
-  '_smeltWithFurnaceInner', 'schedulePickupEquip'];
+  '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
+  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach'];
 
 /** Monde minimal : une poche, un four qui cuit à l'horloge du bac (10 s par fer), des minerais en vue. */
 function sandbox(o = {}) {
@@ -38,6 +39,8 @@ function sandbox(o = {}) {
     ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor,
     world: { objective: { type: o.objective || 'iron_armor' } }, taskToken: { cancelled: false },
     _skillInFlight: 0, _autoRunners: 1, _craftDepth: 0, _stillBusy: false, _pickFixBusy: false, _armorBusy: false,
+    _tpCount: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveSettle: async () => true,
+    runGoalSkill: async (g) => { sb.fuelRuns = (sb.fuelRuns || []).concat(g); return o.fuelFound ? (add('coal', 3), { ok: true }) : { ok: false, reason: 'not_found' }; },
     _workSet: false, _workPos: null, loadBaseState: () => ({}), saveBaseState: () => true,
     craftLowHpBlocked: () => false, isInWater: () => false, nightLockdownNow: () => !!o.night, nightUndergroundNow: () => false,
     settleSurvivalKit: async () => { sb.stood = (sb.stood || 0) + 1; },
@@ -73,7 +76,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
+  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_parkedFurnaces'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
     constSrc('FORGE_SKIP_SKILLS'), constSrc('NEAR_WORK_NAMES'), letSrc('_pickupEquipTimer'), 'const PICKUP_EQUIP_DELAY_MS = 1200;'].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob;').join('\n'), sb);
   return sb;
@@ -159,6 +162,33 @@ test('forgeFrontier : assez de fer pour une pièce → ensureArmor ; échec → 
   assert.strictEqual(sb._skillInFlight, 0); assert.strictEqual(sb._armorBusy, false);
   await sb.forgeFrontier({ name: 'logs', skill: 'gatherLog' });
   assert.strictEqual(sb.armorCalls.length, 1, 'cooldown');
+});
+
+test('forgeFrontier : fer brut, rien à brûler → le combustible devient le but, puis la forge ; introuvable → 4 min sans retenter', async () => {
+  const sb = sandbox({ fuelFound: true, bag: { raw_iron: 6 } });
+  await sb.forgeFrontier({ name: 'iron_deep', skill: 'branchMine' });
+  assert.strictEqual(sb.fuelRuns.length, 1);
+  assert.strictEqual(sb.fuelRuns[0].name, 'armor_fuel', 'le nom que runGoalSkill sait envoyer au plus proche');
+  assert.strictEqual(sb.armorCalls.length, 1, 'puis la pièce');
+  assert.strictEqual(sb._skillInFlight, 0);
+  const none = sandbox({ bag: { raw_iron: 6 } });
+  for (let i = 0; i < 2; i++) await none.forgeFrontier({ name: 'iron_deep', skill: 'branchMine' });
+  assert.strictEqual(none.fuelRuns.length, 1);
+  const foe = sandbox({ bag: { raw_iron: 6 } });
+  foe._nearestThreatDist = () => 6;
+  await foe.forgeFrontier({ name: 'iron_deep', skill: 'branchMine' });
+  assert.strictEqual(foe.fuelRuns, undefined, 'menacé : rien');
+});
+
+test('fonte du fer : bâtons et outils en bois en trop acceptés, la réserve dite au four', async () => {
+  const sb = sandbox({ bag: { raw_iron: 4, stick: 12, wooden_axe: 1, stone_axe: 1 } });
+  let q = null;
+  sb.smelt = async (b, a) => { q = a; return { ok: true, got: 4 }; };
+  await sb._smeltWithFurnaceInner('raw_iron', 'iron_ingot', 4);
+  assert.ok(q.fuel.includes('stick') && q.fuel.includes('wooden_axe'));
+  assert.strictEqual(q.keep.stick, 2); assert.strictEqual(q.keep.wooden_axe, undefined);
+  await sb._smeltWithFurnaceInner('beef', 'cooked_beef', 2);
+  assert.ok(!q.fuel.includes('stick'), 'la viande ne brûle pas les bâtons');
 });
 
 test('forgeFrontier : fer brut sans combustible ou objectif sans armure → rien', async () => {
