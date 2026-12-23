@@ -12942,7 +12942,7 @@ async function _mountainRoute(ore, tok, leftMs, errs) {
   if (r && !tok.cancelled) {
     const n = errs.length;
     await _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs,
-      { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves || bot.pathfinder.movements) });
+      { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) });
     ok = errs.length === n;
   }
   emit({ type: 'mountain_route', x: ore.x, y: ore.y, z: ore.z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
