@@ -91,6 +91,28 @@ function combatEatBlocked({ nearestDist, health, attackDamage, sealed } = {}) {
   return true;
 }
 
+const BITE_MAX_MS = 2200;        // 1,6 s de bouchée + latence
+/** Ce qu'il faut pour savoir si la bouchée a eu lieu. */
+function biteState(bot) {
+  const name = bot.heldItem && bot.heldItem.name;
+  return { at: Date.now(), name: name || null, food: bot.food, count: name && bot.inventory ? itemCount(bot.inventory.items(), name) : null };
+}
+/**
+ * LA BOUCHÉE N'EST PAS FINIE QUAND mineflayer LE DIT (23/12 : 31 `no_effect` pour 52 `ate`). En 4.37.1 l'écouteur
+ * `heldItemChanged` ne met jamais à jour son `previousHeldItem` : le moindre set_slot (un bloc ramassé) clôt consume(),
+ * l'aliment toujours en main. Le serveur mange encore ; relâcher ici, c'est rengainer et tout perdre. On attend l'effet,
+ * tant que l'aliment est en main.
+ */
+async function realBiteEnd(bot, before) {
+  if (!before.name || !bot.inventory) return;
+  while (Date.now() - before.at < BITE_MAX_MS) {
+    const countAfter = itemCount(bot.inventory.items(), before.name);
+    if (eatEffective({ foodBefore: before.food, foodAfter: bot.food, countBefore: before.count, countAfter })) return;
+    if (!(bot.health > 0) || !bot.heldItem || bot.heldItem.name !== before.name) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 /**
  * UNE SEULE BOUCHÉE À LA FOIS (23/12, rdvp1 : « Consuming cancelled due to calling bot.consume() again »). Quatre
  * mangeurs (filet de faim, réflexe, survie, skills) lisent la même faim au même instant ; le second annulait le
@@ -105,14 +127,15 @@ function shareConsume(bot) {
     if (flight) return flight;
     bot._eatLockUntil = Math.max(Number(bot._eatLockUntil) || 0, Date.now() + EAT_LOCK_MS);
     const end = () => { flight = null; bot._eatLockUntil = 0; };
-    flight = Promise.resolve(orig.apply(this, arguments)).then((v) => { end(); return v; }, (e) => { end(); throw e; });
+    const before = biteState(bot);
+    flight = Promise.resolve(orig.apply(this, arguments)).then((v) => realBiteEnd(bot, before).then(() => v)).then((v) => { end(); return v; }, (e) => { end(); throw e; });
     return flight;
   };
   return () => !!flight;
 }
 
 module.exports = {
-  shareConsume,
+  shareConsume, BITE_MAX_MS,
   COMBAT_EAT_REACH, COMBAT_EAT_STRIKE, COMBAT_EAT_DESPERATE_HP, combatEatBlocked,
   HEAL_HP, REGEN_TARGET, MAX_HEAL_BITES, EAT_LOCK_MS, COOK_FIRST_MIN_HP, NO_EFFECT_BACKOFF_MS,
   healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, cookFirstWhenHurt,

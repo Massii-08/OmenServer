@@ -94,3 +94,35 @@ test('shareConsume : un échec est rendu à tous, puis on peut remanger', async 
   await assert.rejects(bot.consume(), /full/);
   assert.strictEqual(eating(), false);
 });
+
+// 23/12 : 31 `no_effect` pour 52 `ate`. mineflayer 4.37.1 clôt consume() au premier set_slot venu (bloc ramassé), objet inchangé en main :
+// le serveur, lui, mange encore ; on rengainait au milieu de la bouchée.
+function eater({ endAt = 40, food = 14, count = 3 } = {}) {
+  const bot = { health: 8, food, heldItem: { name: 'beef' }, items: [{ name: 'beef', count }] };
+  bot.inventory = { items: () => bot.items };
+  bot.consume = async () => {};                 // clos tout de suite, à tort
+  if (endAt != null) setTimeout(() => { bot.food += 3; bot.items = [{ name: 'beef', count: count - 1 }]; }, endAt);
+  return bot;
+}
+test('shareConsume : consume() clos trop tôt → on tient l aliment jusqu à la vraie fin', async () => {
+  const bot = eater(); const eating = E.shareConsume(bot);
+  const p = bot.consume();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.strictEqual(eating(), true, 'bouchée encore en cours');
+  assert.ok(bot._eatLockUntil > Date.now());
+  await p;
+  assert.strictEqual(bot.food, 17);
+  assert.strictEqual(eating(), false);
+});
+test('shareConsume : aliment réellement rengainé, ou mort → on n attend pas', async () => {
+  for (const cut of [(b) => { b.heldItem = { name: 'stone_sword' }; }, (b) => { b.health = 0; }]) {
+    const bot = eater({ endAt: null }); E.shareConsume(bot);
+    const t0 = Date.now(); const p = bot.consume(); cut(bot); await p;
+    assert.ok(Date.now() - t0 < 500);
+  }
+});
+test('shareConsume : le serveur ne confirme jamais → attente bornée à une bouchée', async () => {
+  const bot = eater({ endAt: null }); E.shareConsume(bot);
+  const t0 = Date.now(); await bot.consume();
+  assert.ok(Date.now() - t0 < E.BITE_MAX_MS + 300);
+});

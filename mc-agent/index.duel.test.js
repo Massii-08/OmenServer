@@ -58,6 +58,7 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
     pfGoals: { GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
     _waterEscape: null, _skelBusy: false, _shieldRaised: false,
+    _strikes: require('./skeletonResponse').createStrikeLog(),
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);

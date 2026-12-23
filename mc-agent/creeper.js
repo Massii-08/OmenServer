@@ -90,7 +90,7 @@ function fleeDone(entity, selfPos, opts = {}) {
   const d = _dist(selfPos, entity.position);
   if (d == null) return false;
   if (isCreeperFusing(entity, opts.metadataKeys)) return d > FLEE_KEEP;
-  return d >= SAFE_DIST;
+  return d >= (Number.isFinite(opts.safeDist) ? opts.safeDist : SAFE_DIST);
 }
 
 /** PUR — point à `keep` blocs du creeper, à l'opposé du bot (XZ ; y du bot, informatif). */

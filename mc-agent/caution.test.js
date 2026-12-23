@@ -528,3 +528,8 @@ test('planner : NUIT AU TRAVAIL — underground:true au-dessus de y 45 = sous-so
     'sans le relevé, y 58 reste la surface');
   assert.strictEqual(nightPlannerStep({ lockdown: false, y: 70, underground: true, skill: 'gatherLog' }), 'run', 'hors lockdown rien ne change');
 });
+
+test('sprintAllowed : devant un creeper on court, réserve de faim ou pas (sauf plancher du jeu)', () => {
+  assert.strictEqual(sprintAllowed({ food: 9, curbed: true, urgent: true }), true);
+  assert.strictEqual(sprintAllowed({ food: 6, urgent: true }), false);
+});

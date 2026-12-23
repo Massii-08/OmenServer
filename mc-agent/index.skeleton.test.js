@@ -7,7 +7,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked } = require('./skeletonResponse');
+const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
 const { createTaskController } = require('./tasks');
 const goalHold = require('./goalHold');
 const { FOODS, EMERGENCY_FOODS } = require('./reflexes');
@@ -24,7 +24,7 @@ function grab(re, label) {
 }
 const fnSrc = (name) => grab(new RegExp(`^(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), `function ${name}`);
 const constSrc = (name) => grab(new RegExp(`^const ${name} = [^;]+;`, 'm'), `const ${name}`);
-const NAMES = ['skeletonRushYield', 'skeletonVitalHazard', 'escapeWater', 'stopMotion', '_skelIsFood', 'skeletonEquipAllowed', '_skelBlockAt', 'skeletonSees', 'skeletonHurtRecently', 'skeletonSituation', '_skelWeapon', '_skelShield', '_skelShieldUp', '_skelRush', '_skelCover',
+const NAMES = ['skeletonRushFinishing', 'skeletonRushYield', 'skeletonVitalHazard', 'escapeWater', 'stopMotion', '_skelIsFood', 'skeletonEquipAllowed', '_skelBlockAt', 'skeletonSees', 'skeletonHurtRecently', 'skeletonSituation', '_skelWeapon', '_skelShield', '_skelShieldUp', '_skelRush', '_skelCover',
   'skeletonRespond', 'skeletonAwareFlee', 'skeletonFirstFlee'];
 
 function setup({ health = 9, skel = { x: 2.8, y: 64, z: 0 }, zombie = null, items = null, los = true, mapper = false, prevTask = null } = {}) {
@@ -68,21 +68,21 @@ function setup({ health = 9, skel = { x: 2.8, y: 64, z: 0 }, zombie = null, item
     _escapeWaterRaw: async () => { calls.escapeWater = (calls.escapeWater || 0) + 1; return { ok: true }; },
     _waterLock: require('./waterLock').createWaterLock(), WATER_PRIO: require('./waterLock').WATER_PRIO, WATER_LEASE_MS: 30000, clearTimeout,
     restartPlannerAfterFlee: async (tok, prev, ev) => { calls.restart.push([prev, ev]); return calls.restartImpl ? calls.restartImpl(tok, prev, ev) : true; },
-    rushResumesPlanner,
+    rushResumesPlanner, rushFinishes, _strikes: createStrikeLog(),
   };
   vm.createContext(sb);
   vm.runInContext(`'use strict';
     ${['SKEL_HOLD_MS', 'SKEL_RUSH_MS', 'SKEL_COVER_GOTO_MS', 'SKEL_RANGE', 'SKEL_HURT_MS'].map(constSrc).join('\n')}
     let _skelBusy = false; let _skelHoldUntil = 0; let _skelHurtAt = -Infinity;
     let _waterEscape = null;
-    let _skelRushBusy = false; let _skelRushBlocked = { stops: 0, by: null }; let _skelPlannerPending = false; let _skelRushOwesPlanner = false;
+    let _skelRushTarget = null; let _skelRushBusy = false; let _skelRushBlocked = { stops: 0, by: null }; let _skelPlannerPending = false; let _skelRushOwesPlanner = false;
     let _skelHpDropAt = -Infinity; let _skelEatDeferredAt = -Infinity; let _skelRushYieldBy = null;
     let _skelRushWeapon = null; let _skelRushEquipBlockedAt = -Infinity;
     let _pvpAttackRaw = (t) => { rawCalls.push(t.name); bot.pvp.target = t; };
     ${NAMES.map(fnSrc).join('\n')}
     globalThis.api = { skeletonAwareFlee, skeletonFirstFlee, skeletonRespond, get busy() { return _skelBusy; },
       hurtNow() { _skelHurtAt = Date.now(); }, stopMotion, skeletonEquipAllowed,
-      escapeWater, get rushing() { return _skelRushBusy; }, get owes() { return _skelRushOwesPlanner; }, setRushing(v) { _skelRushBusy = v; }, hpDropNow() { _skelHpDropAt = Date.now(); } };`,
+      escapeWater, get rushing() { return _skelRushBusy; }, skeletonRushFinishing, get owes() { return _skelRushOwesPlanner; }, setRushing(v) { _skelRushBusy = v; }, hpDropNow() { _skelHpDropAt = Date.now(); } };`,
   Object.assign(sb, { rawCalls: calls.raw }));
   return { bot, sb, events, calls };
 }
@@ -348,4 +348,21 @@ test('charge (24/10, `rearmed: 13`) : un AUTRE timer ne peut pas mettre pioche/t
   assert.ok(h.events.some((e) => e.type === 'rush_equip_blocked' && e.item === 'iron_pickaxe'));
   h.sb.api.setRushing(false);
   assert.strictEqual(h.sb.api.skeletonEquipAllowed({ name: 'iron_pickaxe' }, 'hand'), true, 'hors charge : libre');
+});
+
+// 23/12, carteC1/NethBot2 18,42 : muret posé à 9 PV devant un squelette touché 3 fois, puis mur de panique au contact.
+test('squelette entamé à 4,3 blocs, 9 PV → on le finit ; le mur de panique attend tant qu on est au contact', async () => {
+  const { sb, events } = setup({ health: 9, skel: { x: 4.3, y: 64, z: 0 } });
+  sb._strikes.note(7, Date.now() - 1000); sb._strikes.note(7, Date.now() - 300);
+  assert.strictEqual(sb.api.skeletonRespond(null, 'fight_abort').reason, 'finish');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.strictEqual(sb.api.skeletonRushFinishing(), true);
+  sb.bot.entities[7].position.x = 9;
+  assert.strictEqual(sb.api.skeletonRushFinishing(), false, 'hors de portée : le mur redevient permis');
+  assert.ok(events.some((e) => e.type === 'skeleton_response' && e.action === 'rush'));
+  delete sb.bot.entities[7];
+  await new Promise((r) => setTimeout(r, 60));
+  assert.strictEqual(sb.api.skeletonRushFinishing(), false);
+  assert.match(SRC, /onPanic: \(\) => \{[\s\S]{0,400}?if \(panicInFlight \|\| skeletonRushFinishing\(\)\) return;/);
+  assert.match(SRC, /urgent: !!_creeperFlee \|\| !!_crowd/);
 });

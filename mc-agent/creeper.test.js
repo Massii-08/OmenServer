@@ -80,3 +80,11 @@ test('creeperPlan : closeRadius élargit la fuite (bot nu)', () => {
   assert.strictEqual(creeperPlan(c, { x: 0, y: 0, z: 0 }), 'ignore');
   assert.strictEqual(creeperPlan(c, { x: 0, y: 0, z: 0 }, { closeRadius: 8 }), 'flee');
 });
+
+test('fleeDone : `safeDist` donne de la marge au bot nu (fui dès 8 blocs, il ne s arrête pas à 8)', () => {
+  const C = require('./creeper');
+  const me = { x: 0, y: 64, z: 0 }; const cr = (x) => ({ name: 'creeper', isValid: true, position: { x, y: 64, z: 0 } });
+  assert.strictEqual(C.fleeDone(cr(8.2), me), true);
+  assert.strictEqual(C.fleeDone(cr(8.2), me, { safeDist: 10 }), false);
+  assert.strictEqual(C.fleeDone(cr(10.1), me, { safeDist: 10 }), true);
+});

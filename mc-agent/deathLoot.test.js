@@ -118,3 +118,13 @@ test('plus tard, on passe par le signet, jamais par /back', () => {
   assert.deepStrictEqual(D.lootRoutes({ dist: 80, retry: true }), ['walk']);
   assert.strictEqual(D.sweepStep({ elapsedMs: 3000, hp: 20, dist: 110 }), 'moved');
 });
+
+// 23/12, carteC1/NethBot2 29,87 : butin repris au milieu de 7 monstres, puis le travail reprend sur place. Mort 4 s après.
+test('leaveCamp : butin repris, on ne s attarde pas au milieu d un camp', () => {
+  const { leaveCamp } = require('./deathLoot');
+  assert.strictEqual(leaveCamp(['creeper', 'creeper', 'skeleton', 'witch', 'zombie']), true);
+  assert.strictEqual(leaveCamp(['witch']), true);
+  assert.strictEqual(leaveCamp(['zombie']), false);
+  assert.strictEqual(leaveCamp(['zombie', 'zombie']), false);
+  assert.strictEqual(leaveCamp([]), false);
+});
