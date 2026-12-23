@@ -98,7 +98,7 @@ function ironGoto(o = {}) {
     withTimeout: async (p, ms) => { sb.limits.push(ms); try { return await p; } catch (e) { return { ok: false }; } },
     handBusy: () => o.busy || null, _caveAlert: () => o.busy || null, _caveSettle: async () => false, _caveLegsTo: async () => false,
     CAVE_WALK_IDLE_MS: 10000, CAVE_DIG_IDLE_MS: 15000, CAVE_LEG_IDLE_MS: 8000, CAVE_CALM_MS: 30000, setInterval: () => 0, clearInterval() {},
-    progressClock: CT.progressClock, tripCut: CT.tripCut,
+    progressClock: CT.progressClock, tripCut: CT.tripCut, _mountainReach: () => false, _diamondFaceVisible: () => false,
     bot: { inventory: { items: () => [{ name: 'stone_pickaxe', count: 1 }] }, entity: { position: { x: o.x == null ? 26 : o.x, y: 35, z: 25 } }, pathfinder: { goto: async () => { const e = new Error('x'); e.name = o.err || 'NoPath'; throw e; } } } });
   sb.emit = (e) => sb.events.push(e);
   sb.tunnelTo = async (b, t) => { sb.tunnels++; b.entity.position = { x: t.x, y: t.y, z: t.z + 2 }; return { ok: true }; };

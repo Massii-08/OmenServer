@@ -123,7 +123,9 @@ const { openFurnaceSoon } = require('./skills/openTable');
 const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
 const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagonal');   // gardé plus bas (anti-vide)
 const { cardinalFromYaw } = require('./skills/descendDiagonal');
+const { ahead } = require('./heading');
 const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry } = require('./stoneDig');
+const { stoneSite } = require('./stoneSite');           // où commencer l'escalier des premières pierres
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
 const { branchMine: _branchMineRaw, bmBail, floodFillVein, setVeinHooks, veinBusy, currentPhase: bmCurrentPhase, neighborsHaveLava: bmNeighborsHaveLava, wallLava: bmWallLava } = require('./skills/branchMine');   // gardé plus bas (disjoncteur OOM)
@@ -138,7 +140,7 @@ const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en gr
 const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
-const { collectDrops, standGoal } = require('./skills/veinMine');
+const { collectDrops, standGoal, dropGoal } = require('./skills/veinMine');
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -209,7 +211,7 @@ const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pos
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
 const { installPillarPlace } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
-const { routeToOre, routeGoal, routeMoves, kindOf: routeKind } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
+const { routeToOre, routeGoal, routeMoves, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
@@ -7085,6 +7087,10 @@ async function gatherStone(goal) {
   const want = stoneBatchWant({ count, have: have0, tier, isMapper: IS_MAPPER, ironSeen: !!iron });
   const p = bot.entity && bot.entity.position;
   const plan = stoneStairPlan({ y: p ? p.y : undefined, tier });
+  const site = plan && !iron ? await stoneStart(tier, tok) : null;
+  if (tok.cancelled) return { ok: false, got: 0, cancelled: true };
+  // Le fer en vue, la terre ramassée sert aussi (de quoi grimper) : on s'arrête dès que le but est atteint.
+  const done = () => { try { return !!iron && typeof goal.met === 'function' && !!goal.met(goalCtx()); } catch (e) { swallow('stone:met', e); return false; } };
   let got = 0;
   let tries = 0;
   // Un escalier ; à partir du 2e, un quart de tour d'abord (même cap = même échec). Rend la raison de fin.
@@ -7093,14 +7099,14 @@ async function gatherStone(goal) {
     let rs = null;
     try {
       if (tries++ > 0) await bot.look(turnYaw(bot.entity.yaw), 0, true);
-      else if (iron) await bot.look(caveIronPick.yawOf(caveIronPick.stairDir(bot.entity.position, iron)), 0, true);   // le cap de l'escalier est l'inverse du regard
+      else if (iron || site) await bot.look(caveIronPick.yawOf(iron ? caveIronPick.stairDir(bot.entity.position, iron) : site), 0, true);   // l'escalier part devant lui
     } catch (e) { swallow('stone:turn', e); }
     const pn = bot.entity && bot.entity.position;
     const pl = stoneStairPlan({ y: pn ? pn.y : undefined, tier: pickTier(items()) });
     if (!pl) return null;
     try {
       rs = await descendDiagonal(bot, Object.assign({}, pl, {
-        stopWhen: () => cobble() - have0 >= want,
+        stopWhen: () => cobble() - have0 >= want || done(),
         // Survie LÉGÈRE seulement (combat/fuite/manger) : ni torches (miner du charbon désaligne
         // l'escalier, cf. descendDiagonal) ni tossJunk (il jetterait le cobble qu'on vient chercher).
         onSurvivalTick: async () => {
@@ -7116,7 +7122,7 @@ async function gatherStone(goal) {
       stopped: !!(rs && rs.stopped), took_ms: Date.now() - t0, tries, err: (rs && rs.err) || undefined });
     return (rs && rs.reason) || null;
   };
-  const enough = () => got >= Math.min(want, count);
+  const enough = () => got >= Math.min(want, count) || done();
   if (plan) {
     let why = await stair();
     if (!tok.cancelled && !enough() && stoneStairRetry({ reason: why, tries })) why = await stair();
@@ -11869,10 +11875,9 @@ async function makeRoomInPlace(b) {
   if (b.inventory && typeof b.inventory.emptySlotCount === 'function' && b.inventory.emptySlotCount() > 1) return;
   try {
     const p = b.entity && b.entity.position; if (!p) return;
-    const yaw = (b.entity && b.entity.yaw) || 0;
-    const fdx = Math.round(-Math.sin(yaw)), fdz = Math.round(Math.cos(yaw));
+    const cap = ahead(b.entity.yaw);
     for (const dy of [0, 1]) {                                    // tête + pieds DEVANT le bot
-      const blk = b.blockAt(vec3Lib(Math.floor(p.x) + fdx, Math.floor(p.y) + dy, Math.floor(p.z) + fdz));
+      const blk = b.blockAt(vec3Lib(Math.floor(p.x) + cap.dx, Math.floor(p.y) + dy, Math.floor(p.z) + cap.dz));
       if (blk && blk.boundingBox === 'block' && (typeof b.canDigBlock !== 'function' || b.canDigBlock(blk))) {
         const tool = bestToolFor(b, blk);
         if (tool) { try { await b.equip(tool, 'hand'); } catch (e) {} }
@@ -12394,7 +12399,7 @@ function _caveAlert() {
 async function _caveGo(goal, lim, errs, t, idle = 0) {
   let own = false;
   const cut = () => { own = true; errs.push({ name: 'OwnTimeout' }); try { stopMotion(); } catch (e) {} };
-  const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) : Infinity; };
+  const dist = () => { const p = bot.entity && bot.entity.position; return !p ? Infinity : typeof t === 'function' ? t() : Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z); };
   const clock = idle ? progressClock(dist()) : null;
   const watch = idle ? setInterval(() => {
     const who = _caveAlert();
@@ -12445,7 +12450,7 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
     const p = bot.entity && bot.entity.position;
     return p ? Math.hypot(p.x - (t.x + 0.5), p.y - t.y, p.z - (t.z + 0.5)) : Infinity;
   };
-  const near = () => dist() <= 4.5;
+  const near = () => dist() <= 4.5 || (iron && _mountainReach(t) && _diamondFaceVisible(t));   // 4 blocs au-dessus de la tête, en vue : on y est
   if (near()) return true;
   const air = openNeighborOf(t);
   const goal = air ? new pfGoals.GoalNear(air.x, air.y, air.z, 1) : new pfGoals.GoalNear(t.x, t.y, t.z, 2);
@@ -12591,6 +12596,42 @@ async function _digDiamondAt(t, tok) {
     },
     count: diamonds,
   });
+}
+
+const CAVE_ROUTE_BOX = { r: 80, down: 96, up: 24 };   // en grotte on ouvre partout, vers le bas surtout ; la montagne n'ouvre que près du départ
+const CAVE_ROUTE_CELLS = 40000;                       // par bout ; avec ces deux réglages, 3 vrais départs sur 56 restent sans trajet au lieu de 15
+/**
+ * TRAJET CALCULÉ VERS UNE GRAPPE (23/12, oreRoute.js, comme la montagne) : le plus court EN SECONDES jusqu'à l'un de ces minerais, à pied
+ * par les grottes, en n'ouvrant que ce qui sépare. Au banc, 21 vrais départs : 883 s par l'escalier, 511 s ainsi. → arrivé ?
+ * Trace `cave_route` : ok true = au bout, false = pas arrivé (`why`), null = aucun trajet sous `maxS` secondes (l'escalier prend la suite).
+ */
+async function _caveRouteTo(ores, tok, errs, maxS = 90) {
+  if (nightUndergroundNow() && (nightLockdownNow() || nightTuckedNow())) return false;   // la nuit dans sa poche : le plus court passerait dehors
+  const t0 = Date.now();
+  const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
+  let r = null;
+  try { r = await routeToOre(_routeCell(), bot.entity.position, ores, { blocks, box: CAVE_ROUTE_BOX, maxCells: CAVE_ROUTE_CELLS, maxS }); } catch (e) { swallow('cave:route', e); }
+  const calc = Date.now() - t0;
+  if (r && r.places > blocks) r = null;
+  const n = errs.length;
+  let ok = null;
+  if (r && !tok.cancelled) {
+    const y0 = bot.entity.position.y;
+    const dive = r.path.find((q) => q.y <= y0 - 3);       // là où il s'enterre : la nuit qui tombe ne le coupe plus à deux pas de là (caveGoingDown)
+    if (dive) _caveDown = { y0, top: Math.max(y0, _caveDown ? _caveDown.top : -Infinity), start: dive, dig: false };
+    const goal = routeGoal(pfGoals.Goal, r);
+    _routeBusy = true;
+    try {
+      await withTempMovements(bot, Movements, { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) },
+        () => _caveGo(goal, 10000 + 2500 * r.rest[0], errs, () => goal.heuristic(bot.entity.position.floored()) / 8, CAVE_DIG_IDLE_MS));
+    } finally { _routeBusy = false; if (dive && _caveDown) _caveDown.start = null; }
+    ok = errs.length === n && !tok.cancelled;
+    if (ok && dive) await caveNightSeal();
+  }
+  const last = ok === false && errs[errs.length - 1];
+  emit({ type: 'cave_route', x: ores[0].x, y: ores[0].y, z: ores[0].z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
+    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why: last ? String(last.name || last.message).slice(0, 40) : undefined });
+  return ok === true;
 }
 
 /**
@@ -12763,6 +12804,8 @@ function _caveResumable(d, tok, mineTok, gave) {
     });
     Object.assign(gave, { why: r.why, cuts: r.cuts });
     way.mining = r.r === true;
+    // Arrivé contre l'un des minerais, pas forcément le premier de la liste : on mine à partir de celui-là.
+    if (way.mining && bot.entity) c.ores.splice(0, c.ores.length, ...caveIronPick.orderOres(c.ores, bot.entity.position));
     return r.r;
   };
   d.approach = async (q) => (await run(mineTok, [q], async (errs) => (await approach(q, errs)) || (errs.some(tripCut) ? 'interrupted' : false),
@@ -12804,6 +12847,10 @@ async function runCaveIron(opts = {}) {
         const tp0 = _tpCount;
         const p0 = bot.entity && bot.entity.position;
         const d0 = p0 ? Math.hypot(p0.x - e.x, p0.y - e.y, p0.z - e.z) : null;
+        // Le trajet calculé d'abord ; sans trajet, ou calé en route, l'escalier et l'approche ci-dessous.
+        if (p0 && await _caveRouteTo(c.ores, tok, errs)) { tpMine = _tpCount; return true; }
+        if (tok.cancelled) return false;
+        if (_tpCount > tp0 || errs.some(tripCut)) return 'interrupted';
         // Grappe plus basse de > 4 blocs : pas de marche XZ jusqu'au-dessus d'elle — l'escalier part
         // `drop` blocs AVANT elle (stairPlan) et y marche lui-même.
         if (p0 && Math.hypot(p0.x - e.x, p0.z - e.z) > 24 && !caveIronPick.stairPlan(p0, e)) {
@@ -13136,10 +13183,9 @@ function _mountainReach(q) {
 }
 
 /** Le monde lu par oreRoute : un objet Block par état rencontré (sa forme, sa dureté), pas par case (dix fois plus long). Colonne absente = inconnu. */
-function _routeCell() {
-  const speed = _caveInvTier() >= 3 ? 6 : 4;
+function _routeCell(speed = _caveInvTier() >= 3 ? 6 : 4, kind = routeKind) {
   const byState = new Map(), columns = new Map();
-  const unknown = routeKind(null);
+  const unknown = kind(null);
   const at = vec3Lib(0, 0, 0);
   return (x, y, z) => {
     const c = ((x >> 4) + 4096) * 8192 + (z >> 4) + 4096;
@@ -13149,7 +13195,7 @@ function _routeCell() {
     at.x = x & 15; at.y = y; at.z = z & 15;
     const s = col.getBlockStateId(at);
     let k = byState.get(s);
-    if (k === undefined) { k = routeKind(bot.blockAt(vec3Lib(x, y, z), false), speed); byState.set(s, k); }
+    if (k === undefined) { k = kind(bot.blockAt(vec3Lib(x, y, z), false), speed); byState.set(s, k); }
     return k;
   };
 }
@@ -14568,6 +14614,9 @@ async function capFillStacks() {
     if (!turned) return;   // sans viser la case libre, jeter = au hasard (contre un mur) : on attend
     for (const it of out) {
       if (_craftDepth > 0 || bot.currentWindow) break;   // four ou table ouverts depuis (23/12) : tossStack viderait leurs cases et les fermerait
+      // Le temps de se tourner, un `equip` a pu mettre la pioche dans cette case (carteC1/NethBot2, 41,49 : jetée à 123 coups).
+      const now = Number.isInteger(it.slot) && bot.inventory.slots ? bot.inventory.slots[it.slot] : it;
+      if (!now || now.name !== it.name || now.count !== it.count) continue;
       try {
         if (typeof bot.tossStack === 'function') await bot.tossStack(it);
         else await bot.toss(it.type, null, it.count);
@@ -15761,11 +15810,9 @@ async function mineForType(type, needed, opts = {}) {
         // re-descendre du MÊME point re-trouve le même gouffre) : ~8 blocs dans la nouvelle
         // direction avant de re-tenter, pathfinder borné (il contourne ou échoue vite).
         try {
-          const yawNow = (bot.entity && bot.entity.yaw) || 0;
-          const px = bot.entity.position.x - Math.sin(yawNow) * 8;
-          const pz = bot.entity.position.z + Math.cos(yawNow) * 8;
+          const cap = ahead(bot.entity.yaw);                 // le même cap que la prochaine marche de l'escalier
           await withTimeout(
-            bot.pathfinder.goto(new pfGoals.GoalNearXZ(px, pz, 2)),
+            bot.pathfinder.goto(new pfGoals.GoalNearXZ(bot.entity.position.x + cap.dx * 8, bot.entity.position.z + cap.dz * 8, 2)),
             20000, () => { try { stopMotion(); } catch (e) {} });
         } catch (e) { /* best-effort */ }
         if (_tok.cancelled) return { ok: true };
@@ -17799,10 +17846,32 @@ function ironInSight() {
 function goalCount(goal) {
   const fixed = Number(goal.args && goal.args.count) || 1;
   if (typeof goal.need !== 'function') return fixed;
+  try { return goal.need(goalCtx()); } catch (e) { swallow('goal:count', e); return fixed; }
+}
+/** Ce que ces comptes regardent, relu maintenant : la poche, l'altitude, le fer en vue. */
+function goalCtx() {
+  const p = bot.entity && bot.entity.position;
+  return Object.assign(woodCtx(), { y: p ? p.y : undefined, mountainIron: mountainIronForPlanner(), ironCave: ironCaveForPlanner() });
+}
+/** Où commencer l'escalier des premières pierres (stoneSite.js) ; il y va si c'est ailleurs. → { dx, dz, … }, ou null : ici, dans le sens du regard. */
+async function stoneStart(tier, tok) {
+  const t0 = Date.now();
+  let at = null;
   try {
-    const p = bot.entity && bot.entity.position;
-    return goal.need(Object.assign(woodCtx(), { y: p ? p.y : undefined, mountainIron: mountainIronForPlanner(), ironCave: ironCaveForPlanner() }));
-  } catch (e) { swallow('goal:count', e); return fixed; }
+    const p = bot.entity.position;
+    const kind = (b, speed) => ({ ...routeKind(b, speed), stone: !!b && (b.name === 'stone' || b.name === 'cobblestone') });
+    const mates = Object.values(bot.players || {}).filter((q) => q && q.username !== bot.username && q.entity && q.entity.position).map((q) => q.entity.position);
+    at = await sliced(stoneSite(_routeCell(tier === 'stone' ? 4 : 2, kind), { x: p.x, y: p.y, z: p.z }, { avoid: mates }));
+    if (at && at.walk_s > 0 && !tok.cancelled) {
+      await withTimeout(surfaceWalk(bot, Movements, () => bot.pathfinder.goto(new pfGoals.GoalBlock(at.x, at.y, at.z))), 3000 + 1500 * at.walk_s,
+        () => { try { stopMotion(); } catch (e) { swallow('stone:stop', e); } });
+    }
+  } catch (e) { swallow('stone:site', e); }
+  if (at) {
+    const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+    emit({ type: 'stone_site', x: at.x, y: at.y, z: at.z, walk_s: r1(at.walk_s), est_s: r1(at.s), here_s: r1(at.here_s), took_ms: Date.now() - t0 });
+  }
+  return at;
 }
 
 /** Hook du planner (avant chaque but) : dépose le kit quand c'est le moment. Jamais de throw. */
@@ -18780,7 +18849,7 @@ async function onSpawn() {
       // CHUTES selon les PV du moment, et pas de saut par-dessus la lave (edgeGuard.js). Mêmes 3 Movements.
       const fallOn = [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
-      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2] });
+      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld) });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) creeperEscape.installFoeZone(m, creeperZoneNow);
@@ -20357,6 +20426,7 @@ let _oreDetourMemo = {};
 // `goal` à null) n'est pas « un autre trajet » — sinon un minerai inatteignable une fois mettrait le
 // timer en portée de bras jusqu'au prochain trajet de quelqu'un d'autre. Niveau MODULE : lu par le timer.
 let _oreGrabGoal = null;
+const _dropTried = new Set();   // objets au sol déjà tentés (id d'entité) : un seul essai chacun
 /** Goto du ramassage : borné, et mémorise le but pour que grabScope le reconnaisse comme le nôtre. */
 function oreGrabGoto(goal, ms) {
   _oreGrabGoal = goal;
@@ -20445,6 +20515,25 @@ setInterval(async () => {
         }
       }
     } catch (e) { /* best-effort : jamais bloquant */ }
+    // CE QUI TRAÎNE AU SOL (Massii, 26/07 : « si il y a des item qui leur servent (genre diamant) ils doivent les prendre »),
+    // avant le filon suivant : un objet disparaît en 5 min. 23/12 : on lisait `displayName`, toujours « Item » : 0 en 14 parties.
+    // Marcher vers un objet = poser un but : jamais sur le trajet d'un autre (`scope.drops`).
+    const drop = scope.drops ? oregrab.dropWorth({
+      drops: _groundItems(), self: bot.entity.position, tried: _dropTried,
+      others: Object.values(bot.entities || {}).filter((e) => e && e.type === 'player' && e !== bot.entity && e.position).map((e) => e.position),
+      room: (n) => bot.inventory.emptySlotCount() > 0 || bot.inventory.items().some((i) => i.name === n && i.count < 64),
+      seen: (d) => canSeeEntityNow(bot.entities[d.id]) && !(_furnaceJobBusy && (_furnaceDist() || 0) <= 24 && !furnaceAround(_furnaceJob, d)),
+    }) : null;
+    if (drop) {
+      _oreGrabBusy = true;
+      if (_dropTried.size > 200) _dropTried.clear();
+      _dropTried.add(drop.id);
+      const had = _pocketCount([drop.name]), d = Math.round(bot.entity.position.distanceTo(bot.entities[drop.id].position));
+      try { await oreGrabGoto(dropGoal(bot, bot.entities[drop.id]), 8000); } catch (e) { /* ramassé en chemin, ou pas de chemin : `got` le dit */ }
+      await sleep(400);                    // il entre en poche au passage
+      emit({ type: 'drop_pickup', item: drop.name, d, got: _pocketCount([drop.name]) - had });
+      return;
+    }
     // ⚠️ LE SCAN DOIT PORTER AUSSI LOIN QUE LA MARCHE AUTORISÉE (Massii, 27/07 : « il est devant
     // du fer et il ne le mine pas »). `oreStepPlan` accepte de faire quelques pas jusqu'à
     // ORE_STEP_MAX, mais ce scan avait un rayon de 5 : un filon à 8 blocs dans une paroi n'était
@@ -20454,30 +20543,7 @@ setInterval(async () => {
     // loop (piège #43a). Quand un autre trajet est en cours (portée de bras seulement), le scan se
     // réduit d'autant : `scope.scan` (cf. oregrab.grabScope).
     const hits = bot.findBlocks({ matching: _oreGrabIds, maxDistance: scope.scan, count: 4 });
-    // RAMASSAGE AU SOL (Massii, live 26/07 : « si il y a des item qui leur servent (genre diamant)
-    // ils doivent les prendre »). Un minerai miné hors du rayon de ramassage automatique tombe et
-    // reste là. On ne se détourne QUE pour ce qui fait avancer la chaîne (cf. oregrab.isValuableDrop)
-    // et seulement quand il n'y a pas de minerai à portée — le minage garde la priorité.
-    if (!hits || !hits.length) {
-      if (!scope.drops) return;            // marcher vers un item = poser un but : pas sur le trajet d'un autre
-      try {
-        const drops = homewarp.dropsWithin(bot.entities, bot.entity.position, 10)
-          .filter((d) => {
-            const n = (d.entity && d.entity.metadata && d.entity.metadata.find
-              && (d.entity.name || '')) || (d.entity && d.entity.name) || '';
-            const stack = d.entity && (d.entity.displayName || d.entity.itemName || n);
-            return oregrab.isValuableDrop(String(stack || '').toLowerCase().replace(/\s+/g, '_'));
-          });
-        if (drops.length) {
-          _oreGrabBusy = true;
-          const e = drops[0].entity;
-          emit({ type: 'drop_pickup', d: Math.round(drops[0].dist) });
-          await oreGrabGoto(new pfGoals.GoalNear(e.position.x, e.position.y, e.position.z, 1), 10000);
-          await sleep(400);   // laisse la collecte automatique par proximité opérer
-        }
-      } catch (e) { /* best-effort : jamais bloquant */ }
-      return;
-    }
+    if (!hits || !hits.length) return;
     _oreGrabBusy = true;
     for (const pos of hits) {
       scope = scopeNow();                  // l'itération précédente a pu attendre (equip, goto, dig)
@@ -21227,6 +21293,7 @@ let _lavaExit = null;                  // sortie de lave en cours : { t0, hp0, p
 let _dousing = false;                  // seau d'eau en main
 let _burnCheckAt = 0;
 let _edgeSneak = false;                // c'est NOUS qui tenons l'accroupi
+let _edgeHeldAt = 0;
 let _witchFlee = null;                 // fuite de sorcière en cours | null
 let _witchRuns = [];                   // débuts des fuites récentes
 let _witchRestUntil = 0;
@@ -21744,6 +21811,14 @@ function lavaExitTick() {
     swallow('lava:exit', e);
     if (_lavaExit) lavaExitEnd('error', now);
   }
+}
+
+/** Accroupi au bord, la physique de mineflayer le laissait tomber : la règle du jeu l'a retenu (edgeGuard.installSneakHold). */
+function edgeHeld(why, p) {
+  const now = Date.now();
+  if (now - _edgeHeldAt < 3000) return;
+  _edgeHeldAt = now;
+  _auraEmit('edge_held', { why, hp: Math.round(bot.health * 10) / 10, x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
 }
 
 /** Au bord de la lave ou, blessé, d'une chute trop chère : accroupi, le jeu interdit de tomber (edgeGuard.js). */
@@ -22330,8 +22405,7 @@ setInterval(async () => {
     if (now - _jamSample.t < 7000) return;                               // pas encore un jam
     _jamSample = null;
     emit({ type: 'unjam', x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
-    const yaw = (bot.entity && bot.entity.yaw) || 0;
-    const jdx = Math.round(-Math.sin(yaw)), jdz = Math.round(-Math.cos(yaw));   // devant = (−sin, −cos) : `+cos` cassait le mur d'en face, au nord comme au sud
+    const { dx: jdx, dz: jdz } = ahead(bot.entity.yaw);
     // SAUTER D'ABORD (Massii 2026-07-26 : « ils doivent aussi tester de sauter et aller en avant si
     // c'est juste un bloc en dessous qui bloque le passage »). Une marche d'UN bloc se franchit en
     // sautant : c'est gratuit, instantané, et ça ne défigure pas le terrain. On ne creuse que si le

@@ -225,6 +225,7 @@ function behind({ at, open, floor, free, stands, swims }, x, y, z, blocks, go) {
  * Chaque bout s'étend dans l'ordre du total estimé (ce qui est fait + la course à plat qui reste) ; fini dès que rien ne peut faire mieux.
  */
 function* searchRoute(cell, from, ore, o = {}) {
+  const ores = Array.isArray(ore) ? ore : [ore]; const box = o.box || BOX;
   const g = space(cell, from); const { key, un, sec, at, open, floor, stands, swims } = g;
   const maxCells = o.maxCells || MAX_CELLS; const blocks = o.blocks || 0;
   const x0 = Math.floor(from.x); const z0 = Math.floor(from.z);
@@ -236,9 +237,13 @@ function* searchRoute(cell, from, ore, o = {}) {
   const jump = (b, x, y, z) => { if (b < 0) return false; const p = un(b); return p.y > y && (p.x !== x || p.z !== z); };
   const joins = (s, i, x, y, z) => !(pillar(s.p[0][i], x, y, z) && jump(s.p[1][i], x, y, z));
   // f : bits 1 et 2 = coût connu depuis le bot, depuis le minerai ; 4 et 8 = définitif.
+  const left = (x, y, z) => {                                             // au moins ce qui reste jusqu'au plus proche des minerais
+    let m = Infinity;
+    for (const q of ores) m = Math.min(m, FLAT_S * octile(x - q.x, z - q.z) + lift(Math.sign(q.y - y) * Math.max(0, Math.abs(q.y - y) - 6)));
+    return m;
+  };
   const add = (w, x, y, z, c, prev) => {
-    const est = c + (w ? FLAT_S * octile(x - x0, z - z0) + lift(y - y0)
-      : FLAT_S * octile(x - ore.x, z - ore.z) + lift(Math.sign(ore.y - y) * Math.max(0, Math.abs(ore.y - y) - 6)));
+    const est = c + (w ? FLAT_S * octile(x - x0, z - z0) + lift(y - y0) : left(x, y, z));
     if (!(est < bestS)) return;
     const q = key(x, y, z);
     if (q < 0) return;
@@ -257,9 +262,9 @@ function* searchRoute(cell, from, ore, o = {}) {
   for (const dy of [0, -1, 1]) if (!heaps[0].size) for (const [dx, dz] of DIRS.concat(DIAGS)) if (stands(x0 + dx, y0 + dy, z0 + dz)) add(0, x0 + dx, y0 + dy, z0 + dz, FLAT_S, -1);
   if (!heaps[0].size) return null;
   // L'arrivée : contre le minerai (GoalNear 2), ou d'où on le frappe sans rien ouvrir.
-  for (let dx = -4; dx <= 4; dx++) for (let dy = -6; dy <= 4; dy++) for (let dz = -4; dz <= 4; dz++) {
-    const x = ore.x + dx; const y = ore.y + dy; const z = ore.z + dz;
-    const ok = dx * dx + dy * dy + dz * dz <= 4 ? floor(x, y, z) && open(x, y, z) + open(x, y + 1, z) < Infinity : stands(x, y, z) && seesOre(at, x, y, z, ore);
+  for (const q of ores) for (let dx = -4; dx <= 4; dx++) for (let dy = -6; dy <= 4; dy++) for (let dz = -4; dz <= 4; dz++) {
+    const x = q.x + dx; const y = q.y + dy; const z = q.z + dz;
+    const ok = dx * dx + dy * dy + dz * dz <= 4 ? floor(x, y, z) && open(x, y, z) + open(x, y + 1, z) < Infinity : stands(x, y, z) && seesOre(at, x, y, z, q);
     if (ok) add(1, x, y, z, 0, -1);
   }
   for (let n = 1; ; n++) {
@@ -275,7 +280,7 @@ function* searchRoute(cell, from, ore, o = {}) {
     if ((s.f[i] & (8 >> w)) && joins(s, i, x, y, z)) continue;           // l'autre bout est passé : au-delà, c'est lui le plus court
     const go = (a, b, d, t) => add(w, a, b, d, c + t, q);
     if (w) behind(g, x, y, z, jump(s.p[1][i], x, y, z) ? 0 : blocks, go);
-    else ahead(g, x, y, z, Math.abs(x - x0) <= BOX.r && Math.abs(z - z0) <= BOX.r && y >= y0 - BOX.down && y <= y0 + BOX.up,
+    else ahead(g, x, y, z, Math.abs(x - x0) <= box.r && Math.abs(z - z0) <= box.r && y >= y0 - box.down && y <= y0 + box.up,
       pillar(s.p[0][i], x, y, z), blocks, go);
   }
   if (best < 0) return null;

@@ -84,6 +84,22 @@ function isValuableDrop(name) {
   return _VALUABLE_SUFFIX.some((sfx) => name.endsWith(sfx));   // outils/armure tombés (mort, toss)
 }
 
+const DROP_RADIUS = 10;          // blocs : au-delà ce n'est plus « en passant »
+const DROP_UNDERFOOT = 1.3;      // plus près, il entre en poche tout seul
+const DROP_OTHERS_GAP = 6;       // un objet aux pieds d'un joueur est à lui (minerai cassé, cadeau jeté)
+
+/**
+ * L'objet au sol à aller chercher, le plus proche, ou null (pur). Minerais, lingots et gemmes seulement : un outil au sol
+ * est souvent un outil usé qu'on vient de jeter. `tried` : un seul essai par objet. `seen(d)` : on ne voit pas à travers la
+ * roche. `room(nom)` : la poche peut le prendre.
+ */
+function dropWorth({ drops, self, others = [], tried, seen = () => true, room = () => true }) {
+  const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const ok = (d) => VALUABLE_DROPS.has(d.name) && !tried.has(d.id) && gap(d, self) <= DROP_RADIUS && gap(d, self) > DROP_UNDERFOOT
+    && !others.some((o) => gap(o, d) <= Math.max(DROP_OTHERS_GAP, gap(d, self))) && room(d.name) && seen(d);
+  return drops.filter(ok).sort((a, b) => gap(a, self) - gap(b, self))[0] || null;
+}
+
 // ─── MINERAIS QUI VALENT DE QUITTER SA TÂCHE ───────────────────────────────────────────────────
 // Massii, live 26/07 : « neth 4 a reussi a esquiver une cave, alors que dans la cave il y avait un
 // diamant ». Le ramassage opportuniste ne mordait qu'à portée de BRAS (4,2 blocs) et `caveHunt`
@@ -250,7 +266,7 @@ function mayStartDig(targetDigBlock) { return !targetDigBlock; }
 module.exports = {
   mayStartDig,
   WANTED_ORES, isWantedOre, canHarvest, shouldGrab,
-  VALUABLE_DROPS, isValuableDrop, DETOUR_ORES, isDetourWorthy,
+  VALUABLE_DROPS, isValuableDrop, dropWorth, DETOUR_ORES, isDetourWorthy,
   oreStepPlan, ORE_STEP_MAX, ORE_REACH, PICKUP_REACH,
   grabScope, mayApproach, REACH_SCAN, oreGone,
   DETOUR_MAX_TRIES, DETOUR_BAN_MS, detourKey, detourAllowed, noteDetour,

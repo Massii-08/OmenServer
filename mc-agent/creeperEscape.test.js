@@ -87,7 +87,7 @@ test('lineOk : un trou, de la lave ou un mur sur la ligne → non', () => {
   assert.strictEqual(lineOk(flat, at(2, 2), { x: 7, y: 11, z: 2 }), false);
 });
 
-// 23/12, 36 fins de « strike » dont 32 sans un coup : on ne chargeait qu'au même niveau, tout droit.
+// carteC13/NethBot1, 5,52 : 6 s face à lui, pas un coup. On ne chargeait qu'au même niveau, tout droit.
 const { approachPath } = require('./creeperEscape');
 const reach3 = (foe) => (n) => Math.hypot(n.x + 0.5 - foe.x, n.y - foe.y, n.z + 0.5 - foe.z) <= 3;
 /** Escalier vers +x : la marche k a son sol en y = 9 + k ; 3 de haut. */
@@ -112,7 +112,7 @@ test('approachPath : perché sur un rebord, au fond d une fosse ou derrière la 
   assert.strictEqual(approachPath({}), null);
 });
 
-// Main rendue près d'un creeper vivant : le trajet suivant repassait devant lui (86 nouvelles fuites dans les 10 s).
+// Main rendue près d'un creeper vivant : le trajet suivant repassait devant lui (81 fois sur 159, une nouvelle fuite dans les 10 s).
 const { installFoeZone } = require('./creeperEscape');
 test('installFoeZone : le trajet suivant contourne le creeper à 7 blocs, sans jamais devenir impossible ; idempotent, muet sans creeper', () => {
   const moves = { exclusionAreasStep: [], exclusionAreasBreak: [] }; let foes = null;

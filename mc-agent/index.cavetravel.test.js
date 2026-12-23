@@ -42,7 +42,7 @@ function fakeClock() {
 }
 
 const err = (name, message) => Object.assign(new Error(message), { name });
-const V = (x, y, z) => ({ x, y, z, distanceTo(o) { return Math.hypot(x - o.x, y - o.y, z - o.z); } });
+const V = (x, y, z) => ({ x, y, z, distanceTo(o) { return Math.hypot(x - o.x, y - o.y, z - o.z); }, floored() { return { x: Math.floor(this.x), y: Math.floor(this.y), z: Math.floor(this.z) }; } });
 
 /**
  * way(goal, canDig, sb) → vitesse en blocs/s, 0 = aucun mouvement ni erreur, ou un nom d'erreur ('NoPath' après 1 s, 'Timeout' après 5 s).
@@ -90,6 +90,12 @@ function world(o = {}) {
       await sb.sleep(2000); sb.rebuilt.push(w); items.push({ name: 'stone_pickaxe', count: 1 });
       return true;
     },
+    // Trajet calculé (_caveRouteTo) : `o.route(minerais, réglages)` rend le trajet ; sans elle, aucun trajet et l'approche d'avant.
+    ...(o.route ? {
+      routeToOre: async (cell, from, ores_, q) => { sb.asked.push({ ores: ores_.slice(), q }); return o.route(ores_, q, sb); }, asked: [], _routeCell: () => null, SCAFFOLD: ['cobblestone'], routeMoves: () => ({}),
+      routeGoal: (G, r) => { const e = r.path[r.path.length - 1]; const g = { x: e.x, y: e.y, z: e.z, r: 0, route: true }; g.heuristic = (n) => 8 * Math.hypot(n.x - e.x, n.y - e.y, n.z - e.z); return g; },
+      nightUndergroundNow: () => !!o.nuit, nightLockdownNow: () => !!o.nuit, nightTuckedNow: () => false, caveNightSeal: async () => { sb.sealed = (sb.sealed || 0) + 1; },
+    } : { _caveRouteTo: async () => false }),
     ...(o.stair ? { descendDiagonal: o.stair, descentSurvivalTick: async () => {}, caveNightSeal: async () => {} } : { _caveStairTo: async () => ({ tried: false }) }), ironCaveCtx: () => ({ key: 'cave:1', x: ores[0].x, y: ores[0].y, z: ores[0].z, count: ores.length, dist: 30, ores }),
     _beatNow: () => { sb.beats = (sb.beats || 0) + 1; }, _teamClaims: { tryClaim: () => true, refresh: () => { sb.refreshed = (sb.refreshed || 0) + 1; }, release: () => { sb.released = (sb.released || 0) + 1; } }, taskToken: { cancelled: false },
     isInWater: () => false, escapeWater: async () => {}, _diamondFaceVisible: () => true, isLumberjackObjective: () => true,
@@ -127,7 +133,8 @@ function world(o = {}) {
   vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveDown'), ...opt(/^let _caveWay = .+$/m), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
     ...opt(/^const CAVE_(?:WALK_IDLE|DIG_IDLE|LEG_IDLE|CALM|SAME_ALERT)_MS = .+$/mg), ...opt(/^let _caveCutAt = .+$/m), ...opt(/^let _routeBusy = .+$/m), ...opt(/^const ROUTE_STALL_MS = .+$/m),
     ...['withTimeout', 'caveTravelVerdict', 'caveInterruptCause', '_caveLegsTo', '_caveSettle', '_caveGotoOre', 'runCaveIron',
-      'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : [])].map(fnSrc),
+      'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : []), ...(o.route ? ['_caveRouteTo'] : [])].map(fnSrc),
+    ...opt(/^const CAVE_ROUTE_(?:BOX|CELLS) = .+$/mg), 'this.state = () => ({ down: _caveDown && Object.assign({}, _caveDown), routing: _routeBusy });',
     ...['_caveAlert', '_caveGo', '_caveResumable'].filter((n) => new RegExp(`^(?:async )?function ${n}\\(`, 'm').test(SRC)).map(fnSrc),
     'this.go = runCaveIron; this.gotoOre = _caveGotoOre; this.diamond = diamondCaveGoto; this.mountain = _mountainGoto; this.tp = () => { _tpCount++; }; this.way = () => (typeof _caveWay === "undefined" ? null : _caveWay);',
     'if (typeof _caveGo === "function") this.caveGo = _caveGo;'].join('\n'), sb);
@@ -451,4 +458,85 @@ test('deux essais coupés sous la même alerte ne comptent qu\'une fois contre l
   assert.deepStrictEqual([sb.budget, sb.noted], [[], []]);
   await cut(40);
   assert.deepStrictEqual([sb.budget, sb.noted], [[], ['interrupted']], 'à 60 s d\'écart : l\'endroit est tenu, mise de côté');
+});
+
+// ═════════════════════ 7. le trajet calculé (oreRoute.js) ══════════════════════════════════════════
+// 21 vrais départs rejoués au banc (cartes B et D) : 883 s par l'escalier et la galerie, 511 s par le plus court en secondes.
+/** Un trajet droit jusqu'à `to` : une case par bloc, `s` secondes par case, `dy` : hauteur de la case i. */
+const straight = (from, to, { places = 0, s = 0.2, y = () => 40 } = {}) => {
+  const n = to.x - from.x; const path = []; for (let i = 0; i <= n; i++) path.push({ x: from.x + i, y: y(i), z: to.z });
+  return { path, rest: path.map((_, i) => (n - i) * s), opens: 3, places, cells: 900 };
+};
+
+test('trajet calculé : il mène au minerai le plus vite atteint, sans escalier ; la grappe se mine à partir de celui-là', async () => {
+  const ores = [{ material: 'iron_ore', x: 30, y: 40, z: 0 }, { material: 'iron_ore', x: 40, y: 40, z: 0 }];
+  const seen = [];
+  const sb = world({ ores, stair: async () => { throw new Error('pas d\'escalier'); }, way: () => { seen.push(sb.state().routing); return 4; }, route: () => straight({ x: 0 }, { x: 39, z: 0 }) });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.deepStrictEqual(sb.asked[0].ores.map((q) => q.x), [30, 40], 'tous les minerais de la grappe sont des arrivées');
+  assert.ok(sb.asked[0].q.box.down >= 64 && sb.asked[0].q.maxCells > 16000 && sb.asked[0].q.maxS === 90);
+  const e = of(sb, 'cave_route');
+  assert.deepStrictEqual([e.length, e[0].ok, e[0].est_s, e[0].opens], [1, true, 8, 3]);
+  assert.strictEqual(of(sb, 'cave_stair').length, 0);
+  assert.deepStrictEqual(of(sb, 'ore_mined').map((q) => q.x), [40, 30], 'le plus proche de l\'arrivée d\'abord');
+  assert.ok(seen[0] === true && sb.state().routing === false, 'la main est au trajet, puis rendue');
+});
+
+test('aucun trajet, ou il faudrait plus de blocs qu\'en poche : l\'approche d\'avant prend la suite', async () => {
+  for (const route of [() => null, () => straight({ x: 0 }, { x: 29, z: 0 }, { places: 4 })]) {
+    const sb = world({ route });
+    assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+    assert.deepStrictEqual(of(sb, 'cave_route').map((e) => [e.ok, e.est_s]), [[null, null]]);
+  }
+});
+
+test('trajet calculé qui cale : 15 s, puis l\'approche d\'avant ; ni vol de but ni grappe mise de côté', async () => {
+  const sb = world({ route: () => straight({ x: 0 }, { x: 29, z: 0 }), way: (g) => (g.route ? 0 : 3) });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  const e = of(sb, 'cave_route')[0];
+  assert.deepStrictEqual([e.ok, e.why], [false, 'OwnTimeout']);
+  assert.ok(e.took_ms <= 17000, e.took_ms + ' ms');
+  assert.deepStrictEqual([sb.noted, sb.state().routing], [['done'], false]);
+});
+
+test('creeper pendant le trajet calculé : il se recalcule d\'où l\'on est, pas de galerie entre les deux', async () => {
+  const sb = world({ route: (ores, q, w) => straight({ x: Math.floor(w.pos.x) }, { x: 29, z: 0 }), way: () => 2 });
+  sb.flee(5);
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.deepStrictEqual(of(sb, 'cave_route').map((e) => e.ok), [false, true]);
+  assert.strictEqual(of(sb, 'cave_resume')[0].act, 'go');
+  assert.strictEqual(sb.foreign, 0, 'aucun but posé pendant la fuite');
+  assert.strictEqual(sb.tunnels, 0);
+});
+
+test('trajet calculé qui s\'enterre : la nuit le sait (là où il descend, puis rien), et il se referme une fois arrivé', async () => {
+  const down = [];
+  const route = () => straight({ x: 0 }, { x: 29, z: 0 }, { y: (i) => 40 - Math.max(0, i - 15) });
+  const sb = world({ ores: [{ material: 'iron_ore', x: 30, y: 26, z: 0 }], route, way: () => { down.push(sb.state().down); return 4; } });
+  const seal = sb.caveNightSeal; let at = null;
+  sb.caveNightSeal = async () => { at = sb.state().down; return seal(); };
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+  assert.deepStrictEqual([down[0].y0, down[0].top, down[0].start.x, down[0].start.y, down[0].dig], [40, 40, 18, 37, false]);
+  assert.deepStrictEqual([at.start, at.top, sb.sealed], [null, 40, 1]);
+  const flat = world({ route: () => straight({ x: 0 }, { x: 29, z: 0 }) });
+  await flat.ck.run(flat.go());
+  assert.strictEqual(flat.sealed, undefined, 'à plat : rien à refermer');
+});
+
+test('la nuit dans sa poche : pas de trajet calculé, le plus court passerait dehors', async () => {
+  const sb = world({ nuit: true, route: () => straight({ x: 0 }, { x: 29, z: 0 }) });
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+  assert.deepStrictEqual([sb.asked.length, of(sb, 'cave_route').length], [0, 0]);
+});
+
+test('minerai quatre blocs au-dessus, en vue et à portée de pioche : on y est, sans un pas de plus', async () => {
+  const sb = world({ ores: [{ material: 'iron_ore', x: 1, y: 44, z: 2 }] });      // carte B, 117,31,42 : 14 s de détours au pied du minerai
+  assert.strictEqual(await sb.ck.run(sb.gotoOre({ x: 1, y: 44, z: 2 }, { cancelled: false }, [], 30000, { tunnel: true })), true);
+  assert.strictEqual(sb.at(), 0);
+  sb._diamondFaceVisible = () => false;
+  await sb.ck.run(sb.gotoOre({ x: 1, y: 44, z: 2 }, { cancelled: false }, [], 30000, { tunnel: true }));
+  assert.ok(sb.at() > 0, 'caché : il s\'approche');
 });

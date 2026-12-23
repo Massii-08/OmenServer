@@ -18,17 +18,7 @@ function _at(q) { return vec3 ? vec3(q.x, q.y, q.z) : q; }
 let goals;
 try { goals = require('mineflayer-pathfinder').goals; } catch (e) { goals = null; }
 
-// Cap arrondi au plus proche des 4 cardinaux. yaw mineflayer : 0 = sud, -π/2 = est, π = nord, π/2 = ouest.
-// On veut retourner {dx, dz} ∈ {(1,0), (-1,0), (0,1), (0,-1)}.
-function cardinalFromYaw(yaw) {
-  const norm = ((yaw % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-  const q = Math.round(norm / (Math.PI / 2)) % 4;
-  // q=0 → sud (+z) ; q=1 → ouest (-x) ; q=2 → nord (-z) ; q=3 → est (+x). Mineflayer convention.
-  if (q === 0) return { dx: 0, dz: 1 };
-  if (q === 1) return { dx: -1, dz: 0 };
-  if (q === 2) return { dx: 0, dz: -1 };
-  return { dx: 1, dz: 0 };
-}
+const { ahead: cardinalFromYaw } = require('../heading');      // le cap du regard : on descend devant soi
 
 const NO_PROGRESS_STEPS = 8;
 // COINCÉ : TOURNER TOUT DE SUITE (23/12, rdvp1/NethBot1 : 24 trajets refusés d'affilée sur le même cap, puis un abri).

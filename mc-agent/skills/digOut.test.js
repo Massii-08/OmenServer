@@ -126,6 +126,6 @@ test('digOut : sauts ratés → change de direction puis abandonne proprement', 
 });
 
 test('dirIndexFromYaw : cardinal du regard', () => {
-  assert.strictEqual(dirIndexFromYaw(0), 1);          // yaw 0 → +z
-  assert.strictEqual(dirIndexFromYaw(Math.PI), 3);    // → -z
+  assert.strictEqual(dirIndexFromYaw(0), 3);          // yaw 0 → -z
+  assert.strictEqual(dirIndexFromYaw(Math.PI), 1);    // → +z
 });
