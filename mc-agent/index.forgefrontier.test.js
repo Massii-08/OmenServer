@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const FJ = require('./furnaceJob');
-const { buildCtxInv, nextArmorCost, wantsOpportunisticArmor } = require('./goals');
+const { buildCtxInv, nextArmorCost, wantsOpportunisticArmor, armorNeed } = require('./goals');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const grab = (re, label) => { const m = SRC.match(re); assert.ok(m, `${label} introuvable`); return m[0]; };
@@ -37,7 +37,7 @@ function sandbox(o = {}) {
     emit(e) { sb.events.push(e); }, swallow(ctx, e) { sb.swallowed = (sb.swallowed || []).concat(ctx + ':' + (e && e.message)); },
     Date: { now: () => clock.t }, Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error, Infinity,
     setTimeout: (fn, ms) => { sb.timers.push({ fn, ms }); return sb.timers.length; }, clearTimeout() {},
-    ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor,
+    ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor, armorNeed,
     world: { objective: { type: o.objective || 'iron_armor' } }, taskToken: { cancelled: false },
     _rdvPending: null, _skillInFlight: 0, _autoRunners: 1, _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _stillBusy: false, _pickFixBusy: false, _armorBusy: false,
     stoneHere: () => ({}), digFurnaceStone: async () => {}, pocketShows: async () => true, lavaNearby: () => false, 

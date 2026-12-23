@@ -7664,7 +7664,7 @@ async function runGoalSkill(goal, gen) {
   if (goal.skill === 'deliverIronAid') return deliverIronAidSkill();
   if (goal.skill === 'smeltIron') {
     const left = Math.max(1, (goal.args.count || 3) - (buildCtxInv(bot).iron_ingot || 0));   // ce qui MANQUE au but, pas un lot de plus
-    return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || left, 'smelt_goal', { work: true });
+    return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || left, 'smelt_goal', { work: true, need: 3 });
   }
   if (goal.skill === 'smeltCharcoal') return smeltCharcoalGoal(goal.args.count || 2);
   if (goal.skill === 'huntCook') return huntCookGoal(goal.args.target || 4);
@@ -10844,7 +10844,9 @@ function batteryHere(where) {
   if (typeof standingTableBlock === 'function' && standingTableBlock()) items.push({ name: 'crafting_table', count: 1 });
   if (where === 'shelter') return { items, canCraft: false };
   const day = bot.entity.position.y >= STONE_SPARE_Y && !lavaNearby(bot, 4);
-  return Object.assign({ items, canCraft: furnaceCraftable(), keep: day ? STONE_SPARE_KEEP : BATTERY_STONE_KEEP }, stoneHere());
+  const inv = buildCtxInv(bot);
+  const short = armorNeed({ inv, worn: [..._wornArmor()] }, 3) - (inv.iron_ingot || 0);     // les pièces suivantes profitent des mêmes fours
+  return Object.assign({ items, canCraft: furnaceCraftable(), keep: day ? STONE_SPARE_KEEP : BATTERY_STONE_KEEP, short }, stoneHere());
 }
 
 /** La poche rattrape la fabrication : lue trop tôt, elle montre encore les bûches (carteC15/NethBot3 : 10 fers dans un seul four). */
@@ -11023,7 +11025,7 @@ async function startFurnaceJob(count, opts = {}) {
     return false;
   }
   emit({ type: 'smelt_while_mining', phase: 'start', raw: units.reduce((n, u) => n + u.count, 0), fuel: fuel.join('+'), ok, furnaces: fuel.length, relit: relit || undefined });
-  if (where !== 'shelter' && count / fuel.length > 4) {
+  if ((fuel.length < most && count / fuel.length > 4) || units.reduce((n, u) => n + u.count, 0) < count) {
     emit({ type: 'furnace_few', raw: count, furnaces: fuel.length, spare: _invTotal((i) => i.name === 'furnace'), why: short || batteryWhy(seen, units.length) });
   }
   if (ok && typeof bookmarkFurnace === 'function') bookmarkFurnace(units[0].pos);
@@ -11422,13 +11424,15 @@ async function cookIron(count, why, opts = {}) {
   let wet = false;
   try { wet = isInWater(bot); } catch (e) { wet = false; }
   // Un four resté hors d'atteinte ne condamne pas à fondre debout : il passe en attente, un autre se pose ici.
+  // Pas de feu pour tout : ce qui brûle, dans plusieurs fours quand même, si ça paie la prochaine pièce (`need`).
   const plan = batteryPlan(Object.assign(batteryHere(), { count: want }));
-  if (opts.work && want >= 3 && !_furnaceJobBusy && !wet && plan && plan.count >= want && furnaceMakeWay()) {
+  if (opts.work && want >= 3 && !_furnaceJobBusy && !wet && plan && plan.count >= Math.min(want, opts.need || want) && furnaceMakeWay()) {
     const ing1 = cnt('iron_ingot');
     if (await startFurnaceJob(want)) {
-      await finishFurnaceJob(why, want * 10000 + 15000, { work: true });
+      const n = _furnaceJob ? Number(_furnaceJob.count) || plan.count : plan.count;
+      await finishFurnaceJob(why, n * 10000 + 15000, { work: true });
       const got = cnt('iron_ingot') - ing1;
-      if (got >= want) return { ok: true, got: got + fromJob };
+      if (got >= n) return { ok: true, got: got + fromJob };
       if (tok && tok.cancelled) return { ok: false, reason: 'cancelled', got };
       return { ok: false, reason: _furnaceJob ? 'furnace_deferred' : 'partial', got: got + fromJob, want };
     }
@@ -14812,13 +14816,13 @@ async function ensureArmor(opts = {}) {
     const total = ARMOR_PIECES.filter((pc) => !worn.has(pc.name) && !items().some((i) => i.name === pc.name))
       .reduce((n, pc) => n + pc.ingots, 0) - cnt('iron_ingot');
     const raw = Math.min(cnt('raw_iron'), cnt('raw_iron') + cnt('iron_ingot') - ironKeep);
-    // À plusieurs fours, tout ce qui servira cuit d'un coup : 18 fers dans 3 fours = 60 s, un seul arrêt.
+    // À plusieurs fours, tout ce qui servira cuit d'un coup : 24 fers dans 3 fours = 80 s, un seul arrêt.
     const ovens = opts.work ? batteryPlan(Object.assign(batteryHere(), { count: Math.min(raw, total) })) : null;
     const batch = smeltBatch({ need: plan0.need, raw, total, furnaces: ovens ? ovens.n : 1 });
     // event diagnostic (fix n°4 water-wall) : l'échec de fonte était AVALÉ → armor_no_progress
     // en boucle sans cause visible (vécu live NethBot3 : 0 combustible, indevinable des events).
     let sm = null;
-    try { sm = await cookIron(batch, 'armor', { work: !!opts.work }); }
+    try { sm = await cookIron(batch, 'armor', { work: !!opts.work, need: plan0.need }); }
     catch (e) { swallow('gear:armor_smelt', e); sm = { ok: false, reason: 'threw:' + ((e && e.message) ? String(e.message).slice(0, 60) : 'error') }; }
     // `got` dit si le four a produit QUELQUE CHOSE (partial vs no_output) ; `why` : la cause d'un no_furnace.
     if (!sm || !sm.ok) {

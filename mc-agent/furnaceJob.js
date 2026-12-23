@@ -338,6 +338,7 @@ const STONE_SPARE_KEEP = 4;
 const DIG_STONE_MS = 1000;                // une pierre par l'escalier, ramassée (146 escaliers : 1,1 s en médiane, 0,8 depuis les pas directs)
 const DIG_START_MS = 3000;                // choisir la place, y aller, reprendre la table
 const DIG_STONE_MAX = 28;                 // trois fours et la réserve du jour
+const TORCH_COAL_MS = 10000;              // ce que valent les deux charbons des torches : pas 35 s de cuisson de plus
 const FURNACE_STONE = 8;
 const EMPTY_FURNACE_DIST = 12;            // un four vide (8 pierres) se reprend en passant, il ne vaut pas un trajet
 const UNIT_GESTURE_MS = 2750;             // un four de plus, mesuré : poser et charger 0,55 s, vider 0,4, casser et ramasser 1,8
@@ -397,57 +398,64 @@ function stoneShort(items, n, keep) {
   return need ? Math.max(0, need + keep - (_totals(items).cobblestone || 0)) : 0;
 }
 
-/**
- * PUR — combien de fours pour `count` fers ? Le nombre qui finit le plus tôt, gestes et fabrication comptés. Un four de
- * plus ne vide jamais la réserve de charbon des torches. Pas assez de feu pour tout → un seul four, ce qu'il peut fondre.
- * `keep` : pierres à garder. `dig` : pierres qu'il peut casser ici avant d'allumer, `digMs` chacune. Seulement si ça finit plus tôt
- * qu'avec ce qu'il a ; entre deux et trois fours, comptées à moitié : les fours servent aussi aux lots suivants.
- * → { n, craft (fours à fabriquer), stone (pierres à casser d'abord), units: [{ count, load: {name, qty} }], convert, cookMs, count } | null (ni four, ni feu)
- */
-function batteryPlan({ items = [], count = 0, canCraft = false, max = BATTERY_MAX, keep = BATTERY_STONE_KEEP, dig = 0, digMs = DIG_STONE_MS } = {}) {
-  const want = Math.max(0, Math.floor(Number(count) || 0));
-  if (want < 1 || !(furnaceAtHand(items, canCraft) || (canCraft && dig > 0))) return null;
+/** PUR — le feu de ces fours : parts égales, sinon par paquets de trois ; sans toucher au charbon des torches si le reste suffit. */
+function batteryLoads(items, want, n, coalKeep) {
+  const spare = items.map((i) => Object.assign({}, i));
+  for (let k = coalKeep, i = 0; i < spare.length; i++) if (_isCoal(spare[i].name)) { const q = Math.min(k, spare[i].count); spare[i].count -= q; k -= q; }
+  const cuts = [batteryShares(want, n)].concat(n > 1 ? [batteryThrees(want, n)] : []).filter((c) => c.length === n);
+  for (const from of [spare, items]) for (const c of cuts) { const f = batteryFuel(from, c); if (f) return Object.assign(f, { cookMs: c[0] * SMELT_ITEM_MS }); }
+  return null;
+}
+
+/** PUR — exactement `want` objets : le nombre de fours qui finit le plus tôt, ou null (ni four, ni feu pour autant). */
+function _batteryFor({ items, canCraft, max, keep, dig, digMs, short }, want) {
   const t = _totals(items);
   const have = t.furnace || 0;
   const coal = (t.coal || 0) + (t.charcoal || 0);
   const coalKeep = (t.torch || 0) >= TORCH_ENOUGH ? 0 : TORCH_COAL_KEEP;
   const coalOf = (f) => f.loads.reduce((s, l) => s + (_isCoal(l.name) ? l.qty : 0), 0);
   const craftable = canCraft ? Math.max(furnacesFromStone(items, keep), have ? 0 : Math.min(1, furnacesFromStone(items, 0))) : 0;
+  const later = Math.max(0, short - want);                   // le fer des pièces suivantes cuira dans les mêmes fours
   let one = null;
   let best = null;
-  let asIs = Infinity;                                       // le plus tôt sans casser une pierre
   for (let n = 1; n <= (want >= BATTERY_MIN_IRON ? Math.max(1, max) : 1); n++) {
     const craft = Math.max(0, n - have);
     const stone = craft > craftable ? stoneShort(items, craft, n > 1 ? keep : 0) : 0;
     if (craft > craftable && !(canCraft && stone <= dig)) break;
-    let shares = batteryShares(want, n);
-    let fuel = shares.length === n ? batteryFuel(items, shares) : null;
-    if (!fuel && n > 1) { shares = batteryThrees(want, n); fuel = shares.length === n ? batteryFuel(items, shares) : null; }
+    const fuel = batteryLoads(items, want, n, coalKeep);
     if (!fuel) continue;
     if (n === 1) one = fuel;
-    else if (coal - coalOf(fuel) < coalKeep && coalOf(fuel) > (one ? coalOf(one) : Infinity)) continue;
-    const cookMs = shares[0] * SMELT_ITEM_MS;
-    const lit = cookMs + (n - 1) * UNIT_GESTURE_MS + (craft ? FURNACE_CRAFT_MS : 0);
-    const digT = stone ? DIG_START_MS + stone * digMs : 0;
-    if (!stone) asIs = Math.min(asIs, lit);
-    else if (lit + digT >= asIs) continue;
-    const ms = lit + digT / 2;
+    const dark = n > 1 && coal - coalOf(fuel) < coalKeep && coalOf(fuel) > (one ? coalOf(one) : Infinity);
+    const all = Math.max(n, have);
+    const ms = fuel.cookMs + (n - 1) * UNIT_GESTURE_MS + (craft ? FURNACE_CRAFT_MS : 0) + (stone ? DIG_START_MS + stone * digMs : 0) + (dark ? TORCH_COAL_MS : 0)
+      + (later ? Math.ceil(later / all) * SMELT_ITEM_MS + (all - 1) * UNIT_GESTURE_MS : 0);
     if (!best || ms < best.ms) {
-      best = { n, craft, stone, units: fuel.loads.map((l) => ({ count: l.count, load: { name: l.name, qty: l.qty } })), convert: fuel.convert, cookMs, count: want, ms };
+      best = { n, craft, stone, units: fuel.loads.map((l) => ({ count: l.count, load: { name: l.name, qty: l.qty } })), convert: fuel.convert, cookMs: fuel.cookMs, count: want, ms };
     }
   }
-  if (best) return best;
-  const p = furnaceAtHand(items, canCraft) ? fuelPrepPlan(items, want) : {};
-  if (!p.load || p.smeltable < 1) return null;
-  return { n: 1, craft: have ? 0 : 1, stone: 0, units: [{ count: p.smeltable, load: p.load }], convert: p.convert ? [p.convert] : [],
-    cookMs: p.smeltable * SMELT_ITEM_MS, count: p.smeltable, ms: p.smeltable * SMELT_ITEM_MS };
+  return best;
 }
 
-/** PUR — pourquoi pas plus de `n` fours ? 'placed' : le calcul en voulait plus (la pose) ; 'fuel', 'table', 'stone' : ce qui manquait ; 'other'. */
+/**
+ * PUR — combien de fours pour `count` fers ? Le nombre qui finit le plus tôt, gestes, fabrication et pierres comptés. Pas assez de
+ * feu pour tout → ce qu'il peut fondre, réparti pareil (il partait dans un seul four). `keep` : pierres à garder. `dig` : pierres
+ * qu'il peut casser ici avant d'allumer, `digMs` chacune. `short` : le fer que l'armure demande encore en tout, ce lot compris.
+ * → { n, craft (fours à fabriquer), stone (pierres à casser d'abord), units: [{ count, load: {name, qty} }], convert, cookMs, count } | null (ni four, ni feu)
+ */
+function batteryPlan({ items = [], count = 0, canCraft = false, max = BATTERY_MAX, keep = BATTERY_STONE_KEEP, dig = 0, digMs = DIG_STONE_MS, short = 0 } = {}) {
+  if (!(furnaceAtHand(items, canCraft) || (canCraft && dig > 0))) return null;
+  const o = { items, canCraft, max, keep, dig, digMs, short };
+  for (let c = Math.max(0, Math.floor(Number(count) || 0)); c > 0; c--) { const p = _batteryFor(o, c); if (p) return p; }
+  return null;
+}
+
+/** PUR — pourquoi pas plus de `n` fours, ou pas tout le fer ? 'fuel', 'table', 'stone' : ce qui manquait ; 'placed' : le calcul en voulait plus (la pose) ; 'other'. */
 function batteryWhy(o, n) {
   const more = (x) => { const p = batteryPlan(Object.assign({}, o, x)); return !!p && p.n > n; };
   const plus = (...names) => (o.items || []).concat(names.map((name) => ({ name, count: 64 })));
-  if (more({ dig: 0 })) return 'placed';
+  const p0 = batteryPlan(Object.assign({}, o, { dig: 0 }));
+  if (p0 && p0.count < o.count) return 'fuel';
+  if (p0 && p0.n > n) return 'placed';
   if (more({ items: plus('coal') })) return 'fuel';
   if (more({ canCraft: true })) return 'table';
   if (more({ items: plus('cobblestone') })) return 'stone';
@@ -593,9 +601,9 @@ function forgePlan({ ingots = 0, raw = 0, nextCost = null, ironKeep = 0 } = {}) 
   return { act: 'smelt', need: nextCost - ingots };
 }
 
-/** PUR — taille de la fournée : au moins `need`, au plus le besoin total et SMELT_BATCH (6 de plus par four d'appoint). */
+/** PUR — taille de la fournée : au moins `need`, au plus le besoin total, SMELT_BATCH dans un seul four ; à deux fours et plus, tout d'un coup. */
 function smeltBatch({ need = 0, raw = 0, total = 0, furnaces = 1 } = {}) {
-  return Math.min(raw, Math.max(need, Math.min(total, SMELT_BATCH + 6 * (Math.max(1, furnaces) - 1))));
+  return Math.min(raw, Math.max(need, furnaces > 1 ? total : Math.min(total, SMELT_BATCH)));
 }
 
 /**
