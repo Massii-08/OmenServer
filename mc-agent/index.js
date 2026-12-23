@@ -3763,6 +3763,16 @@ async function healFirstStep(g) {
   return { ok: false, reason: 'recovering', wait: true, outcome };
 }
 
+/**
+ * Nourri là-haut : retour au chantier, soigné d'abord. (carteE1/NethBot2, 20,06 : 0,15 PV, faim 18, `/home work`, mort à y 14 une
+ * seconde après.) Toujours à 6 PV : il reste en surface, le prochain but le soignera ou l'enverra manger.
+ */
+async function returnFed(inGoal) {
+  if (!inGoal && healDueNow()) await healFirstStep({ name: 'food_run' });
+  if (bot.health <= HOLD_HP) { emit({ type: 'work_return_held', why: 'hurt', hp: bot.health, food: bot.food }); return false; }
+  return returnToWork('food');
+}
+
 /** Une bête chassée : la trace, et ce qu'elle a vraiment mis en poche. */
 function noteHuntPrey(o, by) {
   if (o && o.loot > 0) _foodLooted += o.loot;
@@ -19950,7 +19960,7 @@ async function foodRunTick({ inGoal = false } = {}) {
     });
     // Remonté manger : une fois quelque chose en poche, retour au chantier (/home work, posé par la
     // remontée). Rien trouvé là-haut → on reste en surface : la porte de descente décidera (pas de yo-yo).
-    if (_foodSurfaceTripAt >= runStartedAt && foodPoints(buildCtxInv(bot)) > 0) await returnToWork('food');
+    if (_foodSurfaceTripAt >= runStartedAt && foodPoints(buildCtxInv(bot)) > 0) await (typeof returnFed === 'function' ? returnFed(inGoal) : returnToWork('food'));
   } catch (e) { swallow('tick:foodRunTick', e); /* watchdog : ne crash jamais */ }
   finally {
     _foodRunBusy = false;
