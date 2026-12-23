@@ -135,6 +135,7 @@ const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en gr
 const { progressClock, resumeTrip, tripCut } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
+const { collectDrops } = require('./skills/veinMine');
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -12677,20 +12678,10 @@ async function _mountainGoto(ore, tok, leftMs) {
   return { reached: false, interrupted: cut(), why: last ? String(last.name || last.message).slice(0, 40) : 'no_progress' };
 }
 
-/** Ramasser ce qui est tombé autour (borné) : le compte de fer brut tranche. */
+/** Ramasser ce qui est tombé, d'une case voisine (skills/veinMine.js) ; `tok.grab` : le compte atteint n'arrête pas ce geste. */
 async function _mountainPickup(at, want, tok) {
-  const seen = new Set();
-  for (let k = 0; k < 5 && _rawIron() < want && !tok.cancelled; k++) {
-    await sleep(k ? 150 : 500);                                // le drop tombe, et n'est ramassable qu'après 10 ticks
-    if (_rawIron() >= want) return;
-    const here = bot.entity.position;
-    const drop = Object.values(bot.entities || {})
-      .filter((e) => e && e.position && e.name === 'item' && !seen.has(e.id) && at.some((q) => Math.hypot(e.position.x - q.x, e.position.y - q.y, e.position.z - q.z) < 4))
-      .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))[0];
-    if (!drop) return;
-    seen.add(drop.id);
-    await _mountainGo(new pfGoals.GoalNear(Math.floor(drop.position.x), Math.floor(drop.position.y), Math.floor(drop.position.z), 0), 5000, tok, []);
-  }
+  await collectDrops(bot, at, 'iron', { token: tok.grab || tok, busy: handBusy, until: Date.now() + 10000, stop: () => _rawIron() >= want,
+    lava: (c) => !!bmNeighborsHaveLava(bot, c) });
 }
 
 /** Casser d'ici tous les minerais de la grappe à portée ET en vue, puis ramasser une fois. → les minerais cassés. */

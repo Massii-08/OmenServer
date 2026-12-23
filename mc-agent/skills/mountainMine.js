@@ -24,7 +24,7 @@ function nearestOre(left, from) {
 /**
  * d = { ores, tok, deadline, now(), pos(), stateOf(ore) 'ore'|'gone'|'unloaded', stop() → 'enough'|'dusk'|null, moved() (téléporté),
  *       canMine(), survival(), goto(ore, tok, ms) → {reached, interrupted, why}, settle(tok), wet() (async, true = coincé dans l'eau),
- *       dig(ore, left, tok) → [minerais cassés], vein(ore, tok) → n }
+ *       dig(ore, left, tok) → [minerais cassés], vein(ore, tok) → n }   (tok.grab : le jeton du ramassage)
  * → { outcome, why, reached, gone, mined, cut, left, travel_ms, mine_ms }
  */
 async function mountainMine(d) {
@@ -32,8 +32,10 @@ async function mountainMine(d) {
   const tries = new Map();
   const r = { outcome: 'done', why: null, reached: 0, gone: 0, mined: 0, cut: 0, left: 0, travel_ms: 0, mine_ms: 0 };
   // Pourquoi s'arrêter maintenant ? Relu entre deux gestes ET par chaque geste, à travers le jeton dérivé.
-  const halt = () => (d.tok.cancelled ? 'cancelled' : d.moved() ? 'interrupted' : d.now() >= d.deadline ? 'timeout' : d.stop());
-  const step = { get cancelled() { return !!halt(); } };
+  const hard = () => (d.tok.cancelled ? 'cancelled' : d.moved() ? 'interrupted' : d.now() >= d.deadline ? 'timeout' : null);
+  const halt = () => hard() || d.stop();
+  // `grab` : le jeton du ramassage. Compte atteint ou soir, on ne casse plus ; ce qui est tombé se ramasse quand même.
+  const step = { get cancelled() { return !!halt(); }, grab: { get cancelled() { return !!hard(); } } };
   const drop = (o) => { const i = left.indexOf(o); if (i >= 0) left.splice(i, 1); };
   let dead = 0;
   while (left.length) {
