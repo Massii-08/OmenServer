@@ -2212,6 +2212,7 @@ const IRON_AID_BEAT_MS = 20000;        // incomplet : position publiée plus sou
 const IRON_AID_LEG_MS = 40000;         // une étape : on revise ensuite sa position (il bouge)
 const IRON_AID_SHARE_MS = 30000;
 const IRON_AID_RECEIVE_DIST = 12;
+const COVER_MS = 8000;                 // poursuite d'un monstre pendant une remise (coverMate)
 let _ironAid = null;                   // le plan en cours (ironAid.planIronAid)
 let _ironAidAt = 0;
 let _ironAidSeen = {};                 // suivi des coéquipiers (ironAid.noteMates)
@@ -2494,6 +2495,34 @@ async function walkToPoint(q, tok, gen) {
 }
 
 /**
+ * Un monstre en vue pendant une remise : le donneur en armure va le tuer au lieu de l'attendre à côté d'un joueur nu. Borné.
+ * → true s'il n'est plus là, false s'il l'est encore, null si je n'y vais pas (creeper, trop faible, fuite en cours).
+ */
+async function coverMate(foe, to, dead, maxMs = COVER_MS) {
+  const ent = foe && foe.ent;
+  const w = bestWeapon(bot);
+  if (!ent || !bot.pvp || escapeMaster() || !rdvPure.coverable({ mob: foe.name, hp: bot.health, worn: wornIronCount([..._wornArmor()]),
+    armed: !!w, fleeOnly: isFleeOnlyMob(foe.name, bot.health) })) return null;
+  const t0 = Date.now();
+  const alive = () => ent.isValid !== false && !!bot.entities && bot.entities[ent.id] === ent;
+  let askedAt = 0;
+  let engaged = false;
+  try { await bot.equip(w, 'hand'); } catch (e) { swallow('gift:cover', e); }
+  while (!dead() && alive() && Date.now() - t0 < maxMs && bot.health > DEFENSIVE_HEALTH) {
+    const now = Date.now();
+    _lastGoalAt = now;
+    if (bot.pvp.target === ent) engaged = true;
+    else if (!engaged && now - t0 >= 3000) break;              // le disjoncteur de combat refuse : on n'insiste pas
+    else if (!bot.pvp.target && !escapeMaster() && now - askedAt >= 1500) { askedAt = now; try { bot.pvp.attack(ent); } catch (e) { swallow('gift:cover', e); } }
+    await sleep(250);
+  }
+  const killed = !alive();
+  if (bot.pvp.target === ent) bot.pvp.stop();
+  emit({ type: 'gift_cover', to, mob: foe.name, dist: Math.round(foe.dist), killed, hp: Math.round(bot.health * 10) / 10, took_ms: Date.now() - t0 });
+  return killed;
+}
+
+/**
  * DONNEUR : rendez-vous à la base du receveur (rendezvous.js). J'y vais, pièces en poche, puis je l'appelle ; il ne
  * lâche son travail qu'à ce moment. Attentes bornées : 40 s pour une réponse, 35 s de plus pour son arrivée.
  * → true s'il est là. Au succès, la réservation d'appel reste posée : l'appelant la rend après la remise.
@@ -2520,27 +2549,34 @@ async function meetAtBase(to, plan, base, tok, gen) {
   let answeredAt = null;
   const pinned = () => { const x = (presence.list() || []).find((q) => q && q.name === to); return !!(x && x.pinned); };
   const arrivedAt = Date.now();
+  let since = arrivedAt;                                       // arrivé, ou appel retiré
+  const chased = new Set();                                    // monstres déjà poursuivis : une fois chacun
+  const spot = nestAt(base);
+  const nest = !!spot && spot.why === 'death' && arrivedAt - spot.at <= rdvPure.NEST_FRESH_MS;   // l'un de nous vient d'y mourir
   for (;;) {
     if (dead()) return miss('cancelled');
     const now = Date.now();
     _lastGoalAt = now;                                         // attente voulue, bornée
-    const threat = _nearestThreatDist();
-    const calm = !(Number.isFinite(threat) && threat <= 12);
-    if (!offeredAt && calm) {                                  // jamais un joueur nu appelé au milieu des monstres
+    const foe = rdvPure.spotFoe(foesInSight(), { nest });
+    const c = offeredAt || answeredAt ? _teamClaims.peek(rdvPure.answerKey(to)) : null;
+    const coming = !!c && c.by === to;
+    if (coming && !answeredAt) answeredAt = now;
+    if (offeredAt && foe && !answeredAt) {                     // pas encore en route : je nettoie d'abord, je rappelle après
+      _teamClaims.release(off);
+      offeredAt = 0; since = now;
+      emit({ type: 'rdv', role: 'donor', phase: 'hold', to, mob: foe.name, dist: Math.round(foe.dist) });
+    } else if (!offeredAt && !foe) {                           // jamais un joueur nu appelé au milieu des monstres
       if (!_teamClaims.tryClaim(off)) return miss('claim_failed');
       offeredAt = now; refreshAt = now;
       emit({ type: 'rdv', role: 'donor', phase: 'call', to, x: base.x, y: base.y, z: base.z, took_ms: now - t0 });
     } else if (offeredAt && now - refreshAt > 20000) { refreshAt = now; _teamClaims.refresh(off); }
-    if (offeredAt && !answeredAt) {
-      const c = _teamClaims.peek(rdvPure.answerKey(to));
-      if (c && c.by === to) answeredAt = now;
-    }
     const ent = bot.players[to] && bot.players[to].entity;
-    const step = rdvPure.donorStep({ called: !!offeredAt, pinned: pinned(), waitedMs: now - (offeredAt || arrivedAt), online: !!bot.players[to],
-      visibleDist: ent && ent.position ? _distTo(ent.position) : null, answeredMs: answeredAt ? now - answeredAt : null });
+    const step = rdvPure.donorStep({ called: !!offeredAt, pinned: pinned(), waitedMs: now - (offeredAt || since), totalMs: now - arrivedAt, online: !!bot.players[to],
+      visibleDist: ent && ent.position ? _distTo(ent.position) : null, answeredMs: answeredAt ? now - answeredAt : null, dropped: !coming });
     if (step === 'meet') return true;
     if (step !== 'wait') return miss(step);
-    if (calm && _distTo(base) > 6) await walkToPoint(base, tok, gen);   // un combat m'en a éloigné
+    if (foe && !chased.has(foe.ent) && (await coverMate(foe, to, dead)) != null) { chased.add(foe.ent); continue; }
+    if (!foe && _distTo(base) > 6) await walkToPoint(base, tok, gen);   // un combat m'en a éloigné
     await sleep(1000);
   }
 }
@@ -3066,13 +3102,14 @@ async function rdvReceiveStep(gen) {
       const near = live.map((n) => bot.players[n] && bot.players[n].entity).filter((e) => e && e.position).map((e) => _distTo(e.position));
       const donorDist = near.length ? Math.min(...near) : null;
       if (donorDist != null && donorDist <= 24) seen = true;
+      const foe = rdvPure.spotFoe(foesInSight());
       end = rdvPure.receiverStep({ elapsedMs: Date.now() - at, worn: _wornArmor().size, offers: live.length, receiving: _giftRecvBusy,
-        donorDist, hp: bot.health, threat: _nearestThreatDist() });
+        donorDist, hp: bot.health, threat: foe ? foe.dist : null });
       if (end !== 'stay') break;
       await sleep(500);
     }
   } catch (e) { end = 'error'; swallow('rdv:receive', e); } finally {
-    if (!seen && end !== 'died') for (const n of offers) _rdvFailAt.set(n, Date.now());   // pas de donneur vu : cet appel-là ne me reprendra pas
+    if (!seen && end !== 'died') for (const n of offers) _rdvFailAt.set(n, Date.now() - (end === 'danger' ? rdvPure.RETRY_REST_MS - rdvPure.DANGER_REST_MS : 0));   // pas de donneur vu : cet appel-là ne me reprendra pas
     _teamClaims.release(ans);
     if (away && !lifeStale(gen)) await rdvReturn('rdv', from, marked, gen);
     _caveTripBusy = tripBusy0;
@@ -9130,6 +9167,13 @@ function _nearestThreatDist(floorDy = -Infinity) {
 }
 
 /** Pareil, monstres EN VUE seulement : sous terre, il y en a toujours un derrière la roche à moins de 8 blocs (23/12). */
+/** Monstres EN VUE (≤ 24 blocs, le creeper calme compris), du plus proche au plus loin : à travers la roche, ils ne gênent personne. */
+function foesInSight() {
+  if (!bot.entity || !bot.entity.position) return [];
+  return Object.values(bot.entities || {}).filter((e) => e && e.position && e.isValid !== false && (e.name === 'creeper' || isThreatHostile(e)))
+    .map((e) => ({ name: e.name, ent: e, dist: _distTo(e.position) }))
+    .filter((f) => f.dist <= 2.5 || (f.dist <= 24 && canSeeEntityNow(f.ent))).sort((a, b) => a.dist - b.dist);
+}
 function _seenThreatDist() {
   const p = bot.entity && bot.entity.position;
   if (!p) return null;
