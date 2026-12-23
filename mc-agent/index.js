@@ -10666,7 +10666,9 @@ async function furnaceReach(j, maxMs, tok, opts = {}) {
     const d0 = dist();
     const errs = [];
     const cut = () => errs.some((e) => e && (e.name === 'GoalChanged' || /goal was changed/i.test(String(e.message || ''))));
-    await _mountainGo(new pfGoals.GoalNear(j.pos.x, j.pos.y, j.pos.z, 2), Math.min(20000, end - Date.now()), tok, errs);
+    // Le trajet le plus court, souvent sa propre galerie : l'approche au jugé reperçait la roche (dixs1/NethBot1, 76 s pour 17 blocs, 12 lingots prêts).
+    const routed = d0 > 6 && await _caveRouteTo([j.pos], tok, errs, Math.min(60, (end - Date.now()) / 1000));
+    if (!cut() && !(routed && dist() <= 5)) await _mountainGo(new pfGoals.GoalNear(j.pos.x, j.pos.y, j.pos.z, 2), Math.min(20000, end - Date.now()), tok, errs);
     if (dist() > 6 && !cut() && !tok.cancelled) await _caveLegsTo(j.pos, tok, errs, Math.min(end, Date.now() + 45000));
     if (dist() <= 3.5) break;
     if (cut()) { cuts++; await _caveSettle(tok); continue; }
