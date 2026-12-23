@@ -370,3 +370,26 @@ test('réserve : le fer de montagne à prendre passe avant, sauf vraie faim', ()
   sb.G('bot.food = 7');
   assert.strictEqual(sb.G('grazeLook(false).mode'), 'dusk');
 });
+
+// Défaut vu en relisant (23/12) : un seul compteur pour les deux chasses. Celle du matin réussie interdisait celle du donneur.
+test('complet dans la même journée après la bonne chasse du matin, et la poche vidée → il rechasse avant de repartir', async () => {
+  const o = { cost: 54, flat: 40, group: 4, tod: 2500 };
+  const sb = sandbox(o);
+  sb.foodPoints = () => (sb.hunts.length === 1 && !o.eaten ? 15 : 0);
+  await sb.G('grazeStep({ name: "logs" })');
+  assert.deepStrictEqual([sb.hunts.length, sb.events.at(-1).mode], [1, 'early']);
+  Object.assign(o, { eaten: true, worn: 4, meals: 0 });
+  await sb.G('grazeStep({ name: "help_mountain", skill: "mountainIron" })');
+  assert.deepStrictEqual([sb.hunts.length, sb.events.at(-1).mode], [2, 'donor']);
+});
+
+test('une pièce à livrer : une bête à deux pas, oui ; une expédition, jamais', async () => {
+  for (const g of ['{ name: "help_deliver" }', '{ name: "help_deliver", skill: "deliverIronAid" }']) {
+    const far = sandbox({ cost: 90, herd: { x: 80, z: 0, dist: 80 }, tod: 9500, worn: 4 });
+    await far.G(`grazeStep(${g})`);
+    assert.deepStrictEqual([far.walks.length, far.hunts.length], [0, 0], g);
+    const near = sandbox({ cost: 12, tod: 4600, worn: 4 });
+    await near.G(`grazeStep(${g})`);
+    assert.deepStrictEqual([near.hunts.length, near.hunts[0].count, near.events.at(-1).mode], [1, 3, 'graze'], g);
+  }
+});
