@@ -65,3 +65,15 @@ test('survivalTick : un squelette à 9 PV avec épée → pas de duel (fuite)', 
   const r = await survivalTick(bot, { fleeFrom: () => true, lavaNear: () => false, now: () => 4e9 });
   assert.strictEqual(r, 'flee');
 });
+
+// 23/12, carteB5/NethBot3 : un escalier attaquait un zombie derrière la roche, puis descendait l épée en main.
+test('survivalTick seenOnly : un zombie caché n est pas attaqué ; visible ou collé, si', async () => {
+  const go = async (d, seen) => {
+    const bot = fakeBot(20, [['zombie', d]], [{ name: 'stone_sword' }]);
+    const r = await survivalTick(bot, { fleeFrom: () => true, lavaNear: () => false, hunt: false, seenOnly: true, canSee: () => seen });
+    return [r, bot.calls.attack];
+  };
+  assert.deepStrictEqual(await go(6, false), [null, 0]);
+  assert.deepStrictEqual(await go(6, true), ['fight', 1]);
+  assert.deepStrictEqual(await go(2, false), ['fight', 1]);
+});

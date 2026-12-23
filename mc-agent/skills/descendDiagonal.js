@@ -60,6 +60,11 @@ const GROUND_WAIT_MS = 1000;
 const GOTO_MS = 8000;
 const SLOW_STEP_MS = 10000;
 const SLOW_STEPS = 2;
+// PLUS UN BLOC DE GAGNÉ (23/12, carteB5/NethBot3 : 217 s pour 4 blocs) : la garde ci-dessus ne compte ni la survie ni
+// l'attente de la main. Celle-ci part du dernier bloc gagné : STALL_WORK_MS de creusage et de marche, ou STALL_MS en tout
+// (un vrai duel dure 15 s au plus, un repas 2 s), et l'escalier rend la main.
+const STALL_WORK_MS = 25000;
+const STALL_MS = 45000;
 
 /** Met `name` en main et le vérifie. false = la main ne suit pas (borné : HOLD_TRIES × 2 × retryMs). */
 async function holdTool(bot, name, token, retryMs) {
@@ -96,8 +101,8 @@ async function gotoBounded(bot, goal, ms) {
 }
 
 /** Creuse `t`, repris sur place après une coupure. → { ok:true } | { ok:false, err, cancelled?, fluid?, moved? } */
-function digStep(bot, t, token, retryMs, busy, hold) {
-  return digPersist(bot, t, { token, busy, retryMs, prepare: hold,
+function digStep(bot, t, token, retryMs, busy, hold, expired) {
+  return digPersist(bot, t, { token, busy, retryMs, prepare: hold, expired,
     // Relu à chaque reprise : un autre a pu miner le bloc, ou de l'eau/lave a coulé dedans.
     reread: () => {
       const cur = bot.blockAt(_at(t.position));
@@ -185,18 +190,23 @@ function sideTurn(bot, p, dir, fresh, dead = null) {
 // depuis la base). Un échantillon de position qui saute de plus de TP_JUMP blocs (la marche et la chute font moins
 // d'un bloc à 4 blocs par tick) : ce chantier est ailleurs, on rend la main avec `teleported`.
 const TP_JUMP = 8;
+// `spent` (23/12) : où est passé le temps (ms) — survie, attente de la main, creusage (outil compris), marche — et
+// `forced`, les positions imposées par le serveur (piège #82 : 5 par seconde = chaque pas refusé).
 async function descendDiagonal(bot, opts = {}, token = null) {
-  if (typeof bot.on !== 'function' || typeof bot.removeListener !== 'function') return _descend(bot, opts, token, () => false);
+  const spent = { survival: 0, hand: 0, dig: 0, walk: 0, forced: 0 };
+  const run = async (tp) => Object.assign(await _descend(bot, opts, token, tp, spent), { spent });
+  if (typeof bot.on !== 'function' || typeof bot.removeListener !== 'function') return run(() => false);
   const watch = createTeleportWatcher({ threshold: TP_JUMP });
   const see = () => watch.update(bot.entity && bot.entity.position);
   see();
   bot.on('move', see);
-  bot.on('forcedMove', see);
-  try { return await _descend(bot, opts, token, () => !!watch.peek()); }
-  finally { bot.removeListener('move', see); bot.removeListener('forcedMove', see); }
+  const seeForced = () => { spent.forced++; see(); };
+  bot.on('forcedMove', seeForced);
+  try { return await run(() => !!watch.peek()); }
+  finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null } = {}, outer = null, teleported = () => false) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS } = {}, outer, teleported, spent) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -218,6 +228,13 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
   let slow = 0;
   let lastTurnAt = -1;
   let moved = 0;
+  const clock = async (k, fn) => { const t0 = Date.now(); try { return await fn(); } finally { spent[k] += Date.now() - t0; } };
+  let gainAt = Date.now();                                   // dernier bloc gagné, et le temps de travail à cet instant
+  let gainWork = 0;
+  const work = () => spent.dig + spent.walk;
+  const stalled = () => work() - gainWork >= stallWorkMs || Date.now() - gainAt >= stallMs;
+  const giveUp = () => ({ ok: false, reachedY, reason: 'too_slow', steps,
+    err: `${whySlow(bot)} stall=${Math.round((Date.now() - gainAt) / 1000)}s work=${Math.round((work() - gainWork) / 1000)}s` });
   let deadCaps = new Set();                                  // caps déjà essayés sans succès depuis la dernière marche
 
   while (steps < maxDepth) {
@@ -232,12 +249,12 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // survivalEvery paliers : combat/fuite/manger UNIQUEMENT (l'appelant n'y met PAS ensureTorches —
     // miner du charbon déplacerait le bot et désalignerait l'escalier). Best-effort, jamais bloquant.
     if (onSurvivalTick && steps % survivalEvery === 0) {
-      try { await onSurvivalTick(steps); } catch (e) { /* survie best-effort */ }
+      try { await clock('survival', () => onSurvivalTick(steps)); } catch (e) { /* survie best-effort */ }
       if (token.cancelled) return out();
     }
 
     // Une bouchée, un duel ou une fuite tient le bot : ni coup de pioche ni but par-dessus, on reprend après.
-    if (handBusy) { await waitHandFree(bot, { token, busy: handBusy, stepMs: Math.min(100, digRetryMs) }); if (token.cancelled) return out(); }
+    if (handBusy) { await clock('hand', () => waitHandFree(bot, { token, busy: handBusy, stepMs: Math.min(100, digRetryMs) })); if (token.cancelled) return out(); }
     let stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
     const p = bot.entity.position;
     const fx = Math.floor(p.x);
@@ -245,7 +262,8 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     const fz = Math.floor(p.z);
     reachedY = p.y;
     if (p.y <= targetY) return turns ? { ok: true, reachedY, turns } : { ok: true, reachedY };
-    if (fy < bestY) { bestY = fy; stagnant = 0; deadCaps = new Set(); }
+    if (fy < bestY) { bestY = fy; stagnant = 0; deadCaps = new Set(); gainAt = Date.now(); gainWork = work(); }
+    else if (stalled()) return giveUp();
     else if (++stagnant >= NO_PROGRESS_STEPS) return { ok: false, reachedY, reason: 'no_progress', steps };
     // DANS L'EAU et ça n'avance plus : pathfinder ne descend jamais dans un liquide, aucun cap n'y changera rien.
     if (stagnant >= STUCK_TURN_STEPS && inWater(bot, fx, fy, fz)) return { ok: false, reachedY, reason: 'water_ahead', err: 'in_water', steps };
@@ -314,10 +332,9 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     }
 
     // SANS PIOCHE : on ne creuse JAMAIS la roche à la main (~9 s/bloc deepslate, absurde —
-    // vécu V3Res4). L'appelant déclenche la récupération de pioche.
-    if (!((bot.inventory && bot.inventory.items()) || []).some((i) => i.name && i.name.endsWith('_pickaxe'))) {
-      return { ok: false, reachedY, reason: 'no_pickaxe' };
-    }
+    // vécu V3Res4). L'appelant déclenche la récupération de pioche. Relu avant CHAQUE bloc : elle casse en pleine marche.
+    const noPick = () => !((bot.inventory && bot.inventory.items()) || []).some((i) => i.name && i.name.endsWith('_pickaxe'));
+    if (noPick()) return { ok: false, reachedY, reason: 'no_pickaxe' };
     // DEVANT-HAUT D'ABORD (23/12) : passer la marche demande trois cases, la troisième était laissée au pathfinder, qui
     // recalculait un chemin et creusait lui-même à chaque marche ; son dig et le nôtre se coupaient l'un l'autre.
     // Cibles à miner : DEVANT (les yeux, face adjacente visible) PUIS devant-bas — l'ordre
@@ -330,6 +347,8 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       if (VOID.has(t.name)) continue;                         // déjà air → rien à faire
       if (isWater(t.name)) return { ok: false, reachedY, reason: 'water_ahead' };  // ne JAMAIS creuser dans l'eau
       if (DANGER.has(t.name)) return { ok: false, reachedY, reason: 'lava_ahead' };
+      if (noPick()) return { ok: false, reachedY, reason: 'no_pickaxe' };
+      if (stalled()) return giveUp();
       // Reachability « vrai joueur » : pas de minage en diagonale à travers un coin.
       if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(t)) continue; // re-tenté après le bloc visible
       if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(t)) continue;
@@ -338,13 +357,15 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       const pickName = cheapestPickFor((bot.inventory && bot.inventory.items()) || [], t.name);
       let tool = pickName ? ((bot.inventory && bot.inventory.items()) || []).find((i) => i.name === pickName) : null;
       if (!tool) tool = bestToolFor(bot, t);
-      if (tool && !(await holdTool(bot, tool.name, token, digRetryMs))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
+      if (tool && !(await clock('dig', () => holdTool(bot, tool.name, token, digRetryMs)))) return { ok: false, reachedY, reason: 'tool_refused', err: whySlow(bot) };
       const g0 = Date.now();
       while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
-      const d = await digStep(bot, t, token, digRetryMs, handBusy, tool ? () => holdTool(bot, tool.name, token, digRetryMs) : null);
+      const d = await clock('dig', () => digStep(bot, t, token, digRetryMs, handBusy, tool ? () => holdTool(bot, tool.name, token, digRetryMs) : null, stalled));
       stepT0 += d.waited || 0;
+      spent.dig -= d.waited || 0; spent.hand += d.waited || 0;
       if (d.cancelled || token.cancelled) return out();
       if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
+      if (d.expired) return giveUp();
       if (d.moved && ++moved <= MOVED_MAX) { carried = true; break; }
       if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
     }
@@ -357,7 +378,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     if (bot.pathfinder && bot.pathfinder.goto) {
       const _g0 = Date.now();
       try {
-        await gotoBounded(bot, buildGoal(aheadLow.x, aheadLow.y, aheadLow.z), gotoMs);
+        await clock('walk', () => gotoBounded(bot, buildGoal(aheadLow.x, aheadLow.y, aheadLow.z), gotoMs));
       } catch (e) {
         // Inaccessible ponctuellement : on retente au tour suivant. Rejeté AUSSITÔT = un autre vient de changer le
         // but : souffler, sinon les paliers sans progrès brûlent tous en moins d'une seconde (22/12, comb1 B1).

@@ -541,3 +541,47 @@ test('butp1/NethBot3 : creusage sans réponse après un /home, dig borné → `t
   assert.strictEqual(r.reason, 'teleported', JSON.stringify(r));
   assert.ok(Date.now() - t0 < 8000);
 });
+
+// ─── DESCENTE QUI N AVANCE PLUS (23/12, carteB5/NethBot3 : 217 s pour 4 blocs) ─────────────────────────
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+test('plus un bloc de gagné : la main est rendue, même si le temps passe dans la survie ou l attente', async () => {
+  for (const mode of ['survie', 'main', 'marche']) {
+    const { bot } = makeBot({ startY: 40 });
+    bot.pathfinder.goto = async () => { if (mode === 'marche') await nap(15); };       // jamais un pas
+    let n = 0;
+    const t0 = Date.now();
+    const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 400, digRetryMs: 1, survivalEvery: 1, stallWorkMs: 40, stallMs: 80, slowStepMs: 1e6,
+      onSurvivalTick: mode === 'survie' ? () => nap(30) : null, handBusy: mode === 'main' ? () => (n++ % 8 ? 'duel' : null) : null });
+    assert.strictEqual(r.reason, 'too_slow', mode + ' ' + JSON.stringify(r));
+    assert.ok(Date.now() - t0 < 1000, mode);
+    assert.match(r.err, /stall=/);
+  }
+});
+
+test('descente lente mais qui avance : jamais coupée par la garde de surplace', async () => {
+  const { bot } = makeBot({ startY: 20 });
+  const real = bot.pathfinder.goto;
+  bot.pathfinder.goto = async (g) => { await nap(12); return real(g); };
+  const r = await descendDiagonal(bot, { targetY: 5, stallWorkMs: 60, stallMs: 90 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+});
+
+test('répartition du temps rendue avec le résultat', async () => {
+  const { bot } = makeBot({ startY: 12 });
+  const real = bot.pathfinder.goto;
+  bot.pathfinder.goto = async (g) => { await nap(20); return real(g); };
+  const r = await descendDiagonal(bot, { targetY: 8, onSurvivalTick: () => nap(20) });
+  for (const k of ['survival', 'hand', 'dig', 'walk']) assert.ok(Number.isFinite(r.spent[k]), k);
+  assert.ok(r.spent.walk >= 60 && r.spent.survival >= 15, JSON.stringify(r.spent));
+});
+
+test('dernière pioche cassée au milieu d une marche → no_pickaxe tout de suite, le bloc suivant n est pas creusé à la main', async () => {
+  const { bot, calls } = makeBot({ startY: 20 });
+  const dig = bot.dig;
+  let items = [{ name: 'stone_pickaxe', count: 1 }, { name: 'cobblestone', count: 32 }];
+  bot.inventory.items = () => items;
+  bot.dig = async (b) => { await dig(b); items = items.filter((i) => i.name !== 'stone_pickaxe'); };
+  const r = await descendDiagonal(bot, { targetY: 5 });
+  assert.strictEqual(r.reason, 'no_pickaxe');
+  assert.strictEqual(calls.dig.length, 1);
+});

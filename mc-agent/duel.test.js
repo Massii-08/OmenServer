@@ -101,3 +101,21 @@ test('createDuelStats : bilan du duel (coups, armes, intervalle, PV)', () => {
   });
   assert.strictEqual(s.end({ hp: 14.4, now: 5000 }), null);
 });
+
+// ─── CIBLE HORS D ATTEINTE (23/12, carteB5/NethBot3 : 217 s pour 4 blocs, épée en main) ───────────────
+test('swingPlan : ennemi hors de portée ou caché → l outil du travail reste en main', () => {
+  const base = { inRange: false, held: 'stone_pickaxe', weapon: 'stone_sword', lastHitAt: 0, now: 10000 };
+  assert.strictEqual(D.swingPlan({ ...base, near: false }), 'wait');
+  assert.strictEqual(D.swingPlan({ ...base, near: true }), 'equip');
+});
+
+test('poursuite : but pris par un autre 2,5 s, ou caché 8 s sans approche → lâchée ; sinon jamais', () => {
+  const run = (o, ms) => { const w = D.createChaseWatch(); let r = null; for (let t = 0; t <= ms && !r; t += 100) { const v = w.note({ id: 7, now: t, dist: 10, near: false, seen: true, ours: true, ...(typeof o === 'function' ? o(t) : o) }); if (v) r = [v, t]; } return r; };
+  assert.deepStrictEqual(run({ ours: false }, 60000), ['goal_taken', D.CHASE_LOST_MS]);
+  assert.deepStrictEqual(run({ seen: false }, 60000), ['hidden', D.CHASE_HIDDEN_MS]);
+  assert.strictEqual(run({}, 60000), null, 'visible et poursuivi');
+  assert.strictEqual(run({ ours: false, near: true }, 60000), null, 'au contact');
+  assert.strictEqual(run((t) => ({ seen: false, dist: 60 - t / 1000 }), 40000), null, 'on s en rapproche');
+  assert.strictEqual(run({ ours: false, held: true }, 60000), null, 'une fuite tient le but : elle décide');
+  assert.strictEqual(run((t) => ({ ours: false, id: Math.floor(t / 2000) }), 20000), null, 'chaque cible a son délai');
+});

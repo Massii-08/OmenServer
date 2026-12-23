@@ -10780,6 +10780,7 @@ async function _caveStairTo(t, tok) {
   const perp = { dx: plan.dir.dz, dz: plan.dir.dx };
   const dirs = [plan.dir, perp, { dx: -perp.dx, dz: -perp.dz }];
   let last = null;
+  const spent = {};                                          // où est passé le temps, tous caps confondus (descendDiagonal)
   for (let i = 0; i < dirs.length && !tok.cancelled && !teleported() && !arrived(); i++) {
     const p = pos();
     if (!p || caveIronPick.stairOvershot(p, t)) break;
@@ -10791,6 +10792,7 @@ async function _caveStairTo(t, tok) {
       targetY: t.y - 1, maxDepth: Math.ceil(p.y - t.y) + 12, onSurvivalTick: descentSurvivalTick,
       stopWhen: () => teleported() || arrived(),
     }, subTok), 240000, () => { sub.cut = true; stop(); });
+    for (const k of Object.keys((last && last.spent) || {})) spent[k] = (spent[k] || 0) + last.spent[k];
     if (last && last.ok) break;
     if (!(last && /water|lava|drop|no_progress|air_at|dig_failed|timeout/.test(String(last.reason || 'timeout')))) break;
   }
@@ -10804,8 +10806,9 @@ async function _caveStairTo(t, tok) {
   }
   const yEnd = pos() ? pos().y : yStart;
   const reached = !tpd && !!arrived();
+  const spentS = Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, k === 'forced' ? v : Math.round(v / 100) / 10]));
   emit({ type: 'cave_stair_done', reached, overshot, teleported: tpd, y: Math.round(yEnd),
-    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined });
+    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined, spent_s: spentS });
   return { tried: true, reached, overshot, teleported: tpd };
 }
 
@@ -13397,8 +13400,9 @@ async function branchSurvivalTick() {
 // SURTOUT PAS ensureTorches (miner du charbon via gather déplacerait le bot et désalignerait
 // l'escalier 1×2 → digs hors range au palier suivant). La descente Y64→-58 dure plusieurs minutes
 // pendant lesquelles seuls les réflexes event-driven protégeaient le bot.
+// `seenOnly` (23/12) : un monstre derrière la roche n'est pas un combat, l'escalier continue.
 async function descentSurvivalTick() {
-  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, hunt: false, seenOnly: true, canSee: canSeeEntityNow, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
   try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
 }
 
@@ -19099,6 +19103,8 @@ function witchTick() {
 // devant un marcheur collé. Ne s'applique ni à un abri / pilier / mur en cours, ni à une fuite.
 const _duelLock = duel.createDuelLock();
 const _duelStats = duel.createDuelStats();
+const _chaseWatch = duel.createChaseWatch();
+let _chaseAt = 0;                      // relu 4 fois par seconde : la ligne de vue coûte un lancer de rayon
 let _crowd = null;                     // repli en cours { target, t0, from, markAt }
 let _crowdRestUntil = 0;
 let _crowdRuns = [];                    // débuts des replis récents
@@ -19120,6 +19126,21 @@ async function duelGate() {
   while (duelActive()) await sleep(100);
 }
 
+/** Un monstre que plus rien ne poursuit n'est plus un combat : la cible est lâchée (duel.createChaseWatch). → true si lâchée. */
+function chaseLost(t, dist, near) {
+  if (t.kind !== 'Hostile mobs' || t.name === 'enderman') return false;     // gibier, chasse aux perles : bornés par leur skill
+  const now = Date.now();
+  if (now >= _chaseAt && now - _chaseAt < 250) return false;
+  _chaseAt = now;
+  const g = bot.pathfinder && bot.pathfinder.goal;
+  const why = _chaseWatch.note({ id: t.id, now, dist, near, seen: near || canSeeEntityNow(t), ours: !!g && g.entity === t,
+    held: _skelRushBusy || goalHeld(_creeperHold, now) });                    // charge ou fuite en cours : elle décide
+  if (!why) return false;
+  emit({ type: 'pvp_dropped', mob: t.name, why, dist: Math.round(dist * 10) / 10 });
+  bot.pvp.stop();
+  return true;
+}
+
 /** Remplace PVP.update : même enchaînement, mais la recharge est respectée et l'arme remise en main. */
 function pvpDuelUpdate() {
   const pvp = bot.pvp;
@@ -19129,19 +19150,21 @@ function pvpDuelUpdate() {
     const d = pvp.target.position.distanceTo(bot.entity.position);
     if (d > pvp.viewDistance) { pvp.stop(); return; }
     pvp.wasInRange = d <= duel.PVP_ATTACK_RANGE;
+    const near = duel.weaponNear(d, d <= duel.DUEL_REACH && canSeeEntityNow(pvp.target));
+    if (chaseLost(pvp.target, d, near)) return;
     // Sa cible est hors de portée et un AUTRE ennemi colle : duelTick frappe celui-là (l'aura, elle, se tait dès
     // qu'une cible pvp existe — un ennemi au contact pouvait taper sans jamais être touché).
     if (!pvp.wasInRange && duelActive()) return;
-    duelSwing(pvp.target, pvp.wasInRange);
+    duelSwing(pvp.target, pvp.wasInRange, near);
   } catch (e) { swallow('duel:pvp', e); }
 }
 
 /** UN coup sur `target` si l'arme est en main et rechargée. Seul endroit d'où part un coup de duel. */
-function duelSwing(target, inRange) {
+function duelSwing(target, inRange, near = true) {
   const now = Date.now();
   const w = bestWeapon(bot);
   const o = {
-    inRange, held: bot.heldItem ? bot.heldItem.name : null, weapon: w ? w.name : null,
+    inRange, near, held: bot.heldItem ? bot.heldItem.name : null, weapon: w ? w.name : null,
     lastHitAt: _auraLastHitAt, now, eating: eatLockActive(), pendingAt: _pvpSwingAt, busy: duelBusy(),
   };
   const act = duel.swingPlan(o);

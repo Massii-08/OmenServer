@@ -58,13 +58,13 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null,
     crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
     pfGoals: { GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
-    _waterEscape: null, _skelBusy: false, _shieldRaised: false,
+    _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false,
     _strikes: require('./skeletonResponse').createStrikeLog(),
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_duelLock', '_duelStats', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'wireDuel', 'duelFoe', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'wireDuel', 'duelFoe', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -339,4 +339,40 @@ test('repli : toujours talonné au bout du trajet → un autre trajet, puis on f
   assert.ok(end.took_ms <= C.RETREAT_MAX_MS * 3 + 500);
   assert.ok(sb.calls.includes('grant:8000'), 'dos au mur : on frappe');
   assert.notStrictEqual(sb._creeperHold.owner, 'crowd');
+});
+
+// ─── CIBLE HORS D ATTEINTE (23/12, carteB5/NethBot3 : trois escaliers, 443 s pour 26 blocs) ────────────
+const behindRock = () => {
+  const z = foe('zombie', 9);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_pickaxe' });
+  sb.canSeeEntityNow = () => false;
+  sb.bot.pvp.target = z;
+  sb.bot.pvp.stop = () => { sb.calls.push('pvp_stop'); sb.bot.pvp.target = undefined; };
+  return sb;
+};
+
+test('zombie derrière la roche : la pioche n est jamais remplacée par l épée, et la cible est lâchée', () => {
+  const sb = behindRock();
+  sb.bot.pathfinder.goal = { name: 'marche' };                       // l escalier a repris le but
+  for (let t = 0; t < 4000; t += 50) { sb.bot.pvp.update(); sb.clock.t += 50; }
+  assert.ok(!sb.calls.some((c) => c.startsWith('equip:')), sb.calls.join());
+  assert.ok(sb.calls.includes('pvp_stop'));
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'pvp_dropped').map((e) => [e.mob, e.why]), [['zombie', 'goal_taken']]);
+});
+
+test('charge sur un squelette, fuite en cours, gibier : la poursuite n est pas lâchée', () => {
+  for (const set of [(s) => { s._skelRushBusy = true; }, (s) => { s._creeperHold.until = s.clock.t + 60000; s._creeperHold.owner = 'creeper'; }, (s) => { s.bot.pvp.target.kind = 'Passive mobs'; }]) {
+    const sb = behindRock();
+    set(sb);
+    for (let t = 0; t < 4000; t += 50) { sb.bot.pvp.update(); sb.clock.t += 50; }
+    assert.ok(!sb.calls.includes('pvp_stop'), String(set));
+  }
+});
+
+test('zombie visible au contact, pioche en main : l épée sort toujours', () => {
+  const z = foe('zombie', 3);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_pickaxe' });
+  sb.bot.pvp.target = z;
+  sb.bot.pvp.update();
+  assert.ok(sb.calls.includes('equip:stone_sword'));
 });

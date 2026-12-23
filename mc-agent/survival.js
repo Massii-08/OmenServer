@@ -303,6 +303,7 @@ let _lastFightChosenAt = -Infinity;
 // terminé (`!isMoving`) ou si FLEE_RECALL_MS s'est écoulé (la menace a eu le temps de se déplacer).
 const FLEE_RECALL_MS = 5000;
 let _lastFleeAt = -Infinity;
+const CONTACT_DIST = 2.5;        // collé : on frappe même si un coin de bloc cache sa tête
 const HOLD_STRIKE_REACH = 3.5;   // frappe sur place : portée de coup d'un joueur (≈ 3)
 
 async function survivalTick(bot, deps = {}) {
@@ -386,7 +387,9 @@ async function survivalTick(bot, deps = {}) {
     emit(ev);
     return 'flee';
   }
-  if (decided === 'fight') {
+  // `seenOnly` : personne en vue ni au contact → pas de combat à travers la roche (escalier, 23/12).
+  const blind = !!deps.seenOnly && !fighters.length && !(nearestDist <= CONTACT_DIST);
+  if (decided === 'fight' && !blind) {
     // Jamais le creeper (il n'arrive ici que si `hasCreeper` est faux, mais on ne frappe pas un creeper).
     const target = fighters[0] || hostiles.find((h) => h.name !== 'creeper');
     if (!target) return null;

@@ -26,12 +26,14 @@ const SHOOTERS = new Set(['skeleton', 'stray', 'bogged']);
 
 /**
  * PUR — coup de mineflayer-pvp à ce tick : 'hit' | 'equip' | 'wait'.
- * @param {{inRange, held, weapon, lastHitAt, now, eating, pendingAt, busy}} o  busy = pose de blocs (abri, mur)
+ * @param {{inRange, near, held, weapon, lastHitAt, now, eating, pendingAt, busy}} o  busy = pose de blocs (abri, mur) ;
+ *   near === false = ennemi loin ou derrière la roche : l'outil du travail reste en main (23/12, carteB5/NethBot3 : la
+ *   pioche de l'escalier remplacée par l'épée à chaque tick, 443 s pour 26 blocs)
  */
 function swingPlan(o = {}) {
   if (o.eating) return 'wait';
   if (o.pendingAt && o.now - o.pendingAt < SWING_PENDING_MS) return 'wait';
-  if (!isWeapon(o.held) && isWeapon(o.weapon)) return o.busy ? 'wait' : 'equip';
+  if (!isWeapon(o.held) && isWeapon(o.weapon)) return o.busy || o.near === false ? 'wait' : 'equip';
   if (!o.inRange || !cooldownReady(o.lastHitAt, o.now, o.held)) return 'wait';
   return 'hit';
 }
@@ -42,6 +44,29 @@ function waitReason(o = {}) {
   if (o.pendingAt && o.now - o.pendingAt < SWING_PENDING_MS) return 'pending';
   if (!isWeapon(o.held) && isWeapon(o.weapon)) return 'hand';
   return o.inRange ? 'recharge' : 'range';
+}
+
+/** PUR — assez près pour sortir l'arme : au corps à corps, ou visible à portée de duel. */
+const TOUCH_DIST = 2.2;
+const weaponNear = (dist, seen) => dist <= TOUCH_DIST || (dist <= DUEL_REACH && !!seen);
+
+// POURSUITE SANS FIN (23/12) : mineflayer-pvp garde sa cible jusqu'à sa mort ou 128 blocs. Quand le travail a repris le
+// but du pathfinder, ou que l'ennemi est derrière la roche, plus personne ne va vers lui, mais le bot reste « en combat »
+// (épée ressortie, appels d'un équipier refusés). Un ennemi qui revient au contact est repris par le duel et l'aura.
+const CHASE_LOST_MS = 2500;
+const CHASE_HIDDEN_MS = 8000;
+/** Suivi d'une cible : note(…) à chaque tick → 'goal_taken' | 'hidden' (la lâcher) | null. */
+function createChaseWatch() {
+  let id = null, engagedAt = 0, gainAt = 0, best = Infinity;
+  return {
+    note({ id: i, now, dist, near, seen, ours, held }) {
+      if (i !== id || near || held) { id = i; engagedAt = now; gainAt = now; best = dist; return null; }
+      if (ours) engagedAt = now;
+      if (seen || dist <= best - 1) { gainAt = now; best = dist; }
+      if (now - engagedAt >= CHASE_LOST_MS) return 'goal_taken';
+      return now - gainAt >= CHASE_HIDDEN_MS ? 'hidden' : null;
+    },
+  };
 }
 
 /** PUR — ce combat tient-il les déplacements ? Mêlée seulement ; nage, réponse à un tireur, fuite récente : non. */
@@ -160,6 +185,7 @@ function createDuelStats() {
 }
 
 module.exports = {
+  weaponNear, createChaseWatch, CHASE_LOST_MS, CHASE_HIDDEN_MS,
   swingPlan, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, followRangeFor, backStepOk, straightOk, createDuelStats,
   DUEL_REACH, DUEL_LINGER_MS, DUEL_MAX_MS, DUEL_REST_MS, PVP_ATTACK_RANGE, WALKERS, SHOOTERS,
 };

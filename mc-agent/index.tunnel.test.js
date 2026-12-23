@@ -53,6 +53,7 @@ test('les ticks de survie du tunnel et de la descente fuient via tunnelAwareFlee
     const sb = {
       bot: { entity: null, inventory: { emptySlotCount: () => 30 } }, emit() {},
       survivalTick: async (b, deps) => { got.push(deps.fleeFrom); },
+      canSeeEntityNow: () => true,
       eat: async () => {}, fleeFrom: () => {}, tunnelAwareFlee: () => {},
       withTimeout: async () => {}, ensureTorches: async () => {}, furnaceJobTick: async () => {},
       recordAnchor: (a) => a, tossJunk: async () => {}, stopMotion: () => {},

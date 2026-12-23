@@ -36,9 +36,10 @@ async function waitHandFree(bot, { token = null, busy = null, stepMs = 100, digM
  * Creuse, en reprenant le MÊME bloc après une coupure.
  *  reread() : relit le bloc avant un nouvel essai → { block } | { done:true } (parti) | { stop:{…} } (eau, hors de portée…).
  *  prepare(block) : remet l'outil en main avant un nouvel essai (la bouchée ou le duel l'a changé).
+ *  expired() : vrai → on rend la main au prochain essai ({ expired:true }).
  * → { ok:true } | { ok:false, err, cancelled? } | { ok:false, err, …stop }, toujours avec `waited` (ms).
  */
-async function digPersist(bot, block, { token = null, busy = null, retryMs = 400, reread, prepare = null } = {}) {
+async function digPersist(bot, block, { token = null, busy = null, retryMs = 400, reread, prepare = null, expired = null } = {}) {
   let err = null;
   let waited = 0;                    // temps rendu à la survie : l'appelant ne le compte pas comme de la lenteur
   let cur = block;
@@ -50,6 +51,7 @@ async function digPersist(bot, block, { token = null, busy = null, retryMs = 400
     waited += Date.now() - t0;
     if (token && token.cancelled) return { ok: false, cancelled: true, err, waited };
     if (n > 0) {
+      if (expired && expired()) return { ok: false, err, waited, expired: true };
       const r = reread();
       if (r.done) return { ok: true, waited };
       if (r.stop) return Object.assign({ ok: false, err, waited }, r.stop);
