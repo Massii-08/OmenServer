@@ -110,3 +110,33 @@ test('mountainGate : la nuit, un bot nu SOUS TERRE (dans la roche) peut miner le
   assert.strictEqual(M.mountainGate(Object.assign({}, night, { underground: true, hp: 6 })).why, 'low_hp');
   assert.strictEqual(M.mountainGate(Object.assign({}, night, { underground: true, inWater: true })).why, 'water');
 });
+
+test('mountainStop : le compte y est → enough ; pour un coéquipier (need 0) jamais', () => {
+  const { mountainStop } = require('./mountainIron');
+  assert.strictEqual(mountainStop({ need: 24, have: 24, raw: 24, tod: 3000, worn: 0 }), 'enough');
+  assert.strictEqual(mountainStop({ need: 24, have: 23, raw: 23, tod: 3000, worn: 0 }), null);
+  assert.strictEqual(mountainStop({ need: 0, have: 40, raw: 40, tod: 3000, worn: 4 }), null);
+});
+
+test('mountainStop : le soir, assez tôt pour fondre ce qu on a', () => {
+  const { mountainStop } = require('./mountainIron');
+  const at = (tod, raw, o = {}) => mountainStop(Object.assign({ need: 24, have: raw, raw, tod, worn: 0 }, o));
+  assert.strictEqual(at(10899, 9), null);
+  assert.strictEqual(at(10900, 9), 'dusk');
+  assert.strictEqual(at(11500, 4), null);
+  assert.strictEqual(at(11999, 0), null);
+  assert.strictEqual(at(12000, 0), 'dusk');
+  assert.strictEqual(at(13000, 9, { worn: 2 }), null, 'armé : la nuit ne l arrête pas');
+  assert.strictEqual(at(13000, 9, { night: true }), null, 'sous la roche, on continue');
+  assert.strictEqual(at(23500, 9), null, 'l aube');
+  assert.strictEqual(at(undefined, 9), null, 'heure inconnue');
+});
+
+test('mountainGate : pas de nouveau chantier de surface au crépuscule pour un bot peu armé', () => {
+  const { mountainGate } = require('./mountainIron');
+  const g = (o) => mountainGate(Object.assign({ objectiveOk: true, pickTier: 2, hp: 20, y: 80, night: false, worn: 0 }, o));
+  assert.strictEqual(g({ tod: 10799 }).ok, true);
+  assert.deepStrictEqual(g({ tod: 10800 }), { ok: false, why: 'dusk' });
+  assert.strictEqual(g({ tod: 10800, worn: 2 }).ok, true);
+  assert.strictEqual(g({}).ok, true, 'heure inconnue : comme avant');
+});

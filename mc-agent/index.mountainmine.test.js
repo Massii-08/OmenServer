@@ -1,0 +1,103 @@
+'use strict';
+// CÂBLAGE du chantier de fer de montagne (23/12) : le VRAI texte de index.js dans un bac à sable strict.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+const grab = (re, l) => { const m = SRC.match(re); assert.ok(m, l + ' introuvable'); return m[0]; };
+const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), n);
+
+function V(x, y, z) { return { x, y, z, distanceTo(o) { return Math.hypot(x - o.x, y - o.y, z - o.z); } }; }
+function sandbox(o = {}) {
+  const ores = new Set((o.ores || [[3, 70, 0], [3, 71, 0], [3, 72, 0], [30, 80, 0]]).map((q) => q.join(',')));
+  const items = [{ name: 'stone_pickaxe', count: 1 }].concat(o.items || []);
+  const add = (n, k) => { const i = items.find((x) => x.name === n); if (i) i.count += k; else items.push({ name: n, count: k }); };
+  const sb = {
+    events: [], notes: [], goals: [], items, ores, t: 1e12, forced: 0,
+    emit(e) { sb.events.push(e); }, swallow(c, e) { throw e; },
+    Math, Number, Object, Array, Set, Map, String, Promise, Error, JSON, setInterval, clearInterval,
+    Date: { now: () => sb.t }, sleep: async (ms) => { sb.t += ms; },
+    vec3Lib: V, taskToken: { cancelled: false }, _tpCount: 0, _teamClaims: null, _caveTripBusy: false, _mountainBusy: false, _furnaceJob: null, furnaceJobNear: () => true,
+    _mountainCache: {}, mountainIronPick: require('./mountainIron'), caveIronPick: require('./caveIron'),
+    mountainMine: require('./skills/mountainMine').mountainMine, armorNeed: require('./goals').armorNeed, buildCtxInv: require('./goals').buildCtxInv,
+    PASSIVE_FOOD_MOBS: require('./survival').PASSIVE_FOOD_MOBS, caveApproachBudgetMs: require('./skills/caveHunt').approachBudgetMs,
+    caveTravelVerdict: () => (sb.verdict || false), _wornArmor: () => new Set(o.worn || []), _caveInvTier: () => 2,
+    mountainIronForPlanner: () => ({ key: 'k', x: 4, y: 70, z: 0, count: ores.size, dist: 4, visible: ores.size, ores: [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z }; }) }),
+    _mountainNoteTried: (k, w) => sb.notes.push(w), descentSurvivalTick: async () => {}, branchSurvivalTick: async () => { throw new Error('de nuit seulement'); },
+    tossJunkBehind: async () => {}, isInWater: () => false, escapeWater: async () => {}, stopMotion() {}, _caveSettle: async () => true,
+    floodFillVein: async () => 0, _diamondFaceVisible: () => true, bmNeighborsHaveLava: () => null, bestToolFor: () => items[0],
+    Movements: function () {}, withTempMovements: async (b, M, t, fn) => fn(),
+    withTimeout: (p) => Promise.resolve(p).catch(() => ({ ok: false })),
+    pfGoals: { GoalNear: function (x, y, z) { Object.assign(this, { x, y, z }); } },
+    _caveLegsTo: async (t) => { sb.legs = (sb.legs || 0) + 1; sb.bot.entity.position = V(t.x - 3, t.y, t.z); return true; },
+    bot: {
+      time: { timeOfDay: o.tod == null ? 3000 : o.tod }, entity: { position: V(0, 70, 0) }, entities: {}, heldItem: null,
+      inventory: { items: () => items, emptySlotCount: () => 20 },
+      pvp: { target: o.prey ? { name: o.prey } : null, forceStop() { sb.forced++; } },
+      equip: async (it) => { sb.bot.heldItem = it; }, stopDigging() {},
+      blockAt: (q) => ({ name: ores.has([q.x, q.y, q.z].join(',')) ? 'iron_ore' : 'air', position: q }),
+      dig: async (b) => { sb.t += 1500; ores.delete([b.position.x, b.position.y, b.position.z].join(',')); add('raw_iron', 1); if (sb.onDig) sb.onDig(); },
+      pathfinder: { goal: null, setGoal(g) { this.goal = g; }, goto: async (g) => { sb.goals.push(g); sb.t += 3000; if (o.noPath && sb.goals.length <= o.noPath) throw Object.assign(new Error('Took to long to decide path to goal!'), { name: 'Timeout' }); sb.bot.entity.position = V(g.x - 2, g.y, g.z); } },
+    },
+  };
+  vm.createContext(sb);
+  vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
+    ...['_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    'this.go = runMountainIron; this.gain = skillExpiredGain;'].join('\n'), sb);
+  return sb;
+}
+const done = (sb) => sb.events.find((e) => e.type === 'mountain_iron' && e.phase === 'done');
+
+test('trois minerais cassés d un seul arrêt, le quatrième au trajet suivant ; la poursuite d une bête est lâchée', async () => {
+  const sb = sandbox({ prey: 'rabbit' });
+  const r = await sb.go();
+  assert.deepStrictEqual([r.ok, r.iron_got], [true, 4]);
+  assert.strictEqual(sb.goals.length, 1, 'le 1er groupe est à portée de bras, un seul trajet');
+  assert.strictEqual(sb.forced, 1);
+  const e = done(sb);
+  assert.deepStrictEqual([e.outcome, e.reached, e.gone, e.iron_got, e.left], ['done', 2, 0, 4, 0]);
+  assert.deepStrictEqual(sb.notes, ['done']);
+  assert.strictEqual(sb._mountainBusy, false);
+});
+
+test('A* à bout de temps vers un filon lointain → jambes de 8 blocs, puis minage', async () => {
+  const sb = sandbox({ ores: [[30, 80, 0]], noPath: 1 });
+  assert.strictEqual((await sb.go()).ok, true);
+  assert.strictEqual(sb.legs, 1);
+});
+
+test('le compte y est → arrêt, filon gardé pour plus tard, but réussi', async () => {
+  const sb = sandbox({ items: [{ name: 'iron_pickaxe', count: 1 }, { name: 'iron_ingot', count: 3 }], worn: ['iron_helmet', 'iron_leggings', 'iron_chestplate'] });
+  const r = await sb.go();                                     // bottes : 4 fers, 3 en poche
+  assert.deepStrictEqual([r.ok, r.iron_got, done(sb).outcome], [true, 1, 'enough']);
+  assert.deepStrictEqual(sb.notes, []);
+});
+
+test('le soir : avec du fer → ok ; les mains vides → ni échec ni succès', async () => {
+  const a = sandbox({ tod: 11000 });
+  a.onDig = () => { a.bot.time.timeOfDay = 12100; };
+  assert.deepStrictEqual([(await a.go()).ok, done(a).outcome], [true, 'dusk']);
+  const b = sandbox({ tod: 12100 });
+  const r = await b.go();
+  assert.strictEqual(r.held, 'dusk');
+  assert.ok(!('ok' in r));
+});
+
+test('expiration avec du fer gagné → succès ; sans fer, ou pour un autre but → inchangé', async () => {
+  const sb = sandbox();
+  await sb.go();
+  const late = { ok: false, reason: 'timeout' };
+  assert.strictEqual(sb.gain({ skill: 'mountainIron' }, late).ok, true);
+  assert.strictEqual(sb.gain({ skill: 'branchMine' }, late), late);
+  sb.items.splice(1);
+  assert.strictEqual(sb.gain({ skill: 'mountainIron' }, late), late);
+});
+
+test('un seul maître : ni chasse ni marche opportuniste pendant un minage ou un escalier', () => {
+  for (const n of ['branchSurvivalTick', 'descentSurvivalTick']) assert.match(fnSrc(n), /survivalTick\(bot, \{[^}]*hunt: false/);
+  assert.match(SRC, /rareHunt: _diamondHuntBusy \|\| _mountainBusy,/);
+  assert.match(SRC, /r = skillExpiredGain\(g, r\);/);
+  assert.match(SRC, /^let _mountainBusy = false;/m);
+});

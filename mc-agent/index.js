@@ -95,7 +95,7 @@ const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
-const { nearestPassive, survivalTick, nearbyHostiles, lavaNearby, armorPoints, weaponDamage } = require('./survival');
+const { nearestPassive, survivalTick, nearbyHostiles, lavaNearby, armorPoints, weaponDamage, PASSIVE_FOOD_MOBS } = require('./survival');
 const { loadWorld, saveWorld, setObjective, clearObjective } = require('./worldModel');
 const { _nearestTable, tableKey, tablePlan, TABLE_REACH, TABLE_SEEK, pickJunkToToss, needsRoomFor } = require('./skills/craft'); // craftItem déjà importé plus haut
 const { fillOverflow, fillCapDue, tossTarget } = require('./fillCap');   // plafond de remblai (23/10)
@@ -118,6 +118,7 @@ const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStri
 const { digVisibleOre, oreStateOf: diamondOreStateOf, DIAMOND_ORES } = require('./skills/diamondDig');   // casse VÉRIFIÉE d'un diamant visible (25/10)
 const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en grotte (Massii 20/10)
 const caveIronPick = require('./caveIron');
+const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -5553,7 +5554,7 @@ async function gatherStone(goal) {
         // Survie LÉGÈRE seulement (combat/fuite/manger) : ni torches (miner du charbon désaligne
         // l'escalier, cf. descendDiagonal) ni tossJunk (il jetterait le cobble qu'on vient chercher).
         onSurvivalTick: async () => {
-          try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+          try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
           try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
         },
         survivalEvery: 4,
@@ -8808,6 +8809,7 @@ async function runSkillWithTelemetry(g) {
   };
   let r;
   try { r = await boundedTask(run, timeoutFor(g.skill), { name: g.skill, own: true }); } finally { land(); }
+  if (typeof skillExpiredGain === 'function') r = skillExpiredGain(g, r);
   // Skill coupé par la nuit (nightHandToPlanner) : ni échec ni succès, le planner re-décide.
   if (typeof _nightPreempted !== 'undefined' && _nightPreempted === g.name) { _nightPreempted = null; if (!lifeStale(_gen) && !taskToken.cancelled) return { held: 'night' }; }
   // Coupé parce qu'un donneur attend à ma base : j'y vais, puis le planner re-décide au chantier.
@@ -9460,6 +9462,7 @@ function _caveBudgetRecord(r) {
 // de lui. Un trajet coupé rend `interrupted` : ce n'est pas un verdict sur la grotte (pas de disjoncteur),
 // et la grappe n'est mise de côté qu'à la 2e coupure en 10 min (sinon le planner la reprendrait en boucle).
 let _tpCount = 0;                    // téléportations vues (onTeleport) — lu pendant le trajet (niveau module, piège #56)
+let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
 let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours — lu par le timer du ramassage (oregrab.grabScope)
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
 let _caveInterrupts = {};            // key de grappe → [instants des coupures]
@@ -10099,7 +10102,7 @@ function mountainIronForPlanner() {
     let underground = false;
     try { underground = night && typeof nightUndergroundNow === 'function' && nightUndergroundNow(); } catch (e) { underground = false; }
     const gate = mountainIronPick.mountainGate({
-      objectiveOk: caveIronPick.ironCaveObjectiveOk(objT, {}), pickTier: _caveInvTier(),
+      objectiveOk: caveIronPick.ironCaveObjectiveOk(objT, {}), pickTier: _caveInvTier(), tod: known ? bot.time.timeOfDay : null,
       hp: bot && bot.health, y: p ? p.y : null, night, worn, inWater, underground,
     });
     if (gate.ok && p) {
@@ -10132,10 +10135,114 @@ function _mountainNoteTried(key, why) {
   _mountainCache = { at: 0, target: null, visible: 0 };
 }
 
+const _rawIron = () => ((bot.inventory && bot.inventory.items()) || []).reduce((n, i) => n + (i.name === 'raw_iron' ? i.count : 0), 0);
+let _mountainIron0 = null;                      // fer brut au départ du chantier — lu par skillExpiredGain
+
+/** S'arrêter et aller fondre ? Même compte que les buts fer de goals.js (sinon le but resterait ouvert). */
+function _mountainStopNow(night) {
+  const inv = buildCtxInv(bot);
+  const worn = _wornArmor();
+  const raw = inv.raw_iron || 0;
+  return mountainIronPick.mountainStop({
+    need: ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [...worn] }, 3),
+    have: raw + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0), raw, worn: worn.size, night,
+    tod: bot.time && bot.time.timeOfDay != null ? bot.time.timeOfDay : null,
+  });
+}
+
+/** Un but de trajet, borné, et coupé dès que le jeton tombe (soir, compte atteint, échéance). */
+async function _mountainGo(goal, ms, tok, errs) {
+  const watch = setInterval(() => { if (tok.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }, 500);
+  try {
+    await withTempMovements(bot, Movements, { canDig: true }, () => withTimeout(
+      Promise.resolve(bot.pathfinder.goto(goal)).catch((e) => { errs.push(e); throw e; }), Math.max(1000, ms),
+      () => { errs.push({ name: 'OwnTimeout' }); if (bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }));
+  } finally { clearInterval(watch); }
+}
+
+/** À portée de pioche ? De l'ŒIL au centre du bloc : la même mesure pour « arrivé » et pour « je casse ». */
+function _mountainReach(q) {
+  const p = bot.entity && bot.entity.position;
+  return !!p && Math.hypot(p.x - (q.x + 0.5), p.y + 1.62 - (q.y + 0.5), p.z - (q.z + 0.5)) <= 4.4;
+}
+
 /**
- * Skill `mountainIron` : rejoindre chaque minerai de la grappe en CREUSANT (le fer est dans la roche,
- * _caveGotoOre passe en canDig au 2e essai), puis floodFillVein (outil récoltant + garde lave + bornes).
- * Borné à MOUNTAIN_MAX_MS. Trace `mountain_iron` (start / done) avec le compte de blocs visibles.
+ * Rejoindre un minerai de montagne : d'un trait, sinon par jambes de 8 blocs (_caveLegsTo). L'A* cherche 5 s : vers un
+ * filon enterré à 30 blocs il rend « Took to long to decide path » — 12 des 19 sorties `unreachable`, abandonnées là.
+ */
+async function _mountainGoto(ore, tok, leftMs) {
+  const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - (ore.x + 0.5), p.y - ore.y, p.z - (ore.z + 0.5)) : Infinity; };
+  const near = () => _mountainReach(ore);
+  if (near()) return { reached: true };
+  const t0 = Date.now();
+  const d0 = dist();
+  const tp0 = _tpCount;
+  const errs = [];
+  const left = () => leftMs - (Date.now() - t0);
+  const cut = () => caveTravelVerdict({ teleported: _tpCount !== tp0, errs, d0, d1: dist() }) === 'interrupted';
+  await _mountainGo(new pfGoals.GoalNear(ore.x, ore.y, ore.z, 2), Math.min(caveApproachBudgetMs(d0), left()), tok, errs);
+  if (!near() && !tok.cancelled && !cut() && left() > 5000) {
+    await _caveLegsTo(ore, tok, errs, Date.now() + Math.min(60000, left()));
+    if (!near() && dist() <= 8 && !tok.cancelled && !cut() && left() > 3000) await _mountainGo(new pfGoals.GoalNear(ore.x, ore.y, ore.z, 2), Math.min(12000, left()), tok, errs);
+  }
+  if (near()) return { reached: true };
+  const last = errs[errs.length - 1];
+  return { reached: false, interrupted: cut(), why: last ? String(last.name || last.message).slice(0, 40) : 'no_progress' };
+}
+
+/** Ramasser ce qui est tombé autour (borné) : le compte de fer brut tranche. */
+async function _mountainPickup(at, want, tok) {
+  const seen = new Set();
+  for (let k = 0; k < 5 && _rawIron() < want && !tok.cancelled; k++) {
+    await sleep(k ? 150 : 500);                                // le drop tombe, et n'est ramassable qu'après 10 ticks
+    if (_rawIron() >= want) return;
+    const here = bot.entity.position;
+    const drop = Object.values(bot.entities || {})
+      .filter((e) => e && e.position && e.name === 'item' && !seen.has(e.id) && at.some((q) => Math.hypot(e.position.x - q.x, e.position.y - q.y, e.position.z - q.z) < 4))
+      .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))[0];
+    if (!drop) return;
+    seen.add(drop.id);
+    await _mountainGo(new pfGoals.GoalNear(Math.floor(drop.position.x), Math.floor(drop.position.y), Math.floor(drop.position.z), 0), 5000, tok, []);
+  }
+}
+
+/** Casser d'ici tous les minerais de la grappe à portée ET en vue, puis ramasser une fois. → les minerais cassés. */
+async function _mountainDig(ore, left, tok) {
+  const done = [];
+  const raw0 = _rawIron();
+  const at = (q) => bot.blockAt(vec3Lib(q.x, q.y, q.z));
+  const order = [ore, ...left.filter((q) => q !== ore)];
+  try { stopMotion(); } catch (e) { swallow('mountain:stop', e); }
+  for (let again = true; again && !tok.cancelled;) {           // un bloc cassé en découvre un autre
+    again = false;
+    for (const q of order) {
+      if (tok.cancelled) break;
+      if (done.includes(q) || !_mountainReach(q)) continue;
+      const b = at(q);
+      if (!b || !caveIronPick.isIronOre(b.name) || !_diamondFaceVisible(q) || bmNeighborsHaveLava(bot, q)) continue;   // lave : floodFillVein sait murer
+      const tool = bestToolFor(bot, b);
+      if (tool && !(bot.heldItem && bot.heldItem.name === tool.name)) { try { await bot.equip(tool, 'hand'); } catch (e) { swallow('mountain:equip', e); } }
+      if (!/^(stone|iron|diamond|netherite|copper)_pickaxe$/.test((bot.heldItem && bot.heldItem.name) || '')) break;
+      await withTimeout(bot.dig(b, true, 'raycast'), 10000, () => { try { bot.stopDigging(); } catch (e) { swallow('mountain:stop_dig', e); } });
+      const after = at(q);
+      if (after && !caveIronPick.isIronOre(after.name)) { done.push(q); again = true; }
+    }
+  }
+  if (done.length) await _mountainPickup(done, raw0 + done.length, tok);
+  return done;
+}
+
+/** Une expiration avec du fer gagné n'est pas un échec du but. */
+function skillExpiredGain(g, r) {
+  if (!r || r.ok || r.reason !== 'timeout' || g.skill !== 'mountainIron' || _mountainIron0 == null) return r;
+  const got = _rawIron() - _mountainIron0;
+  return got > 0 ? { ok: true, iron_got: got, expired: true } : r;
+}
+
+/**
+ * Skill `mountainIron` : skills/mountainMine.js décide de l'ordre et de l'arrêt, ici les gestes. Un seul maître du
+ * pathfinder : ni chasse (survivalTick hunt:false) ni marche du ramassage opportuniste (_mountainBusy) ; la bête à deux
+ * pas passe par grazeCutTick, qui arrête le chantier proprement. Trace `mountain_iron` (start / done).
  */
 async function runMountainIron() {
   _mountainCache = { at: 0, target: null, visible: 0 };
@@ -10148,50 +10255,54 @@ async function runMountainIron() {
   }
   const tok = taskToken;                        // CAPTURÉ : une préemption ne nous le vole pas
   const t0 = Date.now();
-  const rawIron = () => ((bot.inventory && bot.inventory.items()) || [])
-    .reduce((s, i) => s + (i.name === 'raw_iron' ? i.count : 0), 0);
-  const iron0 = rawIron();
+  const iron0 = _rawIron();
+  _mountainIron0 = iron0;
   const p0 = bot.entity && bot.entity.position;
   emit({ type: 'mountain_iron', phase: 'start', visible: target.visible, x: target.x, y: target.y, z: target.z,
     ores: target.count, dist: target.dist, from_y: p0 ? Math.round(p0.y) : null, night: !!target.night });
-  let mined = 0, reached = 0, gone = 0;
-  let outcome = 'done';
   const tp0 = _tpCount;                         // emmené ailleurs : on ne revient pas à pied vers le filon
+  // Une chasse lancée avant nous (settleSurvivalKit) suit encore sa bête : on la lâche.
+  const prey = bot.pvp && bot.pvp.target;
+  if (prey && PASSIVE_FOOD_MOBS.has(prey.name)) bot.pvp.forceStop();
   _caveTripBusy = true;                         // trySquad / tryRegroup ne nous arrachent pas au filon
+  _mountainBusy = true;
+  let m;
   try {
-    for (const ore of target.ores) {
-      if (tok.cancelled) { outcome = 'cancelled'; break; }
-      if (_tpCount !== tp0) { outcome = 'interrupted'; break; }
-      if (Date.now() - t0 > mountainIronPick.MOUNTAIN_MAX_MS) { outcome = 'timeout'; break; }
-      if (_teamClaims) { try { _teamClaims.refresh(target.key); } catch (e) {} }
-      const b = bot.blockAt(vec3Lib(ore.x, ore.y, ore.z));
-      if (!b) continue;
-      if (!caveIronPick.isIronOre(b.name)) { gone++; continue; }
-      // Pioche pierre+ en main de quoi récolter, sinon rien (toolGuard / canHarvestWith) — floodFillVein le
-      // revérifie bloc par bloc ; ici on évite juste un trajet pour rien.
-      if (_caveInvTier() < 2) { outcome = 'no_pick'; break; }
-      try { await branchSurvivalTick(); } catch (e) { /* best-effort */ }
-      if (tok.cancelled) { outcome = 'cancelled'; break; }
-      if (_tpCount !== tp0) { outcome = 'interrupted'; break; }
-      const near = await _caveGotoOre(ore, tok, null, 45000);
-      if (!near) continue;
-      reached++;
-      if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) { outcome = 'water'; break; } }
-      // withTimeout rend un objet à l'expiration : le compteur devenait « 0[object Object]1 » (26/10).
-      try { const n = await withTimeout(floodFillVein(bot, ore, tok), 90000, () => { try { stopMotion(); } catch (e) {} }); if (Number.isFinite(n)) mined += n; }
-      catch (e) { /* bloc suivant */ }
-    }
+    m = await mountainMine({
+      ores: target.ores, tok, deadline: t0 + mountainIronPick.MOUNTAIN_MAX_MS, now: Date.now,
+      pos: () => bot.entity && bot.entity.position,
+      stateOf: (q) => { const b = bot.blockAt(vec3Lib(q.x, q.y, q.z)); return b && !caveIronPick.isIronOre(b.name) ? 'gone' : 'ore'; },
+      stop: () => _mountainStopNow(!!target.night), moved: () => _tpCount !== tp0,
+      canMine: () => _caveInvTier() >= 2,       // pioche pierre+ (toolGuard)
+      // De jour, en surface : se battre, fuir, manger. Torches et four de mine (jusqu'à 90 s) sont pour le sous-sol.
+      survival: async () => {
+        if (_teamClaims) { try { _teamClaims.refresh(target.key); } catch (e) { swallow('mountain:claim', e); } }
+        if (target.night) return branchSurvivalTick();
+        await descentSurvivalTick();
+        if (bot.inventory.emptySlotCount() <= 3) await tossJunkBehind(bot);
+      },
+      goto: _mountainGoto, settle: _caveSettle, dig: _mountainDig,
+      wet: async () => {
+        if (!isInWater(bot)) return false;
+        try { await escapeWater(bot, { emit }); } catch (e) { swallow('mountain:water', e); }
+        return isInWater(bot);
+      },
+      vein: async (ore, step) => { const n = await withTimeout(floodFillVein(bot, ore, step), 45000, stopMotion); return Number.isFinite(n) ? n : 0; },
+    });
   } finally {
     _caveTripBusy = false;
-    try { if (_teamClaims) _teamClaims.release(target.key); } catch (e) {}
+    _mountainBusy = false;
+    try { if (_teamClaims) _teamClaims.release(target.key); } catch (e) { swallow('mountain:release', e); }
   }
-  const got = Math.max(0, rawIron() - iron0);
-  if (outcome === 'done' && reached === 0) outcome = gone >= target.ores.length ? 'gone' : 'unreachable';
-  emit({ type: 'mountain_iron', phase: 'done', outcome, visible: target.visible, x: target.x, y: target.y, z: target.z,
-    ores: target.count, reached, gone, mined, iron_got: got, took_s: Math.round((Date.now() - t0) / 1000) });
-  if (outcome !== 'cancelled' && outcome !== 'interrupted') _mountainNoteTried(target.key, outcome);
+  const got = Math.max(0, _rawIron() - iron0);
+  emit({ type: 'mountain_iron', phase: 'done', outcome: m.outcome, visible: target.visible, x: target.x, y: target.y, z: target.z,
+    ores: target.count, reached: m.reached, gone: m.gone, mined: m.mined, iron_got: got, took_s: Math.round((Date.now() - t0) / 1000),
+    why: m.why, cut: m.cut, left: m.left, travel_s: Math.round(m.travel_ms / 1000), mine_s: Math.round(m.mine_ms / 1000) });
+  // Mise de côté 30 min, sauf un chantier qu'on nous a fait quitter ou qui avançait : ce qui reste est encore bon.
+  if (!/^(cancelled|interrupted|enough|dusk)$/.test(m.outcome) && !(m.outcome === 'timeout' && got > 0)) _mountainNoteTried(target.key, m.outcome);
   if (got > 0) return { ok: true, iron_got: got };
-  return { ok: false, reason: outcome === 'done' ? 'no_iron' : outcome };
+  if (m.outcome === 'dusk' || m.outcome === 'enough') return { held: m.outcome };
+  return { ok: false, reason: m.outcome === 'done' ? 'no_iron' : m.outcome };
 }
 
 /**
@@ -12079,7 +12190,7 @@ function ironLawnEnd(r) {
 }
 
 async function branchSurvivalTick() {
-  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
   try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
   // Ancre profonde SÈCHE : on est dans le branch-mine (y≈-58). Si l'OXYGÈNE est plein (= hors de
   // l'eau, sur la terre ferme du tunnel) ET on est profond, on mémorise la position comme refuge sec.
@@ -12122,7 +12233,7 @@ async function branchSurvivalTick() {
 // l'escalier 1×2 → digs hors range au palier suivant). La descente Y64→-58 dure plusieurs minutes
 // pendant lesquelles seuls les réflexes event-driven protégeaient le bot.
 async function descentSurvivalTick() {
-  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+  try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
   try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
 }
 
@@ -16404,7 +16515,7 @@ setInterval(async () => {
       goal: bot.pathfinder ? bot.pathfinder.goal : null,
       ownGoal: _oreGrabGoal,
       stair: _stairDepth > 0,
-      rareHunt: _diamondHuntBusy,     // caveHunt vise déjà le diamant : pas de détour par-dessus son approche
+      rareHunt: _diamondHuntBusy || _mountainBusy,     // caveHunt vise déjà le diamant : pas de détour par-dessus son approche
     });
     let scope = scopeNow();
     if (!scope.run) return;   // migration EXCLUSIVE : ni but posé, ni dig lancé sous ses jambes

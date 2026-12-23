@@ -17,11 +17,11 @@ test('runSkill : le skill mountainIron est dispatché et borné', () => {
 });
 
 test('runMountainIron trace mountain_iron start/done avec le compte de blocs visibles', () => {
-  const body = SRC.slice(SRC.indexOf('async function runMountainIron'), SRC.indexOf('async function runMountainIron') + 5000);
+  const body = SRC.slice(SRC.indexOf('async function runMountainIron'), SRC.indexOf('async function runMountainIron') + 6000);
   assert.match(body, /type: 'mountain_iron', phase: 'start', visible: target\.visible/);
-  assert.match(body, /type: 'mountain_iron', phase: 'done', outcome, visible: target\.visible/);
-  assert.match(body, /floodFillVein\(bot, ore, tok\)/);           // outil récoltant + garde lave
-  assert.match(body, /_caveInvTier\(\) < 2/);                       // jamais sans pioche pierre+
+  assert.match(body, /type: 'mountain_iron', phase: 'done', outcome: m\.outcome, visible: target\.visible/);
+  assert.match(body, /floodFillVein\(bot, ore, step\)/);          // outil récoltant + garde lave, coupé par l'arrêt du chantier
+  assert.match(body, /_caveInvTier\(\) >= 2/);                      // jamais sans pioche pierre+
 });
 
 test('le bouclier forgé est enfilé en main secondaire', () => {

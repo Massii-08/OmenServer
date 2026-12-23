@@ -539,3 +539,11 @@ test('survivalTick holdPosition : hostile hors de portée → null (on reste dan
   assert.strictEqual(fled, 0);
   assert.deepStrictEqual(calls.attack, []);
 });
+
+test('survivalTick hunt:false (minage en cours) : la bête proche ne vole pas le pathfinder', async () => {
+  const f = fakeBot({ food: 6, items: [], entities: [{ name: 'pig', position: { x: 3, y: 64, z: 0, distanceTo: () => 3 } }] });
+  const seen = [];
+  f.bot.pvp = { attack: (e) => seen.push(e.name) };
+  assert.strictEqual(await survivalTick(f.bot, { hunt: false }), null);
+  assert.deepStrictEqual(seen, []);
+});

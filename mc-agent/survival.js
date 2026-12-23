@@ -405,7 +405,9 @@ async function survivalTick(bot, deps = {}) {
   }
   if (await eatAny(bot)) { emit({ type: 'survival', action: 'eat' }); return 'eat'; }
   if (hold) return null;   // pas de chasse hors du trou
-  if (needHunt(bot)) {
+  // `hunt: false` (23/12) : un minage ou un escalier tient le pathfinder. `pvp.attack` n'attend rien et lui vole chaque but
+  // (rdvp1/NethBot3 : 22 trajets coupés sur 25). La bête toute proche passe par la coupure propre (grazeCutTick).
+  if (deps.hunt !== false && needHunt(bot)) {
     const prey = nearestPassive(bot, 24);
     if (prey) {
       const w = bestWeapon(bot);

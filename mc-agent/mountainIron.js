@@ -28,6 +28,15 @@ const MOUNTAIN_SORTIE_OVERHEAD = 40;
 const MOUNTAIN_NIGHT_MAX_DIST = 24;
 const MOUNTAIN_NIGHT_MAX_CLIMB = 3;
 
+// LE SOIR (23/12, rdvp1/NethBot3 : 9 fers bruts en poche, la nuit tombe en plein chantier) : un bot peu armé doit avoir
+// FONDU avant les monstres (12 800). Une fonte = 200 ticks par fer, 8 au plus d'un coup ; sans de quoi faire une pièce,
+// il creuse jusqu'au coucher. Et on n'ouvre plus de chantier de surface après MOUNTAIN_LAST_START.
+const MOUNTAIN_DUSK_TICK = 12000;
+const MOUNTAIN_LAST_START = 10800;
+const MOUNTAIN_NIGHT_END = 23200;
+const SMELT_TICKS = 200;
+const PIECE_MIN_IRON = 4;
+
 const IRON_NAMES = new Set(['iron_ore', 'deepslate_iron_ore']);
 
 function _fin(n) { return typeof n === 'number' && Number.isFinite(n); }
@@ -137,7 +146,7 @@ function pickMountainIron(ores, from, opts = {}) {
 
 /**
  * PUR — le fer de montagne est-il envisageable maintenant ?
- * sig = { objectiveOk, pickTier, hp, y, night, worn, inWater, underground }
+ * sig = { objectiveOk, pickTier, hp, y, night, worn, inWater, underground, tod }
  * → { ok, why }. La NUIT, un bot à moins de 2 pièces ne fait pas de chantier de surface (règle de nuit) —
  * SAUF sous terre (26/10, `underground` : descendu dans la roche par la nuit au travail) : il y mine le fer
  * qu'il voit, à portée courte (MOUNTAIN_NIGHT_*), why 'night_underground'.
@@ -152,10 +161,25 @@ function mountainGate(sig = {}) {
   if (s.night && !(_fin(s.worn) && s.worn >= 2)) {
     return s.underground === true ? { ok: true, why: 'night_underground' } : { ok: false, why: 'night' };
   }
+  if (_fin(s.tod) && s.tod >= MOUNTAIN_LAST_START && s.tod < MOUNTAIN_NIGHT_END && !(_fin(s.worn) && s.worn >= 2)) return { ok: false, why: 'dusk' };
   return { ok: true, why: 'ok' };
 }
 
+/**
+ * PUR — s'arrêter maintenant et aller fondre ? sig = { need (fer qui manque à l'équipement), have (brut + lingots + four), raw, tod, worn, night }
+ * `need` ≤ 0 = on mine pour un coéquipier : pas de compte à atteindre. `night` = chantier de nuit sous la roche.
+ */
+function mountainStop(sig = {}) {
+  const s = sig || {};
+  if (s.need > 0 && s.have >= s.need) return 'enough';
+  if (s.night || !_fin(s.tod) || (_fin(s.worn) && s.worn >= 2)) return null;
+  const raw = Number(s.raw) || 0;
+  const limit = raw >= PIECE_MIN_IRON ? MOUNTAIN_DUSK_TICK + 500 - SMELT_TICKS * Math.min(8, raw) : MOUNTAIN_DUSK_TICK;
+  return s.tod >= limit && s.tod < MOUNTAIN_NIGHT_END ? 'dusk' : null;
+}
+
 module.exports = {
+  mountainStop, MOUNTAIN_DUSK_TICK, MOUNTAIN_LAST_START,
   mountainOres, mountainClusters, mountainKey, mountainFailsPrune, mountainFailAdd, pickMountainIron, mountainGate,
   MOUNTAIN_MIN_Y, MOUNTAIN_SCAN_DIST, MOUNTAIN_SCAN_COUNT, MOUNTAIN_MAX_DIST, MOUNTAIN_BOT_MIN_Y, MOUNTAIN_MIN_HP,
   MOUNTAIN_FAIL_TTL_MS, MOUNTAIN_MAX_MS, IRON_NAMES, MOUNTAIN_SORTIE_OVERHEAD, MOUNTAIN_NIGHT_MAX_DIST, MOUNTAIN_NIGHT_MAX_CLIMB,
