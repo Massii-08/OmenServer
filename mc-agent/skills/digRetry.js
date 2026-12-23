@@ -71,18 +71,19 @@ function cutterFromStack(stack) {
  *  prepare(block) : remet l'outil en main avant un nouvel essai (la bouchée ou le duel l'a changé) ; faux = plus d'outil, on
  *  s'arrête ({ noTool:true }) au lieu de finir à la main.
  *  expired() : vrai → on rend la main au prochain essai ({ expired:true }).
+ *  aim(block) : place le regard avant chaque essai ; mineflayer ne le bouge alors pas (sous les pieds, il viserait un cap au hasard).
  * → { ok:true } | { ok:false, err, cancelled? } | { ok:false, err, …stop }, toujours avec `waited` (ms).
  * Événement `dig_cut` { by, n, ok, block } : un par bloc coupé par un système connu.
  */
-async function digPersist(bot, block, { token = null, busy = null, retryMs = 400, reread, prepare = null, expired = null,
+async function digPersist(bot, block, { token = null, busy = null, retryMs = 400, reread, prepare = null, expired = null, aim = null,
   freeMs = DIG_FREE_MS, busyMaxMs = DIG_BUSY_MS, say = _emit } = {}) {
   const cuts = { by: null, n: 0 };
-  const r = await _persist(bot, block, { token, busy, retryMs, reread, prepare, expired, freeMs, busyMaxMs }, cuts);
+  const r = await _persist(bot, block, { token, busy, retryMs, reread, prepare, expired, aim, freeMs, busyMaxMs }, cuts);
   if (cuts.by) { try { say({ type: 'dig_cut', by: cuts.by, n: cuts.n, ok: !!r.ok, block: block && block.name }); } catch (e) { swallow('dig:say', e); } }
   return r;
 }
 
-async function _persist(bot, block, { token, busy, retryMs, reread, prepare, expired, freeMs, busyMaxMs }, cuts) {
+async function _persist(bot, block, { token, busy, retryMs, reread, prepare, expired, aim, freeMs, busyMaxMs }, cuts) {
   let err = null;
   let waited = 0;                    // temps rendu à la survie : l'appelant ne le compte pas comme de la lenteur
   let free = 0;                      // pioche et pauses pour rien, la main étant à nous
@@ -111,7 +112,7 @@ async function _persist(bot, block, { token, busy, retryMs, reread, prepare, exp
     const hear = typeof bot.on === 'function' && typeof bot.removeListener === 'function';
     if (hear) bot.on('diggingAborted', onCut);
     const t1 = Date.now();
-    try { await bot.dig(cur); return { ok: true, waited }; }
+    try { if (aim) { await aim(cur); await bot.dig(cur, 'ignore'); } else await bot.dig(cur); return { ok: true, waited }; }
     catch (e) {
       err = (e && e.message) ? String(e.message).slice(0, 80) : String(e);
       if (!isTransientDigError(err)) return { ok: false, err, waited };

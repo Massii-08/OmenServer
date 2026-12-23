@@ -40,6 +40,7 @@ function sandbox(o = {}) {
     awaitWarp: async () => ({ warped: true }), isInWater: () => false, nightLockdownNow: () => !!o.night, _nearestThreatDist: () => (sb.foe == null ? null : sb.foe),
     pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); } }, openFurnaceSoon: (b, block) => b.openFurnace(block), vec3Lib: (x, y, z) => ({ x, y, z }),
     _mountainGo: async (goal, ms, tok, errs) => { sb.goes = (sb.goes || 0) + 1; clock.t += 3000; if (o.go) o.go(sb, goal, errs); else Object.assign(sb.bot.entity.position, { x: goal.x + 1, y: goal.y, z: goal.z }); },
+    _caveRouteTo: async (ores, tok, errs) => { sb.routes = (sb.routes || 0) + 1; return o.route ? o.route(sb, ores[0], errs) : false; },
     _caveLegsTo: async (t, tok, errs) => { sb.legs = (sb.legs || 0) + 1; clock.t += 10000; if (o.legs) o.legs(sb, t, errs); return true; },
     _caveSettle: async () => { sb.settled = (sb.settled || 0) + 1; return true; }, reclaimBlock: async () => { sb.reclaimed = true; },
     bot: {
@@ -66,6 +67,17 @@ test('rdvp1 : trajet coupé par un combat → on laisse finir et on reprend, le 
   assert.strictEqual(await sb.collectFurnaceJob('goal'), true);
   assert.strictEqual(sb.settled, 2);
   assert.strictEqual(sb.bag.iron_ingot, 8);
+});
+
+test('dixs1/NethBot1 (17 blocs en 76 s, 12 lingots prêts) : le trajet calculé d abord, l approche au jugé seulement sans lui', async () => {
+  const there = (s, t) => { Object.assign(s.bot.entity.position, { x: t.x + 2, y: t.y, z: t.z }); return true; };
+  const go = async (o) => { const s = sandbox({ pos: { x: 17 }, ...o }); s.setFurnaceJob(job(0, 16, 0)); return [await s.collectFurnaceJob('goal'), s.routes || 0, s.goes || 0, s.settled || 0]; };
+  assert.deepStrictEqual(await go({ route: there }), [true, 1, 0, 0]);
+  assert.deepStrictEqual(await go({}), [true, 1, 1, 0], 'aucun trajet : comme avant');
+  assert.deepStrictEqual(await go({ pos: { x: 5 } }), [true, 0, 1, 0], 'à deux pas : rien à calculer');
+  let n = 0;
+  assert.deepStrictEqual(await go({ route: (s, t, errs) => (n++ ? there(s, t) : (errs.push(new Error('The goal was changed before it could be completed!')), false)) }), [true, 2, 0, 1],
+    'coupé par un combat : on le laisse finir, puis on recalcule');
 });
 
 test('rdvp1 : four 11 blocs plus haut dans la roche, aucun chemin → jambes creusées', async () => {

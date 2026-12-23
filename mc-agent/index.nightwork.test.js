@@ -47,7 +47,7 @@ function sandbox(o = {}) {
     SMELT_JOB_ABANDON_DIST: FJ.SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST: FJ.SMELT_JOB_COLLECT_DIST,
     furnaceJobRestore: FJ.furnaceJobRestore, furnaceCollectRoute: FJ.furnaceCollectRoute, FURNACE_RETRY_MS: FJ.FURNACE_RETRY_MS,
     ...FJ, _tpCount: 0, _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, _nearestThreatDist: () => null,
-    placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveSettle: async () => true, _invTotal: () => 0,
+    placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true, _invTotal: () => 0,
     memo: o.memo || {},
     loadBaseState: () => sb.memo,
     saveBaseState: (st) => { sb.memo = st; return true; },

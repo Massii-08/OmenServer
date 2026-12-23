@@ -206,6 +206,32 @@ test('perte2 : iron_deep à 2,16 PV de nuit → muré jusqu’à l’aube, AUCUN
   assert.ok(sb.seals >= 1 && sb._nightHold === 0);
 });
 
+// carteC14/NethBot1 (10,7 à 20,0) : muré à y -18. Un équipier peut l'appeler à sa base avec de la viande : il doit l'entendre.
+test('mourant, muré pour la nuit : un donneur l’appelle à sa base → il y va dans les trois secondes, et ne dort plus jusqu’à l’aube', async () => {
+  let at = null;
+  const sb = perte2({ onSleep: (s) => { if (!at && s.clock.t - T0 >= 60000) { at = s.clock.t; s._rdvPending = { at, cut: false }; } } });
+  Object.assign(sb, { _rdvPending: null, _shelterInFlight: null, rdvReceiveStep: async () => { sb._rdvPending = null; sb.wentAt = sb.clock.t; sb.points = 18; return true; } });
+  assert.strictEqual((await ff(sb)).outcome, 'fed');
+  assert.ok(sb.wentAt - at <= 3000 && sb.runs === 0, `${sb.wentAt - at} ms`);
+});
+
+test('mourant, de jour : un équipier chasse pour lui → il attend au lieu de courir à 2 PV ; personne au bout de cent secondes, il y va', async () => {
+  const go = async (came) => {
+    const sb = ffSandbox({ onRun: (s) => { s.points = 6; }, onSleep: (s) => { if (came && s.clock.t - T0 >= 40000) s.points = 12; } });
+    sb.bot.health = 2;
+    sb._seenThreatDist = () => null;
+    sb._teamClaims = { peek: (k) => (k === 'feed:moi' ? { by: 'B' } : null) };
+    sb.feedPure = require('./foodRescue');
+    vm.runInContext(fnSrc('feedHelpComing'), sb);
+    assert.strictEqual((await ff(sb)).outcome, 'fed');
+    return [sb.runs, sb.clock.t - T0, sb.events.filter((e) => e.type === 'food_rescue_wait').length];
+  };
+  const a = await go(true);
+  assert.deepStrictEqual([a[0], a[1] <= 42000, a[2]], [0, true, 1]);
+  const b = await go(false);
+  assert.ok(b[0] === 1 && b[1] >= 100000 && b[1] <= 160000, String(b));
+});
+
 // carteE1/NethBot2 (19,75) et carteC9/NethBot2 (19,5) : 2,4 et 1,5 PV, sortis entre la fin de la nuit et le lever du soleil, morts.
 test('petit matin, à 2 PV : terré jusqu’au soleil levé, puis la chasse ; en surface, un trou plutôt que debout dehors', async () => {
   const go = async (y) => {

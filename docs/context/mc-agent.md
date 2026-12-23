@@ -121,3 +121,19 @@ Extrait du CLAUDE.md racine le 2026-11-25. Pièges : #35, #36, #37, #38, #39, #4
 105. **MC Agent — « en surface » ne veut pas dire dehors (23/12)**. Un bot à y 90 peut être DANS la montagne : la marche vers lui finit en perçant. Chacun publie `under` (ciel invisible) avec sa position. Marche réelle mesurée sur 472 tranches : 2 blocs/s à vol d'oiseau, 0,34 s par bloc de dénivelé, pas 3 blocs/s ; tout calcul de trajet qui suppose plus choisit la mauvaise route.
 
 106. **Tests MC : une fenêtre de 30 à 60 ms en temps réel échoue sous charge (23/12)**. Quatre tests (`placeReturn`, `digRetry`, `eatSafe` ×2) ne passaient que machine vide. Horloge simulée, ou fenêtres d'au moins 400 ms avec une borne large. Un test qui échoue dans la suite et passe seul est un test à réparer, pas à relancer.
+
+107. **mineflayer : « devant » = (−sin yaw, −cos yaw) (23/12)**. yaw 0 regarde le nord. Sept gestes lisaient `+cos` ou « 0 = sud » : justes à l'est et à l'ouest, à l'opposé au nord et au sud (il creusait derrière lui, l'escalier tournait le dos au fer, un quart de tour ramenait au cap déjà refusé). Seul `heading.js` (`ahead`, `yawOf`) lit un regard ; tout nouvel essai sur un cap se joue aux QUATRE caps.
+
+108. **MC Agent — se hisser, c'est poser au bon instant et sur le bon bloc (23/12)**. Une pose envoyée quand les pieds sont à +0,42 est refusée (5 s par niveau au lieu de 0,6) : `pillarPlace.js` attend que les pieds aient dépassé la case. Et un clic droit sur une table, un four ou un coffre l'OUVRE : debout sur sa table, carteD5/NethBot3 a raté 27 poses sur 27 pendant deux minutes. Accroupi tenu avant le clic, sinon changer d'appui.
+
+109. **MC Agent — une main, un propriétaire (23/12)**. Le ramassage de minerai (minuterie de 800 ms) sortait la pioche pendant que le trajet posait un bloc : pose perdue, trajet calé. Qui tient la main le dit (`_routeBusy`, `bot._mcaPlacing()`, `_craftHands`, `_auraBusy`) et les minuteries le lisent AVANT d'équiper. Même règle pour les jambes : une fuite de creeper en cours, tout le reste attend.
+
+110. **mineflayer : accroupi, le bot tombe quand même (23/12)**. Sa physique compte pour appui tout bloc que touche le corps, y compris un MUR : dans une galerie, s'accroupir au bord ne retient rien ; et en fin de trajet le pathfinder recentre le bot au-dessus du vide. `edgeGuard.installSneakHold` refait la règle du jeu (`edge_held`).
+
+111. **MC Agent — se terrer sans pouvoir se soigner ne sert à rien (23/12)**. Sous 18 de faim, aucun PV ne revient. carteC15/NethBot3 est resté muré 12 minutes à 2,2 PV et 16 de faim ; tué ensuite, il a tout repris par /back en 20 secondes. L'abri vaut le temps d'un danger présent, pas « il fait nuit » ni « je suis blessé ». La nourriture d'un équipier passe avant tout.
+
+112. **mineflayer : `displayName` d'un objet au sol vaut toujours « Item » (23/12)**. Le ramassage au sol filtrait dessus : pas un seul en 14 parties, sans une erreur. Le vrai nom vient des métadonnées (`_groundItems()`). Même famille que #61.
+
+113. **Réunir deux branches peut perdre un import sans conflit (23/12)**. Un `require` disparu à la réunion : quatre morts par creeper avant de comprendre, le gestionnaire levait une ReferenceError avalée. `index.undef.test.js` doit tourner après CHAQUE réunion, même sans conflit.
+
+114. **Essais MC : un faux objet doit porter ce que le code lit vraiment (23/12)**. Une fausse pioche sans `type` était ignorée, l'essai échouait loin de la cause. Et relire `index.js` (1,5 Mo) à chaque scène par une expression régulière coûtait un tiers du processeur de la suite : mémoriser l'extraction.

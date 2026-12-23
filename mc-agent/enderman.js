@@ -125,25 +125,13 @@ function isAngryEnderman(e, opts = {}) {
 }
 
 /**
- * PUR — quel enderman nous a frappés ? Rend l'enderman coupable, ou null.
- * `source` = l'entité responsable rapportée par le serveur (damage_event 1.20+, 2e argument de
- * `entityHurt`). Live 21/10 (MapBot1, 14:45) : un coup de ZOMBIE pendant un combat a été mis sur le dos
- * d'un enderman à 4 blocs → `enderman_fight` → enderman provoqué → mort. Avec une source connue, seul
- * un enderman source est coupable ; sans source, un enderman collé ne l'est que si aucun AUTRE hostile
- * n'est aussi près (sinon c'est lui le suspect évident).
+ * PUR — quel enderman nous a frappés ? `source` = l'entité responsable donnée par le serveur (damage_event, 2e argument
+ * de `entityHurt`) ; une chute, la faim ou le feu n'en ont pas, et personne n'est coupable.
+ * Accuser à tort, c'est le provoquer : MapBot1 (21/10, un coup de zombie) et carteD5/NethBot1 (23/12, 1 PV de chute, un
+ * enderman calme à 1,1 bloc) l'ont attaqué pour ça et en sont morts, le second en cinq secondes.
  */
-function hurtCulprit(source, entities, selfPos, radius = 4) {
-  if (source) return _isEnderman(source) ? source : null;
-  if (!selfPos) return null;
-  let culprit = null;
-  let best = Infinity;
-  for (const e of _list(entities)) {
-    if (!e || !e.position) continue;
-    const d = Math.hypot(e.position.x - selfPos.x, e.position.y - selfPos.y, e.position.z - selfPos.z);
-    if (d > radius) continue;
-    if (_isEnderman(e)) { if (d < best) { best = d; culprit = e; } } else if (e.kind === 'Hostile mobs') return null;
-  }
-  return culprit;
+function hurtCulprit(source) {
+  return _isEnderman(source) ? source : null;
 }
 
 /**

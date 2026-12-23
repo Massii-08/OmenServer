@@ -163,10 +163,10 @@ function receiverGate({ hp, inWater = false, threat = null, fighting = false, bu
   return null;
 }
 
-/** Receveur à la base : 'stay' | 'done' | 'alone' | 'danger' | 'timeout'. `threat` = distance du monstre qui gêne (spotFoe). */
-function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDist = null, hp = 20, threat = null } = {}) {
+/** Receveur à la base : 'stay' | 'done' | 'alone' | 'danger' | 'timeout'. `threat` = distance du monstre qui gêne (spotFoe) ; `hungry` = on m'apporte à manger. */
+function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDist = null, hp = 20, threat = null, hungry = false } = {}) {
   if (receiving) return 'stay';                        // la remise en cours a sa propre borne (30 s)
-  if (worn >= 4) return 'done';
+  if (worn >= 4 && !hungry) return 'done';
   if (elapsedMs >= RECEIVER_MAX_MS) return 'timeout';
   const donorNear = Number.isFinite(donorDist) && donorDist <= 24;
   // Le temps de le voir : 3 s blessé, 1 s devant un monstre qui n'est pas encore sur moi.
