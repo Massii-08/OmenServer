@@ -182,7 +182,7 @@ const { createDeathSpots, stairHeading, stairInNests, NEST_MOBS } = require('./d
 const deathSpots = createDeathSpots();
 const { recordWorkStuck } = require('./workStuck'); // chantier menant à une impasse SÈCHE (drop_ahead/max_depth) → abandon+relocate (live 27/07 world_mn9)
 // Run 20/10 : regard d'enderman, faim sous terre, drop_ahead en boucle (cf. les trois modules purs).
-const { lookIsUnsafe, wrapLook, creepyIndex, angerReason, hurtCulprit, endermanResponse } = require('./enderman');
+const { lookIsUnsafe, safeLook, wrapLook, creepyIndex, angerReason, hurtCulprit, endermanResponse } = require('./enderman');
 const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foodGate');
 const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
@@ -20036,7 +20036,7 @@ installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse l
 bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit }));   // refusée trop bas : 5 s perdues par étage hissé
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
-bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised,
+bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised, eyes: endermanEyes,
   before: () => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } } }));
 bot.loadPlugin(pvp);
 // FIN DE COMBAT (pvpStop.js) : pvp.stop() sans drapeau pathfinder ni attente de 5 s. `_creeperHold` n'est lu
@@ -21040,14 +21040,23 @@ function installEndermanGuard() {
 }
 
 /**
- * Le bot vient d'encaisser un coup : `source` = l'entité responsable (damage_event 1.20+). Seul un
- * enderman SOURCE est coupable ; sans source, un enderman collé l'est s'il est le seul hostile collé
- * (enderman.hurtCulprit — live 21/10 : un coup de zombie mis sur le dos d'un enderman → provoqué → mort).
+ * Un enderman est venu se mettre dans un regard immobile : corrigé au tick même, avant le paquet. Vanilla se fâche en
+ * cinq ticks ; à une correction toutes les 500 ms, c'était trop tard une fois sur deux.
  */
+function endermanGazeTick() {
+  const ent = bot.entity;
+  if (!ent || !ent.position || (bot.pvp && bot.pvp.target && bot.pvp.target.name === 'enderman')) return;
+  if (lookIsUnsafe(ent.yaw, ent.pitch, enderEye(), bot.entities)) Promise.resolve(bot.look(ent.yaw, ent.pitch, true)).catch(() => {});   // la garde corrige le pitch
+}
+
+/** Le bouclier impose son regard sans passer par bot.look : même cap (lui seul compte pour parer), yeux ailleurs. */
+function endermanEyes(yaw, pitch) {
+  try { return safeLook(yaw, pitch, enderEye(), bot.entities).pitch; } catch (e) { return pitch; }
+}
+
+/** Le bot vient d'encaisser un coup : seul un enderman donné pour responsable par le serveur est coupable (enderman.hurtCulprit). */
 function noteEndermanHurt(source) {
-  const me = bot.entity && bot.entity.position;
-  if (!me) return;
-  const e = hurtCulprit(source || null, Object.values(bot.entities || {}), { x: me.x, y: me.y, z: me.z });
+  const e = hurtCulprit(source);
   if (e) { _enderHurtAt = Date.now(); _enderHurtId = e.id; }
 }
 
@@ -21074,8 +21083,7 @@ async function endermanHoldWait() {
 }
 
 /**
- * Tick 500 ms : (a) regard immobile posé sur une tête → corrigé (aucun bot.look n'arrive quand le bot
- * est figé) ; (b) enderman EN COLÈRE à ≤ 16 blocs → eau proche, combat si canDealWith le permet
+ * Tick 500 ms : enderman EN COLÈRE à ≤ 16 blocs → eau proche, combat si canDealWith le permet
  * (l'enderman compte double), sinon fuite. Les autres chemins l'ignorent (NEUTRAL_NO_PROVOKE) : sans
  * ce tick, un enderman qui frappe ne déclenchait RIEN.
  */
@@ -21086,9 +21094,6 @@ async function endermanTick() {
     const ent = bot.entity;
     if (!ent || !ent.position) return;
     const fighting = !!(bot.pvp && bot.pvp.target && bot.pvp.target.name === 'enderman');
-    if (!fighting && lookIsUnsafe(ent.yaw, ent.pitch, enderEye(), bot.entities)) {
-      try { await bot.look(ent.yaw, ent.pitch, true); } catch (e) { /* la garde corrige le pitch */ }
-    }
     if (Date.now() < _enderBusyUntil || fighting) return;
     const self = { x: ent.position.x, y: ent.position.y, z: ent.position.z };
     if (_enderCreepyIdx == null) _enderCreepyIdx = creepyIndex(bot.registry);
@@ -21165,6 +21170,7 @@ bot.on('forcedMove', () => {
 });
 bot.on('entityHurt', (e, source) => { try { if (e && bot.entity && e === bot.entity) noteEndermanHurt(source); } catch (err) {} });
 setInterval(() => { endermanTick().catch((e) => { swallow('tick:endermanTick', e); }); }, 500);
+bot.on('physicsTick', () => { try { endermanGazeTick(); } catch (e) { swallow('tick:endermanGaze', e); } });
 
 /**
  * PORTE NOURRITURE avant une descente (foodGate.descentFoodGate). Rend true pour descendre.
