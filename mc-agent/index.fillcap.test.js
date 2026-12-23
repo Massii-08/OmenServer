@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (name) => {
@@ -79,4 +80,26 @@ test('capFillStacks : jamais dans l\'abri ni dans un espace fermé — vise une 
   // le report n'arme pas le throttle : la passe reprend au premier ramassage après la sortie
   assert.ok(f.indexOf('_fillCapAt = Date.now()') > f.indexOf("type: 'fill_cap_deferred'"));
   assert.match(SRC, /^let _fillCapDeferAt = 0;/m);
+});
+
+// carteC1/NethBot2 41,49 et carteB11/NethBot3 19,72 : la pioche, sortie pendant qu'il se tournait, avait pris la case du remblai à jeter.
+test('capFillStacks : pendant qu il se tourne, la pioche prend la case d une pile listée → cette pile est sautée, les autres partent', async () => {
+  const slots = {};
+  const put = (slot, name, count) => { slots[slot] = { name, count, slot }; };
+  put(39, 'cobblestone', 64); put(38, 'cobblestone', 63); put(37, 'cobblestone', 62); put(12, 'cobblestone', 61); put(13, 'granite', 5); put(31, 'stone_pickaxe', 1);
+  const events = [], thrown = [];
+  const bot = {
+    inventory: { slots, items: () => Object.values(slots).filter(Boolean) }, currentWindow: null, targetDigBlock: null, entity: { position: { x: 0, y: 64, z: 0 }, yaw: 0, pitch: 0 },
+    blockAt: () => null, look: async () => {},
+    lookAt: async () => { const was = slots[39]; put(39, 'stone_pickaxe', 1); slots[31] = { ...was, slot: 31 }; },
+    tossStack: async (it) => { thrown.push(slots[it.slot].name); slots[it.slot] = null; },
+  };
+  const fc = require('./fillCap');
+  const sb = { bot, emit: (e) => events.push(e), fillCapDue: () => true, fillOverflow: () => [slots[13], slots[39], slots[12]], tossTarget: () => ({ x: 2, y: 64, z: 0 }), craftCombatNow: () => false,
+    vec3Lib: (x, y, z) => ({ x, y, z }), _fillCapBusy: false, _fillCapAt: 0, _fillCapDeferAt: 0, _craftDepth: 0, _shelterInFlight: null, Date, Math, Number, Promise, console };
+  assert.ok(fc.fillOverflow, 'le tri réel existe');
+  vm.createContext(sb);
+  await vm.runInContext(`${fnSrc('capFillStacks')}\ncapFillStacks()`, sb);
+  assert.deepStrictEqual(thrown, ['granite', 'cobblestone']);
+  assert.strictEqual(JSON.stringify(events.map((e) => [e.type, e.tossed])), '[["fill_capped",["granite:5","cobblestone:61"]]]');
 });

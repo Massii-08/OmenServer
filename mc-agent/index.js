@@ -14614,6 +14614,9 @@ async function capFillStacks() {
     if (!turned) return;   // sans viser la case libre, jeter = au hasard (contre un mur) : on attend
     for (const it of out) {
       if (_craftDepth > 0 || bot.currentWindow) break;   // four ou table ouverts depuis (23/12) : tossStack viderait leurs cases et les fermerait
+      // Le temps de se tourner, un `equip` a pu mettre la pioche dans cette case (carteC1/NethBot2, 41,49 : jetée à 123 coups).
+      const now = Number.isInteger(it.slot) && bot.inventory.slots ? bot.inventory.slots[it.slot] : it;
+      if (!now || now.name !== it.name || now.count !== it.count) continue;
       try {
         if (typeof bot.tossStack === 'function') await bot.tossStack(it);
         else await bot.toss(it.type, null, it.count);

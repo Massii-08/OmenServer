@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { watchPickLoss } = require('./pickWatch');
+const { watchPickLoss, lossWhy } = require('./pickWatch');
 const Item = require('prismarine-item')('1.21.4');
 const { createWindow } = require('prismarine-windows')('1.21.4');
 const reg = require('prismarine-registry')('1.21.4');
@@ -33,4 +33,11 @@ test('pick_lost : cassée, jetée, partie dans une fenêtre ; déplacée ou usé
   s.inv.updateSlot(36, s.pick(3)); await settle();
   await s.bot.tossStack(s.inv.slots[36]); await settle();
   assert.deepStrictEqual([s.events[2].why, s.events[2].last_toss], ['tossed', 'stone_pickaxe']);
+});
+
+// carteC7/NethBot2 51,43 et 20 autres : pioche usée jusqu'au bout, comptée « jetée » parce qu'une pile de roche était partie moins de 3 s avant.
+test('lossWhy : usée jusqu au bout → cassée, même si autre chose vient d être jeté', () => {
+  assert.strictEqual(lossWhy({ left: 1, tossedAgoMs: 1500, window: null }), 'broken');
+  assert.strictEqual(lossWhy({ left: 40, tossedAgoMs: 1500, window: null }), 'tossed');
+  assert.strictEqual(lossWhy({ left: null, tossedAgoMs: 1500, window: null }), 'tossed');
 });
