@@ -3863,8 +3863,8 @@ function nightHuntIdle() {
   return !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) && bot.food > 6;
 }
 
-/** Que chasser MAINTENANT ? → { mode:'graze'|'dusk'|null, why, cost, herd }. `cut` : un but est en cours. */
-function grazeLook(cut, delivering) {
+/** Que chasser MAINTENANT ? → { mode:'graze'|'dusk'|null, why, cost, herd }. `cut` : un but est en cours. `iron` : il part pour le fer. */
+function grazeLook(cut, delivering, iron) {
   const p = bot.entity && bot.entity.position;
   const known = !!(bot.time && bot.time.timeOfDay != null);
   if (!p) return { mode: null, why: 'no_pos' };
@@ -3880,7 +3880,7 @@ function grazeLook(cut, delivering) {
   const worn = _wornArmor().size;
   if (known && (_pack.day !== bot.time.day || _pack.life !== _lifeGen || _pack.donor !== (worn >= 4))) _pack = { day: bot.time.day, life: _lifeGen, donor: worn >= 4, tries: 0, at: 0 };
   const aid = worn >= 4 && typeof aidOverMeal === 'function' && aidOverMeal();
-  const pack = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _pack.tries, lastAt: _pack.at, now: Date.now(), cost, worn, meals: foodStock(), aid,
+  const pack = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _pack.tries, lastAt: _pack.at, now: Date.now(), cost, worn, meals: foodStock(), aid, iron: !!iron,
     flat: near ? Math.hypot(near.prey.position.x - p.x, near.prey.position.z - p.z) : null, group: near ? preyGroup(bot, near.prey) : 0 };
   if (delivering) return why ? { mode: null, why, cost } : { mode: 'graze', why: null, cost };   // une pièce en main : une bête à deux pas, jamais une expédition
   let pw = packWhy(pack);
@@ -3914,7 +3914,7 @@ function grazeLook(cut, delivering) {
 async function grazeStep(g) {
   try {
     if (!NO_GIVE || IS_MAPPER || (g && g.skill === 'huntCook') || _huntCookBusy > 0 || _foodRunBusy) return null;
-    const look = grazeLook(false, !!g && (g.name === 'help_deliver' || g.skill === 'deliverIronAid'));
+    const look = grazeLook(false, !!g && (g.name === 'help_deliver' || g.skill === 'deliverIronAid'), !!g && g.skill === 'mountainIron');
     const t0 = Date.now();
     if (!look.mode) {
       if (look.why !== 'stocked' && t0 - _grazeSaidAt > 60000) {

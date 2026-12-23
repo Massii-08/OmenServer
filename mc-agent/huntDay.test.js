@@ -256,6 +256,12 @@ test('la bonne chasse passe avant le fer, une fois par jour ; elle ne coupe pas 
   assert.deepStrictEqual([cut('gatherLog', 36), cut('gatherLog', 48), cut('mountainIron', 36)], [true, false, false]);
 });
 
+// Lancées au moment de partir pour le fer (carteD1/NethBot3, dixp1/NethBot1) : deux sur deux sans une bête, 37 et 24 s, `astar_timeout` à 39 blocs.
+test('sur le départ pour le fer de montagne, la bonne chasse ne va qu à un troupeau tout proche ; avant un autre but, comme avant', async () => {
+  const go = async (skill, cost) => { const sb = sandbox({ cost, flat: cost, group: 4, tod: 2500 }); await sb.G('grazeStep({ name: "x", skill: "' + skill + '" })'); return sb.hunts.length; };
+  assert.deepStrictEqual([await go('mountainIron', 39), await go('mountainIron', 30), await go('gatherLog', 39)], [0, 1, 1]);
+});
+
 test('un donneur complet sans trois repas chasse avant de repartir en montagne ; une livraison en main passe d’abord', async () => {
   const o = { cost: 90, herd: { x: 80, z: 0, dist: 80 }, tod: 4600, worn: 4, meals: 0 };
   const sb = sandbox(o);

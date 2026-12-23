@@ -146,7 +146,7 @@ function herdsChanged(prev, next) {
 }
 
 /**
- * Le troupeau connu le plus proche à viser, hors portée de vue et hors cellules ratées.
+ * Le troupeau connu le plus proche à viser, hors portée de vue et hors cellules ratées. Des lapins seuls n'en sont pas un (0,9 point pièce).
  * → { x, z, biome:'herd', dist, herd:true, n } | null — même forme que foodTrip.pickGrazingCell.
  */
 function pickHerd(list, from, { minDist = HERD_MIN_DIST, maxDist = HERD_MAX_DIST, avoid = null, now = Date.now() } = {}) {
@@ -157,6 +157,7 @@ function pickHerd(list, from, { minDist = HERD_MIN_DIST, maxDist = HERD_MAX_DIST
   for (const h of herdsPrune(list, now)) {
     const dist = Math.hypot(h.x - from.x, h.z - from.z);
     if (dist < minDist || dist > maxDist || avoided(h)) continue;
+    if (Array.isArray(h.species) && h.species.length && h.species.every((s) => s === 'rabbit')) continue;
     if (!best || dist < best.dist || (dist === best.dist && (h.n || 0) > (best.n || 0))) {
       best = { x: h.x, z: h.z, biome: 'herd', dist, herd: true, n: h.n || 0 };
     }

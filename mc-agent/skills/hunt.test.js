@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { huntPassive } = require('./hunt');
+const { huntPassive, cheapestPrey, preyGroup } = require('./hunt');
 
 const at = (x) => ({ x, y: 64, z: 0, distanceTo(o) { return Math.abs(this.x - o.x); } });
 function fakeBot(entities) {
@@ -87,6 +87,19 @@ test('huntPassive : `between` (une bouchée) est attendu après chaque prise, av
     onPrey: () => log.push('prise'), between: async () => { await new Promise((ok) => setTimeout(ok, 5)); bites++; log.push('bouchée'); }, enough: () => bites >= 2 });
   assert.deepStrictEqual(log, ['coup', 'prise', 'bouchée', 'coup', 'prise', 'bouchée']);
   assert.strictEqual(r.kills, 2);
+});
+
+const pos = (x) => ({ x, y: 64, z: 0, distanceTo(o) { return Math.hypot(this.x - o.x, this.z - o.z); } });
+const meadow = (list, o) => Object.assign(fakeBot(list), { entity: { position: pos(0) }, entities: Object.fromEntries(list.map((e, i) => [i, Object.assign(e, { id: i, isValid: true })])), food: 20, health: 20 }, o);
+
+// 81 lapins poursuivis (23/12) : 906 s, 72 points de faim, soit 0,9 par bête contre 4,5 pour une vache ou un cochon, au même prix (11 s).
+test('lapin : nourri et en forme, on le laisse ; affamé, blessé ou demandé par `names`, on le prend', async () => {
+  const see = (o, names) => { const c = cheapestPrey(meadow([{ name: 'rabbit', position: pos(6) }], o), { radius: 64, names }); return c && c.prey.name; };
+  assert.deepStrictEqual([see({}), see({ food: 9 }), see({ food: 8 }), see({ food: 15, health: 10 }), see({}, ['rabbit'])], [null, null, 'rabbit', 'rabbit', 'rabbit']);
+  const bot = meadow([{ name: 'rabbit', position: pos(4) }, { name: 'cow', position: pos(20) }, { name: 'rabbit', position: pos(21) }]);
+  const r = await huntPassive(bot, { count: 4, maxDistance: 64 }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true });
+  assert.deepStrictEqual([bot.attacked, r.kills, r.fails], [['cow'], 1, 0]);
+  assert.strictEqual(preyGroup(bot, { position: pos(20) }), 0, 'la vache est morte, un lapin ne fait pas un troupeau');
 });
 
 test('huntPassive : jeton coupé pendant l approche → arrêt propre, aucune attaque', async () => {
