@@ -1,5 +1,6 @@
 'use strict';
 const { swallow } = require('../swallow');
+const { openFurnaceSoon } = require('./openTable');
 // `smelt` : fond `count`× `input` -> `output` dans un four proche (<=6 blocs). Combustible = bois
 // (planches/buches) ou charbon, pris dans l'inventaire. Le four est posé par l'appelant
 // (placeBlockNear 'furnace', table/four PORTABLE). On récolte la sortie au fur et à mesure et on
@@ -54,7 +55,7 @@ async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, poll
   const pickFuel = () => pickFuelByPriority(spare(), fuel);
 
   let furnace;
-  try { furnace = await bot.openFurnace(fblock); }
+  try { furnace = await openFurnaceSoon(bot, fblock); }
   catch (e) { swallow('smelt:open', e); return { ok: false, reason: 'open_failed' }; }
 
   // FENÊTRE FERMÉE PAR AUTRE CHOSE (22/12) : un autre geste, un TP, un coup ou plus de 8 blocs ferment le

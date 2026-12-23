@@ -21,7 +21,7 @@ const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob
   'armorFirst', 'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
   '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach', 'furnaceCarve',
-  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
+  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay'];
 
 /** Monde minimal : une poche, un four qui cuit à l'horloge du bac (10 s par fer), des minerais en vue. */
 function sandbox(o = {}) {
@@ -52,7 +52,7 @@ function sandbox(o = {}) {
     ensureArmor: async (a) => { sb.armorCalls.push(a); return { ok: false, why: 'smelt:no_furnace' }; },
     stepAsideForTable: async () => false, findLandTarget: () => null, makeRoomForTableReclaim: async () => {},
     waitForBlock: async () => true, stopMotion() {}, sleep: async (ms) => { clock.t += ms; },
-    withTimeout: (p) => p, vec3Lib: (x, y, z) => ({ x, y, z }), pfGoals: { GoalNear: function G() {} },
+    withTimeout: (p) => p, openFurnaceSoon: (b, block) => b.openFurnace(block), vec3Lib: (x, y, z) => ({ x, y, z }), pfGoals: { GoalNear: function G() {} },
     boundedTask: async (start) => start(sb.taskToken),
     lavaGuard: { strictFor() {} },
     placeBlockNear: async () => { if (o.noSpace) return { ok: false, reason: 'no_space', around: ['stone'], under: ['stone'] }; bag.furnace--; sb.standing = true; return { ok: true, pos: { x: 1, y: 64, z: 0 } }; },
