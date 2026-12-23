@@ -91,7 +91,28 @@ function combatEatBlocked({ nearestDist, health, attackDamage, sealed } = {}) {
   return true;
 }
 
+/**
+ * UNE SEULE BOUCHÉE À LA FOIS (23/12, rdvp1 : « Consuming cancelled due to calling bot.consume() again »). Quatre
+ * mangeurs (filet de faim, réflexe, survie, skills) lisent la même faim au même instant ; le second annulait le
+ * premier, et les deux repartaient le ventre vide. Le second REJOINT désormais la bouchée en cours.
+ * → `true` tant qu'une bouchée est en cours (lu par le verrou d'equip : prendre un autre aliment en main l'annulerait).
+ */
+function shareConsume(bot) {
+  let flight = null;
+  if (typeof bot.consume !== 'function') return () => false;
+  const orig = bot.consume;
+  bot.consume = function sharedConsume() {
+    if (flight) return flight;
+    bot._eatLockUntil = Math.max(Number(bot._eatLockUntil) || 0, Date.now() + EAT_LOCK_MS);
+    const end = () => { flight = null; bot._eatLockUntil = 0; };
+    flight = Promise.resolve(orig.apply(this, arguments)).then((v) => { end(); return v; }, (e) => { end(); throw e; });
+    return flight;
+  };
+  return () => !!flight;
+}
+
 module.exports = {
+  shareConsume,
   COMBAT_EAT_REACH, COMBAT_EAT_STRIKE, COMBAT_EAT_DESPERATE_HP, combatEatBlocked,
   HEAL_HP, REGEN_TARGET, MAX_HEAL_BITES, EAT_LOCK_MS, COOK_FIRST_MIN_HP, NO_EFFECT_BACKOFF_MS,
   healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, cookFirstWhenHurt,

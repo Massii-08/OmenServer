@@ -96,6 +96,9 @@ function losBlockedOnWorld(bot, a, b) {
   return false;
 }
 
+/** Marque un but de fuite : il traverse le verrou souple du duel (goalHold.js). */
+function vital(goal) { goal.mcaVital = true; return goal; }
+
 /** Fait fuir le bot loin du HOSTILE le plus proche. Retourne false s'il n'y a aucun hostile. */
 function fleeFrom(bot) {
   const threat = bot.nearestEntity((e) => e && e.position && isFleeHostile(e));
@@ -116,7 +119,7 @@ function fleeFrom(bot) {
         .map((e) => ({ x: e.position.x, z: e.position.z }));
       const dest = rangedFleeTarget(me, shooter.position, { melee, losBlocked: (a, b) => losBlockedOnWorld(bot, a, b) });
       if (dest) {
-        bot.pathfinder.setGoal(new goals.GoalNearXZ(dest.x, dest.z, FLEE_GOAL_RANGE), false);
+        bot.pathfinder.setGoal(vital(new goals.GoalNearXZ(dest.x, dest.z, FLEE_GOAL_RANGE)), false);
         return true;
       }
     }
@@ -135,7 +138,7 @@ function fleeFrom(bot) {
   // n'importe quelle altitude) et reste un but CONCRET : heuristique positive et décroissante, A* fini.
   // dynamic=false : la destination est figée. Un but dynamique se recalculerait sur une menace
   // qui poursuit → on repartirait dans une course sans fin.
-  bot.pathfinder.setGoal(new goals.GoalNearXZ(dest.x, dest.z, FLEE_GOAL_RANGE), false);
+  bot.pathfinder.setGoal(vital(new goals.GoalNearXZ(dest.x, dest.z, FLEE_GOAL_RANGE)), false);
   return true;
 }
 

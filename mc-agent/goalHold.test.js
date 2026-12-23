@@ -57,3 +57,23 @@ test('holdSetGoal remet bypass à false même si setGoal lève', () => {
   assert.throws(() => H.holdSetGoal(p, st, 'g'));
   assert.strictEqual(st.bypass, false);
 });
+
+test('verrou souple du duel : une fuite le fait tomber, le travail refusé repart à la fin', () => {
+  const calls = [];
+  const p = { setGoal(g, d) { calls.push([g, !!d]); } };
+  const st = H.createHoldState();
+  H.installGoalHold(p, st, () => 100);
+  const work = { n: 'charbon' };
+  H.hold(st, 1000, 'duel');
+  p.setGoal(work, true);
+  assert.strictEqual(H.resume(p, st), 1);
+  assert.deepStrictEqual(calls.splice(0), [[work, true]]);
+  H.hold(st, 1000, 'duel');
+  p.setGoal({ mcaVital: true });
+  assert.strictEqual(calls.splice(0).length, 1);
+  assert.strictEqual(st.owner, null);
+  assert.strictEqual(st.yieldedAt, 100);
+  H.hold(st, 1000, 'creeper');
+  p.setGoal({ mcaVital: true });
+  assert.strictEqual(calls.length, 0, 'les verrous vitaux restent fermes');
+});

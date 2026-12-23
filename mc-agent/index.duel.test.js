@@ -9,6 +9,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const A = require('./aura');
 const D = require('./duel');
+const G = require('./goalHold');
+const C = require('./crowd');
 const { PVP } = require('mineflayer-pvp/lib/PVP');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
@@ -41,7 +43,8 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     lookAt: () => Promise.resolve(),
     setControlState(k, v) { calls.push(`${k}:${v}`); },
     blockAt: (q) => (q.y < 64 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }),
-    pathfinder: { stop() {}, setGoal() {}, isMoving: () => false },
+    deactivateItem() { calls.push('shield_down'); sb._shieldRaised = false; },
+    pathfinder: { goal: null, stop() {}, setGoal(g) { calls.push('goal:' + (g ? g.name || 'x' : null)); this.goal = g; }, isMoving: () => false },
   });
   bot.pvp = Object.create(PVP.prototype);
   Object.assign(bot.pvp, { bot, target: null, timeToNextAttack: 0, wasInRange: false, blockingExplosion: false, followRange: 2, viewDistance: 128, attackRange: 3.5, movements: {} });
@@ -51,11 +54,15 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     bestWeapon: () => bot.inventory.items().find((i) => i.name.endsWith('_sword')) || null,
     auraTarget: A.auraTarget, canSeeEntityNow: () => true, eatLockActive: () => false,
     _shelterInFlight: shelter, _meleePillar: null, panicInFlight: false, _imminentBusy: false, _respawnFlee: null, _creeperFlee: null, _craftDepth: 0, _auraLastHitAt: 0,
-    duel: D,
+    duel: D, _creeperHold: G.createHoldState(), goalHeld: G.isHeld, holdGoal: G.hold, holdSetGoal: G.holdSetGoal, releaseGoalHold: G.release, resumeGoalHold: G.resume,
+    crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
+    pfGoals: { GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
+    _waterEscape: null, _skelBusy: false, _shieldRaised: false,
   };
+  G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_duelLock', '_duelStats', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt']) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'pvpDuelUpdate', 'wireDuel', 'duelFoe', 'duelRelease', 'duelChase', 'duelTick']) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['_duelLock', '_duelStats', '_crowd', '_crowdRestUntil', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt']) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdTick', 'wireDuel', 'duelFoe', 'duelRelease', 'duelChase', 'duelTick']) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -174,4 +181,112 @@ test('mort en reculant : la touche est relâchée, le bot ne réapparaît pas en
   sb.bot.health = 0;
   run(sb, 'duelTick()');
   assert.ok(sb.calls.includes('back:false'));
+});
+
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r)); };
+
+test('un seul maître : le but du chantier est retiré, les suivants attendent, et le dernier repart après le duel', async () => {
+  const z = foe('zombie', 2.5);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb.bot.pathfinder.goal = { name: 'charbon' };
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb.bot.pathfinder.goal, null, 'dig1/NethBot1 : near_furnace_work gardait le but pendant le duel');
+  sb.bot.pathfinder.setGoal({ name: 'charbon2' });
+  assert.strictEqual(sb.bot.pathfinder.goal, null, 'le travail attend');
+  sb.bot.pvp.target = z;
+  const follow = { name: 'follow', entity: z };
+  sb.bot.pathfinder.setGoal(follow, true);
+  assert.strictEqual(sb.bot.pathfinder.goal, follow, 'la poursuite de l ennemi du duel passe');
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb.bot.pathfinder.goal, follow);
+  sb.bot.attack(z);
+  sb.bot.entities = {}; sb.bot.pvp.target = null;
+  sb.clock.t += D.DUEL_LINGER_MS + 100;
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'charbon2', 'le travail reprend');
+  assert.strictEqual(sb._creeperHold.owner, null);
+});
+
+test('une fuite traverse le duel et le bot ne lui reprend pas les jambes aussitôt', () => {
+  const sb = sandbox({ target: foe('zombie', 2.5), digging: false, held: 'stone_sword' });
+  run(sb, 'duelTick()');
+  sb.bot.pathfinder.setGoal({ name: 'fuite', mcaVital: true });
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'fuite');
+  sb.clock.t += 200;
+  run(sb, 'duelTick()');
+  sb.bot.pathfinder.setGoal({ name: 'fuite2' });
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'fuite2');
+});
+
+test('ni en nageant, ni pendant une réponse à un tireur, ni si un autre réflexe tient déjà le but', () => {
+  for (const o of [{ _waterEscape: {} }, { _skelBusy: true }]) {
+    const sb = sandbox({ target: foe('zombie', 2.5), digging: false, held: 'stone_sword' });
+    Object.assign(sb, o);
+    run(sb, 'duelTick()');
+    assert.strictEqual(sb._creeperHold.owner, null);
+  }
+  const sb = sandbox({ target: foe('zombie', 2.5), digging: false, held: 'stone_sword' });
+  G.hold(sb._creeperHold, sb.clock.t + 5000, 'creeper');
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb._creeperHold.owner, 'creeper');
+});
+
+test('la cible pvp est loin, un autre zombie colle : c est lui qu on frappe, à chaque recharge', async () => {
+  const far = Object.assign(foe('zombie', 12), { id: 8 });
+  const near = foe('zombie', 1.8);
+  const sb = sandbox({ target: near, digging: false, held: 'stone_sword' });
+  sb.bot.entities[8] = far;
+  sb.bot.pvp.target = far;
+  const hit = [];
+  const orig = sb.bot.attack;
+  sb.bot.attack = (e) => { hit.push(e.id); return orig(e); };
+  for (let i = 0; i < 30; i++) { sb.bot.pvp.update(); run(sb, 'duelTick()'); await settle(); sb.clock.t += 100; }
+  assert.ok(hit.length >= 4, `${hit.length} coups en 3 s`);
+  assert.ok(hit.every((id) => id === 7));
+});
+
+test('sans cible pvp et bouclier levé : baissé, puis le coup part', async () => {
+  const sb = sandbox({ target: foe('zombie', 1.8), digging: false, held: 'stone_sword' });
+  sb._shieldRaised = true;
+  for (let i = 0; i < 4; i++) { run(sb, 'duelTick()'); await settle(); sb.clock.t += 100; }
+  assert.ok(sb.calls.indexOf('shield_down') >= 0);
+  assert.ok(sb.calls.findIndex((c) => c.startsWith('attack:')) > sb.calls.indexOf('shield_down'));
+});
+
+test('bilan : arme du mob et ce qui a retenu les coups', async () => {
+  const z = Object.assign(foe('zombie', 4), { equipment: [{ name: 'iron_shovel' }] });
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  for (let i = 0; i < 3; i++) { run(sb, 'duelTick()'); sb.clock.t += 100; }
+  sb.bot.health = 10; sb.bot.emit('health');
+  sb.bot.entities = {}; sb.clock.t += 1100;
+  run(sb, 'duelTick()');
+  const e = sb.events.find((x) => x.type === 'duel');
+  assert.strictEqual(e.mob_held, 'iron_shovel');
+  assert.strictEqual(e.waits.range, 3);
+});
+
+test('groupe : repli avant d être entamé, un seul maître, puis face à eux au bout', () => {
+  const sb = sandbox({ target: foe('zombie', 3), digging: false, held: 'stone_sword' });
+  sb.bot.entities[8] = Object.assign(foe('zombie', 4), { id: 8 });
+  sb.bot.entities[9] = Object.assign(foe('spider', 5), { id: 9 });
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb._creeperHold.owner, 'crowd');
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'away');
+  assert.ok(sb.bot.pathfinder.goal.x < 0, 'loin des trois');
+  sb.bot.pathfinder.setGoal({ name: 'fuite', mcaVital: true });
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'away', 'survie et réflexes ne se disputent plus le but');
+  assert.ok(!sb.calls.includes('back:true'));
+  for (let i = 0; i < 30 && run(sb, '!!_crowd'); i++) { sb.clock.t += 100; run(sb, 'duelTick()'); }
+  assert.ok(sb.calls.includes('grant:8000'), 'coincé : on se bat');
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'crowd_retreat').map((e) => e.phase), ['start', 'end']);
+  assert.strictEqual(sb._creeperHold.owner === 'crowd', false);
+});
+
+test('groupe en armure à 20 PV : on se bat', () => {
+  const sb = sandbox({ target: foe('zombie', 3), digging: false, held: 'stone_sword' });
+  sb.pieces = 4;
+  sb.bot.entities[8] = Object.assign(foe('zombie', 4), { id: 8 });
+  sb.bot.entities[9] = Object.assign(foe('spider', 5), { id: 9 });
+  run(sb, 'duelTick()');
+  assert.strictEqual(sb._creeperHold.owner, 'duel');
 });

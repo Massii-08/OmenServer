@@ -89,13 +89,15 @@ test('followRangeFor : on laisse venir un marcheur, on colle un tireur qui recul
 
 test('createDuelStats : bilan du duel (coups, armes, intervalle, PV)', () => {
   const s = D.createDuelStats();
-  s.start({ mob: 'zombie', hp: 20, now: 1000 });
+  s.start({ mob: 'zombie', hp: 20, now: 1000, held: 'iron_shovel' });
+  s.wait('range'); s.wait('range'); s.foes(3); s.foes(2);
   s.hit('stone_sword', 1100); s.hit('stone_sword', 1750); s.hit('stone_pickaxe', 1900);
   s.hp(16.7); s.hp(17.7); s.hp(14.4);
   s.dig(); s.back();
   assert.deepStrictEqual(s.end({ hp: 14.4, now: 4000 }), {
     mob: 'zombie', took_s: 3, hp0: 20, hp: 14.4, hits: { stone_sword: 2, stone_pickaxe: 1 }, min_gap_ms: 150,
     hurt: 2, lost: 6.6, digs_cut: 1, back: true,
+    foes: 3, mob_held: 'iron_shovel', waits: { range: 2 },
   });
   assert.strictEqual(s.end({ hp: 14.4, now: 5000 }), null);
 });
