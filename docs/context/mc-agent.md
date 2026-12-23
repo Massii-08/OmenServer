@@ -137,3 +137,11 @@ Extrait du CLAUDE.md racine le 2026-11-25. Pièges : #35, #36, #37, #38, #39, #4
 113. **Réunir deux branches peut perdre un import sans conflit (23/12)**. Un `require` disparu à la réunion : quatre morts par creeper avant de comprendre, le gestionnaire levait une ReferenceError avalée. `index.undef.test.js` doit tourner après CHAQUE réunion, même sans conflit.
 
 114. **Essais MC : un faux objet doit porter ce que le code lit vraiment (23/12)**. Une fausse pioche sans `type` était ignorée, l'essai échouait loin de la cause. Et relire `index.js` (1,5 Mo) à chaque scène par une expression régulière coûtait un tiers du processeur de la suite : mémoriser l'extraction.
+
+115. **mineflayer : accroupi, mais le serveur ne le sait pas (23/12)**. Dès la 1.21.3 la bibliothèque n'annonce l'accroupi que dans `player_input`, que le serveur ne lit là qu'à partir de la 1.21.6 ; entre les deux il attend encore `entity_action`. Le bot se croyait accroupi, son clic droit OUVRAIT la table, le four ou le coffre (27 poses, 27 fenêtres). `pillarPlace.js` envoie les deux paquets et tient l'accroupi un tick avant le clic. Deux refus sur la même case : plus personne n'y pose pendant une minute (`place_refused`).
+
+116. **MC Agent — après une coupure, redemander le trajet, pas l'ancien geste (23/12)**. Le premier trajet vers un filon était calculé, la REPRISE marchait tout droit puis perçait : carteE5/NethBot1, tombé 20 blocs plus bas en fuyant un creeper, a mis 3 min à revenir ; dixs1/NethBot1 65 s pour 7 blocs jusqu'à son four. Tout retour de plus de quelques blocs (`furnaceReach`, `approach`) passe par `_caveRouteTo` d'abord. Et une pioche cassée au pied du filon se refait SUR PLACE (`repick`) : sinon le planner choisit un autre filon.
+
+117. **MC Agent — un coup dont le serveur ne nomme pas l'auteur n'accuse personne (23/12)**. Un enderman dans les parages prenait la faute, le bot l'attaquait et en mourait. `hurtCulprit` ne lit que l'auteur nommé par le paquet de dégâts.
+
+118. **Banc MC : `/dev/shm` et les tests sont de la mémoire (23/12)**. Deux parties, deux arènes et trois suites à la fois : 2,7 Go d'échange disque, parties gelées 6 à 13 % du temps. `lance_tests.py` attend 2,6 Go libres avant chaque fichier. Lire `gel.py` AVANT de comparer un temps ; au-delà de 3 %, la mesure ne juge pas une correction.
