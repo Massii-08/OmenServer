@@ -10170,7 +10170,7 @@ function _mountainReach(q) {
 
 /**
  * Rejoindre un minerai de montagne : d'un trait, sinon par jambes de 8 blocs (_caveLegsTo). L'A* cherche 5 s : vers un
- * filon enterré à 30 blocs il rend « Took to long to decide path » — 12 des 19 sorties `unreachable`, abandonnées là.
+ * filon enterré à 30 blocs il rend « Took to long to decide path » — 10 des 19 sorties `unreachable`, abandonnées là.
  */
 async function _mountainGoto(ore, tok, leftMs) {
   const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - (ore.x + 0.5), p.y - ore.y, p.z - (ore.z + 0.5)) : Infinity; };

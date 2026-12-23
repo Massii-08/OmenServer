@@ -1,6 +1,6 @@
 'use strict';
 // LE CHANTIER DE FER DE MONTAGNE (23/12). Mesuré sur 205 sorties de 20 parties : 3,4 fers/min ; 29 % des trajets de
-// collectBlock coupés (45 % quand le réflexe de chasse s'en mêle) ; 19 sorties `unreachable`, dont 12 où l'A* rendait
+// collectBlock coupés (45 % quand le réflexe de chasse s'en mêle) ; 19 sorties `unreachable`, dont 10 où l’A* rendait
 // « Took to long to decide path » ; et une sortie coupée à 300 s (rdvp1/NethBot3) comptée comme un échec avec 9 fers en poche.
 // Un joueur va au minerai LE PLUS PROCHE, casse tout ce qu'il voit à portée de bras, ramasse, puis fait un pas de
 // plus. Il s'arrête quand il a son compte, ou quand le soir vient.
