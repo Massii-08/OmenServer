@@ -2663,6 +2663,12 @@ function donorHoleNow() {
   return piece ? { to: aid.to, piece, cost: ironAidPure.COST[piece] } : null;
 }
 
+/**
+ * Le fer d'un équipier passe avant ma faim : une pièce prête, ou de quoi en forger une ici. carteE1, 23/12 : NethBot1 à 14,59 (9 PV, faim 14,
+ * le casque de NethBot3 cuit dans 7 s) et NethBot2 à 9,72 (5,6 PV, faim 17, 26 fers) ont été coupés pour chasser ; l'un mort, l'autre à 0,35 PV.
+ */
+function aidBeforeFood() { return bot.food > 6 && (aidFirstNow() || !!donorHoleNow()); }
+
 /** Donneur blessé : finir le combat au contact, guérir si c'est possible, sinon partir. Jamais plus de deux refus de suite. */
 async function aidHurtStep(to, tok, gen) {
   const dead = () => tok.cancelled || lifeStale(gen);
@@ -3601,18 +3607,24 @@ async function foodFirstStep(g, gen) {
   if (g.skill === 'deliverIronAid' && canDie && !_dying && bot.food > 0 && _wornArmor().size >= 4) return null;
   const _tok = taskToken;
   let acted = false;
-  let forging = false;               // retenu sous terre, il fabrique pour un équipier
   for (;;) {
     if (_tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     const now = Date.now();
     const dying = canDie && dyingNow();
     const need = dying || foodFirstNeed();
-    // La pièce d'un équipier est prête et ma base à un /home : la lui porter d'abord, ni le trou ni la chasse ne me guériront plus vite.
-    const aid = dying && !forging && typeof dyingAidStep === 'function' ? dyingAidStep(g) : null;
-    if (aid) return aid === 'go' ? null : { ok: false, reason: 'recovering', wait: true, outcome: 'aid_ready' };
-    forging = false;
     // Mourant, la nuit : à l'abri jusqu'à l'aube, même relâché il y a peu (6 à 10 PV compris) ; 12 min au plus.
     const hold = need && (dying ? nightHold({ health: Math.min(bot.health, HOLD_HP), food: bot.food, isNight: !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) }) : lowHpNightHold());
+    // UN DONNEUR MOURANT, d'abord : au fond avec le fer d'un équipier, le forger là où il est ; une pièce prête et sa base à un /home, la
+    // porter. Ni l'attente ni la chasse ne le guériront plus vite.
+    if (dying && (hold || bot.food > 6) && typeof donorPitStep === 'function' && nightUndergroundNow()) {
+      let busy = false;
+      _nightHold++;                                            // aucun minuteur ne le déplace
+      try { busy = await donorPitStep(); if (busy) { _lastGoalAt = Date.now(); await sleep(2000); } } catch (e) { swallow('food_first:donor', e); }
+      finally { _nightHold = Math.max(0, _nightHold - 1); }
+      if (busy) continue;
+    }
+    const aid = dying && typeof dyingAidStep === 'function' ? dyingAidStep(g) : null;
+    if (aid) return aid === 'go' ? null : { ok: false, reason: 'recovering', wait: true, outcome: 'aid_ready' };
     const blocked = typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow();
     const mine = need && !dying && typeof nightMine === 'function' && nightMine({ need, barred: hold || blocked,
       underground: nightUndergroundNow(), hasPick: holdsPick(), threatDist: _nearestThreatDist(), heldMs: _ff.heldMs });
@@ -3676,7 +3688,6 @@ async function foodFirstStep(g, gen) {
             const placed = await withTimeout(nightSeal(), 10000, () => {});
             if (first || placed > 0) emit({ type: 'food_first_seal', placed: placed || 0, open: nightSealOpen().length, foe: typeof foe === 'number' ? Math.round(foe) : null, hp: bot.health });
           }
-          forging = typeof donorPitStep === 'function' && await donorPitStep();
         } else await maybeNightShelter(true, { force: true });
         await sleep(2000);
       } catch (e) { swallow('food_first:hold', e); await sleep(2000); }
@@ -5646,10 +5657,9 @@ function lowHpSignals() {
 function cellSealedNow() {
   try {
     if (isInWater(bot)) return false;
-    return cellSealed(bot.entity.position, (c) => {
-      const b = bot.blockAt(vec3Lib(c.x, c.y, c.z));
-      return !!b && b.boundingBox === 'block';
-    });
+    const at = (c) => bot.blockAt(vec3Lib(c.x, c.y, c.z));
+    return cellSealed(bot.entity.position, (c) => { const b = at(c); return !!b && b.boundingBox === 'block'; },
+      (c) => { const b = at(c); return !!b && b.boundingBox === 'empty' && !/water|lava/.test(b.name || ''); });
   } catch (e) { return false; }
 }
 
@@ -9803,7 +9813,7 @@ async function donorInShelter(info, st) {
 /** Retenu sous terre par la faim (foodFirstStep), sa case fermée : le même travail que dans l'abri. true = il y travaille encore. */
 async function donorPitStep() {
   const p = bot.entity && bot.entity.position;
-  if (!p || _wornArmor().size < 4) return false;
+  if (!p || _wornArmor().size < 4 || !donorHoleNow()) return false;   // rien à forger : pas un bloc posé pour rien
   const night = _nightId();
   if (!_shelterCraft || _shelterCraft.night !== night) _shelterCraft = { night, failed: new Set(), handoff: null, lowHpSkipAt: 0 };
   const st = _shelterCraft;
@@ -19909,8 +19919,7 @@ async function foodRunTick({ inGoal = false } = {}) {
   // Une chasse déjà en vol (hook de descente du planner, kit…) : pas de 2e sortie par-dessus — elles se
   // voleraient le pathfinder l'une l'autre (23/10).
   if (_huntCookBusy > 0) return;
-  // carteE1/NethBot2, 19,72 : l'aube, 2,4 PV, une pièce à faire ; le minuteur l'a emmené chasser à 30 blocs, il en est mort.
-  if (!inGoal && typeof aidFirstNow === 'function' && aidFirstNow()) return;
+  if (!inGoal && typeof aidBeforeFood === 'function' && aidBeforeFood()) return;   // la pièce d'un équipier d'abord
   let _foodTok = null;   // jeton de la sortie quand elle a PRÉEMPTÉ le planner (cf. foodRun.foodRunPreempt)
   try {
     if (!bot.inventory || !bot.entity) return;

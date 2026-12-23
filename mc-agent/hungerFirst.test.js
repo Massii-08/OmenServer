@@ -284,11 +284,30 @@ test('foodFirstStep, mourant, pièce prête et base à portée → la livraison 
 test('foodFirstStep, mourant, retenu sous terre : il fond et forge pour son équipier, et ne part qu une fois le travail fini', async () => {
   const sb = dyingDonor({ step: (s) => (s.forge >= 3 ? 'call' : null) });
   sb.forge = 0;
-  sb.donorPitStep = async () => { assert.ok(sb._nightHold > 0 && sb.seals >= 1, 'muré d abord'); sb.forge++; return sb.forge < 3; };
+  sb.donorPitStep = async () => { assert.ok(sb._nightHold > 0, 'les minuteurs le laissent en paix'); sb.forge++; return sb.forge < 3; };
   const r = await ff(sb, 'craft');
   assert.deepStrictEqual([sb.forge, r.outcome], [3, 'aid_ready']);
-  assert.strictEqual(sb.asked.length, 2, 'rien demandé pendant qu il travaille');
+  assert.strictEqual(sb.asked.length, 1, 'rien demandé pendant qu il travaille');
   assert.strictEqual(sb._nightHold, 0);
+});
+test('carteE1/NethBot2, 9,72 : 5,6 PV, faim 17, de jour au fond, 26 fers pour un équipier → il forge, puis livre ; aucune chasse', async () => {
+  const day = (o = {}) => {
+    const sb = dyingDonor({ nightUntil: 0, onRun: (s) => { s.points = 6; }, step: (s) => (s.forge >= 3 ? 'call' : null) });
+    Object.assign(sb.bot, { health: 5.6, food: 17 }, o.bot);
+    if (o.y) sb.bot.entity.position.y = o.y;
+    sb.forge = 0;
+    sb.donorPitStep = async () => { sb.forge++; return sb.forge < 3; };
+    return sb;
+  };
+  const sb = day();
+  assert.strictEqual((await ff(sb, 'craft')).outcome, 'aid_ready');
+  assert.deepStrictEqual([sb.forge, sb.runs, sb.seals], [3, 0, 0]);
+  const hungry = day({ bot: { food: 6 } });
+  assert.strictEqual((await ff(hungry, 'craft')).outcome, 'fed');
+  assert.deepStrictEqual([hungry.forge, hungry.runs], [0, 1], 'affamé : manger d abord');
+  const up = day({ y: 70 });
+  await ff(up, 'craft');
+  assert.deepStrictEqual([up.forge, up.runs], [0, 1], 'en surface, rien où s enfermer');
 });
 
 test('foodFirstStep : la survie tient encore le bot (warp, eau) → on attend, sans brûler d’essai (sec1 : six sorties à vide) ; jamais sans fin', async () => {

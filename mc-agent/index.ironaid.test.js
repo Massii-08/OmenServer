@@ -467,6 +467,18 @@ test('carteE1/NethBot2 19,72 : à l aube, à 2,4 PV, une pièce prête → la re
   sb.bot.food = 17; sb.items.length = 0; sb.G('ironAidNow')(true);
   assert.strictEqual(first(), false, 'rien de prêt');
 });
+test('carteE1/NethBot1, 14,59 : 9 PV, faim 14, le casque d un équipier au four → on ne le coupe pas pour chasser ; affamé, si', () => {
+  const sb = dyingDonor({ items: [it('raw_iron', 2)], mates: [NEEDY({ worn: 3, armor: 3, missing: ['iron_helmet'], need: 5 })] });
+  sb.dyingNow = () => sb.bot.health < 6;
+  Object.assign(sb.bot, { health: 9, food: 14 });
+  const first = () => { sb.G('ironAidNow')(true); return sb.G('aidBeforeFood')(); };
+  assert.strictEqual(first(), false, '2 fers : il manque le reste');
+  sb._furnaceJob = { count: 5, pos: { x: 0, y: 0, z: 0 } };
+  sb.furnaceJobNear = () => true;
+  assert.strictEqual(first(), true);
+  sb.bot.food = 6;
+  assert.strictEqual(first(), false);
+});
 test('carteE1/NethBot2 : 18 fers bruts → plastron, puis jambières, puis plus rien que la poche paie', () => {
   const sb = dyingDonor({ items: [it('raw_iron', 18)], mates: [NEEDY({ worn: 2, armor: 2, missing: ['iron_chestplate', 'iron_leggings'], need: 15 })] });
   const next = () => { sb.G('ironAidNow')(true); return sb.G('donorHoleNow')(); };
