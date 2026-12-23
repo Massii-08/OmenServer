@@ -225,6 +225,7 @@ function behind({ at, open, floor, free, stands, swims, noPut }, x, y, z, blocks
 /**
  * La recherche. Générateur : rend la main toutes les 128 cases (cf. sliced). → { g, path: cases du bot au minerai, cells } ou null.
  * Chaque bout s'étend dans l'ordre du total estimé (ce qui est fait + la course à plat qui reste) ; fini dès que rien ne peut faire mieux.
+ * Plusieurs minerais : `late` = les secondes de retard dont chacun part (ironWorth.js), `maxS` les compte ; → `ore`, celui du bout.
  */
 function* searchRoute(cell, from, ore, o = {}) {
   const ores = Array.isArray(ore) ? ore : [ore]; const box = o.box || BOX;
@@ -242,7 +243,7 @@ function* searchRoute(cell, from, ore, o = {}) {
   // f : bits 1 et 2 = coût connu depuis le bot, depuis le minerai ; 4 et 8 = définitif.
   const left = (x, y, z) => {                                             // au moins ce qui reste jusqu'au plus proche des minerais
     let m = Infinity;
-    for (const q of ores) m = Math.min(m, FLAT_S * octile(x - q.x, z - q.z) + lift(Math.sign(q.y - y) * Math.max(0, Math.abs(q.y - y) - 6)));
+    for (const q of ores) m = Math.min(m, (q.late || 0) + FLAT_S * octile(x - q.x, z - q.z) + lift(Math.sign(q.y - y) * Math.max(0, Math.abs(q.y - y) - 6)));
     return m;
   };
   const add = (w, x, y, z, c, prev) => {
@@ -265,10 +266,11 @@ function* searchRoute(cell, from, ore, o = {}) {
   for (const dy of [0, -1, 1]) if (!heaps[0].size) for (const [dx, dz] of DIRS.concat(DIAGS)) if (stands(x0 + dx, y0 + dy, z0 + dz)) add(0, x0 + dx, y0 + dy, z0 + dz, FLAT_S, -1);
   if (!heaps[0].size) return null;
   // L'arrivée : contre le minerai (GoalNear 2), ou d'où on le frappe sans rien ouvrir.
+  const atOre = (q, x, y, z) => ((x - q.x) ** 2 + (y - q.y) ** 2 + (z - q.z) ** 2 <= 4 ? floor(x, y, z) && open(x, y, z) + open(x, y + 1, z) < Infinity
+    : stands(x, y, z) && seesOre(at, x, y, z, q));
   for (const q of ores) for (let dx = -4; dx <= 4; dx++) for (let dy = -6; dy <= 4; dy++) for (let dz = -4; dz <= 4; dz++) {
     const x = q.x + dx; const y = q.y + dy; const z = q.z + dz;
-    const ok = dx * dx + dy * dy + dz * dz <= 4 ? floor(x, y, z) && open(x, y, z) + open(x, y + 1, z) < Infinity : stands(x, y, z) && seesOre(at, x, y, z, q);
-    if (ok) add(1, x, y, z, 0, -1);
+    if (atOre(q, x, y, z)) add(1, x, y, z, q.late || 0, -1);
   }
   for (let n = 1; ; n++) {
     if (n % 128 === 0) yield n;
@@ -295,7 +297,9 @@ function* searchRoute(cell, from, ore, o = {}) {
     while (a.x === b.x && a.z === b.z && a.y < b.y - 1) path.push(a = { x: a.x, y: a.y + 1, z: a.z });   // hissé de plusieurs blocs : un par un
     path.push(b);
   }
-  return { g, path, cells: count[0] + count[1] };
+  const end = path[path.length - 1];
+  const hit = ores.filter((q) => atOre(q, end.x, end.y, end.z)).sort((a, b) => (a.late || 0) - (b.late || 0))[0];
+  return { g, path, cells: count[0] + count[1], ore: hit };
 }
 
 const name = (x, y, z) => x + ',' + y + ',' + z;
@@ -343,7 +347,7 @@ async function sliced(gen, { sliceMs = 10, now = Date.now, pause = () => new Pro
  */
 async function routeToOre(cell, from, ore, o = {}) {
   const r = await sliced(searchRoute(cell, from, ore, o), o);
-  return r && Object.assign({ path: r.path, cells: r.cells }, measure(r.g, r.path));
+  return r && Object.assign({ path: r.path, cells: r.cells, ore: r.ore }, measure(r.g, r.path));
 }
 
 /**

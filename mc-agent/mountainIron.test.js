@@ -182,3 +182,13 @@ test('mountainStop : `more` (minerai sous la main, équipe en manque) lève le c
   assert.strictEqual(at({ left: 0 }), null);
   assert.strictEqual(at({ tod: 11500 }), 'dusk');
 });
+
+test('rankMountainIron : toutes les grappes, la plus rentable d abord ; pickMountainIron en est la première', () => {
+  const o = (x) => ({ material: 'iron_ore', x, y: 70, z: 0 });
+  const from = { x: 0, y: 70, z: 0 };
+  const r = M.rankMountainIron([o(10), o(30), o(31), o(32), o(33)], from, { now: 1 });
+  assert.deepStrictEqual(r.map((c) => c.count), [4, 1]);
+  assert.deepStrictEqual(M.pickMountainIron([o(10), o(30), o(31), o(32), o(33)], from, { now: 1 }), r[0]);
+  assert.deepStrictEqual(Object.keys(r[0]).sort(), ['count', 'dist', 'key', 'ores', 'x', 'y', 'z']);
+  assert.deepStrictEqual(M.rankMountainIron([], from, { now: 1 }), []);
+});

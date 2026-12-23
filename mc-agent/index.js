@@ -211,6 +211,7 @@ const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pos
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
 const { installPillarPlace, avoidRefused } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
+const { shortlist, settle, lateOres } = require('./ironWorth');                      // montagne ou grotte : laquelle rapporte le plus, en secondes
 const { routeToOre, routeGoal, routeMoves, routeSnags, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
@@ -11632,6 +11633,9 @@ async function runSkillWithTelemetry(g) {
     try { enough = !!g.met(Object.assign({ inv: buildCtxInv(bot) }, ctxExtra())); } catch (e) { swallow('wood:met', e); }
     if (enough) return { ok: true, why: 'wood_already' };
   }
+  const _iron = typeof ironChoiceStep === 'function' ? await ironChoiceStep(g) : null;   // quelle grappe, montagne ou grotte : au prix du trajet, d'ici
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  if (_iron) return _iron;
   const _t0 = Date.now();
   const _wood0 = g.skill === 'gatherLog' && typeof woodHeld === 'function' ? woodHeld() : 0;
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
@@ -12450,13 +12454,14 @@ function ironCaveCtx(opts = {}) {
         // PORTÉE (23/10) : ≤ 48 blocs 3D (≤ 64 si ≥ 6 minerais) — au-delà, le branch-mine local paie mieux.
         const pick = caveIronPick.pickReachableCave(ranked, from);
         // FER VU (24/10) : mêmes exclusions (ratées, claimées, confine, noyées) ; à score égal, celle qu'on voit.
-        const live = caveIronPick.pickLiveIronCave(_caveLiveIronScan(), from, {
+        const seen = caveIronPick.liveIronCaves(_caveLiveIronScan(), from, {
           now, fails, reach: tight ? caveIronPick.HELP_NEAR_3D : 0,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
           confine: CONFINE || _confineDyn, maxY, isNest,
         });
         if (inNest && !(now - (_nestEvAt.cave || 0) < 60000)) { _nestEvAt.cave = now; emit({ type: 'cave_skipped_nest', n: inNest }); }
-        cave = caveIronPick.chooseIronCave(pick.cave ? Object.assign({}, pick.cave, { src: 'map' }) : null, live);
+        cave = caveIronPick.chooseIronCave(pick.cave ? Object.assign({}, pick.cave, { src: 'map' }) : null, seen[0] || null);
+        if (cave && typeof ironShortlist === 'function') cave = ironShortlist('cave', cave, cave.src === 'map' ? [cave, ...seen] : seen);
         if (pick.tooFar && (now - _caveTooFarEmitAt >= 60000 || now < _caveTooFarEmitAt)) {
           _caveTooFarEmitAt = now;
           const f = pick.tooFar;
@@ -13025,6 +13030,7 @@ async function runCaveIron(opts = {}) {
   _ironCaveCache = { at: 0, cave: null };          // relire la carte : un coéquipier a pu passer
   const cave = ironCaveCtx(opts);
   _ironCaveCache = { at: 0, cave: null };
+  if (typeof ironPickTaken === 'function') ironPickTaken();
   if (!cave) return { ok: false, reason: 'no_cave_target' };
   if (_teamClaims && !_teamClaims.tryClaim(cave.key)) {
     emit({ type: 'cave_failed', why: 'claimed', x: cave.x, y: cave.y, z: cave.z, took_s: 0, travel_s: 0, mine_s: 0, iron_got: 0 });
@@ -13156,6 +13162,77 @@ async function runCaveIron(opts = {}) {
   return r;
 }
 
+// ─── QUEL FER ? (23/12, ironWorth.js + oreRoute.js) ───────────────────────────────────────────────
+// La montagne passait toujours avant la grotte, et chacune classait ses grappes en blocs. 63 vrais départs repris sur le terrain de la
+// carte B, retour au four compris : vers une grotte 4,7 fers/min avec ce choix-là et 5,2 avec celui-ci ; vers la montagne 2,9 et 3,7.
+const IRON_PICK_MS = 30000;                          // le temps de repasser par le planner et de partir
+const IRON_PICK_MOVE = 6;                            // plus loin, le prix n'est plus le bon
+const IRON_PICK_LIST = 8;                            // grappes de chaque genre mises en balance
+const IRON_PICK_CELLS = 20000;                       // par bout : 1,6 s de calcul au pire
+const IRON_PICK_FURNACE = 16;                        // four en route à côté : la grappe à ce rayon se prend en attendant
+let _ironSeen = { hill: [], cave: [] };              // les grappes que chaque classement vient de voir
+let _ironPick = null;                                // { at, kind, key, pos } : choisie, pas encore partie
+
+/** La grappe choisie, tant qu'elle est fraîche et que le bot n'a pas bougé ; sinon null. */
+function ironPickNow() {
+  const e = bot && bot.entity && bot.entity.position;
+  return _ironPick && e && Date.now() - _ironPick.at < IRON_PICK_MS && Math.hypot(e.x - _ironPick.pos.x, e.y - _ironPick.pos.y, e.z - _ironPick.pos.z) <= IRON_PICK_MOVE ? _ironPick : null;
+}
+function ironPickTaken() { _ironPick = null; }
+
+/** Range les grappes en vue de ce genre. → celle qui vient d'être choisie si elle y est encore, sinon `first`, le classement d'avant. */
+function ironShortlist(kind, first, list) {
+  _ironSeen[kind] = list.slice(0, IRON_PICK_LIST);
+  const p = ironPickNow();
+  return (p && p.kind === kind && list.find((c) => c.key === p.key)) || first;
+}
+
+/** Le but montagne attend quand la grappe choisie est en grotte, qu'elle est toujours là, et que c'est bien ce but-là qui part ensuite. */
+function hillWaits(g, ctx, chain, held) {
+  if (g.skill !== 'mountainIron') return false;
+  const p = ironPickNow();
+  if (!p || p.kind !== 'cave' || !ctx || !ctx.ironCave || ctx.ironCave.key !== p.key) return false;
+  const next = chain.slice(chain.indexOf(g) + 1).find((x) => !x.met(ctx) && !held(x, ctx));
+  return !!next && next.skill === 'caveIron';
+}
+
+/**
+ * Juste avant de partir au fer : une seule recherche de trajet vers toutes les grappes en vue (lateOres : les secondes que chacune doit
+ * rattraper). La gagnante passe devant dans son classement. Le but montagne regarde aussi les grottes : si l'une gagne, il rend la main
+ * et le planner y va ; le but grotte, qui ne vient qu'après, ne regarde que les siennes, donc les deux ne se renvoient pas la main.
+ * Trace `iron_choice` : `was` = ce que l'ancien classement prenait, `est_s` = le trajet calculé de la gagnante, null = seulement deviné.
+ */
+async function ironChoiceStep(g) {
+  const goal = g.skill === 'mountainIron' ? 'hill' : g.skill === 'caveIron' ? 'cave' : null;
+  const from = bot.entity && bot.entity.position && { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
+  if (!goal || !from || ironPickNow()) return null;
+  if (nightUndergroundNow() && (nightLockdownNow() || nightTuckedNow())) return null;   // la nuit dans sa poche : portée courte, pas de détour
+  const t0 = Date.now();
+  const fresh = () => { _ironCaveCache = { at: 0, cave: null }; _mountainCache = { at: 0, target: null, visible: 0 }; };
+  let list = []; let was = null; let r = null; let hit = null; let of = 0;
+  try {
+    _ironSeen = { hill: [], cave: [] };
+    fresh();
+    const hill = goal === 'hill' ? mountainIronForPlanner() : null; const cave = ironCaveForPlanner();
+    was = goal === 'hill' ? hill : cave;
+    if (was && _furnaceJob && furnaceJobNear() && Math.hypot(was.x - from.x, was.y - from.y, was.z - from.z) <= IRON_PICK_FURNACE) return null;
+    list = [...(hill ? _ironSeen.hill : []).map((c) => ({ kind: 'hill', ...c })), ...(cave ? _ironSeen.cave : []).filter((c) => !hill || c.y < mountainIronPick.MOUNTAIN_MIN_Y).map((c) => ({ kind: 'cave', ...c }))];   // au-dessus de 64, il est déjà dans l'autre liste
+    if (!was || list.length < 2) return null;
+    const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
+    const need = Math.max(4, ironShortNow()); of = list.length;
+    list = shortlist(list, from, need);
+    r = await routeToOre(_routeCell(), from, lateOres(list, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120 });
+    if (r && r.places > blocks) r = null;
+    hit = settle(list, from, need, r && r.ore ? { hit: list[r.ore.of], est: r.rest[0], full: r.cells >= 1.95 * IRON_PICK_CELLS } : {});
+  } catch (e) { swallow('iron:choice', e); }
+  if (hit) _ironPick = { at: Date.now(), kind: hit.kind, key: hit.key, pos: from };
+  fresh();
+  const q = hit || was;
+  if (q) emit({ type: 'iron_choice', goal: g.name, kind: hit ? hit.kind : goal, x: Math.round(q.x), y: Math.round(q.y), z: Math.round(q.z), ores: q.count, est_s: r && r.ore && list[r.ore.of] === hit ? Math.round(r.rest[0]) : null,
+    was: { x: Math.round(was.x), y: Math.round(was.y), z: Math.round(was.z), ores: was.count }, same: !hit || hit.key === was.key, of, cells: r ? r.cells : null, calc_ms: Date.now() - t0 });
+  return hit && hit.kind !== goal ? { held: 'iron_choice' } : null;
+}
+
 // ─── FER DES MONTAGNES (25/10, mountainIron.js) ──────────────────────────────────────────────────
 // Anti-xray serveur `max-block-height: 64` : au-dessus de 64, le fer enterré dans une colline est envoyé
 // au client — le bot le voit. Il creuse jusqu'à lui de jour, avant toute grotte ou descente.
@@ -13216,12 +13293,14 @@ function mountainIronForPlanner() {
       visible = ores.length;
       const st = loadBaseState() || {};
       const nightPocket = gate.why === 'night_underground';
-      target = mountainIronPick.pickMountainIron(ores, { x: p.x, y: p.y, z: p.z }, {
+      const all = mountainIronPick.rankMountainIron(ores, { x: p.x, y: p.y, z: p.z }, {
         maxDist: nightPocket ? mountainIronPick.MOUNTAIN_NIGHT_MAX_DIST : undefined,
         maxClimb: nightPocket ? mountainIronPick.MOUNTAIN_NIGHT_MAX_CLIMB : undefined,
         now, fails: st.mountainFails,
         isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
       });
+      target = all[0] || null;
+      if (target && typeof ironShortlist === 'function') target = ironShortlist('hill', target, all);
       if (target) { target.visible = visible; if (nightPocket) target.night = true; }
     } else if (gate.why === 'night' && (now - _mountainGateEmitAt >= 60000 || now < _mountainGateEmitAt)) {
       _mountainGateEmitAt = now;
@@ -13531,6 +13610,7 @@ async function runMountainIron(opts = {}) {
   _mountainCache = { at: 0, target: null, visible: 0 };
   const target = opts.target || mountainIronForPlanner();
   _mountainCache = { at: 0, target: null, visible: 0 };
+  if (typeof ironPickTaken === 'function') ironPickTaken();
   if (!target) return { ok: false, reason: 'no_mountain_target' };
   if (_teamClaims && !_teamClaims.tryClaim(target.key)) {
     emit({ type: 'mountain_iron', phase: 'done', outcome: 'claimed', visible: target.visible, x: target.x, y: target.y, z: target.z, ores: target.count, mined: 0, iron_got: 0, took_s: 0 });
@@ -18552,7 +18632,8 @@ async function runAutonomousBody(sender, objType, myTok) {
   // Cible diamant (24/10) : 192 par défaut, surchargée par l'objectif persisté (`target`).
   const chain = chainFor(objType, { diamondTarget: diamondTargetOf(world.objective) });
   const stalls = createStallHold({ chain });
-  const skip = (g, ctx) => optionalGoalHeld(g) || nightSkipGoal(g, ctx) || stalls.skip(g, ctx);
+  const held = (g, ctx) => optionalGoalHeld(g) || nightSkipGoal(g, ctx) || stalls.skip(g, ctx);
+  const skip = (g, ctx) => held(g, ctx) || (typeof hillWaits === 'function' && hillWaits(g, ctx, chain, held));
   const runChain = () => runPlanner(bot, {
     chain,
     // NUIT AU TRAVAIL : les buts de surface attendent l'aube, la chaîne continue.

@@ -225,7 +225,7 @@ test('câblage : holdForNight tente la nuit au travail et lit nightUndergroundNo
   const h = fnSrc('holdForNight');
   assert.match(h, /await tryNightWork\(\)/);
   assert.match(h, /underground: nightUndergroundNow\(\)/);
-  assert.match(SRC, /const skip = \(g, ctx\) => optionalGoalHeld\(g\) \|\| nightSkipGoal\(g, ctx\) \|\| stalls\.skip\(g, ctx\);/);
+  assert.match(SRC, /const held = \(g, ctx\) => optionalGoalHeld\(g\) \|\| nightSkipGoal\(g, ctx\) \|\| stalls\.skip\(g, ctx\);\s+const skip = \(g, ctx\) => held\(g, ctx\) \|\| \(typeof hillWaits === 'function' && hillWaits\(g, ctx, chain, held\)\);/);
   assert.match(fnSrc('runAutonomousBody'), /runPlanner\(bot, \{[\s\S]*?\n    skip,\n/);
   assert.match(fnSrc('maybeNightShelter'), /underground: nightUndergroundNow\(\)/);
   assert.match(fnSrc('branchSurvivalTick'), /furnaceJobTick\(\)/);

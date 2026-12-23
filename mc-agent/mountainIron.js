@@ -110,7 +110,7 @@ function mountainFailAdd(fails, key, why, now) {
 }
 
 /**
- * PUR — la grappe de fer de montagne à viser, ou null.
+ * PUR — les grappes de fer de montagne à viser, la plus rentable d'abord.
  * opts = { now, fails, isClaimed(key), maxDist, maxClimb, minCount }.
  * RENDEMENT (26/10) = minerais / (sortie fixe + distance 3D + la moitié de la montée). Avant : distance −
  * 3 par minerai, qui préférait un minerai isolé à 10 blocs à une grappe de 4 à 30 — or une sortie coûte
@@ -118,12 +118,12 @@ function mountainFailAdd(fails, key, why, now) {
  * `maxClimb` : grappe écartée si son minerai le plus proche est plus de maxClimb au-dessus du bot.
  * Cible = minerai de la grappe le plus proche du bot.
  */
-function pickMountainIron(ores, from, opts = {}) {
-  if (!_valid(from)) return null;
+function rankMountainIron(ores, from, opts = {}) {
+  if (!_valid(from)) return [];
   const maxDist = _fin(opts.maxDist) ? opts.maxDist : MOUNTAIN_MAX_DIST;
   const now = _fin(opts.now) ? opts.now : 0;
   const failed = new Set(mountainFailsPrune(opts.fails, now).map((f) => f.key));
-  let best = null;
+  const out = [];
   for (const comp of mountainClusters(ores)) {
     if (comp.length < (opts.minCount || 1)) continue;
     const key = mountainKey(comp);
@@ -135,15 +135,14 @@ function pickMountainIron(ores, from, opts = {}) {
     if (near.dist > maxDist) continue;
     if (_fin(opts.maxClimb) && near.y - from.y > opts.maxClimb) continue;
     const cost = (MOUNTAIN_SORTIE_OVERHEAD + near.dist + 0.5 * Math.max(0, near.y - from.y)) / comp.length;
-    if (!best || cost < best.cost) {
-      best = { key, x: near.x, y: near.y, z: near.z, count: comp.length, dist: Math.round(near.dist * 10) / 10,
-        cost, ores: sorted.map(({ dist, ...o }) => o) };
-    }
+    out.push({ cost, c: { key, x: near.x, y: near.y, z: near.z, count: comp.length, dist: Math.round(near.dist * 10) / 10,
+      ores: sorted.map(({ dist, ...o }) => o) } });
   }
-  if (!best) return null;
-  delete best.cost;
-  return best;
+  return out.sort((a, b) => a.cost - b.cost).map((q) => q.c);
 }
+
+/** PUR — la première d'entre elles, ou null. */
+function pickMountainIron(ores, from, opts = {}) { return rankMountainIron(ores, from, opts)[0] || null; }
 
 /**
  * PUR — le fer de montagne est-il envisageable maintenant ?
@@ -207,7 +206,7 @@ function surfaceIronTarget(sig = {}) {
 module.exports = {
   surfaceIronTarget, SURFACE_TRIP_REST_MS, SURFACE_LAST_START, SURFACE_MIN_ORES,
   mountainStop, MOUNTAIN_DUSK_TICK, MOUNTAIN_LAST_START,
-  mountainOres, mountainClusters, mountainKey, mountainFailsPrune, mountainFailAdd, pickMountainIron, mountainGate,
+  mountainOres, mountainClusters, mountainKey, mountainFailsPrune, mountainFailAdd, rankMountainIron, pickMountainIron, mountainGate,
   MOUNTAIN_MIN_Y, MOUNTAIN_SCAN_DIST, MOUNTAIN_SCAN_COUNT, MOUNTAIN_MAX_DIST, MOUNTAIN_BOT_MIN_Y, MOUNTAIN_MIN_HP,
   MOUNTAIN_FAIL_TTL_MS, MOUNTAIN_MAX_MS, IRON_NAMES, MOUNTAIN_SORTIE_OVERHEAD, MOUNTAIN_NIGHT_MAX_DIST, MOUNTAIN_NIGHT_MAX_CLIMB,
 };
