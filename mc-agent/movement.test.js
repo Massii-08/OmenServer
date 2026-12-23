@@ -18,6 +18,15 @@ test('en l\'air (chute/saut) → pas de sprint', () => {
   assert.equal(shouldSprint({ ...BASE, onGround: false }), false);
 });
 
+test('en l\'air, un sprint déjà lancé continue (comme dans le jeu) : jamais coupé à chaque bond', () => {
+  const air = { ...BASE, onGround: false, sprinting: true };
+  assert.equal(shouldSprint(air), true);
+  assert.equal(shouldSprint({ ...air, moving: false }), false);
+  assert.equal(shouldSprint({ ...air, inWater: true }), false);
+  assert.equal(shouldSprint({ ...air, sneaking: true }), false);
+  assert.equal(shouldSprint({ ...air, food: 6 }), false);
+});
+
 test('dans l\'eau → pas de sprint (et on évite l\'eau)', () => {
   assert.equal(shouldSprint({ ...BASE, inWater: true }), false);
 });
