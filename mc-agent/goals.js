@@ -720,6 +720,9 @@ const IRON_HELP_CHAIN = [
   // FER VISIBLE D'ABORD (24/10, montagne 22/12) : même but que gift_cave / iron_cave — la galerie n'est que le repli.
   { name: 'help_mountain', met: (c) => !c.mountainIron || helpMined(c),
     skill: 'mountainIron', args: {} },
+  // Au fond, de jour, et la carte connaît du fer de montagne près de la base : on rentre le voir (23/12, mountainIron.js).
+  { name: 'help_surface',  met: (c) => !c.surfaceIron || helpMined(c),
+    skill: 'surfaceIronTrip', args: {} },
   { name: 'help_cave',     met: (c) => !c.ironCave || helpMined(c),
     skill: 'caveIron',     args: {} },
   // Le fer BRUT compte (22/12) : `descend_y16` ne regardait que les lingots — un bot équipé avec 8 fers bruts

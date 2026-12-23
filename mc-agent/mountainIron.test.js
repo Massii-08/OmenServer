@@ -140,3 +140,20 @@ test('mountainGate : pas de nouveau chantier de surface au crépuscule pour un b
   assert.strictEqual(g({ tod: 10800, worn: 2 }).ok, true);
   assert.strictEqual(g({}).ok, true, 'heure inconnue : comme avant');
 });
+
+test('surfaceIronTarget : donneur au fond, de jour, fer connu près de la base → on rentre (secp1 NethBot2, 41 min)', () => {
+  const ores = [[78, 99, 43], [77, 99, 43], [78, 99, 44], [77, 99, 44]].map(([x, y, z]) => ({ material: 'iron_ore', x, y, z, exposed: false, wet: false }));
+  const go = (o) => M.surfaceIronTarget(Object.assign({ ores, base: { x: 86, y: 65, z: 21 }, pos: { x: 214, y: 12, z: 100 }, tod: 1500, hp: 20, pickTier: 2, now: 1e9 }, o));
+  assert.strictEqual(go().count, 4);
+  assert.strictEqual(go({ tod: 23500 }).count, 4, 'dès l aube');
+  assert.strictEqual(go({ tod: 14000 }), null, 'la nuit');
+  assert.strictEqual(go({ tod: 10000 }), null, 'trop tard pour un chantier');
+  assert.strictEqual(go({ lastAt: 1e9 - 60000 }), null, 'il en revient');
+  assert.strictEqual(go({ pickTier: 1 }), null);
+  assert.strictEqual(go({ hp: 6 }), null);
+  assert.strictEqual(go({ pos: { x: 90, y: 66, z: 25 } }), null, 'déjà sur place : le but montagne le voit lui-même');
+  assert.strictEqual(go({ ores: ores.map((o) => Object.assign({}, o, { x: o.x + 200 })) }), null, 'trop loin de la base');
+  assert.strictEqual(go({ ores: ores.map((o) => Object.assign({}, o, { wet: true })) }), null);
+  assert.strictEqual(go({ ores: ores.map((o) => Object.assign({}, o, { y: 20 })) }), null, 'sous 64 : pas ici');
+  assert.strictEqual(go({ base: null }), null);
+});
