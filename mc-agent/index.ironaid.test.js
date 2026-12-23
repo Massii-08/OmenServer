@@ -352,6 +352,26 @@ function foeAt(sb, name, dist, ms = 3000) {
 }
 const atBaseOnly = (sb) => async (b, g, ms) => { sb.calls.push('walk:' + g.x); if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; };
 
+// carteD1 13.26 (1,4 bloc sous sa base, 4,6 s de calcul) et carteD4 11.39 (32 blocs, montagne, 6,4 s) : « base inaccessible », la pièce reste en poche.
+test('ma base est à deux pas mais sans chemin : j y vais par /home, et le rendez-vous a lieu', async () => {
+  const run = async (home) => {
+    const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+    const table = claimsOf(sb, {});
+    sb.bot.entity.position = V(47, 63, 44);                      // sous la base (40, 70, 40)
+    sb.gotoWithTimeout = async (b, g, ms) => {                   // d'en dessous, aucun chemin ; en haut, on marche
+      sb.calls.push('walk'); sb.t += Math.min(ms, 1500);
+      if (b.entity.position.y >= 70) b.entity.position = V(g.x, 70, g.z);
+    };
+    sb.safeWarpHome = async () => { sb.calls.push('safe'); if (home) sb.bot.entity.position = V(40, 70, 40); return { warped: home }; };
+    schedule(sb, [[9000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }], [14000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+    const r = await sb.G('deliverIronAidSkill')();
+    return [!!r.ok, rdv(sb, 'donor').map((e) => e.phase + ':' + (e.why || '')).join(), sb.calls.filter((c) => c === 'safe').length];
+  };
+  assert.deepStrictEqual(await run(true), [true, 'home:,call:', 1]);
+  const no = await run(false);
+  assert.strictEqual(no[1].split(',')[0], 'missed:base_unreachable', JSON.stringify(no));
+});
+
 test('il s équipe pendant que je l attends à la base : je cesse d appeler, sans repos sur les rendez-vous', async () => {
   const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
   const table = claimsOf(sb, {});

@@ -2639,7 +2639,13 @@ async function meetAtBase(to, plan, base, tok, gen) {
     if (dead() || !w || !w.warped) return miss('no_home');
   }
   const served = () => aidMoot(to);
-  if (!(await walkToPoint(base, tok, gen, served))) return miss(served() ? 'served' : 'base_unreachable');
+  let there = await walkToPoint(base, tok, gen, served);
+  if (!there && !plan.viaHome && !served() && !dead()) {       // à deux pas, sans chemin (carteD1 : 1,4 bloc sous elle ; carteD4) : par /home
+    const w = await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
+    there = !dead() && !!(w && w.warped) && await walkToPoint(base, tok, gen, served);
+    if (there) emit({ type: 'rdv', role: 'donor', phase: 'home', to, took_ms: Date.now() - t0 });
+  }
+  if (!there) return miss(served() ? 'served' : 'base_unreachable');
   let offeredAt = 0;
   let refreshAt = 0;
   let answeredAt = null;
