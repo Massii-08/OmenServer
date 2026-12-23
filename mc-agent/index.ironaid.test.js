@@ -11,6 +11,7 @@ const { wornIronCount } = require('./lumberjack');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const BLOCK = SRC.slice(SRC.indexOf('const IRON_AID_CACHE_MS'), SRC.indexOf("// ─── BÛCHERON D'ÉQUIPE (Massii 20/10)"));
+const SETTLE = SRC.match(/^async function _caveSettle\([\s\S]*?^}/m)[0];
 const T0 = 1_800_000_000_000;
 const FULL = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
 const V = (x, y, z) => ({ x, y, z, distanceTo(o) { return Math.hypot(x - o.x, y - o.y, z - o.z); } });
@@ -52,13 +53,13 @@ function sandbox(o = {}) {
     ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], kitPure: require('./rescueKit'), holdsPick: () => sb.items.some((i) => /_pickaxe$/.test(i.name)), isNight: () => !!o.night, isLumberjackObjective: () => false, _recentDeathPositions: () => sb.deaths || [], nightLockdownNow: () => !!o.bareNight, nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
     bestWeapon: () => it('iron_sword'), isFleeOnlyMob: (n) => n === 'witch', DEFENSIVE_HEALTH: 10, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
-    claim: null,
+    claim: null, alert: null, _caveAlert: () => sb.alert, CAVE_CALM_MS: 30000,
   };
   sb.bot = { username: 'NethBot3', health: 20, entity: { position: V(159, 20, 20) }, players: o.players || {}, chat: (m) => sb.calls.push(m), blockAt: () => null, inventory: { items: () => sb.items } };
   sb.presence = { list: () => sb.mates };
   sb._teamClaims = { tryClaim: (k) => { sb.calls.push('claim:' + k); return true; }, refresh: () => true, release: (k) => sb.calls.push('release:' + k), peek: (k) => (k.startsWith('iron:') ? sb.claim : null) };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + BLOCK + '\nglobalThis.G = (n) => eval(n);', sb);
+  vm.runInContext("'use strict';\n" + BLOCK + '\n' + SETTLE + '\nglobalThis.G = (n) => eval(n);', sb);
   return sb;
 }
 const gifts = (sb) => sb.events.filter((e) => e.type === 'team_gift');
@@ -352,24 +353,36 @@ function foeAt(sb, name, dist, ms = 3000) {
 }
 const atBaseOnly = (sb) => async (b, g, ms) => { sb.calls.push('walk:' + g.x); if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; };
 
-// carteD1 13.26 (1,4 bloc sous sa base, 4,6 s de calcul) et carteD4 11.39 (32 blocs, montagne, 6,4 s) : « base inaccessible », la pièce reste en poche.
-test('ma base est à deux pas mais sans chemin : j y vais par /home, et le rendez-vous a lieu', async () => {
-  const run = async (home) => {
+// Un creeper le retenait à deux pas de la base : abandon en 4,6 s (carteD1 13.26). Six secondes de creeper, puis araignée et zombie :
+// `no_path` et `base_unreachable` (carteD4 11.28, 11.39) ; le plastron de NethBot3 n'est jamais arrivé.
+const heldGoto = (sb, go) => async (b, g) => { sb.calls.push('walk'); if (sb.alert) { sb.t += 200; return; } go(b, g); };   // but refusé : pas un bloc de fait
+test('un combat m arrête en route vers la base : j attends le calme et je repars', async () => {
+  const run = async (endMs) => {
     const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
     const table = claimsOf(sb, {});
-    sb.bot.entity.position = V(47, 63, 44);                      // sous la base (40, 70, 40)
-    sb.gotoWithTimeout = async (b, g, ms) => {                   // d'en dessous, aucun chemin ; en haut, on marche
-      sb.calls.push('walk'); sb.t += Math.min(ms, 1500);
-      if (b.entity.position.y >= 70) b.entity.position = V(g.x, 70, g.z);
-    };
-    sb.safeWarpHome = async () => { sb.calls.push('safe'); if (home) sb.bot.entity.position = V(40, 70, 40); return { warped: home }; };
-    schedule(sb, [[9000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }], [14000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+    sb.bot.entity.position = V(47, 70, 40);
+    sb.alert = 'creeper';
+    sb.gotoWithTimeout = heldGoto(sb, (b, g) => { b.entity.position = V(g.x, 70, g.z); });
+    schedule(sb, [[endMs, () => { sb.alert = null; }], [endMs + 6000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }],
+      [endMs + 9000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
     const r = await sb.G('deliverIronAidSkill')();
-    return [!!r.ok, rdv(sb, 'donor').map((e) => e.phase + ':' + (e.why || '')).join(), sb.calls.filter((c) => c === 'safe').length];
+    return [!!r.ok, rdv(sb, 'donor').map((e) => e.phase + ':' + (e.why || ''))[0], sb.events.filter((e) => e.type === 'aid_walk_held').map((e) => e.by + ':' + e.calm)[0]];
   };
-  assert.deepStrictEqual(await run(true), [true, 'home:,call:', 1]);
-  const no = await run(false);
-  assert.strictEqual(no[1].split(',')[0], 'missed:base_unreachable', JSON.stringify(no));
+  assert.deepStrictEqual(await run(6000), [true, 'call:', 'creeper:true']);
+  assert.deepStrictEqual((await run(9e6)).slice(1), ['missed:base_unreachable', 'creeper:false'], 'sans fin : au planner de décider');
+});
+test('un combat m arrête en route vers lui, dehors : pareil, et un vrai chemin bouché reste un abandon', async () => {
+  const run = async (alert) => {
+    const sb = sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 60, y: 70, z: 40 })] });
+    sb.bot.entity.position = V(40, 70, 40);
+    sb.alert = alert;
+    sb.gotoWithTimeout = heldGoto(sb, (b, g) => { if (alert) { b.entity.position = V(g.x, 70, g.z); b.players.NethBot2 = { entity: { position: V(g.x, 70, g.z) } }; } });
+    schedule(sb, [[6000, () => { sb.alert = null; }]]);
+    await sb.G('deliverIronAidSkill')();
+    return [gifts(sb)[0].ok, sb.events.filter((e) => e.type === 'aid_walk_stalled').map((e) => e.why).join()];
+  };
+  assert.deepStrictEqual(await run('duel'), [true, '']);
+  assert.deepStrictEqual(await run(null), [false, 'no_path']);
 });
 
 test('il s équipe pendant que je l attends à la base : je cesse d appeler, sans repos sur les rendez-vous', async () => {
