@@ -18,7 +18,8 @@ const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'restoreFurnaceJob', 'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob',
   'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'bookmarkFurnace', 'furnaceReach', 'ironMissingNow', 'furnaceTripStep',
-  'furnaceBeforeLeaving', 'deferFurnaceJob', 'emptyFurnace', 'collectFurnaceJob', 'furnaceJobTick', '_invTotal'];
+  'furnaceBeforeLeaving', 'deferFurnaceJob', 'emptyFurnace', 'collectFurnaceJob', 'furnaceJobTick', '_invTotal',
+  '_jobHas', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
 
 /** o.go(sb, goal, errs) : ce que fait un trajet du pathfinder. o.legs : idem pour les jambes creusées. */
 function sandbox(o = {}) {
@@ -28,6 +29,7 @@ function sandbox(o = {}) {
   const sb = {
     events: [], clock, bag, oven, emit(e) { sb.events.push(e); }, swallow(c, e) { sb.errors = (sb.errors || []).concat(c + ':' + (e && e.message)); },
     Date: { now: () => clock.t }, ...FJ, buildCtxInv, armorNeed, sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
+    _craftDepth: 0, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000,
     IS_MAPPER: false, NO_GIVE: true, HOME_WORK: 'work', isLumberjackObjective: () => false, _loadDeepWork: () => null, _ironAid: null,
     world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false }, _tpCount: 0, _lastGoalAt: 0, _wornArmor: () => new Set(),
     memo: o.memo || {}, loadBaseState: () => sb.memo, saveBaseState: (m) => { sb.memo = m; },

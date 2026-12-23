@@ -104,7 +104,9 @@ function furnaceJobRestore(memo, now) {
   const at = Number(j.at);
   const t = Number(now) || 0;
   if (!Number.isFinite(at) || at > t || t - at > SMELT_JOB_ABANDON_MS) return null;
-  return j;
+  if (!Array.isArray(j.extra)) return j;
+  const extra = j.extra.filter((u) => u && u.pos && [u.pos.x, u.pos.y, u.pos.z].every((v) => typeof v === 'number' && Number.isFinite(v)));
+  return furnaceJobOf(j, furnaceUnits(Object.assign({}, j, { extra })));
 }
 
 /**
@@ -308,6 +310,169 @@ function spareFuelUnits(items) {
   return Math.floor(u);
 }
 
+// ─── PLUSIEURS FOURS CÔTE À CÔTE (23/12) ─────────────────────────────────────────────────────────
+// Mesuré sur 9 parties : 105 lots et 10 471 s d'attente, 10 s par fer dans UN four (un lot de 8 : 89 s en médiane).
+// Un joueur pose deux ou trois fours et répartit. Le job garde un four principal (`pos`, `count` = le TOTAL) et les
+// autres dans `extra` ; tout ce qui ne connaît qu'un four continue de marcher.
+const BATTERY_MAX = 3;
+const BATTERY_MIN_IRON = 4;               // moins : les gestes d'un four de plus coûtent autant que la cuisson
+const BATTERY_STONE_KEEP = 16;            // la réserve anti-lave (cobble_lava : 12) et un peu de marge
+const FURNACE_STONE = 8;
+const EMPTY_FURNACE_DIST = 12;            // un four vide (8 pierres) se reprend en passant, il ne vaut pas un trajet
+const UNIT_GESTURE_MS = 5000;             // poser, charger, vider et reprendre un four de plus
+const FURNACE_CRAFT_MS = 3000;
+const _isCoal = (n) => n === 'coal' || n === 'charcoal';
+
+/** PUR — `count` objets répartis dans `n` fours : parts égales, la plus grosse d'abord, jamais de part vide. */
+function batteryShares(count, n) {
+  const c = Math.max(0, Math.floor(Number(count) || 0));
+  const k = Math.max(1, Math.min(Math.floor(Number(n) || 1), c));
+  return c ? Array.from({ length: k }, (_, i) => Math.floor(c / k) + (i < c % k ? 1 : 0)) : [];
+}
+
+/** PUR — combustible de chaque part, pris l'une après l'autre dans la poche. null = une part n'est pas couverte. */
+function batteryFuel(items, shares) {
+  const t = _totals(items);
+  const loads = [];
+  const convert = [];
+  for (const count of shares) {
+    const p = fuelPrepPlan(Object.keys(t).map((name) => ({ name, count: t[name] })), count);
+    if (!p.load || p.smeltable < count) return null;
+    if (p.convert) {
+      t[p.convert.from] -= p.convert.logs;
+      t[p.convert.to] = (t[p.convert.to] || 0) + p.convert.logs * PLANKS_PER_LOG;
+      const same = convert.find((c) => c.from === p.convert.from);
+      if (same) same.logs += p.convert.logs; else convert.push(Object.assign({}, p.convert));
+    }
+    t[p.load.name] -= p.load.qty;
+    loads.push({ name: p.load.name, qty: p.load.qty, count });
+  }
+  return { loads, convert };
+}
+
+/** PUR — fours que la pierre en poche paie, une sorte de pierre par four, `keep` cobblestones gardées. */
+function furnacesFromStone(items, keep = BATTERY_STONE_KEEP) {
+  const t = _totals(items);
+  const n = (k, k0) => Math.max(0, Math.floor(((t[k] || 0) - k0) / FURNACE_STONE));
+  return n('cobblestone', keep) + n('cobbled_deepslate', 0) + n('blackstone', 0);
+}
+
+/** PUR — un four en poche, ou de quoi en tailler un ici (le premier passe avant la réserve de pierre). */
+function furnaceAtHand(items, canCraft) {
+  return (_totals(items).furnace || 0) > 0 || (!!canCraft && furnacesFromStone(items, 0) > 0);
+}
+
+/**
+ * PUR — combien de fours pour `count` fers ? Le nombre qui finit le plus tôt, gestes et fabrication comptés. Un four de
+ * plus ne vide jamais la réserve de charbon des torches. Pas assez de feu pour tout → un seul four, ce qu'il peut fondre.
+ * → { n, craft (fours à fabriquer), units: [{ count, load: {name, qty} }], convert, cookMs, count } | null (ni four, ni feu)
+ */
+function batteryPlan({ items = [], count = 0, canCraft = false, max = BATTERY_MAX } = {}) {
+  const want = Math.max(0, Math.floor(Number(count) || 0));
+  if (want < 1 || !furnaceAtHand(items, canCraft)) return null;
+  const t = _totals(items);
+  const have = t.furnace || 0;
+  const coal = (t.coal || 0) + (t.charcoal || 0);
+  const keep = (t.torch || 0) >= TORCH_ENOUGH ? 0 : TORCH_COAL_KEEP;
+  const coalOf = (f) => f.loads.reduce((s, l) => s + (_isCoal(l.name) ? l.qty : 0), 0);
+  const craftable = canCraft ? Math.max(furnacesFromStone(items), have ? 0 : 1) : 0;
+  let one = null;
+  let best = null;
+  for (let n = 1; n <= (want >= BATTERY_MIN_IRON ? Math.max(1, max) : 1); n++) {
+    const craft = Math.max(0, n - have);
+    if (craft > craftable) break;
+    const shares = batteryShares(want, n);
+    const fuel = shares.length === n ? batteryFuel(items, shares) : null;
+    if (!fuel) continue;
+    if (n === 1) one = fuel;
+    else if (coal - coalOf(fuel) < keep && coalOf(fuel) > (one ? coalOf(one) : Infinity)) continue;
+    const cookMs = shares[0] * SMELT_ITEM_MS;
+    const ms = cookMs + (n - 1) * UNIT_GESTURE_MS + (craft ? FURNACE_CRAFT_MS : 0);
+    if (!best || ms < best.ms) {
+      best = { n, craft, units: fuel.loads.map((l) => ({ count: l.count, load: { name: l.name, qty: l.qty } })), convert: fuel.convert, cookMs, count: want, ms };
+    }
+  }
+  if (best) return best;
+  const p = fuelPrepPlan(items, want);
+  if (!p.load || p.smeltable < 1) return null;
+  return { n: 1, craft: have ? 0 : 1, units: [{ count: p.smeltable, load: p.load }], convert: p.convert ? [p.convert] : [],
+    cookMs: p.smeltable * SMELT_ITEM_MS, count: p.smeltable, ms: p.smeltable * SMELT_ITEM_MS };
+}
+
+/** PUR — les fours d'un job : [{ pos, count }], le principal d'abord. */
+function furnaceUnits(job) {
+  if (!job || !job.pos) return [];
+  const extra = Array.isArray(job.extra) ? job.extra : [];
+  const rest = extra.reduce((s, u) => s + (Number(u.count) || 0), 0);
+  return [{ pos: job.pos, count: Math.max(0, (Number(job.count) || 0) - rest) }].concat(extra.map((u) => ({ pos: u.pos, count: Number(u.count) || 0 })));
+}
+
+/** PUR — le même job réduit (ou étendu) aux fours `units` ; plus aucun → null. */
+function furnaceJobOf(job, units) {
+  if (!units || !units.length) return null;
+  const j = Object.assign({}, job, { pos: units[0].pos, count: units.reduce((s, u) => s + (Number(u.count) || 0), 0) });
+  delete j.extra;
+  if (units.length > 1) j.extra = units.slice(1).map((u) => ({ pos: u.pos, count: Number(u.count) || 0 }));
+  return j;
+}
+
+const SPOT_FREE = /^(air|cave_air|void_air|short_grass|grass|fern|snow)$/;
+// Un clic droit les OUVRE au lieu de poser contre eux.
+const USABLE_BLOCK = /furnace$|^smoker$|^crafting_table$|chest$|^barrel$|shulker_box$|_bed$|_door$|_trapdoor$|_fence_gate$|anvil$|_table$|^(stonecutter|grindstone|loom|lectern|brewing_stand|note_block|hopper|dispenser|dropper|crafter|beacon|lever|respawn_anchor)$/;
+const SPOT_KEEP = /bedrock|obsidian|spawner|portal_frame|reinforced_deepslate|_ore$/;
+const SPOT_FALLS = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel|anvil)$|_concrete_powder$/;
+
+/**
+ * PUR — où poser un four de plus autour du bot ? Une case libre près du premier (à côté, ou au-dessus contre la paroi),
+ * sinon une niche creusée dans la paroi. Jamais la dernière sortie, jamais accroché à un bloc qui s'ouvre au clic,
+ * jamais de niche au bord d'un fluide. sig = { feet: {x,y,z}, near (premier four), read(x,y,z) → bloc, canDig, busy(case) }
+ * → [{ cell, ref, face, dig }], la meilleure d'abord.
+ */
+function furnaceSpots({ feet, near = null, read, canDig = false, busy = null } = {}) {
+  if (!feet || typeof read !== 'function') return [];
+  const at = (dx, dy, dz) => read(feet.x + dx, feet.y + dy, feet.z + dz);
+  const open = (b) => !!b && b.boundingBox === 'empty' && !/water|lava|fire|cobweb|portal/.test(b.name || '');
+  const solid = (b) => !!b && b.boundingBox === 'block';
+  const four = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const six = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]];
+  // Une sortie : pieds et tête libres d'un côté, ou une marche à monter.
+  const exits = (cx, cy, cz) => four.filter(([dx, dz]) => {
+    const free = (dy) => !(cx === dx && cy === dy && cz === dz) && open(at(dx, dy, dz));
+    return free(1) && (free(0) || (open(at(dx, 2, dz)) && open(at(0, 2, 0))));
+  }).length;
+  const before = exits(null, null, null);
+  const out = [];
+  for (const dy of [0, 1]) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (!dx && !dz) continue;
+        const b = at(dx, dy, dz);
+        if (!b) continue;
+        const dig = !SPOT_FREE.test(b.name || '');
+        if (dig) {
+          if (!canDig || (dx && dz) || !solid(b) || USABLE_BLOCK.test(b.name) || SPOT_KEEP.test(b.name)) continue;
+          const round = six.map((d) => at(dx + d[0], dy + d[1], dz + d[2]));
+          if (round.some((r) => !r || /water|lava/.test(r.name || '')) || SPOT_FALLS.test(round[5].name || '')) continue;
+        } else if (dx && dz && !open(at(dx, 1, 0)) && !open(at(0, 1, dz))) continue;   // un coin qu'on ne voit pas
+        const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
+        if (busy && busy(cell)) continue;
+        const d = six.find((v) => {
+          if (dx + v[0] === 0 && dz + v[2] === 0) return false;                         // là où se tient le bot
+          const r = at(dx + v[0], dy + v[1], dz + v[2]);
+          return solid(r) && !USABLE_BLOCK.test(r.name || '');
+        });
+        if (!d) continue;
+        const after = dig ? before : exits(dx, dy, dz);
+        if (before > 0 && after < 1) continue;
+        const away = near ? Math.hypot(cell.x - near.x, cell.y - near.y, cell.z - near.z) : 0;
+        out.push({ cell, ref: { x: cell.x + d[0], y: cell.y + d[1], z: cell.z + d[2] }, face: { x: 0 - d[0], y: 0 - d[1], z: 0 - d[2] }, dig,
+          cost: (before - after) * 10 + (dig ? 3 : 0) + away + dy * 0.5 + (d[1] === -1 ? 0 : 0.25) });
+      }
+    }
+  }
+  return out.sort((a, b) => a.cost - b.cost).map(({ cell, ref, face, dig }) => ({ cell, ref, face, dig }));
+}
+
 // ─── LE FOUR CUIT PENDANT QUE JE TRAVAILLE (22/12) ───────────────────────────────────────────────
 const SMELT_BATCH = 12;                   // bottes + casque, puis jambières, puis plastron : la protection tôt
 const NEAR_WORK_DIST = 24;                // travail d'appoint autour du four
@@ -322,9 +487,9 @@ function forgePlan({ ingots = 0, raw = 0, nextCost = null, ironKeep = 0 } = {}) 
   return { act: 'smelt', need: nextCost - ingots };
 }
 
-/** PUR — taille de la fournée : au moins `need`, au plus le besoin total et SMELT_BATCH. */
-function smeltBatch({ need = 0, raw = 0, total = 0 } = {}) {
-  return Math.min(raw, Math.max(need, Math.min(total, SMELT_BATCH)));
+/** PUR — taille de la fournée : au moins `need`, au plus le besoin total et SMELT_BATCH (6 de plus par four d'appoint). */
+function smeltBatch({ need = 0, raw = 0, total = 0, furnaces = 1 } = {}) {
+  return Math.min(raw, Math.max(need, Math.min(total, SMELT_BATCH + 6 * (Math.max(1, furnaces) - 1))));
 }
 
 /**
@@ -363,6 +528,8 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 }
 
 module.exports = {
+  BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK,
+  EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, PLANKS_PER_LOG,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
