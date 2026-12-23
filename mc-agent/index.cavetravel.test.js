@@ -133,6 +133,73 @@ function world(o = {}) {
 }
 const of = (sb, t) => sb.events.filter((e) => e.type === t);
 
+// ═════════════════════ 1. une alerte ne finit pas le trajet ════════════════════════════════════════
+test('creeper à mi-chemin : le trajet attend la fin de la fuite, repart vers la même grappe et mine', async () => {
+  const sb = world();
+  sb.flee(10);
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.strictEqual(of(sb, 'cave_target').length, 1);
+  assert.strictEqual(sb.foreign, 0, 'aucun but posé pendant la fuite');
+  const e = of(sb, 'cave_resume');
+  assert.deepStrictEqual(e.map((x) => x.act), ['go']);
+  assert.ok(e[0].by && e[0].alert === 'creeper' && Number.isFinite(e[0].waited_ms));
+  assert.deepStrictEqual([sb.budget, sb.noted], [['done'], ['done']]);
+  assert.ok(sb.digs[0] < 60, `miné à ${sb.digs[0]} s`);
+});
+
+test('alerte déjà là au départ : rien n\'est posé avant sa fin', async () => {
+  const sb = world();
+  sb.flee(0, 4000);
+  await sb.ck.run(sb.sleep(200));
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(sb.foreign, 0);
+});
+
+test('alerte pendant l\'approche d\'un minerai de la grappe : il n\'est pas sauté', async () => {
+  const sb = world({ ores: [{ material: 'iron_ore', x: 10, y: 40, z: 0 }, { material: 'iron_ore', x: 22, y: 40, z: 0 }] });
+  sb.flee(12);
+  await sb.ck.run(sb.go());
+  assert.strictEqual(sb.digs.length, 2, JSON.stringify(sb.events));
+});
+
+test('chassé à chaque retour : 3 reprises sans s\'être rapproché, puis la grappe est laissée tout de suite', async () => {
+  const sb = world({ way: (g, dig, s) => { if (s.pos.x > 12 && !s.alert) s.flee(0, 3000, 8); return 2; } });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.reason, 'interrupted');
+  const e = of(sb, 'cave_resume');
+  assert.deepStrictEqual([e.length, e[e.length - 1].act, e[e.length - 1].why], [4, 'stop', 'no_progress']);
+  assert.deepStrictEqual(sb.noted, ['interrupted'], 'mise de côté sans attendre une 2e coupure');
+  assert.ok(sb.at() < 90, `${sb.at()} s`);
+});
+
+test('téléporté ou blessé (moins de 12 PV) pendant l\'alerte : on ne repart pas', async () => {
+  for (const hit of [(s) => s.tp(), (s) => { s.bot.health = 7; }]) {
+    const sb = world();
+    sb.flee(10);
+    sb.ck.set(() => hit(sb), 11000);
+    assert.strictEqual((await sb.ck.run(sb.go())).reason, 'interrupted');
+    assert.deepStrictEqual(of(sb, 'cave_resume').map((x) => x.act), ['stop']);
+    assert.deepStrictEqual(sb.noted, [], 'pas un verdict sur la grappe');
+  }
+});
+
+test('grappe vidée par un coéquipier pendant l\'alerte : on n\'y retourne pas', async () => {
+  const sb = world();
+  sb.flee(10);
+  sb.ck.set(() => { sb.bot.blockAt = () => ({ name: 'stone' }); }, 11000);
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.reason, 'all_gone');
+  assert.ok(sb.at() < 20);
+});
+
+test('long trajet : la réservation est tenue en route (elle s\'éteint à 120 s)', async () => {
+  const sb = world({ ores: [{ material: 'iron_ore', x: 100, y: 40, z: 0 }], way: () => 0.6 });
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+  assert.ok(sb.refreshed >= 4);
+});
+
 // ═════════════════════ 2. notre échéance n'est pas un vol ══════════════════════════════════════════
 test('le vrai goto de mineflayer-pathfinder : notre propre arrêt le rejette comme un vol, le même but reposé non', async () => {
   const goto = require('mineflayer-pathfinder/lib/goto');
@@ -239,4 +306,68 @@ test('pioche cassée en route : refaite sur place et le trajet finit ; sans mati
   assert.strictEqual((await no.ck.run(no.go())).reason, 'interrupted');
   assert.deepStrictEqual(no.noted, []);
   assert.ok(no.at() < 45, `${no.at()} s`);
+});
+
+// ═════════════════════ 4. l'escalier ═══════════════════════════════════════════════════════════════
+/** Escalier joué marche par marche ; `stop(n, y)` rend l'échec du n-ième appel, ou rien. */
+const stairs = (stop) => {
+  let n = 0;
+  return async (b, opts) => {
+    n++;
+    for (;;) {
+      if (opts.stopWhen()) return { ok: true, stopped: true };
+      const r = await stop(n, b.entity.position.y);
+      if (r) return r;
+      await b.sleep(2000);
+      b.entity.position.y -= 1; b.entity.position.x += 1;
+    }
+  };
+};
+
+test('escalier coupé par un duel à mi-pente : repris d\'où l\'on est, pas « raté » (30 min de mise de côté)', async () => {
+  let sb = null;
+  sb = world({ from: { y: 70 }, stair: stairs(async (n, y) => {
+    if (n > 1 || y > 55) return null;
+    sb.busy = 'duel';
+    sb.ck.set(() => { sb.busy = null; }, 22000);
+    await sb.sleep(20000);
+    return { ok: false, reason: 'dig_failed', err: 'Digging aborted' };
+  }) });
+  sb.bot.sleep = sb.sleep;
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.deepStrictEqual(of(sb, 'cave_stair_done').map((e) => [e.reached, e.alert]), [[false, 'duel'], [true, undefined]]);
+  assert.deepStrictEqual(of(sb, 'cave_resume').map((e) => [e.act, e.alert]), [['go', 'duel']]);
+  assert.deepStrictEqual(sb.noted, ['done']);
+});
+
+test('escalier arrêté par l\'eau, même en plein duel : c\'est le terrain, autre cap puis « raté »', async () => {
+  let sb = null;
+  let calls = 0;
+  sb = world({ from: { y: 70 }, way: () => 'NoPath', stair: stairs(async () => { calls++; sb.busy = 'duel'; sb.ck.set(() => { sb.busy = null; }, 3000); return { ok: false, reason: 'water_ahead' }; }) });
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.reason, 'stair_missed', JSON.stringify(sb.events));
+  assert.strictEqual(calls, 3);
+});
+
+// ═════════════════════ 5. qui d'autre coupait ══════════════════════════════════════════════════════
+test('câblage : ni rappel à la base ni verdict de zone en plein trajet vers le fer, ni rappel d\'un mineur à son chantier', () => {
+  const timer = SRC.slice(SRC.indexOf('// ENFORCEMENT confine no-give'), SRC.indexOf('// VERDICT DE ZONE (Massii 27/07)'));
+  const busy = timer.match(/const busy = [^;]+;/)[0];
+  assert.match(busy, /_caveTripBusy \|\| atWorkSite\(\{ pos: p, work: _workSet \? _workPos : null \}\)/);
+  const zone = fnSrc('checkZoneVerdict');
+  const at = (x) => { const i = zone.indexOf(x); assert.ok(i > 0, x); return i; };
+  // Le fer miné reste relevé chaque minute (perdu à la mort, il compterait zéro pour la zone) ; seul le jugement attend.
+  assert.ok(at('sampleZoneIron()') < at('if (_caveTripBusy || _mountainBusy) return;') && at('if (_caveTripBusy || _mountainBusy) return;') < at('migrateZone('));
+});
+
+// ═════════════════════ 6. une alerte = une coupure ═════════════════════════════════════════════════
+test('deux essais coupés sous la même alerte ne comptent qu\'une fois contre la grappe ; jamais dans le budget de grottes', async () => {
+  const sb = world();
+  sb.caveIronSkill = async () => ({ ok: false, reason: 'interrupted', iron_got: 0, took_s: 1 });
+  const cut = async (s) => { await sb.ck.run(sb.sleep(s * 1000)); await sb.ck.run(sb.go()); };
+  await cut(0); await cut(11); await cut(11);
+  assert.deepStrictEqual([sb.budget, sb.noted], [[], []]);
+  await cut(40);
+  assert.deepStrictEqual([sb.budget, sb.noted], [[], ['interrupted']], 'à 60 s d\'écart : l\'endroit est tenu, mise de côté');
 });

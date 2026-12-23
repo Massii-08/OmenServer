@@ -259,6 +259,16 @@ test('caveHpOk : grotte seulement à ≥ 12 PV ; PV inconnus → on ne bloque pa
 const MIN = 60000;
 const T = 10_000_000;
 
+// carteC9/NethBot2, 23/12 : (39, 9, 79) coupée à 26.4 et 29.0, (51, -20, 62) à 26.9, toutes en route → 12 min sans grotte pour
+// trois trajets qui n'avaient touché aucun minerai.
+test('caveBudget : trois trajets COUPÉS ne disent rien des grottes, aucune pause', () => {
+  let b = null;
+  for (const m of [26.4, 26.9, 29]) b = C.caveBudgetRecord(b, { why: 'interrupted', took_s: 20 }, T + m * MIN);
+  assert.deepStrictEqual(b.attempts, []);
+  assert.strictEqual(C.caveBudgetCheck(b, T + 29 * MIN), null);
+  assert.strictEqual(C.caveBudgetCheck(b, T + 60 * MIN), null, 'ni par l\'horloge « sans fer »');
+});
+
 test('caveBudgetRecord : ignore cancelled / claimed / no_cave_target, garde le reste avec start et iron', () => {
   let b = C.caveBudgetRecord(null, { why: 'cancelled', took_s: 50 }, T);
   b = C.caveBudgetRecord(b, { why: 'claimed' }, T);
@@ -271,7 +281,7 @@ test('caveBudgetRecord : ignore cancelled / claimed / no_cave_target, garde le r
 test('caveBudgetCheck : 3 ratés en 15 min (toute raison) → coupure 12 min', () => {
   let b = null;
   b = C.caveBudgetRecord(b, { why: 'unreachable', took_s: 100 }, T);
-  b = C.caveBudgetRecord(b, { why: 'interrupted', took_s: 60 }, T + 4 * MIN);
+  b = C.caveBudgetRecord(b, { why: 'stair_missed', took_s: 60 }, T + 4 * MIN);
   assert.strictEqual(C.caveBudgetCheck(b, T + 5 * MIN), null);
   b = C.caveBudgetRecord(b, { why: 'hidden', took_s: 164 }, T + 9 * MIN);
   const v = C.caveBudgetCheck(b, T + 9 * MIN);
@@ -318,7 +328,7 @@ test('caveBudgetCheck : un seul trajet sans fer ne suffit pas à couper', () => 
 test('caveBudgetNoteIron : du fer obtenu ailleurs (branch-mine) remet l\'horloge « sans fer » à zéro', () => {
   let b = null;
   b = C.caveBudgetRecord(b, { why: 'unreachable', took_s: 10 }, T);
-  b = C.caveBudgetRecord(b, { why: 'interrupted', took_s: 10 }, T + 2 * MIN);
+  b = C.caveBudgetRecord(b, { why: 'hidden', took_s: 10 }, T + 2 * MIN);
   b = C.caveBudgetNoteIron(b, T + 10 * MIN);
   assert.strictEqual(C.caveBudgetCheck(b, T + 25 * MIN), null);
   assert.strictEqual(b.lastIronAt, T + 10 * MIN);
