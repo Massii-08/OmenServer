@@ -238,7 +238,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, dyingHungry, vainStill, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -3226,6 +3226,18 @@ const FOOD_GIVEN_TTL_MS = 5 * 60000;
 const FOOD_FIRST_SKIP = /^(craft|smelt|huntCook|ensureArmor|sword|ensurePick|diaArmor)/;   // sur place, ou déjà la chasse
 
 const FOOD_FIRST_SKIP_CRITICAL = /^(smelt|huntCook|ensureArmor)/;   // cuire, chasser, s'équiper
+const FOOD_FIRST_SKIP_DYING = /^(huntCook|ensureArmor)/;            // sous 6 PV sans rien pour remonter : même pas le four
+const DYING_REST_MS = 20000;       // rien trouvé : une pause, puis le planner redemande
+let _dying = false;                // dyingHungry, mode tenu jusqu'à 10 PV ou 18 de faim
+let _dyingSaidAt = 0;
+let _huntLast = null;              // dernier bilan de chasse { at, trip } : pourquoi l'expédition n'est pas partie
+const HUNT_VAIN_TRIP = /^(night|time_unknown|no_cell|no_cell_long)$/;   // recommencer sur place n'y changera rien
+/** Blessé, à jeun, sans régénération possible : plus que « aller manger » (hungerFirst.dyingHungry). */
+function dyingNow() {
+  try { _dying = dyingHungry({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), was: _dying }); } catch (e) { _dying = false; }
+  if (!_dying) _dyingSaidAt = 0;
+  return _dying;
+}
 
 function foodFirstNeed() {
   try { return needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)) }); } catch (e) { return false; }
@@ -3238,6 +3250,11 @@ function lowHpNightHold() {
     if (_ff.releasedAt && Date.now() - _ff.releasedAt < 10 * 60000) return false;
     return nightHold({ health: bot.health, food: bot.food, isNight: !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) });
   } catch (e) { return false; }
+}
+
+/** Une bête accessible sous les yeux ? */
+function foodPreyInView() {
+  try { const c = cheapestPrey(bot, { radius: HUNT_RUN_RADIUS }); return !!c && c.cost <= HUNT_RUN_COST; } catch (e) { return false; }
 }
 
 /** Un troupeau en vue ou mémorisé à ≤ 200 blocs (hors cellules ratées) ? */
@@ -3263,33 +3280,53 @@ async function foodFirstStep(g, gen) {
   if (!NO_GIVE || IS_MAPPER || !g) return null;
   // PV critiques : même un craft passe APRÈS la nourriture. Refaire une pioche = remonter en surface, et les
   // autres crafts sont refusés à ces PV (banc 22/12 : `spare_sticks` refusé 20 fois de suite, puis la mort).
-  if ((bot.health <= HOLD_HP ? FOOD_FIRST_SKIP_CRITICAL : FOOD_FIRST_SKIP).test(String(g.skill || ''))) return null;
-  if (typeof aidGoesNow === 'function' && aidGoesNow(g)) return null;   // la pièce d'abord, à deux pas d'une base ; la chasse après
+  const canDie = typeof dyingNow === 'function';
+  const skip = canDie && dyingNow() ? FOOD_FIRST_SKIP_DYING : bot.health <= HOLD_HP ? FOOD_FIRST_SKIP_CRITICAL : FOOD_FIRST_SKIP;
+  if (skip.test(String(g.skill || ''))) return null;
+  // Une pièce d'armure à remettre : la livraison d'abord (elle passe par la base), le repas ensuite. Sous 6 PV, l'inverse.
+  if (!(canDie && _dying) && typeof aidGoesNow === 'function' && aidGoesNow(g)) return null;
+  if (g.skill === 'deliverIronAid' && canDie && !_dying && bot.food > 0 && _wornArmor().size >= 4) return null;
   const _tok = taskToken;
   let acted = false;
   for (;;) {
     if (_tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     const now = Date.now();
-    const need = foodFirstNeed();
-    const hold = need && lowHpNightHold();
+    const dying = canDie && dyingNow();
+    const need = dying || foodFirstNeed();
+    // Mourant, la nuit : à l'abri jusqu'à l'aube, même relâché il y a peu (6 à 10 PV compris) ; 12 min au plus.
+    const hold = need && (dying ? nightHold({ health: Math.min(bot.health, HOLD_HP), food: bot.food, isNight: !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) }) : lowHpNightHold());
     const blocked = typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow();
-    const mine = need && typeof nightMine === 'function' && nightMine({ need, barred: hold || blocked,
+    const mine = need && !dying && typeof nightMine === 'function' && nightMine({ need, barred: hold || blocked,
       underground: nightUndergroundNow(), hasPick: holdsPick(), threatDist: _nearestThreatDist(), heldMs: _ff.heldMs });
-    if (need && !mine && !_ff.since && !(now - _ff.releasedAt < 10 * 60000)) {
-      _ff = { since: now, runs: 0, releasedAt: 0 };
+    if (dying && now - _dyingSaidAt >= 10 * 60000) {
+      _dyingSaidAt = now;
+      emit({ type: 'food_only', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) });
+    }
+    if (need && !mine && !_ff.since && (dying || !(now - _ff.releasedAt < 10 * 60000))) {
+      _ff = { since: now, runs: 0, releasedAt: dying ? _ff.releasedAt : 0, heldMs: _ff.heldMs, vain: _ff.vain };
       emit({ type: 'food_first', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) });
     }
     let donor = null;
     try { donor = need && presence ? pickFoodDonor({ mates: isAllowed('/tpaccept', whitelist) ? presence.list() : foodMatesNear(presence.list()), selfName: bot.username, now }) : null; } catch (e) { donor = null; }
     const herdKnown = need && foodHerdKnown();
-    const step = hungerFirstStep({ need, now, since: _ff.since, runs: _ff.runs, askedAt: _foodAsk ? _foodAsk.at : 0,
+    const vain = !!_ff.vain && vainStill(_ff.vain, { pos: bot.entity.position, day: foodTripState().isDay, preyInView: foodPreyInView(), now });
+    if (_ff.vain && !vain) _ff.vain = null;
+    const step = hungerFirstStep({ need, now, since: _ff.since, runs: _ff.runs, askedAt: _foodAsk ? _foodAsk.at : 0, dying, vain,
       releasedAt: _ff.releasedAt, donor, herdKnown, blocked, nightHold: hold, nightMine: mine, heldMs: _ff.heldMs, stillTrips: _ff.still });
+    if (step === 'rest') {                                    // rien à manger pour l'instant : ni mine ni montagne, on repart chercher
+      emit({ type: 'food_only_rest', goal: g.name, runs: _ff.runs, vain, herd_known: herdKnown, hp: bot.health, food: bot.food });
+      _ff = { since: 0, runs: 0, releasedAt: (_ff.heldMs || 0) >= 12 * 60000 ? now : _ff.releasedAt, heldMs: _ff.heldMs, vain: _ff.vain };
+      const end = now + DYING_REST_MS;
+      while (Date.now() < end && !_tok.cancelled && !lifeStale(gen) && dyingNow() && !foodPreyInView()) { _lastGoalAt = Date.now(); await sleep(1000); }
+      return _tok.cancelled || lifeStale(gen) ? { ok: false, reason: 'cancelled' } : { ok: false, reason: 'recovering', wait: true, outcome: 'no_food' };
+    }
     if (step === 'none' && mine) {                            // l'épisode de chasse commencera neuf à l'aube
       if (Date.now() - _nightMineAt >= 60000) { _nightMineAt = Date.now(); emit({ type: 'night_mine', goal: g.name, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y) }); }
       _ff = { since: 0, runs: 0, releasedAt: _ff.releasedAt };
       return null;
     }
     if (step === 'none' || step === 'release') {
+      if (!need && !_ff.since && (_ff.heldMs || _ff.vain)) _ff = { since: 0, runs: 0, releasedAt: _ff.releasedAt };
       if (_ff.since && (step === 'release' || !need)) {
         emit({ type: 'food_first_done', outcome: step === 'release' ? 'released' : 'fed', runs: _ff.runs, herd_known: herdKnown,
           points: foodPoints(buildCtxInv(bot)), hp: bot.health, food: bot.food, took_ms: now - _ff.since });
@@ -3346,6 +3383,11 @@ async function foodFirstStep(g, gen) {
       finally { _foodRunBusy = false; _lastFoodRunAt = Date.now(); }
       emit({ type: 'food_first_run', run: _ff.runs, gained: foodPoints(buildCtxInv(bot)) - before, hp_before: hpBefore, hp: bot.health, food: bot.food, took_ms: Date.now() - now });
       if (typeof _tripStillAt !== 'undefined') _ff.still = _tripStillAt >= now ? (_ff.still || 0) + 1 : 0;   // expédition sans un pas
+      // Aucune bête, et l'expédition refusée (nuit, rien de connu) : 20 essais de 1 ms de suite (escp1/NethBot2, 32,46 à 34,3).
+      if (typeof _huntLast !== 'undefined' && _huntLast && _huntLast.at >= now && HUNT_VAIN_TRIP.test(String(_huntLast.trip)) && foodPoints(buildCtxInv(bot)) <= before) {
+        _ff.vain = { at: Date.now(), x: bot.entity.position.x, z: bot.entity.position.z, day: foodTripState().isDay };
+        continue;
+      }
       // Rien n'est parti (combat, warp, eau : retour en quelques ms) : ce n'est pas une sortie ratée. On
       // laisse passer le blocage 5 s, un nombre borné de fois — banc 22/12 : 4 sorties brûlées en 30 s.
       if (Date.now() - now < FOOD_FIRST_BLOCKED_MS && foodPoints(buildCtxInv(bot)) <= before && (_ff.misses || 0) < (herdKnown ? 12 : 3)) {
@@ -3494,6 +3536,26 @@ function grazeCutTick() {
   _grazeDay.cuts++;
   _grazePreempted = _curGoal.name;
   emit({ type: 'graze_cut', goal: _curGoal.name, mode: look.mode, cost: look.cost != null ? Math.round(look.cost) : null, food: bot.food });
+  t.cancelled = true;
+  stopMotion();
+}
+
+/**
+ * Tombé sous 6 PV sans rien pour remonter EN PLEIN but de mine ou de montagne (escp1/NethBot2, 48,64 à 49,74 : 1 PV, `help_mountain`
+ * continue, puis la chute) → le but est coupé comme pour une bête au passage, et foodFirstStep prend la suite.
+ */
+const DYING_CUT = new Set(['gather', 'gatherLog', 'mountainIron', 'branchMine', 'caveIron', 'caveHunt', 'descendDiagonal', 'surfaceIronTrip']);
+function dyingCutTick() {
+  if (!NO_GIVE || IS_MAPPER || !bot || !bot.entity || !(_skillInFlight > 0) || !_curGoal || _grazePreempted) return;
+  if (!DYING_CUT.has(_curGoal.skill) || Date.now() - _curGoal.at < 3000 || !dyingNow()) return;
+  if (_foodRunBusy || _huntCookBusy > 0 || _rdvBusy || _stillBusy || _imminentBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy
+    || _foodTripBusy || _craftDepth > 0 || _nightHold > 0 || _shelterInFlight || bot.currentWindow || (bot.pvp && bot.pvp.target)
+    || isInWater(bot) || criticalGesture()) return;
+  let t = taskToken;
+  while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
+  if (!t || !t.skillParent) return;
+  _grazePreempted = _curGoal.name;
+  emit({ type: 'food_only_cut', goal: _curGoal.name, hp: bot.health, food: bot.food });
   t.cancelled = true;
   stopMotion();
 }
@@ -6070,7 +6132,7 @@ async function huntCookGoal(target, opts = {}) {
       tripOutcome: (o) => foodTripOutcome(o),
       // Arrivé au troupeau : faire le PLEIN (≥ 20 points, 3 vagues), pas un repas (24/10).
       tripFill: true,
-      emit,
+      emit: (e) => { if (e && e.type === 'hunt_cook_done') _huntLast = { at: Date.now(), trip: e.trip || null, reason: e.reason || null }; emit(e); },
     }, target, opts);
   } finally { _huntCookBusy--; }
 }
@@ -9070,7 +9132,9 @@ function shelterStayWhy(st) {
     const mates = presence ? presence.list() : [];
     donor = points > 0 ? null : pickFoodDonor({ mates: isAllowed('/tpaccept', whitelist) ? mates : foodMatesNear(mates), selfName: bot.username, now });
   } catch (e) { swallow('shelter:donor', e); }
-  return shelterWaitWhy({ hp: bot.health, food: bot.food, points, stuckMs: now - st.hpAt, donor, waitedMs: now - st.at });
+  const why = shelterWaitWhy({ hp: bot.health, food: bot.food, points, stuckMs: now - st.hpAt, donor, waitedMs: now - st.at });
+  // Sous 6 PV sans rien pour remonter : descendre miner tue (escp1/NethBot1, 1,7 PV). L'aube, un don, ou rien.
+  return why || (typeof dyingNow === 'function' && dyingNow() ? 'dying' : null);
 }
 
 /**
@@ -9148,7 +9212,7 @@ async function shelterWhileSealed(info) {
   // BLESSÉ (23/12, carteB3) : rester n'a de sens que si les PV remontent, si un repas part ou si un équipier arrive.
   const hurt = bot.health <= 10;
   const stay = hurt ? shelterStayWhy(st) : (bot.health > 10 ? null : 'unknown');   // PV pas encore livrés : on ne bouge pas
-  if (!lockdown && stay) {
+  if (stay && (!lockdown || stay === 'dying')) {
     if (st.stay !== stay) { st.stay = stay; emit({ type: 'shelter_wait', why: stay, hp: bot.health, food: bot.food }); }
     return null;
   }
@@ -18984,6 +19048,7 @@ function foodRunRelease(tok) {
 setInterval(() => { foodRunTick().catch((e) => { swallow('tick:foodRunTick', e); }); }, 30000);
 setInterval(() => { herdScanTick(); }, HERD_SCAN_MS);
 setInterval(() => { try { grazeCutTick(); } catch (e) { swallow('tick:grazeCut', e); } }, 3000);
+setInterval(() => { try { dyingCutTick(); } catch (e) { swallow('tick:dyingCut', e); } }, 2000);
 
 // ── RUN 20/10 : ENDERMAN, PORTE NOURRITURE, DROP_AHEAD ───────────────────────────────────────────
 // Logique PURE dans enderman.js / foodGate.js / dropAhead.js ; ici la glue. ⚠️ TOUT l'état est de
