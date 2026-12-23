@@ -91,7 +91,7 @@ const { watchPickLoss } = require('./pickWatch');
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
-const { nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, nightImpossibleGoal, nightWoodDash,
+const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
@@ -104,12 +104,12 @@ const { loadWorld, saveWorld, setObjective, clearObjective } = require('./worldM
 const { _nearestTable, tableKey, tablePlan, TABLE_REACH, TABLE_SEEK, pickJunkToToss, needsRoomFor } = require('./skills/craft'); // craftItem déjà importé plus haut
 const { fillOverflow, fillCapDue, tossTarget } = require('./fillCap');   // plafond de remblai (23/10)
 const { noPickWhy } = require('./noPick');                   // pioche irremplaçable (23/10)
-const { recycleWorthIt, createNoSpaceMemo, stepAsideCells } = require('./tableSpot');
+const { recycleWorthIt, createNoSpaceMemo, stepAsideCells, pickShores } = require('./tableSpot');
 const { placeBlockNear } = require('./skills/placeBlockNear');
 const { reclaimPlaced } = require('./skills/reclaim');
 const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
 const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagonal');   // gardé plus bas (anti-vide)
-const { pickTier, stoneBatchWant, stoneStairPlan } = require('./stoneDig');
+const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry } = require('./stoneDig');
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
 const { branchMine: _branchMineRaw, bmBail, floodFillVein, currentPhase: bmCurrentPhase, neighborsHaveLava: bmNeighborsHaveLava, wallLava: bmWallLava } = require('./skills/branchMine');   // gardé plus bas (disjoncteur OOM)
@@ -166,7 +166,7 @@ const { recordWorkStuck } = require('./workStuck'); // chantier menant à une im
 // Run 20/10 : regard d'enderman, faim sous terre, drop_ahead en boucle (cf. les trois modules purs).
 const { lookIsUnsafe, wrapLook, creepyIndex, angerReason, hurtCulprit, endermanResponse } = require('./enderman');
 const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foodGate');
-const { noteDropAhead, turnYaw, shiftTarget } = require('./dropAhead');
+const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
 const { fleeTarget } = require('./skills/fleeFrom');
 const { shieldItem, shieldStance, shieldAction } = require('./shieldGuard');
@@ -4497,6 +4497,30 @@ async function stepAsideForTable() {
   return false;
 }
 
+let _badShores = [];   // rives sans chemin (tableSpot.pickShores), NIVEAU MODULE
+
+/** Dans l'eau : rejoindre une rive où poser (3 essais, jamais une rive déjà ratée). true = au sec. */
+async function goToShoreForPlace(tok) {
+  const p = bot.entity && bot.entity.position;
+  if (!p || !isInWater(bot)) return false;
+  let cells = [];
+  try {
+    const free = (b) => !!b && b.boundingBox === 'empty' && !/water|lava|kelp|seagrass|bubble/.test(b.name);
+    cells = bot.findBlocks({ matching: (b) => !!(b && b.boundingBox === 'block'), maxDistance: 32, count: 1500 })
+      .filter((c) => free(bot.blockAt(c.offset(0, 1, 0))) && free(bot.blockAt(c.offset(0, 2, 0))));
+  } catch (e) { swallow('shore:scan', e); }
+  let n = 0;
+  for (const c of pickShores(cells, p, _badShores, Date.now())) {
+    if (tok && tok.cancelled) return false;
+    n++;
+    await withTimeout(bot.pathfinder.goto(new pfGoals.GoalBlock(c.x, c.y + 1, c.z)), 12000, () => { try { stopMotion(); } catch (e) {} });
+    if (!isInWater(bot)) { emit({ type: 'place_shore', ok: true, tries: n, x: c.x, y: c.y, z: c.z }); return true; }
+    _badShores = _badShores.concat([{ x: c.x, z: c.z, at: Date.now() }]).slice(-24);
+  }
+  emit({ type: 'place_shore', ok: false, tries: n, cells: cells.length });
+  return false;
+}
+
 // `opts.inPlace` (22/10, crafts DANS l'abri de nuit) : ne JAMAIS marcher — ni vers une table lointaine,
 // ni pour en reprendre une abandonnée, ni vers un sol dégagé si la pose rate. Seule une table À PORTÉE
 // compte ; sinon la table de poche est posée ICI (paroi du puits) puis reprise.
@@ -4593,6 +4617,9 @@ async function withCraftingTable(fn, opts = {}) {
   }
   const cell = inPlace && typeof cellPlaceOpts === 'function' ? cellPlaceOpts() : {};
   let place = await placeBlockNear(bot, 'crafting_table', cell);
+  if (!place.ok && !inPlace && typeof goToShoreForPlace === 'function' && await goToShoreForPlace(taskToken)) {
+    place = await placeBlockNear(bot, 'crafting_table', cell);
+  }
   if (!place.ok && place.reason === 'no_space' && !place.unloaded) {
     // JAMAIS DEUX FOIS LA MÊME CASE (22/10) : 2 échecs `no_space` au même endroit → se décaler de 2-4
     // blocs dans le tunnel (avancer/reculer) avant de re-tenter, comme un joueur.
@@ -5029,7 +5056,7 @@ async function placeFurnace(where) {
   const cell = where === 'shelter' ? cellPlaceOpts() : {};           // muré : sur place ou pas du tout
   let place = await placeBlockNear(bot, 'furnace', cell);
   if (where !== 'shelter' && !place.ok && place.reason === 'no_space' && !place.unloaded && !(tok && tok.cancelled)) {
-    if (await stepAsideForTable()) place = await placeBlockNear(bot, 'furnace');
+    if ((typeof goToShoreForPlace === 'function' && await goToShoreForPlace(tok)) || await stepAsideForTable()) place = await placeBlockNear(bot, 'furnace');
     const spot = (!place.ok && where !== 'mine' && !(tok && tok.cancelled)) ? findLandTarget(bot, 24) : null;
     if (spot) {
       await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNear(spot.x, spot.y + 1, spot.z, 1)), 30000,
@@ -5330,7 +5357,7 @@ async function smeltCharcoalGoal(count) {
   //    20 échecs no_fuel en plaines sans arbres alors que la pierre regorge de charbon).
   const coalDefs = ['coal_ore', 'deepslate_coal_ore'].map((n) => bot.registry.blocksByName[n]).filter(Boolean);
   if (coalDefs.length && bot.findBlock({ matching: coalDefs.map((b) => b.id), maxDistance: 32 })) {
-    const g = await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count, explore: false }, _tok);
+    const g = await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count, explore: false, collectTimeoutMs: COAL_COLLECT_MS }, _tok);
     if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
     if (g.ok && _invTotal((i) => i.name === 'coal') >= count) return { ok: true };
   }
@@ -5818,11 +5845,17 @@ async function gatherStone(goal) {
   const p = bot.entity && bot.entity.position;
   const plan = stoneStairPlan({ y: p ? p.y : undefined, tier });
   let got = 0;
-  if (plan) {
+  let tries = 0;
+  // Un escalier ; à partir du 2e, un quart de tour d'abord (même cap = même échec). Rend la raison de fin.
+  const stair = async () => {
     const t0 = Date.now();
     let rs = null;
+    if (tries++ > 0) { try { await bot.look(turnYaw(bot.entity.yaw), 0, true); } catch (e) { swallow('stone:turn', e); } }
+    const pn = bot.entity && bot.entity.position;
+    const pl = stoneStairPlan({ y: pn ? pn.y : undefined, tier: pickTier(items()) });
+    if (!pl) return null;
     try {
-      rs = await descendDiagonal(bot, Object.assign({}, plan, {
+      rs = await descendDiagonal(bot, Object.assign({}, pl, {
         stopWhen: () => cobble() - have0 >= want,
         // Survie LÉGÈRE seulement (combat/fuite/manger) : ni torches (miner du charbon désaligne
         // l'escalier, cf. descendDiagonal) ni tossJunk (il jetterait le cobble qu'on vient chercher).
@@ -5832,12 +5865,18 @@ async function gatherStone(goal) {
         },
         survivalEvery: 4,
       }), tok);
-    } catch (e) { rs = { ok: false, reason: 'error' }; }
+    } catch (e) { rs = { ok: false, reason: 'error', err: String((e && e.message) || e) }; }
     got = Math.max(0, cobble() - have0);
     emit({ type: 'stone_stair', goal: goal.name, want, got, ok: !!(rs && rs.ok), reason: (rs && rs.reason) || null,
-      stopped: !!(rs && rs.stopped), took_ms: Date.now() - t0 });
+      stopped: !!(rs && rs.stopped), took_ms: Date.now() - t0, tries, err: (rs && rs.err) || undefined });
+    return (rs && rs.reason) || null;
+  };
+  const enough = () => got >= Math.min(want, count);
+  if (plan) {
+    let why = await stair();
+    if (!tok.cancelled && !enough() && stoneStairRetry({ reason: why, tries })) why = await stair();
     if (tok.cancelled) return { ok: got > 0, got, cancelled: true };
-    if (got >= Math.min(want, count)) return { ok: true, got };
+    if (enough()) return { ok: true, got };
   }
   // Repli historique : pas de pierre visible ≤ 32 → creuser 4 blocs puis miner sur place.
   const def = bot.registry.blocksByName.stone;
@@ -5845,7 +5884,12 @@ async function gatherStone(goal) {
     await mineDown(bot, { count: 4, land: true }, tok);   // `count` (pas `depth`, ignoré : 1 seul bloc creusé) + atterrissage entre deux coups
     if (tok.cancelled) return { ok: false, reason: 'cancelled' };
   }
-  const r = await gather(bot, { ...goal.args, count: Math.max(1, count - got), explore: true }, tok);
+  const r = await gather(bot, { ...goal.args, count: Math.max(1, count - got), explore: true, maxPathFails: 3 }, tok);
+  // Trois pierres de suite sans chemin : la place est bouchée, pas les pierres. Un escalier neuf ouvre un passage.
+  if (plan && r && r.reason === 'path_stuck' && !tok.cancelled && stoneStairRetry({ reason: r.reason, tries })) {
+    await stair();
+    if (enough()) return { ok: true, got };
+  }
   if (got > 0 && r && r.ok === false) return { ok: true, got };   // le lot partiel de l'escalier compte
   return r;
 }
@@ -6036,7 +6080,11 @@ async function runGoalSkill(goal, gen) {
         // GoalNearXZ, PAS GoalNear à l'altitude courante (piège #72b) : en terrain vallonné le but 3D
         // était insatisfiable → NoPath instantané → le bot ne bougeait pas (vécu 21/10 : `descend_relocate`
         // puis `unjam` au MÊME point (298,63,334), et le puits suivant re-percé au même endroit).
-        try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(_tx, _tz, 3)), 60000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
+        // Sous terre : une galerie courte d'abord (tunnelAside) ; la marche ne reste que si aucun côté ne s'ouvre.
+        if (!(await tunnelAside({ x: _tx, z: _tz }, _tok))) {
+          try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(_tx, _tz, 3)), 60000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
+        }
+        if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
       }
     }
   }
@@ -8300,6 +8348,17 @@ function noteOptionalGoalResult(g, r) {
   } else if (r && r.ok) _optionalFailAt.delete(g.name);
 }
 
+/**
+ * De nuit sous terre, plafond des grappes de fer (sinon null). Élire une grappe que nightDeferGoal refuse ensuite cachait
+ * celles du dessous ET coupait la descente (« fer vu ») pour rien : carteC1/NethBot1, 4 fois en 4 min (23/12).
+ */
+function caveNightMaxY(y) {
+  try {
+    if (!(nightLockdownNow() || nightTuckedNow()) || !nightUndergroundNow()) return null;
+    return y + NIGHT_POCKET_CLIMB;
+  } catch (e) { swallow('cave:night_max_y', e); return null; }
+}
+
 function nightSkipGoal(g, ctx) {
   let lockdown = false;
   try { lockdown = nightLockdownNow() || (typeof nightTuckedNow === 'function' && nightTuckedNow()); } catch (e) { lockdown = false; }
@@ -10293,11 +10352,12 @@ function ironCaveCtx(opts = {}) {
       } else if (!_caveBudgetBlocks(now)) {
         const w = _caveWorld();
         const from = { x: p.x, y: p.y, z: p.z };   // COPIE : bot.entity.position est muté en place
+        const maxY = typeof caveNightMaxY === 'function' ? caveNightMaxY(from.y) : null;
         const ranked = caveIronPick.rankIronCaves((w && Array.isArray(w.ores)) ? w.ores : [], from, {
           now,
           fails,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
-          confine: CONFINE || _confineDyn,
+          confine: CONFINE || _confineDyn, maxY,
           // Entrées de grotte notées par les cartographes (worlds.<w>.caves {x,y,z,at,flooded}) :
           // une grappe à > 24 blocs en vertical n'est visée que si une entrée ouverte mène à elle.
           caves: (w && Array.isArray(w.caves)) ? w.caves : [],
@@ -10308,7 +10368,7 @@ function ironCaveCtx(opts = {}) {
         const live = caveIronPick.pickLiveIronCave(_caveLiveIronScan(), from, {
           now, fails,
           isClaimed: (k) => { const c = _teamClaims && _teamClaims.peek(k); return !!(c && c.by !== bot.username); },
-          confine: CONFINE || _confineDyn,
+          confine: CONFINE || _confineDyn, maxY,
         });
         cave = caveIronPick.chooseIronCave(pick.cave ? Object.assign({}, pick.cave, { src: 'map' }) : null, live);
         if (pick.tooFar && (now - _caveTooFarEmitAt >= 60000 || now < _caveTooFarEmitAt)) {
@@ -10456,8 +10516,11 @@ async function _caveSettle(tok, maxMs = 12000) {
  * Déplacement vers un minerai de grotte : par l'OUVERTURE d'abord (canDig:false, le chemin d'un
  * joueur), en creusant ensuite (canDig:true) si la grotte n'est pas reliée. y RÉEL connu → 3D.
  */
-async function _caveGotoOre(t, tok, errs = null, ms = 60000) {
-  const note = (e) => { if (errs) errs.push(e); };
+// `opts.walkMs` : durée de la marche sans creuser. `opts.tunnel` : si le pathfinder cale à ≤ 12 blocs, percer à la main
+// (carteB1/NethBot3, 23/12 : 2 min de recherche à 4,6 blocs du minerai, au pied de l'escalier, puis « inatteignable »).
+async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
+  let stolen = false;                              // but pris par un réflexe : on ne perce pas pendant une fuite
+  const note = (e) => { if (e && e.name === 'GoalChanged') stolen = true; if (errs) errs.push(e); };
   const near = () => {
     const p = bot.entity && bot.entity.position;
     return !!(p && Math.hypot(p.x - (t.x + 0.5), p.y - t.y, p.z - (t.z + 0.5)) <= 4.5);
@@ -10468,15 +10531,20 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000) {
   // ⚠️ withTimeout AVALE les rejets (il résout {ok:false}) : sans ce .catch, l'erreur du pathfinder
   // (GoalChanged / PathStopped / NoPath) n'arrivait jamais au verdict (22/10). Notre propre échéance est
   // marquée `OwnTimeout` : le PathStopped qu'elle provoque n'est pas une coupure venue d'ailleurs.
-  const go = (g) => withTimeout(Promise.resolve(bot.pathfinder.goto(g)).catch((e) => { note(e); throw e; }), ms,
+  const go = (g, lim) => withTimeout(Promise.resolve(bot.pathfinder.goto(g)).catch((e) => { note(e); throw e; }), lim,
     () => { note({ name: 'OwnTimeout' }); try { stopMotion(); } catch (e) {} });
   await withTempMovements(bot, Movements, { canDig: false }, async () => {
-    try { await go(goal); } catch (e) { /* NoPath → phase 2 */ }
+    try { await go(goal, opts.walkMs || ms); } catch (e) { /* NoPath → phase 2 */ }
   });
   if (near() || tok.cancelled) return near();
   await withTempMovements(bot, Movements, { canDig: true }, async () => {
-    try { await go(goal); } catch (e) { /* inatteignable */ }
+    try { await go(goal, ms); } catch (e) { /* inatteignable */ }
   });
+  const p = bot.entity && bot.entity.position;
+  if (opts.tunnel && !near() && !tok.cancelled && !stolen && !handBusy() && p && Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) <= 12) {
+    const r = await boundedTask((tk) => tunnelTo(bot, t, { maxSteps: 16 }, tk), 30000, { name: 'cave_tunnel', parent: tok });
+    emit({ type: 'cave_tunnel', ok: near(), reason: (r && r.reason) || null });
+  }
   return near();
 }
 
@@ -10635,7 +10703,7 @@ async function _caveStairTo(t, tok) {
   const yEnd = pos() ? pos().y : yStart;
   const reached = !tpd && !!arrived();
   emit({ type: 'cave_stair_done', reached, overshot, teleported: tpd, y: Math.round(yEnd),
-    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null });
+    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined });
   return { tried: true, reached, overshot, teleported: tpd };
 }
 
@@ -10704,7 +10772,9 @@ async function runCaveIron(opts = {}) {
         if (tok.cancelled) return false;
         if (stair && stair.teleported) return 'interrupted';   // mort / TP en plein escalier : pas de verdict
         // Escalier raté : l'approche fine garde sa chance, mais courte (66 s perdues après un `drop_ahead` immédiat).
-        const ok = await _caveGotoOre(e, tok, errs, stair && stair.tried && !stair.reached ? 15000 : 60000);
+        // Escalier arrivé : la grappe est derrière la paroi, pas au bout d'un couloir → marche de 8 s, puis on creuse.
+        const ok = await _caveGotoOre(e, tok, errs, stair && stair.tried && !stair.reached ? 15000 : 60000,
+          { tunnel: true, walkMs: stair && stair.reached ? 8000 : 0 });
         if (ok) { tpMine = _tpCount; return true; }
         const p1 = bot.entity && bot.entity.position;
         const d1 = p1 ? Math.hypot(p1.x - e.x, p1.y - e.y, p1.z - e.z) : null;
@@ -10715,7 +10785,7 @@ async function runCaveIron(opts = {}) {
         if (!b) return 'unknown';
         return caveIronPick.isIronOre(b.name) ? 'ore' : 'gone';
       },
-      approach: (o) => _caveGotoOre(o, mineTok),
+      approach: (o) => _caveGotoOre(o, mineTok, null, 30000, { tunnel: true, walkMs: 15000 }),
       // Même garde que le ramassage opportuniste : jamais à travers la paroi (anti « x-ray »).
       canSee: (o) => {
         const b = bot.blockAt(vec3Lib(o.x, o.y, o.z));
@@ -12151,6 +12221,8 @@ async function ensureArmor(opts = {}) {
 // ── Phase B : stock de torches (mob-aware) PROACTIF (hole B — éclairer = moins de mobs = moins de
 // morts). Manque de charbon → mine le charbon EXPOSÉ tout proche (≤24, JAMAIS de roaming en plein
 // tunnel) ; manque de sticks → en craft depuis les planches du kit. Best-effort, jamais bloquant.
+// Charbon d'appoint : 15 s par essai (carteC1/NethBot1, 23/12 : 2 × 90 s figé sur un charbon hors d'atteinte avant sa grotte).
+const COAL_COLLECT_MS = 15000;
 async function ensureTorches(opts = {}) {
   const inv = () => (bot.inventory && bot.inventory.items()) || [];
   const count = (n) => inv().filter((i) => i.name === n).reduce((a, i) => a + i.count, 0);
@@ -12158,7 +12230,7 @@ async function ensureTorches(opts = {}) {
   if ((count('coal') + count('charcoal')) < 1) {
     const coalDefs = ['coal_ore', 'deepslate_coal_ore'].map((n) => bot.registry.blocksByName[n]).filter(Boolean);
     if (coalDefs.length && bot.findBlock({ matching: coalDefs.map((b) => b.id), maxDistance: 24 })) {
-      try { await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: false }, taskToken); } catch (e) { /* best-effort */ }
+      try { await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: false, collectTimeoutMs: COAL_COLLECT_MS }, taskToken); } catch (e) { /* best-effort */ }
     }
   }
   // CHARBON DE BOIS (run 21/10 soir : 36 poses de torche ratées sur 82 dans le branch-mine, et des tunnels
@@ -18313,6 +18385,25 @@ async function onDropAhead(reason = 'drop_ahead') {
     await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(t.x, t.z, 3)), 30000, () => { try { stopMotion(); } catch (e) {} });
   } catch (e) { /* best-effort : on redescend d'où l'on est */ }
   _descendHeading = { yaw: t.yaw, at: Date.now() };
+}
+
+/** Relogement SOUS TERRE : galerie de 16 blocs à plat, le côté du cap voulu d'abord, les autres s'il est bouché. true = déplacé. */
+async function tunnelAside(toward, tok) {
+  const p0 = bot.entity && bot.entity.position;
+  if (!p0 || !(p0.y < TUNNEL_ASIDE_Y)) return false;
+  const from = { x: p0.x, z: p0.z };
+  const moved = () => Math.hypot(bot.entity.position.x - from.x, bot.entity.position.z - from.z);
+  const end = Date.now() + 90000;
+  let why = null;
+  for (const t of tunnelAsideTargets(p0, toward)) {
+    if (tok.cancelled || Date.now() > end - 5000 || moved() >= TUNNEL_ASIDE_MIN) break;
+    const r = await boundedTask((tk) => tunnelTo(bot, t, { maxSteps: 24 }, tk), Math.min(45000, end - Date.now()), { name: 'descend_aside', parent: tok });
+    why = (r && r.reason) || null;
+    if (why === 'no_pickaxe') break;
+  }
+  const ok = moved() >= TUNNEL_ASIDE_MIN;
+  emit({ type: 'descend_aside', ok, moved: Math.round(moved()), reason: why });
+  return ok;
 }
 
 /** Avant une descente : regarder dans le cap imposé par un drop_ahead récent (descendDiagonal lit le yaw). */

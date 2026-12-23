@@ -58,3 +58,11 @@ test('stepAsideCells : voisinage non chargé ou case sans sol → rien', () => {
   const m = { '1,64,0': 'air', '1,65,0': 'air', '2,64,0': 'air', '2,65,0': 'air', '2,63,0': 'air' };
   assert.deepStrictEqual(TS.stepAsideCells({ x: 0, y: 64, z: 0 }, world(m)), [], 'case à 2 blocs au-dessus du vide');
 });
+
+test('pickShores : proches d\'abord, espacées, jamais une rive ratée récente, pas le fond du lac', () => {
+  const cells = [{ x: 5, y: 62, z: 0 }, { x: 6, y: 62, z: 0 }, { x: 12, y: 63, z: 0 }, { x: 0, y: 62, z: 9 }, { x: 1, y: 55, z: 1 }];
+  const pos = { x: 0.5, y: 62.2, z: 0.5 };
+  assert.deepStrictEqual(TS.pickShores(cells, pos, [], 0).map((c) => c.x), [5, 0, 12]);
+  assert.deepStrictEqual(TS.pickShores(cells, pos, [{ x: 5, z: 0, at: 0 }], 1000).map((c) => c.x), [0, 12]);
+  assert.strictEqual(TS.pickShores(cells, pos, [{ x: 5, z: 0, at: 0 }], TS.SHORE_BAD_MS + 1)[0].x, 5, 'oublié ensuite');
+});

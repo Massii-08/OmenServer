@@ -91,7 +91,28 @@ function stepAsideCells(base, read, opts = {}) {
   return out;
 }
 
+// DANS L'EAU, PAS DE SUPPORT (carteC1/NethBot1, 23/12 : 8 `no_space` en 1,3 min en nageant dans un lac, 4 voisins et 4
+// sols d'eau, la même rive sans chemin visée à chaque fois) : aller au sec, et jamais deux fois la même rive ratée.
+const SHORE_TRIES = 3;
+const SHORE_SPREAD = 4;
+const SHORE_BAD_MS = 5 * 60 * 1000;
+
+/** PUR — rives à essayer : `cells` = blocs où l'on peut se tenir, `bad` = [{x,z,at}] ratées. Proches d'abord, espacées. */
+function pickShores(cells, pos, bad, now, max = SHORE_TRIES) {
+  if (!pos) return [];
+  const far = (c, l) => l.every((q) => Math.hypot(q.x - c.x, q.z - c.z) >= SHORE_SPREAD);
+  const live = (Array.isArray(bad) ? bad : []).filter((b) => b && now - b.at < SHORE_BAD_MS);
+  const d = (c) => Math.hypot(c.x + 0.5 - pos.x, c.y + 1 - pos.y, c.z + 0.5 - pos.z);
+  const out = [];
+  for (const c of (Array.isArray(cells) ? cells : []).filter((q) => q && q.y >= pos.y - 2).sort((a, b) => d(a) - d(b))) {
+    if (out.length >= max) break;
+    if (far(c, live) && far(c, out)) out.push({ x: c.x, y: c.y, z: c.z });
+  }
+  return out;
+}
+
 module.exports = {
+  pickShores, SHORE_TRIES, SHORE_SPREAD, SHORE_BAD_MS,
   recycleWorthIt, neighbourhoodUnloaded, createNoSpaceMemo, stepAsideCells,
   RECYCLE_MAX_DY, NO_SPACE_RADIUS, NO_SPACE_TTL_MS, NO_SPACE_SHIFT_AFTER, STEP_MIN, STEP_MAX,
 };

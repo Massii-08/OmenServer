@@ -58,4 +58,15 @@ function stoneStairPlan({ y, tier = null } = {}) {
   return { targetY: STONE_STAIR_MIN_Y, maxDepth: STONE_STAIR_MAX_STEPS };
 }
 
-module.exports = { pickTier, stoneBatchWant, stoneStairPlan, STONE_BATCH, STONE_STAIR_MIN_Y, STONE_STAIR_MAX_STEPS };
+// ESCALIER RATÉ PAR LE GESTE (carteC1/NethBot3, 23/12 : `dig_failed` pendant un combat à 2 pierres sur 3, puis 8 min de
+// collectBlock sans chemin ; un escalier neuf a marché du premier coup). L'eau, la lave et le vide restent au repli.
+const STONE_STAIR_TRIES = 3;
+const STAIR_RETRY_RE = /^(dig_failed|too_slow|no_progress)$/;
+
+/** PUR — refaire un escalier dans un autre cap ? `reason` : fin de l'escalier, ou `path_stuck` (gather sans chemin). */
+function stoneStairRetry({ reason, tries } = {}) {
+  if (!(Number(tries) < STONE_STAIR_TRIES)) return false;
+  return reason === 'path_stuck' || STAIR_RETRY_RE.test(String(reason || ''));
+}
+
+module.exports = { stoneStairRetry, STONE_STAIR_TRIES, pickTier, stoneBatchWant, stoneStairPlan, STONE_BATCH, STONE_STAIR_MIN_Y, STONE_STAIR_MAX_STEPS };
