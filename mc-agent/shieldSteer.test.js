@@ -25,7 +25,7 @@ function makeBot(world, from) {
     setControlState: (k, v) => { if (ctl[k] === v) return; ctl[k] = v; if (k === 'sprint' || k === 'sneak') packets.push(k + ':' + v); },
     getControlState: (k) => ctl[k], clearControlStates: () => { for (const k in ctl) bot.setControlState(k, false); },
     entity: { position: new Vec3(...from), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false, isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, height: 1.8, width: 0.6, attributes: {}, effects: {}, metadata: [] },
-    look: async (y, p, force) => { bot.entity.yaw = y; bot.entity.pitch = p || 0; bot.sent = force ? y : bot.sent; }, lookAt: async () => {},
+    look: async (y, p, force) => { bot.entity.yaw = y; bot.entity.pitch = p || 0; if (force) bot.pitchMin = Math.min(bot.pitchMin || 0, p || 0); bot.sent = force ? y : bot.sent; }, lookAt: async () => {},
   });
   const real = { getBlock: block };
   bot.physics = Physics(registry, real);
@@ -38,13 +38,13 @@ function makeBot(world, from) {
 const flat = (x, y) => (y < 64 ? 'stone' : 'air');
 
 /** Marche vers `goal` avec un tireur en `foe` ; rend la trace (écart regard/tireur, position). */
-async function walk({ world = flat, from = [0.5, 64, 0.5], goal, foe, on = () => true, ticks = 400, steer = true, raised = () => true, human = false }) {
+async function walk({ world = flat, from = [0.5, 64, 0.5], goal, foe, on = () => true, ticks = 400, steer = true, raised = () => true, human = false, eyes }) {
   const realNow = performance.now; let t = 0;
   Object.defineProperty(performance, 'now', { value: () => (t += 0.002), configurable: true, writable: true });
   try {
     const bot = makeBot(world, from); const trace = []; let done = false, i = 0;
     const yawTo = () => Math.atan2(-(foe[0] - bot.entity.position.x), -(foe[2] - bot.entity.position.z));
-    if (steer) installShieldSteer(bot, { aim: () => (on(i) ? { yaw: yawTo(), pitch: 0 } : null), raised: () => raised(i), human });
+    if (steer) installShieldSteer(bot, { aim: () => (on(i) ? { yaw: yawTo(), pitch: 0 } : null), raised: () => raised(i), human, eyes });
     bot.on('goal_reached', () => { done = true; });
     bot.pathfinder.setGoal(goal);
     for (; i < ticks && !done; i++) {
@@ -139,4 +139,12 @@ test('le demi-tour prend quelques ticks, comme une main', async () => {
   const r = await walk({ goal: new PF.goals.GoalBlock(30, 64, 0), foe: [-10, 64, 0.5], on: (i) => i >= 10, ticks: 30 });
   const a = r.trace.slice(10, 15).map((s) => Math.round(s.off));
   assert.ok(a[0] > 60 && a[4] < 40, a.join(' '));
+});
+
+test('un regard à éviter dans l axe du tireur : le bouclier reste tourné vers lui, les yeux passent ailleurs', async () => {
+  const seen = [];
+  const r = await walk({ goal: new PF.goals.GoalBlock(12, 64, 0), foe: [10, 64, 8], eyes: (yaw, pitch) => { seen.push(yaw); return pitch - 0.7; } });
+  assert.ok(r.done && seen.length > 10);
+  assert.ok(Math.abs(r.bot.pitchMin + 0.7) < 1e-9, `pitch ${r.bot.pitchMin}`);
+  assert.ok(r.trace.slice(6).every((s) => s.off < 40));
 });

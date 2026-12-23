@@ -50,7 +50,7 @@ function sandbox(o = {}) {
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
-    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], kitPure: require('./rescueKit'), holdsPick: () => sb.items.some((i) => /_pickaxe$/.test(i.name)), isNight: () => !!o.night, isLumberjackObjective: () => false, _recentDeathPositions: () => sb.deaths || [], nightLockdownNow: () => !!o.bareNight, nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
+    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], kitPure: require('./rescueKit'), feedPure: require('./foodRescue'), dyingNow: () => !!o.dying, foodDark: () => !!o.night, caveIronPick: require('./caveIron'), holdsPick: () => sb.items.some((i) => /_pickaxe$/.test(i.name)), isNight: () => !!o.night, isLumberjackObjective: () => false, _recentDeathPositions: () => sb.deaths || [], nightLockdownNow: () => !!o.bareNight, nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
     bestWeapon: () => it('iron_sword'), isFleeOnlyMob: (n) => n === 'witch', DEFENSIVE_HEALTH: 10, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null, alert: null, _caveAlert: () => sb.alert, CAVE_CALM_MS: 30000,
@@ -1287,4 +1287,179 @@ test('la trousse est là : il lâche le bois qu il cherchait ; un craft, lui, se
 
 test('la trousse passe avant le but suivant, juste avant l entraide bois', () => {
   assert.match(SRC.match(/^async function runSkillWithTelemetry\(g\) \{[\s\S]*?^\}$/m)[0], /await kitGiftStep\(_gen\)[\s\S]*?await peerWoodGiftStep\(_gen\)/);
+});
+
+// ─── CHASSER POUR UN ÉQUIPIER QUI SE MEURT (23/12, foodRescue.js) ───────────────────────────────
+// carteC14 : NethBot1 à 0,35 PV, muré à y -18, rien à manger ; NethBot3 complet et repu, à y 2, un troupeau à 34 blocs de sa base.
+const HUNGRY = (o, sos) => Object.assign({ name: 'NethBot1', role: 'worker', x: 39, y: -18, z: 79, at: T0 - 2000, worn: 3, armor: 3, missing: ['iron_helmet'], need: 5, ingots: 0, iron: 0,
+  safe: { x: 46, y: 70, z: 46 }, foodStock: 0, foodWant: 18, foodAt: T0 - 60000, sos: Object.assign({ at: T0 - 60000, level: 'dying', hp: 0.35, food: 11 }, sos) }, o);
+function feeder(o = {}) {
+  const sb = sandbox(Object.assign({ night: true, items: [it('stone_pickaxe'), it('iron_sword')], mates: [HUNGRY(o.him, o.sos)], players: { NethBot1: {} } }, o));
+  sb.table = claimsOf(sb, Object.assign({}, o.table));
+  Object.assign(sb, { HUNT_SIGHT_RADIUS: 96, DUSK_COST: 64, loadBaseState: () => ({}), triedCellsLoad: () => [], herdsLoad: () => (o.noHerd ? [] : [{ x: 70, z: 56, n: 6, at: T0 - 600000, species: ['cow'] }]),
+    knownHerdNear: require('./huntReach').knownHerdNear, nightUndergroundNow: () => sb.bot.entity.position.y < 45, cheapestPrey: () => null, huntMakeRoom: async () => {}, huntBite: async () => {},
+    noteHuntPrey: (e) => sb.events.push(Object.assign({ type: 'hunt_prey' }, e)), healDueNow: () => sb.bot.health <= 6,
+    foodTripWalk: async ({ cell }) => { sb.calls.push('herd:' + cell.x); sb.t += 8000; sb.bot.entity.position = V(cell.x, 70, cell.z); return { moved: 34 }; },
+    huntPassive: async (b, opt, tok, d) => {
+      sb.calls.push('hunt');
+      let kills = 0;
+      while (kills < opt.count && !d.enough()) { kills += 1; sb.t += 10000; const m = sb.items.find((i) => i.name === 'beef'); if (m) m.count += o.meat == null ? 2 : o.meat; else if (o.meat !== 0) sb.items.push(it('beef', o.meat || 2)); if (o.onKill) o.onKill(sb, kills); }
+      return { ok: kills > 0, kills };
+    } });
+  sb.bot.entity.position = V(100, 2, 90);
+  sb.bot.food = 20;
+  sb.bot.time = { timeOfDay: o.night === false ? 5000 : 14000 };
+  sb.gotoWithTimeout = async (b, g) => { sb.calls.push('walk:' + g.x); sb.t += 15000; b.entity.position = V(g.x, 70, g.z); if (g.x === 46) { sb.table['rdvok:NethBot1'] = 'NethBot1'; sb.bot.players.NethBot1.entity = { position: V(47, 70, 47) }; } };
+  sb.handOffPieces = async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join()); if (o.lost) return { given: 0, reason: 'unconfirmed' }; for (const n of p) { const q = sb.items.find((i) => i.name === n); q.count -= c[n]; sb.gave = Object.assign(sb.gave || {}, { [n]: c[n] }); } sb.items = sb.items.filter((i) => i.count > 0); return { given: p.length, by: 'collected' }; };
+  sb.planner = { cancelled: false, skillParent: null };
+  sb.skill = { cancelled: false, skillParent: sb.planner };
+  sb.work = (name, skill) => { sb.taskToken = sb.skill; sb._skillInFlight = 1; sb._curGoal = { name, skill, at: sb.t }; };
+  sb.idle = () => { sb.taskToken = sb.planner; sb._skillInFlight = 0; sb._curGoal = null; };
+  return sb;
+}
+const feeds = (sb, phase) => sb.events.filter((e) => e.type === 'food_rescue' && (!phase || e.phase === phase));
+
+test('carteC14 : l équipier complet lâche sa galerie, chasse près de sa base, appelle le mourant à la sienne, lui donne tout, et rentre ; moins de deux minutes', async () => {
+  const sb = feeder();
+  // Un équipier attend ses pièces : la nuit, il ne chasse plus pour lui-même (c94c7aa0). Pour un mourant, si.
+  Object.assign(sb, { foodNightBlocked: () => true, nightGateNote: (w) => sb.calls.push('gate:' + w) });
+  sb.work('help_cave', 'caveIron');
+  sb.G('ironAidReceiveTick')();
+  assert.deepStrictEqual([sb.skill.cancelled, sb.planner.cancelled, feeds(sb, 'cut').length, sb.table['feed:NethBot1']], [true, false, 1, 'NethBot3']);
+  sb.idle();
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  const order = ['bookmark:work', 'safe', 'herd:70', 'hunt', 'walk:46', 'claim:rdv:NethBot1:NethBot3', 'claim:food:NethBot1', 'hand:NethBot1:beef', 'return'].map((c) => sb.calls.indexOf(c));
+  assert.ok(order.every((n, i) => n >= 0 && (!i || n > order[i - 1])), order + ' ' + sb.calls.join());
+  const done = feeds(sb, 'done')[0];
+  assert.deepStrictEqual([done.ok, done.to, done.via, done.points >= 7], [true, 'NethBot1', 'rdv', true], JSON.stringify(done));
+  assert.ok(sb.t - T0 < 100000, `${sb.t - T0} ms`);
+  assert.deepStrictEqual(Object.keys(sb.table).filter((k) => sb.table[k] === 'NethBot3'), [], 'plus rien de réservé');
+  assert.strictEqual(sb.events.filter((e) => e.type === 'food_gift' && e.via === 'rescue' && e.ok).length, 1);
+  sb.mates[0].at = sb.t; sb.items.push(it('beef', 6));
+  assert.strictEqual(await sb.G('foodRescueStep')(1), false, 'servi : il a une minute pour manger');
+});
+
+test('secours : un autre s en charge, je suis blessé, nu la nuit, sans troupeau connu, ou mourant moi-même → je ne bouge pas', async () => {
+  const still = async (o, set = () => {}) => {
+    const sb = feeder(o); set(sb);
+    sb.work('iron_deep', 'branchMine');
+    sb.G('ironAidReceiveTick')();
+    const cut = sb.skill.cancelled && feeds(sb, 'cut').length > 0;
+    sb.idle();
+    return !cut && !(await sb.G('foodRescueStep')(1)) && !sb.calls.includes('safe');
+  };
+  assert.ok(await still({ table: { 'feed:NethBot1': 'NethBot2' } }));
+  assert.ok(await still({}, (sb) => { sb.bot.health = 11; }));
+  assert.ok(await still({ worn: FULL.slice(2) }));
+  assert.ok(await still({ noHerd: true }));
+  assert.ok(await still({ dying: true }, (sb) => { sb.bot.health = 4; sb.bot.food = 9; }));
+  assert.ok(await still({ mates: [{ name: 'NethBot1', x: 0, y: 64, z: 0, at: T0 }] }), 'personne ne se meurt');
+  const sb = feeder();
+  sb.G('ironAidReceiveTick')();
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true, 'témoin');
+});
+
+// carteC15, 10,17 min : deux pièces, 16,5 PV, dehors, un troupeau à 30 blocs, la nuit dans trente secondes. Il s'est muré ; NethBot3 est resté à 2,2 PV.
+test('au crépuscule, deux pièces et un troupeau à deux pas : il y va avant de se murer ; la nuit tombée, non', async () => {
+  const dusk = async (tod, night) => {
+    const sb = feeder({ worn: FULL.slice(2), objective: 'iron_armor', night });
+    sb.bot.time.timeOfDay = tod; sb.bot.health = 16.47;
+    sb.bot.entity.position = V(80, 70, 40);
+    return [await sb.G('foodRescueStep')(1), (feeds(sb, 'go')[0] || {}).ground];
+  };
+  assert.deepStrictEqual([await dusk(12206, false), await dusk(12700, false), await dusk(14000, true)], [[true, 'here'], [false, undefined], [false, undefined]]);
+});
+
+test('trois pièces, en pleine forme : j y vais entre deux buts, je ne lâche ni un filon ni la montagne pour ça', () => {
+  const cut = (skill) => { const sb = feeder({ worn: FULL.slice(1), objective: 'iron_armor' }); sb.work('x', skill); sb.G('ironAidReceiveTick')(); return feeds(sb, 'cut').length; };
+  assert.deepStrictEqual(['branchMine', 'caveIron', 'mountainIron', 'smeltIron'].map(cut), [1, 0, 0, 0]);
+});
+
+test('il a mangé sans moi pendant ma chasse : je m arrête et je rentre, sans aller jusqu à lui', async () => {
+  const sb = feeder({ onKill: (s, n) => { if (n === 1) { delete s.mates[0].sos; delete s.mates[0].foodWant; } } });
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  assert.deepStrictEqual([feeds(sb, 'done')[0].ok, feeds(sb, 'done')[0].why, sb.calls.includes('walk:46'), sb.calls.includes('return')], [false, 'served', false, true]);
+});
+
+test('rien attrapé : je rends la main (un autre peut y aller) et je ne recommence pas tout de suite', async () => {
+  const sb = feeder({ meat: 0 });
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  assert.deepStrictEqual([feeds(sb, 'done')[0].why, sb.table['feed:NethBot1']], ['no_meat', undefined]);
+  sb.t += 60000; sb.mates[0].at = sb.t;
+  assert.strictEqual(await sb.G('foodRescueStep')(1), false);
+});
+
+test('un combat m arrête en pleine chasse : à la reprise la viande est en poche, je file chez lui', async () => {
+  const sb = feeder({ onKill: (s, n) => { if (n === 1) s.planner.cancelled = true; }, meat: 4 });
+  sb.idle();
+  await sb.G('foodRescueStep')(1);
+  assert.deepStrictEqual([feeds(sb, 'done')[0].why, sb.table['feed:NethBot1']], ['cut', undefined]);
+  sb.planner = { cancelled: false, skillParent: null }; sb.idle();
+  sb.calls.length = 0; sb.t += 7000; sb.mates[0].at = sb.t;
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  assert.deepStrictEqual([sb.calls.includes('hunt'), sb.calls.includes('hand:NethBot1:beef'), feeds(sb, 'done')[1].ok], [false, true, true], sb.calls.join());
+});
+
+test('j ai déjà de quoi : aucune chasse, droit chez lui (carteC13 : quarante points de viande cuite à 112 blocs du mourant)', async () => {
+  const sb = feeder({ items: [it('stone_pickaxe'), it('cooked_beef', 5)] });
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  assert.ok(!sb.calls.includes('hunt') && sb.gave.cooked_beef >= 3, JSON.stringify(sb.gave));
+});
+
+test('un deuxième blessé attend aussi : je passe à lui avant de redescendre', async () => {
+  const sb = feeder();
+  sb.mates.push(HUNGRY({ name: 'NethBot2', x: 47, y: 70, z: 50 }, { level: 'hurt', hp: 10.42, food: 17 }));
+  sb.bot.players.NethBot2 = { entity: { position: V(47, 70, 50) } };
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  assert.ok(!sb.calls.includes('return'), sb.calls.join());
+  delete sb.mates[0].sos; delete sb.mates[0].foodWant; sb.mates[1].at = sb.t; sb.mates[1].foodAt = sb.t;
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true, 'aussitôt');
+  assert.ok(sb.calls.includes('hand:NethBot2:beef'));
+});
+
+test('ma détresse part dans le battement à la seconde où elle commence, et s efface de même', () => {
+  const sb = sandbox({ night: true, worn: FULL.slice(1) });
+  sb.bot.food = 11; sb.bot.health = 20;
+  const tick = () => { sb.calls.length = 0; sb.t += 2000; sb.G('ironAidReceiveTick')(); return sb.calls.includes('beat'); };
+  tick();
+  assert.deepStrictEqual([tick(), sb.G('ironAidBeat')({}).sos], [false, undefined]);
+  sb.bot.health = 10.42;
+  assert.strictEqual(tick(), true);
+  const sos = JSON.parse(JSON.stringify(sb.G('ironAidBeat')({}).sos));
+  assert.deepStrictEqual(sos, { at: sb.t, level: 'hurt', hp: 10.4, food: 11 });
+  sb.dyingNow = () => true; sb.bot.health = 0.35;
+  tick();
+  assert.deepStrictEqual([sb.G('ironAidBeat')({}).sos.level, sb.G('ironAidBeat')({}).sos.at], ['dying', sos.at], 'depuis le début');
+  sb.items = [it('beef', 3)];
+  assert.strictEqual(tick(), true);
+  assert.strictEqual(sb.G('ironAidBeat')({}).sos, undefined);
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'food_sos').map((e) => e.level), ['hurt', 'dying', null]);
+});
+
+test('mourant en armure complète : il répond à l appel, attend de recevoir, et ne redescend pas à 1 PV', async () => {
+  const sb = receiver({ night: true, dying: true, items: [it('stone_pickaxe')], workSet: true });
+  sb.worn = FULL; sb.bot.health = 1; sb.bot.food = 11; sb.healDueNow = () => sb.bot.health <= 6;
+  sb.G('_rdvGoalRuns = 1');
+  sb.G('ironAidReceiveTick')();
+  assert.ok(sb.G('_rdvPending'), 'l appel du donneur compte pour lui aussi');
+  schedule(sb, [[5000, () => { sb.items.push(it('beef', 5)); sb.dyingNow = () => false; sb.G('ironAidReceiveTick')(); delete sb.table['rdv:NethBot3:NethBot1']; }]]);
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  const end = rdv(sb, 'receiver').find((e) => e.phase === 'end');
+  assert.ok(end.took_ms >= 5000, JSON.stringify(end));
+  assert.deepStrictEqual([sb.calls.includes('safe:rdv'), sb.calls.includes('return:rdv')], [true, false], sb.calls.join());
+});
+
+test('mourant, appelé pour rien (le donneur est mort en route) : /back le remet dans son trou fermé, pas au chantier du fond', async () => {
+  const sb = receiver({ night: true, dying: true, absent: true, items: [it('stone_pickaxe')], workSet: true });
+  sb.bot.health = 2.2; sb.bot.food = 16; sb.healDueNow = () => false;
+  sb.bot.chat = (m) => sb.calls.push('chat:' + m);
+  sb.G('_rdvGoalRuns = 1');
+  sb.G('ironAidReceiveTick')();
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  assert.deepStrictEqual([sb.calls.includes('chat:/back'), sb.calls.includes('return:rdv')], [true, false], sb.calls.join());
+});
+
+test('le secours passe avant l abri du soir, la trousse, l entraide et mon propre repas', () => {
+  assert.match(SRC.match(/^async function runSkillWithTelemetry\(g\) \{[\s\S]*?^\}$/m)[0],
+    /await foodRescueStep\(_gen\)[\s\S]*?await holdForNight\(g\)[\s\S]*?await maybeNightShelter\(\)[\s\S]*?await foodRescueStep\(_gen\)[\s\S]*?await kitGiftStep\(_gen\)[\s\S]*?await foodFirstStep\(g, _gen\)/);
 });

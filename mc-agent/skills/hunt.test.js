@@ -199,3 +199,18 @@ test('huntPassive : mort vue → kill, même forme de retour qu avant', async ()
   assert.deepStrictEqual(r, { ok: true, kills: 1, fails: 0, loot: 3 });
   assert.strictEqual(bot.listenerCount('entityDead'), 0);
 });
+
+// carteB14/NethBot2, 1,40 à 2,25 min : 53 s pour 17 points, dont trois poulets à 42, 21 et 17 blocs quand une vache était à 16.
+test('worth : la bête qui rend le plus par seconde ; sous le minimum demandé, on la laisse', () => {
+  const see = (list, worth, o) => { const c = cheapestPrey(meadow(list.map(([name, x]) => ({ name, position: pos(x) })), o), { radius: 96, worth }); return c && c.prey.name + c.cost; };
+  assert.strictEqual(see([['chicken', 42], ['chicken', 21], ['chicken', 17], ['cow', 16]], 0.35), 'cow16');
+  assert.strictEqual(see([['chicken', 8], ['cow', 20]], 0.35), 'cow20', 'cinq points en 7,7 s, pas deux en 4,9');
+  assert.deepStrictEqual([see([['chicken', 17]], 0.35), see([['chicken', 8]], 0.35), see([['cow', 45]], 0.35), see([['cow', 60]], 0.35)], [null, 'chicken8', 'cow45', null]);
+  assert.strictEqual(see([['chicken', 17]]), 'chicken17', 'sans minimum : comme avant');
+});
+
+test('worth relu à chaque prise : la réserve faite, le poulet à quatre blocs reste là', async () => {
+  const bot = meadow([{ name: 'pig', position: pos(6) }, { name: 'pig', position: pos(9) }, { name: 'chicken', position: pos(4) }]);
+  const r = await huntPassive(bot, { count: 6, maxDistance: 96, worth: () => (bot.attacked.length >= 2 ? 0.6 : 0.35) }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true });
+  assert.deepStrictEqual([bot.attacked, r.kills, r.fails], [['pig', 'pig'], 2, 0]);
+});

@@ -31,7 +31,7 @@ function rig({ digMs = 20 } = {}) {
 }
 
 test('coupé dix fois par un système connu → repris à chaque fois, la case finit creusée', async () => {
-  const { bot, block, st, reread } = rig();
+  const { bot, block, st, reread } = rig({ digMs: 400 });   // loin des 2 ms de la coupure : sous charge, la case finissait avant elle
   let cuts = 0;
   function surveillantDeGrotte() { bot.stopDigging(); }
   bot.on('digStart', () => { if (cuts < 10) { cuts++; setTimeout(surveillantDeGrotte, 2); } });
