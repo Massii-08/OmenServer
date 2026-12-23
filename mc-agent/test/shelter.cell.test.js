@@ -156,6 +156,16 @@ describe('abri : la cellule fermée, dans un monde qui joue la physique', () => 
     assert.ok(events.some((e) => e.action === 'roofed'));
   });
 
+  it('avec la garde du sol (floorGuard, posée sur tout `bot.dig`) : mêmes trois coups, aucun refus', async () => {
+    const w = world();
+    const said = [];
+    require('../floorGuard').guardFloorDig(w.bot, { emit: (e) => said.push(e) });
+    const { sealed } = await buildCell(w);
+    assert.equal(sealed.sealed, true, JSON.stringify(sealed));
+    assert.deepEqual(w.log.digs, ['0,63,0', '0,62,0', '0,61,0']);
+    assert.deepEqual(said, []);
+  });
+
   it('respawn : chunks pas encore chargés (blockAt → null) → on ATTEND le monde au lieu d abandonner en void_below', async () => {
     const w = world({ loadedAt: 1200, at: { x: 4.5, y: GROUND + 1, z: -2.5 } });
     const { sealed } = await buildCell(w);
