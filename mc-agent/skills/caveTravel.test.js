@@ -2,7 +2,7 @@
 // Reprise d'un trajet de grotte (23/12) : les décisions, avec une horloge simulée.
 const test = require('node:test');
 const assert = require('node:assert');
-const { progressClock, resumeTrip, tripCut, RESUME_TRIES, TRIP_MAX_MS } = require('./caveTravel');
+const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld, RESUME_TRIES, TRIP_MAX_MS } = require('./caveTravel');
 
 const err = (name, message = name) => Object.assign(new Error(message), { name });
 
@@ -72,4 +72,23 @@ test('resumeTrip : alerte qui ne finit pas, blessé, téléporté, annulé, trop
   const long = await trip([36, 32, 28, 24, 20, 16, 12, 8].map((d) => [d, 'interrupted']), { legMs: TRIP_MAX_MS / 3 });
   assert.strictEqual(long.why, 'too_long');
   assert.ok(long.runs <= 4);
+});
+
+test('placeHeld : chassé deux fois et blessé, alerte sans fin, reprises pour rien → tenue ; un seul coup en route, un échange, une pioche : non', async () => {
+  for (const g of [{ why: 'low_hp', cuts: 5 }, { why: 'low_hp', cuts: 2 }, { why: 'alert', cuts: 1 }, { why: 'no_progress', cuts: 4 }, { why: 'too_long', cuts: 9 }]) assert.strictEqual(placeHeld(g), true, JSON.stringify(g));
+  for (const g of [{ why: 'low_hp', cuts: 1 }, { why: 'alert' }, { why: 'teleported', cuts: 3 }, { why: 'no_pick', cuts: 2 }, { why: null }, {}]) assert.strictEqual(placeHeld(g), false, JSON.stringify(g));
+  const s = await trip([[38, 'interrupted']]);
+  assert.strictEqual(s.cuts, RESUME_TRIES + 1, 'resumeTrip rend le nombre de coupures');
+});
+
+test('foodWaits : passé la moitié du trajet, ou au minage, manger attend ; jamais sous 7 de faim ni sous 6 PV', () => {
+  const at = (o) => foodWaits(Object.assign({ food: 16, hp: 10, d0: 28, d: 8 }, o));
+  assert.strictEqual(at(), true, 'carteC13/NethBot2 16.8 : à 8 blocs de 11 fers');
+  assert.strictEqual(at({ d: 14 }), true);
+  assert.strictEqual(at({ d: 15 }), false, 'à peine parti : il mange d abord');
+  assert.strictEqual(at({ d: 15, mining: true }), true);
+  assert.deepStrictEqual([7, 6].map((food) => at({ food })), [true, false]);
+  assert.deepStrictEqual([6, 5.9].map((hp) => at({ hp })), [true, false]);
+  assert.strictEqual(foodWaits({ food: 16, hp: 20 }), false, 'pas de trajet');
+  assert.strictEqual(at({ food: undefined }), false);
 });

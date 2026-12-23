@@ -415,21 +415,46 @@ function batteryPlan({ items = [], count = 0, canCraft = false, max = BATTERY_MA
     cookMs: p.smeltable * SMELT_ITEM_MS, count: p.smeltable, ms: p.smeltable * SMELT_ITEM_MS };
 }
 
-/** PUR — les fours d'un job : [{ pos, count }], le principal d'abord. */
+const _unit = (pos, count, end) => Object.assign({ pos, count: Number(count) || 0 }, typeof end === 'number' ? { end } : {});
+
+/** PUR — les fours d'un job : [{ pos, count, end? }], le principal d'abord. `end` : l'heure à laquelle ce four-là a fini. */
 function furnaceUnits(job) {
   if (!job || !job.pos) return [];
   const extra = Array.isArray(job.extra) ? job.extra : [];
   const rest = extra.reduce((s, u) => s + (Number(u.count) || 0), 0);
-  return [{ pos: job.pos, count: Math.max(0, (Number(job.count) || 0) - rest) }].concat(extra.map((u) => ({ pos: u.pos, count: Number(u.count) || 0 })));
+  return [_unit(job.pos, Math.max(0, (Number(job.count) || 0) - rest), job.end)].concat(extra.map((u) => _unit(u.pos, u.count, u.end)));
 }
 
-/** PUR — le même job réduit (ou étendu) aux fours `units` ; plus aucun → null. */
+/** PUR — le même job réduit (ou étendu) aux fours `units` ; plus aucun → null. Il est prêt quand le dernier qui reste a fini. */
 function furnaceJobOf(job, units) {
   if (!units || !units.length) return null;
   const j = Object.assign({}, job, { pos: units[0].pos, count: units.reduce((s, u) => s + (Number(u.count) || 0), 0) });
   delete j.extra;
-  if (units.length > 1) j.extra = units.slice(1).map((u) => ({ pos: u.pos, count: Number(u.count) || 0 }));
+  delete j.end;
+  if (typeof units[0].end === 'number') j.end = units[0].end;
+  if (units.length > 1) j.extra = units.slice(1).map((u) => _unit(u.pos, u.count, u.end));
+  const ends = units.filter((u) => u.count > 0).map((u) => u.end);
+  if (ends.length && ends.every((e) => typeof e === 'number')) j.readyAt = Math.max(...ends);
   return j;
+}
+
+// LA FIN D'UN LOT (23/12, 57 lots : 13,8 s entre le dernier fer cuit et la reprise). Trois secondes de marge, puis chaque four vidé,
+// cassé et ramassé l'un après l'autre. Un joueur est devant quand ça finit, et prend en avance celui qui n'avait que deux fers.
+const TAKE_MS = 500;                      // ouvrir, vider, refermer
+const EARLY_LEFT_MS = 2500;               // vider, casser, ramasser : fini avant que les autres soient prêts
+
+/** PUR — quand se mettre à vider : les fours finissent l'un après l'autre, chacun se vide en une demi-seconde. */
+function takeFrom(job) {
+  const ready = Number(job && job.readyAt) || 0;
+  const ends = furnaceUnits(job).filter((u) => u.count > 0).map((u) => (u.end != null ? u.end : ready)).sort((a, b) => a - b);
+  return ends.length ? Math.max(...ends.map((e, i) => e - i * TAKE_MS)) : ready;
+}
+
+/** PUR — un four fini pendant que les autres cuisent encore un moment, ou null. */
+function doneEarly(job, now) {
+  const units = furnaceUnits(job).filter((u) => u.count > 0 && u.end != null);
+  if (!units.length || Math.max(...units.map((u) => u.end)) - now < EARLY_LEFT_MS) return null;
+  return units.find((u) => u.end <= now) || null;
 }
 
 const SPOT_FREE = /^(air|cave_air|void_air|short_grass|grass|fern|snow)$/;
@@ -572,7 +597,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 
 module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK,
-  EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots,
+  EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, sideSite, SIDE_OVER_MS,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,

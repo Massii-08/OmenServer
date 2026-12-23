@@ -18,7 +18,7 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'craftHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
-  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace'];
+  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
 /** o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
@@ -29,9 +29,10 @@ function sandbox(o = {}) {
   const add = (n, q) => { bag[n] = (bag[n] || 0) + q; };
   const IDS = { raw_iron: 1, coal: 2, oak_planks: 3, oak_log: 4 };
   const NAME = Object.fromEntries(Object.entries(IDS).map(([k, v]) => [v, k]));
+  const itemMs = o.itemMs || 10000;
   const cook = (v) => {
-    const n = Math.min(v.raw, Math.floor((clock.t - v.at) / 10000), Math.floor(v.heat));
-    if (n > 0) { v.raw -= n; v.out += n; v.heat -= n; v.at += n * 10000; }
+    const n = Math.min(v.raw, Math.floor((clock.t - v.at) / itemMs), Math.floor(v.heat));
+    if (n > 0) { v.raw -= n; v.out += n; v.heat -= n; v.at += n * itemMs; }
   };
   const put = (p) => { bag.furnace--; ovens.set(key(p), { raw: 0, heat: 0, out: 0, at: clock.t, fuel: null }); };
   const block = (p) => {
@@ -59,7 +60,7 @@ function sandbox(o = {}) {
     withTimeout: (p) => p, openFurnaceSoon: (b, block) => b.openFurnace(block), boundedTask: async (start) => start(sb.taskToken), lavaGuard: { strictFor() {} }, homewarp: { goWork() {}, bookmark: () => false }, awaitWarp: async () => ({}),
     placeBlockNear: async () => { sb.depth.push(sb._craftDepth); clock.t += 200; const p = { x: 1, y: 64, z: 0 }; put(p); return { ok: true, pos: p }; },
     placeAt: async (b, n, s) => { sb.depth.push(sb._craftDepth); clock.t += 200; if (o.noExtra) return { ok: false, reason: 'refused' }; put(s.cell); return { ok: true, pos: s.cell }; },
-    bodyIn: () => false, FURNACE_CARVE_DIST: 20, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
+    bodyIn: () => false, FURNACE_CARVE_DIST: 20, LATE_COOK_MS: 12000, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
     reclaimBlock: async (p) => {
       sb.depth.push(sb._craftDepth); clock.t += 1500;
       const v = ovens.get(key(p));
@@ -125,6 +126,56 @@ test('lot de 8 : trois fours, moins de 50 s tout compris (89 s de médiane avec 
   assert.strictEqual(ph(sb, 'start')[0].furnaces, 3);
   assert.strictEqual(ph(sb, 'collect')[0].ingots, 8);
   assert.strictEqual(ph(sb, 'collect')[0].furnaces, 3);
+  clean(sb);
+});
+
+test('la fin d un lot (23/12 : 13,8 s après le dernier fer) : devant quand ça finit, le four à deux fers repris en avance', async () => {
+  const sb = sandbox({ bag: { ...RICH, furnace: 3 } });
+  const r = await sb.cookIron(8, 'armor', { work: true });
+  assert.strictEqual(r.got, 8);
+  assert.ok(sb.clock.t - T0 < 36500, `${(sb.clock.t - T0) / 1000} s`);
+  assert.deepStrictEqual(ph(sb, 'collect').map((e) => [e.ingots, e.furnaces]), [[8, 3]], 'le compte rendu parle du lot entier');
+  assert.strictEqual(sb.bag.furnace, 3);
+  assert.strictEqual(sb.ovens.size, 0);
+  assert.strictEqual(sb.lost, 0);
+  assert.strictEqual(sb.job(), null);
+  clean(sb);
+});
+
+test('serveur un peu lent : on attend le dernier fer fenêtre ouverte, il ne ressort pas cru', async () => {
+  const sb = sandbox({ bag: { ...RICH, furnace: 3 }, itemMs: 10250 });
+  const r = await sb.cookIron(8, 'armor', { work: true });
+  assert.strictEqual(r.got, 8);
+  assert.strictEqual(sb.bag.raw_iron, 0);
+  assert.ok(sb.clock.t - T0 < 38000, `${(sb.clock.t - T0) / 1000} s`);
+  clean(sb);
+});
+
+test('plus de feu, ou un départ pressé : on n attend pas devant la fenêtre', async () => {
+  const sb = sandbox({ bag: { ...RICH, raw_iron: 3, cobblestone: 0 } });
+  await sb.startFurnaceJob(3);
+  [...sb.ovens.values()][0].heat = 2;                          // il s éteint avant le troisième
+  sb.clock.t = sb.job().readyAt;
+  const t0 = sb.clock.t;
+  await sb.finishFurnaceJob('goal');
+  assert.strictEqual(sb.bag.iron_ingot, 2);
+  assert.strictEqual(sb.bag.raw_iron, 1);
+  assert.ok(sb.clock.t - t0 < 4000);
+  const go = sandbox({ bag: { ...RICH, raw_iron: 3, cobblestone: 0 } });
+  await go.startFurnaceJob(3);
+  go.clock.t += 12000;
+  const t1 = go.clock.t;
+  await go.collectFurnaceJob('leave_night');
+  assert.strictEqual(go.bag.iron_ingot, 1);
+  assert.strictEqual(go.bag.raw_iron, 2);
+  assert.ok(go.clock.t - t1 < 4000);
+});
+
+test('un combat pendant qu un four est prêt en avance : rien ne bouge, tout est repris à la fin', async () => {
+  const sb = sandbox({ bag: { ...RICH, furnace: 3 }, onSleep: (s) => { s.fight = s.clock.t - T0 > 20000 && s.clock.t - T0 < 27000; } });
+  assert.strictEqual((await sb.cookIron(8, 'armor', { work: true })).got, 8);
+  assert.strictEqual(sb.bag.furnace, 3);
+  assert.strictEqual(sb.job(), null);
   clean(sb);
 });
 

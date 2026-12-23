@@ -12,6 +12,7 @@ const SCAFFOLD = [
   'cobblestone', 'dirt', 'cobbled_deepslate', 'netherrack', 'stone',
   'granite', 'diorite', 'andesite', 'tuff', 'coarse_dirt', 'grass_block',
 ];
+const LOOSE = ['sand', 'red_sand', 'gravel'];   // tient aussi, posé sur du plein : à défaut du reste (carteC7/NethBot2)
 
 /**
  * Attend l'APEX du saut : velocity.y monte (>0.1) puis retombe sous epsilon (≤0.05). Borné.
@@ -49,7 +50,8 @@ async function pillarUp(bot, { height = 1 } = {}, token = null, opts = {}) {
   let placed = 0;
   for (let i = 0; i < height; i++) {
     if (token && token.cancelled) return { ok: placed > 0, placed, cancelled: true };
-    const item = bot.inventory.items().find((it) => SCAFFOLD.includes(it.name));
+    const have = bot.inventory.items();
+    const item = have.find((it) => SCAFFOLD.includes(it.name)) || have.find((it) => LOOSE.includes(it.name));
     if (!item) return { ok: placed > 0, placed, reason: 'no_blocks' };
 
     const feet = bot.entity.position.floored ? bot.entity.position.floored() : bot.entity.position;
@@ -105,4 +107,4 @@ async function pillarUp(bot, { height = 1 } = {}, token = null, opts = {}) {
   return { ok: true, placed };
 }
 
-module.exports = { pillarUp, waitForApex, SCAFFOLD };
+module.exports = { pillarUp, waitForApex, SCAFFOLD, LOOSE };

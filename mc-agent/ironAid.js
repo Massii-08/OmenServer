@@ -56,11 +56,12 @@ function teamIronNeed({ selfName, mates, now } = {}) {
   return Math.max(0, fresh.reduce((n, m) => n + (missingOf(m).length ? teamDeficit(m, []) : -ironOf(m)), 0));
 }
 
-/** Pièces que des coéquipiers m'apportent (`aidTo` = moi), encore manquantes. Le retardataire mine pour les AUTRES. */
+/** Pièces que des coéquipiers m'apportent (`aidTo` = moi), encore manquantes. Le retardataire mine pour les AUTRES.
+ *  Une pièce d'avance (`aidSpare`) ne compte qu'une fois forgée : son fer à lui la paie déjà, il ne l'attend pas. */
 function incomingPieces({ me, mates, missing, now } = {}) {
   const out = new Set();
   for (const o of mates || []) {
-    if (!o || o.name === me || o.aidTo !== me || now - num(o.at) > FRESH_MS) continue;
+    if (!o || o.name === me || o.aidTo !== me || now - num(o.at) > FRESH_MS || (o.aidSpare && !o.aidHeld)) continue;
     for (const p of (Array.isArray(o.aidPieces) ? o.aidPieces : [])) if ((missing || []).includes(p)) out.add(p);
   }
   return [...out];
@@ -103,6 +104,29 @@ function mateShortage(m, { taken = [], ignoreIron = false, extraIron = 0, ingots
   return { open, short, deficit, left: iron };
 }
 
+/** COUVERT N'EST PAS PORTÉ : quelle pièce préparer d'avance pour `m` ? Celle que ses lingots ne paient pas et que personne
+ *  n'a en main ; en double s'il ne reste qu'elle. De la moins chère à la plus chère ; [] = il porte tout. */
+function sparePieces(m, helpers) {
+  const said = new Set();
+  const held = new Set();
+  for (const o of helpers) for (const p of (Array.isArray(o.aidPieces) ? o.aidPieces : [])) { said.add(p); if (o.aidHeld) held.add(p); }
+  const unpaid = mateShortage(m, { ingotsOnly: true }).short;
+  return [unpaid.filter((p) => !said.has(p)), unpaid.filter((p) => !held.has(p)), unpaid].find((l) => l.length) || missingOf(m).sort(byCost);
+}
+
+const SERVED_NEAR = 24;                  // des lingots à un équipier qui vient de réunir son fer : d'ici, on les lui donne quand même
+
+/**
+ * Ce que je porte à `mate` ne lui sert-il plus ? Il a déjà la pièce, ou, pour des lingots, tout son fer. (carteB13 : 78 s de marche
+ * et 20 s d'appel pour un équipier qui portait ses quatre pièces ; dixp1 : 55 s.) Battement périmé ou absent : on ne sait pas → false.
+ */
+function giftMoot({ mate, pieces = [], ingots = 0, now, dist = Infinity } = {}) {
+  if (!mate || now - num(mate.at) > FRESH_MS) return false;
+  const missing = missingOf(mate);
+  if (pieces.length) return !pieces.some((p) => missing.includes(p));
+  return ingots > 0 && (!missing.length || (dist > SERVED_NEAR && ironOf(mate) >= sum(missing)));
+}
+
 /**
  * Pour qui travailler, et quoi ? null = personne n'a besoin de moi.
  * @param {object} o
@@ -112,8 +136,9 @@ function mateShortage(m, { taken = [], ignoreIron = false, extraIron = 0, ingots
  *   skip Map nom → instant de fin (mis de côté) ; rest Map nom → instant de fin (aide sans effet : à égalité, un autre passe
  *   devant, mais on ne le lâche pas) ; seen { nom → { since } } ; delivered { nom → { at, pieces, ingots } } ;
  *   current = le plan précédent (on ne change pas de coéquipier en route) ; safe = mon home sûr (rendez-vous à la base).
- * @returns {null|{to, pieces:string[], ingots:number, need:number, ready:boolean, support:boolean, deficit, x, y, z, dist}}
+ * @returns {null|{to, pieces:string[], ingots:number, need:number, ready:boolean, support:boolean, spare:boolean, deficit, x, y, z, dist}}
  *   support = RENFORT : toutes ses pièces sont prises, mais personne n'a encore le fer → j'apporte des lingots.
+ *   spare = pièce D'AVANCE : le fer est réuni (chez lui ou chez un autre), mais il ne la porte pas encore.
  *   need = lingots à réunir ; ingots > 0 = don de lingots au lieu de pièces.
  */
 function planIronAid({ selfName, selfWorn, self, pocket, mates, now, canTp = false, latched = false,
@@ -149,7 +174,12 @@ function planIronAid({ selfName, selfWorn, self, pocket, mates, now, canTp = fal
       extraIron += num(o.aidIngots);
     }
     const d = delivered[m.name];                         // livré après son dernier battement : déjà à lui
-    if (d && num(m.at) <= d.at) { taken.push(...(d.pieces || [])); extraIron += num(d.ingots); }
+    let him = m;
+    if (d && num(m.at) <= d.at) {
+      taken.push(...(d.pieces || []));
+      extraIron += num(d.ingots);
+      him = Object.assign({}, m, { missing: missingOf(m).filter((p) => !(d.pieces || []).includes(p)), iron: ironOf(m) + num(d.ingots), ingots: num(m.ingots) + num(d.ingots) });
+    }
     const st = seen[m.name];
     const ignoreIron = !!st && now - st.since > STALE_IRON_MS;
     let s = mateShortage(m, { taken, extraIron, ignoreIron });
@@ -164,22 +194,31 @@ function planIronAid({ selfName, selfWorn, self, pocket, mates, now, canTp = fal
       // (23/12 : 14 départs, jusqu'à 15 min chacun). Je fais sa pièce la plus chère, APRÈS ceux à qui le fer manque vraiment.
       else if (s2.short.length) { s = Object.assign(s2, { deficit: s.deficit, left: 0 }); soft = true; }
     }
-    const inPocket = s.open.filter((p) => good.includes(p));
+    let inPocket = s.open.filter((p) => good.includes(p));
     let support = 0;
+    let spare = false;
     if (!s.short.length && !inPocket.length) {
       // Tout est pris. Tant que le fer n'est pas réuni, un bot fini reste utile : il en apporte (integ4 40.0).
-      if (!s.open.length && helpers.length && !held && !(d && num(m.at) <= d.at)) support = teamDeficit(m, helpers);
-      if (!support) continue;
+      if (helpers.length && !held) support = teamDeficit(him, helpers);
+      if (!support) {
+        // Couvert, pas porté (carteC13 16.80 : au diamant à cinq blocs de la grappe ; l'équipier attend son plastron 4,9 min) : d'avance.
+        if ((latched && !(st && st.never)) || (st && now - st.since > GIVE_UP_MS)) continue;
+        const l = sparePieces(him, helpers);
+        if (!l.length) continue;
+        s = { open: l, short: l, deficit: 0, left: 0 };
+        inPocket = missingOf(him).filter((p) => good.includes(p));
+        spare = true;
+      }
     }
-    cands.push({ m, dist, s, inPocket, support, soft: soft && !inPocket.length });
+    cands.push({ m, dist, s, inPocket, support, soft: spare ? 2 : soft && !inPocket.length ? 1 : 0 });
   }
   if (!cands.length) return null;
   const isCur = (c) => (current && current.to === c.m.name ? 1 : 0);
   const rests = (c) => (rest && num(rest.get(c.m.name)) > now ? 1 : 0);
   cands.sort((a, b) => (a.soft - b.soft) || ((a.support > 0) - (b.support > 0)) || ((b.inPocket.length > 0) - (a.inPocket.length > 0)) || (rests(a) - rests(b)) || (isCur(b) - isCur(a))
     || (a.s.deficit - b.s.deficit) || (a.dist - b.dist) || (a.m.name < b.m.name ? -1 : 1));
-  const { m, dist, s, inPocket, support } = cands[0];
-  const out = (pieces, ingots, need, ready) => ({ to: m.name, pieces, ingots, need, ready, support: support > 0, deficit: s.deficit,
+  const { m, dist, s, inPocket, support, soft } = cands[0];
+  const out = (pieces, ingots, need, ready) => ({ to: m.name, pieces, ingots, need, ready, support: support > 0, spare: soft > 0, deficit: s.deficit,
     x: num(m.x), y: Number.isFinite(m.y) ? m.y : null, z: num(m.z), dist: Math.round(dist) });
   if (inPocket.length) return out(inPocket, 0, 0, true);
   // `teamDeficit` ne compte pas MON fer : c'est donc ce que je dois réunir, brut en poche compris.
@@ -291,5 +330,5 @@ function pickNearbyShare({ ingots, need, visible, mates, now, reserve = 0 } = {}
   return best ? { to: best.to, amount: best.amount } : null;
 }
 
-module.exports = { teamIronNeed, afterFail, giftLeftFor, leftRoute, LEFT_TTL_MS, LEFT_HOLD_MS, NEAR_DIST, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
+module.exports = { giftMoot, sparePieces, teamIronNeed, afterFail, giftLeftFor, leftRoute, LEFT_TTL_MS, LEFT_HOLD_MS, NEAR_DIST, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
   FRESH_MS, STALE_IRON_MS, GIVE_UP_MS, GIVE_UP_REST_MS, MAX_FAILS, FAIL_REST_MS, WALK_MAX, HAND_DIST, SHARE_DIST };

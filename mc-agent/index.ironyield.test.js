@@ -106,12 +106,13 @@ function caveSandbox(o = {}) {
     HOME_WORK: 'work', _workSet: false, _workPos: null, _botXZ: () => ({ x: 0, z: 0 }),
     caveIronSkill: async (opts) => { sb.captured = opts; return sb.results.shift() || { ok: false, reason: 'interrupted' }; },
     oresScan: { scanExposedOres: () => [], isWaterAdjacent: () => false },   // fer VU (24/10) : rien en vue ici
+    placeHeld: require('./skills/caveTravel').placeHeld,
   };
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [constSrc('IRON_CAVE_CACHE_MS'), letSrc('_ironCaveCache'), constSrc('IRON_CAVE_OBJECTIVES'),
     letSrc('_caveCooldownEmitted'), letSrc('_caveDisabledEmitted'),
-    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
+    letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveWay'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
     letSrc('_caveCutAt'), constSrc('CAVE_SAME_ALERT_MS'), letSrc('_caveDown'), fnSrc('_caveResumable'),
     letSrc('_caveLastRawIron'), letSrc('_caveTooFarEmitAt'),
     fnSrc('_caveRawIron'), fnSrc('_caveBudgetBlocks'), fnSrc('_caveBudgetRecord'),

@@ -34,7 +34,7 @@ function world({ mobs = [], worn = 0, hp = 20, walls = [], ghost = [], deaths = 
   const key = (x, z) => x + ',' + z;
   const solid = new Set(walls.map(([x, z]) => key(x, z)));
   const hidden = new Set(ghost.map(([x, z]) => key(x, z)));
-  const w = { t: T0, events: [], sprint: null, pvpStops: 0, digStops: 0, memo: null, debt, mobs };
+  const w = { t: T0, events: [], keys: {}, yaw: 0, pvpStops: 0, digStops: 0, memo: null, debt, mobs };
   const pf = { goal: null, setGoal(g) { this.goal = g; } };
   const bot = {
     health: hp, username: 'NethBot2',
@@ -48,14 +48,14 @@ function world({ mobs = [], worn = 0, hp = 20, walls = [], ghost = [], deaths = 
     pathfinder: pf,
     pvp: { target: null, stop() { w.pvpStops++; this.target = null; } },
     stopDigging() { w.digStops++; },
-    setControlState(k, v) { if (k === 'sprint') w.sprint = v; },
+    setControlState(k, v) { w.keys[k] = v; },
+    look(yaw) { w.yaw = yaw; },
   };
   const sb = {
     w, bot, bootDone: boot, Math, Number, Object, Infinity,
     Date: { now: () => w.t }, emit: (e) => w.events.push(e), swallow: (c, e) => { throw e; },
     respawnDash, respawnCamp, respawnEscape, deathLoot, RANGED,
-    lavaGuard: { strictFor() {} }, holdGoal: GH.hold, holdSetGoal: GH.holdSetGoal, releaseGoalHold: GH.release, _creeperHold: GH.createHoldState(),
-    pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); } },
+    clientLoaded: { placed: () => w.placed !== false }, Promise, holdGoal: GH.hold, holdSetGoal: GH.holdSetGoal, releaseGoalHold: GH.release, _creeperHold: GH.createHoldState(),
     _isFoe: (e) => e.name !== 'cow', canSeeEntityNow: (e) => sees(e), isInWater: () => false,
     _wornArmor: () => new Set(['a', 'b', 'c', 'd'].slice(0, worn)), SPAWN_DANGER_MIN_WORN: 2,
     _lifeGen: 2, _escapeGen: 0, _escaping: false, _shelterInFlight: null, _meleePillar: null, _lavaExit: null, _creeperFlee: null,
@@ -69,15 +69,17 @@ function world({ mobs = [], worn = 0, hp = 20, walls = [], ghost = [], deaths = 
   vm.createContext(sb);
   for (const c of ['SPAWN_SENSE_MS', 'DASH_TICK_MS', 'DASH_LOOK_MS', 'DASH_REPLAN_MS', 'DASH_STUCKS', 'DASH_WARP_HP']) run(sb, constSrc(c));
   for (const l of ['_respawnDash', '_dashWatch', '_dashLast']) run(sb, letSrc(l));
-  for (const f of ['escapeMaster', 'abortShelterOnDeath', 'dashWatchOpen', 'dashThreatsNow', 'dashPlan', 'dashLeg', 'dashCampNow', 'dashStart', 'dashEnd', 'respawnDashTick', 'respawnDashSettled', 'dashJoin', 'deferDeathLoot']) run(sb, fnSrc(f));
-  /** 50 ms : chacun fait son pas (bot 5,6 blocs/s vers son but, monstres 2,3 vers le bot), puis le tick. */
+  for (const f of ['escapeMaster', 'abortShelterOnDeath', 'dashWatchOpen', 'dashThreatsNow', 'dashPlan', 'dashLeg', 'dashSteerTick', 'dashCampNow', 'dashStart', 'dashEnd', 'respawnDashTick', 'respawnDashSettled', 'dashJoin', 'deferDeathLoot']) run(sb, fnSrc(f));
+  /** 50 ms : le bot suit ses touches (5,6 blocs/s), les monstres le bot (2,3), puis le tick. */
   w.step = () => {
     w.t += 50;
     const p = bot.entity.position;
-    if (pf.goal) {
-      const dx = pf.goal.x + 0.5 - p.x; const dz = pf.goal.z + 0.5 - p.z; const n = Math.hypot(dx, dz);
-      const nx = p.x + dx / (n || 1) * Math.min(n, 0.28); const nz = p.z + dz / (n || 1) * Math.min(n, 0.28);
-      if (!hidden.has(key(Math.floor(nx), Math.floor(nz)))) { p.x = nx; p.z = nz; }
+    sb.dashSteerTick();
+    if (w.keys.forward) {
+      const nx = p.x - Math.sin(w.yaw) * 0.28; const nz = p.z - Math.cos(w.yaw) * 0.28;
+      const c = key(Math.floor(nx), Math.floor(nz));
+      bot.entity.isCollidedHorizontally = hidden.has(c) || solid.has(c);
+      if (!bot.entity.isCollidedHorizontally) { p.x = nx; p.z = nz; }
     }
     for (const m of w.mobs) {
       if (m.still) continue;
@@ -104,12 +106,12 @@ test('un zombie collé, bot nu : la course part au premier tick, et elle est seu
   assert.strictEqual(sb.escapeMaster(), 'respawn');
   assert.strictEqual(sb._creeperHold.owner, 'respawn');
   assert.strictEqual(sb._escaping, true);
-  assert.strictEqual(w.sprint, true);
   assert.deepStrictEqual([w.pvpStops, w.digStops, w.duelReleased], [1, 1, true]);
-  const goal = bot.pathfinder.goal;
-  assert.ok(goal.x < 0, 'dos au zombie');
+  sb.dashSteerTick();
+  assert.deepStrictEqual([w.keys.forward, w.keys.sprint, w.keys.back], [true, true, false]);
+  assert.ok(-Math.sin(w.yaw) < 0, 'dos au zombie : cap ' + w.yaw);
   bot.pathfinder.setGoal({ x: 1, y: Y, z: 0 });
-  assert.strictEqual(bot.pathfinder.goal, goal, 'butin, abri, planner : aucun ne prend le but');
+  assert.strictEqual(bot.pathfinder.goal, null, 'butin, abri, planner : aucun ne prend le but');
 });
 
 test('jusqu au calme : 20 blocs au moins, plus personne à 12, pas un coup reçu', async () => {
@@ -124,7 +126,7 @@ test('jusqu au calme : 20 blocs au moins, plus personne à 12, pas un coup reçu
   assert.strictEqual(sb.escapeMaster(), null);
   assert.strictEqual(sb._escaping, false);
   assert.strictEqual(sb._creeperHold.owner, null);
-  assert.strictEqual(bot.pathfinder.goal, null);
+  assert.deepStrictEqual([w.keys.forward, w.keys.sprint, w.keys.jump], [false, false, false], 'touches rendues');
   const done = w.ev('respawn_dash_done');
   assert.ok(done.took_ms < 9000 && done.hp === 20, JSON.stringify(done));
 });
@@ -146,14 +148,14 @@ test('personne, monstre caché, bot en armure, abri en cours : pas de course, et
 });
 
 test('banc du 23/12 : un trou a peine commence par le planner de la vie d avant ne retient pas la course ; sans chemin, il continue', () => {
-  const { w, sb, bot } = world({ mobs: [mob(2, 0)] });
+  const { w, sb } = world({ mobs: [mob(2, 0)] });
   const tok = { cancelled: false };
   Object.assign(sb, { _shelterInFlight: {}, _shelterTok: tok });
   sb.dashWatchOpen();
   sb.respawnDashTick();
   assert.ok(w.ev('respawn_dash', 'run'), JSON.stringify(w.events));
   assert.deepStrictEqual([tok.cancelled, sb._shelterInFlight, sb._shelterTok], [true, null, null]);
-  assert.ok(bot.pathfinder.goal.x < 0);
+  assert.ok(w.get('_respawnDash.dest.x') < 0);
 
   const ring = [];
   for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) if (Math.max(Math.abs(x), Math.abs(z)) === 2) ring.push([x, z]);
@@ -212,7 +214,7 @@ test('téléporté en pleine course (/home) : elle s arrête, et la veille repre
   for (let i = 0; i < 3; i++) { w.t += 50; sb.respawnDashTick(); }
   assert.strictEqual(w.ev('respawn_dash_done').why, 'warped');
   assert.strictEqual(w.events.filter((e) => e.type === 'respawn_dash' && e.act === 'run').length, 2, 'un zombie là aussi : il court');
-  assert.ok(bot.pathfinder.goal.x < 100);
+  assert.ok(w.get('_respawnDash.dest.x') < 100);
 });
 
 test('mort en courant : bilan « died », et la vie suivante ne lit pas le bilan de celle-ci', async () => {
@@ -253,6 +255,26 @@ test('enfermé : « aucun chemin » une fois, et la main est rendue tout de suit
   assert.strictEqual(w.events.filter((e) => e.type === 'respawn_dash').length, 1);
   assert.strictEqual(sb._creeperHold.owner, null);
   assert.strictEqual(bot.pathfinder.goal, null);
+});
+
+test('la position de la nouvelle vie n est pas encore là : pas de course depuis la place du mort', () => {
+  const { w, sb } = world({ mobs: [mob(1, 0, true)] });
+  w.placed = false;
+  sb.dashWatchOpen();
+  for (let i = 0; i < 6; i++) { w.t += 50; sb.respawnDashTick(); }
+  assert.strictEqual(w.events.length, 0);
+  w.placed = true;
+  sb.respawnDashTick();
+  assert.ok(w.ev('respawn_dash', 'run'));
+});
+
+test('repoussé loin du chemin : une autre jambe, d où il est', () => {
+  const { w, sb, bot } = world({ mobs: [mob(1, 0, true)] });
+  sb.dashWatchOpen();
+  for (let i = 0; i < 12; i++) w.step();
+  bot.entity.position.z += 4;
+  for (let i = 0; i < 3; i++) w.step();
+  assert.strictEqual(w.get('_respawnDash.legs'), 2);
 });
 
 test('le sol n est pas encore reçu : il réessaie en silence, et part dès qu il le voit', () => {
@@ -336,9 +358,8 @@ test('l ordre de la nouvelle vie : la course, puis la terre ferme, le butin, la 
   assert.ok(i('await respawnDashSettled()') < i('await recoverDeathLoot()'));
   assert.ok(i('await recoverDeathLoot()') < i('await guardSpawn()'));
   assert.match(s, /base_return_skipped', reason: 'respawn_dash'/);
-  assert.match(s, /respawnDash\.installDashGuard\(m, \(\) => \(_respawnDash \? _respawnDash\.threats : null\)\)/);
   assert.match(s, /'attack', 'strikeInPlace', 'onPanic', 'onCover', 'onSkeleton', 'onDefensive', 'onRanged'/);
-  assert.match(SRC, /^setInterval\(respawnDashTick, DASH_TICK_MS\);/m);
+  assert.match(SRC, /^setInterval\(respawnDashTick, DASH_TICK_MS\);\nbot\.on\('physicsTick', dashSteerTick\);/m);
   assert.match(SRC, /^bot\.on\('spawn', \(\) => \{\n {2}_lifeGen\+\+;[^\n]*\n[^\n]*\n[^\n]* dashWatchOpen\(\);/m);
   assert.match(SRC, /^bot\.on\('death', \(\) => \{\n[^\n]*\n[^\n]*\n[^\n]*_respawnDash\) dashEnd\('died', Date\.now\(\)\);/m);
 });

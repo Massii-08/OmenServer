@@ -40,10 +40,11 @@ function pickTier(items) {
  * PUR — combien de pierres récolter pour ce but. `count` = ce que le but demande, `have` = cobble en poche.
  * Avec une pioche pierre (durable) et hors cartographe, on prend le LOT (on complète jusqu'à STONE_BATCH) ;
  * avec une pioche en bois (59 coups) on s'en tient au besoin du but — la casser coûterait tout le bootstrap.
+ * `ironSeen` (23/12) : une grappe de fer est en vue → le besoin du but aussi, la suite se ramasse là-bas (goals.js, le fer d'abord).
  */
-function stoneBatchWant({ count = 1, have = 0, tier = null, isMapper = false } = {}) {
+function stoneBatchWant({ count = 1, have = 0, tier = null, isMapper = false, ironSeen = false } = {}) {
   const c = Math.max(1, Number(count) || 1);
-  if (tier !== 'stone' || isMapper) return c;
+  if (tier !== 'stone' || isMapper || ironSeen) return c;
   return Math.max(c, STONE_BATCH - Math.max(0, Number(have) || 0));
 }
 

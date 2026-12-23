@@ -4,19 +4,20 @@ const assert = require('node:assert');
 const { smelt, fuelUnits, burnValue } = require('../skills/smelt');
 
 // Faux bot + faux four. Le four "fond instantanément" (pour le test) : outputItem() rend un lingot
-// tant que taken<want, takeOutput() incrémente. fuelItem() non-null = combustible toujours présent.
+// tant que taken<want, takeOutput() incrémente. Case du combustible : vide à l'ouverture, puis ce que putFuel y met (il ne brûle pas).
 function makeBot({ furnaceFound = true, input = 'raw_iron', inputCount = 3, fuel = 'oak_planks', hasFuel = true, fuelCount = 10 } = {}) {
   const want0 = inputCount;
   let taken = 0;
+  let burning = null;
   const calls = { putInput: [], putFuel: [], takeOutput: 0, opened: 0 };
   const inv = [];
   if (inputCount > 0) inv.push({ name: input, count: inputCount });
   if (hasFuel) inv.push({ name: fuel, count: fuelCount });
   const furnace = {
     putInput: async (id, m, c) => { calls.putInput.push([id, c]); },
-    putFuel: async (id, m, c) => { calls.putFuel.push([id, c]); },
+    putFuel: async (id, m, c) => { calls.putFuel.push([id, c]); burning = { name: fuel, count: c }; },
     inputItem: () => (taken < want0 ? { name: input, count: want0 - taken } : null),
-    fuelItem: () => (hasFuel ? { name: fuel, count: 5 } : null),
+    fuelItem: () => burning,
     outputItem: () => (taken < want0 ? { name: 'iron_ingot', count: 1 } : null),
     takeOutput: async () => { calls.takeOutput += 1; taken += 1; return { name: 'iron_ingot', count: 1 }; },
     close: () => {},

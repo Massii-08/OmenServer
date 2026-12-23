@@ -225,3 +225,22 @@ test('sortie bois : la poche est relue avant de partir ; les planches y sont →
   await vm.runInContext('runSkillWithTelemetry(g)', sb);
   assert.strictEqual(ran, 1);
 });
+
+// carteD3/NethBot3, 23/12 : la chasse coupe le bois à 6 bûches ; 5 suffisent au but pour se croire atteint, et le bot
+// revient au bois une minute plus tard (69 s). Le lot se finit tout de suite, une fois, et jamais pour une bûche.
+test('bois coupé par la chasse → la chasse, puis la fin du lot ; plus rien à couper, ou but sans besoin compté → le planner', async () => {
+  const play = async ({ left, need = true, dies = false }) => {
+    const runs = [];
+    const sb = sandbox({ runGoalSkill: async (g) => { runs.push(!!g.again); sb._grazePreempted = 'logs'; return { ok: false, reason: 'cancelled' }; } });
+    Object.assign(sb, { _grazePreempted: null, hunts: 0, grazeStep: async () => { if (runs.length) { sb.hunts++; if (dies) sb._lifeGen++; } }, logsWanted: () => left, cautionNightNow: () => false,
+      sleep: async () => {}, buildCtxInv: () => ({ oak_log: 6 }), ctxExtra: () => ({}), bot: { inventory: { items: () => [] } } });
+    vm.runInContext(fnSrc('woodToFinish'), sb);
+    sb.g = { name: 'logs', skill: 'gatherLog', met: () => runs.length > 0, ...(need && { need: () => left }) };
+    const r = await vm.runInContext('runSkillWithTelemetry(g)', sb);
+    return [runs, r.held || r.reason, sb.hunts];
+  };
+  assert.deepStrictEqual(await play({ left: 6 }), [[false, true], 'graze', 3]);
+  assert.deepStrictEqual(await play({ left: 2 }), [[false], 'graze', 1]);
+  assert.deepStrictEqual(await play({ left: 6, need: false }), [[false], 'graze', 1]);
+  assert.deepStrictEqual(await play({ left: 6, dies: true }), [[false], 'cancelled', 1]);
+});

@@ -27,6 +27,7 @@ const CAVE_UNREACH_STREAK = 3;           // disjoncteur : 3 échecs `unreachable
 const CAVE_UNREACH_WINDOW_MS = 15 * 60 * 1000;   // …en moins de 15 min…
 const CAVE_COOLDOWN_MS = 20 * 60 * 1000;         // …=> plus de cible pendant 20 min (branch-mine habituel)
 const CAVE_FAIL_TTL_MS = 30 * 60 * 1000; // une grappe ratée n'est pas re-tentée avant 30 min
+const CAVE_CUT_TTL_MS = 10 * 60 * 1000;  // celle d'où des monstres nous ont chassés, 10 min (comme un nid fui)
 const CAVE_FAIL_NEAR = 8;                // une grappe dont le centre est à ≤ 8 blocs d'un essai raté = la même
 const CAVE_FAILS_CAP = 40;
 const CAVE_CELL = 16;                    // cellule de claim (une grotte tient rarement dans moins)
@@ -124,11 +125,11 @@ function orderOres(ores, from) {
   return out;
 }
 
-/** Essais ratés encore valides (< 30 min, pas du futur, bien formés). */
+/** Essais ratés encore valides (< 30 min, 10 pour une coupure ; pas du futur, bien formés). */
 function caveFailsPrune(fails, now) {
   const t = Number.isFinite(now) ? now : Date.now();
   return (Array.isArray(fails) ? fails : []).filter((f) => f && Number.isFinite(f.at) && f.at <= t
-    && t - f.at < CAVE_FAIL_TTL_MS && Number.isFinite(f.x) && Number.isFinite(f.y) && Number.isFinite(f.z));
+    && t - f.at < (f.why === 'interrupted' ? CAVE_CUT_TTL_MS : CAVE_FAIL_TTL_MS) && Number.isFinite(f.x) && Number.isFinite(f.y) && Number.isFinite(f.z));
 }
 
 /** Nouveau tableau d'essais avec celui-ci ajouté (élagué, plafonné, les plus récents gardés). */
@@ -138,6 +139,19 @@ function caveFailsAdd(fails, cave, why, now) {
   if (!cave || !Number.isFinite(cave.x)) return kept;
   kept.push({ x: cave.x, y: cave.y, z: cave.z, key: cave.key || caveKey(cave), why: String(why || 'failed'), at: t });
   return kept.slice(-CAVE_FAILS_CAP);
+}
+
+/** PUR — les grappes d'où des monstres m'ont chassé, à dire aux équipiers (pas celles qu'ils m'ont dites). */
+function caveCuts(fails, now) {
+  return caveFailsPrune(fails, now).filter((f) => f.why === 'interrupted' && !f.from).map((f) => ({ x: f.x, y: f.y, z: f.z, at: f.at }));
+}
+
+/** PUR — ajoute celles d'un équipier, sans doublon. → { fails, fresh } */
+function caveCutsMerge(fails, cuts, from, now) {
+  const kept = caveFailsPrune(fails, now);
+  const got = caveFailsPrune((Array.isArray(cuts) ? cuts : []).filter(Boolean).map((c) => ({ x: c.x, y: c.y, z: c.z, at: c.at, why: 'interrupted', from })), now)
+    .filter((c) => !kept.some((f) => f.at === c.at && f.x === c.x && f.y === c.y && f.z === c.z));
+  return { fails: kept.concat(got).slice(-CAVE_FAILS_CAP), fresh: got.length };
 }
 
 /**
@@ -572,7 +586,7 @@ module.exports = {
   DEPTH_K, WET_SHARE_MAX, CAVE_FAILS_CAP,
   isIronOre, exposedIronOres, clusterOres, centroid, caveKey, orderOres,
   CAVE_UNREACH_STREAK, CAVE_UNREACH_WINDOW_MS, CAVE_COOLDOWN_MS, caveCooldownUntil,
-  caveFailsPrune, caveFailsAdd, rankIronCaves, pickIronCave,
+  caveFailsPrune, caveFailsAdd, caveCuts, caveCutsMerge, rankIronCaves, pickIronCave,
   CAVE_ACCESS_DY, CAVE_ENTRANCE_NEAR, caveAccessible,
   STAIR_MIN_DROP, STAIR_WALK_FLAT, yawOf, stairPlan, stairDir, stairGains, STAIR_ARRIVE_DY, STAIR_ARRIVE_NEAR, stairArrived, stairOvershot,
   CAVE_ESCALATE_WINDOW_MS, CAVE_DISABLE_MS, caveBreakerNote, caveDisabledUntil,

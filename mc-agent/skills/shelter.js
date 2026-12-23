@@ -12,7 +12,8 @@ const { USABLE_BLOCK } = require('../furnaceJob');
 const { bestToolFor, toolCategoryFor } = require('../tools');
 const { boundedDig, boundedEquip, bounded, DIG_STEP_TIMEOUT_MS } = require('../digBound');
 const { isWet, findDrySpot } = require('../dryGround');
-const { stairStep, defaultStepUp, DIRS: STAIR_DIRS } = require('./digOut');
+const { digOut, isOutside } = require('./digOut');
+const { canWalkTo, enclosed } = require('../footReach');
 
 // ─── CHAQUE ÉTAPE EST BORNÉE (live 21/10, NethBot3 session 48) ─────────────────────────────────────
 // `shelter dig_in` puis PLUS RIEN pendant 10+ min, jour levé, planner gelé : un `/home safe` (retour à
@@ -769,7 +770,7 @@ async function _buildCell(bot, token, deps, sleep, emit) {
   const sealed = roofed && open === 0;
   const why = sealed ? 'ok' : (!roofed ? (hadBlock ? 'roof_failed' : 'no_block') : 'open_sides');
   line({ sealed, why, mode, depth, open, roof: roof.how || null });
-  return { ok: true, mode, depth, sealed };
+  return { ok: true, mode, depth, sealed, top: mode === 'pit' ? { x: feet.x, y: feet.y + depth, z: feet.z } : null };   // top : ses pieds avant de creuser
 }
 
 /**
@@ -906,49 +907,78 @@ async function _shelterUntilDawn(bot, token, deps) {
   return res;
 }
 
+const OPEN_CELLS = 6;
+/**
+ * SORTI, VRAIMENT (23/12, carteC7/NethBot2) : deux parois percées par un équipier, donc « plus dans un puits », donc « sorti »,
+ * au fond d'une fosse de quatre, sans outil ni bloc — puis six arbres visés sans un pas. Dehors = un chemin à pied, sans casser
+ * ni poser, jusqu'au bord d'où il a creusé (`top`), ou jusqu'à OPEN_CELLS cases à ciel ouvert (une ou deux : c'est encore sa
+ * tranchée, ou la fosse vue d'en haut de l'escalier). Bord inconnu : cinq blocs plus loin.
+ */
+function _isOut(bot, read, top) {
+  const f = _feetOf(bot);
+  if (!f) return false;
+  if (!top) return !enclosed(read, f);
+  let open = 0;
+  return canWalkTo(read, f, (c) => {
+    const near = Math.abs(c.x - top.x) + Math.abs(c.z - top.z);
+    if (near <= 1 && c.y >= top.y) return true;
+    return near > 0 && isOutside(read, c, { minY: -64 }) && ++open >= OPEN_CELLS;
+  }) !== false;
+}
+
+/** Muré : ouvrir UN côté sur ses deux blocs (un seul ne laisse passer personne), d'abord celui qui mène quelque part. → libre ? */
+async function _openWall(bot, token, read) {
+  const f = _feetOf(bot);
+  if (!f) return true;
+  const sides = _CARD.map(([dx, dz]) => {
+    const dig = [1, 0].map((dy) => ({ x: f.x + dx, y: f.y + dy, z: f.z + dz })).filter((c) => _solid(read(c.x, c.y, c.z)));
+    const after = (x, y, z) => (dig.some((c) => c.x === x && c.y === y && c.z === z) ? { name: 'air', boundingBox: 'empty' } : read(x, y, z));
+    return { dig, leads: !enclosed(after, f), hard: dig.some((c) => read(c.x, c.y, c.z).name === 'bedrock') };
+  }).filter((o) => o.dig.length && !o.hard).sort((p, q) => (q.leads - p.leads) || (p.dig.length - q.dig.length));
+  for (const o of sides) {
+    if (!enclosed(read, f) || (token && token.cancelled)) break;
+    for (const c of o.dig) await _digWithTool(bot, read(c.x, c.y, c.z), token);
+  }
+  return !enclosed(read, f);
+}
+
 /** Étape 4 (extraite, réutilisée par `exitPendingShelter`) : casser le toit éventuel, percer une paroi
- *  (muré) ou remonter en pilier (creusé). Best-effort, bornée comme avant — comportement inchangé. */
+ *  (muré) ou remonter en pilier (creusé), puis en escalier. L'event `out` dit s'il est vraiment dehors. */
 async function _exitCell(bot, token, deps, cellRes, dugIn) {
   const emit = deps.emit || (() => {});
+  const read = _pitReader(bot);
   try {
     const roof = bot.blockAt(bot.entity.position.floored().offset(0, 2, 0));
     if (roof && roof.boundingBox === 'block') await _digWithTool(bot, roof, token);
   } catch (e) {}
   if (!dugIn) {
     // Muré au niveau du sol : on n'est pas dans un trou, donc pas de pilier — on perce une paroi.
-    try {
-      const feet = bot.entity.position.floored();
-      for (const d of [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]) {
-        const w = bot.blockAt(feet.plus(d));
-        if (w && w.boundingBox === 'block' && w.name !== 'bedrock') { await _digWithTool(bot, w, token); break; }
-      }
-    } catch (e) { /* best-effort */ }
-    emit({ type: 'shelter', action: 'out', ok: true, mode: 'walled' });
+    let ok = true;
+    try { ok = await _openWall(bot, token, read); } catch (e) { /* best-effort */ }
+    emit({ type: 'shelter', action: 'out', ok, mode: 'walled' });
+    if (!ok) return { ok: false, reason: 'still_walled' };
     _afterExit(deps);
     return { ok: true };
   }
   // Pilier de la hauteur RÉELLEMENT creusée : il rebouche le puits en remontant (aucun trou laissé dans le
   // monde), et à 3 de profondeur il ramène les pieds au niveau du sol.
   // SORTIE VÉRIFIÉE (live 25/10, NethBot3) : `pillarUp` rend ok sur une montée PARTIELLE et on annonçait
-  // `out {ok:true}` avec le bot encore au fond. La cible (le bord du puits) est mesurée AVANT le pilier ;
-  // après lui, s'il reste du trou → escapePit (pilier retenté, puis escalier), et l'event dit la vérité.
-  const read = _pitReader(bot);
-  const f0 = _feetOf(bot);
-  const targetY = (f0 && inPit(read, f0)) ? f0.y + pitClimbNeeded(read, f0) : null;
+  // `out {ok:true}` avec le bot encore au fond. Pas dehors → escapePit (pilier retenté, puis escalier).
+  const top = cellRes.top || null;
   const up = await _pillarOnce(bot, token, deps, Math.max(1, cellRes.depth || 2));
   let placed = up.placed || 0;
   let reason = up.reason || null;
-  let escaped = _pitEscaped(bot, read, targetY);
+  let escaped = _isOut(bot, read, top);
   let stairs = 0;
   if (!escaped && !(token && token.cancelled)) {
-    const e = await escapePit(bot, token, deps, { targetY });
+    const e = await escapePit(bot, token, deps, { top });
     placed += e.placed || 0;
     if (!reason) reason = e.reason || null;
     stairs = e.stairs || 0;
     escaped = e.escaped;
     if (!escaped && e.reason) reason = e.reason;
   }
-  emit({ type: 'shelter', action: 'out', ok: up.ok && escaped, placed, reason, escaped, stairs });
+  emit({ type: 'shelter', action: 'out', ok: escaped, placed, reason, escaped, stairs });
   if (!escaped) return { ok: false, reason: 'still_in_pit' };
   _afterExit(deps);
   return { ok: true };
@@ -956,7 +986,7 @@ async function _exitCell(bot, token, deps, cellRes, dugIn) {
 
 // ─── SORTIR D'UN PUITS (live 25/10, NethBot3 15+ min au fond, 0,4 PV, unjam en boucle) ────────────────
 const PIT_PILLAR_TRIES = 2;   // pilier retenté pour la profondeur restante, 2 fois au plus
-const PIT_STAIR_MAX = 3;      // puis escalier taillé dans la paroi : 3 marches au plus
+const PIT_DIG_OUT_MS = 60000;  // puis l'escalier de digOut, mains nues comprises (grès, pierre : douze secondes par marche)
 const PIT_CLIMB_MAX = 6;
 
 function _pitReader(bot) {
@@ -986,17 +1016,10 @@ function inPit(read, feet) {
   return true;
 }
 
-/** PUR — de combien de blocs monter pour avoir la tête au-dessus du bord (1..max). */
+/** PUR — de combien de blocs monter sur place pour pouvoir s'en aller à pied (1..max). */
 function pitClimbNeeded(read, feet, max = PIT_CLIMB_MAX) {
-  for (let n = 1; n < max; n++) if (!inPit(read, { x: feet.x, y: feet.y + n, z: feet.z })) return n;
+  for (let n = 1; n < max; n++) if (!enclosed(read, { x: feet.x, y: feet.y + n, z: feet.z })) return n;
   return max;
-}
-
-function _pitEscaped(bot, read, targetY) {
-  const f = _feetOf(bot);
-  if (!f) return false;
-  if (targetY == null) return !inPit(read, f);
-  return f.y >= targetY;
 }
 
 /** Un pilier, borné ; rend toujours {ok, placed, reason}. */
@@ -1010,24 +1033,23 @@ async function _pillarOnce(bot, token, deps, height) {
 }
 
 /**
- * Sortir du puits où l'on est coincé : pilier retenté pour la profondeur restante (≤ 2), puis escalier
- * taillé dans la paroi (≤ 3 marches, outil adapté, coups bornés, jamais vers un fluide — digOut.stairStep).
- * opts.targetY = hauteur des pieds à atteindre (mesurée par l'appelant AVANT sa propre tentative) ; absent →
- * mesurée ici. Pas dans un puits → rien à faire. → {ok, escaped, placed, reason, pillars, stairs}.
- * Injectables : deps.pillarUp, deps.pitStepUp(bot, to), deps.sleep, deps.emit.
+ * Sortir du trou où l'on est coincé : pilier retenté pour la profondeur restante (≤ 2), puis l'escalier de digOut (outil
+ * adapté ou mains nues, coups bornés, jamais vers un fluide, la terre ramassée sert de marche).
+ * opts.top = où il se tenait avant de creuser (cf. _isOut) ; absent → la hauteur à gagner est mesurée ici. Pas enfermé → rien à faire.
+ * → {ok, escaped, placed, reason, pillars, stairs}. Injectables : deps.pillarUp, deps.pitStepUp(bot, to),
+ * deps.pitWalkTo(bot, to), deps.sleep, deps.emit.
  */
 async function escapePit(bot, token = null, deps = {}, opts = {}) {
   const read = _pitReader(bot);
-  let targetY = opts.targetY;
-  if (targetY == null) {
-    const f0 = _feetOf(bot);
-    if (!f0 || !inPit(read, f0)) return { ok: true, escaped: true, placed: 0, reason: null, pillars: 0, stairs: 0 };
-    targetY = f0.y + pitClimbNeeded(read, f0);
-  }
-  const done = (r) => Object.assign({ placed, pillars, stairs }, r);
-  const escapedNow = () => _pitEscaped(bot, read, targetY);
+  const top = opts.top || null;
+  const f0 = _feetOf(bot);
   let placed = 0, pillars = 0, stairs = 0, reason = null;
-  while (pillars < PIT_PILLAR_TRIES && !escapedNow()) {
+  const done = (r) => Object.assign({ placed, pillars, stairs }, r);
+  if (!top && (!f0 || !enclosed(read, f0))) return done({ ok: true, escaped: true, reason: null });
+  const targetY = top ? top.y - 1 : f0.y + pitClimbNeeded(read, f0);   // d'où l'on saute dehors
+  const out = top ? () => _isOut(bot, read, top)
+    : () => { const f = _feetOf(bot); return !!f && f.y >= targetY && !enclosed(read, f); };
+  while (pillars < PIT_PILLAR_TRIES && !out()) {
     if (token && token.cancelled) return done({ ok: false, escaped: false, reason: 'cancelled' });
     pillars++;
     const f = _feetOf(bot);
@@ -1036,40 +1058,21 @@ async function escapePit(bot, token = null, deps = {}, opts = {}) {
     if (v.reason) reason = v.reason;
     if (!(v.placed > 0)) break;   // rien posé (plus de blocs, pas d'appui) : re-tenter ne changera rien
   }
-  const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const stepUp = typeof deps.pitStepUp === 'function' ? deps.pitStepUp : (b, to) => defaultStepUp(b, to, { sleep });
-  let tries = 0;
-  let di = 0;
-  while (tries < PIT_STAIR_MAX && !escapedNow()) {
-    if (token && token.cancelled) return done({ ok: false, escaped: false, reason: 'cancelled' });
-    tries++;
-    const f = _feetOf(bot);
-    let step = null;
-    let why = null;
-    for (let k = 0; k < STAIR_DIRS.length; k++) {
-      const i = (di + k) % STAIR_DIRS.length;
-      const s = stairStep(read, f, STAIR_DIRS[i]);
-      if (s.act === 'step') { step = s; di = i; break; }
-      why = s.why;
-    }
-    if (!step) { reason = 'stair_blocked:' + (why || 'unknown'); break; }
-    for (const c of step.dig) {
-      const b = read(c.x, c.y, c.z);
-      if (_solid(b)) await _digWithTool(bot, b, token);
-    }
-    let moved = false;
-    try { moved = !!(await stepUp(bot, step.to)); } catch (e) { moved = false; }
-    if (moved) stairs++;
-    else reason = 'stair_no_progress';
+  if (!out()) {
+    const r = await digOut(bot, { maxMs: PIT_DIG_OUT_MS, isOut: out, stepUp: deps.pitStepUp, walkTo: deps.pitWalkTo, sleep: deps.sleep }, token);
+    stairs = r.steps;
+    placed += r.floors + r.pillars;
+    if (r.reason) reason = r.reason;
   }
-  const escaped = escapedNow();
+  const escaped = out();
   return done({ ok: escaped, escaped, reason: escaped ? null : (reason || 'still_in_pit') });
 }
 
 /** Pose/efface le marqueur « abri scellé, sortie différée » (bot._mcaShelterPending). Pur best-effort. */
 function _markShelterPending(bot, cellRes, dugIn) {
   if (!bot || !cellRes || !cellRes.ok) return;
-  bot._mcaShelterPending = { mode: cellRes.mode, depth: cellRes.depth || 1, dugIn: !!dugIn };
+  const p = bot.entity && bot.entity.position;
+  bot._mcaShelterPending = { mode: cellRes.mode, depth: cellRes.depth || 1, dugIn: !!dugIn, top: cellRes.top || null, at: p ? { x: p.x, y: p.y, z: p.z } : null };
 }
 function _clearShelterPending(bot) {
   if (bot) bot._mcaShelterPending = null;
@@ -1088,7 +1091,8 @@ async function exitPendingShelter(bot, token = null, deps = {}) {
   const pending = bot && bot._mcaShelterPending;
   if (!pending) return { ok: true, pending: false };
   _clearShelterPending(bot);
-  const r = await _exitCell(bot, token, deps, { ok: true, mode: pending.mode, depth: pending.depth }, pending.dugIn);
+  if (shelterDisplaced(pending.at, bot.entity && bot.entity.position)) return { ok: true, pending: false };   // téléporté depuis : plus dedans
+  const r = await _exitCell(bot, token, deps, pending, pending.dugIn);
   if (r && r.ok === false) return { ok: false, pending: true, reason: r.reason };
   return { ok: true, pending: true };
 }
@@ -1145,5 +1149,5 @@ module.exports = {
   SHELTER_PUSH_BLOCKS, SHELTER_TELEPORT_BLOCKS, SHELTER_PUSH_RETURNS,
   createSpotMemory, cellBlockItem, cellBlockCount, placeRoof: _placeRoof, SHELTER_PIT_DEPTH, SHELTER_MIN_DEPTH, CELL_BLOCKS,
   SHELTER_STAGE_MS, SHELTER_PILLAR_MS,
-  inPit, pitClimbNeeded, escapePit, PIT_PILLAR_TRIES, PIT_STAIR_MAX, sealSides: _sealSides,
+  inPit, pitClimbNeeded, escapePit, PIT_PILLAR_TRIES, sealSides: _sealSides,
 };

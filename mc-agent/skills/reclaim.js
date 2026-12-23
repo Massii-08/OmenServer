@@ -67,6 +67,8 @@ function dropNear(bot, at, name) {
 
 /**
  * @param pos  {x,y,z} quelconque (un four en mémoire est un objet nu, pas un Vec3)
+ * @param opts À LA CHAÎNE (plusieurs fours) : `noWait` casse et rend la main ; le dernier attend tout, `had` = la poche avant le
+ *             premier, `due` = combien d'objets en tout. Attendre chaque objet coûtait une demi-seconde par four.
  * @returns {ok:true, got:boolean} — got=false : le bloc n'est plus là, rien à reprendre
  *        | {ok:false, reason:'far'|'unreachable'|'dig_failed'|'not_picked'|'cancelled', err?}
  */
@@ -74,8 +76,9 @@ async function reclaimPlaced(bot, pos, name, opts = {}) {
   const stop = () => !!(opts.token && opts.token.cancelled);
   const at = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
   const read = () => { const b = bot.blockAt(at); return b && b.name === name ? b : null; };
-  const before = pocketCount(bot, name);
-  const got = () => pocketCount(bot, name) > before;
+  const due = opts.due || 1;
+  const goal = (opts.had != null ? opts.had : pocketCount(bot, name)) + due;
+  const got = () => pocketCount(bot, name) >= goal;
   const eyes = () => Math.hypot(bot.entity.position.x - at.x - 0.5, bot.entity.position.y + 1.6 - at.y - 0.5, bot.entity.position.z - at.z - 0.5);
   if (!read()) return { ok: true, got: false };
   if (eyes() > WALK_MAX) return { ok: false, reason: 'far' };
@@ -96,13 +99,18 @@ async function reclaimPlaced(bot, pos, name, opts = {}) {
     } catch (e) { err = e; swallow('reclaim:dig', e); await wait(150); }
   }
   if (read()) return { ok: false, reason: 'dig_failed', err: err ? String(err.message || err).slice(0, 80) : undefined };
+  if (opts.noWait) return { ok: true, got: got() };
   if (await until(got, opts.pickupMs || PICKUP_MS, stop)) return { ok: true, got: true };
-  for (const range of [1, 0]) {
+  for (let k = 0, range = 1; k < 2 * due; k++) {
     const e = !stop() && dropNear(bot, at, name);
     if (!e) break;
+    const n0 = pocketCount(bot, name);
+    const more = () => pocketCount(bot, name) > n0;
     const p = e.position.floored();
-    await walk(bot, new goals.GoalNear(p.x, p.y, p.z, range), (opts.fetchMs || FETCH_MS) / 2, got, stop);
+    await walk(bot, new goals.GoalNear(p.x, p.y, p.z, range), (opts.fetchMs || FETCH_MS) / 2, more, stop);
     if (await until(got, 400, stop)) return { ok: true, got: true };
+    if (!more() && range === 0) break;
+    range = more() ? 1 : 0;
   }
   if (got()) return { ok: true, got: true };
   return { ok: false, reason: stop() ? 'cancelled' : 'not_picked' };

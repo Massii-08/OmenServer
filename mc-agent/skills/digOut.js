@@ -28,7 +28,7 @@
 // Décisions PURES (stairStep, upMove, sideMove, isOutside…) ; l'exécution (saut, marche) est injectable pour les tests.
 const { bestToolFor } = require('../tools');
 const { boundedDig, boundedEquip, bounded } = require('../digBound');
-const { pillarUp, SCAFFOLD } = require('./pillarUp');
+const { pillarUp, SCAFFOLD, LOOSE } = require('./pillarUp');
 const { swallow } = require('../swallow');
 
 let vec3; try { vec3 = require('vec3'); } catch (e) { vec3 = null; }
@@ -41,7 +41,6 @@ const UNBREAKABLE = new Set(['bedrock', 'barrier', 'end_portal_frame', 'reinforc
   'command_block', 'structure_block', 'light']);
 const SKY_IGNORE_RE = /leaves$|^(vine|glow_lichen|snow)$/;
 const FALLING_RE = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel)$|_concrete_powder$/;
-const LOOSE = new Set(['gravel', 'sand', 'red_sand']);   // posables aussi, mais seulement sur du plein
 const CLICKABLE_RE = /chest$|furnace$|smoker$|table$|barrel$|anvil$|shulker_box$|door$|gate$|_bed$|hopper$/;   // un clic les ouvre
 const DIG_OUT_MAX_MS = 90000;
 const OPEN_SKY_HEIGHT = 8;
@@ -205,7 +204,7 @@ function upMove(read, pos, { di = 0, blocks = 0, loose = 0, skip = () => false, 
       return Object.assign({ act: 'floor', i, dig: s.dig, to: s.to, floor: s.floor }, on);
     }
   }
-  if (blocks > 0) {
+  if (blocks > 0 || loose > 0) {
     const p = pillarStep(read, pos);
     if (p.act === 'pillar' && !skip('pillar', 0)) return Object.assign({ i: di }, p);
     if (p.act === 'pillar') failed = true; else if (!why) why = p.why;
@@ -321,7 +320,8 @@ function _center(bot) {
 /**
  * digOut(bot, opts, token) → {ok, reason?, steps, floors, pillars, walked, mined, dir?, took_s}
  * steps : marches montées (dont `floors` posées) ; pillars : blocs de colonne ; walked : pas à plat ; mined : blocs pris à la paroi.
- * opts : maxMs (90 s), minY (58), now/sleep (horloge), stepUp(bot,to) et walkTo(bot,to) injectables, startDir (index 0-3).
+ * opts : maxMs (90 s), minY (58), now/sleep (horloge), stepUp(bot,to) et walkTo(bot,to) injectables, startDir (index 0-3),
+ * isOut() (dehors selon l'appelant : sortir d'une fosse n'est pas remonter à la surface).
  * reasons : cancelled | no_pos | timeout | all_blocked:<why>
  */
 async function digOut(bot, opts = {}, token = null) {
@@ -332,6 +332,7 @@ async function digOut(bot, opts = {}, token = null) {
   const stepUp = typeof opts.stepUp === 'function' ? opts.stepUp : (b, to) => defaultStepUp(b, to, { sleep });
   const walkTo = typeof opts.walkTo === 'function' ? opts.walkTo : (b, to) => defaultWalk(b, to, { sleep });
   const read = (x, y, z) => { try { return bot.blockAt(_v(x, y, z)); } catch (e) { return null; } };
+  const out = typeof opts.isOut === 'function' ? opts.isOut : (pos) => isOutside(read, pos, { minY });
   const t0 = now();
   const n = { steps: 0, floors: 0, pillars: 0, walked: 0, mined: 0 };
   const done = (r) => Object.assign({ took_s: Math.round((now() - t0) / 1000) }, r, n);
@@ -392,7 +393,7 @@ async function digOut(bot, opts = {}, token = null) {
     }
     if (m.act === 'floor') {
       const have = items();
-      const it = have.find((q) => SCAFFOLD.includes(q.name)) || (m.face.y === 1 ? have.find((q) => LOOSE.has(q.name)) : null);
+      const it = have.find((q) => SCAFFOLD.includes(q.name)) || (m.face.y === 1 ? have.find((q) => LOOSE.includes(q.name)) : null);
       if (!it || !(await boundedEquip(bot, it, 'hand'))) return false;
       _center(bot);
       await bounded(bot.placeBlock(_at(read, m.ref), _v(m.face.x, m.face.y, m.face.z)), PLACE_MS);
@@ -411,7 +412,7 @@ async function digOut(bot, opts = {}, token = null) {
     const p = bot.entity && bot.entity.position;
     if (!p) return done({ ok: false, reason: 'no_pos' });
     const pos = _floorPos(p);
-    if (isOutside(read, pos, { minY })) return done({ ok: true, dir: DIRS[di] });
+    if (out(pos)) return done({ ok: true, dir: DIRS[di] });
     // Du gravier dans sa propre case : on se dégage avant tout.
     const own = [{ x: pos.x, y: pos.y + 1, z: pos.z }, pos].filter((c) => isFalling(_at(read, c)));
     if (own.length) {
@@ -421,7 +422,7 @@ async function digOut(bot, opts = {}, token = null) {
     const seen = new Map();
     const near = (x, y, z) => { const k = `${x},${y},${z}`; if (!seen.has(k)) seen.set(k, read(x, y, z)); return seen.get(k); };
     const blocks = count((m) => SCAFFOLD.includes(m));
-    const ctx = { di, secs, blocks, loose: count((m) => LOOSE.has(m)), skip: skipAt(pos), skipAt };
+    const ctx = { di, secs, blocks, loose: count((m) => LOOSE.includes(m)), skip: skipAt(pos), skipAt };
     let m = upMove(near, pos, ctx);
     if (m.act === 'blocked') {
       const side = sideMove(near, pos, ctx);
