@@ -96,7 +96,7 @@ const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
-const { huntPassive, cheapestPrey } = require('./skills/hunt');
+const { huntPassive, cheapestPrey, stagePoint } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
 const { nearestPassive, survivalTick, nearbyHostiles, lavaNearby, armorPoints, weaponDamage, PASSIVE_FOOD_MOBS } = require('./survival');
 const { loadWorld, saveWorld, setObjective, clearObjective } = require('./worldModel');
@@ -2082,6 +2082,7 @@ function _distTo(q) {
   return Math.hypot(q.x - p.x, Number.isFinite(q.y) ? q.y - p.y : 0, q.z - p.z);
 }
 
+const WALK_TURNS = [0, 45, -45];
 /** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
 async function walkToMate(to, tok, gen) {
   const t0 = Date.now();
@@ -2090,7 +2091,7 @@ async function walkToMate(to, tok, gen) {
   let claimAt = 0;
   let stalled = false;
   let dug = false;
-  while (Date.now() - t0 < IRON_AID_WALK_MS && stuck < 3) {
+  while (Date.now() - t0 < IRON_AID_WALK_MS && stuck < 1 + WALK_TURNS.length) {
     if (tok.cancelled || lifeStale(gen)) return false;
     const me = bot.entity.position;
     const w = matePos(to);
@@ -2099,7 +2100,11 @@ async function walkToMate(to, tok, gen) {
     if (w.seen && _distTo(m) <= 4) return true;
     const from = { x: me.x, y: me.y, z: me.z };
     _lastGoalAt = Date.now();                                  // trajet légitime : pas de relance « stale »
-    const goal = Number.isFinite(m.y) ? new pfGoals.GoalNear(m.x, m.y, m.z, 3) : new pfGoals.GoalNearXZ(m.x, m.z, 3);
+    // Pas un bloc de fait : l'A* s'épuise sur tout le trajet (secp1/NethBot3 : trois livraisons « unreachable » en 19 s).
+    // On vise une étape à 24 blocs dans la même direction, puis un peu de côté.
+    const step = stuck ? stagePoint(me, m, WALK_TURNS[stuck - 1]) : null;
+    const goal = step ? new pfGoals.GoalNearXZ(step.x, step.z, 4)
+      : Number.isFinite(m.y) ? new pfGoals.GoalNear(m.x, m.y, m.z, 3) : new pfGoals.GoalNearXZ(m.x, m.z, 3);
     const stop = () => {
       if (tok.cancelled || lifeStale(gen)) return true;
       const ent = bot.players[to] && bot.players[to].entity;
@@ -2126,6 +2131,8 @@ async function walkToMate(to, tok, gen) {
     stuck = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3 ? stuck + 1 : 0;
     if (stuck) await sleep(1500);
   }
+  const last = matePos(to);
+  emit({ type: 'aid_walk_stalled', to, why: 'no_path', dist: last ? Math.round(_distTo(last.pos)) : null, took_ms: Date.now() - t0 });
   return false;
 }
 
