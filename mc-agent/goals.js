@@ -144,7 +144,9 @@ const IRON_CHAIN = [
   // ÉPÉE DE BOIS (25/10, keepInventory OFF) : un bot réapparu nu se battait contre les zombies avec la
   // pioche — 4 combats sur 4 mortels. 2 planches + 1 bâton, juste après les bâtons ; sautée dès qu'une
   // épée est en poche ou que la matière manque (jamais bloquante). La pierre la remplace plus loin (t1_sword).
+  // Une hache, même en bois, frappe aussi fort (23/12) : 4 s de moins au départ, elle vient d'être faite au premier arbre.
   { name: 'wood_sword',     met: (c) => hasSword(c.inv) || invCount(c.inv, 'wooden_sword') >= 1 || I(c)
+                                         || hasAxe(c.inv) || invCount(c.inv, 'wooden_axe') >= 1
                                          || anyPlanks(c.inv) < 2 || invCount(c.inv, 'stick') < 1,
     skill: 'craft',         args: { name: 'wooden_sword', count: 1 } },
   // no_pickaxe churn-breaker : si cobble+sticks+table en poche → pioche pierre craftable direct, on

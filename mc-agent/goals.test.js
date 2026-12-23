@@ -1252,3 +1252,10 @@ test('woodNeed : ce qu il faut encore de bois d ici l armure, en planches', () =
   assert.strictEqual(woodNeed({ inv: { ...tools, iron_ingot: 5 }, worn: ['iron_boots', 'iron_helmet'], offhand: 'shield', furnaceIron: 4 }), 4, '15 fers manquent, 5 prêts, 4 au four : 6 à fondre');
   assert.strictEqual(woodNeed({ inv: { stone_pickaxe: 1, stick: 4 }, worn: [], offhand: 'shield', tableStanding: true }), 16);
 });
+
+test('wood_sword : une hache en poche en tient lieu (premier arbre, 23/12)', () => {
+  const g = IRON_CHAIN.find((x) => x.name === 'wood_sword');
+  assert.strictEqual(g.met({ inv: { oak_planks: 8, stick: 4 } }), false);
+  assert.strictEqual(g.met({ inv: { oak_planks: 8, stick: 4, wooden_axe: 1 } }), true);
+  assert.strictEqual(g.met({ inv: { oak_planks: 8, stick: 4, stone_axe: 1 } }), true);
+});
