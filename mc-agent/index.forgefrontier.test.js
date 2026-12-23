@@ -123,6 +123,32 @@ test('travail d appoint : autour du four et à son niveau (carteC9/NethBot2, esc
   assert.ok(gone.job(), 'le four reste en mémoire');
 });
 
+// Donneur, 8 fers au four, une grappe à 10 blocs : elle se mine pendant la cuisson, le four attend au plus le dernier minerai.
+test('fer encore attendu → la grappe d à côté pendant la cuisson, bornée ; plus rien d attendu, ou bot nu la nuit → devant le four', async () => {
+  const run = async (o = {}) => {
+    const sb = sandbox({ objective: 'iron_help', worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'], bag: { raw_iron: 5, coal: 20, stone_pickaxe: 1 }, ...o });
+    sb.trips = [];
+    sb.ironShortNow = () => (o.short == null ? 12 : o.short);
+    sb.mountainIronForPlanner = () => ({ key: 'k', x: 4, y: 70, z: 8, count: 9, dist: 10, night: !!o.pocket });
+    sb.runMountainIron = async (a) => { sb.trips.push(a); sb.clock.t += o.tripMs || 45000; sb.bag.raw_iron = (sb.bag.raw_iron || 0) + 9; return { ok: true, iron_got: 9 }; };
+    const r = await sb.cookIron(5, 'smelt_goal', { work: true });
+    assert.strictEqual(sb.swallowed, undefined);
+    assert.strictEqual(r.got, 5);
+    return sb;
+  };
+  const sb = await run();
+  assert.strictEqual(sb.trips.length, 1);
+  assert.deepStrictEqual([sb.trips[0].target.key, sb.bag.raw_iron, ev(sb, 'near_furnace_work')[0].kind, ev(sb, 'near_furnace_work')[0].got], ['k', 9, 'site', 9]);
+  assert.ok(sb.trips[0].deadline - T0 <= 75000, 'au plus 20 s après la cuisson');
+  assert.ok(sb.trips[0].tok, 'annulable avec la fonte');
+  assert.strictEqual((await run({ short: 0 })).trips.length, 0);
+  assert.strictEqual((await run({ night: true, worn: [] })).trips.length, 0);
+  assert.strictEqual((await run({ pocket: true })).trips.length, 0, 'poche de nuit sous la roche : autre règle');
+  // Un minerai VISIBLE à deux pas du four se prend aussi quand il est pour un équipier.
+  const cave = await run({ ores: [{ name: 'iron_ore' }] });
+  assert.deepStrictEqual([...cave.gathers[0].name], ['iron_ore', 'deepslate_iron_ore']);
+});
+
 test('nu, de nuit, en surface : on attend devant le four au lieu de s\'éloigner', async () => {
   const sb = sandbox({ night: true, bag: { raw_iron: 4, coal: 3, stone_pickaxe: 1 }, ores: [{ name: 'iron_ore' }] });
   assert.strictEqual((await sb.cookIron(4, 'armor', { work: true })).got, 4);

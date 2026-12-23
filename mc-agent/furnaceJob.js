@@ -503,6 +503,22 @@ function furnaceAround(job, p) {
   return Math.hypot(p.x - job.pos.x, p.z - job.pos.z) <= NEAR_WORK_DIST && dy >= -NEAR_WORK_DOWN && dy <= NEAR_WORK_UP;
 }
 
+// LA GRAPPE D'À CÔTÉ PENDANT LA CUISSON (23/12, six parties : 78 fontes de 50 s ; un bot incomplet y travaille 28 % du temps, un
+// donneur 6 % ; 16 fois sur 27 la grappe de montagne suivante était à portée du four, et il n'y partait que ses lingots repris).
+const SIDE_DIST = 20;
+const SIDE_UP = 12;
+const SIDE_DOWN = 10;
+const SIDE_MIN_ORES = 3;
+const SIDE_MIN_LEFT_MS = 18000;           // moins : le retour au four mange le gain
+const SIDE_OVER_MS = 20000;               // le four attend le dernier minerai : revenir à la grappe coûterait plus
+/** PUR — cette grappe se mine-t-elle pendant ce qu'il reste de cuisson (`left`) ? Approche mesurée : environ 1,5 s par bloc. */
+function sideSite({ job, site, left } = {}) {
+  if (!job || !job.pos || !site || !(site.count >= SIDE_MIN_ORES) || !(left >= SIDE_MIN_LEFT_MS)) return false;
+  const dy = site.y - job.pos.y;
+  if (Math.hypot(site.x - job.pos.x, site.z - job.pos.z) > SIDE_DIST || dy > SIDE_UP || dy < -SIDE_DOWN) return false;
+  return left + SIDE_OVER_MS >= 1500 * site.dist + 12000;
+}
+
 /**
  * PUR — que faire du fer en poche pour la prochaine pièce ? nextCost = coût de la pièce la moins chère qui
  * manque (null = rien à forger), ironKeep = fer réservé à un quota. → {act:'craft'|'smelt', need} | null
@@ -532,13 +548,14 @@ function furnaceStay({ job, now, near, skill, local = false } = {}) {
 }
 
 /**
- * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée ;
+ * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée, site = grappe de montagne (sideSite) ;
  * coal / wood (équiv. planches) / cobble = poche ; tried = sortes déjà faites pendant cette cuisson.
  */
 function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0, wood = 0, cobble = 0, tried = [], outside = true } = {}) {
   if (!outside) return null;
   const ok = (k) => !!seen[k] && !tried.includes(k);
   if (hasPick && ironWanted && ok('iron')) return { kind: 'iron', count: 4 };
+  if (hasPick && ironWanted && ok('site') && !(coal < 2 && ok('coal'))) return { kind: 'site', count: 0 };
   if (hasPick && coal < 16 && ok('coal')) return { kind: 'coal', count: 4 };
   if (wood < 24 && ok('wood')) return { kind: 'wood', count: 3 };
   if (hasPick && cobble < 32 && ok('stone')) return { kind: 'stone', count: 12 };
@@ -557,7 +574,7 @@ module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, LEAVE_NEAR,
-  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG,
+  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, sideSite, SIDE_OVER_MS,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, furnaceJobPlan, jobReadyAt,

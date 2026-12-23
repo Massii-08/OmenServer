@@ -12,12 +12,15 @@ const CHARGE_GAP = 4.8;          // d'ici, deux ou trois foulées amènent le co
 const KEEP_GAP = 4.6;            // recharge en cours : on recule jusque-là
 const LATE_FUSE_MS = 900;        // mèche de 1,5 s : au-delà, trop tard pour s'approcher encore
 const IDLE_MS = 1000;            // il n'approche pas : c'est nous qui y allons
-const FIGHT_HP = 8;              // en dessous, un souffle à 5 blocs suffit : on court
+const FIGHT_HP = 14;             // en dessous, un souffle à 4-5 blocs suffit : on court
 const FIGHT_RADIUS = 6;          // seul et armé : on lui fait face dès qu'il est en vue à cette distance
-const ALONE_RADIUS = 10;         // un autre monstre en vue d'ici : on ne se bat pas, on part
+const ALONE_RADIUS = 10;         // un tireur ou un autre creeper en vue d'ici : on ne se bat pas, on part
+const MELEE_RADIUS = 6;          // un zombie est plus lent que lui : plus loin, on a le temps d'un coup
 const WALL_MIN = 5;              // plus près, jamais de blocs à poser
 const WALLED_MIN = 3;            // un mur collé au creeper ne protège pas
-const SAFE_GAP = 10;             // le travail ne reprend pas avant
+const SAFE_GAP = 12;             // le travail ne reprend pas avant
+const MEMO_MS = 60000;           // un seul mur par creeper dans la minute ; deux fuites : il nous harcèle
+const KNOWN_MS = 30000;          // attendu 4 s sans le voir venir : ignoré tant qu'il reste caché
 
 const EYE = 1.62;
 const FOE_EYE = 1.45;
@@ -87,7 +90,28 @@ function drawFirst({ gap, held, weapon, ready }) {
   return !(ready && gap <= CHARGE_GAP);
 }
 
+/** PUR — cet autre monstre EN VUE empêche-t-il de se battre ? */
+function crowds({ name, ranged, dist }) { return dist <= (ranged || name === 'creeper' ? ALONE_RADIUS : MELEE_RADIUS); }
+
+/** Ce qu'on a déjà fait contre chaque creeper (dixp1/NethBot2 : 22 murs contre le même, 100 s perdues à 9 blocs du fer). */
+function createFoeMemo() {
+  const all = new Map();
+  const of = (id) => {
+    if (!all.has(id)) { if (all.size >= 20) all.delete(all.keys().next().value); all.set(id, { wall: -Infinity, hidden: -Infinity, runs: [] }); }
+    return all.get(id);
+  };
+  const read = (id, f) => (all.has(id) ? f(all.get(id)) : false);
+  return {
+    noteWall(id, now) { of(id).wall = now; },
+    noteHidden(id, now) { of(id).hidden = now; },
+    noteRun(id, now) { of(id).runs.push(now); },
+    walled: (id, now) => read(id, (m) => now - m.wall < MEMO_MS),
+    known: (id, now) => read(id, (m) => now - m.hidden < KNOWN_MS),
+    chased: (id, now) => read(id, (m) => m.runs.filter((t) => now - t < MEMO_MS).length >= 2),
+  };
+}
+
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, creeperMove, strikeStep, drawFirst,
-  REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
+  reachTo, isDead, exposed, wallHolds, creeperMove, strikeStep, drawFirst, crowds, createFoeMemo,
+  REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };
