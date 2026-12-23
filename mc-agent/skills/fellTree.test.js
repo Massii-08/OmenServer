@@ -112,7 +112,38 @@ test('gather fell : après chaque arbre l appelant sait combien il en reste (hac
   const left = [];
   const r = await gather(bot, { name: ['oak_log'], count: 12, fell: true, afterTree: async (n) => { left.push(n); throw new Error('craft raté'); } });
   assert.strictEqual(r.got, 12);
-  assert.deepStrictEqual(left, [5], 'le tronc de 7 d abord ; plus rien à couper après le second : pas d appel');
+  assert.deepStrictEqual(left, [9, 5, 2], 'à la 3e bûche du tronc de 7, après lui, à la 3e du second ; plus rien à couper ensuite');
+});
+
+// 23/12 : premier arbre coupé en entier à la main (7 bûches, 23 à 27 s), puis la hache. Un joueur s'arrête à la 3e bûche.
+test('gather fell : trois bûches en poche → l appelant s outille au milieu de l arbre, une fois, et les bûches dépensées restent comptées', async () => {
+  const { bot, calls, inv } = world({ trees: [{ x: 8, z: 0, h: 7 }, { x: 14, z: 0, h: 7 }] });
+  const items = bot.inventory.items; let axe = false;
+  bot.inventory.items = () => items().concat(axe ? [{ name: 'wooden_axe', count: 1 }] : []);
+  const seen = [];
+  const r = await gather(bot, { name: ['oak_log'], count: 11, fell: true, afterTree: async (left) => {
+    seen.push([left, calls.dig.length]);
+    if (axe) return false;
+    axe = true; inv.splice(0, 3); bot.entity.position = new Vec3(9.5, 70, 0.5);       // sorti du tronc pour reprendre la table
+    return true;
+  } });
+  assert.deepStrictEqual(seen[0], [8, 3], 'à la 3e bûche, 8 encore à couper');
+  assert.strictEqual(seen.filter(([, d]) => d < 7).length, 1, JSON.stringify(seen));
+  assert.ok(r.got >= 11, 'les 3 bûches de la hache comptent : ' + r.got);
+  assert.ok(inv.length >= 8, 'reste en poche ' + inv.length);
+  const own = world({ trees: [{ x: 8, z: 0, h: 7 }] });
+  const mine = own.bot.inventory.items;
+  own.bot.inventory.items = () => mine().concat([{ name: 'stone_axe', count: 1 }]);
+  const s2 = [];
+  await gather(own.bot, { name: ['oak_log'], count: 7, fell: true, afterTree: async (l) => { s2.push(own.calls.dig.length); } });
+  assert.deepStrictEqual(s2, [], 'hache en poche : rien à faire au milieu');
+});
+
+test('gather fell : le compte y est → il laisse la cime quand il en reste plus de deux', async () => {
+  const a = world({ trees: [{ x: 8, z: 0, h: 7 }] });
+  assert.strictEqual((await gather(a.bot, { name: ['oak_log'], count: 3, fell: true })).got, 3);
+  const b = world({ trees: [{ x: 8, z: 0, h: 5 }] });
+  assert.strictEqual((await gather(b.bot, { name: ['oak_log'], count: 3, fell: true })).got, 5, 'deux de plus : il finit le tronc');
 });
 
 test('gather sans fell : chemin historique inchangé', async () => {
