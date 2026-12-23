@@ -1097,7 +1097,8 @@ function shouldShelter(sig = {}) {
   // CRÉPUSCULE (25/10) : nu → se terrer avant la nuit, pas en plein dedans. Armé : rien ne change.
   if (sig.dusk && sig.naked) return { shelter: true, reason: 'dusk' };
   if (sig.daylight && !sig.lowHp && !(dark && sig.hostilesNear)) return { shelter: false, reason: 'daylight' };
-  if (dark && (sig.naked || sig.lowHp || sig.hostilesNear)) return { shelter: true, reason: 'dark' };
+  // Un mob à 8 blocs ne terre plus un bot en armure complète : il se bat (23/12, deux donneurs à 17,8 et 12,5 PV).
+  if (dark && (sig.naked || sig.lowHp)) return { shelter: true, reason: 'dark' };
   if (sig.hostilesNear && (sig.naked || sig.lowHp)) return { shelter: true, reason: 'hostiles' };
   return { shelter: false, reason: 'safe' };
 }

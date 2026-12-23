@@ -6894,7 +6894,7 @@ async function _duskDeepStep(sig) {
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) { inWater = false; }
   const plan = nightDeep.duskDeepPlan({
-    dusk: !!sig.dusk, night: !!sig.night, underground: !!sig.underground, worn, inWater,
+    dusk: !!sig.dusk, night: !!sig.night, underground: !!sig.underground, worn, hurt: !!sig.lowHp, inWater,
     isMapper: IS_MAPPER, isLumberjack: isLumberjackObjective(), hasPick: items.some((i) => i && /_pickaxe$/.test(i.name)),
     work: (_workSet || work) ? work : null, pos: { x: p.x, y: p.y, z: p.z }, now: Date.now(), deaths,
   });
@@ -6902,7 +6902,7 @@ async function _duskDeepStep(sig) {
     _duskDeepTriedNight = night;
     if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('night', { hurry: true });
     if (taskToken.cancelled) return false;
-    emit({ type: 'night_go_deep', who: 'naked', why: sig.dusk ? 'dusk' : 'night', worn,
+    emit({ type: 'night_go_deep', who: worn >= 4 ? 'hurt' : 'naked', why: sig.dusk ? 'dusk' : 'night', worn,
       x: work && work.x, y: work && work.y, z: work && work.z, from_y: Math.round(p.y) });
     _stairDepth++;
     try {
@@ -10442,7 +10442,7 @@ let _caveLowHpEmitAt = 0;
 /** La grappe visée par le but `iron_cave`, ou null sous CAVE_MIN_HP (event throttlé ≤ 1 / min). */
 function ironCaveForPlanner() {
   const hp = bot && bot.health;
-  if (!caveIronPick.caveHpOk(hp)) {
+  if (!caveIronPick.caveHpOk(hp, _wornArmor().size)) {
     const now = Date.now();
     if (now - _caveLowHpEmitAt >= 60000 || now < _caveLowHpEmitAt) {
       _caveLowHpEmitAt = now;

@@ -44,7 +44,7 @@ function workDeepUsable({ work, pos, now, deaths } = {}) {
 
 /**
  * PUR — au crépuscule / la nuit, que fait un bot en surface ?
- * sig = { dusk, night, underground, worn, inWater, isMapper, isLumberjack, hasPick, work, pos, now, deaths }
+ * sig = { dusk, night, underground, worn, hurt, inWater, isMapper, isLumberjack, hasPick, work, pos, now, deaths }
  * → { action: 'none' | 'work_home' | 'descend' | 'shelter', why }
  *   'none'      : rien à décider ici (jour, déjà sous terre, bot assez armé → comportement historique) ;
  *   'work_home' : /home work vers le chantier profond, puis il y travaille (avec une pioche) ;
@@ -55,7 +55,8 @@ function duskDeepPlan(sig = {}) {
   const s = sig || {};
   if (!s.dusk && !s.night) return { action: 'none', why: 'day' };
   if (s.underground) return { action: 'none', why: 'underground' };
-  if (_fin(s.worn) && s.worn >= DUSK_DEEP_MAX_WORN) return { action: 'none', why: 'armored' };
+  // 4 pièces et pourtant envoyé à l'abri = blessé : comme un bot nu, il descend travailler (carteC2 : 8,2 min dans un trou, 23/12).
+  if (_fin(s.worn) && s.worn >= DUSK_DEEP_MAX_WORN && !(s.worn >= 4 && s.hurt)) return { action: 'none', why: 'armored' };
   if (s.isMapper) return { action: 'shelter', why: 'mapper' };
   if (s.isLumberjack) return { action: 'shelter', why: 'lumberjack' };
   if (s.inWater) return { action: 'shelter', why: 'water' };

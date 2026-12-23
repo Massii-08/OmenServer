@@ -334,11 +334,13 @@ function rankIronCaves(ores, from, o = {}) {
 // la grappe à ≤ 6 PV. Sous 12 PV, le but est sauté : le bot mine en galerie (étroite, éclairée, un
 // seul front) jusqu'à ce que ses PV remontent ou qu'il réapparaisse plein.
 const CAVE_MIN_HP = 12;
+// 4 pièces de fer arrêtent la moitié d'un coup de zombie ou d'une flèche : 8 PV y valent 16 PV nu (23/12).
+const CAVE_MIN_HP_IRON = 8;
 
-/** Assez de PV pour viser une grotte ? PV inconnus → true (ne jamais bloquer sans donnée). (pur) */
-function caveHpOk(health) {
+/** Assez de PV pour viser une grotte ? PV inconnus → true (ne jamais bloquer sans donnée). `worn` = pièces portées. (pur) */
+function caveHpOk(health, worn) {
   if (typeof health !== 'number' || Number.isNaN(health)) return true;
-  return health >= CAVE_MIN_HP;
+  return health >= (worn >= 4 ? CAVE_MIN_HP_IRON : CAVE_MIN_HP);
 }
 
 /** La grappe la plus rentable, ou null (→ le but `iron_cave` est sauté, branch-mine habituel). */
@@ -540,7 +542,7 @@ module.exports = {
   CAVE_ACCESS_DY, CAVE_ENTRANCE_NEAR, caveAccessible,
   STAIR_MIN_DROP, yawOf, stairPlan, STAIR_ARRIVE_DY, STAIR_ARRIVE_NEAR, stairArrived, stairOvershot,
   CAVE_ESCALATE_WINDOW_MS, CAVE_DISABLE_MS, caveBreakerNote, caveDisabledUntil,
-  CAVE_MIN_HP, caveHpOk,
+  CAVE_MIN_HP, CAVE_MIN_HP_IRON, caveHpOk,
   CAVE_BUDGET_FAILS, CAVE_BUDGET_FAIL_WINDOW_MS, CAVE_BUDGET_NOIRON_MS, CAVE_BUDGET_NOIRON_MIN_TRIPS,
   CAVE_BUDGET_OFF_MS, CAVE_BUDGET_CAP, caveBudgetPrune, caveBudgetRecord, caveBudgetNoteIron,
   caveBudgetUntil, caveBudgetCheck, caveBudgetTrip,

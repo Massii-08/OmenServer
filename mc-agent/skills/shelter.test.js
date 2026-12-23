@@ -202,3 +202,12 @@ test('shouldShelter : en plein jour, nu à l ombre ou un hostile à 8 blocs → 
   assert.strictEqual(shouldShelter({ ...day, lowHp: true, hostilesNear: true }).shelter, true);
   assert.strictEqual(shouldShelter({ ...day, night: true, daylight: false }).shelter, true);
 });
+
+test('shouldShelter : 4 pièces portées, un mob à 8 blocs dans le noir → il se bat (carteB1 NethBot3 29.37 : 17,8 PV, un zombie, un trou)', () => {
+  const iron = { night: false, dusk: false, naked: false, lightLevel: 0, hostilesNear: true };
+  assert.strictEqual(shouldShelter({ ...iron, daylight: true }).shelter, false);
+  assert.strictEqual(shouldShelter({ ...iron, dusk: true }).shelter, false);
+  assert.strictEqual(shouldShelter({ ...iron, night: true }).shelter, false);
+  assert.strictEqual(shouldShelter({ ...iron, lowHp: true }).shelter, true);
+  assert.strictEqual(shouldShelter({ ...iron, naked: true }).shelter, true);
+});
