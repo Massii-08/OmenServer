@@ -7769,6 +7769,7 @@ async function _duskDeepStep(sig) {
 
 async function maybeNightShelter(proactive = false, opts = {}) {
   if (typeof giftHoldsStill === 'function') for (let i = 0; i < 70 && giftHoldsStill(); i++) await sleep(500);   // une remise d'abord (≤ 35 s)
+  if (typeof creeperFirst === 'function') await creeperFirst();
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
     return true;
@@ -15921,6 +15922,7 @@ async function senseSpawnDanger() {
  * @returns {{ok:boolean, reason?:string, joined?:boolean}}
  */
 async function hideFromThreat(why, danger, opts = {}) {
+  if (typeof creeperFirst === 'function') await creeperFirst();
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
     return { ok: true, joined: true };
@@ -20432,6 +20434,15 @@ function creeperOpenLine(e, self) {
   return creeperFight.exposed({ self, foe: { x: p.x, y: p.y, z: p.z }, clear: (a, b) => hasLineOfSight(a, b, (q) => bot.blockAt(vec3Lib(q.x, q.y, q.z))) });
 }
 
+/** L'abri en cours n'est pas fermé et le creeper arrive ? Au fond d'un puits on reste : le toit va plus vite que la sortie. */
+function creeperAtOpenShelter(e, dist, self) {
+  if (!_shelterTok || _meleePillar || dist > (isCreeperFusing(e) ? 7 : creeperFight.FIGHT_RADIUS)) return false;
+  return !shelterInPit(blockReader(), { x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z) }) && creeperOpenLine(e, self);
+}
+
+/** Un abri ne se creuse pas pendant une fuite de creeper : ils se disputeraient les touches. */
+async function creeperFirst() { for (let i = 0; i < 60 && _creeperFlee; i++) await sleep(250); }
+
 /** Sans arme : l'outil qui frappe un creeper. */
 function creeperTool() { return bot.inventory.items().find((i) => /_(pickaxe|shovel)$/.test(i.name)) || null; }
 
@@ -20589,7 +20600,7 @@ function creeperFleeEnd(why, best, dist, now) {
 
 /**
  * Un tick creeper (20/10, refait le 23/12 : creeperFight.js). En vue à ≤ 6 blocs (8 sans armure), à ≤ 4,5 même caché, ou qui
- * gonfle à ≤ 7 : on lâche tout et on part en sprint jusqu'à 10 blocs ; seul avec une épée, on le frappe et on recule.
+ * gonfle à ≤ 7 : on lâche tout et on part en sprint jusqu'à 12 blocs ; seul avec une épée, on le frappe et on recule.
  * Le pathfinder est VERROUILLÉ (goalHold) : le planner, un goto, mineflayer-pvp ou un stopMotion ne reposent pas leur but
  * par-dessus (mesuré : `explore_waypoint` posé la même milliseconde que le but de fuite). Jamais de throw.
  */
@@ -20621,8 +20632,7 @@ function creeperTick() {
       creeperFleeStep(best, self, now);
       return;
     }
-    if (_shelterInFlight) return;   // terré dans l'abri : on ne sort pas du trou
-    if (!best) return;
+    if (!best || (_shelterInFlight && !creeperAtOpenShelter(best, bestD, self))) return;   // terré dans l'abri : on ne sort pas du trou
     // Nu (< 2 pièces) : une explosion tue — on réagit dès 8 blocs (creeper.NAKED_CLOSE_FLEE_RADIUS).
     let _cWorn = 4; try { _cWorn = _wornArmor().size; } catch (e) { /* inconnu → seuil d'origine */ }
     const fusing = isCreeperFusing(best);
@@ -20634,6 +20644,7 @@ function creeperTick() {
     const known = _creeperMemo.known(best.id, now);
     if (plan === 'flee' && !fusing && (!near || known) && !creeperOpenLine(best, self)) { _auraEmit('creeper_ignored', { dist, fusing, hidden: true }); return; }
     if (plan === 'ignore') { _auraEmit('creeper_ignored', { dist, fusing }); return; }
+    if (_shelterInFlight) { _shelterTok.cancelled = true; lastShelterT = 0; emit({ type: 'creeper_shelter_cut', dist, fusing }); }   // repris dès qu'il est loin
     skeletonRushYield('creeper_flee');
     if (bot.pvp && bot.pvp.target) { try { bot.pvp.stop(); } catch (e) {} }
     if (bot.targetDigBlock && typeof bot.stopDigging === 'function') { _auraLastHitAt = now; try { bot.stopDigging(); } catch (e) {} }   // le dernier coup de pioche a vidé la recharge
