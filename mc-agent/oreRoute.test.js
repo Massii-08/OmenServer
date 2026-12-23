@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { routeToOre, routeGoal, routeMoves, kindOf, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER } = require('./oreRoute');
+const { routeToOre, routeGoal, routeMoves, routeSnags, kindOf, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER } = require('./oreRoute');
 
 const STONE = { k: ROCK, s: 0.9 };
 const FREE = { k: AIR, s: 0 };
@@ -179,6 +179,37 @@ test('une grappe : le trajet va au minerai le plus vite atteint, pas au plus pro
   const one = await routeToOre(cell, from, [near1]);
   assert.ok(total(both) < total(one) && one.opens > 0);
   assert.deepStrictEqual(await routeToOre(cell, from, near1), one, 'un seul minerai, en liste ou non : le même trajet');
+});
+
+// carteD5/NethBot3 (23/12, 4,25 → 6,2) : le même trajet, dont la première pose était refusée, relancé sept fois.
+test('une case où le serveur a refusé de poser n est plus prévue : il se hisse à côté', async () => {
+  const cell = land((x) => (x >= 3 ? 74 : 70));                          // une falaise de quatre blocs, tout droit devant
+  const ore = { x: 12, y: 74, z: 0 }; const from = { x: 0.5, y: 70, z: 0.5 };
+  const puts = (r) => { const s = []; r.path.forEach((p, i) => { const q = r.path[i + 1]; if (q && q.x === p.x && q.z === p.z && q.y > p.y) s.push(p.x + ',' + p.y + ',' + p.z); }); return s; };
+  const first = await routeToOre(cell, from, ore, { blocks: 12 });
+  const [spot] = puts(first);
+  assert.ok(spot, 'il se hisse');
+  const next = await routeToOre(cell, from, ore, { blocks: 12, noPut: (x, y, z) => x + ',' + y + ',' + z === spot });
+  assert.ok(next && !puts(next).includes(spot), spot);
+  walkable(next.path);
+});
+
+test('deux trajets arrêtés au même endroit pour la même raison : le suivant passe ailleurs, pendant cinq minutes', async () => {
+  const set = {}; for (let z = -9; z <= 9; z++) for (let y = 70; y <= 78; y++) if (z !== 0 && z !== 6) set['5,' + y + ',' + z] = { k: HARD, s: Infinity };
+  const cell = land(() => 70, set);                                      // un mur intouchable, deux passages : z 0 et z 6
+  const from = { x: 0.5, y: 70, z: 0.5 }; const ore = { x: 14, y: 70, z: 0 };
+  const via = async (c) => (await routeToOre(c, from, ore)).path.find((p) => p.x === 5).z;
+  const s = routeSnags();
+  assert.strictEqual(await via(s.past(cell, 0)), 0);
+  s.note({ x: 5.4, y: 70, z: 0.5 }, 'Stalled', 1000);
+  assert.strictEqual(await via(s.past(cell, 1000)), 0, 'une fois : on réessaie');
+  s.note({ x: 4.8, y: 70.42, z: 0.6 }, 'NoPath', 2000);
+  assert.strictEqual(await via(s.past(cell, 2000)), 0, 'une autre raison : ce n est pas le même échec');
+  s.note({ x: 5.6, y: 70, z: 0.4 }, 'Stalled', 3000);
+  assert.strictEqual(await via(s.past(cell, 3000)), 6);
+  assert.strictEqual(await via(s.past(cell, 3000 + 5 * 60000)), 0, 'plus tard, le terrain a pu changer');
+  const own = routeSnags(); for (const t of [1, 2]) own.note(from, 'NoPath', t);
+  assert.ok(await routeToOre(own.past(cell, 3), from, ore), 'bloqué au départ : il part de la case d à côté');
 });
 
 test('aucun trajet sous la limite de temps, ou bot dans une case inconnue : null', async () => {
