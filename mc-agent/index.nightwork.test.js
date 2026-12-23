@@ -512,17 +512,44 @@ test('courte coupe de nuit : arbre proche, rien autour, 2 essais ; sinon l abri'
     [{ treeDist: null }, 'no_tree'], [{ isMapper: true }, 'role']]) assert.deepStrictEqual(w(o), { go: false, why }, why);
 });
 
-test('courte coupe de nuit : câblée avant l abri, abat l arbre, trace night_wood', async () => {
-  const items = [];
-  const sb = { events: [], emit: (e) => sb.events.push(e), Date, Object, Math, taskToken: { cancelled: false }, _skillInFlight: 0,
+test('coupe de nuit, nu : 40 blocs, 5 essais, monstres en vue seulement ; affamé ou riche, la règle d avant', () => {
+  const b = { hasPick: false, planksEq: 0, treeDist: 33, hp: 20, food: 20, threatDist: 6, seenDist: null, tries: 3, bare: true };
+  const w = (o) => NW.nightWoodDash(Object.assign({}, b, o));
+  assert.strictEqual(w({}).go, true);
+  assert.ok(w({}).reach >= 40);
+  for (const [o, why] of [[{ treeDist: 41 }, 'no_tree'], [{ tries: 5 }, 'tried'], [{ seenDist: 14 }, 'threat'], [{ hp: 11 }, 'low_hp'], [{ food: 6, tries: 2 }, 'tried'],
+    [{ bare: false, tries: 0 }, 'threat'], [{ bare: false, tries: 0, threatDist: null }, 'no_tree']]) assert.deepStrictEqual(w(o), { go: false, why }, JSON.stringify(o));
+});
+
+/** Le bot de la coupe de nuit : `trees` = troncs [x, y du pied, z, posé au sol ?], `mobs` = monstres [nom, x, y, z, en vue ?]. */
+function dashSandbox(o = {}) {
+  const items = o.items || [];
+  const logs = {};
+  const solid = new Set();
+  for (const [x, y, z, ground = true] of o.trees || []) { for (let k = 0; k < 5; k++) logs[`${x},${y + k},${z}`] = true; if (ground) solid.add(`${x},${y - 1},${z}`); }
+  const V = (x, y, z) => ({ x, y, z, floored: () => V(Math.floor(x), Math.floor(y), Math.floor(z)) });
+  const sb = { events: [], emit: (e) => sb.events.push(e), Date, Object, Math, Map, Number, taskToken: { cancelled: false }, _skillInFlight: 0,
     _nightDash: { night: null, tries: 0, busy: false }, _nightId: () => 1, buildCtxInv: require('./goals').buildCtxInv, logCount: require('./lumberjack').logCount,
-    nightWoodDash: NW.nightWoodDash, _nearestThreatDist: () => null, isInWater: () => false, nightUndergroundNow: () => false, IS_MAPPER: false,
-    isLumberjackObjective: () => false, woodThreatNow: () => null, swallow: (c, e) => { throw e; }, boundedTask: async (f) => f({}),
-    gather: async (b, a) => { sb.args = a; items.push({ name: 'oak_log', count: 5 }); return { ok: true, got: 5 }; },
-    bot: { health: 20, entity: { position: { x: 0, y: 70, z: 0 } }, inventory: { items: () => items }, registry: { blocksByName: { oak_log: { id: 17 }, dirt: { id: 3 } } },
-      findBlock: () => ({ position: { x: 7, y: 70, z: 3 } }) } };
+    nightWoodDash: NW.nightWoodDash, isInWater: () => false, nightUndergroundNow: () => false, woodThreatNow: () => null, IS_MAPPER: false, RANGED: new Set(['skeleton', 'stray', 'witch']),
+    isLumberjackObjective: () => false, swallow: (c, e) => { throw e; }, boundedTask: async (f, ms) => { sb.ms = ms; return f({}); },
+    _wornArmor: () => new Set(o.worn || []), deathLoot: require('./deathLoot'), trunksOf: require('./skills/fellTree').trunksOf,
+    deadBlockIsLive: require('./skills/gather').deadBlockIsLive, realThreat: require('./threatgate').realThreat, isThreatHostile: () => true,
+    vec3Lib: V, NIGHT_WALLED_FOE_FLOOR: NW.NIGHT_WALLED_FOE_FLOOR, NIGHT_DASH_THREAT_DIST: NW.NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST: NW.NIGHT_BARE_MELEE_DIST,
+    canSeeEntityNow: (e) => e.seen, respawnThreatsNow: () => Object.values(sb.bot.entities).map((e) => e.position),
+    gather: async (b, a) => { sb.args = a; if (o.onGather) o.onGather(sb, a); if (o.gatherFails) return { ok: false, reason: 'not_found' }; items.push({ name: 'oak_log', count: 5 }); return { ok: true, got: 5 }; },
+    bot: { health: o.hp || 20, food: o.food != null ? o.food : 20, entity: { position: V(98.5, 63, 79.5) }, inventory: { items: () => items },
+      registry: { blocksByName: { oak_log: { id: 17, name: 'oak_log' }, dirt: { id: 3, name: 'dirt' } } },
+      entities: Object.fromEntries((o.mobs || []).map(([name, x, y, z, seen = true], i) => [i, { id: i, name, position: V(x, y, z), seen, height: 1.9 }])),
+      findBlocks: ({ maxDistance }) => Object.keys(logs).map((k) => k.split(',').map(Number)).filter(([x, y, z]) => Math.hypot(x - 98, y - 63, z - 79) <= maxDistance).map(([x, y, z]) => V(x, y, z)),
+      blockAt: (v) => { const k = `${v.x},${v.y},${v.z}`; return logs[k] ? { name: 'oak_log', boundingBox: 'block' } : solid.has(k) ? { name: 'grass_block', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }; } } };
   vm.createContext(sb);
-  run(sb, fnSrc('nightWoodDashStep') + '\nthis.f = nightWoodDashStep;');
+  run(sb, [constSrc('_nightTree'), fnSrc('_nearestThreatDist'), fnSrc('_shelterFoeDist'), fnSrc('_seenThreatDist'), fnSrc('bareNow'), fnSrc('nightTreeDist'), fnSrc('bareThreatNow'),
+    fnSrc('nightDashPlanNow'), fnSrc('nightWoodDashStep'), 'this.f = nightWoodDashStep; this.plan = nightDashPlanNow; this.danger = bareThreatNow;'].join('\n'));
+  return sb;
+}
+
+test('courte coupe de nuit : câblée avant l abri, abat l arbre, trace night_wood', async () => {
+  const sb = dashSandbox({ trees: [[105, 63, 82]] });
   assert.strictEqual(await sb.f(), true);
   assert.strictEqual(sb.args.fell, true);
   assert.strictEqual(sb.args.explore, false);
@@ -530,6 +557,40 @@ test('courte coupe de nuit : câblée avant l abri, abat l arbre, trace night_wo
   assert.strictEqual(await sb.f(), false, 'du bois en poche : plus rien à couper');
   assert.match(fnSrc('_duskDeepStep'), /plan\.why === 'no_pick'[^\n]*await nightWoodDashStep\(\)/);
   assert.match(fnSrc('regroupNightGuard'), /await nightHandToPlanner\(\)\) return true/);
+});
+
+test('nu, rien à perdre (carteC7/NethBot2) : il va jusqu à 40 blocs, cinq fois par nuit, sans compter les monstres des grottes', async () => {
+  const far = [[81, 64, 91], [77, 64, 66]];                      // les arbres vus à l'aube, à 21 et 25 blocs
+  const sb = dashSandbox({ trees: far, mobs: [['zombie', 98, 40, 80, false], ['zombie', 104, 63, 79, false]] });
+  assert.strictEqual(await sb.f(), true);
+  assert.ok(sb.args.maxDistance >= 40, 'la récolte cherche au moins aussi loin que le plan');
+  const ev = sb.events.find((e) => e.type === 'night_wood');
+  assert.deepStrictEqual([ev.bare, ev.dist, ev.ok], [true, 21, true]);
+  const rich = dashSandbox({ trees: far, items: [{ name: 'iron_ingot', count: 9 }] });
+  assert.strictEqual(await rich.f(), false, 'du fer en poche : la règle prudente, 20 blocs');
+  assert.deepStrictEqual(rich.events.map((e) => [e.type, e.why]), [['night_wood_skip', 'no_tree']]);
+  assert.strictEqual(await dashSandbox({ trees: far, worn: ['head'] }).f(), false, 'une pièce portée');
+  assert.strictEqual(await dashSandbox({ trees: far, food: 5 }).f(), false, 'trop faim pour courir');
+  const no = dashSandbox({ trees: far, gatherFails: true });
+  for (let k = 0; k < 8; k++) await no.f();
+  assert.strictEqual(no._nightDash.tries, 5);
+});
+
+test('nu, de nuit : un monstre EN VUE l arrête ; du bois qui flotte ou un arbre déjà raté ne comptent pas', () => {
+  const near = [[90, 63, 79]];
+  assert.strictEqual(dashSandbox({ trees: near }).plan().go, true);
+  assert.strictEqual(dashSandbox({ trees: near, mobs: [['zombie', 98, 63, 92]] }).plan().why, 'threat');
+  assert.strictEqual(dashSandbox({ trees: [[95, 73, 92, false]] }).plan().why, 'no_tree', 'restes de feuillage');
+  const dead = dashSandbox({ trees: near });
+  dead.bot._mcaDeadBlocks = new Map([['90,63,79', Date.now()]]);
+  assert.strictEqual(dead.plan().why, 'no_tree', 'raté il y a un instant');
+});
+
+test('nu, en pleine coupe : un zombie à 12 blocs ne l arrête pas, à 7 si ; un squelette en vue à 14 oui', () => {
+  const at = (name, d, seen) => { const s = dashSandbox({ mobs: [[name, 98.5, 63, 79.5 + d, seen]] }); return !!s.danger(); };
+  assert.strictEqual(at('zombie', 12), false);
+  assert.strictEqual(at('zombie', 7), true);
+  assert.strictEqual(at('skeleton', 14), true);
 });
 
 test('abri de jour : la lumière du CIEL compte (31 min d abris en plein soleil sur 11 parties)', () => {
@@ -947,7 +1008,7 @@ function openSandbox(o = {}) {
   const RECIPES = { oak_planks: [['oak_log', 1, 4]], crafting_table: [['oak_planks', 4, 1]], stick: [['oak_planks', 2, 4]], wooden_pickaxe: [['oak_planks', 3, 1], ['stick', 2, 0]] };
   const sb = { events: [], crafts: [], clock, emit: (e) => sb.events.push(e), Date: { now: () => clock.t }, Math, Object, Number, taskToken: { cancelled: false },
     _nightId: () => 1, nightOpenCraft: NW.nightOpenCraft, OPEN_CRAFT_STEPS: NW.OPEN_CRAFT_STEPS, OPEN_CRAFT_MS: NW.OPEN_CRAFT_MS, SHELTER_CRAFT_MS: 45000,
-    shelterCraftNext: NW.shelterCraftNext, _nearestThreatDist: () => sb.threat, threat: null, isInWater: () => false, nightUndergroundNow: () => false,
+    shelterCraftNext: NW.shelterCraftNext, _seenThreatDist: () => sb.threat, threat: null, isInWater: () => false, nightUndergroundNow: () => false,
     migrationOwnsBot: () => false, stopMotion: () => {}, withTimeout: (p) => p, swallow: (c, e) => { throw e; },
     craftSmart: async (a) => {
       sb.crafts.push(a.name); clock.t += 700;
