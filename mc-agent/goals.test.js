@@ -1241,3 +1241,14 @@ test('IRON_HELP_CHAIN : du fer de montagne connu à la base passe avant la grott
   assert.strictEqual(firstUnmet(IRON_HELP_CHAIN, { ...ctx, surfaceIron: null }).name, 'help_cave');
   assert.notStrictEqual(firstUnmet(IRON_HELP_CHAIN, { ...ctx, inv: { stone_pickaxe: 1, raw_iron: 7 } }).name, 'help_surface');
 });
+
+// BOIS DE TOUTE LA PARTIE (23/12) : compté une fois, coupé une fois.
+test('woodNeed : ce qu il faut encore de bois d ici l armure, en planches', () => {
+  const { woodNeed } = require('./goals');
+  assert.strictEqual(woodNeed({ inv: {}, worn: [] }), 42, 'nu : table 4, hache 3, épée 2, pioche 3, bâtons 8, bouclier 6, fonte 16');
+  const tools = { stone_pickaxe: 1, crafting_table: 1, stick: 4 };
+  assert.strictEqual(woodNeed({ inv: tools, worn: [] }), 22, 'outillé : bouclier et fonte');
+  assert.strictEqual(woodNeed({ inv: { ...tools, coal: 3 }, worn: [], offhand: 'shield' }), 0, '3 charbons fondent les 24 fers');
+  assert.strictEqual(woodNeed({ inv: { ...tools, iron_ingot: 5 }, worn: ['iron_boots', 'iron_helmet'], offhand: 'shield', furnaceIron: 4 }), 4, '15 fers manquent, 5 prêts, 4 au four : 6 à fondre');
+  assert.strictEqual(woodNeed({ inv: { stone_pickaxe: 1, stick: 4 }, worn: [], offhand: 'shield', tableStanding: true }), 16);
+});

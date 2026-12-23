@@ -442,7 +442,7 @@ function stashSandbox({ memo = null, inv = [], pos = { x: 0, y: 70, z: 0 }, nigh
     },
     NO_GIVE: true, IS_MAPPER: false, SAFE_HOME_MIN_Y: 58, STASH_NEAR_BASE: S.STASH_NEAR_BASE,
     isNight: (b) => !!(b && b.time && b.time.timeOfDay >= 12800 && b.time.timeOfDay <= 23200),
-    ironFuelPlanks: () => 0, depositPlan: S.depositPlan, restorePlan: S.restorePlan,
+    woodStillNeeded: () => sb.woodDue || 0, depositPlan: S.depositPlan, restorePlan: S.restorePlan,
     loadBaseState: () => (disk.memo ? JSON.parse(JSON.stringify(disk.memo)) : null),
     saveBaseState: (st) => { disk.memo = JSON.parse(JSON.stringify(st)); return true; },
     woodDangerNow: () => (danger ? { mob: 'zombie', dist: 9 } : null),
@@ -481,6 +481,15 @@ test('stashKitIfReady : outils pierre + four au point de respawn → coffre pos�
   assert.ok(sb.events.some((e) => e.type === 'stash_deposit'));
   // relevé suivant dans la minute → rien (pas de re-dépôt en boucle)
   assert.strictEqual(await sb.stashKitIfReady(), null);
+});
+
+test('stashKitIfReady : le bois encore dû et le coffre à fabriquer sont comptés, un coffre en poche ne coûte rien', async () => {
+  const due = stashSandbox({ inv: KIT }); due.woodDue = 38;               // 58 planches de bois en poche
+  assert.deepStrictEqual((await due.stashKitIfReady()).items.map((i) => i.name + ':' + i.count), ['oak_log:1', 'stick:2', 'cooked_beef:2']);
+  const none = stashSandbox({ inv: KIT }); none.woodDue = 48;
+  assert.strictEqual((await none.stashKitIfReady()).reason, 'no_surplus');
+  const held = stashSandbox({ inv: [...KIT, { name: 'chest', count: 1 }] }); held.woodDue = 38;
+  assert.strictEqual((await held.stashKitIfReady()).items[0].count, 3);
 });
 
 test('stashKitIfReady : de nuit, menace en vue, ou loin du point de respawn → rien', async () => {
