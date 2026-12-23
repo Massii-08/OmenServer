@@ -433,7 +433,7 @@ test('expédition nourriture : l escalier montait encore quand le temps l a coup
   const r = await sb.walk(GO());
   assert.strictEqual(sb.calls.filter((c) => c === 'dig').length, 2);
   assert.strictEqual(r.arrived, true);
-  const ev = sb.events.find((e) => e.type === 'food_trip_exit');
+  const ev = sb.events.find((e) => e.type === 'food_trip_exit' && e.how === 'dig');
   assert.deepStrictEqual([ev.ok, ev.reason, ev.steps, ev.pillars], [false, 'timeout', 2, 3]);
   const never = tripSandbox({ tunnel: true, climbs: 99 });
   const t0 = never.clock.t;
