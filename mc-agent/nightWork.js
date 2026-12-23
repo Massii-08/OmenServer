@@ -293,6 +293,9 @@ function nightUnderground(state, sig = {}) {
   if (state.night !== (sig.night != null ? sig.night : null)) return false;
   const now = Number(sig.now) || 0;
   if (now - (Number(state.at) || 0) > NIGHT_WORK_TTL_MS) return false;
+  // Descendu en montagne, mort, réapparu à la base 20 blocs plus bas (23/12, carteC10/NethBot2) : la surface relevée là-bas
+  // ne dit rien d'ici. À ciel ouvert, il est dehors — sinon ni abri, ni bois, tous les buts reportés à l'aube.
+  if (sig.covered === false) return false;
   return y <= Number(state.surfaceY) - NIGHT_WORK_SLACK;
 }
 

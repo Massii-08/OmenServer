@@ -8390,11 +8390,11 @@ function nightTuckedNow() {
 /** Le bot est-il « sous terre » pour la discipline de nuit ? y < 45, ou descendu et scellé cette nuit. */
 function nightUndergroundNow() {
   const p = bot && bot.entity && bot.entity.position;
-  // Ciel au-dessus ? (24/10) seulement dans la frange 45-50 où il départage grotte et vallée : ≥ 2 blocs pleins
-  // (hors feuillage) dans les 24 au-dessus de la tête = sous roche.
+  // Ciel au-dessus ? (24/10) dans la frange 45-50 où il départage grotte et vallée, et après une descente de cette nuit
+  // (il a pu mourir ou rentrer depuis) : ≥ 2 blocs pleins (hors feuillage) dans les 24 au-dessus de la tête = sous roche.
   let covered = false;
   try {
-    if (p && p.y >= 45 && p.y < 50) {
+    if (p && p.y >= 45 && (p.y < 50 || _nightWork)) {
       let solid = 0;
       for (let dy = 2; dy <= 24 && solid < 2; dy++) {
         const b = bot.blockAt(p.floored().offset(0, dy, 0));
@@ -8402,7 +8402,7 @@ function nightUndergroundNow() {
       }
       covered = solid >= 2;
     }
-  } catch (e) { covered = false; }
+  } catch (e) { covered = null; }
   return nightUnderground(_nightWork, { y: p ? p.y : null, night: _nightId(), now: Date.now(), covered });
 }
 

@@ -592,6 +592,17 @@ test('descente de nuit : pioche cassée → pas de relance', async () => {
   assert.strictEqual(sb.descents, 1);
 });
 
+test('descente de nuit : mort, puis réapparu à la base plus bas que cette montagne → en surface, pas « sous terre » (23/12, carteC10/NethBot2)', async () => {
+  const world = {};
+  for (let y = 50; y < 100; y++) world[`98,${y},79`] = 'air';
+  const sb = sandbox({ world });
+  assert.strictEqual(await sb.tryNightWork(), true);
+  assert.strictEqual(sb.nightUndergroundNow(), true, 'dans sa poche, sous la roche');
+  Object.assign(sb.bot.entity.position, { x: 98.5, y: 58, z: 79.5 });
+  assert.strictEqual(sb.nightUndergroundNow(), false, 'le ciel au-dessus : il est dehors');
+  assert.strictEqual(sb.nightSkipGoal({ name: 'logs', skill: 'gatherLog' }), false, 'plus aucun but reporté à l aube');
+});
+
 test('descente de nuit : remonté après une descente réussie (comb3 B1) → il redescend au lieu d attendre l aube', async () => {
   const sb = sandbox({});
   assert.strictEqual(await sb.tryNightWork(), true);
