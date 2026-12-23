@@ -1317,6 +1317,7 @@ async function safeWarpHome(name, opts = {}) {
     const veto = safeHomeVeto(opts.ctx || 'safe_warp');
     if (veto) return { warped: false, cancelled: false, camped: true, why: veto.why };
   }
+  if (/^(iron_aid|rdv|wood_trip)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
   const goOpts = { ctx: opts.ctx || 'safe_warp' };
   const state = {
     inWater: (function () { try { return isInWater(bot); } catch (e) { return false; } })(),
@@ -6463,6 +6464,8 @@ async function _duskDeepStep(sig) {
   });
   if (plan.action === 'work_home' && !(night != null && _duskDeepTriedNight === night)) {
     _duskDeepTriedNight = night;
+    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('night', { hurry: true });
+    if (taskToken.cancelled) return false;
     emit({ type: 'night_go_deep', who: 'naked', why: sig.dusk ? 'dusk' : 'night', worn,
       x: work && work.x, y: work && work.y, z: work && work.z, from_y: Math.round(p.y) });
     _stairDepth++;
@@ -8147,6 +8150,8 @@ async function _nightWorkDescend(opts = {}) {
     return false;
   }   // essai non consommé
   if (_tok.cancelled) return false;
+  if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('night', { hurry: true });
+  if (_tok.cancelled) return false;
   if (!fromShelter) _nightWorkTriedNight = nightTryNote(_nightWorkTriedNight, night, Date.now());
   else _nightWorkShelterTriedNight = nightTryNote(_nightWorkShelterTriedNight, night, Date.now());
   emit({ type: 'night_work', phase: fromShelter ? 'from_shelter' : 'descend', y: Math.round(p0.y), target: plan.targetY });
@@ -8475,6 +8480,26 @@ async function furnaceTripStep(g) {
     try { await collectFurnaceJob('trip', { trip: best.plan.via, maxMs: Math.min(180000, Math.max(60000, best.plan.ms)) }); }
     finally { _furnaceJobBusy = false; }
   } catch (e) { swallow('furnace:trip', e); }
+}
+
+/**
+ * Avant de quitter le secteur (remontée, rendez-vous, descente de nuit) : prendre ce qui est cuit ET le fer encore
+ * cru, ou attendre les dernières secondes. En danger on part tout de suite ; le four reste en mémoire. Jamais de throw.
+ */
+async function furnaceBeforeLeaving(why, opts = {}) {
+  if (!_furnaceJob || _furnaceJobBusy) return;
+  _furnaceJobBusy = true;
+  const tok = taskToken;
+  try {
+    const plan = () => furnaceLeavePlan({ job: _furnaceJob, now: Date.now(), dist: _furnaceDist(), threatDist: _nearestThreatDist(), hp: bot.health, hurry: !!opts.hurry });
+    let act = plan();
+    if (act === 'wait') {
+      emit({ type: 'smelt_while_mining', phase: 'leave_wait', why, left_s: Math.round((_furnaceJob.readyAt - Date.now()) / 1000) });
+      while (act === 'wait' && !tok.cancelled) { await sleep(1000); act = plan(); }
+    }
+    if (act === 'take' && !tok.cancelled) await collectFurnaceJob('leave_' + why, { maxMs: 25000 });
+  } catch (e) { swallow('furnace:leave', e); }
+  finally { _furnaceJobBusy = false; }
 }
 
 /** Ouverture impossible (four inaccessible, chunk pas chargé, trop loin) : job GARDÉ, nouvel essai dans 3 min, puis de
@@ -11665,6 +11690,7 @@ async function ensureFood() {
         _surfaceTripBusy = true;
         try {
           emit({ type: 'food_surface_trip', y: Math.round(y), food });
+          if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: true });
           // Signet du chantier AVANT de remonter : foodRunTick y renvoie le bot une fois nourri (/home work).
           markWorkBeforeTrip('food');
           _foodSurfaceTripAt = Date.now();
