@@ -21181,6 +21181,7 @@ const CREEPER_FIGHT_MAX_MS = 15000;
 const CREEPER_WATCH_MS = 4000;         // caché et calme depuis 4 s : il a perdu sa cible (3 s dans le jeu)
 const CREEPER_RELEASE_GAP = 8;         // plus près, et s'il peut venir : la main n'est pas rendue, on s'éloigne d'abord
 const CREEPER_LEAVE_MAX_MS = 20000;
+const CREEPER_TRAP_RADIUS = 10;        // au fond d'un trou, il descend : on réagit de là, pas à 5 blocs
 const CREEPER_ZONE_MS = 30000;         // après une fuite, le trajet suivant contourne sa zone
 let _auraLastHitAt = 0;                // dernier coup OU dernier changement d'arme (remet le cooldown à zéro)
 let _auraBusy = false;                 // un equip est en vol
@@ -21308,11 +21309,22 @@ async function creeperFirst() { for (let i = 0; i < 60 && _creeperFlee; i++) awa
 /** Sans arme : l'outil qui frappe un creeper. */
 function creeperTool() { return bot.inventory.items().find((i) => /_(pickaxe|shovel)$/.test(i.name)) || null; }
 
-/** Peut-il venir jusqu'à nous ? En vue, ou par un chemin court à pied (lui saute de 3 blocs). Sinon il est enfermé : on reprend. */
-function creeperCanCome(e, self) {
+/** A-t-il un chemin court à pied jusqu'à nous ? (lui saute de 3 blocs) */
+function creeperWalksTo(e, self) {
   const p = e.position;
-  return creeperOpenLine(e, self) || !!creeperEscape.approachPath({ blockAt: blockReader(), self: { x: p.x, y: p.y, z: p.z }, max: 14, drop: 3,
+  return !!creeperEscape.approachPath({ blockAt: blockReader(), self: { x: p.x, y: p.y, z: p.z }, max: 14, drop: 3,
     hits: (n) => Math.hypot(n.x + 0.5 - self.x, n.y - self.y, n.z + 0.5 - self.z) < 1.8 });
+}
+
+/** Peut-il venir jusqu'à nous ? En vue, ou à pied. Sinon il est enfermé : on reprend. */
+function creeperCanCome(e, self) { return creeperOpenLine(e, self) || creeperWalksTo(e, self); }
+
+/** Au fond d'un trou (escalier, galerie) : il nous voit, il peut venir, et on n'a nulle part où reculer. */
+function creeperTraps(e, self, dist) {
+  if (!creeperOpenLine(e, self) || !creeperWalksTo(e, self)) return false;
+  const p = e.position;
+  const r = creeperEscape.escapeRoute({ blockAt: blockReader(), self, creeper: { x: p.x, y: p.y, z: p.z }, keep: creeperFight.SAFE_GAP + 1 });
+  return !r || r.dist < dist + 3;
 }
 
 /** Le creeper dont le prochain trajet doit s'écarter (creeperEscape.installFoeZone) : [position], ou null. */
@@ -21545,7 +21557,7 @@ function creeperTick() {
     // Pareil pour celui qu'on vient d'attendre 4 s sans le voir venir.
     const known = _creeperMemo.known(best.id, now);
     if (plan === 'flee' && !fusing && (!near || known) && !creeperOpenLine(best, self)) { _auraEmit('creeper_ignored', { dist, fusing, hidden: true }); return; }
-    if (plan === 'ignore') { _auraEmit('creeper_ignored', { dist, fusing }); return; }
+    if (plan === 'ignore' && !(bestD <= CREEPER_TRAP_RADIUS && creeperTraps(best, self, bestD))) { _auraEmit('creeper_ignored', { dist, fusing }); return; }
     if (_shelterInFlight) { _shelterTok.cancelled = true; lastShelterT = 0; emit({ type: 'creeper_shelter_cut', dist, fusing }); }   // repris dès qu'il est loin
     skeletonRushYield('creeper_flee');
     if (bot.pvp && bot.pvp.target) { try { bot.pvp.stop(); } catch (e) {} }
