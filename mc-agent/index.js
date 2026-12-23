@@ -3762,11 +3762,24 @@ async function foodFirstStep(g, gen) {
 }
 
 const HEAL_EXIT_WAIT_MS = 20000;   // soigné, un monstre sur le toit : on lui laisse vingt secondes
+const HEAL_ROUNDS = 3;             // chassé de sa case en plein soin : on se remet à l'abri là où l'on est, trois fois au plus
 let _healing = false;              // soin commencé : tenu jusqu'à 10 PV (rescue.healFirst)
 /** À 6 PV ou moins avec de quoi guérir (ou ça remonte déjà) ? */
 function healDueNow() {
   try { _healing = rescue.healFirst({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), restUntil: _healRestUntil, now: Date.now(), was: _healing }); } catch (e) { _healing = false; }
   return _healing;
+}
+
+/** Blessé dans une grotte ouverte, du monde autour : /home safe (3 s), le trou se creuse là-haut. Pas de signet : on ne revient pas ici. */
+async function healWarpHome() {
+  if (_surfaceTripBusy) return false;
+  _surfaceTripBusy = true;
+  try {
+    stopMotion();
+    const w = await withTimeout(safeWarpHome(HOME_SAFE, { ctx: 'heal' }), 15000, () => { try { stopMotion(); } catch (e) { swallow('heal:home', e); } });
+    if (w && w.warped) await sleep(SURFACE_TRIP_SETTLE_MS);
+    return !!(w && w.warped);
+  } finally { _surfaceTripBusy = false; }
 }
 
 /**
@@ -3778,9 +3791,10 @@ async function healFirstStep(g) {
   const gen = _lifeGen; const tok = taskToken;
   const t0 = Date.now(); const hp0 = bot.health; const food0 = bot.food;
   const open = nightSealOpen().length;
-  let how = rescue.healCover({ open, under: nightUndergroundNow(), covered: rockAbove(bot.entity.position), wet: isInWater(bot), still: giftHoldsStill(),
-    blocks: cellBlockCount(bot) });
-  let rec = null; let began = false;
+  let home = false;                                          // un seul /home par soin
+  const cover = () => rescue.healCover({ open: nightSealOpen().length, under: nightUndergroundNow(), covered: rockAbove(bot.entity.position), wet: isInWater(bot), still: giftHoldsStill(),
+    blocks: cellBlockCount(bot), foe: typeof lowHpSignals === 'function' ? lowHpSignals().threatDist : null, home: !home && typeof foodHomeDist === 'function' && foodHomeDist() > 16 });
+  let how = null; let rec = null; let began = false; let moved = 0;
   const heal = async (sealed, token) => {
     began = true;
     for (let i = 0; i < 3 && !tok.cancelled && !(token && token.cancelled) && !lifeStale(gen); i++) {   // ça remonte encore au bout d'une minute : on continue
@@ -3789,21 +3803,26 @@ async function healFirstStep(g) {
       if (rec.outcome !== 'timeout' || !(bot.health > hp + 0.5)) break;
     }
   };
-  if (how === 'pit') {
-    stopMotion();
-    const last = lastShelterT;
-    await hideFromThreat('heal', spawnDangerNow(), { maxWaitMs: HEAL_EXIT_WAIT_MS, inside: ({ sealed, token }) => heal(!!sealed, token) });
-    lastShelterT = last;                                       // un soin n'est pas l'abri de la nuit : il n'en arme pas le délai
-    if (!began) how = 'open';
-  } else if (how === 'fill') {
-    stopMotion();
-    await withTimeout(nightSeal(), 10000, () => {});
-  }
-  if (!began && !lifeStale(gen)) await heal((how === 'fill' || how === 'closed') && cellSealedNow());
+  do {
+    rec = null; began = false;
+    how = cover();
+    if (how === 'home') { home = true; await healWarpHome(); if (lifeStale(gen)) break; how = cover(); }
+    if (how === 'pit') {
+      stopMotion();
+      const last = lastShelterT;
+      await hideFromThreat('heal', spawnDangerNow(), { maxWaitMs: HEAL_EXIT_WAIT_MS, inside: ({ sealed, token }) => heal(!!sealed, token) });
+      lastShelterT = last;                                     // un soin n'est pas l'abri de la nuit : il n'en arme pas le délai
+      if (!began) how = 'open';
+    } else if (how === 'fill') {
+      stopMotion();
+      await withTimeout(nightSeal(), 10000, () => {});
+    }
+    if (!began && !lifeStale(gen)) await heal((how === 'fill' || how === 'closed') && cellSealedNow());
+  } while (rec && rec.outcome === 'moved' && ++moved < HEAL_ROUNDS && !tok.cancelled && !lifeStale(gen));
   const outcome = rec ? rec.outcome : 'cancelled';
   // Rien ne revient : le but repart, trois minutes. Interrompu (une fuite, un donneur qui appelle) : on y revient vite.
   if (!(bot.health > hp0 + 0.5)) _healRestUntil = Date.now() + (/^(no_regen|timeout)$/.test(outcome) ? 3 * 60000 : 10000);
-  emit({ type: 'heal_first', goal: g && g.name, how, open, hp0, hp: bot.health, food0, food: bot.food, outcome, took_ms: Date.now() - t0 });
+  emit({ type: 'heal_first', goal: g && g.name, how, open, hp0, hp: bot.health, food0, food: bot.food, outcome, took_ms: Date.now() - t0, home: home || undefined, moved: moved || undefined });
   return { ok: false, reason: 'recovering', wait: true, outcome };
 }
 
@@ -5741,11 +5760,19 @@ async function recoverLowHp(goalName, opts = {}) {
   let refused = 0;
   let outcome = 'timeout';
   if (typeof _eatBackoffUntil !== 'undefined') _eatBackoffUntil = 0;   // immobile, les mains libres : plus de raison d'espacer les essais
+  // DÉPLACÉ (une fuite, un /home) : ses blocs sont restés derrière. carteE2/NethBot1, 2,83 à 3,35 : « muré », soigné à découvert à 29 blocs d'eux.
+  const here = () => { const p = bot.entity && bot.entity.position; return p ? { x: p.x, y: p.y, z: p.z } : null; };
+  let at = here();
+  const gone = (d) => { const p = here(); return !!p && !!at && (Math.hypot(p.x - at.x, p.z - at.z) > d || Math.abs(p.y - at.y) > d + 1); };
   emit({ type: 'low_hp_recover', goal: goalName, hp: bot.health, food: bot.food, target: targetHp });
   try {
     while (Date.now() - t0 < LOWHP_RECOVERY_BUDGET_MS) {
       if (_tok.cancelled || (opts.token && opts.token.cancelled) || migrationOwnsBot()) { outcome = 'cancelled'; break; }
       if (!bot.entity || bot.health === 0) { outcome = 'dead'; break; }
+      if (gone(sealed ? 1.5 : 6)) {
+        sealed = false; at = here();
+        if (opts.noRun) { outcome = 'moved'; break; }         // healFirstStep le remet à l'abri là où il est
+      }
       // `noRun` : jamais de sortie nourriture depuis son trou, l'appelant décide.
       const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp, waitedMs: Date.now() - t0 }, opts.noRun ? { foodRunTriedRecently: true } : null));
       if (step === 'ok') { outcome = 'healed'; break; }
@@ -5772,6 +5799,7 @@ async function recoverLowHp(goalName, opts = {}) {
         sealed = true;
         try { stopMotion(); } catch (e) {}
         const n = await withTimeout(nightSeal(), 10000, () => {});
+        at = here();
         emit({ type: 'low_hp_seal', placed: typeof n === 'number' ? n : 0, hp: bot.health });
       } else if (step === 'food_run') {
         _lowHpFoodRunAt = Date.now();
