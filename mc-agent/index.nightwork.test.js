@@ -33,7 +33,7 @@ function sandbox(o = {}) {
     Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error,
     nightWorkPlan: NW.nightWorkPlan, nightUnderground: NW.nightUnderground, nightDeferGoal: NW.nightDeferGoal, nightImpossibleGoal: NW.nightImpossibleGoal, woodGoalShortage: require('./lumberjack').woodGoalShortage,
     nightSealCells: NW.nightSealCells, shelterCraftNext: NW.shelterCraftNext, shelterLeaks: NW.shelterLeaks, shelterSmeltCount: NW.shelterSmeltCount,
-    NIGHT_WALLED_CLEAR_DIST: 16, _wornArmor: () => new Set(o.worn || []), _shelterInFlight: null, _stillBusy: true, _forgeRetryAt: 0,
+    NIGHT_WALLED_CLEAR_DIST: 16, NIGHT_WALLED_FOE_FLOOR: NW.NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES: NW.SHELTER_LEAK_TRIES, _wornArmor: () => new Set(o.worn || []), _shelterInFlight: null, _stillBusy: true, _forgeRetryAt: 0,
     forgeSig: () => ({ ingots: 0, raw: 0, nextCost: null, ironKeep: 0 }), ironNeedNow: () => 0, meatCookPlanNow: () => ({ go: false }), cookMeatLot: async () => 0,
     diamondFreeNow: () => false, isNight: () => true, isDuskTime: () => false,
     nightTryNote: NW.nightTryNote, nightTried: NW.nightTried, nightRetryable: NW.nightRetryable, NIGHT_DESCENT_TURNS: NW.NIGHT_DESCENT_TURNS,
@@ -64,7 +64,7 @@ function sandbox(o = {}) {
     withTimeout: (p) => p,
     stopMotion: () => {},
     sleep: async (ms) => { clock.t += ms; },
-    require: (m) => { if (m === './skills/shelter') return { cellBlockItem: () => sb.items.find((i) => i.name === 'cobblestone') }; throw new Error(m); },
+    require: (m) => { if (m === './skills/shelter') return { cellBlockItem: () => sb.items.find((i) => i.name === 'cobblestone'), placeRoof: require('./skills/shelter').placeRoof }; throw new Error(m); },
     descendDiagonal: async (bot, a) => {
       sb.descended = a; sb.descents = (sb.descents || 0) + 1;
       if (o.failFirst && sb.descents <= o.failFirst.length) return { ok: false, reason: o.failFirst[sb.descents - 1] };
@@ -104,9 +104,9 @@ function sandbox(o = {}) {
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [letSrc('_nightWork'), letSrc('_nightWorkTriedNight'), letSrc('_nightWorkShelterTriedNight'), constSrc('_nightDeferAt'), constSrc('NIGHT_WORK_DESCENT_MS'),
-    "const { cellBlockItem: _nightCellItem } = require('./skills/shelter');",
+    grab(/^const \{ cellBlockItem: _nightCellItem[^\n]*$/m, 'import de skills/shelter'),
     fnSrc('_nightId'), fnSrc('nightUndergroundNow'), fnSrc('nightSkipGoal'), fnSrc('_nearestThreatDist'),
-    fnSrc('_nightFill'), fnSrc('nightSealOpen'), fnSrc('nightSeal'), fnSrc('nightTorch'),
+    fnSrc('_nightFill'), fnSrc('_shelterFoeDist'), fnSrc('nightSealOpen'), fnSrc('nightSeal'), fnSrc('nightTorch'),
     letSrc('_nightWorkRun'), constSrc('NIGHT_HANDS_MAX_MS'), constSrc('NIGHT_HANDS_CANCEL_MS'), fnSrc('nightHandsFree'),
     fnSrc('tryNightWork'), fnSrc('_nightWorkDescend'), letSrc('_lastPickRebuildWhy'), fnSrc('rebuildPickHere'),
     letSrc('_shelterCraft'), constSrc('SHELTER_CRAFT_MS'), fnSrc('_shelterRecenter'), fnSrc('shelterStayWhy'), fnSrc('shelterWhileSealed'),
@@ -871,6 +871,57 @@ test('abri : fuite pas rebouchée → reprise au pas suivant', async () => {
   assert.strictEqual(n, 1);
   await sb.shelterWhileSealed(info);
   assert.strictEqual(n, 2);
+});
+
+// ─── carteC9/NethBot1 (23/12, 13,5 → 19,4 min) : 3,3 PV, faim 12, rien à manger, cellule murée sans toit, 5 minutes ───
+/** Bot muré sur du plat : quatre murs de 2, le ciel au-dessus. Le monde retient les blocs posés. */
+function flatCell(o = {}) {
+  const { Vec3 } = require('vec3');
+  const y = o.y || 99;
+  const world = { [`0,${y},0`]: 'air', [`0,${y + 1},0`]: 'air' };
+  for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) for (let dy = 2; dy <= 5; dy++) world[`${x},${y + dy},${z}`] = 'air';
+  const sb = hurtAt({ items: o.items || [{ name: 'stone_pickaxe', count: 1 }, { name: 'cobblestone', count: 20 }], bot: Object.assign({ health: 3.3, food: 12 }, o.bot) });
+  sb.bot.entity.position = new Vec3(0.5, y, 0.5);
+  sb.vec3Lib = (a, b, c) => new Vec3(a, b, c);
+  sb.bot.blockAt = (v) => { const n = world[`${v.x},${v.y},${v.z}`] || 'stone'; return { name: n, boundingBox: n === 'air' ? 'empty' : 'block', position: new Vec3(v.x, v.y, v.z) }; };
+  sb.bot.placeBlock = async (ref, f) => { const t = ref.position.plus(new Vec3(f.x, f.y, f.z)); world[`${t.x},${t.y},${t.z}`] = 'cobblestone'; };
+  if (o.threats) sb.respawnThreatsNow = () => o.threats;
+  return Object.assign(sb, { cellWorld: world, info: { mode: 'walled', depth: 0, sealed: false, anchor: { x: 0.5, y, z: 0.5 } } });
+}
+
+test('abri muré : le toit manquant se pose sur un mur, contre un support (9 × `open:1 filled:0`)', async () => {
+  const sb = flatCell();
+  await sb.reseal(sb.info);
+  const ev = sb.events.find((e) => e.type === 'shelter_reseal');
+  assert.deepStrictEqual([ev.open, ev.filled], [1, 1]);
+  assert.strictEqual(sb.cellWorld['0,101,0'], 'cobblestone');
+});
+
+test('abri : craft refusé à PV critiques et rien ne remonte → il descend, il n attend pas l aube pour une torche', async () => {
+  const sb = flatCell({ items: [{ name: 'stone_pickaxe', count: 1 }, { name: 'stick', count: 4 }, { name: 'coal', count: 3 }, { name: 'cobblestone', count: 20 }] });
+  sb.lowHpBlocked = true;
+  sb.craftSmart = async () => ({ ok: false, reason: 'low_hp_skip' });
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), 'leave_down');
+  assert.strictEqual(sb.shelterCraft().handoff.why, 'no_regen');
+  assert.strictEqual(sb.events.filter((e) => e.type === 'night_craft').length, 1);
+});
+
+test('abri muré : un monstre dans une grotte 7 blocs plus bas ne retient pas ; au même niveau, si', async () => {
+  const cave = flatCell({ threats: [{ x: 2, y: 92, z: 0 }] });
+  assert.strictEqual(await cave.shelterWhileSealed(cave.info), 'leave_down');
+  assert.strictEqual(await cave.tryNightWork({ fromShelter: cave.shelterCraft().handoff }), true);
+  const zombie = flatCell({ threats: [{ x: 9, y: 99, z: 0 }] });
+  assert.strictEqual(await zombie.shelterWhileSealed(zombie.info), null);
+  assert.ok(zombie.events.some((e) => e.type === 'shelter_wait' && e.why === 'stuck:walled'), 'et on sait pourquoi');
+});
+
+test('abri qui ne ferme pas, sans pioche : trois essais, puis on en sort ; pas avec un monstre à la porte', async () => {
+  const sb = flatCell({ items: [], bot: { health: 20, food: 20 } });
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), null);
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), null);
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), 'leave_open');
+  const near = flatCell({ items: [], bot: { health: 20, food: 20 }, threats: [{ x: 6, y: 99, z: 0 }] });
+  for (let i = 0; i < 5; i++) assert.strictEqual(await near.shelterWhileSealed(near.info), null);
 });
 
 test('câblage : reshelter → la rive si mouillé, puis se terrer aussitôt', () => {
