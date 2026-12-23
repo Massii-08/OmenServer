@@ -6,6 +6,8 @@ const assert = require('node:assert');
 const { Vec3 } = require('vec3');
 const D = require('./digOut');
 const { digOut, stairStep, DIRS } = D;
+const { exitPendingShelter } = require('./shelter');
+const { enclosed } = require('../footReach');
 
 const FALL = new Set(['gravel', 'sand']);
 const FLUID = new Set(['water', 'lava']);
@@ -67,7 +69,7 @@ function makeBot(w, start, pocket) {
       for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) if (FLUID.has(w.name(x + ox, y + oy, z + oz))) log.wet++;
       w.set(x, y, z, 'air');
       const pick = Object.keys(inv).some((i) => /_pickaxe$/.test(i) && inv[i] > 0);
-      const item = n === 'stone' ? (pick ? 'cobblestone' : null) : n;
+      const item = n === 'stone' ? (pick ? 'cobblestone' : null) : (n === 'sandstone' && !pick ? null : n);
       if (item) inv[item] = (inv[item] || 0) + 1;
       fall(x, y, z);
       land();
@@ -197,4 +199,72 @@ test('la pose est refusée par le serveur : échec borné, pas de boucle', async
   assert.strictEqual(r.ok, false);
   assert.strictEqual(r.reason, 'all_blocked:no_progress');
   assert.ok(tries <= 24, `${tries} poses`);
+});
+
+// ─── SORTIR D'UN ABRI SANS OUTIL (carteC7/NethBot2, 40.09) ──────────────────────────────────────────
+// Fosse de quatre dans le sable et le grès, deux parois percées par un équipier, ni pioche ni bloc : `out escaped:true`, le bot au fond.
+const BEACH = 63;
+const beach = (holes) => (x, y, z) => (y >= BEACH || holes.has(`${x},${y},${z}`) ? 'air' : (y >= 61 ? 'sand' : 'sandstone'));
+const PIT4 = ['0,59,0', '0,60,0', '0,61,0', '0,62,0'];
+
+async function leave(t, pending) {
+  const ev = [];
+  t.bot._mcaShelterPending = Object.assign({ mode: 'pit', depth: 4, dugIn: true, top: { x: 0, y: BEACH, z: 0 } }, pending);
+  const r = await exitPendingShelter(t.bot, null, { emit: (e) => ev.push(e), sleep: async () => {}, pitStepUp: t.opts.stepUp, pitWalkTo: t.opts.walkTo });
+  return { r, out: ev.find((e) => e.action === 'out') };
+}
+
+test('abri : fosse aux parois percées, mains nues → un escalier jusqu en haut, et « sorti » seulement là', async () => {
+  const w = makeWorld(beach(new Set([...PIT4, '1,59,0', '1,60,0'])));
+  w.set(0, 61, 0, 'sandstone');                             // le toit
+  const t = makeBot(w, { x: 0, y: 59, z: 0 }, {});
+  const { r, out } = await leave(t);
+  assert.ok(t.cell().y >= BEACH - 1, `pieds à ${t.cell().y}, ${JSON.stringify(out)}`);
+  assert.deepStrictEqual([r.ok, out.ok, out.escaped], [true, true, true]);
+  assert.ok(t.log.dug <= 16, `${t.log.dug} coups`);
+  assert.strictEqual(t.log.buried, 0);
+});
+
+test('abri : trois sables en poche → il monte dessus, comme avec de la terre', async () => {
+  const w = makeWorld(beach(new Set(PIT4)));
+  const t = makeBot(w, { x: 0, y: 59, z: 0 }, { sand: 4 });
+  const { out } = await leave(t);
+  assert.ok(t.cell().y >= BEACH - 1);
+  assert.deepStrictEqual([out.escaped, t.log.dug], [true, 0]);
+});
+
+test('abri au pied d une colline : l escalier remonté à hauteur du bord, mais encore sous terre, continue jusqu à l air', async () => {
+  const hill = (x, y, z) => (y >= BEACH + Math.max(0, Math.min(6, 2 * x)) ? 'air' : 'dirt');
+  const w = makeWorld((x, y, z) => (PIT4.includes(`${x},${y},${z}`) ? 'air' : hill(x, y, z)));
+  for (const [x, z] of [[-1, 0], [0, 1], [0, -1]]) for (const y of [60, 61, 62, 63]) w.set(x, y, z, 'bedrock');
+  const read = w.read;
+  w.read = (x, y, z) => { const b = read(x, y, z); return b.name === 'bedrock' ? Object.assign(b, { diggable: false }) : b; };
+  const t = makeBot(w, { x: 0, y: 59, z: 0 }, {});
+  const { out } = await leave(t);
+  const c = t.cell();
+  assert.strictEqual(out.escaped, true, JSON.stringify(out));
+  assert.ok(isOpen(w.name(c.x, c.y + 2, c.z)) && isOpen(w.name(c.x, c.y + 5, c.z)), `encore sous terre en ${JSON.stringify(c)}`);
+});
+
+test('abri : sous l eau de tous côtés, il le DIT et n ouvre rien', async () => {
+  const holes = new Set(PIT4);
+  const w = makeWorld((x, y, z) => (y === 62 && !(x === 0 && z === 0) && Math.max(Math.abs(x), Math.abs(z)) <= 9 ? 'water' : (Math.abs(x) + Math.abs(z) === 1 && y <= 62 ? 'obsidian' : beach(holes)(x, y, z))));
+  const read = w.read;
+  w.read = (x, y, z) => { const b = read(x, y, z); return b.name === 'obsidian' ? Object.assign(b, { diggable: false }) : b; };
+  const t = makeBot(w, { x: 0, y: 59, z: 0 }, {});
+  const { r, out } = await leave(t);
+  assert.deepStrictEqual([r.ok, r.reason, out.ok, out.escaped], [false, 'still_in_pit', false, false]);
+  assert.strictEqual(t.log.wet, 0);
+});
+
+test('abri muré : la paroi est ouverte sur deux blocs de haut, le bot peut s en aller', async () => {
+  const w = makeWorld((x, y) => (y >= BEACH ? 'air' : 'sand'));
+  for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const y of [63, 64]) w.set(x, y, z, 'dirt');
+  w.set(0, 65, 0, 'dirt');
+  const t = makeBot(w, { x: 0, y: 63, z: 0 }, {});
+  assert.strictEqual(enclosed(w.read, t.cell()), true);
+  const { r, out } = await leave(t, { mode: 'walled', depth: 0, dugIn: false });
+  assert.strictEqual(enclosed(w.read, t.cell()), false);
+  assert.deepStrictEqual([r.ok, out.ok, out.mode], [true, true, 'walled']);
+  assert.ok(t.log.dug <= 3, `${t.log.dug} coups`);
 });
