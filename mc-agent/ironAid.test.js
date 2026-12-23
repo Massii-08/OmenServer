@@ -231,6 +231,9 @@ test('leftRoute : à pied si c est près, par /home si elle est à ma base, rien
   assert.strictEqual(r({ self: { x: 167, y: 15, z: 5 } }), 'home');
   assert.strictEqual(r({ self: { x: 167, y: 15, z: 5 }, safe: null }), null);
   assert.strictEqual(r({ self: { x: 167, y: 15, z: 5 }, now: T0 + A.LEFT_TTL_MS - 8000 }), null);
+  // Nu, de nuit : pas de traversée pour une pièce, le donneur reviendra.
+  assert.deepStrictEqual([r({ bareNight: true }), r({ bareNight: true, self: { x: 110, y: 66, z: 24 }, safe: { x: 92, y: 68, z: 28 } }), r({ bareNight: true, self: { x: 167, y: 15, z: 5 }, safe: { x: 60, y: 66, z: 20 } })],
+    ['walk', 'home', null]);
 });
 
 test('afterFail : trois échecs près de lui → on recommence dans la minute ; loin → une pause de 3 min au plus', () => {
