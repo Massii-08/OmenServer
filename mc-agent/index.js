@@ -20781,8 +20781,12 @@ setInterval(async () => {
       const pick = bestToolFor(bot, blk);                // sans la pioche qu'il faut, on n'y marche même pas (10 départs sur 24)
       if (!oregrab.canHarvest(blk, pick ? pick.type : (bot.heldItem && bot.heldItem.type))) continue;
       if (plan === 'walk') {
+        // Un autre a pris les jambes ou la main pendant nos `await` : les siennes d'abord (dixr1, dixs1 : quatre premiers arbres sur six
+        // laissés à deux bûches, le bot emmené d'un charbon à l'autre dès sa pioche en poche).
+        if (!oregrab.mayStartDig(bot.targetDigBlock)) break;
         try {
-          await oreGrabGoto(new pfGoals.GoalNear(blk.position.x, blk.position.y, blk.position.z, 1), 12000);
+          const w = await oreGrabGoto(new pfGoals.GoalNear(blk.position.x, blk.position.y, blk.position.z, 1), 12000);
+          if (w && /goal was changed/i.test(w.err || '')) break;
         } catch (e) { continue; }               // inatteignable → on laisse, sans insister
         // Portée de RAMASSAGE (PICKUP_REACH), pas portée de MINAGE (ORE_REACH) : miner depuis plus
         // loin détruit le bloc mais abandonne le drop au sol (mesure 21/10 : coal jamais ramassé).
