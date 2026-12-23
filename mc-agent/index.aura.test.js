@@ -56,7 +56,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     creeperPlan: CR.creeperPlan, isCreeperFusing: CR.isCreeperFusing, creeperAwayPoint: CR.awayPoint,
     creeperFleeDone: CR.fleeDone, CREEPER_FLEE_KEEP: CR.FLEE_KEEP,
     createHoldState: GH.createHoldState, holdSetGoal: GH.holdSetGoal, holdGoal: GH.hold, releaseGoalHold: GH.release, resumeGoalHold: GH.resume,
-    creeperEscape: require('./creeperEscape'), creeperFight: require('./creeperFight'), duel: require('./duel'), cooldownReady: A.cooldownReady, isThreatHostile: () => true, coverWhy: () => ({}), swallow: (c, e) => { throw e; },
+    creeperEscape: require('./creeperEscape'), creeperFight: require('./creeperFight'), duel: require('./duel'), cooldownReady: A.cooldownReady, isThreatHostile: () => true, RANGED: new Set(['skeleton']), coverWhy: () => ({}), swallow: (c, e) => { throw e; },
     withTimeout: (p) => p, pickCoverBlock: () => sb.block || null, takeCover: async () => { sb.calls.push('wall'); if (sb.onWall) sb.onWall(); return { ok: true, placed: 2 }; },
     vec3Lib: (x, y, z) => ({ x, y, z }),
     pfGoals: { GoalNearXZ: function (x, z, r) { this.x = x; this.z = z; this.r = r; }, GoalBlock: function (x, y, z) { this.x = x; this.y = y; this.z = z; this.who = 'case ' + [x, y, z]; } },
@@ -64,12 +64,12 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     lavaGuard: require('./lavaGuard'),   // fuite creeper : fenêtre stricte anti-lave (23/10)
   };
   vm.createContext(sb);
-  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_KNOWN_MS', '_creeperHold']) run(sb, constSrc(c));
-  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperKnown', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit']) run(sb, letSrc(l));
+  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
+  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit']) run(sb, letSrc(l));
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
-  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
+  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperTool', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
   return sb;
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -136,21 +136,21 @@ test('auraTick : zombie derrière un mur → pas de coup (ligne de vue)', () => 
 
 const fusingCreeper = (dx) => { const m = []; m[CR.SWELL_DIR_INDEX] = 1; return mob('creeper', dx, { metadata: m }); };
 
-test('creeperTick : creeper qui gonfle à 5 blocs → fuite à 10 blocs (opposé), pvp coupé, sprint + creeper_flee', () => {
+test('creeperTick : creeper qui gonfle à 5 blocs → fuite à 12 blocs et plus (opposé), pvp coupé, sprint + creeper_flee', () => {
   const sb = sandbox({ entities: [fusingCreeper(5)], pvpTarget: { id: 1 }, digging: true });
   run(sb, 'creeperTick()');
   assert.ok(sb.calls.includes('pvp_stop'), 'coupe le combat en cours');
   assert.ok(sb.calls.includes('stop_dig'), 'interrompt le minage');
   assert.ok(sb.calls.includes('sprint'));
-  assert.ok(sb.calls.includes('goal:-5,0'), sb.calls.join('|'));
+  assert.ok(sb.calls.includes('goal:-8,0'), sb.calls.join('|'));
   const ev = sb.events.find((e) => e.type === 'creeper_flee');
   assert.ok(ev && ev.fusing === true && ev.dist === 5);
 });
 
-test('creeperTick : creeper CALME à 3 blocs (les 11 morts) → fuite franche à 10 blocs, plus de petit pas à 6', () => {
+test('creeperTick : creeper CALME à 3 blocs (les 11 morts) → fuite franche à 12 blocs, plus de petit pas à 6', () => {
   const sb = sandbox({ entities: [mob('creeper', 3)] });
   run(sb, 'creeperTick()');
-  assert.ok(sb.calls.includes('goal:-7,0'), sb.calls.join('|'));
+  assert.ok(sb.calls.includes('goal:-10,0'), sb.calls.join('|'));
   const ev = sb.events.find((e) => e.type === 'creeper_flee');
   assert.ok(ev && ev.fusing === false && ev.dist === 3);
   const sb2 = sandbox({ entities: [mob('creeper', 8)] });
@@ -160,7 +160,7 @@ test('creeperTick : creeper CALME à 3 blocs (les 11 morts) → fuite franche à
   assert.ok(ev2 && ev2.fusing === false && ev2.dist === 8);
 });
 
-test('creeperTick : pendant la fuite, le planner NE PEUT PLUS poser son but (explore_waypoint au même ms) ; relâché à 10 blocs, pas avant', () => {
+test('creeperTick : pendant la fuite, le planner NE PEUT PLUS poser son but (explore_waypoint au même ms) ; relâché à 12 blocs, pas avant', () => {
   const cr = mob('creeper', 3);
   const sb = sandbox({ entities: [cr] });
   run(sb, 'creeperTick()');
@@ -170,12 +170,12 @@ test('creeperTick : pendant la fuite, le planner NE PEUT PLUS poser son but (exp
   // le creeper suit : à +1 s on re-vise le point de fuite (toujours à travers le verrou)
   sb.clock.t += 1000; sb.bot.entity.position = { x: -2, y: 70, z: 0 }; cr.position = { x: 1, y: 70, z: 0 };
   run(sb, 'creeperTick()');
-  assert.ok(sb.calls.includes('goal:-9,0'), sb.calls.join('|'));
-  // à 8 blocs : le chantier attend encore ; à 10, calme : verrou relâché, le planner reprend la main
-  sb.clock.t += 250; sb.bot.entity.position = { x: -7, y: 70, z: 0 };
-  run(sb, 'creeperTick()');
-  assert.ok(!sb.events.some((e) => e.type === 'creeper_flee_end'), 'jamais de reprise à moins de 10 blocs');
+  assert.ok(sb.calls.includes('goal:-12,0'), sb.calls.join('|'));
+  // à 10 blocs : le chantier attend encore ; à 12, calme : verrou relâché, le planner reprend la main
   sb.clock.t += 250; sb.bot.entity.position = { x: -9, y: 70, z: 0 };
+  run(sb, 'creeperTick()');
+  assert.ok(!sb.events.some((e) => e.type === 'creeper_flee_end'), 'jamais de reprise à moins de 12 blocs');
+  sb.clock.t += 250; sb.bot.entity.position = { x: -11, y: 70, z: 0 };
   run(sb, 'creeperTick()');
   const end = sb.events.find((e) => e.type === 'creeper_flee_end');
   assert.ok(end && end.why === 'safe' && end.dropped === 2, JSON.stringify(end));
@@ -269,7 +269,7 @@ test('creeperTick : la course cale (0 bloc en 1 s) → le pathfinder prend la su
   const sb = sandbox({ entities: [mob('creeper', 4.5, { position: { x: 4.5, y: 70, z: 0.5 } })] });
   sb.bot.blockAt = tunnel(-20, 20); sb.bot.entity.position = { x: 0.5, y: 70, z: 0.5 };
   for (let i = 0; i < 9; i++) { run(sb, 'creeperTick()'); sb.clock.t += 250; }
-  assert.deepStrictEqual(sb.calls.filter((c) => c.startsWith('goal:')), ['goal:case -7,70,0']);
+  assert.deepStrictEqual(sb.calls.filter((c) => c.startsWith('goal:')), ['goal:case -9,70,0']);
 });
 test('creeperTick : seul et armé → épée sortie, un coup en sprint à 3 blocs de portée, puis à reculons ; mort → le travail reprend', async () => {
   const cr = mob('creeper', 5.5); cr.metadata = [];
@@ -295,11 +295,13 @@ test('creeperTick : seul et armé → épée sortie, un coup en sprint à 3 bloc
   assert.strictEqual(sb.calls.filter((c) => c.startsWith('goal:')).pop(), 'goal:fours');
   assert.deepStrictEqual([sb.keys.forward, sb.keys.back], [false, false]);
 });
-test('creeperTick : un zombie en vue à côté → pas de combat, on part', () => {
-  const sb = sandbox({ entities: [mob('creeper', 4), mob('zombie', 6)], held: 'stone_sword', items: ['stone_sword'] });
-  sb.bot.blockAt = flat;
-  run(sb, 'creeperTick()');
-  assert.strictEqual(sb.events.find((e) => e.type === 'creeper_flee').mode, 'run');
+test('creeperTick : un squelette en vue à 8 blocs ou un zombie à 5 → pas de combat, on part ; un zombie à 8 (plus lent) n empêche pas de frapper', () => {
+  for (const [name, dx, mode] of [['skeleton', -8, 'run'], ['zombie', -5, 'run'], ['zombie', -8, 'strike']]) {
+    const sb = sandbox({ entities: [mob('creeper', 4), mob(name, dx)], held: 'stone_sword', items: ['stone_sword'] });
+    sb.bot.blockAt = flat;
+    run(sb, 'creeperTick()');
+    assert.strictEqual(sb.events.find((e) => e.type === 'creeper_flee').mode, mode, name + ' ' + dx);
+  }
 });
 // carteB12/NethBot3, 9,10-9,38 : cinq murs de suite, le creeper à 2,2-3,9 blocs, mort derrière le cinquième.
 test('creeperTick : coincé, le creeper à moins de 5 blocs → jamais de mur : on le repousse avec ce qu on a', () => {
@@ -335,6 +337,28 @@ test('creeperTick : coincé sans arme, le creeper à 6 blocs → un mur, compté
   assert.strictEqual(sb.calls.filter((c) => c.startsWith('goal:')).pop(), 'goal:iron_cave');
   sb.bot.entities[0].position.x = 4; sb.clock.t += 250; run(sb, 'creeperTick()');
   assert.strictEqual(sb.events.filter((e) => e.type === 'creeper_flee_end').length + sb.calls.filter((c) => c === 'wall').length, 2, 'pas de seconde fuite');
+});
+test('creeperTick : jamais deux murs de suite contre le même creeper → le deuxième coup, on lui fait face', async () => {
+  const cr = mob('creeper', 6);
+  const sb = sandbox({ entities: [cr], held: 'stone_pickaxe', items: ['stone_pickaxe', 'cobblestone'] });
+  sb._wornArmor = () => new Set(); sb.bot.blockAt = tunnel(-1, 20); sb.block = { name: 'cobblestone' };
+  run(sb, 'creeperTick()'); await flush(); await flush();
+  sb.clock.t += 6500; run(sb, 'creeperTick()');            // borne de 6 s : la fuite rend la main
+  sb.clock.t += 250; run(sb, 'creeperTick()'); await flush();
+  assert.strictEqual(sb.calls.filter((c) => c === 'wall').length, 1);
+  assert.strictEqual(run(sb, '_creeperFlee.mode'), 'strike');
+});
+test('creeperTick : sans arme, le même creeper qui revient une troisième fois en une minute → on l attend la pioche en main', () => {
+  const cr = mob('creeper', 4.5, { position: { x: 4.5, y: 70, z: 0.5 } });
+  const sb = sandbox({ entities: [cr], held: 'cobblestone', items: ['cobblestone', 'stone_pickaxe'] });
+  sb.bot.blockAt = flat; sb.bot.entity.position = { x: 0.5, y: 70, z: 0.5 };
+  const modes = [];
+  for (let i = 0; i < 3; i++) {
+    cr.position.x = 4.5; run(sb, 'creeperTick()'); modes.push(run(sb, '_creeperFlee.mode'));
+    cr.position.x = 14; sb.clock.t += 3000; run(sb, 'creeperTick()'); sb.clock.t += 3000;
+  }
+  assert.deepStrictEqual(modes, ['run', 'run', 'strike']);
+  assert.strictEqual(run(sb, '_creeperFlee'), null);
 });
 test('creeperTick : la bouchée est lâchée avant de courir (en mangeant on marche au pas)', () => {
   const sb = sandbox({ entities: [mob('creeper', 4)], using: true });
