@@ -88,7 +88,7 @@ function world(o = {}) {
       await sb.sleep(2000); sb.rebuilt.push(w); items.push({ name: 'stone_pickaxe', count: 1 });
       return true;
     },
-    ...(o.stair ? { descendDiagonal: o.stair, descentSurvivalTick: async () => {} } : { _caveStairTo: async () => ({ tried: false }) }), ironCaveCtx: () => ({ key: 'cave:1', x: ores[0].x, y: ores[0].y, z: ores[0].z, count: ores.length, dist: 30, ores }),
+    ...(o.stair ? { descendDiagonal: o.stair, descentSurvivalTick: async () => {}, caveNightSeal: async () => {} } : { _caveStairTo: async () => ({ tried: false }) }), ironCaveCtx: () => ({ key: 'cave:1', x: ores[0].x, y: ores[0].y, z: ores[0].z, count: ores.length, dist: 30, ores }),
     _teamClaims: { tryClaim: () => true, refresh: () => { sb.refreshed = (sb.refreshed || 0) + 1; }, release() {} }, taskToken: { cancelled: false },
     isInWater: () => false, escapeWater: async () => {}, _diamondFaceVisible: () => true, isLumberjackObjective: () => true,
     floodFillVein: async (b, q) => { sb.digs.push(sb.at()); left.delete([q.x, q.y, q.z].join(',')); items.push({ name: 'raw_iron', count: 1 }); }, branchSurvivalTick: async () => {}, _caveTorch: async () => {},
@@ -122,7 +122,7 @@ function world(o = {}) {
   }, s * 1000);
   vm.createContext(sb);
   const opt = (re) => (SRC.match(re) || []).slice(0);           // absents de l'ancien code : le test montre alors SON comportement
-  vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
+  vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveDown'), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
     ...opt(/^const CAVE_(?:WALK_IDLE|DIG_IDLE|LEG_IDLE|CALM|SAME_ALERT)_MS = .+$/mg), ...opt(/^let _caveCutAt = .+$/m),
     ...['withTimeout', 'caveTravelVerdict', 'caveInterruptCause', '_caveLegsTo', '_caveSettle', '_caveGotoOre', 'runCaveIron',
       'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : [])].map(fnSrc),
