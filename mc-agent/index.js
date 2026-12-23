@@ -71,7 +71,7 @@ const { mineDown: _mineDownRaw } = require('./skills/mineDown');   // gardé plu
 const { guard } = require('./skills/guard');
 const { giveItem, giveAll } = require('./skills/give');
 const { craftItem } = require('./skills/craft');
-const { planIntermediates, woodCountFallback, craftSignature, createCraftBackoff, logBase } = require('./craftPlan');
+const { planIntermediates, woodCountFallback, firstAxeWanted, craftSignature, createCraftBackoff, logBase } = require('./craftPlan');
 const { respawnFleePlan, fleeStuck, RESPAWN_FLEE_LEGS, RESPAWN_FLEE_LEG_MS, RESPAWN_STUCK_MS } = require('./respawnFlee');
 const { deposit } = require('./skills/deposit');
 const { equipItem, eat } = require('./skills/equip');
@@ -6191,7 +6191,7 @@ async function runGoalSkill(goal, gen) {
     // Bois SANS MOURIR (run 10) : repli à l'abri si un hostile menace un bot nu, exploration courte.
     // collectTimeoutMs (bûcheron, 20/10) : une bûche hors d'atteinte gelait le collect 90 s ×2 = tout le budget.
     const _ct = Number(goal.args && goal.args.collectTimeoutMs) > 0 ? { collectTimeoutMs: Number(goal.args.collectTimeoutMs) } : {};
-    return gatherWoodSafely(Object.assign({ name: logNames.length ? logNames : 'oak_log', count: _count, explore: true, fell: true }, _ct));
+    return gatherWoodSafely(Object.assign({ name: logNames.length ? logNames : 'oak_log', count: _count, explore: true, fell: true, afterTree: firstAxeHook() }, _ct));
   }
   // explore:true sur les gather de la chaîne autonome (bois/pierre/minerai) → le bot va chercher
   // la ressource si elle n'est pas dans le voisinage. (Les gather opportunistes internes — branchMine
@@ -15255,6 +15255,18 @@ function woodThreatNow(ignore) {
 function woodDangerNow() {
   const t = woodThreatNow(_woodHide ? _woodHide.ignore : []);
   return t ? Object.assign({ flee: true, reason: 'naked_hostile_near' }, t) : null;
+}
+
+/** Hache en bois au premier arbre d'une expédition (craftPlan.firstAxeWanted) : un seul essai, la table revient en poche. */
+function firstAxeHook() {
+  let tried = false;
+  return async (left) => {
+    if (tried || !firstAxeWanted({ inventory: bot.inventory.items(), left })) return;
+    tried = true;
+    const t0 = Date.now();
+    const r = await craftSmart({ name: 'wooden_axe', count: 1 });
+    emit({ type: 'first_axe', ok: !!(r && r.ok), reason: (r && r.reason) || undefined, left, took_ms: Date.now() - t0 });
+  };
 }
 
 /**

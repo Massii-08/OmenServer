@@ -182,6 +182,18 @@ function woodCountFallback(item, inventory, opts) {
   return (one.known && one.ok) ? 1 : count;
 }
 
+// HACHE EN BOIS AU PREMIER ARBRE (23/12) : 3 s la bûche à la main, 1,5 s à la hache, et le départ en demande 16. La table et
+// les bâtons servent de toute façon juste après ; il faut donc rembourser surtout la pose et la reprise de la table.
+const FIRST_AXE_MIN_LEFT = 8;
+
+/** PUR — l'arbre qu'on vient d'abattre paie-t-il une hache en bois pour les `left` bûches qui restent à couper ? */
+function firstAxeWanted({ inventory, left, tableAvailable = false } = {}) {
+  const inv = toCounts(inventory);
+  if (!(left >= FIRST_AXE_MIN_LEFT) || Object.keys(inv).some((n) => n.endsWith('_axe') && inv[n] > 0)) return false;
+  const plan = planIntermediates('wooden_axe', inv, { tableAvailable: tableAvailable || inv.crafting_table > 0 });
+  return plan.known && plan.ok;
+}
+
 /** PUR — signature de la matière de craft (change ⇔ un craft raté mérite d'être retenté). */
 function craftSignature(inventory) {
   const inv = toCounts(inventory);
@@ -222,6 +234,6 @@ function createCraftBackoff({ baseMs = BACKOFF_BASE_MS, maxMs = BACKOFF_MAX_MS }
 }
 
 module.exports = {
-  planIntermediates, woodCountFallback, craftSignature, createCraftBackoff, toCounts, logBase: _logBase,
+  planIntermediates, woodCountFallback, firstAxeWanted, craftSignature, createCraftBackoff, toCounts, logBase: _logBase,
   RECIPES, PLANKS_PER_LOG, STICKS_PER_CRAFT, TABLE_PLANKS, BACKOFF_BASE_MS, BACKOFF_MAX_MS,
 };
