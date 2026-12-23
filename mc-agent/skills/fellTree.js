@@ -308,7 +308,7 @@ async function _fell(bot, opts, token, held) {
           if (await go(picked())) {
             spent += Math.max(0, had - _logCount(bot));
             if (!stop()) await goto(bot, new goals.GoalBlock(tree.x, tree.y, tree.z), 4000, stop);   // il a repris sa table à côté
-          }
+          } else outfit = go;                                                          // pas encore de quoi (une bûche au sol) : à la prochaine
         } catch (e) { swallow('fell:outfit', e); }
       }
       // Les deux premières parties : on entre dans le tronc, le reste se casse au-dessus de la tête.
