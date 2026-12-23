@@ -11,7 +11,7 @@ const { swallow } = require('../swallow');
 // nos Movements, borné), on ne frappe qu'une fois au contact, et une bête ratée est écartée pour la
 // sortie — on passe à la suivante (au plus `maxFails` ratés).
 const { bestWeapon } = require('../tools');
-const { isReachablePrey } = require('../huntReach');
+const { isReachablePrey, PASSIVE_NAMES } = require('../huntReach');
 const { FOOD_POINTS } = require('../food');
 let pfGoals; try { pfGoals = require('mineflayer-pathfinder').goals; } catch (e) { pfGoals = null; }
 
@@ -57,6 +57,16 @@ const MISSED_NEAR = 12;
 const MISSED_MOVED = 24;
 const HERD_BONUS = 5;               // une bête en troupeau : les suivantes sont à deux pas
 const CLIMB_COST = 2.5;             // un bloc de dénivelé coûte bien plus qu'un bloc de plat (saut, creusement)
+
+// Un poulet ou un lapin prend le même temps qu'un cochon et rapporte quatre fois moins (211 prises, 23/12 : 1,5 point contre 5,5).
+const SPECIES_COST = { sheep: 10, chicken: 16, rabbit: 24 };
+
+/** Bêtes autour de celle-ci (elle comprise, ≤ 12 blocs) : un troupeau vaut le détour, pas une bête seule. */
+function preyGroup(bot, prey) {
+  const at = prey && prey.position;
+  return at ? Object.values(bot.entities || {}).filter((e) => e && e.position && e.isValid !== false && PASSIVE_NAMES.includes(e.name)
+    && Math.hypot(e.position.x - at.x, e.position.z - at.z) <= 12 && Math.abs(e.position.y - at.y) <= 6).length : 0;
+}
 
 /** PUR — effort pour rejoindre une bête : distance à plat + dénivelé (cher) + déjà ratée. */
 function preyCost(self, pos, { missed = false } = {}) {
@@ -106,7 +116,7 @@ function _pickPrey(bot, { radius, names, avoid, maxCost = Infinity, at = Date.no
       const missed = !!m && at - m.at < MISSED_TTL_MS;
       // Ratée d'ICI il y a moins de 3 min : le même essai donnerait le même échec (sauf si elle est venue à nous).
       if (missed && _dist(bot, e) > MISSED_NEAR && Math.hypot(self.x - m.x, self.z - m.z) < MISSED_MOVED) continue;
-      const c = preyCost(self, e.position, { missed }) - _herdBonus(bot, e);
+      const c = preyCost(self, e.position, { missed }) - _herdBonus(bot, e) + (names ? 0 : SPECIES_COST[e.name] || 0);
       if (preyCost(self, e.position) > maxCost) continue;
       if (c < bestCost) { best = e; bestCost = c; }
     }
@@ -463,4 +473,4 @@ async function huntPassive(bot, { count = 1, maxDistance = 32, names = null, max
   return out;
 }
 
-module.exports = { huntPassive, preyOutcome, endFight, preyCost, cheapestPrey, stagePoint, stuckWhy, APPROACH_NEAR, APPROACH_MS, KILL_TIMEOUT_MS, STALL_MS, GRACE_MS };
+module.exports = { huntPassive, preyGroup, preyOutcome, endFight, preyCost, cheapestPrey, stagePoint, stuckWhy, APPROACH_NEAR, APPROACH_MS, KILL_TIMEOUT_MS, STALL_MS, GRACE_MS };

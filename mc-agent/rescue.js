@@ -19,8 +19,8 @@ function pinnedWhy({ hp, sheltered = false } = {}) {
 }
 
 /** Points de nourriture qu'un donneur peut laisser : tout s'il est repu, sinon ce qui dépasse sa réserve. */
-function rescueFoodPoints({ points = 0, food = 0 } = {}) {
-  return Math.max(0, points - (food > REGEN_FOOD ? 0 : 12));
+function rescueFoodPoints({ points = 0, food = 0, hurt = false } = {}) {
+  return Math.max(0, points - (food > REGEN_FOOD ? 0 : hurt ? 6 : 12));   // il est blessé : je ne garde qu'un repas
 }
 
 /** Blessé avec de quoi guérir (nourriture ou régénération en cours) : on guérit AVANT de reprendre. */
