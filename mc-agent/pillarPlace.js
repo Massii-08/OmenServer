@@ -3,19 +3,42 @@
 // sol (+0,42). Le corps occupe encore la case, le serveur refuse sans un mot, et mineflayer attend 5 s un bloc qui ne viendra
 // pas : 6 s par étage, 92 s pour 17, puis autant de chemins recalculés pour rien. Ici, une pose demandée sous le corps en plein
 // saut attend que les pieds aient dépassé la case (+1, 3e tick du saut), tête baissée : le geste d'un joueur, celui de pillarUp.
+//
+// CONTRE UNE TABLE, UN FOUR, UN COFFRE (23/12, carteD5/NethBot3, 4,25 à 6,2) : debout sur sa table après avoir lancé son four, 27 poses,
+// 27 fenêtres ouvertes, deux minutes perdues. Un clic droit les OUVRE, sauf accroupi. La bibliothèque s'accroupit bien, mais chez elle
+// seulement : mineflayer l'annonce dans `player_input` dès la 1.21.3, où le serveur ne le lit qu'à partir de la 1.21.6. Entre les
+// deux il attend `entity_action`, comme avant ; un vrai client envoie les deux.
+const { USABLE_BLOCK } = require('./furnaceJob');
+
 const RISE_TICKS = 30;         // deux sauts : plafond, eau, bête sur la tête → il ne montera pas
 const SEEN_MS = 1500;          // une pose acceptée se voit en 100 ms
 const SAY_EVERY_MS = 60000;
 const HALF = 0.3;
 const AHEAD = 6;               // pas du chemin regardés devant soi : la main se prépare
 const HOLD_MS = 1500;          // chaque bloc posé fait recalculer le chemin : entre deux étages, la main reste réservée
+const TICK_MS = 150;           // un tick en prend 50 : au-delà, la physique est arrêtée
+const REFUSALS = 2;            // une case refusée deux fois ne sera pas acceptée la troisième
+const REFUSED_MS = 60000;
+const AVOIDS = Symbol('mca.avoidRefused');
 
 /** Le corps, pieds en `p`, est-il dans la case `d` ou juste au-dessus d'elle ? */
 function over(p, d) {
   return p.x + HALF > d.x && p.x - HALF < d.x + 1 && p.z + HALF > d.z && p.z - HALF < d.z + 1 && p.y > d.y - 0.6 && p.y < d.y + 1.6;
 }
 
-/** Remplace `bot.placeBlock`. Trace `pillar_place` : n poses sous les pieds depuis la dernière, `ko` ratées, `ms` en moyenne. */
+/** Le pathfinder ne pose plus là où deux poses ont échoué : il passe ailleurs, ou descend d'un pas. Il nomme la case à remplir, ou celle du dessus (un pont). */
+function avoidRefused(moves, bot) {
+  if (!moves || !Array.isArray(moves.exclusionAreasPlace) || moves[AVOIDS]) return false;
+  moves[AVOIDS] = true;
+  const no = (q) => !!bot._mcaNoPlace && (bot._mcaNoPlace(q.x, q.y, q.z) || bot._mcaNoPlace(q.x, q.y - 1, q.z));
+  moves.exclusionAreasPlace.push((b) => (b && b.position && no(b.position) ? 100 : 0));
+  return true;
+}
+
+/**
+ * Remplace `bot.placeBlock`. Traces `pillar_place` : n poses sous les pieds depuis la dernière, `ko` ratées, `ms` en moyenne ;
+ * `place_refused` : deuxième échec sur la même case, contre le bloc `on`.
+ */
 function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = SEEN_MS } = {}) {
   if (!bot || typeof bot.placeBlock !== 'function' || typeof bot._placeBlockWithOptions !== 'function' || bot._mcaPillarPlace) return false;
   bot._mcaPillarPlace = true;
@@ -32,6 +55,41 @@ function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = 
     const end = (e) => { bot.removeListener('physicsTick', look); if (e) reject(e); else resolve(); };
     bot.on('physicsTick', look);                               // la position du tick part juste après : la pose la suit
     look();
+  });
+
+  const nextTick = () => new Promise((resolve) => {
+    const end = () => { clearTimeout(timer); bot.removeListener('physicsTick', end); resolve(); };
+    const timer = setTimeout(end, TICK_MS);
+    bot.on('physicsTick', end);
+  });
+  /** Accroupi, aux yeux du serveur aussi. */
+  const crouch = (on) => {
+    bot.setControlState('sneak', on);
+    if (bot.supportFeature('newPlayerInputPacket') && !bot.supportFeature('entityActionUsesStringMapper')) bot._client.write('entity_action', { entityId: bot.entity.id, actionId: on ? 0 : 1, jumpBoost: 0 });
+  };
+  /** Le geste du joueur : accroupi un tick avant le clic, debout après, quelle que soit l'issue (accroupi, il n'ouvrirait plus son four). */
+  async function crouched(job) {
+    try {
+      for (let i = 0; i < 3; i++) { crouch(true); await nextTick(); if (bot.getControlState('sneak')) break; }   // la garde du bord a pu le relever
+      return await job();
+    } finally { crouch(false); }
+  }
+
+  const refused = new Map();                                   // case → { n, at }
+  bot._mcaNoPlace = (x, y, z) => {
+    const r = refused.size ? refused.get(`${x},${y},${z}`) : null;
+    return !!r && r.n >= REFUSALS && now() - r.at < REFUSED_MS;
+  };
+  /** Retenir l'issue. Un saut lâché en route (chemin recalculé) n'est pas un refus : rien n'est parti. */
+  const judged = (job, d, ref) => job.then((v) => { refused.delete(`${d.x},${d.y},${d.z}`); return v; }, (e) => {
+    if (!/jump released/.test(String(e && e.message))) {
+      if (refused.size > 200) refused.clear();
+      const key = `${d.x},${d.y},${d.z}`, r = refused.get(key);
+      const k = r && now() - r.at < REFUSED_MS ? r.n + 1 : 1;
+      refused.set(key, { n: k, at: now() });
+      if (k === REFUSALS) onEvent({ type: 'place_refused', x: d.x, y: d.y, z: d.z, on: ref.name, why: String(e && e.message).slice(0, 60) });
+    }
+    throw e;
   });
 
   async function under(ref, face, d) {
@@ -54,12 +112,14 @@ function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = 
 
   bot.placeBlock = function pillarPlace(ref, face) {
     const p = bot.entity && bot.entity.position;
-    const d = ref && ref.position && face && face.y === 1 && !face.x && !face.z ? ref.position.offset(0, 1, 0) : null;
-    if (!d || !p || !bot.getControlState('jump') || !over(p, d)) return place.apply(this, arguments);
+    if (!ref || !ref.position || !face || !p) return place.apply(this, arguments);
+    const d = ref.position.offset(face.x, face.y, face.z);
+    const how = USABLE_BLOCK.test(ref.name || '') ? crouched : (job) => job();
+    if (face.y !== 1 || face.x || face.z || !bot.getControlState('jump') || !over(p, d)) return judged(how(() => place.apply(this, arguments)), d, ref);
     const key = `${d.x},${d.y},${d.z}`;
     if (!pending || pending.key !== key) {
       const mine = { key, job: null };
-      mine.job = under(ref, face, d).finally(() => { if (pending === mine) pending = null; });
+      mine.job = judged(how(() => under(ref, face, d)), d, ref).finally(() => { if (pending === mine) pending = null; });
       pending = mine;
     }
     return pending.job;
@@ -79,4 +139,4 @@ function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = 
   return true;
 }
 
-module.exports = { installPillarPlace, over };
+module.exports = { installPillarPlace, avoidRefused, over };

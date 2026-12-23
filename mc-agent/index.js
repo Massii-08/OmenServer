@@ -210,8 +210,8 @@ const { installClientLoaded } = require('./clientLoaded');   // annonce « monde
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
-const { installPillarPlace } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
-const { routeToOre, routeGoal, routeMoves, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
+const { installPillarPlace, avoidRefused } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
+const { routeToOre, routeGoal, routeMoves, routeSnags, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
@@ -12106,6 +12106,7 @@ function _caveBudgetRecord(r) {
 let _tpCount = 0;                    // téléportations vues (onTeleport) — lu pendant le trajet (niveau module, piège #56)
 let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
 let _routeBusy = false;              // trajet calculé en cours (_mountainRoute) : la main et le sol sont à lui — lu par le ramassage au passage et `unjam`
+const _routeSnags = routeSnags();     // où les trajets calculés se sont arrêtés : deux fois au même endroit, le suivant passe ailleurs
 let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours — lu par le timer du ramassage (oregrab.grabScope)
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
 let _caveWay = null;                 // sortie de grotte en cours : { d0, dist(), mining } — lu par foodHeldBy (timer de faim)
@@ -13218,7 +13219,7 @@ async function _mountainRoute(ore, tok, leftMs, errs) {
   const t0 = Date.now();
   const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
   let r = null;
-  try { r = await routeToOre(_routeCell(), bot.entity.position, ore, { blocks }); } catch (e) { swallow('mountain:route', e); }
+  try { r = await routeToOre(_routeSnags.past(_routeCell(), t0), bot.entity.position, ore, { blocks, noPut: bot._mcaNoPlace }); } catch (e) { swallow('mountain:route', e); }
   const calc = Date.now() - t0;
   if (r && r.places > blocks) r = null;
   let ok = null;
@@ -13232,8 +13233,10 @@ async function _mountainRoute(ore, tok, leftMs, errs) {
     ok = errs.length === n;
   }
   const last = ok === false && errs[errs.length - 1];
+  const why = last ? String(last.name || last.message).slice(0, 40) : undefined;
+  if (why && !/^(GoalChanged|PathStopped)$/.test(why) && bot.entity) _routeSnags.note(bot.entity.position, why, Date.now());   // coupé par un autre : le trajet n'y est pour rien
   emit({ type: 'mountain_route', x: ore.x, y: ore.y, z: ore.z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
-    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why: last ? String(last.name || last.message).slice(0, 40) : undefined });
+    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why });
 }
 
 /**
@@ -18853,6 +18856,7 @@ async function onSpawn() {
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) creeperEscape.installFoeZone(m, creeperZoneNow);
+      for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) avoidRefused(m, bot);   // deux poses refusées : pas de troisième
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) { guardFurnaces(m, isMyFurnace); guardFloorMoves(m, bot); }
       if (!bot._mcaFurnaceEye) { bot._mcaFurnaceEye = true; bot.on('blockUpdate', noteFurnaceDug); }
