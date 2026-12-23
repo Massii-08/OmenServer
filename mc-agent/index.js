@@ -245,6 +245,7 @@ const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
 const { awaitExit, tokenDescendsFrom } = require('./skillExpiry');
 const { createWaterLock, WATER_PRIO } = require('./waterLock');
 const { swallow, setSwallowEmit } = require('./swallow');
+const { installFindCorners } = require('./findCorners');
 setSwallowEmit(emit);   // erreurs avalées mais DITES (débit limité) — cf. swallow.js
 const { rushResumesPlanner, plannerOrphanVerdict } = require('./plannerRevive');
 const { shelterToken, shelterCancelLoopNote } = require('./shelterToken');
@@ -8750,11 +8751,11 @@ function nightTuckedNow() {
 /** Le bot est-il « sous terre » pour la discipline de nuit ? y < 45, ou descendu et scellé cette nuit. */
 function nightUndergroundNow() {
   const p = bot && bot.entity && bot.entity.position;
-  // Ciel au-dessus ? (24/10) seulement dans la frange 45-50 où il départage grotte et vallée : ≥ 2 blocs pleins
-  // (hors feuillage) dans les 24 au-dessus de la tête = sous roche.
+  // Ciel au-dessus ? (24/10) dans la frange 45-50 où il départage grotte et vallée, et après une descente de cette nuit
+  // (il a pu mourir ou rentrer depuis) : ≥ 2 blocs pleins (hors feuillage) dans les 24 au-dessus de la tête = sous roche.
   let covered = false;
   try {
-    if (p && p.y >= 45 && p.y < 50) {
+    if (p && p.y >= 45 && (p.y < 50 || _nightWork)) {
       let solid = 0;
       for (let dy = 2; dy <= 24 && solid < 2; dy++) {
         const b = bot.blockAt(p.floored().offset(0, dy, 0));
@@ -8762,7 +8763,7 @@ function nightUndergroundNow() {
       }
       covered = solid >= 2;
     }
-  } catch (e) { covered = false; }
+  } catch (e) { covered = null; }
   return nightUnderground(_nightWork, { y: p ? p.y : null, night: _nightId(), now: Date.now(), covered });
 }
 
@@ -18139,6 +18140,7 @@ if (NO_GIVE) {
     };
   });
 }
+bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('find:corners', e) }));   // arbres et tables aux coins de sections, invisibles pour mineflayer
 bot.loadPlugin(pathfinder);
 installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
