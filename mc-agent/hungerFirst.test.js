@@ -243,9 +243,16 @@ test('wantsFood : blessé sans régénération possible → il le dit à 16 de f
 
 test('foodFirstStep : une pièce à livrer et la vie du trajet → la livraison passe avant la chasse (escp1 : 72 s de sorties à vide)', async () => {
   const sb = ffSandbox();
+  sb.bot.health = 8.35;
   sb.aidGoesNow = (g) => g.skill === 'deliverIronAid';
   assert.strictEqual(await ff(sb, 'deliverIronAid'), null);
   assert.ok(!sb.events.some((e) => e.type === 'food_first'), JSON.stringify(sb.events));
+  // Sous 6 PV sans rien pour remonter, l'inverse : manger d'abord.
+  const weak = ffSandbox({ onRun: (s) => { s.points = 6; } });
+  weak.bot.health = 4;
+  weak.aidGoesNow = (g) => g.skill === 'deliverIronAid';
+  await ff(weak, 'deliverIronAid');
+  assert.strictEqual(weak.runs, 1);
 });
 
 test('foodFirstStep : la survie tient encore le bot (warp, eau) → on attend, sans brûler d’essai (sec1 : six sorties à vide) ; jamais sans fin', async () => {
