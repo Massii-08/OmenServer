@@ -296,6 +296,7 @@ const {
   FOOD_DROP_RADIUS, pickFoodDrop,
 } = require('./food');
 const { runEnsureFood, runHuntCook, foodRunPreempt } = require('./foodRun');
+const { meatJobPlan, meatCollectPlan } = require('./meatJob');
 const { isRawMeat, rawEatAllowed, ateFields, cookLotPlan, ironFuelReserve, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS, COOK_FAIL_COOLDOWN_MS } = require('./cookMeat');
 // L'EXPÉDITION VERS LE GIBIER (19/10) : à vraie faim, de jour, en surface, sans aucun passif à ≤ 32 blocs,
 // UNE marche vers la cellule à animaux la plus proche connue de la carte du groupe. Les décisions pures
@@ -5121,6 +5122,7 @@ async function smeltWithFurnace(input, output, count, fuelOverride, opts = {}) {
   // Four de mine LOIN (22/10, NethBot1 : 14 min de `furnace_job_running` avec le four 40 blocs plus bas) :
   // il ne bloque plus les autres fours — seul un four de mine à portée de retour garde la priorité.
   if (_furnaceJob && furnaceJobNear()) return { ok: false, reason: 'furnace_job_running' };
+  if (typeof _meatJob !== 'undefined' && _meatJob) await meatJobCollect('smelt');   // sinon le four de la viande serait pris pour un four libre
   _stillBusy = true;    // immobilité LÉGITIME (poll du four ≤3 min) — le desync-watchdog ne doit pas tirer
   // RAISON TOUJOURS RENSEIGNÉE (vu en session vivante : `armor_smelt ok:false reason:"?"`, un échec
   // à la cause PERDUE sur le chemin qui fabrique l'armure). Le trou est dans `smelt` lui-même
@@ -5420,6 +5422,77 @@ function meatCookAccess({ walk = true } = {}) {
   } catch (e) { return null; }
 }
 
+// LA VIANDE CUIT À CÔTÉ DU FER (23/12, meatJob.js) : un second four, le temps de la fournée de fer. NIVEAU MODULE (piège #56).
+let _meatJob = null;              // { pos, name, out, count, at, readyAt }
+
+/** Le fer vient d'être mis à cuire : la viande crue dans un second four à côté, puis on repart travailler. */
+async function meatBeside(ironCount) {
+  if (!NO_GIVE || IS_MAPPER || _meatJob) return false;
+  const tok = taskToken;   // CAPTURÉ
+  const t0 = Date.now();
+  const items = () => bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+  const skip = (reason) => { if (reason !== 'few_raw') emit({ type: 'meat_job', phase: 'skip', reason }); return false; };
+  try {
+    const tdef = bot.registry.blocksByName.crafting_table;
+    const table = items().some((i) => i.name === 'crafting_table') || !!(tdef && bot.findBlock({ matching: [tdef.id], maxDistance: 4 }));
+    const plan = meatJobPlan({ items: items(), ironCount, table, threatDist: _nearestThreatDist(), wet: isInWater(bot) });
+    if (!plan.go) return skip(plan.reason);
+    if (plan.craft) { const r = await craftSmart({ name: 'furnace', count: 1 }); if (!r || !r.ok) return skip('craft_failed'); }
+    const prep = fuelPrepPlan(items(), plan.count);
+    if (prep.convert) await craftSmart({ name: prep.convert.to, count: prep.convert.logs });
+    const count = Math.min(plan.count, prep.smeltable);
+    if (!prep.load || count < 1) return skip('no_fuel');
+    if (tok.cancelled) return false;
+    const place = await placeFurnace('mine');
+    if (!place || !place.ok || !place.pos) return skip('no_space');
+    const pos = { x: place.pos.x, y: place.pos.y, z: place.pos.z };
+    const now = Date.now();
+    _meatJob = { pos, name: plan.name, out: plan.out, count, at: now, readyAt: jobReadyAt(now, count) };
+    const id = (n) => bot.registry.itemsByName[n].id;
+    let ok = false;
+    try {
+      const f = await bot.openFurnace(bot.blockAt(vec3Lib(pos.x, pos.y, pos.z)));
+      await f.putFuel(id(prep.load.name), null, prep.load.qty);
+      await f.putInput(id(plan.name), null, count);
+      f.close();
+      ok = true;
+    } catch (e) { swallow('meat:load', e); }
+    emit({ type: 'meat_job', phase: 'start', item: plan.name, count, fuel: `${prep.load.name}x${prep.load.qty}`, ok, took_ms: Date.now() - t0 });
+    if (!ok) await meatJobCollect('load_failed');
+    return ok;
+  } catch (e) { swallow('meat:beside', e); return false; }
+}
+
+/** Reprendre la viande (et ce qui est resté cru), puis le four. En danger ou loin : plus tard. Jamais de throw. */
+async function meatJobCollect(why) {
+  const j = _meatJob;
+  if (!j) return false;
+  const tok = taskToken;
+  const t0 = Date.now();
+  try {
+    const plan = () => meatCollectPlan({ job: j, now: Date.now(), dist: _distToJob(j), threatDist: _nearestThreatDist(), hp: bot.health });
+    let act = plan();
+    while (act === 'wait' && !tok.cancelled) { await sleep(500); act = plan(); }
+    if (act === 'forget') { _meatJob = null; emit({ type: 'meat_job', phase: 'forgotten', count: j.count }); }
+    if (act !== 'take' || tok.cancelled) return false;
+    if (_distToJob(j) > 3.5) await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNear(j.pos.x, j.pos.y, j.pos.z, 2)), 12000, () => { try { stopMotion(); } catch (e) {} });
+    const fb = _distToJob(j) <= 5 ? bot.blockAt(vec3Lib(j.pos.x, j.pos.y, j.pos.z)) : null;
+    if (!fb) return false;
+    if (fb.name !== 'furnace') { _meatJob = null; emit({ type: 'meat_job', phase: 'lost', why, count: j.count }); return false; }
+    const n0 = _invTotal((i) => i.name === j.out);
+    const f = await bot.openFurnace(fb);
+    const emptied = await emptyFurnace(f);
+    try { f.close(); } catch (e) { swallow('meat:close', e); }
+    if (!emptied) return false;
+    _meatJob = null;
+    await sleep(250);
+    await makeRoomForTableReclaim('furnace');
+    await reclaimBlock(j.pos, 'furnace');
+    emit({ type: 'meat_job', phase: 'collect', why, item: j.out, cooked: _invTotal((i) => i.name === j.out) - n0, of: j.count, took_ms: Date.now() - t0 });
+    return true;
+  } catch (e) { swallow('meat:collect', e); return false; }
+}
+
 /** Le plan de cuisson pour l'instant présent (combustible au-delà de la réserve du fer). */
 function meatCookPlanNow({ walk = true, sealed = false } = {}) {
   let items = [];
@@ -5443,6 +5516,7 @@ function meatCookPlanNow({ walk = true, sealed = false } = {}) {
 async function cookBetweenGoals(g) {
   const w0 = Date.now();
   while (_cookBusy && Date.now() - w0 < COOK_LOT_HARD_MS) await sleep(500);
+  if (typeof _meatJob !== 'undefined' && _meatJob && Date.now() >= _meatJob.readyAt) await meatJobCollect('goal');
   if (g && g.skill === 'huntCook') return;                   // la chasse cuit son propre lot
   try { await cookMeatLot('goal'); } catch (e) { /* best-effort */ }
 }
@@ -9082,7 +9156,7 @@ function adoptNearbyFurnace() {
 /** Une case est-elle un de mes fours pleins ? Lu par le pathfinder à chaque bloc qu'il voudrait casser. */
 function isMyFurnace(p) {
   const at = (j) => !!j && j.pos.x === p.x && j.pos.y === p.y && j.pos.z === p.z;
-  return at(_furnaceJob) || _parkedFurnaces.some(at);
+  return at(_furnaceJob) || _parkedFurnaces.some(at) || (typeof _meatJob !== 'undefined' && at(_meatJob));
 }
 
 /** J'ai cassé mon propre four (galerie, minage) : son fer est au sol, inutile d'attendre la cuisson. */
@@ -9256,6 +9330,7 @@ async function startFurnaceJob(count, opts = {}) {
   setFurnaceJob({ pos, count: fuel.smeltable, at: now, readyAt: jobReadyAt(now, fuel.smeltable) });
   emit({ type: 'smelt_while_mining', phase: 'start', raw: fuel.smeltable, fuel: `${fuel.loads[0].name}x${fuel.loads[0].qty}`, ok });
   if (ok && typeof bookmarkFurnace === 'function') bookmarkFurnace(pos);
+  if (ok && opts.where !== 'shelter' && typeof meatBeside === 'function') await meatBeside(fuel.smeltable);
   if (!ok) await collectFurnaceJob('load_failed');   // rien ne doit rester coincé dans le four
   return ok;
 }
@@ -9315,6 +9390,7 @@ async function collectFurnaceJob(why, opts = {}) {
   await reclaimBlock(j.pos, 'furnace');
   const after = ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i.name === 'iron_ingot' ? i.count : 0), 0);
   emit({ type: 'smelt_while_mining', phase: 'collect', why, ingots: after - before, waited_s: Math.round((Date.now() - j.at) / 1000) });
+  if (typeof meatJobCollect === 'function') await meatJobCollect(why);
   return true;
 }
 
