@@ -11030,6 +11030,12 @@ async function fetchForgeFuel(g) {
   return ok;
 }
 
+/** De quoi fondre `need` fers, réserve de bois déduite (four laissé seul, ou surveillé sorte après sorte) ? */
+function forgeBurns(need) {
+  const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+  return fuelPrepPlan(items, need).smeltable >= need || spareFuelUnits(items) >= need;
+}
+
 /** Entre deux buts : pioche manquante, puis la prochaine pièce d'armure si le fer en poche la paie. */
 async function forgeFrontier(g) {
   if (!g || (FORGE_SKIP_SKILLS.has(g.skill) && !armorFirst(g)) || taskToken.cancelled || craftLowHpBlocked()) return;
@@ -11039,10 +11045,9 @@ async function forgeFrontier(g) {
   const plan = forgePlan(sig);
   if (!plan || (_furnaceJob && plan.act !== 'craft' && !furnaceMakeWay())) return;
   if (plan.act === 'smelt') {
-    const items = () => bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
-    const burns = () => fuelPrepPlan(items(), plan.need).smeltable >= plan.need || spareFuelUnits(items()) >= plan.need;
-    if (!furnaceAtHand(items(), furnaceCraftable())) return;
-    if (!burns() && !((await fetchForgeFuel(g)) && burns())) return;
+    const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+    if (!furnaceAtHand(items, furnaceCraftable())) return;
+    if (!forgeBurns(plan.need) && !((await fetchForgeFuel(g)) && forgeBurns(plan.need))) return;
     if (taskToken.cancelled) return;
   }
   await _forgeRun('frontier', plan, { ironKeep: sig.ironKeep, work: true }, FORGE_MAX_MS, g.name);
@@ -11068,7 +11073,10 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   try { r = await boundedTask(() => ensureArmor(armorOpts), ms, { name: 'forge', own: true }); }
   finally { _skillInFlight--; _armorBusy = wasBusy; }
   const worn = _wornArmor().size;
-  if (worn <= before) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
+  // Panne sèche en pleine fonte : le fer cru est revenu, la frontière suivante va chercher du combustible (son propre délai).
+  const left = worn <= before ? forgePlan(forgeSig()) : null;
+  const dry = !!left && left.act === 'smelt' && !forgeBurns(left.need);
+  if (worn <= before && !dry) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
   emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: worn > before, worn, reason: worn > before ? null : ((r && (r.why || r.reason)) || 'no_piece'),
     took_ms: Date.now() - t0 });
 }
