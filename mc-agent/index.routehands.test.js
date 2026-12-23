@@ -20,7 +20,7 @@ function timer(text, bot, events, more) {
     bot, emit: (e) => events.push(e), setInterval: (f) => { tick = f; }, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), setTimeout, clearTimeout,
     oregrab: require('./oregrab'), lavaGuard: require('./lavaGuard'), lavaAvoided: () => {}, bestToolFor: () => null, furnaceAround: () => true, _craftDepth: 0, _huntCookBusy: 0, _stairDepth: 0,
     veinBusy: () => false, isInWater: () => false, _furnaceDist: () => null, swallow: (c, e) => { events.push({ type: 'swallow', c, e: String(e && e.stack) }); }, stopMotion: () => { events.push({ type: 'stop' }); },
-    vec3Lib: require('vec3'), recordJam: require('./jamEscalate').recordJam, _floatSettleUntil: 0, _furnaceWaitUntil: 0, _jamSample: null,
+    vec3Lib: require('vec3'), ahead: require('./heading').ahead, recordJam: require('./jamEscalate').recordJam, _floatSettleUntil: 0, _furnaceWaitUntil: 0, _jamSample: null,
     pfGoals: require('mineflayer-pathfinder').goals, require, _oreDetourMemo: {}, Math, Date, Object, Promise, String, Set, undefined,
   }, more);
   const sandbox = new Proxy(box, { has: () => true, get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : false), set: (t, k, v) => { t[k] = v; return true; } });
@@ -57,11 +57,11 @@ test('la pose commence pendant que le ramassage sort sa pioche : il ne donne pas
   s.bot.pathfinder.goal = { trip: true };
   let placing = false;
   s.bot._mcaPlacing = () => placing;
-  await pickup(s, { bestToolFor: () => ({ name: 'stone_pickaxe' }), _routeBusy: false })();
+  await pickup(s, { bestToolFor: () => s.bot.heldItem, _routeBusy: false })();
   assert.strictEqual(s.bot.dug.length, 1, 'témoin');
   s.w.set(2, 64, 0, 'coal_ore');
   s.bot.equip = async () => { placing = true; };
-  await pickup(s, { bestToolFor: () => ({ name: 'stone_pickaxe' }) })();
+  await pickup(s, { bestToolFor: () => s.bot.heldItem })();
   assert.strictEqual(s.bot.dug.length, 1);
   s.w.stop();
 });

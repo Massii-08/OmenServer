@@ -5,6 +5,7 @@ const { descendDiagonal } = require('./descendDiagonal');
 
 // --- Fake bot minimal pour tester la géométrie + anti-lave (sans vrai mineflayer).
 // On simule une colonne d'air avec un sol stone + un "champ" de blocs nommés à des positions clés.
+const SOUTH = Math.PI, EAST = -Math.PI / 2;                    // yaw 0 = nord (heading.js)
 function pos(x, y, z) { return { x, y, z, offset(dx, dy, dz) { return pos(x + dx, y + dy, z + dz); } }; }
 
 function makeBot({ startY = 10, world = {}, yaw = 0 } = {}) {
@@ -156,7 +157,7 @@ test('descendDiagonal : pathfinder.goto appelé après chaque palier (déplaceme
 test('descendDiagonal : petit gap SURVIVABLE -> SAUTE (pas de pont, affinage joueur réel)', async () => {
   // gap de 2 d'air sous la marche, sol dur juste dessous : chute ~3 blocs = 0 dégât → on saute
   const world = { '0,8,1': 'air', '0,7,1': 'air' };
-  const { bot, calls } = makeBot({ startY: 10, world, yaw: 0 });
+  const { bot, calls } = makeBot({ startY: 10, world, yaw: SOUTH });
   bot.health = 20;
   const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 20 });
   assert.strictEqual((calls.placeBlock || []).length, 0, 'aucun pont : la chute est un raccourci');
@@ -167,7 +168,7 @@ test('descendDiagonal : gouffre PROFOND (>1/2 PV) -> PONT pose (placeBlock) puis
   // colonne d'air y=8..-9 sous la marche : chute ~18 blocs (~15 HP) > 10 (moitié de 20) → pont
   const world = {};
   for (let y = 8; y >= -9; y--) world[`0,${y},1`] = 'air';
-  const { bot, calls } = makeBot({ startY: 10, world, yaw: 0 });
+  const { bot, calls } = makeBot({ startY: 10, world, yaw: SOUTH });
   bot.health = 20;
   const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 20 });
   assert.ok((calls.placeBlock || []).length >= 1, 'un pont a été posé');
@@ -177,7 +178,7 @@ test('descendDiagonal : gouffre PROFOND (>1/2 PV) -> PONT pose (placeBlock) puis
 test('descendDiagonal : gouffre profond SANS placeBlock -> drop_ahead (pas de chute mortelle)', async () => {
   const world = {};
   for (let y = 8; y >= -9; y--) world[`0,${y},1`] = 'air';
-  const { bot } = makeBot({ startY: 10, world, yaw: 0 });
+  const { bot } = makeBot({ startY: 10, world, yaw: SOUTH });
   bot.health = 20;
   delete bot.placeBlock;
   const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 20 });
@@ -200,7 +201,7 @@ test('descendDiagonal : chute finissant dans l\'EAU sans pont -> water_ahead (JA
   // motricité naturelle, MAIS une nappe profonde NOIE en descente minière. On ponte ; sans pont
   // possible → water_ahead (l'appelant tourne), jamais le saut noyade.
   const world = { '0,8,1': 'air', '0,7,1': 'air', '0,6,1': 'air', '0,5,1': 'water' };
-  const { bot } = makeBot({ startY: 10, world, yaw: 0 });
+  const { bot } = makeBot({ startY: 10, world, yaw: SOUTH });
   bot.health = 20;
   delete bot.placeBlock;
   const r = await descendDiagonal(bot, { targetY: 0, maxDepth: 20 });
@@ -328,7 +329,6 @@ test('jeton annulé pendant un dig → le bot n\'AVANCE plus (le pathfinder est 
 
 // ─── L'ESCALIER TOURNE (22/12) ──────────────────────────────────────────────────────────────────
 // 17 `water_ahead` sur les parties mesurées ; ref1 B1 : 5 de suite en 7 min, chacun suivi d'une marche de 30-50 blocs.
-const EAST = -Math.PI / 2;
 test('maxTurns : eau devant (est) → l escalier tourne et atteint la cible', async () => {
   const { bot, calls } = makeBot({ startY: 10, world: { '2,9,0': 'water' }, yaw: EAST });
   const r = await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 });
@@ -642,7 +642,7 @@ test('toit en pente (la vraie grotte de carteC9) : à plat, une marche, à plat�
 });
 
 test('vide devant et des deux côtés, après plusieurs marches → demi-tour sous son propre escalier', async () => {
-  const m = makeCave((x, y, z) => y <= 15 && (z >= 3 || x !== 0), { startY: 20, yaw: 0 });
+  const m = makeCave((x, y, z) => y <= 15 && (z >= 3 || x !== 0), { startY: 20, yaw: SOUTH });
   const r = await descendDiagonal(m.bot, { targetY: 10, maxDepth: 20, maxTurns: 6 });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.ok(Math.max(...m.falls) <= 1, String(m.falls));

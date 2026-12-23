@@ -27,6 +27,7 @@
 // du ciel pleine sur la case de la tête. Borné en temps (90 s par défaut) et par le jeton d'annulation.
 // Décisions PURES (stairStep, upMove, sideMove, isOutside…) ; l'exécution (saut, marche) est injectable pour les tests.
 const { bestToolFor } = require('../tools');
+const { ahead } = require('../heading');
 const { boundedDig, boundedEquip, bounded } = require('../digBound');
 const { pillarUp, SCAFFOLD, LOOSE } = require('./pillarUp');
 const { swallow } = require('../swallow');
@@ -263,11 +264,10 @@ function mineMove(read, pos, { hasPick = false } = {}) {
   return out.slice(0, MINE_BLOCKS);
 }
 
-/** Direction de départ : celle du regard (yaw mineflayer : 0 = -z… on arrondit au cardinal). */
+/** Direction de départ : celle du regard. */
 function dirIndexFromYaw(yaw) {
-  const dx = Math.round(-Math.sin(yaw || 0)), dz = Math.round(Math.cos(yaw || 0));
-  const i = DIRS.findIndex((d) => d.dx === dx && d.dz === dz);
-  return i >= 0 ? i : 0;
+  const a = ahead(yaw);
+  return DIRS.findIndex((d) => d.dx === a.dx && d.dz === a.dz);
 }
 
 const _floorPos = (p) => ({ x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });

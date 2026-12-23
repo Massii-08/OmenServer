@@ -26,6 +26,7 @@ const veinMine = require('./veinMine');
 // s'APPROCHER de la cible (GoalNear range 3). Sans ça, le bot reste à la position de départ et
 // dès que i≥6-7 le bloc cible est hors range mineflayer (~6 blocs) → bot.dig échoue silencieusement
 // → stall (risque #5 du rapport build précédent).
+const { ahead: cardinalFromYaw } = require('../heading');
 const { bestToolFor, canHarvestWith } = require('../tools');
 const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop } = require('./fallCheck');
@@ -176,16 +177,6 @@ function snapshotOres(bot) {
     iron: countItem(bot, 'raw_iron') + countItem(bot, 'iron_ingot'),
     coal: countItem(bot, 'coal'),
   };
-}
-
-// Cardinal arrondi depuis le yaw du bot (même convention que descendDiagonal).
-function cardinalFromYaw(yaw) {
-  const norm = ((yaw % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-  const q = Math.round(norm / (Math.PI / 2)) % 4;
-  if (q === 0) return { dx: 0, dz: 1 };
-  if (q === 1) return { dx: -1, dz: 0 };
-  if (q === 2) return { dx: 0, dz: -1 };
-  return { dx: 1, dz: 0 };
 }
 
 // Perpendiculaire 90° gauche d'un cap.

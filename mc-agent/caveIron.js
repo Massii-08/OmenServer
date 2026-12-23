@@ -17,6 +17,7 @@
 //
 // PUR : aucune I/O, aucun bot. Les décisions vivent ici ; le trajet et le minage dans
 // skills/caveIron.js, la glue dans index.js.
+const { yawOf } = require('./heading');
 
 const IRON_ORES = new Set(['iron_ore', 'deepslate_iron_ore']);
 const CAVE_LINK = 6;                     // blocs : deux minerais plus proches appartiennent à la même paroi
@@ -240,15 +241,6 @@ function caveDisabledUntil(trips, now) {
 // dénivelé seulement : plus près, le pathfinder (marche/creusage court) suffit.
 const STAIR_MIN_DROP = 4;
 const STAIR_WALK_FLAT = 4;               // au-delà de 4 blocs à plat en trop, on marche d'abord vers le départ (0,2 s le bloc contre 1,4 s creusé)
-
-/** yaw mineflayer d'un cap cardinal (inverse exact de descendDiagonal.cardinalFromYaw). */
-function yawOf(dir) {
-  if (!dir) return 0;
-  if (dir.dz > 0) return 0;
-  if (dir.dx < 0) return Math.PI / 2;
-  if (dir.dz < 0) return Math.PI;
-  return -Math.PI / 2;
-}
 
 /**
  * PUR — plan d'escalier de `from` vers `t` ({x,y,z}) : {dir, start:{x,z}, drop, targetY, yaw, flat}, ou null

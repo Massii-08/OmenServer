@@ -123,6 +123,7 @@ const { openFurnaceSoon } = require('./skills/openTable');
 const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
 const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagonal');   // gardé plus bas (anti-vide)
 const { cardinalFromYaw } = require('./skills/descendDiagonal');
+const { ahead } = require('./heading');
 const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry } = require('./stoneDig');
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
@@ -11785,10 +11786,9 @@ async function makeRoomInPlace(b) {
   if (b.inventory && typeof b.inventory.emptySlotCount === 'function' && b.inventory.emptySlotCount() > 1) return;
   try {
     const p = b.entity && b.entity.position; if (!p) return;
-    const yaw = (b.entity && b.entity.yaw) || 0;
-    const fdx = Math.round(-Math.sin(yaw)), fdz = Math.round(Math.cos(yaw));
+    const cap = ahead(b.entity.yaw);
     for (const dy of [0, 1]) {                                    // tête + pieds DEVANT le bot
-      const blk = b.blockAt(vec3Lib(Math.floor(p.x) + fdx, Math.floor(p.y) + dy, Math.floor(p.z) + fdz));
+      const blk = b.blockAt(vec3Lib(Math.floor(p.x) + cap.dx, Math.floor(p.y) + dy, Math.floor(p.z) + cap.dz));
       if (blk && blk.boundingBox === 'block' && (typeof b.canDigBlock !== 'function' || b.canDigBlock(blk))) {
         const tool = bestToolFor(b, blk);
         if (tool) { try { await b.equip(tool, 'hand'); } catch (e) {} }
@@ -15675,11 +15675,9 @@ async function mineForType(type, needed, opts = {}) {
         // re-descendre du MÊME point re-trouve le même gouffre) : ~8 blocs dans la nouvelle
         // direction avant de re-tenter, pathfinder borné (il contourne ou échoue vite).
         try {
-          const yawNow = (bot.entity && bot.entity.yaw) || 0;
-          const px = bot.entity.position.x - Math.sin(yawNow) * 8;
-          const pz = bot.entity.position.z + Math.cos(yawNow) * 8;
+          const cap = ahead(bot.entity.yaw);                 // le même cap que la prochaine marche de l'escalier
           await withTimeout(
-            bot.pathfinder.goto(new pfGoals.GoalNearXZ(px, pz, 2)),
+            bot.pathfinder.goto(new pfGoals.GoalNearXZ(bot.entity.position.x + cap.dx * 8, bot.entity.position.z + cap.dz * 8, 2)),
             20000, () => { try { stopMotion(); } catch (e) {} });
         } catch (e) { /* best-effort */ }
         if (_tok.cancelled) return { ok: true };
@@ -22217,8 +22215,7 @@ setInterval(async () => {
     if (now - _jamSample.t < 7000) return;                               // pas encore un jam
     _jamSample = null;
     emit({ type: 'unjam', x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
-    const yaw = (bot.entity && bot.entity.yaw) || 0;
-    const jdx = Math.round(-Math.sin(yaw)), jdz = Math.round(-Math.cos(yaw));   // devant = (−sin, −cos) : `+cos` cassait le mur d'en face, au nord comme au sud
+    const { dx: jdx, dz: jdz } = ahead(bot.entity.yaw);
     // SAUTER D'ABORD (Massii 2026-07-26 : « ils doivent aussi tester de sauter et aller en avant si
     // c'est juste un bloc en dessous qui bloque le passage »). Une marche d'UN bloc se franchit en
     // sautant : c'est gratuit, instantané, et ça ne défigure pas le terrain. On ne creuse que si le
