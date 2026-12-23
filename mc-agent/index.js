@@ -208,6 +208,7 @@ const { installLightFix } = require('./lightFix');   // lumière du serveur lue 
 const { installVanillaHitbox } = require('./hitbox');   // largeur du joueur = celle du jeu (piège #82)
 const { installClientLoaded } = require('./clientLoaded');   // annonce « monde chargé », sinon les premiers coups de pioche sont ignorés (#82)
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
+const { installSteadyLegs } = require('./steadyLegs');   // en trajet, un regard d'un autre système ne dévie plus le pas ni le saut
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
 const { installPillarPlace, avoidRefused } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
@@ -14818,11 +14819,11 @@ async function capFillStacks() {
   _fillCapAt = Date.now();
   const yaw = (e && Number.isFinite(e.yaw)) ? e.yaw : 0;
   const pitch = (e && Number.isFinite(e.pitch)) ? e.pitch : 0;
-  let turned = false;
+  let turned = null;       // le cap posé ici
   const tossed = [];
   try {
-    if (typeof bot.lookAt === 'function') { try { await bot.lookAt(vec3Lib(aim.x, aim.y, aim.z), true); turned = true; } catch (err) {} }
-    if (!turned) return;   // sans viser la case libre, jeter = au hasard (contre un mur) : on attend
+    if (typeof bot.lookAt === 'function') { try { await bot.lookAt(vec3Lib(aim.x, aim.y, aim.z), true); turned = e.yaw; } catch (err) {} }
+    if (turned === null) return;   // sans viser la case libre, jeter = au hasard (contre un mur) : on attend
     for (const it of out) {
       if (_craftDepth > 0 || bot.currentWindow) break;   // four ou table ouverts depuis (23/12) : tossStack viderait leurs cases et les fermerait
       // Le temps de se tourner, un `equip` a pu mettre la pioche dans cette case (carteC1/NethBot2, 41,49 : jetée à 123 coups).
@@ -14835,7 +14836,8 @@ async function capFillStacks() {
       } catch (err) { break; }   // case bougée : on reprendra au prochain ramassage
     }
   } finally {
-    if (turned) { try { await bot.look(yaw, pitch, true); } catch (err) {} }
+    // Un autre a tourné la tête depuis (trajet, combat) : la lui reprendre en plein saut l'a jeté dans la lave (carteC15/NethBot3 4,47).
+    if (turned !== null && bot.entity && bot.entity.yaw === turned) { try { await bot.look(yaw, pitch, true); } catch (err) {} }
     _fillCapBusy = false;
   }
   if (tossed.length) emit({ type: 'fill_capped', tossed, at: { x: Math.round(aim.x), z: Math.round(aim.z) } });
@@ -19064,6 +19066,7 @@ async function onSpawn() {
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
       emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld) });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
+      installSteadyLegs(bot, legsKept);   // après elle : tourner la tête en marchant ne dévie plus le pas
       // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) creeperEscape.installFoeZone(m, creeperZoneNow);
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) avoidRefused(m, bot);   // deux poses refusées : pas de troisième
@@ -22033,6 +22036,14 @@ function lavaExitTick() {
   }
 }
 
+/** Un regard posé entre deux ticks d'un trajet n'a pas dévié les jambes (steadyLegs.js) : compté, un événement par minute au plus. */
+let _legsKept = { at: 0, n: 0, air: 0 };
+function legsKept(off, air) {
+  _legsKept.n++; if (air) _legsKept.air++;
+  if (Date.now() - _legsKept.at < 60000) return;
+  emit({ type: 'legs_kept', n: _legsKept.n, air: _legsKept.air, deg: Math.round(off * 180 / Math.PI) });
+  _legsKept = { at: Date.now(), n: 0, air: 0 };
+}
 /** Accroupi au bord, la physique de mineflayer le laissait tomber : la règle du jeu l'a retenu (edgeGuard.installSneakHold). */
 function edgeHeld(why, p) {
   const now = Date.now();
