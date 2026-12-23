@@ -117,7 +117,7 @@ const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagon
 const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry } = require('./stoneDig');
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
-const { branchMine: _branchMineRaw, bmBail, floodFillVein, currentPhase: bmCurrentPhase, neighborsHaveLava: bmNeighborsHaveLava, wallLava: bmWallLava } = require('./skills/branchMine');   // gardé plus bas (disjoncteur OOM)
+const { branchMine: _branchMineRaw, bmBail, floodFillVein, setVeinHooks, veinBusy, currentPhase: bmCurrentPhase, neighborsHaveLava: bmNeighborsHaveLava, wallLava: bmWallLava } = require('./skills/branchMine');   // gardé plus bas (disjoncteur OOM)
 const heapGuard = require('./heapGuard');   // OOM « au même endroit » du branch-mine (23/10)
 const { installToolGuard } = require('./toolGuard');
 const { diaWornCount, armorTier, isIronDonor } = require('./diaArmor');   // armure diamant des mineurs (24/10 soir)   // OOM 23/10 : récursion sans fin de mineflayer-tool
@@ -14725,6 +14725,7 @@ function handBusy() {
   if (_meleePillar) return 'pillar';
   return duelActive() ? 'duel' : null;
 }
+setVeinHooks({ busy: handBusy });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
 
 // Fer VU : 1,4 à 2,4 fers/min dans une grotte contre 0,7 en galerie (19 min mesurées, 23/12). La descente et la galerie
 // rendent la main dès qu'une grappe est à portée : le planner choisit alors `iron_cave`, placé avant elles.
@@ -17838,6 +17839,7 @@ setInterval(async () => {
       ownGoal: _oreGrabGoal,
       stair: _stairDepth > 0,
       rareHunt: _diamondHuntBusy || _mountainBusy,     // caveHunt vise déjà le diamant : pas de détour par-dessus son approche
+      ...(veinBusy() && { migrating: true }),          // un filon se vide sur place (skills/veinMine.js) : il mine et ramasse lui-même
     });
     let scope = scopeNow();
     if (!scope.run) return;   // migration EXCLUSIVE : ni but posé, ni dig lancé sous ses jambes
