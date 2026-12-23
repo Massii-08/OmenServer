@@ -315,3 +315,20 @@ test('deux donneurs sur la même pièce : celui qui l a en poche la garde, puis 
   assert.deepStrictEqual(me({ raw: 5 }, { iron: 5 }).pieces, [C], 'à égalité, le nom');
   assert.deepStrictEqual(me({ raw: 5 }, { iron: 5, aidHeld: true }).pieces, [C]);
 });
+
+// 23/12, carteB13 16.5 et 17.24, dixp1 12.53 : le donneur continuait vers un équipier déjà servi.
+test('ce que je porte ne lui sert plus : il a la pièce ; ou, pour des lingots, il a réuni son fer et je suis loin', () => {
+  const now = 1e9;
+  const m = (o) => Object.assign({ name: 'NethBot2', at: now - 1000, missing: ['iron_chestplate'], iron: 0 }, o);
+  const moot = (o) => A.giftMoot(Object.assign({ now, dist: 60 }, o));
+  assert.strictEqual(moot({ mate: m(), pieces: ['iron_chestplate'] }), false);
+  assert.strictEqual(moot({ mate: m({ missing: ['iron_boots'] }), pieces: ['iron_chestplate'] }), true, 'il l a, il lui manque autre chose');
+  assert.strictEqual(moot({ mate: m({ missing: ['iron_boots'] }), pieces: ['iron_chestplate', 'iron_boots'] }), false);
+  assert.strictEqual(moot({ mate: m({ missing: [] }), ingots: 3 }), true);
+  assert.strictEqual(moot({ mate: m({ iron: 8 }), ingots: 3 }), true, 'son fer suffit');
+  assert.strictEqual(moot({ mate: m({ iron: 8 }), ingots: 3, dist: 10 }), false, 'à deux pas : cinq secondes, et il forge tout de suite');
+  assert.strictEqual(moot({ mate: m({ iron: 5 }), ingots: 3 }), false);
+  assert.strictEqual(moot({ mate: m({ iron: 8 }), pieces: ['iron_chestplate'] }), false, 'une pièce faite vaut mieux que son fer');
+  assert.strictEqual(moot({ mate: m({ missing: [], at: now - 200000 }), ingots: 3 }), false, 'battement périmé : on ne sait pas');
+  assert.strictEqual(moot({ mate: null, ingots: 3 }), false);
+});
