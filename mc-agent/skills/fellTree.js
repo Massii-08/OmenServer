@@ -96,6 +96,28 @@ function pickSpread(trunks, ctx, self) {
   return t;
 }
 
+/** PUR — du moins cher au plus cher par bûche. */
+function rankTrunks(trunks, ctx) {
+  return (trunks || []).map((t) => ({ t, c: trunkCost(t, ctx) })).sort((a, b) => a.c - b.c).map((o) => o.t);
+}
+
+const treeKey = (t) => 'tree:' + t.x + ',' + t.z;
+/**
+ * CHACUN SON ARBRE (23/12, rdvp1 : trois bots sur le même tronc, 5, 0 et 0 bûches — `pickSpread` ne voit que les
+ * coéquipiers à ≤ 10 blocs, et le premier était déjà parti). Le moins cher que personne ne tient, réservé dans les
+ * claims d'équipe. Tous pris : le meilleur quand même, sans attendre. → { tree, key|null }
+ */
+function claimTree(claims, trunks, ctx, self) {
+  if (!claims || typeof claims.tryClaim !== 'function') return { tree: pickSpread(trunks, ctx, self), key: null };
+  const order = rankTrunks(trunks, ctx);
+  for (const t of order) {
+    const c = typeof claims.peek === 'function' ? claims.peek(treeKey(t)) : null;
+    if (c && c.by !== self) continue;                          // lecture seule : pas un verrou par arbre pris
+    if (claims.tryClaim(treeKey(t))) return { tree: t, key: treeKey(t) };
+  }
+  return { tree: order[0] || null, key: null };
+}
+
 function _logCount(bot) {
   try { return bot.inventory.items().reduce((s, i) => s + (i && /_log$/.test(i.name) ? i.count : 0), 0); } catch (e) { return 0; }
 }
@@ -118,9 +140,17 @@ function _droppedLog(bot, base) {
  * Abat le meilleur tronc en vue. → { ok:true, got, dug, tree, … } | { ok:false, reason, tree? }
  *   reason : 'no_tree' (rien d'abattable en vue → chemin historique), 'unreachable', 'closer' (raté mais nettement
  *   rapproché) et 'interrupted' (un autre minuteur a pris le but) : l'arbre reste bon, on re-choisit d'ici ; 'no_dig', 'danger', 'cancelled'.
- * opts = { ids, want, maxDistance, isDead(pos), goto(bot, goal, ms, abortIf), danger(), defend() }.
+ * opts = { ids, want, maxDistance, isDead(pos), goto(bot, goal, ms, abortIf), danger(), defend(), claims }.
  */
 async function fellNearestTree(bot, opts = {}, token = null) {
+  const held = { key: null };
+  try { return await _fell(bot, opts, token, held); }
+  finally {                                                   // abattu, raté, annulé ou mort : l'arbre est rendu
+    if (held.key) { try { opts.claims.release(held.key); } catch (e) { swallow('fell:release', e); } }
+  }
+}
+
+async function _fell(bot, opts, token, held) {
   const { ids, want = 1, maxDistance = 64, isDead = null, goto, danger = null, defend = null, sleep = _sleep } = opts;
   if (!goals || !ids || typeof goto !== 'function' || typeof bot.findBlocks !== 'function' || typeof bot.blockAt !== 'function'
     || typeof bot.dig !== 'function' || !bot.entity || !bot.entity.position) return { ok: false, reason: 'no_tree' };
@@ -139,7 +169,9 @@ async function fellNearestTree(bot, opts = {}, token = null) {
   } catch (e) { swallow('fell:mates', e); }
   const trunks = trunksOf(logs, (x, y, z) => { const b = at3(x, y, z); return b ? { name: b.name, solid: b.boundingBox === 'block' } : null; });
   const left0 = trunks.filter((t) => !(isDead && isDead(t)));
-  const tree = pickSpread(left0, { pos: { x: p0.x, y: p0.y, z: p0.z }, want, mates }, bot.username);
+  const pick = claimTree(opts.claims, left0, { pos: { x: p0.x, y: p0.y, z: p0.z }, want, mates }, bot.username);
+  const tree = pick.tree;
+  held.key = pick.key;
   if (!tree) return { ok: false, reason: 'no_tree' };
 
   const t0 = Date.now();
@@ -202,4 +234,4 @@ async function fellNearestTree(bot, opts = {}, token = null) {
   return Object.assign(res, { ok: true });
 }
 
-module.exports = { walkBudgetMs, trunksOf, trunkCost, pickTrunk, pickSpread, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
+module.exports = { walkBudgetMs, trunksOf, trunkCost, pickTrunk, pickSpread, claimTree, treeKey, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };

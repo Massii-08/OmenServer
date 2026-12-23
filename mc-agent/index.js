@@ -14541,6 +14541,7 @@ async function onSpawn() {
   boundBotDig(bot, { emit });          // avant wireDuel / wireEatLock : leurs attentes ne comptent pas comme du creusage
   watchPickLoss(bot, { emit });
   bot._worldMemory = worldMemoryBootstrap;
+  bot._teamClaims = _teamClaims;       // lu par skills/fellTree.js (chacun son arbre) ; au 1er spawn, reposé à sa création
   bot._worldKey = worldKey(bot, args['world-label']);
   // RC4 : cibles dirigées ÉPUISÉES (arrivé dessus, rien trouvé) — Set session lu par explore.js.
   // Survit aux respawns MC (même process) : une prairie pelée le reste après une mort.
@@ -14559,6 +14560,7 @@ async function onSpawn() {
     // Même fichier que l'anti-collision minerai du mode resource — les clés sont préfixées.
     if (args.claims && !_teamClaims) {
       try { _teamClaims = createClaims(String(args.claims), { username: bot.username }); } catch (e) { _teamClaims = null; }
+      bot._teamClaims = _teamClaims;
     }
     const _beat = () => {
       try {

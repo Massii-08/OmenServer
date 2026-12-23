@@ -150,7 +150,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
     await defendIfNeeded(bot);
     if (fell && fellFails < FELL_MAX_FAILS) {
       const f = await fellNearestTree(bot, { ids, want: count - got, maxDistance, isDead, goto: gotoWithTimeout,
-        danger, defend: () => defendIfNeeded(bot) }, token);
+        claims: bot._teamClaims, danger, defend: () => defendIfNeeded(bot) }, token);
       if (f.tree) {
         got += f.got || 0;
         const ev = { x: f.tree.x, y: f.tree.y, z: f.tree.z, n: f.tree.n, got: f.got || 0, dug: f.dug || 0,

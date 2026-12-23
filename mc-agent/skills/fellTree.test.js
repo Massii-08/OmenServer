@@ -165,3 +165,40 @@ test('walkBudgetMs : au moins le temps d un trajet à 1,2 bloc/s, plafonné', ()
   assert.ok(F.walkBudgetMs(10, 8) > F.walkBudgetMs(10));
   assert.strictEqual(F.walkBudgetMs(500), 60000);
 });
+
+// ── CHACUN SON ARBRE (23/12, rdvp1 à 1,4 min : trois bots sur le tronc (68,66,-8), got 5, 0 et 0) ──
+const os = require('os'); const fs = require('fs'); const path = require('path');
+const { createClaims } = require('../claims');
+const claimsFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tree-')), 'claims.json');
+
+test('claimTree : partis l un après l autre, trois bots prennent trois troncs ; tous pris → le meilleur, sans attendre', () => {
+  const file = claimsFile();
+  const trunks = [10, 14, 20].map((x) => ({ x, y: 64, z: 0, n: 5 }));
+  const ctx = { pos: { x: 0, y: 64, z: 0 }, want: 5, mates: [] };                // personne à ≤ 10 blocs : pickSpread ne voyait rien
+  const pick = (u, tr = trunks) => F.claimTree(createClaims(file, { username: u }), tr, ctx, u);
+  assert.deepStrictEqual(['B1', 'B2', 'B3'].map((u) => pick(u).tree.x), [10, 14, 20]);
+  assert.deepStrictEqual([pick('B4').tree.x, pick('B4').key], [10, null]);
+  assert.strictEqual(pick('B1').tree.x, 10, 'le sien lui reste');
+  assert.deepStrictEqual(F.claimTree(null, [], ctx, 'B1'), { tree: null, key: null });
+});
+
+test('gather fell : l arbre est réservé pendant la coupe, rendu après, et rendu aussi quand la marche échoue ou que le bot est coupé', async () => {
+  const file = claimsFile();
+  const seen = createClaims(file, { username: 'NethBot2' });
+  const a = world({ trees: [{ x: 8, z: 0, h: 5 }] });
+  a.bot._teamClaims = createClaims(file, { username: 'NethBot1' });
+  const during = [];
+  const dig = a.bot.dig;
+  a.bot.dig = async (b) => { during.push((seen.peek('tree:8,0') || {}).by); return dig(b); };
+  await gather(a.bot, { name: ['oak_log'], count: 5, fell: true });
+  assert.deepStrictEqual([...new Set(during)], ['NethBot1']);
+  assert.strictEqual(seen.peek('tree:8,0'), null);
+  const b = world({ trees: [{ x: 8, z: 0, h: 5 }], walls: true });
+  b.bot._teamClaims = createClaims(file, { username: 'NethBot1' });
+  await gather(b.bot, { name: ['oak_log'], count: 5, fell: true });
+  assert.strictEqual(seen.peek('tree:8,0'), null, 'échec');
+  const c = world({ trees: [{ x: 8, z: 0, h: 5 }] });
+  c.bot._teamClaims = createClaims(file, { username: 'NethBot1' });
+  await gather(c.bot, { name: ['oak_log'], count: 5, fell: true }, { get cancelled() { return c.calls.dig.length >= 1; } });
+  assert.strictEqual(seen.peek('tree:8,0'), null, 'mort ou annulation');
+});
