@@ -68,7 +68,7 @@ test('_caveGotoOre : l\'erreur du pathfinder ARRIVE au verdict malgré withTimeo
   };
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
-  run(sb, [fnSrc('withTimeout'), fnSrc('_caveGotoOre'), 'this.go = _caveGotoOre;'].join('\n'));
+  run(sb, [fnSrc('withTimeout'), fnSrc('_caveGo'), fnSrc('_caveGotoOre'), 'this.go = _caveGotoOre;'].join('\n'));
   assert.strictEqual(await sb.go({ x: 40, y: 30, z: 0 }, { cancelled: false }, errs), false);
   assert.deepStrictEqual(errs.map((e) => e.name), ['PathStopped', 'PathStopped']);
 });
