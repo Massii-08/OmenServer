@@ -74,7 +74,7 @@ function world(o = {}) {
     setInterval: (f, ms) => ck.set(f, ms, ms), clearInterval: (i) => ck.q.delete(i), sleep: (ms) => new Promise((r) => ck.set(r, ms)),
     swallow() {}, vec3Lib: V, caveIronPick, caveIronSkill: (d, tok) => caveIron(Object.assign({ now: () => ck.t }, d), tok),
     caveLegWaypoint: legWaypoint, caveApproachBudgetMs: approachBudgetMs,
-    progressClock: (d) => caveTravel.progressClock(d, () => ck.t), resumeTrip: caveTravel.resumeTrip, tripCut: caveTravel.tripCut,
+    progressClock: (d) => caveTravel.progressClock(d, () => ck.t), resumeTrip: caveTravel.resumeTrip, tripCut: caveTravel.tripCut, placeHeld: caveTravel.placeHeld,
     goalHeld: goalHoldLib.isHeld, _creeperHold: goalHoldLib.createHoldState(), _goalTrace: { lastInterrupter: () => 'fuite@test' },
     canSeeEntityNow: (e) => !e.hidden, escapeMaster: () => sb.alert, handBusy: () => sb.alert || sb.busy, _waterLock: { holder: () => null },
     _skelRushBusy: false, _imminentBusy: false, _escaping: false, panicInFlight: false, _ironCaveCache: null,
@@ -91,7 +91,7 @@ function world(o = {}) {
       return true;
     },
     ...(o.stair ? { descendDiagonal: o.stair, descentSurvivalTick: async () => {}, caveNightSeal: async () => {} } : { _caveStairTo: async () => ({ tried: false }) }), ironCaveCtx: () => ({ key: 'cave:1', x: ores[0].x, y: ores[0].y, z: ores[0].z, count: ores.length, dist: 30, ores }),
-    _teamClaims: { tryClaim: () => true, refresh: () => { sb.refreshed = (sb.refreshed || 0) + 1; }, release() {} }, taskToken: { cancelled: false },
+    _beatNow: () => { sb.beats = (sb.beats || 0) + 1; }, _teamClaims: { tryClaim: () => true, refresh: () => { sb.refreshed = (sb.refreshed || 0) + 1; }, release: () => { sb.released = (sb.released || 0) + 1; } }, taskToken: { cancelled: false },
     isInWater: () => false, escapeWater: async () => {}, _diamondFaceVisible: () => true, isLumberjackObjective: () => true,
     floodFillVein: async (b, q) => { sb.digs.push(sb.at()); left.delete([q.x, q.y, q.z].join(',')); items.push({ name: 'raw_iron', count: 1 }); }, branchSurvivalTick: async () => {}, _caveTorch: async () => {},
     _caveBudgetRecord: (r) => { sb.book = caveIronPick.caveBudgetRecord(sb.book, { why: r.reason || 'done', iron: r.iron_got, took_s: r.took_s }, ck.t); sb.budget = sb.book.attempts.map((a) => a.why); }, noteCaveTried: (c, why) => sb.noted.push(why),
@@ -187,6 +187,7 @@ test('chassé à chaque retour : 3 reprises sans s\'être rapproché, puis la gr
   const e = of(sb, 'cave_resume');
   assert.deepStrictEqual([e.length, e[e.length - 1].act, e[e.length - 1].why], [4, 'stop', 'no_progress']);
   assert.deepStrictEqual(sb.noted, ['interrupted'], 'mise de côté sans attendre une 2e coupure');
+  assert.deepStrictEqual([sb.released, sb.beats, of(sb, 'cave_held').map((x) => [x.why, x.cuts])], [undefined, 1, [['no_progress', 4]]], 'réservation gardée, équipiers prévenus');
   assert.ok(sb.at() < 90, `${sb.at()} s`);
 });
 
@@ -216,7 +217,18 @@ test('téléporté ou blessé (moins de 12 PV) pendant l\'alerte : on ne repart 
     assert.strictEqual((await sb.ck.run(sb.go())).reason, 'interrupted');
     assert.deepStrictEqual(of(sb, 'cave_resume').map((x) => x.act), ['stop']);
     assert.deepStrictEqual(sb.noted, [], 'pas un verdict sur la grappe');
+    assert.deepStrictEqual([sb.released, sb.beats], [1, undefined]);
   }
+});
+
+// carteC13 : (39,9,79) essayée trois fois en 5 min par deux bots, 172 s et une mort ; coupés 4 et 5 fois en route, elle restait la première.
+test('chassé deux fois et blessé : la grappe est mise de côté dès le premier essai et la réservation reste prise', async () => {
+  const sb = world();
+  sb.flee(8); sb.flee(18);
+  sb.ck.set(() => { sb.bot.health = 9; }, 19000);
+  assert.strictEqual((await sb.ck.run(sb.go())).reason, 'interrupted');
+  assert.deepStrictEqual(of(sb, 'cave_resume').map((x) => [x.act, x.why || null]), [['go', null], ['stop', 'low_hp']]);
+  assert.deepStrictEqual([sb.noted, sb.released, sb.beats], [['interrupted'], undefined, 1]);
 });
 
 test('grappe vidée par un coéquipier pendant l\'alerte : on n\'y retourne pas', async () => {

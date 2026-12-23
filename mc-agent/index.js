@@ -135,7 +135,7 @@ const loopGuard = require('./loopGuard');   // sync_loop_capped + loop_lag (gels
 const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStrikes, nearSkipped: caveNearSkipped, approachBudgetMs: caveApproachBudgetMs, legWaypoint: caveLegWaypoint } = require('./skills/caveHunt');   // cave-first diamant (Massii 26/07)
 const { digVisibleOre, oreStateOf: diamondOreStateOf, DIAMOND_ORES } = require('./skills/diamondDig');   // casse VÉRIFIÉE d'un diamant visible (25/10)
 const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en grotte (Massii 20/10)
-const { progressClock, resumeTrip, tripCut, foodWaits } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
+const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
 const { collectDrops, standGoal } = require('./skills/veinMine');
@@ -787,6 +787,19 @@ function shareNests(mates) {
   if (!fresh) return;
   saveBaseState(Object.assign({}, loadBaseState() || {}, { nests: deathSpots.nests() }));
   dropWorkInNest();
+}
+
+/** Les grappes d'où des monstres ont chassé un équipier : de côté pour moi aussi (carteC13 : la même, trois essais, deux bots, 172 s et une mort). */
+function shareCaveCuts(mates) {
+  for (const m of mates || []) {
+    if (!m || m.name === bot.username || !Array.isArray(m.cuts)) continue;
+    const st = loadBaseState() || {};
+    const { fails, fresh } = caveIronPick.caveCutsMerge(st.caveFails, m.cuts, m.name, Date.now());
+    if (!fresh) continue;
+    saveBaseState(Object.assign({}, st, { caveFails: fails }));
+    _ironCaveCache = { at: 0, cave: null };
+    emit({ type: 'cave_cut_shared', from: m.name, n: fresh });
+  }
 }
 
 /** Descente libre : si l'escalier longerait un nid, il part d'un autre côté. → capOk pour ses virages. */
@@ -12658,7 +12671,7 @@ function _caveResumable(d, tok, mineTok, gave) {
       for (const q of c.ores) emit({ type: 'ore_gone', world: d.world, x: q.x, y: q.y, z: q.z });   // retirés de la carte partagée
       return 'all_gone';
     });
-    gave.why = r.why;
+    Object.assign(gave, { why: r.why, cuts: r.cuts });
     way.mining = r.r === true;
     return r.r;
   };
@@ -12765,7 +12778,7 @@ async function runCaveIron(opts = {}) {
     _caveWay = null;
     // Grappe ratée pour de bon : la réservation n'est pas rendue, elle s'éteint seule (claims TTL) — un coéquipier
     // ne va pas perdre la même minute au même endroit.
-    const dud = !!r && !r.ok && ['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason);
+    const dud = !!r && !r.ok && (['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason) || (r.reason === 'interrupted' && placeHeld(gave)));
     try { if (_teamClaims && !dud) _teamClaims.release(cave.key); } catch (e) { swallow('cave:release', e); }
   }
   // BUDGET (23/10) : tout essai compte, sauf annulé ou coupé en route (23/12) — cf. caveIron.caveBudgetRecord. Le verdict
@@ -12779,8 +12792,13 @@ async function runCaveIron(opts = {}) {
     if (!again) _caveCutAt = now;
     const recent = (_caveInterrupts[cave.key] || []).filter((t) => now - t < CAVE_INTERRUPT_WINDOW_MS).concat(again ? [] : [now]);
     _caveInterrupts[cave.key] = recent;
-    // Repris plusieurs fois sans s'en approcher : l'endroit est tenu, on change de cible tout de suite.
-    if (recent.length >= 2 || gave.why === 'no_progress' || gave.why === 'too_long') noteCaveTried(cave, 'interrupted');   // mise de côté 30 min, hors disjoncteur
+    // Des monstres tiennent l'endroit : on change de cible tout de suite, et les équipiers aussi.
+    const held = placeHeld(gave);
+    if (recent.length >= 2 || held) noteCaveTried(cave, 'interrupted');   // mise de côté 10 min, hors disjoncteur
+    if (held) {
+      emit({ type: 'cave_held', x: cave.x, y: cave.y, z: cave.z, why: gave.why, cuts: gave.cuts });
+      try { if (_beatNow) _beatNow(); } catch (e) { swallow('cave:beat', e); }
+    }
   } else if (r && r.reason !== 'cancelled') noteCaveTried(cave, r.ok ? 'done' : r.reason);
   return r;
 }
@@ -18349,8 +18367,9 @@ async function onSpawn() {
         try { _dia = buildCtxInv(bot).diamond || 0; } catch (e) { _dia = 0; }
         presence.beat(Math.round(pB.x), Math.round(pB.z), role,
           Object.assign({}, st || {}, { y: Math.round(pB.y), ironZone: _zoneIronMined, diamonds: _dia,
-            phaseLatched: _teamLatchActive() }, deathSpots.nests().length ? { nests: deathSpots.nests() } : null));
+            phaseLatched: _teamLatchActive(), cuts: caveIronPick.caveCuts(loadCaveFails(Date.now()), Date.now()) }, deathSpots.nests().length ? { nests: deathSpots.nests() } : null));
         shareNests(presence.list());
+        shareCaveCuts(presence.list());
       } catch (e) { /* best-effort */ }
     };
     _beatNow = _beat;
