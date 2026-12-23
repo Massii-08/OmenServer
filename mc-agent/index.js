@@ -210,8 +210,9 @@ const { installClientLoaded } = require('./clientLoaded');   // annonce « monde
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
+const { keepPathCells } = require('./pathCells');   // le chemin provisoire ne déplace plus les cases de la recherche
 const { installPillarPlace, avoidRefused } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
-const { routeToOre, routeGoal, routeMoves, routeSnags, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
+const { routeToOre, routeGoal, routeMoves, routeSnags, refusedSteps, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
@@ -13417,33 +13418,67 @@ async function _ironAtHand(tok) {
 }
 
 /**
+ * Le trajet d'ici au minerai et les réglages qui y tiennent le pathfinder ; `r` null : aucun, ou plus de blocs à poser qu'en poche. Jamais
+ * par un endroit qui en a arrêté deux, ni en posant là où le serveur refuse. `check` (après un « No path ») : chaque pas est soumis au
+ * pathfinder ; ceux qu'il refuse (une bête dans la colonne, un bloc que nos gardes protègent) sont fermés et l'on recalcule, trois fois
+ * au plus. → { r, moves, refused : pas fermés, at : le premier, on : ce qui s'y trouve }
+ */
+async function _routePlan(ores, o = {}, check = false) {
+  const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
+  const out = { r: null }; const t0 = Date.now();
+  for (let k = 0; k < 3 && Date.now() - t0 < 3000; k++) {
+    const now = Date.now();
+    const r = await routeToOre(_routeSnags.past(_routeCell(), now), bot.entity.position, ores, { ...o, blocks, noPut: _routeSnags.noPut(bot._mcaNoPlace, now) });
+    if (!r || r.places > blocks) return out;
+    const moves = { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) };
+    const bad = !check ? [] : await withTempMovements(bot, Movements, moves, () => {
+      const m = bot._mcaMoves;
+      if (m.updateCollisionIndex) { m.clearCollisionIndex(); m.updateCollisionIndex(); }
+      return refusedSteps(r.path, (p) => m.getNeighbors({ x: p.x, y: p.y, z: p.z, remainingBlocks: blocks }));
+    });
+    if (!bad.length) return Object.assign(out, { r, moves });
+    if (!out.at) {
+      const b = bad[0][1];
+      const mob = Object.values(bot.entities).find((e) => e !== bot.entity && e.height > 0.5 && Math.abs(e.position.x - b.x - 0.5) < 1.2 && Math.abs(e.position.z - b.z - 0.5) < 1.2 && Math.abs(e.position.y - b.y) < 2);
+      Object.assign(out, { refused: 0, at: [b.x, b.y, b.z], on: mob ? mob.name : [0, 1, 2].map((h) => (bot.blockAt(vec3Lib(b.x, b.y + h, b.z), false) || {}).name).join('/') });
+    }
+    out.refused += bad.length;
+    for (const [a, b] of bad) _routeSnags.refuse(a, b, now);
+  }
+  return out;
+}
+
+/** Un trajet n'est pas arrivé : l'endroit est retenu pour le calcul suivant, sauf coupé par un autre (il n'y est pour rien). → la raison. */
+function _routeMissed(err) {
+  const why = String(err.name || err.message).slice(0, 40);
+  if (!/^(GoalChanged|PathStopped)$/.test(why) && bot.entity) _routeSnags.note(bot.entity.position, why, Date.now());
+  return why;
+}
+
+/**
  * SORTIR, COURIR, PUIS CREUSER (23/12, oreRoute.js) : 13 trajets sur 57 perçaient 30 à 50 blocs tout droit, 0,45 bloc/s, depuis le
  * fond du trou d'où le bot venait. Ici le trajet se calcule en secondes et le pathfinder le suit. Trace `mountain_route` :
- * ok true = au minerai, false = pas arrivé (`why`), null = aucun trajet (l'ancienne approche prend la suite).
+ * ok true = au minerai, false = pas arrivé (`why`), null = aucun trajet (l'ancienne approche prend la suite) ; `again` : recalculé en
+ * route. → la raison de l'échec, s'il y en a un.
  */
-async function _mountainRoute(ore, tok, leftMs, errs) {
+async function _mountainRoute(ore, tok, leftMs, errs, again = false) {
   try { await _ironAtHand(tok); } catch (e) { swallow('mountain:at_hand', e); }
   const t0 = Date.now();
-  const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
-  let r = null;
-  try { r = await routeToOre(_routeSnags.past(_routeCell(), t0), bot.entity.position, ore, { blocks, noPut: bot._mcaNoPlace }); } catch (e) { swallow('mountain:route', e); }
+  let plan = { r: null };
+  try { plan = await _routePlan(ore, {}, again); } catch (e) { swallow('mountain:route', e); }
+  const { r, moves, refused, at, on } = plan;
   const calc = Date.now() - t0;
-  if (r && r.places > blocks) r = null;
-  let ok = null;
+  let ok = null, why;
   if (r && !tok.cancelled) {
     const n = errs.length;
     _routeBusy = true;
-    try {
-      await _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs,
-        { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) });
-    } finally { _routeBusy = false; }
+    try { await _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs, moves); } finally { _routeBusy = false; }
     ok = errs.length === n;
+    if (!ok) why = _routeMissed(errs[errs.length - 1]);
   }
-  const last = ok === false && errs[errs.length - 1];
-  const why = last ? String(last.name || last.message).slice(0, 40) : undefined;
-  if (why && !/^(GoalChanged|PathStopped)$/.test(why) && bot.entity) _routeSnags.note(bot.entity.position, why, Date.now());   // coupé par un autre : le trajet n'y est pour rien
   emit({ type: 'mountain_route', x: ore.x, y: ore.y, z: ore.z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
-    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why });
+    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why, again: again || undefined, refused, at, on });
+  return why;
 }
 
 /**
@@ -13461,7 +13496,11 @@ async function _mountainGoto(ore, tok, leftMs, outside = true) {
   const errs = [];
   const left = () => leftMs - (Date.now() - t0);
   const cut = () => caveTravelVerdict({ teleported: _tpCount !== tp0, errs, d0, d1: dist() }) === 'interrupted';
-  if (outside && d0 > MOUNTAIN_ROUTE_MIN) await _mountainRoute(ore, tok, left(), errs);
+  if (outside && d0 > MOUNTAIN_ROUTE_MIN) {
+    const why = await _mountainRoute(ore, tok, left(), errs);
+    // « No path » (un passage bouché depuis le calcul, une bête dans la colonne) : recalculé UNE fois d'où il est. L'ancienne approche y perdait 40 à 90 s.
+    if (why === 'NoPath' && !near() && !tok.cancelled && !cut()) await _mountainRoute(ore, tok, left(), errs, true);
+  }
   if (near()) return { reached: true };
   if (tok.cancelled || cut()) return { reached: false, interrupted: cut(), why: 'route' };
   await _mountainGo(new pfGoals.GoalNear(ore.x, ore.y, ore.z, 2), Math.min(caveApproachBudgetMs(dist()), left()), tok, errs);
@@ -20232,6 +20271,7 @@ if (NO_GIVE) {
 }
 bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('find:corners', e) }));   // arbres et tables aux coins de sections, invisibles pour mineflayer
 bot.loadPlugin(pathfinder);
+keepPathCells();   // passer sur un coffre, ou s'arrêter pile au but : « No path » dès que le calcul était coupé au mauvais moment
 installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
 bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit }));   // refusée trop bas : 5 s perdues par étage hissé
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs

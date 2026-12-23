@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { routeToOre, routeGoal, routeMoves, routeSnags, kindOf, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER } = require('./oreRoute');
+const { routeToOre, routeGoal, routeMoves, routeSnags, refusedSteps, kindOf, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER } = require('./oreRoute');
 
 const STONE = { k: ROCK, s: 0.9 };
 const FREE = { k: AIR, s: 0 };
@@ -210,6 +210,65 @@ test('deux trajets arrêtés au même endroit pour la même raison : le suivant 
   assert.strictEqual(await via(s.past(cell, 3000 + 5 * 60000)), 0, 'plus tard, le terrain a pu changer');
   const own = routeSnags(); for (const t of [1, 2]) own.note(from, 'NoPath', t);
   assert.ok(await routeToOre(own.past(cell, 3), from, ore), 'bloqué au départ : il part de la case d à côté');
+});
+
+const pillars = (r) => { const s = []; r.path.forEach((p, i) => { const q = r.path[i + 1]; if (q && q.x === p.x && q.z === p.z && q.y > p.y) s.push(p.x + ',' + p.y + ',' + p.z); }); return s; };
+
+test('un pas que le pathfinder refuse est fermé tout de suite, pour une minute ; se hisser refusé ici ne ferme pas la case', async () => {
+  const cell = land((x) => (x >= 3 ? 74 : 70));                          // une falaise de quatre blocs, tout droit devant
+  const from = { x: 0.5, y: 70, z: 0.5 }; const ore = { x: 12, y: 74, z: 0 };
+  const go = (s, t) => routeToOre(s.past(cell, t), from, ore, { blocks: 12, noPut: s.noPut(null, t) });
+  const s = routeSnags();
+  const [spot] = pillars(await go(s, 0));
+  const [x, y, z] = spot.split(',').map(Number);
+  s.refuse({ x, y, z }, { x, y: y + 1, z }, 0);
+  assert.ok(!pillars(await go(s, 1)).includes(spot));
+  assert.strictEqual(s.past(cell, 1)(x, y, z), FREE, 'on y passe toujours');
+  assert.deepStrictEqual(pillars(await go(s, 60001))[0], spot, 'une minute après : la bête est partie');
+  s.refuse({ x: 0, y: 70, z: 0 }, { x: 1, y: 70, z: 0 }, 70000);         // de côté : la case et celle de la tête
+  const shut = s.past(cell, 70001);
+  assert.deepStrictEqual([shut(1, 70, 0).s, shut(1, 71, 0).s, shut(1, 72, 0)], [Infinity, Infinity, FREE]);
+  const down = routeSnags(); down.refuse({ x: 0, y: 70, z: 0 }, { x: 0, y: 69, z: 0 }, 0);
+  assert.deepStrictEqual([down.past(cell, 1)(0, 69, 0).s, down.past(cell, 1)(0, 70, 0)], [Infinity, FREE], 'creuser sous soi refusé : la case où il est reste libre');
+  const both = routeSnags().noPut((a) => a === 7, 0);
+  assert.deepStrictEqual([both(7, 0, 0), both(6, 0, 0)], [true, false], 'et ce que le serveur refuse déjà');
+});
+
+/** Le VRAI mineflayer-pathfinder sur ce terrain : ses réglages de trajet, et le chemin qu'il trouve. */
+function library(cell, position, entities) {
+  const { Vec3 } = require('vec3');
+  const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
+  const registry = require('prismarine-registry')('1.21.4'); const Block = require('prismarine-block')(registry);
+  const bot = new (require('node:events').EventEmitter)();
+  Object.assign(bot, {
+    registry, entities, game: { minY: -64 }, clearControlStates() {}, setControlState() {}, stopDigging() {},
+    inventory: { items: () => [{ type: registry.itemsByName.cobblestone.id, count: 30 }] },
+    entity: { position: new Vec3(position.x, position.y, position.z), onGround: true, effects: {}, velocity: new Vec3(0, 0, 0) },
+    blockAt: (q) => { const p = q.floored(); const b = Block.fromStateId(registry.blocksByName[cell(p.x, p.y, p.z).k === AIR ? 'air' : 'stone'].defaultState, 0); b.position = p; return b; },
+  });
+  pathfinder(bot);
+  const held = (r) => { const m = new Movements(bot); Object.assign(m, routeMoves(r, m)); bot.pathfinder.setMovements(m); m.updateCollisionIndex(); return m; };
+  return {
+    status: (r) => bot.pathfinder.getPathFromTo(held(r), bot.entity.position, routeGoal(goals.Goal, r), { timeout: Infinity, tickTimeout: Infinity, searchRadius: 256 }).next().value.result.status,
+    refused: (r) => { const m = held(r); return refusedSteps(r.path, (p) => m.getNeighbors({ x: p.x, y: p.y, z: p.z, remainingBlocks: 30 })); },
+  };
+}
+
+test('« No path » : une vache dans la colonne où se hisser. Le pas refusé est trouvé, fermé, et le trajet recalculé passe', async () => {
+  const cell = land((x) => (x >= 3 ? 74 : 70)); const from = { x: 0.5, y: 70, z: 0.5 }; const ore = { x: 12, y: 74, z: 0 };
+  const s = routeSnags(); const go = (t) => routeToOre(s.past(cell, t), from, ore, { blocks: 12, noPut: s.noPut(null, t) });
+  const first = await go(0);
+  const free = library(cell, from, {});
+  assert.deepStrictEqual([free.status(first), await free.refused(first)], ['success', []], 'sans elle, chaque pas est faisable');
+  const [x, y, z] = pillars(first)[0].split(',').map(Number);
+  const busy = library(cell, from, { 5: { name: 'cow', position: { x: x + 0.5, y, z: z + 0.5 }, width: 0.9, height: 1.4 } });
+  assert.strictEqual(busy.status(first), 'noPath');
+  const bad = await busy.refused(first);
+  assert.ok(bad.length && bad.some(([a, b]) => a.x === x && a.z === z && b.y === a.y + 1), JSON.stringify(bad));
+  for (const [a, b] of bad) s.refuse(a, b, 0);
+  const next = await go(1);
+  walkable(next.path);
+  assert.deepStrictEqual([await busy.refused(next), busy.status(next)], [[], 'success']);
 });
 
 test('aucun trajet sous la limite de temps, ou bot dans une case inconnue : null', async () => {
