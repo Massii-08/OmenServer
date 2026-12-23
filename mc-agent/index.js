@@ -10361,6 +10361,8 @@ let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours —
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
 let _caveInterrupts = {};            // key de grappe → [instants des coupures]
 const CAVE_INTERRUPT_WINDOW_MS = 10 * 60 * 1000;
+const CAVE_SAME_ALERT_MS = 60 * 1000;   // deux coupures plus rapprochées = la même alerte, comptée une fois (23/12)
+let _caveCutAt = 0;                  // dernière coupure comptée
 const CAVE_PULLED_AWAY = 8;          // le bot finit ≥ 8 blocs PLUS LOIN qu'au départ = on l'a emmené ailleurs
 // Chaînes armure + chaînes d'équipe (mapper_armor, iron_help — 24/10) : cf. caveIron.IRON_CAVE_OBJECTIVES.
 const IRON_CAVE_OBJECTIVES = caveIronPick.IRON_CAVE_OBJECTIVES;
@@ -10840,7 +10842,8 @@ async function _digDiamondAt(t, tok) {
  * d'elle — et sur toute téléportation (mort, /home, /tpa : l'escalier ne continue pas ailleurs).
  * Eau/lave/vide/surplace → autre cap, on reprend d'où l'on est. Trop bas (dépassement) → on remonte vers
  * la grappe en creusant (GoalNear canDig:true).
- * @returns {{tried:boolean, reached?:boolean, overshot?:boolean, teleported?:boolean}}
+ * Raté pendant une fuite, un duel ou un échange (pas une bouchée : l'escalier l'attend) → `alert`, repris ensuite (23/12).
+ * @returns {{tried:boolean, reached?:boolean, overshot?:boolean, teleported?:boolean, alert?:string}}
  */
 async function _caveStairTo(t, tok) {
   const p0 = bot.entity && bot.entity.position;
@@ -10862,6 +10865,9 @@ async function _caveStairTo(t, tok) {
   const dirs = [plan.dir, perp, { dx: -perp.dx, dz: -perp.dz }];
   let last = null;
   let picks = 0;
+  let alert = null;
+  let alertAt = 0;
+  const look = () => { const a = typeof _caveAlert === 'function' ? _caveAlert() : null; if (a && a !== 'eat') { alert = a; alertAt = Date.now(); } };
   const spent = {};                                          // où est passé le temps, tous caps confondus (descendDiagonal)
   for (let i = 0; i < dirs.length && !tok.cancelled && !teleported() && !arrived(); i++) {
     const p = pos();
@@ -10872,13 +10878,16 @@ async function _caveStairTo(t, tok) {
     const subTok = { get cancelled() { return !!(tok.cancelled || sub.cut); } };
     last = await withTimeout(descendDiagonal(bot, {
       targetY: t.y - 1, maxDepth: Math.ceil(p.y - t.y) + 12, onSurvivalTick: descentSurvivalTick,
-      stopWhen: () => teleported() || arrived(),
+      stopWhen: () => { look(); return teleported() || arrived(); },
     }, subTok), 240000, () => { sub.cut = true; stop(); });
+    look();
     for (const k of Object.keys((last && last.spent) || {})) spent[k] = (spent[k] || 0) + last.spent[k];
     if (last && last.ok) break;
     // Pioche cassée en route : refaite SUR PLACE, puis la même marche (23/12 : 4 descentes sur 5 perdues avec cobble, bois et
     // table en poche — seul le but `descend_y16` le faisait).
     if (last && last.reason === 'no_pickaxe' && picks < 3 && !tok.cancelled && !teleported() && await rebuildPickHere('cave_stair')) { picks++; i--; continue; }
+    if (alert && Date.now() - alertAt < 15000 && !/water|lava|drop|air_at/.test(String(last && last.reason))) break;   // coupé, pas raté
+    alert = null;
     if (!(last && /water|lava|drop|no_progress|air_at|dig_failed|timeout/.test(String(last.reason || 'timeout')))) break;
   }
   const tpd = teleported();
@@ -10893,8 +10902,8 @@ async function _caveStairTo(t, tok) {
   const reached = !tpd && !!arrived();
   const spentS = Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, k === 'forced' ? v : Math.round(v / 100) / 10]));
   emit({ type: 'cave_stair_done', reached, overshot, teleported: tpd, y: Math.round(yEnd),
-    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined, spent_s: spentS, picks: picks || undefined });
-  return { tried: true, reached, overshot, teleported: tpd };
+    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined, spent_s: spentS, picks: picks || undefined, alert: (!reached && alert) || undefined });
+  return Object.assign({ tried: true, reached, overshot, teleported: tpd }, !reached && alert ? { alert } : {});
 }
 
 /**
@@ -10912,6 +10921,52 @@ async function ironCaveBeforeGather(goal) {
     const r = await runCaveIron({ force: true });
     return (r && r.ok) ? r : null;
   } catch (e) { return null; }
+}
+
+/**
+ * REPRISE (23/12, skills/caveTravel.js) : une fuite, un combat, une bouchée ou un échange coupe le TRAJET, pas l'essai. Le danger
+ * passé (_caveSettle : jamais par-dessus), on repart d'où l'on est vers la même grappe, puis vers chaque minerai. Bornes : 3
+ * reprises de suite sans gagner 3 blocs, 4 min, 12 PV. `gave.why` = pourquoi on a renoncé (lu par runCaveIron).
+ */
+function _caveResumable(d, tok, mineTok, gave) {
+  const { travel, approach } = d;
+  const run = async (tk, ores, once, o) => {
+    const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.min(...ores.map((q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z))) : Infinity; };
+    const tp0 = _tpCount;
+    const t0 = Date.now();
+    let best = dist();
+    let claimAt = t0;
+    let errs = [];
+    let seen = _caveAlert();                         // l'alerte en cours (au départ, puis quand le trajet a été coupé)
+    const say = (act, info) => emit(Object.assign({ type: 'cave_resume', act, x: ores[0].x, y: ores[0].y, z: ores[0].z, d: Math.round(dist()),
+      best: Math.round(best), alert: seen, by: _goalTrace.lastInterrupter(t0) }, info));
+    const watch = setInterval(() => {
+      best = Math.min(best, dist());
+      if (Date.now() - claimAt >= 30000) { claimAt = Date.now(); d.refreshClaim(); }   // éteinte à 120 s, elle n'était rafraîchie qu'au minage
+    }, 1000);
+    try {
+      if (seen && !(await _caveSettle(tk, CAVE_CALM_MS))) {
+        if (!tk.cancelled) say('stop', { n: 0, waited_ms: Date.now() - t0, why: 'alert' });
+        return { r: 'interrupted', why: 'alert' };
+      }
+      return await resumeTrip(async () => { errs = []; const r = await once(errs); seen = _caveAlert(); return r; }, {
+        now: Date.now, closest: () => best, cancelled: () => tk.cancelled, calm: () => _caveSettle(tk, CAVE_CALM_MS), say,
+        blocked: () => (_tpCount !== tp0 ? 'teleported' : !errs.some(tripCut) ? 'pulled_away' : errs.some((e) => e && e.name === 'NoPick') ? 'no_pick'
+          : !caveIronPick.caveHpOk(bot.health) ? 'low_hp' : null),
+      }, o);
+    } finally { clearInterval(watch); }
+  };
+  d.travel = async (c) => {
+    const r = await run(tok, c.ores, (errs) => {
+      const left = c.ores.filter((q) => d.oreState(q) !== 'gone');   // un coéquipier a pu passer pendant l'alerte
+      return left.length ? travel(Object.assign({}, c, { ores: left }), errs) : 'all_gone';
+    });
+    gave.why = r.why;
+    return r.r;
+  };
+  d.approach = async (q) => (await run(mineTok, [q], async (errs) => (await approach(q, errs)) || (errs.some(tripCut) ? 'interrupted' : false),
+    { tries: 2, maxMs: 90000 })).r === true;
+  return d;
 }
 
 async function runCaveIron(opts = {}) {
@@ -10935,8 +10990,9 @@ async function runCaveIron(opts = {}) {
   const pulled = () => tpMine !== null && _tpCount !== tpMine;
   const mineTok = { get cancelled() { return tok.cancelled || pulled(); } };
   _caveTripBusy = true;
+  const gave = { why: null };
   try {
-    r = await caveIronSkill({
+    r = await caveIronSkill(_caveResumable({
       cave, world: wkey, emit,
       // y du minerai deviné-par-carte mais réel : approche XZ d'abord (sans creuser), puis 3D.
       // Échec du trajet : `interrupted` si on nous a coupés (TP, but pathfinder changé par un autre,
@@ -10959,6 +11015,7 @@ async function runCaveIron(opts = {}) {
         if (!tok.cancelled) { try { stair = await _caveStairTo(e, tok); } catch (err) { errs.push(err); } }
         if (tok.cancelled) return false;
         if (stair && stair.teleported) return 'interrupted';   // mort / TP en plein escalier : pas de verdict
+        if (stair && stair.alert) { errs.push({ name: 'Alert' }); return 'interrupted'; }   // 30 min de mise de côté pour un duel
         // Escalier raté : l'approche fine garde sa chance, mais courte (66 s perdues après un `drop_ahead` immédiat).
         // Escalier arrivé : la grappe est derrière la paroi, pas au bout d'un couloir → marche de 8 s, puis on creuse.
         const ok = await _caveGotoOre(e, tok, errs, stair && stair.tried && !stair.reached ? 15000 : 60000,
@@ -10973,7 +11030,7 @@ async function runCaveIron(opts = {}) {
         if (!b) return 'unknown';
         return caveIronPick.isIronOre(b.name) ? 'ore' : 'gone';
       },
-      approach: (o) => _caveGotoOre(o, mineTok, null, 30000, { tunnel: true, walkMs: 15000 }),
+      approach: (o, errs) => _caveGotoOre(o, mineTok, errs, 30000, { tunnel: true, walkMs: 15000 }),
       // Même garde que le ramassage opportuniste : jamais à travers la paroi (anti « x-ray »).
       canSee: (o) => {
         const b = bot.blockAt(vec3Lib(o.x, o.y, o.z));
@@ -11005,7 +11062,7 @@ async function runCaveIron(opts = {}) {
         return true;
       },
       refreshClaim: () => { if (_teamClaims) _teamClaims.refresh(cave.key); },
-    }, mineTok);
+    }, tok, mineTok, gave), mineTok);
     if (r && r.reason === 'cancelled' && !tok.cancelled && pulled()) r = Object.assign({}, r, { reason: 'interrupted' });
   } finally {
     _caveTripBusy = false;
@@ -11014,16 +11071,19 @@ async function runCaveIron(opts = {}) {
     const dud = !!r && !r.ok && ['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason);
     try { if (_teamClaims && !dud) _teamClaims.release(cave.key); } catch (e) { swallow('cave:release', e); }
   }
-  // BUDGET (23/10) : tout essai sauf cancelled compte (interrupted compris : ses minutes sont perdues
-  // aussi) — cf. caveIron.caveBudgetRecord. Le verdict est rendu au prochain ironCaveCtx (cache vidé).
+  // BUDGET (23/10) : tout essai compte, sauf annulé ou coupé en route (23/12) — cf. caveIron.caveBudgetRecord. Le verdict
+  // est rendu au prochain ironCaveCtx (cache vidé).
   _caveBudgetRecord(r);
   _ironCaveCache = { at: 0, cave: null };
   // Une préemption (migration, combat, nuit) n'est pas un verdict sur la grotte.
   if (r && r.reason === 'interrupted') {
     const now = Date.now();
-    const recent = (_caveInterrupts[cave.key] || []).filter((t) => now - t < CAVE_INTERRUPT_WINDOW_MS).concat([now]);
+    const again = now - _caveCutAt < CAVE_SAME_ALERT_MS;   // une même alerte fait échouer deux essais de suite : comptée une fois
+    if (!again) _caveCutAt = now;
+    const recent = (_caveInterrupts[cave.key] || []).filter((t) => now - t < CAVE_INTERRUPT_WINDOW_MS).concat(again ? [] : [now]);
     _caveInterrupts[cave.key] = recent;
-    if (recent.length >= 2) noteCaveTried(cave, 'interrupted');   // mise de côté 30 min, hors disjoncteur
+    // Repris plusieurs fois sans s'en approcher : l'endroit est tenu, on change de cible tout de suite.
+    if (recent.length >= 2 || gave.why === 'no_progress' || gave.why === 'too_long') noteCaveTried(cave, 'interrupted');   // mise de côté 30 min, hors disjoncteur
   } else if (r && r.reason !== 'cancelled') noteCaveTried(cave, r.ok ? 'done' : r.reason);
   return r;
 }

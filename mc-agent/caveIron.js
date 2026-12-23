@@ -353,12 +353,14 @@ function pickIronCave(ores, from, o = {}) {
 // NethBot3, une fois au fond, faisait 3 pièces en 5 min au branch-mine. Le disjoncteur existant ne
 // comptait que les `unreachable` CONSÉCUTIFS : hidden / interrupted / stair_missed / timeout le
 // contournaient. Un joueur qui rate trois grottes renonce et creuse. Donc :
-//   (a) ≥ CAVE_BUDGET_FAILS essais SANS FER (toute raison sauf cancelled) en CAVE_BUDGET_FAIL_WINDOW_MS, ou
+//   (a) ≥ CAVE_BUDGET_FAILS essais SANS FER (toute raison sauf cancelled et interrupted) en CAVE_BUDGET_FAIL_WINDOW_MS, ou
 //   (b) aucun fer obtenu (grotte OU ailleurs) depuis CAVE_BUDGET_NOIRON_MS alors qu'au moins
 //       CAVE_BUDGET_NOIRON_MIN_TRIPS trajets de grotte ont été tentés depuis le dernier fer,
 // ⇒ `iron_cave` coupé CAVE_BUDGET_OFF_MS (la chaîne passe au branch-mine Y16). État persisté dans le
 // mémo base (`caveBudget` {until, lastIronAt, attempts:[{at,start,why,iron}]}) : survit au self-healing.
 // ⚠️ `claimed` et `no_cave_target` ne sont pas des trajets (aucun pas fait) : non comptés.
+// `interrupted` non plus (23/12) : une fuite ou un échange en route ne dit rien des grottes, et 5 pauses sur 6 venaient de là. Le
+// trajet coupé reprend ensuite (skills/caveTravel.js) ; la grappe où l'on se fait couper sans cesse est mise de côté, elle seule.
 const CAVE_BUDGET_FAILS = 3;
 const CAVE_BUDGET_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const CAVE_BUDGET_NOIRON_MS = 20 * 60 * 1000;
@@ -366,7 +368,7 @@ const CAVE_BUDGET_NOIRON_MIN_TRIPS = 2;
 const CAVE_BUDGET_OFF_MS = 12 * 60 * 1000;
 const CAVE_BUDGET_KEEP_MS = 60 * 60 * 1000;
 const CAVE_BUDGET_CAP = 30;
-const CAVE_BUDGET_IGNORED = new Set(['cancelled', 'claimed', 'no_cave_target']);
+const CAVE_BUDGET_IGNORED = new Set(['cancelled', 'interrupted', 'claimed', 'no_cave_target']);
 
 /** PUR — état de budget bien formé, essais élagués (> 60 min, futurs, mal formés), plafonné. */
 function caveBudgetPrune(b, now) {
