@@ -61,7 +61,7 @@ function _take(inv, pred, want) {
  *   (null = aucun) ; nearBase : distance à la base ≤ STASH_NEAR_BASE ; safe : de jour, en surface, sans menace.
  * @returns {{act:'deposit'|'skip', reason:string, items?:[{name,count}], craftSparePick?:boolean}}
  */
-function depositPlan(o = {}) {   // o.fuelPlanks : planches gardées en plus pour fondre le fer de l'armure
+function depositPlan(o = {}) {   // o.fuelPlanks : bois encore dû d'ici l'armure (goals.woodNeed) ; o.chestPlanks : 8 si le coffre reste à faire
   const inv = _items(o.inv);
   if (o.stash && Array.isArray(o.stash.items) && o.stash.items.length) return { act: 'skip', reason: 'already_stashed' };
   if (!hasStonePick(inv)) return { act: 'skip', reason: 'no_stone_tools' };
@@ -76,8 +76,13 @@ function depositPlan(o = {}) {   // o.fuelPlanks : planches gardées en plus pou
   const cobble = _sum(inv, (n) => n === 'cobblestone' || n === 'cobbled_deepslate');
   const stickHave = _sum(inv, (n) => n === 'stick');
   const craftSparePick = stonePicks < 2 && cobble >= 3 && stickHave >= KEEP.sticks + 2;
-  items.push(..._take(inv, isLog, surplus(isLog, KEEP.logs, CAP.logs)));
-  items.push(..._take(inv, isPlank, surplus(isPlank, KEEP.planks + (Number(o.fuelPlanks) || 0), CAP.planks)));
+  // LE BOIS DE LA SUITE D'ABORD (23/12) : sur 32 dépôts relus, 21 étaient suivis d'un retour au bois dans les 2,5 min (62 s
+  // chacun) et 3 kits seulement ont servi. Bûches et planches comptent ensemble, le coffre se paie sur ce qui dépasse.
+  const spare = _sum(inv, isPlank) + 4 * _sum(inv, isLog) - KEEP.planks - (Number(o.fuelPlanks) || 0) - (Number(o.chestPlanks) || 0);
+  if (o.chestPlanks && spare < 0) return { act: 'skip', reason: 'no_surplus' };
+  const logs = Math.max(0, Math.min(surplus(isLog, KEEP.logs, CAP.logs), Math.floor(spare / 4)));
+  items.push(..._take(inv, isLog, logs));
+  items.push(..._take(inv, isPlank, Math.max(0, Math.min(surplus(isPlank, KEEP.planks, CAP.planks), spare - 4 * logs))));
   const sticks = Math.min(CAP.sticks, Math.max(0, stickHave - KEEP.sticks - (craftSparePick ? 2 : 0)));
   if (sticks > 0) items.push({ name: 'stick', count: sticks });
   items.push(..._take(inv, (n) => FOODS.has(n), surplus((n) => FOODS.has(n), KEEP.food, CAP.food)));
