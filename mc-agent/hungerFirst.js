@@ -62,6 +62,8 @@ const PACK_GAP_MS = 60000;
 const PACK_POINTS = 20;               // trois ou quatre vaches
 const DONOR_MEALS = 3;                // en armure complète, on ne repart ni aider ni miner avec moins de trois aliments
 const DONOR_TRIES = 3;
+const NIGHT_HUNGRY = 6;               // armure complète, la nuit : 10 sorties relevées entre 7 et 17 de faim, aucune viande, deux morts
+const DAWN_TICK = 23200;              // fin de la nuit ; les monstres ne brûlent qu'un peu après, il en reste jusqu'au soleil levé (24 000)
 const NIGHT_FAMINE = 4;
 const NIGHT_NEAR = 32;
 const NIGHT_BITE_COST = 16;
@@ -248,10 +250,10 @@ function packWhy({ isDay, tod, armed, y, hostileDist, cost, flat, group, herdDis
   return donor && _n(herdDist) && herdDist <= DUSK_HERD_DIST ? null : 'far';
 }
 
-/** De nuit, sans armure complète : chasser en surface seulement en vraie famine, vers une bête toute proche (ou à l'agonie). */
+/** De nuit : chasser en surface à 6 de faim ou moins en armure complète ; sinon en vraie famine, vers une bête toute proche (ou à l'agonie). */
 function nightHuntOk({ worn, food, cost } = {}) {
-  if (worn >= 4) return true;
   if (!_n(food)) return false;
+  if (worn >= 4) return food <= NIGHT_HUNGRY;
   return food <= 1 || (food <= NIGHT_FAMINE && _n(cost) && cost <= NIGHT_NEAR);
 }
 
@@ -265,6 +267,11 @@ function nightBiteOk({ hp, cost, threatDist, armed, lastAt, now } = {}) {
 }
 
 /** Sortie bredouille : même endroit = mêmes bêtes injoignables. On attend, sauf si on a bougé. */
+/** Petit matin, blessé (≤ 10 PV) : la nuit n'est pas finie pour lui. */
+function hurtDawn({ hp, tod } = {}) {
+  return _n(hp) && hp <= HURT_HP && _n(tod) && tod % 24000 > DAWN_TICK;
+}
+
 function sterileHere({ at, pos, from, now, food } = {}) {
   if (!(at > 0) || !pos || !from) return false;
   if (now - at >= (_n(food) && food <= STARVING_FOOD ? 90000 : 3 * 60000)) return false;
@@ -274,7 +281,7 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 module.exports = {
   MAX_STILL_TRIPS, nightMine, MINE_THREAT_DIST, MINE_SEAL_MS, dyingHungry, vainStill, DYING_HP, DYING_OUT_HP, VAIN_MOVE, VAIN_MAX_MS,
   packWhy, PACK_COST, PACK_POINTS, DONOR_MEALS,
-  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, givable, sterileHere,
+  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, hurtDawn, nightBiteOk, givable, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
   DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM,
 };

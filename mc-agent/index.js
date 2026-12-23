@@ -241,7 +241,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, dyingHungry, vainStill, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, packWhy, PACK_COST, PACK_POINTS, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, dyingHungry, vainStill, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, packWhy, PACK_COST, PACK_POINTS, nightHuntOk, hurtDawn, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -3458,7 +3458,7 @@ function foodFirstNeed() {
 function lowHpNightHold() {
   try {
     if (_ff.releasedAt && Date.now() - _ff.releasedAt < 10 * 60000) return false;
-    return nightHold({ health: bot.health, food: bot.food, isNight: !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) });
+    return nightHold({ health: bot.health, food: bot.food, isNight: foodDark() });
   } catch (e) { return false; }
 }
 
@@ -3504,7 +3504,7 @@ async function foodFirstStep(g, gen) {
     const dying = canDie && dyingNow();
     const need = dying || foodFirstNeed();
     // Mourant, la nuit : à l'abri jusqu'à l'aube, même relâché il y a peu (6 à 10 PV compris) ; 12 min au plus.
-    const hold = need && (dying ? nightHold({ health: Math.min(bot.health, HOLD_HP), food: bot.food, isNight: !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) }) : lowHpNightHold());
+    const hold = need && (dying ? nightHold({ health: Math.min(bot.health, HOLD_HP), food: bot.food, isNight: foodDark() }) : lowHpNightHold());
     const blocked = typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow();
     const mine = need && !dying && typeof nightMine === 'function' && nightMine({ need, barred: hold || blocked,
       underground: nightUndergroundNow(), hasPick: holdsPick(), threatDist: _nearestThreatDist(), heldMs: _ff.heldMs });
@@ -3568,7 +3568,8 @@ async function foodFirstStep(g, gen) {
             const placed = await withTimeout(nightSeal(), 10000, () => {});
             if (first || placed > 0) emit({ type: 'food_first_seal', placed: placed || 0, open: nightSealOpen().length, foe: typeof foe === 'number' ? Math.round(foe) : null, hp: bot.health });
           }
-        } else await maybeNightShelter(true, { force: true });
+        } else if (isNight(bot)) await maybeNightShelter(true, { force: true });
+        else await hideFromThreat('food_only', spawnDangerNow(), { maxWaitMs: 45000 });   // petit matin : un trou, pas debout dehors
         await sleep(2000);
       } catch (e) { swallow('food_first:hold', e); await sleep(2000); }
       finally { _nightHold = Math.max(0, _nightHold - 1); _ff.heldMs = (_ff.heldMs || 0) + (Date.now() - now); }
@@ -3687,9 +3688,15 @@ async function huntMakeRoom() {
   emit({ type: 'hunt_make_room', tossed: junk.name, count: junk.count });
 }
 
-/** Nuit, sans armure complète : la surface est fermée à la chasse, sauf vraie famine (hungerFirst.nightHuntOk). */
+/** La nuit ; pour un blessé, jusqu'au soleil levé (onze abris quittés au petit matin pour chasser, quatre morts en moins de deux minutes). */
+function foodDark() {
+  if (!(bot.time && bot.time.timeOfDay != null)) return false;
+  return isNight(bot) || hurtDawn({ hp: bot.health, tod: bot.time.timeOfDay });
+}
+
+/** Nuit : la surface est fermée à la chasse, sauf vraie faim (hungerFirst.nightHuntOk). */
 function foodNightBlocked() {
-  if (!(bot.time && bot.time.timeOfDay != null) || !isNight(bot) || diamondFreeNow()) return false;
+  if (!foodDark() || diamondFreeNow()) return false;
   let worn = 0; let near = null;
   try { worn = _wornArmor().size; } catch (e) { worn = 0; }   // inventaire illisible = nu (prudent)
   try { near = cheapestPrey(bot, { radius: 48 }); } catch (e) { swallow('food:night_prey', e); }
@@ -19707,6 +19714,8 @@ async function foodRunTick({ inGoal = false } = {}) {
   if (_foodRunBusy) return;
   if ((_imminentBusy && _imminentRescue) || panicInFlight || _armorBusy || _baseBusy) return;   // la survie passe devant
   if (typeof lowHpNightHold === 'function' && lowHpNightHold()) return;   // PV critiques, nuit : le planner se terre (foodFirstStep)
+  // Blessé et terré : l'abri décide de sa sortie (soleil levé, personne en vue ; trois minutes au plus).
+  if (typeof _shelterInFlight !== 'undefined' && _shelterInFlight && bot.health <= 10 && bot.food > 1) return;
   // Une chasse déjà en vol (hook de descente du planner, kit…) : pas de 2e sortie par-dessus — elles se
   // voleraient le pathfinder l'une l'autre (23/10).
   if (_huntCookBusy > 0) return;
