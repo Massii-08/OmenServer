@@ -871,8 +871,8 @@ test('foodRunRelease : un autre maître a pris la main pendant la sortie → on 
 });
 
 test('index.js : foodRunTick passe par foodRunTakeover AVANT ensureFood et rend la main dans le finally', () => {
-  const body = slice('async function foodRunTick() {', 'async function foodRunTakeover() {');
-  const iTake = body.indexOf('_foodTok = await foodRunTakeover();');
+  const body = slice('async function foodRunTick(', 'async function foodRunTakeover() {');
+  const iTake = body.indexOf('_foodTok = inGoal ? null : await foodRunTakeover();');   // lancée depuis un but : il tient déjà la main
   const iEnsure = body.indexOf('await withTimeout(ensureFood()');
   assert.ok(iTake > 0 && iEnsure > iTake, 'préemption avant la sortie');
   assert.match(body, /finally \{\n\s+_foodRunBusy = false;\n\s+foodRunRelease\(_foodTok\);/);

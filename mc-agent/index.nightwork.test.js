@@ -716,6 +716,22 @@ test('abri, blessé, rien à manger, faim < 18 → il descend tout de suite, et 
   assert.deepStrictEqual([ev.hp, ev.food, ev.why], [7, 14, 'no_regen']);
 });
 
+// carteC9/NethBot1, 13,70 à 18,70 : 3,3 PV, faim 12, poche vide ; `night_craft torch low_hp_skip` une fois par minute, et le pas
+// s'arrêtait là : la décision de partir, juste en dessous, n'était jamais atteinte. Nourri 7 min plus tard, à l'aube.
+test('abri, blessé : un craft refusé pour ses PV n empêche plus de décider de partir', async () => {
+  const sb = hurtAt({ bot: { health: 3.3, food: 12 } });
+  sb.items = [{ name: 'stone_pickaxe', count: 1 }, { name: 'coal', count: 3 }, { name: 'stick', count: 4 }];
+  const asked = [];
+  sb.craftSmart = async (a) => { asked.push(a.name); return { ok: false, reason: 'low_hp_skip' }; };
+  sb.lowHpBlocked = true;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
+  assert.strictEqual(sb.shelterCraft().handoff.why, 'no_regen');
+  assert.deepStrictEqual(asked, ['torch']);
+  sb.clock.t += 5000;                                       // refus déjà noté : pas de second essai, et toujours la même décision
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
+  assert.deepStrictEqual(asked, ['torch']);
+});
+
 test('abri, blessé mais ça remonte (faim 18) → rester ; plus un PV en 30 s → descendre', async () => {
   const sb = hurtAt({ bot: { health: 5, food: 19 } });
   for (let i = 0; i < 4; i++) {
