@@ -20,7 +20,7 @@ const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob
   'startFurnaceJob', 'collectFurnaceJob', 'finishFurnaceJob', 'plannerBusy', 'gearGestureBusy', 'ironKeepNow', 'forgeSig', 'mineSmeltMin',
   'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
   '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
-  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach',
+  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach', 'furnaceCarve',
   '_jobHas', 'furnacePocket', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
 
 /** Monde minimal : une poche, un four qui cuit à l'horloge du bac (10 s par fer), des minerais en vue. */
@@ -40,6 +40,7 @@ function sandbox(o = {}) {
     ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor,
     world: { objective: { type: o.objective || 'iron_armor' } }, taskToken: { cancelled: false },
     _skillInFlight: 0, _autoRunners: 1, _craftDepth: 0, _stillBusy: false, _pickFixBusy: false, _armorBusy: false,
+    FURNACE_CARVE_DIST: 20, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
     craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false,
     _tpCount: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveSettle: async () => true,
     runGoalSkill: async (g) => { sb.fuelRuns = (sb.fuelRuns || []).concat(g); return o.fuelFound ? (add('coal', 3), { ok: true }) : { ok: false, reason: 'not_found' }; },
@@ -58,7 +59,7 @@ function sandbox(o = {}) {
     reclaimBlock: async () => { sb.reclaimed = { raw: oven.raw, out: oven.out }; sb.standing = false; bag.furnace = 1; },
     craftSmart: async (a) => { const log = a.name.replace('_planks', '_log'); bag[log] -= a.count; add(a.name, a.count * 4); return { ok: true }; },
     gather: async (bot, a) => { sb.gathers.push(a); clock.t += o.gatherMs == null ? 15000 : o.gatherMs; if (o.onGather) o.onGather(sb); return o.gatherRes || { ok: true, got: 4 }; },
-    require: () => ({ scanExposedOres: (b, q) => (o.ores || []).filter((x) => q.names.includes(x.name)) }),
+    require: () => ({ scanExposedOres: (b, q) => (o.ores || []).filter((x) => q.names.includes(x.name)).map((x) => ({ x: 4, y: 64, z: 0, ...x })), isExposed: () => true }),
     fuelNames: () => ['coal', 'oak_planks', 'oak_log'], logsToConvert: require('./skills/smelt').logsToConvert,
     smelt: async () => sb.smeltResult, smeltWithFurnace: async (i, out, n) => { sb.direct = n; return { ok: true, got: n }; },
     bot: {
@@ -66,7 +67,7 @@ function sandbox(o = {}) {
       inventory: { items: () => Object.keys(bag).filter((n) => bag[n] > 0).map((name) => ({ name, count: bag[name] })) },
       registry: { itemsByName: Object.fromEntries(Object.entries(IDS).map(([k, id]) => [k, { id }])),
         blocksByName: { furnace: { id: 50 }, oak_log: { id: 51 }, stone: { id: 52 } } },
-      findBlock: ({ matching }) => ((matching.includes(51) && o.log) ? { position: o.log } : null),
+      findBlock: ({ matching }) => ((matching.includes(51) && o.log) ? { position: o.log } : null), findBlocks: ({ matching }) => ((matching.includes(51) && o.log) ? [o.log] : []),
       blockAt: () => ({ name: sb.standing ? 'furnace' : 'air', boundingBox: 'block' }),
       pathfinder: { goto: async () => {} },
       openFurnace: async () => ({
@@ -79,7 +80,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_parkedFurnaces'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
+  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
     constSrc('FORGE_SKIP_SKILLS'), constSrc('NEAR_WORK_NAMES'), letSrc('_pickupEquipTimer'), 'const PICKUP_EQUIP_DELAY_MS = 1200;'].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob;').join('\n'), sb);
   return sb;
@@ -105,6 +106,21 @@ test('à côté du four : une sorte ratée, ou rendue sans rien faire, n\'est pa
     assert.strictEqual((await sb.cookIron(5, 'armor', { work: true })).got, 5);
     assert.strictEqual(sb.gathers.length, 1);
   }
+});
+
+test('travail d appoint : autour du four et à son niveau (carteC9/NethBot2, escp1/NethBot2 : 16 blocs plus bas)', async () => {
+  const deep = sandbox({ bag: { raw_iron: 5, coal: 20, stone_pickaxe: 1 }, ores: [{ name: 'iron_ore', x: 3, y: 48, z: 2 }, { name: 'coal_ore', x: 20, y: 64, z: 0 }] });
+  assert.strictEqual((await deep.cookIron(5, 'armor', { work: true })).got, 5);
+  assert.strictEqual(deep.gathers.length, 0, 'il attend devant');
+  const near = sandbox({ bag: { raw_iron: 5, coal: 20, stone_pickaxe: 1 }, ores: [{ name: 'iron_ore', x: 9, y: 62, z: 2 }],
+    onGather: (s) => { const { skip } = s.gathers[0]; s.skips = [skip({ x: 9, y: 62, z: 2 }), skip({ x: 3, y: 48, z: 2 }), skip({ x: 15, y: 64, z: 0 })]; } });
+  await near.cookIron(5, 'armor', { work: true });
+  assert.deepStrictEqual([...near.skips], [false, true, true]);
+  // Emmené loin pendant la cuisson (carteC7/NethBot1, laisse à 178 blocs) : on n'attend pas là-bas.
+  const gone = sandbox({ bag: { raw_iron: 5, coal: 20, stone_pickaxe: 1 }, ores: [{ name: 'iron_ore' }], onGather: (s) => { s.bot.entity.position.x = 178; } });
+  await gone.cookIron(5, 'armor', { work: true });
+  assert.ok(gone.clock.t - T0 < 25000, `${(gone.clock.t - T0) / 1000} s`);
+  assert.ok(gone.job(), 'le four reste en mémoire');
 });
 
 test('nu, de nuit, en surface : on attend devant le four au lieu de s\'éloigner', async () => {

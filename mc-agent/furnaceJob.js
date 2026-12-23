@@ -127,7 +127,7 @@ function furnaceCollectRoute(sig = {}) {
   const w = Number(s.workDist);
   const workAtFurnace = s.workDist != null && Number.isFinite(w) && w <= FURNACE_WORK_NEAR && !s.inWater
     && !(s.workDy != null && Math.abs(Number(s.workDy)) > FURNACE_WORK_NEAR);   // même XZ mais 40 blocs plus haut : inutile
-  if (workAtFurnace && (d > 24 || dy > 8)) return 'warp_work';
+  if (workAtFurnace && (d > 24 || dy > 8 || dy < -12)) return 'warp_work';   // bien dessous aussi : un puits ne se remonte pas à pied
   if (d <= SMELT_JOB_COLLECT_DIST) return 'walk';
   if (s.trip === 'warp_work' && !s.inWater) return 'warp_work';
   return s.trip === 'walk' ? 'walk' : 'later';
@@ -491,7 +491,17 @@ function furnaceSpots({ feet, near = null, read, canDig = false, busy = null } =
 
 // ─── LE FOUR CUIT PENDANT QUE JE TRAVAILLE (22/12) ───────────────────────────────────────────────
 const SMELT_BATCH = 12;                   // bottes + casque, puis jambières, puis plastron : la protection tôt
-const NEAR_WORK_DIST = 24;                // travail d'appoint autour du four
+// Travail d'appoint : AUTOUR DU FOUR et à son niveau (23/12 : 24 blocs autour du BOT ; carteC9/NethBot2 et escp1/NethBot2
+// descendus de 16 et 17 blocs chercher du charbon, fer repris 13 min et 55 s trop tard).
+const NEAR_WORK_DIST = 12;
+const NEAR_WORK_DOWN = 3;
+const NEAR_WORK_UP = 5;
+/** PUR — ce bloc est-il assez près du four pour qu'on en revienne en quelques secondes ? */
+function furnaceAround(job, p) {
+  if (!job || !job.pos || !p) return false;
+  const dy = p.y - job.pos.y;
+  return Math.hypot(p.x - job.pos.x, p.z - job.pos.z) <= NEAR_WORK_DIST && dy >= -NEAR_WORK_DOWN && dy <= NEAR_WORK_UP;
+}
 
 /**
  * PUR — que faire du fer en poche pour la prochaine pièce ? nextCost = coût de la pièce la moins chère qui
@@ -547,7 +557,7 @@ module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, LEAVE_NEAR,
-  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, PLANKS_PER_LOG,
+  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, furnaceJobPlan, jobReadyAt,

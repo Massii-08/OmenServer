@@ -17,7 +17,7 @@ const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\
 const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'restoreFurnaceJob', 'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob',
-  'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'bookmarkFurnace', 'furnaceReach', 'ironMissingNow', 'furnaceTripStep',
+  'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'bookmarkFurnace', 'furnaceReach', 'furnaceCarve', 'ironMissingNow', 'furnaceTripStep',
   'furnaceBeforeLeaving', 'deferFurnaceJob', 'emptyFurnace', 'collectFurnaceJob', 'furnaceJobTick', '_invTotal',
   '_jobHas', 'furnacePocket', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'];
 
@@ -29,7 +29,8 @@ function sandbox(o = {}) {
   const sb = {
     events: [], clock, bag, oven, emit(e) { sb.events.push(e); }, swallow(c, e) { sb.errors = (sb.errors || []).concat(c + ':' + (e && e.message)); },
     Date: { now: () => clock.t }, ...FJ, buildCtxInv, armorNeed, sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
-    _craftDepth: 0, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000,
+    _craftDepth: 0, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, FURNACE_CARVE_DIST: 20, handBusy: () => null, rebuildPickHere: async () => !o.noPick,
+    boundedTask: async (f) => f(sb.taskToken), carveTo: async (b, t, opts) => { sb.carves = (sb.carves || 0) + 1; clock.t += 8000; if (o.carve) o.carve(sb, t, opts); return { ok: !!o.carve, reason: o.carve ? null : 'no_progress' }; },
     IS_MAPPER: false, NO_GIVE: true, HOME_WORK: 'work', isLumberjackObjective: () => false, _loadDeepWork: () => null, _ironAid: null,
     world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false }, _tpCount: 0, _lastGoalAt: 0, _wornArmor: () => new Set(),
     memo: o.memo || {}, loadBaseState: () => sb.memo, saveBaseState: (m) => { sb.memo = m; },
@@ -72,6 +73,41 @@ test('rdvp1 : four 11 blocs plus haut dans la roche, aucun chemin → jambes cre
   sb.setFurnaceJob(job(0, 16, 0));
   assert.strictEqual(await sb.collectFurnaceJob('goal'), true);
   assert.strictEqual(sb.legs, 1);
+});
+
+test('« sans chemin » à 8 blocs : on se fraye un passage et le fer revient (carteC9/NethBot2, carteC7/NethBot3)', async () => {
+  const sb = sandbox({ pos: { x: 1, y: 8 }, go: () => {}, carve: (s, t) => Object.assign(s.bot.entity.position, { x: t.x + 1, y: t.y - 1, z: t.z }) });
+  sb.setFurnaceJob(job(0, 16, 0));
+  assert.strictEqual(await sb.collectFurnaceJob('armor'), true);
+  assert.strictEqual(sb.carves, 1);
+  assert.strictEqual(sb.bag.iron_ingot, 8);
+  const e = sb.events.find((x) => x.type === 'furnace_carve');
+  assert.deepStrictEqual([e.ok, e.from, e.dist], [true, 8, 1]);
+  // Trop loin, sans pioche ni de quoi en refaire, ou ennemi au contact : pas de percée.
+  for (const o of [{ pos: { x: 30 } }, { pos: { x: 1, y: 8 }, noPick: true }]) {
+    const no = sandbox({ ...o, go: () => {} });
+    no.setFurnaceJob(job(0, 16, 0));
+    assert.strictEqual(await no.collectFurnaceJob('armor'), false);
+    assert.strictEqual(no.carves, undefined);
+  }
+  const foe = sandbox({ pos: { x: 1, y: 8 }, go: () => {} });
+  foe.foe = 3;
+  foe.setFurnaceJob(job(0, 16, 0));
+  await foe.collectFurnaceJob('armor');
+  assert.strictEqual(foe.carves, undefined);
+});
+
+test('trajet qui avance : fini même si le budget est court (carteC9/NethBot2, 109 blocs en 73 s) ; figé : non', async () => {
+  const walk = (step) => (s, g) => { const p = s.bot.entity.position; s.clock.t += 17000; if (p.x - g.x <= step) p.x = g.x + 1; else p.x -= step; };
+  const sb = sandbox({ pos: { x: 109, y: 16 }, go: walk(22), legs: () => {} });
+  sb.setFurnaceJob(job(0, 16, 0));
+  await sb.furnaceTripStep({ skill: 'branchMine' });
+  assert.strictEqual(sb.bag.iron_ingot, 8, JSON.stringify(ph(sb, 'open_failed')));
+  const slow = sandbox({ pos: { x: 109, y: 16 }, go: walk(4), legs: () => {} });
+  slow.setFurnaceJob(job(0, 16, 0));
+  await slow.furnaceTripStep({ skill: 'branchMine' });
+  assert.strictEqual(slow.bag.iron_ingot, undefined);
+  assert.ok(slow.clock.t - T0 < 200000);
 });
 
 test('hors d atteinte : borné, four gardé ; combat → 20 s, roche → 3 min puis de moins en moins souvent', async () => {
@@ -239,6 +275,24 @@ test('avant de partir : attendre les dernières secondes, sinon reprendre aussi 
   assert.ok(late.clock.t < T0 + 3000); assert.ok(late.job());
 });
 
+test('sortie nourriture qui coupe la reprise (escp1/NethBot2, 28.73) : le fer prêt part avec nous', async () => {
+  const sb = sandbox({ pos: { x: 4, y: 8 } });
+  sb.setFurnaceJob(job(0, 16, 0));
+  sb.taskToken.cancelled = true;
+  assert.strictEqual(await sb.collectFurnaceJob('smelt_goal'), false);
+  assert.strictEqual(ph(sb, 'open_failed')[0].cut, 'cancelled');
+  sb.taskToken = { cancelled: false };
+  await sb.furnaceBeforeLeaving('food', { hurry: true });
+  assert.strictEqual(sb.bag.iron_ingot, 8);
+  assert.strictEqual(ph(sb, 'collect')[0].why, 'leave_food');
+  // Vraiment hors d'atteinte tout à l'heure : on ne réessaie pas en partant.
+  const no = sandbox({ pos: { x: 4, y: 8 } });
+  no.setFurnaceJob(job(0, 16, 0, 8, { fails: 1, retryAt: T0 + 60000 }));
+  await no.furnaceBeforeLeaving('food', { hurry: true });
+  assert.ok(no.job()); assert.strictEqual(no.goes, undefined);
+  assert.match(fnSrc('foodRunTick'), /foodRunTakeover\(\)[\s\S]*furnaceBeforeLeaving\('food'[\s\S]*ensureFood\(\)/);
+});
+
 test('furnaceTripPlan : coût du retour contre 20 s par fer', () => {
   const P = FJ.furnaceTripPlan;
   assert.strictEqual(P({ count: 10, need: 24, dist: 110, dy: 0 }).via, 'walk');
@@ -275,5 +329,8 @@ test('câblage : trajet entre deux buts, départs, et jamais de sortie nue la nu
   assert.match(fnSrc('ensureFood'), /furnaceBeforeLeaving\('food'/);
   assert.match(fnSrc('safeWarpHome'), /iron_aid\|rdv\|wood_trip[\s\S]*furnaceBeforeLeaving/);
   assert.match(fnSrc('_duskDeepStep'), /furnaceBeforeLeaving\('night'/);
+  assert.match(fnSrc('safeWarpHome'), /confine_enforce/);
+  assert.match(SRC, /_huntCookBusy > 0 \|\| _furnaceJobBusy;/, 'la laisse attend la fin de la reprise');
+  assert.match(SRC, /if \(Date\.now\(\) < _furnaceWaitUntil\) \{ _jamSample = null; return; \}/, 'unjam : debout devant son four');
   assert.match(fnSrc('finishFurnaceJob'), /nightLockdownNow\(\) && nightUndergroundNow\(\)/);
 });
