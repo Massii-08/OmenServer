@@ -17,7 +17,7 @@ const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
-  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
+  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
   'furnaceReach', 'furnaceMakeWay'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
@@ -231,7 +231,7 @@ test('les fours d appoint sont à moi : jamais creusés par un trajet, et un cou
   const e = sb.job().extra[0].pos;
   assert.strictEqual(sb.isMyFurnace(e), true);
   assert.strictEqual(sb.isMyFurnace({ x: 9, y: 9, z: 9 }), false);
-  sb.noteFurnaceDug({ position: e });
+  sb.noteFurnaceDug({ name: 'furnace', position: e }, { name: 'air', position: e });
   assert.ok(sb.job().dug);
   sb.ovens.delete(key(e));
   await sb.collectFurnaceJob('dug');

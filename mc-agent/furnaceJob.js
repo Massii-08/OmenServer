@@ -200,6 +200,22 @@ function guardFurnaces(moves, isOurs) {
   return true;
 }
 
+/**
+ * Idem pour les coups de pioche directs (enveloppe `bot.dig`, une fois) : `unjam` cassait « le bloc devant » le bot, donc le four
+ * devant lequel il attend (escp1/NethBot3, 5,8 s après le chargement), et la galerie celui posé dans un trou de filon.
+ * La reprise passe : elle sort d'abord le four du job.
+ */
+function guardFurnaceDig(bot, isOurs) {
+  if (!bot || typeof bot.dig !== 'function' || bot._mcaFurnaceDig) return false;
+  bot._mcaFurnaceDig = true;
+  const dig = bot.dig;
+  bot.dig = function keepFurnace(block) {
+    if (block && block.name === 'furnace' && block.position && isOurs(block.position)) return Promise.reject(new Error('my_furnace'));
+    return dig.apply(this, arguments);
+  };
+  return true;
+}
+
 // ─── AU BOIS COMME AU CHARBON (22/12, le propriétaire : « ils peuvent aussi utiliser le bois dans les fours ») ──
 const PLANKS_PER_LOG = 4;                 // 1 bûche brute = 1,5 fonte ; ses 4 planches = 6
 const TORCH_COAL_KEEP = 2;                // 2 charbons = 8 torches, gardés SI le bois peut faire la fonte
@@ -530,7 +546,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots,
-  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits, LEAVE_NEAR,
+  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, PLANKS_PER_LOG,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,

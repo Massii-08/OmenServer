@@ -116,7 +116,7 @@ function sandbox(o = {}) {
     'this.nightTuckedNow = nightTuckedNow; this.cellPlaceOpts = cellPlaceOpts; this.reseal = _shelterReseal;',
     letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_parkedFurnaces'),
     ...['setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach',
-      '_jobHas', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
+      '_jobHas', 'furnacePocket', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
     fnSrc('_furnaceDist'), fnSrc('furnaceJobNear'), fnSrc('setFurnaceJob'), letSrc('_furnaceJobRestored'), fnSrc('restoreFurnaceJob'),
     fnSrc('deferFurnaceJob'), fnSrc('placeFurnace'), fnSrc('emptyFurnace'), fnSrc('startFurnaceJob'), fnSrc('collectFurnaceJob'), fnSrc('furnaceJobTick'), fnSrc('finishFurnaceJob'),
     'this.tryNightWork = tryNightWork; this.nightUndergroundNow = nightUndergroundNow; this.nightSkipGoal = nightSkipGoal;',

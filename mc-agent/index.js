@@ -99,7 +99,7 @@ const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nig
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
-  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits,
+  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits,
   BATTERY_MAX, EMPTY_FURNACE_DIST, batteryPlan, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey, stagePoint } = require('./skills/hunt');
@@ -9006,11 +9006,20 @@ function _jobHas(j, p) {
   return !!j && (at(j.pos) || (!!j.extra && j.extra.some((u) => at(u.pos))));
 }
 
-/** J'ai cassé mon propre four (galerie, minage) : son fer est au sol, inutile d'attendre la cuisson. */
-function noteFurnaceDug(b) {
-  if (b && b.position && _furnaceJob && !_furnaceJob.dug && _jobHas(_furnaceJob, b.position)) {
-    setFurnaceJob(Object.assign({}, _furnaceJob, { dug: Date.now(), retryAt: 0 }));
-  }
+/** Fer (brut et lingots) et fours en poche : de quoi dire si un four cassé m'est revenu avec son contenu. */
+function furnacePocket() {
+  const n = (re) => ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (re.test(i.name) ? i.count : 0), 0);
+  return { iron: n(/^(raw_iron|iron_ingot)$/), furnace: n(/^furnace$/) };
+}
+
+/**
+ * Un de mes fours vient de disparaître sous mes yeux (`blockUpdate`) : son fer est au sol, inutile d'attendre la cuisson.
+ * ⚠️ Jamais `diggingCompleted` : mineflayer-pathfinder retire TOUS ses écouteurs après chacun de ses creusages, et mineflayer
+ * à la mort. Branché là, ce guetteur n'a jamais servi (9 fours sur 9 dits `gone`, jusqu'à 67 s d'attente devant rien).
+ */
+function noteFurnaceDug(old, b) {
+  if (!b || !b.position || b.name === 'furnace' || !_furnaceJob || _furnaceJob.dug || !_jobHas(_furnaceJob, b.position)) return;
+  setFurnaceJob(Object.assign({}, _furnaceJob, { dug: Date.now(), retryAt: 0, had: furnacePocket() }));
 }
 
 /** Le chantier `work` : { x, z, y } (y null si inconnue), ou null. */
@@ -9340,8 +9349,7 @@ async function collectFurnaceJob(why, opts = {}) {
   const gone = all.filter((u) => { const b = blockOf(u); return !!b && b.name !== 'furnace'; });
   if (gone.length) {
     // Ce four n'est plus là : son contenu est tombé par terre. À côté, on le ramasse (5 min avant qu'il disparaisse).
-    const pocket = () => _invTotal((i) => i.name === 'raw_iron' || i.name === 'iron_ingot');
-    const n0 = pocket();
+    const n0 = j.had || furnacePocket();                       // au moment où il a sauté, sinon maintenant
     const near = _distToJob(gone[0]) <= 6;
     const name = blockOf(gone[0]).name;
     for (const u of gone) {
@@ -9351,7 +9359,12 @@ async function collectFurnaceJob(why, opts = {}) {
     }
     const dug = !!(_furnaceJob && _furnaceJob.dug);
     setFurnaceJob(furnaceJobOf(again, all.filter((u) => !gone.includes(u))));
-    emit({ type: 'smelt_while_mining', phase: 'lost', why, cause: dug ? 'dug_by_me' : 'gone', block: name, near, count: gone.reduce((n, u) => n + u.count, 0), picked: pocket() - n0 });
+    const count = gone.reduce((n, u) => n + u.count, 0);
+    const now = furnacePocket();
+    const picked = now.iron - n0.iron;
+    // Tout est revenu en poche : du temps de cuisson perdu, pas du fer (carteC9/NethBot2).
+    const back = picked >= count || (dug && now.furnace > n0.furnace);
+    emit({ type: 'smelt_while_mining', phase: back ? 'recovered' : 'lost', why, cause: dug ? 'dug_by_me' : 'gone', block: name, near, count, picked });
     if (!_furnaceJob) return false;
     if (why === 'dug' && Date.now() < j.readyAt) return true;   // les autres continuent de cuire
   }
@@ -16098,6 +16111,7 @@ async function onSpawn() {
   // (la dimension peut changer : portail nether/end) ; le label explicite (--world-label) prime.
   bot._emit = emit;
   boundBotDig(bot, { emit });          // avant wireDuel / wireEatLock : leurs attentes ne comptent pas comme du creusage
+  guardFurnaceDig(bot, isMyFurnace);
   watchPickLoss(bot, { emit });
   bot._worldMemory = worldMemoryBootstrap;
   bot._teamClaims = _teamClaims;       // lu par skills/fellTree.js (chacun son arbre) ; au 1er spawn, reposé à sa création
@@ -16470,7 +16484,7 @@ async function onSpawn() {
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) guardFurnaces(m, isMyFurnace);
-      bot.on('diggingCompleted', noteFurnaceDug);
+      if (!bot._mcaFurnaceEye) { bot._mcaFurnaceEye = true; bot.on('blockUpdate', noteFurnaceDug); }
     }
     // LA FUITE DE MOVEMENTS (19/10, décision : on la corrige) : `collectBlock.collect` et `pvp.attack`
     // posent LEUR Movements d'usine et ne rendent JAMAIS la nôtre — après la 1re récolte, tous les
