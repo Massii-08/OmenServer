@@ -134,7 +134,7 @@ test('réapparition : eau → rive d abord ; berge avec hostile → la garde d a
 });
 
 test('câblage : terre avant butin, nage avant /home, arrivée jugée à chaque téléport, eyeInWater importé', () => {
-  assert.match(SRC, /await landFirstAtSpawn\(\)[^\n]*\n\s*try \{ _loot = await recoverDeathLoot\(\)/);
+  assert.match(SRC, /const _dash = await respawnDashSettled\(\);[^\n]*\n[^\n]*await landFirstAtSpawn\(\)[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*_loot = await recoverDeathLoot\(\)/);   // la course, la terre, le butin
   assert.ok(SRC.indexOf("type: 'water_rescue_swim'") < SRC.indexOf("type: 'water_rescue_home_safe'"));
   assert.match(SRC, /onTeleport: [^\n]*noteSafeArrival\(\); /);
   assert.match(SRC, /const \{ isInWater, eyeInWater, escapeWater: _escapeWaterRaw/);
