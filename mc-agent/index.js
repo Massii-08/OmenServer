@@ -3092,6 +3092,15 @@ function foodNightBlocked() {
   return !nightHuntOk({ worn, food: bot.food, cost: near ? near.cost : null });
 }
 
+/**
+ * La nuit, même en armure complète : pas de chasse avant de descendre tant que la faim n'est pas là. secp1/NethBot3,
+ * 35,3 à 36,6 min : 17 à 20 de faim, 10 PV, trois zombies ; la chasse au lapin du départ de descente reprenait entre
+ * deux duels et l'y a laissé. La faim en bas a sa propre sortie (undergroundFoodTripDue).
+ */
+function nightHuntIdle() {
+  return !!(bot.time && bot.time.timeOfDay != null) && isNight(bot) && bot.food > 6;
+}
+
 /** Que chasser MAINTENANT ? → { mode:'graze'|'dusk'|null, why, cost, herd }. `cut` : un but est en cours. */
 function grazeLook(cut) {
   const p = bot.entity && bot.entity.position;
@@ -5924,7 +5933,8 @@ async function runGoalSkill(goal, gen) {
       // (undergroundFoodTripDue) remonte à faim ≤ 8.
       // Affamé mais sortie interdite (foodNightBlocked) : pas de chasse non plus (rdvp1/NethBot1 12.6-14.3 : remonté de
       // y 51 à faim 4, renvoyé sous terre par la nuit, deux fois).
-      const _noNightHunt = nightLockdownNow() && (bot.food > 6 || (typeof foodNightBlocked === 'function' && foodNightBlocked()));
+      const _noNightHunt = nightLockdownNow() && (bot.food > 6 || (typeof foodNightBlocked === 'function' && foodNightBlocked()))
+        || (typeof nightHuntIdle === 'function' && nightHuntIdle());
       if (_y >= 45 && !_noNightHunt && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
         try { _hunt = await withTimeout(huntCookGoal(4), HUNT_COOK_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
       }
@@ -9300,6 +9310,8 @@ async function runSkillWithTelemetry(g) {
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_heal) return _heal;
   if (typeof grazeStep === 'function') await grazeStep(g);
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  if (typeof stashRetryStep === 'function' && await stashRetryStep(g)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'stash' };
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _wood = (await woodWaitStep(g)) || (await woodGoalRequestStep(g));
   if (_wood) return _wood;
@@ -14923,7 +14935,7 @@ async function stashKitIfReady() {
 }
 
 /** Au respawn : reprendre le kit au lieu de recommencer au bois. Jamais de throw. */
-async function restoreStashIfUseful() {
+async function restoreStashIfUseful(walkMs = STASH_WALK_MS) {
   if (!NO_GIVE || IS_MAPPER) return null;
   const st = loadBaseState() || {};
   const stash = st.stash || null;
@@ -14938,7 +14950,7 @@ async function restoreStashIfUseful() {
   }
   const done = (o) => { emit(Object.assign({ type: 'stash_restore' }, o)); return plan; };
   try {
-    await gotoWithTimeout(bot, new pfGoals.GoalNear(stash.x, stash.y, stash.z, 2), STASH_WALK_MS, () => !!woodDangerNow());
+    await gotoWithTimeout(bot, new pfGoals.GoalNear(stash.x, stash.y, stash.z, 2), walkMs, () => !!woodDangerNow());
   } catch (e) {
     return done({ ok: false, reason: (e && e.message === 'goto_danger') ? 'danger' : 'unreachable' });
   }
@@ -14961,6 +14973,20 @@ async function restoreStashIfUseful() {
   // Coffre vidé → plus de kit (un nouveau dépôt redeviendra possible une fois les outils refaits).
   saveBaseState(Object.assign({}, loadBaseState() || {}, { stash: left.length ? Object.assign({}, stash, { items: left }) : null }));
   return done({ ok: true, items: got, left: left.length });
+}
+
+let _stashRetryAt = 0;
+/**
+ * Nu, sans pioche, et le but est du bois : le coffre de la base d'abord, de jour (secp1/NethBot3 : 8 bûches et une pioche
+ * à 18 blocs ; un seul essai, de nuit, raté en 10 s, puis 7 min à chercher un arbre). → true si le kit est repris.
+ */
+async function stashRetryStep(g) {
+  if (!g || g.skill !== 'gatherLog' || Date.now() - _stashRetryAt < 180000) return false;
+  if (!(bot.time && bot.time.timeOfDay != null) || isNight(bot) || bot.inventory.items().some((i) => /_pickaxe$/.test(i.name))) return false;
+  if (!(loadBaseState() || {}).stash) return false;
+  _stashRetryAt = Date.now();
+  await restoreStashIfUseful(45000);
+  return bot.inventory.items().some((i) => /_pickaxe$|_log$/.test(i.name));
 }
 
 // FONTE FINALE (exigence Massii : LIVRER des lingots d'or/fer FONDUS, pas du minerai brut).
