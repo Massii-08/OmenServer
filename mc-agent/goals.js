@@ -380,7 +380,9 @@ const ironOK = (c) => ironTotal(c) >= ironNeedTotal(c);
 // Buffer bâtons ×4 lots (16 sticks ≈ 8 pioches pierre de rechange) : le churn bois↔profondeur
 // (vécu live : chaque casse d'outil → remontée → zone déforestée → roaming mortel) est le frein #1.
 const _IRON_PREFIX = IRON_CHAIN.slice(0, IRON_CHAIN.findIndex((g) => g.name === 'iron_ore'))
-  .map((g) => (g.name === 'sticks' ? Object.assign({}, g, { args: { name: 'stick', count: 4 } }) : g));
+  .map((g) => (g.name === 'sticks' ? Object.assign({}, g, { args: { name: 'stick', count: 4 } }) : g))
+  // `need` (23/12) : combien de bûches, poche comptée (index.js logsWanted) ; `args.count` reste le lot de repli.
+  .map((g) => (g.name === 'logs' ? Object.assign({}, g, { need: (c) => logsToCut(c) }) : g));
 // Pré-stock pioches (fix n°3 mur de l'eau) : 3 pioches pierre AVANT de descendre — une casse ne
 // force plus l'arrêt du minage (vécu homedeath cycle 6 : la pioche cassait pendant la descente PUIS
 // re-cassait en minant, avant les ~27 fer d'iron_deep → smelt:0). Exigé EN SURFACE seulement
@@ -399,8 +401,8 @@ const fuelUnits = (c) => (invCount(c.inv, 'coal') + invCount(c.inv, 'charcoal'))
   (anyPlanks(c.inv) + anyLog(c.inv) * 4) * 1.5;      // une bûche est convertie en 4 planches avant de brûler
 const smeltNeed = (c) => Math.max(0, armorNeed(c, 3) - invCount(c.inv, 'iron_ingot'));
 /**
- * PUR — bois encore nécessaire d'ici l'armure de fer, en planches : table, premiers outils, bâtons, bouclier, fonte du fer
- * qui manque (charbon et four en cours déduits). Nu : 42 planches, 11 bûches. Un joueur compte une fois et coupe une fois.
+ * PUR — bois encore nécessaire d'ici l'armure de fer, en planches : table, hache et pioche de bois, bâtons, bouclier, fonte
+ * du fer qui manque (charbon et four en cours déduits). Nu : 40 planches. Un joueur compte une fois et coupe une fois.
  */
 function woodNeed(c) {
   const inv = (c && c.inv) || {};
@@ -408,9 +410,12 @@ function woodNeed(c) {
   const has = (re) => tooled || Object.keys(inv).some((n) => inv[n] > 0 && re.test(n));
   const sticks = Math.max(0, (tooled ? SPARE_STICKS : 16) - invCount(inv, 'stick'));
   const melt = smeltNeed(c) - (Number(c.furnaceIron) || 0) - (invCount(inv, 'coal') + invCount(inv, 'charcoal')) * 8;
-  return (tableHeld(c) ? 0 : 4) + (has(/_pickaxe$/) ? 0 : 3) + (has(/_axe$/) ? 0 : 3) + (has(/_sword$/) ? 0 : 2)
+  return (tableHeld(c) ? 0 : 4) + (has(/_pickaxe$/) ? 0 : 3) + (has(/_axe$/) ? 0 : 3)
     + Math.ceil(sticks / 4) * 2 + (hasShield(c) ? 0 : 6) + Math.ceil(Math.max(0, melt) / 1.5);
 }
+const woodPlanks = (c) => anyPlanks(c.inv) + anyLog(c.inv) * 4;
+/** PUR — bûches à couper maintenant : ce qui manque au besoin, et une de marge (un pont, un trou bouché). */
+const logsToCut = (c) => Math.max(1, Math.ceil((woodNeed(c) - woodPlanks(c)) / 4) + 1);
 /** Coût (lingots) de la pièce de fer la moins chère qui manque encore ; 0 = armure couverte. */
 function nextArmorCost(c) {
   const have = Object.keys(c.inv || {}).filter((n) => c.inv[n] > 0).concat(Array.from(c.worn || []));
@@ -489,9 +494,11 @@ const IRON_ARMOR_CHAIN = [
   // descendre, ce que le buffer interdit). `c.noWood` (bois prouvé rare dans la zone, cf. ctxExtra
   // → _zoneLogsNotFound) le rend NON BLOQUANT — même nature que t1_sword/t1_axe/shield. Sous terre
   // (y≤30) le buffer reste satisfait de toute façon ; en surface avec du bois dispo, il bloque encore.
+  // LE BESOIN RÉEL (23/12) : 24 planches forfaitaires renvoyaient au bois un bot qui en avait 20 et rien d'autre à faire que
+  // son bouclier et sa fonte (8 sorties de 62 s sur quatre parties). On ne repart que s'il manque au moins deux bûches.
   { name: 'plank_buffer', met: (c) => (c.y !== undefined && c.y <= 30) ||
-      (anyPlanks(c.inv) + anyLog(c.inv) * 4 >= 24) || ironOK(c) || IA(c) || !!c.noWood,
-    skill: 'gatherLog',   args: { count: 6 } },
+      woodPlanks(c) >= Math.min(24, Math.max(4, woodNeed(c) - 8)) || ironOK(c) || IA(c) || !!c.noWood,
+    skill: 'gatherLog',   need: logsToCut, args: { count: 6 } },
   // ARME (analyse jeu humain 26/07) : la chaîne T1 n'en contenait AUCUNE — le bot menait ses
   // combats au POING (1 dégât, contre 5 pour une épée pierre) en difficulté hard. 2 cobble +
   // 1 bâton, c'est le meilleur rapport survie/coût du début de partie. `met` est

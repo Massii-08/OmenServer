@@ -1245,7 +1245,7 @@ test('IRON_HELP_CHAIN : du fer de montagne connu à la base passe avant la grott
 // BOIS DE TOUTE LA PARTIE (23/12) : compté une fois, coupé une fois.
 test('woodNeed : ce qu il faut encore de bois d ici l armure, en planches', () => {
   const { woodNeed } = require('./goals');
-  assert.strictEqual(woodNeed({ inv: {}, worn: [] }), 42, 'nu : table 4, hache 3, épée 2, pioche 3, bâtons 8, bouclier 6, fonte 16');
+  assert.strictEqual(woodNeed({ inv: {}, worn: [] }), 40, 'nu : table 4, hache 3, pioche 3, bâtons 8, bouclier 6, fonte 16');
   const tools = { stone_pickaxe: 1, crafting_table: 1, stick: 4 };
   assert.strictEqual(woodNeed({ inv: tools, worn: [] }), 22, 'outillé : bouclier et fonte');
   assert.strictEqual(woodNeed({ inv: { ...tools, coal: 3 }, worn: [], offhand: 'shield' }), 0, '3 charbons fondent les 24 fers');
@@ -1258,4 +1258,20 @@ test('wood_sword : une hache en poche en tient lieu (premier arbre, 23/12)', () 
   assert.strictEqual(g.met({ inv: { oak_planks: 8, stick: 4 } }), false);
   assert.strictEqual(g.met({ inv: { oak_planks: 8, stick: 4, wooden_axe: 1 } }), true);
   assert.strictEqual(g.met({ inv: { oak_planks: 8, stick: 4, stone_axe: 1 } }), true);
+});
+
+test('logs et plank_buffer : la poche est comptée, une seule sortie au bois', () => {
+  const chain = chainFor('iron_armor');
+  const logs = chain.find((g) => g.name === 'logs'), buf = chain.find((g) => g.name === 'plank_buffer');
+  assert.strictEqual(logs.need({ inv: {}, worn: [] }), 11, 'nu : 10 bûches et une de marge (16 avant)');
+  // carteD3 : la chasse coupe le bois, puis le but repart de zéro (25 bûches pour NethBot2)
+  assert.strictEqual(logs.need({ inv: { dark_oak_log: 3, dark_oak_planks: 3, stick: 2, wooden_axe: 1, crafting_table: 1 }, worn: [] }), 6);
+  assert.strictEqual(logs.need({ inv: { oak_log: 30 }, worn: [] }), 1, 'jamais moins d une');
+  const tools = { stone_pickaxe: 3, crafting_table: 1, furnace: 1, stick: 8 };
+  const met = (o, c = {}) => buf.met({ inv: { ...tools, ...o }, worn: [], y: 70, ...c });
+  assert.strictEqual(met({ oak_log: 5 }), true, '20 planches pour 22 dues : on ne repart pas pour deux planches');
+  assert.strictEqual(met({ oak_log: 2 }), false);
+  assert.strictEqual(buf.need({ inv: { ...tools, oak_log: 2 }, worn: [], y: 70 }), 5, '14 planches manquent, plus une bûche');
+  assert.strictEqual(met({ oak_log: 1, coal: 3 }, { offhand: 'shield' }), true, 'charbon et bouclier : plus rien à couper');
+  assert.strictEqual(met({}, { offhand: 'shield', worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings'] }), false, 'toujours de quoi refaire une table');
 });

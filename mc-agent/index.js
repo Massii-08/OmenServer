@@ -7270,8 +7270,10 @@ async function runGoalSkill(goal, gen) {
     // grappiller 3 bûches. Un lot partiel est rendu ok par gather (got>0) → jamais de sur-boucle.
     const _logIds = logNames.map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((d) => d.id);
     const _localWood = !!(_logIds.length && bot.findBlock({ matching: _logIds, maxDistance: 48 }));
-    const _count = woodExpeditionCount(goal.args.count, _localWood);
-    if (_count !== goal.args.count) emit({ type: 'wood_expedition', batch: _count });
+    const _ask = logsWanted(goal);
+    const _count = woodExpeditionCount(_ask, _localWood);
+    if (_count !== _ask) emit({ type: 'wood_expedition', batch: _count });
+    else if (goal.need) emit({ type: 'wood_batch', goal: goal.name, logs: _count, held: woodHeld() });
     // Bois SANS MOURIR (run 10) : repli à l'abri si un hostile menace un bot nu, exploration courte.
     // collectTimeoutMs (bûcheron, 20/10) : une bûche hors d'atteinte gelait le collect 90 s ×2 = tout le budget.
     const _ct = Number(goal.args && goal.args.collectTimeoutMs) > 0 ? { collectTimeoutMs: Number(goal.args.collectTimeoutMs) } : {};
@@ -11157,6 +11159,14 @@ function woodHeld() {
   catch (e) { swallow('wood_held', e); return 0; }
 }
 
+/**
+ * Le bois coupé par une bête au passage se finit tout de suite (23/12, carteD3/NethBot3) : à 5 bûches le but se croit atteint,
+ * et le bot revenait à la forêt une minute plus tard. Une seule reprise par tour, de jour, s'il manque au moins deux bûches.
+ */
+function woodToFinish(g) {
+  return g.skill === 'gatherLog' && typeof g.need === 'function' && !g.again && !cautionNightNow() && logsWanted(g) >= 3;
+}
+
 /** Blessé, dehors, de nuit, avec un abri à refaire tout de suite ? */
 function hurtOutsideAtNight() {
   if (lastShelterT !== 0 || !(bot.health <= 10) || IS_MAPPER) return false;
@@ -11291,6 +11301,11 @@ async function runSkillWithTelemetry(g) {
   if (typeof _grazePreempted !== 'undefined' && _grazePreempted) {
     const mine = _grazePreempted === g.name;
     _grazePreempted = null;
+    if (mine && !lifeStale(_gen) && !taskToken.cancelled && typeof woodToFinish === 'function' && woodToFinish(g)) {
+      await grazeStep(g);
+      if (lifeStale(_gen) || taskToken.cancelled) return { ok: false, reason: 'cancelled' };
+      return runSkillWithTelemetry(Object.assign({}, g, { met: () => false, again: true }));
+    }
     if (mine && !lifeStale(_gen) && !taskToken.cancelled) { await grazeStep(g); return { held: 'graze' }; }
   }
   // Temps de MINAGE effectif : c'est le dénominateur du rendement de la zone (verdict 'exhausted').
@@ -17565,13 +17580,20 @@ function _stashedDiff(before, after, planned) {
   return out;
 }
 
-/** Bois encore dû d'ici l'armure, en planches (goals.woodNeed). rdvp1 : 16 planches au coffre, puis `no_fuel` avec 6 fers en poche. */
+/** Ce que goals.woodNeed lit : la poche, l'armure portée, le bouclier en main, la table debout, le four qui cuit. */
+function woodCtx() {
+  const off = bot.inventory.slots && bot.inventory.slots[45];
+  return { inv: buildCtxInv(bot), worn: [..._wornArmor()], offhand: off && off.name, tableStanding: !!standingTableBlock(),
+    furnaceIron: (_furnaceJob && furnaceJobNear()) ? Number(_furnaceJob.count) || 0 : 0 };
+}
+/** Bois encore dû d'ici l'armure, en planches. rdvp1 : 16 planches au coffre, puis `no_fuel` avec 6 fers en poche. */
 function woodStillNeeded() {
-  try {
-    const off = bot.inventory.slots && bot.inventory.slots[45];
-    return woodNeed({ inv: buildCtxInv(bot), worn: [..._wornArmor()], offhand: off && off.name, tableStanding: !!standingTableBlock(),
-      furnaceIron: (_furnaceJob && furnaceJobNear()) ? Number(_furnaceJob.count) || 0 : 0 });
-  } catch (e) { swallow('wood:need', e); return 0; }
+  try { return woodNeed(woodCtx()); } catch (e) { swallow('wood:need', e); return 0; }
+}
+/** Bûches à couper pour ce but : le besoin réel quand il sait le compter (`need`, goals.logsToCut), sinon le lot de la chaîne. */
+function logsWanted(goal) {
+  if (typeof goal.need !== 'function') return goal.args.count;
+  try { return goal.need(woodCtx()); } catch (e) { swallow('wood:want', e); return goal.args.count; }
 }
 
 /** Hook du planner (avant chaque but) : dépose le kit quand c'est le moment. Jamais de throw. */
