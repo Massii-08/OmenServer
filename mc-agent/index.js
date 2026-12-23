@@ -125,6 +125,7 @@ const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagon
 const { cardinalFromYaw } = require('./skills/descendDiagonal');
 const { ahead } = require('./heading');
 const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry } = require('./stoneDig');
+const { stoneSite } = require('./stoneSite');           // où commencer l'escalier des premières pierres
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
 const { branchMine: _branchMineRaw, bmBail, floodFillVein, setVeinHooks, veinBusy, currentPhase: bmCurrentPhase, neighborsHaveLava: bmNeighborsHaveLava, wallLava: bmWallLava } = require('./skills/branchMine');   // gardé plus bas (disjoncteur OOM)
@@ -210,7 +211,7 @@ const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pos
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
 const { installPillarPlace } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
-const { routeToOre, routeGoal, routeMoves, kindOf: routeKind } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
+const { routeToOre, routeGoal, routeMoves, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
@@ -7086,6 +7087,10 @@ async function gatherStone(goal) {
   const want = stoneBatchWant({ count, have: have0, tier, isMapper: IS_MAPPER, ironSeen: !!iron });
   const p = bot.entity && bot.entity.position;
   const plan = stoneStairPlan({ y: p ? p.y : undefined, tier });
+  const site = plan && !iron ? await stoneStart(tier, tok) : null;
+  if (tok.cancelled) return { ok: false, got: 0, cancelled: true };
+  // Le fer en vue, la terre ramassée sert aussi (de quoi grimper) : on s'arrête dès que le but est atteint.
+  const done = () => { try { return !!iron && typeof goal.met === 'function' && !!goal.met(goalCtx()); } catch (e) { swallow('stone:met', e); return false; } };
   let got = 0;
   let tries = 0;
   // Un escalier ; à partir du 2e, un quart de tour d'abord (même cap = même échec). Rend la raison de fin.
@@ -7094,14 +7099,14 @@ async function gatherStone(goal) {
     let rs = null;
     try {
       if (tries++ > 0) await bot.look(turnYaw(bot.entity.yaw), 0, true);
-      else if (iron) await bot.look(caveIronPick.yawOf(caveIronPick.stairDir(bot.entity.position, iron)), 0, true);   // l'escalier part devant lui
+      else if (iron || site) await bot.look(caveIronPick.yawOf(iron ? caveIronPick.stairDir(bot.entity.position, iron) : site), 0, true);   // l'escalier part devant lui
     } catch (e) { swallow('stone:turn', e); }
     const pn = bot.entity && bot.entity.position;
     const pl = stoneStairPlan({ y: pn ? pn.y : undefined, tier: pickTier(items()) });
     if (!pl) return null;
     try {
       rs = await descendDiagonal(bot, Object.assign({}, pl, {
-        stopWhen: () => cobble() - have0 >= want,
+        stopWhen: () => cobble() - have0 >= want || done(),
         // Survie LÉGÈRE seulement (combat/fuite/manger) : ni torches (miner du charbon désaligne
         // l'escalier, cf. descendDiagonal) ni tossJunk (il jetterait le cobble qu'on vient chercher).
         onSurvivalTick: async () => {
@@ -7117,7 +7122,7 @@ async function gatherStone(goal) {
       stopped: !!(rs && rs.stopped), took_ms: Date.now() - t0, tries, err: (rs && rs.err) || undefined });
     return (rs && rs.reason) || null;
   };
-  const enough = () => got >= Math.min(want, count);
+  const enough = () => got >= Math.min(want, count) || done();
   if (plan) {
     let why = await stair();
     if (!tok.cancelled && !enough() && stoneStairRetry({ reason: why, tries })) why = await stair();
@@ -13178,10 +13183,9 @@ function _mountainReach(q) {
 }
 
 /** Le monde lu par oreRoute : un objet Block par état rencontré (sa forme, sa dureté), pas par case (dix fois plus long). Colonne absente = inconnu. */
-function _routeCell() {
-  const speed = _caveInvTier() >= 3 ? 6 : 4;
+function _routeCell(speed = _caveInvTier() >= 3 ? 6 : 4, kind = routeKind) {
   const byState = new Map(), columns = new Map();
-  const unknown = routeKind(null);
+  const unknown = kind(null);
   const at = vec3Lib(0, 0, 0);
   return (x, y, z) => {
     const c = ((x >> 4) + 4096) * 8192 + (z >> 4) + 4096;
@@ -13191,7 +13195,7 @@ function _routeCell() {
     at.x = x & 15; at.y = y; at.z = z & 15;
     const s = col.getBlockStateId(at);
     let k = byState.get(s);
-    if (k === undefined) { k = routeKind(bot.blockAt(vec3Lib(x, y, z), false), speed); byState.set(s, k); }
+    if (k === undefined) { k = kind(bot.blockAt(vec3Lib(x, y, z), false), speed); byState.set(s, k); }
     return k;
   };
 }
@@ -17839,10 +17843,32 @@ function ironInSight() {
 function goalCount(goal) {
   const fixed = Number(goal.args && goal.args.count) || 1;
   if (typeof goal.need !== 'function') return fixed;
+  try { return goal.need(goalCtx()); } catch (e) { swallow('goal:count', e); return fixed; }
+}
+/** Ce que ces comptes regardent, relu maintenant : la poche, l'altitude, le fer en vue. */
+function goalCtx() {
+  const p = bot.entity && bot.entity.position;
+  return Object.assign(woodCtx(), { y: p ? p.y : undefined, mountainIron: mountainIronForPlanner(), ironCave: ironCaveForPlanner() });
+}
+/** Où commencer l'escalier des premières pierres (stoneSite.js) ; il y va si c'est ailleurs. → { dx, dz, … }, ou null : ici, dans le sens du regard. */
+async function stoneStart(tier, tok) {
+  const t0 = Date.now();
+  let at = null;
   try {
-    const p = bot.entity && bot.entity.position;
-    return goal.need(Object.assign(woodCtx(), { y: p ? p.y : undefined, mountainIron: mountainIronForPlanner(), ironCave: ironCaveForPlanner() }));
-  } catch (e) { swallow('goal:count', e); return fixed; }
+    const p = bot.entity.position;
+    const kind = (b, speed) => ({ ...routeKind(b, speed), stone: !!b && (b.name === 'stone' || b.name === 'cobblestone') });
+    const mates = Object.values(bot.players || {}).filter((q) => q && q.username !== bot.username && q.entity && q.entity.position).map((q) => q.entity.position);
+    at = await sliced(stoneSite(_routeCell(tier === 'stone' ? 4 : 2, kind), { x: p.x, y: p.y, z: p.z }, { avoid: mates }));
+    if (at && at.walk_s > 0 && !tok.cancelled) {
+      await withTimeout(surfaceWalk(bot, Movements, () => bot.pathfinder.goto(new pfGoals.GoalBlock(at.x, at.y, at.z))), 3000 + 1500 * at.walk_s,
+        () => { try { stopMotion(); } catch (e) { swallow('stone:stop', e); } });
+    }
+  } catch (e) { swallow('stone:site', e); }
+  if (at) {
+    const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+    emit({ type: 'stone_site', x: at.x, y: at.y, z: at.z, walk_s: r1(at.walk_s), est_s: r1(at.s), here_s: r1(at.here_s), took_ms: Date.now() - t0 });
+  }
+  return at;
 }
 
 /** Hook du planner (avant chaque but) : dépose le kit quand c'est le moment. Jamais de throw. */
