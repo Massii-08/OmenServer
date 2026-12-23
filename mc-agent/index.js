@@ -13547,6 +13547,7 @@ async function runMountainIron(opts = {}) {
       stateOf: (q) => { const b = bot.blockAt(vec3Lib(q.x, q.y, q.z)); return b && !caveIronPick.isIronOre(b.name) ? 'gone' : 'ore'; },
       stop: () => (opts.target ? (ironShortNow() > 0 ? null : 'enough') : _mountainStopNow(!!target.night, target.ores)), moved: () => _tpCount !== tp0,
       canMine: () => _caveInvTier() >= 2,       // pioche pierre+ (toolGuard)
+      repick: () => rebuildPickHere('mountain'),
       // De jour, en surface : se battre, fuir, manger. Torches et four de mine (jusqu'à 90 s) sont pour le sous-sol.
       survival: async () => {
         if (_teamClaims) { try { _teamClaims.refresh(target.key); } catch (e) { swallow('mountain:claim', e); } }
@@ -17403,7 +17404,7 @@ function handBusy() {
   if (_meleePillar) return 'pillar';
   return duelActive() ? 'duel' : null;
 }
-setVeinHooks({ busy: handBusy });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
+setVeinHooks({ busy: handBusy, repick: () => rebuildPickHere('vein') });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
 
 // Fer VU : 1,4 à 2,4 fers/min dans une grotte contre 0,7 en galerie (19 min mesurées, 23/12). La descente et la galerie
 // rendent la main dès qu'une grappe est à portée : le planner choisit alors `iron_cave`, placé avant elles.

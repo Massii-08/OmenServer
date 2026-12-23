@@ -407,8 +407,8 @@ function _canHarvestVeinBlock(bot, b) {
 
 // SURVIE PENDANT UN FILON (NIVEAU MODULE, posé par index.js) : busy() = qui tient la main (repas, duel, fuite) ;
 // guard(cell) = tireur à traiter avant le coup de pioche, vrai s'il s'est passé quelque chose.
-let _veinHooks = { busy: null, guard: null };
-function setVeinHooks(h) { _veinHooks = Object.assign({ busy: null, guard: null }, h || {}); }
+let _veinHooks = { busy: null, guard: null, repick: null };
+function setVeinHooks(h) { _veinHooks = Object.assign({ busy: null, guard: null, repick: null }, h || {}); }
 // Un filon se vide en ce moment : le ramassage opportuniste d'index.js se tait (91 trajets de minage sur 417 coupés par
 // lui). Une échéance, pas un compteur : un filon qui ne rendrait jamais la main ne le ferait pas taire pour toujours.
 let _veinUntil = 0;
@@ -438,7 +438,7 @@ async function floodFillVein(bot, start, token, maxVein = 64, opts = {}) {
     const until = _veinUntil = Date.now() + (opts.maxMs || veinMine.VEIN_MS) + 5000;
     try {
       const r = await veinMine.mineVein(bot, start, token, Object.assign({
-        family: fam, maxVein, emit: _emit, busy: _veinHooks.busy, guard: _veinHooks.guard,
+        family: fam, maxVein, emit: _emit, busy: _veinHooks.busy, guard: _veinHooks.guard, repick: _veinHooks.repick,
         sameVein: (n) => ORE_NAMES.has(n) && oreFamily(n) === fam,
         lava: (c) => !!neighborsHaveLava(bot, c),
         clearLava: (c) => clearVeinLava(bot, c),

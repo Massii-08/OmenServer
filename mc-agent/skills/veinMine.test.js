@@ -126,7 +126,7 @@ function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], i
   const have = (n) => inv.filter((i) => i.name === n).reduce((s, i) => s + i.count, 0);
   const opts = { now: () => t, sleep: async (ms) => { advance(ms); await null; }, emit: (e) => calls.emits.push(e) };
   const mine = (at, token = null, more = {}) => floodFillVein(bot, { x: at[0], y: at[1], z: at[2] }, token, 64, { ...opts, ...more });
-  return { bot, calls, m, have, mine, time: () => t, advance, last: () => calls.emits.filter((e) => e.type === 'vein_mined').pop() };
+  return { bot, calls, m, inv, have, mine, time: () => t, advance, last: () => calls.emits.filter((e) => e.type === 'vein_mined').pop() };
 }
 const ores = (list, name = 'iron_ore') => Object.fromEntries(list.map((c) => [key(...c), name]));
 /** Paroi de roche à partir de x = 3, sol à y 63. */
@@ -292,6 +292,17 @@ test('outil insuffisant : aucun coup de pioche (OOM du 23/10), le filon attend',
   assert.strictEqual(await w.mine([3, 65, 0]), 0);
   assert.strictEqual(w.calls.dig.length, 0);
   assert.strictEqual(w.last().why, 'no_tool');
+});
+
+test('pioche cassée en arrivant (dixs1/NethBot3) : refaite sur place et le filon est vidé ; de quoi en refaire aucune : un seul essai', async () => {
+  const go = async (makes) => {
+    const w = world({ solid: wall, blocks: ores([[3, 65, 0], [3, 66, 0]]), items: [{ name: 'cobblestone', type: 4, count: 20 }] });
+    let asked = 0;
+    setVeinHooks({ repick: async () => { asked++; if (makes) w.inv.push({ ...PICK }); return makes; } });
+    return [await w.mine([3, 65, 0]), asked, w.last().why];
+  };
+  assert.deepStrictEqual(await go(true), [2, 1, 'done']);
+  assert.deepStrictEqual(await go(false), [0, 1, 'no_tool']);
 });
 
 test('jamais plus long que son échéance : rien ne continue après l’appelant', async () => {
