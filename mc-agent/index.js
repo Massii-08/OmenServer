@@ -201,6 +201,7 @@ const { installClientLoaded } = require('./clientLoaded');   // annonce « monde
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
 const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
+const { routeToOre, routeGoal, routeMoves, kindOf: routeKind } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
@@ -12004,6 +12005,7 @@ async function runCaveIron(opts = {}) {
 // au client — le bot le voit. Il creuse jusqu'à lui de jour, avant toute grotte ou descente.
 // ⚠️ NIVEAU MODULE (piège #56) : lus par ctxExtra à chaque pas du planner et par runMountainIron.
 const MOUNTAIN_CACHE_MS = 30000;
+const MOUNTAIN_ROUTE_MIN = 8;        // plus près, on creuse d'ici : le détour ne vaut pas le calcul
 let _mountainCache = { at: 0, target: null, visible: 0 };
 let _mountainGateEmitAt = 0;
 
@@ -12204,11 +12206,11 @@ function _mountainStopNow(night, ores) {
 }
 
 /** Un but de trajet, borné, et coupé dès que le jeton tombe (soir, compte atteint, échéance). */
-async function _mountainGo(goal, ms, tok, errs) {
+async function _mountainGo(goal, ms, tok, errs, moves = { canDig: true }) {
   let own = false;                               // notre échéance fait rejeter le goto en GoalChanged : pas un vol (cf. _caveGo)
   const watch = setInterval(() => { if (tok.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }, 500);
   try {
-    await withTempMovements(bot, Movements, { canDig: true }, () => withTimeout(
+    await withTempMovements(bot, Movements, moves, () => withTimeout(
       Promise.resolve(bot.pathfinder.goto(goal)).catch((e) => { if (!own) errs.push(e); throw e; }), Math.max(1000, ms),
       () => { own = true; errs.push({ name: 'OwnTimeout' }); if (bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }));
   } finally { clearInterval(watch); }
@@ -12220,11 +12222,54 @@ function _mountainReach(q) {
   return !!p && Math.hypot(p.x - (q.x + 0.5), p.y + 1.62 - (q.y + 0.5), p.z - (q.z + 0.5)) <= 4.4;
 }
 
+/** Le monde lu par oreRoute : un objet Block par état rencontré (sa forme, sa dureté), pas par case (dix fois plus long). Colonne absente = inconnu. */
+function _routeCell() {
+  const speed = _caveInvTier() >= 3 ? 6 : 4;
+  const byState = new Map(), columns = new Map();
+  const unknown = routeKind(null);
+  const at = vec3Lib(0, 0, 0);
+  return (x, y, z) => {
+    const c = ((x >> 4) + 4096) * 8192 + (z >> 4) + 4096;
+    let col = columns.get(c);
+    if (col === undefined) { col = bot.world.getColumn(x >> 4, z >> 4) || null; columns.set(c, col); }
+    if (!col) return unknown;
+    at.x = x & 15; at.y = y; at.z = z & 15;
+    const s = col.getBlockStateId(at);
+    let k = byState.get(s);
+    if (k === undefined) { k = routeKind(bot.blockAt(vec3Lib(x, y, z), false), speed); byState.set(s, k); }
+    return k;
+  };
+}
+
 /**
- * Rejoindre un minerai de montagne : d'un trait, sinon par jambes de 8 blocs (_caveLegsTo). L'A* cherche 5 s : vers un
- * filon enterré à 30 blocs il rend « Took to long to decide path » — 10 des 19 sorties `unreachable`, abandonnées là.
+ * SORTIR, COURIR, PUIS CREUSER (23/12, oreRoute.js) : 13 trajets sur 57 perçaient 30 à 50 blocs tout droit, 0,45 bloc/s, depuis le
+ * fond du trou d'où le bot venait. Ici le trajet se calcule en secondes et le pathfinder le suit. Trace `mountain_route` :
+ * ok true = au minerai, false = pas arrivé, null = aucun trajet (l'ancienne approche prend la suite).
  */
-async function _mountainGoto(ore, tok, leftMs) {
+async function _mountainRoute(ore, tok, leftMs, errs) {
+  const t0 = Date.now();
+  const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
+  let r = null;
+  try { r = await routeToOre(_routeCell(), bot.entity.position, ore, { blocks }); } catch (e) { swallow('mountain:route', e); }
+  const calc = Date.now() - t0;
+  if (r && r.places > blocks) r = null;
+  let ok = null;
+  if (r && !tok.cancelled) {
+    const n = errs.length;
+    await _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs,
+      { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves || bot.pathfinder.movements) });
+    ok = errs.length === n;
+  }
+  emit({ type: 'mountain_route', x: ore.x, y: ore.y, z: ore.z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
+    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0 });
+}
+
+/**
+ * Rejoindre un minerai de montagne : par le trajet calculé (_mountainRoute), sinon d'un trait, sinon par jambes de 8 blocs
+ * (_caveLegsTo). L'A* cherche 5 s : vers un filon enterré à 30 blocs il rend « Took to long to decide path » — 10 des 19
+ * sorties `unreachable`, abandonnées là. `outside` faux (nuit, dans la roche) : on ne ressort pas.
+ */
+async function _mountainGoto(ore, tok, leftMs, outside = true) {
   const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - (ore.x + 0.5), p.y - ore.y, p.z - (ore.z + 0.5)) : Infinity; };
   const near = () => _mountainReach(ore);
   if (near()) return { reached: true };
@@ -12234,7 +12279,10 @@ async function _mountainGoto(ore, tok, leftMs) {
   const errs = [];
   const left = () => leftMs - (Date.now() - t0);
   const cut = () => caveTravelVerdict({ teleported: _tpCount !== tp0, errs, d0, d1: dist() }) === 'interrupted';
-  await _mountainGo(new pfGoals.GoalNear(ore.x, ore.y, ore.z, 2), Math.min(caveApproachBudgetMs(d0), left()), tok, errs);
+  if (outside && d0 > MOUNTAIN_ROUTE_MIN) await _mountainRoute(ore, tok, left(), errs);
+  if (near()) return { reached: true };
+  if (tok.cancelled || cut()) return { reached: false, interrupted: cut(), why: 'route' };
+  await _mountainGo(new pfGoals.GoalNear(ore.x, ore.y, ore.z, 2), Math.min(caveApproachBudgetMs(dist()), left()), tok, errs);
   if (!near() && !tok.cancelled && !cut() && left() > 5000) {
     await _caveLegsTo(ore, tok, errs, Date.now() + Math.min(60000, left()));
     if (!near() && dist() <= 8 && !tok.cancelled && !cut() && left() > 3000) await _mountainGo(new pfGoals.GoalNear(ore.x, ore.y, ore.z, 2), Math.min(12000, left()), tok, errs);
@@ -12336,7 +12384,7 @@ async function runMountainIron() {
         await descentSurvivalTick();
         if (bot.inventory.emptySlotCount() <= 3) await tossJunkBehind(bot);
       },
-      goto: _mountainGoto, settle: _caveSettle, dig: _mountainDig,
+      goto: (q, step, ms) => _mountainGoto(q, step, ms, !target.night), settle: _caveSettle, dig: _mountainDig,
       wet: async () => {
         if (!isInWater(bot)) return false;
         try { await escapeWater(bot, { emit }); } catch (e) { swallow('mountain:water', e); }

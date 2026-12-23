@@ -1,0 +1,208 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { routeToOre, routeGoal, routeMoves, kindOf, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER } = require('./oreRoute');
+
+const STONE = { k: ROCK, s: 0.9 };
+const FREE = { k: AIR, s: 0 };
+const LAVA = { k: BAD, s: Infinity };
+const POOL = { k: WATER, s: Infinity };
+/** Terrain : sol à `top(x, z)` (première case libre), modifié par `set` ('x,y,z' → bloc). */
+function land(top, set = {}) {
+  return (x, y, z) => set[x + ',' + y + ',' + z] || (y < top(x, z) ? STONE : FREE);
+}
+const carve = (set, x, y, z, h = 2) => { for (let i = 0; i < h; i++) set[x + ',' + (y + i) + ',' + z] = FREE; };
+const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const total = (r) => r.rest[0];
+const last = (r) => r.path[r.path.length - 1];
+
+/** Le trou du bot : un escalier vers -x depuis l'herbe (y 80), 12 marches. Le bot est au fond, le filon est de l'autre côté (+x). */
+function hole() {
+  const set = {};
+  for (let i = 0; i <= 12; i++) carve(set, -i, 80 - i, 0, 3);
+  return set;
+}
+/**
+ * Chaque pas du trajet est un pas de joueur : une case de côté, un bloc de haut, trois de bas. Et un pas que la bibliothèque sait
+ * prévoir : elle ne saute pas depuis un bloc qu'elle n'a pas encore posé (elle voit de l'air dessous).
+ */
+function walkable(path) {
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1]; const b = path[i]; const o = path[i - 2];
+    assert.ok(Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z)) <= 1 && b.y - a.y <= 1 && a.y - b.y <= 3 && near(a, b) > 0, JSON.stringify([a, b]));
+    if (o && o.x === a.x && o.z === a.z && o.y < a.y) assert.ok(b.y <= a.y || (b.x === a.x && b.z === a.z), 'saut depuis un bloc posé ' + JSON.stringify([o, a, b]));
+  }
+}
+
+test('du fond de son trou, il ressort par son escalier, court dehors et n ouvre que les derniers blocs', async () => {
+  const ore = { x: 30, y: 74, z: 0 };                                   // 6 blocs sous l'herbe, 42 devant le bot
+  const r = await routeToOre(land(() => 80, hole()), { x: -11.5, y: 68, z: 0.5 }, ore);
+  assert.ok(r, 'un trajet existe');
+  assert.ok(r.path.filter((p) => p.y === 80).length >= 18, 'il court dehors');
+  assert.ok(total(r) > 10 && total(r) < 30, 'contre 90 s en perçant tout droit : ' + total(r));
+  assert.deepStrictEqual([r.path[0].x, r.path[0].y, r.path[0].z], [-12, 68, 0]);
+  assert.ok(near(last(r), ore) <= 2, 'le trajet va jusqu au minerai');
+  assert.ok(r.opens >= 4 && r.opens <= 16 && r.places === 0, r.opens + ' blocs à ouvrir');
+  assert.ok(r.rest.every((s, i) => !i || s < r.rest[i - 1]) && r.rest[r.rest.length - 1] === 0, 'le compte à rebours descend à zéro');
+  assert.ok(r.cells < 12000, r.cells + ' cases');
+  walkable(r.path);
+});
+
+test('trou à sens unique (tombé de deux blocs) : un bloc posé ou ouvert, puis dehors', async () => {
+  const set = hole(); for (let y = 74; y <= 83; y++) for (let x = -6; x <= -4; x++) delete set[x + ',' + y + ',0'];
+  carve(set, -4, 76, 0, 3); carve(set, -5, 76, 0, 3); carve(set, -6, 74, 0, 5);   // à x -6, la marche fait deux blocs
+  const from = { x: -11.5, y: 68, z: 0.5 }; const ore = { x: 30, y: 74, z: 0 };
+  const cell = land(() => 80, set);
+  const r = await routeToOre(cell, from, ore, { blocks: 12 });
+  assert.ok(r && r.path.some((p) => p.y === 80) && total(r) < 35, String(r && total(r)));
+  walkable(r.path);
+  const bare = await routeToOre(cell, from, ore, { blocks: 0 });
+  assert.ok(bare && bare.places === 0 && bare.path.some((p) => p.y === 80), 'sans bloc à poser, il taille une marche');
+});
+
+test('enfermé sous la roche : la sortie la plus courte est comptée, et un filon voisin se creuse d ici', async () => {
+  const set = {}; carve(set, 0, 70, 0);
+  const cell = land(() => 80, set); const from = { x: 0.5, y: 70, z: 0.5 };
+  const far = await routeToOre(cell, from, { x: 50, y: 78, z: 0 }, { blocks: 20 });
+  assert.ok(far.places >= 8, 'il se hisse : ' + far.places);
+  assert.ok(total(far) < 45, 'contre 100 s tout droit : ' + total(far));
+  walkable(far.path);
+  const close = await routeToOre(cell, from, { x: 6, y: 70, z: 0 }, { blocks: 20 });
+  assert.ok(close.path.every((p) => p.y <= 72) && close.path.length <= 7, 'tout droit');
+});
+
+test('le minerai est à quelques blocs derrière la paroi : on creuse d ici', async () => {
+  const r = await routeToOre(land(() => 80, hole()), { x: -11.5, y: 68, z: 0.5 }, { x: -12, y: 69, z: 5 });
+  assert.ok(r.path.length <= 5 && r.path.every((p) => p.x === -12), JSON.stringify(r.path));
+  assert.ok(total(r) < 8);
+});
+
+test('un minerai à découvert à portée de pioche : rien à ouvrir', async () => {
+  const cell = land((x) => (x >= 20 ? 90 : 80));                        // dans la falaise de x 20, deux blocs au-dessus du sol
+  const r = await routeToOre(cell, { x: 0.5, y: 80, z: 0.5 }, { x: 20, y: 82, z: 0 });
+  assert.strictEqual(r.opens, 0);
+  assert.ok(total(r) < 5);
+  assert.ok(Math.hypot(last(r).x - 20, last(r).y + 1.62 - 82.5, last(r).z) <= 4.2);
+});
+
+test('la lave barre la marche, et on n ouvre ni une case qui touche un liquide ni sous du gravier', async () => {
+  const river = (x, y, z) => (x === 10 && y === 79 && Math.abs(z) <= 30 ? LAVA : y < 80 ? STONE : FREE);
+  const r = await routeToOre(river, { x: 0.5, y: 80, z: 0.5 }, { x: 20, y: 76, z: 0 });
+  assert.ok(r && !r.path.some((p) => p.x === 10 && p.y === 80 && Math.abs(p.z) <= 30), 'jamais dans la rivière');
+  const lava = (x, y, z) => (y === 78 && Math.abs(x - 20) + Math.abs(z) === 1 ? LAVA : y < 80 ? STONE : FREE);
+  const s = await routeToOre(lava, { x: 0.5, y: 80, z: 0.5 }, { x: 20, y: 75, z: 0 });
+  assert.ok(!s || !s.path.some((p) => p.x === 20 && p.z === 0 && p.y >= 76 && p.y < 80), 'pas par la colonne entourée de lave');
+  const set = {}; carve(set, 0, 70, 0); set['0,72,0'] = STONE; set['0,73,0'] = { k: ROCK, s: 1.25, fall: true };
+  const g = await routeToOre(land(() => 80, set), { x: 0.5, y: 70, z: 0.5 }, { x: 40, y: 78, z: 0 }, { blocks: 20 });
+  assert.ok(g && !g.path.some((p) => p.x === 0 && p.z === 0 && p.y >= 71), 'il ne se hisse pas sous le gravier');
+});
+
+test('un filon profond sous l herbe : il court au-dessus et descend par un puits, un bloc ouvert par niveau', async () => {
+  const r = await routeToOre(land(() => 80), { x: 0.5, y: 80, z: 0.5 }, { x: 20, y: 66, z: 0 });
+  assert.ok(r.opens <= 16, r.opens + ' blocs (en escalier : 36)');
+  assert.ok(total(r) < 20, String(total(r)));
+  walkable(r.path);
+});
+
+/** Une galerie vers +x, sol à y 70 puis `up` blocs plus haut à partir de x 20 (loin du départ), sous 60 blocs de roche. */
+function gallery(up) {
+  const set = {};
+  for (let x = 0; x <= 40; x++) carve(set, x, x < 20 ? 70 : 70 + up, 0, x < 20 ? 3 + up : 3);
+  return land(() => 130, set);
+}
+test('une marche de deux blocs dans une grotte : un bloc ouvert ou deux posés, pas un escalier', async () => {
+  const r = await routeToOre(gallery(2), { x: 0.5, y: 70, z: 0.5 }, { x: 41, y: 73, z: 0 }, { blocks: 5 });
+  assert.ok(r.places + r.opens >= 1 && r.places + r.opens <= 2, JSON.stringify([r.places, r.opens]));
+  assert.ok(total(r) < 11, String(total(r)));
+  walkable(r.path);
+  const bare = await routeToOre(gallery(2), { x: 0.5, y: 70, z: 0.5 }, { x: 41, y: 73, z: 0 }, { blocks: 0 });
+  assert.ok(bare.places === 0 && bare.opens >= 1 && bare.opens <= 6, 'sans bloc, il taille une marche');
+});
+
+test('il nage : au départ, et pour traverser ce qui ne se contourne pas', async () => {
+  const river = (x, y, z) => (x >= 8 && x <= 12 && y <= 79 && y >= (x === 8 || x === 12 ? 79 : 76) ? POOL : y < 80 ? STONE : FREE);   // un bloc d'eau au bord, quatre au milieu
+  const r = await routeToOre(river, { x: 0.5, y: 80, z: 0.5 }, { x: 25, y: 78, z: 0 });
+  assert.ok(r && r.path.some((p) => p.x === 10 && p.y === 79), 'à la surface');
+  assert.ok(!r.path.some((p) => p.x >= 8 && p.x <= 12 && p.y < 79), 'jamais dessous');
+  const pit = (x, y, z) => (x >= 8 && x <= 12 && y <= 79 && y >= 76 ? POOL : y < 80 ? STONE : FREE);
+  assert.strictEqual(await routeToOre(pit, { x: 10.5, y: 79, z: 0.5 }, { x: 25, y: 78, z: 0 }), null, 'bord trop haut : la bibliothèque ne sait pas en sortir');
+  const wet = await routeToOre(river, { x: 10.5, y: 78.6, z: 0.5 }, { x: 25, y: 78, z: 0 });
+  assert.ok(wet && wet.path[0].x === 10 && total(wet) < 10, String(wet && total(wet)));
+});
+
+test('du haut d une falaise de trois blocs, il saute', async () => {
+  const r = await routeToOre(land((x) => (x < 10 ? 83 : 80)), { x: 0.5, y: 83, z: 0.5 }, { x: 24, y: 80, z: 0 });
+  assert.strictEqual(r.opens, 0);
+  assert.ok(total(r) < 6, String(total(r)));
+  walkable(r.path);
+});
+
+test('le pathfinder est tenu au trajet : il n ouvre et ne pose que là où c était prévu, et garde ses propres interdits', async () => {
+  const set = {}; carve(set, 0, 70, 0);
+  const r = await routeToOre(land(() => 80, set), { x: 0.5, y: 70, z: 0.5 }, { x: 50, y: 78, z: 0 }, { blocks: 20 });
+  assert.ok(r.places >= 8 && r.opens >= 8);
+  const mine = () => 7; const m = routeMoves(r, { exclusionAreasBreak: [mine], exclusionAreasPlace: [] });
+  const at = (x, y, z) => ({ position: { x, y, z } });
+  const cost = (list, b) => list.reduce((n, f) => n + f(b), 0);
+  assert.strictEqual(m.exclusionAreasBreak[0], mine);
+  assert.strictEqual(cost(m.exclusionAreasBreak, at(0, 72, 0)), 7, 'son plafond : prévu');
+  assert.ok(cost(m.exclusionAreasBreak, at(1, 70, 0)) >= 100, 'la paroi vers le filon : non');
+  assert.strictEqual(cost(m.exclusionAreasPlace, at(0, 70, 0)), 0, 'le bloc sous ses pieds');
+  assert.strictEqual(cost(m.exclusionAreasBreak, at(0, 70, 0)), 7, 'et l herbe qui serait là');
+  assert.ok(cost(m.exclusionAreasPlace, at(5, 80, 0)) >= 100);
+  assert.strictEqual(routeMoves(r, null).exclusionAreasBreak.length, 1);
+});
+
+test('au bord d un bloc (case des pieds vide dessous), le trajet part quand même', async () => {
+  const cell = land((x) => (x < 0 ? 80 : 76));                          // une marche de 4 : trop haut pour s'y laisser tomber
+  const r = await routeToOre(cell, { x: 0.2, y: 80, z: 0.5 }, { x: -20, y: 74, z: 0 });
+  assert.ok(r && r.path.length > 5 && r.path[0].x === -1);
+});
+
+test('aucun trajet sous la limite de temps, ou bot dans une case inconnue : null', async () => {
+  const set = {}; carve(set, 0, 0, 0);
+  assert.strictEqual(await routeToOre(land(() => 80, set), { x: 0.5, y: 0, z: 0.5 }, { x: 60, y: 74, z: 0 }), null);
+  assert.strictEqual(await routeToOre(() => LAVA, { x: 0.5, y: 80, z: 0.5 }, { x: 6, y: 74, z: 0 }), null);
+});
+
+test('le calcul rend la main entre deux tranches', async () => {
+  let t = 0; let pauses = 0;
+  const gen = (function* () { for (let i = 0; i < 50; i++) { t += 4; yield i; } return 'fini'; })();
+  assert.strictEqual(await sliced(gen, { sliceMs: 10, now: () => t, pause: async () => { pauses++; } }), 'fini');
+  assert.ok(pauses >= 15, pauses + ' pauses');
+});
+
+test('le but suit le chemin : la case qui touche le filon à travers le mur ne vaut pas mieux que la marche suivante', () => {
+  class Goal { heuristic() { return 0; } isEnd() { return true; } hasChanged() { return false; } isValid() { return true; } }
+  const path = []; for (let i = 0; i <= 10; i++) path.push({ x: -10 + i, y: 70 + i, z: 0 }); for (let i = 1; i <= 20; i++) path.push({ x: i, y: 80, z: 0 });
+  const rest = path.map((p, i) => (path.length - 1 - i) * 0.3);
+  const g = routeGoal(Goal, { path, rest });
+  assert.ok(g.heuristic({ x: -9, y: 71, z: 0 }) < g.heuristic({ x: -10, y: 70, z: 0 }));
+  assert.ok(g.heuristic({ x: -9, y: 71, z: 0 }) < g.heuristic({ x: -9, y: 70, z: 0 }));
+  assert.strictEqual(g.heuristic(path[path.length - 1]), 0);
+  assert.strictEqual(g.isEnd({ x: 20, y: 80, z: 0 }), true);
+  assert.strictEqual(g.isEnd({ x: 19, y: 80, z: 0 }), false);
+  assert.ok(g.isValid() && !g.hasChanged());
+});
+
+test('ce qu est un bloc pour le trajet', () => {
+  const b = (name, boundingBox, hardness, material, diggable = true) => ({ name, boundingBox, hardness, material, diggable });
+  assert.strictEqual(kindOf(b('short_grass', 'empty', 0, 'plant')).k, AIR);
+  assert.strictEqual(kindOf(b('water', 'empty', 100, 'default')).k, WATER);
+  assert.strictEqual(kindOf(b('lava', 'empty', 100, 'default')).k, BAD);
+  assert.strictEqual(kindOf(b('cactus', 'block', 0.4, 'default')).k, BAD);
+  assert.strictEqual(kindOf(b('oak_leaves', 'block', 0.2, 'leaves')).k, LEAF);
+  assert.strictEqual(kindOf(b('bedrock', 'block', -1, 'default', false)).k, HARD);
+  assert.strictEqual(kindOf(b('furnace', 'block', 3.5, 'mineable/pickaxe')).k, HARD);
+  assert.strictEqual(kindOf(b('gravel', 'block', 0.6, 'mineable/shovel')).fall, true);
+  const s = kindOf(b('stone', 'block', 1.5, 'mineable/pickaxe'), 4);
+  assert.ok(s.k === ROCK && !s.fall && Math.abs(s.s - 0.9125) < 0.01);
+  assert.ok(kindOf(b('stone', 'block', 1.5, 'mineable/pickaxe'), 6).s < s.s);
+  assert.strictEqual(kindOf(null).k, BAD);
+  const h = (name, top) => Object.assign(b(name, 'block', 0.1, 'default'), { shapes: top ? [[0, 0, 0, 1, top, 1]] : [] });
+  assert.strictEqual(kindOf(h('moss_carpet', 0.0625)).k, AIR, 'un tapis : on marche au travers');
+  assert.strictEqual(kindOf(h('snow', 0)).k, AIR);
+  assert.strictEqual(kindOf(h('stone_slab', 0.5)).k, LEAF, 'une demi-dalle : ni sol ni passage');
+  assert.strictEqual(kindOf(h('oak_fence', 1.5)).k, LEAF);
+  assert.strictEqual(kindOf(h('dirt_path', 0.9375)).k, ROCK);
+});

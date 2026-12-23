@@ -80,6 +80,7 @@ function world(o = {}) {
     stopMotion() { pf.setGoal(null); },
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { const c = pf.canDig; pf.canDig = t.canDig; try { return await fn(); } finally { pf.canDig = c; } },
     pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); }, GoalNearXZ: function (x, z, r) { Object.assign(this, { x, z, r }); } },
+    MOUNTAIN_ROUTE_MIN: 8, _mountainRoute: async () => {},               // le trajet calculé a ses tests (index.mountainmine.test.js)
     openNeighborOf: () => null, boundedTask: async (start, ms, q) => start(q.parent),
     tunnelTo: async (b, t, q) => { sb.tunnels++; sb.tunnelAt = sb.at(); sb.tunnelOpts = q; if (t.y - pos.y > 2 + (q.climb || 0)) return { ok: false, reason: 'target_above' }; await sb.sleep(6000); if (o.tunnel === false) return { ok: false, reason: 'lava_ahead' }; Object.assign(pos, { x: t.x - 2, y: t.y, z: t.z }); return { ok: true }; },
     rebuildPickHere: async (w) => {

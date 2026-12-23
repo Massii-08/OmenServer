@@ -31,12 +31,14 @@ function sandbox(o = {}) {
     _mountainNoteTried: (k, w) => sb.notes.push(w), descentSurvivalTick: async () => {}, branchSurvivalTick: async () => { throw new Error('de nuit seulement'); },
     tossJunkBehind: async () => {}, isInWater: () => false, escapeWater: async () => {}, stopMotion() {}, _caveSettle: async () => true,
     floodFillVein: async () => 0, _diamondFaceVisible: () => true, bmNeighborsHaveLava: () => null, bestToolFor: () => items[0],
-    Movements: function () {}, withTempMovements: async (b, M, t, fn) => fn(),
+    Movements: function () {}, withTempMovements: async (b, M, t, fn) => { (sb.moves = sb.moves || []).push(t); return fn(); },
     withTimeout: (p) => Promise.resolve(p).catch(() => ({ ok: false })),
     pfGoals: { GoalNear: function (x, y, z) { Object.assign(this, { x, y, z }); } },
+    routeToOre: async (cell, from, ore, q) => { sb.routed = q.blocks; return o.route ? o.route(ore) : null; }, _routeCell: () => null, SCAFFOLD: ['cobblestone'],
+    routeGoal: (Goal, r) => Object.assign({ route: true }, r.path[r.path.length - 1]), routeMoves: (r, moves) => ({ held: r.opens, over: moves }),
     _caveLegsTo: async (t) => { sb.legs = (sb.legs || 0) + 1; sb.bot.entity.position = V(t.x - 3, t.y, t.z); return true; },
     bot: {
-      username: 'NethBot1',
+      username: 'NethBot1', _mcaMoves: { tag: 'du moment' },
       time: { timeOfDay: o.tod == null ? 3000 : o.tod }, entity: { position: V(0, 70, 0) }, entities: {}, heldItem: null,
       inventory: { items: () => items, emptySlotCount: () => 20 },
       pvp: { target: o.prey ? { name: o.prey } : null, forceStop() { sb.forced++; } },
@@ -48,8 +50,8 @@ function sandbox(o = {}) {
   };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
-    grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'),
-    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'), grab(/^const MOUNTAIN_ROUTE_MIN = .+$/m, 'MOUNTAIN_ROUTE_MIN'),
+    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainRoute', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
     'this.go = runMountainIron; this.gain = skillExpiredGain;'].join('\n'), sb);
   return sb;
 }
@@ -163,4 +165,51 @@ test('donneur : pièce payée, minerai sous la main, équipe nue → 16 fers au 
   n.onDig = () => { n.bot.time.timeOfDay = 12100; };
   await n.go();
   assert.strictEqual(done(n).outcome, 'dusk');
+});
+
+// ─── SORTIR, COURIR, PUIS CREUSER (23/12) : 13 trajets sur 57 perçaient 30 à 50 blocs tout droit depuis le fond d'un trou ───
+const trip = (x, y, over) => () => Object.assign({ opens: 7, places: 2, cells: 900, rest: [11],
+  path: Array.from({ length: x - 1 }, (_, i) => ({ x: i, y, z: 0 })) }, over);
+
+test('filon lointain : il suit le trajet calculé jusqu au minerai, d un seul but', async () => {
+  const sb = sandbox({ ores: [[30, 74, 0]], items: [{ name: 'cobblestone', count: 20 }], route: trip(32, 74) });
+  assert.strictEqual((await sb.go()).ok, true);
+  assert.strictEqual(sb.routed, 20, 'les blocs en poche sont comptés');
+  assert.deepStrictEqual([sb.goals.length, sb.goals[0].route], [1, true]);
+  assert.deepStrictEqual([sb.moves[0].canDig, sb.moves[0].held], [true, 7], 'et n ouvre que ce qui est prévu');
+  assert.strictEqual(sb.moves[0].over.tag, 'du moment', 'en gardant les interdits en vigueur (coffres, four de l équipe)');
+  const e = sb.events.find((q) => q.type === 'mountain_route');
+  assert.deepStrictEqual([e.est_s, e.steps, e.opens, e.places, e.ok], [11, 31, 7, 2, true]);
+});
+
+test('minerai tout près, aucun trajet, ou pas assez de blocs pour se hisser : on creuse d ici, comme avant', async () => {
+  const near = sandbox({ ores: [[7, 70, 0]] });
+  await near.go();
+  assert.strictEqual(near.routed, undefined, 'à 7 blocs, pas de calcul');
+  for (const route of [() => null, trip(32, 70)]) {
+    const sb = sandbox({ ores: [[30, 70, 0]], route });                  // rien à poser, le trajet demande 2 blocs
+    assert.strictEqual((await sb.go()).ok, true);
+    assert.ok(sb.goals.every((g) => !g.route));
+    assert.strictEqual(sb.events.find((q) => q.type === 'mountain_route').ok, null);
+  }
+});
+
+test('le trajet rate → l ancienne approche prend le relais ; un calcul qui casse ne coûte rien', async () => {
+  const sb = sandbox({ ores: [[30, 74, 0]], noPath: 1, route: trip(32, 74, { places: 0 }) });
+  assert.strictEqual((await sb.go()).ok, true);
+  assert.deepStrictEqual([sb.goals.length, sb.goals[1].route], [2, undefined]);
+  assert.strictEqual(sb.events.find((q) => q.type === 'mountain_route').ok, false);
+  const boom = sandbox({ ores: [[30, 74, 0]], route: () => { throw new Error('monde illisible'); } });
+  boom.swallow = () => { boom.caught = true; };
+  assert.strictEqual((await boom.go()).ok, true);
+  assert.strictEqual(boom.caught, true);
+});
+
+test('de nuit sous la roche : pas de trajet par dehors', async () => {
+  const sb = sandbox({ ores: [[20, 70, 0]], route: trip(22, 70, { places: 0 }) });
+  const pick = sb.mountainIronForPlanner;
+  sb.mountainIronForPlanner = () => Object.assign(pick(), { night: true });
+  sb.branchSurvivalTick = async () => {};
+  await sb.go();
+  assert.strictEqual(sb.routed, undefined);
 });
