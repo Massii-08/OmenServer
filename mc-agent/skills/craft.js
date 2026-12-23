@@ -486,6 +486,7 @@ function _invById(bot) {
 // pour faire de la place (« PLACE POUR LE RÉSULTAT » plus haut ; plusieurs piles → noms séparés par
 // une virgule). craft.js n'a pas d'`emit` : l'information voyage dans le résultat, et un résultat où
 // rien n'a été jeté reste octet pour octet celui d'avant (des tests le figent en deepStrictEqual).
+const TOOL_RE = /_(sword|pickaxe|axe|shovel|hoe)$/;
 async function craftItem(bot, { name, count = 1, _fixPlanks = true, _sleep, _freed } = {}) {
   const id = _itemId(bot, name);
   if (id == null) return { ok: false, reason: 'unknown_item' };
@@ -521,10 +522,12 @@ async function craftItem(bot, { name, count = 1, _fixPlanks = true, _sleep, _fre
   // alternent sur une ligne (le bouclier), et en relais quand `bot.craft` a levé `missing ingredient`
   // sur une recette en forme. Exige une table (fenêtre 3×3) ; sans table, chemin normal.
   let forceManual = false;
+  // OUTILS aussi (23/12) : `bot.craft` écrit le résultat lui-même sans attendre le serveur → outil fantôme, « ok » rendu,
+  // et le même but relancé (88 `wood_sword` sur 144 mesurés). Le craft manuel ne prend que ce que le serveur a donné.
   // (Un bot sans API de fenêtre — stub de test — reste sur le chemin normal.)
   const canManual = typeof bot.openBlock === 'function' && typeof bot.clickWindow === 'function';
   const useManual = (recipe) => !!(canManual && table && recipe && recipe.inShape &&
-    (forceManual || produced === 'shield' || hasAlternatingRow(recipe)));
+    (forceManual || produced === 'shield' || TOOL_RE.test(produced) || hasAlternatingRow(recipe)));
   const attempt = async () => {
     // Lu AVANT le craft — un stock préexistant ne doit pas passer pour un effet.
     const before = _countOf(bot, produced);
@@ -548,7 +551,8 @@ async function craftItem(bot, { name, count = 1, _fixPlanks = true, _sleep, _fre
   // `Error: missing ingredient`) : juste après un craft intermédiaire (les planches), l'inventaire vu par
   // mineflayer n'est pas encore à jour. On laisse le serveur resynchroniser, on relit les recettes, et on
   // retente UNE fois.
-  if (!r.ok && r.reason === 'craft_failed' && /missing ingredient/i.test(String(r.err || ''))) {
+  // Même remède quand le serveur n'a rendu aucun résultat (`no_result`) ou que la prise a glissé (`pick_failed`).
+  if (!r.ok && r.reason === 'craft_failed' && /missing ingredient|no_result|pick_failed|cursor_stuck/i.test(String(r.err || ''))) {
     if (canManual && table && recipes.some((rc) => rc && rc.inShape)) forceManual = true;
     await sleep(800);
     const recipesR = bot.recipesFor(id, null, 1, table) || [];
