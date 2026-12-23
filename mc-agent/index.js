@@ -92,6 +92,7 @@ const { SCAFFOLD, pillarUp } = require('./skills/pillarUp');     // blocs sacrif
 const meleePillar = require('./meleePillar');
 const respawnCamp = require('./respawnCamp');
 const respawnEscape = require('./respawnEscape');   // sortir d'un point de réapparition campé (23/10)
+const respawnDash = require('./respawnDash');       // réapparu contre un monstre : courir d'abord (23/12)
 const { boundedDig, boundedEquip, boundBotDig } = require('./digBound');
 const { fixDigSpeed } = require('./digSpeed');               // 4,55 s par minerai de fer au lieu de 1,15 (23/12)
 const { watchPickLoss } = require('./pickWatch');
@@ -1484,9 +1485,14 @@ async function safeWarpHome(name, opts = {}) {
     })(),
   };
   const tactic = opts.tactic || homewarp.secureTactic(state);
+  // Son propre jeton : au bout de 6 s le murage S'ARRÊTE (il continuait à poser après le /home, et disait `ok`).
+  const wall = async (t) => {
+    const tok = { get cancelled() { return this.late || !!(taskToken && taskToken.cancelled); }, late: false };
+    try { await withTimeout(secureSpot(bot, t, { token: tok, emit }), 6000, () => { tok.late = true; }); } catch (e) { /* best-effort : le /home part quand même */ }
+  };
   if (tactic !== 'none') {
     try { stopMotion(); } catch (e) {}
-    try { await withTimeout(secureSpot(bot, tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
+    await wall(tactic);
   }
   if (dead()) return drop();
   try { stopMotion(); } catch (e) {}    // IMMOBILE pendant l'éventuel warmup (sinon annulation)
@@ -1500,7 +1506,7 @@ async function safeWarpHome(name, opts = {}) {
   if (dead()) return drop();
   if (!r.warped && r.cancelled) {       // annulé (coup reçu/mouvement) → re-sécuriser + 1 retry
     emit({ type: 'safe_warp_retry', name, tactic });
-    try { await withTimeout(secureSpot(bot, tactic === 'none' ? 'seal' : tactic, { token: taskToken, emit }), 6000, () => {}); } catch (e) {}
+    await wall(tactic === 'none' ? 'seal' : tactic);
     if (dead()) return drop();
     try { stopMotion(); } catch (e) {}
     float();
@@ -1528,6 +1534,7 @@ async function safeWarpHome(name, opts = {}) {
       _safeNoopStreak = 0;   // un warp qui déplace vraiment le bot prouve que le signet est sain
     }
   } catch (e) { /* best-effort */ }
+  if (r.warped && name === HOME_SAFE && typeof dashWatchOpen === 'function') dashWatchOpen('warp');   // un monstre à la maison, et lui blessé : il court
   if (r.warped && name === HOME_SAFE) await noteSafeArrival();   // arrivé dans l'eau → la rive, puis le signet là
   return r;
 }
@@ -12409,7 +12416,7 @@ function loadDeathDebt() {
 
 /** Écrit (ou efface avec null) la dette dans le memo base, en préservant le reste. */
 function persistDeathDebt(debt) {
-  _lootLater = debt && debt.exact && debt.tries > 0 ? debt : null;
+  _lootLater = debt && debt.exact && (debt.tries > 0 || debt.held) ? debt : null;
   const st = loadBaseState() || {};
   const next = Object.assign({}, st);
   if (debt) next.deathDebt = debt; else delete next.deathDebt;
@@ -12677,6 +12684,7 @@ function imminentVerdictNow(s) {
   if (shooterOnly && verdict === 'escape_no_warp') verdict = 'bookmark';
   // Butin en cours de reprise : son ramassage décide lui-même quand partir, sauf noyade ou lave.
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
+  if (typeof _respawnDash !== 'undefined' && _respawnDash && !(s && s.inWater)) verdict = null;   // il court : ni mur, ni /home vers les mêmes monstres
   return { verdict, early, shooterOnly };
 }
 
@@ -12898,7 +12906,8 @@ async function _reachDeathLoot(debt, gen, retry = false) {
   const distNow = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - debt.x, p.y - debt.y, p.z - debt.z) : Infinity; };
   const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : false;
   const h = _deathHomePos;
-  const routes = deathLoot.lootRoutes({ dist: distNow(), night, retry,
+  const back = !!debt.held && !(debt.tries > 1) && typeof _tpCount !== 'undefined' && debt.tp === _tpCount;   // gardé sans voyage, aucun téléport depuis
+  const routes = deathLoot.lootRoutes({ dist: distNow(), night, retry: retry && !back,
     homeDist: h ? Math.hypot(h.x - debt.x, h.y - debt.y, h.z - debt.z) : null });
   const tried = [];
   for (const via of routes) {
@@ -13043,7 +13052,10 @@ async function recoverDeathLoot({ retry = false } = {}) {
     const homeHere = !!home && Math.hypot(home.x - debt.x, home.y - debt.y, home.z - debt.z) <= deathLoot.SAME_SPOT;
     const why = end !== 'escape' && end !== 'moved' && got > 0 ? deathLoot.leaveAfterLoot({ camp, mobs: debt.mobs, nest: debt.nest }) : null;
     const leaving = why === 'camp' || (!!why && !homeHere);
-    if (end === 'escape') homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' });
+    if (end === 'escape') {
+      homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' });
+      if (typeof dashWatchOpen === 'function') dashWatchOpen('warp');   // blessé : il court déjà, et regarde autour en arrivant
+    }
     // Le travail reprend à la base, pas au milieu d'eux (attendu ICI : plus bas, le téléport serait déjà passé).
     if (leaving && homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' })) await awaitWarp({ maxMs: 6000 });
     try { await withTimeout(ensureArmor({ ironKeep: 0, equipOnly: true }), 5000, () => {}); } catch (e) { swallow('death_loot:equip', e); }
@@ -13842,6 +13854,7 @@ function escapeMaster() {
   if (_creeperFlee) return 'creeper';
   if (_witchFlee) return 'witch';
   if (_crowd) return 'crowd';
+  if (typeof _respawnDash !== 'undefined' && _respawnDash) return 'respawn';
   return Date.now() < _witchFightUntil ? 'witch_fight' : null;
 }
 
@@ -15177,6 +15190,7 @@ async function escapeDeathCamp(opts = {}) {
   // pathfinder) et on part. Les réflexes de survie, eux, restent branchés (timers indépendants) —
   // seuls les TP automatiques (confine, squad) sont suspendus le temps de la course.
   const gen = ++_escapeGen;
+  const life = typeof _lifeGen === 'undefined' ? null : _lifeGen;
   _escaping = true;
   try { taskCtl.cancel(); } catch (e) {}
   try { stopMotion(); } catch (e) {}
@@ -15201,6 +15215,7 @@ async function escapeDeathCamp(opts = {}) {
   // personne n'a pris la main entre-temps, sinon on éteindrait la garde d'une fuite VIVANTE.
   finally { clearInterval(watch); if (gen === _escapeGen) _escaping = false; }
   if (gen !== _escapeGen) { emit({ type: 'death_camp_escape_superseded' }); return { escaped: false }; }
+  if (life != null && lifeStale(life)) return { escaped: false, died: true };   // mort en route : rien à mesurer d'ici
   if (enRoute) {
     emit({ type: 'death_camp_escape_threat', mob: enRoute.mob, dist: Math.round(enRoute.dist * 10) / 10 });
     return { escaped: false, threat: enRoute };
@@ -15411,10 +15426,13 @@ function respawnThreatsNow() {
 
 /** Sprinte loin des menaces proches avant de se terrer. Rend true si une fuite a eu lieu. Jamais de throw. */
 async function fleeBeforeHide(why) {
+  const life = typeof _lifeGen === 'undefined' ? null : _lifeGen;
+  const dead = () => life != null && lifeStale(life);   // mort en route : la vie suivante a sa propre garde
   let fled = false;
   try {
     for (let leg = 0; leg < RESPAWN_FLEE_LEGS; leg++) {
       if (_meleePillar) break;          // le timer du pilier a pris la main (grappe au contact)
+      if (dead()) break;
       const p = bot.entity && bot.entity.position;
       if (!p) break;
       const plan = respawnFleePlan({ self: { x: p.x, y: p.y, z: p.z }, threats: respawnThreatsNow() });
@@ -15431,7 +15449,7 @@ async function fleeBeforeHide(why) {
       while (Date.now() - t0 < RESPAWN_FLEE_LEG_MS) {
         await sleep(300);
         const q = bot.entity && bot.entity.position;
-        if (!q || bot.health == null || bot.health <= 0) break;
+        if (!q || bot.health == null || bot.health <= 0 || dead()) break;
         if (_meleePillar) break;
         if (Math.hypot(q.x - plan.dest.x, q.z - plan.dest.z) <= 3) break;
         if (!respawnFleePlan({ self: { x: q.x, y: q.y, z: q.z }, threats: respawnThreatsNow() })) break;
@@ -15446,7 +15464,7 @@ async function fleeBeforeHide(why) {
     _respawnFlee = null;
     if (_creeperHold.owner === 'respawn_flee') releaseGoalHold(_creeperHold);
   }
-  if (fled) {
+  if (fled && !dead()) {
     const left = (() => { try { const q = bot.entity.position; return respawnFleePlan({ self: { x: q.x, y: q.y, z: q.z }, threats: respawnThreatsNow() }); } catch (e) { return null; } })();
     emit({ type: 'respawn_flee_done', why, clear: !left, dist: left ? left.dist : null });
   }
@@ -15474,6 +15492,12 @@ async function senseSpawnDanger() {
  * @returns {{ok:boolean, reason?:string, joined?:boolean}}
  */
 async function hideFromThreat(why, danger, opts = {}) {
+  const life = typeof _lifeGen === 'undefined' ? null : _lifeGen;
+  const dead = () => life != null && lifeStale(life);   // mort en route : la vie suivante a sa propre garde
+  const DIED = { ok: false, reason: 'died' };
+  // Une course de réapparition est en route : on attend sa fin. Semé → plus de raison de se terrer.
+  if (typeof dashJoin === 'function' && await dashJoin()) return { ok: true, joined: true, reason: 'dash' };
+  if (dead()) return DIED;
   if (_shelterInFlight) {
     try { await _shelterInFlight; } catch (e) { /* l'abri en cours a ses propres garde-fous */ }
     return { ok: true, joined: true };
@@ -15496,11 +15520,13 @@ async function hideFromThreat(why, danger, opts = {}) {
     if (pp.act === 'pillar') {
       const r = await meleePillarRun(why, pp);
       if (r.ok) return { ok: true, pillar: true };
+      if (dead()) return DIED;
       danger = spawnDangerNow() || danger;
     }
   }
   // Un hostile à ≤ 8 blocs : creuser sur place = mourir pendant le creusage. On sprinte d'abord.
   if (!opts.noFlee && await fleeBeforeHide(why)) {
+    if (dead()) return DIED;
     if (_shelterInFlight) {             // un abri a démarré pendant la fuite → on le rejoint
       try { await _shelterInFlight; } catch (e) {}
       return { ok: true, joined: true };
@@ -15552,9 +15578,12 @@ async function hideFromThreat(why, danger, opts = {}) {
  * bot repartirait travailler à portée d'arc.
  */
 async function guardSpawn() {
+  const life = typeof _lifeGen === 'undefined' ? null : _lifeGen;
+  const dead = () => life != null && lifeStale(life);   // mort en route : la vie suivante a sa propre garde
   // POINT DE RÉAPPARITION CAMPÉ (23/10) : /tpa chez un coéquipier armé AVANT tout le reste (pas
   // d'observation de 4 s, pas d'abri dans le camp). Personne → fuite à pied ≥ 48 blocs, sans abri d'abord.
   const rescue = await respawnCampRescue();
+  if (dead()) return { act: 'none', reason: 'died' };
   if (rescue && rescue.via === 'tpa') {
     _escapeOnSpawn = false;
     return { act: 'tpa', reason: 'respawn_camped', campRescue: true };
@@ -15564,7 +15593,7 @@ async function guardSpawn() {
     emit({ type: 'spawn_guard', act: 'escape', reason: 'respawn_camped', armed: true, worn: (() => { try { return _wornArmor().size; } catch (e) { return 0; } })() });
     let rf = null;
     try { rf = await escapeDeathCamp({ camp: rescue.camp }); } catch (e) { rf = null; }
-    if (!(rf && rf.escaped)) {
+    if (!(rf && rf.escaped) && !dead()) {
       const d = spawnDangerNow();
       if (d) await hideFromThreat('escape', d);
     }
@@ -15572,6 +15601,8 @@ async function guardSpawn() {
   }
   let danger = null;
   try { danger = await senseSpawnDanger(); } catch (e) { danger = null; }
+  if (dead()) return { act: 'none', reason: 'died' };
+  if (typeof dashJoin === 'function' && await dashJoin()) { _escapeOnSpawn = false; return { act: 'none', reason: 'respawn_dash' }; }   // il l'a semé en courant
   const armed = _escapeOnSpawn;
   _escapeOnSpawn = false;
   const wornNow = () => { try { return _wornArmor().size; } catch (e) { return 0; } };
@@ -15587,6 +15618,7 @@ async function guardSpawn() {
     try { taskCtl.cancel(); } catch (e) {}
     try { stopMotion(); } catch (e) {}
     const h = await hideFromThreat('spawn', danger);
+    if (dead()) return plan;
     // Camp armé : la fuite n'est retentée QU'AU CALME et de jour (la même règle pure re-tranche).
     // Abri raté (pas de sol où creuser, cellule impossible) : idem — mieux vaut la fuite que rester planté.
     if (!armed) return plan;
@@ -15596,8 +15628,188 @@ async function guardSpawn() {
   }
   let r = null;
   try { r = await escapeDeathCamp(); } catch (e) { r = null; /* best-effort : jamais bloquer le respawn */ }
-  if (r && r.threat) await hideFromThreat('escape', r.threat);
+  if (r && r.threat && !dead()) await hideFromThreat('escape', r.threat);
   return plan;
+}
+
+// ─── RÉAPPARU CONTRE UN MONSTRE : LA COURSE (respawnDash.js, 23/12) ───────────────────────────────
+// carteC12/NethBot2 : huit morts en 70 s, un zombie à 0,7-2,1 blocs, cinq systèmes sur ses jambes. Ici UN maître, du premier
+// tick jusqu'au calme : le but est verrouillé, escapeMaster() rend 'respawn', et butin, abri, garde, repas, duel et planner
+// attendent (respawnDashSettled, en tête de onSpawn). ⚠️ NIVEAU MODULE (piège #56).
+const DASH_TICK_MS = 50;
+const DASH_LOOK_MS = 800;              // les monstres arrivent quelques centaines de ms après la réapparition
+const DASH_REPLAN_MS = 400;
+const DASH_STUCKS = 3;
+const DASH_WARP_HP = 10;               // au-dessus, arriver chez soi devant un zombie est un combat ordinaire
+let _respawnDash = null;               // course en cours { gen, t0, from, dest, minRun, threats, … } | null
+let _dashWatch = null;                 // veille des premières secondes { gen, t0, until } | null
+let _dashLast = null;                  // bilan de la dernière { gen, why, clear, dist, camp }
+
+/**
+ * Pendant quelques secondes, un hostile trop proche déclenche la course : au début d'une vie ('spawn', bot nu), et à l'arrivée
+ * d'un /home de secours ('warp', blessé : carteC12/NethBot2, 1,9 PV et un zombie à la maison).
+ */
+function dashWatchOpen(why = 'spawn') {
+  const now = Date.now();
+  _dashWatch = { why, gen: _lifeGen, t0: now, until: now + SPAWN_SENSE_MS };
+}
+
+/** Les monstres à éviter, creeper calme compris ; ceux d'une autre galerie (8 blocs plus haut ou plus bas, cachés) non. */
+function dashThreatsNow(self) {
+  const out = [];
+  for (const e of Object.values(bot.entities || {})) {
+    if (!_isFoe(e) || !e.position) continue;
+    const t = { id: e.id, name: e.name, x: e.position.x, y: e.position.y, z: e.position.z };
+    t.d = Math.hypot(t.x - self.x, t.y - self.y, t.z - self.z);
+    if (t.d > 40) continue;
+    t.seen = t.d <= respawnDash.FAR && canSeeEntityNow(e);
+    if (!t.seen && Math.abs(t.y - self.y) > 8) continue;
+    t.shooter = RANGED.has(e.name);
+    t.pace = respawnDash.paceOf({ name: e.name, baby: !!e.metadata && e.metadata[16] === true });
+    out.push(t);
+  }
+  return out;
+}
+
+/** Choisit la jambe suivante d'ici et pose le but à travers le verrou. false = aucun chemin. */
+function dashLeg(d, self, now) {
+  const t0 = Date.now();
+  const r = respawnDash.dashRoute({ kindAt: respawnDash.worldKinds(bot), self, threats: d.threats, from: d.from, avoid: d.avoid });
+  d.calc = Math.max(d.calc, Date.now() - t0);
+  Object.assign(d, { legAt: now, mark: self, markAt: now, stalled: false });
+  if (!r) return false;
+  d.dest = { x: r.x, y: r.y, z: r.z };
+  d.gap = r.gap;
+  d.legs++;
+  holdGoal(_creeperHold, now + respawnDash.MAX_MS + 500, 'respawn');
+  lavaGuard.strictFor(respawnDash.MAX_MS, now);
+  holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(r.x, r.y, r.z, 1));
+  bot.setControlState('sprint', true);
+  return true;
+}
+
+/** Deux morts récentes ici : le point de réapparition est un camp → { x, z }, ou null. */
+function dashCampNow(self, now) {
+  let shortLives = null;
+  try { shortLives = respawnCamp.campedRespawn(respawnCamp.livesLoad(loadBaseState(), now), now); } catch (e) { swallow('dash:lives', e); }
+  const v = respawnEscape.respawnCampVerdict({ spawn: self, deathPos: _recentDeathPositions(), shortLives, now });
+  return v ? { x: v.x, z: v.z } : null;
+}
+
+function dashStart(foe, threats, self, now) {
+  const w = _dashWatch;
+  const camp = w && w.why === 'warp' ? null : dashCampNow(self, now);
+  const d = { gen: _lifeGen, t0: now, from: self, last: self, dest: null, minRun: camp ? respawnDash.CAMP_RUN : respawnDash.MIN_RUN, threats, avoid: [],
+    legs: 0, stucks: 0, stalled: false, calc: 0, gap: null, mark: self, markAt: now, legAt: 0, camp, hp0: bot.health, esc: 0 };
+  if (_creeperHold.owner && _creeperHold.owner !== 'respawn') releaseGoalHold(_creeperHold);   // le verrou d'une vie finie
+  _respawnDash = d;                                  // avant le but : la garde du pathfinder doit déjà parler
+  if (_skelRushBusy) skeletonRushYield('respawn_dash');
+  if (bot.pvp && bot.pvp.target) bot.pvp.stop();
+  if (bot.targetDigBlock) bot.stopDigging();
+  duelRelease();
+  bot._eatLockUntil = 0;
+  if (!dashLeg(d, self, now)) {
+    _respawnDash = null;
+    if (w && now - w.t0 < DASH_LOOK_MS - 100) { w.retryAt = now + 100; return; }   // le terrain arrive encore : on réessaie
+    _dashWatch = null;
+    _dashLast = { gen: d.gen, why: 'no_way', clear: false, dist: 0, camp };
+    emit({ type: 'respawn_dash', act: 'no_way', mob: foe.name, dist: Math.round(foe.d * 10) / 10, n: threats.length, calc_ms: d.calc });
+    return;
+  }
+  d.esc = ++_escapeGen;
+  _escaping = true;                                  // ni /home, ni /tpa automatique pendant la course
+  emit({ type: 'respawn_dash', act: 'run', why: w ? w.why : null, mob: foe.name, dist: Math.round(foe.d * 10) / 10, n: threats.length, after_ms: w ? now - w.t0 : null,
+    to: d.dest, gap: d.gap, camp: !!camp, hp: Math.round(bot.health * 10) / 10, calc_ms: d.calc });
+}
+
+function dashEnd(why, now) {
+  const d = _respawnDash;
+  _respawnDash = null;
+  if (_dashWatch && _dashWatch.gen === d.gen) _dashWatch = null;
+  if (why === 'warped') dashWatchOpen('warp');       // arrivé ailleurs : on regarde de nouveau autour
+  if (_escapeGen === d.esc) _escaping = false;
+  try {
+    if (_creeperHold.owner === 'respawn') holdSetGoal(bot.pathfinder, _creeperHold, null);
+    bot.setControlState('sprint', false);
+  } catch (e) { swallow('dash:release', e); } finally { if (_creeperHold.owner === 'respawn') releaseGoalHold(_creeperHold); }
+  const dist = Math.round(Math.hypot(d.last.x - d.from.x, d.last.z - d.from.z));
+  _dashLast = { gen: d.gen, why, clear: why === 'calm', dist, camp: d.camp };
+  const near = d.threats.filter((t) => t.seen).reduce((m, t) => Math.min(m, t.d), Infinity);
+  emit({ type: 'respawn_dash_done', why, dist, legs: d.legs, stucks: d.stucks, took_ms: now - d.t0, near: Number.isFinite(near) ? Math.round(near * 10) / 10 : null,
+    hp0: Math.round(d.hp0 * 10) / 10, hp: Math.round((bot.health || 0) * 10) / 10, calc_ms: d.calc });
+}
+
+/** Un tick (50 ms). Jamais de throw. */
+function respawnDashTick() {
+  const p = bot && bot.entity && bot.entity.position;
+  if (!p || (!_respawnDash && !_dashWatch)) return;
+  const now = Date.now();
+  try {
+    const self = { x: p.x, y: p.y, z: p.z };         // COPIE (Vec3 muté en place)
+    const d = _respawnDash;
+    if (!d) {
+      const w = _dashWatch;
+      if (!bootDone) { w.until = now + SPAWN_SENSE_MS; return; }   // première connexion : le pathfinder n'est pas encore réglé
+      const able = w.why === 'warp' ? bot.health > DASH_WARP_HP : _wornArmor().size >= SPAWN_DANGER_MIN_WORN;
+      if (now > w.until || w.gen !== _lifeGen || able) { _dashWatch = null; return; }
+      if (now < (w.retryAt || 0) || !(bot.health > 0) || escapeMaster() || _shelterInFlight || _meleePillar || bot.vehicle || isInWater(bot)) return;
+      const threats = dashThreatsNow(self);
+      const foe = respawnDash.dashDanger({ self, threats });
+      if (foe) dashStart(foe, threats, self, now);
+      return;
+    }
+    const jump = Math.hypot(self.x - d.last.x, self.z - d.last.z);
+    d.last = self;
+    const cut = d.gen !== _lifeGen || !(bot.health > 0) ? 'died' : jump > 8 ? 'warped' : _creeperHold.owner !== 'respawn' ? 'preempted' : null;
+    if (cut) { dashEnd(cut, now); return; }
+    d.threats = dashThreatsNow(self);
+    const seenDist = d.threats.reduce((m, t) => (t.seen && (m == null || t.d < m) ? t.d : m), null);
+    const step = respawnDash.dashNext({ now, dash: d, self, seenDist });
+    if (step === 'calm' || step === 'timeout') { dashEnd(step, now); return; }
+    const since = now - d.markAt;
+    const moved = Math.hypot(self.x - d.mark.x, self.y - d.mark.y, self.z - d.mark.z);
+    d.stalled = since >= 500 && moved < 0.6;         // coincé : l'aura a le droit de frapper
+    if (step === 'stuck') {
+      if (++d.stucks >= DASH_STUCKS) { dashEnd('stuck', now); return; }
+      const n = Math.hypot(d.dest.x + 0.5 - self.x, d.dest.z + 0.5 - self.z) || 1;
+      d.avoid.push({ x: Math.floor(self.x + 1.6 * (d.dest.x + 0.5 - self.x) / n), y: Math.floor(self.y), z: Math.floor(self.z + 1.6 * (d.dest.z + 0.5 - self.z) / n) });
+    } else {
+      if (since >= respawnDash.STUCK_MS) { d.mark = self; d.markAt = now; }
+      const again = step === 'leg' || !bot.pathfinder.goal || respawnDash.dashBarred({ dash: d, self, threats: d.threats });
+      if (!again || now - d.legAt < DASH_REPLAN_MS) return;
+    }
+    if (!dashLeg(d, self, now)) dashEnd('no_way', now);
+  } catch (e) {
+    swallow('dash:tick', e);
+    if (_respawnDash) dashEnd('error', now);
+  }
+}
+
+/** En tête de la nouvelle vie : attend de savoir s'il y a quelqu'un à fuir, puis la fin de la course. → son bilan, ou null. */
+async function respawnDashSettled() {
+  const gen = _lifeGen;
+  const t0 = Date.now();
+  while (gen === _lifeGen && (_respawnDash || Date.now() - t0 < DASH_LOOK_MS) && Date.now() - t0 < respawnDash.MAX_MS + 2000) await sleep(50);
+  return _dashLast && _dashLast.gen === gen ? _dashLast : null;
+}
+
+/** Une course est en route : attend sa fin. → true si elle a semé le danger ; false sinon, ou s'il n'y en a pas. */
+async function dashJoin() {
+  const d = _respawnDash;
+  if (!d) return false;
+  while (_respawnDash === d) await sleep(50);
+  return !!(_dashLast && _dashLast.gen === d.gen && _dashLast.clear);
+}
+
+/** Le butin attend qu'il fasse calme là-bas : gardé comme un butin déjà visité (lootRetryStep), sans compter de voyage. */
+function deferDeathLoot(why) {
+  const debt = _agedDebt(loadDeathDebt());
+  if (!debt || !debt.exact) return false;
+  if (debt.value > 0 && deathLoot.lootValue(_lootItemsNow()) >= debt.value * 0.7) { settleDeathDebt('kept_inventory'); return false; }
+  const now = Date.now();
+  persistDeathDebt(Object.assign({}, debt, { held: true, triedAt: now, tp: _tpCount }));
+  emit({ type: 'death_loot', phase: 'held', reason: why, value: debt.value, tries: debt.tries, age_s: Math.round((now - debt.at) / 1000) });
+  return true;
 }
 
 // ─── PILIER ANTI-MÊLÉE (live 22/10, world_oct22) ─────────────────────────────────────────────────
@@ -15643,7 +15855,7 @@ function meleePillarPlanNow() {
     return meleePillar.meleePillarPlan({
       self, entities, fightAdvised, inWater, headroom,
       blocks: meleePillar.scaffoldCount(bot.inventory.items(), SCAFFOLD),
-      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit || !!_witchFlee)),   // fuite creeper en cours : elle tient le verrou de but
+      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit || !!_witchFlee)) || (typeof _respawnDash !== 'undefined' && !!_respawnDash),   // fuite creeper en cours : elle tient le verrou de but
       now: Date.now(), lastFailAt: _meleePillarFailAt,
     });
   } catch (e) { return { act: 'none', reason: 'error' }; }
@@ -17474,6 +17686,8 @@ async function onSpawn() {
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
       emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2] });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
+      // COURSE DE RÉAPPARITION (respawnDash.js) : ni creuser, ni poser, ni frôler un monstre tant qu'elle dure.
+      for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) respawnDash.installDashGuard(m, () => (_respawnDash ? _respawnDash.threats : null));
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) guardFurnaces(m, isMyFurnace);
       if (!bot._mcaFurnaceEye) { bot._mcaFurnaceEye = true; bot.on('blockUpdate', noteFurnaceDug); }
@@ -17578,7 +17792,7 @@ async function onSpawn() {
         const ent = bot.entity;
         if (!ent) return;
         const wasCurbed = !!bot._sprintCurbEpisode;
-        const foodOk = sprintAllowed({ food: bot.food, curbed: wasCurbed, urgent: !!_creeperFlee || !!_crowd || !!_witchFlee });
+        const foodOk = sprintAllowed({ food: bot.food, curbed: wasCurbed, urgent: !!_creeperFlee || !!_crowd || !!_witchFlee || !!_respawnDash });
         if (!foodOk) {
           if (!wasCurbed) {
             bot._sprintCurbEpisode = true;
@@ -17929,6 +18143,11 @@ async function onSpawn() {
           .finally(() => { waterRescue = null; });
       },
     };
+    // COURSE DE RÉAPPARITION (23/12) : aucun réflexe ne s'arrête pour frapper, se couvrir ou se murer.
+    for (const k of ['attack', 'strikeInPlace', 'onPanic', 'onCover', 'onSkeleton', 'onDefensive', 'onRanged']) {
+      const f = _reflexHooks[k];
+      if (typeof f === 'function') _reflexHooks[k] = (...a) => (_respawnDash ? undefined : f(...a));
+    }
     installReflexes(bot, _reflexHooks);
     installFillCap();   // plafond de remblai : jamais 10 piles de cobble en poche (23/10)
     try { wireEatLock(); } catch (e) { emit({ type: 'eat_lock_wire_failed', err: String((e && e.message) || e) }); }
@@ -18087,16 +18306,25 @@ async function onSpawn() {
   // découvert non plus. guardSpawn observe, décide (unstuck.spawnGuardPlan) et CONSOMME `_escapeOnSpawn`
   // — une seule décision par spawn, quelle que soit la raison (rafale, historique hérité, danger vu).
   // LE BUTIN D'ABORD (23/12) : avant tout autre téléport (/back rend le dernier lieu quitté) et avant l'abri.
+  // UN MONSTRE COLLÉ (23/12) : la course avant tout ; le reste de la vie commence quand elle est finie.
   let _loot = null;
-  try { await landFirstAtSpawn(); } catch (e) { swallow('spawn:land', e); }   // au bord de l'eau : la terre d'abord
-  try { _loot = await recoverDeathLoot(); } catch (e) { swallow('death_loot', e); }
-  if (spawnGen !== _spawnGen || (_loot && _loot.reason === 'died')) {   // mort en route : la vie suivante a son propre onSpawn
+  const _life = _lifeGen;
+  const _dash = await respawnDashSettled();
+  if (!_dash && !lifeStale(_life)) { try { await landFirstAtSpawn(); } catch (e) { swallow('spawn:land', e); } }   // au bord de l'eau : la terre d'abord
+  if (lifeStale(_life)) { /* mort en route : tranché ci-dessous */ }
+  else if (_dash && (_dash.camp || !_dash.clear)) deferDeathLoot(_dash.camp ? 'camped' : _dash.why);   // on n'y retourne pas sous leurs coups
+  else try { _loot = await recoverDeathLoot(); } catch (e) { swallow('death_loot', e); }
+  if (spawnGen !== _spawnGen || lifeStale(_life) || (_loot && _loot.reason === 'died')) {   // mort en route : la vie suivante a son propre onSpawn
     emit({ type: 'spawn_superseded', gen: spawnGen, current: _spawnGen });
     return;
   }
   if (_loot && _loot.arrived) { _escapeOnSpawn = false; lastDeath = null; }   // plus au point de réapparition
   let _guard = null;
-  try { if (!(_loot && _loot.ok)) _guard = await guardSpawn(); } catch (e) { /* best-effort : jamais bloquer le respawn */ }
+  if (_dash && _dash.clear && !(_loot && _loot.arrived && !_loot.ok)) {   // semés : la garde n'a plus rien à fuir ; le camp, lui, reste noté
+    _escapeOnSpawn = false;
+    if (_dash.camp) { _campReanchor = { x: _dash.camp.x, z: _dash.camp.z, at: Date.now(), via: 'respawn' }; _confineGraceUntil = Math.max(_confineGraceUntil, Date.now() + 10 * 60000); }
+  } else try { if (!(_loot && _loot.ok)) _guard = await guardSpawn(); } catch (e) { /* best-effort : jamais bloquer le respawn */ }
+  if (lifeStale(_life)) { emit({ type: 'spawn_superseded', gen: spawnGen, current: _spawnGen, at: 'guard' }); return; }   // sinon il pose le home de l'autre vie
   // Sorti d'un camp de réapparition (tpa/fuite) : la base est presque toujours DANS ce camp (NethBot1 23/10 :
   // base 24,-604, camp 5,-605) — le /home safe du retour de base l'y renverrait aussitôt.
   const _campRescued = !!(_guard && _guard.campRescue);
@@ -18155,6 +18383,8 @@ async function onSpawn() {
       });
       if (act === 'return' && _campRescued) {
         emit({ type: 'base_return_skipped', reason: 'respawn_camp_rescue' });
+      } else if (act === 'return' && _dash && _dash.clear && !(_loot && _loot.arrived)) {
+        emit({ type: 'base_return_skipped', reason: 'respawn_dash' });   // ils sont à la base : on vient de les semer
       } else if (act === 'return' && _loot && _loot.ok) {
         emit({ type: 'base_return_skipped', reason: 'death_loot' });   // équipé, sur son chantier : on y reste
       } else if (act === 'return') {
@@ -18447,6 +18677,7 @@ function wireFightBreaker() {
   const origAttack = bot.pvp.attack.bind(bot.pvp);
   _pvpAttackRaw = origAttack;   // la charge sur un squelette (skeletonRespond) a déjà pesé l'engagement
   bot.pvp.attack = function gatedAttack(target, ...rest) {
+    if (typeof _respawnDash !== 'undefined' && _respawnDash) return undefined;   // course de réapparition : personne n'engage
     let g = null;
     if (target && isFleeHostile(target)) {
       try { g = _fightCanEngage(); } catch (e) { g = null; }
@@ -18646,6 +18877,7 @@ bot.on('messagestr', (msg) => {
 bot.on('spawn', () => {
   _lifeGen++;   // une vie commence : tout skill d'une vie antérieure s'arrête à son prochain pas
   _floatSettleUntil = Date.now() + 15000;
+  if (typeof dashWatchOpen === 'function') dashWatchOpen();   // un monstre collé : la course part au premier tick, avant tout le reste
   // Là où l'on revient en mourant (COPIE : Vec3 muté en place) — référence du dépôt du kit de secours.
   try { const sp = bot.entity && bot.entity.position; if (sp) _lastRespawnPos = { x: sp.x, y: sp.y, z: sp.z }; } catch (e) {}
   // Une VIE commence ici (point de réapparition campé : respawnCamp.js) — persistée, survit au death_loop.
@@ -18913,6 +19145,7 @@ let lastDeath = null; // {x,y,z,t} — pour retourner ramasser ses items au resp
 bot.on('death', () => {
   emit({ type: 'status', state: 'dead' });
   abortShelterOnDeath();
+  if (typeof _respawnDash !== 'undefined' && _respawnDash) dashEnd('died', Date.now());
   try { endLifeTasks('death'); } catch (e) { /* ce handler persiste l'historique : jamais de throw */ }
   const p = bot.entity && bot.entity.position;
   if (p) lastDeath = { x: p.x, y: p.y, z: p.z, t: Date.now() };
@@ -19877,6 +20110,7 @@ function auraTick() {
   if (_craftDepth > 0) return;   // fenêtre de craft ouverte : un equip/coup la désynchronise (craftSmart)
   if (_respawnFlee && !_respawnFlee.stuck) return;   // fuite d'avant-abri : un coup casse le sprint (sauf coincé)
   if (typeof _crowd !== 'undefined' && _crowd) return;   // repli devant un groupe : pareil
+  if (typeof _respawnDash !== 'undefined' && _respawnDash && !_respawnDash.stalled) return;   // course de réapparition : pareil
   try {
     const p = bot.entity && bot.entity.position;
     if (!p || bot.health == null || bot.health <= 0) return;
@@ -19989,6 +20223,7 @@ function creeperTick() {
     const now = Date.now();
     const p = bot.entity && bot.entity.position;
     if (!p || _lavaExit) return;               // dans la lave : sortir d'abord
+    if (typeof _respawnDash !== 'undefined' && _respawnDash) return;   // la course s'éloigne déjà de lui
     const self = { x: p.x, y: p.y, z: p.z };   // COPIE (Vec3 muté en place)
     let best = null, bestD = Infinity;
     for (const e of Object.values(bot.entities || {})) {
@@ -20282,7 +20517,7 @@ function witchTick() {
       if (dist == null || d < dist) { w = e; dist = d; }
     }
     if (!w) _witchFightUntil = 0;                          // morte ou partie
-    const blocked = !(bot.health > 0) || !!_lavaExit || !!_creeperFlee || !!_shelterInFlight || !!_meleePillar || !!_waterEscape || !!_crowd;
+    const blocked = !(bot.health > 0) || !!_lavaExit || !!_creeperFlee || !!_shelterInFlight || !!_meleePillar || !!_waterEscape || !!_crowd || (typeof _respawnDash !== 'undefined' && !!_respawnDash);
     if (_witchFlee) {
       const f = _witchFlee;
       if (blocked || _creeperHold.owner !== 'witch') { witchFleeEnd('preempted', now, dist); return; }
@@ -20335,7 +20570,7 @@ let _pvpSwingAt = 0;                   // coup de mineflayer-pvp en route
 /** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
 function duelBusy() {
   return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftDepth > 0 || !!_crowd || !!_lavaExit || !!_witchFlee
-    || !!(_respawnFlee && !_respawnFlee.stuck);
+    || !!(_respawnFlee && !_respawnFlee.stuck) || (typeof _respawnDash !== 'undefined' && !!_respawnDash);
 }
 function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
 
@@ -20615,6 +20850,7 @@ setInterval(() => { try { duelTick(); } catch (e) { swallow('tick:duel', e); } a
 setInterval(() => { creeperTick(); }, AURA_TICK_MS);
 setInterval(witchTick, AURA_TICK_MS);
 setInterval(lavaExitTick, LAVA_EXIT_TICK_MS);
+setInterval(respawnDashTick, DASH_TICK_MS);
 setInterval(() => { try { deepWorkTick(); } catch (e) { /* best-effort */ } }, 15000);   // chantier de diamant (deepWork.js)
 // CARTOGRAPHIE EN PASSANT (survey.js, Massii 24/10 : plus de cartographes, les MINEURS nourrissent la carte) :
 // biomes en surface, minerais des chunks chargés sous terre. Throttlé 45 s dans le module ; jamais pendant un
