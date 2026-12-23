@@ -839,6 +839,11 @@ async function _shelterUntilDawn(bot, token, deps) {
   // abri ouvert à 12000 ressortirait aussitôt (« aube » immédiate) juste avant l'arrivée des monstres.
   const dark = () => isNight(bot) || (!!deps.holdDusk && isDusk(bot));
   let armed = false;
+  const leaveToAid = () => {
+    emit({ type: 'shelter', action: 'handoff', to: 'aid_ready', mode: cellRes.mode, depth: cellRes.depth || 0 });
+    _clearShelterPending(bot);
+    return { ok: true, reason: 'aid_ready', handoff: 'aid_ready', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
+  };
   while (dark() && Date.now() - t0 < maxWaitMs) {
     if (token && token.cancelled) return { ok: false, reason: 'cancelled' };
     await sleep(5000);
@@ -858,6 +863,7 @@ async function _shelterUntilDawn(bot, token, deps) {
         _clearShelterPending(bot);
         return { ok: true, reason: 'food_call', handoff: 'food_call', mode: cellRes.mode, depth: cellRes.depth || 0, anchor };
       }
+      if (act === 'leave_aid') return leaveToAid();   // porter sa pièce à un équipier : idem
       if (act === 'leave_open') {
         emit({ type: 'shelter', action: 'handoff', to: 'reshelter', mode: cellRes.mode, depth: cellRes.depth || 0 });
         if (!shelterDisplaced(anchor, bot.entity && bot.entity.position)) await _exitCell(bot, token, deps, cellRes, dugIn);
@@ -873,6 +879,8 @@ async function _shelterUntilDawn(bot, token, deps) {
     }
   }
   emit({ type: 'shelter', action: armed ? 'armed' : 'dawn' });
+  // Un donneur dont la pièce est prête : au jour il part par /home, sans attendre les monstres ni remonter son puits.
+  if (!armed && typeof deps.aidFirst === 'function' && deps.aidFirst()) return leaveToAid();
 
   // 3bis) L'AUBE N'EST PAS LA FIN DES MONSTRES : bot nu + hostiles dehors → on reste (borné 120 s).
   // Branchement explicite : sans `deps.hostilesNear` l'attente n'existe pas (comportement d'origine).

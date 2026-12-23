@@ -334,6 +334,75 @@ test('donneur à 6,5 PV : par /home et le rendez-vous, jamais à pied vers le fo
   assert.ok(!mute.calls.includes('walk:152'), 'blessé, il ne descend pas');
 });
 
+// ─── LE DONNEUR MOURANT (23/12) : 15,6 min perdues dans six parties, une pièce ou le fer de l équipe en poche ───
+// pausep1/NethBot3 12,57 : 4,4 PV, faim 9, rien à manger, nuit, plastron de NethBot1 en poche, 24 blocs de sa base.
+const dyingDonor = (o = {}) => {
+  const sb = sandbox(Object.assign({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 44, y: 70, z: 41, safe: { x: 42, y: 70, z: 42 } })] }, o));
+  sb.bot.health = 4.4; sb.bot.food = 9;
+  sb.night = true;
+  sb.isNight = () => sb.night;
+  sb.G('ironAidNow')(true);
+  return sb;
+};
+test('pausep1/NethBot3 : 4,4 PV, à jeun, la nuit, pièce prête et base commune → il part la remettre, une fois par 3 min', async () => {
+  const sb = dyingDonor();
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'branchMine' }), 'call', 'que le planner choisisse la livraison');
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'branchMine' }), null, 'sans insister');
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'deliverIronAid' }), 'go');
+  const e = sb.events.find((x) => x.type === 'aid_dying_go');
+  assert.deepStrictEqual([e.to, e.hp, e.food, e.night], ['NethBot2', 4.4, 9, true]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(sb.calls.includes('safe') && gifts(sb)[0].ok && !sb.calls.includes('recover'), sb.calls.join());
+  sb.items.push(it('iron_chestplate')); sb.mates[0].at = sb.t + 1000; sb.t += 60000;
+  assert.strictEqual(sb.G('dyingAidStep')({ skill: 'deliverIronAid' }), null, 'un départ par 3 min');
+});
+test('donneur mourant : 2 PV la nuit, un monstre en vue, base ailleurs, faim à 0, rien de prêt → il reste ; 2 PV de jour → il part', () => {
+  const go = (f) => { const sb = dyingDonor(); f(sb); sb.G('ironAidNow')(true); return sb.G('dyingAidGo')(); };
+  assert.strictEqual(go(() => {}), true);
+  assert.strictEqual(go((sb) => { sb.bot.health = 2; }), false, 'une flèche coûte 4 PV');
+  assert.strictEqual(go((sb) => { sb.bot.health = 2; sb.night = false; }), true, 'le jour : 15 rendez-vous, aucune mort');
+  assert.strictEqual(go((sb) => { sb._seenThreatDist = () => 12; }), false);
+  assert.strictEqual(go((sb) => { sb.mates[0].safe = { x: 300, y: 70, z: 300 }; }), false, 'il faudrait marcher');
+  assert.strictEqual(go((sb) => { sb.bot.food = 0; }), false, 'il meurt de faim');
+  assert.strictEqual(go((sb) => { sb.items.length = 0; }), false);
+});
+test('carteE1/NethBot2 19,72 : à l aube, à 2,4 PV, une pièce prête → la remise passe avant la chasse ; affamé, ou parti il y a peu, l inverse', () => {
+  const sb = dyingDonor();
+  sb.dyingNow = () => sb.bot.health < 6;
+  sb.bot.health = 2.4; sb.bot.food = 17;
+  const first = () => sb.G('aidFirstNow')();
+  assert.strictEqual(first(), false, 'la nuit il reste');
+  sb.night = false;
+  assert.strictEqual(first(), true);
+  sb.G('dyingAidStep')({ skill: 'deliverIronAid' });
+  assert.strictEqual(first(), false, 'la remise vient d échouer : il mange');
+  sb.t += 181000; sb.mates[0].at = sb.t;
+  assert.strictEqual(first(), true);
+  sb.bot.food = 6;
+  assert.strictEqual(first(), false);
+  assert.strictEqual(sb.G('aidFirstNow')(0), true, 'terré la nuit, il ne chasserait pas de toute façon');
+  sb.bot.food = 17; sb.items.length = 0; sb.G('ironAidNow')(true);
+  assert.strictEqual(first(), false, 'rien de prêt');
+});
+test('carteE1/NethBot2 : 18 fers bruts → plastron, puis jambières, puis plus rien que la poche paie', () => {
+  const sb = dyingDonor({ items: [it('raw_iron', 18)], mates: [NEEDY({ worn: 2, armor: 2, missing: ['iron_chestplate', 'iron_leggings'], need: 15 })] });
+  const next = () => { sb.G('ironAidNow')(true); return sb.G('donorHoleNow')(); };
+  assert.deepStrictEqual({ ...next() }, { to: 'NethBot2', piece: 'iron_chestplate', cost: 8 });
+  sb.items = [it('raw_iron', 10), it('iron_chestplate')];
+  assert.deepStrictEqual({ ...next() }, { to: 'NethBot2', piece: 'iron_leggings', cost: 7 }, 'la suivante, en attendant de pouvoir sortir');
+  sb.items = [it('raw_iron', 3), it('iron_chestplate'), it('iron_leggings')];
+  assert.strictEqual(next(), null);
+  sb.items = [it('raw_iron', 3)];
+  assert.strictEqual(next(), null, 'il faudrait miner');
+});
+test('blessé, enfermé dans son trou à 10 blocs de sa base : il en sort par /home, il ne creuse pas', async () => {
+  const sb = dyingDonor();
+  sb.bot.entity.position = V(46, 67, 46);
+  sb.cellSealedNow = () => true;
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(sb.calls.includes('safe'), sb.calls.join());
+});
+
 test('refus « je me soigne » : deux de suite au plus, au troisième il part ; un ennemi au contact, on finit d abord le combat', async () => {
   const sb = sandbox({ items: [it('iron_chestplate')] });
   sb.bot.health = 5; sb.bot.food = 20;
