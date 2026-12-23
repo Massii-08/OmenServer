@@ -12394,7 +12394,7 @@ function _caveAlert() {
 async function _caveGo(goal, lim, errs, t, idle = 0) {
   let own = false;
   const cut = () => { own = true; errs.push({ name: 'OwnTimeout' }); try { stopMotion(); } catch (e) {} };
-  const dist = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) : Infinity; };
+  const dist = () => { const p = bot.entity && bot.entity.position; return !p ? Infinity : typeof t === 'function' ? t() : Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z); };
   const clock = idle ? progressClock(dist()) : null;
   const watch = idle ? setInterval(() => {
     const who = _caveAlert();
@@ -12445,7 +12445,7 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
     const p = bot.entity && bot.entity.position;
     return p ? Math.hypot(p.x - (t.x + 0.5), p.y - t.y, p.z - (t.z + 0.5)) : Infinity;
   };
-  const near = () => dist() <= 4.5;
+  const near = () => dist() <= 4.5 || (iron && _mountainReach(t) && _diamondFaceVisible(t));   // 4 blocs au-dessus de la tête, en vue : on y est
   if (near()) return true;
   const air = openNeighborOf(t);
   const goal = air ? new pfGoals.GoalNear(air.x, air.y, air.z, 1) : new pfGoals.GoalNear(t.x, t.y, t.z, 2);
@@ -12591,6 +12591,42 @@ async function _digDiamondAt(t, tok) {
     },
     count: diamonds,
   });
+}
+
+const CAVE_ROUTE_BOX = { r: 80, down: 96, up: 24 };   // en grotte on ouvre partout, vers le bas surtout ; la montagne n'ouvre que près du départ
+const CAVE_ROUTE_CELLS = 40000;                       // par bout ; avec ces deux réglages, 3 vrais départs sur 52 restent sans trajet au lieu de 15
+/**
+ * TRAJET CALCULÉ VERS UNE GRAPPE (23/12, oreRoute.js, comme la montagne) : le plus court EN SECONDES jusqu'à l'un de ces minerais, à pied
+ * par les grottes, en n'ouvrant que ce qui sépare. Au banc, 21 vrais départs : 883 s par l'escalier, 511 s ainsi. → arrivé ?
+ * Trace `cave_route` : ok true = au bout, false = pas arrivé (`why`), null = aucun trajet sous `maxS` secondes (l'escalier prend la suite).
+ */
+async function _caveRouteTo(ores, tok, errs, maxS = 90) {
+  if (nightUndergroundNow() && (nightLockdownNow() || nightTuckedNow())) return false;   // la nuit dans sa poche : le plus court passerait dehors
+  const t0 = Date.now();
+  const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
+  let r = null;
+  try { r = await routeToOre(_routeCell(), bot.entity.position, ores, { blocks, box: CAVE_ROUTE_BOX, maxCells: CAVE_ROUTE_CELLS, maxS }); } catch (e) { swallow('cave:route', e); }
+  const calc = Date.now() - t0;
+  if (r && r.places > blocks) r = null;
+  const n = errs.length;
+  let ok = null;
+  if (r && !tok.cancelled) {
+    const y0 = bot.entity.position.y;
+    const dive = r.path.find((q) => q.y <= y0 - 3);       // là où il s'enterre : la nuit qui tombe ne le coupe plus à deux pas de là (caveGoingDown)
+    if (dive) _caveDown = { y0, top: Math.max(y0, _caveDown ? _caveDown.top : -Infinity), start: dive, dig: false };
+    const goal = routeGoal(pfGoals.Goal, r);
+    _routeBusy = true;
+    try {
+      await withTempMovements(bot, Movements, { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) },
+        () => _caveGo(goal, 10000 + 2500 * r.rest[0], errs, () => goal.heuristic(bot.entity.position.floored()) / 8, CAVE_DIG_IDLE_MS));
+    } finally { _routeBusy = false; if (dive && _caveDown) _caveDown.start = null; }
+    ok = errs.length === n && !tok.cancelled;
+    if (ok && dive) await caveNightSeal();
+  }
+  const last = ok === false && errs[errs.length - 1];
+  emit({ type: 'cave_route', x: ores[0].x, y: ores[0].y, z: ores[0].z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
+    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why: last ? String(last.name || last.message).slice(0, 40) : undefined });
+  return ok === true;
 }
 
 /**
@@ -12763,6 +12799,8 @@ function _caveResumable(d, tok, mineTok, gave) {
     });
     Object.assign(gave, { why: r.why, cuts: r.cuts });
     way.mining = r.r === true;
+    // Arrivé contre l'un des minerais, pas forcément le premier de la liste : on mine à partir de celui-là.
+    if (way.mining && bot.entity) c.ores.splice(0, c.ores.length, ...caveIronPick.orderOres(c.ores, bot.entity.position));
     return r.r;
   };
   d.approach = async (q) => (await run(mineTok, [q], async (errs) => (await approach(q, errs)) || (errs.some(tripCut) ? 'interrupted' : false),
@@ -12804,6 +12842,10 @@ async function runCaveIron(opts = {}) {
         const tp0 = _tpCount;
         const p0 = bot.entity && bot.entity.position;
         const d0 = p0 ? Math.hypot(p0.x - e.x, p0.y - e.y, p0.z - e.z) : null;
+        // Le trajet calculé d'abord ; sans trajet, ou calé en route, l'escalier et l'approche ci-dessous.
+        if (p0 && await _caveRouteTo(c.ores, tok, errs)) { tpMine = _tpCount; return true; }
+        if (tok.cancelled) return false;
+        if (_tpCount > tp0 || errs.some(tripCut)) return 'interrupted';
         // Grappe plus basse de > 4 blocs : pas de marche XZ jusqu'au-dessus d'elle — l'escalier part
         // `drop` blocs AVANT elle (stairPlan) et y marche lui-même.
         if (p0 && Math.hypot(p0.x - e.x, p0.z - e.z) > 24 && !caveIronPick.stairPlan(p0, e)) {
