@@ -552,10 +552,11 @@ test('descente de nuit : un skill du planner tourne encore → son jeton est ann
 
 test('descente de nuit : skill qui ne sort pas → pas de descente, essai NON consommé, event busy', async () => {
   const sb = sandbox({});
-  sb._skillInFlight = 1;
+  sb._skillInFlight = 1; sb._curGoal = { name: 'descend_y16', skill: 'descendDiagonal', at: 0 };
   assert.strictEqual(await sb.tryNightWork(), false);
   assert.strictEqual(sb.descents, undefined);
-  assert.ok(sb.events.some((e) => e.type === 'night_work' && e.phase === 'busy'));
+  const busy = sb.events.find((e) => e.type === 'night_work' && e.phase === 'busy');
+  assert.deepStrictEqual([busy.skill, busy.dig], ['descendDiagonal', null], 'l event dit ce qui bloque');
   sb._skillInFlight = 0;
   assert.strictEqual(await sb.tryNightWork(), true, 'mains libres : il descend');
 });

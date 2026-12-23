@@ -36,7 +36,7 @@ function sandbox(o = {}) {
   };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + ['lifeStale', 'dropStaleTask', 'withTimeout', 'boundedTask', 'runSkillWithTelemetry'].map(fnSrc).join('\n'), sb);
+  vm.runInContext("'use strict';\nconst _onLifeEnd = new Set();\n" + ['lifeStale', 'dropStaleTask', 'endLifeTasks', 'withTimeout', 'boundedTask', 'runSkillWithTelemetry'].map(fnSrc).join('\n'), sb);
   sb.taskToken = sb.taskCtl.begin('autonomous', () => {});
   sb.root = sb.taskToken;
   return sb;
@@ -85,6 +85,38 @@ test('geste critique (nage, bouchée, lave) → jeton annulé mais AUCUN stopMot
   } });
   await go(sb);
   assert.strictEqual(stopsDuring, 0);
+});
+
+test('tâche suspendue expirée → elle ne compte plus en vol ; si elle finit par sortir, pas de second décompte', async () => {
+  let free;
+  const sb = sandbox({ runGoalSkill: () => new Promise((r) => { free = r; }) });
+  await go(sb);
+  assert.deepStrictEqual([sb._skillInFlight, sb._curGoal], [0, null]);
+  sb._skillInFlight = 1;                                     // le skill suivant est parti
+  const next = sb._curGoal = { name: 'x' };
+  free({ ok: true });
+  await wait(10);
+  assert.strictEqual(sb._skillInFlight, 1, 'le compteur du suivant est intact');
+  assert.strictEqual(sb._curGoal, next);
+});
+
+test('mort pendant une tâche suspendue → main rendue sans attendre la limite, compteur à 0, bras de la nouvelle vie intact', async () => {
+  let seen;
+  const sb = sandbox({ runGoalSkill: () => { seen = sb.taskToken; return new Promise(() => {}); } });
+  sb.timeoutFor = () => 400;
+  const t0 = Date.now();
+  const p = go(sb);
+  await wait(20);
+  vm.runInContext("endLifeTasks('death')", sb);
+  const stops = sb.stops.length;
+  const r = await p;
+  assert.ok(Date.now() - t0 < 300, 'avant la limite de 400 ms');
+  assert.strictEqual(r.reason, 'cancelled');
+  assert.strictEqual(seen.cancelled, true);
+  assert.strictEqual(sb._skillInFlight, 0);
+  assert.strictEqual(sb.events.filter((e) => e.type === 'skill_abandoned').length, 1);
+  await wait(450);
+  assert.strictEqual(sb.stops.length, stops, 'la limite passée ne coupe pas la vie suivante');
 });
 
 test('un jeton dérivé DU skill resté dans le global (tranche de fer) ne survit pas à l\'expiration', async () => {

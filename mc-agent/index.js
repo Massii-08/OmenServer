@@ -4747,15 +4747,30 @@ function criticalGesture() {
  * pilotait le bot en même temps que la suivante.
  * opts.own : le global `taskToken` porte ce jeton pendant la tâche (skill du planner) ; rendu à la fin.
  */
+// FIN DE VIE (23/12, butp1/NethBot3) : une tâche suspendue gardait son planner et `_skillInFlight` jusqu'à sa limite (15 min),
+// mort comprise. endLifeTasks appelle ces rappels ; chaque boundedTask rend alors la main, après une attente bornée.
+const _onLifeEnd = new Set();
 async function boundedTask(start, ms, opts = {}) {
   const parent = opts.parent || taskToken;
   const gen = _lifeGen;
   const tok = deriveToken(parent);
   if (opts.own) { tok.skillParent = parent; taskToken = tok; }
   let expired = false;
+  let lifeEnd = null;
+  const ended = new Promise((res) => { lifeEnd = () => res(_onLifeEnd); });
+  _onLifeEnd.add(lifeEnd);
   try {
     const p = (async () => start(tok))();
-    const r = await withTimeout(p, ms, () => { expired = true; tok.cancelled = true; if (!criticalGesture()) stopMotion(); });
+    const r = await Promise.race([ended, withTimeout(p, ms, () => {
+      if (lifeStale(gen)) return;                              // la vie suivante a le bot : on n'y touche plus
+      expired = true; tok.cancelled = true; if (!criticalGesture()) stopMotion();
+    })]);
+    if (r === _onLifeEnd) {
+      tok.cancelled = true;
+      const d = await awaitExit(p, {});                        // ni stop ni hardStop : ce serait le bras de la vie suivante
+      if (!d.exited) emit({ type: 'skill_abandoned', skill: opts.name || 'task', why: 'life_ended', waited_ms: d.waitedMs });
+      return { ok: false, reason: 'cancelled' };
+    }
     if (!expired) return r;
     const x = await awaitExit(p, {
       critical: criticalGesture, stop: () => stopMotion(), hardStop: () => stopMotion({ arm: true }),
@@ -4765,6 +4780,7 @@ async function boundedTask(start, ms, opts = {}) {
       x.critical ? { critical: true } : {}));
     return r;
   } finally {
+    _onLifeEnd.delete(lifeEnd);
     // Une préemption a pu poser SON jeton : on n'y touche pas. Un dérivé du nôtre (tranche de fer) mourrait
     // avec lui et le planner lirait un jeton annulé à vie : on rend le parent.
     if (opts.own && tokenDescendsFrom(taskToken, tok)) taskToken = parent;
@@ -6827,6 +6843,7 @@ function lifeGuardOpts(task, gen) {
 function endLifeTasks(why) {
   const gen = _lifeGen;
   _lifeGen++;
+  if (typeof _onLifeEnd !== 'undefined') { for (const f of [..._onLifeEnd]) f(); _onLifeEnd.clear(); }
   const task = taskCtl.active;
   if (!task) return null;
   taskCtl.cancel();
@@ -7973,7 +7990,11 @@ async function _nightWorkDescend(opts = {}) {
     if (plan.action === 'flee') return false;           // toujours serré : l'abri (et sa propre fuite)
   }
   if (plan.action !== 'descend') return false;
-  if (!(await nightHandsFree())) { emit({ type: 'night_work', phase: 'busy', y: Math.round(p0.y) }); return false; }   // essai non consommé
+  if (!(await nightHandsFree())) {
+    emit({ type: 'night_work', phase: 'busy', y: Math.round(p0.y), skill: _skillInFlight > 0 ? ((_curGoal && _curGoal.skill) || 'unknown') : null,
+      skill_s: _skillInFlight > 0 && _curGoal ? Math.round((Date.now() - _curGoal.at) / 1000) : null, dig: bot.targetDigBlock ? bot.targetDigBlock.name : null });
+    return false;
+  }   // essai non consommé
   if (_tok.cancelled) return false;
   if (!fromShelter) _nightWorkTriedNight = nightTryNote(_nightWorkTriedNight, night, Date.now());
   else _nightWorkShelterTriedNight = nightTryNote(_nightWorkShelterTriedNight, night, Date.now());
@@ -8627,14 +8648,19 @@ async function runSkillWithTelemetry(g) {
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _t0 = Date.now();
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
-  // attend sa sortie, mais de façon bornée — s'il traîne encore, migrateZone doit le savoir.
+  // attend sa sortie, mais de façon bornée. Passé ce délai il ne compte plus (23/12 : une tâche jamais finie bloquait
+  // la descente de nuit, `busy` pendant 8 min) ; `land` ne décompte qu'une fois, même s'il finit par sortir.
+  const _cg = { name: g.name, skill: g.skill, at: _t0 };
+  let aloft = false;
+  const land = () => { if (!aloft) return; aloft = false; _skillInFlight--; if (_curGoal === _cg) _curGoal = null; };
   const run = async () => {
+    aloft = true;
     _skillInFlight++;
-    const _cg = { name: g.name, skill: g.skill, at: _t0 };
     _curGoal = _cg;                                           // lu par trySquad (squadHold)
-    try { return await runGoalSkill(g, _gen); } finally { _skillInFlight--; if (_curGoal === _cg) _curGoal = null; }
+    try { return await runGoalSkill(g, _gen); } finally { land(); }
   };
-  const r = await boundedTask(run, timeoutFor(g.skill), { name: g.skill, own: true });
+  let r;
+  try { r = await boundedTask(run, timeoutFor(g.skill), { name: g.skill, own: true }); } finally { land(); }
   // Skill coupé par la nuit (nightHandToPlanner) : ni échec ni succès, le planner re-décide.
   if (typeof _nightPreempted !== 'undefined' && _nightPreempted === g.name) { _nightPreempted = null; if (!lifeStale(_gen) && !taskToken.cancelled) return { held: 'night' }; }
   // Coupé parce qu'un donneur attend à ma base : j'y vais, puis le planner re-décide au chantier.
