@@ -459,6 +459,17 @@ test('creeperTick : la bouchée est lâchée avant de courir (en mangeant on mar
   run(sb, 'creeperTick()');
   assert.ok(sb.calls.includes('lache_bouchee') && sb.bot._eatLockUntil === 0);
 });
+test('survie pendant un minage : la fuite du creeper tient les jambes et les mains → ni combat, ni repas par-dessus', async () => {
+  const sb = sandbox(); const did = [];
+  Object.assign(sb, { survivalTick: async () => { did.push('survie'); }, eat: async () => { did.push('repas'); }, fightGateDeps: () => ({}), skeletonFirstFlee: 1, tunnelAwareFlee: 1, ensureTorches: async () => {}, recordAnchor: () => [] });
+  for (const f of ['branchSurvivalTick', 'descentSurvivalTick']) {
+    run(sb, fnSrc(f)); run(sb, '_creeperFlee = {}');
+    await run(sb, f + '()');
+    assert.deepStrictEqual(did, [], f);
+  }
+  run(sb, '_creeperFlee = null'); await run(sb, 'descentSurvivalTick()');
+  assert.deepStrictEqual(did, ['survie', 'repas']);
+});
 test('index.js : pendant une fuite de creeper, ni muret contre un tireur, ni mur de panique, ni sprint à reculons', () => {
   assert.match(SRC, /^setInterval\(\(\) => \{ creeperMoveTick\(\); \}, CREEPER_MOVE_TICK_MS\);$/m);
   for (const hook of ['onCover: (shooter) => {', 'onPanic: () => {', 'onDefensive: (threat) => {']) {

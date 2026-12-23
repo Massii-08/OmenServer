@@ -7016,6 +7016,7 @@ async function gatherStone(goal) {
         // Survie LÉGÈRE seulement (combat/fuite/manger) : ni torches (miner du charbon désaligne
         // l'escalier, cf. descendDiagonal) ni tossJunk (il jetterait le cobble qu'on vient chercher).
         onSurvivalTick: async () => {
+          if (typeof _creeperFlee !== 'undefined' && _creeperFlee) return;
           try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
           try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
         },
@@ -15338,6 +15339,7 @@ function ironLawnEnd(r) {
 }
 
 async function branchSurvivalTick() {
+  if (typeof _creeperFlee !== 'undefined' && _creeperFlee) return;
   try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
   try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
   // Ancre profonde SÈCHE : on est dans le branch-mine (y≈-58). Si l'OXYGÈNE est plein (= hors de
@@ -15382,6 +15384,7 @@ async function branchSurvivalTick() {
 // pendant lesquelles seuls les réflexes event-driven protégeaient le bot.
 // `seenOnly` (23/12) : un monstre derrière la roche n'est pas un combat, l'escalier continue.
 async function descentSurvivalTick() {
+  if (typeof _creeperFlee !== 'undefined' && _creeperFlee) return;
   try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, hunt: false, seenOnly: true, canSee: canSeeEntityNow, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
   try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
 }
@@ -19488,6 +19491,7 @@ function fightGateDeps() {
     // Pas seulement l'escalier (23/12, carteB9/NethBot1 23,9 : dix « fight spider » à travers la roche, 15 s, pendant que
     // cinq squelettes arrivaient) : un monstre caché n'est ni une cible ni une raison de rester planté.
     seenOnly: true, canSee: (e) => canSeeEntityNow(e),
+    held: () => typeof _creeperFlee !== 'undefined' && !!_creeperFlee,
     canEngage: () => { try { return _fightCanEngage(); } catch (e) { return { ok: true }; } },
     onFlee: (r) => { try { _fightNoteFlee(r && r.ok); } catch (e) {} },
   };
@@ -20554,6 +20558,8 @@ async function foodRunTick({ inGoal = false } = {}) {
     // Bredouille ICI il y a peu : les mêmes bêtes sont toujours hors d'atteinte (dep1 : 5 sorties vides de suite).
     if (!underDue && typeof _foodSterileAt !== 'undefined' && _foodSterileAt
       && sterileHere({ at: _foodSterileAt.at, from: _foodSterileAt, pos: bot.entity.position, now: Date.now(), food: bot.food })) return;
+    // Un creeper est là : la fuite d'abord. Partie en pleine fuite, la sortie voit son but reposé à la fin et ressort vers lui.
+    if (typeof creeperFirst === 'function') { await creeperFirst(); if (_foodRunBusy) return; }
     const looted0 = typeof _foodLooted === 'number' ? _foodLooted : 0;
     _foodRunBusy = true;
     _lastFoodRunAt = Date.now();
