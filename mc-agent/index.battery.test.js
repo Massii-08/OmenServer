@@ -301,6 +301,31 @@ test('un four fabriqué qui n est pas posé dit pourquoi', async () => {
   assert.strictEqual(few(cold)[0].why, 'fuel');
 });
 
+test('pas de feu pour tout : ce qui brûle, réparti dans les trois fours, et il dit qu il manque du bois', async () => {
+  const sb = sandbox({ bag: { ...T1, furnace: 3, raw_iron: 24, oak_planks: 12 } });
+  const r = await sb.cookIron(24, 'armor', { work: true, need: 4 });
+  assert.deepStrictEqual([r.ok, r.got, sb.direct], [true, 18, undefined], 'douze planches, dix-huit fers : jamais debout devant un seul four');
+  assert.deepStrictEqual([ph(sb, 'start')[0].raw, ph(sb, 'start')[0].furnaces], [18, 3]);
+  assert.deepStrictEqual(few(sb).map((e) => [e.raw, e.furnaces, e.why]), [[24, 3, 'fuel']]);
+  assert.ok(sb.clock.t - T0 < 85000, `${(sb.clock.t - T0) / 1000} s`);
+  clean(sb);
+});
+
+test('ce qui brûle ne paie pas la pièce : devant le four, une sorte après l autre, comme avant', async () => {
+  const sb = sandbox({ bag: { furnace: 1, crafting_table: 1, stick: 2, raw_iron: 5, oak_planks: 2 } });
+  await sb.cookIron(5, 'armor', { work: true, need: 5 });
+  assert.strictEqual(sb.direct, 5);
+  assert.strictEqual(ph(sb, 'start').length, 0);
+});
+
+test('trois fours en poche, vingt-neuf fers : huit par four, d un coup (carteD6/NethBot3)', async () => {
+  const sb = sandbox({ bag: { ...T1, furnace: 3, raw_iron: 29, coal: 9 } });
+  assert.strictEqual((await sb.cookIron(24, 'armor', { work: true, need: 4 })).got, 24);
+  assert.deepStrictEqual(ph(sb, 'start').map((e) => [e.raw, e.fuel]), [[24, 'coalx1+coalx1+coalx1']]);
+  assert.ok(sb.clock.t - T0 < 100000, `${(sb.clock.t - T0) / 1000} s`);
+  clean(sb);
+});
+
 test('la pose d un four de plus échoue → le lot entier part dans ceux qui sont posés', async () => {
   const sb = sandbox({ bag: { ...RICH, furnace: 3 }, noExtra: true });
   assert.strictEqual((await sb.cookIron(8, 'armor', { work: true })).got, 8);
