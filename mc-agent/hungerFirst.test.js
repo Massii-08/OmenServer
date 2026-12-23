@@ -42,7 +42,7 @@ test('entraide : le mieux fourni donne, garde 12 points, sert la demande la plus
   assert.strictEqual(H.pickFoodDonor({ mates, selfName: 'moi', now: T0 }), 'B');
   assert.deepStrictEqual(H.pickFoodGift({ mates, selfName: 'moi', now: T0, points: 24 }), { to: 'E', points: 12 });
   assert.deepStrictEqual(H.pickFoodGift({ mates, selfName: 'moi', now: T0, points: 80, skip: new Set(['E']) }), { to: 'D', points: 18 });
-  assert.strictEqual(H.pickFoodGift({ mates, selfName: 'moi', now: T0, points: 23 }), null);
+  assert.strictEqual(H.pickFoodGift({ mates, selfName: 'moi', now: T0, points: 17 }), null);
   assert.deepStrictEqual(H.foodTossPlan([{ type: 1, name: 'rotten_flesh', count: 9 }, { type: 2, name: 'beef', count: 4 }, { type: 3, name: 'cooked_beef', count: 1 }], 12),
     [{ type: 3, name: 'cooked_beef', count: 1 }, { type: 2, name: 'beef', count: 1 }]);
 });

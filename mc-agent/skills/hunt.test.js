@@ -92,7 +92,7 @@ test('huntPassive : approche par défaut sans pathfinder → comportement histor
 });
 
 test('huntPassive : approche par défaut — un goto qui « réussit » sans rapprocher ne tourne pas en boucle', async () => {
-  const bot = fakeBot([{ name: 'pig', position: at(50), isValid: true }]);
+  const bot = fakeBot([{ name: 'pig', position: at(25), isValid: true }]);
   let gotos = 0;
   bot.pathfinder = { goto: async () => { gotos++; }, setGoal() {} };
   const r = await huntPassive(bot, { count: 1, maxDistance: 96, maxFails: 1 }, null, { sleep: async () => {} });
@@ -110,7 +110,7 @@ test('huntPassive : approche par défaut — la marche rapproche → attaque une
 });
 
 test('huntPassive : approche par défaut — NoPath répété sans se rapprocher → bête écartée', async () => {
-  const bot = fakeBot([{ name: 'pig', position: at(30), isValid: true }]);
+  const bot = fakeBot([{ name: 'pig', position: at(25), isValid: true }]);
   let gotos = 0;
   bot.pathfinder = { goto: () => { gotos++; return Promise.reject(new Error('NoPath')); }, setGoal() {} };
   const r = await huntPassive(bot, { count: 1, maxDistance: 96, maxFails: 1 }, null, { sleep: async () => {} });
@@ -154,6 +154,6 @@ test('huntPassive : proie qui devient invalide SANS mourir (sortie de portée) �
 test('huntPassive : mort vue → kill, même forme de retour qu avant', async () => {
   const bot = trackedBot([{ name: 'cow', position: at(5), isValid: true }]);
   const r = await huntPassive(bot, { count: 1, maxDistance: 96 }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true });
-  assert.deepStrictEqual(r, { ok: true, kills: 1, fails: 0 });
+  assert.deepStrictEqual(r, { ok: true, kills: 1, fails: 0, loot: 3 });
   assert.strictEqual(bot.listenerCount('entityDead'), 0);
 });

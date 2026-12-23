@@ -1,0 +1,244 @@
+'use strict';
+// Chasse efficace et bien placée (23/12) : marche par étapes, butin ramassé et compté, chasse au passage, réserve du
+// soir, partage à pied. Le texte réel d'index.js est exécuté en bac à sable.
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const EventEmitter = require('node:events');
+const { Vec3 } = require('vec3');
+const hunt = require('./skills/hunt');
+const H = require('./hungerFirst');
+const F = require('./food');
+const { runHuntCook } = require('./foodRun');
+const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+const T0 = 1e12;
+const beast = (id, x, y = 64, z = 0, name = 'cow') => ({ id, name, isValid: true, position: new Vec3(x, y, z) });
+
+/** Monde factice : horloge virtuelle ; `goto` fait marcher le bot de 1 bloc par 250 ms vers le but, sauf si `walk` dit non. */
+function world(preys, { walk = () => true, onGoto, food = [] } = {}) {
+  const bot = new EventEmitter();
+  let t = 0; let cur = null;
+  bot.goals = [];
+  bot.entity = { position: new Vec3(0, 64, 0) };
+  bot.entities = Object.fromEntries(preys.map((p) => [p.id, p]));
+  bot.nearestEntity = () => null;
+  bot.inventory = { items: () => food.filter((i) => i.count > 0) };
+  bot.equip = async () => {};
+  const settle = (e) => { const c = cur; cur = null; if (c) { if (e) c.no(e); else c.ok(); } };
+  bot.pathfinder = {
+    goal: null,
+    setGoal(g) { bot.pathfinder.goal = g; if (!g) settle(Object.assign(new Error('x'), { name: 'GoalChanged' })); },
+    goto(g) {
+      bot.goals.push({ x: g.x, y: g.y, z: g.z, t });
+      bot.pathfinder.goal = g;
+      return new Promise((ok, no) => { cur = { g, ok, no }; const e = onGoto && onGoto(g, t); if (e) settle(e); });
+    },
+  };
+  bot.pvp = { target: undefined, attack(e) { e.isValid = false; bot.emit('entityDead', e); if (bot.onKill) bot.onKill(e); }, stop() {} };
+  const tick = async (ms = 250) => {
+    t += ms;
+    const g = bot.pathfinder.goal;
+    if (g && walk(g, t)) {
+      const p = bot.entity.position; const d = Math.hypot(g.x - p.x, g.z - p.z);
+      const s = Math.min(d, ms / 250);
+      if (d > 0.3) bot.entity.position = new Vec3(p.x + (g.x - p.x) / d * s, p.y, p.z + (g.z - p.z) / d * s);
+      if (cur && d <= 1) settle();
+    }
+    if (bot.onTick) bot.onTick();
+    await null;
+  };
+  return { bot, deps: { now: () => t, tick, sleep: tick } };
+}
+
+test('bête à 70 blocs : on s’en approche par bonds de 24 blocs, jamais un but à 70', async () => {
+  const w = world([beast(1, 70)]);
+  const r = await hunt.huntPassive(w.bot, { count: 1, maxDistance: 96 }, null, w.deps);
+  assert.strictEqual(r.kills, 1);
+  assert.ok(Math.abs(w.bot.goals[0].x) <= 25, JSON.stringify(w.bot.goals[0]));
+});
+
+test('A* expiré : le chemin PARTIEL est suivi, pas effacé par un but reposé aussitôt', async () => {
+  let n = 0;
+  const timeout = () => (n++ === 0 ? Object.assign(new Error('Took to long to decide path to goal!'), { name: 'Timeout' }) : null);
+  const w = world([beast(1, 26)], { onGoto: timeout });
+  const r = await hunt.huntPassive(w.bot, { count: 1, maxDistance: 96 }, null, w.deps);
+  assert.strictEqual(r.kills, 1);
+  assert.ok(!w.bot.goals[1] || w.bot.goals[1].t - w.bot.goals[0].t >= 1000, JSON.stringify(w.bot.goals));
+});
+
+test('le cap direct ne passe pas : on contourne ; rien ne passe : abandon en ≤ 11 s, avec la cause', async () => {
+  const side = world([beast(1, 60)], { walk: (g) => Math.abs(g.z) > 5 || side.bot.entity.position.z > 5 });
+  assert.strictEqual((await hunt.huntPassive(side.bot, { count: 1, maxDistance: 96 }, null, side.deps)).kills, 1);
+  const seen = [];
+  const wall = world([beast(1, 60)], { walk: () => false });
+  const r = await hunt.huntPassive(wall.bot, { count: 1, maxDistance: 96 }, null, { ...wall.deps, onPrey: (o) => seen.push(o) });
+  assert.strictEqual(r.ok, false);
+  assert.ok(wall.deps.now() <= 11000, 'durée ' + wall.deps.now());
+  assert.strictEqual(seen[0].why, 'astar_timeout');
+});
+
+test('stuck : la cause dit l’eau, le but volé, le pas de chemin', () => {
+  const b = (o) => ({ entity: {}, ...o });
+  assert.strictEqual(hunt.stuckWhy(b({ entity: { isInWater: true } })), 'water');
+  assert.strictEqual(hunt.stuckWhy(b(), { stolen: 3, timeout: 0, noPath: 0 }), 'goal_stolen');
+  assert.strictEqual(hunt.stuckWhy(b(), { stolen: 0, timeout: 2, noPath: 0 }), 'astar_timeout');
+  assert.strictEqual(hunt.stuckWhy(b(), { noPath: 1 }), 'no_path');
+  assert.strictEqual(hunt.stuckWhy(b(), {}), 'no_progress');
+});
+
+test('choix : la bête perchée à 20 blocs passe après celle de plain-pied à 35 ; une bête ratée d’ici n’est pas revisée', async () => {
+  const cliff = beast(1, 20, 74); const flat = beast(2, 35);
+  const w = world([cliff, flat]);
+  assert.strictEqual(hunt.cheapestPrey(w.bot).prey, flat);
+  const lone = beast(3, 60);
+  const v = world([lone], { walk: () => false });
+  await hunt.huntPassive(v.bot, { count: 1, maxDistance: 96 }, null, v.deps);
+  assert.strictEqual(hunt.cheapestPrey(v.bot), null, 'même endroit, même échec');
+  v.bot.entity.position = new Vec3(0, 64, 40);
+  assert.strictEqual(hunt.cheapestPrey(v.bot).prey, lone, 'd’ailleurs, on peut réessayer');
+});
+
+test('butin : les morceaux tombés à 3 blocs du lieu de mort sont ramassés un par un', async () => {
+  const food = [{ name: 'beef', count: 0 }];
+  const w = world([beast(1, 3)], { food });
+  w.bot.onKill = (e) => {
+    for (const [i, z] of [[90, 3], [91, -3]]) w.bot.entities[i] = { id: i, name: 'item', isValid: true, position: new Vec3(e.position.x, 64, z), getDroppedItem: () => ({ name: 'beef' }) };
+  };
+  w.bot.onTick = () => {
+    for (const it of Object.values(w.bot.entities)) {
+      if (it.name === 'item' && it.isValid && it.position.distanceTo(w.bot.entity.position) <= 1.2) { it.isValid = false; food[0].count++; }
+    }
+  };
+  const r = await hunt.huntPassive(w.bot, { count: 1 }, null, w.deps);
+  assert.deepStrictEqual([food[0].count, r.loot], [2, 6]);
+});
+
+test('butin : viande avalée pendant la sortie → la sortie a nourri (loot), pas « stérile »', async () => {
+  const events = [];
+  const r = await runHuntCook({
+    inventory: () => ({}), passiveInView: () => true, hunt: async () => ({ ok: true, kills: 1, loot: 3 }),
+    cookLot: async () => 0, hasRod: () => false, fish: async () => null, emit: (e) => events.push(e),
+  }, 4);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(events.at(-1).loot, 3);
+});
+
+test('grazeWhy : la raison du refus ; à mains nues seulement à nos pieds ; un but coupé pour plus près encore', () => {
+  const s = { points: 0, y: 68, isDay: true, preyDist: 12, hostileDist: null, armed: true, food: 20, lastAt: 0, now: T0 };
+  assert.strictEqual(H.grazeWhy(s), null, 'quelle que soit la faim');
+  for (const [o, why] of [[{ points: 12 }, 'stocked'], [{ preyDist: 60 }, 'far'], [{ armed: false }, 'unarmed'], [{ isDay: false }, 'night'],
+    [{ spentMs: 60000 }, 'budget'], [{ preyDist: 22, cut: true }, 'far'], [{ preyDist: null }, 'no_prey']]) assert.strictEqual(H.grazeWhy({ ...s, ...o }), why);
+  assert.strictEqual(H.grazeWhy({ ...s, armed: false, preyDist: 8 }), null);
+});
+
+test('duskWhy : une sortie avant la nuit, seulement si la réserve ne tient pas et que quelque chose est accessible', () => {
+  const s = { tod: 9000, isDay: true, done: false, points: 0, food: 14, y: 70, hostileDist: null, armed: true, cost: 50 };
+  assert.strictEqual(H.duskWhy(s), null);
+  for (const [o, why] of [[{ tod: 5000 }, 'not_dusk'], [{ tod: 12500 }, 'not_dusk'], [{ done: true }, 'done'], [{ points: 12 }, 'stocked'],
+    [{ cost: 90 }, 'far'], [{ cost: null }, 'far'], [{ y: 40 }, 'underground']]) assert.strictEqual(H.duskWhy({ ...s, ...o }), why);
+  assert.strictEqual(H.duskWhy({ ...s, cost: 90, herdDist: 80 }), null);
+});
+
+test('sterileHere : même endroit → on attend 3 min (90 s en famine) ; ailleurs → tout de suite', () => {
+  const s = { at: T0, from: { x: 0, z: 0 }, pos: { x: 5, z: 5 }, now: T0 + 45000, food: 9 };
+  assert.strictEqual(H.sterileHere(s), true);
+  assert.strictEqual(H.sterileHere({ ...s, pos: { x: 50, z: 0 } }), false);
+  assert.strictEqual(H.sterileHere({ ...s, now: T0 + 181000 }), false);
+  assert.strictEqual(H.sterileHere({ ...s, now: T0 + 95000, food: 2 }), false);
+});
+
+// ── câblage exécuté ───────────────────────────────────────────────────────────────────────────────
+const fnSrc = (name) => { const i = SRC.search(new RegExp('^(async )?function ' + name + '\\(', 'm')); return SRC.slice(i, SRC.indexOf('\n}\n', i) + 2); };
+const line = (re) => SRC.match(re)[0];
+function sandbox(o = {}) {
+  const sb = {
+    events: [], hunts: [], walks: [], stops: 0, NO_GIVE: true, IS_MAPPER: false, HUNT_SIGHT_RADIUS: 96, console,
+    foodPoints: () => o.points || 0, buildCtxInv: () => ({}), cautionNightNow: () => false, _nearestThreatDist: () => null, bestWeapon: () => (o.armed === false ? null : {}),
+    cheapestPrey: () => (o.cost == null ? null : { cost: o.cost }), loadBaseState: () => ({}), herdsLoad: () => [], triedCellsLoad: () => null,
+    knownHerdNear: () => o.herd || null, grazeWhy: H.grazeWhy, duskWhy: H.duskWhy, GRAZE_POINTS: H.GRAZE_POINTS, GRAZE_DIST_HUNGRY: H.GRAZE_DIST_HUNGRY, DUSK_COST: H.DUSK_COST,
+    _huntCookBusy: 0, _foodRunBusy: false, _foodTripBusy: false, _skillInFlight: 0, _curGoal: null, taskToken: { cancelled: false },
+    _rdvBusy: false, _rdvPending: null, _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false, _escaping: false,
+    _deathDebtBusy: false, _craftDepth: 0, _nightHold: 0, _shelterInFlight: null, isInWater: () => false, criticalGesture: () => false, stopMotion: () => { sb.stops++; },
+    boundedTask: async (f) => f({ cancelled: false }), swallow: (c, e) => { throw e; }, pickJunkToToss: () => null,
+    foodTripWalk: async (a) => { sb.walks.push(a.cell); return { moved: 60 }; },
+    huntPassive: async (b, opt, tok, d) => { sb.hunts.push(opt); d.onPrey({ name: 'cow', outcome: 'kill', loot: 6 }); return { ok: true, kills: 1 }; },
+    bot: { username: 'moi', food: o.food == null ? 14 : o.food, entity: { position: new Vec3(0, 70, 0) }, time: { timeOfDay: o.tod || 4000, day: 0 }, pvp: {}, currentWindow: null },
+  };
+  sb.emit = (e) => sb.events.push(e);
+  vm.createContext(sb);
+  vm.runInContext(['let _grazeAt = 0; let _grazeOk = false; let _foodLooted = 0;', line(/^let _grazeDay = .*$/m), line(/^let _grazePreempted = [^;]*;/m), 'let _grazeSaidAt = 0;',
+    fnSrc('noteHuntPrey'), fnSrc('huntMakeRoom'), fnSrc('grazeLook'), fnSrc('grazeStep'), line(/^const GRAZE_CUT = .*$/m), fnSrc('grazeCutTick')].join('\n'), sb);
+  sb.G = (c) => vm.runInContext(c, sb);
+  return sb;
+}
+
+test('grazeStep : bête à deux pas → chasse, le butin est compté ; bête loin → refus TRACÉ, une fois par minute', async () => {
+  const sb = sandbox({ cost: 12 });
+  await sb.G('grazeStep({ name: "logs" })');
+  assert.deepStrictEqual([sb.hunts.length, sb.events.at(-1).type, sb.events.at(-1).loot, sb.G('_huntCookBusy')], [1, 'graze_done', 6, 0]);
+  const far = sandbox({ cost: 80 });
+  await far.G('grazeStep({ name: "logs" })'); await far.G('grazeStep({ name: "logs" })');
+  assert.deepStrictEqual(far.events.map((e) => [e.type, e.why, e.cost]), [['graze_skip', 'far', 80]]);
+});
+
+test('avant la nuit : une seule sortie, vers la bête en vue ou le troupeau connu ; jamais si la réserve tient', async () => {
+  const sb = sandbox({ cost: 90, herd: { x: 80, z: 0, dist: 80 }, tod: 9500 });
+  await sb.G('grazeStep({ name: "x" })'); await sb.G('grazeStep({ name: "x" })');
+  assert.deepStrictEqual([sb.walks.length, sb.hunts.length, sb.events[1].mode, sb.G('_foodTripBusy')], [1, 1, 'dusk', false]);
+  const ok = sandbox({ cost: 50, tod: 9500, points: 12 });
+  await ok.G('grazeStep({ name: "x" })');
+  assert.strictEqual(ok.hunts.length, 0);
+});
+
+test('grazeCutTick : coupe le but de surface (jeton du SKILL, pas du planner) ; ni un craft, ni un combat, ni un but tout neuf', () => {
+  const make = (o = {}, skill = 'gatherLog', age = 60000) => {
+    const sb = sandbox({ cost: 10, ...o });
+    const planner = { cancelled: false }; const sk = { cancelled: false, skillParent: planner };
+    Object.assign(sb, { taskToken: sk, _skillInFlight: 1, _curGoal: { name: 'logs', skill, at: Date.now() - age } });
+    return { sb, planner, sk };
+  };
+  const a = make(); a.sb.G('grazeCutTick()');
+  assert.deepStrictEqual([a.sk.cancelled, a.planner.cancelled, a.sb.G('_grazePreempted'), a.sb.stops], [true, false, 'logs', 1]);
+  const no = [make({}, 'craft'), make({}, 'gatherLog', 1000), make({ cost: 40 }), make({ points: 15 })];
+  const f = make(); f.sb.bot.pvp.target = {}; no.push(f);
+  for (const n of no) { n.sb.G('grazeCutTick()'); assert.strictEqual(n.sk.cancelled, false); }
+});
+
+test('planner : but coupé pour chasser → la chasse, puis { held } (ni échec ni succès)', () => {
+  assert.match(fnSrc('runSkillWithTelemetry'), /await grazeStep\(g\); return \{ held: 'graze' \};/);
+  assert.match(SRC, /setInterval\(\(\) => \{ try \{ grazeCutTick\(\); \}/);
+  for (const v of ['_foodLooted', '_foodSterileAt', '_grazeDay', '_grazePreempted', '_foodHungryAt']) assert.match(SRC, new RegExp('^let ' + v + '\\b', 'm'), v);
+});
+
+function giftSandbox({ mate, tpa = false } = {}) {
+  const pocket = [{ type: 1, name: 'beef', count: 10 }];
+  const sb = {
+    events: [], handed: [], claims: [], said: [], IS_MAPPER: false, _foodGiftCheckAt: 0, PEER_GIFT_CHECK_MS: 15000, FOOD_GIVEN_TTL_MS: 300000, _foodGiven: new Map(),
+    _migrating: false, _lastGoalAt: 0, whitelist: [], isAllowed: () => tpa, migrationOwnsBot: () => false, lifeStale: () => false, taskToken: { cancelled: false },
+    presence: { list: () => [mate] }, pickFoodGift: H.pickFoodGift, foodTossPlan: H.foodTossPlan, foodPoints: F.foodPoints,
+    buildCtxInv: () => Object.fromEntries(pocket.map((i) => [i.name, i.count])), _nearestThreatDist: () => null, isNight: () => false, _wornArmor: () => new Map(),
+    peerDonorSafe: require('./lumberjack').peerDonorSafe, swallow: (c, e) => { throw e; }, sleep: async () => {}, _distTo: (q) => sb.bot.entity.position.distanceTo(q),
+    _teamClaims: { tryClaim: (k) => { sb.claims.push(k); return true; }, release: (k) => sb.claims.push('-' + k) },
+    matePos: () => ({ pos: new Vec3(mate.x, mate.y, mate.z), seen: true }), pfGoals: { GoalNear: class { constructor(x, y, z) { Object.assign(this, { x, y, z }); } } },
+    gotoWithTimeout: async (b, g) => { b.entity.position = new Vec3(g.x - 2, g.y, g.z); },
+    handOffPieces: async (to, names, counts) => { sb.handed.push([to, { ...counts }]); pocket[0].count -= counts.beef; return { given: 1 }; },
+    bot: { username: 'moi', health: 20, food: 20, time: { timeOfDay: 3000 }, chat: (m) => sb.said.push(m), players: {}, inventory: { items: () => pocket }, entity: { position: new Vec3(0, 64, 0) } },
+  };
+  sb.emit = (e) => sb.events.push(e);
+  vm.createContext(sb);
+  vm.runInContext(['foodMatesNear', 'foodGiftOnFoot', 'peerFoodGiftStep'].map(fnSrc).join('\n'), sb);
+  return sb;
+}
+
+test('partage SANS /tpa : l’affamé est à 30 blocs → j’y vais à pied et je lui donne, en gardant ma réserve ; loin → rien', async () => {
+  const mate = { name: 'B', at: Date.now(), x: 30, y: 64, z: 0, foodStock: 0, foodWant: 18, foodAt: Date.now() - 1000 };
+  const sb = giftSandbox({ mate });
+  await vm.runInContext('peerFoodGiftStep(0)', sb);
+  assert.deepStrictEqual(sb.handed, [['B', { beef: 6 }]]);
+  assert.deepStrictEqual([sb.claims, sb.said.length, sb.events[0].ok, sb.events[0].points], [['food:B', '-food:B'], 0, true, 18]);
+  const far = giftSandbox({ mate: { ...mate, x: 90 } });
+  await vm.runInContext('peerFoodGiftStep(0)', far);
+  assert.strictEqual(far.handed.length, 0);
+});
