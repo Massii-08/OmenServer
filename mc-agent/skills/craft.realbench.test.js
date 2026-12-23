@@ -205,3 +205,9 @@ test('outils bois et pierre, deux d un coup : réels des deux côtés', async ()
   assert.deepStrictEqual(inv(bot), { oak_planks: 2, stick: 2, cobblestone: 3, wooden_pickaxe: 1, stone_pickaxe: 2 });
   assert.strictEqual(bot._srv.sInv.items().filter((i) => i.name === 'stone_pickaxe').length, 2);
 });
+
+test('four : le serveur ne donne rien → la relecture après sa réponse le voit, craft_no_effect au lieu d un faux ok', async () => {
+  const bot = bench([['cobblestone', 20, 9]], []);
+  const r = await craftItem(bot, { name: 'furnace', count: 1, _sleep: fast });
+  assert.deepStrictEqual([r.ok, r.reason], [false, 'craft_no_effect']);
+});

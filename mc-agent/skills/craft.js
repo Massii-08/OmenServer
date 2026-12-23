@@ -486,6 +486,9 @@ function _invById(bot) {
 // pour faire de la place (« PLACE POUR LE RÉSULTAT » plus haut ; plusieurs piles → noms séparés par
 // une virgule). craft.js n'a pas d'`emit` : l'information voyage dans le résultat, et un résultat où
 // rien n'a été jeté reste octet pour octet celui d'avant (des tests le figent en deepStrictEqual).
+const SERVER_SETTLE_MS = 250;
+// Rien qu'un minuteur puisse enfiler, manger ou poser pendant l'attente : une pièce d'armure aussitôt portée passerait pour un échec.
+const SETTLE_RE = /_planks$|^stick$|^crafting_table$|^furnace$/;
 const TOOL_RE = /_(sword|pickaxe|axe|shovel|hoe)$/;
 async function craftItem(bot, { name, count = 1, _fixPlanks = true, _sleep, _freed } = {}) {
   const id = _itemId(bot, name);
@@ -542,9 +545,12 @@ async function craftItem(bot, { name, count = 1, _fixPlanks = true, _sleep, _fre
     catch (e) { return { ok: false, reason: 'craft_failed', err: String((e && e.message) || e).slice(0, 120) }; }
     // Inventaire illisible (vieux stub partiel) : rien à constater, contrat historique `{ok:true}`.
     if (before === null) return { ok: true };
-    return (await _awaitCraftEffect(bot, produced, before, sleep))
-      ? { ok: true }
-      : { ok: false, reason: 'craft_no_effect' };
+    if (!(await _awaitCraftEffect(bot, produced, before, sleep))) return { ok: false, reason: 'craft_no_effect' };
+    if (!canManual || !SETTLE_RE.test(produced)) return { ok: true };
+    // mineflayer a écrit le produit lui-même : on relit après la réponse du serveur (quelques ticks), qui le retire s'il ne l'a pas donné.
+    await sleep(SERVER_SETTLE_MS);
+    const now = _countOf(bot, produced);
+    return now === null || now > before ? { ok: true } : { ok: false, reason: 'craft_no_effect' };
   };
   let r = await attempt();
   // INGRÉDIENT « MANQUANT » ALORS QU'IL EST EN POCHE (26/10, bouclier ×4 : 36 planches de chêne + 1 lingot,

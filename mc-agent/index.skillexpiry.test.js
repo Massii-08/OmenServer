@@ -211,3 +211,17 @@ test('gatherLog expiré les mains vides, ou un autre skill → échec comme avan
   const c = await woodRun('gather', 'oak_log');
   assert.deepStrictEqual([c.r.ok, c.failed], [false, true]);
 });
+
+// rdvp1/NethBot1 3.80 : `logs` relancé 0,6 s après la table (2,3 min de marche), planches bien là au retour sans avoir été refaites.
+test('sortie bois : la poche est relue avant de partir ; les planches y sont → pas de trajet', async () => {
+  let ran = 0; let planks = 0;
+  const sb = sandbox({ runGoalSkill: async () => { ran++; return { ok: true }; } });
+  sb.sleep = async () => { planks = 20; };                    // la mise à jour du serveur arrive
+  sb.bot = {}; sb.buildCtxInv = () => ({ oak_planks: planks }); sb.ctxExtra = () => ({});
+  sb.g = { name: 'logs', skill: 'gatherLog', met: (c) => c.inv.oak_planks >= 8 };
+  const r = await vm.runInContext('runSkillWithTelemetry(g)', sb);
+  assert.deepStrictEqual([r.ok, ran], [true, 0]);
+  sb.sleep = async () => { planks = 2; };
+  await vm.runInContext('runSkillWithTelemetry(g)', sb);
+  assert.strictEqual(ran, 1);
+});

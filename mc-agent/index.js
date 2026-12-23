@@ -8808,6 +8808,14 @@ async function runSkillWithTelemetry(g) {
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // celle que la forge vient de poser
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  // Partir au bois coûte une à deux minutes : la poche est relue avant (juste après un craft, elle peut être en retard sur le serveur).
+  if (g.skill === 'gatherLog' && typeof g.met === 'function') {
+    await sleep(500);
+    if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+    let enough = false;
+    try { enough = !!g.met(Object.assign({ inv: buildCtxInv(bot) }, ctxExtra())); } catch (e) { swallow('wood:met', e); }
+    if (enough) return { ok: true, why: 'wood_already' };
+  }
   const _t0 = Date.now();
   const _wood0 = g.skill === 'gatherLog' && typeof woodHeld === 'function' ? woodHeld() : 0;
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
