@@ -26,7 +26,7 @@ function sandbox(o = {}) {
     Object, Math, Number, Array, Promise, Set, Map,
     Date: { now: () => sb.t }, sleep: async (ms) => { sb.t += ms; },
     REGROUP: true, IS_MAPPER: false, whitelist: null, isAllowed: () => !!o.canTp,
-    ironAidPure: require('./ironAid'), rescue: require('./rescue'), foodPoints: require('./food').foodPoints, foodTossPlan: require('./hungerFirst').foodTossPlan,
+    ironAidPure: require('./ironAid'), rescue: require('./rescue'), isSurfaceSample: require('./survey').isSurfaceSample, vec3Lib: V, foodPoints: require('./food').foodPoints, foodTossPlan: require('./hungerFirst').foodTossPlan,
     ASK_TTL_MS: 300000, FOOD_WANT_POINTS: 18, _foodGiven: new Map(), grazeStep: async () => { sb.calls.push('graze'); },
     boundedTask: async (f) => f({ cancelled: false }), tunnelTo: async (b, t) => { sb.calls.push('tunnel'); if (o.tunnels) { b.entity.position = V(t.x + 2, t.y, t.z); b.players.NethBot2 = { entity: { position: V(t.x, t.y, t.z) } }; return { ok: true }; } return { ok: false, reason: 'dig_failed' }; }, rdvPure: require('./rendezvous'), Infinity, String,
     GIFT_PIECES: FULL, _homeRefusedAt: {}, safeHomeVeto: () => null, _stillBusy: false, recoverLowHp: async () => { sb.calls.push('recover'); if (o.heals) sb.bot.health = 20; },
@@ -54,7 +54,7 @@ function sandbox(o = {}) {
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null,
   };
-  sb.bot = { username: 'NethBot3', health: 20, entity: { position: V(159, 20, 20) }, players: o.players || {}, chat: (m) => sb.calls.push(m), inventory: { items: () => sb.items } };
+  sb.bot = { username: 'NethBot3', health: 20, entity: { position: V(159, 20, 20) }, players: o.players || {}, chat: (m) => sb.calls.push(m), blockAt: () => null, inventory: { items: () => sb.items } };
   sb.presence = { list: () => sb.mates };
   sb._teamClaims = { tryClaim: (k) => { sb.calls.push('claim:' + k); return true; }, refresh: () => true, release: (k) => sb.calls.push('release:' + k), peek: (k) => (k.startsWith('iron:') ? sb.claim : null) };
   vm.createContext(sb);
@@ -114,6 +114,14 @@ test('pièce restée au sol : publiée au receveur, pas reforgée tout de suite'
   assert.ok(sb.G('ironAidNow')(true), 'toujours pas prise : on en refait une');
   sb.t += 300000;
   assert.strictEqual(sb.G('ironAidBeat')({}).left, undefined, 'elle a disparu');
+});
+
+// dixp1, carteB12 : « en surface » (y 58 à 91), mais dans la montagne.
+test('battement : je dis si je suis dans la roche ; dehors, ou monde pas encore chargé, rien', () => {
+  const sb = sandbox();
+  const at = (sky) => { sb.bot.blockAt = () => (sky == null ? null : { skyLight: sky }); return sb.G('ironAidBeat')({}).under; };
+  sb.bot.entity.position = V(61, 91, 122);
+  assert.deepStrictEqual([at(0), at(4), at(15), at(12), at(null)], [true, true, undefined, undefined, undefined]);
 });
 
 test('receveur : la pièce au sol à ma base → je coupe le minage, /home safe, je la ramasse, /home work ; une seule fois', async () => {

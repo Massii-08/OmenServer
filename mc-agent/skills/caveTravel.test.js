@@ -2,7 +2,7 @@
 // Reprise d'un trajet de grotte (23/12) : les décisions, avec une horloge simulée.
 const test = require('node:test');
 const assert = require('node:assert');
-const { progressClock, resumeTrip, tripCut, RESUME_TRIES, TRIP_MAX_MS } = require('./caveTravel');
+const { progressClock, resumeTrip, tripCut, foodWaits, RESUME_TRIES, TRIP_MAX_MS } = require('./caveTravel');
 
 const err = (name, message = name) => Object.assign(new Error(message), { name });
 
@@ -72,4 +72,16 @@ test('resumeTrip : alerte qui ne finit pas, blessé, téléporté, annulé, trop
   const long = await trip([36, 32, 28, 24, 20, 16, 12, 8].map((d) => [d, 'interrupted']), { legMs: TRIP_MAX_MS / 3 });
   assert.strictEqual(long.why, 'too_long');
   assert.ok(long.runs <= 4);
+});
+
+test('foodWaits : passé la moitié du trajet, ou au minage, manger attend ; jamais sous 7 de faim ni sous 6 PV', () => {
+  const at = (o) => foodWaits(Object.assign({ food: 16, hp: 10, d0: 28, d: 8 }, o));
+  assert.strictEqual(at(), true, 'carteC13/NethBot2 16.8 : à 8 blocs de 11 fers');
+  assert.strictEqual(at({ d: 14 }), true);
+  assert.strictEqual(at({ d: 15 }), false, 'à peine parti : il mange d abord');
+  assert.strictEqual(at({ d: 15, mining: true }), true);
+  assert.deepStrictEqual([7, 6].map((food) => at({ food })), [true, false]);
+  assert.deepStrictEqual([6, 5.9].map((hp) => at({ hp })), [true, false]);
+  assert.strictEqual(foodWaits({ food: 16, hp: 20 }), false, 'pas de trajet');
+  assert.strictEqual(at({ food: undefined }), false);
 });

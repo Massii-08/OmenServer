@@ -225,6 +225,7 @@ function caveDisabledUntil(trips, now) {
 // l'écart horizontal est le plus grand), le cap tourné vers elle. Au-delà de STAIR_MIN_DROP blocs de
 // dénivelé seulement : plus près, le pathfinder (marche/creusage court) suffit.
 const STAIR_MIN_DROP = 4;
+const STAIR_WALK_FLAT = 4;               // au-delà de 4 blocs à plat en trop, on marche d'abord vers le départ (0,2 s le bloc contre 1,4 s creusé)
 
 /** yaw mineflayer d'un cap cardinal (inverse exact de descendDiagonal.cardinalFromYaw). */
 function yawOf(dir) {
@@ -236,8 +237,8 @@ function yawOf(dir) {
 }
 
 /**
- * PUR — plan d'escalier de `from` vers `t` ({x,y,z}) : {dir, start:{x,z}, drop, targetY, yaw}, ou null
- * si la cible n'est pas à plus de STAIR_MIN_DROP blocs SOUS le bot.
+ * PUR — plan d'escalier de `from` vers `t` ({x,y,z}) : {dir, start:{x,z}, drop, targetY, yaw, flat}, ou null
+ * si la cible n'est pas à plus de STAIR_MIN_DROP blocs SOUS le bot. `flat` = blocs qui resteraient à plat en partant d'ici.
  */
 function stairPlan(from, t) {
   if (!_valid(from) || !_valid(t)) return null;
@@ -248,7 +249,35 @@ function stairPlan(from, t) {
     ? { dx: dx < 0 ? -1 : 1, dz: 0 }
     : { dx: 0, dz: dz < 0 ? -1 : 1 };
   const start = { x: Math.round(t.x - dir.dx * drop), z: Math.round(t.z - dir.dz * drop) };
-  return { dir, start, drop, targetY: Math.floor(t.y), yaw: yawOf(dir) };
+  const flat = Math.max(0, Math.abs(Math.floor(t.x) - Math.floor(from.x)) + Math.abs(Math.floor(t.z) - Math.floor(from.z)) - drop);
+  return { dir, start, drop, targetY: Math.floor(t.y), yaw: yawOf(dir), flat };
+}
+
+/**
+ * PUR — cap de la PROCHAINE marche vers `t` (23/12). L'escalier gardait son cap de départ : 8 descentes sur 13 finissaient une
+ * douzaine de blocs à côté de la grappe, rattrapés ensuite en creusant au pathfinder. `dir` = cap de la marche d'avant.
+ * Il va droit sur elle, un axe puis l'autre ; s'il reste plus de profondeur que de chemin à plat, il la dépasse et revient par un
+ * quart de tour. Jamais de demi-tour : il creuserait sous ses propres marches.
+ */
+function stairDir(pos, t, dir = null) {
+  if (!_valid(pos) || !_valid(t)) return dir;
+  const dx = Math.floor(t.x) - Math.floor(pos.x), dz = Math.floor(t.z) - Math.floor(pos.z);
+  const nearer = (d) => d.dx * dx + d.dz * dz > 0;
+  if (dir && nearer(dir)) return dir;
+  const axes = [{ dx: Math.sign(dx), dz: 0 }, { dx: 0, dz: Math.sign(dz) }].filter(nearer);
+  if (Math.abs(dz) > Math.abs(dx)) axes.reverse();
+  if (!dir) return axes[0] || { dx: 1, dz: 0 };
+  const way = axes.find((d) => d.dx * dir.dx + d.dz * dir.dz === 0);
+  const spare = Math.floor(pos.y) - Math.floor(t.y) - Math.abs(dx) - Math.abs(dz);   // marches en trop pour aller droit dessus
+  if (spare >= (way ? 2 : 4)) return dir;                    // une marche au-delà en coûte deux, le quart de tour aussi
+  return way || { dx: dir.dz, dz: dir.dx };
+}
+
+/** PUR — ce cap rapproche-t-il de `t`, ou reste-t-il assez de profondeur pour descendre à côté ? (contourner un trou ou de l'eau) */
+function stairGains(pos, t, d) {
+  if (!_valid(pos) || !_valid(t)) return true;
+  const dx = Math.floor(t.x) - Math.floor(pos.x), dz = Math.floor(t.z) - Math.floor(pos.z);
+  return d.dx * dx + d.dz * dz > 0 || Math.floor(pos.y) - Math.floor(t.y) - Math.abs(dx) - Math.abs(dz) >= 2;
 }
 
 const STAIR_ARRIVE_DY = 1;               // pieds à la couche de la grappe ± 1…
@@ -545,7 +574,7 @@ module.exports = {
   CAVE_UNREACH_STREAK, CAVE_UNREACH_WINDOW_MS, CAVE_COOLDOWN_MS, caveCooldownUntil,
   caveFailsPrune, caveFailsAdd, rankIronCaves, pickIronCave,
   CAVE_ACCESS_DY, CAVE_ENTRANCE_NEAR, caveAccessible,
-  STAIR_MIN_DROP, yawOf, stairPlan, STAIR_ARRIVE_DY, STAIR_ARRIVE_NEAR, stairArrived, stairOvershot,
+  STAIR_MIN_DROP, STAIR_WALK_FLAT, yawOf, stairPlan, stairDir, stairGains, STAIR_ARRIVE_DY, STAIR_ARRIVE_NEAR, stairArrived, stairOvershot,
   CAVE_ESCALATE_WINDOW_MS, CAVE_DISABLE_MS, caveBreakerNote, caveDisabledUntil,
   CAVE_MIN_HP, CAVE_MIN_HP_IRON, caveHpOk,
   CAVE_BUDGET_FAILS, CAVE_BUDGET_FAIL_WINDOW_MS, CAVE_BUDGET_NOIRON_MS, CAVE_BUDGET_NOIRON_MIN_TRIPS,

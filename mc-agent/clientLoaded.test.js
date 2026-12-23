@@ -62,6 +62,67 @@ test('avant 1.21.4 le paquet n\'existe pas : rien n\'est envoyé ; déconnexion 
   assert.deepStrictEqual(gone.sent, []);
 });
 
+// ── Après une mort (banc du 23/12) : 1,5 s figé, vulnérable, à côté du zombie ──
+/** Le VRAI greffon physique de mineflayer sur un faux bot. */
+function physBot(version = '1.21.4') {
+  const bot = fakeBot(version);
+  bot.supportFeature = bot.registry.supportFeature;
+  bot._client = Object.assign(new EventEmitter(), { write: (name) => bot.sent.push(name) });
+  Object.assign(bot.entity, { velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, onGround: true, height: 1.8 });
+  require('mineflayer/lib/plugins/physics')(bot, {});
+  return bot;
+}
+const placeAt = (bot, x) => bot._client.emit('position', { x, y: 64, z: 0.5, yaw: 0, pitch: 0, flags: {}, teleportId: 7 });
+
+test('réapparu : la position reçue est acquittée tout de suite, comme le jeu, et le corps mort ne bouge plus', () => {
+  const bot = physBot();
+  installClientLoaded(bot);
+  bot.emit('spawn');
+  bot.sent.length = 0;
+  bot.emit('death');
+  assert.strictEqual(bot.physicsEnabled, false, 'mort : figé');
+  bot.emit('respawn');
+  assert.strictEqual(bot.physicsEnabled, true);
+  let moved = 0;
+  bot.on('forcedMove', () => { moved++; });
+  placeAt(bot, 100.5);
+  assert.deepStrictEqual(bot.sent, ['teleport_confirm', 'position_look']);
+  assert.strictEqual(moved, 1, 'il peut courir');
+});
+
+test('avant 1.21.4 : le délai de la bibliothèque est gardé (renvois des vieux serveurs)', () => {
+  const bot = physBot('1.21.1');
+  installClientLoaded(bot);
+  bot.emit('spawn');
+  bot.sent.length = 0;
+  bot.emit('death');
+  bot.emit('respawn');
+  placeAt(bot, 100.5);
+  assert.ok(!bot.sent.includes('position_look'));
+});
+
+test('après une mort, « chargé » attend la position de la nouvelle vie, puis les colonnes d à côté (0,7 s au plus)', async () => {
+  const bot = fakeBot('1.21.4');
+  const cols = new Set(['0,0']);
+  bot.world = { getColumn: (x, z) => (cols.has(x + ',' + z) ? {} : null) };
+  installClientLoaded(bot, { pollMs: 5, aroundMs: 60 });
+  bot.emit('death');
+  bot.emit('spawn');
+  await wait(90);
+  assert.deepStrictEqual(bot.sent, [], 'encore à la place du mort');
+  bot.emit('forcedMove');
+  await wait(20);
+  assert.deepStrictEqual(bot.sent, ['player_loaded'], 'les voisines ne le retiennent pas plus longtemps que prévu');
+  bot.emit('death');
+  bot.emit('forcedMove');
+  bot.emit('spawn');
+  await wait(20);
+  assert.strictEqual(bot.sent.length, 1, 'trois colonnes manquent');
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) cols.add(x + ',' + z);
+  await wait(20);
+  assert.strictEqual(bot.sent.length, 2);
+});
+
 test('index.js pose l\'annonce juste après createBot', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   const at = src.indexOf('const bot = mineflayer.createBot(botOpts);');

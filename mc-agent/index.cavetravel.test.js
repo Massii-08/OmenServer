@@ -12,6 +12,7 @@ const caveIronPick = require('./caveIron');
 const { caveIron } = require('./skills/caveIron');
 const { legWaypoint, approachBudgetMs } = require('./skills/caveHunt');
 const caveTravel = require('./skills/caveTravel');
+const { foodWaits } = caveTravel;
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const grab = (re, l) => { const m = SRC.match(re); assert.ok(m, l + ' introuvable dans index.js'); return m[0]; };
@@ -123,12 +124,12 @@ function world(o = {}) {
   }, s * 1000);
   vm.createContext(sb);
   const opt = (re) => (SRC.match(re) || []).slice(0);           // absents de l'ancien code : le test montre alors SON comportement
-  vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveDown'), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
+  vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveDown'), ...opt(/^let _caveWay = .+$/m), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
     ...opt(/^const CAVE_(?:WALK_IDLE|DIG_IDLE|LEG_IDLE|CALM|SAME_ALERT)_MS = .+$/mg), ...opt(/^let _caveCutAt = .+$/m),
     ...['withTimeout', 'caveTravelVerdict', 'caveInterruptCause', '_caveLegsTo', '_caveSettle', '_caveGotoOre', 'runCaveIron',
       'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : [])].map(fnSrc),
     ...['_caveAlert', '_caveGo', '_caveResumable'].filter((n) => new RegExp(`^(?:async )?function ${n}\\(`, 'm').test(SRC)).map(fnSrc),
-    'this.go = runCaveIron; this.gotoOre = _caveGotoOre; this.diamond = diamondCaveGoto; this.mountain = _mountainGoto; this.tp = () => { _tpCount++; };',
+    'this.go = runCaveIron; this.gotoOre = _caveGotoOre; this.diamond = diamondCaveGoto; this.mountain = _mountainGoto; this.tp = () => { _tpCount++; }; this.way = () => (typeof _caveWay === "undefined" ? null : _caveWay);',
     'if (typeof _caveGo === "function") this.caveGo = _caveGo;'].join('\n'), sb);
   return sb;
 }
@@ -147,6 +148,20 @@ test('creeper à mi-chemin : le trajet attend la fin de la fuite, repart vers la
   assert.ok(e[0].by && e[0].alert === 'creeper' && Number.isFinite(e[0].waited_ms));
   assert.deepStrictEqual([sb.budget, sb.noted], [['done'], ['done']]);
   assert.ok(sb.digs[0] < 60, `miné à ${sb.digs[0]} s`);
+});
+
+test('la sortie nourriture attend dès la moitié du trajet, puis pendant le minage ; plus après', async () => {
+  const seen = [];
+  const sb = world({ way: (g, dig, s) => { const w = s.way(); seen.push([Math.round(w.dist()), foodWaits({ food: 12, hp: 20, d0: w.d0, d: w.dist(), mining: w.mining })]); return 1; } });
+  const vein = sb.floodFillVein;
+  let mining = null;
+  sb.floodFillVein = async (...a) => { mining = sb.way().mining; return vein(...a); };
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true);
+  const d0 = seen[0][0];
+  assert.ok(seen.every(([d, w]) => Math.abs(d - d0 / 2) <= 1 || w === (d < d0 / 2)), JSON.stringify(seen));
+  assert.ok(seen.some(([, w]) => w) && seen.some(([, w]) => !w));
+  assert.strictEqual(mining, true);
+  assert.strictEqual(sb.way(), null);
 });
 
 test('alerte déjà là au départ : rien n\'est posé avant sa fin', async () => {

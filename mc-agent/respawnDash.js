@@ -4,7 +4,8 @@
 // s'éloignait jamais de plus de 3 blocs : le butin, l'abri, la garde du spawn, la fuite, le repas et le duel se disputaient
 // ses jambes. Un joueur tourne le dos au monstre et sprinte (5,6 blocs/s contre 2,3) : hors d'atteinte en une seconde.
 // Ici, la DÉCISION (pure) : quand partir, vers quelle case, quand s'arrêter. La direction est un vrai chemin de cases (ni mur,
-// ni trou, ni eau), choisi d'après l'avance qu'il laisse sur chaque monstre. Câblage : index.js, respawnDashTick.
+// ni trou, ni eau), choisi d'après l'avance qu'il laisse sur chaque monstre, et suivi avec les touches (dashSteer). Câblage :
+// index.js, respawnDashTick et dashSteerTick.
 
 const NEAR = 12;                    // un hostile EN VUE plus près que ça : on part (le rayon de la garde du spawn : elle creuserait un abri à la place)
 const TOUCH = 3;                    // collé : même sans le voir (coin, porte)
@@ -23,6 +24,10 @@ const REACH = 1.6;                  // portée d'un coup de zombie, demi-largeur
 const TOO_CLOSE = 0.8;              // il serait sur nous
 const CONTESTED = 5;                // passer à portée d'un coup : seulement s'il n'y a pas mieux
 const SHOT = 16;
+const LOOK_CELLS = 9;               // visée sur le chemin
+const HALF = 0.32;                  // demi-largeur du joueur, un cheveu de marge
+const JUMP_GAP = 0.9;               // trois ticks de montée à 0,28 bloc par tick
+const OFF_PATH = 2.5;
 
 const KIND = { UNKNOWN: 0, OPEN: 1, FLOOR: 2, WALL: 3, WATER: 4, LAVA: 5 };
 const { UNKNOWN, OPEN, FLOOR, WALL, WATER, LAVA } = KIND;
@@ -168,6 +173,52 @@ function dashRoute({ kindAt, self, threats = [], from = null, avoid = [] } = {})
   return { x: best.c.x, y: best.c.y, z: best.c.z, cost: Math.round(best.c.cost * 10) / 10, gap: Math.round(Math.min(best.gap, 99) * 10) / 10, path };
 }
 
+/** Un calcul à blanc : le moteur JS compile le chemin chaud avant le jour où chaque dixième compte. */
+function warm() {
+  dashRoute({ kindAt: (x, y, z) => (y < 70 + ((x * 7 + z * 13) % 11 === 0 ? 1 : 0) ? FLOOR : OPEN), self: { x: 0.5, y: 70, z: 0.5 }, threats: [{ x: 1.5, y: 70, z: 0.5, pace: 0.42 }] });
+}
+
+/** PUR — la ligne droite de `self` au centre de la case `c` reste-t-elle sur du plat, corps libre et sol sous les pieds ? */
+function walkLine(kindAt, self, c) {
+  const dx = c.x + 0.5 - self.x; const dz = c.z + 0.5 - self.z;
+  const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) * 4));
+  for (let i = 1; i <= n; i++) {
+    const x = self.x + dx * i / n; const z = self.z + dz * i / n;
+    if (kindAt(Math.floor(x), c.y - 1, Math.floor(z)) !== FLOOR) return false;
+    for (const ox of [-HALF, HALF]) {
+      for (const oz of [-HALF, HALF]) {
+        const cx = Math.floor(x + ox); const cz = Math.floor(z + oz);
+        if (kindAt(cx, c.y, cz) !== OPEN || kindAt(cx, c.y + 1, cz) !== OPEN) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * PUR — un tick de course sur `path` (les cases de dashRoute), `i` = la prochaine. On vise la plus lointaine qu'une ligne droite
+ * atteint, et une marche se saute juste avant de la toucher. Pas de pathfinder ici : il refait son calcul à chaque colonne de
+ * terrain reçue, et une réapparition les reçoit toutes. → { i, yaw, forward, jump, off } ; off = trop loin du chemin.
+ */
+function dashSteer({ path, i = 0, self, kindAt, onGround = true, blocked = false } = {}) {
+  const y = Math.floor(self.y + 0.01);
+  const away = (c) => Math.hypot(c.x + 0.5 - self.x, c.z + 0.5 - self.z);
+  let at = i; let near = Infinity;
+  for (let j = i; j < path.length && j <= i + LOOK_CELLS; j++) {
+    const d = away(path[j]) + Math.max(0, Math.abs(path[j].y - self.y) - 1.3);
+    if (d < near - 1e-6) { near = d; at = j; }
+  }
+  if (away(path[at]) <= 0.5 && Math.abs(path[at].y - self.y) < 1 && at + 1 < path.length) at++;
+  let aim = at;
+  for (let j = Math.min(path.length - 1, at + LOOK_CELLS); j > at; j--) {
+    if (path[j].y === y && walkLine(kindAt, self, path[j])) { aim = j; break; }
+  }
+  const c = path[aim];
+  const dx = c.x + 0.5 - self.x; const dz = c.z + 0.5 - self.z;
+  const face = Math.max(Math.abs(dx), Math.abs(dz)) - 0.8;      // d'ici à la marche, demi-largeurs ôtées
+  return { i: at, yaw: Math.atan2(-dx, -dz), forward: Math.hypot(dx, dz) > 0.15, jump: !!onGround && (blocked || (c.y > y && face <= JUMP_GAP)), off: near > OFF_PATH };
+}
+
 /**
  * PUR — un pas de course : 'run' | 'leg' (nouvelle jambe à choisir) | 'stuck' | 'calm' | 'timeout'.
  * `dash` = { t0, from, dest, mark, markAt, minRun } ; `seenDist` = hostile EN VUE le plus proche, ou null.
@@ -193,30 +244,6 @@ function dashBarred({ dash, self, threats = [] } = {}) {
     const ahead = (tx * dx + tz * dz) / n;
     return ahead > 0.5 && ahead <= 5 && Math.abs(tx * dz - tz * dx) / n <= 2;
   });
-}
-
-const DASH_GUARD = Symbol.for('mca.respawnDash.guard');
-/**
- * Le chemin de la bibliothèque pendant la course : ni creuser, ni poser, ni frôler un monstre. `threatsNow()` → menaces de la
- * course en cours, null sinon (la garde se tait). Idempotent.
- */
-function installDashGuard(moves, threatsNow) {
-  if (!moves || !Array.isArray(moves.exclusionAreasStep) || typeof threatsNow !== 'function') return false;
-  if (moves[DASH_GUARD]) return true;
-  moves[DASH_GUARD] = true;
-  moves.exclusionAreasStep.push((b) => {
-    const ts = threatsNow();
-    if (!ts || !b || !b.position) return 0;
-    let cost = 0;
-    for (const t of ts) {
-      const d = Math.hypot(b.position.x + 0.5 - t.x, b.position.z + 0.5 - t.z);
-      if (Math.abs(b.position.y - t.y) <= 3 && d < 4) cost = Math.max(cost, d < 2.2 ? 40 : 8);
-    }
-    return cost;
-  });
-  moves.exclusionAreasBreak.push(() => (threatsNow() ? 100 : 0));
-  moves.exclusionAreasPlace.push(() => (threatsNow() ? 101 : 0));
-  return true;
 }
 
 const HOT = /lava|fire|magma/;
@@ -247,5 +274,5 @@ function worldKinds(bot) {
   };
 }
 
-module.exports = { KIND, NEAR, TOUCH, FAR, CALM, STUCK_MS, MIN_RUN, CAMP_RUN, MAX_MS, LEG, paceOf, dashDanger, dashRoute, dashNext, dashBarred, clearLine,
-  installDashGuard, worldKinds, kindOf };
+module.exports = { KIND, NEAR, TOUCH, FAR, CALM, STUCK_MS, MIN_RUN, CAMP_RUN, MAX_MS, LEG, paceOf, dashDanger, dashRoute, dashSteer, dashNext, dashBarred, clearLine,
+  warm, worldKinds, kindOf };

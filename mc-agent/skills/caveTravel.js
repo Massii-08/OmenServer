@@ -71,4 +71,13 @@ async function resumeTrip(attempt, fx, o = {}) {
   }
 }
 
-module.exports = { progressClock, resumeTrip, tripCut, RESUME_TRIES, RESUME_GAIN, TRIP_MAX_MS };
+const FOOD_CUTS_TRIP = 7;                // sous 7 de faim, il mange d'abord
+const HP_CUTS_TRIP = 6;                  // sous 6 PV sans régénération aussi (= caution.FOOD_RUN_DYING_HP)
+
+/** PUR — une sortie nourriture attend-elle la fin de la sortie de grotte ? Oui passé la moitié du chemin (`d` sur `d0`), ou déjà au minage. */
+function foodWaits({ food, hp, d0, d, mining = false } = {}) {
+  if (!(food >= FOOD_CUTS_TRIP) || hp < HP_CUTS_TRIP) return false;
+  return mining || d <= d0 / 2;
+}
+
+module.exports = { progressClock, resumeTrip, tripCut, foodWaits, RESUME_TRIES, RESUME_GAIN, TRIP_MAX_MS };
