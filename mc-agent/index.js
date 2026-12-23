@@ -1429,10 +1429,12 @@ function teamAssistTick() {
     // Jamais un creeper : l'assister = le frapper au corps-à-corps (explosion). AltoClef 20/10.
     const hostiles = nearbyHostiles(bot, 32).filter((h) => h && h.name !== 'creeper').map((h) => ({
       name: h.name, x: h.position.x, z: h.position.z, _e: h,
+      ranged: typeof _ironAidBusy !== 'undefined' && _ironAidBusy && RANGED.has(h.name) && canSeeEntityNow(h),
     }));
     const pick = pickMobAssist({
       self: { x: p.x, z: p.z, health: bot.health },
       mates, hostiles, isFleeOnly: (n) => isFleeOnlyMob(n, bot.health),
+      opts: { shooterRadius: 14 },                             // pendant une remise : un tireur en vue touche de loin (carteB3 36.46)
     });
     if (!pick) return null;
     // Sous terre la nuit ne change rien (Massii 24/10) : on secourt le coéquipier comme de jour.
@@ -1968,6 +1970,15 @@ async function aimGift(point) {
   return false;
 }
 
+/** Avant de lancer (il nous cloue 2 s tous les deux) : finir une fuite en cours, tuer le monstre déjà au contact de l'un de nous. */
+async function clearGiftFoe(to, gen) {
+  const t0 = Date.now();
+  while (escapeMaster() && Date.now() - t0 < 4000 && !lifeStale(gen)) await sleep(250);
+  const e = bot.players && bot.players[to] && bot.players[to].entity;
+  const foe = foesInSight().find((f) => f.name !== 'creeper' && Math.min(f.dist, e && e.position ? e.position.distanceTo(f.ent.position) : Infinity) <= 5);
+  if (foe) await coverMate(foe, to, () => lifeStale(gen), 6000);
+}
+
 /**
  * DONNEUR : se place (takeGiftSpot), regarde, jette `pieces`, puis attend la PREUVE (ramassage vu, ou heartbeat du
  * receveur postérieur au jet qui ne les liste plus). Sans preuve : reprend ses objets et réessaie, une minute au plus.
@@ -2011,6 +2022,7 @@ async function handOffPieces(to, pieces, counts = null, extra = null) {
       if (lifeStale(gen)) return { given: 0, by: null, tries, reason: 'life_changed' };
       const ent = await _waitPlayerEntity(to, HANDOFF_ENTITY_WAIT_MS);
       if (!ent) { reason = 'not_visible'; emit({ type: 'gift_retry', to, try: tries, reason }); continue; }
+      await clearGiftFoe(to, gen);
       // D'où lancer ? Calculé (chute de l'objet, portée de chacun) au lieu de se coller à lui.
       let plan = distNow() <= 5 ? await takeGiftSpot(to, gen) : null;
       if (!plan && !tossReady(distNow())) {
@@ -3014,7 +3026,7 @@ function giftLeftNow() {
   const have = [..._wornArmor(), ...bot.inventory.items().map((i) => i.name)];
   const missing = GIFT_PIECES.filter((p) => !have.some((h) => String(h).endsWith(p.slice(4))));
   const left = missing.length ? ironAidPure.giftLeftFor({ me: bot.username, mates: presence.list(), missing, now, done: _giftLeftDone }) : null;
-  const via = left && ironAidPure.leftRoute({ left, self: bot.entity.position, safe: rdvSafeNow(true), now });
+  const via = left && ironAidPure.leftRoute({ left, self: bot.entity.position, safe: rdvSafeNow(true), now, bareNight: left.y >= rdvPure.SURFACE_Y && nightLockdownNow() });
   return via ? { left, via } : null;
 }
 

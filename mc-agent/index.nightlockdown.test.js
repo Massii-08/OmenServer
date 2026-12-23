@@ -297,6 +297,20 @@ test('ENTRAIDE : nu de nuit, un coéquipier attaqué → on NE rejoint PAS la ba
   assert.strictEqual(ofType(sb, 'night_gate').length, 1, 'pas de spam toutes les 4 s');
 });
 
+test('ENTRAIDE pendant une remise : le squelette en vue à 12 blocs du receveur, le donneur y va ; caché derrière la roche ou hors remise, non', async () => {
+  const run = (o) => {
+    const sk = { name: 'skeleton', kind: 'Hostile mobs', position: { x: 14, y: 70, z: 8 } };
+    const sb = assistSandbox(Object.assign({ worn: 4, timeOfDay: DAY, nearbyHostiles: () => [sk], RANGED: new Set(['skeleton']), _ironAidBusy: true, canSeeEntityNow: () => true }, o));
+    sb.teamAssistTick();
+    return sb;
+  };
+  for (const [o, n] of [[{}, 1], [{ canSeeEntityNow: () => false }, 0], [{ _ironAidBusy: false }, 0]]) {
+    const sb = run(o);
+    await tick();
+    assert.strictEqual(sb.attacks.length, n, JSON.stringify(Object.keys(o)));
+  }
+});
+
 test('ENTRAIDE : rien à secourir → aucun `night_gate` (le gate ne parle que s il a retenu quelque chose)', () => {
   const sb = assistSandbox({ worn: 0, nearbyHostiles: () => [] });
   assert.strictEqual(sb.teamAssistTick(), null);

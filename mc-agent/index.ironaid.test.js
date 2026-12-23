@@ -49,7 +49,7 @@ function sandbox(o = {}) {
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
-    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
+    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], nightLockdownNow: () => !!o.bareNight, nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
     bestWeapon: () => it('iron_sword'), isFleeOnlyMob: (n) => n === 'witch', DEFENSIVE_HEALTH: 10, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null,
@@ -599,6 +599,12 @@ test('receveur : donneur absent (mort en route) → reparti en ~8 s, et cet appe
   sb.calls.length = 0;
   sb.G('rdvReceiverTick')();
   assert.ok(!sb.calls.some((c) => c.startsWith('safe')));
+});
+
+test('receveur nu, de nuit : il ne traverse pas 30 blocs pour une pièce au sol ; habillé, de jour ou à deux pas, il y va', async () => {
+  const left = { to: 'NethBot3', pieces: ['iron_helmet'], x: 70, y: 70, z: 44, at: T0 - 10000 };
+  const go = (o, l = {}) => { const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, left: { ...left, ...l } }], ...o }); delete sb.table['rdv:NethBot3:NethBot1']; const g = sb.G('giftLeftNow')(); return g && g.via; };
+  assert.deepStrictEqual([go({}), go({ bareNight: true }), go({ bareNight: true }, { x: 46 }), go({ bareNight: true }, { y: 20, x: 158, z: 22 })], ['home', null, 'home', 'walk']);
 });
 
 // carteC11/NethBot1 16,87 → 18,49 : signet refusé (il venait de mourir là), 24 appels abandonnés d'affilée, son minage coupé toutes les 2 s.
