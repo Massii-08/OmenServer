@@ -96,7 +96,7 @@ const basecamp = require('./basecamp');                // base personnelle : s'�
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, nightImpossibleGoal, nightWoodDash,
-  nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed } = require('./nightWork');
+  nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS } = require('./nightWork');
 const { furnaceJobPlan, fuelLoadPlan, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, fuelKeep, spareFuelUnits } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
@@ -4698,6 +4698,35 @@ async function withCraftingTable(fn, opts = {}) {
   return r;
 }
 
+let _nightOpen = { night: null, tries: 0 };   // NIVEAU MODULE (piège #56)
+/** Du bois en poche, personne autour : planches, table et pioche sur place. true = pioche en main. */
+async function nightOpenCraftStep() {
+  const _tok = taskToken;
+  try {
+    const night = _nightId();
+    if (_nightOpen.night !== night) _nightOpen = { night, tries: 0 };
+    const t0 = Date.now();
+    let last = null;
+    for (let k = 0; k <= OPEN_CRAFT_STEPS && Date.now() - t0 < OPEN_CRAFT_MS; k++) {
+      const inv = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+      const plan = nightOpenCraft({ hasPick: inv.some((i) => /_pickaxe$/.test(i.name)), next: shelterCraftNext(inv, { cellMode: 'pit' }), hp: bot.health,
+        threatDist: _nearestThreatDist(), inWater: isInWater(bot), underground: nightUndergroundNow(), tries: k ? 0 : _nightOpen.tries });
+      if (!plan.go || _tok.cancelled || migrationOwnsBot()) {
+        if (k) emit({ type: 'night_open_craft', ok: plan.why === 'has_pick', why: _tok.cancelled ? 'cancelled' : plan.why, steps: k, took_ms: Date.now() - t0 });
+        return !_tok.cancelled && k > 0 && plan.why === 'has_pick';
+      }
+      if (!k) { _nightOpen.tries++; try { stopMotion(); } catch (e) { swallow('night:open_stop', e); } }
+      const next = shelterCraftNext(inv, { cellMode: 'pit' });
+      last = await withTimeout(craftSmart({ name: next.name, count: next.count, _inPlace: true }), SHELTER_CRAFT_MS, () => { try { stopMotion(); } catch (e) { swallow('night:open_stop', e); } });
+      if (!last || !last.ok) {
+        emit({ type: 'night_open_craft', ok: false, why: (last && last.reason) || 'unknown', goal: next.name, steps: k, took_ms: Date.now() - t0 });
+        return false;
+      }
+    }
+  } catch (e) { swallow('night:open_craft', e); }
+  return false;
+}
+
 // Craft "intelligent" : tente direct (2×2, ou table déjà à portée) ; si pas de recette / craft échoué
 // faute de table (craft 3×3), pose une table portable, re-tente, puis reprend la table.
 // ── INTERMÉDIAIRES D'ABORD (fix 20/10, craftPlan.js) ─────────────────────────────────────────────
@@ -6859,6 +6888,9 @@ async function _duskDeepStep(sig) {
     // pas arrivé : escalier ci-dessous
   }
   if (plan.why === 'no_pick' && typeof nightWoodDashStep === 'function') await nightWoodDashStep();   // puis l'abri : il y fabrique sa pioche
+  if (plan.why === 'no_pick' && typeof nightOpenCraftStep === 'function' && await nightOpenCraftStep()) {
+    try { return !!(await tryNightWork()); } catch (e) { swallow('night:open_work', e); return false; }
+  }
   if (plan.action === 'work_home' || plan.action === 'descend') {
     try { return !!(await tryNightWork()); } catch (e) { return false; }
   }

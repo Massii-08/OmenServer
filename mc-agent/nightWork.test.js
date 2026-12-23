@@ -259,3 +259,15 @@ test('cellSealed : quatre côtés aux pieds et à la tête, plus le toit ; un tr
   assert.strictEqual(require('./nightWork').cellSealed(at, () => { throw new Error('monde'); }), false);
   assert.strictEqual(require('./nightWork').cellSealed(null, solid), false);
 });
+
+test('nightOpenCraft : du bois, personne à 16 blocs, au sec, plus de 6 PV → la pioche ici même', () => {
+  const { nightOpenCraft, shelterCraftNext } = require('./nightWork');
+  const next = shelterCraftNext([{ name: 'oak_log', count: 7 }], { cellMode: 'pit' });
+  const w = (o) => nightOpenCraft({ hasPick: false, next, hp: 20, threatDist: null, tries: 0, ...o });
+  assert.deepStrictEqual(w({}), { go: true, why: 'ok' });
+  assert.deepStrictEqual(w({ threatDist: 17 }), { go: true, why: 'ok' });
+  for (const [o, why] of [[{ hasPick: true }, 'has_pick'], [{ next: null }, 'no_wood'], [{ threatDist: 16 }, 'threat'], [{ hp: 6 }, 'low_hp'],
+    [{ hp: undefined }, 'low_hp'], [{ inWater: true }, 'place'], [{ underground: true }, 'place'], [{ tries: 3 }, 'tried']]) {
+    assert.deepStrictEqual(w(o), { go: false, why }, why);
+  }
+});

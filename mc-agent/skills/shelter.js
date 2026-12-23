@@ -408,14 +408,15 @@ function _footingAt(bot, f, pick) {
 }
 
 /** Le voisin (≤ STEP_MAX) où creuser : colonne pleine d'abord, puis la cellule la plus fermée, puis le plus
- *  proche. `avoid` = cases ratées. */
+ *  proche. `avoid` = cases ratées (liste, ou prédicat (x, z)). */
 function _pickFooting(bot, feet, pick, avoid, radius = STEP_MAX) {
   let best = null;
+  const bad = Array.isArray(avoid) ? (x, z) => avoid.some((a) => a.x === x && a.z === z) : (typeof avoid === 'function' ? avoid : () => false);
   for (let dx = -radius; dx <= radius; dx++) {
     for (let dz = -radius; dz <= radius; dz++) {
       const dist = Math.hypot(dx, dz);
       if ((!dx && !dz) || dist > radius) continue;
-      if (avoid && avoid.some((a) => a.x === feet.x + dx && a.z === feet.z + dz)) continue;
+      if (bad(feet.x + dx, feet.z + dz)) continue;
       for (const dy of [0, -1, 1]) {
         const c = _footingAt(bot, feet.offset(dx, dy, dz), pick);
         if (!c) continue;
@@ -630,8 +631,24 @@ async function _buildCell(bot, token, deps, sleep, emit) {
         r = left > 0 ? await dig({ count: left, land: { sleep } }) : { ok: true, dug: 0 };
       }
     };
-    const f0 = here();
-    if (spots.fails(f0.x, f0.z, now()) >= SPOT_MAX_FAILS) {
+    // Un échec se note LÀ OÙ on a creusé, et seulement si c'est le SOL qui a refusé (23/12, carteC3/NethBot1 : un /home en
+    // plein coup de pelle avait condamné la case d'ARRIVÉE, où rien n'avait été essayé, pour dix minutes).
+    const noteFail = (at, a) => {
+      if ((token && token.cancelled) || /^(teleported|pushed|cancelled)$/.test(String((a.r && a.r.reason) || ''))) return;
+      spots.fail(at.x, at.z, now());
+    };
+    let f0 = here();
+    const spent = (x, z) => spots.fails(x, z, now()) >= SPOT_MAX_FAILS;
+    // ENDROIT ÉPUISÉ : aller creuser quelques blocs plus loin, au lieu d'abandonner au même endroit à chaque appel.
+    if (spent(f0.x, f0.z)) {
+      const to = _pickFooting(bot, f0, pick, spent, NOPICK_STEP_MAX);
+      if (to && await _stepTo(bot, to, deps, DRY_WALK_MS)) {
+        moved = true;
+        emit({ type: 'shelter', action: 'spot_moved', dist: Math.round(Math.hypot(to.x - f0.x, to.z - f0.z)) });
+        f0 = here();
+      }
+    }
+    if (spent(f0.x, f0.z)) {
       down = { ok: false, reason: 'spot_failed' };
     } else {
       const below0 = bot.blockAt(f0.offset(0, -1, 0));
@@ -651,17 +668,19 @@ async function _buildCell(bot, token, deps, sleep, emit) {
           if (far && await _stepTo(bot, new Vec3(far.x, far.y, far.z), deps, DRY_WALK_MS)) moved = true;
         }
       }
+      let at = here();
       let a = await attempt();
       if (a.depth < SHELTER_MIN_DEPTH && !(token && token.cancelled)) {
         // Raté ici (grotte, bloc incassable, sol qui ne cède pas) : noté, puis UN essai à côté.
         const fx = here();
-        spots.fail(fx.x, fx.z, now());
+        noteFail(at, a);
         const to = _pickFooting(bot, fx, pick, [fx], pick ? STEP_MAX : NOPICK_STEP_MAX);
         if (to && await _stepTo(bot, to, deps)) {
           moved = true;
+          at = here();
           const b = await attempt();
           if (b.depth >= a.depth) a = b;
-          if (b.depth < SHELTER_MIN_DEPTH) { const fb = here(); spots.fail(fb.x, fb.z, now()); }
+          if (b.depth < SHELTER_MIN_DEPTH) noteFail(at, b);
         }
       }
       down = a.r;

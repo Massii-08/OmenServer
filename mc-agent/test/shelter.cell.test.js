@@ -441,3 +441,30 @@ describe('abri du bot nu : la terre d abord', () => {
     assert.equal(w.bot._mcaShelterPending || null, null);
   });
 });
+
+// carteC3/NethBot1 (23/12) : cinq `spot_failed` de suite, nu, sans bouger d'un bloc.
+describe('abri : un endroit épuisé n est pas une impasse', () => {
+  it('endroit déjà raté deux fois → il fait quelques pas et creuse là', async () => {
+    const memory = createSpotMemory();
+    memory.fail(0, 0, Date.now()); memory.fail(0, 0, Date.now());
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 }, items: [{ name: 'oak_log', count: 7 }] });
+    const { sealed, events } = await buildCell(w, { spotMemory: memory });
+    assert.equal(sealed.sealed, true, JSON.stringify(sealed));
+    assert.equal(sealed.mode, 'pit');
+    const p = w.bot.entity.position;
+    assert.ok(Math.hypot(Math.floor(p.x), Math.floor(p.z)) > 2, 'hors du rayon raté');
+    assert.ok(events.some((e) => e.action === 'spot_moved'));
+  });
+  it('téléporté en plein creusage → la case d arrivée n est PAS condamnée', async () => {
+    const memory = createSpotMemory();
+    const w = world({ at: { x: 0.5, y: GROUND + 1, z: 0.5 } });
+    const dig0 = w.bot.dig;
+    let n = 0;
+    w.bot.dig = async (b) => { await dig0(b); if (++n === 1) w.bot.entity.position = new Vec3(400.5, GROUND + 1, 300.5); };
+    const noted = [];
+    const fail0 = memory.fail;
+    memory.fail = (x, z, t) => { noted.push([x, z]); return fail0(x, z, t); };
+    await buildCell(w, { spotMemory: memory });
+    assert.deepEqual(noted, []);
+  });
+});

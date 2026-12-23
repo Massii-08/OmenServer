@@ -876,3 +876,47 @@ test('abri : fuite pas rebouchée → reprise au pas suivant', async () => {
 test('câblage : reshelter → la rive si mouillé, puis se terrer aussitôt', () => {
   assert.match(fnSrc('maybeNightShelter'), /handoff === 'reshelter'[\s\S]{0,300}reachDryLand\('shelter'\)[\s\S]{0,200}lastShelterT = 0;/);
 });
+
+// carteC3/NethBot1 (12,0 → 13,5 min) : 7 bûches en poche, nu, la nuit, cinq abris ratés de suite.
+function openSandbox(o = {}) {
+  const clock = { t: T0 };
+  const items = [{ name: 'oak_log', count: 7 }];
+  const add = (name, n) => { const i = items.find((x) => x.name === name); if (i) i.count += n; else items.push({ name, count: n }); };
+  const RECIPES = { oak_planks: [['oak_log', 1, 4]], crafting_table: [['oak_planks', 4, 1]], stick: [['oak_planks', 2, 4]], wooden_pickaxe: [['oak_planks', 3, 1], ['stick', 2, 0]] };
+  const sb = { events: [], crafts: [], clock, emit: (e) => sb.events.push(e), Date: { now: () => clock.t }, Math, Object, Number, taskToken: { cancelled: false },
+    _nightId: () => 1, nightOpenCraft: NW.nightOpenCraft, OPEN_CRAFT_STEPS: NW.OPEN_CRAFT_STEPS, OPEN_CRAFT_MS: NW.OPEN_CRAFT_MS, SHELTER_CRAFT_MS: 45000,
+    shelterCraftNext: NW.shelterCraftNext, _nearestThreatDist: () => sb.threat, threat: null, isInWater: () => false, nightUndergroundNow: () => false,
+    migrationOwnsBot: () => false, stopMotion: () => {}, withTimeout: (p) => p, swallow: (c, e) => { throw e; },
+    craftSmart: async (a) => {
+      sb.crafts.push(a.name); clock.t += 700;
+      assert.strictEqual(a._inPlace, true);
+      if (o.craftFails) return { ok: false, reason: 'no_table:no_space' };
+      if (o.onCraft) o.onCraft(sb);
+      for (const [n, q, out] of RECIPES[a.name]) { add(n, -q * a.count); add(a.name, out * a.count); }
+      for (let i = items.length - 1; i >= 0; i--) if (items[i].count <= 0) items.splice(i, 1);
+      return { ok: true };
+    },
+    bot: { health: 20, inventory: { items: () => items } } };
+  vm.createContext(sb);
+  run(sb, letSrc('_nightOpen') + '\n' + fnSrc('nightOpenCraftStep') + '\nthis.f = nightOpenCraftStep;');
+  return sb;
+}
+test('nuit, 7 bûches, personne → planches, table, bâtons, pioche sur place, puis la descente', async () => {
+  const sb = openSandbox();
+  assert.strictEqual(await sb.f(), true);
+  assert.strictEqual(sb.crafts.at(-1), 'wooden_pickaxe');
+  assert.ok(sb.crafts.length <= NW.OPEN_CRAFT_STEPS, sb.crafts.join());
+  const ev = sb.events.at(-1);
+  assert.deepStrictEqual([ev.type, ev.ok, ev.why], ['night_open_craft', true, 'has_pick']);
+  const d = fnSrc('_duskDeepStep');
+  assert.ok(d.indexOf('nightWoodDashStep()') < d.indexOf('nightOpenCraftStep()') && d.indexOf('nightOpenCraftStep()') < d.indexOf('tryNightWork()'));
+});
+test('nuit, craft à découvert : un monstre approche → on arrête ; craft refusé → trois essais par nuit, pas plus', async () => {
+  const sb = openSandbox({ onCraft: (s) => { s.threat = 10; } });
+  assert.strictEqual(await sb.f(), false);
+  assert.strictEqual(sb.crafts.length, 1);
+  assert.strictEqual(sb.events.at(-1).why, 'threat');
+  const bad = openSandbox({ craftFails: true });
+  for (let i = 0; i < 6; i++) assert.strictEqual(await bad.f(), false);
+  assert.strictEqual(bad.crafts.length, NW.OPEN_CRAFT_TRIES);
+});

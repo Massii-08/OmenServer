@@ -362,7 +362,26 @@ function cellSealed(feet, isSolid) {
   } catch (e) { return false; }
 }
 
+// ─── DU BOIS EN POCHE, PERSONNE AUTOUR : LA PIOCHE ICI ET MAINTENANT (23/12, carteC3/NethBot1) ───
+// 7 bûches coupées à la nuit tombée, puis cinq abris ratés de suite, nu en surface. Table + pioche = 5 secondes.
+const OPEN_CRAFT_THREAT_DIST = 16;
+const OPEN_CRAFT_TRIES = 3;             // par nuit
+const OPEN_CRAFT_STEPS = 6;             // planches ×2, table, bâtons, pioche, et un de rab
+const OPEN_CRAFT_MS = 30000;
+
+/** Fabriquer sa pioche à découvert ? s = { hasPick, next (shelterCraftNext), hp, threatDist, inWater, underground, tries } (pur) */
+function nightOpenCraft(s = {}) {
+  if (s.hasPick) return { go: false, why: 'has_pick' };
+  if (!s.next) return { go: false, why: 'no_wood' };
+  if (s.inWater || s.underground) return { go: false, why: 'place' };
+  if ((Number(s.tries) || 0) >= OPEN_CRAFT_TRIES) return { go: false, why: 'tried' };
+  if (!(Number(s.hp) > 6)) return { go: false, why: 'low_hp' };          // = la garde de craft
+  if (s.threatDist != null && Number(s.threatDist) <= OPEN_CRAFT_THREAT_DIST) return { go: false, why: 'threat' };
+  return { go: true, why: 'ok' };
+}
+
 module.exports = {
+  nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, OPEN_CRAFT_TRIES,
   shelterWaitWhy, cellSealed, SHELTER_REGEN_STALL_MS, SHELTER_EAT_MS, SHELTER_DONOR_MS,
   NIGHT_COVERED_Y, NIGHT_POCKET_CLIMB, NIGHT_WORK_DEPTH, NIGHT_WORK_SLACK, NIGHT_WORK_TTL_MS, NIGHT_WORK_FLEE_DIST, NIGHT_DEFER_SKILLS,
   nightImpossibleGoal, nightWoodDash, NIGHT_DASH_TREE_DIST, NIGHT_DASH_TRIES,
