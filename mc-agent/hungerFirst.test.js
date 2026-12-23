@@ -282,6 +282,59 @@ test('foodFirstStep : une pièce à livrer et la vie du trajet → la livraison 
   assert.strictEqual(weak.runs, 1);
 });
 
+test('nightHuntOk : en fer complet et au-dessus de 10 PV, à 6 de faim ou moins ; blessé, la règle des autres (carteE1/NethBot1 : 9 PV, mort)', () => {
+  assert.deepStrictEqual([14, 6].map((food) => H.nightHuntOk({ worn: 4, food, cost: 60, health: 18 })), [false, true]);
+  assert.strictEqual(H.nightHuntOk({ worn: 4, food: 14, cost: 13, health: 9 }), false);
+  assert.strictEqual(H.nightHuntOk({ worn: 4, food: 4, cost: 13, health: 9 }), true, 'vraie faim, bête toute proche');
+  assert.strictEqual(H.nightHuntOk({ worn: 4, food: 1, cost: null, health: 9 }), true, 'à l agonie, toujours');
+  assert.match(fnSrc('foodNightBlocked'), /health: bot\.health/);
+});
+
+// 23/12, pausep1/NethBot3 et carteE1/NethBot2 : 15,6 min enterrés, la pièce de l'équipier en poche ou son fer à fondre.
+const dyingDonor = (o = {}) => {
+  const sb = perte2(Object.assign({ worn: ['a', 'b', 'c', 'd'] }, o));
+  Object.assign(sb.bot, { health: 4.4, food: 9 });
+  sb.asked = [];
+  sb.dyingAidStep = (g) => { sb.asked.push(sb.clock.t); return o.step ? o.step(sb, g) : null; };
+  return sb;
+};
+test('foodFirstStep, mourant, pièce prête et base à portée → la livraison part, ni trou ni chasse ; autre but → le planner choisit', async () => {
+  const sb = dyingDonor({ step: () => 'go' });
+  assert.strictEqual(await ff(sb, 'deliverIronAid'), null);
+  assert.deepStrictEqual([sb.runs, sb.seals, sb.sheltered], [0, 0, undefined]);
+  const other = dyingDonor({ step: () => 'call' });
+  const r = await ff(other, 'smeltIron');
+  assert.deepStrictEqual([r.wait, r.outcome, other.seals], [true, 'aid_ready', 0]);
+});
+test('foodFirstStep, mourant, retenu sous terre : il fond et forge pour son équipier, et ne part qu une fois le travail fini', async () => {
+  const sb = dyingDonor({ step: (s) => (s.forge >= 3 ? 'call' : null) });
+  sb.forge = 0;
+  sb.donorPitStep = async () => { assert.ok(sb._nightHold > 0, 'les minuteurs le laissent en paix'); sb.forge++; return sb.forge < 3; };
+  const r = await ff(sb, 'craft');
+  assert.deepStrictEqual([sb.forge, r.outcome], [3, 'aid_ready']);
+  assert.strictEqual(sb.asked.length, 1, 'rien demandé pendant qu il travaille');
+  assert.strictEqual(sb._nightHold, 0);
+});
+test('carteE1/NethBot2, 9,72 : 5,6 PV, faim 17, de jour au fond, 26 fers pour un équipier → il forge, puis livre ; aucune chasse', async () => {
+  const day = (o = {}) => {
+    const sb = dyingDonor({ nightUntil: 0, onRun: (s) => { s.points = 6; }, step: (s) => (s.forge >= 3 ? 'call' : null) });
+    Object.assign(sb.bot, { health: 5.6, food: 17 }, o.bot);
+    if (o.y) sb.bot.entity.position.y = o.y;
+    sb.forge = 0;
+    sb.donorPitStep = async () => { sb.forge++; return sb.forge < 3; };
+    return sb;
+  };
+  const sb = day();
+  assert.strictEqual((await ff(sb, 'craft')).outcome, 'aid_ready');
+  assert.deepStrictEqual([sb.forge, sb.runs, sb.seals], [3, 0, 0]);
+  const hungry = day({ bot: { food: 6 } });
+  assert.strictEqual((await ff(hungry, 'craft')).outcome, 'fed');
+  assert.deepStrictEqual([hungry.forge, hungry.runs], [0, 1], 'affamé : manger d abord');
+  const up = day({ y: 70 });
+  await ff(up, 'craft');
+  assert.deepStrictEqual([up.forge, up.runs], [0, 1], 'en surface, rien où s enfermer');
+});
+
 test('foodFirstStep : la survie tient encore le bot (warp, eau) → on attend, sans brûler d’essai (sec1 : six sorties à vide) ; jamais sans fin', async () => {
   const sb = ffSandbox({ busy: (s) => (s.clock.t < T0 + 9000 ? 'imminent' : null), onRun: (s) => { s.points = 6; } });
   await ff(sb);

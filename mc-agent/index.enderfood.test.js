@@ -346,6 +346,15 @@ test('foodRunTick : sous terre, faim 6, sac vide, sourdine 15 min active → la 
   assert.strictEqual(sb.log.ensure, 1);
 });
 
+test('foodRunTick : le fer d un équipier passe avant (deux morts de donneurs dans carteE1) ; depuis un but, la sortie demandée part', async () => {
+  const sb = foodTickSandbox({ y: 15, food: 8 });
+  sb.aidBeforeFood = () => true;
+  await run(sb, 'foodRunTick()');
+  assert.strictEqual(sb.log.ensure, 0);
+  await run(sb, 'foodRunTick({ inGoal: true })');
+  assert.strictEqual(sb.log.ensure, 1);
+});
+
 test('foodRunTick : en surface la sourdine reste respectée (comportement d\'avant)', async () => {
   const sb = foodTickSandbox({ y: 70, food: 6 });
   await run(sb, 'foodRunTick()');

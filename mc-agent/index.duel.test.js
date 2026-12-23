@@ -53,12 +53,12 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     sleep: (ms) => { clock.t += ms; return Promise.resolve(); }, vec3Lib: vec,
     bestWeapon: () => bot.inventory.items().find((i) => i.name.endsWith('_sword')) || null,
     auraTarget: A.auraTarget, canSeeEntityNow: () => true, eatLockActive: () => false,
-    _shelterInFlight: shelter, _meleePillar: null, panicInFlight: false, _imminentBusy: false, _respawnFlee: null, _creeperFlee: null, _craftDepth: 0, _auraLastHitAt: 0,
+    _shelterInFlight: shelter, _meleePillar: null, panicInFlight: false, _imminentBusy: false, _respawnFlee: null, _creeperFlee: null, _craftDepth: 0, _craftHands: 0, _auraLastHitAt: 0,
     duel: D, _creeperHold: G.createHoldState(), goalHeld: G.isHeld, holdGoal: G.hold, holdSetGoal: G.holdSetGoal, releaseGoalHold: G.release, resumeGoalHold: G.resume,
     creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null,
     crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
     pfGoals: { GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
-    _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false,
+    _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false, shieldOnArm: () => !!sb.shield, arrowDue: () => !!sb.due,
     _strikes: require('./skeletonResponse').createStrikeLog(),
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
@@ -98,6 +98,19 @@ test('un outil demandé pendant le duel attend ; l arme et la nourriture passent
   sb.bot.equip({ name: 'stone_sword' }, 'hand');
   sb.bot.equip({ name: 'cooked_beef' }, 'hand');
   assert.deepStrictEqual(sb.calls, ['equip:stone_sword', 'equip:cooked_beef']);
+});
+
+// seizep2/NethBot1 3,58 : une torche demandée à l'instant où le zombie arrive. La fabrication attendait « la fin du combat »
+// en ayant déjà coupé la défense : `hits {}`, `waits {}`, deux coups de pelle de fer, mort.
+test('une fabrication qui attend la fin du combat laisse le duel se battre ; une fenêtre ouverte, non', async () => {
+  const sb = sandbox({ target: foe('zombie', 2.5), digging: false, held: 'stone_sword' });
+  sb._craftDepth = 1;
+  run(sb, 'duelTick()'); await settle();
+  assert.ok(sb.calls.some((c) => c.startsWith('attack:')), 'personne d autre ne mène ce combat');
+  const open = sandbox({ target: foe('zombie', 2.5), digging: false, held: 'stone_sword' });
+  open._craftDepth = 1; open._craftHands = 1;
+  run(open, 'duelTick()'); await settle();
+  assert.ok(!open.calls.some((c) => /^(attack|equip)/.test(c)), 'un clic sur la mauvaise fenêtre');
 });
 
 test('ni creeper, ni bot sans arme, ni abri en cours : le minage n est pas coupé', () => {
@@ -245,6 +258,22 @@ test('la cible pvp est loin, un autre zombie colle : c est lui qu on frappe, à 
   for (let i = 0; i < 30; i++) { sb.bot.pvp.update(); run(sb, 'duelTick()'); await settle(); sb.clock.t += 100; }
   assert.ok(hit.length >= 4, `${hit.length} coups en 3 s`);
   assert.ok(hit.every((id) => id === 7));
+});
+
+test('bouclier au bras : le coup part du duel, pas de mineflayer-pvp ; une flèche arrive, il attend', async () => {
+  const z = foe('skeleton', 2.5);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb.shield = true; sb.due = true; sb.bot.pvp.target = z;
+  let theirs = 0; sb.bot.pvp.attemptAttack = () => { theirs++; };
+  const step = async (n) => { for (let i = 0; i < n; i++) { sb.bot.pvp.update(); await new Promise((r) => setImmediate(r)); sb.clock.t += 50; } };
+  await step(20);
+  assert.ok(!sb.calls.some((c) => c.startsWith('attack:')), 'on pare');
+  sb.due = false; sb._shieldRaised = true;
+  await step(1);
+  assert.ok(sb.calls.includes('shield_down') && !sb.calls.some((c) => c.startsWith('attack:')), 'baissé d abord');
+  await step(20);
+  assert.strictEqual(sb.calls.filter((c) => c.startsWith('attack:stone_sword')).length, 2, 'puis un coup par recharge');
+  assert.strictEqual(theirs, 0);
 });
 
 test('sans cible pvp et bouclier levé : baissé, puis le coup part', async () => {

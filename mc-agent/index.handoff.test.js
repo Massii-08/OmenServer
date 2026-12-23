@@ -20,6 +20,7 @@ const letSrc = (name) => grab(new RegExp(`^let ${name} = [^;]+;`, 'm'), `let ${n
 const PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
 
 /** La galerie de recul (clearHandoffSpot), pour les essais où l'on creuse vraiment. */
+const COVER = [fnSrc('clearGiftFoe')];
 const ROOM = [fnSrc('digCells'), fnSrc('_distTo'), grab(/^const _blockXYZ = [^\n]+;$/m, '_blockXYZ'), fnSrc('openToMate'), fnSrc('clearHandoffSpot')];
 
 function sandbox(o = {}) {
@@ -48,6 +49,8 @@ function sandbox(o = {}) {
       for (const it of inv) if (PIECES.includes(it.name) && it.count > 0) { worn.add(it.name); it.count = 0; }
     },
     pickJunkToToss,
+    foesInSight: () => sb.foes || [], escapeMaster: () => (sb.escapeUntil > sb.clock ? 'creeper' : null),
+    coverMate: async (f, to, dead, ms) => { sb.covered = (sb.covered || []).concat(f.name + ':' + ms); sb.clock += 3000; sb.foes = (sb.foes || []).filter((x) => x !== f); return true; },
     ground, inv, worn, listeners, swallow: (c, e) => { throw new Error(c + ': ' + (e && e.stack)); },
     bot: {
       username: o.me || 'NethBot3',
@@ -96,7 +99,7 @@ function sandbox(o = {}) {
       HANDOFF_RETREAT_DIST, retreatCell, HANDOFF_AIM_MS, HANDOFF_READY_MS, HANDOFF_TOTAL_MS, HANDOFF_GONE_DIST, HANDOFF_FETCH_RADIUS,
       HANDOFF_FETCH_MS, tossCell, inPickupReach, giftTossPlan, lostAfter, isKitItemName } = H;`,
     "const GIFT_PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];", letSrc('_giftRecvBusy'), fnSrc('_groundItems'), fnSrc('_pocketCount'), fnSrc('_waitPlayerEntity'),
-    fnSrc('stepAwayFromGift'), fnSrc('giftWorld'), fnSrc('giftPlanNow'), fnSrc('takeGiftSpot'), fnSrc('waitGiftReady'), fnSrc('aimGift'), fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'), ...(o.room ? ROOM : []),
+    fnSrc('stepAwayFromGift'), fnSrc('giftWorld'), fnSrc('giftPlanNow'), fnSrc('takeGiftSpot'), fnSrc('waitGiftReady'), fnSrc('aimGift'), fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'), ...COVER, ...(o.room ? ROOM : []),
     'this.handOffPieces = handOffPieces; this.receiveGiftFrom = receiveGiftFrom; this.stepAwayFromGift = stepAwayFromGift;'].join('\n'),
   Object.assign(sb, { H }));
   return sb;
@@ -120,6 +123,29 @@ test('donneur : jette à ≤ 2 blocs en REGARDANT le receveur, et ne conclut qu\
   const ok = sb.events.find((e) => e.type === 'gift_confirmed');
   assert.ok(ok && ok.took_ms >= 3000, 'preuve après le délai de ramassage, pas 500 ms après le TP');
   assert.strictEqual(sb.listeners.playerCollect.length, 0, 'listener retiré');
+});
+
+// Coordination 23/12 : le lancer nous cloue deux secondes tous les deux, un joueur nu prend les coups.
+test('un monstre au contact de l un de nous : le donneur le tue, puis lance ; plus loin ou creeper : il lance tout de suite', async () => {
+  const run = async (foes, o = {}) => {
+    const sb = sandbox({ inv: [{ name: 'iron_leggings', count: 1 }], players: { NethBot2: { x: 2, y: 64, z: 0 } } });
+    const at = {};
+    sb.foes = foes.map(([name, x]) => ({ name, dist: Math.abs(x), ent: { position: new Vec3(x, 64, 0) } }));
+    Object.assign(sb, o);
+    sb.onToss = (s) => { at.toss = s.clock; at.left = s.foes.length; s.collect('NethBot2', 'iron_leggings'); };
+    assert.strictEqual((await sb.handOffPieces('NethBot2', ['iron_leggings'])).given, 1);
+    return Object.assign(at, { covered: sb.covered || [] });
+  };
+  const near = await run([['zombie', -4]]);
+  assert.deepStrictEqual([near.covered, near.left], [['zombie:6000'], 0]);
+  assert.deepStrictEqual((await run([['zombie', 6.5]])).covered, ['zombie:6000'], 'à 4,5 blocs de LUI');
+  const quiet = await run([]);
+  for (const f of [['zombie', 11], ['skeleton', -8], ['creeper', 4]]) {
+    const r = await run([f]);
+    assert.deepStrictEqual([r.covered, r.toss], [[], quiet.toss], f.join());
+  }
+  const fled = await run([], { escapeUntil: 3000 });
+  assert.ok(fled.toss >= 3000 && fled.toss <= 4500, 'une fuite en cours se finit d abord : ' + fled.toss);
 });
 
 test('lingots entre mineurs (22/12) : quantité exacte ; le heartbeat (pièces) ne prouve rien, seul le ramassage compte', async () => {

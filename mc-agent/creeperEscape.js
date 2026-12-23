@@ -61,13 +61,57 @@ function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP, st
       if (seen.has(key)) continue;
       seen.add(key);
       n.steps = c.steps + 1;
+      n.prev = c;
       n.dist = far(n, creeper);
       if (n.dist < c.dist && n.dist < CREEPER_CLEAR + n.steps * CREEPER_PACE) continue;   // il y serait avant nous
       if (foes.some((f) => far(n, f) < FOE_CLEAR)) continue;
       queue.push(n);
     }
   }
-  return best && { x: best.x, y: best.y, z: best.z, steps: best.steps, dist: best.dist };
+  if (!best) return null;
+  const path = [];
+  for (let c = best; c && c.steps; c = c.prev) path.unshift({ x: c.x, y: c.y, z: c.z });
+  return { x: best.x, y: best.y, z: best.z, steps: best.steps, dist: best.dist, path };
+}
+
+/** PUR — tout droit jusqu'à cette case, au même niveau, le corps (0,6 de large) toujours sur un sol sûr ? */
+function lineOk(blockAt, self, cell) {
+  const y = Math.floor(self.y + 0.01);
+  if (cell.y !== y) return false;
+  const dx = cell.x + 0.5 - self.x; const dz = cell.z + 0.5 - self.z;
+  const n = Math.hypot(dx, dz);
+  if (!(n > 0.05)) return true;
+  for (let d = 0; ; d = Math.min(n, d + 0.4)) {
+    for (const side of [-0.3, 0.3]) {
+      const x = Math.floor(self.x + (dx * d - dz * side) / n); const z = Math.floor(self.z + (dz * d + dx * side) / n);
+      const floor = blockAt(x, y - 1, z);
+      if (!full(floor) || BAD.test(floor.name) || !open(blockAt(x, y, z)) || !open(blockAt(x, y + 1, z))) return false;
+    }
+    if (d >= n) return true;
+  }
+}
+
+/**
+ * PUR — où viser maintenant sur ce trajet, pour courir aux touches sans attendre le pathfinder : la case la plus lointaine
+ * qu'on rejoint tout droit, sinon la suivante. `at` : le rang déjà atteint. → { at, x, z, jump, sprint } | null (arrivé)
+ */
+function steer({ blockAt, self, path, at = 0 } = {}) {
+  if (!Array.isArray(path) || !path.length || !okPos(self)) return null;
+  const fx = Math.floor(self.x); const fz = Math.floor(self.z);
+  for (let k = path.length - 1; k >= at; k--) {
+    if (path[k].x === fx && path[k].z === fz && Math.abs(path[k].y - self.y) < 1.3) { at = k + 1; break; }
+  }
+  if (at >= path.length) return null;
+  let j = at;
+  while (j + 1 < path.length && j < at + 5 && lineOk(blockAt, self, path[j + 1])) j++;
+  const t = path[j];
+  const dx = t.x + 0.5 - self.x; const dz = t.z + 0.5 - self.z; const n = Math.hypot(dx, dz) || 1;
+  // Un virage au bord d'un vide ou d'une mare : l'élan emporterait un bloc trop loin, on y arrive au pas.
+  const bx = Math.floor(t.x + 0.5 + dx / n); const bz = Math.floor(t.z + 0.5 + dz / n);
+  const under = [1, 2, 3].map((k) => blockAt(bx, t.y - k, bz));
+  const floor = under.find((b) => !open(b));
+  const risky = open(blockAt(bx, t.y, bz)) && (!full(floor) || BAD.test(floor.name));
+  return { at, x: t.x + 0.5, z: t.z + 0.5, jump: path[at].y > Math.floor(self.y + 0.01), sprint: !(n < 2 && risky) };
 }
 
 /** PUR — garder le trajet en cours ? Le reposer sans raison coupe le pathfinder : arrêt, touches relâchées, minage annulé. */
@@ -77,4 +121,4 @@ function keepRoute({ dest, creeper, self, movedLast = Infinity } = {}) {
   return gap(self) > 1 && gap(creeper) >= ESCAPE_MIN && gap(self) < gap(creeper) && movedLast >= 0.8;
 }
 
-module.exports = { stepTo, escapeRoute, keepRoute, ESCAPE_MIN, ESCAPE_KEEP };
+module.exports = { stepTo, escapeRoute, keepRoute, lineOk, steer, ESCAPE_MIN, ESCAPE_KEEP };

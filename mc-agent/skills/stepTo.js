@@ -196,4 +196,4 @@ function createStepper(bot, { token = null, busy = null } = {}) {
   };
 }
 
-module.exports = { createStepper, coast, unsafe };
+module.exports = { createStepper, coast, unsafe, FALLING };
