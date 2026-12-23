@@ -1,0 +1,94 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const R = require('./rendezvous');
+const { retreatCell } = require('./handoff');
+const { createClaims } = require('./claims');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+test('integ4 32.8 : receveur à y 15, bases voisines → rendez-vous, à pied depuis la surface', () => {
+  const p = R.tripPlan({ self: { x: 78, y: 70, z: 41 }, mate: { x: 152, y: 15, z: 73 }, safe: { x: 99, y: 65, z: 34 }, mateSafe: { x: 115, y: 63, z: 23 } });
+  assert.strictEqual(p.mode, 'rdv');
+  assert.ok(p.rdvS < 40 && p.walkS > 80, JSON.stringify(p));
+});
+
+test('donneur sous terre → son /home safe d abord ; sans home sûr à soi, sous terre → pas de rendez-vous', () => {
+  const o = { self: { x: 300, y: 12, z: 0 }, mate: { x: 150, y: 15, z: 73 }, mateSafe: { x: 115, y: 63, z: 23 } };
+  const p = R.tripPlan({ ...o, safe: { x: 99, y: 65, z: 34 } });
+  assert.deepStrictEqual([p.mode, p.viaHome], ['rdv', true]);
+  assert.strictEqual(R.tripPlan({ ...o, safe: null }).mode, 'walk');
+});
+
+test('la marche garde la main : tout près, en surface à deux pas de sa base, home inconnu, rendez-vous manqué à l instant', () => {
+  const self = { x: 0, y: 64, z: 0 };
+  const mateSafe = { x: 40, y: 64, z: 0 };
+  assert.strictEqual(R.tripPlan({ self, mate: { x: 30, y: 64, z: 0 }, mateSafe }).mode, 'walk');
+  assert.strictEqual(R.tripPlan({ self, mate: { x: 45, y: 64, z: 5 }, mateSafe }).mode, 'walk');
+  const deep = { x: 100, y: 12, z: 0 };
+  assert.strictEqual(R.tripPlan({ self, mate: deep, mateSafe: null }).mode, 'walk');
+  assert.strictEqual(R.tripPlan({ self, mate: deep, mateSafe, rested: false }).mode, 'walk');
+  assert.strictEqual(R.tripPlan({ self, mate: deep, mateSafe }).mode, 'rdv');
+  assert.strictEqual(R.tripPlan({ self, mate: null, mateSafe }).mode, 'rdv');      // marche déjà ratée
+});
+
+test('marche : abandon 30 s après le dernier progrès réel, jamais pendant qu on se rapproche', () => {
+  const w = R.approachWatch({ now: 0 });
+  for (let t = 0; t <= 60000; t += 1000) assert.strictEqual(w.note(100 - t / 5000 * 3, t), false);
+  const best = w.best();
+  for (let t = 61000; t < 88000; t += 1000) assert.strictEqual(w.note(best + 5 - (t % 2000) / 1000, t), false);
+  assert.strictEqual(w.note(best - 1, 95000), true);                                // 1 bloc gagné n est pas un progrès
+});
+
+test('donneur : attente bornée — pas de réponse, réponse puis personne, déconnecté, arrivé', () => {
+  assert.strictEqual(R.donorStep({ waitedMs: 39000 }), 'wait');
+  assert.strictEqual(R.donorStep({ waitedMs: 40000 }), 'no_answer');
+  assert.strictEqual(R.donorStep({ waitedMs: 50000, answeredMs: 20000 }), 'wait');
+  assert.strictEqual(R.donorStep({ waitedMs: 80000, answeredMs: 35000 }), 'no_show');
+  assert.strictEqual(R.donorStep({ waitedMs: 1000, online: false }), 'gone');
+  assert.strictEqual(R.donorStep({ waitedMs: 1000, visibleDist: 6 }), 'meet');
+});
+
+test('receveur : ne part ni en combat, ni blessé, ni dans l eau, ni pendant un craft', () => {
+  const ok = { hp: 18, hasSafe: true, skill: 'branchMine' };
+  assert.strictEqual(R.receiverGate(ok), null);
+  for (const [o, why] of [[{ hp: 5 }, 'low_hp'], [{ inWater: true }, 'water'], [{ threat: 6 }, 'fight'], [{ fighting: true }, 'fight'],
+    [{ busy: true }, 'busy'], [{ sheltered: true }, 'sheltered'], [{ skill: 'ensureArmor' }, 'skill'], [{ hasSafe: false }, 'no_home']]) {
+    assert.strictEqual(R.receiverGate({ ...ok, ...o }), why);
+  }
+});
+
+test('receveur à la base : repart équipé, seul, en danger ou au bout du temps', () => {
+  const b = { elapsedMs: 5000, worn: 3, offers: 1, donorDist: 5 };
+  assert.strictEqual(R.receiverStep(b), 'stay');
+  assert.strictEqual(R.receiverStep({ ...b, worn: 4 }), 'done');
+  assert.strictEqual(R.receiverStep({ ...b, offers: 0 }), 'done');
+  assert.strictEqual(R.receiverStep({ ...b, donorDist: null, elapsedMs: 8000 }), 'alone');
+  assert.strictEqual(R.receiverStep({ ...b, donorDist: null, threat: 7 }), 'danger');
+  assert.strictEqual(R.receiverStep({ ...b, threat: 7 }), 'stay');                   // un joueur en armure est à côté
+  assert.strictEqual(R.receiverStep({ ...b, elapsedMs: 90000 }), 'timeout');
+  assert.strictEqual(R.receiverStep({ ...b, elapsedMs: 90000, receiving: true }), 'stay');
+});
+
+test('l appel passe par le vrai claims.js : lu par l autre, expire si le donneur meurt', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rdv-')), 'claims.json');
+  let t = 1000;
+  const donor = createClaims(file, { username: 'NethBot2', now: () => t });
+  const recv = createClaims(file, { username: 'NethBot3', now: () => t });
+  assert.ok(donor.tryClaim(R.offerKey('NethBot3', 'NethBot2')));
+  assert.strictEqual(recv.peek(R.offerKey('NethBot3', 'NethBot2')).by, 'NethBot2');
+  assert.ok(recv.tryClaim(R.answerKey('NethBot3')));
+  assert.strictEqual(donor.peek(R.answerKey('NethBot3')).by, 'NethBot3');
+  t += 121000;
+  assert.ok(!recv.peek(R.offerKey('NethBot3', 'NethBot2')));
+});
+
+test('recul après le jet : tourne au coude de la galerie, ne traverse pas le receveur, null en cul-de-sac', () => {
+  const cells = (list) => { const s = new Set(list.map((c) => c.join())); return (x, y, z) => s.has([x, y, z].join()); };
+  // Receveur en (0,0), donneur en (1,0) ; derrière lui la paroi, la galerie tourne vers +z.
+  const bend = cells([[0, 15, 0], [1, 15, 0], [1, 15, 1], [1, 15, 2], [1, 15, 3], [1, 15, 4], [-1, 15, 0], [-2, 15, 0], [-3, 15, 0]]);
+  const c = retreatCell({ from: { x: 1.5, y: 15, z: 0.5 }, away: { x: 0.5, y: 15, z: 0.5 }, walkable: bend });
+  assert.ok(c && c.x === 1 && c.z >= 3 && c.dist >= 3, JSON.stringify(c));
+  assert.strictEqual(retreatCell({ from: { x: 1.5, y: 15, z: 0.5 }, away: { x: 0.5, y: 15, z: 0.5 }, walkable: cells([[0, 15, 0], [1, 15, 0], [-3, 15, 0]]) }), null);
+});

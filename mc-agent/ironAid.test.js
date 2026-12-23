@@ -53,10 +53,14 @@ test('pièce déjà forgée en poche → prêt à livrer', () => {
 test('deux aidants : jamais la même pièce', () => {
   const other = M('NethBot1', { aidTo: 'NethBot2', aidPieces: [C], aidIngots: 0 });
   assert.deepStrictEqual(plan({ mates: [other, M('NethBot2', need([L, C]))] }).pieces, [L]);
-  assert.strictEqual(plan({ mates: [other, M('NethBot2', need([C]))] }), null);
+  // Pièce prise : je ne la refais pas. L'aidant n'a pas encore le fer → au plus des lingots en renfort (23/12) ;
+  // il l'a → rien du tout.
+  assert.deepStrictEqual(plan({ mates: [other, M('NethBot2', need([C]))] }).pieces, []);
+  const rich = Object.assign({}, other, { iron: 8 });
+  assert.strictEqual(plan({ mates: [rich, M('NethBot2', need([C]))] }), null);
   // conflit simultané : le plus petit nom garde, l'autre cède.
   const cur = { to: 'NethBot2', pieces: [C] };
-  assert.strictEqual(plan({ current: cur, mates: [other, M('NethBot2', need([C]))] }), null);
+  assert.strictEqual(plan({ current: cur, mates: [rich, M('NethBot2', need([C]))] }), null);
   const later = M('NethBot4', { aidTo: 'NethBot2', aidPieces: [C] });
   assert.deepStrictEqual(plan({ current: cur, mates: [later, M('NethBot2', need([C]))] }).pieces, [C]);
 });
@@ -136,4 +140,62 @@ test('enchaînement : le plan fait foi, null → diamant, undefined → comme av
   assert.strictEqual(f({ ironAid: AID() }), 'iron_help');
   assert.strictEqual(f({ ironAid: null }), 'diamond');
   assert.strictEqual(f({}), 'iron_help');
+});
+
+// ─── 23/12 (integ4) ─────────────────────────────────────────────────────────────────────────────
+test('integ4 42.0 : 5 lingots en main, lui n a que du brut → je forge le casque ; sans lingots, je le laisse fondre', () => {
+  const m = M('NethBot3', Object.assign(need([H], 9), { ingots: 0, iron: 9 }));
+  const p = plan({ selfName: 'NethBot1', mates: [m], pocket: { ingots: 5 } });
+  assert.deepStrictEqual([p.to, p.pieces], ['NethBot3', [H]]);
+  assert.strictEqual(plan({ selfName: 'NethBot1', mates: [m], pocket: { raw: 5 } }), null);
+  assert.strictEqual(plan({ selfName: 'NethBot1', mates: [Object.assign({}, m, { ingots: 5 })], pocket: { ingots: 5 } }), null);
+});
+
+test('integ4 40.0 : la dernière pièce est prise par un aidant SANS fer → renfort en lingots, puis plus rien une fois couvert', () => {
+  const m = M('NethBot3', need([H]));
+  const o = M('NethBot1', { aidTo: 'NethBot3', aidPieces: [H] });
+  const p = plan({ selfName: 'NethBot2', mates: [m, o], pocket: { raw: 3 } });
+  assert.deepStrictEqual([p.support, p.pieces, p.ingots, p.need, p.ready], [true, [], 5, 5, false]);
+  assert.strictEqual(plan({ selfName: 'NethBot2', mates: [m, o], pocket: { ingots: 5 } }).ready, true);
+  assert.strictEqual(plan({ selfName: 'NethBot2', mates: [m, Object.assign({}, o, { iron: 5 })], pocket: {} }), null);
+  assert.strictEqual(plan({ selfName: 'NethBot2', mates: [m, Object.assign({}, o, { aidHeld: true })], pocket: {} }), null);
+});
+
+test('un renfort sans fer ne fait pas lâcher sa pièce au premier aidant (pas de va-et-vient)', () => {
+  const m = M('NethBot3', need([H]));
+  const helper = M('NethBot2', { aidTo: 'NethBot3', aidPieces: [], aidIngots: 5, aidSupport: true, aidHeld: false });
+  assert.deepStrictEqual(plan({ selfName: 'NethBot1', mates: [m, helper], pocket: {} }).pieces, [H]);
+});
+
+test('une vraie pièce à faire passe avant un renfort', () => {
+  const mates = [M('NethBot3', need([H])), M('NethBot1', { aidTo: 'NethBot3', aidPieces: [H] }), M('NethBot4', need([C]))];
+  assert.strictEqual(plan({ selfName: 'NethBot2', mates, pocket: {} }).to, 'NethBot4');
+});
+
+test('hors de portée à pied mais bases voisines → plan gardé (rendez-vous)', () => {
+  const m = M('NethBot1', Object.assign(need([C]), { x: 600, safe: { x: 40, y: 64, z: 0 } }));
+  assert.strictEqual(plan({ mates: [m] }), null);
+  assert.strictEqual(plan({ mates: [m], safe: { x: 0, y: 64, z: 0 } }).to, 'NethBot1');
+});
+
+test('retardataire : pièces annoncées laissées aux aidants tant qu il en manque d autres, doublées sinon', () => {
+  const mates = [M('NethBot1', { aidTo: 'NethBot3', aidPieces: [C] }), M('NethBot2', { aidTo: 'NethBot9', aidPieces: [B] }),
+    M('Mort', { aidTo: 'NethBot3', aidPieces: [H], at: T0 - 600000 })];
+  const incoming = A.incomingPieces({ me: 'NethBot3', mates, missing: [H, C, B], now: T0 });
+  assert.deepStrictEqual(incoming, [C]);
+  assert.deepStrictEqual(A.leaveToHelpers({ missing: [H, C, B], incoming }), [C]);
+  assert.deepStrictEqual(A.leaveToHelpers({ missing: [C], incoming }), []);
+});
+
+test('surplus remis avec la pièce : lingots puis brut, borné à son manque, ma réserve gardée', () => {
+  assert.deepStrictEqual(A.surplusGift({ ingots: 4, raw: 6, reserve: 3, deficit: 20 }), { iron_ingot: 4, raw_iron: 3 });
+  assert.deepStrictEqual(A.surplusGift({ ingots: 9, raw: 6, deficit: 5 }), { iron_ingot: 5 });
+  assert.strictEqual(A.surplusGift({ ingots: 4, reserve: 3, deficit: 5 }), null);
+  assert.strictEqual(A.surplusGift({ ingots: 9, deficit: 0 }), null);
+});
+
+test('chaîne : renfort → fondre ce que j ai, puis livrer des lingots, jamais de forge', () => {
+  const ctx = (inv, ready) => ({ inv: Object.assign({}, PICK, inv), y: 16, worn: [H, C, L, B], ironAid: AID({ pieces: [], ingots: 5, need: 5, support: true, ready }) });
+  assert.strictEqual(next(ctx({ raw_iron: 5 }, false)), next({ ...ctx({ raw_iron: 5 }, false), ironAid: AID({ pieces: [], ingots: 5, need: 5 }) }));
+  assert.strictEqual(next(ctx({ iron_ingot: 5 }, true)), 'help_deliver');
 });
