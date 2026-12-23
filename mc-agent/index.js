@@ -2498,6 +2498,21 @@ function aidMoot(to) {
   return a.moot;
 }
 
+/**
+ * Étape coupée par un combat, une fuite ou un repas : le chemin n'est pas bouché. Attendre le calme, repartir d'ici (carteD1 13,26 :
+ * un creeper, base « inaccessible » en 4,6 s à deux pas d'elle ; carteD4 11,28 et 11,39 : le plastron de NethBot3 jamais remis).
+ * → null (rien ne me retient) | true (calme) | false (trop long : au planner de décider).
+ */
+async function walkHeld(tok, watch, maxMs = CAVE_CALM_MS) {
+  const by = _caveAlert();
+  if (!by) return null;
+  const t0 = Date.now();
+  const calm = await _caveSettle(tok, maxMs);
+  watch.reset(Date.now());                                     // la fuite m'a éloigné : on compte d'ici
+  emit({ type: 'aid_walk_held', by, calm, took_ms: Date.now() - t0 });
+  return calm;
+}
+
 /** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
 async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
   const t0 = Date.now();
@@ -2509,6 +2524,7 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
   let claimAt = 0;
   let stalled = false;
   let digs = 0;                                                // percées faites ; une ratée n'est pas retentée
+  let held = null;
   while (Date.now() - t0 < maxMs && stuck < 1 + WALK_TURNS.length) {
     if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return false;
     const me = bot.entity.position;
@@ -2537,6 +2553,9 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
     };
     try { await gotoWithTimeout(bot, goal, IRON_AID_LEG_MS, stop); } catch (e) { swallow('iron_aid:walk', e); }
     if (tok.cancelled || lifeStale(gen)) return false;
+    held = await walkHeld(tok, watch, Math.min(CAVE_CALM_MS, left()));
+    if (held === false) break;
+    if (held) { stalled = false; continue; }
     const p = bot.entity.position;
     // Tout près d'un équipier muré, le pathfinder s'épuise (rdvp1 : 2 min à 8 blocs) : on creuse tout droit jusqu'à lui, une fois.
     // De plus loin aussi, après 15 s sans se rapprocher (rendezvous.tunnelPlan).
@@ -2558,7 +2577,7 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
     if (stuck) await sleep(1500);
   }
   const last = matePos(to);
-  emit({ type: 'aid_walk_stalled', to, why: left() <= 0 ? 'late' : 'no_path', dist: last ? Math.round(_distTo(last.pos)) : null, took_ms: Date.now() - t0 });
+  emit({ type: 'aid_walk_stalled', to, why: left() <= 0 ? 'late' : held === false ? 'held' : 'no_path', dist: last ? Math.round(_distTo(last.pos)) : null, took_ms: Date.now() - t0 });
   return false;
 }
 
@@ -2583,6 +2602,9 @@ async function walkToPoint(q, tok, gen, idle = () => false) {
       await gotoWithTimeout(bot, goal, IRON_AID_LEG_MS,
         () => { if (watch.note(_distTo(q), Date.now())) stalled = true; return stalled || tok.cancelled || lifeStale(gen) || idle(); });
     } catch (e) { swallow('rdv:walk', e); }
+    const held = await walkHeld(tok, watch);
+    if (held === false) return false;
+    if (held) { stalled = false; continue; }
     const p = bot.entity.position;
     stuck = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3 ? stuck + 1 : 0;
   }
@@ -2639,13 +2661,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
     if (dead() || !w || !w.warped) return miss('no_home');
   }
   const served = () => aidMoot(to);
-  let there = await walkToPoint(base, tok, gen, served);
-  if (!there && !plan.viaHome && !served() && !dead()) {       // à deux pas, sans chemin (carteD1 : 1,4 bloc sous elle ; carteD4) : par /home
-    const w = await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
-    there = !dead() && !!(w && w.warped) && await walkToPoint(base, tok, gen, served);
-    if (there) emit({ type: 'rdv', role: 'donor', phase: 'home', to, took_ms: Date.now() - t0 });
-  }
-  if (!there) return miss(served() ? 'served' : 'base_unreachable');
+  if (!(await walkToPoint(base, tok, gen, served))) return miss(served() ? 'served' : 'base_unreachable');
   let offeredAt = 0;
   let refreshAt = 0;
   let answeredAt = null;
