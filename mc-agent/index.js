@@ -1036,6 +1036,18 @@ function confineWithSquad() {
   } catch (e) { return false; }
 }
 
+/**
+ * Ce que le rappel à la base ne coupe jamais (23/12, carteC9/NethBot1 40,6 : 8 fers restés dans un four à 180 blocs, 12 s après
+ * l'avoir chargé) : une remise, un ramassage, une cuisson à portée, un filon en cours. Un donneur porte ses 4 pièces : il
+ * mine où est le fer. → le motif, ou null
+ */
+function confineHoldWhy() {
+  if (_ironAidBusy || _rdvBusy) return 'delivery';
+  if (_furnaceJobBusy || (_furnaceJob && furnaceJobNear())) return 'furnace';
+  if (_caveTripBusy || _mountainBusy) return 'ore';
+  return world.objective && world.objective.type === 'iron_help' && _wornArmor().size >= 4 ? 'donor' : null;
+}
+
 // ENFORCEMENT confine no-give (brique 1) : le bot a dérivé hors de sa poche (> rayon ×1.25) →
 // /home ancre (commande joueur, secure-then-warp inclus). C'est CE retour qui casse le pattern
 // mortel « atteint iron_deep → explore loin → eau → churn » (vécu world_ax2 toute la nuit).
@@ -1065,6 +1077,7 @@ setInterval(() => {
     // `_confineGraceUntil` (fix run10) : un trek lointain arrivé noyé/sous terre n'a pas posé sa base ;
     // le rappeler à l'ancre le renverrait dans la zone morte qu'il vient de quitter (18 cas mesurés).
     const graceHold = Date.now() < _confineGraceUntil;
+    if (confineHoldWhy()) return;                              // four, remise ou filon en cours (23/12)
     const dist = Math.hypot(p.x - conf.x, p.z - conf.z);
     const withSquad = confineWithSquad();
     if (withSquad && shouldEnforceConfine({ dist, radius: conf.radius, busy: busy || graceHold, now: Date.now(), lastAt: _lastConfineEnforceAt })
@@ -1342,7 +1355,7 @@ async function safeWarpHome(name, opts = {}) {
     const veto = safeHomeVeto(opts.ctx || 'safe_warp');
     if (veto) return { warped: false, cancelled: false, camped: true, why: veto.why };
   }
-  if (/^(iron_aid|rdv|wood_trip|surface_iron)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
+  if (/^(iron_aid|rdv|wood_trip|surface_iron|confine_enforce)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
   const goOpts = { ctx: opts.ctx || 'safe_warp' };
   // Mort pendant la mise en sécurité : ce /home appartient à la vie d'avant. Envoyé quand même, il arrachait le bot
   // de son butin où /back venait de le poser (secp1/NethBot3, 36,6 min : armure complète perdue).
