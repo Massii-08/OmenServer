@@ -81,7 +81,7 @@ function world(o = {}) {
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { const c = pf.canDig; pf.canDig = t.canDig; try { return await fn(); } finally { pf.canDig = c; } },
     pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); }, GoalNearXZ: function (x, z, r) { Object.assign(this, { x, z, r }); } },
     openNeighborOf: () => null, boundedTask: async (start, ms, q) => start(q.parent),
-    tunnelTo: async (b, t, q) => { sb.tunnels++; sb.tunnelAt = sb.at(); sb.tunnelOpts = q; if (t.y - pos.y > 2) return { ok: false, reason: 'target_above' }; await sb.sleep(6000); if (o.tunnel === false) return { ok: false, reason: 'lava_ahead' }; Object.assign(pos, { x: t.x - 2, y: t.y, z: t.z }); return { ok: true }; },
+    tunnelTo: async (b, t, q) => { sb.tunnels++; sb.tunnelAt = sb.at(); sb.tunnelOpts = q; if (t.y - pos.y > 2 + (q.climb || 0)) return { ok: false, reason: 'target_above' }; await sb.sleep(6000); if (o.tunnel === false) return { ok: false, reason: 'lava_ahead' }; Object.assign(pos, { x: t.x - 2, y: t.y, z: t.z }); return { ok: true }; },
     rebuildPickHere: async (w) => {
       if (items.some((i) => /_pickaxe$/.test(i.name))) return true;
       if (o.noMatter) return false;
@@ -244,13 +244,17 @@ test('trajet calé à 10 blocs, personne d\'autre : percé à la main en moins d
   assert.strictEqual(r.ok, true);
 });
 
-// carteC7/NethBot1 7.0 et 9.8 : la galerie ne sait pas monter (`target_above`), et rien d'autre n'était tenté.
-test('minerai 6 blocs au-dessus : les jambes d\'abord, elles montent', async () => {
-  const sb = world({ from: { x: 23 }, ores: [{ material: 'iron_ore', x: 30, y: 46, z: 0 }], way: (g, dig, s) => (dig && of(s, 'cave_legs').length ? 1 : 'Timeout') });
-  const r = await sb.ck.run(sb.go());
-  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
-  assert.strictEqual(sb.tunnels, 0);
-  assert.ok(sb.digs[0] < 30, `miné à ${sb.digs[0]} s`);
+// carteC7/NethBot1 7.0 et 9.8 : la galerie ne savait pas monter (`target_above`), et rien d'autre n'était tenté.
+test('minerai 6 blocs au-dessus : la galerie y monte ; bloquée, les jambes ont leur chance', async () => {
+  const above = { from: { x: 23 }, ores: [{ material: 'iron_ore', x: 30, y: 46, z: 0 }] };
+  const sb = world(Object.assign({ way: () => 'Timeout' }, above));
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+  assert.strictEqual(sb.tunnels, 1);
+  assert.ok(sb.digs[0] < 45, `miné à ${sb.digs[0]} s`);
+  assert.deepStrictEqual(of(sb, 'cave_tunnel').map((e) => [e.ok, e.up]), [[true, 6]]);
+  const wet = world(Object.assign({ tunnel: false, way: (g, dig, s) => (dig && of(s, 'cave_legs').length ? 1 : 'Timeout') }, above));
+  assert.strictEqual((await wet.ck.run(wet.go())).ok, true, JSON.stringify(wet.events));
+  assert.strictEqual(of(wet, 'cave_legs').length, 1);
 });
 
 test('galerie arrêtée par la lave à 10 blocs : les jambes ont leur chance', async () => {
