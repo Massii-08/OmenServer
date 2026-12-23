@@ -167,11 +167,12 @@ function mountainGate(sig = {}) {
 
 /**
  * PUR — s'arrêter maintenant et aller fondre ? sig = { need (fer qui manque à l'équipement), have (brut + lingots + four), raw, tod, worn, night }
- * `need` ≤ 0 = on mine pour un coéquipier : pas de compte à atteindre. `night` = chantier de nuit sous la roche.
+ * `left` (donneur) = fer encore à trouver pour le coéquipier (goals.helpIronLeft) : il remplace need/have. `need` ≤ 0 = pas de
+ * compte à atteindre. `night` = chantier de nuit sous la roche.
  */
 function mountainStop(sig = {}) {
   const s = sig || {};
-  if (s.need > 0 && s.have >= s.need) return 'enough';
+  if (_fin(s.left) ? s.left <= 0 : s.need > 0 && s.have >= s.need) return 'enough';
   if (s.night || !_fin(s.tod) || (_fin(s.worn) && s.worn >= 2)) return null;
   const raw = Number(s.raw) || 0;
   const limit = raw >= PIECE_MIN_IRON ? MOUNTAIN_DUSK_TICK + 500 - SMELT_TICKS * Math.min(8, raw) : MOUNTAIN_DUSK_TICK;

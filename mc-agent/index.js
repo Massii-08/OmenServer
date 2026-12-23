@@ -77,7 +77,7 @@ const { equipItem, eat } = require('./skills/equip');
 const { loiter } = require('./skills/loiter');
 const fs = require('fs');
 const { runPlanner } = require('./planner');
-const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, diamondArmorPlanOf, swordPlanOf } = require('./goals');
+const { chainFor, buildCtxInv, firstUnmet, armorNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
 const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
@@ -11233,12 +11233,21 @@ function _mountainNoteTried(key, why) {
 const _rawIron = () => ((bot.inventory && bot.inventory.items()) || []).reduce((n, i) => n + (i.name === 'raw_iron' ? i.count : 0), 0);
 let _mountainIron0 = null;                      // fer brut au départ du chantier — lu par skillExpiredGain
 
+/** Donneur : fer encore à trouver pour le coéquipier, au compte des buts d'entraide et au plan du moment. */
+function helpIronLeftNow() {
+  return helpIronLeft({ inv: buildCtxInv(bot), ironAid: ironAidNow(), furnaceIron: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 });
+}
+
 /** S'arrêter et aller fondre ? Même compte que les buts fer de goals.js (sinon le but resterait ouvert). */
 function _mountainStopNow(night) {
   const inv = buildCtxInv(bot);
   const worn = _wornArmor();
   const raw = inv.raw_iron || 0;
+  // Donneur : le compte du PLAN. Le sien vaut 3 (la pioche de fer qu'il n'a presque jamais) : 6 parties sur 9 en « enough »
+  // devant le filon, sans rien miner (carteC7/NethBot1 25,5 : 9 minerais laissés, puis 15 min de galerie).
+  const helping = !!world.objective && world.objective.type === 'iron_help';
   return mountainIronPick.mountainStop({
+    left: helping ? helpIronLeftNow() : undefined,
     need: ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [...worn] }, 3),
     have: raw + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0), raw, worn: worn.size, night,
     tod: bot.time && bot.time.timeOfDay != null ? bot.time.timeOfDay : null,

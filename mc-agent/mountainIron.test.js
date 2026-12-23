@@ -157,3 +157,10 @@ test('surfaceIronTarget : donneur au fond, de jour, fer connu près de la base �
   assert.strictEqual(go({ ores: ores.map((o) => Object.assign({}, o, { y: 20 })) }), null, 'sous 64 : pas ici');
   assert.strictEqual(go({ base: null }), null);
 });
+
+test('mountainStop : le donneur s arrête au compte du plan (`left`), jamais au sien', () => {
+  const at = (o) => M.mountainStop(Object.assign({ need: 3, have: 3, raw: 3, tod: 3000, worn: 4 }, o));
+  assert.strictEqual(at({}), 'enough', 'pour lui-même : sa pioche');
+  assert.strictEqual(at({ left: 5 }), null);
+  assert.strictEqual(at({ left: 0, need: 24 }), 'enough');
+});

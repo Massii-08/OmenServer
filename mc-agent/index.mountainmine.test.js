@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+const G = require('./goals');
 const grab = (re, l) => { const m = SRC.match(re); assert.ok(m, l + ' introuvable'); return m[0]; };
 const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), n);
 
@@ -22,6 +23,7 @@ function sandbox(o = {}) {
     vec3Lib: V, taskToken: { cancelled: false }, _tpCount: 0, _teamClaims: null, _caveTripBusy: false, _mountainBusy: false, _furnaceJob: null, furnaceJobNear: () => true,
     _mountainCache: {}, mountainIronPick: require('./mountainIron'), caveIronPick: require('./caveIron'),
     mountainMine: require('./skills/mountainMine').mountainMine, armorNeed: require('./goals').armorNeed, buildCtxInv: require('./goals').buildCtxInv,
+    helpIronLeft: G.helpIronLeft, world: { objective: { type: o.aid === undefined ? 'iron_armor' : 'iron_help' } }, ironAidNow: () => (typeof o.aid === 'function' ? o.aid(sb) : o.aid),
     PASSIVE_FOOD_MOBS: require('./survival').PASSIVE_FOOD_MOBS, caveApproachBudgetMs: require('./skills/caveHunt').approachBudgetMs,
     caveTravelVerdict: () => (sb.verdict || false), _wornArmor: () => new Set(o.worn || []), _caveInvTier: () => 2,
     mountainIronForPlanner: () => ({ key: 'k', x: 4, y: 70, z: 0, count: ores.size, dist: 4, visible: ores.size, ores: [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z }; }) }),
@@ -44,7 +46,7 @@ function sandbox(o = {}) {
   };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
-    ...['_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    ...['helpIronLeftNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
     'this.go = runMountainIron; this.gain = skillExpiredGain;'].join('\n'), sb);
   return sb;
 }
@@ -100,4 +102,37 @@ test('un seul maître : ni chasse ni marche opportuniste pendant un minage ou un
   assert.match(SRC, /rareHunt: _diamondHuntBusy \|\| _mountainBusy,/);
   assert.match(SRC, /r = skillExpiredGain\(g, r\);/);
   assert.match(SRC, /^let _mountainBusy = false;/m);
+});
+
+// ─── LE DONNEUR (23/12) : 6 parties sur 9, `enough` à 3 fers (sa pioche) puis quatre fois `enough` sans rien miner ───────
+const FULL4 = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
+const PLAN = (o) => Object.assign({ to: 'NethBot2', pieces: ['iron_chestplate'], ingots: 0, need: 8, ready: false, deficit: 8 }, o);
+const VEIN = (n) => Array.from({ length: n }, (_, i) => [3 + (i % 3), 70 + Math.floor(i / 3), 0]);
+const nextGoal = (sb, aid) => { const g = G.firstUnmet(G.IRON_HELP_CHAIN, { inv: G.buildCtxInv(sb.bot), y: 70, mountainIron: { key: 'k' }, ironAid: aid }); return g && g.name; };
+
+test('carteC7/NethBot1 25,5 : 4 pièces, 3 fers, un plastron à faire → il mine ce qui manque au PLAN, pas à lui', async () => {
+  const sb = sandbox({ worn: FULL4, items: [{ name: 'raw_iron', count: 3 }], ores: VEIN(5), aid: PLAN() });
+  assert.strictEqual(nextGoal(sb, PLAN()), 'help_mountain');
+  const r = await sb.go();
+  assert.deepStrictEqual([r.ok, r.iron_got], [true, 5]);
+  assert.notStrictEqual(nextGoal(sb, PLAN()), 'help_mountain');
+});
+
+test('donneur : quand le chantier dit `enough`, le but est atteint ; tant que le but est ouvert, il mine (tous les plans)', async () => {
+  for (const need of [4, 5, 7, 8, 15]) for (const have of [0, 3, 4, 7, 8]) for (const aid of [PLAN({ need }), PLAN({ need: 0, ready: true }), null]) {
+    const sb = sandbox({ worn: FULL4, items: have ? [{ name: 'raw_iron', count: have }] : [], ores: VEIN(6), aid });
+    const open = nextGoal(sb, aid) === 'help_mountain';
+    const r = await sb.go();
+    const label = JSON.stringify({ need, have, aid: aid && aid.ready });
+    if (open) assert.ok(r.ok && r.iron_got > 0, label); else assert.strictEqual(r.held, 'enough', label);
+    if (done(sb).outcome === 'enough') assert.notStrictEqual(nextGoal(sb, aid), 'help_mountain', label);
+  }
+});
+
+test('donneur : le fer au four, tout près, compte aussi', async () => {
+  const sb = sandbox({ worn: FULL4, ores: VEIN(3), aid: PLAN() });
+  sb._furnaceJob = { count: 8 };
+  assert.strictEqual((await sb.go()).held, 'enough');
+  sb.furnaceJobNear = () => false;
+  assert.strictEqual((await sb.go()).iron_got, 3);
 });
