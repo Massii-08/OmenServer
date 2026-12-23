@@ -18,6 +18,8 @@ const STILL_TICKS = 6;
 const WALL_MS = 3000;
 const JUMP = 1.5;                   // un saut de position pareil n'est pas un pas : recul, /home, correction du serveur
 const YAW_OK = 0.5;                 // rad : la touche ne part que si le bot regarde (à peu près) sa case
+const NUDGE = 0.11;                 // une touche tenue un tick déplace de 0,22 : en deçà de la moitié, elle éloignerait
+const NUDGE_TICKS = 14;
 const HOT = new Set(['magma_block', 'cactus', 'campfire', 'soul_campfire', 'fire', 'soul_fire', 'sweet_berry_bush', 'powder_snow', 'cobweb',
   'ice', 'packed_ice', 'blue_ice', 'frosted_ice', 'slime_block', 'honey_block', 'soul_sand', 'pointed_dripstone']);
 const FALLING = new Set(['gravel', 'sand', 'red_sand', 'suspicious_gravel', 'suspicious_sand']);
@@ -71,6 +73,8 @@ function unsafe(at, x, y, z, down = 0) {
 /**
  * Les jambes d'un skill : une par appel, `end()` dans un `finally`.
  *  land()                 : attend d'être posé (un tour de boucle lu en l'air ne voit pas ses blocs).
+ *  fell()                 : le bloc sous ses pieds vient de partir, le prochain `land` attend la chute.
+ *  center()               : au milieu de sa case, d'un pas de côté sans tourner la tête (le trou sous lui fait un bloc). true = fait.
  *  start(cell, {down})    : part vers une case du même niveau, dans l'axe, déjà ouverte. Ne bloque pas. false = refusé.
  *  arrive()               : attend la fin du pas. true = sur la case.
  *  stop(why), end()       : lâche la touche ; end() rend le bilan { n, ok, fail }.
@@ -87,6 +91,7 @@ function createStepper(bot, { token = null, busy = null } = {}) {
   let landing = null;
   let last = false;                  // issue du dernier pas : il peut finir avant qu'on l'attende
   let due = false;                   // arrivé au-dessus d'un sol parti : la chute vient, `land` l'attend
+  let nudge = null;                  // pas de côté en cours : { cx, cz, y, n, held, done }
 
   const press = (on) => { if (on === ours) return; ours = on; bot.setControlState('forward', on); };
   const busyWhy = () => {
@@ -118,9 +123,26 @@ function createStepper(bot, { token = null, busy = null } = {}) {
     return null;
   }
 
+  /** Relâche ce que `center` tient et rend la main. */
+  const settled = (ok) => { const k = nudge; if (!k) return; nudge = null; for (const c of k.held) bot.setControlState(c, false); k.done(ok); };
+  const sidestep = (e) => {
+    const k = nudge, p = e.position, v = e.velocity, sin = Math.sin(e.yaw), cos = Math.cos(e.yaw);
+    if ((token && token.cancelled) || busyWhy() || (bot.pathfinder && bot.pathfinder.goal) || e.isInWater || ++k.n > NUDGE_TICKS
+      || Math.abs(p.y - k.y) > 0.5 || Math.max(Math.abs(p.x - k.cx), Math.abs(p.z - k.cz)) > 0.6) { settled(false); return; }
+    const rx = k.cx - coast(p.x, v.x), rz = k.cz - coast(p.z, v.z);       // ce qui manque une fois l'élan retombé
+    const f = -(rx * sin + rz * cos), r = rx * cos - rz * sin;            // devant lui, à sa droite
+    if (Math.abs(f) <= NUDGE && Math.abs(r) <= NUDGE) { settled(true); return; }
+    for (const [c, on] of [['forward', f > NUDGE], ['back', f < -NUDGE], ['right', r > NUDGE], ['left', r < -NUDGE]]) {
+      if (on === k.held.has(c)) continue;
+      if (on) k.held.add(c); else k.held.delete(c);
+      bot.setControlState(c, on);
+    }
+  };
+
   const tick = () => {
     const e = bot.entity;
     if (!e || !e.position) return;
+    if (nudge) sidestep(e);
     seen += Math.max(-0.15, Math.min(0.15, turnTo(seen, e.yaw)));
     if (landing) landing(e);
     const j = job; if (!j) return;
@@ -191,9 +213,15 @@ function createStepper(bot, { token = null, busy = null } = {}) {
       return true;
     },
     arrive() { const j = job; return j ? new Promise((r) => j.waiters.push(r)) : Promise.resolve(last); },
+    fell() { due = true; },
+    center() {
+      const e = bot.entity, p = e.position;
+      if (!able || job || nudge || e.onGround !== true || ['forward', 'back', 'left', 'right', 'jump'].some((k) => bot.getControlState(k))) return Promise.resolve(false);
+      return new Promise((done) => { nudge = { cx: Math.floor(p.x) + 0.5, cz: Math.floor(p.z) + 0.5, y: p.y, n: 0, held: new Set(), done }; });
+    },
     stop(why = 'stopped') { finish(false, why); },
-    end() { finish(false, 'end'); landing = null; if (able) { bot.removeListener('physicsTick', tick); bot.removeListener('forcedMove', onForced); } return stats; },
+    end() { finish(false, 'end'); settled(false); landing = null; if (able) { bot.removeListener('physicsTick', tick); bot.removeListener('forcedMove', onForced); } return stats; },
   };
 }
 
-module.exports = { createStepper, coast, unsafe, FALLING };
+module.exports = { createStepper, coast, unsafe, FALLING, HOT, isOpen };

@@ -7107,7 +7107,7 @@ async function gatherStone(goal) {
     if (!pl) return null;
     try {
       rs = await descendDiagonal(bot, Object.assign({}, pl, {
-        stopWhen: () => cobble() - have0 >= want || done(),
+        stopWhen: () => cobble() - have0 >= want || done(), shaft: false,   // des blocs, pas de la profondeur : trois par niveau, et il remonte à pied
         // Survie LÉGÈRE seulement (combat/fuite/manger) : ni torches (miner du charbon désaligne
         // l'escalier, cf. descendDiagonal) ni tossJunk (il jetterait le cobble qu'on vient chercher).
         onSurvivalTick: async () => {
@@ -17239,7 +17239,9 @@ async function descendDiagonal(b, opts, token) {
       return { ok: false, reachedY: y, reason: 'near_base' };
     }
     const capOk = typeof turnFromNests === 'function' ? await turnFromNests(b, opts) : null;
-    const r = await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk }, opts), token);   // contourne l'eau et le vide (22/12)
+    const hp0 = b && b.health;
+    const r = await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, shaft: true, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk }, opts), token);   // contourne l'eau et le vide (22/12)
+    if (r && r.shaft) emit(Object.assign({ type: 'shaft', ok: !!r.ok, reason: r.reason || null, y: Math.round(r.reachedY), hp: Math.round((b.health - hp0) * 10) / 10 }, r.shaft));
     if (r && r.holes) emit(Object.assign({ type: 'stair_holes', ok: !!r.ok, reason: r.reason || null, y: Math.round(r.reachedY) }, r.holes));
     return saySteps('stair', r);
   } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
