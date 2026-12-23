@@ -1509,7 +1509,7 @@ function ctxExtra() {
   return {
     pocketArmorGood, swordsGood, armorCooldownSlots,
     ...bedCtx,
-    hasTable: !!_nearestTable(bot), y: pos ? pos.y : undefined, worn: [..._wornArmor()], offhand, diaPickUpgraded,
+    hasTable: !!_nearestTable(bot), tableStanding: typeof standingTableBlock === 'function' && !!standingTableBlock(), y: pos ? pos.y : undefined, worn: [..._wornArmor()], offhand, diaPickUpgraded,
     mapperTarget: gift.target, giftReady: gift.ready, giftBatch: !!gift.batch, noWood, passiveNear,
     giftNeed: (gift.target && Number.isFinite(gift.need)) ? gift.need : undefined,
     // Fer en grotte : la grappe EXPOSÉE la plus rentable (null → but `iron_cave` sauté). Caché 30 s.
@@ -4117,10 +4117,19 @@ async function reclaimBlock(pos, blockName = 'crafting_table') {
 let _standingTable = null;
 const STANDING_MAX_DIST = 8;
 
+/** La table laissée debout, si elle est encore là, utilisable et à deux pas (sinon null : le but `crafting_table` redevient dû). */
+function standingTableBlock() {
+  const t = _standingTable;
+  const p = bot.entity && bot.entity.position;
+  if (!t || !p || Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) > STANDING_MAX_DIST || _badTables.has(tableKey(t))) return null;
+  const b = bot.blockAt(vec3Lib(t.x, t.y, t.z));
+  return b && b.name === 'crafting_table' ? b : null;
+}
+
 /** Reprend la table laissée debout, sauf si le but `g` va s'en servir. Loin (mort, TP, fuite) : on la laisse. */
 async function reclaimStandingTable(g) {
   const t = _standingTable;
-  if (!t || (g && (g.skill === 'craft' || g.skill === 'ensureArmor'))) return;
+  if (!t || (g && (g.skill === 'craft' || g.skill === 'craftPlanks' || g.skill === 'ensureArmor'))) return;
   _standingTable = null;
   const p = bot.entity && bot.entity.position;
   if (!p) return;
@@ -8726,12 +8735,18 @@ async function holdForNight(g) {
   return { held, cancelled: false };
 }
 
+/** Bûches en poche. */
+function woodHeld() {
+  try { return ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i && /_log$/.test(i.name) ? i.count : 0), 0); }
+  catch (e) { swallow('wood_held', e); return 0; }
+}
+
 async function runSkillWithTelemetry(g) {
   // Vie du lancement (cf. _lifeGen) : les « taskToken.cancelled » ci-dessous lisent le GLOBAL, qui après un
   // respawn porte le jeton vivant du runner suivant — la génération, elle, ne ment pas.
   const _gen = _lifeGen;
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
-  if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // avant que l'abri ou la faim n'emmène le bot
+  if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(typeof nightLockdownNow === 'function' && nightLockdownNow() ? null : g);   // avant que l'abri ou la faim n'emmène le bot
   // Un donneur m'attend à ma base (rendezvous.js). Au retour, le but choisi avant n'est plus forcément le bon.
   if (typeof rdvReceiveStep === 'function' && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
   await foodTripYield();                                      // expédition vers le gibier en cours : on n'y vole pas le pathfinder
@@ -8796,7 +8811,16 @@ async function runSkillWithTelemetry(g) {
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // celle que la forge vient de poser
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  // Partir au bois coûte une à deux minutes : la poche est relue avant (juste après un craft, elle peut être en retard sur le serveur).
+  if (g.skill === 'gatherLog' && typeof g.met === 'function') {
+    await sleep(500);
+    if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+    let enough = false;
+    try { enough = !!g.met(Object.assign({ inv: buildCtxInv(bot) }, ctxExtra())); } catch (e) { swallow('wood:met', e); }
+    if (enough) return { ok: true, why: 'wood_already' };
+  }
   const _t0 = Date.now();
+  const _wood0 = g.skill === 'gatherLog' && typeof woodHeld === 'function' ? woodHeld() : 0;
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
   // attend sa sortie, mais de façon bornée. Passé ce délai il ne compte plus (23/12 : une tâche jamais finie bloquait
   // la descente de nuit, `busy` pendant 8 min) ; `land` ne décompte qu'une fois, même s'il finit par sortir.
@@ -8838,6 +8862,11 @@ async function runSkillWithTelemetry(g) {
     const rec = await recoverLowHp(g.name, { targetHp: lowHpTargetFor(r.reason) || undefined });
     if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     return { ok: false, reason: 'recovering', wait: true, outcome: rec.outcome };
+  }
+  // Bois coupé par le temps mais du bois en plus (23/12) : un progrès, pas un échec — le planner relit la poche.
+  if (g.skill === 'gatherLog' && r && r.reason === 'timeout' && typeof woodHeld === 'function') {
+    const got = woodHeld() - _wood0;
+    if (got > 0) { emit({ type: 'goal_partial', name: g.name, got }); return { ok: true, partial: true, got }; }
   }
   if (!r || (r.ok === false && !r.wait)) {
     emit(Object.assign({ type: 'goal_failed', name: g.name, reason: (r && r.reason) || 'unknown' }, (r && r.err) ? { err: String(r.err).slice(0, 80) } : {}));
@@ -8917,6 +8946,7 @@ async function startMapper() {
   }, mapperToken);
   const res = await runKit();
   if (mapperToken.cancelled) return;
+  await reclaimStandingTable(null);
   if (res.stalled) emit({ type: 'mapper_kit_stalled', goal: res.goal }); // on cartographie quand même (dégradé)
   else await tryKitUpgrade();
   if (mapperToken.cancelled) return;
@@ -14540,6 +14570,7 @@ async function runAutonomousBody(sender, objType, myTok) {
     res = await runChain();
   }
   if (myTok.cancelled) return; // préempté par une commande
+  await reclaimStandingTable(null);                             // chaîne finie sur un craft : la table repart avec le bot
   if (res.done) {
     // DIAG done-immédiat (nuit 16/07 : done <1 s post-start, reproductible, cause introuvable à
     // l'œil) : dumper le CTX exact qui a rendu firstUnmet nul — inventaire, armure portée, y.
@@ -14643,6 +14674,7 @@ async function onSpawn() {
   boundBotDig(bot, { emit });          // avant wireDuel / wireEatLock : leurs attentes ne comptent pas comme du creusage
   watchPickLoss(bot, { emit });
   bot._worldMemory = worldMemoryBootstrap;
+  bot._teamClaims = _teamClaims;       // lu par skills/fellTree.js (chacun son arbre) ; au 1er spawn, reposé à sa création
   bot._worldKey = worldKey(bot, args['world-label']);
   // RC4 : cibles dirigées ÉPUISÉES (arrivé dessus, rien trouvé) — Set session lu par explore.js.
   // Survit aux respawns MC (même process) : une prairie pelée le reste après une mort.
@@ -14661,6 +14693,7 @@ async function onSpawn() {
     // Même fichier que l'anti-collision minerai du mode resource — les clés sont préfixées.
     if (args.claims && !_teamClaims) {
       try { _teamClaims = createClaims(String(args.claims), { username: bot.username }); } catch (e) { _teamClaims = null; }
+      bot._teamClaims = _teamClaims;
     }
     const _beat = () => {
       try {

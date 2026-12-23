@@ -37,7 +37,7 @@ function sandbox(o = {}) {
     _nearestTable: o.nearestTable || (() => null),
     stopMotion: () => { sb.stopped = (sb.stopped || 0) + 1; },
     sleep: async () => {},
-    taskToken: { cancelled: false },
+    taskToken: { cancelled: false }, tableKey: require('./skills/craft').tableKey,
     vec3Lib: (x, y, z) => ({ x, y, z }),
     Math, Date, Promise, setTimeout, clearTimeout,
     reclaimPlaced: async () => { sb.collects++; return { ok: true, got: true }; },
@@ -58,11 +58,11 @@ function sandbox(o = {}) {
   };
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
-  run(sb, [fnSrc('withTimeout'), 'let _standingTable = null;', constSrc('STANDING_MAX_DIST'), constSrc('TABLE_WALK_CHEAP'), fnSrc('tableSeekDist'), fnSrc('reclaimStandingTable'),
+  run(sb, [fnSrc('withTimeout'), 'let _standingTable = null;', constSrc('STANDING_MAX_DIST'), constSrc('TABLE_WALK_CHEAP'), fnSrc('tableSeekDist'), fnSrc('standingTableBlock'), fnSrc('reclaimStandingTable'),
     fnSrc('reclaimBlock'), fnSrc('recycleNearbyTable'),
     'const _noSpaceMemo = createNoSpaceMemo();', constSrc('STEP_ASIDE_GOTO_MS'), fnSrc('stepAsideForTable'),
     'this.reclaimBlock = reclaimBlock; this.recycleNearbyTable = recycleNearbyTable; this.stepAsideForTable = stepAsideForTable;',
-    'this.memo = _noSpaceMemo; this.reclaimStandingTable = reclaimStandingTable; this.tableSeekDist = tableSeekDist;'].join('\n'));
+    'this.memo = _noSpaceMemo; this.reclaimStandingTable = reclaimStandingTable; this.standingTableBlock = standingTableBlock; this.tableSeekDist = tableSeekDist;'].join('\n'));
   return sb;
 }
 
@@ -90,6 +90,27 @@ test('table debout : gardée pour un craft, reprise avant tout autre but, laiss�
   await sb.reclaimStandingTable({ skill: 'gather' });
   assert.strictEqual(sb.collects, 1);
   assert.ok(sb.events.some((e) => e.type === 'table_left'));
+});
+
+test('table debout : disponible tant qu\'elle est là, à deux pas et utilisable ; sinon le but redevient dû', () => {
+  let name = 'crafting_table';
+  const sb = sandbox({ pos: v(0.5, 15, 0.5), blockAt: (p) => ({ name, position: p }) });
+  const stand = (t) => run(sb, `_standingTable = ${JSON.stringify(t)}`);
+  assert.strictEqual(sb.standingTableBlock(), null, 'aucune table laissée debout');
+  stand({ x: 1, y: 15, z: 0 });
+  assert.ok(sb.standingTableBlock());
+  name = 'air';
+  assert.strictEqual(sb.standingTableBlock(), null, 'cassée par quelqu\'un');
+  name = 'crafting_table';
+  stand({ x: 40, y: 15, z: 0 });
+  assert.strictEqual(sb.standingTableBlock(), null, 'emmené au loin');
+});
+
+test('table debout : planches à refaire entre deux crafts → elle reste', async () => {
+  const sb = sandbox({ blockAt: (p) => ({ name: 'crafting_table', position: p }) });
+  run(sb, '_standingTable = { x: 1, y: 15, z: 0 }');
+  await sb.reclaimStandingTable({ skill: 'craftPlanks' });
+  assert.strictEqual(sb.collects, 0);
 });
 
 test('withCraftingTable({stay}) : posée une fois pour deux crafts ; un craft raté la reprend', async () => {

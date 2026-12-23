@@ -162,3 +162,52 @@ test('manuel sans assez d\'ingrédients : échec propre, rien de perdu, fenêtre
   assert.deepStrictEqual(inv(bot), { oak_planks: 5, iron_ingot: 1 });
   assert.strictEqual(bot.currentWindow || null, null);
 });
+
+// ── OUTIL FANTÔME (23/12) : 11 épées de bois de suite « réussies » (dep1/NethBot1), 5,6 s chacune, avec 5 bûches.
+// `bot.craft` ÉCRIT lui-même l'outil dans la case résultat sans attendre le serveur : rendu « ok » même s'il n'a rien donné.
+const SWORD_KIT = [['oak_planks', 9, 9], ['stick', 4, 10]];
+test('DIAGNOSTIC (vrai mineflayer) : bot.craft dépose une épée que le serveur n a jamais donnée', async () => {
+  const bot = bench(SWORD_KIT, []);                          // le serveur ne calcule aucun résultat
+  const rs = bot.recipesFor(registry.itemsByName.wooden_sword.id, null, 1, { position: new Vec3(1, 0, 0) });
+  await bot.craft(rs[0], 1, { position: new Vec3(1, 0, 0) });
+  assert.strictEqual(inv(bot).wooden_sword, 1, 'épée fantôme côté client');
+  assert.ok(!bot._srv.sInv.items().some((i) => i.name === 'wooden_sword'), 'rien côté serveur');
+});
+
+test('outil : pas de résultat côté serveur → échec dit, jamais un faux succès, ingrédients intacts', async () => {
+  const bot = bench(SWORD_KIT, []);
+  const r = await craftItem(bot, { name: 'wooden_sword', count: 1, _sleep: fast });
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.match(String(r.err), /no_result/);
+  await fast(20);
+  assert.deepStrictEqual(inv(bot), { oak_planks: 9, stick: 4 });
+});
+
+test('outil : le serveur rate une fois → refait aussitôt, et l outil est VRAIMENT dans la poche du serveur', async () => {
+  const products = [];
+  const bot = bench(SWORD_KIT, products);
+  const open = bot.openBlock;
+  let n = 0;
+  bot.openBlock = (b) => { if (++n === 2) products.push('wooden_sword'); return open(b); };
+  const r = await craftItem(bot, { name: 'wooden_sword', count: 1, _sleep: fast });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  await fast(20);
+  assert.ok(bot._srv.sInv.items().some((i) => i.name === 'wooden_sword'));
+  assert.deepStrictEqual(inv(bot), { oak_planks: 7, stick: 3, wooden_sword: 1 });
+});
+
+test('outils bois et pierre, deux d un coup : réels des deux côtés', async () => {
+  const bot = bench([['oak_planks', 5, 9], ['stick', 8, 10], ['cobblestone', 9, 11]], ['stone_pickaxe', 'wooden_pickaxe']);
+  assert.strictEqual((await craftItem(bot, { name: 'wooden_pickaxe', count: 1, _sleep: fast })).ok, true);
+  await fast(20);
+  assert.strictEqual((await craftItem(bot, { name: 'stone_pickaxe', count: 2, _sleep: fast })).ok, true);
+  await fast(20);
+  assert.deepStrictEqual(inv(bot), { oak_planks: 2, stick: 2, cobblestone: 3, wooden_pickaxe: 1, stone_pickaxe: 2 });
+  assert.strictEqual(bot._srv.sInv.items().filter((i) => i.name === 'stone_pickaxe').length, 2);
+});
+
+test('four : le serveur ne donne rien → la relecture après sa réponse le voit, craft_no_effect au lieu d un faux ok', async () => {
+  const bot = bench([['cobblestone', 20, 9]], []);
+  const r = await craftItem(bot, { name: 'furnace', count: 1, _sleep: fast });
+  assert.deepStrictEqual([r.ok, r.reason], [false, 'craft_no_effect']);
+});

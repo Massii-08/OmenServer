@@ -73,12 +73,16 @@ const S = (c) => invCount(c.inv, 'stone_pickaxe') >= 1;  // objectif final
 // le craft 3×3 suivant exige une table → re-craft = 4 planks = 0 → échec éternel, le planner re-dérive
 // toujours le même but car l'amont reste « met ». Le raccourci pioche n'est valable que si le bois
 // aval est SÉCURISÉ : table en poche + sticks prêts.
-const woodSafe = (c) => invCount(c.inv, 'crafting_table') >= 1 && invCount(c.inv, 'stick') >= 2;
+// TABLE DISPONIBLE (23/12) : en poche, ou laissée DEBOUT par le planner entre deux crafts et encore là (`c.tableStanding`,
+// index.js standingTableBlock). N'exiger que la poche la faisait casser après chaque outil : ~10 reprises, 45 s par bot
+// (rdvp1). Pas `c.hasTable` : celui-là voit aussi une table abandonnée, que personne ne reprendra avant de partir.
+const tableHeld = (c) => invCount(c.inv, 'crafting_table') >= 1 || !!c.tableStanding;
+const woodSafe = (c) => tableHeld(c) && invCount(c.inv, 'stick') >= 2;
 // Pioche PIERRE craftable DIRECT (3 cobble + 2 sticks + table en poche) → PAS besoin de repasser par
 // la pioche bois ni le bois de SURFACE. Casse le churn `no_pickaxe` → remontée surface (vécu run
 // homedeath : pioche casse à Y16 → planner re-dérive wooden_pickaxe → bois → forêt → re-descente).
 // Une pioche pierre ne requiert JAMAIS de bois → si les matériaux sont en poche, on va droit au craft.
-const canStonePick = (c) => invCount(c.inv, 'cobblestone') >= 3 && invCount(c.inv, 'stick') >= 2 && invCount(c.inv, 'crafting_table') >= 1;
+const canStonePick = (c) => invCount(c.inv, 'cobblestone') >= 3 && invCount(c.inv, 'stick') >= 2 && tableHeld(c);
 const MVP_CHAIN = [
   // ⚠️ logs/planks NE dépendent PAS de hasTable seul : une table qui traîne (run précédent) ne veut
   // pas dire qu'on a du bois. Seuil planches bas (≥2) + monotone via S final / (W ∧ woodSafe).
@@ -86,7 +90,7 @@ const MVP_CHAIN = [
     skill: 'gatherLog',    args: { count: 3 } },
   { name: 'planks',        met: (c) => anyPlanks(c.inv) >= 2 || S(c) || (W(c) && woodSafe(c)),
     skill: 'craftPlanks',  args: { count: 3 } }, // 3×4 = 12 planks (couvre table 4 + sticks 2 + pioche bois 3)
-  { name: 'crafting_table',met: (c) => invCount(c.inv, 'crafting_table') >= 1 || S(c),
+  { name: 'crafting_table',met: (c) => tableHeld(c) || S(c),
     skill: 'craft',        args: { name: 'crafting_table', count: 1 } },
   { name: 'sticks',        met: (c) => invCount(c.inv, 'stick') >= 2 || S(c),
     skill: 'craft',        args: { name: 'stick', count: 1 } }, // 1×4 = 4 sticks (2 pioche bois + 2 pioche pierre)
@@ -116,7 +120,7 @@ const IRON_CHAIN = [
     skill: 'gatherLog',     args: { count: 16 } },
   { name: 'planks',         met: (c) => anyPlanks(c.inv) >= 8 || I(c) || (W(c) && woodSafe(c)) || canStonePick(c),
     skill: 'craftPlanks',   args: { count: 6 } }, // ~24 planks : table 4 + sticks 4 + pioche bois 3 + combustible + marge
-  { name: 'crafting_table', met: (c) => invCount(c.inv, 'crafting_table') >= 1 || I(c),
+  { name: 'crafting_table', met: (c) => tableHeld(c) || I(c),
     skill: 'craft',         args: { name: 'crafting_table', count: 1 } },
   { name: 'sticks',         met: (c) => invCount(c.inv, 'stick') >= 2 || I(c),
     skill: 'craft',         args: { name: 'stick', count: 2 } }, // 2×4 = 8 sticks (3 pioches × 2, reste ≥2)
@@ -190,7 +194,7 @@ const _TOOL_GOALS = new Set(['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe'])
 //    mémo base) — on ne la rejoue pas à chaque casse tant qu'une pioche fer reste en poche.
 // Les 3 diamants dépensés sont comptés à part (`diamond_progress.spent`) : l'objectif reste 192 EN POCHE.
 const DIA_PICK_COST = 3;
-const tablePlaceable = (c) => invCount(c.inv, 'crafting_table') >= 1 || !!c.hasTable
+const tablePlaceable = (c) => tableHeld(c) || !!c.hasTable
   || anyPlanks(c.inv) >= 4 || anyLog(c.inv) >= 1;
 /** PUR — faut-il fabriquer une pioche en diamant maintenant ? */
 function wantsDiamondPick(c) {
@@ -238,7 +242,8 @@ function diaWoodEnough(c) {
   const planksForSticks = sticks >= 2 ? 0 : 2;
   // Table EN POCHE seulement (25/10, NethBot1 : 61 diamants, pioche cassée, `no_table:unknown_item`) :
   // une table POSÉE près du chantier (`c.hasTable`) ne suit pas le bot — au prochain craft elle est loin.
-  const planksForTable = invCount(c.inv, 'crafting_table') >= 1 ? 0 : 4;
+  // Celle que le planner a laissée debout, si : elle est reprise avant le premier but qui n'est pas un craft.
+  const planksForTable = tableHeld(c) ? 0 : 4;
   return planks >= planksForSticks + planksForTable;
 }
 function diaWoodGoal(g) {
@@ -280,7 +285,7 @@ function diamondChain(target) {
     { name: 'dia_spare_pick', optional: true,
       met: (c) => DT(c) || diamondPickCount(c) >= 2 || invCount(c.inv, 'iron_ingot') < 3
         || invCount(c.inv, 'stick') < 2
-        || (invCount(c.inv, 'crafting_table') < 1 && !c.hasTable && anyPlanks(c.inv) < 4 && anyLog(c.inv) < 1),
+        || (!tableHeld(c) && !c.hasTable && anyPlanks(c.inv) < 4 && anyLog(c.inv) < 1),
       skill: 'craft', args: { name: 'iron_pickaxe', count: 1 } },
     // 16 cobble = ~stack/2 : assez pour murer 2-3 nappes de lave + bridging. Monotone via DT.
     { name: 'cobble_buffer', met: (c) => invCount(c.inv, 'cobblestone') >= 16 || DT(c),
@@ -624,7 +629,7 @@ const sticksOK = (c) => { const n = sticksNeed(c); return n === 0 || invCount(c.
 // le craft de table boucler à 3 planches (recette = 4) → comptabilité RÉELLE, pas de seuil arbitraire.
 function planksNeed(c) {
   const stickShort = Math.max(0, sticksNeed(c) - invCount(c.inv, 'stick'));
-  return (invCount(c.inv, 'crafting_table') >= 1 ? 0 : 4)
+  return (tableHeld(c) ? 0 : 4)
        + ((W(c) || S(c)) ? 0 : 3)
        + Math.ceil(stickShort / 4) * 2;
 }
@@ -634,7 +639,7 @@ const MAPPER_KIT = [
     skill: 'gatherLog',     args: { count: 6 } }, // 6 : planches + 2 bûches charbon + fuel (vécu Surv6 : re-gather long en plein kit)
   { name: 'planks',         met: (c) => planksOK(c),
     skill: 'craftPlanks',   args: { count: 4 } }, // 4×4 = 16 planks (table 4 + sticks 6 + pioche bois 3 + marge)
-  { name: 'crafting_table', met: (c) => invCount(c.inv, 'crafting_table') >= 1 || K(c),
+  { name: 'crafting_table', met: (c) => tableHeld(c) || K(c),
     skill: 'craft',         args: { name: 'crafting_table', count: 1 } },
   { name: 'sticks',         met: (c) => sticksOK(c),
     skill: 'craft',         args: { name: 'stick', count: 3 } }, // 3×4 = 12 sticks (besoin max 9, marge)

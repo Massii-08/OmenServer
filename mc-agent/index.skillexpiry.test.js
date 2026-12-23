@@ -36,7 +36,7 @@ function sandbox(o = {}) {
   };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext("'use strict';\nconst _onLifeEnd = new Set();\n" + ['lifeStale', 'dropStaleTask', 'endLifeTasks', 'withTimeout', 'boundedTask', 'runSkillWithTelemetry'].map(fnSrc).join('\n'), sb);
+  vm.runInContext("'use strict';\nconst _onLifeEnd = new Set();\n" + ['lifeStale', 'dropStaleTask', 'endLifeTasks', 'withTimeout', 'boundedTask', 'woodHeld', 'runSkillWithTelemetry'].map(fnSrc).join('\n'), sb);
   sb.taskToken = sb.taskCtl.begin('autonomous', () => {});
   sb.root = sb.taskToken;
   return sb;
@@ -184,4 +184,44 @@ test('câblage : les longs skills lancés HORS du planner ont leur jeton propre 
   assert.doesNotMatch(m, /withTimeout\((descendDiagonal|branchMine)\(/);
   assert.match(fnSrc('gotoOreBounded'), /boundedTask\(\(tok\) => tunnelTo\(/);
   assert.doesNotMatch(fnSrc('runGoalSkill').replace(/const _tok = taskToken;.*/, ''), /[^.]\btaskToken\b/, 'le global relu tard rendrait un jeton vivant à un skill expiré');
+});
+
+// ── BOIS EXPIRÉ MAIS PROGRESSÉ (23/12, rdvp1 : `logs` à 180 s avec 4 à 9 bûches en poche = goal_failed) ──
+const woodRun = async (skill, gain, dead = false) => {
+  const zones = []; const pocket = [{ name: 'oak_log', count: 1 }];
+  const sb = sandbox({ runGoalSkill: async () => {
+    const tok = sb.taskToken;
+    if (gain) pocket.push({ name: gain, count: 4 });
+    if (dead) sb._lifeGen++;
+    while (!tok.cancelled) await wait(5);
+    return { ok: true };
+  } });
+  sb.bot = { inventory: { items: () => pocket } };
+  sb.noteZoneFailure = (n) => zones.push(n);
+  const r = await vm.runInContext(`runSkillWithTelemetry({ name: "logs", skill: "${skill}" })`, sb);
+  return { r, zones, failed: sb.events.some((e) => e.type === 'goal_failed') };
+};
+test('gatherLog expiré avec du bois en plus → progrès partiel, ni goal_failed ni verdict de zone', async () => {
+  const a = await woodRun('gatherLog', 'oak_log');
+  assert.deepStrictEqual([a.r.ok, a.r.partial, a.r.got, a.failed, a.zones], [true, true, 4, false, []]);
+});
+test('gatherLog expiré les mains vides, ou un autre skill → échec comme avant', async () => {
+  const b = await woodRun('gatherLog', null);
+  assert.deepStrictEqual([b.r.ok, b.r.reason, b.failed, b.zones], [false, 'timeout', true, ['logs']]);
+  const c = await woodRun('gather', 'oak_log');
+  assert.deepStrictEqual([c.r.ok, c.failed], [false, true]);
+});
+
+// rdvp1/NethBot1 3.80 : `logs` relancé 0,6 s après la table (2,3 min de marche), planches bien là au retour sans avoir été refaites.
+test('sortie bois : la poche est relue avant de partir ; les planches y sont → pas de trajet', async () => {
+  let ran = 0; let planks = 0;
+  const sb = sandbox({ runGoalSkill: async () => { ran++; return { ok: true }; } });
+  sb.sleep = async () => { planks = 20; };                    // la mise à jour du serveur arrive
+  sb.bot = {}; sb.buildCtxInv = () => ({ oak_planks: planks }); sb.ctxExtra = () => ({});
+  sb.g = { name: 'logs', skill: 'gatherLog', met: (c) => c.inv.oak_planks >= 8 };
+  const r = await vm.runInContext('runSkillWithTelemetry(g)', sb);
+  assert.deepStrictEqual([r.ok, ran], [true, 0]);
+  sb.sleep = async () => { planks = 2; };
+  await vm.runInContext('runSkillWithTelemetry(g)', sb);
+  assert.strictEqual(ran, 1);
 });

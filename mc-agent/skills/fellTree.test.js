@@ -32,7 +32,7 @@ function world({ trees = [], blocks = {}, players = {}, walls = false, drop = tr
     equip: async () => {}, nearestEntity: () => null, pvp: { attack() {} },
     pathfinder: {
       setGoal() {},
-      goto: async (g) => { calls.goto.push(g); if (walls) throw new Error('No path to the goal!'); bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); },
+      goto: async (g) => { calls.goto.push(g); if (walls) throw new Error('No path to the goal!'); bot.entity.position = new Vec3(g.x + 0.5, g.y === undefined ? 70 : g.y, g.z + 0.5); },
     },
     collectBlock: { collect: async () => { calls.collect++; throw new Error('Took to long to decide path to goal!'); } },
   };
@@ -138,14 +138,12 @@ function stumbling(bot, { fails, step, message = 'goto_timeout' }) {
   };
 }
 
-test('gather fell : trajet inachevé mais nettement rapproché → on finit cet arbre, il n est pas condamné', async () => {
-  const { bot, calls } = world({ trees: [{ x: 30, z: 0, h: 5 }] });
-  stumbling(bot, { fails: 2, step: 10 });
+test('gather fell : trajet inachevé mais qui avance → la marche continue vers CET arbre, sans échec compté', async () => {
+  const { bot, calls } = world({ trees: [{ x: 26, z: 0, h: 5 }] });
+  stumbling(bot, { fails: 2, step: 8 });
   const r = await gather(bot, { name: ['oak_log'], count: 5, fell: true });
   assert.deepStrictEqual([r.ok, r.got, calls.collect], [true, 5, 0]);
-  assert.ok(!bot._mcaDeadBlocks || !bot._mcaDeadBlocks.has('30,70,0'));
-  const ev = calls.emits.filter((e) => e.type === 'tree_failed');
-  assert.deepStrictEqual(ev.map((e) => [e.reason, e.dist, e.left]), [['closer', 30, 20], ['closer', 20, 10]]);
+  assert.deepStrictEqual(calls.emits.filter((e) => /^tree_/.test(e.type)).map((e) => e.type), ['tree_felled']);
 });
 
 test('gather fell : but volé par un autre minuteur → même arbre retenté ; sans fin → borné et condamné', async () => {
@@ -157,11 +155,110 @@ test('gather fell : but volé par un autre minuteur → même arbre retenté ; s
   stumbling(b.bot, { fails: 1e9, step: 0, message: 'The goal was changed before it could be completed!' });
   assert.strictEqual((await gather(b.bot, { name: ['oak_log'], count: 5, fell: true })).ok, false);
   assert.ok(b.bot._mcaDeadBlocks.has('8,70,0'));
-  assert.strictEqual(b.calls.emits.filter((e) => e.type === 'tree_failed').length, 4);
+  assert.strictEqual(b.calls.emits.filter((e) => e.type === 'tree_failed').length, 2);
 });
 
-test('walkBudgetMs : au moins le temps d un trajet à 1,2 bloc/s, plafonné', () => {
-  assert.ok(F.walkBudgetMs(24) >= 24 / 1.2 * 1000);
-  assert.ok(F.walkBudgetMs(10, 8) > F.walkBudgetMs(10));
-  assert.strictEqual(F.walkBudgetMs(500), 60000);
+// ── CHACUN SON ARBRE (23/12, rdvp1 à 1,4 min : trois bots sur le tronc (68,66,-8), got 5, 0 et 0) ──
+const os = require('os'); const fs = require('fs'); const path = require('path');
+const { createClaims } = require('../claims');
+const claimsFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tree-')), 'claims.json');
+
+test('claimTree : partis l un après l autre, trois bots prennent trois troncs ; tous pris → le meilleur, sans attendre', () => {
+  const file = claimsFile();
+  const trunks = [10, 14, 20].map((x) => ({ x, y: 64, z: 0, n: 5 }));
+  const ctx = { pos: { x: 0, y: 64, z: 0 }, want: 5, mates: [] };                // personne à ≤ 10 blocs : pickSpread ne voyait rien
+  const pick = (u, tr = trunks) => F.claimTree(createClaims(file, { username: u }), tr, ctx, u);
+  assert.deepStrictEqual(['B1', 'B2', 'B3'].map((u) => pick(u).tree.x), [10, 14, 20]);
+  assert.deepStrictEqual([pick('B4').tree.x, pick('B4').key], [10, null]);
+  assert.strictEqual(pick('B1').tree.x, 10, 'le sien lui reste');
+  assert.deepStrictEqual(F.claimTree(null, [], ctx, 'B1'), { tree: null, key: null });
+});
+
+test('gather fell : l arbre est réservé pendant la coupe, rendu après, et rendu aussi quand la marche échoue ou que le bot est coupé', async () => {
+  const file = claimsFile();
+  const seen = createClaims(file, { username: 'NethBot2' });
+  const a = world({ trees: [{ x: 8, z: 0, h: 5 }] });
+  a.bot._teamClaims = createClaims(file, { username: 'NethBot1' });
+  const during = [];
+  const dig = a.bot.dig;
+  a.bot.dig = async (b) => { during.push((seen.peek('tree:8,0') || {}).by); return dig(b); };
+  await gather(a.bot, { name: ['oak_log'], count: 5, fell: true });
+  assert.deepStrictEqual([...new Set(during)], ['NethBot1']);
+  assert.strictEqual(seen.peek('tree:8,0'), null);
+  const b = world({ trees: [{ x: 8, z: 0, h: 5 }], walls: true });
+  b.bot._teamClaims = createClaims(file, { username: 'NethBot1' });
+  await gather(b.bot, { name: ['oak_log'], count: 5, fell: true });
+  assert.strictEqual(seen.peek('tree:8,0'), null, 'échec');
+  const c = world({ trees: [{ x: 8, z: 0, h: 5 }] });
+  c.bot._teamClaims = createClaims(file, { username: 'NethBot1' });
+  await gather(c.bot, { name: ['oak_log'], count: 5, fell: true }, { get cancelled() { return c.calls.dig.length >= 1; } });
+  assert.strictEqual(seen.peek('tree:8,0'), null, 'mort ou annulation');
+});
+
+// ── LA MARCHE (23/12, rdvp1 : trajets coupés à 15, 10, 7 et 3 blocs du tronc par un délai fixe) ──
+const { gotoWithTimeout } = require('./explore');
+const quick = (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 15)));
+const T30 = { x: 30, y: 70, z: 0, n: 5 };
+const walk = (bot, tree, o = {}) => F.walkToTree(bot, tree, { goto: gotoWithTimeout, stop: () => false, arrived: () => false, sleep: quick, ...o });
+
+test('marche : un arbre à 60 blocs se rejoint par bonds de 24, le dernier vise le tronc', async () => {
+  const { bot, calls } = world();
+  assert.strictEqual(await walk(bot, { x: 60, y: 70, z: 0, n: 5 }), null);
+  assert.deepStrictEqual(calls.goto.map((g) => [g.constructor.name, g.x]), [['GoalNearXZ', 24], ['GoalNearXZ', 48], ['GoalNear', 60]]);
+});
+
+test('marche : A* expiré → le chemin partiel est suivi jusqu au bout avant de reposer un but', async () => {
+  const { bot, calls } = world();
+  const real = bot.pathfinder.goto;
+  let nulls = 0;
+  bot.pathfinder.setGoal = (g) => { if (!g) nulls++; };
+  bot.pathfinder.goto = async (g) => {
+    if (calls.goto.length) return real(g);
+    calls.goto.push(g);
+    let n = 0;
+    const iv = setInterval(() => { bot.entity.position.x += 1; if (++n >= 12) clearInterval(iv); }, 20);
+    throw Object.assign(new Error('Took to long to decide path to goal!'), { name: 'Timeout' });
+  };
+  assert.strictEqual(await walk(bot, { ...T30, x: 20 }), null);
+  assert.strictEqual(nulls, 0, 'chemin partiel jamais jeté');
+  assert.strictEqual(calls.goto.length, 2);
+});
+
+test('marche : bûche du bas à portée et en vue → on s arrête là', async () => {
+  const { bot } = world({ trees: [{ x: 3, z: 0, h: 5 }] });
+  bot.entity.position = new Vec3(0.5, 70, 0.5);
+  bot.canSeeBlock = () => true;
+  let walked = 0;
+  bot.pathfinder.goto = async (g) => { walked++; bot.entity.position = new Vec3(g.x + 0.5, g.y, g.z + 0.5); };
+  const r = await F.fellNearestTree(bot, { ids: [LOG], want: 5, goto: gotoWithTimeout, sleep: quick });
+  assert.deepStrictEqual([r.ok, r.got, walked], [true, 5, 1], 'un seul trajet : entrer dans le tronc');
+});
+
+test('marche : pas de chemin → vite rendu ; sur place → stuck ; annulé → stopped ; but volé sans fin → stolen', async () => {
+  const a = world({ walls: true });
+  assert.strictEqual((await walk(a.bot, { ...T30, x: 20 })).why, 'no_path');
+  assert.strictEqual(a.calls.goto.length, 1);
+  const b = world();
+  b.bot.pathfinder.goto = () => new Promise(() => {});
+  assert.strictEqual((await walk(b.bot, { ...T30, x: 20 }, { stallMs: 100 })).why, 'stuck');
+  assert.strictEqual((await walk(b.bot, { ...T30, x: 20 }, { stop: () => true })).why, 'stopped');
+  const c = world();
+  c.bot.pathfinder.goto = async () => { throw Object.assign(new Error('The goal was changed before it could be completed!'), { name: 'GoalChanged' }); };
+  assert.strictEqual((await walk(c.bot, { ...T30, x: 20 })).why, 'stolen');
+});
+
+test('ramassage : une bûche hors d atteinte ne fait pas abandonner les suivantes', async () => {
+  const { bot, inv } = world({ trees: [{ x: 3, z: 0, h: 4 }], drop: false });
+  const item = (x) => ({ name: 'item', position: new Vec3(x, 70, 2), getDroppedItem: () => ({ name: 'oak_log' }) });
+  const items = [item(3), item(4), item(5), item(2), item(1)];
+  const dig = bot.dig;
+  bot.dig = async (b) => { await dig(b); items.forEach((e, i) => { bot.entities[i] = e; }); };
+  const go = bot.pathfinder.goto;
+  bot.pathfinder.goto = async (g) => {
+    if (g.z === 2 && g.x === 3) throw new Error('No path to the goal!');
+    await go(g);
+    items.forEach((e, i) => { if (bot.entities[i] && e.position.x === g.x && g.z === 2) { delete bot.entities[i]; inv.push(1); } });
+  };
+  const r = await F.fellNearestTree(bot, { ids: [LOG], want: 5, goto: gotoWithTimeout, sleep: quick });
+  assert.strictEqual(r.got, 4);
 });

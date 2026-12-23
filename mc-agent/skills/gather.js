@@ -143,6 +143,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
   const isDead = (p) => !!p && deadBlockIsLive(dead, keyOf(p), Date.now());
   let fellFails = 0;
   let fellSoft = 0;
+  let softKey = null;
   if (fell) collectTimeoutMs = Math.min(collectTimeoutMs, FELL_COLLECT_MS);
   for (let i = 0; i < count; i++) {
     if (token && token.cancelled) return { ok: true, got, cancelled: true };
@@ -150,11 +151,11 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
     await defendIfNeeded(bot);
     if (fell && fellFails < FELL_MAX_FAILS) {
       const f = await fellNearestTree(bot, { ids, want: count - got, maxDistance, isDead, goto: gotoWithTimeout,
-        danger, defend: () => defendIfNeeded(bot) }, token);
+        claims: bot._teamClaims, danger, defend: () => defendIfNeeded(bot) }, token);
       if (f.tree) {
         got += f.got || 0;
         const ev = { x: f.tree.x, y: f.tree.y, z: f.tree.z, n: f.tree.n, got: f.got || 0, dug: f.dug || 0,
-          dist: f.dist, walk_ms: f.walk_ms, took_ms: f.took_ms, left: f.left, dy: f.dy, err: f.err };
+          dist: f.dist, walk_ms: f.walk_ms, took_ms: f.took_ms, left: f.left, dy: f.dy, why: f.why, err: f.err };
         if (bot._emit) bot._emit(Object.assign({ type: f.ok ? 'tree_felled' : 'tree_failed' }, ev, f.reason ? { reason: f.reason } : {}));
         if (f.got > 0 && bot._emit && bot._worldKey) {
           try {
@@ -173,8 +174,10 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
         continue;
       }
       // Rapproché, ou but volé par un autre minuteur : l'arbre n'est pas condamné, on re-choisit d'où l'on est.
-      if (f.tree && (f.reason === 'closer' || f.reason === 'interrupted') && fellSoft < FELL_MAX_SOFT) {
+      // …mais une seule fois pour le même : la marche a déjà insisté tant qu'elle avançait (fellTree.walkToTree).
+      if (f.tree && (f.reason === 'closer' || f.reason === 'interrupted') && fellSoft < FELL_MAX_SOFT && keyOf(f.tree) !== softKey) {
         fellSoft++;
+        softKey = keyOf(f.tree);
         if (f.reason === 'interrupted') await new Promise((r) => setTimeout(r, 800));   // laisser l'autre finir son geste
         else stopResidual(bot);
         i = got - 1;
