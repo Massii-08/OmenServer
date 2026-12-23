@@ -103,6 +103,8 @@ test('fightGateDeps : tous les ticks de survie ne regardent que ce qui est en vu
   const d = h.sb.api.fightGateDeps();
   assert.strictEqual(d.seenOnly, true);
   assert.deepStrictEqual([d.canSee({ name: 'zombie' }), d.canSee({ name: 'spider' })], [true, false]);
+  assert.strictEqual(d.held(), false);
+  h.sb._creeperFlee = {}; assert.strictEqual(d.held(), true, 'la fuite d un creeper a déjà les jambes');
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
   const calls = src.match(/survivalTick\(bot, \{[^}]*\}/g) || [];
   assert.ok(calls.length >= 4);

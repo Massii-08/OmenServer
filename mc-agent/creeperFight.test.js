@@ -32,7 +32,7 @@ test('creeperMove : mèche trop avancée → on court si on peut ; caché → on
   const o = { dist: 4, seen: true, fusing: true, fuseMs: 1000, armed: true, alone: true, hp: 20, route: () => ({}), blocks: true };
   assert.strictEqual(F.creeperMove(o), 'run');
   assert.strictEqual(F.creeperMove({ ...o, fuseMs: 200 }), 'strike');
-  assert.strictEqual(F.creeperMove({ ...o, seen: false, fusing: false }), 'watch');
+  assert.strictEqual(F.creeperMove({ ...o, dist: 5, seen: false, fusing: false }), 'watch');
   assert.strictEqual(F.creeperMove({ ...o, seen: false, fusing: false, armed: false }), 'run');
   assert.strictEqual(F.creeperMove({ ...o, seen: false, fusing: false, armed: false, route: () => null }), 'watch');
   assert.strictEqual(F.creeperMove({ ...o, wet: true, route: () => null }), 'away');
@@ -47,7 +47,18 @@ test('creeperMove : hors d atteinte → jamais « strike » : on court ; coincé
   assert.strictEqual(F.creeperMove({ ...o, route: () => null, dist: 2.9 }), 'away');
   assert.strictEqual(F.creeperMove({ ...o, armed: false, route: () => null }), 'wall');
   assert.strictEqual(F.creeperMove({ ...o, can: () => true }), 'strike');
-  assert.strictEqual(F.creeperMove({ ...o, seen: false, can: () => { throw new Error('caché : on ne le calcule pas'); } }), 'watch');
+  assert.strictEqual(F.creeperMove({ ...o, dist: 5, seen: false, can: () => { throw new Error('caché : on ne le calcule pas'); } }), 'watch');
+});
+
+// 23/12, 27 parties : main rendue à moins de 7 blocs 129 fois, 12 morts et 86 nouvelles fuites dans les 10 s.
+test('creeperMove : caché tout près, on s écarte d abord ; et une fuite qui n a pas fini s éloigne au lieu d attendre', () => {
+  const o = { dist: 3.6, seen: false, fusing: false, armed: true, alone: true, hp: 20, route: () => ({}), blocks: true };
+  assert.strictEqual(F.creeperMove(o), 'run', 'il sortirait du coin à deux blocs');
+  assert.strictEqual(F.creeperMove({ ...o, route: () => null }), 'watch');
+  assert.strictEqual(F.creeperMove({ ...o, dist: 5, leave: true }), 'run');
+  assert.strictEqual(F.creeperMove({ ...o, dist: 5, leave: true, route: () => null }), 'away', 'coincé : creuser à l opposé');
+  assert.strictEqual(F.creeperMove({ ...o, seen: true, leave: true }), 'run');
+  assert.strictEqual(F.creeperMove({ ...o, seen: true, leave: true, route: () => null }), 'strike', 'il revient et on est coincé : on se bat');
 });
 
 test('createVain : une seconde l arme chargée, à moins de 5 blocs, sans coup possible → on change de geste pendant 4 s', () => {

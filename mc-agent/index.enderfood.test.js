@@ -393,6 +393,19 @@ test('foodHeldBy : une alerte retient trois ticks de suite au plus ; ensuite seu
   assert.strictEqual(now(), null);
 });
 
+// carteE3/NethBot3 7,22-7,47 : la sortie nourriture part en pleine fuite, son but est reposé à la fin, il ressort vers le creeper.
+test('foodRunTick : un creeper est là → la sortie attend la fin de la fuite avant de prendre la main', async () => {
+  const sb = foodTickSandbox({ y: 15, food: 6 }); const order = [];
+  sb.creeperFirst = async () => { order.push('attend'); };
+  sb.foodRunTakeover = async () => { order.push('prend la main'); return null; };
+  await run(sb, 'foodRunTick()');
+  assert.deepStrictEqual([order.join(), sb.log.ensure], ['attend,prend la main', 1]);
+  const two = foodTickSandbox({ y: 15, food: 6 });
+  two.creeperFirst = async () => { two._foodRunBusy = true; };   // une autre sortie est partie pendant l'attente
+  await run(two, 'foodRunTick()');
+  assert.strictEqual(two.log.ensure, 0);
+});
+
 test('foodRunTick : en surface la sourdine reste respectée (comportement d\'avant)', async () => {
   const sb = foodTickSandbox({ y: 70, food: 6 });
   await run(sb, 'foodRunTick()');
