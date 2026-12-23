@@ -100,7 +100,26 @@ test('approachPath : perché sur un rebord, au fond d une fosse ou derrière la 
   const perche = (x, y, z) => (y < (x >= 6 ? 13 : 10) || y > 16 || z < 0 || z > 2 || x < 0 || x > 12 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' });
   assert.strictEqual(approachPath({ blockAt: perche, self: { x: 2.5, y: 10, z: 1.5 }, hits: reach3({ x: 8.5, y: 13, z: 1.5 }) }), null);
   assert.strictEqual(approachPath({ blockAt: perche, self: { x: 10.5, y: 13, z: 1.5 }, hits: reach3({ x: 3.5, y: 10, z: 1.5 }) }), null);
+  assert.ok(approachPath({ blockAt: perche, self: { x: 10.5, y: 13, z: 1.5 }, hits: reach3({ x: 3.5, y: 10, z: 1.5 }), drop: 3 }), 'lui, il saute du rebord');
   assert.strictEqual(approachPath({ blockAt: cave(['######', '#..#.#', '######']), self: at(1, 1), hits: reach3(at(8, 1)) }), null);
   assert.strictEqual(approachPath({ blockAt: () => null, self: at(5, 1), hits: () => false }), null);
   assert.strictEqual(approachPath({}), null);
+});
+
+// Main rendue près d'un creeper vivant : le trajet suivant repassait devant lui (86 nouvelles fuites dans les 10 s).
+const { installFoeZone } = require('./creeperEscape');
+test('installFoeZone : le trajet suivant contourne le creeper à 7 blocs, sans jamais devenir impossible ; idempotent, muet sans creeper', () => {
+  const moves = { exclusionAreasStep: [], exclusionAreasBreak: [] }; let foes = null;
+  assert.ok(installFoeZone(moves, () => foes) && installFoeZone(moves, () => foes));
+  assert.deepStrictEqual([moves.exclusionAreasStep.length, moves.exclusionAreasBreak.length], [1, 1]);
+  const [step] = moves.exclusionAreasStep; const [dig] = moves.exclusionAreasBreak;
+  const block = (x, y = 10) => ({ position: { x, y, z: 0 } });
+  assert.strictEqual(step(block(1)), 0);
+  foes = [{ x: 0.5, y: 10, z: 0.5 }];
+  const c = [1, 3, 5, 6, 8].map((x) => step(block(x)));
+  assert.ok(c[0] === c[1] && c[1] > c[2] && c[2] === c[3] && c[3] > 0 && c[4] === 0, c.join());
+  assert.ok(c[0] <= 40, 'cher, jamais interdit (> 100)');
+  assert.strictEqual(step(block(1, 18)), 0, 'l étage du dessus ne compte pas');
+  assert.ok(dig(block(2)) > 0 && dig(block(9)) === 0, 'on ne rouvre pas le mur');
+  assert.strictEqual(installFoeZone(null, () => foes), false);
 });

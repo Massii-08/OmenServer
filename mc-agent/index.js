@@ -18537,6 +18537,8 @@ async function onSpawn() {
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       // COURSE DE RÉAPPARITION (respawnDash.js) : ni creuser, ni poser, ni frôler un monstre tant qu'elle dure.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) respawnDash.installDashGuard(m, () => (_respawnDash ? _respawnDash.threats : null));
+      // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
+      for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) creeperEscape.installFoeZone(m, creeperZoneNow);
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) { guardFurnaces(m, isMyFurnace); guardFloorMoves(m, bot); }
       if (!bot._mcaFurnaceEye) { bot._mcaFurnaceEye = true; bot.on('blockUpdate', noteFurnaceDug); }
@@ -20942,12 +20944,16 @@ const CREEPER_DIG_REPLAN_MS = 3000;    // fuite en creusant : reposer le but ann
 const CREEPER_MOVE_TICK_MS = 50;       // les touches de la course et du combat (creeperMoveTick)
 const CREEPER_FIGHT_MAX_MS = 15000;
 const CREEPER_WATCH_MS = 4000;         // caché et calme depuis 4 s : il a perdu sa cible (3 s dans le jeu)
+const CREEPER_RELEASE_GAP = 8;         // plus près, et s'il peut venir : la main n'est pas rendue, on s'éloigne d'abord
+const CREEPER_LEAVE_MAX_MS = 20000;
+const CREEPER_ZONE_MS = 30000;         // après une fuite, le trajet suivant contourne sa zone
 let _auraLastHitAt = 0;                // dernier coup OU dernier changement d'arme (remet le cooldown à zéro)
 let _auraBusy = false;                 // un equip est en vol
 let _auraReadyAt = 0;                  // dernière arme sortie « à l'approche » (aura.auraReadyPlan, anti ping-pong)
 let _auraEvAt = {};                    // throttle des events par type
 let _creeperFlee = null;               // fuite ou combat en cours : { startedAt, lastSetAt, mode, keys, id, dest, hits… } | null
 const _creeperMemo = creeperFight.createFoeMemo();   // déjà muré, déjà fui, déjà attendu : par creeper
+let _creeperZone = null;               // le dernier creeper fui, encore vivant : { foe, until } | null
 let _lavaExit = null;                  // sortie de lave en cours : { t0, hp0, phase, lease, ... } | null
 let _dousing = false;                  // seau d'eau en main
 let _burnCheckAt = 0;
@@ -21067,6 +21073,21 @@ async function creeperFirst() { for (let i = 0; i < 60 && _creeperFlee; i++) awa
 /** Sans arme : l'outil qui frappe un creeper. */
 function creeperTool() { return bot.inventory.items().find((i) => /_(pickaxe|shovel)$/.test(i.name)) || null; }
 
+/** Peut-il venir jusqu'à nous ? En vue, ou par un chemin court à pied (lui saute de 3 blocs). Sinon il est enfermé : on reprend. */
+function creeperCanCome(e, self) {
+  const p = e.position;
+  return creeperOpenLine(e, self) || !!creeperEscape.approachPath({ blockAt: blockReader(), self: { x: p.x, y: p.y, z: p.z }, max: 14, drop: 3,
+    hits: (n) => Math.hypot(n.x + 0.5 - self.x, n.y - self.y, n.z + 0.5 - self.z) < 1.8 });
+}
+
+/** Le creeper dont le prochain trajet doit s'écarter (creeperEscape.installFoeZone) : [position], ou null. */
+function creeperZoneNow() {
+  const z = _creeperZone;
+  if (!z) return null;
+  if (Date.now() >= z.until || !z.foe.position || z.foe.isValid === false || creeperFight.isDead(z.foe)) { _creeperZone = null; return null; }
+  return [z.foe.position];
+}
+
 /** Coincé, le creeper à 5 blocs et plus : deux blocs entre lui et nous. Compté seulement s'il protège vraiment. */
 async function creeperWall(creeper) {
   const f = _creeperFlee;
@@ -21121,7 +21142,7 @@ function creeperFleeStep(best, self, now) {
     dist: near(best), seen, fusing, fuseMs: fusing ? now - f.fuseAt : 0, route, can, hp: bot.health,
     armed: !!bestWeapon(bot) || (_creeperMemo.chased(best.id, now) && !!creeperTool()),   // il revient toujours : à la pioche
     alone: !(now - f.crowdAt < 2000), blocks: !_creeperMemo.walled(best.id, now) && !!pickCoverBlock(bot),
-    wet: !!bot.entity.isInWater || !blockAt(Math.floor(self.x), Math.floor(self.y + 0.01) - 1, Math.floor(self.z)),
+    leave: f.leave, wet: !!bot.entity.isInWater || !blockAt(Math.floor(self.x), Math.floor(self.y + 0.01) - 1, Math.floor(self.z)),
   });
   if (f.mode === 'strike' && mode !== 'strike') emit({ type: 'creeper_switch', dist: Math.round(near(best) * 10) / 10, to: mode, why: f.vain.on(now) ? 'vain' : !seen ? 'hidden' : 'plan' });
   if (mode === 'wall') {
@@ -21233,6 +21254,7 @@ function creeperFleeEnd(why, best, dist, now) {
   const foe = best || f.foe;
   if (foe && (why === 'hidden' || why === 'walled')) _creeperMemo.noteHidden(foe.id, now);
   if (foe && (why === 'safe' || why === 'max')) _creeperMemo.noteRun(foe.id, now);
+  if (foe && why !== 'killed' && why !== 'dead') _creeperZone = { foe, until: now + CREEPER_ZONE_MS };
   const took = now - f.startedAt;
   emit({ type: 'creeper_flee_end', dist, took_ms: took, dropped, why, mode: f.mode, from: f.from });
   if (f.hits) emit({ type: 'creeper_strike', hits: f.hits, killed: f.kills, took_ms: took, weapon: f.weapon, hp0: Math.round(f.hp0 * 10) / 10, hp: Math.round((bot.health || 0) * 10) / 10, min: Math.round(f.min * 10) / 10 });
@@ -21268,7 +21290,11 @@ function creeperTick() {
       const why = creeperFleeDone(best, self, { safeDist: creeperFight.SAFE_GAP }) ? (f.kills && !best ? 'killed' : 'safe')
         : now - f.openAt >= CREEPER_WATCH_MS ? (f.walled ? 'walled' : 'hidden')
           : took >= (f.hits || f.mode === 'strike' ? CREEPER_FIGHT_MAX_MS : CREEPER_FLEE_MAX_MS) ? 'max' : null;
-      if (why) { creeperFleeEnd(why, best, dist, now); return; }
+      // Tout près d'un creeper qui peut venir, rendre la main c'est y retourner (carteE3/NethBot3, 7,47 : `walled` à 2,7 blocs, mort).
+      if (why && why !== 'safe' && why !== 'killed' && bestD < CREEPER_RELEASE_GAP && took < CREEPER_LEAVE_MAX_MS && creeperCanCome(best, self)) {
+        if (!f.leave) emit({ type: 'creeper_leave', dist, why });
+        f.leave = true;
+      } else if (why) { creeperFleeEnd(why, best, dist, now); return; }
       creeperFleeStep(best, self, now);
       return;
     }

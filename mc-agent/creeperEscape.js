@@ -77,9 +77,9 @@ function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP, st
 
 /**
  * PUR — le chemin à pied jusqu'à une case d'où on le touche (`hits(case)`), marches d'un bloc comprises : [] si on y est déjà,
- * null s'il n'y en a pas de court. Jamais en sautant dans un trou : on n'en ressort pas.
+ * null s'il n'y en a pas de court. Jamais en sautant dans un trou (`drop` blocs au plus) : on n'en ressort pas.
  */
-function approachPath({ blockAt, self, hits, max = APPROACH_MAX } = {}) {
+function approachPath({ blockAt, self, hits, max = APPROACH_MAX, drop = 1 } = {}) {
   if (typeof blockAt !== 'function' || typeof hits !== 'function' || !okPos(self)) return null;
   const queue = [{ x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z), steps: 0 }];
   const seen = new Set([queue[0].x + ',' + queue[0].y + ',' + queue[0].z]);
@@ -93,7 +93,7 @@ function approachPath({ blockAt, self, hits, max = APPROACH_MAX } = {}) {
     if (c.steps >= max) continue;
     for (const [dx, dz] of DIRS) {
       const n = stepTo(blockAt, c, dx, dz);
-      if (!n || n.y < c.y - 1) continue;
+      if (!n || n.y < c.y - drop) continue;
       const key = n.x + ',' + n.y + ',' + n.z;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -150,4 +150,30 @@ function keepRoute({ dest, creeper, self, movedLast = Infinity } = {}) {
   return gap(self) > 1 && gap(creeper) >= ESCAPE_MIN && gap(self) < gap(creeper) && movedLast >= 0.8;
 }
 
-module.exports = { stepTo, escapeRoute, approachPath, keepRoute, lineOk, steer, ESCAPE_MIN, ESCAPE_KEEP };
+const ZONE = Symbol.for('mca.creeperEscape.zone');
+/**
+ * Le trajet d'après contourne un creeper encore vivant : à moins de 7 blocs chaque pas coûte, à moins de 4 il coûte cher, et
+ * casser un bloc près de lui aussi (c'est souvent notre mur). Jamais interdit (> 100) : le but peut être là. `foesNow()` →
+ * positions, ou null. Idempotent.
+ */
+function installFoeZone(moves, foesNow) {
+  if (!moves || !Array.isArray(moves.exclusionAreasStep) || typeof foesNow !== 'function') return false;
+  if (moves[ZONE]) return true;
+  moves[ZONE] = true;
+  const cost = (near, far) => (b) => {
+    const foes = foesNow();
+    if (!foes || !b || !b.position) return 0;
+    let c = 0;
+    for (const p of foes) {
+      if (Math.abs(b.position.y - p.y) > 4) continue;
+      const d = Math.hypot(b.position.x + 0.5 - p.x, b.position.y - p.y, b.position.z + 0.5 - p.z);
+      if (d < 7) c = Math.max(c, d < 4 ? near : far);
+    }
+    return c;
+  };
+  moves.exclusionAreasStep.push(cost(25, 4));
+  if (Array.isArray(moves.exclusionAreasBreak)) moves.exclusionAreasBreak.push(cost(25, 0));
+  return true;
+}
+
+module.exports = { installFoeZone, stepTo, escapeRoute, approachPath, keepRoute, lineOk, steer, ESCAPE_MIN, ESCAPE_KEEP };

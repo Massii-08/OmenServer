@@ -64,12 +64,13 @@ function wallHolds({ dist, open }) { return !open && dist > WALLED_MIN; }
  *   'away'   : dans l'eau, terrain inconnu, ou coincé sans pouvoir ni le toucher ni murer : au pathfinder, qui creuse.
  * `route()` : le chemin de fuite ou null ; `can()` : peut-on vraiment le frapper, d'ici ou par un chemin court à pied ? Une
  * autre hauteur ne se franchit pas en le regardant (carteC13/NethBot1, 5,52 : 6 s face à lui, pas un coup). Chers tous les
- * deux : demandés seulement si la réponse en dépend.
+ * deux : demandés seulement si la réponse en dépend. `leave` : la fuite devait finir, mais il est encore tout près.
  */
-function creeperMove({ dist, seen, fusing, fuseMs = 0, armed, alone, hp, route = () => null, can = () => true, blocks, wet } = {}) {
+function creeperMove({ dist, seen, fusing, fuseMs = 0, armed, alone, hp, route = () => null, can = () => true, blocks, wet, leave } = {}) {
   if (wet) return route() ? 'run' : 'away';
   const brave = !!armed && !!alone && hp >= FIGHT_HP;
-  if (!seen && !fusing) return brave || !route() ? 'watch' : 'run';
+  if (leave && route()) return 'run';
+  if (!seen && !fusing) return leave ? 'away' : (brave && dist >= KEEP_GAP) || !route() ? 'watch' : 'run';
   if ((!brave || (fusing && fuseMs >= LATE_FUSE_MS)) && route()) return 'run';
   if (!can()) return route() ? 'run' : dist > WALLED_MIN && blocks ? 'wall' : 'away';
   if (!brave && !fusing && dist >= WALL_MIN && blocks) return 'wall';
