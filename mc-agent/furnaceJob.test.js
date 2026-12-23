@@ -190,6 +190,7 @@ test('sideSite : la grappe d à côté se mine pendant la cuisson, pas celle d e
   assert.strictEqual(at(12, 97, 0, 6, 12, 40000), true, 'pausep1/NethBot3 5,7');
   assert.strictEqual(at(17, 110, 0, 8, 20, 48000), true, 'pausep1/NethBot3 3,6');
   assert.strictEqual(at(17, 110, 0, 8, 20, 15000), false, 'plus le temps');
+  assert.strictEqual(at(10, 100, 0, 8, 10, 15000), false, 'le retour au four mangerait le gain');
   assert.strictEqual(at(37, 114, 0, 8, 39, 38000), false, 'carteD1/NethBot1 5,0 : à 37 blocs');
   assert.strictEqual(at(16, 86, 0, 4, 21, 38000), false, 'carteB11/NethBot2 5,8 : 14 blocs plus bas');
   assert.strictEqual(at(10, 100, 0, 2, 10, 38000), false, 'deux minerais ne valent pas le détour');
