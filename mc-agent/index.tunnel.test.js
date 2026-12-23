@@ -79,7 +79,7 @@ test('ensureTorches({charcoal}) : sans charbon, avec un four et ≥ 2 bûches �
   const calls = [];
   const sb = {
     emit: (e) => calls.push(['emit', e.type]),
-    taskToken: null,
+    taskToken: null, torchCoal: async () => {},
     gather: async () => ({ ok: false }),
     logBase: (n) => (/_log$/.test(n) && !/^stripped_/.test(n) ? n.replace(/_log$/, '') : null),
     smeltWithFurnace: async (input, output, count) => { calls.push(['smelt', input, output, count]); inv.push({ name: 'charcoal', count: 1 }); return { ok: true }; },
@@ -97,7 +97,7 @@ test('ensureTorches() sans option (tick du tunnel) : JAMAIS de fonte (elle immob
   const inv = [{ name: 'oak_log', count: 3 }, { name: 'furnace', count: 1 }, { name: 'stick', count: 4 }];
   let smelted = 0;
   const sb = {
-    emit() {}, taskToken: null, gather: async () => ({ ok: false }), logBase: (n) => n,
+    emit() {}, taskToken: null, torchCoal: async () => {}, gather: async () => ({ ok: false }), logBase: (n) => n,
     smeltWithFurnace: async () => { smelted++; return { ok: true }; }, craftSmart: async () => ({ ok: true }),
     bot: { registry: { blocksByName: {} }, findBlock: () => null, inventory: { items: () => inv } },
   };

@@ -13631,20 +13631,34 @@ async function ensureArmor(opts = {}) {
 }
 
 // ── Phase B : stock de torches (mob-aware) PROACTIF (hole B — éclairer = moins de mobs = moins de
-// morts). Manque de charbon → mine le charbon EXPOSÉ tout proche (≤24, JAMAIS de roaming en plein
-// tunnel) ; manque de sticks → en craft depuis les planches du kit. Best-effort, jamais bloquant.
+// morts). Manque de charbon → celui qui est en vue à deux pas (torchCoal) ; manque de sticks → en craft depuis les
+// planches du kit. Best-effort, jamais bloquant.
 // Charbon d'appoint : 15 s par essai (carteC1/NethBot1, 23/12 : 2 × 90 s figé sur un charbon hors d'atteinte avant sa grotte).
 const COAL_COLLECT_MS = 15000;
+const TORCH_COAL_REST_MS = 180000;
+let _torchCoalRest = 0;              // pas de nouvel essai avant cette heure
+/**
+ * Charbon pour les torches : sans aucune torche, à côté et EN VUE, jamais au milieu d'un trajet ou d'un filon. Mesuré le 23/12
+ * (8 parties) : 19,5 min de détours vers un charbon à 24 blocs, souvent derrière la roche, pour 71 torches posées — et 191
+ * charbons ramassés en passant (oreGrab), dix fois le besoin.
+ */
+async function torchCoal() {
+  if (_caveTripBusy || _mountainBusy || Date.now() < _torchCoalRest) return;
+  const names = ['coal_ore', 'deepslate_coal_ore'];
+  const ids = names.map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id);
+  const seen = (p) => { const b = bot.blockAt(p); return !!b && bot.canSeeBlock(b); };
+  if (!ids.length || !(bot.findBlocks({ matching: ids, maxDistance: 8, count: 12 }) || []).some(seen)) return;
+  const t0 = Date.now();
+  let r = null;
+  try { r = await gather(bot, { name: names, count: 2, maxDistance: 8, explore: false, collectTimeoutMs: 8000, skip: (p) => !seen(p) }, taskToken); } catch (e) { swallow('gear:coal', e); }
+  if (!(r && r.got > 0)) _torchCoalRest = Date.now() + TORCH_COAL_REST_MS;
+  emit({ type: 'torch_coal', got: (r && r.got) || 0, reason: (r && r.reason) || undefined, took_ms: Date.now() - t0 });
+}
 async function ensureTorches(opts = {}) {
   const inv = () => (bot.inventory && bot.inventory.items()) || [];
   const count = (n) => inv().filter((i) => i.name === n).reduce((a, i) => a + i.count, 0);
   if (count('torch') >= 8) return;
-  if ((count('coal') + count('charcoal')) < 1) {
-    const coalDefs = ['coal_ore', 'deepslate_coal_ore'].map((n) => bot.registry.blocksByName[n]).filter(Boolean);
-    if (coalDefs.length && bot.findBlock({ matching: coalDefs.map((b) => b.id), maxDistance: 24 })) {
-      try { await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: false, collectTimeoutMs: COAL_COLLECT_MS }, taskToken); } catch (e) { /* best-effort */ }
-    }
-  }
+  if (count('torch') < 1 && (count('coal') + count('charcoal')) < 1) await torchCoal();
   // CHARBON DE BOIS (run 21/10 soir : 36 poses de torche ratées sur 82 dans le branch-mine, et des tunnels
   // à `light: 0`). Un joueur sans charbon fond UNE bûche avant de descendre : 1 bûche = 1 charbon de bois
   // = 4 torches. Seulement à la demande de l'appelant (hook de descente, en surface) — jamais pendant le
