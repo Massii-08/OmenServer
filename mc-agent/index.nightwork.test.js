@@ -33,7 +33,7 @@ function sandbox(o = {}) {
     Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error,
     nightWorkPlan: NW.nightWorkPlan, nightUnderground: NW.nightUnderground, nightDeferGoal: NW.nightDeferGoal, nightImpossibleGoal: NW.nightImpossibleGoal, woodGoalShortage: require('./lumberjack').woodGoalShortage,
     nightSealCells: NW.nightSealCells, shelterCraftNext: NW.shelterCraftNext, shelterLeaks: NW.shelterLeaks, shelterSmeltCount: NW.shelterSmeltCount,
-    NIGHT_WALLED_CLEAR_DIST: 16, _wornArmor: () => new Set(o.worn || []), _shelterInFlight: null, _stillBusy: true, _forgeRetryAt: 0,
+    NIGHT_WALLED_CLEAR_DIST: 16, NIGHT_WALLED_FOE_FLOOR: NW.NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES: NW.SHELTER_LEAK_TRIES, _wornArmor: () => new Set(o.worn || []), _shelterInFlight: null, _stillBusy: true, _forgeRetryAt: 0,
     forgeSig: () => ({ ingots: 0, raw: 0, nextCost: null, ironKeep: 0 }), ironNeedNow: () => 0, meatCookPlanNow: () => ({ go: false }), cookMeatLot: async () => 0,
     diamondFreeNow: () => false, isNight: () => true, isDuskTime: () => false,
     nightTryNote: NW.nightTryNote, nightTried: NW.nightTried, nightRetryable: NW.nightRetryable, NIGHT_DESCENT_TURNS: NW.NIGHT_DESCENT_TURNS,
@@ -46,7 +46,8 @@ function sandbox(o = {}) {
     furnaceJobPlan: FJ.furnaceJobPlan, fuelLoadPlan: FJ.fuelLoadPlan, jobReadyAt: FJ.jobReadyAt,
     SMELT_JOB_ABANDON_DIST: FJ.SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST: FJ.SMELT_JOB_COLLECT_DIST,
     furnaceJobRestore: FJ.furnaceJobRestore, furnaceCollectRoute: FJ.furnaceCollectRoute, FURNACE_RETRY_MS: FJ.FURNACE_RETRY_MS,
-    ...FJ, _tpCount: 0, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveSettle: async () => true, _invTotal: () => 0,
+    ...FJ, _tpCount: 0, _craftDepth: 0, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, _nearestThreatDist: () => null,
+    placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveSettle: async () => true, _invTotal: () => 0,
     memo: o.memo || {},
     loadBaseState: () => sb.memo,
     saveBaseState: (st) => { sb.memo = st; return true; },
@@ -64,7 +65,7 @@ function sandbox(o = {}) {
     withTimeout: (p) => p,
     stopMotion: () => {},
     sleep: async (ms) => { clock.t += ms; },
-    require: (m) => { if (m === './skills/shelter') return { cellBlockItem: () => sb.items.find((i) => i.name === 'cobblestone') }; throw new Error(m); },
+    require: (m) => { if (m === './skills/shelter') return { cellBlockItem: () => sb.items.find((i) => i.name === 'cobblestone'), placeRoof: require('./skills/shelter').placeRoof }; throw new Error(m); },
     descendDiagonal: async (bot, a) => {
       sb.descended = a; sb.descents = (sb.descents || 0) + 1;
       if (o.failFirst && sb.descents <= o.failFirst.length) return { ok: false, reason: o.failFirst[sb.descents - 1] };
@@ -104,17 +105,19 @@ function sandbox(o = {}) {
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, [letSrc('_nightWork'), letSrc('_nightWorkTriedNight'), letSrc('_nightWorkShelterTriedNight'), constSrc('_nightDeferAt'), constSrc('NIGHT_WORK_DESCENT_MS'),
-    "const { cellBlockItem: _nightCellItem } = require('./skills/shelter');",
+    grab(/^const \{ cellBlockItem: _nightCellItem[^\n]*$/m, 'import de skills/shelter'),
     fnSrc('_nightId'), fnSrc('nightUndergroundNow'), fnSrc('nightSkipGoal'), fnSrc('_nearestThreatDist'),
-    fnSrc('_nightFill'), fnSrc('nightSealOpen'), fnSrc('nightSeal'), fnSrc('nightTorch'),
+    fnSrc('_nightFill'), fnSrc('_shelterFoeDist'), fnSrc('nightSealOpen'), fnSrc('nightSeal'), fnSrc('nightTorch'),
     letSrc('_nightWorkRun'), constSrc('NIGHT_HANDS_MAX_MS'), constSrc('NIGHT_HANDS_CANCEL_MS'), fnSrc('nightHandsFree'),
     fnSrc('tryNightWork'), fnSrc('_nightWorkDescend'), letSrc('_lastPickRebuildWhy'), fnSrc('rebuildPickHere'),
     letSrc('_shelterCraft'), constSrc('SHELTER_CRAFT_MS'), fnSrc('_shelterRecenter'), fnSrc('shelterStayWhy'), fnSrc('shelterWhileSealed'),
     'this.shelterWhileSealed = shelterWhileSealed; this.shelterCraft = () => _shelterCraft;',
     ...['_shelterReseal', 'cellPlaceOpts', '_shelterForge', 'nightTuckedNow', 'furnaceBeforeLeaving'].map(fnSrc), constSrc('SHELTER_SMELT_RETRY_MS'),
     'this.nightTuckedNow = nightTuckedNow; this.cellPlaceOpts = cellPlaceOpts; this.reseal = _shelterReseal;',
-    letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_parkedFurnaces'),
-    ...['setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
+    letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), constSrc('FURNACE_CARVE_DIST'),
+    'const carveTo = async () => ({ ok: false }); const handBusy = () => null;',
+    ...['setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach', 'furnaceCarve',
+      '_jobHas', 'furnacePocket', 'furnaceHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'furnaceMakeWay'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
     fnSrc('_furnaceDist'), fnSrc('furnaceJobNear'), fnSrc('setFurnaceJob'), letSrc('_furnaceJobRestored'), fnSrc('restoreFurnaceJob'),
     fnSrc('deferFurnaceJob'), fnSrc('placeFurnace'), fnSrc('emptyFurnace'), fnSrc('startFurnaceJob'), fnSrc('collectFurnaceJob'), fnSrc('furnaceJobTick'), fnSrc('finishFurnaceJob'),
     'this.tryNightWork = tryNightWork; this.nightUndergroundNow = nightUndergroundNow; this.nightSkipGoal = nightSkipGoal;',
@@ -512,17 +515,44 @@ test('courte coupe de nuit : arbre proche, rien autour, 2 essais ; sinon l abri'
     [{ treeDist: null }, 'no_tree'], [{ isMapper: true }, 'role']]) assert.deepStrictEqual(w(o), { go: false, why }, why);
 });
 
-test('courte coupe de nuit : câblée avant l abri, abat l arbre, trace night_wood', async () => {
-  const items = [];
-  const sb = { events: [], emit: (e) => sb.events.push(e), Date, Object, Math, taskToken: { cancelled: false }, _skillInFlight: 0,
+test('coupe de nuit, nu : 40 blocs, 5 essais, monstres en vue seulement ; affamé ou riche, la règle d avant', () => {
+  const b = { hasPick: false, planksEq: 0, treeDist: 33, hp: 20, food: 20, threatDist: 6, seenDist: null, tries: 3, bare: true };
+  const w = (o) => NW.nightWoodDash(Object.assign({}, b, o));
+  assert.strictEqual(w({}).go, true);
+  assert.ok(w({}).reach >= 40);
+  for (const [o, why] of [[{ treeDist: 41 }, 'no_tree'], [{ tries: 5 }, 'tried'], [{ seenDist: 14 }, 'threat'], [{ hp: 11 }, 'low_hp'], [{ food: 6, tries: 2 }, 'tried'],
+    [{ bare: false, tries: 0 }, 'threat'], [{ bare: false, tries: 0, threatDist: null }, 'no_tree']]) assert.deepStrictEqual(w(o), { go: false, why }, JSON.stringify(o));
+});
+
+/** Le bot de la coupe de nuit : `trees` = troncs [x, y du pied, z, posé au sol ?], `mobs` = monstres [nom, x, y, z, en vue ?]. */
+function dashSandbox(o = {}) {
+  const items = o.items || [];
+  const logs = {};
+  const solid = new Set();
+  for (const [x, y, z, ground = true] of o.trees || []) { for (let k = 0; k < 5; k++) logs[`${x},${y + k},${z}`] = true; if (ground) solid.add(`${x},${y - 1},${z}`); }
+  const V = (x, y, z) => ({ x, y, z, floored: () => V(Math.floor(x), Math.floor(y), Math.floor(z)) });
+  const sb = { events: [], emit: (e) => sb.events.push(e), Date, Object, Math, Map, Number, taskToken: { cancelled: false }, _skillInFlight: 0,
     _nightDash: { night: null, tries: 0, busy: false }, _nightId: () => 1, buildCtxInv: require('./goals').buildCtxInv, logCount: require('./lumberjack').logCount,
-    nightWoodDash: NW.nightWoodDash, _nearestThreatDist: () => null, isInWater: () => false, nightUndergroundNow: () => false, IS_MAPPER: false,
-    isLumberjackObjective: () => false, woodThreatNow: () => null, swallow: (c, e) => { throw e; }, boundedTask: async (f) => f({}),
-    gather: async (b, a) => { sb.args = a; items.push({ name: 'oak_log', count: 5 }); return { ok: true, got: 5 }; },
-    bot: { health: 20, entity: { position: { x: 0, y: 70, z: 0 } }, inventory: { items: () => items }, registry: { blocksByName: { oak_log: { id: 17 }, dirt: { id: 3 } } },
-      findBlock: () => ({ position: { x: 7, y: 70, z: 3 } }) } };
+    nightWoodDash: NW.nightWoodDash, isInWater: () => false, nightUndergroundNow: () => false, woodThreatNow: () => null, IS_MAPPER: false, RANGED: new Set(['skeleton', 'stray', 'witch']),
+    isLumberjackObjective: () => false, swallow: (c, e) => { throw e; }, boundedTask: async (f, ms) => { sb.ms = ms; return f({}); },
+    _wornArmor: () => new Set(o.worn || []), deathLoot: require('./deathLoot'), trunksOf: require('./skills/fellTree').trunksOf,
+    deadBlockIsLive: require('./skills/gather').deadBlockIsLive, realThreat: require('./threatgate').realThreat, isThreatHostile: () => true,
+    vec3Lib: V, NIGHT_WALLED_FOE_FLOOR: NW.NIGHT_WALLED_FOE_FLOOR, NIGHT_DASH_THREAT_DIST: NW.NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST: NW.NIGHT_BARE_MELEE_DIST,
+    canSeeEntityNow: (e) => e.seen, respawnThreatsNow: () => Object.values(sb.bot.entities).map((e) => e.position),
+    gather: async (b, a) => { sb.args = a; if (o.onGather) o.onGather(sb, a); if (o.gatherFails) return { ok: false, reason: 'not_found' }; items.push({ name: 'oak_log', count: 5 }); return { ok: true, got: 5 }; },
+    bot: { health: o.hp || 20, food: o.food != null ? o.food : 20, entity: { position: V(98.5, 63, 79.5) }, inventory: { items: () => items },
+      registry: { blocksByName: { oak_log: { id: 17, name: 'oak_log' }, dirt: { id: 3, name: 'dirt' } } },
+      entities: Object.fromEntries((o.mobs || []).map(([name, x, y, z, seen = true], i) => [i, { id: i, name, position: V(x, y, z), seen, height: 1.9 }])),
+      findBlocks: ({ maxDistance }) => Object.keys(logs).map((k) => k.split(',').map(Number)).filter(([x, y, z]) => Math.hypot(x - 98, y - 63, z - 79) <= maxDistance).map(([x, y, z]) => V(x, y, z)),
+      blockAt: (v) => { const k = `${v.x},${v.y},${v.z}`; return logs[k] ? { name: 'oak_log', boundingBox: 'block' } : solid.has(k) ? { name: 'grass_block', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }; } } };
   vm.createContext(sb);
-  run(sb, fnSrc('nightWoodDashStep') + '\nthis.f = nightWoodDashStep;');
+  run(sb, [constSrc('_nightTree'), fnSrc('_nearestThreatDist'), fnSrc('_shelterFoeDist'), fnSrc('_seenThreatDist'), fnSrc('bareNow'), fnSrc('nightTreeDist'), fnSrc('bareThreatNow'),
+    fnSrc('nightDashPlanNow'), fnSrc('nightWoodDashStep'), 'this.f = nightWoodDashStep; this.plan = nightDashPlanNow; this.danger = bareThreatNow;'].join('\n'));
+  return sb;
+}
+
+test('courte coupe de nuit : câblée avant l abri, abat l arbre, trace night_wood', async () => {
+  const sb = dashSandbox({ trees: [[105, 63, 82]] });
   assert.strictEqual(await sb.f(), true);
   assert.strictEqual(sb.args.fell, true);
   assert.strictEqual(sb.args.explore, false);
@@ -530,6 +560,40 @@ test('courte coupe de nuit : câblée avant l abri, abat l arbre, trace night_wo
   assert.strictEqual(await sb.f(), false, 'du bois en poche : plus rien à couper');
   assert.match(fnSrc('_duskDeepStep'), /plan\.why === 'no_pick'[^\n]*await nightWoodDashStep\(\)/);
   assert.match(fnSrc('regroupNightGuard'), /await nightHandToPlanner\(\)\) return true/);
+});
+
+test('nu, rien à perdre (carteC7/NethBot2) : il va jusqu à 40 blocs, cinq fois par nuit, sans compter les monstres des grottes', async () => {
+  const far = [[81, 64, 91], [77, 64, 66]];                      // les arbres vus à l'aube, à 21 et 25 blocs
+  const sb = dashSandbox({ trees: far, mobs: [['zombie', 98, 40, 80, false], ['zombie', 104, 63, 79, false]] });
+  assert.strictEqual(await sb.f(), true);
+  assert.ok(sb.args.maxDistance >= 40, 'la récolte cherche au moins aussi loin que le plan');
+  const ev = sb.events.find((e) => e.type === 'night_wood');
+  assert.deepStrictEqual([ev.bare, ev.dist, ev.ok], [true, 21, true]);
+  const rich = dashSandbox({ trees: far, items: [{ name: 'iron_ingot', count: 9 }] });
+  assert.strictEqual(await rich.f(), false, 'du fer en poche : la règle prudente, 20 blocs');
+  assert.deepStrictEqual(rich.events.map((e) => [e.type, e.why]), [['night_wood_skip', 'no_tree']]);
+  assert.strictEqual(await dashSandbox({ trees: far, worn: ['head'] }).f(), false, 'une pièce portée');
+  assert.strictEqual(await dashSandbox({ trees: far, food: 5 }).f(), false, 'trop faim pour courir');
+  const no = dashSandbox({ trees: far, gatherFails: true });
+  for (let k = 0; k < 8; k++) await no.f();
+  assert.strictEqual(no._nightDash.tries, 5);
+});
+
+test('nu, de nuit : un monstre EN VUE l arrête ; du bois qui flotte ou un arbre déjà raté ne comptent pas', () => {
+  const near = [[90, 63, 79]];
+  assert.strictEqual(dashSandbox({ trees: near }).plan().go, true);
+  assert.strictEqual(dashSandbox({ trees: near, mobs: [['zombie', 98, 63, 92]] }).plan().why, 'threat');
+  assert.strictEqual(dashSandbox({ trees: [[95, 73, 92, false]] }).plan().why, 'no_tree', 'restes de feuillage');
+  const dead = dashSandbox({ trees: near });
+  dead.bot._mcaDeadBlocks = new Map([['90,63,79', Date.now()]]);
+  assert.strictEqual(dead.plan().why, 'no_tree', 'raté il y a un instant');
+});
+
+test('nu, en pleine coupe : un zombie à 12 blocs ne l arrête pas, à 7 si ; un squelette en vue à 14 oui', () => {
+  const at = (name, d, seen) => { const s = dashSandbox({ mobs: [[name, 98.5, 63, 79.5 + d, seen]] }); return !!s.danger(); };
+  assert.strictEqual(at('zombie', 12), false);
+  assert.strictEqual(at('zombie', 7), true);
+  assert.strictEqual(at('skeleton', 14), true);
 });
 
 test('abri de jour : la lumière du CIEL compte (31 min d abris en plein soleil sur 11 parties)', () => {
@@ -590,6 +654,17 @@ test('descente de nuit : pioche cassée → pas de relance', async () => {
   const sb = sandbox({ failFirst: ['no_pickaxe', 'no_pickaxe', 'no_pickaxe'] });
   assert.strictEqual(await sb.tryNightWork(), false);
   assert.strictEqual(sb.descents, 1);
+});
+
+test('descente de nuit : mort, puis réapparu à la base plus bas que cette montagne → en surface, pas « sous terre » (23/12, carteC10/NethBot2)', async () => {
+  const world = {};
+  for (let y = 50; y < 100; y++) world[`98,${y},79`] = 'air';
+  const sb = sandbox({ world });
+  assert.strictEqual(await sb.tryNightWork(), true);
+  assert.strictEqual(sb.nightUndergroundNow(), true, 'dans sa poche, sous la roche');
+  Object.assign(sb.bot.entity.position, { x: 98.5, y: 58, z: 79.5 });
+  assert.strictEqual(sb.nightUndergroundNow(), false, 'le ciel au-dessus : il est dehors');
+  assert.strictEqual(sb.nightSkipGoal({ name: 'logs', skill: 'gatherLog' }), false, 'plus aucun but reporté à l aube');
 });
 
 test('descente de nuit : remonté après une descente réussie (comb3 B1) → il redescend au lieu d attendre l aube', async () => {
@@ -714,6 +789,34 @@ test('abri, blessé, rien à manger, faim < 18 → il descend tout de suite, et 
   assert.strictEqual(await sb.tryNightWork({ fromShelter: ho }), true);
   const ev = sb.events.find((e) => e.type === 'night_work' && e.phase === 'from_shelter');
   assert.deepStrictEqual([ev.hp, ev.food, ev.why], [7, 14, 'no_regen']);
+});
+
+// carteC9/NethBot1, 13,70 à 18,70 : 3,3 PV, faim 12, poche vide ; `night_craft torch low_hp_skip` une fois par minute, et le pas
+// s'arrêtait là : la décision de partir, juste en dessous, n'était jamais atteinte. Nourri 7 min plus tard, à l'aube.
+test('abri, blessé : un craft refusé pour ses PV n empêche plus de décider de partir', async () => {
+  const sb = hurtAt({ bot: { health: 7, food: 12 } });
+  sb.items = [{ name: 'stone_pickaxe', count: 1 }, { name: 'coal', count: 3 }, { name: 'stick', count: 4 }];
+  const asked = [];
+  sb.craftSmart = async (a) => { asked.push(a.name); return { ok: false, reason: 'low_hp_skip' }; };
+  sb.lowHpBlocked = true;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
+  assert.strictEqual(sb.shelterCraft().handoff.why, 'no_regen');
+  assert.deepStrictEqual(asked, ['torch']);
+  sb.clock.t += 5000;                                       // refus déjà noté : pas de second essai, et toujours la même décision
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
+  assert.deepStrictEqual(asked, ['torch']);
+});
+
+test('abri, 3,3 PV et rien à manger → il attend l aube ou un don : descendre miner à ces PV l a tué (escp1/NethBot1)', async () => {
+  const sb = hurtAt({ bot: { health: 3.3, food: 12 } });
+  sb.dyingNow = () => sb.bot.health < 6;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), null);
+  sb.nightLockdownNow = () => true;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), null, 'nu de nuit non plus');
+  sb.nightLockdownNow = () => false;
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'shelter_wait').map((e) => e.why), ['dying']);
+  sb.bot.health = 7;
+  assert.strictEqual(await sb.shelterWhileSealed(PITA), 'leave_down');
 });
 
 test('abri, blessé mais ça remonte (faim 18) → rester ; plus un PV en 30 s → descendre', async () => {
@@ -873,6 +976,57 @@ test('abri : fuite pas rebouchée → reprise au pas suivant', async () => {
   assert.strictEqual(n, 2);
 });
 
+// ─── carteC9/NethBot1 (23/12, 13,5 → 19,4 min) : 3,3 PV, faim 12, rien à manger, cellule murée sans toit, 5 minutes ───
+/** Bot muré sur du plat : quatre murs de 2, le ciel au-dessus. Le monde retient les blocs posés. */
+function flatCell(o = {}) {
+  const { Vec3 } = require('vec3');
+  const y = o.y || 99;
+  const world = { [`0,${y},0`]: 'air', [`0,${y + 1},0`]: 'air' };
+  for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) for (let dy = 2; dy <= 5; dy++) world[`${x},${y + dy},${z}`] = 'air';
+  const sb = hurtAt({ items: o.items || [{ name: 'stone_pickaxe', count: 1 }, { name: 'cobblestone', count: 20 }], bot: Object.assign({ health: 3.3, food: 12 }, o.bot) });
+  sb.bot.entity.position = new Vec3(0.5, y, 0.5);
+  sb.vec3Lib = (a, b, c) => new Vec3(a, b, c);
+  sb.bot.blockAt = (v) => { const n = world[`${v.x},${v.y},${v.z}`] || 'stone'; return { name: n, boundingBox: n === 'air' ? 'empty' : 'block', position: new Vec3(v.x, v.y, v.z) }; };
+  sb.bot.placeBlock = async (ref, f) => { const t = ref.position.plus(new Vec3(f.x, f.y, f.z)); world[`${t.x},${t.y},${t.z}`] = 'cobblestone'; };
+  if (o.threats) sb.respawnThreatsNow = () => o.threats;
+  return Object.assign(sb, { cellWorld: world, info: { mode: 'walled', depth: 0, sealed: false, anchor: { x: 0.5, y, z: 0.5 } } });
+}
+
+test('abri muré : le toit manquant se pose sur un mur, contre un support (9 × `open:1 filled:0`)', async () => {
+  const sb = flatCell();
+  await sb.reseal(sb.info);
+  const ev = sb.events.find((e) => e.type === 'shelter_reseal');
+  assert.deepStrictEqual([ev.open, ev.filled], [1, 1]);
+  assert.strictEqual(sb.cellWorld['0,101,0'], 'cobblestone');
+});
+
+test('abri : craft refusé à PV critiques et rien ne remonte → il descend, il n attend pas l aube pour une torche', async () => {
+  const sb = flatCell({ items: [{ name: 'stone_pickaxe', count: 1 }, { name: 'stick', count: 4 }, { name: 'coal', count: 3 }, { name: 'cobblestone', count: 20 }] });
+  sb.lowHpBlocked = true;
+  sb.craftSmart = async () => ({ ok: false, reason: 'low_hp_skip' });
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), 'leave_down');
+  assert.strictEqual(sb.shelterCraft().handoff.why, 'no_regen');
+  assert.strictEqual(sb.events.filter((e) => e.type === 'night_craft').length, 1);
+});
+
+test('abri muré : un monstre dans une grotte 7 blocs plus bas ne retient pas ; au même niveau, si', async () => {
+  const cave = flatCell({ threats: [{ x: 2, y: 92, z: 0 }] });
+  assert.strictEqual(await cave.shelterWhileSealed(cave.info), 'leave_down');
+  assert.strictEqual(await cave.tryNightWork({ fromShelter: cave.shelterCraft().handoff }), true);
+  const zombie = flatCell({ threats: [{ x: 9, y: 99, z: 0 }] });
+  assert.strictEqual(await zombie.shelterWhileSealed(zombie.info), null);
+  assert.ok(zombie.events.some((e) => e.type === 'shelter_wait' && e.why === 'stuck:walled'), 'et on sait pourquoi');
+});
+
+test('abri qui ne ferme pas, sans pioche : trois essais, puis on en sort ; pas avec un monstre à la porte', async () => {
+  const sb = flatCell({ items: [], bot: { health: 20, food: 20 } });
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), null);
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), null);
+  assert.strictEqual(await sb.shelterWhileSealed(sb.info), 'leave_open');
+  const near = flatCell({ items: [], bot: { health: 20, food: 20 }, threats: [{ x: 6, y: 99, z: 0 }] });
+  for (let i = 0; i < 5; i++) assert.strictEqual(await near.shelterWhileSealed(near.info), null);
+});
+
 test('câblage : reshelter → la rive si mouillé, puis se terrer aussitôt', () => {
   assert.match(fnSrc('maybeNightShelter'), /handoff === 'reshelter'[\s\S]{0,300}reachDryLand\('shelter'\)[\s\S]{0,200}lastShelterT = 0;/);
 });
@@ -885,7 +1039,7 @@ function openSandbox(o = {}) {
   const RECIPES = { oak_planks: [['oak_log', 1, 4]], crafting_table: [['oak_planks', 4, 1]], stick: [['oak_planks', 2, 4]], wooden_pickaxe: [['oak_planks', 3, 1], ['stick', 2, 0]] };
   const sb = { events: [], crafts: [], clock, emit: (e) => sb.events.push(e), Date: { now: () => clock.t }, Math, Object, Number, taskToken: { cancelled: false },
     _nightId: () => 1, nightOpenCraft: NW.nightOpenCraft, OPEN_CRAFT_STEPS: NW.OPEN_CRAFT_STEPS, OPEN_CRAFT_MS: NW.OPEN_CRAFT_MS, SHELTER_CRAFT_MS: 45000,
-    shelterCraftNext: NW.shelterCraftNext, _nearestThreatDist: () => sb.threat, threat: null, isInWater: () => false, nightUndergroundNow: () => false,
+    shelterCraftNext: NW.shelterCraftNext, _seenThreatDist: () => sb.threat, threat: null, isInWater: () => false, nightUndergroundNow: () => false,
     migrationOwnsBot: () => false, stopMotion: () => {}, withTimeout: (p) => p, swallow: (c, e) => { throw e; },
     craftSmart: async (a) => {
       sb.crafts.push(a.name); clock.t += 700;

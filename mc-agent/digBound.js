@@ -54,7 +54,7 @@ function classifyForcedMove(dist) {
 
 /**
  * Creuse `block`, borné. → { ok:true } | { ok:false, reason:'timeout'|'teleported'|'displaced'|'cancelled'|'error'|'no_block' }.
- * opts : { timeoutMs (déf 15 s), token ({cancelled}), pollMs (déf 250) }. Jamais de throw.
+ * opts : { timeoutMs (déf 15 s), token ({cancelled}), pollMs (déf 250), dig(block) (déf bot.dig(block)), onError(e) }. Jamais de throw.
  *
  * ⚠️ `forcedMove` (mineflayer) n'est pas toujours un VRAI téléport : le paquet position_and_look que le
  * serveur envoie pour CONFIRMER le respawn (ou un simple resync anti-cheat) le déclenche aussi, SANS
@@ -104,8 +104,9 @@ function boundedDig(bot, block, opts = {}) {
     timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }, true), timeoutMs);
     if (token) poll = setInterval(() => { if (token.cancelled) finish({ ok: false, reason: 'cancelled' }, true); }, pollMs);
     let p;
-    try { p = bot.dig(block); } catch (e) { finish({ ok: false, reason: 'error' }, false); return; }
-    Promise.resolve(p).then(() => finish({ ok: true }, false), () => finish({ ok: false, reason: 'error' }, false));
+    const failed = (e) => { if (typeof opts.onError === 'function') opts.onError(e); finish({ ok: false, reason: 'error' }, false); };
+    try { p = typeof opts.dig === 'function' ? opts.dig(block) : bot.dig(block); } catch (e) { failed(e); return; }
+    Promise.resolve(p).then(() => finish({ ok: true }, false), failed);
   });
 }
 

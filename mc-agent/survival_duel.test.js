@@ -77,3 +77,20 @@ test('survivalTick seenOnly : un zombie caché n est pas attaqué ; visible ou c
   assert.deepStrictEqual(await go(6, true), ['fight', 1]);
   assert.deepStrictEqual(await go(2, false), ['fight', 1]);
 });
+
+// 23/12, 15 parties : settleSurvivalKit a tourné 93 fois sur place (10 tours de 1,5 s) devant des monstres cachés, 22,6 min
+// en tout, et 16 bots sont morts dans la minute (carteC10/NethBot2 6,3 : deux squelettes cachés, dix « flee » de suite).
+test('survivalTick seenOnly : des monstres cachés ne font ni fuir ni attendre ; un seul en vue, si', async () => {
+  const go = async (mobs, hp, seen) => {
+    const bot = fakeBot(hp, mobs, [{ name: 'stone_sword' }]);
+    let fled = 0;
+    const r = await survivalTick(bot, { fleeFrom: () => { fled++; return true; }, lavaNear: () => false, hunt: false, now: () => 5e9 + fled,
+      seenOnly: true, canSee: (e) => seen.includes(e.name) });
+    return [r, fled, bot.calls.attack];
+  };
+  const deux = [['skeleton', 9], ['skeleton', 8], ['spider', 7]];
+  assert.deepStrictEqual(await go(deux, 17, []), [null, 0, 0]);
+  assert.deepStrictEqual(await go([['zombie', 6]], 5, []), [null, 0, 0], 'blessé : le monstre derrière la roche ne le voit pas non plus');
+  assert.deepStrictEqual(await go([['zombie', 6]], 5, ['zombie']), ['flee', 1, 0]);
+  assert.deepStrictEqual(await go([['zombie', 2], ['skeleton', 9]], 5, []), ['flee', 1, 0], 'au contact, il compte même sans être vu');
+});

@@ -114,6 +114,70 @@ test('tunnelTo : lave sur un axe, libre sur l\'autre → contourne et continue',
   assert.ok(calls.dig.length > 0);
 });
 
+// Monde où l'on ne monte que comme un joueur : tête dégagée, case libre, sol plein sous la marche ; les cases quittées restent vides.
+function climbBot(world = {}, start = [0, 10, 0]) {
+  const { bot, calls } = makeBot({ start, world });
+  const path = [];
+  const name = (x, y, z) => bot.blockAt({ x, y, z }).name;
+  bot.pathfinder.goto = async (g) => {
+    const p = bot.entity.position;
+    for (const dy of [0, 1]) world[`${p.x},${p.y + dy},${p.z}`] = 'air';
+    assert.ok(Math.abs(g.x - p.x) + Math.abs(g.z - p.z) === 1 && g.y - p.y <= 1, 'une marche à la fois');
+    if (g.y > p.y) assert.equal(name(p.x, p.y + 2, p.z), 'air', 'tête dégagée avant de sauter');
+    for (const dy of [0, 1]) assert.equal(name(g.x, g.y + dy, g.z), 'air', 'place libre');
+    assert.equal(name(g.x, g.y - 1, g.z), 'stone', 'sol plein sous la marche');
+    bot.entity.position = pos(g.x, g.y, g.z);
+    path.push([g.x, g.y, g.z]);
+  };
+  return { bot, calls, path };
+}
+const gap = (bot, t) => Math.hypot(bot.entity.position.x - t.x, bot.entity.position.y - t.y, bot.entity.position.z - t.z);
+
+test('tunnelTo climb : minerai 11 blocs au-dessus → escalier qui tourne sous lui (carteC7/NethBot1 9.77)', async () => {
+  const t = { x: 1, y: 21, z: 0 };
+  const { bot, path } = climbBot();
+  const r = await tunnelTo(bot, t, { climb: 12 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(gap(bot, t) <= 3);
+  assert.ok(path.length <= 11, 'un bloc de haut par marche : ' + path.length);
+  assert.ok(path.every(([x, , z]) => Math.abs(x - 1) <= 2 && Math.abs(z) <= 2), 'il ne s\'éloigne pas');
+});
+
+test('tunnelTo climb : plus haut ET plus loin → les marches vont vers lui, puis le couloir', async () => {
+  const t = { x: 8, y: 14, z: 0 };
+  const { bot, path } = climbBot();
+  const r = await tunnelTo(bot, t, { climb: 12 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(path.length <= 7, 'aucun détour : ' + JSON.stringify(path));
+});
+
+test('tunnelTo climb : lave d\'un côté → il tourne ; de tous les côtés → target_above sans rien ouvrir', async () => {
+  const t = { x: 0, y: 18, z: 0 };
+  const one = climbBot({ '2,11,0': 'lava' });
+  assert.equal((await tunnelTo(one.bot, t, { climb: 12 })).ok, true);
+  assert.ok(!one.calls.dig.includes('1,11,0'), 'la case au contact de la lave reste fermée');
+  const all = climbBot({ '0,13,0': 'lava' });
+  const r = await tunnelTo(all.bot, t, { climb: 12 });
+  assert.equal(r.reason, 'target_above');
+  assert.equal(all.calls.dig.length, 0);
+});
+
+test('tunnelTo climb : borné, et sans l\'option rien ne change', async () => {
+  const t = { x: 0, y: 30, z: 0 };
+  const a = climbBot();
+  assert.equal((await tunnelTo(a.bot, t, { climb: 2 })).reason, 'target_above');
+  assert.equal(a.path.length, 2);
+  const b = climbBot();
+  assert.equal((await tunnelTo(b.bot, t)).reason, 'target_above');
+  assert.equal(b.calls.dig.length, 0);
+});
+
+test('tunnelTo : dig_failed dit pourquoi', async () => {
+  const { bot } = makeBot({ start: [0, 30, 0] });
+  bot.dig = async () => { throw new Error('Digging aborted'); };
+  assert.deepStrictEqual(await tunnelTo(bot, { x: 0, y: 30, z: 8 }), { ok: false, reachedDist: 8, reason: 'dig_failed', err: 'Digging aborted' });
+});
+
 test('tunnelTo : creusage coupé par un repas → repris avec `handBusy` ; sans l option, dig_failed comme avant', async () => {
   const go = async (opts) => {
     const { bot } = makeBot({ start: [0, 30, 0] });

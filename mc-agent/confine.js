@@ -51,6 +51,19 @@ function shouldEnforceConfine({ dist, radius, busy, now, lastAt, cooldownMs = 12
   return (now - (lastAt || 0)) >= cooldownMs;
 }
 
+const WORK_SITE_RADIUS = 48;           // galerie et four autour du home `work`
+const WORK_SITE_MAX_Y = 50;            // sous terre
+
+/**
+ * Le mineur est-il à son chantier `work`, sous terre ? (pur) L'en rappeler ne sert à rien : le but suivant l'y ramène par
+ * `/home work` 1 à 3 s plus tard, galerie `stale` et four laissé derrière (23/12, carteC7/NethBot1 : 4 rappels en 19 min
+ * pour un chantier à 178 blocs de l'ancre, limite 175 ; carteC9/NethBot1 40.8 : rappelé 12 s après avoir posé son four).
+ */
+function atWorkSite({ pos, work } = {}) {
+  if (!pos || !work || !(pos.y < WORK_SITE_MAX_Y)) return false;
+  return Math.hypot(pos.x - work.x, pos.z - work.z) <= WORK_SITE_RADIUS;
+}
+
 // ⚠️ LE CERCLE VICIEUX DE LA ZONE RASÉE (mesuré live 27/07, `world_mn9`, 0 `confine_anchored`
 // sur 8 sessions). Exiger du bois pour s'ancrer date d'AVANT la migration de zone : c'était le
 // seul garde-fou contre une poche stérile. Mais une zone rasée n'a plus d'arbre → le bot ne
@@ -127,6 +140,6 @@ function effectiveConfine({ confine, base } = {}) {
 
 module.exports = {
   parseConfine, confineSpreadCommand,
-  CONFINE_HOME, DEFAULT_CONFINE_RADIUS, ANCHOR_WOOD_GRACE_MS, shouldEnforceConfine, pickAnchorNow,
+  CONFINE_HOME, DEFAULT_CONFINE_RADIUS, ANCHOR_WOOD_GRACE_MS, shouldEnforceConfine, atWorkSite, pickAnchorNow,
   shouldTravelToAnchor, canAnchorHere, effectiveConfine,
 };

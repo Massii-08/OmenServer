@@ -24,6 +24,8 @@ const NIGHT_WORK_TTL_MS = 15 * 60 * 1000;
 // Un hostile plus près que ça au moment de descendre → on fuit d'abord (fleeBeforeHide).
 const NIGHT_WORK_FLEE_DIST = 8;
 const NIGHT_WALLED_CLEAR_DIST = 16;   // quitter une cellule murée : personne à moins que ça
+const NIGHT_WALLED_FOE_FLOOR = -5;    // …mais un monstre plus bas que ça est dans une grotte, sous nos pieds (23/12)
+const SHELTER_LEAK_TRIES = 3;         // abri qui ne ferme pas : trois essais, puis on en sort
 // Buts DIFFÉRÉS jusqu'à l'aube quand le bot travaille sous terre de nuit : ceux qui le ramènent à la
 // surface (bois, chasse, pioche par expédition, livraison) + le lit (il faut un mouton et sa base).
 const NIGHT_DEFER_SKILLS = new Set([...NIGHT_SURFACE_SKILLS, 'ensureBed']);
@@ -120,18 +122,30 @@ const NIGHT_DASH_MIN_HP = 12;
 const NIGHT_DASH_TRIES = 2;
 const NIGHT_DASH_THREAT_DIST = 16;
 const NIGHT_DASH_PLANKS = 9;           // table 4 + bâtons 2 + pioche 3
-/** PUR — sig = { hasPick, planksEq, treeDist, hp, threatDist, inWater, underground, isMapper, isLumberjack, tries } → { go, why }. */
+// NU, RIEN À PERDRE (23/12, carteC7/NethBot2 : 20 PV, poche vide, 5 min 30 à attendre l'aube, des arbres à 21-25 blocs) :
+// mourir ne lui coûte que le trajet. Il va plus loin, plus souvent, et ne compte que les monstres qu'il VOIT.
+const NIGHT_BARE_TREE_DIST = 40;
+const NIGHT_BARE_TRIES = 5;
+const NIGHT_BARE_MIN_FOOD = 7;         // de quoi courir
+const NIGHT_BARE_MELEE_DIST = 8;       // en pleine coupe, un zombie plus loin que ça ne l'arrête pas (un tireur : 16)
+/**
+ * PUR — sig = { hasPick, planksEq, treeDist, hp, food, threatDist, seenDist (en vue), inWater, underground, isMapper, isLumberjack,
+ * tries, bare } → { go:false, why } | { go:true, why, bare, reach }.
+ */
 function nightWoodDash(sig = {}) {
   const s = sig || {};
+  const bare = s.bare === true && Number(s.food) >= NIGHT_BARE_MIN_FOOD;
+  const reach = bare ? NIGHT_BARE_TREE_DIST : NIGHT_DASH_TREE_DIST;
+  const threat = bare ? s.seenDist : s.threatDist;
   if (s.isMapper || s.isLumberjack) return { go: false, why: 'role' };
   if (s.hasPick) return { go: false, why: 'has_pick' };
   if ((Number(s.planksEq) || 0) >= NIGHT_DASH_PLANKS) return { go: false, why: 'has_wood' };
   if (s.underground || s.inWater) return { go: false, why: 'place' };
-  if ((Number(s.tries) || 0) >= NIGHT_DASH_TRIES) return { go: false, why: 'tried' };
+  if ((Number(s.tries) || 0) >= (bare ? NIGHT_BARE_TRIES : NIGHT_DASH_TRIES)) return { go: false, why: 'tried' };
   if (!(Number(s.hp) >= NIGHT_DASH_MIN_HP)) return { go: false, why: 'low_hp' };
-  if (s.threatDist != null && Number(s.threatDist) <= NIGHT_DASH_THREAT_DIST) return { go: false, why: 'threat' };
-  if (s.treeDist == null || !(Number(s.treeDist) <= NIGHT_DASH_TREE_DIST)) return { go: false, why: 'no_tree' };
-  return { go: true, why: 'ok' };
+  if (threat != null && Number(threat) <= NIGHT_DASH_THREAT_DIST) return { go: false, why: 'threat' };
+  if (s.treeDist == null || !(Number(s.treeDist) <= reach)) return { go: false, why: 'no_tree' };
+  return { go: true, why: 'ok', bare, reach };
 }
 
 // ─── CRAFTER DANS LE TROU (22/10) ────────────────────────────────────────────────────────────────
@@ -291,6 +305,9 @@ function nightUnderground(state, sig = {}) {
   if (state.night !== (sig.night != null ? sig.night : null)) return false;
   const now = Number(sig.now) || 0;
   if (now - (Number(state.at) || 0) > NIGHT_WORK_TTL_MS) return false;
+  // Descendu en montagne, mort, réapparu à la base 20 blocs plus bas (23/12, carteC10/NethBot2) : la surface relevée là-bas
+  // ne dit rien d'ici. À ciel ouvert, il est dehors — sinon ni abri, ni bois, tous les buts reportés à l'aube.
+  if (sig.covered === false) return false;
   return y <= Number(state.surfaceY) - NIGHT_WORK_SLACK;
 }
 
@@ -384,8 +401,8 @@ module.exports = {
   nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, OPEN_CRAFT_TRIES,
   shelterWaitWhy, cellSealed, SHELTER_REGEN_STALL_MS, SHELTER_EAT_MS, SHELTER_DONOR_MS,
   NIGHT_COVERED_Y, NIGHT_POCKET_CLIMB, NIGHT_WORK_DEPTH, NIGHT_WORK_SLACK, NIGHT_WORK_TTL_MS, NIGHT_WORK_FLEE_DIST, NIGHT_DEFER_SKILLS,
-  nightImpossibleGoal, nightWoodDash, NIGHT_DASH_TREE_DIST, NIGHT_DASH_TRIES,
+  nightImpossibleGoal, nightWoodDash, NIGHT_DASH_TREE_DIST, NIGHT_DASH_TRIES, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST,
   NIGHT_TRY_MAX, NIGHT_TRY_GAP_MS, NIGHT_DESCENT_TURNS, nightTryNote, nightTried, nightRetryable,
   nightWorkTargetY, nightWorkPlan, nightUnderground, nightDeferGoal, nightSealCells,
-  shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST,
+  shelterCraftNext, SHELTER_CRAFT_3X3, SHELTER_TORCH_TARGET, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES,
 };

@@ -31,7 +31,7 @@ function leash(o = {}) {
     _stillBusy: false, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _nightHold: 0, _migrating: false, _escaping: false,
     _deathDebtBusy: false, _foodTripBusy: false, _exploreBusy: false, _skelRushBusy: false, _huntCookBusy: 0, _confineGraceUntil: 0,
     _lastConfineEnforceAt: 0, _lastConfineSquadHoldAt: 0, shouldEnforceConfine: require('./confine').shouldEnforceConfine, CONFINE_HOME: 'safe',
-    _furnaceJob: null, _furnaceJobBusy: false, _ironAidBusy: false, _rdvBusy: false, _caveTripBusy: false, _mountainBusy: false,
+    _furnaceJob: null, _furnaceJobBusy: false, _ironAidBusy: false, _rdvBusy: false, _caveTripBusy: false, _mountainBusy: false, atWorkSite: () => false, _workSet: false, _workPos: null,
     furnaceJobNear: () => o.near !== false, _wornArmor: () => new Set(o.worn || FULL),
     safeWarpHome: async (n, x) => { sb.warps.push(n + ':' + x.ctx); return { warped: true }; },
     setInterval: (f) => { sb.tick = f; },

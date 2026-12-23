@@ -197,3 +197,14 @@ test('herdBarrenRecord / herdBarrenRecent : arrivé bredouille = horodaté ; rap
   assert.strictEqual(T.herdBarrenRecent(now, now + 31 * MIN), false);
   assert.strictEqual(T.herdBarrenRecent(0, now), false);
 });
+
+// 23/12 : 46 marches sur 134 ratées en moins de 6 s (base au bord de l'eau, trou) : le troupeau était écarté 20 min, la sortie longue brûlée.
+test('expédition : pas un seul pas → le départ est coincé, ni le troupeau ni la sortie longue n en paient le prix', async () => {
+  const still = world({ walkResult: { ok: true, arrived: false, legs: 2, moved: 0 }, passiveAfterWalk: false });
+  await runHuntCook(still.deps, 6, {});
+  assert.deepStrictEqual([still.tried.length, still.outcomes.length], [0, 0]);
+  assert.strictEqual(still.events.find((e) => e.type === 'food_trip_done').still, true);
+  const far = world({ walkResult: { ok: true, arrived: false, legs: 3, moved: 60 }, passiveAfterWalk: false });
+  await runHuntCook(far.deps, 6, {});
+  assert.deepStrictEqual([far.tried.length, far.outcomes.length], [1, 1], 'parti et pas arrivé : inchangé');
+});

@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const caveIronPick = require('./caveIron');
+const { resumeTrip, tripCut } = require('./skills/caveTravel');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 function grab(re, label) {
@@ -75,6 +76,7 @@ function sandbox(o = {}) {
   run(sb, [constSrc('IRON_CAVE_CACHE_MS'), letSrc('_ironCaveCache'), constSrc('IRON_CAVE_OBJECTIVES'),
     letSrc('_caveCooldownEmitted'), letSrc('_caveDisabledEmitted'),
     letSrc('_tpCount'), letSrc('_caveTripBusy'), letSrc('_caveInterrupts'), constSrc('CAVE_INTERRUPT_WINDOW_MS'),
+    letSrc('_caveCutAt'), constSrc('CAVE_SAME_ALERT_MS'), letSrc('_caveDown'), fnSrc('_caveResumable'),
     constSrc('CAVE_PULLED_AWAY'), fnSrc('caveTravelVerdict'),
     letSrc('_caveLastRawIron'), letSrc('_caveTooFarEmitAt'),
     fnSrc('_caveRawIron'), fnSrc('_caveBudgetBlocks'), fnSrc('_caveBudgetRecord'),
@@ -384,7 +386,8 @@ test('runGoalSkill : la récolte de fer essaie la grotte AVANT ironGatherPlan (b
 
 test('runCaveIron : téléporté pendant le minage → la suite s\'arrête, `interrupted` et non un échec de la grappe', async () => {
   const sb = sandbox({ ores: GRAPPE });
-  Object.assign(sb, { _caveStairTo: async () => ({ tried: false }), _caveGotoOre: async () => true });
+  Object.assign(sb, { _caveStairTo: async () => ({ tried: false }), _caveGotoOre: async () => true,
+    _caveAlert: () => null, setInterval: () => 0, clearInterval() {}, resumeTrip, tripCut });
   let cut = null;
   sb.caveIronSkill = async (o, tok) => {
     assert.strictEqual(await o.travel({ ores: [GRAPPE[0]] }), true);
@@ -402,7 +405,7 @@ test('runCaveIron : téléporté pendant le minage → la suite s\'arrête, `int
 // 23/12, carteC7/NethBot1 30,1 → 34,8 : budget épuisé (trois trajets coupés), 4,7 min de galerie avec ce fer nu à 11 blocs.
 test('budget de grottes épuisé : le donneur garde le fer qu il VOIT à portée ; le lointain, et un bot qui s arme, attendent', () => {
   let b = null;
-  for (const min of [8, 5, 2]) b = caveIronPick.caveBudgetRecord(b, { why: 'interrupted', iron: 0, took_s: 40 }, T0 - min * 60000);
+  for (const min of [8, 5, 2]) b = caveIronPick.caveBudgetRecord(b, { why: 'empty', iron: 0, took_s: 40 }, T0 - min * 60000);
   const seen = [LIVE(-38, 17, 194), LIVE(-38, 16, 195), LIVE(-38, 17, 195)];
   const o = (x) => Object.assign({ objective: 'iron_help', pos: { x: -27, y: 16, z: 189 }, base: { caveBudget: b }, live: seen, ores: [] }, x);
   const sb = sandbox(o({}));

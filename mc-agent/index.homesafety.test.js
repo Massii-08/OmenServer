@@ -538,3 +538,12 @@ test('index.js : PLUS AUCUN /spawnpoint hors de anchorSpawnpoint (tous les ancra
     assert.ok(SRC.includes(`anchorSpawnpoint('${why}')`), `ancrage ${why} non routé par le veto`);
   }
 });
+
+// 23/12 : un donneur en armure ne se prive pas de sa base parce qu'un équipier nu y est mort.
+test('safeHomeVeto : home campé, mais donneur en armure complète et en forme → /home pour livrer', () => {
+  const mk = (worn, health) => glue({ disk: { memo: campedMemo() }, bot: { time: { timeOfDay: NIGHT }, health }, _safeHomePos: { x: 0, y: 70, z: 0 }, _wornArmor: () => ({ size: worn }) });
+  assert.strictEqual(mk(4, 18).safeHomeVeto('iron_aid'), null);
+  assert.ok(mk(3, 18).safeHomeVeto('iron_aid'));
+  assert.ok(mk(4, 8).safeHomeVeto('iron_aid'));
+  assert.ok(mk(4, 18).safeHomeVeto('drowning'));
+});
