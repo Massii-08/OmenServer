@@ -286,6 +286,21 @@ test('marche : pas de chemin → vite rendu ; sur place → stuck ; annulé → 
   assert.strictEqual((await walk(c.bot, { ...T30, x: 20 })).why, 'stolen');
 });
 
+// 417 arbres coupés à la main (23/12) : 45 coûtaient 12 s de trop, toujours 12. Une bûche commencée en plein saut, à la fin de la marche.
+test('arrivé au pied en plein saut : il retombe avant de frapper ; jamais au sol, il coupe quand même', async () => {
+  for (const lands of [true, false]) {
+    const { bot } = world({ trees: [{ x: 3, z: 0, h: 5 }] });
+    const go = bot.pathfinder.goto, dig = bot.dig, up = [];
+    let t = 0;
+    bot.pathfinder.goto = async (g) => { await go(g); bot.entity.onGround = false; t = 0; };
+    bot.dig = async (b) => { up.push(!bot.entity.onGround); return dig(b); };
+    const sleep = async (ms) => { t += ms; if (lands && t >= 300) bot.entity.onGround = true; };
+    const r = await F.fellNearestTree(bot, { ids: [LOG], want: 5, goto: gotoWithTimeout, sleep });
+    assert.deepStrictEqual([r.got, [...new Set(up)]], [5, [!lands]]);
+    assert.ok(t < 6000, 'attente bornée : ' + t);
+  }
+});
+
 test('ramassage : une bûche hors d atteinte ne fait pas abandonner les suivantes', async () => {
   const { bot, inv } = world({ trees: [{ x: 3, z: 0, h: 4 }], drop: false });
   const item = (x) => ({ name: 'item', position: new Vec3(x, 70, 2), getDroppedItem: () => ({ name: 'oak_log' }) });
