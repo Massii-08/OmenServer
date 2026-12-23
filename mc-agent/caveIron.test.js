@@ -510,3 +510,14 @@ test('grappe tenue par des monstres : 10 min de côté et non 30, partagée une 
   assert.strictEqual(C.rankIronCaves(ores, from, { now: now + MIN, fails: got.fails }).length, 0);
   assert.strictEqual(C.rankIronCaves(ores, from, { now: now + 11 * MIN, fails: got.fails }).length, 1);
 });
+
+test('liveIronCaves : toutes les grappes à viser, la plus rentable d abord ; pickLiveIronCave en est la première', () => {
+  const from = { x: 0, y: 20, z: 0 };
+  const L = (x, n) => Array.from({ length: n }, (_, i) => ({ material: 'iron_ore', x: x + i, y: 20, z: 0, exposed: true, wet: false }));
+  const all = [...L(12, 3), ...L(-30, 5), ...L(50, 1)];
+  const r = C.liveIronCaves(all, from, { now: 1 });
+  assert.deepStrictEqual(r.map((c) => c.count), [3, 5], 'le minerai seul à 50 blocs n en est pas');
+  assert.deepStrictEqual(C.pickLiveIronCave(all, from, { now: 1 }), r[0]);
+  assert.ok(r.every((c) => c.src === 'live'));
+  assert.deepStrictEqual(C.liveIronCaves(all, null), []);
+});

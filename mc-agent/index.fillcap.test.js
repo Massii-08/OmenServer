@@ -61,8 +61,8 @@ test('descente : _stairDepth au NIVEAU MODULE, incrémenté par le descendDiagon
 
 test('ramassage opportuniste : scope `stair` pendant une descente, jamais de dig par-dessus celui d\'un autre', () => {
   assert.match(SRC, /stair: _stairDepth > 0,/);
-  const i = SRC.indexOf('oregrab.mayStartDig(bot.targetDigBlock)');
   const j = SRC.indexOf('await withTimeout(bot.dig(blk)');
+  const i = SRC.lastIndexOf('oregrab.mayStartDig(bot.targetDigBlock)', j);   // il y en a un autre, avant de marcher vers le minerai
   assert.ok(i > 0 && j > i && j - i < 300, 'garde juste avant le dig du ramassage');
 });
 

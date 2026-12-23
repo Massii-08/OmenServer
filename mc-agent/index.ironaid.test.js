@@ -730,6 +730,23 @@ test('receveur debout devant son four (forge entre deux buts) : pas occupé, il 
   assert.deepStrictEqual(at({ win: true }), [false, false, 'not_now:busy', false]);
 });
 
+// carteD6/NethBot1 8,02 : ses huit derniers fers dans trois fours, 30 s à attendre ; coupé pour un plastron reçu 80 s plus tard.
+test('receveur dont les dernières pièces cuisent à côté : il ne vient pas ; four trop long, fer qui manque ou faim : il vient', () => {
+  const at = (job, hungry) => {
+    const sb = receiver();
+    Object.assign(sb, { taskToken: { cancelled: false, skillParent: { cancelled: false, skillParent: null } }, _skillInFlight: 1, _curGoal: null, _armorBusy: true, _forgeWait: true,
+      _furnaceJob: job && Object.assign({ pos: { x: 0, y: 0, z: 0 } }, job), furnaceJobNear: () => true });
+    if (hungry) sb.G('_sos = { at: 0, level: 1 }');
+    sb.G('rdvReceiverTick')();
+    return rdv(sb, 'receiver').map((e) => e.phase + ':' + (e.why || e.skill)).join();
+  };
+  assert.strictEqual(at({ count: 8, readyAt: T0 + 30000 }), 'not_now:own_iron');
+  assert.strictEqual(at({ count: 8, readyAt: T0 + 80000 }), 'cut:forge');
+  assert.strictEqual(at({ count: 4, readyAt: T0 + 30000 }), 'cut:forge');
+  assert.strictEqual(at({ count: 8, readyAt: T0 + 30000 }, true), 'cut:forge');
+  assert.strictEqual(at(null), 'cut:forge');
+});
+
 test('receveur nu à la base, un squelette en vue et pas de donneur : il repart tout de suite, et répond au rappel suivant', async () => {
   const sb = receiver({ absent: true });
   sb.foes = [{ name: 'skeleton', dist: 14, ent: {} }];

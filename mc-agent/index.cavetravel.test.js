@@ -512,6 +512,16 @@ test('creeper pendant le trajet calculé : il se recalcule d\'où l\'on est, pas
   assert.strictEqual(sb.tunnels, 0);
 });
 
+test('emporté loin du filon entre deux minerais : il y revient par un trajet calculé, pas à coups de galerie', async () => {
+  const ores = [{ material: 'iron_ore', x: 30, y: 40, z: 0 }, { material: 'iron_ore', x: 33, y: 40, z: 0 }];
+  const sb = world({ ores, tunnel: false, route: (list, q, w) => straight({ x: Math.floor(w.pos.x) }, { x: list[0].x - 1, z: 0 }), way: (g) => (g.route ? 4 : 0) });
+  const dig = sb.floodFillVein; let swept = false;
+  sb.floodFillVein = async (b, q) => { await dig(b, q); if (!swept) { swept = true; Object.assign(sb.pos, { x: 5, y: 40 }); } };
+  assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
+  assert.deepStrictEqual([sb.asked.map((a) => a.ores.length), sb.asked[1].q.maxS, of(sb, 'cave_route').map((e) => e.ok)], [[2, 1], 60, [true, true]]);
+  assert.deepStrictEqual([of(sb, 'ore_mined').map((e) => e.x), sb.tunnels], [[30, 33], 0]);
+});
+
 test('trajet calculé qui s\'enterre : la nuit le sait (là où il descend, puis rien), et il se referme une fois arrivé', async () => {
   const down = [];
   const route = () => straight({ x: 0 }, { x: 29, z: 0 }, { y: (i) => 40 - Math.max(0, i - 15) });

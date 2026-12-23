@@ -553,20 +553,20 @@ function liveIronOres(scanned, isWet) {
 }
 
 /**
- * PUR — la meilleure grappe parmi le fer VU (liveIronOres) : ≤ LIVE_MAX_3D blocs 3D, et soit une vraie
+ * PUR — les grappes à viser parmi le fer VU (liveIronOres), la plus rentable d'abord : ≤ LIVE_MAX_3D blocs 3D, et soit une vraie
  * grappe (≥ CAVE_MIN_ORES), soit à ≤ LIVE_SMALL_NEAR blocs. Mêmes exclusions que la carte (noyée,
  * ratée < 30 min, claimée, hors confine). `src: 'live'`. `o.reach` : portée plus courte (budget épuisé, donneur).
  */
-function pickLiveIronCave(live, from, o = {}) {
-  if (!_valid(from)) return null;
-  const ranked = rankIronCaves(live, from, Object.assign({}, o, { minOres: 1, maxDist: LIVE_MAX_3D, maxDrop: LIVE_MAX_3D }));
-  for (const c of ranked) {
+function liveIronCaves(live, from, o = {}) {
+  if (!_valid(from)) return [];
+  return rankIronCaves(live, from, Object.assign({}, o, { minOres: 1, maxDist: LIVE_MAX_3D, maxDrop: LIVE_MAX_3D })).filter((c) => {
     const d3 = Math.hypot(c.x - from.x, c.y - from.y, c.z - from.z);
-    if (d3 > (Number(o.reach) || LIVE_MAX_3D)) continue;
-    if (c.count >= CAVE_MIN_ORES || d3 <= LIVE_SMALL_NEAR) return Object.assign({}, c, { src: 'live' });
-  }
-  return null;
+    return d3 <= (Number(o.reach) || LIVE_MAX_3D) && (c.count >= CAVE_MIN_ORES || d3 <= LIVE_SMALL_NEAR);
+  }).map((c) => Object.assign({}, c, { src: 'live' }));
 }
+
+/** PUR — la première d'entre elles, ou null. */
+function pickLiveIronCave(live, from, o = {}) { return liveIronCaves(live, from, o)[0] || null; }
 
 /** PUR — entre la grappe de la carte et celle qu'on voit : la plus rentable ; à égalité, celle qu'on VOIT. */
 function chooseIronCave(mapCave, liveCave) {
@@ -577,7 +577,7 @@ function chooseIronCave(mapCave, liveCave) {
 
 module.exports = {
   IRON_CAVE_OBJECTIVES, LIVE_IRON_SCAN_DIST, LIVE_IRON_SCAN_COUNT, LIVE_SMALL_NEAR, LIVE_MAX_3D, HELP_NEAR_3D,
-  ironCaveObjectiveOk, liveIronOres, pickLiveIronCave, chooseIronCave,
+  ironCaveObjectiveOk, liveIronOres, liveIronCaves, pickLiveIronCave, chooseIronCave,
   IRON_ORES, CAVE_LINK, CAVE_MIN_ORES, CAVE_MAX_DIST, CAVE_MAX_DROP, CAVE_FAIL_TTL_MS, CAVE_FAIL_NEAR, CAVE_CELL,
   DEPTH_K, WET_SHARE_MAX, CAVE_FAILS_CAP,
   isIronOre, exposedIronOres, clusterOres, centroid, caveKey, orderOres,

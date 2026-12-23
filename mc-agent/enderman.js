@@ -134,6 +134,27 @@ function hurtCulprit(source) {
   return _isEnderman(source) ? source : null;
 }
 
+// LE BALAYAGE (23/12). Un coup d'épée plein, pieds au sol, touche aussi tout ce qui se trouve à moins d'un bloc de la cible et de
+// trois blocs de nous. Mesuré sur Paper, un enderman calme à 1,4 bloc du zombie frappé : énervé 5 fois sur 5 ; coup donné en
+// l'air ou à la pioche : 0 fois sur 5, à cinq coups chacun. carteD3/NethBot2, deux zombies à l'épée : 20 PV à 0 en deux coups.
+const SWEEP_REACH = 3;
+const SWEEP_SIDE = 1.6;           // demi-largeurs (0,3 + 0,3) et un bloc
+const SWEEP_MARGIN = 0.6;         // il bouge entre la lecture et le coup
+
+/** PUR — l'enderman CALME que ce coup d'épée effleurerait en balayant, ou null. */
+function sweptEnderman({ held, self, target, entities, creepyIdx = 17 } = {}) {
+  if (!/_sword$/.test(held || '') || !self || !target || !target.position) return null;
+  const t = target.position;
+  for (const e of _list(entities)) {
+    if (!_isEnderman(e) || e === target || e.isValid === false || angerReason(e, { creepyIdx })) continue;
+    const p = e.position;
+    const near = Math.hypot(p.x - self.x, p.y - self.y, p.z - self.z) < SWEEP_REACH + SWEEP_MARGIN;
+    const beside = Math.max(Math.abs(p.x - t.x), Math.abs(p.z - t.z)) < SWEEP_SIDE + SWEEP_MARGIN && Math.abs(p.y - t.y) < HEAD_TOP + SWEEP_MARGIN;
+    if (near && beside) return e;
+  }
+  return null;
+}
+
 /**
  * PUR — que faire face à un enderman énervé ?
  *   'water' : de l'eau à ≤ 6 blocs → y entrer (il fuit l'eau, qui le blesse) ;
@@ -182,7 +203,7 @@ function wrapLook(bot, opts = {}) {
 }
 
 module.exports = {
-  viewVector, lookIsUnsafe, safeLook, creepyIndex, angerReason, isAngryEnderman, hurtCulprit, endermanResponse, wrapLook,
+  viewVector, lookIsUnsafe, safeLook, creepyIndex, angerReason, isAngryEnderman, hurtCulprit, sweptEnderman, endermanResponse, wrapLook,
   LOOK_RANGE, EYE_HEIGHT, VANILLA_K, MARGIN, MIN_CONE_RAD, SAFE_PITCHES, ANGRY_DIST, WATER_RADIUS,
   ENDERMAN_FIGHT_WEIGHT,
 };
