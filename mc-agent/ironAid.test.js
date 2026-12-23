@@ -143,11 +143,13 @@ test('enchaînement : le plan fait foi, null → diamant, undefined → comme av
 });
 
 // ─── 23/12 (integ4) ─────────────────────────────────────────────────────────────────────────────
-test('integ4 42.0 : 5 lingots en main, lui n a que du brut → je forge le casque ; sans lingots, je le laisse fondre', () => {
+// La fin du test a changé le 23/12 : « je le laisse fondre » envoyait le donneur au diamant (135 min perdues sur 15 parties).
+test('integ4 42.0 : 5 lingots en main, lui n a que du brut → je forge le casque ; du brut aussi : je le fais quand même', () => {
   const m = M('NethBot3', Object.assign(need([H], 9), { ingots: 0, iron: 9 }));
   const p = plan({ selfName: 'NethBot1', mates: [m], pocket: { ingots: 5 } });
   assert.deepStrictEqual([p.to, p.pieces], ['NethBot3', [H]]);
-  assert.strictEqual(plan({ selfName: 'NethBot1', mates: [m], pocket: { raw: 5 } }), null);
+  const q = plan({ selfName: 'NethBot1', mates: [m], pocket: { raw: 5 } });
+  assert.deepStrictEqual([q.pieces, q.need, q.ready], [[H], 5, false]);
   assert.strictEqual(plan({ selfName: 'NethBot1', mates: [Object.assign({}, m, { ingots: 5 })], pocket: { ingots: 5 } }), null);
 });
 
@@ -208,4 +210,45 @@ test('un seul compte pour l aide : helpIronLeft vaut 0 exactement quand le fer d
     }
   }
   assert.strictEqual(G.helpIronLeft({ inv: { raw_iron: 3 }, ironAid: AID() }), 5);
+});
+
+// ─── LE DONNEUR NE LÂCHE PLUS (23/12, escp1/NethBot3 35,7) ───────────────────────────────────────
+test('trois remises ratées : le même équipier reste servi, sa pièce prête ; à pièce égale en poche, un autre passe devant', () => {
+  const rest = new Map([['NethBot1', T0 + 60000]]);
+  const m = M('NethBot1', need([L, C]));
+  const p = (mates, o = {}) => { const r = plan({ rest, pocket: { pieces: [L] }, mates, ...o }); return r && [r.to, r.pieces.join(), r.ready]; };
+  assert.deepStrictEqual(p([m]), ['NethBot1', L, true]);
+  assert.deepStrictEqual(p([m, M('NethBot2', need([B]))]), ['NethBot1', L, true]);          // la pièce en poche d'abord : on ne part pas miner
+  const twin = M('NethBot2', need([L, C]));                                                 // même manque, même distance
+  assert.deepStrictEqual(p([m, twin], { rest: null }), ['NethBot1', L, true]);
+  assert.deepStrictEqual(p([m, twin]), ['NethBot2', L, true]);
+  assert.deepStrictEqual(p([m, twin], { pocket: {} }), ['NethBot2', C, false]);
+});
+
+const raw = (miss, iron, ingots = 0) => Object.assign(need(miss, iron), { ingots });
+test('aprp1/NethBot3 18,9 : 14 fers NON fondus chez lui, le plastron pris par l autre donneur → les jambières, pas le diamant', () => {
+  const mates = [M('NethBot1', raw([H, C, L], 14)), M('NethBot2', { aidTo: 'NethBot1', aidPieces: [C], iron: 2 })];
+  const r = plan({ mates });
+  assert.deepStrictEqual([r.to, r.pieces, r.need, r.ready, r.deficit], ['NethBot1', [L], 7, false, 0]);
+});
+
+test('carteC9/NethBot3 39,9 : 2 pièces sur 4, 15 fers au four, personne d autre ne l aide → il reste', () => {
+  assert.deepStrictEqual(plan({ mates: [M('NethBot2', raw([C, L], 15))] }).pieces, [C]);
+  assert.deepStrictEqual(plan({ pocket: { raw: 8 }, mates: [M('NethBot2', raw([C, L], 15))] }).pieces, [C]);
+  assert.strictEqual(plan({ mates: [M('NethBot2', raw([C, L], 15, 15))] }), null, 'tout en lingots : il forge dans la minute');
+});
+
+test('un équipier à qui il manque VRAIMENT du fer passe avant celui qui a son brut ; sans table, jamais un don de 0 lingot', () => {
+  const mates = [M('NethBot1', raw([L], 7)), M('NethBot2', need([L, C], 0))];
+  assert.strictEqual(plan({ mates }).to, 'NethBot2');
+  const held = plan({ pocket: { pieces: [L] }, mates: [mates[0], M('NethBot2', need([H], 0))] });
+  assert.deepStrictEqual([held.to, held.ready], ['NethBot1', true], 'une pièce prête se donne d abord');
+  const r = plan({ noForge: true, mates: [mates[0]] });
+  assert.deepStrictEqual([r.pieces, r.ingots, r.need, r.ready], [[], 7, 7, false]);
+});
+
+test('l autre donneur tient la pièce, ou a tout le fer : alors seulement je suis libre', () => {
+  const m = M('NethBot1', need([C]));
+  for (const o of [{ iron: 8 }, { aidHeld: true }]) assert.strictEqual(plan({ mates: [m, M('NethBot2', { aidTo: 'NethBot1', aidPieces: [C], ...o })] }), null);
+  assert.ok(plan({ mates: [m, M('NethBot2', { aidTo: 'NethBot1', aidPieces: [C], iron: 5 })] }).support);
 });

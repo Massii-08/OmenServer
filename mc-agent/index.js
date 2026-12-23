@@ -1972,7 +1972,8 @@ let _ironAidBusy = false;              // livraison en cours : personne ne chang
 let _ironAidPasses = 0;                // livraisons depuis le début de cet objectif (cartographes : une passe)
 let _ironAidIdle = 0;                  // tours de phase consécutifs sans personne à aider
 let _ironShareAt = 0;
-const _ironAidSkip = new Map();        // nom → jusqu'à quand on le laisse
+const _ironAidSkip = new Map();        // nom → jusqu'à quand on le laisse (45 s : ses monstres viennent de me tuer)
+const _ironAidRest = new Map();        // nom → aide sans effet : un autre passe devant, mais on ne le lâche pas (23/12)
 const _ironAidFails = new Map();       // nom → livraisons ratées d'affilée
 const _rdvFailAt = new Map();          // nom → dernier rendez-vous manqué (donneur : lui ; receveur : le donneur absent)
 let _rdvNoHomeUntil = 0;               // mon /home safe n'est pas parti : je ne propose plus ma base jusque-là
@@ -2020,12 +2021,12 @@ async function closeStrayWindow(ctx) {
   return true;
 }
 
-/** Suit l'avancée des coéquipiers ; aucun effet en 25 min d'aide → on le laisse 15 min. */
+/** Suit l'avancée des coéquipiers ; aucun effet en 25 min d'aide → les autres passent devant pendant 15 min. */
 function noteIronMates(mates, now) {
   const n = ironAidPure.noteMates({ seen: _ironAidSeen, mates, now, latched: _teamLatchActive(), aiding: _ironAid ? _ironAid.to : null });
   _ironAidSeen = n.seen;
   for (const name of n.giveUp) {
-    _ironAidSkip.set(name, now + ironAidPure.GIVE_UP_REST_MS);
+    _ironAidRest.set(name, now + ironAidPure.GIVE_UP_REST_MS);
     emit({ type: 'iron_aid_give_up', to: name, why: 'no_progress' });
   }
 }
@@ -2046,7 +2047,7 @@ function computeIronAid(mates, now) {
     pocket: { pieces: _giftPocket().good, ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0,
       cooking: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 },
     latched: _teamLatchActive(), noForge: now < _ironAidNoForgeUntil,
-    skip: _ironAidSkip, seen: _ironAidSeen, delivered: _ironAidDelivered, current: _ironAid, safe: rdvSafeNow(true),
+    skip: _ironAidSkip, rest: _ironAidRest, seen: _ironAidSeen, delivered: _ironAidDelivered, current: _ironAid, safe: rdvSafeNow(true),
   });
 }
 
@@ -2345,6 +2346,15 @@ async function claimHandOff(key, tok, gen) {
   return true;
 }
 
+/** Retour au chantier après une remise. Pas tant qu'une pièce est prête : elle se donne d'abord (carteC7/NethBot1 40,5 : reparti
+ *  à 180 blocs, rappelé aussitôt), ratée comprise ; ni quand du fer de montagne est en vue ici. */
+async function aidBackToWork(why) {
+  const next = ironAidNow(true);
+  if (next && next.ready) emit({ type: 'work_return_skipped', why: 'aid_ready', to: next.to });
+  else if (donorStaysUp()) emit({ type: 'work_return_skipped', why: 'mountain_iron' });
+  else await returnToWork(why);
+}
+
 /** Une pioche avant de partir (ou de percer) : la dernière casse souvent en ramenant le fer (secp1 53.7 : `aid_tunnel no_pickaxe`). */
 async function aidPickReady() {
   try { if (!(await rebuildPickHere('help_deliver'))) emit({ type: 'aid_no_pick' }); } catch (e) { swallow('iron_aid:pick', e); }
@@ -2406,16 +2416,16 @@ async function deliverIronAidSkill() {
       ingots: aid.ingots + (extra ? (extra.iron_ingot || 0) + (extra.raw_iron || 0) : 0) };
     _ironAidFails.delete(to);
     _ironAidPasses += 1;
-    if (via !== 'hand') { if (donorStaysUp()) emit({ type: 'work_return_skipped', why: 'mountain_iron' }); else await returnToWork('iron_aid'); }
+    if (via !== 'hand') await aidBackToWork('iron_aid');
     return { ok: true };
   }
   const fails = (_ironAidFails.get(to) || 0) + 1;
   _ironAidFails.set(to, fails);
   if (fails >= ironAidPure.MAX_FAILS) {
     _ironAidFails.delete(to);
-    _ironAidSkip.set(to, Date.now() + ironAidPure.FAIL_REST_MS);
+    _ironAidRest.set(to, Date.now() + ironAidPure.FAIL_REST_MS);
     emit({ type: 'iron_aid_give_up', to, why: 'delivery_failed' });
-    await returnToWork('iron_aid_failed');
+    await aidBackToWork('iron_aid_failed');
   } else await sleep(5000);
   return { ok: false, reason: 'iron_aid:' + (ho.reason || 'unconfirmed') };
 }
