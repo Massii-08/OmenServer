@@ -24,7 +24,7 @@ function night(o = {}) {
     sleep: async () => { if (skillTok.cancelled) sb._curGoal = null; }, swallow: (c, e) => { throw e; },
     nightLockdownNow: () => true, nightUndergroundNow: () => !!o.under, _nightId: () => 1, _wornArmor: () => new Set(), deathTimes: [], diamondFreeNow: () => false,
     isNight: () => true, isDuskTime: () => false, shouldShelter: () => ({ shelter: true, reason: 'night' }), _shelterInFlight: null, lastShelterT: 0,
-    NIGHT_SHELTER_GAP_MS: 20000, FORCED_SHELTER_MIN_GAP_MS: 60000, _duskDeepStep: async () => { if (o.during) o.during(sb); return false; },
+    NIGHT_SHELTER_GAP_MS: 20000, FORCED_SHELTER_MIN_GAP_MS: 60000, _duskDeepStep: async () => { sb.deep = true; if (o.during) o.during(sb); return false; },
     lockdownShelterNote: () => { throw new Error('ABRI'); }, _lockdownShelters: null, withTimeout: async (p) => p, nightSeal: async () => 2, _nightWork: null,
   };
   vm.createContext(sb);
@@ -66,6 +66,7 @@ test('aucun abri creusé pendant l\'escalier, même quand il a commencé pendant
   const a = night();
   a.trip({ y0: 72, start: null, dig: true });
   assert.strictEqual(await a.shelter(true, { force: true }), false);
+  assert.ok(!a.deep, 'ni retour au chantier par /home, ni autre descente');
   const b = night({ during: (sb) => sb.trip({ y0: 72, start: null, dig: true }) });   // `night_work busy`, puis `dig_in`
   assert.strictEqual(await b.shelter(true, { force: true }), false);
   assert.deepStrictEqual(b.events, []);

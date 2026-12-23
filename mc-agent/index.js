@@ -6926,8 +6926,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
     if (down) return true;
   }
   // Un escalier de grotte est en cours : pas de trou creusé par-dessus (carteC10/NethBot3 11.08), il est déjà en train de s'enterrer.
-  const goingDown = () => typeof caveGoingDown === 'function' && caveGoingDown();
-  if (goingDown()) return false;
+  if (typeof caveGoingDown === 'function' && caveGoingDown()) return false;
   // ARMURE DIAMANT COMPLÈTE (Massii 24/10) : sous terre il travaille, sans abri. EN SURFACE la nuit
   // (correctif 24/10 soir — morts de nuit et à l'aube en surface, squelettes/creepers) : il n'y reste que
   // pour un VRAI besoin (nourriture critique, bois indispensable), sinon il redescend au chantier
@@ -7024,7 +7023,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
     }
   } catch (e) { /* best-effort : l'abri historique */ }
   // Attendre les mains libres prend 10 s : un escalier ou un skill parti entre-temps n'a pas de trou creusé par-dessus (`night_work busy`).
-  if (goingDown() || (typeof nightHandToPlanner === 'function' && _skillInFlight > 0 && !(_nightHold > 0) && await nightHandToPlanner())) return false;
+  if (typeof nightHandToPlanner === 'function' && _skillInFlight > 0 && !(_nightHold > 0) && await nightHandToPlanner()) return false;
   if (shouldShelter(sig).shelter && Date.now() - lastShelterT > _shelterGap) {
     lastShelterT = Date.now();
     emit({ type: 'shelter_why', reason: shouldShelter(sig).reason, light: lightLevel, hostile: hostilesNear, hp: bot.health, daylight: sig.daylight });
