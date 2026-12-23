@@ -237,7 +237,19 @@ test('heartbeat : mon fer et pour qui je travaille', () => {
   const sb = sandbox({ items: [it('raw_iron', 5), it('iron_ingot', 2)] });
   sb.G('ironAidNow')();
   assert.deepStrictEqual(JSON.parse(JSON.stringify(sb.G('ironAidBeat')(buildCtxInv(sb.bot)))), { iron: 7, aidTo: 'NethBot2', aidPieces: ['iron_chestplate'], aidIngots: 0,
-    aidHeld: false, aidSupport: false, safe: { x: 40, y: 70, z: 40 } });
+    aidHeld: false, aidSupport: false, aidSpare: false, safe: { x: 40, y: 70, z: 40 } });
+});
+
+test('l équipier a tout son fer mais ne porte pas ses pièces : je reste à l aide, mon battement dit « pièce d avance »', async () => {
+  const mates = [NEEDY({ need: 8, missing: ['iron_chestplate'], armor: 3, iron: 8, ingots: 8 })];
+  const sb = sandbox({ mates, items: [it('raw_iron', 2)] });
+  const aid = sb.G('ironAidForChain')();
+  assert.deepStrictEqual([aid.to, aid.pieces.join(), aid.need, aid.spare], ['NethBot2', 'iron_chestplate', 8, true]);
+  assert.strictEqual(sb.G('ironAidBeat')(buildCtxInv(sb.bot)).aidSpare, true);
+  assert.strictEqual(sb.events.find((e) => e.type === 'iron_aid').spare, true);
+  assert.strictEqual(await sb.G('ironAidPhaseStep')('iron_help', mates, T0 + 60000), true);
+  sb.mates[0] = NEEDY({ missing: [], armor: 4, need: 0 });
+  assert.strictEqual(sb.G('ironAidForChain')(), null, 'il porte tout : au diamant');
 });
 
 test('don de voisinage : quantité exacte, réservé puis libéré ; rien si l autre est hors de vue', async () => {

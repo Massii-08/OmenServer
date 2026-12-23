@@ -2391,7 +2391,7 @@ function ironAidNow(force) {
   const after = _ironAid ? _ironAid.to + ':' + _ironAid.pieces.join() + ':' + _ironAid.ingots : '';
   if (after !== before) {
     emit(_ironAid ? { type: 'iron_aid', to: _ironAid.to, pieces: _ironAid.pieces.slice(), ingots: _ironAid.ingots,
-      need: _ironAid.need, deficit: _ironAid.deficit, dist: _ironAid.dist, support: _ironAid.support || undefined } : { type: 'iron_aid', to: null });
+      need: _ironAid.need, deficit: _ironAid.deficit, dist: _ironAid.dist, support: _ironAid.support || undefined, spare: _ironAid.spare || undefined } : { type: 'iron_aid', to: null });
     try { if (_beatNow) _beatNow(); } catch (e) { swallow('iron_aid:beat', e); }
   }
   return _ironAid;
@@ -2402,7 +2402,7 @@ function ironAidBeat(inv) {
   const out = { iron: (inv.iron_ingot || 0) + (inv.raw_iron || 0) + (_furnaceJob ? Number(_furnaceJob.count) || 0 : 0) };
   if (_ironAid && world.objective && world.objective.type === 'iron_help') {
     out.aidTo = _ironAid.to; out.aidPieces = _ironAid.pieces.slice(); out.aidIngots = _ironAid.ingots;
-    out.aidHeld = !!_ironAid.ready; out.aidSupport = !!_ironAid.support;
+    out.aidHeld = !!_ironAid.ready; out.aidSupport = !!_ironAid.support; out.aidSpare = !!_ironAid.spare;
   }
   const safe = rdvSafeNow();                                   // « viens me retrouver là » (rendezvous.js)
   if (safe) out.safe = safe;
@@ -10437,7 +10437,7 @@ function ironNeedNow() {
 function ironMissingNow() {
   const inv = buildCtxInv(bot);
   const have = (inv.iron_ingot || 0) + (inv.raw_iron || 0);
-  if (world.objective && world.objective.type === 'iron_help') return _ironAid ? Math.max(0, (_ironAid.deficit || 0) - have) : 0;
+  if (world.objective && world.objective.type === 'iron_help') return _ironAid ? Math.max(0, Math.max(_ironAid.deficit || 0, _ironAid.need || 0) - have) : 0;   // pièce d'avance : deficit 0
   return Math.max(0, ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [..._wornArmor()] }, 3) - have);
 }
 
@@ -12935,7 +12935,8 @@ function ironShortNow() {
   const have = (inv.raw_iron || 0) + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0);
   const helping = !!world.objective && world.objective.type === 'iron_help';
   const own = helping ? 0 : ((inv.iron_pickaxe || 0) >= 1 ? 0 : 3) + armorNeed({ inv, worn: [..._wornArmor()] }, 3);
-  return own + teamIronNow() - have;
+  const aid = helping ? ironAidNow() : null;
+  return aid && aid.spare ? Math.max(teamIronNow() - have, helpIronLeftNow()) : own + teamIronNow() - have;   // une pièce d'avance n'est dans aucun manque
 }
 
 let _mountainExtra = false;                      // avance déjà annoncée sur ce chantier
