@@ -7,6 +7,8 @@ const RISE_TICKS = 30;         // deux sauts : plafond, eau, bête sur la tête 
 const SEEN_MS = 1500;          // une pose acceptée se voit en 100 ms
 const SAY_EVERY_MS = 60000;
 const HALF = 0.3;
+const AHEAD = 6;               // pas du chemin regardés devant soi : la main se prépare
+const HOLD_MS = 1500;          // chaque bloc posé fait recalculer le chemin : entre deux étages, la main reste réservée
 
 /** Le corps, pieds en `p`, est-il dans la case `d` ou juste au-dessus d'elle ? */
 function over(p, d) {
@@ -61,6 +63,18 @@ function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = 
       pending = mine;
     }
     return pending.job;
+  };
+
+  // À QUI EST LA MAIN ? (23/12, carteD4) Le ramassage au passage ressortait la pioche entre deux étages : 9 coups lâchés en 18 s.
+  let path = [], placeAt = -Infinity;                          // le tableau même de la bibliothèque : elle en retire les pas faits
+  const ahead = () => path.slice(0, AHEAD).some((q) => q && q.toPlace && q.toPlace.length > 0);
+  if (typeof bot.on === 'function') bot.on('path_update', (r) => { if (ahead()) placeAt = now(); path = (r && r.path) || []; if (ahead()) placeAt = now(); });
+  /** Le trajet en cours pose-t-il un bloc, maintenant ou dans ses prochains pas ? */
+  bot._mcaPlacing = () => {
+    const pf = bot.pathfinder;
+    if (!pf || !pf.goal) return false;
+    if ((typeof pf.isBuilding === 'function' && pf.isBuilding()) || ahead()) placeAt = now();
+    return now() - placeAt < HOLD_MS;
   };
   return true;
 }

@@ -125,7 +125,7 @@ function world(o = {}) {
   vm.createContext(sb);
   const opt = (re) => (SRC.match(re) || []).slice(0);           // absents de l'ancien code : le test montre alors SON comportement
   vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveDown'), ...opt(/^let _caveWay = .+$/m), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
-    ...opt(/^const CAVE_(?:WALK_IDLE|DIG_IDLE|LEG_IDLE|CALM|SAME_ALERT)_MS = .+$/mg), ...opt(/^let _caveCutAt = .+$/m),
+    ...opt(/^const CAVE_(?:WALK_IDLE|DIG_IDLE|LEG_IDLE|CALM|SAME_ALERT)_MS = .+$/mg), ...opt(/^let _caveCutAt = .+$/m), ...opt(/^let _routeBusy = .+$/m), ...opt(/^const ROUTE_STALL_MS = .+$/m),
     ...['withTimeout', 'caveTravelVerdict', 'caveInterruptCause', '_caveLegsTo', '_caveSettle', '_caveGotoOre', 'runCaveIron',
       'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : [])].map(fnSrc),
     ...['_caveAlert', '_caveGo', '_caveResumable'].filter((n) => new RegExp(`^(?:async )?function ${n}\\(`, 'm').test(SRC)).map(fnSrc),

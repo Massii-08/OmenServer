@@ -11947,6 +11947,7 @@ function _caveBudgetRecord(r) {
 // et la grappe n'est mise de côté qu'à la 2e coupure en 10 min (sinon le planner la reprendrait en boucle).
 let _tpCount = 0;                    // téléportations vues (onTeleport) — lu pendant le trajet (niveau module, piège #56)
 let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
+let _routeBusy = false;              // trajet calculé en cours (_mountainRoute) : la main et le sol sont à lui — lu par le ramassage au passage et `unjam`
 let _diamondHuntBusy = false;        // chasse au diamant de grotte en cours — lu par le timer du ramassage (oregrab.grabScope)
 let _caveTripBusy = false;           // trajet/minage de grotte en cours — lu par trySquad / tryRegroup (timers)
 let _caveWay = null;                 // sortie de grotte en cours : { d0, dist(), mining } — lu par foodHeldBy (timer de faim)
@@ -12739,6 +12740,7 @@ async function runCaveIron(opts = {}) {
 // ⚠️ NIVEAU MODULE (piège #56) : lus par ctxExtra à chaque pas du planner et par runMountainIron.
 const MOUNTAIN_CACHE_MS = 30000;
 const MOUNTAIN_ROUTE_MIN = 8;        // plus près, on creuse d'ici : le détour ne vaut pas le calcul
+const ROUTE_STALL_MS = 8000;         // ni pas ni coup de pioche pendant ce temps : le trajet calculé rend la main
 let _mountainCache = { at: 0, target: null, visible: 0 };
 let _mountainGateEmitAt = 0;
 
@@ -12947,10 +12949,18 @@ function _mountainStopNow(night, ores) {
   });
 }
 
-/** Un but de trajet, borné, et coupé dès que le jeton tombe (soir, compte atteint, échéance). */
+/** Un but de trajet, borné, et coupé dès que le jeton tombe (soir, compte atteint, échéance) ou qu'un trajet calculé n'avance plus. */
 async function _mountainGo(goal, ms, tok, errs, moves = { canDig: true }) {
   let own = false;                               // notre échéance fait rejeter le goto en GoalChanged : pas un vol (cf. _caveGo)
-  const watch = setInterval(() => { if (tok.cancelled && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null); }, 500);
+  let at = null, since = 0;
+  const watch = setInterval(() => {
+    if (bot.pathfinder.goal !== goal) return;
+    if (tok.cancelled) { bot.pathfinder.setGoal(null); return; }
+    const p = _routeBusy && bot.entity && bot.entity.position;
+    if (!p) return;
+    if (!at || bot.targetDigBlock || Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z) >= 0.8) { at = { x: p.x, y: p.y, z: p.z }; since = Date.now(); return; }
+    if (Date.now() - since >= ROUTE_STALL_MS) { own = true; errs.push({ name: 'Stalled' }); bot.pathfinder.setGoal(null); }
+  }, 500);
   try {
     await withTempMovements(bot, Movements, moves, () => withTimeout(
       Promise.resolve(bot.pathfinder.goto(goal)).catch((e) => { if (!own) errs.push(e); throw e; }), Math.max(1000, ms),
@@ -12983,12 +12993,21 @@ function _routeCell() {
   };
 }
 
+/** Avant de partir : le fer à portée de bras se prend d'ici, 1,2 s. En route, le ramassage au passage ne touchera plus à la main. */
+async function _ironAtHand(tok) {
+  for (const t0 = Date.now(); _oreGrabBusy && Date.now() - t0 < 1500;) await sleep(100);   // il finit le coup qu'il a commencé
+  const ids = ['iron_ore', 'deepslate_iron_ore'].map((n) => bot.registry.blocksByName[n].id);
+  const near = bot.findBlocks({ matching: ids, maxDistance: 6, count: 8 }).filter(_mountainReach);
+  if (near.length && !tok.cancelled) await _mountainDig(near[0], near, tok);
+}
+
 /**
  * SORTIR, COURIR, PUIS CREUSER (23/12, oreRoute.js) : 13 trajets sur 57 perçaient 30 à 50 blocs tout droit, 0,45 bloc/s, depuis le
  * fond du trou d'où le bot venait. Ici le trajet se calcule en secondes et le pathfinder le suit. Trace `mountain_route` :
- * ok true = au minerai, false = pas arrivé, null = aucun trajet (l'ancienne approche prend la suite).
+ * ok true = au minerai, false = pas arrivé (`why`), null = aucun trajet (l'ancienne approche prend la suite).
  */
 async function _mountainRoute(ore, tok, leftMs, errs) {
+  try { await _ironAtHand(tok); } catch (e) { swallow('mountain:at_hand', e); }
   const t0 = Date.now();
   const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
   let r = null;
@@ -12998,12 +13017,16 @@ async function _mountainRoute(ore, tok, leftMs, errs) {
   let ok = null;
   if (r && !tok.cancelled) {
     const n = errs.length;
-    await _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs,
-      { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) });
+    _routeBusy = true;
+    try {
+      await _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs,
+        { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) });
+    } finally { _routeBusy = false; }
     ok = errs.length === n;
   }
+  const last = ok === false && errs[errs.length - 1];
   emit({ type: 'mountain_route', x: ore.x, y: ore.y, z: ore.z, est_s: r ? Math.round(r.rest[0]) : null, steps: r ? r.path.length : 0, opens: r ? r.opens : null,
-    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0 });
+    places: r ? r.places : null, cells: r ? r.cells : null, calc_ms: calc, ok, took_ms: Date.now() - t0, why: last ? String(last.name || last.message).slice(0, 40) : undefined });
 }
 
 /**
@@ -20154,7 +20177,9 @@ setInterval(async () => {
       ownGoal: _oreGrabGoal,
       stair: _stairDepth > 0,
       rareHunt: _diamondHuntBusy || _mountainBusy,     // caveHunt vise déjà le diamant : pas de détour par-dessus son approche
-      ...(veinBusy() && { migrating: true }),          // un filon se vide sur place (skills/veinMine.js) : il mine et ramasse lui-même
+      // Un filon se vide sur place (skills/veinMine.js) : il mine et ramasse lui-même. Et la main est à celui qui POSE (23/12, carteD4) :
+      // la pioche ressortie toutes les 2 s pendant que le pathfinder se hissait, 9 coups lâchés en 18 s, trajet perdu.
+      ...((veinBusy() || _routeBusy || (bot._mcaPlacing && bot._mcaPlacing())) && { migrating: true }),
     });
     let scope = scopeNow();
     if (!scope.run) return;   // migration EXCLUSIVE : ni but posé, ni dig lancé sous ses jambes
@@ -22030,6 +22055,7 @@ setInterval(async () => {
     if (_digOutBusy) { _jamSample = null; return; }                      // l'escalier creuse : ce n'est pas un jam
     if (Date.now() < _furnaceWaitUntil) { _jamSample = null; return; }   // debout devant son four (escp1/NethBot3) : idem
     if (_pitEscapeBusy) { _jamSample = null; return; }                   // sortie de puits en cours : idem
+    if (_routeBusy) { _jamSample = null; return; }                       // trajet calculé : il se sait bloqué tout seul (_mountainGo)
     const p = bot.entity.position;
     const digging = !!bot.targetDigBlock;
     const hasGoal = !!(bot.pathfinder && bot.pathfinder.goal);
