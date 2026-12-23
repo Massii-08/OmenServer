@@ -364,10 +364,19 @@ function tripSandbox(o = {}) {
       if (o.climbs && sb.calls.filter((c) => c === 'dig').length <= o.climbs) { pos.y += 5; return { ok: false, reason: 'timeout', steps: 2, pillars: 3 }; }
       if (!o.digFails) { st.sealed = false; st.roofed = false; } return { ok: !o.digFails, reason: 'timeout' };
     },
-    bot: { time: { timeOfDay: 1000 }, _mcaShelterPending: o.sealed ? { mode: 'pit', depth: 3 } : null, entity: { position: pos }, blockAt: () => null,
-      pathfinder: { goto: async (g) => { sb.calls.push('leg'); if (st.roofed) { clock.t += 60; return; } clock.t += 15000; pos.x = g.x; pos.z = g.z; } } } };
+    FOOD_HOME_NEAR: 12, FOOD_HOME_HUNGER: 6, foodHomeDist: () => (o.home ? Math.hypot(o.home.x - pos.x, o.home.y - pos.y, o.home.z - pos.z) : null),
+    foodWarpHome: async () => { sb.calls.push('home'); clock.t += 3000; if (o.noWarp) return false; Object.assign(pos, o.home); st.roofed = false; return true; },
+    foodTripCell: () => (o.homeCell ? { ...o.homeCell } : null),
+    bot: { food: o.food == null ? 14 : o.food, health: 20, _mcaMoves: { canDig: false }, time: { timeOfDay: 1000 }, _mcaShelterPending: o.sealed ? { mode: 'pit', depth: 3 } : null, entity: { position: pos }, blockAt: () => null,
+      pathfinder: { goto: async (g) => {
+        const dig = sb.bot._mcaMoves.canDig;
+        sb.calls.push(dig ? 'step' : 'leg');
+        if (st.roofed && !(dig && o.digStep)) { clock.t += 60; return; }
+        clock.t += dig ? 5000 : 15000; if (dig) st.roofed = false; pos.x = g.x; pos.z = g.z;
+      } } } };
   vm.createContext(sb);
-  run(sb, [grab(/^const FOOD_EXIT_MAX_MS = [^;]+;/m, 'FOOD_EXIT_MAX_MS'), grab(/^let _tripStillAt = [^;]+;/m, '_tripStillAt'), fnSrc('foodTripExit'),
+  run(sb, [grab(/^const FOOD_EXIT_MAX_MS = [^;]+;/m, 'FOOD_EXIT_MAX_MS'), grab(/^let _tripStillAt = [^;]+;/m, '_tripStillAt'), grab(/^let _tripStillPos = [^;]+;/m, '_tripStillPos'),
+    grab(/^const FOOD_DIG_LEG_MS = [^;]+;/m, 'FOOD_DIG_LEG_MS'), fnSrc('foodTripHome'), fnSrc('foodTripDigLeg'), fnSrc('foodTripExit'),
     grab(/^async function foodTripWalk\([\s\S]*?^\}$/m, 'foodTripWalk'), 'this.walk = foodTripWalk; this.still = () => _tripStillAt;'].join('\n'));
   return sb;
 }
@@ -385,8 +394,31 @@ test('expédition nourriture : encore muré dans son abri → il en sort d abord
 test('expédition nourriture : galerie close → une jambe sur place, un escalier, puis il arrive', async () => {
   const sb = tripSandbox({ tunnel: true });
   const r = await sb.walk(GO());
-  assert.deepStrictEqual(sb.calls.slice(0, 3), ['leg', 'dig', 'leg']);
+  assert.deepStrictEqual(sb.calls.slice(0, 4), ['leg', 'step', 'dig', 'leg']);
   assert.strictEqual(r.arrived, true);
+});
+// escp1/NethBot1 19,74 à 20,00 (23/12) : 1,7 PV à la base, au bord de l'eau ; quatre marches vers des troupeaux connus, « No path » en 0,7 s.
+test('expédition nourriture : pas de chemin sans creuser → quelques pas en creusant, et la marche repart', async () => {
+  const sb = tripSandbox({ tunnel: true, digStep: true });
+  const r = await sb.walk(GO());
+  assert.deepStrictEqual(sb.calls.slice(0, 3), ['leg', 'step', 'leg']);
+  assert.strictEqual(r.arrived, true);
+  assert.strictEqual(sb.bot._mcaMoves.canDig, false, 'le droit de creuser est rendu');
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'food_trip_exit').map((e) => [e.how, e.ok]), [['step', true]]);
+});
+// escp1/NethBot2 41,41 à 44,68 : faim 3 dans un flanc de montagne creux, quatre escaliers `no_floor`, mort de faim ; un /home à la base.
+test('expédition nourriture : affamé et coincé → /home safe d abord (3 s), puis le troupeau le plus proche de la base', async () => {
+  const sb = tripSandbox({ tunnel: true, food: 3, home: { x: 90, y: 65, z: 20 }, homeCell: { x: 160, z: 20, biome: 'herd', herd: true, dist: 70 } });
+  const go = GO(); go.cell.biome = 'plains';
+  const r = await sb.walk(go);
+  assert.deepStrictEqual(sb.calls.slice(0, 3), ['leg', 'home', 'leg']);
+  assert.ok(!sb.calls.includes('dig') && !sb.calls.includes('step'), 'aucun escalier');
+  assert.deepStrictEqual([go.cell.x, go.cell.herd, r.arrived], [160, true, true]);
+  const near = tripSandbox({ tunnel: true, food: 3, home: { x: 5, y: 60, z: 0 }, digStep: true });
+  await near.walk(GO());
+  assert.ok(!near.calls.includes('home'), 'déjà à la base : le /home n y changerait rien');
+  const camped = tripSandbox({ tunnel: true, food: 3, home: { x: 90, y: 65, z: 20 }, noWarp: true, digStep: true });
+  assert.strictEqual((await camped.walk(GO())).arrived, true, 'home refusé : il creuse');
 });
 test('expédition nourriture : l escalier rate → un seul essai, borné, et la sortie se dit « sans un pas »', async () => {
   const sb = tripSandbox({ tunnel: true, digFails: true });
