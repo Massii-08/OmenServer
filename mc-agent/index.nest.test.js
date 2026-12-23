@@ -175,7 +175,7 @@ function stairWorld({ nests = [], at = { x: 0, y: 64, z: 0 }, yaw = -Math.PI / 2
     _stairDepth: 0, moveOffAnchorsBeforeDescent: async () => true,
     _descendDiagonalRaw: async (b, o) => { sb.got = o; return { ok: true, dir: cardinalFromYaw(b.entity.yaw) }; } };
   vm.createContext(sb);
-  vm.runInContext([fnSrc('turnFromNests'), fnSrc('descendDiagonal')].join('\n'), sb);
+  vm.runInContext([fnSrc('turnFromNests'), fnSrc('saySteps'), fnSrc('descendDiagonal')].join('\n'), sb);
   return { sb, ev, bot };
 }
 
