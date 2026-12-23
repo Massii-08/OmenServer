@@ -20248,6 +20248,8 @@ setInterval(async () => {
         name: blk.name, dist: blk.position.distanceTo(bot.entity.position), maxDist: scope.maxDist,
       });
       if (!plan) continue;
+      const pick = bestToolFor(bot, blk);                // sans la pioche qu'il faut, on n'y marche même pas (10 départs sur 24)
+      if (!oregrab.canHarvest(blk, pick ? pick.type : (bot.heldItem && bot.heldItem.type))) continue;
       if (plan === 'walk') {
         try {
           await oreGrabGoto(new pfGoals.GoalNear(blk.position.x, blk.position.y, blk.position.z, 1), 12000);
