@@ -55,6 +55,7 @@ const {
 } = require('./handoff');   // remise en main propre d'une pièce d'armure (24/10)
 const rescue = require('./rescue');   // équipier coincé : nourriture, derniers blocs, lieu de mort
 const witchEscape = require('./witchEscape');   // sorcière : couloir ouvert, sinon épée ou muret
+const edgeGuard = require('./edgeGuard');   // chutes trop chères pour les PV, bord de lave : s'accroupir
 const lavaExit = require('./lavaExit');   // sortir de la lave au premier contact, puis s'éteindre
 const creeperEscape = require('./creeperEscape');
 const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être entamé
@@ -16134,6 +16135,11 @@ async function onSpawn() {
         try { lavaOn[who] = lavaGuard.installLavaGuard(m, bridgeAt); } catch (e) { lavaOn[who] = false; }
       }
       emit(Object.assign({ type: 'lava_guard_on' }, lavaOn));
+      // CHUTES selon les PV du moment, et pas de saut par-dessus la lave (edgeGuard.js). Mêmes 3 Movements.
+      const fallOn = [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]
+        .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
+      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2] });
+      if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) guardFurnaces(m, isMyFurnace);
       bot.on('diggingCompleted', noteFurnaceDug);
@@ -18484,6 +18490,7 @@ let _creeperWalledUntil = 0;
 let _lavaExit = null;                  // sortie de lave en cours : { t0, hp0, phase, lease, ... } | null
 let _dousing = false;                  // seau d'eau en main
 let _burnCheckAt = 0;
+let _edgeSneak = false;                // c'est NOUS qui tenons l'accroupi
 let _witchFlee = null;                 // fuite de sorcière en cours | null
 let _witchRuns = [];                   // débuts des fuites récentes
 let _witchRestUntil = 0;
@@ -18817,6 +18824,27 @@ function lavaExitTick() {
   } catch (e) {
     swallow('lava:exit', e);
     if (_lavaExit) lavaExitEnd('error', now);
+  }
+}
+
+/** Au bord de la lave ou, blessé, d'une chute trop chère : accroupi, le jeu interdit de tomber (edgeGuard.js). */
+function edgeGuardTick() {
+  const ent = bot.entity;
+  if (!ent || !ent.position) return;
+  let hz = null;
+  try {
+    if (ent.onGround && !_lavaExit && !ent.isInWater && !bot.getControlState('jump') && !(bot.pathfinder && bot.pathfinder.isBuilding())) {
+      hz = edgeGuard.edgeHazard({ blockAt: (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), pos: ent.position, vel: ent.velocity, hp: bot.health });
+    }
+  } catch (e) { swallow('edge:guard', e); hz = null; }
+  if (hz) {
+    bot.setControlState('sprint', false);
+    bot.setControlState('sneak', true);
+    if (!_edgeSneak) _auraEmit('edge_guard', { hazard: hz, hp: Math.round(bot.health * 10) / 10, x: Math.floor(ent.position.x), y: Math.floor(ent.position.y), z: Math.floor(ent.position.z) });
+    _edgeSneak = true;
+  } else if (_edgeSneak) {
+    _edgeSneak = false;
+    bot.setControlState('sneak', false);
   }
 }
 
