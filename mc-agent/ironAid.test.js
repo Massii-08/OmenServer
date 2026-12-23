@@ -199,3 +199,13 @@ test('chaîne : renfort → fondre ce que j ai, puis livrer des lingots, jamais 
   assert.strictEqual(next(ctx({ raw_iron: 5 }, false)), next({ ...ctx({ raw_iron: 5 }, false), ironAid: AID({ pieces: [], ingots: 5, need: 5 }) }));
   assert.strictEqual(next(ctx({ iron_ingot: 5 }, true)), 'help_deliver');
 });
+
+test('un seul compte pour l aide : helpIronLeft vaut 0 exactement quand le fer du but est réuni', () => {
+  for (const aid of [undefined, null, AID(), AID({ need: 4, pieces: [B] }), AID({ need: 0, ready: true }), AID({ pieces: [], ingots: 5, need: 5, support: true })]) {
+    for (const [raw, ingots, furnaceIron] of [[0, 0, 0], [3, 0, 0], [2, 2, 0], [0, 0, 8], [4, 3, 1], [9, 0, 0]]) {
+      const c = { inv: { ...PICK, raw_iron: raw, iron_ingot: ingots }, furnaceIron, y: 80, ironAid: aid, mountainIron: { key: 'k' } };
+      assert.strictEqual(next(c) === 'help_mountain', G.helpIronLeft(c) > 0, JSON.stringify([aid, raw, ingots, furnaceIron]));
+    }
+  }
+  assert.strictEqual(G.helpIronLeft({ inv: { raw_iron: 3 }, ironAid: AID() }), 5);
+});
