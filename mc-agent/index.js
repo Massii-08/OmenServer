@@ -198,7 +198,7 @@ const {
   homeCamped, spawnpointVeto, rescueWarpVeto, safeHomeMove, spawnSafeHomeAction, deathPosPrune, deathPosLoad, deathPosMemoWith,
   safeHomeLoad, safeHomeMemoWith, nearestHostile, hostileNearHome, CAMPED_EVENT_EVERY_MS, deathsNear, hostileSeenRecently,
 } = require('./homeSafety');
-const { createSurvey } = require('./survey');   // cartographie en passant par les mineurs (24/10)
+const { createSurvey, isSurfaceSample } = require('./survey');   // cartographie en passant par les mineurs (24/10)
 const { deepSpotCheck, shouldRefreshDeepWork, deepWorkWarpPlan, deepWorkLanded, deepWorkLoad } = require('./deepWork');   // chantier de diamant persisté (24/10)
 const { mapperNightPlan } = require('./mapperNight');   // nuit du cartographe : rentrer au home ou se terrer ICI (21/10)
 const { installLightFix } = require('./lightFix');   // lumière du serveur lue en miroir par prismarine-chunk
@@ -2406,6 +2406,8 @@ function ironAidBeat(inv) {
   if (safe) out.safe = safe;
   const pinned = rescue.pinnedWhy({ hp: bot.health, sheltered: !!_shelterInFlight || _nightHold > 0 });
   if (pinned) out.pinned = pinned;                             // « je ne peux pas venir » : le donneur vient à moi
+  const head = _blockXYZ(bot.entity.position.x, bot.entity.position.y + 1, bot.entity.position.z);
+  if (head && !isSurfaceSample({ y: bot.entity.position.y, skyLight: head.skyLight })) out.under = true;   // « je suis dans la roche » : à pied, on finit en creusant
   if (_giftLeft && Date.now() - _giftLeft.at < ironAidPure.LEFT_TTL_MS) out.left = _giftLeft;   // « ta pièce est par terre, là »
   const lost = noPickSince();
   if (lost) out.noPick = lost;                                 // « je n'ai plus de pioche » : rescueKit.js
@@ -2773,7 +2775,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   if (route !== 'hand') {
     const plan = rdvPlan(m);
     emit({ type: 'aid_trip', to, mode: plan.mode, via_home: plan.viaHome, walk_s: Number.isFinite(plan.walkS) ? Math.round(plan.walkS) : null,
-      rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, why: plan.why || undefined });
+      rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, why: plan.why || undefined, under: (m && m.under) || undefined });
     if (plan.mode === 'rdv') {
       if (await meet(plan)) return 'rdv';
       if (tok.cancelled || lifeStale(gen)) return null;
