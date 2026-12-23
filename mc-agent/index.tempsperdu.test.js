@@ -93,7 +93,7 @@ test('charbon d\'appoint borné à 15 s par essai (2 × 90 s figé avant la grot
 
 // ── 4. le minerai derrière la paroi ──────────────────────────────────────────────────────────────
 function ironGoto(o = {}) {
-  const sb = base({ limits: [], tunnels: 0, openNeighborOf: () => null, Movements: function () {},
+  const sb = base({ limits: [], tunnels: 0, rebuildPickHere: async (w) => { sb.rebuilt = w; return true; }, openNeighborOf: () => null, Movements: function () {},
     pfGoals: { GoalNear: function () {} }, withTempMovements: async (b, M, c, fn) => fn(),
     withTimeout: async (p, ms) => { sb.limits.push(ms); try { return await p; } catch (e) { return { ok: false }; } },
     handBusy: () => o.busy || null,
@@ -109,6 +109,7 @@ test('_caveGotoOre : pathfinder calé à 5 blocs → on perce, marche écourtée
   assert.strictEqual(await sb._caveGotoOre(T, { cancelled: false }, [], 60000, { tunnel: true, walkMs: 8000 }), true);
   assert.deepStrictEqual(sb.limits, [8000, 60000]);
   assert.strictEqual(sb.tunnels, 1);
+  assert.strictEqual(sb.rebuilt, 'cave_tunnel', 'une pioche avant de percer');
 });
 
 test('_caveGotoOre : jamais de galerie si un réflexe tient le bot, a pris le but, si c\'est loin, ou sans l\'option', async () => {

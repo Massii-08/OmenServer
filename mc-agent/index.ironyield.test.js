@@ -194,7 +194,7 @@ function stairSandbox(o = {}) {
       // Simule l'escalier marche par marche : stopWhen relu à chaque marche (comme descendDiagonal).
       if (r.toY !== undefined) {
         while (b.entity.position.y > r.toY) {
-          if (opts.stopWhen && opts.stopWhen()) return { ok: true, stopped: true };
+          if (opts.stopWhen && opts.stopWhen()) return { ok: true, stopped: true, spent: r.spent };
           if (r.tpAtY !== undefined && b.entity.position.y <= r.tpAtY) { sb.bump(); Object.assign(b.entity.position, r.tpTo); delete r.tpAtY; continue; }
           b.entity.position.y -= 1; b.entity.position.x += 1;
         }
@@ -246,6 +246,27 @@ test('_caveStairTo : eau devant → change de cap et reprend ; grappe proche en 
   const flat = stairSandbox();
   assert.deepStrictEqual(plain(await flat.stair({ x: 10, y: 67, z: 0 }, { cancelled: false })), { tried: false });
   assert.strictEqual(flat.descends.length, 0);
+});
+
+// 23/12, carteB5/NethBot1 22.3 : pioche cassée à y 38, 131 cobbles, 14 bâtons et une table en poche → but perdu, /home.
+test('_caveStairTo : pioche cassée en route → refaite sur place, même cap ; sans matière, une seule tentative', async () => {
+  const broke = () => [{ ok: false, reason: 'no_pickaxe', toY: 50, spent: { survival: 1000, hand: 0, dig: 4000, walk: 3000, forced: 2 } }, { ok: true, toY: 20, spent: { survival: 0, hand: 500, dig: 6000, walk: 5000, forced: 1 } }];
+  const sb = stairSandbox({ pos: { x: 0, y: 70, z: 10 }, descend: broke() });
+  sb.rebuilds = [];
+  sb.rebuildPickHere = async (w) => { sb.rebuilds.push(w); return true; };
+  await sb.stair({ x: 50, y: 20, z: 10 }, { cancelled: false });
+  assert.deepStrictEqual(sb.rebuilds, ['cave_stair']);
+  assert.strictEqual(sb.descends.length, 2);
+  assert.strictEqual(sb.looks[1], sb.looks[0], 'même cap');
+  const done = sb.events.find((e) => e.type === 'cave_stair_done');
+  assert.deepStrictEqual(plain(done.spent_s), { survival: 1, hand: 0.5, dig: 10, walk: 8, forced: 3 });
+  assert.strictEqual(done.picks, 1);
+  const no = stairSandbox({ pos: { x: 0, y: 70, z: 10 }, descend: broke() });
+  let tries = 0;
+  no.rebuildPickHere = async () => { tries++; return false; };
+  await no.stair({ x: 50, y: 20, z: 10 }, { cancelled: false });
+  assert.deepStrictEqual([tries, no.descends.length], [1, 1]);
+  assert.strictEqual(no.events.find((e) => e.type === 'cave_stair_done').reason, 'no_pickaxe');
 });
 
 // ═════════════════════ 4. junk jeté derrière soi ══════════════════════════════════════════════════

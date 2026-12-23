@@ -10644,6 +10644,8 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
   });
   const p = bot.entity && bot.entity.position;
   if (opts.tunnel && !near() && !tok.cancelled && !stolen && !handBusy() && p && Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) <= 12) {
+    await rebuildPickHere('cave_tunnel');           // sans effet si une pioche reste ; sinon tunnelTo rendait `no_pickaxe`
+    if (tok.cancelled) return near();
     const r = await boundedTask((tk) => tunnelTo(bot, t, { maxSteps: 16 }, tk), 30000, { name: 'cave_tunnel', parent: tok });
     emit({ type: 'cave_tunnel', ok: near(), reason: (r && r.reason) || null });
   }
@@ -10780,6 +10782,7 @@ async function _caveStairTo(t, tok) {
   const perp = { dx: plan.dir.dz, dz: plan.dir.dx };
   const dirs = [plan.dir, perp, { dx: -perp.dx, dz: -perp.dz }];
   let last = null;
+  let picks = 0;
   const spent = {};                                          // où est passé le temps, tous caps confondus (descendDiagonal)
   for (let i = 0; i < dirs.length && !tok.cancelled && !teleported() && !arrived(); i++) {
     const p = pos();
@@ -10794,6 +10797,9 @@ async function _caveStairTo(t, tok) {
     }, subTok), 240000, () => { sub.cut = true; stop(); });
     for (const k of Object.keys((last && last.spent) || {})) spent[k] = (spent[k] || 0) + last.spent[k];
     if (last && last.ok) break;
+    // Pioche cassée en route : refaite SUR PLACE, puis la même marche (23/12 : 4 descentes sur 5 perdues avec cobble, bois et
+    // table en poche — seul le but `descend_y16` le faisait).
+    if (last && last.reason === 'no_pickaxe' && picks < 3 && !tok.cancelled && !teleported() && await rebuildPickHere('cave_stair')) { picks++; i--; continue; }
     if (!(last && /water|lava|drop|no_progress|air_at|dig_failed|timeout/.test(String(last.reason || 'timeout')))) break;
   }
   const tpd = teleported();
@@ -10808,7 +10814,7 @@ async function _caveStairTo(t, tok) {
   const reached = !tpd && !!arrived();
   const spentS = Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, k === 'forced' ? v : Math.round(v / 100) / 10]));
   emit({ type: 'cave_stair_done', reached, overshot, teleported: tpd, y: Math.round(yEnd),
-    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined, spent_s: spentS });
+    dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined, spent_s: spentS, picks: picks || undefined });
   return { tried: true, reached, overshot, teleported: tpd };
 }
 
