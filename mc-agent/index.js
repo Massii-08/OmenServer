@@ -200,6 +200,7 @@ const { installVanillaHitbox } = require('./hitbox');   // largeur du joueur = c
 const { installClientLoaded } = require('./clientLoaded');   // annonce « monde chargé », sinon les premiers coups de pioche sont ignorés (#82)
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
 const { installStride } = require('./stride');   // marche d'un joueur : marches sautées en courant, angles coupés, faux `stuck`
+const { installTrueGoto } = require('./trueGoto');   // un premier calcul inachevé n'est pas une arrivée
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
@@ -2114,6 +2115,7 @@ async function receiveGiftFrom(donor, opts = {}) {
   // AIDE D'UN MINEUR (22/12) : un don d'UNE pièce ou de lingots — on repart dès qu'il est en poche, sans
   // attendre les 30 s « plus aucune pièce ne manque » faites pour le set complet d'un cartographe.
   const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot', 'raw_iron'] : null;
+  if (typeof closeStrayWindow === 'function') { try { await closeStrayWindow('gift_receive'); } catch (e) { swallow('gift:window', e); } }   // sinon il ne voit pas ce qu'il ramasse
   const had = aidNames ? _pocketCount(aidNames) + wornBefore : 0;
   const readyKey = 'recv:' + bot.username;
   const claims = typeof _teamClaims !== 'undefined' ? _teamClaims : null;
@@ -2149,9 +2151,13 @@ async function receiveGiftFrom(donor, opts = {}) {
     if (claims) claims.tryClaim(readyKey);                       // prêt : il peut lancer
     let donorSeen = false;
     let donorGoneAt = 0;
+    let claimed = false;                                         // j'ai vu `iron:<moi>` tenue…
+    let freeAt = 0;                                              // …puis rendue : il a fini, ou renoncé
     for (;;) {
       if (lifeStale(gen)) { outcome = 'life_changed'; break; }
       const now = Date.now();
+      const c = opts.aid && claims ? claims.peek('iron:' + bot.username) : null;
+      if (c && c.by !== bot.username) { claimed = true; freeAt = 0; } else if (claimed && !freeAt) freeAt = now;
       const me = bot.entity && bot.entity.position;
       const dEnt = bot.players && bot.players[donor] && bot.players[donor].entity;
       const near = !!(me && dEnt && dEnt.position && me.distanceTo(dEnt.position) <= 8);
@@ -2167,6 +2173,7 @@ async function receiveGiftFrom(donor, opts = {}) {
       const step = receiverNext({ elapsedMs: now - t0, gotAll, groundLeft: ground.length, donorSeen,
         donorGoneMs: donorGoneAt ? now - donorGoneAt : 0 });
       if (step === 'done' || step === 'donor_left' || step === 'timeout') { outcome = step; break; }
+      if (freeAt && !ground.length && now - freeAt >= 1000) { outcome = 'released'; break; }
       if (step === 'collect' && holdFree()) {
         const g = ground.find((q) => fetch && q.id === fetch.id) || ground[0];
         if (!fetch || fetch.id !== g.id) fetch = { id: g.id, at: now, r: null };
@@ -2261,14 +2268,26 @@ function incomingLeave(have) {
   return ironAidPure.leaveToHelpers({ missing, incoming: _incomingCache.list });
 }
 
+/** Fenêtre que personne n'utilise : un four sans les méthodes d'openFurnace, une table hors d'un craft. */
+function windowIsStray(w) {
+  const type = String(w.type || '');
+  return /furnace|smoker/.test(type) ? typeof w.takeOutput !== 'function' : /crafting/.test(type) && !(_craftDepth > 0);
+}
+
 /** Une fenêtre (four) restée ouverte fausse la poche lue et fait échouer le craft (integ4 29.4 : no_recipe). */
 async function closeStrayWindow(ctx) {
   const w = bot.currentWindow;
-  if (!w || _stillBusy) return false;                          // _stillBusy : une fonte l'utilise vraiment
+  if (!w || (_stillBusy && !windowIsStray(w))) return false;   // une fonte l'utilise vraiment
   try { bot.closeWindow(w); } catch (e) { swallow('iron_aid:close_window', e); return false; }
   emit({ type: 'window_closed', ctx, win: String(w.type || w.id) });
   await sleep(400);
   return true;
+}
+
+/** Un bloc posé contre un four ou une table les OUVRE, et tout ce qu'on ramasse ensuite reste invisible (carteB11 16.87 : 3 min). */
+async function strayWindowGuard(w) {
+  await sleep(1000);
+  if (w && bot.currentWindow === w && windowIsStray(w)) await closeStrayWindow('stray');
 }
 
 /** Suit l'avancée des coéquipiers ; aucun effet en 25 min d'aide → les autres passent devant pendant 15 min. */
@@ -3938,7 +3957,10 @@ async function receiveFoodFrom(donor) {
   const gen = _lifeGen; const t0 = Date.now();
   const before = foodPoints(buildCtxInv(bot));
   const readyKey = 'recv:' + bot.username;
+  let claimed = false; let freeAt = 0;                         // `food:<moi>` vue tenue, puis rendue : il a fini, ou renoncé
   try {
+    if (typeof closeStrayWindow === 'function') await closeStrayWindow('gift_receive');
+    const had = foodPoints(buildCtxInv(bot));
     const free = () => !(_creeperHold.until > Date.now() && _creeperHold.owner && _creeperHold.owner !== 'gift_receive');
     if (free()) { holdGoal(_creeperHold, t0 + 20000, 'gift_receive'); holdSetGoal(bot.pathfinder, _creeperHold, null); }
     while (Date.now() - t0 < 20000 && !lifeStale(gen)) {
@@ -3947,7 +3969,9 @@ async function receiveFoodFrom(donor) {
       _teamClaims.tryClaim(readyKey);                          // à l'arrêt : il peut lancer (waitGiftReady)
       const p = bot.entity && bot.entity.position;
       const it = p && _groundItems().map((x) => Object.assign(x, { d: Math.hypot(x.x - p.x, x.y - p.y, x.z - p.z) })).filter((x) => x.d <= 6).sort((a, b) => a.d - b.d)[0];
-      if (!it && foodPoints(buildCtxInv(bot)) > before) break;
+      const c = _teamClaims.peek('food:' + bot.username);
+      if (c && c.by !== bot.username) { claimed = true; freeAt = 0; } else if (claimed && !freeAt) freeAt = Date.now();
+      if (!it && (foodPoints(buildCtxInv(bot)) > had || (freeAt && Date.now() - freeAt >= 1000))) break;
       if (it && free()) holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalNear(it.x, it.y, it.z, 0));
     }
   } finally {
@@ -13649,20 +13673,34 @@ async function ensureArmor(opts = {}) {
 }
 
 // ── Phase B : stock de torches (mob-aware) PROACTIF (hole B — éclairer = moins de mobs = moins de
-// morts). Manque de charbon → mine le charbon EXPOSÉ tout proche (≤24, JAMAIS de roaming en plein
-// tunnel) ; manque de sticks → en craft depuis les planches du kit. Best-effort, jamais bloquant.
+// morts). Manque de charbon → celui qui est en vue à deux pas (torchCoal) ; manque de sticks → en craft depuis les
+// planches du kit. Best-effort, jamais bloquant.
 // Charbon d'appoint : 15 s par essai (carteC1/NethBot1, 23/12 : 2 × 90 s figé sur un charbon hors d'atteinte avant sa grotte).
 const COAL_COLLECT_MS = 15000;
+const TORCH_COAL_REST_MS = 180000;
+let _torchCoalRest = 0;              // pas de nouvel essai avant cette heure
+/**
+ * Charbon pour les torches : sans aucune torche, à côté et EN VUE, jamais au milieu d'un trajet ou d'un filon. Mesuré le 23/12
+ * (8 parties) : 19,5 min de détours vers un charbon à 24 blocs, souvent derrière la roche, pour 71 torches posées — et 191
+ * charbons ramassés en passant (oreGrab), dix fois le besoin.
+ */
+async function torchCoal() {
+  if (_caveTripBusy || _mountainBusy || Date.now() < _torchCoalRest) return;
+  const names = ['coal_ore', 'deepslate_coal_ore'];
+  const ids = names.map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id);
+  const seen = (p) => { const b = bot.blockAt(p); return !!b && bot.canSeeBlock(b); };
+  if (!ids.length || !(bot.findBlocks({ matching: ids, maxDistance: 8, count: 12 }) || []).some(seen)) return;
+  const t0 = Date.now();
+  let r = null;
+  try { r = await gather(bot, { name: names, count: 2, maxDistance: 8, explore: false, collectTimeoutMs: 8000, skip: (p) => !seen(p) }, taskToken); } catch (e) { swallow('gear:coal', e); }
+  if (!(r && r.got > 0)) _torchCoalRest = Date.now() + TORCH_COAL_REST_MS;
+  emit({ type: 'torch_coal', got: (r && r.got) || 0, reason: (r && r.reason) || undefined, took_ms: Date.now() - t0 });
+}
 async function ensureTorches(opts = {}) {
   const inv = () => (bot.inventory && bot.inventory.items()) || [];
   const count = (n) => inv().filter((i) => i.name === n).reduce((a, i) => a + i.count, 0);
   if (count('torch') >= 8) return;
-  if ((count('coal') + count('charcoal')) < 1) {
-    const coalDefs = ['coal_ore', 'deepslate_coal_ore'].map((n) => bot.registry.blocksByName[n]).filter(Boolean);
-    if (coalDefs.length && bot.findBlock({ matching: coalDefs.map((b) => b.id), maxDistance: 24 })) {
-      try { await gather(bot, { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: false, collectTimeoutMs: COAL_COLLECT_MS }, taskToken); } catch (e) { /* best-effort */ }
-    }
-  }
+  if (count('torch') < 1 && (count('coal') + count('charcoal')) < 1) await torchCoal();
   // CHARBON DE BOIS (run 21/10 soir : 36 poses de torche ratées sur 82 dans le branch-mine, et des tunnels
   // à `light: 0`). Un joueur sans charbon fond UNE bûche avant de descendre : 1 bûche = 1 charbon de bois
   // = 4 torches. Seulement à la demande de l'appelant (hook de descente, en surface) — jamais pendant le
@@ -18484,6 +18522,15 @@ function wireCombatLoot() {
   return true;
 }
 
+/** Un équipier tout près est en train de recevoir : ce qui traîne est à lui (23/12, vivres repris 2 s après le lancer par le donneur, ou par le troisième). */
+function giftAround() {
+  try {
+    if (!_teamClaims || _giftRecvBusy) return false;
+    return Object.values(bot.players || {}).some((q) => q && q.username !== bot.username && q.entity && q.entity.position && _distTo(q.entity.position) <= 16
+      && ['recv:', 'iron:', 'food:', 'wood:'].some((k) => !!_teamClaims.peek(k + q.username)));
+  } catch (e) { swallow('gift:around', e); return false; }
+}
+
 /** Rattrapage (25/10) : la chair d'un zombie tué pendant qu'un autre était encore là n'était jamais reprise. Une fois par process. */
 function wireFoodDropSweep() {
   if (_foodDropSweepWired) return false;
@@ -18511,7 +18558,7 @@ async function sweepFoodDrop() {
     }).filter((d) => !(d.entity && d.entity._mcaSweepTried));   // une tentative par objet : jamais de boucle sur un drop inatteignable
   } catch (e) { drops = []; }
   const pick = pickFoodDrop(drops);
-  if (!pick) return;
+  if (!pick || giftAround()) return;
   let hostilesNear = false;
   try { hostilesNear = nearbyHostiles(bot, COMBAT_LOOT_HOSTILE_RADIUS).length > 0; } catch (e) { hostilesNear = true; }
   let inWater = false;
@@ -18711,7 +18758,7 @@ async function lootAfterCombat(target) {
       goalActive: !!(bot.pathfinder && bot.pathfinder.goal),
       dropDist: drops.length ? drops[0].dist : null,
     });
-    if (!verdict.go) return;
+    if (!verdict.go || giftAround()) return;
     const got = await lootNearby({ radius: COMBAT_LOOT_RADIUS, maxItems: COMBAT_LOOT_ITEMS, budgetMs: COMBAT_LOOT_MS, abortOnFail: true });
     if (got) emit({ type: 'combat_loot', items: got, target: target && target.name });
   } finally { _combatLootBusy = false; }
@@ -18802,6 +18849,7 @@ installOxygenGuard(bot, { onForeign: () => {
   emit({ type: 'oxygen_foreign_ignored' });
 } });
 bot.once('spawn', () => emit({ type: 'oxygen_guard_on' }));
+bot.on('windowOpen', (w) => { strayWindowGuard(w).catch((e) => { swallow('window:stray', e); }); });
 // SANS-GIVE : filtre dur sur TOUTE commande sortante (défense en profondeur — même un chemin
 // oublié qui tenterait /give //tp //effect est coupé ici, avec un event pour l'observabilité).
 // ⚠️ bot.chat n'existe PAS synchroniquement après createBot (injecté par les plugins mineflayer,
@@ -18822,6 +18870,7 @@ if (NO_GIVE) {
 bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('find:corners', e) }));   // arbres et tables aux coins de sections, invisibles pour mineflayer
 bot.loadPlugin(pathfinder);
 installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
+bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
 bot.loadPlugin(pvp);
 // FIN DE COMBAT (pvpStop.js) : pvp.stop() sans drapeau pathfinder ni attente de 5 s. `_creeperHold` n'est lu

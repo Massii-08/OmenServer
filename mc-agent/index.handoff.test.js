@@ -445,6 +445,34 @@ test('RECEVEUR de vivres : lui aussi dit quand il est prêt (`recv:<moi>`), sino
   assert.ok(log.indexOf('ouvre') < log.indexOf('+recv:NethBot2'), 'la paroi d abord, prêt ensuite');
 });
 
+// carteC12/NethBot3 6,65 → 6,99 : ses vivres en poche, la réservation du donneur tenue encore 0,8 s → 20 s d'arrêt de plus.
+test('RECEVEUR : la réservation est rendue et rien n est au sol → il repart, au lieu d attendre 20 ou 30 s', async () => {
+  for (const [fn, key, src] of [['receiveFoodFrom', 'food:NethBot2', true], ['receiveGiftFrom', 'iron:NethBot2', false]]) {
+    const sb = sandbox({ me: 'NethBot2', players: { NethBot1: { x: 2, y: 64, z: 0 } } });
+    const t0 = sb.clock;
+    sb._teamClaims = { tryClaim: () => true, release: () => true, peek: (k) => (k === key && sb.clock - t0 < 800 ? { by: 'NethBot1' } : null) };
+    Object.assign(sb, { foodPoints: () => 12, openToMate: async () => {}, hungerNetTick: async () => {}, _foodRecvBusy: false, _foodAsk: null });
+    if (src) vm.runInContext(fnSrc('receiveFoodFrom') + '\nthis.receiveFoodFrom = receiveFoodFrom;', sb);
+    await sb[fn]('NethBot1', { aid: true });
+    assert.ok(sb.clock - t0 <= 4000, fn + ' ' + (sb.clock - t0) + ' ms');
+  }
+});
+
+test('RECEVEUR : la réservation est rendue mais la pièce est au sol → il la ramasse d abord', async () => {
+  const sb = sandbox({ me: 'NethBot2', players: { NethBot1: { x: 2, y: 64, z: 0 } } });
+  const t0 = sb.clock;
+  sb._teamClaims = { tryClaim: () => true, release: () => true, peek: (k) => (k === 'iron:NethBot2' && sb.clock - t0 < 2500 ? { by: 'NethBot1' } : null) };
+  sb.onTick = (s) => { if (!s._thrown && s.clock - t0 > 2000) { s._thrown = true; s.ground.push({ name: 'iron_chestplate', x: 5, y: 64, z: 0 }); s.syncEntities(); }
+    if (s._walk && s.clock - s._walk > 4000 && !s.ground[0].gone) { s.ground[0].gone = true; s.inv.push({ name: 'iron_chestplate', count: 1 }); s.syncEntities(); } };
+  sb.onGoal = (s, g) => { if (g && !s._walk) s._walk = s.clock; };
+  await sb.receiveGiftFrom('NethBot1', { aid: true });
+  assert.strictEqual(sb.events.find((e) => e.type === 'gift_received').outcome, 'done');
+});
+
+test('RECEVEUR : une fenêtre restée ouverte se ferme avant de recevoir, sinon il ne voit pas ce qu il ramasse', () => {
+  for (const n of ['receiveGiftFrom', 'receiveFoodFrom']) assert.match(fnSrc(n), /closeStrayWindow\('gift_receive'\)/);
+});
+
 // 23/12, escp1 35.37 : NethBot1 à 0,2 PV dit `gift_receive_wait`, et son abri continue de se construire : 8 blocs entre lui et le donneur.
 test('receveur : une remise suspend l abri en construction et le rebouchage, sauf ennemi au contact', async () => {
   const sb = { events: [], emit: (e) => sb.events.push(e), Number, Date, _giftRecvBusy: false, _foodRecvBusy: false, foe: null, _seenThreatDist: () => sb.foe,

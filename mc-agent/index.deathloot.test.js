@@ -169,7 +169,8 @@ test('onSpawn : butin AVANT la garde de spawn, et une vie dépassée s arrête',
   const j = on.indexOf('spawn_superseded', i);
   assert.ok(i > 0 && i < j && j < on.indexOf('await guardSpawn()'));
   assert.ok(i > on.indexOf('bootDone = true'));
-  assert.strictEqual((SRC.match(/chat\('\/back'\)/g) || []).length, 1, 'une seule routine de récupération');
+  const others = SRC.replace(fnSrc('rdvReturn'), '');              // lui rentre d'un rendez-vous, il ne reprend pas de butin
+  assert.strictEqual((others.match(/chat\('\/back'\)/g) || []).length, 1, 'une seule routine de récupération');
 });
 
 test('le /home work d une vie finie n est plus envoyé (perte2 NethBot2 52.0)', () => {

@@ -8,6 +8,7 @@ const { mineDown } = require('./mineDown');
 const { panicWall } = require('./panicWall');
 const { pillarUp } = require('./pillarUp');
 const { POSABLE } = require('../dirt');
+const { USABLE_BLOCK } = require('../furnaceJob');
 const { bestToolFor, toolCategoryFor } = require('../tools');
 const { boundedDig, boundedEquip, bounded, DIG_STEP_TIMEOUT_MS } = require('../digBound');
 const { isWet, findDrySpot } = require('../dryGround');
@@ -504,7 +505,7 @@ async function _sealSides(bot, feet) {
         const rp = t.offset(rx, ry, rz);
         if (inside(rp)) continue;
         const ref = bot.blockAt(rp);
-        if (!_solid(ref)) continue;
+        if (!_solid(ref) || USABLE_BLOCK.test(ref.name || '')) continue;   // un four, une table : le clic les ouvre au lieu de poser
         const item = cellBlockItem(bot);
         if (!item) return placed;
         try { await bot.equip(item, 'hand'); await bot.placeBlock(ref, new Vec3(-rx, -ry, -rz)); } catch (e) { continue; }
@@ -532,14 +533,14 @@ async function _placeRoof(bot, feet) {
   };
   for (const [dx, dz] of _CARD) {
     const ref = bot.blockAt(roof.offset(dx, 0, dz));
-    if (!_solid(ref)) continue;
+    if (!_solid(ref) || USABLE_BLOCK.test(ref.name || '')) continue;
     await put(ref, new Vec3(-dx, 0, -dz));
     if (_solid(bot.blockAt(roof))) return { ok: true, placed, how: 'wall' };
   }
   for (const [dx, dz] of _CARD) {
     const base = bot.blockAt(feet.offset(dx, 1, dz));
     const sup = roof.offset(dx, 0, dz);
-    if (!_solid(base) || !_clear(bot.blockAt(sup))) continue;
+    if (!_solid(base) || USABLE_BLOCK.test(base.name || '') || !_clear(bot.blockAt(sup))) continue;
     if (!(await put(base, new Vec3(0, 1, 0)))) continue;
     const support = bot.blockAt(sup);
     if (!_solid(support)) continue;
@@ -1136,5 +1137,5 @@ module.exports = {
   SHELTER_PUSH_BLOCKS, SHELTER_TELEPORT_BLOCKS, SHELTER_PUSH_RETURNS,
   createSpotMemory, cellBlockItem, cellBlockCount, placeRoof: _placeRoof, SHELTER_PIT_DEPTH, SHELTER_MIN_DEPTH, CELL_BLOCKS,
   SHELTER_STAGE_MS, SHELTER_PILLAR_MS,
-  inPit, pitClimbNeeded, escapePit, PIT_PILLAR_TRIES, PIT_STAIR_MAX,
+  inPit, pitClimbNeeded, escapePit, PIT_PILLAR_TRIES, PIT_STAIR_MAX, sealSides: _sealSides,
 };

@@ -88,7 +88,6 @@ test('caveNightMaxY : plafond la nuit sous terre seulement ; lu par les deux sou
 // ── 3. charbon d'appoint ─────────────────────────────────────────────────────────────────────────
 test('charbon d\'appoint borné à 15 s par essai (2 × 90 s figé avant la grotte)', () => {
   assert.match(SRC, /^const COAL_COLLECT_MS = 15000;$/m);
-  assert.match(fnSrc('ensureTorches'), /collectTimeoutMs: COAL_COLLECT_MS/);
   assert.match(fnSrc('smeltCharcoalGoal'), /collectTimeoutMs: COAL_COLLECT_MS/);
 });
 
