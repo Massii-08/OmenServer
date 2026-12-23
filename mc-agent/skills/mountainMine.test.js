@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { mountainMine, nearestOre } = require('./mountainMine');
+const { mountainMine, nearestOre, MAX_CUTS } = require('./mountainMine');
 
 const O = (x, y = 70, z = 0) => ({ x, y, z });
 function rig(o = {}) {
@@ -37,6 +37,22 @@ test('un trajet coupé est retenté, pas compté comme inatteignable', async () 
   const { s, d } = rig({ ores: [O(5)], d: (st) => ({ goto: async (q) => { st.t += 1000; if (++n < 3) return { reached: false, interrupted: true, why: 'goal_changed' }; st.at = q; return { reached: true }; } }) });
   const r = await mountainMine(d);
   assert.deepStrictEqual([r.outcome, r.mined, r.cut, s.settles], ['done', 1, 2, 2]);
+});
+
+// 9 des 11 grappes « unreachable » de toutes les parties n'avaient que des trajets coupés (dixp1/NethBot2 : 3 fois en 90 s).
+test('coupé sans arrêt par une fuite → ni unreachable ni minerai rayé : interrupted, et il change de minerai entre-temps', async () => {
+  const seen = [];
+  const { d } = rig({ ores: [O(5), O(9), O(14)], d: (st) => ({ goto: async (q) => { st.t += 3000; seen.push(q.x); return { reached: false, interrupted: true, why: 'GoalChanged' }; } }) });
+  const r = await mountainMine(d);
+  assert.deepStrictEqual([r.outcome, r.cut, r.left, r.why], ['interrupted', MAX_CUTS, 3, 'GoalChanged']);
+  assert.deepStrictEqual(seen.slice(0, 7), [5, 5, 5, 9, 9, 9, 14]);
+});
+
+test('coupé dix fois puis tranquille → la grappe est minée quand même', async () => {
+  let n = 0;
+  const { d } = rig({ d: (st) => ({ goto: async (q) => { st.t += 3000; if (++n <= 10) return { reached: false, interrupted: true, why: 'GoalChanged' }; st.at = q; return { reached: true }; } }) });
+  const r = await mountainMine(d);
+  assert.deepStrictEqual([r.outcome, r.mined, r.left], ['done', 3, 0]);
 });
 
 test('trois impasses d affilée → on quitte la grappe, et la raison est dite', async () => {
