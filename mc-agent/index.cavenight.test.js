@@ -25,7 +25,8 @@ function night(o = {}) {
     nightLockdownNow: () => true, nightUndergroundNow: () => !!o.under, _nightId: () => 1, _wornArmor: () => new Set(), deathTimes: [], diamondFreeNow: () => false,
     isNight: () => true, isDuskTime: () => false, shouldShelter: () => ({ shelter: true, reason: 'night' }), _shelterInFlight: null, lastShelterT: 0,
     NIGHT_SHELTER_GAP_MS: 20000, FORCED_SHELTER_MIN_GAP_MS: 60000, _duskDeepStep: async () => { sb.deep = true; if (o.during) o.during(sb); return false; },
-    lockdownShelterNote: () => { throw new Error('ABRI'); }, _lockdownShelters: null, withTimeout: async (p) => p, nightSeal: async () => 2, _nightWork: null,
+    lockdownShelterNote: () => { throw new Error('ABRI'); }, _lockdownShelters: null, nightSealOpen: () => [1, 2],
+    _nightFill: async () => { sb.filling = true; await new Promise((r) => setTimeout(r, 20)); sb.filling = false; return true; }, _nightWork: null,
   };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [line('_caveTripBusy'), line('_caveDown'), line('CAVE_DUSK_WALK'), line('CAVE_DIG_START_MS'), line('NIGHT_HAND_WAIT_MS'),
@@ -111,7 +112,9 @@ test('de nuit, 8 blocs sous la surface : les ouvertures derrière lui rebouchée
   await sb.seal();
   assert.strictEqual(sb._nightWork, null, 'trop haut');
   sb.bot.entity.position.y = 63;
-  await sb.seal(); await sb.seal();
+  await sb.seal();
+  assert.strictEqual(sb.filling, false, 'l\'escalier ne reprend qu\'une fois la pose finie : sinon elle lui changeait l\'outil en main');
+  await sb.seal();
   assert.strictEqual(sb._nightWork.surfaceY, 72);
   assert.strictEqual(sb._nightWork.night, 1);
   assert.deepStrictEqual(sb.events.map((e) => [e.type, e.phase, e.y, e.sealed]), [['night_work', 'cave_sealed', 63, 2]]);

@@ -10968,9 +10968,11 @@ async function caveNightSeal() {
   const d = _caveDown;
   if (!d || d.sealed || !p || p.y > d.top - 8 || !nightLockdownNow() || nightUndergroundNow()) return;
   d.sealed = true;
-  const n = await withTimeout(nightSeal(), 5000, () => {});
+  const end = Date.now() + 5000;
+  let n = 0;                                          // attendu, jamais en tâche de fond : elle changerait l'outil en main pendant qu'il creuse
+  for (const c of nightSealOpen()) if (Date.now() < end && await _nightFill(c)) n++;
   _nightWork = { surfaceY: Math.floor(d.top), night: _nightId(), at: Date.now() };   // comme night_work : le planner le sait sous terre
-  emit({ type: 'night_work', phase: 'cave_sealed', y: Math.round(p.y), sealed: Number.isFinite(n) ? n : 0 });
+  emit({ type: 'night_work', phase: 'cave_sealed', y: Math.round(p.y), sealed: n });
 }
 
 /**
