@@ -16746,9 +16746,9 @@ async function fleeBeforeHide(why) {
   return fled;
 }
 
-/** Observe le danger pendant SPAWN_SENSE_MS (sort dès qu'il est vu). null si rien. Jamais de throw. */
+/** Observe le danger jusqu'à SPAWN_SENSE_MS après la NAISSANCE (l'attente du login et de la course en fait partie ; sort dès qu'il est vu). null si rien. Jamais de throw. */
 async function senseSpawnDanger() {
-  const t0 = Date.now();
+  const t0 = typeof _bornAt === 'undefined' ? Date.now() : _bornAt;
   for (;;) {
     const d = spawnDangerNow();
     if (d) return d;

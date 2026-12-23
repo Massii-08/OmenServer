@@ -98,6 +98,17 @@ test('guardSpawn : rien en vue pendant 4 s, rien d armé → aucune action, aucu
   assert.ok(sb.clock.t - T0 >= 4000 && sb.clock.t - T0 <= 4400, `observation bornée à ~4 s (${sb.clock.t - T0} ms)`);
 });
 
+// Première connexion (15 départs, 23/12) : 3 s d'attente du login, 0,8 s de course, PUIS 4 s d'observation : 8 s immobile au soleil.
+test('guardSpawn : l observation compte depuis la naissance ; l attente du login en fait partie', async () => {
+  const sb = guardSandbox({ appearAtMs: null });
+  sb._bornAt = T0 - 3800;
+  await sb.guardSpawn();
+  assert.ok(sb.clock.t - T0 <= 400, `${sb.clock.t - T0} ms`);
+  const seen = guardSandbox({ appearAtMs: 0 });
+  seen._bornAt = T0 - 60000;                                   // revenu de son butin : un dernier regard quand même
+  assert.strictEqual((await seen.guardSpawn()).act, 'hide');
+});
+
 test('guardSpawn : hostile à 20 blocs → pas de repli (rayon 12)', async () => {
   const sb = guardSandbox({ appearAtMs: 0, dist: 20 });
   assert.strictEqual((await sb.guardSpawn()).act, 'none');
