@@ -72,3 +72,25 @@ test('combatEatBlocked : PV ≤ 4 et aucun coup possible → on mange', () => {
   // pas d'arme mais PV > 4 : on recule / on frappe, on ne mange pas
   assert.equal(combatEatBlocked({ nearestDist: 2, health: 9, attackDamage: 0 }), true);
 });
+
+test('shareConsume : deux déclencheurs au même instant = une seule bouchée, partagée', async () => {
+  let calls = 0; let done;
+  const bot = { consume() { calls++; return new Promise((r) => { done = r; }); } };
+  const eating = E.shareConsume(bot);
+  const a = bot.consume(); const b = bot.consume();
+  assert.strictEqual(calls, 1);
+  assert.strictEqual(eating(), true);
+  assert.ok(bot._eatLockUntil > Date.now(), 'l arme attend la fin, quel que soit le mangeur');
+  done('ok');
+  assert.deepStrictEqual(await Promise.all([a, b]), ['ok', 'ok']);
+  assert.strictEqual(eating(), false);
+  assert.strictEqual(bot._eatLockUntil, 0);
+  const c = bot.consume(); assert.strictEqual(calls, 2); done(); await c;
+});
+
+test('shareConsume : un échec est rendu à tous, puis on peut remanger', async () => {
+  const bot = { consume: async () => { throw new Error('Food is full'); } };
+  const eating = E.shareConsume(bot);
+  await assert.rejects(bot.consume(), /full/);
+  assert.strictEqual(eating(), false);
+});

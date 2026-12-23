@@ -23,7 +23,7 @@ const { fleeFrom, isFleeHostile } = require('./skills/fleeFrom');
 const { installOxygenGuard } = require('./oxygen');
 const { installReflexes, RANGED, DEFENSIVE_HEALTH, isFleeOnlyMob, FOODS, EMERGENCY_FOODS, tryEat, pickFood, eatWanted } = require('./reflexes');
 const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS } = require('./lowhp');
-const { healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, cookFirstWhenHurt, EAT_LOCK_MS, MAX_HEAL_BITES, combatEatBlocked, COMBAT_EAT_REACH } = require('./eatSafe');
+const { healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, shareConsume, cookFirstWhenHurt, EAT_LOCK_MS, MAX_HEAL_BITES, combatEatBlocked, COMBAT_EAT_REACH } = require('./eatSafe');
 const { decideReaction } = require('./triggers');
 const { loadCommands, isAllowed, buildCommandDocs } = require('./commands');
 const { loadPolicy, isTrusted, parseTpRequest, parseTradeRequest, gateDecision, buildTrustDocs } = require('./trust');
@@ -16917,11 +16917,13 @@ async function _eatLockGate() {
 function wireEatLock() {
   if (_eatLockWired) return false;
   _eatLockWired = true;
+  const eatingNow = shareConsume(bot);
   for (const m of ['equip', 'unequip', 'dig']) {
     if (typeof bot[m] !== 'function') continue;
     const orig = bot[m];
     bot[m] = function eatLocked(item) {
       const self = this; const args = arguments;
+      if (m === 'equip' && eatingNow() && _eatLockIsFood(item)) return Promise.resolve();   // la bouchée en cours compte pour lui aussi
       if (!eatLockActive() || (m === 'equip' && _eatLockIsFood(item))) return orig.apply(self, args);
       return _eatLockGate().then(() => orig.apply(self, args));
     };
