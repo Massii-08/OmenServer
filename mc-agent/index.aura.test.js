@@ -331,7 +331,7 @@ test('creeperTick : un squelette en vue à 8 blocs ou un zombie à 5 → pas de 
     assert.strictEqual(sb.events.find((e) => e.type === 'creeper_flee').mode, mode, name + ' ' + dx);
   }
 });
-// 23/12 : 36 fins de « strike », dont 32 plantés face à lui sans un coup (autre hauteur, marches, coude).
+// carteC13/NethBot1, 5,52 : planté 6 s face à lui sans un coup (autre hauteur, marches, coude).
 const box = (cells) => (q) => (cells(q) ? { name: 'air', boundingBox: 'empty' } : { name: 'stone', boundingBox: 'block' });
 const near = (sb, x, y, z = 0.5) => { sb.bot.entity.position = { x, y, z }; };
 test('creeperTick : seul et armé, mais il est perché ou au fond d une fosse → on part, on ne le regarde pas', () => {
