@@ -1,5 +1,6 @@
 'use strict';
 const { swallow } = require('../swallow');
+const { isTeleportDigError } = require('../digBound');
 // `take <bloc> [n]` : récolte n× le bloc le + proche avec le meilleur outil, en se défendant.
 const { bestToolFor, bestWeapon } = require('../tools');
 const { NEUTRAL_NO_PROVOKE } = require('../survival');   // bug #3 (Massii) : jamais l'enderman (neutre)
@@ -218,6 +219,8 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
     catch (e) {
       // Skill annulé/expiré : c'est l'arrêt du mouvement qui a rejeté — retenter piloterait le bot par-dessus le suivant.
       if (token && token.cancelled) return { ok: true, got, cancelled: true };
+      // Emmené ailleurs pendant le coup (/home, /tpa) : retenter ferait revenir à pied ; le bloc, lui, n'a rien.
+      if (isTeleportDigError(e)) { stopResidual(bot); return { ok: got > 0, got, reason: 'teleported' }; }
       // #2 retours live : un dig peut être interrompu (aggro/mouvement/désync) → re-équipe et retente UNE fois
       try {
         const tool2 = bestToolFor(bot, block);
@@ -225,6 +228,7 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
         await collectBounded(block); got++;
       } catch (e2) {
         swallow('gather:collect', e2);
+        if (isTeleportDigError(e2)) { stopResidual(bot); return { ok: got > 0, got, reason: 'teleported' }; }
         stopResidual(bot);                       // collectBlock laisse son goal actif → creusage fantôme
         // Plus de pioche (dep1/NethBot1 23/12 : 35 essais à mains nues, 2 min) : inutile d'essayer un autre bloc, le
         // planner refait l'outil. Ce bloc-ci n'est pas mort, il attend la pioche.

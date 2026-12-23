@@ -109,6 +109,16 @@ test('skill terminé à temps → résultat inchangé, pas d\'événement, pas d
   assert.strictEqual(sb.taskToken, sb.root);
 });
 
+test('descente coupée par une téléportation (`wait`) → ni goal_failed ni verdict de zone, le planner re-dérive', async () => {
+  const sb = sandbox({ runGoalSkill: async () => ({ ok: false, reason: 'teleported', wait: true }) });
+  let zone = 0;
+  sb.noteZoneFailure = () => { zone++; };
+  assert.strictEqual((await go(sb)).wait, true);
+  assert.strictEqual(zone, 0);
+  assert.ok(!sb.events.some((e) => e.type === 'goal_failed'));
+  assert.match(fnSrc('runGoalSkill'), /r\.reason === 'teleported'\) \{[\s\S]{0,200}return \{ ok: false, reason: 'teleported', wait: true \}/);
+});
+
 test('un abri de nuit ouvert pendant un skill ne s\'ouvre PAS quand ce skill expire, mais suit le planner', async () => {
   let sh;
   const src = fnSrc('maybeNightShelter');

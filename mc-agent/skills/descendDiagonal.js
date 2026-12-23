@@ -8,6 +8,7 @@ const { bestToolFor } = require('../tools');
 const { cheapestPickFor } = require('../gear');
 const { assessDrop, safeToDrop } = require('./fallCheck');     // saut « joueur réel » vs pont
 const { swallow } = require('../swallow');
+const { createTeleportWatcher } = require('../teleport');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
 // Vrai Vec3 pour bot.blockAt (leçon dcd874d, déjà appliquée à branchMine/tunnelTo — PAS ici :
 // un POJO nu throw .floored en vrai mineflayer → mineFor 'error' en boucle, vécu phase 2).
@@ -186,7 +187,25 @@ function sideTurn(bot, p, dir, fresh) {
 // `stopWhen` (optionnel, () => bool, 21/10) : relu avant CHAQUE palier ; vrai → on s'arrête net avec
 // {ok:true, stopped:true}. Sert à l'escalier « pierre » (stoneDig.js) : un joueur qui veut 30 cobble
 // creuse un escalier jusqu'à les avoir, il ne descend pas jusqu'à Y16. Un prédicat qui lève = « non ».
-async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS } = {}, token = null) {
+// TÉLÉPORTÉ PENDANT LA DESCENTE (23/12, butp1/NethBot3 : /home safe sur un tireur à y 33 → l'escalier repartait
+// depuis la base). Un échantillon de position qui saute de plus de TP_JUMP blocs (la marche et la chute font moins
+// d'un bloc à 4 blocs par tick) : ce chantier est ailleurs, on rend la main avec `teleported`.
+const TP_JUMP = 8;
+async function descendDiagonal(bot, opts = {}, token = null) {
+  if (typeof bot.on !== 'function' || typeof bot.removeListener !== 'function') return _descend(bot, opts, token, () => false);
+  const watch = createTeleportWatcher({ threshold: TP_JUMP });
+  const see = () => watch.update(bot.entity && bot.entity.position);
+  see();
+  bot.on('move', see);
+  bot.on('forcedMove', see);
+  try { return await _descend(bot, opts, token, () => !!watch.peek()); }
+  finally { bot.removeListener('move', see); bot.removeListener('forcedMove', see); }
+}
+
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS } = {}, outer = null, teleported = () => false) {
+  const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
+  const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
+    : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
   let reachedY = bot.entity && bot.entity.position ? bot.entity.position.y : 0;
   if (reachedY <= targetY) return { ok: true, reachedY };
 
@@ -205,7 +224,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
   let slow = 0;
 
   while (steps < maxDepth) {
-    if (token && token.cancelled) return { ok: true, reachedY, cancelled: true };
+    if (token.cancelled) return out();
     if (typeof stopWhen === 'function') {
       let stop = false;
       try { stop = !!stopWhen(); } catch (e) { stop = false; }
@@ -217,6 +236,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
     // miner du charbon déplacerait le bot et désalignerait l'escalier). Best-effort, jamais bloquant.
     if (onSurvivalTick && steps % survivalEvery === 0) {
       try { await onSurvivalTick(steps); } catch (e) { /* survie best-effort */ }
+      if (token.cancelled) return out();
     }
 
     const stepT0 = Date.now();                               // après la survie : un combat n'est pas une marche lente
@@ -310,7 +330,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
       const g0 = Date.now();
       while (bot.entity.onGround === false && !bot.entity.isInWater && Date.now() - g0 < GROUND_WAIT_MS) await _sleep(50);
       const d = await digStep(bot, t, token, digRetryMs);
-      if (d.cancelled) return { ok: true, reachedY, cancelled: true };
+      if (d.cancelled || token.cancelled) return out();
       if (d.fluid) return { ok: false, reachedY, reason: isWater(d.fluid) ? 'water_ahead' : 'lava_ahead' };
       if (!d.ok) return { ok: false, reachedY, reason: 'dig_failed', err: d.err || d.why || 'unknown' };
     }
@@ -318,7 +338,7 @@ async function descendDiagonal(bot, { targetY = -54, maxDepth = 200, onSurvivalT
     // AVANCE : pathfinder.goto vers la marche (devant-bas) — c'est le seul moyen FIABLE de
     // déplacer le bot horizontalement en prod (mineflayer écrase toute mutation directe de
     // bot.entity.position au tick suivant). En tests, le fake-bot simule le téléport.
-    if (token && token.cancelled) return { ok: true, reachedY, cancelled: true };   // annulé pendant le dernier dig
+    if (token.cancelled) return out();                      // annulé pendant le dernier dig
     if (bot.pathfinder && bot.pathfinder.goto) {
       const _g0 = Date.now();
       try {

@@ -431,6 +431,9 @@ async function floodFillVein(bot, start, token, maxVein = 64) {
     seen.add(k);
     const b = bot.blockAt(p(x, y, z));
     if (!b || !ORE_NAMES.has(b.name) || oreFamily(b.name) !== fam) continue;
+    // Téléporté en plein filon : collectBlock reviendrait à pied depuis la base, bloc après bloc (23/12).
+    const me = bot.entity && bot.entity.position;
+    if (me && Math.hypot(me.x - x, me.y - y, me.z - z) > DISPLACED_DIST) break;
     // VEINE AU BORD DE LA LAVE (23/10, NethBot1 : brûlé 0,5 s après la fin d'une collecte en serpentin) :
     // seul le 1er bloc de la veine passait par la garde lave — les suivants étaient minés à l'aveugle.
     // On mure ce qu'on peut ; s'il reste de la lave contre le bloc, on le laisse (le filon attendra).

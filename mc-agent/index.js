@@ -83,7 +83,8 @@ const { SCAFFOLD, pillarUp } = require('./skills/pillarUp');     // blocs sacrif
 const meleePillar = require('./meleePillar');
 const respawnCamp = require('./respawnCamp');
 const respawnEscape = require('./respawnEscape');   // sortir d'un point de réapparition campé (23/10)
-const { boundedDig, boundedEquip } = require('./digBound');
+const { boundedDig, boundedEquip, boundBotDig } = require('./digBound');
+const { watchPickLoss } = require('./pickWatch');
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
@@ -5440,6 +5441,12 @@ async function runGoalSkill(goal, gen) {
     let r = await descendDiagonal(bot, goal.args || {}, _tok);
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
     if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
+    // Téléporté en pleine descente (23/12) : ni le terrain ni la zone n'ont échoué. `wait` : le planner re-dérive, et la
+    // reprise passe par /home work (chantier connu) ou par moveOffAnchorsBeforeDescent (loin de la base).
+    if (r && r.reason === 'teleported') {
+      emit({ type: 'descend_teleported', y: Math.round(bot.entity.position.y), work: !!_workSet });
+      return { ok: false, reason: 'teleported', wait: true };
+    }
     // Pioche cassée dans l'escalier : la refaire SUR PLACE et reprendre la descente (21/10).
     if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled && await rebuildPickHere('descend')) {
       r = await descendDiagonal(bot, goal.args || {}, _tok);
@@ -8299,7 +8306,7 @@ async function runSkillWithTelemetry(g) {
     if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
     return { ok: false, reason: 'recovering', wait: true, outcome: rec.outcome };
   }
-  if (!r || r.ok === false) {
+  if (!r || (r.ok === false && !r.wait)) {
     emit(Object.assign({ type: 'goal_failed', name: g.name, reason: (r && r.reason) || 'unknown' }, (r && r.err) ? { err: String(r.err).slice(0, 80) } : {}));
     noteZoneFailure(g.name, r && r.reason);
     noteLumberjackStockFail(g.name, r && r.reason);      // bûcheron : 2 échecs en 10 min → forêt connue
@@ -9416,6 +9423,11 @@ async function runCaveIron(opts = {}) {
   const rawIron = () => ((bot.inventory && bot.inventory.items()) || [])
     .reduce((s, i) => s + (i.name === 'raw_iron' ? i.count : 0), 0);
   let r = null;
+  // Téléporté (mort, /home, /tpa) PENDANT le minage : le trajet est jugé par `travel`, la suite s'arrête ici au lieu de
+  // revenir à pied vers chaque minerai (23/12). Même verdict que pour un trajet coupé : `interrupted`.
+  let tpMine = null;
+  const pulled = () => tpMine !== null && _tpCount !== tpMine;
+  const mineTok = { get cancelled() { return tok.cancelled || pulled(); } };
   _caveTripBusy = true;
   try {
     r = await caveIronSkill({
@@ -9445,7 +9457,7 @@ async function runCaveIron(opts = {}) {
         if (stair && stair.teleported) return 'interrupted';   // mort / TP en plein escalier : pas de verdict
         // Escalier raté : l'approche fine garde sa chance, mais courte (66 s perdues après un `drop_ahead` immédiat).
         const ok = await _caveGotoOre(e, tok, errs, stair && stair.tried && !stair.reached ? 15000 : 60000);
-        if (ok) return true;
+        if (ok) { tpMine = _tpCount; return true; }
         const p1 = bot.entity && bot.entity.position;
         const d1 = p1 ? Math.hypot(p1.x - e.x, p1.y - e.y, p1.z - e.z) : null;
         return caveTravelVerdict({ teleported: _tpCount > tp0, errs, d0, d1, stairMissed: !!(stair && stair.tried && !stair.reached) });
@@ -9455,7 +9467,7 @@ async function runCaveIron(opts = {}) {
         if (!b) return 'unknown';
         return caveIronPick.isIronOre(b.name) ? 'ore' : 'gone';
       },
-      approach: (o) => _caveGotoOre(o, tok),
+      approach: (o) => _caveGotoOre(o, mineTok),
       // Même garde que le ramassage opportuniste : jamais à travers la paroi (anti « x-ray »).
       canSee: (o) => {
         const b = bot.blockAt(vec3Lib(o.x, o.y, o.z));
@@ -9471,7 +9483,7 @@ async function runCaveIron(opts = {}) {
       mineVein: async (o) => {
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return 0; }
         const before = rawIron();
-        await withTimeout(floodFillVein(bot, o, tok), 120000, stop);
+        await withTimeout(floodFillVein(bot, o, mineTok), 120000, stop);
         return Math.max(0, rawIron() - before);
       },
       survivalTick: () => branchSurvivalTick(),
@@ -9487,7 +9499,8 @@ async function runCaveIron(opts = {}) {
         return true;
       },
       refreshClaim: () => { if (_teamClaims) _teamClaims.refresh(cave.key); },
-    }, tok);
+    }, mineTok);
+    if (r && r.reason === 'cancelled' && !tok.cancelled && pulled()) r = Object.assign({}, r, { reason: 'interrupted' });
   } finally {
     _caveTripBusy = false;
     // Grappe ratée pour de bon : la réservation n'est pas rendue, elle s'éteint seule (claims TTL) — un coéquipier
@@ -9614,10 +9627,12 @@ async function runMountainIron() {
     ores: target.count, dist: target.dist, from_y: p0 ? Math.round(p0.y) : null, night: !!target.night });
   let mined = 0, reached = 0, gone = 0;
   let outcome = 'done';
+  const tp0 = _tpCount;                         // emmené ailleurs : on ne revient pas à pied vers le filon
   _caveTripBusy = true;                         // trySquad / tryRegroup ne nous arrachent pas au filon
   try {
     for (const ore of target.ores) {
       if (tok.cancelled) { outcome = 'cancelled'; break; }
+      if (_tpCount !== tp0) { outcome = 'interrupted'; break; }
       if (Date.now() - t0 > mountainIronPick.MOUNTAIN_MAX_MS) { outcome = 'timeout'; break; }
       if (_teamClaims) { try { _teamClaims.refresh(target.key); } catch (e) {} }
       const b = bot.blockAt(vec3Lib(ore.x, ore.y, ore.z));
@@ -9628,6 +9643,7 @@ async function runMountainIron() {
       if (_caveInvTier() < 2) { outcome = 'no_pick'; break; }
       try { await branchSurvivalTick(); } catch (e) { /* best-effort */ }
       if (tok.cancelled) { outcome = 'cancelled'; break; }
+      if (_tpCount !== tp0) { outcome = 'interrupted'; break; }
       const near = await _caveGotoOre(ore, tok, null, 45000);
       if (!near) continue;
       reached++;
@@ -9644,7 +9660,7 @@ async function runMountainIron() {
   if (outcome === 'done' && reached === 0) outcome = gone >= target.ores.length ? 'gone' : 'unreachable';
   emit({ type: 'mountain_iron', phase: 'done', outcome, visible: target.visible, x: target.x, y: target.y, z: target.z,
     ores: target.count, reached, gone, mined, iron_got: got, took_s: Math.round((Date.now() - t0) / 1000) });
-  if (outcome !== 'cancelled') _mountainNoteTried(target.key, outcome);
+  if (outcome !== 'cancelled' && outcome !== 'interrupted') _mountainNoteTried(target.key, outcome);
   if (got > 0) return { ok: true, iron_got: got };
   return { ok: false, reason: outcome === 'done' ? 'no_iron' : outcome };
 }
@@ -13975,6 +13991,8 @@ async function onSpawn() {
   // biais dirigé, le mapper skippe les cellules déjà mappées. _worldKey re-résolu à chaque spawn
   // (la dimension peut changer : portail nether/end) ; le label explicite (--world-label) prime.
   bot._emit = emit;
+  boundBotDig(bot, { emit });          // avant wireDuel / wireEatLock : leurs attentes ne comptent pas comme du creusage
+  watchPickLoss(bot, { emit });
   bot._worldMemory = worldMemoryBootstrap;
   bot._worldKey = worldKey(bot, args['world-label']);
   // RC4 : cibles dirigées ÉPUISÉES (arrivé dessus, rien trouvé) — Set session lu par explore.js.

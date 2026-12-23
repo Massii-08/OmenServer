@@ -109,5 +109,78 @@ function boundedDig(bot, block, opts = {}) {
   });
 }
 
-module.exports = { boundedDig, boundedEquip, bounded, classifyForcedMove, DIG_STEP_TIMEOUT_MS, EQUIP_TIMEOUT_MS,
+// ─── TOUT `bot.dig` SE TERMINE (23/12, butp1/NethBot3 : 15 min de `descend_y16` figées) ──────────
+// `boundedDig` ne protège que l'abri. Le creusage des skills, de collectBlock et du pathfinder appelle `bot.dig` nu : un
+// /home pendant le coup décharge la colonne, la fin du coup n'y écrit rien (`blockUpdate` jamais émis) et
+// `stopDigging` ne fait plus rien (`targetDigBlock` déjà null). On borne donc `bot.dig` lui-même, une fois :
+// temps de casse calculé par mineflayer (obsidienne, main nue, eau, en l'air compris) + marge ; et rejet
+// immédiat quand le serveur nous a emmenés loin du bloc.
+const DIG_MARGIN_MS = 5000;          // regard humain, latence, tick en retard
+const DIG_FAR_DIST = 10;             // portée 5 : au-delà du double, le bloc n'est plus le nôtre
+const DIG_FALLBACK_MS = 30000;       // temps de casse illisible
+const LATE_START_TRIES = 20;         // × 100 ms : le regard d'un creusage déjà rejeté finit, on l'arrête à son départ
+const BOUNDED = Symbol.for('mca.digBound.bounded');
+
+/** « Digging aborted: … » : même famille que l'arrêt de mineflayer, donc passagère pour les appelants. */
+function digAbortError(why) {
+  const e = new Error(`Digging aborted: ${why}`);
+  e.digAbort = why;
+  return e;
+}
+const isTeleportDigError = (e) => !!e && (e.digAbort === 'teleported' || /Digging aborted: teleported/.test(String(e.message || e)));
+
+/** Enveloppe `bot.dig` (idempotent). À poser AVANT les autres enveloppes : leurs attentes ne sont pas du creusage. */
+function boundBotDig(bot, { marginMs = DIG_MARGIN_MS, emit = () => {} } = {}) {
+  if (!bot || typeof bot.dig !== 'function' || bot[BOUNDED]) return false;
+  bot[BOUNDED] = true;
+  const orig = bot.dig;
+  let calls = 0;
+  bot.dig = function boundDig(block) {
+    const args = arguments;
+    if (!block || !block.position) return orig.apply(this, args);
+    const id = ++calls;
+    const ev = `blockUpdate:${block.position}`;
+    const before = new Set(bot.listeners(ev));
+    const ours = () => bot.listeners(ev).filter((f) => !before.has(f) && f.name === 'onBlockUpdate');
+    let ms = DIG_FALLBACK_MS;
+    try { const t = bot.digTime(block); if (Number.isFinite(t)) ms = t; } catch (e) { /* `dig` lèvera lui-même */ }
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const settle = (fn, v) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        bot.removeListener('forcedMove', onMove);
+        fn(v);
+      };
+      // Rien ne reste derrière : ni le coup en cours, ni l'écouteur de mineflayer (il finirait le creusage SUIVANT).
+      const drop = (tries) => {
+        if (calls !== id) { ours().slice(0, 1).forEach((f) => bot.removeListener(ev, f)); return; }
+        const left = ours();
+        if (!left.length && tries > 0) { setTimeout(() => drop(tries - 1), 100); return; }
+        const cur = bot.targetDigBlock;
+        if (cur && cur.position && cur.position.equals(block.position)) bot.stopDigging();
+        left.forEach((f) => bot.removeListener(ev, f));
+      };
+      const abort = (why) => {
+        if (done) return;
+        const p = bot.entity && bot.entity.position;
+        emit({ type: 'dig_aborted', why, block: block.name, x: block.position.x, y: block.position.y, z: block.position.z,
+          dist: p ? Math.round(p.distanceTo(block.position)) : null, expected_ms: Math.round(ms) });
+        settle(reject, digAbortError(why));
+        drop(LATE_START_TRIES);
+      };
+      const onMove = () => {
+        const p = bot.entity && bot.entity.position;
+        if (p && p.distanceTo(block.position) > DIG_FAR_DIST) abort('teleported');
+      };
+      const timer = setTimeout(() => abort('no_answer'), ms + marginMs);
+      bot.on('forcedMove', onMove);
+      (async () => orig.apply(this, args))().then((v) => settle(resolve, v), (e) => settle(reject, e));
+    });
+  };
+  return true;
+}
+
+module.exports = { boundBotDig, isTeleportDigError, DIG_MARGIN_MS, DIG_FAR_DIST, boundedDig, boundedEquip, bounded, classifyForcedMove, DIG_STEP_TIMEOUT_MS, EQUIP_TIMEOUT_MS,
   FORCED_MOVE_DISPLACE_DIST, FORCED_MOVE_TELEPORT_DIST };

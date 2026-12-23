@@ -381,3 +381,20 @@ test('runGoalSkill : la récolte de fer essaie la grotte AVANT ironGatherPlan (b
   assert.ok(i > 0);
   assert.ok(i < src.indexOf('ironGatherPlan('));
 });
+
+test('runCaveIron : téléporté pendant le minage → la suite s\'arrête, `interrupted` et non un échec de la grappe', async () => {
+  const sb = sandbox({ ores: GRAPPE });
+  Object.assign(sb, { _caveStairTo: async () => ({ tried: false }), _caveGotoOre: async () => true });
+  let cut = null;
+  sb.caveIronSkill = async (o, tok) => {
+    assert.strictEqual(await o.travel({ ores: [GRAPPE[0]] }), true);
+    assert.strictEqual(tok.cancelled, false);
+    run(sb, '_tpCount++');
+    cut = tok.cancelled;
+    return { ok: false, reason: 'cancelled' };
+  };
+  const r = await sb.runCaveIron();
+  assert.strictEqual(cut, true);
+  assert.strictEqual(r.reason, 'interrupted');
+  assert.strictEqual(sb.base.caveFails, undefined);
+});
