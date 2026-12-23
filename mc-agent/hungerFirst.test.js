@@ -235,3 +235,9 @@ test('perte2 : les autres portes vers la surface lisent la même garde (minuteur
   assert.ok(p.indexOf("'low_hp_night'") > 0 && p.indexOf("'low_hp_night'") < p.indexOf("'pick_recovery_trip'"));
   assert.match(SRC, /hurt: \(\) => [^\n]*!lowHpNightHold\(\)/);
 });
+
+test('wantsFood : blessé sans régénération possible → il le dit à 16 de faim (rdvp1/NethBot3), pas seulement à 10', () => {
+  assert.strictEqual(H.wantsFood({ health: 0.99, food: 16, points: 0 }), true);
+  assert.strictEqual(H.wantsFood({ health: 20, food: 10, points: 0 }), true);
+  for (const o of [{ health: 20, food: 16, points: 0 }, { health: 2, food: 18, points: 0 }, { health: 2, food: 12, points: 3 }]) assert.strictEqual(H.wantsFood(o), false, JSON.stringify(o));
+});

@@ -21,6 +21,7 @@ const MEET_S = 14;                   // le receveur voit l'appel, lâche son ski
 const INTERRUPT_S = 20;              // ce que coûte au receveur de s'interrompre
 const BASE_WALK_MAX = 160;           // au-delà, les deux bases ne sont pas voisines
 const ANSWER_MS = 40000;             // le donneur attend une réponse
+const CALM_MS = 15000;               // des monstres autour de la base : on ne l'appelle pas, et on n'attend pas 40 s pour rien
 const ARRIVE_MS = 35000;             // …puis l'arrivée de celui qui a répondu
 const RECEIVER_ALONE_MS = 8000;      // arrivé, aucun donneur en vue
 const RECEIVER_MAX_MS = 90000;       // tout compris, à la base
@@ -53,6 +54,7 @@ function tripPlan({ self, mate, safe = null, mateSafe = null, rested = true } = 
   const walkS = walkSeconds(self, mate);
   const out = { mode: 'walk', viaHome: false, walkS, rdvS: Infinity };
   if (!rested || !fin(self) || !fin(mateSafe)) return out;
+  if (mate && mate.pinned) return out;                 // blessé ou muré : il ne viendra pas, c'est à moi d'y aller
   // Déjà à sa base (en surface, à deux pas) : le rejoindre à pied EST le rendez-vous.
   if (fin(mate) && yOf(mate, 0) >= SURFACE_Y && flat(mate, mateSafe) <= 16) return out;
   const foot = yOf(self, 64) >= SURFACE_Y && flat(self, mateSafe) <= BASE_WALK_MAX ? walkSeconds(self, mateSafe) : Infinity;
@@ -73,13 +75,16 @@ function approachWatch({ now, stallMs = STALL_MS, gain = STALL_GAIN } = {}) {
       return t - at >= stallMs;
     },
     best: () => best,
+    reset(t) { best = Infinity; at = t; },
   };
 }
 
-/** Donneur sur place : 'meet' | 'wait' | 'no_answer' | 'no_show' | 'gone'. */
-function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = null } = {}) {
+/** Donneur sur place : 'meet' | 'wait' | 'no_answer' | 'no_show' | 'gone' | 'pinned' (il ne peut pas venir) | 'not_calm' (jamais appelé : monstres). */
+function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = null, called = true, pinned = false } = {}) {
   if (Number.isFinite(visibleDist) && visibleDist <= 24) return 'meet';
   if (!online) return 'gone';
+  if (!called) return waitedMs >= CALM_MS ? 'not_calm' : 'wait';
+  if (pinned && answeredMs == null) return 'pinned';
   if (answeredMs != null) return answeredMs >= ARRIVE_MS ? 'no_show' : 'wait';
   return waitedMs >= ANSWER_MS ? 'no_answer' : 'wait';
 }
@@ -113,4 +118,4 @@ function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDis
 }
 
 module.exports = { tripPlan, walkSeconds, approachWatch, donorStep, receiverGate, receiverStep, offerKey, answerKey, CUTTABLE,
-  BASE_WALK_MAX, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, STALL_MS, STALL_GAIN };
+  BASE_WALK_MAX, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, STALL_MS, STALL_GAIN };

@@ -26,7 +26,9 @@ function sandbox(o = {}) {
     Object, Math, Number, Array, Promise, Set, Map,
     Date: { now: () => sb.t }, sleep: async (ms) => { sb.t += ms; },
     REGROUP: true, IS_MAPPER: false, whitelist: null, isAllowed: () => !!o.canTp,
-    ironAidPure: require('./ironAid'), rdvPure: require('./rendezvous'), Infinity, String,
+    ironAidPure: require('./ironAid'), rescue: require('./rescue'), foodPoints: require('./food').foodPoints, foodTossPlan: require('./hungerFirst').foodTossPlan,
+    ASK_TTL_MS: 300000, FOOD_WANT_POINTS: 18, _foodGiven: new Map(), grazeStep: async () => { sb.calls.push('graze'); },
+    boundedTask: async (f) => f({ cancelled: false }), tunnelTo: async (b, t) => { sb.calls.push('tunnel'); if (o.tunnels) { b.entity.position = V(t.x + 2, t.y, t.z); b.players.NethBot2 = { entity: { position: V(t.x, t.y, t.z) } }; return { ok: true }; } return { ok: false, reason: 'dig_failed' }; }, rdvPure: require('./rendezvous'), Infinity, String,
     GIFT_PIECES: FULL, _homeRefusedAt: {}, safeHomeVeto: () => null, _stillBusy: false, recoverLowHp: async () => { sb.calls.push('recover'); if (o.heals) sb.bot.health = 20; },
     _skelRushBusy: false, _shelterInFlight: null, _nightHold: 0, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _migrating: false,
     _escaping: false, _deathDebtBusy: false, _foodTripBusy: false, _craftDepth: 0, _huntCookBusy: 0, _skillInFlight: 0, _curGoal: null, isInWater: () => !!o.water,
@@ -374,4 +376,65 @@ test('index.js : le receveur part AVANT le but suivant et après un skill coupé
   assert.match(SRC, /_rdvPreempted === g\.name/);
   assert.match(SRC, /typeof _rdvBusy !== 'undefined' && _rdvBusy\) return true/);
   assert.match(SRC, /nextArmorCost\(\{ inv, worn: worn\.concat\(leave\) \}\)/);
+});
+
+// ─── ÉQUIPIER COINCÉ (23/12, rdvp1/NethBot3 : 0,99 PV, faim 16, poche vide, muré à y 45) ───────────
+test('secours : il ne peut pas venir → droit vers lui, sans passer par la base ; à manger PUIS la pièce, au même endroit', async () => {
+  const sb = sandbox({ items: [it('iron_helmet'), it('cooked_beef', 3)], tunnels: true, stuck: true, players: { NethBot2: {} },
+    mates: [DEEP({ x: 170, y: 20, z: 30, missing: ['iron_helmet'], pinned: 'hurt', foodWant: 18, foodAt: T0 - 1000 })] });
+  sb.bot.food = 20;
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(!sb.events.some((e) => e.type === 'rdv'), 'aucune attente à la base');
+  assert.ok(sb.calls.includes('tunnel'), 'les derniers blocs se creusent');
+  const hands = sb.calls.filter((c) => c.startsWith('hand:'));
+  assert.ok(hands[0].startsWith('hand:NethBot2:cooked_beef') && hands[1] === 'hand:NethBot2:iron_helmet', hands.join());
+  assert.ok(sb.calls.includes('release:food:NethBot2'));
+});
+
+test('secours : rien à lui donner → une bête à deux pas au départ, sinon la pièce seule', async () => {
+  const sb = sandbox({ items: [it('iron_helmet')], mates: [NEEDY({ missing: ['iron_helmet'], foodWant: 18, foodAt: T0 - 1000 })] });
+  sb.bot.food = 20;
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(sb.calls.includes('graze') && !sb.calls.some((c) => c.includes('claim:food')));
+});
+
+test('battement : 0,99 PV → « je ne peux pas venir » ; et la nuit dans son trou aussi', () => {
+  const sb = sandbox();
+  sb.bot.health = 0.99;
+  assert.strictEqual(sb.G('ironAidBeat')({}).pinned, 'hurt');
+  sb.bot.health = 20; sb._nightHold = 1;
+  assert.strictEqual(sb.G('ironAidBeat')({}).pinned, 'sealed');
+});
+
+test('rendez-vous sans appel (monstres à la base) : 15 s et la vraie cause ; il se blesse pendant l attente → `pinned`', async () => {
+  const mk = (o) => { const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } }); claimsOf(sb, {});
+    sb.gotoWithTimeout = async (b, g, ms) => { if (g.x === 46) b.entity.position = V(46, 70, 46); else sb.t += ms; }; return Object.assign(sb, o); };
+  const loud = mk({ _nearestThreatDist: () => 6 });
+  await loud.G('deliverIronAidSkill')();
+  const m = rdv(loud, 'donor').find((e) => e.phase === 'missed');
+  assert.deepStrictEqual([m.why, m.took_ms <= 17000], ['not_calm', true]);
+  const hurt = mk({});
+  schedule(hurt, [[3000, () => { hurt.mates[0].pinned = 'hurt'; }]]);
+  await hurt.G('deliverIronAidSkill')();
+  const h = rdv(hurt, 'donor').find((e) => e.phase === 'missed');
+  assert.deepStrictEqual([h.why, h.took_ms <= 6000], ['pinned', true]);
+});
+
+test('trou d une case : paroi ouverte puis 3 blocs de recul creusés AVANT le jet (rdvp1 : 4 jets repris par le donneur)', async () => {
+  const open = new Set(['0,45,0', '0,46,0', '2,45,0', '2,46,0']);
+  const sb = sandbox();
+  Object.assign(sb, { vec3Lib: V, bestToolFor: () => ({ name: 'iron_pickaxe' }), withTimeout: (p) => p, retreatCell: require('./handoff').retreatCell,
+    canSeeEntityNow: () => open.has('1,46,0') });
+  sb.bot.blockAt = (p) => { const k = [p.x, p.y, p.z].map(Math.floor).join(); return { name: open.has(k) ? 'air' : 'stone', boundingBox: open.has(k) ? 'empty' : 'block', key: k }; };
+  sb.bot.equip = async () => {}; sb.bot.stopDigging = () => {};
+  sb.bot.dig = async (b) => { open.add(b.key); };
+  sb.bot.entity.position = V(0.5, 45, 0.5);
+  sb.bot.players.NethBot2 = { entity: { position: V(2.5, 45, 0.5) } };
+  await sb.G('clearHandoffSpot')('NethBot2');
+  assert.deepStrictEqual(sb.events.map((e) => e.type), ['rescue_open', 'rescue_room']);
+  sb.events.length = 0;
+  await sb.G('clearHandoffSpot')('NethBot2');
+  assert.strictEqual(sb.events.length, 0, 'la place est faite : on ne creuse plus');
+  open.delete('1,46,0'); sb._nearestThreatDist = () => 4;
+  assert.strictEqual(await sb.G('openToMate')('NethBot2'), false, 'un monstre à côté : on n ouvre pas');
 });

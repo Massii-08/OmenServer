@@ -53,6 +53,12 @@ function needsFoodFirst({ health, food, points } = {}) {
   return food <= STARVING_FOOD || (health <= HURT_HP && food <= REGEN_FOOD);
 }
 
+/** Demande publiée dans le battement : poche vide et vraie faim, ou blessé sans régénération possible (rdvp1/NethBot3 : 0,99 PV, faim 16). */
+function wantsFood({ health, food, points } = {}) {
+  if (!_n(food) || points !== 0) return false;
+  return food <= 10 || (_n(health) && health > 0 && health < 14 && food <= REGEN_FOOD);
+}
+
 /**
  * PV critiques, plus de régénération, nuit (perte2/NethBot2 : 2,16 PV remonté de nuit, tué par le 1er
  * squelette, tout l'équipement perdu) → ni surface ni minage : on attend l'aube muré. La faim ne baisse
@@ -169,7 +175,7 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 }
 
 module.exports = {
-  needsFoodFirst, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, sterileHere,
+  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
   DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST,
 };
