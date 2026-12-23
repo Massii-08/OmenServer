@@ -126,5 +126,5 @@ test('index.js charge la foulée derrière le pathfinder', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   const at = src.indexOf('bot.loadPlugin(pathfinder);');
   const call = src.indexOf('installStride(', at);
-  assert.ok(at > 0 && call > at && call - at < 500);
+  assert.ok(at > 0 && call > at && call < src.indexOf('bot.loadPlugin(pvp);', at));   // l'ordre compte, pas le nombre de lignes entre les deux
 });
