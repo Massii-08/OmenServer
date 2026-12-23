@@ -52,7 +52,7 @@ function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP, st
   let best = null;
   for (let i = 0; i < queue.length && i < MAX_NODES; i++) {
     const c = queue[i];
-    if (c.steps && c.dist >= ESCAPE_MIN && (!best || c.dist > best.dist)) best = c;
+    if (c.dist > start.dist && c.dist >= ESCAPE_MIN && (!best || c.dist > best.dist)) best = c;   // jamais un pas vers lui
     if (c.steps && stopAt && stopAt(c)) { best = c; break; }
     if (best && best.dist >= keep) break;
     for (const [dx, dz] of DIRS) {

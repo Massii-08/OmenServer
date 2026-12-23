@@ -32,6 +32,12 @@ test('cul-de-sac : aucune fuite à pied (la seule sortie passe par le creeper) �
   assert.strictEqual(escapeRoute({ blockAt: b, self: at(3, 1), creeper: at(6, 1) }), null);
 });
 
+test('au fond d un cul-de-sac, le creeper à 9 blocs : un pas vers lui n est pas une fuite → null', () => {
+  const b = cave(['####################', '#..................#', '####################']);
+  assert.strictEqual(escapeRoute({ blockAt: b, self: at(1, 1), creeper: at(10, 1) }), null);
+  assert.strictEqual(escapeRoute({ blockAt: b, self: at(3, 1), creeper: at(12, 1) }).x, 1, 'deux blocs de mieux : on les prend');
+});
+
 test('jamais à travers la lave, ni dans les bras d un autre monstre', () => {
   const c = at(1, 1);
   assert.strictEqual(escapeRoute({ blockAt: cave(['####################', '#......L...........#', '####################']), self: at(5, 1), creeper: c }), null);
