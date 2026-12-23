@@ -200,7 +200,7 @@ test('nearWorkPick : fer visible, puis la grappe d à côté ; à court de charb
   const base = { seen: { site: true, coal: true, stone: true }, hasPick: true, ironWanted: true, coal: 5, tried: [] };
   assert.strictEqual(F.nearWorkPick(base).kind, 'site');
   assert.strictEqual(F.nearWorkPick({ ...base, seen: { ...base.seen, iron: true } }).kind, 'iron');
-  assert.strictEqual(F.nearWorkPick({ ...base, coal: 1 }).kind, 'coal');
+  assert.strictEqual(F.nearWorkPick({ ...base, coal: 2 }).kind, 'coal', 'un charbon par four, trois fours');
   assert.strictEqual(F.nearWorkPick({ ...base, coal: 1, seen: { site: true } }).kind, 'site');
   assert.strictEqual(F.nearWorkPick({ ...base, tried: ['site'] }).kind, 'coal');
   assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false }).kind, 'coal');
