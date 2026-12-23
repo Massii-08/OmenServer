@@ -1210,3 +1210,26 @@ test('fer dans le four : compté dans le total (pas de re-minage) et le four pos
   assert.strictEqual(by('armor_furnace').met(c), false);
   assert.strictEqual(by('armor_furnace').met({ ...c, furnaceIron: 12, furnaceNear: true }), true);
 });
+
+// ── TABLE DEBOUT (23/12, rdvp1 : `crafting_table` relancé et `table_recycled` ~10 fois par bot, 4,3 s chacune) ──
+test('table laissée debout : les crafts s enchaînent sans repasser par crafting_table ; disparue, le but redevient dû', () => {
+  const chain = chainFor('iron_armor');
+  const next = (inv, extra) => firstUnmet(chain, { inv, worn: [], y: 80, ...extra }).name;
+  const inv = { oak_planks: 9, stick: 4 };
+  assert.strictEqual(next(inv, { tableStanding: true, hasTable: true }), 'wood_sword');
+  assert.strictEqual(next({ ...inv, wooden_sword: 1 }, { tableStanding: true, hasTable: true }), 'wooden_pickaxe');
+  assert.strictEqual(next(inv, { tableStanding: false, hasTable: false }), 'crafting_table');
+  assert.strictEqual(next(inv, { tableStanding: false, hasTable: true }), 'crafting_table', 'une table abandonnée ne suit pas le bot');
+  // pioche de bois en poche, planches épuisées : pas de retour au bois ni aux planches tant que la table est là
+  const late = { oak_planks: 1, stick: 3, cobblestone: 3, wooden_pickaxe: 1, wooden_sword: 1 };
+  assert.strictEqual(next(late, { tableStanding: true }), 'stone_pickaxe');
+  assert.strictEqual(next(late, {}), 'logs');
+});
+
+test('table laissée debout : même règle dans la chaîne pierre et le kit du cartographe', () => {
+  for (const chain of [MVP_CHAIN, chainFor('mapper')]) {
+    const g = chain.find((x) => x.name === 'crafting_table');
+    assert.strictEqual(g.met({ inv: {}, tableStanding: true }), true);
+    assert.strictEqual(g.met({ inv: {}, hasTable: true }), false);
+  }
+});

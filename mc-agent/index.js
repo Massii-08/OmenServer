@@ -1508,7 +1508,7 @@ function ctxExtra() {
   return {
     pocketArmorGood, swordsGood, armorCooldownSlots,
     ...bedCtx,
-    hasTable: !!_nearestTable(bot), y: pos ? pos.y : undefined, worn: [..._wornArmor()], offhand, diaPickUpgraded,
+    hasTable: !!_nearestTable(bot), tableStanding: typeof standingTableBlock === 'function' && !!standingTableBlock(), y: pos ? pos.y : undefined, worn: [..._wornArmor()], offhand, diaPickUpgraded,
     mapperTarget: gift.target, giftReady: gift.ready, giftBatch: !!gift.batch, noWood, passiveNear,
     giftNeed: (gift.target && Number.isFinite(gift.need)) ? gift.need : undefined,
     // Fer en grotte : la grappe EXPOSÉE la plus rentable (null → but `iron_cave` sauté). Caché 30 s.
@@ -4116,10 +4116,19 @@ async function reclaimBlock(pos, blockName = 'crafting_table') {
 let _standingTable = null;
 const STANDING_MAX_DIST = 8;
 
+/** La table laissée debout, si elle est encore là, utilisable et à deux pas (sinon null : le but `crafting_table` redevient dû). */
+function standingTableBlock() {
+  const t = _standingTable;
+  const p = bot.entity && bot.entity.position;
+  if (!t || !p || Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) > STANDING_MAX_DIST || _badTables.has(tableKey(t))) return null;
+  const b = bot.blockAt(vec3Lib(t.x, t.y, t.z));
+  return b && b.name === 'crafting_table' ? b : null;
+}
+
 /** Reprend la table laissée debout, sauf si le but `g` va s'en servir. Loin (mort, TP, fuite) : on la laisse. */
 async function reclaimStandingTable(g) {
   const t = _standingTable;
-  if (!t || (g && (g.skill === 'craft' || g.skill === 'ensureArmor'))) return;
+  if (!t || (g && (g.skill === 'craft' || g.skill === 'craftPlanks' || g.skill === 'ensureArmor'))) return;
   _standingTable = null;
   const p = bot.entity && bot.entity.position;
   if (!p) return;
@@ -8728,7 +8737,7 @@ async function runSkillWithTelemetry(g) {
   // respawn porte le jeton vivant du runner suivant — la génération, elle, ne ment pas.
   const _gen = _lifeGen;
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
-  if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // avant que l'abri ou la faim n'emmène le bot
+  if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(typeof nightLockdownNow === 'function' && nightLockdownNow() ? null : g);   // avant que l'abri ou la faim n'emmène le bot
   // Un donneur m'attend à ma base (rendezvous.js). Au retour, le but choisi avant n'est plus forcément le bon.
   if (typeof rdvReceiveStep === 'function' && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
   await foodTripYield();                                      // expédition vers le gibier en cours : on n'y vole pas le pathfinder
@@ -8913,6 +8922,7 @@ async function startMapper() {
   }, mapperToken);
   const res = await runKit();
   if (mapperToken.cancelled) return;
+  await reclaimStandingTable(null);
   if (res.stalled) emit({ type: 'mapper_kit_stalled', goal: res.goal }); // on cartographie quand même (dégradé)
   else await tryKitUpgrade();
   if (mapperToken.cancelled) return;
@@ -14427,6 +14437,7 @@ async function runAutonomousBody(sender, objType, myTok) {
     res = await runChain();
   }
   if (myTok.cancelled) return; // préempté par une commande
+  await reclaimStandingTable(null);                             // chaîne finie sur un craft : la table repart avec le bot
   if (res.done) {
     // DIAG done-immédiat (nuit 16/07 : done <1 s post-start, reproductible, cause introuvable à
     // l'œil) : dumper le CTX exact qui a rendu firstUnmet nul — inventaire, armure portée, y.
