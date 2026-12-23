@@ -555,7 +555,7 @@ function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0
   if (!outside) return null;
   const ok = (k) => !!seen[k] && !tried.includes(k);
   if (hasPick && ironWanted && ok('iron')) return { kind: 'iron', count: 4 };
-  if (hasPick && ironWanted && ok('site') && !(coal < 2 && ok('coal'))) return { kind: 'site', count: 0 };
+  if (hasPick && ironWanted && ok('site') && !(coal < BATTERY_MAX && ok('coal'))) return { kind: 'site', count: 0 };   // un charbon par four
   if (hasPick && coal < 16 && ok('coal')) return { kind: 'coal', count: 4 };
   if (wood < 24 && ok('wood')) return { kind: 'wood', count: 3 };
   if (hasPick && cobble < 32 && ok('stone')) return { kind: 'stone', count: 12 };
