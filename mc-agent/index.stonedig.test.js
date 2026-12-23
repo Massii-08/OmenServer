@@ -164,12 +164,13 @@ test('fer en vue : la terre compte aussi pour grimper, on s arrête dès que le 
 });
 
 test('stoneStart : y aller s il le faut, borné, et le dire', async () => {
-  const run = async (at, boom) => {
+  const run = async (at, boom, cut) => {
     const sb = { events: [], gone: [], Date, Object, taskToken: { cancelled: false }, tok: { cancelled: false }, emit(e) { sb.events.push(e); }, swallow(w) { sb.events.push({ swallowed: w }); },
-      routeKind: () => ({ k: 0, s: 0 }), _routeCell: (speed) => { sb.speed = speed; return () => null; }, stoneSite: (cell, from, o) => { sb.avoid = o.avoid; return at; }, sliced: async (g) => g,
-      withTimeout: (p, ms) => { sb.ms = ms; return p; }, surfaceWalk: (b, M, fn) => fn(), Movements: null, stopMotion() {}, pfGoals: { GoalBlock: function (x, y, z) { Object.assign(this, { x, y, z }); } },
+      routeKind: () => ({ k: 0, s: 0 }), _routeCell: (speed) => { sb.speed = speed; return () => null; }, stoneSite: (cell, from, o) => { sb.avoid = o.avoid; sb.asked = (sb.asked || []).concat([[Math.floor(from.x), o.maxWalkS]]); return typeof at === 'function' ? at(from) : at; }, sliced: async (g) => g,
+      withTimeout: async (p, ms) => { sb.ms = ms; try { return await p; } catch (e) { return { ok: false, reason: 'error' }; } }, surfaceWalk: (b, M, fn) => fn(), Movements: null, stopMotion() {}, pfGoals: { GoalBlock: function (x, y, z) { Object.assign(this, { x, y, z }); } },
       bot: { username: 'A', entity: { position: { x: 0.5, y: 64, z: 0.5 } }, players: { A: { username: 'A', entity: { position: { x: 0, y: 64, z: 0 } } }, B: { username: 'B', entity: { position: { x: 5, y: 64, z: 5 } } }, C: { username: 'C' } },
-        pathfinder: { goto: async (g) => { if (boom) throw new Error('NoPath'); sb.gone.push([g.x, g.y, g.z]); } } } };
+        pathfinder: { goto: async (g) => { if (boom) throw new Error('NoPath'); sb.gone.push([g.x, g.y, g.z]);
+          const q = cut && sb.gone.length === 1 ? cut : g; Object.assign(sb.bot.entity.position, { x: q.x + 0.5, y: q.y, z: q.z + 0.5 }); } } } };
     vm.createContext(sb);
     vm.runInContext("'use strict';\n" + fnSrc('stoneStart'), sb);
     sb.r = await vm.runInContext("stoneStart('wood', tok)", sb);
@@ -181,6 +182,11 @@ test('stoneStart : y aller s il le faut, borné, et le dire', async () => {
   assert.deepStrictEqual([ev.x, ev.walk_s, ev.est_s, ev.here_s], [8, 2, 9.4, 20]);
   const near = await run({ x: 0, y: 64, z: 0, dx: 0, dz: 1, walk_s: 0, s: 17, here_s: 17 });
   assert.deepStrictEqual([near.gone, near.r.dz], [[], 1]);
-  assert.strictEqual((await run({ x: 8, y: 63, z: 0, dx: 1, dz: 0, walk_s: 2, s: 9, here_s: Infinity }, true)).r.dx, 1, 'chemin raté : on creuse d où l on est');
+  const ko = await run({ x: 8, y: 63, z: 0, dx: 1, dz: 0, walk_s: 2, s: 9, here_s: Infinity }, true);
+  assert.deepStrictEqual([ko.r.dx, ko.asked.length, ko.asked[2][1]], [1, 3, 0], 'deux chemins ratés : le meilleur cap de là où il est');
+  // carteE5/NethBot3 (23/12) : arraché à sa marche par une araignée, il a creusé où il était avec le cap de l'autre endroit (32 s au lieu de 9).
+  const cut = await run((from) => (from.x < 3 ? { x: 8, y: 63, z: 0, dx: 1, dz: 0, walk_s: 2, s: 9, here_s: 20 } : { x: 5, y: 64, z: 3, dx: 0, dz: -1, walk_s: 0, s: 11, here_s: 11 }), false, { x: 5, y: 64, z: 3 });
+  assert.deepStrictEqual([cut.r.dz, cut.gone.length, cut.asked.map((a) => a[0])], [-1, 1, [0, 5]]);
+  assert.strictEqual(cut.events.find((e) => e.type === 'stone_site').again, 1);
   assert.strictEqual((await run(null)).r, null);
 });

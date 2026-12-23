@@ -18069,20 +18069,23 @@ function goalCtx() {
 /** Où commencer l'escalier des premières pierres (stoneSite.js) ; il y va si c'est ailleurs. → { dx, dz, … }, ou null : ici, dans le sens du regard. */
 async function stoneStart(tier, tok) {
   const t0 = Date.now();
-  let at = null;
+  let at = null, again = 0;
   try {
-    const p = bot.entity.position;
     const kind = (b, speed) => ({ ...routeKind(b, speed), stone: !!b && (b.name === 'stone' || b.name === 'cobblestone') });
-    const mates = Object.values(bot.players || {}).filter((q) => q && q.username !== bot.username && q.entity && q.entity.position).map((q) => q.entity.position);
-    at = await sliced(stoneSite(_routeCell(tier === 'stone' ? 4 : 2, kind), { x: p.x, y: p.y, z: p.z }, { avoid: mates }));
-    if (at && at.walk_s > 0 && !tok.cancelled) {
+    const there = (q) => { const p = bot.entity.position; return Math.max(Math.abs(p.x - q.x - 0.5), Math.abs(p.z - q.z - 0.5), Math.abs(p.y - q.y)) <= 1; };
+    for (; ; again++) {                                         // arraché à sa marche (équipier à aider, chemin raté) : il rechoisit de là où il est
+      const p = bot.entity.position;
+      const mates = Object.values(bot.players || {}).filter((q) => q && q.username !== bot.username && q.entity && q.entity.position).map((q) => q.entity.position);
+      at = await sliced(stoneSite(_routeCell(tier === 'stone' ? 4 : 2, kind), { x: p.x, y: p.y, z: p.z }, { avoid: mates, maxWalkS: again < 2 ? undefined : 0 }));
+      if (!at || !(at.walk_s > 0) || again >= 2 || tok.cancelled) break;
       await withTimeout(surfaceWalk(bot, Movements, () => bot.pathfinder.goto(new pfGoals.GoalBlock(at.x, at.y, at.z))), 3000 + 1500 * at.walk_s,
         () => { try { stopMotion(); } catch (e) { swallow('stone:stop', e); } });
+      if (tok.cancelled || there(at)) break;
     }
   } catch (e) { swallow('stone:site', e); }
   if (at) {
     const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
-    emit({ type: 'stone_site', x: at.x, y: at.y, z: at.z, walk_s: r1(at.walk_s), est_s: r1(at.s), here_s: r1(at.here_s), took_ms: Date.now() - t0 });
+    emit({ type: 'stone_site', x: at.x, y: at.y, z: at.z, walk_s: r1(at.walk_s), est_s: r1(at.s), here_s: r1(at.here_s), again: again || undefined, took_ms: Date.now() - t0 });
   }
   return at;
 }
