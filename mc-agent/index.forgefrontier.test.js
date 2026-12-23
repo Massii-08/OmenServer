@@ -51,6 +51,7 @@ function sandbox(o = {}) {
     waitForBlock: async () => true, stopMotion() {}, sleep: async (ms) => { clock.t += ms; },
     withTimeout: (p) => p, vec3Lib: (x, y, z) => ({ x, y, z }), pfGoals: { GoalNear: function G() {} },
     boundedTask: async (start) => start(sb.taskToken),
+    lavaGuard: { strictFor() {} },
     placeBlockNear: async () => { if (o.noSpace) return { ok: false, reason: 'no_space', around: ['stone'], under: ['stone'] }; bag.furnace--; sb.standing = true; return { ok: true, pos: { x: 1, y: 64, z: 0 } }; },
     reclaimBlock: async () => { sb.reclaimed = { raw: oven.raw, out: oven.out }; sb.standing = false; bag.furnace = 1; },
     craftSmart: async (a) => { const log = a.name.replace('_planks', '_log'); bag[log] -= a.count; add(a.name, a.count * 4); return { ok: true }; },
@@ -91,6 +92,7 @@ test('le four cuit pendant que je travaille : 5 fers au BOIS, minerai ramassé �
   assert.ok(sb.gathers.length >= 2, 'le minerai qui rend se refait tant que le four cuit');
   assert.strictEqual(sb.gathers[0].explore, false);
   assert.ok(sb.gathers[0].maxDistance <= 24);
+  assert.strictEqual(sb.gathers[0].lavaClear, 2, 'jamais au bord de la lave pour un appoint (carteC2, 23/12)');
   assert.deepStrictEqual({ ...sb.reclaimed }, { raw: 0, out: 0 }, 'four cassé VIDE');
   assert.strictEqual(sb.job(), null);
 });

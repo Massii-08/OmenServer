@@ -57,7 +57,7 @@ test('fer en vue : la galerie de fer rend la main, une galerie de diamant non', 
 });
 
 test('handBusy : repas, creeper, panique, pilier, duel ; sinon rien', () => {
-  const sb = { eat: false, duel: false, _creeperFlee: null, panicInFlight: false, _meleePillar: null, eatLockActive: () => sb.eat, duelActive: () => sb.duel };
+  const sb = { eat: false, duel: false, _lavaExit: null, _witchFlee: null, _creeperFlee: null, panicInFlight: false, _meleePillar: null, eatLockActive: () => sb.eat, duelActive: () => sb.duel };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + fnSrc('handBusy'), sb);
   assert.strictEqual(sb.handBusy(), null);
@@ -65,6 +65,7 @@ test('handBusy : repas, creeper, panique, pilier, duel ; sinon rien', () => {
   sb._meleePillar = {}; assert.strictEqual(sb.handBusy(), 'pillar');
   sb.panicInFlight = true; assert.strictEqual(sb.handBusy(), 'panic');
   sb._creeperFlee = {}; assert.strictEqual(sb.handBusy(), 'creeper');
+  sb._lavaExit = {}; assert.strictEqual(sb.handBusy(), 'lava');
   sb.eat = true; assert.strictEqual(sb.handBusy(), 'eat');
 });
 
