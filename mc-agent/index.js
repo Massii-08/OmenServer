@@ -2464,6 +2464,27 @@ function _distTo(q) {
 }
 
 const WALK_TURNS = [0, 45, -45];
+
+// ─── LE TRAJET N'A PLUS D'OBJET (23/12) ────────────────────────────────────────────────────────
+// carteB13 17.24 : NethBot2 s'équipe seul, NethBot1 marche vers lui jusqu'à 17.78, l'appelle à sa base, lui lance trois lingots.
+// Pendant ce temps NethBot3 attendait quatre lingots. dixp1 12.53 : pareil, 55 s.
+const AID_MOOT_CHECK_MS = 5000;        // `presence.list()` prend un verrou : pas à chaque tick
+let _aidTrip = null;                   // ce que je porte en ce moment { to, pieces, ingots, kit, at, moot }
+
+/** Mon coéquipier a-t-il eu, sans moi, ce que je lui porte ? (la trousse d'un bot sans pioche va au bout) */
+function aidMoot(to) {
+  const a = _aidTrip;
+  if (!a || a.to !== to) return false;
+  const now = Date.now();
+  if (a.moot || now - a.at < AID_MOOT_CHECK_MS) return a.moot;
+  a.at = now;
+  if (a.kit && mateNoPick(to)) return false;
+  const w = matePos(to);
+  a.moot = ironAidPure.giftMoot({ mate: (presence.list() || []).find((x) => x && x.name === to), pieces: a.pieces, ingots: a.ingots,
+    now, dist: w ? _distTo(w.pos) : Infinity });
+  return a.moot;
+}
+
 /** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
 async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
   const t0 = Date.now();
@@ -2476,7 +2497,7 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
   let stalled = false;
   let digs = 0;                                                // percées faites ; une ratée n'est pas retentée
   while (Date.now() - t0 < maxMs && stuck < 1 + WALK_TURNS.length) {
-    if (tok.cancelled || lifeStale(gen)) return false;
+    if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return false;
     const me = bot.entity.position;
     const w = matePos(to);
     if (!w) return false;
@@ -2490,7 +2511,7 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
     const goal = step ? new pfGoals.GoalNearXZ(step.x, step.z, 4)
       : Number.isFinite(m.y) ? new pfGoals.GoalNear(m.x, m.y, m.z, 3) : new pfGoals.GoalNearXZ(m.x, m.z, 3);
     const stop = () => {
-      if (tok.cancelled || lifeStale(gen) || left() <= 0) return true;
+      if (tok.cancelled || lifeStale(gen) || left() <= 0 || aidMoot(to)) return true;
       const ent = bot.players[to] && bot.players[to].entity;
       const q = ent && ent.position ? ent.position : m;
       const d = _distTo(q);
@@ -2518,6 +2539,7 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
       if (tok.cancelled || lifeStale(gen)) return false;
       if (r && r.ok) { stalled = false; stuck = 0; watch.reset(Date.now()); continue; }
     }
+    if (aidMoot(to)) return false;
     if (stalled) { emit({ type: 'aid_walk_stalled', to, dist: Math.round(_distTo(m)), took_ms: Date.now() - t0 }); return false; }
     stuck = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3 ? stuck + 1 : 0;
     if (stuck) await sleep(1500);
@@ -2531,13 +2553,13 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
  * Marche bornée jusqu'à un point (la base du receveur). → true à ≤ 4 blocs. Au-delà de 40 blocs, par étapes de 24 : l'A* s'épuise
  * sur le trajet entier (carteC2 : quatre `base_unreachable` pour des bases à 110 blocs), puis un peu de côté s'il ne bouge pas.
  */
-async function walkToPoint(q, tok, gen) {
+async function walkToPoint(q, tok, gen, idle = () => false) {
   const t0 = Date.now();
   const watch = rdvPure.approachWatch({ now: t0 });
   let stalled = false;
   let stuck = 0;
   while (!stalled && stuck < 1 + WALK_TURNS.length && Date.now() - t0 < IRON_AID_WALK_MS) {
-    if (tok.cancelled || lifeStale(gen)) return false;
+    if (tok.cancelled || lifeStale(gen) || idle()) return false;
     if (_distTo(q) <= 4) return true;
     _lastGoalAt = Date.now();
     const me = bot.entity.position;
@@ -2546,7 +2568,7 @@ async function walkToPoint(q, tok, gen) {
     const goal = step ? new pfGoals.GoalNearXZ(step.x, step.z, 4) : new pfGoals.GoalNear(q.x, q.y, q.z, 2);
     try {
       await gotoWithTimeout(bot, goal, IRON_AID_LEG_MS,
-        () => { if (watch.note(_distTo(q), Date.now())) stalled = true; return stalled || tok.cancelled || lifeStale(gen); });
+        () => { if (watch.note(_distTo(q), Date.now())) stalled = true; return stalled || tok.cancelled || lifeStale(gen) || idle(); });
     } catch (e) { swallow('rdv:walk', e); }
     const p = bot.entity.position;
     stuck = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) < 3 ? stuck + 1 : 0;
@@ -2595,7 +2617,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
     _teamClaims.release(off);
     if (dead()) return false;
     _rdvMiss = why;
-    _rdvFailAt.set(to, Date.now() - (/^(no_answer|no_show|pinned|not_calm)$/.test(why) ? rdvPure.RETRY_REST_MS - rdvPure.RECALL_MS : 0));   // pas libre : on rappelle vite
+    if (why !== 'served') _rdvFailAt.set(to, Date.now() - (/^(no_answer|no_show|pinned|not_calm)$/.test(why) ? rdvPure.RETRY_REST_MS - rdvPure.RECALL_MS : 0));   // pas libre : on rappelle vite
     emit({ type: 'rdv', role: 'donor', phase: 'missed', to, why, took_ms: Date.now() - t0 });
     return false;
   };
@@ -2603,7 +2625,8 @@ async function meetAtBase(to, plan, base, tok, gen) {
     const w = await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
     if (dead() || !w || !w.warped) return miss('no_home');
   }
-  if (!(await walkToPoint(base, tok, gen))) return miss('base_unreachable');
+  const served = () => aidMoot(to);
+  if (!(await walkToPoint(base, tok, gen, served))) return miss(served() ? 'served' : 'base_unreachable');
   let offeredAt = 0;
   let refreshAt = 0;
   let answeredAt = null;
@@ -2615,6 +2638,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
   const nest = !!spot && spot.why === 'death' && arrivedAt - spot.at <= rdvPure.NEST_FRESH_MS;   // l'un de nous vient d'y mourir
   for (;;) {
     if (dead()) return miss('cancelled');
+    if (served()) return miss('served');
     const now = Date.now();
     _lastGoalAt = now;                                         // attente voulue, bornée
     const foe = rdvPure.spotFoe(foesInSight(), { nest });
@@ -2636,7 +2660,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
     if (step === 'meet') return true;
     if (step !== 'wait') return miss(step);
     if (foe && !chased.has(foe.ent) && (await coverMate(foe, to, dead)) != null) { chased.add(foe.ent); continue; }
-    if (!foe && _distTo(base) > 6) await walkToPoint(base, tok, gen);   // un combat m'en a éloigné
+    if (!foe && _distTo(base) > 6) await walkToPoint(base, tok, gen, served);   // un combat m'en a éloigné
     await sleep(1000);
   }
 }
@@ -2781,7 +2805,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
       rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, why: plan.why || undefined, under: (m && m.under) || undefined });
     if (plan.mode === 'rdv') {
       if (await meet(plan)) return 'rdv';
-      if (tok.cancelled || lifeStale(gen)) return null;
+      if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return null;
       // Il se battait ou finissait un geste : je suis sur place, un second appel vaut mieux que deux minutes de marche vers le fond.
       if (_rdvMiss === 'no_answer' && rdvPure.walkSeconds(bot.entity.position, latest()) > 45 && (await meet({ ...plan, viaHome: false }))) return 'rdv';
       if (tok.cancelled || lifeStale(gen)) return null;
@@ -2791,7 +2815,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   if (!route) return null;
   if (route === 'safe_walk') await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
   if (await walkToMate(to, tok, gen)) return route;
-  if (tok.cancelled || lifeStale(gen)) return null;
+  if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return null;
   const plan = rdvPlan(null);                                  // à pied, ça ne passe pas : la base, si on ne vient pas de l'essayer
   return plan.mode === 'rdv' && (await meet(plan)) ? 'rdv' : null;
 }
@@ -2874,6 +2898,7 @@ async function deliverIronAidSkill() {
   let kit = null;                                              // il n'a plus de pioche non plus : de quoi repartir, du même geste
   let ho = { given: 0, reason: 'unreachable' };
   const deadly = aidDeadlyNow(to);
+  const load = { to, pieces: aid.pieces.slice(), ingots: aid.ingots, kit: false, at: Date.now(), moot: false };
   _ironAidBusy = true;
   _caveTripBusy = true;                                        // trySquad / tryRegroup ne nous arrachent pas au trajet
   try {
@@ -2885,10 +2910,12 @@ async function deliverIronAidSkill() {
     if (gone.length) emit({ type: 'aid_piece_missing', to, pieces: gone, worn: [..._wornArmor()], since_ms: Date.now() - t0 });
     if (gone.length === names.length && !_tok.cancelled && !lifeStale(gen)) { _ironAidAt = 0; return { ok: false, reason: 'iron_aid:piece_missing' }; }   // rien à porter : le plan se refait
     if (mateNoPick(to) && !_tok.cancelled && !lifeStale(gen)) kit = await kitReady(to);
+    load.kit = !!kit;
+    _aidTrip = load;
     via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen, trip === 'base'));
     if (kit && !mateNoPick(to)) { _teamClaims.release('kit:' + to); kit = null; }   // il s'est débrouillé en route
     if (via && !kit && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);   // la trousse en contient déjà
-    if (via && !_tok.cancelled && !lifeStale(gen)) {
+    if (via && !_tok.cancelled && !lifeStale(gen) && !aidMoot(to)) {
       if (_teamClaims && !(await claimHandOff(key, _tok, gen))) ho = { given: 0, reason: 'receiver_busy' };
       else {
         await closeStrayWindow('gift_deliver');
@@ -2900,9 +2927,16 @@ async function deliverIronAidSkill() {
   } catch (e) { swallow('iron_aid:deliver', e); } finally {
     _ironAidBusy = false;
     _caveTripBusy = false;
+    _aidTrip = null;
     if (_teamClaims) { _teamClaims.release(key); if (kit) _teamClaims.release('kit:' + to); if (via === 'rdv') _teamClaims.release(rdvPure.offerKey(to, bot.username)); }
   }
   if (lifeStale(gen) || _tok.cancelled) return { ok: false, reason: 'cancelled' };
+  if (load.moot && !(ho.given > 0)) {                          // il s'est équipé sans moi : ni un échec, ni un repos, la pièce va au suivant
+    emit({ type: 'aid_served', to, pieces: aid.pieces.slice(), ingots: aid.ingots, via, took_ms: Date.now() - t0 });
+    _ironAidAt = 0;
+    await aidBackToWork('iron_aid_served');
+    return { ok: true };
+  }
   if (deadly && !via) {                                        // ni un échec, ni une attente : autre chose d'abord
     _ironAidSkip.set(to, Date.now() + 45000);
     _ironAidAt = 0;
