@@ -103,3 +103,21 @@ test('capFillStacks : pendant qu il se tourne, la pioche prend la case d une pil
   assert.deepStrictEqual(thrown, ['granite', 'cobblestone']);
   assert.strictEqual(JSON.stringify(events.map((e) => [e.type, e.tossed])), '[["fill_capped",["granite:5","cobblestone:61"]]]');
 });
+
+// carteC15/NethBot3 4,47 : la passe attend 500 ms après un coup de pioche, le trajet est reparti ; l'ancien regard rendu en plein saut.
+for (const [nom, walks, back] of [['le bot n a pas bougé la tête : le regard revient', false, 1], ['un trajet a repris la tête entre-temps : on la lui laisse', true, 0]]) {
+  test(`capFillStacks : ${nom}`, async () => {
+    const pile = { name: 'cobblestone', count: 53, slot: 36 }; const looks = [];
+    const bot = {
+      inventory: { slots: { 36: pile }, items: () => [pile] }, currentWindow: null, targetDigBlock: null, entity: { position: { x: 0, y: 64, z: 0 }, yaw: 1, pitch: 0 },
+      blockAt: () => null, lookAt: async () => { bot.entity.yaw = 2; }, look: async (yaw) => { looks.push(yaw); bot.entity.yaw = yaw; },
+      tossStack: async () => { if (walks) bot.entity.yaw = 3; },
+    };
+    const sb = { bot, emit() {}, fillCapDue: () => true, fillOverflow: () => [pile], tossTarget: () => ({ x: 2, y: 64, z: 0 }), craftCombatNow: () => false,
+      vec3Lib: (x, y, z) => ({ x, y, z }), _fillCapBusy: false, _fillCapAt: 0, _fillCapDeferAt: 0, _craftDepth: 0, _shelterInFlight: null, Date, Math, Number, Promise, console };
+    vm.createContext(sb);
+    await vm.runInContext(`${fnSrc('capFillStacks')}\ncapFillStacks()`, sb);
+    assert.deepStrictEqual(looks, back ? [1] : []);
+    assert.strictEqual(sb._fillCapBusy, false);
+  });
+}
