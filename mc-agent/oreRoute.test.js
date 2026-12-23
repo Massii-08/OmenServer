@@ -259,3 +259,16 @@ test('ce qu est un bloc pour le trajet', () => {
   assert.strictEqual(kindOf(h('oak_fence', 1.5)).k, LEAF);
   assert.strictEqual(kindOf(h('dirt_path', 0.9375)).k, ROCK);
 });
+
+test('plusieurs grappes, chacune son retard (`late`) : le trajet va à celle qui coûte le moins au total, et dit laquelle', async () => {
+  const cell = land(() => 80); const from = { x: 0.5, y: 80, z: 0.5 };
+  const a = { x: 12, y: 80, z: 0, of: 0 }; const b = { x: -30, y: 80, z: 0, of: 1 };       // 12 blocs contre 30, à plat
+  const r0 = await routeToOre(cell, from, [a, b]);
+  assert.strictEqual(r0.ore, a);
+  const r1 = await routeToOre(cell, from, [{ ...a, late: 20 }, b]);
+  assert.strictEqual(r1.ore.of, 1, 'vingt secondes de retard : la plus loin rapporte plus');
+  assert.ok(total(r1) < 8, 'le prix rendu est celui du trajet, sans le retard : ' + total(r1));
+  const r2 = await routeToOre(cell, from, [{ ...a, late: 2 }, b]);
+  assert.strictEqual(r2.ore.of, 0);
+  assert.strictEqual(await routeToOre(cell, from, [{ ...a, late: 95 }]), null, 'le retard compte dans la limite de temps');
+});
