@@ -227,7 +227,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, wantsFood, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, wantsFood, nightHold, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -2884,7 +2884,7 @@ let _grazeAt = 0;
 let _grazeOk = false;
 let _foodLooted = 0;               // points de viande ramassés à la chasse (même avalés aussitôt) : le vrai verdict d'une sortie
 let _foodSterileAt = null;         // { x, z, at } — où la dernière sortie est revenue bredouille
-let _grazeDay = { day: null, spent: 0, cuts: 0, dusk: false };
+let _grazeDay = { day: null, spent: 0, cuts: 0, tries: 0, triedAt: 0 };
 let _grazePreempted = null;        // nom du but coupé pour une bête à deux pas / la réserve du soir (lu par runSkillWithTelemetry)
 let _grazeSaidAt = 0;
 let _foodHungryAt = 0;             // depuis quand j'ai faim sans rien en poche : demande publiée, sans attendre
@@ -3056,7 +3056,7 @@ function grazeLook(cut) {
   const p = bot.entity && bot.entity.position;
   const known = !!(bot.time && bot.time.timeOfDay != null);
   if (!p) return { mode: null, why: 'no_pos' };
-  if (known && _grazeDay.day !== bot.time.day) _grazeDay = { day: bot.time.day, spent: 0, cuts: 0, dusk: false };
+  if (known && _grazeDay.day !== bot.time.day) _grazeDay = { day: bot.time.day, spent: 0, cuts: 0, tries: 0, triedAt: 0 };
   const points = foodPoints(buildCtxInv(bot));
   if (points >= GRAZE_POINTS) return { mode: null, why: 'stocked' };
   const near = cheapestPrey(bot, { radius: HUNT_SIGHT_RADIUS });
@@ -3065,7 +3065,7 @@ function grazeLook(cut) {
   const why = grazeWhy({ ...s, preyDist: cost, lastAt: _grazeAt, lastOk: _grazeOk, now: Date.now(), spentMs: _grazeDay.spent, cut });
   if (!why) return { mode: 'graze', why: null, cost };
   let herd = null;
-  const dusk = { ...s, tod: known ? bot.time.timeOfDay : null, done: _grazeDay.dusk, cost };
+  const dusk = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _grazeDay.tries, lastAt: _grazeDay.triedAt, now: Date.now(), cost };
   let dw = duskWhy(dusk);
   if (dw === 'far') {                                          // rien d'accessible en vue : le troupeau mémorisé
     const now = Date.now(); const st = loadBaseState() || {};
@@ -3076,7 +3076,7 @@ function grazeLook(cut) {
 }
 
 /**
- * Entre deux buts : une bête à deux pas (≤ 30 s, 3 prises au plus), ou — une fois par jour, avant la tombée de la nuit
+ * Entre deux buts : une bête à deux pas (≤ 30 s, 3 prises au plus), ou — deux fois par jour au plus, avant la tombée de la nuit
  * et réserve insuffisante — une sortie courte (≤ 55 s) vers le troupeau connu le plus accessible.
  */
 async function grazeStep(g) {
@@ -3092,8 +3092,8 @@ async function grazeStep(g) {
       return null;
     }
     const dusk = look.mode === 'dusk';
-    if (dusk) _grazeDay.dusk = true; else _grazeAt = t0;
-    const ms = dusk ? Math.max(25000, Math.min(55000, 90000 - _grazeDay.spent)) : Math.min(30000, Math.max(10000, 60000 - _grazeDay.spent));
+    if (dusk) { _grazeDay.tries++; _grazeDay.triedAt = t0; } else _grazeAt = t0;
+    const ms = dusk ? Math.max(25000, Math.min(bot.time.timeOfDay < DUSK_FROM ? 35000 : 55000, 90000 - _grazeDay.spent)) : Math.min(30000, Math.max(10000, 60000 - _grazeDay.spent));
     const looted0 = _foodLooted;
     let walked = null;
     let r = null;
@@ -3111,6 +3111,7 @@ async function grazeStep(g) {
       }, ms + 15000, { name: 'graze' });
     } finally { _huntCookBusy--; _grazeDay.spent += Date.now() - t0; }
     if (!dusk) _grazeOk = !!(r && r.ok);
+    else if (Date.now() - t0 < 3000 && !(r && r.kills)) _grazeDay.tries--;   // rien n'est parti
     emit({ type: 'graze_done', mode: look.mode, goal: g && g.name, kills: (r && r.kills) || 0, loot: _foodLooted - looted0, causes: (r && r.causes) || undefined,
       walked: walked ? walked.moved : undefined, points: foodPoints(buildCtxInv(bot)), food: bot.food, took_ms: Date.now() - t0 });
     return r;

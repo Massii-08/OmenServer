@@ -39,6 +39,12 @@ const CUT_MARGIN = 4;                 // couper un but en cours : un peu plus pr
 // AVANT LA NUIT (23/12, dep1 : faim 10 à 13-15 min, poche vide, nuit à 11 min ; deux morts de faim). Une nuit sous
 // terre coûte ~8 points de faim : sous 26 (faim + réserve), une sortie, une seule, vers le troupeau le plus accessible.
 const DUSK_FROM = 8500;               // tick du jour : ~7 min
+// 23/12 (sec1 et secp1, six bots) : la sortie de 7 min rentrait bredouille 5 fois sur 6 et rien ne la rejouait. Dès 5 min, outils
+// faits, une bête à portée réelle suffit ; deux essais, et un départ avorté (secp1 : 0,1 s) n'en est pas un.
+const RESERVE_FROM = 6000;
+const RESERVE_COST = 48;
+const RESERVE_TRIES = 2;
+const RESERVE_GAP_MS = 60000;
 const DUSK_TO = 11800;                // après, on ne serait plus rentré avant les monstres (13 000)
 const DUSK_NEED = 26;
 const DUSK_COST = 64;
@@ -159,14 +165,16 @@ function grazeWhy({ points, y, isDay, preyDist, preyDy, food, hostileDist, armed
 }
 function grazeNow(s) { return grazeWhy(s) === null; }
 
-/** La réserve avant la nuit : null (on sort, une seule fois) ou la raison du refus. `cost` = bête en vue, `herdDist` = troupeau mémorisé. */
-function duskWhy({ tod, isDay, done, points, food, y, hostileDist, armed, cost, herdDist } = {}) {
-  if (!_n(tod) || tod < DUSK_FROM || tod > DUSK_TO || isDay !== true) return 'not_dusk';
-  if (done) return 'done';
+/** La réserve avant la nuit : null (on sort, deux fois au plus) ou la raison du refus. `cost` = bête en vue, `herdDist` = troupeau mémorisé. */
+function duskWhy({ tod, isDay, tries = 0, lastAt = 0, now, points, food, y, hostileDist, armed, cost, herdDist } = {}) {
+  if (!_n(tod) || tod < RESERVE_FROM || tod > DUSK_TO || isDay !== true) return 'not_dusk';
+  if (tries >= RESERVE_TRIES) return 'done';
+  if (lastAt > 0 && now - lastAt < RESERVE_GAP_MS) return 'cooldown';
   if (!_n(points) || !_n(food) || points + food >= DUSK_NEED) return 'stocked';
   if (!_n(y) || y < GRAZE_MIN_Y) return 'underground';
   if (armed !== true) return 'unarmed';
   if (_n(hostileDist) && hostileDist <= 12) return 'hostile';
+  if (tod < DUSK_FROM) return _n(cost) && cost <= RESERVE_COST ? null : 'far';   // de jour : pas d'expédition
   if (_n(cost) && cost <= DUSK_COST) return null;
   return _n(herdDist) && herdDist <= DUSK_HERD_DIST ? null : 'far';
 }
@@ -197,5 +205,5 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 module.exports = {
   needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, nightBiteOk, givable, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
-  DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST,
+  DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, DUSK_COST, DUSK_FROM,
 };

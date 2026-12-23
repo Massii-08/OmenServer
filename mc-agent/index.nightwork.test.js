@@ -342,6 +342,8 @@ test('câblage : l abri reçoit whileSealed, maybeNightShelter enchaîne tryNigh
   assert.match(m, /whileSealed: shelterWhileSealed/);
   assert.match(m, /sres\.handoff === 'night_work'/);
   assert.match(m, /await tryNightWork\(\{ fromShelter: ho \}\)/);
+  assert.match(m, /sres\.handoff === 'food_call'[^]*foodGiftOnFoot\(pick, _lifeGen, true\)/);   // porter à manger depuis son trou
+  assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, 'skills/shelter.js'), 'utf8'), /act === 'leave_food'[^]*handoff: 'food_call'/);
   const w = fnSrc('withCraftingTable');
   assert.match(w, /inPlace \? TABLE_REACH : tableSeekDist\(\)/);
   assert.match(w, /const spot = inPlace \? null : findLandTarget/);
