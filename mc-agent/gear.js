@@ -54,13 +54,16 @@ function bestTier(items) {
  * live (V3Res1 : fer 64→51 en 1h), une pioche fer = 250 blocs = 3 lingots — le gain de
  * 0.375 s/bloc (94 s/pioche) coûte PLUS CHER que re-miner+fondre 3 fers (minutes). La pierre
  * est gratuite (cobble infini en creusant). null si aucune pioche.
+ * Le BOIS ne sert que faute de pierre (23/12, carteB11/NethBot2 13,2 : escalier creusé au bois, trois pioches en pierre dans le sac) :
+ * 1,15 s par bloc au lieu de 0,6, pour économiser une pioche qui ne coûte rien.
  */
 function cheapestPickFor(items, blockName) {
   const picks = listPicks(items);
   if (!picks.length) return null;
   const isOre = typeof blockName === 'string' && (blockName.endsWith('_ore') || blockName === 'ancient_debris');
   if (isOre) return picks[picks.length - 1].name;            // meilleure pour l'ore
-  return picks[0].name;                                       // la moins chère pour la roche
+  const free = picks.find((p) => p.tier === 1 || p.tier === 2);   // or, pierre
+  return (free || picks[0]).name;                             // la moins chère pour la roche
 }
 
 /**
