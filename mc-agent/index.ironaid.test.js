@@ -479,6 +479,19 @@ test('carteE1/NethBot1, 14,59 : 9 PV, faim 14, le casque d un équipier au four 
   sb.bot.food = 6;
   assert.strictEqual(first(), false);
 });
+test('ma faim peut-elle attendre ? repu ou à demi, oui ; affamé, ou blessé à jeun sans rien à lui forger, non ; sans équipier, jamais', () => {
+  const at = (food, health, items = [], f = () => {}) => {
+    const sb = dyingDonor({ items });
+    sb.dyingNow = () => sb.bot.health < 6;
+    Object.assign(sb.bot, { food, health }); f(sb);
+    sb.G('ironAidNow')(true);
+    return sb.G('aidOverMeal')();
+  };
+  assert.deepStrictEqual([at(20, 20), at(14, 18), at(20, 9)], [true, true, true]);
+  assert.deepStrictEqual([at(10, 20), at(14, 9)], [false, false]);
+  assert.deepStrictEqual([at(8, 20, [it('raw_iron', 8)]), at(14, 9, [it('raw_iron', 8)]), at(6, 20, [it('raw_iron', 8)])], [true, true, false], 'de quoi forger : jusqu à 6 de faim');
+  assert.strictEqual(at(20, 20, [], (sb) => { sb.mates.length = 0; }), false);
+});
 test('carteE1/NethBot2 : 18 fers bruts → plastron, puis jambières, puis plus rien que la poche paie', () => {
   const sb = dyingDonor({ items: [it('raw_iron', 18)], mates: [NEEDY({ worn: 2, armor: 2, missing: ['iron_chestplate', 'iron_leggings'], need: 15 })] });
   const next = () => { sb.G('ironAidNow')(true); return sb.G('donorHoleNow')(); };

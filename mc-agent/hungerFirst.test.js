@@ -282,6 +282,14 @@ test('foodFirstStep : une pièce à livrer et la vie du trajet → la livraison 
   assert.strictEqual(weak.runs, 1);
 });
 
+test('nightHuntOk : en fer complet et au-dessus de 10 PV, à 6 de faim ou moins ; blessé, la règle des autres (carteE1/NethBot1 : 9 PV, mort)', () => {
+  assert.deepStrictEqual([14, 6].map((food) => H.nightHuntOk({ worn: 4, food, cost: 60, health: 18 })), [false, true]);
+  assert.strictEqual(H.nightHuntOk({ worn: 4, food: 14, cost: 13, health: 9 }), false);
+  assert.strictEqual(H.nightHuntOk({ worn: 4, food: 4, cost: 13, health: 9 }), true, 'vraie faim, bête toute proche');
+  assert.strictEqual(H.nightHuntOk({ worn: 4, food: 1, cost: null, health: 9 }), true, 'à l agonie, toujours');
+  assert.match(fnSrc('foodNightBlocked'), /health: bot\.health/);
+});
+
 // 23/12, pausep1/NethBot3 et carteE1/NethBot2 : 15,6 min enterrés, la pièce de l'équipier en poche ou son fer à fondre.
 const dyingDonor = (o = {}) => {
   const sb = perte2(Object.assign({ worn: ['a', 'b', 'c', 'd'] }, o));

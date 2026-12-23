@@ -17,7 +17,9 @@ test('chaîne armure : but bed APRÈS les outils pierre et l\'épée, AVANT la d
 test('but bed : skill ensureBed ; à faire si mouton connu, SAUTÉ sinon ; le bois se juge par essence', () => {
   const g = chainFor('iron_armor').find((x) => x.name === 'bed');
   assert.strictEqual(g.skill, 'ensureBed');
-  assert.strictEqual(g.met({ inv: { oak_log: 3 }, sheepNear: true }), false);
+  const worn = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
+  assert.strictEqual(g.met({ inv: { oak_log: 3 }, worn, sheepNear: true }), false);
+  assert.strictEqual(g.met({ inv: { oak_log: 3 }, sheepNear: true }), true, 'pas de mouton avant l armure');
   assert.strictEqual(g.met({ inv: { oak_log: 3 }, sheepNear: false }), true, 'aucun mouton → on ne bloque pas');
   assert.strictEqual(g.met({ inv: { white_wool: 3, oak_planks: 3 } }), false, 'laine + 3 planches même essence');
   assert.strictEqual(g.met({ inv: { white_wool: 3, oak_planks: 2, birch_planks: 1 } }), true, '2+1 essences ne font pas un lit');
@@ -34,6 +36,7 @@ test('chaîne armure : un bot équipé fer n\'est PAS dispensé de lit', () => {
 
 test('bûcheron : le lit passe après SES pièces, avant l\'armure cartographe ; sans mouton la chaîne historique est intacte', () => {
   const base = { inv: { oak_log: 5 }, woodRequest: null, ljOwnArmor: null, mapperTarget: 'MapBot2', giftReady: false };
-  assert.strictEqual(firstUnmet(LUMBERJACK_CHAIN, Object.assign({}, base, { sheepNear: true })).name, 'bed');
+  const worn = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
+  assert.strictEqual(firstUnmet(LUMBERJACK_CHAIN, Object.assign({}, base, { worn, sheepNear: true })).name, 'bed');
   assert.strictEqual(firstUnmet(LUMBERJACK_CHAIN, base).name, 'gift_craft');
 });

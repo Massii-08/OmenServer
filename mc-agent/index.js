@@ -2675,6 +2675,15 @@ function donorHoleNow() {
  */
 function aidBeforeFood() { return bot.food > 6 && (aidFirstNow() || !!donorHoleNow()); }
 
+/**
+ * Complet, un équipier attend du fer de moi, et ma faim peut attendre : ni cuisson debout ni expédition de chasse. 23/12, six parties : huit cuissons
+ * de 35 à 51 s, toutes entre 17 et 20 de faim ; la viande cuit de toute façon à côté du fer (meatBeside). Affamé, ou blessé à jeun : non.
+ */
+function aidOverMeal() {
+  if (!_ironAid || !world.objective || world.objective.type !== 'iron_help' || _wornArmor().size < 4) return false;
+  return (bot.food > 10 && !(bot.health <= 10 && bot.food < 18)) || aidBeforeFood();
+}
+
 /** Donneur blessé : finir le combat au contact, guérir si c'est possible, sinon partir. Jamais plus de deux refus de suite. */
 async function aidHurtStep(to, tok, gen) {
   const dead = () => tok.cancelled || lifeStale(gen);
@@ -3826,7 +3835,7 @@ function foodNightBlocked() {
   let worn = 0; let near = null;
   try { worn = _wornArmor().size; } catch (e) { worn = 0; }   // inventaire illisible = nu (prudent)
   try { near = cheapestPrey(bot, { radius: 48 }); } catch (e) { swallow('food:night_prey', e); }
-  return !nightHuntOk({ worn, food: bot.food, cost: near ? near.cost : null });
+  return !nightHuntOk({ worn, food: bot.food, cost: near ? near.cost : null, health: bot.health });
 }
 
 /**
@@ -3854,7 +3863,8 @@ function grazeLook(cut, delivering) {
   // LA BONNE CHASSE d'abord : un troupeau à portée en début de journée, ou un donneur sans trois repas.
   const worn = _wornArmor().size;
   if (known && (_pack.day !== bot.time.day || _pack.life !== _lifeGen || _pack.donor !== (worn >= 4))) _pack = { day: bot.time.day, life: _lifeGen, donor: worn >= 4, tries: 0, at: 0 };
-  const pack = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _pack.tries, lastAt: _pack.at, now: Date.now(), cost, worn, meals: foodStock(),
+  const aid = worn >= 4 && typeof aidOverMeal === 'function' && aidOverMeal();
+  const pack = { ...s, tod: known ? bot.time.timeOfDay : null, tries: _pack.tries, lastAt: _pack.at, now: Date.now(), cost, worn, meals: foodStock(), aid,
     flat: near ? Math.hypot(near.prey.position.x - p.x, near.prey.position.z - p.z) : null, group: near ? preyGroup(bot, near.prey) : 0 };
   if (delivering) return why ? { mode: null, why, cost } : { mode: 'graze', why: null, cost };   // une pièce en main : une bête à deux pas, jamais une expédition
   let pw = packWhy(pack);
@@ -3877,6 +3887,7 @@ function grazeLook(cut, delivering) {
   // LE FER DE MONTAGNE SE MINE DE JOUR (nui1, 23/12) : la réserve coupait la marche vers la grappe, 9 sorties sur 9 bredouilles,
   // et deux bots arrivaient à la nuit sans un fer. Tant qu'il y en a à prendre, elle attend, sauf vraie faim.
   if (!dw && bot.food > 8 && typeof mountainIronForPlanner === 'function' && mountainIronForPlanner()) dw = 'iron_first';
+  if (!dw && aid) dw = 'aid_first';
   return dw ? { mode: null, why, dusk: dw, pack: pw, cost } : { mode: 'dusk', why: null, cost, herd };
 }
 
@@ -6208,7 +6219,7 @@ function meatCookPlanNow({ walk = true, sealed = false } = {}) {
   return cookLotPlan({
     items, furnace: meatCookAccess({ walk }), fuelUnits: fuel,
     reserveUnits: ironFuelReserve({ rawIron, smeltNeed: need }),
-    armorFirst: !sealed && forgeSig().nextCost !== null,   // muré, le fer en poche est déjà fait
+    armorFirst: !sealed && (forgeSig().nextCost !== null || (typeof aidOverMeal === 'function' && aidOverMeal())),   // muré, le fer en poche est déjà fait
   });
 }
 
