@@ -225,6 +225,7 @@ const { teamStatus, allArmored, pickMobAssist, pickMapperToEquip, giftSetPlan, t
 // ENTRAIDE FER ENTRE MINEURS (22/12, ironAid.js) : pour qui, quelle pièce, combien de fer, par quel chemin.
 const ironAidPure = require('./ironAid');
 const rdvPure = require('./rendezvous');   // … et où : se retrouver à la base du receveur (23/12)
+const kitPure = require('./rescueKit');    // … et de quoi repartir pour celui qui a tout perdu (23/12)
 // PHASE DIAMANT (24/10 soir) : objectif d'un mineur sous le cliquet + repli branch-mine du fer introuvable.
 const { latchedMinerObjective, isIronOreGather, noteIronGatherFail, ironGatherPlan } = require('./diamondPhase');
 const {
@@ -2008,9 +2009,18 @@ async function handOffPieces(to, pieces, counts = null, extra = null) {
   const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
   // `n` (lingots, bois, vivres) : la quantité exacte, pas toute la pile.
   const tossOne = async (name, n) => {
-    const it = ((bot.inventory && bot.inventory.items()) || []).find((i) => i && i.name === name);
-    if (!it) return false;
-    try { if (n > 0) await bot.toss(it.type, null, Math.min(n, _pocketCount([name]))); else await bot.tossStack(it); return true; } catch (e) { swallow('gift:toss', e); return false; }
+    const all = ((bot.inventory && bot.inventory.items()) || []).filter((i) => i && i.name === name);
+    if (!all.length) return false;
+    try {
+      // Un outil : le moins usé. Une pile qui tient dans le compte part d'un geste, au lieu d'un objet à la fois.
+      if (!(n > 0) || /_(pickaxe|sword|axe)$/.test(name)) await bot.tossStack(all.sort((a, b) => (a.durabilityUsed || 0) - (b.durabilityUsed || 0))[0]);
+      else {
+        let left = Math.min(n, _pocketCount([name]));
+        for (const i of all.sort((a, b) => b.count - a.count)) if (i.count <= left) { left -= i.count; await bot.tossStack(i); }
+        if (left > 0) await bot.toss(all[0].type, null, left);
+      }
+      return true;
+    } catch (e) { swallow('gift:toss', e); return false; }
   };
   try { bot.on('playerCollect', onCollect); } catch (e) {}
   try {
@@ -2124,7 +2134,8 @@ async function receiveGiftFrom(donor, opts = {}) {
   let outcome = 'timeout';
   // AIDE D'UN MINEUR (22/12) : un don d'UNE pièce ou de lingots — on repart dès qu'il est en poche, sans
   // attendre les 30 s « plus aucune pièce ne manque » faites pour le set complet d'un cartographe.
-  const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot', 'raw_iron'] : null;
+  const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot', 'raw_iron', 'stone_pickaxe', 'wooden_pickaxe'] : null;
+  const bare = !!opts.aid && typeof holdsPick === 'function' && !holdsPick();   // dépouillé : il m'apporte peut-être une trousse (rescueKit.js)
   if (typeof closeStrayWindow === 'function') { try { await closeStrayWindow('gift_receive'); } catch (e) { swallow('gift:window', e); } }   // sinon il ne voit pas ce qu'il ramasse
   const had = aidNames ? _pocketCount(aidNames) + wornBefore : 0;
   const readyKey = 'recv:' + bot.username;
@@ -2145,7 +2156,7 @@ async function receiveGiftFrom(donor, opts = {}) {
     }
     // Place : une case par pièce attendue (l'armure ne s'empile pas). Poche pleine = rien ne se ramasse.
     try {
-      const expected = missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length || 1;
+      const expected = Math.max(missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length || 1, bare ? 6 : 0);
       let toFree = slotsToFree({ emptySlots: bot.inventory.emptySlotCount(), expected });
       const tossed = [];
       while (toFree > 0) {
@@ -2176,9 +2187,9 @@ async function receiveGiftFrom(donor, opts = {}) {
       const seen = me ? _groundItems().filter((g) => !skip.has(g.id)) : [];
       const ground = me ? pickupTargets({ self: me, items: seen, also: aidNames || [] }) : [];
       // Ce qu'il vient de lancer (pièce, fer, pioche, vivres…) se cherche jusqu'à 8 blocs : il a pu rouler ou dériver.
-      const fresh = seen.filter((g) => !old.has(g.id) && !mine.includes(g.name) && !ground.some((q) => q.id === g.id) && (g.name == null || isKitItemName(g.name)));
+      const fresh = seen.filter((g) => !old.has(g.id) && !mine.includes(g.name) && !ground.some((q) => q.id === g.id) && (g.name == null || isKitItemName(g.name) || (bare && g.name === 'cobblestone')));
       if (me) ground.push(...pickupTargets({ self: me, items: fresh, radius: HANDOFF_FETCH_RADIUS, also: fresh.map((g) => g.name) }));
-      const gotAll = missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length === 0
+      const gotAll = (!bare && missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length === 0)
         || !!(aidNames && _pocketCount(aidNames) + _wornArmor().size > had);
       const step = receiverNext({ elapsedMs: now - t0, gotAll, groundLeft: ground.length, donorSeen,
         donorGoneMs: donorGoneAt ? now - donorGoneAt : 0 });
@@ -2209,6 +2220,7 @@ async function receiveGiftFrom(donor, opts = {}) {
     emit({ type: 'gift_received', from: donor, outcome, worn, gained: worn - wornBefore, took_ms: Date.now() - t0 });
     try { if (_beatNow) _beatNow(); } catch (e) {}   // le donneur attend ce heartbeat comme preuve
     _giftRecvBusy = false;
+    if (bare && holdsPick() && !lifeStale(gen)) kitLanded(donor);
   }
 }
 
@@ -2367,6 +2379,8 @@ function ironAidBeat(inv) {
   const pinned = rescue.pinnedWhy({ hp: bot.health, sheltered: !!_shelterInFlight || _nightHold > 0 });
   if (pinned) out.pinned = pinned;                             // « je ne peux pas venir » : le donneur vient à moi
   if (_giftLeft && Date.now() - _giftLeft.at < ironAidPure.LEFT_TTL_MS) out.left = _giftLeft;   // « ta pièce est par terre, là »
+  const lost = noPickSince();
+  if (lost) out.noPick = lost;                                 // « je n'ai plus de pioche » : rescueKit.js
   return out;
 }
 
@@ -2418,8 +2432,9 @@ function _distTo(q) {
 
 const WALK_TURNS = [0, 45, -45];
 /** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
-async function walkToMate(to, tok, gen) {
+async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
   const t0 = Date.now();
+  const left = () => (maxMs < IRON_AID_WALK_MS ? maxMs - (Date.now() - t0) : Infinity);   // une trousse : un détour court, coupé net à l'heure
   const w0 = matePos(to);
   const deep = !w0 || Math.min(bot.entity.position.y, Number.isFinite(w0.pos.y) ? w0.pos.y : 64) < rdvPure.SURFACE_Y;
   const watch = rdvPure.approachWatch({ now: t0, stallMs: deep ? rdvPure.TUNNEL_IDLE_MS : rdvPure.STALL_MS });   // sous terre, 15 s sans avancer : autre moyen
@@ -2427,7 +2442,7 @@ async function walkToMate(to, tok, gen) {
   let claimAt = 0;
   let stalled = false;
   let digs = 0;                                                // percées faites ; une ratée n'est pas retentée
-  while (Date.now() - t0 < IRON_AID_WALK_MS && stuck < 1 + WALK_TURNS.length) {
+  while (Date.now() - t0 < maxMs && stuck < 1 + WALK_TURNS.length) {
     if (tok.cancelled || lifeStale(gen)) return false;
     const me = bot.entity.position;
     const w = matePos(to);
@@ -2442,7 +2457,7 @@ async function walkToMate(to, tok, gen) {
     const goal = step ? new pfGoals.GoalNearXZ(step.x, step.z, 4)
       : Number.isFinite(m.y) ? new pfGoals.GoalNear(m.x, m.y, m.z, 3) : new pfGoals.GoalNearXZ(m.x, m.z, 3);
     const stop = () => {
-      if (tok.cancelled || lifeStale(gen)) return true;
+      if (tok.cancelled || lifeStale(gen) || left() <= 0) return true;
       const ent = bot.players[to] && bot.players[to].entity;
       const q = ent && ent.position ? ent.position : m;
       const d = _distTo(q);
@@ -2461,10 +2476,10 @@ async function walkToMate(to, tok, gen) {
     const at = (matePos(to) || w).pos;
     const dig = rdvPure.tunnelPlan({ dist: _distTo(at), selfY: p.y, mateY: at.y, idleMs: stalled ? Infinity : watch.idle(Date.now()),
       moved: Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z), tries: digs });
-    if (dig) {
+    if (dig && left() > 3000) {
       await aidPickReady();
       const d0 = Math.round(_distTo(at));
-      const r = await boundedTask((tk) => tunnelTo(bot, { x: at.x, y: Number.isFinite(at.y) ? at.y : p.y, z: at.z }, { maxSteps: dig.maxSteps, handBusy }, tk), dig.ms, { name: 'aid_tunnel', parent: tok });
+      const r = await boundedTask((tk) => tunnelTo(bot, { x: at.x, y: Number.isFinite(at.y) ? at.y : p.y, z: at.z }, { maxSteps: dig.maxSteps, handBusy }, tk), Math.min(dig.ms, left()), { name: 'aid_tunnel', parent: tok });
       digs = r && r.ok ? digs + 1 : 2;
       emit({ type: 'aid_tunnel', to, ok: !!(r && r.ok), why: (r && r.reason) || null, dist: Math.round(_distTo(at)), from: d0 });
       if (tok.cancelled || lifeStale(gen)) return false;
@@ -2475,7 +2490,7 @@ async function walkToMate(to, tok, gen) {
     if (stuck) await sleep(1500);
   }
   const last = matePos(to);
-  emit({ type: 'aid_walk_stalled', to, why: 'no_path', dist: last ? Math.round(_distTo(last.pos)) : null, took_ms: Date.now() - t0 });
+  emit({ type: 'aid_walk_stalled', to, why: left() <= 0 ? 'late' : 'no_path', dist: last ? Math.round(_distTo(last.pos)) : null, took_ms: Date.now() - t0 });
   return false;
 }
 
@@ -2757,6 +2772,7 @@ async function deliverIronAidSkill() {
   const names = aid.pieces.length ? aid.pieces.slice() : ['iron_ingot'];
   let via = null;
   let extra = null;
+  let kit = null;                                              // il n'a plus de pioche non plus : de quoi repartir, du même geste
   let ho = { given: 0, reason: 'unreachable' };
   const deadly = aidDeadlyNow(to);
   _ironAidBusy = true;
@@ -2769,20 +2785,23 @@ async function deliverIronAidSkill() {
     const gone = aidMissing(aid);
     if (gone.length) emit({ type: 'aid_piece_missing', to, pieces: gone, worn: [..._wornArmor()], since_ms: Date.now() - t0 });
     if (gone.length === names.length && !_tok.cancelled && !lifeStale(gen)) { _ironAidAt = 0; return { ok: false, reason: 'iron_aid:piece_missing' }; }   // rien à porter : le plan se refait
+    if (mateNoPick(to) && !_tok.cancelled && !lifeStale(gen)) kit = await kitReady(to);
     via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen, trip === 'base'));
-    if (via && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);
+    if (kit && !mateNoPick(to)) { _teamClaims.release('kit:' + to); kit = null; }   // il s'est débrouillé en route
+    if (via && !kit && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);   // la trousse en contient déjà
     if (via && !_tok.cancelled && !lifeStale(gen)) {
       if (_teamClaims && !(await claimHandOff(key, _tok, gen))) ho = { given: 0, reason: 'receiver_busy' };
       else {
         await closeStrayWindow('gift_deliver');
-        ho = await handOffPieces(to, names, aid.pieces.length ? null : { iron_ingot: aid.ingots });
+        ho = await handOffPieces(to, names, aid.pieces.length ? null : { iron_ingot: aid.ingots }, kit);
+        if (ho.given > 0 && kit) kitGiven(to, 'iron_aid', ho.extra, t0);
         if (ho.given > 0 && aid.pieces.length && !lifeStale(gen) && !_tok.cancelled) extra = await giveSpareIron(to, aid.pieces);
       }
     }
   } catch (e) { swallow('iron_aid:deliver', e); } finally {
     _ironAidBusy = false;
     _caveTripBusy = false;
-    if (_teamClaims) { _teamClaims.release(key); if (via === 'rdv') _teamClaims.release(rdvPure.offerKey(to, bot.username)); }
+    if (_teamClaims) { _teamClaims.release(key); if (kit) _teamClaims.release('kit:' + to); if (via === 'rdv') _teamClaims.release(rdvPure.offerKey(to, bot.username)); }
   }
   if (lifeStale(gen) || _tok.cancelled) return { ok: false, reason: 'cancelled' };
   if (deadly && !via) {                                        // ni un échec, ni une attente : autre chose d'abord
@@ -2830,14 +2849,21 @@ function mateWantsFood(to) {
   return !!(m && m.foodWant > 0 && Date.now() - m.foodAt < ASK_TTL_MS);
 }
 
+/** Les vivres que je peux lui laisser → { nom: nombre }. */
+function foodFor(to) {
+  const mate = (presence.list() || []).find((x) => x && x.name === to);
+  const mine = foodPoints(buildCtxInv(bot));
+  let points = 0;
+  if (mateWantsFood(to)) points = Math.min(FOOD_WANT_POINTS, rescue.rescueFoodPoints({ points: mine, food: bot.food, hurt: !!mate && mate.pinned === 'hurt' }));
+  else if (mate && mate.noPick > 0 && !(mate.foodStock >= 12)) points = Math.min(12, mine - 12);   // il a tout perdu : un repas, si j'en ai deux
+  const counts = {};
+  for (const s of foodTossPlan(bot.inventory.items(), points)) counts[s.name] = (counts[s.name] || 0) + s.count;
+  return counts;
+}
 /** Au même endroit que les pièces, et avant elles : de quoi remanger. Une seule bouchée le remet à 18 de faim et le guérit. */
 async function giveRescueFood(to, gen) {
   if (!_teamClaims || !mateWantsFood(to)) return;
-  const inv = buildCtxInv(bot);
-  const mate = (presence.list() || []).find((x) => x && x.name === to);
-  const points = Math.min(FOOD_WANT_POINTS, rescue.rescueFoodPoints({ points: foodPoints(inv), food: bot.food, hurt: !!mate && mate.pinned === 'hurt' }));
-  const counts = {};
-  for (const s of foodTossPlan(bot.inventory.items(), points)) counts[s.name] = (counts[s.name] || 0) + s.count;
+  const counts = foodFor(to);
   if (!Object.keys(counts).length) return;
   const key = 'food:' + to;
   if (!_teamClaims.tryClaim(key)) return;
@@ -3123,7 +3149,7 @@ async function rdvReceiveStep(gen) {
   } catch (e) { end = 'error'; swallow('rdv:receive', e); } finally {
     if (!seen && end !== 'died') for (const n of offers) _rdvFailAt.set(n, Date.now() - (end === 'danger' ? rdvPure.RETRY_REST_MS - rdvPure.DANGER_REST_MS : 0));   // pas de donneur vu : cet appel-là ne me reprendra pas
     _teamClaims.release(ans);
-    if (away && !lifeStale(gen)) await rdvReturn('rdv', from, marked, gen);
+    if (away && !lifeStale(gen)) await rdvReturn('rdv', from, marked && holdsPick(), gen);   // sans pioche : mon bois, pas mon ancien chantier du fond
     _caveTripBusy = tripBusy0;
     _rdvBusy = false;
     emit({ type: 'rdv', role: 'receiver', phase: 'end', from: offers[0], why: end, gained: _wornArmor().size - worn0, took_ms: Date.now() - t0 });
@@ -3158,11 +3184,139 @@ async function ironAidShareStep(gen) {
   } catch (e) { swallow('iron_aid:share', e); }
 }
 
+// ─── TROUSSE DE SECOURS (23/12, rescueKit.js) ───────────────────────────────────────────────────
+// Le dépouillé le dit dans son battement (`noPick`) et continue à chercher du bois. L'équipier le mieux placé lâche son minage,
+// lui apporte de quoi repartir et rentre : une minute. S'il a déjà une pièce pour lui, la trousse part avec (deliverIronAidSkill).
+const KIT_CHECK_MS = 8000;
+const KIT_WALK_MS = 45000;
+const _kitRest = new Map();            // nom → pas de nouvelle trousse avant
+let _kitCheckAt = 0;
+let _kitStepAt = 0;
+let _hadPick = false;                  // au départ personne n'en a : ce n'est pas une perte
+let _noPickAt = 0;
+let _noPickSaid = false;
+
+/** Depuis quand je n'ai plus de pioche ni de quoi en refaire une ; 0 = tout va bien, ou je reprends mon sac. */
+function noPickSince() {
+  if (!_hadPick) _hadPick = holdsPick() || _recentDeathPositions().length > 0;   // relancé après une mort : la mémoire est neuve
+  if (!_hadPick || _deathDebtBusy || !(bot.health > 0) || !kitPure.stripped((bot.inventory && bot.inventory.items()) || [])) { _noPickAt = 0; return 0; }
+  if (!_noPickAt) _noPickAt = Date.now();
+  return Date.now() - _noPickAt >= kitPure.SURE_MS ? _noPickAt : 0;
+}
+function mateNoPick(to) { const m = (presence.list() || []).find((x) => x && x.name === to); return !!(m && m.noPick > 0); }
+function kitNow() {
+  const off = bot.inventory.slots && bot.inventory.slots[45];
+  return kitPure.kitPlan(bot.inventory.items(), { worn: _wornArmor().size, shieldOn: !!off && off.name === 'shield' });
+}
+/** La trousse pour lui, réservée à mon nom et pioche taillée si besoin → { nom: nombre }, la pioche d'abord ; null = rien, ou un autre s'en charge. */
+async function kitReady(to) {
+  if (!_teamClaims || !_teamClaims.tryClaim('kit:' + to)) return null;
+  let k = kitNow();
+  if (k && k.craft) {
+    try { await craftSmart({ name: 'stone_pickaxe', count: 1 }); } catch (e) { swallow('kit:craft', e); }
+    k = kitNow();
+  }
+  if (!k || k.craft) { _teamClaims.release('kit:' + to); return null; }
+  return Object.assign({ [k.pick]: 1 }, k.items, foodFor(to));
+}
+function kitGiven(to, via, items, t0) {
+  _kitRest.set(to, Date.now() + kitPure.DONE_REST_MS);
+  if (foodPoints(items || {}) > 0) _foodGiven.set(to, Date.now());
+  emit({ type: 'kit_gift', phase: 'done', to, ok: true, via, items: items || null, took_ms: Date.now() - t0 });
+}
+/** Qui servir, et par où ? null = personne, ou pas moi. */
+function kitJobNow() {
+  if (!REGROUP || IS_MAPPER || !presence || !_teamClaims || _migrating || _deathDebtBusy || _rdvBusy || _rdvPending || isLumberjackObjective() || !kitNow()) return null;
+  const worn = _wornArmor().size;
+  const night = !!(bot.time && bot.time.timeOfDay != null) && isNight(bot);
+  if (!kitPure.donorFit({ hp: bot.health, food: bot.food, worn, night, threat: _seenThreatDist() })) return null;
+  const free = (m) => { const c = m && m.noPick > 0 ? _teamClaims.peek('kit:' + m.name) : null; return !c || c.by === bot.username; };
+  const fresh = (m) => { const n = nestAt(m); return !!n && n.why === 'death' && Date.now() - n.at < rdvPure.NEST_FRESH_MS; };
+  const job = kitPure.pickKitMate({ mates: (presence.list() || []).filter(free), selfName: bot.username, now: Date.now(), self: bot.entity.position,
+    safe: rdvSafeNow(true), canTp: (n) => isAllowed('/tpa ' + n, whitelist), rest: _kitRest, nest: fresh, worn, hp: bot.health });
+  if (!job) return null;
+  const aid = world.objective && world.objective.type === 'iron_help' ? ironAidNow() : null;
+  return aid && aid.ready && aid.to === job.to ? null : job;   // j'ai sa pièce : la trousse part avec
+}
+/** Je mine (ou je coupe du bois) et il n'a plus rien : je lâche, la suite se fait à la frontière de but (kitGiftStep). */
+function kitDonorTick() {
+  const now = Date.now();
+  if (now - _kitCheckAt < KIT_CHECK_MS || !(_skillInFlight > 0) || !_curGoal || !rdvPure.CUTTABLE.has(_curGoal.skill)) return;
+  _kitCheckAt = now;
+  const job = kitJobNow();
+  if (!job || mateGateNow(_curGoal.skill, true) || !_teamClaims.tryClaim('kit:' + job.to)) return;
+  if (cutSkillForMate({ type: 'kit_gift', to: job.to })) _kitStepAt = 0; else _teamClaims.release('kit:' + job.to);
+}
+async function kitGiftStep(gen) {
+  const t0 = Date.now();
+  if (t0 < _kitStepAt) return false;
+  _kitStepAt = t0 + KIT_CHECK_MS;
+  const job = kitJobNow();
+  if (!job) return false;
+  const { to, via } = job;
+  const _tok = taskToken;
+  const dead = () => _tok.cancelled || lifeStale(gen);
+  const p = bot.entity.position;
+  const from = { x: p.x, y: p.y, z: p.z };
+  const tripBusy0 = _caveTripBusy;
+  let away = false;
+  let marked = false;
+  let kit = null;
+  let ho = { given: 0, reason: 'unreachable' };
+  _kitRest.set(to, t0 + kitPure.FAIL_REST_MS);
+  _ironAidBusy = true;
+  _caveTripBusy = true;
+  try {
+    try { stopMotion(); } catch (e) { swallow('kit:stop', e); }
+    kit = await kitReady(to);
+    if (!kit || dead()) return false;
+    emit({ type: 'kit_gift', phase: 'go', to, via, trip_s: Math.round(job.s), y: Math.round(from.y), worn: _wornArmor().size });
+    marked = from.y < rdvPure.SURFACE_Y && rdvBookmarkWork();
+    if (via === 'home') away = !!(await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' })).warped;
+    else if (via === 'tpa') { bot.chat('/tpa ' + to); away = !!(await awaitWarp({ maxMs: 20000 })).warped; }
+    if (via !== 'walk' && !away) ho.reason = 'no_warp';
+    else if (!dead() && await walkToMate(to, _tok, gen, KIT_WALK_MS)) {
+      _teamClaims.refresh('kit:' + to);
+      if (!(await claimHandOff('iron:' + to, _tok, gen))) ho.reason = 'receiver_busy';   // cette réservation l'arrête (ironAidReceiveTick)
+      else {
+        await closeStrayWindow('gift_deliver');
+        const [[pick, n], ...rest] = Object.entries(kit);
+        ho = await handOffPieces(to, [pick], { [pick]: n }, Object.fromEntries(rest));
+      }
+    }
+  } catch (e) { swallow('kit:gift', e); } finally {
+    _ironAidBusy = false;
+    _caveTripBusy = tripBusy0;
+    _teamClaims.release('iron:' + to);
+    _teamClaims.release('kit:' + to);
+  }
+  if (lifeStale(gen)) return true;
+  if (ho.given > 0) kitGiven(to, via, ho.extra, t0);
+  else emit({ type: 'kit_gift', phase: 'done', to, ok: false, via, reason: ho.reason || 'unconfirmed', took_ms: Date.now() - t0 });
+  // Parti de la surface : /back me rend ma place exacte ; du fond, mon signet.
+  if (away && !dead()) { if (marked && _wornArmor().size >= 4) await aidBackToWork('kit_gift'); else await rdvReturn('kit_gift', from, marked, gen); }
+  return true;
+}
+/** Elle est là : je lâche le bois que je cherchais, le planner re-décide avec la pioche. */
+function kitLanded(from) {
+  _noPickAt = 0;
+  const say = { type: 'kit_received', from, hp: bot.health };
+  if (!(_skillInFlight > 0 && _curGoal && /^(gatherLog|gather|ensurePick)$/.test(_curGoal.skill) && cutSkillForMate(say))) emit(say);
+}
+
 /** RECEVEUR à pied : un coéquipier visible à ≤ 12 blocs tient `iron:<moi>` → je m'arrête et je ramasse (≤ 30 s). */
 function ironAidReceiveTick() {
   if (_giftRecvBusy || !_teamClaims || !bot || !bot.entity) return;
+  kitDonorTick();
+  const lost = REGROUP && noPickSince() > 0;
+  const wanting = lost || _wornArmor().size < 4;
+  if (lost !== _noPickSaid) {                                  // dit tout de suite, dans les deux sens
+    _noPickSaid = lost;
+    _aidBeatAt = 0;
+    if (lost) emit({ type: 'no_pick', hp: bot.health, y: Math.round(bot.entity.position.y), food: bot.food });
+  }
+  if (REGROUP && (wanting || !_aidBeatAt) && Date.now() - _aidBeatAt >= IRON_AID_BEAT_MS) { _aidBeatAt = Date.now(); if (_beatNow) _beatNow(); }
   if (REGROUP && _wornArmor().size < 4) {
-    if (Date.now() - _aidBeatAt >= IRON_AID_BEAT_MS) { _aidBeatAt = Date.now(); if (_beatNow) _beatNow(); }
     rdvReceiverTick();
     giftLeftTick();
   }
@@ -3174,7 +3328,7 @@ function ironAidReceiveTick() {
       receiveFoodFrom(near).catch((e) => { swallow('food_gift:receive', e); });
       return;
     }
-    if (near && _wornArmor().size < 4) {
+    if (near && wanting) {
       const claim = _teamClaims.peek('iron:' + bot.username);
       if (isGiftForMe({ claim, me: bot.username, requester: near })) {
         receiveGiftFrom(near, { aid: true }).catch((e) => { swallow('iron_aid:receive', e); });
@@ -10576,6 +10730,7 @@ async function runSkillWithTelemetry(g) {
   // ENTRAIDE BOIS SANS BÛCHERON (23/10) : entre deux buts, un coéquipier qui a du stock dépanne la
   // demande la plus ancienne (/tpa + toss + retour au chantier), dans le contexte du planner — aucun
   // conflit de pathfinder avec un but en cours.
+  if (typeof kitGiftStep === 'function' && await kitGiftStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'kit' };
   await peerWoodGiftStep(_gen);
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // NOURRITURE (22/12) : dépanner un coéquipier affamé, puis MA propre impasse (blessé, poche vide, plus de

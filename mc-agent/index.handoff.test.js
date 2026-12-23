@@ -533,3 +533,46 @@ test('panicWall : arrêté en route (remise), il ne pose plus rien', async () =>
   await panicWall(bot, { stop: () => placed >= 2 });
   assert.strictEqual(placed, 2);
 });
+
+test('la trousse : la pioche la moins usée, la pile entière d un geste, le reste au compte', async () => {
+  const inv = [{ type: 1, name: 'stone_pickaxe', count: 1, durabilityUsed: 120 }, { type: 1, name: 'stone_pickaxe', count: 1, durabilityUsed: 4 },
+    { type: 2, name: 'cobblestone', count: 40 }, { type: 2, name: 'cobblestone', count: 64 }, { type: 3, name: 'oak_log', count: 10 }];
+  const sb = sandbox({ inv, players: { NethBot2: { x: 1, y: 64, z: 0 } } });
+  const out = [];
+  sb.bot.tossStack = async (i) => { out.push([i.name, i.count, i.durabilityUsed]); i.count = 0; };
+  sb.bot.toss = async (type, m, n) => { const i = sb.inv.find((q) => q.type === type && q.count >= n); out.push([i.name, n]); i.count -= n; };
+  sb.onTick = (s) => { if (out.length >= 3 && s.clock > 3500 && !s._done) { s._done = true; s.collect('NethBot2', 'stone_pickaxe'); } };
+  const r = await sb.handOffPieces('NethBot2', ['stone_pickaxe'], { stone_pickaxe: 1 }, { cobblestone: 64, oak_log: 8 });
+  assert.strictEqual(r.given, 1);
+  assert.deepStrictEqual(out, [['stone_pickaxe', 1, 4], ['cobblestone', 64, undefined], ['oak_log', 8]]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r.extra)), { cobblestone: 64, oak_log: 8 });
+});
+
+test('receveur : la pioche reçue compte comme un don ; la pierre lancée avec elle se ramasse aussi', async () => {
+  const sb = sandbox({ me: 'NethBot2', players: { NethBot1: { x: 2, y: 64, z: 0 } } });
+  sb.kitLanded = (d) => { sb.landed = d; };
+  sb.holdsPick = () => sb.inv.some((i) => /_pickaxe$/.test(i.name) && i.count > 0);
+  sb.onTick = (s) => {
+    if (s.clock >= 3000 && !s._t) { s._t = true; s.ground.push({ name: 'stone_pickaxe', x: 1, y: 64, z: 0 }, { name: 'cobblestone', x: 1, y: 64, z: 1 }); s.syncEntities(); }
+    if (s.clock >= 5000 && !s._p) { s._p = true; s.ground[0].gone = true; s.inv.push({ name: 'stone_pickaxe', count: 1 }); s.syncEntities(); }
+    if (s.clock >= 7000 && !s._c) { s._c = true; s.ground[1].gone = true; s.inv.push({ name: 'cobblestone', count: 64 }); s.syncEntities(); }
+  };
+  await sb.receiveGiftFrom('NethBot1', { aid: true });
+  const e = sb.events.find((x) => x.type === 'gift_received');
+  assert.deepStrictEqual([e.outcome, sb.landed, sb.inv.length], ['done', 'NethBot1', 2]);
+  assert.ok(e.took_ms < 9000, `${e.took_ms} ms`);
+});
+
+test('receveur 4/4 sans pioche : il attend la trousse au lieu de repartir, et lui fait de la place', async () => {
+  const sb = sandbox({ me: 'NethBot2', worn: PIECES, emptySlots: 0, players: { NethBot1: { x: 2, y: 64, z: 0 } },
+    inv: ['dirt', 'granite', 'diorite', 'andesite', 'gravel', 'tuff', 'rotten_flesh'].map((name) => ({ name, count: 64 })) });
+  sb.kitLanded = (d) => { sb.landed = d; };
+  sb.holdsPick = () => sb.inv.some((i) => /_pickaxe$/.test(i.name) && i.count > 0);
+  sb.onTick = (s) => {
+    if (s.clock >= 5000 && !s._t) { s._t = true; s.ground.push({ name: 'stone_pickaxe', x: 1, y: 64, z: 0 }); s.syncEntities(); }
+    if (s.clock >= 7000 && !s._p) { s._p = true; s.ground[0].gone = true; s.inv.push({ name: 'stone_pickaxe', count: 1 }); s.syncEntities(); }
+  };
+  await sb.receiveGiftFrom('NethBot1', { aid: true });
+  assert.deepStrictEqual([sb.events.find((x) => x.type === 'gift_received').outcome, sb.landed], ['done', 'NethBot1']);
+  assert.ok(sb.tossed.length >= 5, sb.tossed.join());
+});

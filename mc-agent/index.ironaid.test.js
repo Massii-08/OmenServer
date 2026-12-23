@@ -49,7 +49,7 @@ function sandbox(o = {}) {
     gotoWithTimeout: async (b, g) => { sb.calls.push('walk'); if (o.stuck) return; b.entity.position = V(g.x, g.y, g.z); b.players.NethBot2 = { entity: { position: V(g.x, g.y, g.z) } }; },
     handOffPieces: async (to, p, c) => { sb.calls.push('hand:' + to + ':' + p.join() + (c ? '=' + c.iron_ingot : '')); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected' }; },
     receiveGiftFrom: async (d) => { sb.calls.push('receive:' + d); }, _giftRecvBusy: false, isGiftForMe: require('./handoff').isGiftForMe,
-    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], nightLockdownNow: () => !!o.bareNight, nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
+    ensureArmor: async () => { sb.calls.push('armor'); }, _sweepDeathLoot: async () => 'done', respawnThreatsNow: () => sb.threats || [], _nearestThreatDist: () => null, _seenThreatDist: () => null, foesInSight: () => sb.foes || [], kitPure: require('./rescueKit'), holdsPick: () => sb.items.some((i) => /_pickaxe$/.test(i.name)), isNight: () => !!o.night, isLumberjackObjective: () => false, _recentDeathPositions: () => sb.deaths || [], nightLockdownNow: () => !!o.bareNight, nestAt: () => o.nest || null, escapeMaster: () => sb.escape || null,
     bestWeapon: () => it('iron_sword'), isFleeOnlyMob: (n) => n === 'witch', DEFENSIVE_HEALTH: 10, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null,
@@ -483,7 +483,7 @@ test('surplus : la pièce remise, le fer en trop suit (réserve de pioche gardé
 
 /** Receveur au fond, 3 pièces portées, donneur NethBot1 à sa base. */
 function receiver(o = {}) {
-  const sb = sandbox(Object.assign({ worn: FULL.slice(1), objective: 'iron_armor', players: { NethBot1: {} } }, o));
+  const sb = sandbox(Object.assign({ worn: FULL.slice(1), objective: 'iron_armor', players: { NethBot1: {} }, items: [it('stone_pickaxe')] }, o));
   sb.table = claimsOf(sb, { 'rdv:NethBot3:NethBot1': 'NethBot1' });
   sb.worn = FULL.slice(1);
   sb._wornArmor = () => new Set(sb.worn);
@@ -883,4 +883,187 @@ test('_seenThreatDist : seuls les monstres en vue ou collés comptent', () => {
   assert.strictEqual(vm.runInContext('_seenThreatDist()', sb), 2);
   sb.bot.entities = {};
   assert.strictEqual(vm.runInContext('_seenThreatDist()', sb), null);
+});
+
+// ─── TROUSSE DE SECOURS (23/12, rescueKit.js) ───────────────────────────────────────────────────
+// carteC10 18,49 : NethBot2 en surface, sans rien ; NethBot1 mine à y -16, son /home est à 20 blocs de lui.
+const SPARE = () => [it('stone_pickaxe'), it('stone_pickaxe'), it('stone_pickaxe'), it('wooden_sword'), it('stone_sword'), it('stick', 14), it('oak_log', 10),
+  it('cobblestone', 64), it('cobblestone', 40), it('crafting_table')];
+function kitDonor(o = {}) {
+  const sb = sandbox(Object.assign({ items: SPARE(), mates: [NEEDY({ x: 60, y: 67, z: 44, armor: 0, worn: 0, missing: FULL, need: 24, noPick: T0 - 9000 })] }, o));
+  sb.table = claimsOf(sb, Object.assign({}, o.table));
+  sb.bot.entity.position = V(100, -16, 90);
+  sb.bot.food = 18;
+  sb.handOffPieces = async (to, p, c, x) => { sb.calls.push('hand'); sb.given = JSON.parse(JSON.stringify({ to, p, c, x: x || null })); return o.lost ? { given: 0, reason: 'unconfirmed' } : { given: p.length, by: 'collected', extra: x || null }; };
+  sb.planner = { cancelled: false, skillParent: null };
+  sb.skill = { cancelled: false, skillParent: sb.planner };
+  sb.work = (name, skill) => { sb.taskToken = sb.skill; sb._skillInFlight = 1; sb._curGoal = { name, skill, at: sb.t }; };
+  sb.idle = () => { sb.taskToken = sb.planner; sb._skillInFlight = 0; sb._curGoal = null; };
+  return sb;
+}
+const kits = (sb, phase) => sb.events.filter((e) => e.type === 'kit_gift' && (!phase || e.phase === phase));
+
+test('équipier sans pioche : le mineur lâche sa galerie, lui porte la trousse par la base, et rentre ; une seule fois', async () => {
+  const sb = kitDonor();
+  sb.work('iron_deep', 'branchMine');
+  sb.G('ironAidReceiveTick')();
+  assert.deepStrictEqual([sb.skill.cancelled, sb.planner.cancelled, kits(sb, 'cut').length, sb.table['kit:NethBot2']], [true, false, 1, 'NethBot3']);
+  sb.idle();
+  assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+  assert.deepStrictEqual(sb.given, { to: 'NethBot2', p: ['stone_pickaxe'], c: { stone_pickaxe: 1 },
+    x: { wooden_sword: 1, stick: 4, oak_log: 8, crafting_table: 1, cobblestone: 64 } });
+  const order = ['safe', 'walk', 'hand', 'return'].map((c) => sb.calls.indexOf(c));
+  assert.ok(order.every((n, i) => n >= 0 && (!i || n > order[i - 1])), sb.calls.join());
+  const done = kits(sb, 'done')[0];
+  assert.deepStrictEqual([done.ok, done.via, done.to], [true, 'home', 'NethBot2']);
+  assert.ok(!sb.table['kit:NethBot2'] && !sb.table['iron:NethBot2']);
+  sb.mates[0].at = sb.t;
+  assert.strictEqual(await sb.G('kitGiftStep')(1), false, 'déjà servi');
+});
+
+test('trousse : un autre donneur s en charge, une fonte en cours, un donneur blessé, à nu la nuit ou sans pioche de trop → il ne bouge pas', async () => {
+  const still = async (o, set = () => {}) => {
+    const sb = kitDonor(o); set(sb);
+    if (!sb._curGoal) sb.work('iron_deep', 'branchMine');
+    sb.G('ironAidReceiveTick')();
+    const cut = sb.skill.cancelled;
+    sb.idle();
+    return !cut && !(await sb.G('kitGiftStep')(1)) && !sb.calls.includes('safe');
+  };
+  assert.ok(await still({ table: { 'kit:NethBot2': 'NethBot1' } }));
+  assert.ok(await still({}, (sb) => { sb.bot.health = 10; }));
+  assert.ok(await still({ night: true, worn: FULL.slice(2) }, (sb) => { sb.bot.time = { timeOfDay: 15000 }; }));
+  assert.ok(await still({ items: [it('stone_pickaxe'), it('cobblestone', 2)] }));
+  assert.ok(await still({ mates: [NEEDY({ x: 60, y: 67, z: 44 })] }), 'il a sa pioche');
+  const sb = kitDonor();
+  sb.work('iron_surplus', 'smeltIron');
+  sb.G('ironAidReceiveTick')();
+  assert.strictEqual(sb.skill.cancelled, false, 'la fonte se finit d abord');
+});
+
+test('trousse : pas de pioche de trop → il en taille une avant de partir', async () => {
+  const sb = kitDonor({ items: [it('stone_pickaxe'), it('cobblestone', 30), it('stick', 6), it('crafting_table')] });
+  assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+  assert.ok(sb.calls.indexOf('craft:stone_pickaxe') >= 0 && sb.calls.indexOf('craft:stone_pickaxe') < sb.calls.indexOf('safe'), sb.calls.join());
+  assert.deepStrictEqual(sb.given.p, ['stone_pickaxe']);
+});
+
+test('trousse ratée : il rentre au chantier, et ne recommence pas tout de suite', async () => {
+  const sb = kitDonor({ lost: true });
+  assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+  assert.deepStrictEqual([kits(sb, 'done')[0].ok, kits(sb, 'done')[0].reason, sb.calls.includes('return')], [false, 'unconfirmed', true]);
+  sb.t += 60000; sb.mates[0].at = sb.t;
+  assert.strictEqual(await sb.G('kitGiftStep')(1), false);
+  sb.t += 70000; sb.mates[0].at = sb.t;
+  assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+});
+
+test('une pièce d armure à lui porter : la trousse part avec elle, sauf si un autre l apporte déjà', async () => {
+  const run = async (table) => {
+    const sb = kitDonor({ items: [it('iron_chestplate'), ...SPARE()], table });
+    assert.strictEqual(await sb.G('kitGiftStep')(1), false, 'pas de voyage pour la trousse seule');
+    assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+    return sb;
+  };
+  const a = await run({});
+  assert.deepStrictEqual([a.given.p, a.given.x.stone_pickaxe, a.given.x.oak_log], [['iron_chestplate'], 1, 8]);
+  assert.ok(!a.table['kit:NethBot2'], 'rendue');
+  a.mates[0].at = a.t; a.items.shift();
+  assert.strictEqual(await a.G('kitGiftStep')(1), false, 'servi');
+  const b = await run({ 'kit:NethBot2': 'NethBot1' });
+  assert.ok(!(b.given.x && b.given.x.stone_pickaxe));
+});
+
+test('trousse : il s est débrouillé pendant le trajet → la pièce seule, et à manger s il en demande', async () => {
+  const sb = kitDonor({ items: [it('iron_chestplate'), ...SPARE(), it('cooked_beef', 12)] });
+  Object.assign(sb.mates[0], { foodWant: 18, foodAt: T0 - 1000 });
+  const goto = sb.gotoWithTimeout;
+  sb.gotoWithTimeout = async (...a) => { delete sb.mates[0].noPick; return goto(...a); };
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.deepStrictEqual([sb.given.p, sb.given.x, sb.calls.filter((c) => c === 'hand').length], [['iron_chestplate'], null, 2]);
+  assert.ok(!sb.table['kit:NethBot2']);
+});
+
+test('receveur sans pioche : après le rendez-vous il retourne à son bois (/back), pas à son ancien chantier du fond', async () => {
+  const sb = receiver({ items: [], workSet: true });
+  sb.bot.entity.position = V(120, 66, 20);
+  sb.G('rdvReceiverTick')();
+  sb._teamClaims.release('rdv:NethBot3:NethBot1'); sb.table['rdv:NethBot3:NethBot1'] = 'NethBot1';
+  await sb.G('rdvReceiveStep')(1);
+  assert.deepStrictEqual([sb.calls.includes('/back'), sb.calls.includes('return:rdv')], [true, false], sb.calls.join());
+});
+
+test('un plan de livraison périmé (je ne livre plus d armure) ne retient pas la trousse', async () => {
+  const sb = kitDonor({ items: [it('iron_chestplate'), ...SPARE()] });
+  assert.ok(sb.G('ironAidNow')(true).ready);
+  sb.world.objective.type = 'diamond';
+  assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+});
+
+test('trousse et vivres : un seul lancer, jamais deux fois à manger', async () => {
+  const sb = kitDonor({ items: [it('iron_chestplate'), ...SPARE(), it('cooked_beef', 12)] });
+  Object.assign(sb.mates[0], { foodWant: 18, foodAt: T0 - 1000 });
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.ok(sb.given.x.cooked_beef > 0 && sb.given.x.cooked_beef < 12, JSON.stringify(sb.given));
+  assert.deepStrictEqual([sb.calls.filter((c) => c === 'hand').length, sb._foodGiven.has('NethBot2')], [1, true]);
+});
+
+test('trousse : le trajet est un détour court, coupé net à l heure', async () => {
+  const sb = kitDonor();
+  sb.bot.entity.position = V(150, 67, 44);
+  sb.gotoWithTimeout = async (b, g, ms, stop) => { for (let t = 0; t < ms; t += 250) { sb.t += 250; b.entity.position = V(b.entity.position.x - 0.25, 67, 44); if (stop()) return; } };
+  assert.strictEqual(await sb.G('walkToMate')('NethBot2', { cancelled: false }, 1, 45000), false);
+  assert.ok(sb.t - T0 <= 46000, `${sb.t - T0} ms`);
+  assert.strictEqual(sb.events.find((e) => e.type === 'aid_walk_stalled').why, 'late');
+});
+
+test('déjà en 4/4 mais sans pioche (cassée au fond) : il le dit, et s arrête pour la trousse', () => {
+  const sb = receiver({ items: [it('stone_pickaxe')], players: { NethBot1: { entity: { position: V(161, 20, 20) } } } });
+  sb.worn = FULL;
+  const tick = () => { sb.calls.length = 0; sb.G('ironAidReceiveTick')(); };
+  tick();
+  sb.table['iron:NethBot3'] = 'NethBot1';
+  tick();
+  assert.ok(!sb.calls.includes('receive:NethBot1'), 'rien ne lui manque');
+  sb.items = [it('cobblestone', 30)];
+  tick(); sb.t += 6000; tick();
+  assert.deepStrictEqual([sb.calls.includes('beat'), sb.calls.includes('receive:NethBot1'), sb.events.filter((e) => e.type === 'no_pick').length], [true, true, 1]);
+});
+
+test('relancé après une mort (processus neuf) : pas de pioche, c est bien une perte', () => {
+  const sb = receiver({ items: [] });
+  sb.deaths = [{ x: 0, y: 60, z: 0, at: T0 - 20000 }];
+  sb.G('ironAidReceiveTick')(); sb.t += 6000; sb.G('ironAidReceiveTick')();
+  assert.strictEqual(sb.events.filter((e) => e.type === 'no_pick').length, 1);
+});
+
+test('dépouillé : je le dis dès que c est sûr, une fois ; au départ de la partie personne n a de pioche ; trois bûches et je me débrouille', () => {
+  const sb = receiver({ items: [] });
+  sb.t += 60000;
+  assert.strictEqual(sb.G('ironAidBeat')({}).noPick, undefined, 'début de partie');
+  sb.items = [it('stone_pickaxe')];
+  sb.G('ironAidReceiveTick')();
+  sb.items = []; sb._deathDebtBusy = true;
+  sb.G('ironAidReceiveTick')(); sb.t += 20000;
+  assert.strictEqual(sb.G('ironAidBeat')({}).noPick, undefined, 'il reprend son sac');
+  sb._deathDebtBusy = false;
+  sb.G('ironAidReceiveTick')();
+  const since = sb.t;
+  sb.t += 6000; sb.calls.length = 0;
+  sb.G('ironAidReceiveTick')();
+  assert.strictEqual(sb.G('ironAidBeat')({}).noPick, since);
+  assert.ok(sb.calls.includes('beat'), 'battement tout de suite');
+  sb.t += 2000; sb.G('ironAidReceiveTick')();
+  assert.strictEqual(sb.events.filter((e) => e.type === 'no_pick').length, 1);
+  sb.items = [it('oak_log', 3)];
+  assert.strictEqual(sb.G('ironAidBeat')({}).noPick, undefined);
+});
+
+test('la trousse est là : il lâche le bois qu il cherchait ; un craft, lui, se finit', () => {
+  const run = (skill) => { const sb = kitDonor(); sb.work('logs', skill); sb.G('kitLanded')('NethBot1'); return [sb.skill.cancelled, sb.events.filter((e) => e.type === 'kit_received').length]; };
+  assert.deepStrictEqual([run('gatherLog'), run('craft')], [[true, 1], [false, 1]]);
+});
+
+test('la trousse passe avant le but suivant, juste avant l entraide bois', () => {
+  assert.match(SRC.match(/^async function runSkillWithTelemetry\(g\) \{[\s\S]*?^\}$/m)[0], /await kitGiftStep\(_gen\)[\s\S]*?await peerWoodGiftStep\(_gen\)/);
 });
