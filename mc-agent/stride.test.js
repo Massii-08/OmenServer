@@ -10,7 +10,7 @@ const { performance } = require('node:perf_hooks');
 const { Vec3 } = require('vec3');
 const { Physics, PlayerState } = require('prismarine-physics');
 const PF = require('mineflayer-pathfinder');
-const { installStride, glides } = require('./stride');
+const { installStride, glides, stillAhead } = require('./stride');
 
 const registry = require('prismarine-registry')('1.21.4');
 const Block = require('prismarine-block')(registry);
@@ -112,6 +112,33 @@ test('une case qu\'il n\'atteint pas est évitée au 2e essai, au lieu du même 
   assert.strictEqual(old.done, false, 'témoin : 25 s contre le mur');
   assert.strictEqual(neu.done, true, JSON.stringify(neu.ev));
   assert.ok(neu.ev.some((e) => e.type === 'stride_avoid' && e.x === 5));
+});
+
+// dixu2/NethBot2 4,48 à 5,27 (24/12) : 12 de faim, sprint coupé, une marche sur un pré : 130 blocs d'aller-retour en 33 s, le record perdu.
+test('sprint coupé par la faim : il monte la marche au pas, sans revenir sur ses pas', async () => {
+  const step = (x, y) => (y < (x >= 14 ? 65 : 64) ? 'stone' : 'air');
+  const slow = (bot) => { bot.pathfinder.movements.allowSprinting = false; };
+  const all = [];
+  for (let x = 0; x < 6; x++) {
+    const goal = () => new PF.goals.GoalBlock(24, 65, 0);
+    let back = 0, best = -Infinity;
+    const track = (bot) => { slow(bot); bot.on('physicsTick', () => { const q = bot.entity.position.x; best = Math.max(best, q); back = Math.max(back, best - q); }); };
+    const old = await walk(step, [x + 0.5, 64, 0.5], goal(), { ticks: 400, setup: slow });
+    const neu = await walk(step, [x + 0.5, 64, 0.5], goal(), { ticks: 400, setup: track, stride: true });
+    assert.ok(old.done, 'témoin : la bibliothèque seule y va');
+    all.push(`${x}: ${neu.done ? 'arrivé' : 'PERDU'} ${neu.ticks} ticks (sans foulée ${old.ticks}), recul ${back.toFixed(1)}`);
+    if (!neu.done || neu.ticks > old.ticks + 10 || back > 1) all.bad = true;
+  }
+  assert.ok(!all.bad, all.join(' | '));
+});
+
+test('stillAhead : de derrière, rien ; entre deux cases, la suivante', () => {
+  const cut = [1, 2, 3, 4, 5].map((x) => node(x + 0.5, 64, 0.5)), aim = node(9.5, 64, 0.5);
+  const left = (x) => stillAhead(cut, aim, new Vec3(x, 64, 0.5)).map((n) => n.x);
+  assert.deepStrictEqual(left(0.5), [1.5, 2.5, 3.5, 4.5, 5.5], 'encore au départ');
+  assert.deepStrictEqual(left(3.4), [3.5, 4.5, 5.5]);
+  assert.deepStrictEqual(left(3.7), [4.5, 5.5]);
+  assert.deepStrictEqual(left(6.2), [], 'toutes passées');
 });
 
 // carte B, 67,73,16 → 85,37,17 (23/12) : 15 s sans bouger, à une case en diagonale du but, puis trajet abandonné.
