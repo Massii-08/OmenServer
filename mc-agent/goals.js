@@ -289,7 +289,14 @@ const _PICK_IRON_GOALS = [
 ];
 // Le fer en vue d'abord, `iron_ore` derrière quand rien ne se voit. Lui compte aussi brut et lingots ENSEMBLE : le chantier s'arrête à trois fers
 // en tout, et un lingot resté de l'armure plus deux bruts relançaient la recherche au hasard pour un seul fer.
-const _pickIronFirst = (g) => (g.name === 'iron_ore' ? [..._PICK_IRON_GOALS, withFinal(g, (c) => ironTotal(c) >= PICK_IRON)] : [g]);
+// De quoi la cuire : le charbon du fond, sinon des bûches (ingot_coal / ingot_fuel de l'armure, dont `ingotFuelOk` s'arrête une fois complète). 24/12,
+// siteC10/NethBot1 : `no_fuel` huit fois avec cinq fers en poche, puis -43 sans pioche en fer, la dernière en pierre cassée, remonté pour du bois.
+const _pickFuelOk = (c) => pickIronShort(c) > 0 || diamondPickCount(c) >= 1 || fuelUnits(c) >= PICK_IRON - invCount(c.inv, 'iron_ingot') - (Number(c.furnaceIron) || 0);
+const _PICK_FUEL_GOALS = [
+  { name: 'ingot_coal', optional: true, met: (c) => _pickFuelOk(c) || (c.y === undefined || c.y > 40), skill: 'gather', args: { name: ['coal_ore', 'deepslate_coal_ore'], count: 4 } },
+  { name: 'ingot_fuel', met: _pickFuelOk, skill: 'gatherLog', args: { count: 4 } },
+];
+const _pickIronFirst = (g) => (g.name === 'iron_ore' ? [..._PICK_IRON_GOALS, withFinal(g, (c) => ironTotal(c) >= PICK_IRON)] : g.name === 'iron_ingot' ? [..._PICK_FUEL_GOALS, g] : [g]);
 const CAVE_DIAMOND_BAND_Y = -16;   // au-dessous, on est dans la bande des grottes à diamant
 // Assez bas pour chasser : la densité de diamant à -45 vaut 87 % de celle de -54. Sept marches d'escalier de plus, ou un refus, coûtent
 // bien plus (24/12, siteD14/NethBot3 : `air_at_y_-50` au milieu d'une grotte à diamants, 3 min 36 à relancer la même descente).

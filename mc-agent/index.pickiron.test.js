@@ -63,7 +63,7 @@ function bench(o = {}) {
 
 /** Le but que le planificateur lancerait, avec ce que les deux portes lui montrent. */
 function next(b) {
-  const kit = { furnace: 1, crafting_table: 1, stick: 4, stone_sword: 1 };
+  const kit = { furnace: 1, crafting_table: 1, stick: 4, stone_sword: 1, coal: 1 };
   const g = G.firstUnmet(G.chainFor('diamond'), { inv: { ...kit, ...G.buildCtxInv(b.bot) }, worn: [...b.worn], y: 70, mountainIron: b.hill(), ironCave: b.cave(),
     furnaceIron: b._furnaceJob && b.furnaceJobNear() ? b._furnaceJob.count : 0 });
   return g && g.name;

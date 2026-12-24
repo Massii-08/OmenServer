@@ -115,7 +115,7 @@ test('DIAMOND_CHAIN contient les 12 buts IRON, le fer en vue avant iron_ore, + 3
     names,
     ['dia_pick', 'dia_armor', 'logs', 'planks', 'crafting_table', 'sticks', 'wood_sword', 'wooden_pickaxe',
      'cobble_pick', 'stone_pickaxe', 'cobble_furnace', 'furnace',
-     'mountain_iron', 'iron_cave', 'iron_ore', 'iron_ingot', 'iron_pickaxe', 'sword',
+     'mountain_iron', 'iron_cave', 'iron_ore', 'ingot_coal', 'ingot_fuel', 'iron_ingot', 'iron_pickaxe', 'sword',
      'dia_spare_sticks', 'dia_spare_smelt', 'dia_spare_pick',
      'cobble_buffer', 'descend_y54', 'diamond_caves'],
   );
@@ -1396,9 +1396,21 @@ test('t1_sword juste après la pioche en pierre : la table est encore là, et ri
 // ── LA PIOCHE EN FER, LÀ OÙ LE FER SE VOIT (24/12, siteD14) : armure finie à 5,1 / 5,5 / 5,7 min, pioche à 9,8 / 9,5 / 8,3. `iron_ore` explorait au hasard
 // 3,2 / 2,1 / 1,3 min pour trois fers, 41 minerais de montagne en vue ; pendant l'armure, les mêmes trois coûtent 25 s.
 const IRON4 = ['iron_boots', 'iron_helmet', 'iron_leggings', 'iron_chestplate'];
-const KIT = { stone_pickaxe: 1, furnace: 1, crafting_table: 1, stick: 4 };
+const KIT = { stone_pickaxe: 1, furnace: 1, crafting_table: 1, stick: 4, coal: 1 };
 const inSight = { mountainIron: { count: 6 }, ironCave: { count: 4 } };
 const armored = (inv, c = {}) => ({ inv: { ...KIT, ...inv }, worn: IRON4, y: 75, ...c });
+
+// 24/12, siteC10/NethBot1 11,28 : cinq fers, armure faite, rien à brûler. `iron_ingot no_fuel` huit fois, descendu à -43 sans pioche en fer, la
+// dernière en pierre cassée là-bas, remonté pour du bois : à 17 min, toujours pas de pioche. L'armure et l'entraide avaient ce but, pas le diamant.
+test('DIAMOND combustible : du fer et rien à brûler, le charbon au fond ou des bûches en surface AVANT le four', () => {
+  const at = (inv, more) => firstUnmet(DIAMOND_CHAIN, { inv: { stone_pickaxe: 1, stone_sword: 1, furnace: 1, stick: 4, crafting_table: 1, ...inv }, y: 12,
+    worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'], ...more }).name;
+  assert.deepStrictEqual([at({ raw_iron: 5 }), at({ raw_iron: 5 }, { y: 59 })], ['ingot_coal', 'ingot_fuel']);
+  assert.deepStrictEqual([at({ raw_iron: 5, coal: 1 }), at({ raw_iron: 5, oak_planks: 2 }), at({ raw_iron: 1, iron_ingot: 2, oak_planks: 1 })], ['iron_ingot', 'iron_ingot', 'iron_ingot']);
+  assert.strictEqual(at({}, { furnaceIron: 3 }), 'iron_ingot', 'le fer déjà au four ne demande plus rien');
+  assert.strictEqual(at({ iron_ingot: 3 }), 'iron_pickaxe');
+  assert.strictEqual(DIAMOND_CHAIN.find((g) => g.name === 'ingot_coal').optional, true, 'pas de charbon en vue : mis de côté, on passe au bois');
+});
 
 test('pickIronShort : les fers qui manquent à la pioche, poche et four en route déduits', () => {
   const { pickIronShort } = require('./goals');
