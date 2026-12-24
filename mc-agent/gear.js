@@ -327,23 +327,6 @@ function isMinimallyArmored(worn, hasShield) {
   return hasBoots && hasHelmet && hasShield === true;
 }
 
-/**
- * Plan bouclier (rend testable la logique inline d'index.js). items = [{name,count}].
- * → { craft: 'shield' } si (pas de bouclier) ET (≥6 planches, tout type) ET (≥1 lingot fer) ;
- * sinon null. (pur/testable)
- */
-function shieldPlan(items, hasShield) {
-  if (hasShield) return null;
-  const planks = (items || [])
-    .filter((i) => i && typeof i.name === 'string' && i.name.endsWith('_planks'))
-    .reduce((a, i) => a + (i.count || 0), 0);
-  const iron = (items || [])
-    .filter((i) => i && i.name === 'iron_ingot')
-    .reduce((a, i) => a + (i.count || 0), 0);
-  if (planks >= 6 && iron >= 1) return { craft: 'shield' };
-  return null;
-}
-
 module.exports = {
   wearRatio, isNearlyBroken, WEAR_REPLACE, Y_OPT, TIER_FOR, listPicks, bestTier, cheapestPickFor, pickaxePlan,
-  pickaxeRecraftPlan, STONE_TOOL_MATERIALS, mostLackingType, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, shieldPlan, smeltPlan, smeltReady };
+  pickaxeRecraftPlan, STONE_TOOL_MATERIALS, mostLackingType, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, smeltPlan, smeltReady };

@@ -82,7 +82,7 @@ const { equipItem, eat } = require('./skills/equip');
 const { loiter } = require('./skills/loiter');
 const fs = require('fs');
 const { runPlanner } = require('./planner');
-const { chainFor, buildCtxInv, firstUnmet, armorNeed, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket } = require('./goals');
+const { chainFor, buildCtxInv, firstUnmet, armorNeed, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket, plankable } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
 const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
@@ -226,7 +226,7 @@ const { planSmeltRaw } = require('./bank');   // fonte périodique du brut or/fe
 const { tunnelTo: _tunnelToRaw } = require('./skills/tunnelTo');   // enveloppé plus bas (bilan des pas)
 const { carveTo } = require('./skills/carveTo');
 const { junkItems, ITEMS_FOR } = require('./quota');
-const { Y_OPT, pickaxePlan, pickaxeRecraftPlan, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, shieldPlan, smeltPlan, smeltReady, isNearlyBroken } = require('./gear');
+const { Y_OPT, pickaxePlan, pickaxeRecraftPlan, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, smeltPlan, smeltReady, isNearlyBroken } = require('./gear');
 // Torche tous les N paliers de branch-mine (mob-aware phase B) — best-effort : sans torche
 // en poche le minage continue sans (zéro coût en peaceful, sécurité en non-pacifique).
 const TORCH_EVERY = 12;   // 24/10 (Massii « moins de torches ») : + espacement ≥ 11 blocs (torches.js)
@@ -8136,11 +8136,11 @@ async function runGoalSkill(goal, gen) {
   if (goal.skill === 'ensureArmor') {
     const need = () => armorNeed({ inv: buildCtxInv(bot), worn: [..._wornArmor()] }, 3);
     const ingots = () => _invTotal((i) => i.name === 'iron_ingot');
-    const before = need(); const wornBefore = _wornArmor().size; const ing0 = ingots();
+    const before = need(); const wornBefore = _wornArmor().size; const ing0 = ingots(); const armed = shieldOnArm();
     let ra = null;
     try { ra = await ensureArmor({ ironKeep: 0, work: true }); } catch (e) { swallow('gear:armor', e); /* jugé sur le progrès */ }
     const after = need();
-    return (after < before || _wornArmor().size > wornBefore || after === 0 || ingots() > ing0)
+    return (after < before || _wornArmor().size > wornBefore || after === 0 || ingots() > ing0 || (!armed && shieldOnArm()))
       ? { ok: true } : { ok: false, reason: 'armor_no_progress', why: (ra && ra.why) || null };
   }
   // Chaîne diamond_armor : équipe toute pièce diamant en poche (jamais downgrade) puis craft la
@@ -11911,6 +11911,7 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   const t0 = Date.now();
   const tok = taskToken;   // CAPTURÉ
   const before = _wornArmor().size;
+  const armed = typeof shieldOnArm === 'function' && shieldOnArm();
   const wasBusy = _armorBusy;
   _armorBusy = true;                                           // ni /tpa d'équipe ni autre forge pendant ce temps
   _skillInFlight++;                                            // le chien de garde et la migration le voient comme un skill
@@ -11920,12 +11921,13 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   try { r = await boundedTask(() => ensureArmor(armorOpts), ms, { name: 'forge', own: true }); }
   finally { _skillInFlight--; _armorBusy = wasBusy; _forgeWait = false; }
   const worn = _wornArmor().size;
+  const gained = worn > before || (!armed && typeof shieldOnArm === 'function' && shieldOnArm());   // le bouclier compte
   // Panne sèche en pleine fonte : le fer cru est revenu, la frontière suivante va chercher du combustible (son propre délai).
-  const left = worn <= before ? forgePlan(forgeSig()) : null;
+  const left = gained ? null : forgePlan(forgeSig());
   const dry = !!left && left.act === 'smelt' && !forgeBurns(left.need);
   const cut = tok.cancelled || (r && r.reason === 'cancelled') || (_rdvPending && _rdvPending.cut);   // un donneur, une blessure, la faim : elle reprend au retour
-  if (worn <= before && !dry && !cut) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
-  emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: worn > before, worn, reason: worn > before ? null : ((r && (r.why || r.reason)) || 'no_piece'),
+  if (!gained && !dry && !cut) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
+  emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: gained, worn, reason: gained ? null : ((r && (r.why || r.reason)) || 'no_piece'),
     took_ms: Date.now() - t0 });
 }
 
@@ -15461,7 +15463,7 @@ async function ensureArmor(opts = {}) {
     if (!r.ok && r.reason !== 'gone') equipFails.push({ piece: name, dest, reason: r.reason });
   };
   // BOUCLIER DÉJÀ EN POCHE mais pas en main secondaire : personne ne l'équipait — le plan de craft
-  // (§3 plus bas) compte le SAC dans `hasShield`, donc `shieldPlan` ne rend rien et le bouclier
+  // (§3 plus bas) compte le SAC, donc `forgeShield` ne refait rien et le bouclier
   // dormait. Un bouclier dans le sac n'arrête aucune flèche, et le squelette est le tueur n°1 des
   // cartographes (25 morts sur les 92 de MapBot1).
   const _offhandName = () => {
@@ -15521,6 +15523,18 @@ async function ensureArmor(opts = {}) {
   //    bloquait tout (armorPlan null en boucle, vécu : 0 armure craftée). Smelt FORCÉ du raw_iron
   //    nécessaire si les lingots manquent pour la pièce la moins chère.
   const ironKeep = opts.ironKeep != null ? opts.ironKeep : 8;  // buffer fer au GATE (mappeur=0, resource=8)
+  const forgeShield = async (stay) => {
+    const held = items().some((i) => i.name === 'shield') || worn.has('shield') || _offhandName() === 'shield';
+    if (held || cnt('iron_ingot') < 1 || !plankable(buildCtxInv(bot), 6)) return;   // les bûches comptent : la fabrication les débite
+    try {
+      const r = await craftSmart({ name: 'shield', count: 1, _inPlace: !!opts.inPlace, _stay: !!stay });
+      if (!r || !r.ok) return;
+      // équipement instrumenté (un bouclier forgé puis laissé dans le sac = 0 protection).
+      const eq = await equipOnce('shield', 'off-hand', false);
+      if (eq.ok) emit({ type: 'gear_craft', item: 'shield', ok: true, why: 'armor' });
+      else { noteFail('shield', 'off-hand', eq); await flushEquipRetry(); }
+    } catch (e) { swallow('gear:shield', e); }
+  };
   // Les pièces qu'un aidant m'apporte passent en dernier ; plus qu'elles à faire → je les forge aussi (il peut mourir).
   const leaveNow = () => (typeof incomingLeave === 'function' ? incomingLeave([...worn, ...items().map((i) => i.name)]) : []);
   const leave0 = leaveNow();
@@ -15550,6 +15564,10 @@ async function ensureArmor(opts = {}) {
   // le ré-appliquer sur les seuls lingots (armorPlan ne compte QUE iron_ingot) le double-comptait
   // → spendable négatif → 0 armure craftée (vécu live, fer haut mais pioche fer consomme les
   //   lingots et il n'en reste jamais 8+).
+  // BOUCLIER D'ABORD (24/12), sauf si ces lingots finissent l'armure. 25 parties : trois morts, toutes sans bouclier (172 min sans, 202 avec) ;
+  // un bot sur trois l'avait deux à cinq minutes après sa première pièce : 4 ou 9 lingots, la pièce prenait le dernier.
+  const missing = ARMOR_PIECES.filter((pc) => !worn.has(pc.name) && !leave0.includes(pc.name) && !items().some((i) => i.name === pc.name));
+  if (missing.length > 1 && cnt('iron_ingot') < missing.reduce((n, pc) => n + pc.ingots, 0)) await forgeShield(!opts.inPlace);
   // Autant de pièces que les lingots en paient (22/12) : même table, même arrêt.
   for (let k = 0; k < ARMOR_PIECES.length; k++) {
     const plan = armorPlan(items(), { have: [...worn, ...leaveNow()], ironKeep: 0 });
@@ -15567,21 +15585,8 @@ async function ensureArmor(opts = {}) {
     emit({ type: 'gear_craft', item: plan.craft, ok: true, why: 'armor' });
   }
   await flushEquipRetry();   // no-op si rien n'a raté
-  // 3) Bouclier (anti-projectile) : craft + garde en off-hand.
-  const hasShield = ((bot.inventory && bot.inventory.items()) || []).some((i) => i.name === 'shield')
-    || worn.has('shield') || (bot.inventory && bot.inventory.slots && bot.inventory.slots[45] && bot.inventory.slots[45].name === 'shield');
-  const planks = items().filter((i) => i.name.endsWith('_planks')).reduce((a, i) => a + i.count, 0);
-  if (shieldPlan(items(), hasShield)) {
-    try {
-      const r = await craftSmart({ name: 'shield', count: 1, _inPlace: !!opts.inPlace });
-      if (r && r.ok) {
-        // idem : équipement instrumenté (un bouclier forgé puis laissé dans le sac = 0 protection).
-        const eq = await equipOnce('shield', 'off-hand', false);
-        if (eq.ok) emit({ type: 'gear_craft', item: 'shield', ok: true, why: 'armor' });
-        else { noteFail('shield', 'off-hand', eq); await flushEquipRetry(); }
-      }
-    } catch (e) { swallow('gear:shield', e); }
-  }
+  // 3) Bouclier (anti-projectile), si le reste de lingots le permet.
+  await forgeShield(false);
   return forgeWhy ? { ok: false, why: forgeWhy } : { ok: true };
 }
 
