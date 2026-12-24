@@ -1,8 +1,8 @@
 'use strict';
 // Équipement & stratégie de minage RÉEL (phase 2, anti-xray). Pur/testable.
 //  - Y optimal par type (1.21) : où branch-miner quand la carte n'a pas de cible exposée.
-//  - cheapestPickFor : pioche LA MOINS CHÈRE adéquate pour la roche nue (économise le fer/diamant
-//    sur les milliers de blocs de tunnel — la meilleure pioche reste pour les ORES).
+//  - cheapestPickFor : quelle pioche prendre (meilleure pour les ORES ; roche : selon le temps gagné
+//    contre le coût de la pioche).
 //  - pickaxePlan : quoi crafter pour maintenir l'outillage (stone pick = cobble infini en sous-sol).
 //  - mostLackingType : le type à viser en priorité (déficit relatif max — l'or a bloqué 3 bots hier).
 
@@ -48,22 +48,37 @@ function bestTier(items) {
   return picks.length ? picks[picks.length - 1].tier : -1;
 }
 
+// Coups de fer gardés pour les minerais tant qu'il n'y a pas de pioche en diamant.
+const IRON_KEEP = 60;
+
+// Coups restants sur toutes les pioches de fer du sac (durabilité inconnue = neuve, 250).
+function _ironUsesLeft(items) {
+  let left = 0;
+  for (const it of items) {
+    if (it && it.name === 'iron_pickaxe') left += ((it.maxDurability || 250) - (it.durabilityUsed || 0)) * (it.count || 1);
+  }
+  return left;
+}
+
 /**
- * Pioche à utiliser pour un bloc. Ore → la MEILLEURE (vitesse + palier requis) ; roche nue →
- * la MOINS CHÈRE qui casse (stone pick). REVERT du « meilleure partout » phase 3 : mesuré en
- * live (V3Res1 : fer 64→51 en 1h), une pioche fer = 250 blocs = 3 lingots — le gain de
- * 0.375 s/bloc (94 s/pioche) coûte PLUS CHER que re-miner+fondre 3 fers (minutes). La pierre
- * est gratuite (cobble infini en creusant). null si aucune pioche.
- * Le BOIS ne sert que faute de pierre (23/12, carteB11/NethBot2 13,2 : escalier creusé au bois, trois pioches en pierre dans le sac) :
- * 1,15 s par bloc au lieu de 0,6, pour économiser une pioche qui ne coûte rien.
+ * Pioche à utiliser pour un bloc. Minerai → la MEILLEURE (vitesse + palier requis). Roche : diamant ou
+ * mieux s'il y en a ; ardoise → fer au-delà de IRON_KEEP ; sinon or/pierre, sinon la meilleure du reste
+ * (bois en dernier). null si aucune pioche.
+ * Ardoise : 2,25 s au bois, 1,15 pierre, 0,75 fer, 0,6 diamant ; roche de surface : 1,15 / 0,6 / 0,4 / 0,3.
+ * 3 diamants pour 1561 coups ; le fer (3 lingots pour 250 coups) ne paie que dans l'ardoise.
+ * La mesure de juin contre « la meilleure partout » portait sur le fer : elle ne vaut pas pour le diamant.
  */
 function cheapestPickFor(items, blockName) {
   const picks = listPicks(items);
   if (!picks.length) return null;
-  const isOre = typeof blockName === 'string' && (blockName.endsWith('_ore') || blockName === 'ancient_debris');
-  if (isOre) return picks[picks.length - 1].name;            // meilleure pour l'ore
-  const free = picks.find((p) => p.tier === 1 || p.tier === 2);   // or, pierre
-  return (free || picks[0]).name;                             // la moins chère pour la roche
+  const best = picks[picks.length - 1];
+  const name = typeof blockName === 'string' ? blockName : '';
+  if (name.endsWith('_ore') || name === 'ancient_debris') return best.name;
+  if (best.tier >= TIERS.indexOf('diamond')) return best.name;
+  const slate = name.startsWith('deepslate') || name.startsWith('cobbled_deepslate');
+  if (slate && _ironUsesLeft(items) > IRON_KEEP) return 'iron_pickaxe';
+  const free = picks.find((p) => p.name === 'golden_pickaxe' || p.name === 'stone_pickaxe');   // or d'abord
+  return (free || best).name;
 }
 
 /**

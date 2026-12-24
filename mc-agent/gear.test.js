@@ -19,21 +19,55 @@ test('listPicks/bestTier : tri par palier, -1 sans pioche', () => {
   assert.strictEqual(bestTier([]), -1);
 });
 
-test('cheapestPickFor : roche → la moins chère (durabilité fer > gain vitesse) ; ore → la meilleure', () => {
+test('cheapestPickFor : ore → la meilleure ; surface → la pierre plutôt que le fer ; sac vide → null', () => {
   const items = [{ name: 'stone_pickaxe', count: 1 }, { name: 'iron_pickaxe', count: 1 }];
-  assert.strictEqual(cheapestPickFor(items, 'deepslate'), 'stone_pickaxe');
   assert.strictEqual(cheapestPickFor(items, 'stone'), 'stone_pickaxe');
   assert.strictEqual(cheapestPickFor(items, 'deepslate_diamond_ore'), 'iron_pickaxe');
   assert.strictEqual(cheapestPickFor(items, 'ancient_debris'), 'iron_pickaxe');
   assert.strictEqual(cheapestPickFor([], 'stone'), null);
 });
 
+const bag = (...n) => n.map((k) => ({ name: k + '_pickaxe', count: 1 }));
+// pioche de fer à `left` coups restants
+const worn = (left) => ({ name: 'iron_pickaxe', count: 1, maxDurability: 250, durabilityUsed: 250 - left });
+
 test('cheapestPickFor : la pierre est gratuite et casse deux fois plus vite que le bois (carteB11/NethBot2 13,2)', () => {
-  const bag = (...n) => n.map((k) => ({ name: k + '_pickaxe', count: 1 }));
   assert.strictEqual(cheapestPickFor(bag('wooden', 'stone'), 'stone'), 'stone_pickaxe');
-  assert.strictEqual(cheapestPickFor(bag('wooden', 'golden', 'iron'), 'deepslate'), 'golden_pickaxe');
-  assert.strictEqual(cheapestPickFor(bag('wooden', 'iron'), 'stone'), 'wooden_pickaxe', 'le fer ne s use pas sur de la roche');
+  assert.strictEqual(cheapestPickFor(bag('wooden', 'golden', 'iron'), 'stone'), 'golden_pickaxe');
   assert.strictEqual(cheapestPickFor(bag('wooden'), 'stone'), 'wooden_pickaxe');
+});
+
+test('cheapestPickFor : sans pierre, le fer avant le bois (siteD14)', () => {
+  assert.strictEqual(cheapestPickFor(bag('wooden', 'iron'), 'stone'), 'iron_pickaxe');
+  assert.strictEqual(cheapestPickFor(bag('wooden', 'iron'), 'deepslate'), 'iron_pickaxe');
+});
+
+test('cheapestPickFor : une pioche en diamant au sac sert à la roche', () => {
+  const items = bag('wooden', 'stone', 'diamond');
+  assert.strictEqual(cheapestPickFor(items, 'stone'), 'diamond_pickaxe');
+  assert.strictEqual(cheapestPickFor(items, 'deepslate'), 'diamond_pickaxe');
+  assert.strictEqual(cheapestPickFor(bag('stone', 'netherite'), 'stone'), 'netherite_pickaxe');
+});
+
+test('cheapestPickFor : ardoise → fer au-delà de la réserve pour les minerais', () => {
+  const items = [...bag('stone'), worn(250)];
+  assert.strictEqual(cheapestPickFor(items, 'deepslate'), 'iron_pickaxe');
+  assert.strictEqual(cheapestPickFor(items, 'cobbled_deepslate'), 'iron_pickaxe');
+  assert.strictEqual(cheapestPickFor(items, 'stone'), 'stone_pickaxe');
+});
+
+test('cheapestPickFor : fer usé → gardé pour les minerais, sauf s il n y a que lui', () => {
+  assert.strictEqual(cheapestPickFor([...bag('stone'), worn(60)], 'deepslate'), 'stone_pickaxe');
+  assert.strictEqual(cheapestPickFor([...bag('stone'), worn(61)], 'deepslate'), 'iron_pickaxe');
+  assert.strictEqual(cheapestPickFor([...bag('stone'), worn(40), worn(40)], 'deepslate'), 'iron_pickaxe');
+  assert.strictEqual(cheapestPickFor([worn(10)], 'deepslate'), 'iron_pickaxe');
+  assert.strictEqual(cheapestPickFor([...bag('stone'), worn(10)], 'deepslate_diamond_ore'), 'iron_pickaxe');
+});
+
+test('cheapestPickFor : durabilité absente → comptée neuve', () => {
+  const items = [...bag('stone'), { name: 'iron_pickaxe', count: 1, maxDurability: 250 }];
+  assert.strictEqual(cheapestPickFor(items, 'deepslate'), 'iron_pickaxe');
+  assert.strictEqual(cheapestPickFor(bag('stone', 'iron'), 'deepslate'), 'iron_pickaxe');
 });
 
 test('pickaxePlan : tier 3 manquant + lingots → craft iron_pickaxe', () => {
