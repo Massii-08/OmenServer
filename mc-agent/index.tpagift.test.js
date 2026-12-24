@@ -117,3 +117,50 @@ test('source : les six envois de dons passent `to` à awaitWarp, et eux seuls', 
   assert.deepStrictEqual(calls.map((c) => c.replace(/.*, (to[^}]*?) \}\)/, '$1')).sort(),
     ['to', 'to', 'to', 'to', 'to: pick.to', 'to: pick.to'].sort());
 });
+
+// Entre le choix d'un but et son lancement (faim, four, forge, remises), `_curGoal` est encore vide (24/12).
+const prepSrc = () => [grab(/^let _goalRuns = [^;]+;/m, '_goalRuns'), grab(/^async function runPlannedGoal\([^\n]*$/m, 'runPlannedGoal'), fnSrc('goalPrepNow')].join('\n');
+function prepBox(fn) {
+  const sb = squadBox(fn);
+  Object.assign(sb, { _curGoal: null, isMiningGoal: () => false });
+  vm.runInContext(prepSrc(), sb);
+  return sb;
+}
+
+test('trySquad : but choisi mais pas lancé → aucun /tpa ; lancé ou aucun but → /tpa', async () => {
+  const sb = prepBox('trySquad');
+  vm.runInContext('_goalRuns = 1', sb);
+  await sb.trySquad();
+  assert.deepStrictEqual(sb.said, []);
+  sb._curGoal = { name: 'logs' };
+  await sb.trySquad();
+  assert.deepStrictEqual(sb.said, ['/tpa B']);
+  const idle = prepBox('trySquad');
+  await idle.trySquad();
+  assert.deepStrictEqual(idle.said, ['/tpa B']);
+});
+
+test('tryRegroup : but choisi mais pas lancé → busy en périodique ; après une mort, inchangé', async () => {
+  const sb = prepBox('tryRegroup');
+  vm.runInContext('_goalRuns = 1', sb);
+  assert.strictEqual((await sb.tryRegroup({ periodic: true })).reason, 'busy');
+  assert.strictEqual((await sb.tryRegroup()).ok, true);
+  assert.deepStrictEqual(sb.said, ['/tpa B']);
+});
+
+test('runPlannedGoal : `_goalRuns` revient à 0 après un succès et après une exception', async () => {
+  let seen = null;
+  const sb = { runSkillWithTelemetry: async (g) => { seen = vm.runInContext('_goalRuns', sb); if (g.boom) throw new Error('boom'); return 'ok'; }, _curGoal: null };
+  vm.createContext(sb);
+  vm.runInContext(prepSrc(), sb);
+  assert.strictEqual(await sb.runPlannedGoal({}), 'ok');
+  assert.deepStrictEqual([seen, vm.runInContext('_goalRuns', sb)], [1, 0]);
+  await assert.rejects(sb.runPlannedGoal({ boom: true }), /boom/);
+  assert.strictEqual(vm.runInContext('_goalRuns', sb), 0);
+});
+
+test('source : les trois lancements du planner passent par runPlannedGoal', () => {
+  assert.doesNotMatch(SRC, /runSkill: \(g\) => runSkillWithTelemetry\(g\)/);
+  assert.strictEqual((SRC.match(/runSkill: \(g\) => runPlannedGoal\(g\)/g) || []).length, 2);
+  assert.match(SRC, /const r = await runPlannedGoal\(g\);/);
+});

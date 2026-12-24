@@ -65,6 +65,7 @@ async function play({ chain, act, maxSleeps = 200 }) {
     createStallHold: (o) => createStallHold({ ...o, now: () => sb.clock }),
     runPlanner: (b, o, t) => require('./planner.js').runPlanner(b, { ...o, now: () => sb.clock, sleep: async () => {} }, t),
     runSkillWithTelemetry: async (g) => { sb.ran.push(g.name); sb.clock += 5000; if (sb.ran.length > 60) tok.cancelled = true; return act(g, sb); },
+    runPlannedGoal: (g) => sb.runSkillWithTelemetry(g),
     sleep: async (ms) => { sb.clock += ms; if (++sb.slept >= maxSleeps) tok.cancelled = true; },
     bot: { entity: { position: { x: 0, y: 70, z: 0 } }, inventory: { items: () => Object.entries(sb.inv).map(([name, count]) => ({ name, count })) } } };
   vm.createContext(sb);

@@ -1408,7 +1408,7 @@ async function tryRegroup(opts = {}) {
   if (typeof mateArriving === 'function' && mateArriving()) return { ok: false, reason: 'busy' };
   if (opts && opts.periodic) {
     const longTask = _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || !!bot.targetDigBlock
-      || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _huntCookBusy > 0;
+      || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _huntCookBusy > 0 || (typeof goalPrepNow === 'function' && goalPrepNow());
     if (longTask || isMiningGoal(_curGoal)) return { ok: false, reason: 'busy' };
   }
   if (await regroupNightGuard()) return { ok: false, reason: 'night_shelter' };
@@ -1440,6 +1440,10 @@ let _lastSquadAt = 0;
 // But du planner EN COURS ({name, skill, at}) — lu par trySquad (timer) : NIVEAU MODULE (piège #56).
 // Posé/retiré par runSkillWithTelemetry autour de l'exécution réelle du skill.
 let _curGoal = null;
+// Entre le choix d'un but et son lancement (faim, four, forge), `_curGoal` est vide : pas de /tpa d'équipe (siteC2 0,57 et siteD1 3,22 min).
+let _goalRuns = 0;
+async function runPlannedGoal(g) { _goalRuns += 1; try { return await runSkillWithTelemetry(g); } finally { _goalRuns -= 1; } }
+function goalPrepNow() { return _goalRuns > 0 && !_curGoal; }
 let _squadSkipWhy = null;     // dernière raison `squad_skip` tracée (dédup au changement, anti-spam 20 s)
 let _squadSkipAt = 0;
 function noteSquadSkip(why, to) {
@@ -1471,7 +1475,7 @@ async function trySquad() {
   // ramènerait au chef au milieu de la marche (ou de la chasse sur place) sans qu'il ait mangé.
   // `_craftDepth` (fix 20/10) : un /tpa tiré pendant un craft à la table laissait la table à 100 blocs
   // (`squad_join` → `table_abandoned` → `t1_sword craft_failed`, NethBot2 session 278).
-  const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || (typeof mateArriving === 'function' && !!mateArriving()) || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
+  const busy = !!bot.targetDigBlock || (typeof mateArriving === 'function' && !!mateArriving()) || (typeof goalPrepNow === 'function' && goalPrepNow()) || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
   const pick = squadTarget({
     // `y`/`ironZone` de SOI : sans eux un mineur productif se croirait « rien du tout » et
     // remonterait rejoindre un flâneur resté en surface — l'inverse exact du but.
@@ -12991,7 +12995,7 @@ async function startMapper() {
   const kitChain = chainFor('mapper');
   const runKit = () => runPlanner(bot, {
     chain: kitChain,
-    runSkill: (g) => runSkillWithTelemetry(g),
+    runSkill: (g) => runPlannedGoal(g),
     ctxExtra,
     onStep: (g) => { _lastGoalAt = Date.now(); emit({ type: 'goal', name: g.name }); },
   }, mapperToken);
@@ -20085,7 +20089,7 @@ async function startResource() {
       }, 5000);
       res = await runPlanner(bot, {
         chain: kitChain,
-        runSkill: (g) => runSkillWithTelemetry(g),
+        runSkill: (g) => runPlannedGoal(g),
         ctxExtra,
         onStep: (g) => { _lastGoalAt = Date.now(); emit({ type: 'goal', name: g.name }); },
       }, kitToken);
@@ -20380,7 +20384,7 @@ async function runAutonomousBody(sender, objType, myTok) {
       _rdvGoalRuns++;                                          // dépôt du kit compris : le minuteur du rendez-vous n'y touche pas
       try {
         try { await stashKitIfReady(); } catch (e) { /* best-effort */ }
-        const r = await runSkillWithTelemetry(g);
+        const r = await runPlannedGoal(g);
         noteOptionalGoalResult(g, r);
         return r;
       } finally { _rdvGoalRuns--; }
