@@ -12,6 +12,7 @@ const { auraTarget } = require('./aura');
 const { shooterSees } = require('./skeletonResponse');
 const { RANGED } = require('./reflexes');
 const duel = require('./duel');
+const crowd = require('./crowd');
 const parry = require('./parry');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
@@ -44,7 +45,7 @@ function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z
   const sb = Object.assign({ bot, RANGED, shooterSees, Date: { now: () => clock.t }, Math, Object, auraTarget, canSeeEntityNow: () => true,
     emit: (e) => events.push(e), vec3Lib: (x, y, z) => ({ x, y, z }), 
     escapeMaster: () => flight, _waterEscape: null, _respawnFlee: null, eatLockActive: () => bot._eatLockUntil > clock.t,
-    duel, duelBusy: () => !!sb.busy, bestWeapon: () => bag.find((i) => /_sword$/.test(i.name)) || null, foeHeldName: (e) => (e.equipment ? e.equipment[0].name : null), _auraLastHitAt: 0, BLOW_COVER_MS: parry.COVER_MS, BLOW_STILL_MS: parry.STILL_MS }, G, parry);
+    duel, crowd, duelBusy: () => !!sb.busy, bestWeapon: () => bag.find((i) => /_sword$/.test(i.name)) || null, foeHeldName: (e) => (e.equipment ? e.equipment[0].name : null), _auraLastHitAt: 0, BLOW_COVER_MS: parry.COVER_MS, BLOW_STILL_MS: parry.STILL_MS }, G, parry);
   vm.createContext(sb);
   vm.runInContext(`'use strict';
     ${constSrc('SKEL_RANGE')}
@@ -259,6 +260,40 @@ test('épée prête, son coup va tomber : on tient ; il a frappé : baissé, à 
   assert.strictEqual(h.api.raised, false, 'une seconde de libre');
   h.run(250);
   assert.strictEqual(h.api.raised, true);
+});
+
+// ─── DEUX MENACES (24/12) ───
+const offTo = (h, x, z) => { const a = h.api.aim().yaw - Math.atan2(-x, -z); return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) * 180 / Math.PI; };
+
+// carteD20/NethBot2 3,77 : un zombie à 0,5 bloc devant, une flèche à 128° dans le dos, bouclier levé.
+test('un zombie devant et la flèche d un archer à 128° : le bouclier entre les deux', () => {
+  const h = melee(1.3, { skel: { x: -3.5, y: 64, z: 4.5 } });
+  h.run(100); h.run(600, true);
+  assert.ok(offTo(h, 1.3, 0) < 75 && offTo(h, -3.5, 4.5) < 75, `${offTo(h, 1.3, 0)} ${offTo(h, -3.5, 4.5)}`);
+});
+
+test('la flèche est parée : bouclier baissé au tick suivant, il repart ; la suivante est parée aussi', () => {
+  const h = setup({ moving: true });
+  h.run(100); h.run(950, true); h.run(50, false);
+  assert.strictEqual(h.api.raised, true);
+  h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 29 });
+  h.run(50);
+  assert.strictEqual(h.api.raised, false);
+  h.run(900); h.run(500, true);
+  assert.strictEqual(h.api.raised, true);
+});
+
+test('deux archers : la flèche parée est celle qui arrivait, l autre compte encore', () => {
+  const h = setup({ moving: true, skel: { x: 5, y: 64, z: 0 } });
+  const far = h.bot.entities[10] = Object.assign({}, h.bot.entities[7], { id: 10, metadata: { 8: 0 }, position: { x: 0, y: 64, z: 12, offset: () => ({ x: 0, y: 65, z: 12 }) } });
+  h.run(100); far.metadata[8] = 1; h.run(600); h.run(500, true);       // le lointain a bandé 600 ms avant le proche
+  h.bot.handlers.entitySpawn({ name: 'arrow', objectData: 10 });
+  far.metadata[8] = 0; h.run(350);
+  h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 29 });
+  assert.strictEqual(h.events.filter((e) => e.type === 'arrow').pop().dist, 12);
+  h.run(50);
+  assert.strictEqual(h.api.raised, true, 'l autre est encore bandé');
+  assert.ok(offTo(h, 5, 0) < 1, 'et le bouclier se tourne vers lui');
 });
 
 test('dans un cul-de-sac on ne recule pas : relevé dès que le nôtre est parti', () => {

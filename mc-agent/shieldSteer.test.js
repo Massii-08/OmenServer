@@ -135,6 +135,23 @@ test('au pas d un joueur derrière son bouclier (un cinquième), rendu dès qu i
   assert.ok(Math.min(...fast) > 0.2, `${Math.min(...fast)} bloc/tick`);
 });
 
+// Deux archers à 140° l'un de l'autre : chacun à 70° du regard. Marcher tournerait la tête de 35° de plus, et décale l'endroit où la flèche tape.
+test('entre deux flèches écartées, on ne marche pas : le regard au degré près, et la course reprend après', async () => {
+  const bot = makeBot(flat, [0.5, 64, 0.5]);
+  let wide = true;
+  installShieldSteer(bot, { aim: () => (wide ? { yaw: 1.2, pitch: 0, still: true } : null), raised: () => wide, human: true });
+  bot.setControlState('forward', true); bot.setControlState('sprint', true);
+  for (let i = 0; i < 20; i++) bot.step();
+  assert.ok(Math.abs(wrap(bot.entity.yaw - 1.2)) < 1e-9, `regard ${bot.entity.yaw}`);
+  const p = bot.entity.position.clone();
+  for (let i = 0; i < 10; i++) bot.step();
+  assert.ok(p.distanceTo(bot.entity.position) < 0.01, 'immobile');
+  assert.strictEqual(bot.getControlState('forward'), true, 'l autre lit toujours ce qu il a demandé');
+  wide = false;
+  for (let i = 0; i < 20; i++) bot.step();
+  assert.ok(p.distanceTo(bot.entity.position) > 3, 'il court de nouveau');
+});
+
 test('le demi-tour prend quelques ticks, comme une main', async () => {
   const r = await walk({ goal: new PF.goals.GoalBlock(30, 64, 0), foe: [-10, 64, 0.5], on: (i) => i >= 10, ticks: 30 });
   const a = r.trace.slice(10, 15).map((s) => Math.round(s.off));

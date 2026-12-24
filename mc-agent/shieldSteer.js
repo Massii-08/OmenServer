@@ -15,7 +15,7 @@ const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /**
  * À charger APRÈS le pathfinder et la foulée, AVANT la garde des bords (elle s'accroupit, elle garde le dernier mot).
- * `before(vitesse {x, z} en blocs/s)` : appelé d'abord, à chaque tick ; `aim()` → { yaw, pitch } | null ;
+ * `before(vitesse {x, z} en blocs/s)` : appelé d'abord, à chaque tick ; `aim()` → { yaw, pitch, still } | null ;
  * `raised()` : bouclier levé ; `eyes(cap, pitch)` → le pitch à prendre pour ce cap (ne pas fixer un enderman).
  */
 function installShieldSteer(bot, { aim, raised = () => false, before = () => {}, human = true, eyes = (yaw, pitch) => pitch } = {}) {
@@ -93,7 +93,7 @@ function installShieldSteer(bot, { aim, raised = () => false, before = () => {},
       on = true; shown = wantYaw = e.yaw; wantPitch = e.pitch;
     }
     const f = want.forward - want.back, l = want.left - want.right;
-    let heading = !f && !l ? null : wantYaw + Math.atan2(l, f);
+    let heading = target.still || (!f && !l) ? null : wantYaw + Math.atan2(l, f);   // `still` : entre deux flèches écartées, un pas en découvrirait une
     let jump = want.jump;
     if (jump && want.sprint && heading != null && e.onGround && gapAhead(heading)) {
       if (++brace > BRACE_TICKS) { leaping = true; release(); return; }

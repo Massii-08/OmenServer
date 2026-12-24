@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, aimBearing, guardSteer } = require('./shieldGuard');
+const { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, aimBearing, covered, guardSteer } = require('./shieldGuard');
 
 test('bouclier en MAIN SECONDAIRE trouvé (session 744 : items() ne couvre pas le slot 45)', () => {
   const off = { name: 'shield', slot: 45 };
@@ -171,6 +171,92 @@ test('aimBearing : le tireur ; entre les deux dans un même quart ; sinon celui 
   const far = [T(1, 6, 0), T(2, -9, 0, { due: true })];
   assert.ok(Math.abs(wrap(aimBearing(far, ME).yaw - bearingOf(-1, 0))) < 1e-9, 'la flèche vient de derrière');
   assert.ok(Math.abs(wrap(aimBearing([T(1, 6, 0), T(2, -9, 0)], ME).yaw - bearingOf(1, 0))) < 1e-9, 'aucune flèche : le plus proche');
+});
+
+// ─── DEUX MENACES, UN SEUL BOUCLIER (24/12) ──────────────────────────────────────────────────────────────────────────
+// 26 parties : 4 flèches reçues de côté ou de dos, bouclier levé (127 à 144°), un second archer ou un zombie devant. Le regard ne
+// réunissait deux menaces que dans un quart de tour ; un bouclier en couvre presque un demi.
+/** Une menace à `a` degrés du nord, `d` blocs. */
+const at = (id, a, d, o = {}) => T(id, -Math.sin(a * Math.PI / 180) * d, -Math.cos(a * Math.PI / 180) * d, o);
+const offs = (r, ...angles) => angles.map((a) => Math.abs(deg(wrap(r.yaw - a * Math.PI / 180))));
+
+test('covered : ce que le bouclier arrête selon l écart et la distance (tirage exact : 96 % à 70° et 10 blocs, 84 à 16 ; 80 % à 80°)', () => {
+  const p = (a, d) => covered(a * Math.PI / 180, d);
+  for (const [a, d, want] of [[45, 10, 1], [70, 10, 0.96], [70, 16, 0.84], [80, 10, 0.80], [80, 7, 0.89], [60, 13, 0.97], [90, 10, 0.5], [110, 10, 0.04]]) {
+    assert.ok(Math.abs(p(a, d) - want) < 0.04, `${a}° à ${d} blocs : ${p(a, d).toFixed(3)} au lieu de ${want}`);
+  }
+  assert.equal(p(-70, 10), p(70, 10));
+});
+
+test('deux flèches ensemble, 100 à 150° d écart : le regard au milieu, les deux sur le bouclier, sans marcher', () => {
+  for (const s of [100, 128, 144, 150]) {
+    const r = aimBearing([at(1, 0, 8, { due: true, inMs: 300 }), at(2, s, 9, { due: true, inMs: 340 })], ME);
+    const [a, b] = offs(r, 0, s);
+    assert.ok(a <= s / 2 + 1 && b <= s / 2 + 1, `${s}° : à ${a.toFixed(0)}° et ${b.toFixed(0)}°`);
+    assert.equal(r.still, true, `${s}° : marcher découvrirait un côté`);
+  }
+  const near = aimBearing([at(1, 0, 8, { due: true, inMs: 300 }), at(2, 80, 9, { due: true, inMs: 340 })], ME);
+  assert.ok(Math.max(...offs(near, 0, 80)) <= 41);
+  assert.ok(!near.still, 'dans un quart de tour, on avance');
+});
+
+test('un zombie collé devant et un archer à 128° (carteD20/NethBot2, 3,77) : les deux', () => {
+  const r = aimBearing([at(8, 0, 0.5, { due: true, inMs: 200, hp: 4.5 }), at(7, 128, 5.7, { due: true, inMs: 150 })], ME);
+  assert.ok(Math.max(...offs(r, 0, 128)) <= 75, offs(r, 0, 128).join(' '));
+});
+
+test('dos à dos : la première qui arrive, puis l autre', () => {
+  const a = at(1, 0, 8, { due: true, inMs: 100 }), b = at(2, 178, 8, { due: true, inMs: 600 });
+  assert.ok(offs(aimBearing([b, a], ME), 0)[0] < 1, 'on a le temps de se retourner');
+  assert.ok(offs(aimBearing([{ ...a, inMs: -120 }, { ...b, inMs: 380 }], ME), 178)[0] < 1, 'elle est passée');
+  assert.ok(offs(aimBearing([{ ...a, due: false, inMs: Infinity }, { ...b, inMs: 380 }], ME), 178)[0] < 1);
+});
+
+test('dos à dos et en même temps : la plus chère', () => {
+  const shot = at(1, 0, 8, { due: true, inMs: 150 });
+  assert.ok(offs(aimBearing([at(8, 179, 1.3, { due: true, inMs: 100, hp: 9.8 }), shot], ME), 179)[0] < 1, 'la pelle de fer');
+  assert.ok(offs(aimBearing([at(8, 179, 1.3, { due: true, inMs: 100, hp: 3 }), shot], ME), 0)[0] < 1, 'un zombie aux mains nues attendra');
+});
+
+test('un creeper qui va sauter garde son bouclier ; un archer dans le même demi-tour en profite', () => {
+  const blast = (a) => at(9, a, 3, { due: true, blast: true, inMs: 0, hp: 20 });
+  assert.ok(offs(aimBearing([blast(0), at(1, 176, 9, { due: true, inMs: 0 })], ME), 0)[0] < 1);
+  const both = offs(aimBearing([blast(0), at(1, 120, 9, { due: true, inMs: 100 })], ME), 0, 120);
+  assert.ok(Math.max(...both) <= 61, both.join(' '));
+});
+
+test('rien n arrive de lui : il ne détourne pas le bouclier au-delà du quart, il ne fait pas s arrêter', () => {
+  const r = aimBearing([at(1, 0, 9, { due: true, inMs: 200 }), at(2, 100, 5)], ME);
+  assert.deepEqual([offs(r, 0)[0] < 1, !!r.still, r.id], [true, false, 1]);
+  const q = aimBearing([at(1, 0, 9, { due: true, inMs: 200 }), at(2, 80, 5)], ME);
+  assert.ok(Math.max(...offs(q, 0, 80)) <= 41 && !q.still);
+});
+
+test('quand arrive la flèche : 0,93 s après l arc bandé, plus son vol ; partie, on compte depuis son apparition', () => {
+  const w = watch(), is = (r, ms) => assert.ok(Math.abs(r[0].inMs - ms) <= 30, `${r[0].inMs} au lieu de ${ms}`);
+  assert.equal(w.scan([bow(1, 10, false)], ME, -50)[0].inMs, Infinity);
+  is(w.scan([bow(1, 10, true)], ME, 0), 1235);
+  is(w.scan([bow(1, 10, true)], ME, 800), 435);
+  w.shot(1, 960);
+  is(w.scan([bow(1, 10, true)], ME, 970), 300);
+  is(w.scan([bow(1, 10, false)], ME, 1020), 250);
+  assert.equal(w.scan([bow(1, 10, false)], ME, 2000)[0].inMs, Infinity, 'passée depuis longtemps');
+  const v = watch();                                          // le paquet de la flèche s'est perdu : l'arc relâché le dit, 70 ms après
+  v.scan([bow(1, 10, false)], ME, -50); v.scan([bow(1, 10, true)], ME, 0);
+  is(v.scan([bow(1, 10, false)], ME, 1000), 240);
+  const z = watch().scan([bow(1, 8, true)], ME, 5000)[0];     // vu l'arc déjà bandé : entre tout de suite et une seconde
+  assert.ok(z.inMs <= 260 && z.maxMs >= 1100, `${z.inMs} ${z.maxMs}`);
+});
+
+test('parée ou reçue : elle n arrive plus, même si l arc a l air encore bandé (à deux blocs, elle touche avant qu il se relâche)', () => {
+  const w = watch();
+  w.scan([bow(1, 2, false)], ME, -50); w.scan([bow(1, 2, true)], ME, 0);
+  assert.equal(w.scan([bow(1, 2, true)], ME, 950)[0].due, true);
+  w.landed(1, 990);
+  assert.equal(w.scan([bow(1, 2, true)], ME, 1000)[0].due, false);
+  assert.equal(w.scan([bow(1, 2, false)], ME, 1040)[0].due, false);
+  assert.equal(w.scan([bow(1, 2, true)], ME, 2040)[0].due, false);
+  assert.equal(w.scan([bow(1, 2, true)], ME, 2500)[0].due, true, 'la suivante compte');
 });
 
 test('guardSteer : on va où l on allait, le regard à moins de 36° du tireur, du côté où la flèche tape', () => {

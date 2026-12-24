@@ -16384,7 +16384,9 @@ function shieldAim() {
 /** Bilan des flèches : reçue (bouclier levé ? depuis quand ? tourné où ? sinon pourquoi baissé) ou parée. */
 function noteArrow(got, by) {
   const now = Date.now(), me = bot.entity.position;
-  const t = _shieldThreats.find((x) => (by ? x.id === by.id : x.due)) || null;
+  // Parée : celle qui arrivait en ce moment.
+  const t = _shieldThreats.filter((x) => (by ? x.id === by.id : x.due)).sort((a, b) => Math.abs(a.inMs) - Math.abs(b.inMs))[0] || null;
+  if (by || (t && t.inMs <= 250)) _shieldWatch.landed(by ? by.id : t.id, now);
   const p = by ? by.position : t && t.e.position;
   const ev = { type: 'arrow', got, up: _shieldRaised, hp: Math.round((bot.health || 0) * 10) / 10 };
   if (p) {
@@ -16427,7 +16429,8 @@ function parryTick(mobs, me, now, v) {
   if (!ready || !reach) _parryIdleMs = 0; else if (!_shieldRaised) _parryIdleMs += dt;
   const still = !!bot.getControlState && !['forward', 'back', 'left', 'right'].some((k) => bot.getControlState(k));   // ce que les jambes VEULENT faire
   _parry = parryPlan({ foes, ready, reach, up: _shieldRaised, upFor: now - _shieldRaisedAt, idleMs: _parryIdleMs, still });
-  return _parry.up ? foes.filter((f) => f.inMs <= BLOW_STILL_MS).map((f) => ({ id: f.id, e: f.e, dist: f.dist, los: true, due: true })) : [];
+  return _parry.up ? foes.filter((f) => f.inMs <= BLOW_STILL_MS)
+    .map((f) => ({ id: f.id, e: f.e, dist: f.dist, los: true, due: true, inMs: f.inMs, hp: crowd.mobHit(f.e.name, foeHeldName(f.e)) })) : [];
 }
 
 /**
@@ -16445,7 +16448,7 @@ function shieldGuardTick(v = null) {
   _shieldBlows = parryTick(mobs, me, now, v);
   // Le creeper qui va sauter sur nous (creeperBrace) passe avant tout : on ne court plus, le bouclier monte et se tourne vers lui.
   const blast = typeof _creeperBlast !== 'undefined' && _creeperBlast && now - _creeperBlast.seenAt < 400 ? _creeperBlast.e : null;
-  if (blast) _shieldBlows = [{ id: blast.id, e: blast, dist: Math.hypot(blast.position.x - me.x, blast.position.y - me.y, blast.position.z - me.z), los: true, due: true, blast: true }];
+  if (blast) _shieldBlows = [{ id: blast.id, e: blast, dist: Math.hypot(blast.position.x - me.x, blast.position.y - me.y, blast.position.z - me.z), los: true, due: true, blast: true, inMs: 0, hp: 20 }];
   _shieldReadAt = now;
   const hasShield = shieldOnArm();
   const walker = !hasShield && ((typeof _creeperFlee !== 'undefined' && !!_creeperFlee)
