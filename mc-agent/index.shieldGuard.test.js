@@ -294,6 +294,16 @@ test('creeper qui va sauter, pas d issue : bouclier levé et tourné vers lui en
   assert.deepStrictEqual([h.calls.deact > 0, h.sb.api.aim()], [true, null]);
 });
 
+// Arène : un zombie au contact faisait baisser le bouclier toutes les 100 ms pour un coup, et le creeper a sauté pendant un creux (14,7 PV).
+test('derrière le bouclier face au creeper, aucun de nos coups ne le fait baisser (auraTick et duelSwing demandent à blowDue)', () => {
+  const h = setup({ skel: null, flight: 'creeper' });
+  h.sb.api.tick(); assert.strictEqual(h.sb.api.blow(), false);
+  h.sb._creeperBlast = { e: { id: 9, name: 'creeper', position: { x: 0, y: 64, z: 3 } }, seenAt: h.sb.Date.now() };
+  h.sb.api.tick(); assert.strictEqual(h.sb.api.blow(), true);
+  h.sb._creeperBlast = null; assert.strictEqual(h.sb.api.blow(), false);
+  assert.strictEqual((SRC.match(/arrowDue\(\) \|\| blowDue\(\)/g) || []).length, 2);
+});
+
 test('une fuite de creeper commence, le bouclier est dans le sac : au bras', () => {
   const h = setup({ skel: null, flight: 'creeper', offhand: null, bag: [{ name: 'shield' }] });
   h.sb._creeperFlee = { mode: 'run' };

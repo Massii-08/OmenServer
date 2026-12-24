@@ -16332,8 +16332,9 @@ function arrowDue() {
   return shieldOnArm() && Date.now() - _shieldReadAt < 400 && _shieldThreats.some((t) => t.due && (t.los || t.hot));
 }
 
-/** Le coup d'un zombie va tomber sur le bouclier : le nôtre part juste après. */
+/** Le coup d'un zombie, ou le souffle d'un creeper (creeperBrace), va tomber sur le bouclier : le nôtre part juste après. */
 function blowDue() {
+  if (typeof _creeperBlast !== 'undefined' && _creeperBlast && Date.now() - _creeperBlast.seenAt < 400) return true;
   return !!_parry && _parry.hold && Date.now() - _shieldReadAt < 400;
 }
 
