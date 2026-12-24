@@ -188,7 +188,7 @@ const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foo
 const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
 const { fleeTarget } = require('./skills/fleeFrom');
-const { shieldStance, shieldAction, createShooterWatch, aimBearing, STRIKE_REACH } = require('./shieldGuard');
+const { shieldStance, shieldAction, createShooterWatch, aimBearing, flightParry, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
 const { createBlowWatch, parryPlan, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, sur le bouclier
 const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
@@ -527,6 +527,8 @@ let _shieldBlows = [];            // marcheurs dont le coup peut tomber : on leu
 let _parry = null;                // { up, hold } au dernier relevé (parryTick)
 let _parryIdleMs = 0;             // prêt à frapper, bouclier baissé, et personne ne frappe
 let _shieldLoweredAt = 0;
+let _flightParry = null;          // flèche parée en pleine fuite : { flee, mode, t0, … } (flightParryTick)
+let _flightWhy = null;            // pourquoi la dernière ne l'a pas été
 setInterval(() => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } }, 150);   // filet : shieldSteer l'appelle à chaque tick
 let _skelPlannerPending = false;                // un startAutonomous est arrivé pendant la charge
 // DETTE DE RELANCE (live 24/10, NethBot1 s599 / NethBot2 s583) : la charge en cours a coupé le planner et doit
@@ -16396,6 +16398,8 @@ function noteArrow(got, by) {
   }
   if (_shieldRaised) ev.up_ms = now - _shieldRaisedAt;
   else ev.why = !shieldOnArm() ? 'none' : shieldFlight() ? 'flight' : !t ? 'unknown' : !(t.los || t.hot) ? 'unseen' : t.due ? 'late' : 'rhythm';
+  if (ev.why === 'flight') ev.skip = _flightWhy;            // et pourquoi il ne s'est pas arrêté pour elle
+  if (_flightParry) _flightParry.got = got;
   emit(ev);
 }
 
@@ -16434,6 +16438,39 @@ function parryTick(mobs, me, now, v) {
 }
 
 /**
+ * En pleine fuite devant un creeper ou un groupe, la flèche d'un archer (shieldGuard.flightParry) : → ceux à couvrir avec elle, ou null, on court.
+ * Lave, nage, sorcière, course d'après une mort : les jambes d'abord. Un mur ou un passage qu'on ferme : les mains sont prises.
+ */
+function flightParryTick(mobs, me, now, v) {
+  const flee = escapeMaster(), run = flee === 'creeper' ? _creeperFlee : flee === 'crowd' ? _crowd : null;
+  const far = (e) => Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z);
+  const round = (x) => Math.round(x * 10) / 10;
+  let r = { up: false, why: run ? 'busy' : flee }, creepers = [];
+  if (run && !run.walling && !run.closing && !_waterEscape && shieldOnArm()) {
+    creepers = mobs.filter((e) => e.name === 'creeper' && e.isValid !== false && !creeperFight.isDead(e) && far(e) <= CREEPER_SCAN_RADIUS)
+      .map((e) => ({ id: e.id, e, dist: far(e), fusing: isCreeperFusing(e) }));
+    const foes = _blowWatch.scan(mobs.filter((e) => crowd.MELEE.has(e.name) && e.isValid !== false), me, now, { sees: canSeeEntityNow })
+      .map((f) => Object.assign(f, { hp: crowd.mobHit(f.e.name, foeHeldName(f.e)) }));
+    r = flightParry({ me, v, up: _shieldRaised, shots: _shieldThreats, creepers, foes });
+  }
+  _flightWhy = r.why;
+  const f = _flightParry;
+  if (!r.up) {
+    if (f) emit({ type: 'flight_parry', flee: f.flee, mode: f.mode, creeper: f.creeper, shooter: f.shooter, ms: now - f.t0, got: f.got || r.why || 'passed' });
+    _flightParry = null;
+    return null;
+  }
+  // Immobile exprès : ni la course ni le repli ne doivent se croire coincés.
+  if (flee === 'creeper') run.mark = null; else Object.assign(run, { mark: { x: me.x, y: me.y, z: me.z }, markAt: now });
+  if (!f) {
+    const s = _shieldThreats.filter((t) => t.due).sort((a, b) => a.inMs - b.inMs)[0];
+    _flightParry = { flee, mode: run.mode || (run.target && run.target.kind) || null, t0: now, got: null, shooter: s ? round(s.dist) : null,
+      creeper: creepers.length ? round(Math.min(...creepers.map((c) => c.dist))) : null };
+  }
+  return r.face;
+}
+
+/**
  * Tick du bouclier, AU RYTHME DE L'ARC (shieldGuard.js) : levé et tourné vers le tireur dès qu'une flèche peut arriver, baissé
  * entre deux pour frapper ou courir ; à l'arrêt, tenu tant qu'un tireur voit le bot. Relevé seulement sur transition
  * (le délai vanilla de 5 ticks repartirait à zéro). `v` : notre vitesse (shieldSteer), en blocs/s.
@@ -16445,7 +16482,8 @@ function shieldGuardTick(v = null) {
   const me = bot.entity.position;
   const mobs = Object.values(bot.entities || {}).filter((e) => e && e.position && e !== bot.entity);
   _shieldThreats = _shieldWatch.scan(mobs.filter((e) => RANGED.has(e.name)), me, now);
-  _shieldBlows = parryTick(mobs, me, now, v);
+  const dash = flightParryTick(mobs, me, now, v);          // en fuite, le temps d'une flèche ; sinon null
+  _shieldBlows = dash || parryTick(mobs, me, now, v);
   // Le creeper qui va sauter sur nous (creeperBrace) passe avant tout : on ne court plus, le bouclier monte et se tourne vers lui.
   const blast = typeof _creeperBlast !== 'undefined' && _creeperBlast && now - _creeperBlast.seenAt < 400 ? _creeperBlast.e : null;
   if (blast) _shieldBlows = [{ id: blast.id, e: blast, dist: Math.hypot(blast.position.x - me.x, blast.position.y - me.y, blast.position.z - me.z), los: true, due: true, blast: true, inMs: 0, hp: 20 }];
@@ -16467,7 +16505,7 @@ function shieldGuardTick(v = null) {
     bot.equip(sh, 'off-hand').catch((e) => swallow('shield:equip', e));
   }
   const moving = !!bot.targetDigBlock || !!(bot.pathfinder && bot.pathfinder.isMoving && bot.pathfinder.isMoving());
-  const stance = shieldStance({ hasShield, threats: _shieldBlows.concat(_shieldThreats), eating, strikeDist, moving, flight: shieldFlight() });
+  const stance = shieldStance({ hasShield, threats: _shieldBlows.concat(_shieldThreats), eating, strikeDist, moving, flight: !dash && shieldFlight() });
   _shieldGuardWant = stance === 'up';
   const act = shieldAction({ stance, raised: _shieldRaised });
   if (act === 'raise') {

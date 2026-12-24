@@ -170,6 +170,47 @@ function aimBearing(threats, me) {
   return { id: first.id, yaw: _wrap(base + (lo + hi) / 2), pitch: Math.atan2(p.y - me.y, Math.hypot(p.x - me.x, p.z - me.z)), still };
 }
 
+// ─── EN PLEINE FUITE, LA FLÈCHE D'ABORD (24/12) ──────────────────────────────────────────────────────────────────────
+// 26 parties : 14 des 24 flèches reçues bouclier au bras l'ont été en fuyant (12 un creeper à 5-10 blocs, mèche éteinte, 2 un groupe) :
+// le bouclier restait baissé toute la fuite. Un joueur se retourne juste avant la flèche, la prend sur le bouclier, et repart.
+const FLIGHT_LEAD_MS = 450;    // 250 pour couvrir, trois ticks pour se tourner : une demi-seconde au pas, pas plus
+const FLIGHT_LATE_MS = 200;    // il ne couvrirait plus à temps : autant courir. Levé, à deux ticks de la flèche, il le reste
+const FLIGHT_TAIL_MS = 120;    // attendue depuis plus que ça : elle est passée à côté
+const CREEPER_PACE = 2.7;      // blocs/s
+const CREEPER_GAP = 3.4;       // il allume à 3 blocs ; la course l'éteint (au-delà de 7) bien avant qu'il saute
+const CREEPER_GAP_FACED = 2.4; // devant, son souffle est sur le bouclier lui aussi
+const CREEPER_OUT = 7;
+const RESTART_MS = 250;        // le temps de se relancer, un zombie dans le dos
+const HELD_OFF = 75 * Math.PI / 180;
+
+/**
+ * PUR — en fuite, s'arrêter pour la flèche qui arrive ? → { up, why, face } ; `face` : ceux à couvrir aussi (aimBearing).
+ * why : wait (il court encore) | late | cross (elle tombera derrière) | fuse | near (un creeper) | melee | null (rien n'arrive).
+ * @param {{shots:Array, creepers:Array<{id,e,dist,fusing}>, foes:Array<{id,e,dist,inMs,hp}>, up:boolean}} o
+ *   shots : createShooterWatch.scan ; foes : ceux de mêlée, `inMs` avant leur premier coup si l'on s'arrête ; up : bouclier déjà levé
+ */
+function flightParry({ me, v = null, up = false, shots = [], creepers = [], foes = [] } = {}) {
+  const no = (why) => ({ up: false, why, face: [] });
+  const s = shots.filter((t) => t.due && (t.los || (t.hot && !t.drawn)) && Number.isFinite(t.inMs) && t.inMs > -FLIGHT_TAIL_MS)
+    .sort((a, b) => a.inMs - b.inMs)[0];
+  if (!s) return no(null);
+  if (!up) {
+    if (s.inMs > FLIGHT_LEAD_MS) return no('wait');
+    if (s.maxMs < FLIGHT_LATE_MS) return no('late');
+    if (arrowMisses({ me, foe: s.e.position, v })) return no('cross');
+  }
+  const until = Math.max(0, s.maxMs);
+  const close = foes.filter((f) => f.inMs < until + RESTART_MS).map((f) => ({ id: f.id, e: f.e, dist: f.dist, los: true, due: true, inMs: f.inMs, hp: f.hp }));
+  const face = close.concat(creepers.map((c) => ({ id: c.id, e: c.e, dist: c.dist, los: true, due: false })));
+  const { yaw } = aimBearing(face.concat(shots), me);
+  const held = (t) => Math.abs(_wrap(Math.atan2(me.x - t.e.position.x, me.z - t.e.position.z) - yaw)) <= HELD_OFF;
+  if (up && until <= FLIGHT_LATE_MS && held(s)) return { up: true, why: null, face };
+  if (creepers.some((c) => c.fusing && c.dist < CREEPER_OUT)) return no('fuse');
+  if (creepers.some((c) => c.dist - CREEPER_PACE * until / 1000 < (held(c) ? CREEPER_GAP_FACED : CREEPER_GAP))) return no('near');
+  if (!held(s) || !close.every(held)) return no('melee');
+  return { up: true, why: null, face };
+}
+
 const STEP = Math.PI / 4;
 const LEAN = 12.5 * Math.PI / 180;
 /**
@@ -191,4 +232,4 @@ function guardSteer({ heading, bearing, prev = null } = {}) {
   return { forward: c > 0.1, back: c < -0.1, left: s > 0.1, right: s < -0.1, yaw: _wrap(heading - k * STEP), k };
 }
 
-module.exports = { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, covered, aimBearing, guardSteer, GUARD_RANGE, STRIKE_REACH };
+module.exports = { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, covered, aimBearing, flightParry, guardSteer, GUARD_RANGE, STRIKE_REACH };

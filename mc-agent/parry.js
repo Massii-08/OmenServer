@@ -9,6 +9,7 @@ const REACH = 1.75;             // il touche à 1,43 par axe (sa boîte gonflée
 const PERIOD_MS = 1000;         // un coup toutes les 20 ticks, quoi qu'il arrive
 const PACE = 2.33;              // blocs/s ; un bébé, 5,2
 const BABY_PACE = 5.2;
+const SPIDER_PACE = 4;
 const PUSHED_MS = 500;          // repoussé par un coup, puis le chemin du retour
 const NEAR = 6;                 // au-delà, on ne regarde même pas s'il nous voit
 const LOS_MS = 150;
@@ -49,7 +50,7 @@ function createBlowWatch() {
         const k = of(e.id);
         k.t = now; k.gap = gap;
         const flat = Math.hypot(dx, dz) || 1;
-        const pace = (e.metadata && e.metadata[16] === true ? BABY_PACE : PACE) + (v ? (v.x * dx + v.z * dz) / flat : 0);
+        const pace = (/spider$/.test(e.name || '') ? SPIDER_PACE : e.metadata && e.metadata[16] === true ? BABY_PACE : PACE) + (v ? (v.x * dx + v.z * dz) / flat : 0);
         let walk = 0;
         if (gap > REACH) { if (pace < 0.5) continue; walk = (gap - REACH) / pace * 1000; }
         if (now - k.losAt >= LOS_MS) { k.los = !!sees(e); k.losAt = now; }
