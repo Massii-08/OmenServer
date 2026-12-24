@@ -53,6 +53,17 @@ function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = 
   const place = bot.placeBlock;
   let n = 0, ko = 0, spent = 0, saidAt = -Infinity, pending = null;
 
+  // L'ACCROUPI FANTÔME (24/12) : mineflayer joint à `use_entity` l'état de SA touche, que la garde du bord presse, et le serveur le
+  // recopie. De la 1.21.3 à la 1.21.5 rien ne l'en relève : accroupi, il n'ouvrait plus rien. Seul un vrai accroupi demandé passe.
+  const client = bot._client, send = client && client.write;
+  let crouching = false;                                       // dernière demande par `entity_action`
+  if (typeof send === 'function') client.write = function crouchTrackedWrite(name, params) {
+    const args = [...arguments];
+    if (name === 'entity_action' && params.actionId < 2) crouching = params.actionId === 0;
+    if (name === 'use_entity' && params.sneaking && !crouching && bot.supportFeature('newPlayerInputPacket') && !bot.supportFeature('entityActionUsesStringMapper')) args[1] = { ...params, sneaking: false };
+    return send.apply(this, args);
+  };
+
   const risen = (d) => new Promise((resolve, reject) => {
     let left = RISE_TICKS;
     const look = () => {

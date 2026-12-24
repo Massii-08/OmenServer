@@ -167,6 +167,45 @@ test('un trajet simple finit comme avant : même arrivée, aucune case écartée
   assert.deepStrictEqual(neu.ev.filter((e) => e.type === 'stride_avoid'), []);
 });
 
+// carteE24/NethBot3 (24/12), carte n°1 (64,43,-38) : pour un saut, la bibliothèque n'interroge que la case de la TÊTE à l'arrivée.
+test('un saut raté deux fois : la case du dessus de l\'arrivée coûte aussi, le temps que dure l\'interdiction', () => {
+  for (const parkour of [true, false]) {
+    const bot = makeBot(flat(), [0.5, 64, 0.5]); let t = 1000;
+    installStride(bot, { now: () => t });
+    for (let i = 0; i < 2; i++) {
+      bot.emit('path_update', { status: 'success', path: [Object.assign(node(4, 64, 0), { parkour })] });
+      bot.emit('path_reset', 'stuck');
+    }
+    const cost = (y) => bot.pathfinder.movements.exclusionStep(bot.blockAt(new Vec3(4, y, 0)));
+    assert.ok(cost(64) > 100, 'la case elle-même');
+    assert.strictEqual(cost(65) > 100, parkour, parkour ? 'saut : la tête aussi' : 'marche ordinaire : rien au-dessus');
+    t += 45000;
+    assert.deepStrictEqual([cost(64), cost(65)], [0, 0]);
+  }
+});
+
+// Carte n°2, fer (77,22,120) : `jump` tenu dans l'eau, il flotte au-dessus d'une case plus basse, jamais atteinte (|dy| < 1).
+test('dans l\'eau, une case dépassée par le dessus est retirée ; jamais la dernière', () => {
+  const after = ({ wet = true, at = [0.5, 65.2, 0.5], mining = false, alone = false } = {}) => {
+    const bot = makeBot(flat(), [0.5, 64, 0.5]);
+    installStride(bot);
+    // La case suivante est à creuser : cut() ne raccourcit jamais ce chemin, seule la règle de l'eau peut le faire.
+    const live = [node(0, 64, 0), Object.assign(node(6, 64, 0), { toBreak: [{}] })].slice(0, alone ? 1 : 2);
+    bot.emit('path_update', { status: 'success', path: live });
+    bot.pathfinder.isMining = () => mining;
+    Object.assign(bot.entity, { isInWater: wet, onGround: false, position: new Vec3(...at) });
+    bot.emit('physicsTick');
+    return live.map((n) => [n.x, +n.y.toFixed(1)]);
+  };
+  const kept = [[0.5, 64], [6.5, 64]];
+  assert.deepStrictEqual(after(), [[0.5, 65.2], [6.5, 64]], '1,2 bloc au-dessus, pile dessus : retirée, `here()` à sa place');
+  assert.deepStrictEqual(after({ wet: false }), kept, 'hors de l\'eau');
+  assert.deepStrictEqual(after({ at: [1.5, 65.2, 0.5] }), kept, 'trop loin');
+  assert.deepStrictEqual(after({ at: [0.5, 64.8, 0.5] }), kept, 'à moins d\'un bloc : elle la compte elle-même');
+  assert.deepStrictEqual(after({ mining: true }), kept, 'il creuse');
+  assert.deepStrictEqual(after({ alone: true }), [[0.5, 64]], 'la dernière');
+});
+
 test('index.js charge la foulée derrière le pathfinder', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   const at = src.indexOf('bot.loadPlugin(pathfinder);');

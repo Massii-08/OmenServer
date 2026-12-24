@@ -224,6 +224,35 @@ test('deux poses refusées sur la même case : le pathfinder n en prévoit pas d
   assert.strictEqual(up(), 1, 'une minute après, il réessaie');
 });
 
+// carteD25/NethBot1 (24/12) : un coup donné la garde du bord pressée accroupissait le bot côté serveur, 11 ouvertures refusées.
+test('un coup sur une entité ne l accroupit pas côté serveur, hors d une vraie pose accroupie', async () => {
+  for (const [version, expected] of [['1.21.4', false], ['1.21.6', true], ['1.21.1', true]]) {
+    const w = world({ version });
+    const sent = [], client = { write(name, m, extra) { sent.push({ name, m, extra, self: this }); return 'ok'; } };
+    w.bot._client = client;
+    installPillarPlace(w.bot);
+    const hit = { target: 7, mouse: 1, sneaking: true };
+    assert.strictEqual(w.bot._client.write('use_entity', hit, 'x'), 'ok', version);
+    assert.deepStrictEqual([sent[0].m.sneaking, hit.sneaking, sent[0].extra, sent[0].self === client], [expected, true, 'x', true], version);
+    const up = { target: 7, mouse: 1, sneaking: false };
+    w.bot._client.write('use_entity', up);
+    assert.strictEqual(sent[1].m, up, 'un coup debout passe tel quel');
+  }
+  const w = world();
+  const hits = [];
+  w.bot._client = { write: (name, m) => { if (name === 'use_entity') hits.push(m.sneaking); } };
+  const hit = () => w.bot._client.write('use_entity', { target: 7, sneaking: true });
+  const sprint = () => { for (const actionId of [3, 4]) w.bot._client.write('entity_action', { actionId }); };
+  w.bot.placeBlock = async () => { hit(); sprint(); hit(); };
+  installPillarPlace(w.bot);
+  const job = w.bot.placeBlock({ name: 'furnace', position: new Vec3(1, 64, 0) }, new Vec3(1, 0, 0));
+  await w.tick(3);
+  await job;
+  sprint();
+  hit();
+  assert.deepStrictEqual(hits, [true, true, false], 'accroupi pour de vrai : le coup le garde accroupi ; ensuite, non');
+});
+
 test('branché dans index.js, une seule fois', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   assert.match(src, /for \(const m of \[moves, bot\.collectBlock && bot\.collectBlock\.movements, bot\.pvp && bot\.pvp\.movements\]\) avoidRefused\(m, bot\);/);
