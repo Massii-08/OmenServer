@@ -17273,8 +17273,15 @@ function dawnExitThreatsNow() {
     const list = _exitThreatList(self, _shelterExitEye(self));
     // `close` (25/10) : menaces à ≤ 12 blocs — passé la borne, elles PROLONGENT l'attente (shelter.dawnExitPlan).
     const close = list.filter((t) => Number.isFinite(t.d) && t.d <= 12).length;
-    return { hostiles: list.filter((t) => !t.creeper).length, creepers: list.filter((t) => t.creeper).length, close };
+    return Object.assign({ hostiles: list.filter((t) => !t.creeper).length, creepers: list.filter((t) => t.creeper).length, close,
+      nearest: list.length ? Math.min(...list.map((t) => t.d)) : null }, exitFitNow());
   } catch (e) { return { hostiles: 0, creepers: 0, close: 0 }; }
+}
+
+/** Ce qu'il faut à la sortie pour se passer d'attendre : ses PV, et une épée ou une hache (comme shouldShelter). */
+function exitFitNow() {
+  const items = (bot.inventory && bot.inventory.items()) || [];
+  return { hp: bot.health, armed: items.some((i) => i && /_(sword|axe)$/.test(i.name)) };
 }
 
 /** À la sortie (`onExit`) : menaces en vue → s'en éloigner d'abord, but verrouillé 5 s. Jamais de throw. */
@@ -17285,6 +17292,8 @@ function exitAwayFromThreats() {
     const self = { x: p.x, y: p.y, z: p.z };
     const list = _exitThreatList(self, { x: self.x, y: self.y + 1.62, z: self.z });
     if (!list.length) return;
+    const fit = exitFitNow();
+    if (list.length === 1 && fit.armed && fit.hp > 10) return;   // sorti pour s'en occuper, pas pour courir
     const c = { x: 0, z: 0 };
     for (const t of list) { c.x += t.e.position.x / list.length; c.z += t.e.position.z / list.length; }
     const dest = creeperAwayPoint(self, { x: c.x, y: self.y, z: c.z }, DAWN_EXIT_AWAY_KEEP);
@@ -17310,6 +17319,7 @@ function exitAwayFromThreats() {
 const SPAWN_SENSE_MS = 4000;          // fenêtre d'observation après le spawn (98/263 menaces vues < 4 s)
 const SPAWN_SENSE_STEP_MS = 400;
 const THREAT_HIDE_MAX_MS = 90000;     // borne de l'attente « zone vide » (règle de vitesse du propriétaire)
+const HIDE_CLOSE_EXTRA_MS = 15000;    // un monstre tout près : quinze secondes de plus, puis il sort (avant la borne extérieure, + 20 s, qui le laisserait au fond)
 const WOOD_HIDE_MAX_MS = 60000;       // bois : on attend moins, la récolte reprend vite
 const WOOD_HIDE_WINDOW_MS = 90000;    // …et plus AUCUN repli commencé après 90 s : un abri dure ≤ ~80 s, on finit
                                       // donc avant le garde-fou du skill (SKILL_TIMEOUTS.gatherLog = 180 s) — sinon
@@ -17468,7 +17478,7 @@ async function hideFromThreat(why, danger, opts = {}) {
       res = await withTimeout(shelterUntilDawn(bot, tok, {
         emit, hostilesNear: hostilesNearNow, worn: () => _wornArmor().size,
         exitThreats: dawnExitThreatsNow, onExit: exitAwayFromThreats,   // sortie sûre (fix 20/10)
-        dawnWaitMaxMs: maxWaitMs, endWhenDisplaced: () => nightLockdownNow(), inside: opts.inside,
+        dawnWaitMaxMs: maxWaitMs, dawnHardMaxMs: maxWaitMs + HIDE_CLOSE_EXTRA_MS, endWhenDisplaced: () => nightLockdownNow(), inside: opts.inside,
       }), (night || opts.inside ? 13 * 60 * 1000 : 0) + maxWaitMs + 20000,
       () => { tok.cancelled = true; try { stopMotion(); } catch (e) {} });
     } finally { _stillBusy = false; }
