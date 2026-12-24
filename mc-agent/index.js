@@ -11608,7 +11608,8 @@ async function finishFurnaceJob(why, maxWaitMs = 90000, opts = {}) {
 // entre deux buts (forgeFrontier), dans le hook du branch-mine et entre deux diamants (mineForgeTick).
 // ⚠️ NIVEAU MODULE (piège #56).
 let _forgeRetryAt = 0,            // forge sans progrès → 3 min sans retenter
-  _forgeStalled = false;          // la dernière a buté sur un four figé, tout le fer revenu : reprise en 10 s, une fois de suite
+  _forgeStalled = false,          // la dernière a buté sur un four figé, tout le fer revenu : reprise en 10 s, une fois de suite
+  _forgeSkipAt = 0;               // dernier event forge_skipped (≤ 1 / 20 s)
 let _forgeWait = false;           // fonte de la forge entre deux buts : une attente debout, pas un geste (mateGateNow)
 const FORGE_RETRY_MS = 180000, FORGE_STALL_RETRY_MS = 10000;
 const FORGE_MAX_MS = 300000;         // la cuisson, et la grappe prise pendant ce temps
@@ -11926,11 +11927,22 @@ async function forgeFrontier(g) {
 
 /** Dans la mine (hook du branch-mine) et entre deux diamants : lingots prêts → forger la pièce SUR PLACE. */
 async function mineForgeTick() {
-  if (Date.now() < _forgeRetryAt || taskToken.cancelled || craftLowHpBlocked()) return;
+  const tok = taskToken;   // CAPTURÉ
   const sig = forgeSig();
   const plan = forgePlan(sig);
-  if (!plan || plan.act !== 'craft' || !(bot.entity && bot.entity.onGround) || isInWater(bot)) return;
-  await _forgeRun('mine', plan, { ironKeep: sig.ironKeep, noSmelt: true, inPlace: true }, 60000, null);
+  if (tok.cancelled || !plan || plan.act !== 'craft') return;
+  const inAir = () => !(bot.entity && bot.entity.onGround);
+  let why = Date.now() < _forgeRetryAt ? 'retry' : craftLowHpBlocked() ? 'low_hp' : null;
+  if (!why) {
+    // Il vient de casser ses fours, parfois sous ses pieds : qu'il retombe (24/12, carteC27/NethBot3 : dix lingots portés 2,4 min pour rien).
+    for (const t0 = Date.now(); inAir() && !isInWater(bot) && !tok.cancelled && Date.now() - t0 < 1500;) await sleep(100);
+    if (tok.cancelled) return;
+    why = isInWater(bot) ? 'water' : inAir() ? 'in_air' : null;
+  }
+  if (!why) { await _forgeRun('mine', plan, { ironKeep: sig.ironKeep, noSmelt: true, inPlace: true }, 60000, null); return; }
+  if (Date.now() - _forgeSkipAt < 20000) return;
+  _forgeSkipAt = Date.now();
+  emit({ type: 'forge_skipped', why, ingots: sig.ingots, cost: sig.nextCost });
 }
 
 async function _forgeRun(where, plan, armorOpts, ms, goalName) {

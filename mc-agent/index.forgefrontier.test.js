@@ -335,6 +335,41 @@ test('mineForgeTick : lingots prêts → forge sur place sans fondre ; fer brut 
   assert.deepStrictEqual({ ...sb.armorCalls[0] }, { ironKeep: 0, noSmelt: true, inPlace: true });
 });
 
+// carteC27/NethBot3 7,34 (24/12) : dix lingots repris, trois fours cassés sous lui ou contre lui, et les jambières forgées 2,4 min plus tard seulement.
+test('mineForgeTick : encore en l air → il attend ses pieds, une seconde et demie au plus, puis forge', async () => {
+  const run = async (lands, o) => {
+    const sb = sandbox({ bag: { iron_ingot: 10 }, ...o });
+    sb.bot.entity.onGround = false;
+    sb.sleep = async (ms) => { sb.clock.t += ms; if (sb.clock.t - T0 >= lands) sb.bot.entity.onGround = true; if (o && o.cutAt && sb.clock.t - T0 >= o.cutAt) sb.taskToken.cancelled = true; };
+    await sb.mineForgeTick();
+    return { forged: sb.armorCalls.length, ms: sb.clock.t - T0, skips: ev(sb, 'forge_skipped').map((e) => ({ ...e })) };
+  };
+  assert.deepStrictEqual(await run(600), { forged: 1, ms: 600, skips: [] });
+  assert.deepStrictEqual(await run(Infinity), { forged: 0, ms: 1500, skips: [{ type: 'forge_skipped', why: 'in_air', ingots: 10, cost: 4 }] });
+  assert.deepStrictEqual(await run(Infinity, { cutAt: 300 }), { forged: 0, ms: 300, skips: [] }, 'jeton annulé : il rend la main, sans rien dire');
+  assert.deepStrictEqual(await run(600, { cutAt: 600 }), { forged: 0, ms: 600, skips: [] }, 'annulé en touchant le sol : pas de forge non plus');
+  assert.deepStrictEqual(await run(Infinity, { bag: { raw_iron: 10, coal: 4 } }), { forged: 0, ms: 0, skips: [] }, 'rien à forger tout de suite : aucune attente');
+});
+
+test('mineForgeTick : des lingots pour une pièce et pas de forge → forge_skipped dit pourquoi, une fois par vingt secondes', async () => {
+  const why = async (set) => {
+    const sb = sandbox({ bag: { iron_ingot: 5 } });
+    set(sb);
+    await sb.mineForgeTick();
+    assert.strictEqual(sb.armorCalls.length, 0);
+    assert.strictEqual(sb.clock.t, T0, 'pas d attente pour ce qui ne passera pas en une seconde');
+    return ev(sb, 'forge_skipped').map((e) => e.why);
+  };
+  assert.deepStrictEqual(await why((sb) => { sb.craftLowHpBlocked = () => true; }), ['low_hp']);
+  assert.deepStrictEqual(await why((sb) => { sb.isInWater = () => true; sb.bot.entity.onGround = false; }), ['water']);
+  const sb = sandbox({ bag: { iron_ingot: 5 } });
+  await sb.mineForgeTick();                                          // la pièce ne sort pas : trois minutes de repos
+  assert.strictEqual(sb.armorCalls.length, 1);
+  for (let i = 0; i < 5; i++) { sb.clock.t += 9000; await sb.mineForgeTick(); }
+  assert.strictEqual(sb.armorCalls.length, 1);
+  assert.deepStrictEqual(ev(sb, 'forge_skipped').map((e) => e.why), ['retry', 'retry']);
+});
+
 test('ramassage pendant un skill → s\'équiper seulement ; fenêtre de four ouverte → reporté', async () => {
   const sb = sandbox();
   sb.schedulePickupEquip();
