@@ -1360,16 +1360,25 @@ const BotsModule = {
   </div>
   <div id="mca-w-msa-${this._escapeHtml(b.id)}"></div>`;
  }).join('');
+ const mode = this._mcaWorkerMode || 'companion';
+ const modeOptions = [
+  ['companion', 'mcagent.bot.mode_companion'], ['iron_armor', 'mcagent.obj_iron_armor'],
+  ['stone_pickaxe', 'mcagent.obj_stone'], ['iron_pickaxe', 'mcagent.obj_iron'],
+  ['diamond', 'mcagent.obj_diamond'], ['resource', 'mcagent.obj_resource'],
+ ].map(([value, key]) => `<option value="${value}"${value === mode ? ' selected' : ''}>${Lang.t(key)}</option>`).join('');
+ // L'état « lancement en cours » est rendu ici : l'auto-refresh 5s recrée le bouton.
+ const launching = this._mcaLaunchingGroup === g.id;
+ const showLaunchAll = launching || workers.filter((b) => !this._botSession(b.username)).length >= 2;
+ const launchAllBtn = showLaunchAll
+  ? `<button id="mca-w-launch-all" class="btn btn-primary btn-sm"${launching ? ' disabled' : ''} onclick="BotsModule.startAllWorkerBots()">${Lang.t(launching ? 'mcagent.bot.launch_all_busy' : 'mcagent.bot.launch_all')}</button>`
+  : '';
  root.innerHTML = `
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
   <label class="form-label" style="margin:0;">${Lang.t('mcagent.bot.mode')}</label>
-  <select id="mca-w-objective" class="form-input" style="max-width:240px;">
-   <option value="companion">${Lang.t('mcagent.bot.mode_companion')}</option>
-   <option value="stone_pickaxe">${Lang.t('mcagent.obj_stone')}</option>
-   <option value="iron_pickaxe">${Lang.t('mcagent.obj_iron')}</option>
-   <option value="diamond">${Lang.t('mcagent.obj_diamond')}</option>
-   <option value="resource">${Lang.t('mcagent.obj_resource')}</option>
+  <select id="mca-w-objective" class="form-input" style="max-width:240px;" onchange="BotsModule._mcaWorkerMode=this.value">
+   ${modeOptions}
   </select>
+  ${launchAllBtn}
  </div>
  ${workers.length ? rows : `<div style="font-size:12px;color:var(--text-dim);padding:8px 0;">${Lang.t('mcagent.bot.empty')}</div>`}
  <div style="margin-top:8px;">
@@ -1454,19 +1463,51 @@ const BotsModule = {
  if (!g) return;
  const mode = (document.getElementById('mca-w-objective') || {}).value || 'companion';
  const bot = (g.bots || []).find((b) => b.id === botId) || {};
- const body = { server_id: g.id, bot_id: botId };
+ const data = await this._launchWorker(g.id, botId, mode);
+ if (!data) return;
+ await this._reloadGroupWorkers();
+ // Microsoft device-code : on cherche l'event msa dans le transcript de la session fraîche.
+ if (bot.auth === 'microsoft' && data.session_id) this._pollWorkerMsa(botId, data.session_id);
+ },
+
+ // Envoie la demande de lancement d'un ouvrier. Renvoie la réponse du serveur, ou false (Toast affiché).
+ async _launchWorker(serverId, botId, mode) {
+ const body = { server_id: serverId, bot_id: botId };
  // companion = compagnon LLM (pas d'autonomie) ; sinon objectif planner autonome.
  if (mode !== 'companion') { body.autonomous = true; body.objective = mode; }
  // Bot ressource : quota mission par défaut (15💎/15 or/64 redstone/64 lapis/64 fer)
  if (mode === 'resource') body.quota = { diamond: 15, gold: 15, redstone: 64, lapis: 64, iron: 64 };
+ // Armure de fer : les bots s'équipent en équipe, sans /give.
+ if (mode === 'iron_armor') { body.no_give = true; body.regroup = true; }
  const r = await Auth.apiCall('/api/mc-agent/run', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
  });
  const data = await (r ? r.json().catch(() => ({})) : Promise.resolve({}));
- if (!r || !r.ok) { Toast.error((data && data.detail) || Lang.t('mcagent.bot.launch_err')); return; }
- await this._reloadGroupWorkers();
- // Microsoft device-code : on cherche l'event msa dans le transcript de la session fraîche.
- if (bot.auth === 'microsoft' && data.session_id) this._pollWorkerMsa(botId, data.session_id);
+ if (!r || !r.ok) { Toast.error((data && data.detail) || Lang.t('mcagent.bot.launch_err')); return false; }
+ return data || {};
+ },
+
+ // Lance les ouvriers hors ligne du groupe l'un après l'autre (le serveur espace les connexions).
+ async startAllWorkerBots() {
+ const g = this._mcaGroup();
+ if (!g || this._mcaLaunchingGroup) return;
+ const mode = (document.getElementById('mca-w-objective') || {}).value || this._mcaWorkerMode || 'companion';
+ const offline = (g.bots || []).filter((b) => b.role === 'worker' && !this._botSession(b.username));
+ const msa = [];
+ this._mcaLaunchingGroup = g.id;
+ try {
+  this._renderWorkersBody();
+  for (const bot of offline) {
+   const data = await this._launchWorker(g.id, bot.id, mode);
+   if (!data) break;
+   if (bot.auth === 'microsoft' && data.session_id) msa.push([bot.id, data.session_id]);
+  }
+ } finally {
+  this._mcaLaunchingGroup = null;
+  if (document.getElementById('mca-w-root')) await this._reloadGroupWorkers();
+  // Après le re-rendu, sinon il effacerait l'encart Microsoft.
+  msa.forEach(([botId, sessionId]) => this._pollWorkerMsa(botId, sessionId));
+ }
  },
 
  async stopWorkerBot(sessionId) {
@@ -1532,6 +1573,7 @@ const BotsModule = {
  <select id="mca-objective" class="form-input" style="max-width:260px;">
  <option value="stone_pickaxe">${Lang.t('mcagent.obj_stone')}</option>
  <option value="iron_pickaxe">${Lang.t('mcagent.obj_iron')}</option>
+ <option value="iron_armor">${Lang.t('mcagent.obj_iron_armor')}</option>
  <option value="diamond">${Lang.t('mcagent.obj_diamond')}</option>
  <option value="mapper">${Lang.t('mcagent.obj_mapper')}</option>
  </select>
@@ -1676,6 +1718,7 @@ const BotsModule = {
  const profile = (document.getElementById('mca-profile') || {}).value || undefined;
  bodyData = { host, port, user, auth, profile, autonomous, objective, world_label: worldLabel };
  }
+ if (autonomous && objective === 'iron_armor') { bodyData.no_give = true; bodyData.regroup = true; }
  const r = await Auth.apiCall('/api/mc-agent/run', {
  method: 'POST',
  headers: { 'Content-Type': 'application/json' },
