@@ -120,5 +120,5 @@ test('cutterFromStack : le vrai appelant, pathfinder nommé, plomberie et stopMo
 
 test('index.js : le tunnel reprend lui aussi un coup coupé par la survie', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.js'), 'utf8');
-  assert.match(src, /_tunnelToRaw\(b, target, Object\.assign\(\{ handBusy \}, opts\), token\)/);
+  assert.match(src, /_tunnelToRaw\(b, target, Object\.assign\(\{ handBusy\b[^\n]* \}, opts\), token\)/);
 });

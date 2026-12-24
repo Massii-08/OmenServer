@@ -299,7 +299,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null, steer = null, shaft = false } = {}, outer, teleported, spent, holes, legs, sunk) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null, steer = null, shaft = false, behind = null } = {}, outer, teleported, spent, holes, legs, sunk) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -450,6 +450,13 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // TOUT DROIT D'ABORD : un bloc au lieu de trois.
     if (!col || col.x !== fx || col.z !== fz) col = { x: fx, z: fz, top: Math.max(fy, lastY) };
     lastY = fy;
+    // POURSUIVI (24/12) : ce qui est ouvert dans son dos se bouche dès que la marche s'y prête, puis il continue (index.js, closeBehind).
+    if (behind && behind.due(dir)) {
+      const b0 = Date.now();
+      if (await clock('survival', () => behind.close(dir))) col.lid = true;
+      stepT0 += Date.now() - b0;
+      if (token.cancelled) return out();
+    }
     if (shaft && !flat && !col.shut && legs.able && bot.entity.onGround === true) {
       const r = await sink(fx, fy, fz);
       if (r === 'sunk') { sunk.levels++; sinkAt = landed; steps++; if (late()) return tooSlow(); continue; }

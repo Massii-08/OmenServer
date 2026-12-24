@@ -122,6 +122,11 @@ async function _tunnel(bot, target, opts, token, legs) {
     else dir = lastDir || { dx: 1, dz: 0 };                   // pile en dessous → cap stable
     lastDir = dir;
 
+    if (opts.behind && opts.behind.due(dir)) {                 // poursuivi : il bouche derrière lui et continue (index.js, closeBehind)
+      await opts.behind.close(dir);
+      if (token && token.cancelled) return { ok: true, cancelled: true };
+    }
+
     const descending = dyT < -1;
 
     // Sondages anti-lave (pattern descendDiagonal) : devant, devant-bas, devant-haut,
