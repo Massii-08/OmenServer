@@ -8,6 +8,7 @@ const { FOOD_POINTS } = require('./food');
 const { REGEN_FOOD } = require('./reflexes');
 
 const HURT_HP = 10;                   // en dessous, une mauvaise rencontre au fond est une mort
+const CAVE_HURT_HP = 12;              // = caveIron.CAVE_MIN_HP : sous ce seuil la grotte est refusée
 const STARVING_FOOD = 4;              // famine : les PV vont tomber, blessé ou pas
 const EPISODE_MAX_MS = 6 * 60000;     // un épisode rend la main au bout de 6 min…
 const MAX_RUNS = 4;                   // …ou de 4 sorties (troupeau connu), 2 sinon : pas de boucle à vide
@@ -70,11 +71,13 @@ const NIGHT_BITE_COST = 16;
 
 const _n = (v) => typeof v === 'number' && Number.isFinite(v);
 
-/** Le bot est-il dans l'impasse (rien en poche, plus de régénération, blessé ou affamé) ? */
-function needsFoodFirst({ health, food, points } = {}) {
+/** Le bot est-il dans l'impasse (rien en poche, plus de régénération, blessé ou affamé) ?
+ *  `deep` : galerie choisie faute de grotte — entre 10 et 12 PV il y passait des minutes sans jamais guérir. */
+function needsFoodFirst({ health, food, points, deep } = {}) {
   if (!_n(health) || !_n(food) || !_n(points) || !(health > 0)) return false;   // donnée absente ≠ zéro
   if (points > 0) return false;                                                // au filet « manger » d'agir
-  return food <= STARVING_FOOD || (health <= HURT_HP && food <= REGEN_FOOD);
+  const hurt = deep ? health < CAVE_HURT_HP : health <= HURT_HP;
+  return food <= STARVING_FOOD || (hurt && food <= REGEN_FOOD);
 }
 
 /** Demande publiée dans le battement : poche vide et vraie faim, ou blessé sans régénération possible (rdvp1/NethBot3 : 0,99 PV, faim 16). */

@@ -4152,8 +4152,12 @@ function dyingNow() {
   return _dying;
 }
 
-function foodFirstNeed() {
-  try { return needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)) }); } catch (e) { return false; }
+/** `g` : seule une galerie (faute de grotte) sans armure complète relève le seuil ; ailleurs, à 11 PV, le travail reste utile. */
+function foodFirstNeed(g) {
+  try {
+    const deep = !!g && (g.name === 'descend_y16' || g.name === 'iron_deep') && _wornArmor().size < 4;
+    return needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), deep });
+  } catch (e) { return false; }
 }
 
 /** PV critiques sans régénération, de nuit → rester terré (hungerFirst.nightHold). Relâché après une attente
@@ -4206,7 +4210,7 @@ async function foodFirstStep(g, gen) {
     if (typeof _rdvPending !== 'undefined' && _rdvPending && !_shelterInFlight) { await rdvReceiveStep(gen); continue; }   // un équipier m'appelle à ma base : il a à manger
     const now = Date.now();
     const dying = canDie && dyingNow();
-    const need = dying || foodFirstNeed();
+    const need = dying || foodFirstNeed(g);
     // Mourant, la nuit : à l'abri jusqu'à l'aube, même relâché il y a peu (6 à 10 PV compris) ; 12 min au plus.
     const hold = need && (dying ? nightHold({ health: Math.min(bot.health, HOLD_HP), food: bot.food, isNight: foodDark() }) : lowHpNightHold());
     // UN DONNEUR MOURANT, d'abord : au fond avec le fer d'un équipier, le forger là où il est ; une pièce prête et sa base à un /home, la
