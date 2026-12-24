@@ -28,13 +28,27 @@ test('batteryFuel : au bois, 2 planches pour 3 fers ; les bûches converties en 
   assert.strictEqual(F.batteryFuel(bag({ crafting_table: 1, stick: 4, oak_planks: 3 }), [3, 3]), null, 'une part sans feu : pas de batterie');
 });
 
-test('batteryPlan : 8 fers, un four en poche et de la pierre → trois fours, 30 s de cuisson au lieu de 80', () => {
+test('batteryPlan : 8 fers, un four en poche et de la pierre → quatre fours, 20 s de cuisson au lieu de 80', () => {
   const p = F.batteryPlan({ items: bag({ furnace: 1, cobblestone: 64, coal: 9 }), count: 8, canCraft: true });
-  assert.strictEqual(p.n, 3);
-  assert.strictEqual(p.craft, 2);
-  assert.deepStrictEqual(p.units.map((u) => u.count), [3, 3, 2]);
-  assert.strictEqual(p.cookMs, 30000);
+  assert.strictEqual(p.n, 4);
+  assert.strictEqual(p.craft, 3);
+  assert.deepStrictEqual(p.units.map((u) => u.count), [2, 2, 2, 2]);
+  assert.strictEqual(p.cookMs, 20000);
   assert.strictEqual(p.count, 8);
+});
+
+// JUSQU'À CINQ FOURS (24/12, douze parties : 60 s par bot debout devant la cuisson ; dernier lot 8,2 fers dans 2,7 fours).
+test('batteryPlan : un quatrième, un cinquième four seulement quand ils rapportent plus que leurs gestes', () => {
+  const n = (count, o) => F.batteryPlan({ items: bag({ ...WOOD, furnace: 1, cobblestone: 64, coal: 20, torch: 8, ...o }), count, canCraft: true }).n;
+  assert.deepStrictEqual([3, 4, 5, 6].map((c) => n(c)), [1, 2, 3, 3], 'un petit lot : dix secondes de cuisson ne valent pas deux fours de plus');
+  assert.deepStrictEqual([7, 8, 9, 10, 12].map((c) => n(c)), [4, 4, 3, 5, 4]);
+  assert.deepStrictEqual([15, 16, 20, 24].map((c) => n(c)), [5, 4, 5, 5], 'carteE17/NethBot3 4,41 : vingt fers dans deux fours, 100 s');
+  assert.strictEqual(n(24, { cobblestone: 0, furnace: 9 }), F.BATTERY_MAX, 'neuf en poche : cinq au plus');
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, furnace: 5, coal: 3, torch: 8 }), count: 15 }).n, 3, 'un charbon par four : trois charbons, trois fours');
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, furnace: 5, oak_planks: 10 }), count: 15 }).n, 5, 'cinq fois trois fers, deux planches chacun');
+  assert.strictEqual(F.batteryPlan({ items: bag({ ...WOOD, furnace: 1, cobblestone: 64, coal: 20, torch: 8 }), count: 15, short: 24, canCraft: true }).n, 5, 'les neuf fers d après cuiront dans trois : ils ne pèsent pas sur ceux-ci');
+  const dug = F.batteryPlan({ items: bag({ ...WOOD, furnace: 1, coal: 20, torch: 8 }), count: 24, canCraft: true, keep: 4, dig: 60 });
+  assert.deepStrictEqual([dug.n, dug.stone], [3, 20], 'la pierre des deux derniers se casse pendant que ça cuit, pas avant');
 });
 
 test('batteryPlan : 4 fers → deux fours ; 3 fers → un seul', () => {
@@ -174,7 +188,7 @@ test('batteryPlan : aucun four en poche → le premier se taille ici, avant la r
   assert.strictEqual(p.craft, 1);
   assert.strictEqual(F.batteryPlan({ items: bag({ cobblestone: 9, coal: 9 }), count: 8 }), null, 'sans table : rien');
   assert.strictEqual(F.batteryPlan({ items: bag({ cobblestone: 5, coal: 9 }), count: 8, canCraft: true }), null);
-  assert.strictEqual(F.batteryPlan({ items: bag({ cobblestone: 64, coal: 9 }), count: 8, canCraft: true }).craft, 3);
+  assert.strictEqual(F.batteryPlan({ items: bag({ cobblestone: 64, coal: 9 }), count: 8, canCraft: true }).craft, 4);
   assert.strictEqual(F.furnaceAtHand(bag({ furnace: 1 }), false), true);
   assert.strictEqual(F.furnaceAtHand(bag({ cobbled_deepslate: 8 }), true), true);
   assert.strictEqual(F.furnaceAtHand(bag({ cobblestone: 64 }), false), false);
@@ -260,6 +274,29 @@ test('furnaceSpots : tunnel 1×2, premier four devant → jamais la dernière so
   assert.deepStrictEqual(l[0].cell, { x: 1, y: 21, z: 0 });
   assert.ok(!l.some((s) => s.ref.x === 1 && s.ref.y === 20 && s.ref.z === 0), 'un clic sur le four l ouvrirait');
   assert.strictEqual(l[1].dig, true);
+});
+
+test('furnaceSpots : cinq fours, une sortie reste toujours, en plein air comme dans un tunnel 1×2', () => {
+  const feet = { x: 0, y: 64, z: 0 };
+  const near = { x: 1, y: 64, z: 0 };
+  // Posés l'un après l'autre, chacun dans la meilleure case qui reste.
+  const four = (open, canDig) => {
+    const put = { '1,64,0': OVEN };
+    const cells = [];
+    for (let i = 1; i < F.BATTERY_MAX; i++) {
+      const [s] = F.furnaceSpots({ feet, near, read: world(open, put), canDig });
+      if (!s) break;
+      cells.push(s);
+      put[`${s.cell.x},${s.cell.y},${s.cell.z}`] = OVEN;
+    }
+    const read = world(open, put);
+    return { cells, exits: [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([x, z]) => read(x, 64, z) === AIR && read(x, 65, z) === AIR).length };
+  };
+  const plain = four((x, y) => y >= 64, false);
+  assert.deepStrictEqual([plain.cells.length, plain.exits], [4, 3], 'les quatre coins');
+  const tunnel = four((x, y, z) => z === 0 && (y === 64 || y === 65) && x <= 1 && x >= -9, true);
+  assert.deepStrictEqual([tunnel.cells.length, tunnel.exits], [4, 1], 'au-dessus du premier, puis des niches');
+  assert.ok(tunnel.cells.every((s) => Math.hypot(s.cell.x, s.cell.z) <= 1), 'tout à portée de main');
 });
 
 test('furnaceSpots : sans pioche, pas de niche ; jamais au bord de l eau ou de la lave', () => {
