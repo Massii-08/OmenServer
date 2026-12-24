@@ -33,3 +33,5 @@ python aide_site.py site9                                    # que font les bots
 ```
 
 Un comportement derrière un droit (`isAllowed('/tpa …')`) ne se voit QUE par là (piège #172 et #173).
+
+`python3 blocs.py <bras>`, lancé sur l'Omen pendant une partie d'`essai_site.py`, pose des blocs sur les trois bots par la console du serveur et dit en combien de temps ils se dégagent (piège #174). La partie n'est plus une mesure de temps.
