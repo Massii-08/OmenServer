@@ -5,6 +5,7 @@
 #   menu   : les objectifs du menu actuel du site, sans option, comme un clic
 # Toutes les donnees restent dans /dev/shm/mc-bench/<bras> : rien n'est lu ni ecrit dans data/ de la production.
 # MC_SRC=<dossier qui contient mc-agent/> : essayer des bots pas encore installes, toujours avec le lanceur du site.
+# SUITE=1 : ne s'arrete pas a l'armure de fer, joue jusqu'aux minutes max (aide a l'equipe, puis diamants).
 import json
 import os
 import pathlib
@@ -148,7 +149,7 @@ while True:
             print('MORT PROVOQUEE', v, flush=True)
     o, t = etat(), (time.time() * 1000 - t0) / 60000
     (D / 'progres.json').write_text(json.dumps({'t': round(t, 1), **o, 'memoire_mo': memoire, 'relances': relances[-10:]}))
-    if t > MAX or (MODE == 'equipe' and all(4 in o[n]['pieces'] for n in sids)):
+    if t > MAX or (MODE == 'equipe' and not os.environ.get('SUITE') and all(4 in o[n]['pieces'] for n in sids)):
         break
     time.sleep(10)
 print('FIN', (D / 'progres.json').read_text(), flush=True)
