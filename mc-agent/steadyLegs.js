@@ -4,6 +4,8 @@
 // l'air, si la case suivante est à creuser, plus du tout avant le sol. Un regard posé entre deux ticks (jeter des pierres,
 // frapper en marchant, tendre un objet) emportait donc un pas, ou tout un saut, de travers : ici l'ancien regard, rendu en plein
 // saut, a fait manquer le bloc visé. La tête tourne toujours (l'objet part du bon côté), les jambes gardent le cap du chemin.
+// Un cap DEMANDÉ pendant le tick compte, même si la tête l'avait déjà (siteC3/NethBot2 5,01 : `bot.dig` l'avait tournée au nord
+// entre deux ticks, le saut suivant partait encore à l'est, 15 blocs de vide).
 
 const LEGS = Symbol.for('mca.steadyLegs');
 
@@ -20,11 +22,15 @@ function installSteadyLegs(bot, onKeep = () => {}) {
   let course = null;                 // le cap du trajet, null hors trajet
   let before = null;                 // la tête au début du tick
   let keys = null; let mine = null;  // les touches du vrai bot : pathfinder et foulée simulent aussi des trajets
-  bot.prependListener('physicsTick', () => { mine = keys; before = bot.entity ? bot.entity.yaw : null; });
-  // Tournée pendant le tick : c'est un cap. Sinon l'ancien vaut encore (le pathfinder se tait jusqu'au sol).
+  let ticking = false; let asked = false;   // un regard demandé pendant ce tick
+  const look = bot.look;             // les propriétés suivent : enderman.js y reconnaît son enveloppe
+  if (typeof look === 'function') bot.look = Object.assign(function steadyLook(...args) { if (ticking) asked = true; return look.apply(this, args); }, look);
+  bot.prependListener('physicsTick', () => { mine = keys; before = bot.entity ? bot.entity.yaw : null; ticking = true; asked = false; });
+  // Demandé ou tourné pendant le tick : c'est un cap. Sinon l'ancien vaut encore (le pathfinder se tait jusqu'au sol).
   bot.on('physicsTick', () => {
+    ticking = false;
     if (!bot.entity || !bot.pathfinder.isMoving()) course = null;
-    else if (course === null || bot.entity.yaw !== before) course = bot.entity.yaw;
+    else if (course === null || asked || bot.entity.yaw !== before) course = bot.entity.yaw;
   });
   bot.on('forcedMove', () => { course = null; });
   ph.simulatePlayer = function steadyLegs(st, world) {

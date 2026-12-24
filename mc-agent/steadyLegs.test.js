@@ -12,6 +12,7 @@ const { Physics, PlayerState } = require('prismarine-physics');
 const PF = require('mineflayer-pathfinder');
 const { installStride } = require('./stride');
 const { installSteadyLegs } = require('./steadyLegs');
+const { wrapLook } = require('./enderman');
 
 const registry = require('prismarine-registry')('1.21.4');
 const Block = require('prismarine-block')(registry);
@@ -31,7 +32,7 @@ const door = (x, y, z) => {
   return c === 'L' ? 'lava' : c === '#' ? 'stone' : 'air';
 };
 
-function makeBot(world, from) {
+function makeBot(world, from, { canDig = false } = {}) {
   const bot = new EventEmitter(); bot.setMaxListeners(0);
   const ctl = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
   const block = (p) => { const f = p.floored(); const b = Block.fromStateId(registry.blocksByName[world(f.x, f.y, f.z)].defaultState, 0); b.position = f; return b; };
@@ -48,22 +49,22 @@ function makeBot(world, from) {
   bot.step = () => { bot.physics.simulatePlayer(new PlayerState(bot, ctl), real).apply(bot); bot.emit('physicsTick'); };
   PF.pathfinder(bot);
   installStride(bot, { onEvent: () => {} });
-  const m = new PF.Movements(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = [];
+  const m = new PF.Movements(bot); m.canDig = canDig; m.allow1by1towers = false; m.scafoldingBlocks = [];
   bot.pathfinder.setMovements(m);
   return bot;
 }
 
 /** Un trajet, `glance(bot, i)` appelé entre deux ticks. */
-async function walk(world, from, goal, { steady, glance = () => {}, ticks = 80 }) {
+async function walk(world, from, goal, { steady, glance = () => {}, ticks = 80, floor = 20, canDig, setup = () => {} }) {
   const realNow = performance.now; let t = 0;
   Object.defineProperty(performance, 'now', { value: () => (t += 0.002), configurable: true, writable: true });
   try {
-    const bot = makeBot(world, from); const kept = []; let done = false;
+    const bot = makeBot(world, from, { canDig }); setup(bot); const kept = []; let done = false;
     if (steady) assert.strictEqual(installSteadyLegs(bot, (off, air) => kept.push([off, air])), true);
     bot.on('goal_reached', () => { done = true; });
     bot.pathfinder.setGoal(goal);
     let i = 0;
-    for (; i < ticks && !done && !bot.entity.isInLava && bot.entity.position.y > 20; i++) { t = Math.max(t, i * 50); bot.step(); await null; glance(bot, i); }
+    for (; i < ticks && !done && !bot.entity.isInLava && bot.entity.position.y > floor; i++) { t = Math.max(t, i * 50); bot.step(); await null; glance(bot, i); }
     return { bot, done, ticks: i, kept, lava: bot.entity.isInLava };
   } finally { Object.defineProperty(performance, 'now', { value: realNow, configurable: true, writable: true }); }
 }
@@ -125,6 +126,69 @@ test('un trajet lâché ou une téléportation entre deux ticks : le nouveau cap
     } });
     assert.ok(r.bot.entity.position.x > x + 0.05, String(r.bot.entity.position));
   }
+});
+
+// siteC3, NethBot2 à 5,01 et 5,29 min : arrivé vers l'est sur une corniche d'un bloc (68, 17, 114), il creuse au nord.
+// `gone` = les blocs déjà creusés.
+const ledge = (gone) => (x, y, z) => {
+  if (gone.has(`${x},${y},${z}`)) return 'air';
+  const solid = y <= 2 || (z <= 113 && x <= 68 && y <= 40) || (z === 114 && x >= 60 && ((x <= 67 && y <= 15) || (x === 68 && y <= 16)));
+  return solid ? 'stone' : 'air';
+};
+
+/** `bot.dig` comme mineflayer : la tête se tourne d'un coup vers le bloc (après la pioche en main, donc ENTRE deux ticks), */
+/** quelques ticks passent, le bloc disparaît, `blockUpdate`. */
+function addDig(bot, gone, onDug) {
+  bot.dig = async (block) => {
+    await null;
+    const d = block.position.offset(0.5, 0.5, 0.5).minus(bot.entity.position.offset(0, bot.entity.eyeHeight, 0));
+    await bot.look(Math.atan2(-d.x, -d.z), Math.atan2(d.y, Math.hypot(d.x, d.z)), true);
+    await new Promise((resolve) => {
+      let n = 4;
+      const tick = () => { if (--n === 0) { bot.removeListener('physicsTick', tick); resolve(); } };
+      bot.on('physicsTick', tick);
+    });
+    const { x, y, z } = block.position;
+    gone.add(`${x},${y},${z}`);
+    bot.emit('blockUpdate', block, bot.blockAt(block.position));
+    onDug();
+  };
+}
+
+test('siteC3/NethBot2 5,01 : après avoir creusé, la tête est déjà sur le cap du pas suivant ; le saut part bien au nord', async () => {
+  const gone = new Set(); let digs = 0; let headAtEnd = null; let asked = null; let low = 99; const xs = [];
+  const r = await walk(ledge(gone), [65.5, 16, 114.5], new PF.goals.GoalBlock(68, 18, 113), {
+    steady: true, ticks: 200, floor: 12, canDig: true,
+    setup: (bot) => {
+      const look = bot.look;
+      bot.look = (yaw, pitch, force) => { if (digs === 2 && asked === null && !force) asked = yaw; return look(yaw, pitch, force); };
+      addDig(bot, gone, () => { digs++; headAtEnd = bot.entity.yaw; });
+      const m = bot.pathfinder.movements;
+      m.safeToBreak = (b) => b.position.x === 68 && (b.position.y === 18 || b.position.y === 19) && b.position.z === 113;
+      bot.pathfinder.setMovements(m);
+    },
+    glance: (bot) => { low = Math.min(low, bot.entity.position.y); if (digs === 2) xs.push(bot.entity.position.x); },
+  });
+  assert.strictEqual(digs, 2, 'la scène : les deux blocs de la corniche sont creusés');
+  assert.strictEqual(asked, headAtEnd, 'la scène : le pathfinder redemande exactement le cap que la tête a déjà');
+  assert.ok(low >= 16, `jamais sous la corniche : y = ${low}`);
+  assert.ok(r.done, String(r.bot.entity.position));
+  assert.ok(xs.every((x) => x >= 68.2 && x <= 68.8), `droit au nord : x de ${Math.min(...xs)} à ${Math.max(...xs)}`);
+});
+
+test('enderman.js reconnaît encore son enveloppe sous celle-ci : pas de couche de plus à la réapparition', () => {
+  const bot = makeBot(door, [111.5, 28, 48.5]);
+  const orig = wrapLook(bot);
+  assert.strictEqual(typeof orig, 'function');
+  installSteadyLegs(bot);
+  const look = bot.look;
+  wrapLook(bot);
+  assert.strictEqual(bot.look, look);
+  installSteadyLegs(bot);
+  assert.strictEqual(bot.look, look);
+  const bare = { look };
+  assert.strictEqual(installSteadyLegs(bare), false);
+  assert.strictEqual(bare.look, look);
 });
 
 test('idempotent, et rien sans physique', () => {
