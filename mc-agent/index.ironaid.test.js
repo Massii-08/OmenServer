@@ -793,6 +793,38 @@ test('receveur dont les dernières pièces cuisent à côté : il ne vient pas ;
   assert.strictEqual(at(null), 'cut:forge');
 });
 
+// dixu3/NethBot2 7,42 → 8,0 : NethBot1 l'attendait à sa base avec le plastron, sa dernière pièce ; refusé quatre fois pour 30 s de fonte.
+test('sa dernière pièce l attend à sa base, donneur sur place : il y va ; donneur ailleurs, mains vides ou une pièce sur deux : ses fours', () => {
+  const at = ({ left = 30000, count = 8, worn = FULL.slice(1), items = [], ...beat } = {}) => {
+    const sb = receiver({ items: [it('stone_pickaxe'), ...items], mates: [{ name: 'NethBot1', role: 'worker', at: T0 - 3000, x: 42, y: 70, z: 40, armor: 4, worn: 4, missing: [],
+      aidTo: 'NethBot3', aidPieces: ['iron_helmet'], aidHeld: true, ...beat }] });
+    sb.worn = worn;
+    Object.assign(sb, { taskToken: { cancelled: false, skillParent: { cancelled: false, skillParent: null } }, _skillInFlight: 1, _curGoal: null, _armorBusy: true, _forgeWait: true,
+      _furnaceJob: { pos: { x: 0, y: 0, z: 0 }, count, readyAt: T0 + left }, furnaceJobNear: () => true });
+    sb.G('rdvReceiverTick')();
+    return rdv(sb, 'receiver').map((e) => e.phase + ':' + (e.why || e.skill)).join();
+  };
+  assert.strictEqual(at(), 'cut:forge');
+  assert.strictEqual(at({ left: 5000 }), 'not_now:own_iron', 'ses fours finissent avant');
+  assert.strictEqual(at({ x: 77, z: 120 }), 'not_now:own_iron', 'il n est pas encore à ma base');
+  assert.strictEqual(at({ at: T0 - 90000 }), 'not_now:own_iron', 'battement trop vieux : on ne sait pas');
+  assert.strictEqual(at({ aidHeld: false }), 'not_now:own_iron');
+  assert.strictEqual(at({ aidTo: 'NethBot2' }), 'not_now:own_iron');
+  assert.strictEqual(at({ worn: FULL.slice(2), count: 13 }), 'not_now:own_iron', 'l autre pièce cuit ici : il devrait revenir');
+  assert.strictEqual(at({ worn: FULL.slice(2), items: [it('iron_chestplate')] }), 'cut:forge', 'le plastron est déjà dans son sac');
+  assert.strictEqual(at({ worn: FULL.slice(2), count: 13, aidPieces: ['iron_helmet', 'iron_chestplate'] }), 'cut:forge');
+});
+
+test('le donneur qui appelle publie aussitôt où il est : son battement de 60 s le disait encore à la mine', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+  claimsOf(sb, {});
+  sb.gotoWithTimeout = atBaseOnly(sb);
+  schedule(sb, [[4000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+  await sb.G('deliverIronAidSkill')();
+  const k = sb.calls.indexOf('claim:rdv:NethBot2:NethBot3');
+  assert.ok(k > 0 && sb.calls[k + 1] === 'beat', sb.calls.join());
+});
+
 test('receveur nu à la base, un squelette en vue et pas de donneur : il repart tout de suite, et répond au rappel suivant', async () => {
   const sb = receiver({ absent: true });
   sb.foes = [{ name: 'skeleton', dist: 14, ent: {} }];

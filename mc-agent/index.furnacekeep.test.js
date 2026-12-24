@@ -301,6 +301,21 @@ test('avant de partir : attendre les dernières secondes, sinon reprendre aussi 
   assert.ok(late.clock.t < T0 + 3000); assert.ok(late.job());
 });
 
+// carteD5 10,13, carteD6 8,02, carteE6 11,32 : 7 à 13 s pour rentrer trois fours allumés avant le rendez-vous, puis tout à reposer et à rallumer.
+test('appelé à sa base, il revient ici juste après : les fours allumés restent à cuire ; déjà cuits, le fer part avec lui', async () => {
+  const on = sandbox({ pos: { x: 2 } });
+  on.oven.raw = 6; on.oven.out = 2;
+  on.setFurnaceJob(job(0, 16, 0, 8, { readyAt: T0 + 20000 }));
+  await on.furnaceBeforeLeaving('rdv', { hurry: true, back: true });
+  assert.deepStrictEqual([!!on.job(), on.clock.t, on.bag.raw_iron || 0, on.bag.iron_ingot || 0], [true, T0, 0, 0]);
+  const done = sandbox({ pos: { x: 2 } });
+  done.setFurnaceJob(job(0, 16, 0, 8, { readyAt: T0 - 1000 }));
+  await done.furnaceBeforeLeaving('rdv', { hurry: true, back: true });
+  assert.strictEqual(done.bag.iron_ingot, 8);
+  assert.match(fnSrc('rdvReceiveStep'), /safeWarpHome\(HOME_SAFE, \{ ctx: 'rdv', back: true \}\)/);
+  assert.match(fnSrc('safeWarpHome'), /furnaceBeforeLeaving\(opts\.ctx, \{[^\n]*back: !!opts\.back/);
+});
+
 test('sortie nourriture qui coupe la reprise (escp1/NethBot2, 28.73) : le fer prêt part avec nous', async () => {
   const sb = sandbox({ pos: { x: 4, y: 8 } });
   sb.setFurnaceJob(job(0, 16, 0));
