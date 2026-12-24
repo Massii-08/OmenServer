@@ -21,7 +21,7 @@ const SURFACE_Y = 55;
 const WARP_S = 2;                    // /home : 0,3 s en médiane, 9 fois sur 10 sous 1 s (24/12, 72 départs de donneurs)
 const WARP_WAIT_S = 8;               // …sur un serveur qui fait attendre ses téléports
 const SITE_SLOW = 1.25;              // à pied depuis un chantier (falaise, trou de mine), plus long que prévu : 1,24 fois en médiane, 61 s pour 38 (dixu3)
-const HOME_HERE = 6;                 // je suis déjà chez moi : rien à gagner
+const HOME_HERE = 16;                // je suis déjà chez moi : rien à gagner, et un /home aussi court ne se voit pas (awaitWarp : 9 s d'attente, 13 fois sur 493)
 const MEET_S = 14;                   // le receveur voit l'appel, lâche son skill, se téléporte
 const BASE_EDGE_S = 8;               // à pied seulement si c'est nettement plus court que par la base (le receveur s'arrête dans les deux cas)
 const BASE_WALK_MAX = 160;           // au-delà, les deux bases ne sont pas voisines
@@ -90,7 +90,7 @@ function tripPlan({ self, mate, safe = null, mateSafe = null, rested = true, war
   const there = atBase(mate, mateSafe);                // déjà à sa base (en surface, à deux pas) : le rejoindre EST le rendez-vous
   const at = there ? mate : mateSafe;
   const foot = !deep && flat(self, at) <= BASE_WALK_MAX ? walkSeconds(self, at) : Infinity;
-  const here = fin(safe) && flat(safe, self) <= HOME_HERE && Math.abs(yOf(safe, 64) - yOf(self, 64)) <= HOME_HERE;
+  const here = fin(safe) && !deep && Math.hypot(flat(safe, self), yOf(safe, 64) - yOf(self, 64)) <= HOME_HERE;
   const home = fin(safe) && !here && flat(safe, at) <= BASE_WALK_MAX ? warpS + walkSeconds(safe, at) : Infinity;
   const viaHome = home < Infinity && home <= foot * SITE_SLOW;
   Object.assign(out, { footS: foot, homeS: home });

@@ -34,9 +34,9 @@ test('/home part tout de suite : mon home puis trente blocs, plutôt que tout le
   const p = R.tripPlan(o);
   assert.deepStrictEqual([p.mode, p.viaHome], ['rdv', true], JSON.stringify(p));
   assert.ok(p.rdvS >= 40 && p.rdvS <= 52 && p.homeS < p.footS, JSON.stringify(p));
-  // Un serveur qui fait attendre ses téléports : à douze blocs de sa base, je marche ; sinon /home, sa base est à côté de la mienne.
-  const near = { ...o, self: { x: 69, y: 66, z: 4 }, safe: { x: 69, y: 66, z: -6 } };
-  assert.deepStrictEqual([R.tripPlan({ ...near, warpS: R.WARP_WAIT_S }).viaHome, R.tripPlan(near).viaHome], [false, true]);
+  // À dix blocs de chez moi, un /home ne se verrait pas (carteD11 : neuf secondes d'attente, puis `no_home`) : je marche. À vingt, /home.
+  const at = (z, warpS) => R.tripPlan({ ...o, self: { x: 69, y: 66, z }, safe: { x: 69, y: 66, z: -6 }, warpS }).viaHome;
+  assert.deepStrictEqual([at(4), at(14), at(4, R.WARP_WAIT_S)], [false, true, false]);
   // Déjà chez moi : pas de /home pour rester sur place.
   assert.strictEqual(R.tripPlan({ ...o, self: { x: 54, y: 108, z: 19 } }).viaHome, false);
 });

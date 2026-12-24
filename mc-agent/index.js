@@ -2543,7 +2543,9 @@ function aidMoot(to) {
   a.at = now;
   if (a.feed) {                                                // à manger : il a mangé sans moi, il est mort, ou c'est trop long
     if (now - a.held >= 30000) { a.held = now; _teamClaims.refresh('feed:' + to); }
-    a.moot = now >= a.until || !mateWantsFood(to);
+    // Il ne se meurt plus : il a mangé. Sa demande de vivres, elle, court encore cinq minutes (carteD11 : poursuivi 48 s de plus).
+    const m = (presence.list() || []).find((x) => x && x.name === to);
+    a.moot = now >= a.until || !m || !m.sos;
     return a.moot;
   }
   if (a.kit && mateNoPick(to)) return false;
@@ -2568,6 +2570,7 @@ async function walkHeld(tok, watch, maxMs = CAVE_CALM_MS) {
   return calm;
 }
 
+const AID_AWAY_DIST = 16;                // il s'en va plus vite que je ne le rejoins
 /** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
 async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
   const t0 = Date.now();
@@ -2580,6 +2583,8 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
   let stalled = false;
   let digs = 0;                                                // percées faites ; une ratée n'est pas retentée
   let held = null;
+  let d0 = null;                                               // distance au départ
+  let farAt = t0;
   while (Date.now() - t0 < maxMs && stuck < 1 + WALK_TURNS.length) {
     if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return false;
     const me = bot.entity.position;
@@ -2587,6 +2592,12 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
     if (!w) return false;
     const m = w.pos;
     if (w.seen && _distTo(m) <= 4) return true;
+    // Des vivres pour quelqu'un qui court après des bêtes : on ne le poursuit pas, l'appelant essaie sa base (reachMate).
+    if (d0 == null) d0 = _distTo(m);
+    else if (_aidTrip && _aidTrip.feed && _distTo(m) >= d0 + AID_AWAY_DIST) {
+      emit({ type: 'aid_walk_stalled', to, why: 'away', dist: Math.round(_distTo(m)), took_ms: Date.now() - t0 });
+      return false;
+    }
     const from = { x: me.x, y: me.y, z: me.z };
     _lastGoalAt = Date.now();                                  // trajet légitime : pas de relance « stale »
     // Pas un bloc de fait : l'A* s'épuise sur tout le trajet (secp1/NethBot3 : trois livraisons « unreachable » en 19 s).
@@ -2602,6 +2613,11 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
       const now = Date.now();
       // En vue et tout près : ma réservation l'arrête (ironAidReceiveTick). Prise par un autre donneur → je continue. À manger : `food:`,
       // jamais `iron:` (carteD11 : gardée après la poursuite, elle a fait attendre 45 s le casque de NethBot1, à un bloc de lui).
+      if (_aidTrip && _aidTrip.feed && now - farAt >= AID_MOOT_CHECK_MS) {   // hors de vue, `m` date du départ : son battement dit où il est
+        farAt = now;
+        const c = matePos(to);
+        if (c && _distTo(c.pos) >= d0 + AID_AWAY_DIST) return true;            // jugé en tête de boucle
+      }
       const key = (_aidTrip && _aidTrip.feed ? 'food:' : 'iron:') + to;
       if (ent && d <= IRON_AID_RECEIVE_DIST && _teamClaims && now - claimAt > 2000) { claimAt = now; _teamClaims.tryClaim(key); }
       else if (claimAt && d > 2 * IRON_AID_RECEIVE_DIST) { claimAt = 0; _teamClaims.release(key); }   // il s'en va : le tour d'un autre
@@ -2622,10 +2638,13 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
       moved: Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z), tries: digs });
     if (dig && left() > 3000) {
       await aidPickReady();
-      const d0 = Math.round(_distTo(at));
-      const r = await boundedTask((tk) => tunnelTo(bot, { x: at.x, y: Number.isFinite(at.y) ? at.y : p.y, z: at.z }, { maxSteps: dig.maxSteps, handBusy }, tk), Math.min(dig.ms, left()), { name: 'aid_tunnel', parent: tok });
+      const dig0 = Math.round(_distTo(at));
+      const goal0 = { x: at.x, z: at.z };
+      // Percer vers un endroit qu'il a quitté, ou vers quelqu'un de déjà servi : 45 s pour rien (carteD11 : de 20 à 74 blocs).
+      const gone = () => { const q = matePos(to); return aidMoot(to) || (!!q && Math.hypot(q.pos.x - goal0.x, q.pos.z - goal0.z) > AID_AWAY_DIST); };
+      const r = await boundedTask((tk) => tunnelTo(bot, { x: at.x, y: Number.isFinite(at.y) ? at.y : p.y, z: at.z }, { maxSteps: dig.maxSteps, handBusy }, { get cancelled() { return tk.cancelled || gone(); } }), Math.min(dig.ms, left()), { name: 'aid_tunnel', parent: tok });
       digs = r && r.ok ? digs + 1 : 2;
-      emit({ type: 'aid_tunnel', to, ok: !!(r && r.ok), why: (r && r.reason) || null, dist: Math.round(_distTo(at)), from: d0 });
+      emit({ type: 'aid_tunnel', to, ok: !!(r && r.ok), why: (r && r.reason) || null, dist: Math.round(_distTo(at)), from: dig0 });
       if (tok.cancelled || lifeStale(gen)) return false;
       if (r && r.ok) { stalled = false; stuck = 0; watch.reset(Date.now()); continue; }
     }
@@ -2719,7 +2738,9 @@ async function meetAtBase(to, plan, base, tok, gen) {
   let answeredAt = null;
   if (plan.viaHome) {
     const w = await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
-    if (dead() || !w || !w.warped) return miss('no_home');
+    // Parti de trop près pour que ça se voie, ou refusé à deux pas de sa base : ces quelques blocs se font à pied.
+    const close = bot.entity.position.y >= rdvPure.SURFACE_Y && _distTo(base) <= 40;
+    if (dead() || ((!w || !w.warped) && !close)) return miss('no_home');
   }
   const served = () => aidMoot(to);
   if (!(await walkToPoint(base, tok, gen, served))) return miss(served() ? 'served' : 'base_unreachable');
