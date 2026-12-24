@@ -22689,8 +22689,8 @@ function creeperFleeStep(best, self, now) {
   // Peut-on vraiment le frapper ? D'ici, ou par un chemin court à pied (une demi-case de marge : on ne s'arrête pas au centre).
   const hits = (q, m) => creeperFight.reachTo(q, c) <= creeperFight.REACH - m;
   const can = () => {
-    if (f.vain.on(now)) return false;
-    f.way = creeperEscape.approachPath({ blockAt, self, hits: (n) => hits({ x: n.x + 0.5, y: n.y, z: n.z + 0.5 }, 0.3) });
+    if (f.vain.on(now) && !(seen && hits(self, 0))) return false;   // on y avait renoncé, mais le voilà à portée de bras : un coup le renvoie
+    f.way =creeperEscape.approachPath({ blockAt, self, hits: (n) => hits({ x: n.x + 0.5, y: n.y, z: n.z + 0.5 }, 0.3) });
     return !!f.way || hits(self, 0);
   };
   const mode = creeperFight.creeperMove({

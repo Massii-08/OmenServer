@@ -105,16 +105,18 @@ function strikeStep({ gap, reach, fusing, fuseMs = 0, ready, room, idleMs = 0 } 
 
 /**
  * Un combat qui ne mène à rien : une seconde l'arme chargée à moins de 5 blocs sans coup possible, ou 3,5 s à se regarder de
- * plus loin. `tick` → true à l'instant où l'on renonce ; `on(now)` : on vient de renoncer, un autre geste s'impose.
+ * plus loin sans qu'il vienne. `tick` → true à l'instant où l'on renonce ; `on(now)` : on vient de renoncer, un autre geste s'impose.
  */
 function createVain() {
-  let since = null, until = 0;
+  let since = null, until = 0, mark = null;
   return {
     tick({ now, gap, ready, hit, idleMs = 0 }) {
       if (now < until) return false;
       if (hit || !ready || gap >= CHARGE_GAP) since = null; else if (since == null) since = now;
-      if ((since == null || now - since < VAIN_MS) && (hit || idleMs < VAIN_FAR_MS)) return false;
-      since = null; until = now + VAIN_HOLD_MS;
+      // Il approche, ou un coup vient de le renvoyer : l'attendre n'est pas perdre son temps, les 3,5 s repartent.
+      if (!mark) mark = { gap, at: now - idleMs }; else if (gap <= mark.gap - 0.8 || gap > mark.gap + 2) mark = { gap, at: now };
+      if ((since == null || now - since < VAIN_MS) && (hit || Math.min(idleMs, now - mark.at) < VAIN_FAR_MS)) return false;
+      since = null; mark = null; until = now + VAIN_HOLD_MS;
       return true;
     },
     on: (now) => now < until,

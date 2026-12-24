@@ -371,6 +371,18 @@ test('creeperTick : une seconde face à lui sans un coup possible → on change 
   assert.ok(!modes.slice(modes.indexOf('run'), modes.indexOf('run') + 15).includes('strike'), modes.join(' '));
   assert.ok(!sb.events.some((e) => e.type === 'creeper_flee_end' && e.why === 'standoff'));
 });
+test('creeperTick : on vient de renoncer, il arrive à portée de bras et rien où courir → on le frappe quand même', () => {
+  const cr = mob('creeper', 4.5, { position: { x: 4.5, y: 70, z: 0.5 } });
+  const sb = sandbox({ entities: [cr], held: 'stone_sword', items: ['stone_sword'] });
+  sb.bot.blockAt = tunnel(-1, 20); near(sb, 0.5, 70);
+  run(sb, 'creeperTick()');
+  run(sb, '_creeperFlee.vain = { on: () => true, tick: () => false }');
+  sb.clock.t += 250; run(sb, 'creeperTick()');
+  assert.notStrictEqual(run(sb, '_creeperFlee.mode'), 'strike', 'hors de portée : un autre geste');
+  cr.position = { x: 3.3, y: 70, z: 0.5 }; sb.clock.t += 250; run(sb, 'creeperTick()');
+  assert.strictEqual(run(sb, '_creeperFlee.mode'), 'strike');
+  move(sb, 700); move(sb); assert.ok(sb.calls.includes('attack:creeper'));
+});
 test('creeperMoveTick : il attend plus haut dans l escalier → on monte jusqu à lui, en sautant les marches, et on le frappe à portée', () => {
   const cr = mob('creeper', 4.5, { position: { x: 4.5, y: 74, z: 0.5 } });
   const sb = sandbox({ entities: [cr], held: 'stone_sword', items: ['stone_sword'] });
