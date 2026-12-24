@@ -860,6 +860,17 @@ function forgePlan({ ingots = 0, raw = 0, nextCost = null, ironKeep = 0 } = {}) 
   return { act: 'smelt', need: nextCost - ingots };
 }
 
+/**
+ * PUR — une bête ou un repas se présente avec du brut en poche : le four d'abord (carteB38/NethBot1 : 35 s de chasse avec tout le fer de son
+ * plastron en brut, puis 33 s d'attente). `missing` = fer de TOUTES les pièces qui lui manquent. → 'forge' (la dernière fournée : la chasse
+ * attend) | 'light' (allumer, chasser pendant la cuisson) | null (la poche ne paie aucune pièce en fondant)
+ */
+function lightFirst({ ingots = 0, raw = 0, nextCost = null, missing = 0, ironKeep = 0 } = {}) {
+  const plan = forgePlan({ ingots, raw, nextCost, ironKeep });
+  if (!plan || plan.act !== 'smelt') return null;
+  return ingots + raw - ironKeep >= missing ? 'forge' : 'light';
+}
+
 /** PUR — taille de la fournée : au moins `need`, au plus le besoin total, SMELT_BATCH dans un seul four ; à deux fours et plus, tout d'un coup. */
 function smeltBatch({ need = 0, raw = 0, total = 0, furnaces = 1 } = {}) {
   return Math.min(raw, Math.max(need, furnaces > 1 ? total : Math.min(total, SMELT_BATCH)));
@@ -938,7 +949,7 @@ module.exports = {
   ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron, LEAVE_NEAR,
-  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
+  woodReserve, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, fuelAtLoad, furnaceJobPlan, jobReadyAt,

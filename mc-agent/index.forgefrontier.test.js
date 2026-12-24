@@ -18,7 +18,7 @@ const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'rescueFurnace',
   'startFurnaceJob', 'collectFurnaceJob', 'finishFurnaceJob', 'plannerBusy', 'gearGestureBusy', 'ironKeepNow', 'forgeSig', 'mineSmeltMin',
-  'armorFirst', 'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeBurns', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
+  'armorFirst', 'furnaceHolds', 'lightBeforeHunt', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeBurns', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
   '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop', 'furnaceReach', 'furnaceCarve',
   '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'thinFurnace', 'spreadFurnaces', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'peekFurnace', 'pocketLess', 'craftFurnaces', 'ovenAdder', 'leaveInSlot','smashFurnace', 'furnaceMakeWay', 'batteryHere', 'ironToCookNow', 'nearNeedsNow', 'runSideIron', 'lotAwaited'];
@@ -569,4 +569,58 @@ test('câblage : les trois timers s\'abstiennent pendant un skill, la frontière
   assert.ok(ea.indexOf('if (opts.equipOnly) return') > 0 && ea.indexOf('if (opts.equipOnly) return') < ea.indexOf('cookIron('));
   assert.ok(ea.indexOf('if (opts.equipOnly) return') < ea.indexOf('craftSmart('), 'aucune table avant');
   assert.match(fnSrc('ctxExtra'), /furnaceIron:/);
+});
+
+// AVANT LA CHASSE, LE FOUR (24/12, 50 parties : 32 chasses ou repas avec le brut en poche, 1 175 s).
+const first = { raw_iron: 5, coal: 3, stone_pickaxe: 1 };
+
+test('lightBeforeHunt : il reste des pièces → le four est allumé et il part chasser', async () => {
+  const sb = sandbox({ bag: first });
+  assert.strictEqual(await sb.lightBeforeHunt('graze'), 'lit');
+  assert.ok(sb.job(), 'four en route');
+  assert.strictEqual(sb.bag.raw_iron, 0);
+  assert.strictEqual(sb.G('_furnaceJobBusy'), false);
+  const e = ev(sb, 'light_first')[0];
+  assert.deepStrictEqual([e.act, e.why, e.raw, e.ingots], ['lit', 'graze', 5, 0]);
+});
+
+test('lightBeforeHunt : dernière fournée → « forge », rien d allumé ; forge: false (il a faim) → allumé', async () => {
+  const last = { bag: { raw_iron: 7, iron_ingot: 1, coal: 3 }, worn: ['iron_helmet', 'iron_leggings', 'iron_boots'] };
+  const sb = sandbox(last);
+  assert.strictEqual(await sb.lightBeforeHunt('graze'), 'forge');
+  assert.deepStrictEqual([sb.job(), sb.bag.raw_iron, ev(sb, 'light_first')[0].act], [null, 7, 'forge']);
+  const hungry = sandbox(last);
+  assert.strictEqual(await hungry.lightBeforeHunt('food_first', { forge: false }), 'lit');
+  assert.ok(hungry.job());
+});
+
+test('lightBeforeHunt : four en route, monstre à 8 blocs, PV bas, ni four ni feu, nu la nuit, bête loin → null, rien d allumé', async () => {
+  const cases = {
+    job: (s) => vm.runInContext('_furnaceJob = { count: 1, pos: { x: 90, y: 64, z: 0 }, readyAt: 0 };', s),
+    busy: (s) => vm.runInContext('_furnaceJobBusy = true;', s),
+    armor: (s) => { s._armorBusy = true; },
+    cancelled: (s) => { s.taskToken.cancelled = true; },
+    foe: (s) => { s.foes = [{ dist: 8 }]; },
+    hp: (s) => { s.craftLowHpBlocked = () => true; },
+    water: (s) => { s.isInWater = () => true; },
+    air: (s) => { s.bot.entity.onGround = false; },
+    night: (s) => { s.nightLockdownNow = () => true; },
+    furnace: (s) => { delete s.bag.furnace; },
+    fuel: (s) => { delete s.bag.coal; },
+  };
+  for (const [name, set] of Object.entries(cases)) {
+    const sb = sandbox({ bag: { ...first } });
+    set(sb);
+    assert.strictEqual(await sb.lightBeforeHunt('graze'), null, name);
+    assert.deepStrictEqual([sb.bag.raw_iron, ev(sb, 'light_first').length], [5, 0], name);
+  }
+  const far = sandbox({ bag: { ...first } });
+  assert.strictEqual(await far.lightBeforeHunt('graze', { local: false }), null);
+  assert.strictEqual(far.bag.raw_iron, 5);
+});
+
+test('lightBeforeHunt : allumage raté → null, tracé, et le four n est pas resté « occupé »', async () => {
+  const sb = sandbox({ bag: { ...first }, noSpace: true });
+  assert.strictEqual(await sb.lightBeforeHunt('graze'), null);
+  assert.deepStrictEqual([sb.job(), sb.G('_furnaceJobBusy'), ev(sb, 'light_first')[0].act], [null, false, 'failed']);
 });

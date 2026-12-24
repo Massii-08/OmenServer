@@ -408,3 +408,14 @@ test('pocketPlan : fin proche et beaucoup de fer → une partie seulement ; si c
   assert.ok(p && p.count > 0 && p.count < 20, JSON.stringify(p));
   assert.strictEqual(pocket([oven(2, 13)], 4, { furnace: 1, coal: 4 }, { canCraft: false, walkMs: 30000 }), null);
 });
+
+// carteB38/NethBot1 (24/12) : 35 s de chasse avec tout le fer brut en poche, puis trois fours et 33 s d'attente — 7,06 au lieu de 6,4.
+test('lightFirst : dernière fournée → forger ; première pièce → allumer et chasser ; poche qui ne paie rien en fondant → rien', () => {
+  const at = (ingots, raw, nextCost, missing, ironKeep = 0) => F.lightFirst({ ingots, raw, nextCost, missing, ironKeep });
+  assert.strictEqual(at(1, 7, 8, 8), 'forge', 'B38 : tout le fer est là');
+  assert.strictEqual(at(0, 5, 4, 24), 'light', 'des bottes payées, le reste à miner');
+  assert.strictEqual(at(0, 3, 4, 24), null);
+  assert.strictEqual(at(8, 0, 8, 8), null, 'déjà en lingots : rien à allumer');
+  assert.strictEqual(at(1, 7, 8, 8, 8), null, 'le quota réservé ne paie pas');
+  assert.strictEqual(at(0, 9, null, 0), null);
+});
