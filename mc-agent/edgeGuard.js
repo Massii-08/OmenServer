@@ -8,6 +8,7 @@
 // PUR : `blockAt(x, y, z)` et les PV sont injectés. Câblage : index.js (Movements d'onSpawn, physicsTick).
 
 const vec3 = require('vec3');
+const { PlayerState } = require('prismarine-physics');
 
 const CAREFUL_HP = 8;
 const HP_MARGIN = 4;                // une chute ne doit jamais laisser moins que ça
@@ -18,6 +19,8 @@ const LOOK_AHEAD_TICKS = 2.5;
 const HANG = 0.6;                   // accroupi, le jeu laisse descendre une demi-marche, pas plus
 const BACK = 0.05;                  // et il recule de ça jusqu'à l'appui
 const NUDGE = 0.75;                 // une position écrite à la main ; plus loin, c'est une téléportation
+const LEAP_TICKS = 40;              // un saut puis six blocs de chute en prennent 27
+const KEYS = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'];
 const GUARDED = Symbol.for('mca.edgeGuard.guarded');
 const HELD = Symbol.for('mca.edgeGuard.sneakHold');
 
@@ -69,6 +72,35 @@ function edgeHazard({ blockAt, pos, vel, hp } = {}) {
   return tooDeep(b, hp) ? 'fall' : null;
 }
 
+/** PUR — la touche saut va-t-elle décoller au prochain tick ? (`jumpTicks` : le délai du jeu entre deux sauts.) */
+const leaves = (s, jump) => !!(jump || s.jumpQueued) && !(s.jumpTicks > 1);
+
+/**
+ * UN SAUT AU BORD (24/12, carteB16/NethBot1 1,00, carteB17/NethBot1 0,81, carteB18/NethBot3 1,09 : 19 blocs, 20 PV → 4). La garde se
+ * taisait dès la touche saut enfoncée. Accroupi par elle au coin du vide, le pathfinder n'avançait plus et essayait de sauter ; elle le
+ * relevait, et il partait sans élan. On joue donc ce saut d'avance dans la vraie physique, touches et cap tenus : où retombe-t-il ?
+ * → null (sur du sûr, ou rien de chargé) | 'lava' | 'fall'. `keys` : les touches à changer.
+ */
+function leapHazard(bot, keys = {}, { yaw = bot.entity.yaw, run = (st, w) => bot.physics.simulatePlayer(st, w) } = {}) {
+  const control = {}; for (const k of KEYS) control[k] = k in keys ? !!keys[k] : bot.getControlState(k);
+  control.jump = true;
+  const world = { getBlock: (p) => bot.blockAt(p, false) };
+  const st = new PlayerState(bot, control); st.yaw = yaw;
+  const y0 = st.pos.y; const hp = bot.health; const deepest = hp <= CAREFUL_HP ? safeDrop(hp) : WALK_DROP;
+  for (let i = 0; i < LEAP_TICKS; i++) {
+    run(st, world);
+    control.jump = false;
+    if (st.isInLava) return 'lava';
+    const fell = y0 - st.pos.y;
+    const on = st.isInWater ? 'water' : st.onGround ? 'floor' : null;
+    if (!on && fell <= deepest) continue;
+    const b = on ? { depth: 0, on } : below((x, y, z) => world.getBlock(vec3(x, y, z)), Math.floor(st.pos.x), Math.floor(st.pos.y), Math.floor(st.pos.z));
+    if (b.on === 'lava') return 'lava';
+    return tooDeep({ depth: Math.round(fell) + b.depth, on: b.on }, hp) ? 'fall' : null;
+  }
+  return null;
+}
+
 /**
  * Refuse dans une Movements les descentes trop chères pour les PV du moment, eau comprise, et les sauts par-dessus la
  * lave ou d'un trou profond. Lu à chaque calcul, donc aucun réglage à rendre. Idempotent ; les copies
@@ -104,6 +136,18 @@ function installFallGuard(moves, blockAt, hp) {
     }
     return true;
   });
+  // Une diagonale au coin d'un mur : le corps, repoussé d'un tiers de bloc, passe l'autre coin sans aucun appui. Au-dessus d'un
+  // vide, c'est là que la garde l'arrête : on ne prévoit pas un pas qu'elle refusera.
+  wrap('getMoveDiagonal', (node, mv) => {
+    const y = Math.max(node.y, mv.y);
+    const wall = (x, z) => isFull(blockAt(x, y, z)) || isFull(blockAt(x, y + 1, z));
+    const hole = (x, z) => {
+      const dug = (mv.toBreak || []).some((p) => p.x === x && p.z === z);
+      const b = below(blockAt, x, dug ? node.y - 1 : node.y, z);
+      return b.on === 'lava' || tooDeep(b, hp());
+    };
+    return !((hole(node.x, mv.z) && wall(mv.x, node.z)) || (hole(mv.x, node.z) && wall(node.x, mv.z)));
+  });
   moves[GUARDED] = true;
   return true;
 }
@@ -129,10 +173,12 @@ function carried(blockAt, x, y, z, half = 0.3) {
  * galerie, un bot que la garde accroupissait passait le bord quand même. On refait ici la règle du jeu, par-dessus la sienne.
  * Pareil quand une main écrit sa position : en fin de trajet, mineflayer-pathfinder recentre le bot dans la case de son CENTRE,
  * or un accroupi déborde du bord d'un tiers de bloc : il le posait au-dessus du vide.
- * `onHold(pourquoi, pos)` : il serait tombé ('edge' : le bord, 'centre' : recentré). Rend false si la physique n'est pas
- * encore là. Idempotent.
+ * Un saut qui retomberait trop bas ne part pas non plus (leapHazard) : jugé ici, au moment de décoller, car un déblocage appuie
+ * entre deux ticks. `free()` : une fuite ou une pose en cours, on ne retient aucun saut.
+ * `onHold(pourquoi, pos)` : il serait tombé ('edge' : le bord, 'centre' : recentré, 'jump' : un saut). Rend false si la physique
+ * n'est pas encore là. Idempotent.
  */
-function installSneakHold(bot, onHold = () => {}) {
+function installSneakHold(bot, onHold = () => {}, free = () => false) {
   const ph = bot && bot.physics;
   if (!ph || typeof ph.simulatePlayer !== 'function') return false;
   if (ph[HELD]) return true;
@@ -146,7 +192,13 @@ function installSneakHold(bot, onHold = () => {}) {
   bot.on('forcedMove', () => { last = null; });
   ph.simulatePlayer = function sneakHeld(st, world) {
     const c = st.control; keys = c;
-    if (!c || !c.sneak || c.jump || !st.onGround || st.isInWater || st.isInLava) return base.call(this, st, world);
+    if (c && c === mine && st.onGround && !st.isInWater && !st.isInLava && leaves(st, c.jump) && !free()
+      && leapHazard(bot, c, { yaw: st.yaw, run: (s, w) => base.call(this, s, w) })) {
+      onHold('jump', st.pos);
+      st.jumpQueued = false; st.control = Object.assign({}, c, { jump: false, sprint: false, sneak: true });
+      try { return sneakHeld.call(this, st, world); } finally { st.control = c; keys = c; }
+    }
+    if (!c || !c.sneak || leaves(st, c.jump) || !st.onGround || st.isInWater || st.isInLava) return base.call(this, st, world);
     const p = st.pos;
     const y = p.y;
     const holds = (x, z) => carried((a, b, d) => world.getBlock(vec3(a, b, d)), x, y, z, ph.playerHalfWidth);
@@ -171,4 +223,4 @@ function installSneakHold(bot, onHold = () => {}) {
   return true;
 }
 
-module.exports = { safeDrop, below, edgeHazard, installFallGuard, carried, installSneakHold, CAREFUL_HP };
+module.exports = { safeDrop, below, edgeHazard, leaves, leapHazard, installFallGuard, carried, installSneakHold, CAREFUL_HP };

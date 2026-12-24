@@ -19302,7 +19302,7 @@ async function onSpawn() {
       // CHUTES selon les PV du moment, et pas de saut par-dessus la lave (edgeGuard.js). Mêmes 3 Movements.
       const fallOn = [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
-      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld) });
+      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld, () => !!_lavaExit || bot.pathfinder.isBuilding()) });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       installSteadyLegs(bot, legsKept);   // après elle : tourner la tête en marchant ne dévie plus le pas
       // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
@@ -22304,14 +22304,17 @@ function edgeHeld(why, p) {
   _auraEmit('edge_held', { why, hp: Math.round(bot.health * 10) / 10, x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
 }
 
-/** Au bord de la lave ou, blessé, d'une chute trop chère : accroupi, le jeu interdit de tomber (edgeGuard.js). */
+/** Au bord de la lave ou d'une chute trop chère : accroupi, le jeu interdit de tomber ; et un saut qui y retomberait ne part pas (edgeGuard.js). */
 function edgeGuardTick() {
   const ent = bot.entity;
   if (!ent || !ent.position) return;
   let hz = null;
   try {
-    if (ent.onGround && !_lavaExit && !ent.isInWater && !bot.getControlState('jump') && !(bot.pathfinder && bot.pathfinder.isBuilding())) {
-      hz = edgeGuard.edgeHazard({ blockAt: (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), pos: ent.position, vel: ent.velocity, hp: bot.health });
+    if (ent.onGround && !_lavaExit && !ent.isInWater && !(bot.pathfinder && bot.pathfinder.isBuilding())) {
+      const leap = edgeGuard.leaves(bot, bot.getControlState('jump'));
+      hz = leap ? edgeGuard.leapHazard(bot, { sneak: !_edgeSneak && bot.getControlState('sneak') })
+        : edgeGuard.edgeHazard({ blockAt: (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), pos: ent.position, vel: ent.velocity, hp: bot.health });
+      if (hz && leap) { bot.setControlState('jump', false); bot.jumpQueued = false; edgeHeld('jump', ent.position); }   // demandé, un saut reste en file
     }
   } catch (e) { swallow('edge:guard', e); hz = null; }
   if (hz) {
