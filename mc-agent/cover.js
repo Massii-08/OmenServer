@@ -32,6 +32,12 @@ function coverPlan(botPos, shooterPos) {
   const dz = shooterPos.z - botPos.z;
   if (dx === 0 && dz === 0) return null;          // même colonne : aucune direction à couvrir
   const { ax, az } = _dominantAxis(dx, dz);
+  return coverColumn(botPos, ax, az);
+}
+
+/** PUR — la colonne (pieds et tête) du côté (ax, az) du bot, un seul des deux non nul : un bloc plus loin, ou deux. */
+function coverColumn(botPos, ax, az) {
+  const bx = Math.floor(botPos.x), by = Math.floor(botPos.y), bz = Math.floor(botPos.z);
   // HITBOX (22/10) : si le flanc du bot (demi-largeur 0,3) déborde déjà dans la case voisine, le serveur
   // refuse la pose (bloc qui recouperait une entité) — on vise la case d'après.
   const over = (c, cell, s) => s > 0 ? (c + BOT_HALF_WIDTH > cell + 1 + 1e-6) : (s < 0 ? (c - BOT_HALF_WIDTH < cell - 1e-6) : false);
@@ -67,4 +73,4 @@ function shouldTakeCover(s) {
   return true;                                         // nu / blessé / désarmé → couvert
 }
 
-module.exports = { BOT_HALF_WIDTH, coverPlan, shouldTakeCover, MELEE_OK, SAFE_HEALTH, SAFE_ARMOR };
+module.exports = { BOT_HALF_WIDTH, coverPlan, coverColumn, shouldTakeCover, MELEE_OK, SAFE_HEALTH, SAFE_ARMOR };

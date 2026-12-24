@@ -85,3 +85,15 @@ test('woodHideStateAt : état conservé dans la fenêtre, oublié après 10 min'
   assert.strictEqual(woodHideStateAt(s, 1000 + WOOD_HIDE_RESET_MS + 1).hides, 0);
   assert.strictEqual(woodHideStateAt(null, 5).hides, 0);
 });
+
+// Mur en biais contre un creeper : rien ne passe entre deux blocs qui se touchent par l'arête, mais l'échantillon sautait par-dessus.
+test('hasLineOfSight : deux blocs qui se touchent par l arête ferment la ligne ; un seul des deux, non', () => {
+  const at = (keys) => (q) => ({ boundingBox: keys.includes(q.x + ',' + q.z) ? 'block' : 'empty' });
+  const see = (x, z, keys) => hasLineOfSight({ x: 0.5, y: 65.6, z: 0.5 }, { x, y: 65.5, z }, at(keys));
+  for (const [x, z] of [[3.5, 3.5], [3.5, 3.3], [3.5, 3.8], [2.5, 2.7]]) assert.strictEqual(see(x, z, ['1,0', '0,1']), false, x + ',' + z);
+  for (const [x, z] of [[-2.5, -2.5], [-2.5, -2.7]]) assert.strictEqual(see(x, z, ['-1,0', '0,-1']), false, x + ',' + z);
+  assert.strictEqual(see(3.5, 3.5, ['1,0']), true, 'au coin d un seul bloc on passe');
+  // Pareil de haut en bas : un bloc devant, et le sol sous nos pieds.
+  const down = (q) => ({ boundingBox: (q.x === 1 && q.y === 65) || (q.x === 0 && q.y === 64) ? 'block' : 'empty' });
+  assert.strictEqual(hasLineOfSight({ x: 0.5, y: 65.5, z: 0.5 }, { x: 3.5, y: 62.5, z: 0.5 }, down), false);
+});

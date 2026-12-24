@@ -1037,6 +1037,31 @@ test('receveur : /home refusé, mort à la base, combat, abri, craft, donneur d�
   }
 });
 
+// carteE30/NethBot3 : parti vers ses fours à 114 blocs, ses deux équipiers l appelant à la base (quatre appels sans réponse).
+test('receveur : appelé en route vers un four lointain → trajet coupé, « j arrive » ; près du four, il finit d abord', () => {
+  const trip = (dist, busy = true) => {
+    const sb = receiver();
+    const planner = { cancelled: false };
+    const tok = { cancelled: false, skillParent: planner };
+    sb.taskToken = tok; sb._rdvGoalRuns = 0; sb.G('_rdvGoalRuns = 1'); sb.G(`_tripBusy = ${busy}`);
+    sb._furnaceJob = { pos: { x: 0, y: 66, z: 0 }, count: 10 };
+    sb._distToJob = () => dist;
+    sb.G('rdvReceiverTick')();
+    const cut = sb.events.filter((e) => e.type === 'rdv' && e.phase === 'cut');
+    return { sb, tok, planner, cut };
+  };
+  const far = trip(100);
+  assert.deepStrictEqual([far.tok.cancelled, far.planner.cancelled, far.cut.length, far.cut[0].skill], [true, false, 1, 'furnace_trip']);
+  assert.ok(far.sb.calls.includes('claim:rdvok:NethBot3'), far.sb.calls.join());
+  assert.strictEqual(far.sb.G('_rdvPreempted'), null, 'aucun but coupé : le prochain garde son résultat');
+  far.sb.G('rdvReceiverTick')();
+  assert.strictEqual(far.sb.events.filter((e) => e.phase === 'cut').length, 1, 'coupé une seule fois');
+  const near = trip(10);
+  assert.deepStrictEqual([near.tok.cancelled, near.cut.length, near.sb.G('_rdvPending') !== null], [false, 0, true]);
+  const none = trip(100, false);
+  assert.deepStrictEqual([none.tok.cancelled, none.cut.length, none.sb.calls.some((c) => c.startsWith('claim:'))], [false, 0, false]);
+});
+
 test('receveur : planner entre deux buts → le minuteur ne part pas tout seul, le planner prendra le relais', () => {
   const sb = receiver();
   sb.G('_rdvGoalRuns = 1');

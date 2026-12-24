@@ -1,7 +1,13 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { coverPlan, shouldTakeCover, MELEE_OK } = require('./cover');
+const { coverPlan, coverColumn, shouldTakeCover, MELEE_OK } = require('./cover');
+
+test('coverColumn : pieds et tête d un côté donné ; deux cases plus loin si la boîte du bot y déborde', () => {
+  assert.deepEqual(coverColumn({ x: 10.5, y: 64, z: 10.5 }, 0, -1), [{ x: 10, y: 64, z: 9 }, { x: 10, y: 65, z: 9 }]);
+  assert.deepEqual(coverColumn({ x: 10.85, y: 64, z: 10.5 }, 1, 0), [{ x: 12, y: 64, z: 10 }, { x: 12, y: 65, z: 10 }]);
+  assert.deepEqual(coverColumn({ x: 10.85, y: 64, z: 10.5 }, -1, 0), [{ x: 9, y: 64, z: 10 }, { x: 9, y: 65, z: 10 }]);
+});
 
 // Preuve live (world_ax4, 25/07) : « NethBot2 was shot by Skeleton » ×8 en 4 minutes, plus
 // NethBot3 et MapBot2. Les squelettes sont le tueur n°1 des bots nus en sans-give.

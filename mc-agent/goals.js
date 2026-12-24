@@ -452,7 +452,8 @@ const nextPieceFuelOk = (c) => {
 // pas de fer brut — la fonte n'a alors rien à brûler). Cf. ingot_coal/ingot_fuel.
 const ingotFuelOk = (c) => {
   if (invCount(c.inv, 'iron_pickaxe') >= 1 || IA(c)) return true;
-  const left = Math.min(invCount(c.inv, 'raw_iron'), Math.max(0, 4 - invCount(c.inv, 'iron_ingot')));
+  // Le fer déjà au four n'en demande plus (huit détours au charbon sur 273 bots, 30 à 131 s, 8 à 17 fers cuisant à côté).
+  const left = Math.min(invCount(c.inv, 'raw_iron'), Math.max(0, 4 - invCount(c.inv, 'iron_ingot') - (Number(c.furnaceIron) || 0)));
   return left === 0 || fuelUnits(c) >= left;
 };
 // ⚠️ UNE VRAIE RÉSERVE, PAS LE STRICT NÉCESSAIRE (Massii, 28/07) : « ils doivent aller chercher
