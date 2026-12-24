@@ -109,13 +109,13 @@ test('chainFor("diamond") selectionne DIAMOND_CHAIN', () => {
   assert.strictEqual(chainFor('diamond'), DIAMOND_CHAIN);
 });
 
-test('DIAMOND_CHAIN contient les 12 buts IRON + 3 buts diamant en queue', () => {
+test('DIAMOND_CHAIN contient les 12 buts IRON, le fer en vue avant iron_ore, + 3 buts diamant en queue', () => {
   const names = DIAMOND_CHAIN.map((g) => g.name);
   assert.deepStrictEqual(
     names,
     ['dia_pick', 'dia_armor', 'logs', 'planks', 'crafting_table', 'sticks', 'wood_sword', 'wooden_pickaxe',
      'cobble_pick', 'stone_pickaxe', 'cobble_furnace', 'furnace',
-     'iron_ore', 'iron_ingot', 'iron_pickaxe', 'sword',
+     'mountain_iron', 'iron_cave', 'iron_ore', 'iron_ingot', 'iron_pickaxe', 'sword',
      'dia_spare_sticks', 'dia_spare_smelt', 'dia_spare_pick',
      'cobble_buffer', 'descend_y54', 'diamond_caves'],
   );
@@ -1369,4 +1369,65 @@ test('t1_sword juste après la pioche en pierre : la table est encore là, et ri
   const next = (o) => firstUnmet(ch, { inv: { ...kit, ...o }, worn: [], y: 75 }).name;
   assert.strictEqual(next({ cobblestone: 2 }), 't1_sword');
   assert.strictEqual(next({ cobblestone: 1 }), 'cobble_furnace');
+});
+
+// ── LA PIOCHE EN FER, LÀ OÙ LE FER SE VOIT (24/12, siteD14) : armure finie à 5,1 / 5,5 / 5,7 min, pioche à 9,8 / 9,5 / 8,3. `iron_ore` explorait au hasard
+// 3,2 / 2,1 / 1,3 min pour trois fers, 41 minerais de montagne en vue ; pendant l'armure, les mêmes trois coûtent 25 s.
+const IRON4 = ['iron_boots', 'iron_helmet', 'iron_leggings', 'iron_chestplate'];
+const KIT = { stone_pickaxe: 1, furnace: 1, crafting_table: 1, stick: 4 };
+const inSight = { mountainIron: { count: 6 }, ironCave: { count: 4 } };
+const armored = (inv, c = {}) => ({ inv: { ...KIT, ...inv }, worn: IRON4, y: 75, ...c });
+
+test('pickIronShort : les fers qui manquent à la pioche, poche et four en route déduits', () => {
+  const { pickIronShort } = require('./goals');
+  const n = (inv, furnaceIron) => pickIronShort({ inv, furnaceIron });
+  assert.deepStrictEqual([n({}), n({ raw_iron: 1 }), n({ raw_iron: 1, iron_ingot: 1 }), n({ iron_ingot: 3 })], [3, 2, 1, 0]);
+  assert.deepStrictEqual([n({ raw_iron: 1 }, 1), n({}, 3)], [1, 0], 'ce qui cuit est à nous');
+  assert.strictEqual(n({ raw_iron: 64 }), 0, 'jamais négatif');
+  for (const p of ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']) assert.strictEqual(n({ [p]: 1 }), 0, p);
+  assert.strictEqual(n({ stone_pickaxe: 3, golden_pickaxe: 1 }), 3, 'ni la pierre ni l or ne prennent le diamant');
+});
+
+test('diamant, armure finie : le fer en vue d abord, la montagne puis la grotte ; au hasard quand rien ne se voit', () => {
+  const next = (inv, c) => firstUnmet(DIAMOND_CHAIN, armored(inv, c));
+  const hill = next({}, inSight);
+  assert.deepStrictEqual([hill.name, hill.skill, hill.args], ['mountain_iron', 'mountainIron', {}]);
+  const cave = next({}, { ironCave: inSight.ironCave });
+  assert.deepStrictEqual([cave.name, cave.skill, cave.args], ['iron_cave', 'caveIron', {}]);
+  assert.strictEqual(next({}).name, 'iron_ore', 'rien en vue : comme avant');
+  assert.strictEqual(next({ raw_iron: 2 }, inSight).name, 'mountain_iron', 'il en manque encore un');
+  assert.strictEqual(next({ raw_iron: 3 }, inSight).name, 'iron_ingot');
+  assert.strictEqual(next({ iron_ingot: 3 }, inSight).name, 'iron_pickaxe');
+  assert.strictEqual(next({ iron_pickaxe: 1 }, inSight).name, 'cobble_buffer', 'la pioche faite, il ne repart jamais au fer');
+  const chain = chainFor('diamond', { diamondTarget: 7 });
+  assert.strictEqual(firstUnmet(chain, armored({}, inSight)).name, 'mountain_iron', 'quelle que soit la cible');
+});
+
+test('diamant : quand les deux buts du fer en vue sont atteints', () => {
+  for (const name of ['mountain_iron', 'iron_cave']) {
+    const g = DIAMOND_CHAIN.find((x) => x.name === name);
+    const met = (inv, c = {}) => g.met({ ...armored(inv), ...inSight, ...c });
+    assert.strictEqual(met({}), false, name);
+    assert.strictEqual(met({ diamond: 2 }), false, name + ' : pioche cassée après deux diamants, il en faut une autre');
+    for (const p of ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']) assert.strictEqual(met({ [p]: 1 }), true, name + ' ' + p);
+    assert.deepStrictEqual([met({ raw_iron: 2 }), met({ raw_iron: 3 }), met({ raw_iron: 2, iron_ingot: 1 })], [false, true, true], name + ' : brut et lingots ensemble');
+    assert.deepStrictEqual([met({ raw_iron: 1 }, { furnaceIron: 1 }), met({ raw_iron: 1 }, { furnaceIron: 2 })], [false, true], name + ' : four compris');
+    assert.strictEqual(met({ stone_pickaxe: 0 }), true, name + ' : sans pioche en pierre, elle d abord');
+    assert.strictEqual(met({}, { mountainIron: null, ironCave: null }), true, name + ' : rien en vue');
+  }
+  const only = (name, c) => DIAMOND_CHAIN.find((x) => x.name === name).met(armored({}, c));
+  assert.deepStrictEqual([only('mountain_iron', { ironCave: {} }), only('iron_cave', { mountainIron: {} })], [true, true], 'chacun ne regarde que le sien');
+});
+
+test('diamant : trois fers en plusieurs tas se fondent, il n en cherche pas trois de plus au hasard', () => {
+  const next = (inv, c) => firstUnmet(DIAMOND_CHAIN, armored(inv, { ...inSight, ...c })).name;
+  assert.strictEqual(next({ raw_iron: 2, iron_ingot: 1 }), 'iron_ingot');
+  assert.strictEqual(next({ raw_iron: 1 }, { furnaceIron: 2 }), 'iron_ingot');
+  assert.strictEqual(next({ raw_iron: 1, iron_ingot: 1 }, { mountainIron: null, ironCave: null }), 'iron_ore', 'deux seulement, rien en vue');
+});
+
+test('le fer en vue avant la pioche : les autres chaînes gardent les buts qu elles avaient', () => {
+  const seen = (objective) => chainFor(objective).map((g) => g.skill).filter((s) => s === 'mountainIron' || s === 'caveIron').length;
+  const n = Object.fromEntries(['iron_pickaxe', 'iron_armor', 'diamond_armor', 'iron_help', 'mapper_armor', 'mapper', 'lumberjack'].map((o) => [o, seen(o)]));
+  assert.deepStrictEqual(n, { iron_pickaxe: 0, iron_armor: 4, diamond_armor: 4, iron_help: 2, mapper_armor: 1, mapper: 0, lumberjack: 0 });
 });
