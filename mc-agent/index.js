@@ -23555,7 +23555,7 @@ async function creeperWall(creeper) {
     bot._eatLockUntil = 0;                       // une bouchée retiendrait le bloc jusqu'à 2,6 s
     const at = (v) => ({ x: v.x, y: v.y, z: v.z });
     const plan = creeperFight.wallPlan({ blockAt: blockReader(), self: at(bot.entity.position), foe: at(creeper.position), los: hasLineOfSight });
-    const r =await withTimeout(takeCover(bot, creeper, { plan }), 2500, () => {});
+    const r = await withTimeout(takeCover(bot, creeper, { plan }), 2500, () => {});
     const p = bot.entity.position, q = creeper.position;
     const dist = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), open = creeperOpenLine(creeper, at(p));
     f.walled = !!(r && r.ok) && creeperFight.wallHolds({ dist, open });

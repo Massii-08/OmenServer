@@ -90,14 +90,9 @@ function wallPlan({ blockAt, self, foe, los }) {
     const cells = wallCells({ blockAt, plan: coverColumn(self, i, k) });
     return { cells, loose: !holds(cells[0]) };
   });
-  const bx = Math.floor(self.x), bz = Math.floor(self.z), key = (x, y, z) => x + ',' + y + ',' + z;
+  const key = (x, y, z) => x + ',' + y + ',' + z;
   const closes = (cells) => {
     const put = new Set(cells.map((c) => key(c.x, c.y, c.z)));
-    // Deux blocs qui se touchent par l'arête : rien ne passe entre eux, mais le rayon échantillonné s'y faufile (diagonale exacte).
-    for (const p of cells) for (const q of cells) {
-      if (p.y !== q.y || Math.abs(p.x - q.x) !== 1 || Math.abs(p.z - q.z) !== 1) continue;
-      for (const [x, z] of [[p.x, q.z], [q.x, p.z]]) if (x !== bx || z !== bz) put.add(key(x, p.y, z));
-    }
     const at = (p) => (put.has(key(p.x, p.y, p.z)) ? { boundingBox: 'block' } : blockAt(p.x, p.y, p.z));
     return !exposed({ self, foe, clear: (from, to) => los(from, to, at) });
   };

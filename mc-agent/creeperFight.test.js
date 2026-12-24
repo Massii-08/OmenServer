@@ -241,8 +241,7 @@ test('wallPlan : en terrain ouvert, creeper en diagonale exacte → deux colonne
   const cells = plan(g, self, foe);
   assert.strictEqual(cells.length, 4);
   assert.deepStrictEqual(xz(cells), ['1,0', '0,1']);
-  // (au coin exact le rayon échantillonné se faufile entre deux blocs qui se touchent : on juge un cheveu à côté)
-  assert.ok(closed(g, self, { x: 3.5, y: 64, z: 3.2 }, cells));
+  for (const z of [3.5, 3.2, 3.9]) assert.ok(closed(g, self, { x: 3.5, y: 64, z }, cells), 'au coin exact et juste à côté');
 });
 
 test('wallPlan : du vide d un côté → la colonne qui tient passe devant celle qui ne peut pas', () => {

@@ -73,4 +73,4 @@ function shouldTakeCover(s) {
   return true;                                         // nu / blessé / désarmé → couvert
 }
 
-module.exports = { BOT_HALF_WIDTH, coverPlan, coverColumn,shouldTakeCover, MELEE_OK, SAFE_HEALTH, SAFE_ARMOR };
+module.exports = { BOT_HALF_WIDTH, coverPlan, coverColumn, shouldTakeCover, MELEE_OK, SAFE_HEALTH, SAFE_ARMOR };
