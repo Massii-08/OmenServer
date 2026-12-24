@@ -263,7 +263,7 @@ const {
 } = require('./lumberjack');
 const { tierRank } = require('./tools');
 // NOURRITURE D'ABORD (22/12) : blessé + poche vide + plus de régénération, entraide, bêtes au passage.
-const { needsFoodFirst, dyingHungry, vainStill, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeWhy, duskWhy, packWhy, PACK_COST, PACK_POINTS, nightHuntOk, hurtDawn, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, GRAZE_HUNGER, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
+const { needsFoodFirst, dyingHungry, vainStill, wantsFood, nightHold, nightMine, HOLD_HP, hungerFirstStep, pickFoodDonor, pickFoodGift, givablePoints, foodTossPlan, grazeWhy, duskWhy, packWhy, PACK_COST, PACK_POINTS, nightHuntOk, hurtDawn, nightBiteOk, sterileHere, GRAZE_POINTS, GRAZE_DIST_HUNGRY, GRAZE_HUNGER, DUSK_COST, DUSK_FROM, FOOD_WANT_POINTS, ASK_TTL_MS } = require('./hungerFirst');
 const { createTeleportWatcher, wireTeleportDetection } = require('./teleport');
 const { isNight, isDuskTime, shelterUntilDawn, exitPendingShelter, shouldShelter, shelterHold, DAWN_WAIT_MAX_MS, DAWN_SAFE_EXIT_MAX_MS, escapePit, inPit: shelterInPit } = require('./skills/shelter');
 const { plannerWatchdogVerdict, deriveToken } = require('./plannerWatchdog');
@@ -3180,15 +3180,22 @@ function mateWantsFood(to) {
   return !!(m && (m.sos || (m.foodWant > 0 && Date.now() - m.foodAt < ASK_TTL_MS)));
 }
 
+/** Se meurt-il (`sos`) ? → les points qui le remettent à 18 de faim (chair putréfiée permise, arrondi au-dessus : foodTossPlan) ; 0 = don ordinaire. */
+function mateSosMin(to) {
+  const m = (presence.list() || []).find((x) => x && x.name === to);
+  return m && m.sos ? feedPure.mealFor(m.sos).min || 3 : 0;
+}
+
 /** Les vivres que je peux lui laisser → { nom: nombre }. */
 function foodFor(to) {
   const mate = (presence.list() || []).find((x) => x && x.name === to);
-  const mine = foodPoints(buildCtxInv(bot));
+  const min = feedHave() > 0 ? mateSosMin(to) : 0;             // il se meurt : son repas passe avant ma réserve, pas avant mon dernier repas
+  const mine = (min || typeof givablePoints !== 'function' ? foodPoints : givablePoints)(buildCtxInv(bot));
   let points = 0;
   if (mateWantsFood(to)) points = Math.min(FOOD_WANT_POINTS, rescue.rescueFoodPoints({ points: mine, food: bot.food, hurt: !!mate && mate.pinned === 'hurt' }));
   else if (mate && mate.noPick > 0 && !(mate.foodStock >= 12)) points = Math.min(12, mine - 12);   // il a tout perdu : un repas, si j'en ai deux
   const counts = {};
-  for (const s of foodTossPlan(bot.inventory.items(), points)) counts[s.name] = (counts[s.name] || 0) + s.count;
+  for (const s of foodTossPlan(bot.inventory.items(), points, min)) counts[s.name] = (counts[s.name] || 0) + s.count;
   return counts;
 }
 /** Au même endroit que les pièces, et avant elles : de quoi remanger. Une seule bouchée le remet à 18 de faim et le guérit.
@@ -3196,7 +3203,7 @@ function foodFor(to) {
 async function giveRescueFood(to, gen, { points = 0, via = 'iron_aid' } = {}) {
   if (!_teamClaims || !mateWantsFood(to)) return 0;
   let counts = {};
-  if (points > 0) for (const s of foodTossPlan(bot.inventory.items(), points)) counts[s.name] = (counts[s.name] || 0) + s.count;
+  if (points > 0) for (const s of foodTossPlan(bot.inventory.items(), points, mateSosMin(to))) counts[s.name] = (counts[s.name] || 0) + s.count;
   else counts = foodFor(to);
   if (!Object.keys(counts).length) return 0;
   const key = 'food:' + to;
@@ -3741,7 +3748,7 @@ function sosTick() {
   _aidBeatAt = 0;
 }
 
-/** Ce que je peux lui laisser : tout, sauf un repas si j'ai faim. */
+/** Ce que je peux lui laisser : tout, chair putréfiée comprise, sauf un repas si j'ai faim. Compté ici = jeté chez lui (mateSosMin). */
 function feedHave() { return feedPure.giveable({ points: foodPoints(buildCtxInv(bot)), food: bot.food }); }
 
 /** Où chasser pour lui : autour de moi si je suis dehors, sinon autour de ma base. */
@@ -3854,7 +3861,7 @@ async function foodRescueStep(gen) {
     const have = feedHave();
     if (!why && !dead()) {
       if (aidMoot(to)) why = 'served';
-      else if (have < 3) why = 'no_meat';
+      else if (!(have > 0)) why = 'no_meat';                   // un seul poulet (deux points) part aussi : lui n'a rien
       else {
         via = await reachMate(to, _tok, gen);
         if (via && !dead()) points = await giveRescueFood(to, gen, { points: Math.max(job.min, have - job.extra), via: 'rescue' });   // un autre appelle : son premier repas reste en poche
@@ -4736,7 +4743,7 @@ function foodCallPick() {
   if (IS_MAPPER || !presence || !_teamClaims || _migrating || migrationOwnsBot() || isAllowed('/tpa x', whitelist)) return null;
   const now = Date.now();
   for (const [n, at] of _foodGiven) { if (now - at > FOOD_GIVEN_TTL_MS) _foodGiven.delete(n); }
-  const pick = pickFoodGift({ mates: foodMatesByHome(presence.list()), selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), food: bot.food, skip: _foodGiven });
+  const pick = pickFoodGift({ mates: foodMatesByHome(presence.list()), selfName: bot.username, now, items: bot.inventory.items(), food: bot.food, skip: _foodGiven });
   if (!pick || !peerDonorSafe({ health: bot.health, food: bot.food, hostilesNear: 0, isNight: true, worn: _wornArmor().size })) return null;
   return pick;
 }
@@ -4808,7 +4815,7 @@ async function peerFoodGiftStep(gen) {
     if (_migrating || migrationOwnsBot()) return null;
     const byTpa = isAllowed('/tpa x', whitelist);
     for (const [n, at] of _foodGiven) { if (now - at > FOOD_GIVEN_TTL_MS) _foodGiven.delete(n); }
-    const ask = { selfName: bot.username, now, points: foodPoints(buildCtxInv(bot)), food: bot.food, skip: _foodGiven };
+    const ask = { selfName: bot.username, now, items: bot.inventory.items(), food: bot.food, skip: _foodGiven };
     let pick = pickFoodGift({ ...ask, mates: byTpa ? presence.list() : foodMatesNear(presence.list()) });
     const viaHome = !pick && !byTpa;
     if (viaHome) pick = pickFoodGift({ ...ask, mates: foodMatesByHome(presence.list()) });
@@ -20637,9 +20644,11 @@ async function onSpawn() {
           // dépanner quand aucun bûcheron n'est élu (lumberjack.peerWoodSupplier).
           if (st) st.woodStock = woodEquiv(invB);
           if (st) Object.assign(st, ironAidBeat(invB));     // mon fer (brut et four compris), et pour qui je travaille
-          // NOURRITURE (22/12) : ma réserve (les affamés savent à qui demander) et ma demande tant qu'elle court.
+          // NOURRITURE (22/12) : ma réserve et ma demande tant qu'elle court. `foodStock` = tout ce que je porte (ma faim à moi, un mourant à
+          // nourrir) ; `foodGive` = ce qui part dans un don ordinaire : à qui demander, et qui attendre (hungerFirst.pickFoodDonor).
           if (st) {
             st.foodStock = foodPoints(invB);
+            st.foodGive = givablePoints(invB);
             if (_foodAsk && Date.now() - _foodAsk.at < ASK_TTL_MS && foodFirstNeed()) { st.foodWant = FOOD_WANT_POINTS; st.foodAt = _foodAsk.at; }
             // Faim ≤ 10 et poche vide : on le dit SANS attendre — un équipier fourni qui passe tout près donnera (23/12).
             else if (wantsFood({ health: bot.health, food: bot.food, points: st.foodStock })) {
