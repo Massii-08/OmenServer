@@ -11375,6 +11375,7 @@ async function workNearFurnace(until, tok) {
   const names = (kind) => NEAR_WORK_NAMES[kind] || Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
   const ores = require('./ores');
   const around = (p) => furnaceAround(_furnaceJob, p);
+  let away = false;                                          // une corvée l'a emmené : il en revient dès qu'il n'a plus rien à faire
   // Emmené loin (laisse, mort, /home) : le four ne cuit plus sans nous, attendre là-bas ne sert à rien (carteC7/NethBot1 : 82 s).
   while (Date.now() < until && !(tok && tok.cancelled) && _furnaceJob && !_furnaceJob.dug && furnaceJobNear()) {
     const left = until - Date.now();
@@ -11403,6 +11404,15 @@ async function workNearFurnace(until, tok) {
       } catch (e) { swallow('furnace:near_work', e); w = null; }
     }
     if (!w) {
+      // 24/12 : il restait là où la corvée finissait, et ne revenait qu'une fois les lingots prêts (2,7 à 5,5 s de perdues, 1 s sans corvée).
+      const dist = away ? _furnaceDist() || 0 : 0;
+      away = false;
+      if (dist > 3.5) {
+        const t0 = Date.now();
+        const cut = await furnaceReach(_furnaceJob, 40000, tok || taskToken);
+        emit({ type: 'near_furnace_back', dist: Math.round(dist), ok: !cut, reason: cut || null, took_ms: Date.now() - t0, left_ms: Math.max(0, until - Date.now()) });
+        continue;
+      }
       if (typeof takeDoneFurnace === 'function' && await takeDoneFurnace(tok)) continue;
       if (typeof plugStep === 'function') await plugStep('furnace_wait');
       _furnaceWaitUntil = Date.now() + 2500;                   // immobile exprès : `unjam` cassait « le bloc devant », le four
@@ -11419,6 +11429,7 @@ async function workNearFurnace(until, tok) {
       ? await boundedTask((t) => runMountainIron({ target: site, tok: t, deadline: until + SIDE_OVER_MS }), left + SIDE_OVER_MS + 5000, { name: 'near_furnace', parent: tok || undefined })
       : await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 12000, lavaClear: 2, skip }, t),
         Math.max(8000, left - 3000), { name: 'near_furnace', parent: tok || undefined });   // 3 s pour revenir devant
+    away = true;
     // Une sorte qui rend se refait tant que le four cuit ; ratée, ou rendue sans rien faire : plus avant la fin.
     if (!(r && r.ok && r.got !== 0) || Date.now() - t0 < 1000) tried.push(w.kind);
     emit({ type: 'near_furnace_work', kind: w.kind, want: w.count || undefined, ok: !!(r && r.ok), got: (r && (r.iron_got || r.got)) || 0, reason: (r && r.reason) || null, took_ms: Date.now() - t0,

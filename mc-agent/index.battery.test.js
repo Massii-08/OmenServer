@@ -56,7 +56,8 @@ function sandbox(o = {}) {
     world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false },
     _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _fillCapBusy: false, _oreGrabBusy: false, _tpCount: 0, CRAFT_COMBAT_WAIT_MS: 8000,
     _nearestThreatDist: () => (sb.foe == null ? null : sb.foe), craftCombatNow: () => !!sb.fight,
-    _mountainGo: async (g) => { clock.t += 1000; Object.assign(pos, { x: g.x + 0.5, y: g.y, z: g.z + 1.5 }); }, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
+    went: [],
+    _mountainGo: async (g) => { sb.went.push(clock.t); clock.t += 1000; Object.assign(pos, { x: g.x + 0.5, y: g.y, z: g.z + 1.5 }); }, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
     pfGoals: { GoalNear: function G(x, y, z) { Object.assign(this, { x, y, z }); } }, vec3Lib: (x, y, z) => ({ x, y, z }),
     _workSet: false, _workPos: null, loadBaseState: () => sb.memo || {}, saveBaseState: (m) => { sb.memo = m; },
     isInWater: () => false, nightLockdownNow: () => false, nightUndergroundNow: () => false, settleSurvivalKit: async () => {},
@@ -98,7 +99,7 @@ function sandbox(o = {}) {
       return { ok: false, reason: 'max_depth' };
     },
     gathers: [], woodStillNeeded: () => o.woodNeed || 0,
-    gather: async (b, a) => { sb.gathers.push([a.name[0], a.count]); clock.t += 5000; return { ok: false, reason: 'collect_failed' }; },
+    gather: async (b, a) => { sb.gathers.push([a.name[0], a.count]); clock.t += 5000; if (o.away) Object.assign(pos, o.away); return { ok: false, reason: 'collect_failed' }; },
     require: () => ({ scanExposedOres: (b, q) => (near.coal && q.names.includes('coal_ore') ? [{ x: 4, y: 64, z: 0 }] : []) }),
     smeltWithFurnace: async (i, out, n) => { sb.direct = n; return { ok: true, got: n }; },
     bot: {
@@ -221,6 +222,15 @@ test('pendant la cuisson, il ne ramasse que ce qui manque : le reste du temps il
   assert.deepStrictEqual([...dark.gathers], [['coal_ore', 3]], 'plus rien à brûler ensuite');
   const wood = await run({ near: { stone: true, wood: true }, woodNeed: 13, bag: { furnace: 3, coal: 6, cobblestone: 10 } });
   assert.deepStrictEqual([...wood.gathers], [['oak_log', 4]], 'bâtons, bouclier : le bois qui manque');
+});
+
+test('la corvée finie, il revient devant le four, il n attend pas là-bas que les lingots soient prêts', async () => {
+  const sb = sandbox({ near: { coal: true }, away: { x: 9.5, y: 62, z: 0.5 }, bag: { ...RICH, torch: 8, furnace: 1, coal: 1, cobblestone: 0 } });
+  assert.strictEqual((await sb.cookIron(8, 'armor', { work: true })).got, 8);
+  assert.strictEqual(sb.gathers.length, 1);
+  assert.ok(sb.went[0] - T0 < 12000, `parti à ${(sb.went[0] - T0) / 1000} s, la cuisson en dure 80`);
+  assert.strictEqual(sb.went.length, 1);
+  clean(sb);
 });
 
 test('sans pierre ni four de rechange : un seul four, comme avant', async () => {
