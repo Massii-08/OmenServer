@@ -299,6 +299,12 @@ test('secureTactic : hostiles sans headroom (plafond bas) → seal si assez de b
   assert.strictEqual(secureTactic({ inWater: false, hostiles: 2, blocks: 6, headroom: false }), 'seal');
 });
 
+test('secureTactic : un mur ne sert qu à tenir l attente ; sur un serveur sans délai, /home tout de suite', () => {
+  assert.strictEqual(secureTactic({ inWater: false, hostiles: 4, blocks: 60, warmup: false }), 'none');
+  assert.strictEqual(secureTactic({ inWater: false, hostiles: 4, blocks: 60, warmup: true }), 'seal');
+  assert.strictEqual(secureTactic({ inWater: true, hostiles: 4, blocks: 60, warmup: false }), 'float', 'dans l eau il flotte toujours');
+});
+
 test('secureTactic : pas de menace, ou pas de blocs → none (freeze simple)', () => {
   assert.strictEqual(secureTactic({ inWater: false, hostiles: 0, blocks: 20, headroom: true }), 'none');
   assert.strictEqual(secureTactic({ inWater: false, hostiles: 2, blocks: 2, headroom: true }), 'none');

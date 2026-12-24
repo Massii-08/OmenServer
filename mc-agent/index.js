@@ -903,6 +903,7 @@ function safeWarpDown() {
 let _safeNoopStreak = 0;      // /home safe SILENCIEUX consécutifs depuis sous terre (signet cassé vs
 const SAFE_NOOP_MAX = 3;      // warmup teleport-delay ponctuel) — au 3e, on invalide safe (piège world_mn11)
 let _tpCancelledAt = 0;       // secure-then-warp : dernière annulation Essentials vue (teleport-delay)
+let _tpWarmupAt = 0;          // ce serveur fait attendre ses téléports (annonce ou annulation vue) : alors seulement, un mur avant le /home
 let _confineDyn = null;       // confine AUTO-ancré (brique 2) : posé à la 1re terre sèche stable
 let _anchorSet = false;      // home 'ancre' posé à l'ancre → l'enforcement /home peut tirer
 let _lastConfineEnforceAt = 0;// cooldown enforcement (2 min, cf. shouldEnforceConfine)
@@ -1504,6 +1505,7 @@ function teamAssistTick() {
 // murer / flotter) AVANT le /home — sur les serveurs à teleport-delay, le TP est annulé si on
 // bouge/prend un coup pendant le warmup ~5 s, et nos secours partent précisément sous les coups.
 // Best-effort intégral : un échec de mise en sécurité n'empêche jamais le warp ; 1 retry si annulé.
+// Tant que le serveur n'a ni annoncé d'attente ni annulé de téléport (_tpWarmupAt), pas de mur : /home part tout de suite (24/12).
 // HOME `safe` CAMPÉ (live 19/10) : le veto passe AVANT la mise en sécurité — se murer 6 s pour un
 // /home qui ne partira pas, c'est 6 s de plus sous les coups. On rend l'échec habituel (warped:false,
 // + camped/why) : chaque appelant a déjà son repli (nager, creuser sur place, s'abriter où il est).
@@ -1533,6 +1535,7 @@ async function safeWarpHome(name, opts = {}) {
         return [2, 3, 4].every((dy) => { const b = bot.blockAt(f.offset(0, dy, 0)); return !b || b.boundingBox !== 'block'; });
       } catch (e) { return false; }
     })(),
+    warmup: typeof _tpWarmupAt === 'undefined' || _tpWarmupAt > 0,
   };
   const tactic = opts.tactic || homewarp.secureTactic(state);
   // Son propre jeton : au bout de 6 s le murage S'ARRÊTE (il continuait à poser après le /home, et disait `ok`).
@@ -14173,8 +14176,8 @@ function imminentVerdictNow(s) {
   if (early && verdict !== 'escape') verdict = null;
   const solo = homewarp.classifyImminent(s) === 'escape'
     && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false, foeDist: null, struckMs: null })) !== 'escape';
-  // Fuite due à UN SEUL ennemi, /home indisponible : s'immobiliser sous ses coups serait pire → signet, il se bat ou fuit.
-  if (solo && verdict === 'escape_no_warp') verdict = 'bookmark';
+  // /home indisponible devant un ou plusieurs monstres : s'immobiliser sous leurs coups serait pire → signet, il se bat ou se replie.
+  if (verdict === 'escape_no_warp' && !(s.inWater || s.lavaNear)) verdict = 'bookmark';
   // Butin en cours de reprise : son ramassage décide lui-même quand partir, sauf noyade ou lave.
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !(s && s.inWater)) verdict = null;   // il court : ni mur, ni /home vers les mêmes monstres
@@ -20824,6 +20827,7 @@ bot.on('messagestr', (msg) => {
   }
   // Secure-then-warp : serveurs à teleport-delay — warmup annoncé (info) et surtout ANNULATION
   // (le bot a bougé/pris un coup pendant l'attente) → awaitWarp la voit et safeWarpHome re-tente.
+  if (homewarp.isTpWarmup(msg) || homewarp.isTpCancelled(msg)) _tpWarmupAt = Date.now();
   if (homewarp.isTpCancelled(msg)) { _tpCancelledAt = Date.now(); emit({ type: 'home_tp_cancelled' }); }
   // Refus « demande déjà en attente » : rien n'arrivera, inutile d'attendre les 15 s d'awaitWarp
   // immobile (mesuré : 384 refus en 20 min sur world_mn3). On le traite comme une annulation.
