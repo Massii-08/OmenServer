@@ -1515,7 +1515,7 @@ async function safeWarpHome(name, opts = {}) {
     const veto = safeHomeVeto(opts.ctx || 'safe_warp');
     if (veto) return { warped: false, cancelled: false, camped: true, why: veto.why };
   }
-  if (/^(iron_aid|rdv|wood_trip|surface_iron|confine_enforce)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip' });
+  if (/^(iron_aid|rdv|wood_trip|surface_iron|confine_enforce)$/.test(opts.ctx || '')) await furnaceBeforeLeaving(opts.ctx, { hurry: opts.ctx !== 'wood_trip', back: !!opts.back });
   const goOpts = { ctx: opts.ctx || 'safe_warp' };
   // Mort pendant la mise en sécurité : ce /home appartient à la vie d'avant. Envoyé quand même, il arrachait le bot
   // de son butin où /back venait de le poser (secp1/NethBot3, 36,6 min : armure complète perdue).
@@ -3242,7 +3242,7 @@ async function giftLeftStep(gen) {
   try {
     if (via === 'home') {
       marked = rdvBookmarkWork();
-      const w = await safeWarpHome(HOME_SAFE, { ctx: 'rdv' });
+      const w = await safeWarpHome(HOME_SAFE, { ctx: 'rdv', back: true });
       if (!w || !w.warped) { why = 'no_home'; return false; }
       away = true;
     }
@@ -3350,7 +3350,7 @@ async function rdvReceiveStep(gen) {
     _teamClaims.tryClaim(ans);                                 // « j'arrive »
     emit({ type: 'rdv', role: 'receiver', phase: 'go', from: offers[0], y: Math.round(from.y) });
     if (!there) {
-      const w = await safeWarpHome(HOME_SAFE, { ctx: 'rdv' });
+      const w = await safeWarpHome(HOME_SAFE, { ctx: 'rdv', back: true });
       if (lifeStale(gen)) { end = 'died'; return true; }
       if (!w || !w.warped) { _rdvNoHomeUntil = Date.now() + rdvPure.NO_HOME_REST_MS; return false; }
       away = true;
@@ -10797,7 +10797,7 @@ async function furnaceBeforeLeaving(why, opts = {}) {
   _furnaceJobBusy = true;
   const tok = taskToken;
   try {
-    const plan = () => furnaceLeavePlan({ job: _furnaceJob, now: Date.now(), dist: _furnaceDist(), threatDist: _nearestThreatDist(), hp: bot.health, hurry: !!opts.hurry });
+    const plan = () => furnaceLeavePlan({ job: _furnaceJob, now: Date.now(), dist: _furnaceDist(), threatDist: _nearestThreatDist(), hp: bot.health, hurry: !!opts.hurry, back: !!opts.back });
     let act = plan();
     if (act === 'wait') {
       emit({ type: 'smelt_while_mining', phase: 'leave_wait', why, left_s: Math.round((_furnaceJob.readyAt - Date.now()) / 1000) });

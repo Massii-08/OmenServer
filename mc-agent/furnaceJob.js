@@ -194,12 +194,14 @@ function furnaceParkRestore(memo, now) {
 /**
  * PUR — avant de quitter le secteur : { job, now, dist, threatDist, hp, hurry }
  * → 'go' (rien à faire, loin, ou en danger : le four reste en mémoire) | 'wait' (presque cuit) | 'take' (cuit, ou
- * trop long : on reprend lingots ET fer cru). `hurry` : ne jamais attendre la cuisson.
+ * trop long : on reprend lingots ET fer cru). `hurry` : ne jamais attendre la cuisson. `back` : je reviens ici tout de
+ * suite après, ce qui cuit reste à cuire (rentrer trois fours allumés prenait 7 à 13 s, puis il fallait tout reposer).
  */
-function furnaceLeavePlan({ job, now, dist, threatDist = null, hp = 20, hurry = false } = {}) {
+function furnaceLeavePlan({ job, now, dist, threatDist = null, hp = 20, hurry = false, back = false } = {}) {
   if (!job || dist == null || dist > LEAVE_NEAR) return 'go';
   if ((threatDist != null && threatDist <= 10) || hp <= 8) return 'go';
   const left = (Number(job.readyAt) || 0) - (Number(now) || 0);
+  if (back && left > 0) return 'go';
   return left > 0 && left <= LEAVE_WAIT_MS && !hurry ? 'wait' : 'take';
 }
 
