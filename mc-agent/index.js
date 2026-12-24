@@ -2738,6 +2738,10 @@ async function meetAtBase(to, plan, base, tok, gen) {
 }
 
 /** Ma vie permet-elle de livrer à `to` ? 'any' | 'base' (par /home et le rendez-vous seulement) | 'rest'. */
+/** Ce que coûte un /home ici : une à deux secondes, sauf si ce serveur fait attendre ses téléports. */
+function warpSecondsNow() {
+  return typeof _tpWarmupAt !== 'undefined' && _tpWarmupAt > 0 ? rdvPure.WARP_WAIT_S : rdvPure.WARP_S;
+}
 function aidTripNow(to) {
   const m = (presence.list() || []).find((x) => x && x.name === to);
   const safe = rdvSafeNow(true);
@@ -2851,7 +2855,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   let route = ironAidPure.aidRoute({ self: p, mate: m || (ent && ent.position), visibleDist: inSight ? visibleDist : null, canTp: isAllowed('/tpa ' + to, whitelist), safe });
   const base = m && m.safe && Number.isFinite(m.safe.y) && _teamClaims ? m.safe : null;
   const latest = () => (presence.list() || []).find((x) => x && x.name === to) || m;
-  const rdvPlan = (mate) => rdvPure.tripPlan({ self: bot.entity.position, mate, safe: rdvSafeNow(true), mateSafe: base,
+  const rdvPlan = (mate) => rdvPure.tripPlan({ self: bot.entity.position, mate, safe: rdvSafeNow(true), mateSafe: base, warpS: warpSecondsNow(),
     rested: Date.now() - (_rdvFailAt.get(to) || -Infinity) > rdvPure.RETRY_REST_MS });
   if (!route && !baseOnly && rdvPlan(m).mode !== 'rdv') return null;
   if (route !== 'hand') markWorkBeforeTrip('iron_aid');
@@ -2867,7 +2871,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   const meet = async (plan) => (await meetAtBase(to, plan, base, tok, gen)) && walkToMate(to, tok, gen);
   if (baseOnly && route !== 'hand') {
     const there = rdvPure.atBase(latest());                    // il y est déjà : il reste quelques pas
-    const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: null, safe: rdvSafeNow(true), mateSafe: base });
+    const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: null, safe: rdvSafeNow(true), mateSafe: base, warpS: warpSecondsNow() });
     const viaHome = plan.viaHome || _distTo(base || m) > 16 || (typeof cellSealedNow === 'function' && cellSealedNow());   // muré : /home sort du trou
     emit({ type: 'aid_trip', to, mode: there ? 'walk' : 'rdv', via_home: viaHome, walk_s: null, rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, hurt: true });
     if (!there) return base && (await meet({ ...plan, viaHome })) ? 'rdv' : null;
@@ -2876,8 +2880,8 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   }
   if (route !== 'hand') {
     const plan = rdvPlan(m);
-    emit({ type: 'aid_trip', to, mode: plan.mode, via_home: plan.viaHome, walk_s: Number.isFinite(plan.walkS) ? Math.round(plan.walkS) : null,
-      rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, why: plan.why || undefined, under: (m && m.under) || undefined });
+    const secs = (v) => (Number.isFinite(v) ? Math.round(v) : null);
+    emit({ type: 'aid_trip', to, mode: plan.mode, via_home: plan.viaHome, walk_s: secs(plan.walkS), rdv_s: secs(plan.rdvS), foot_s: secs(plan.footS), home_s: secs(plan.homeS), why: plan.why || undefined, under: (m && m.under) || undefined });
     if (plan.mode === 'rdv') {
       if (await meet(plan)) return 'rdv';
       if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return null;
@@ -2921,7 +2925,7 @@ async function aidAwayFromDeath(to, why, tok, gen) {
   const m = (presence.list() || []).find((x) => x && x.name === to);
   if (!m || !m.safe || !Number.isFinite(m.safe.y) || !away(m.safe) || !_teamClaims) return null;
   if (Date.now() - (_rdvFailAt.get(to) || -Infinity) <= rdvPure.RETRY_REST_MS) return null;
-  const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: m, safe, mateSafe: m.safe });
+  const plan = rdvPure.tripPlan({ self: bot.entity.position, mate: m, safe, mateSafe: m.safe, warpS: warpSecondsNow() });
   return Number.isFinite(plan.rdvS) && (await meetAtBase(to, plan, m.safe, tok, gen)) && (await walkToMate(to, tok, gen)) ? 'rdv' : null;
 }
 

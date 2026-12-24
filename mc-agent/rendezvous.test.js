@@ -21,6 +21,19 @@ test('donneur sous terre → son /home safe d abord ; sans home sûr à soi, sou
   assert.strictEqual(R.tripPlan({ ...o, safe: null }).mode, 'walk');
 });
 
+// dixu3/NethBot1 6,39 : /home compté 8 s (0,3 s en vrai, 72 départs) → 40 s par sa base contre 38 à pied ; il a marché 61 s.
+test('/home part tout de suite : mon home puis trente blocs, plutôt que tout le trajet depuis la mine', () => {
+  const o = { self: { x: 77, y: 98, z: 42 }, mate: { x: -10, y: 104, z: -68, under: true }, safe: { x: 53, y: 108, z: 18 }, mateSafe: { x: 69, y: 66, z: -8 } };
+  const p = R.tripPlan(o);
+  assert.deepStrictEqual([p.mode, p.viaHome], ['rdv', true], JSON.stringify(p));
+  assert.ok(p.rdvS >= 40 && p.rdvS <= 52 && p.homeS < p.footS, JSON.stringify(p));
+  // Un serveur qui fait attendre ses téléports : à douze blocs de sa base, je marche ; sinon /home, sa base est à côté de la mienne.
+  const near = { ...o, self: { x: 69, y: 66, z: 4 }, safe: { x: 69, y: 66, z: -6 } };
+  assert.deepStrictEqual([R.tripPlan({ ...near, warpS: R.WARP_WAIT_S }).viaHome, R.tripPlan(near).viaHome], [false, true]);
+  // Déjà chez moi : pas de /home pour rester sur place.
+  assert.strictEqual(R.tripPlan({ ...o, self: { x: 54, y: 108, z: 19 } }).viaHome, false);
+});
+
 test('la marche garde la main : tout près, en surface à deux pas de sa base, home inconnu, rendez-vous manqué à l instant', () => {
   const self = { x: 0, y: 64, z: 0 };
   const mateSafe = { x: 40, y: 64, z: 0 };

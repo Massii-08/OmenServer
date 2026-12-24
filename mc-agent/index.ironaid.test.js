@@ -333,6 +333,23 @@ test('donneur : receveur au fond → sa base, appel, il arrive, remise, retour ;
   assert.deepStrictEqual(Object.keys(table).filter((k) => table[k] === 'NethBot3'), []);
 });
 
+// dixu3 6,39 : la base de NethBot1 était à trente blocs de celle de NethBot2 ; il a pris le chemin de la montagne.
+test('donneur dehors sur son chantier : /home d abord quand c est plus court ; un serveur qui fait attendre se compte', async () => {
+  const go = async (warmup) => {
+    const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP({ x: -10, y: 104, z: -68, safe: { x: 46, y: 70, z: 46 } })], players: { NethBot2: {} } });
+    sb._tpWarmupAt = warmup;
+    sb.bot.entity.position = V(46, 70, 62);
+    claimsOf(sb, {});
+    sb.gotoWithTimeout = atBaseOnly(sb);
+    schedule(sb, [[4000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+    assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+    const t = sb.events.find((e) => e.type === 'aid_trip');
+    return [t.mode, t.via_home, sb.calls.includes('safe')];
+  };
+  assert.deepStrictEqual(await go(0), ['rdv', true, true]);
+  assert.deepStrictEqual(await go(T0), ['rdv', false, false]);
+});
+
 test('donneur : receveur muet, déconnecté ou qui répond sans venir → attente bornée, appel rendu, puis marche', async () => {
   for (const [why, players, plan] of [['no_answer', { NethBot2: {} }, []], ['gone', {}, []],
     ['no_show', { NethBot2: {} }, [[3000, (t) => { t['rdvok:NethBot2'] = 'NethBot2'; }]]]]) {
