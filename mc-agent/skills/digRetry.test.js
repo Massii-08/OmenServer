@@ -98,7 +98,7 @@ test('un combat qui coupe longtemps ne compte pas dans le temps perdu, mais rest
 });
 
 test('jeton annulé au milieu d une reprise → rendu tout de suite', async () => {
-  const { bot, block, reread } = rig();
+  const { bot, block, reread } = rig({ digMs: 400 });   // sous charge, la case finissait avant la coupure
   const token = { cancelled: false };
   bot.on('digStart', () => setTimeout(() => { token.cancelled = true; bot.stopDigging(); }, 2));
   const r = await digPersist(bot, block, { reread, retryMs: 5, token });

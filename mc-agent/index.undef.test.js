@@ -125,3 +125,12 @@ test('aucun fichier du bot n emploie un nom que rien ne déclare', () => {
   const bad = FILES.map((f) => ({ f, u: undeclared(fs.readFileSync(path.join(__dirname, f), 'utf8')) })).filter((r) => r.u.length);
   assert.deepStrictEqual(bad.map((r) => r.f + ' : ' + r.u.map((u) => u.name + ' l.' + u.line).join(', ')), []);
 });
+
+// 24/12 : une seconde `function ironInSight`, ajoutée 5000 lignes plus haut, et le choix du fer lisait la réponse de l'autre.
+test('aucune fonction déclarée deux fois au niveau module : la seconde remplace la première sans un mot', () => {
+  const twice = FILES.map((f) => {
+    const names = [...fs.readFileSync(path.join(__dirname, f), 'utf8').matchAll(/^(?:async )?function\*? ([\w$]+)/gm)].map((m) => m[1]);
+    return f + ' : ' + names.filter((n, i) => names.indexOf(n) !== i).join(', ');
+  });
+  assert.deepStrictEqual(twice.filter((l) => !l.endsWith(' : ')), []);
+});

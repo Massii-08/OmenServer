@@ -13465,7 +13465,7 @@ function hillWaits(g, ctx, chain, held) {
 function ironFresh() { _ironCaveCache = { at: 0, cave: null }; _mountainCache = { at: 0, target: null, visible: 0 }; }
 
 /** Les grappes en vue, relues : la première de chaque classement, et toutes dans `list`. */
-function ironInSight(withHill = true) {
+function ironSights(withHill = true) {
   _ironSeen = { hill: [], cave: [] };
   ironFresh();
   const hill = withHill ? mountainIronForPlanner() : null; const cave = ironCaveForPlanner();
@@ -13501,7 +13501,7 @@ async function sideIron(until, hold) {
   const from = { x: p.x, y: p.y, z: p.z }; const t0 = Date.now(); const { pos } = _furnaceJob;
   let said = { why: 'none' }; let of = 0;
   try {
-    const s = ironInSight();
+    const s = ironSights();
     let list = (s.hill && s.hill.night ? [] : s.list).filter((c) => Math.hypot(c.x - pos.x, c.y - pos.y, c.z - pos.z) <= SIDE_FAR);
     of = list.length;
     const need = ironShortNow();
@@ -13541,7 +13541,7 @@ async function ironChoiceStep(g) {
   const t0 = Date.now();
   let was = null; let best = {}; let of = 0;
   try {
-    const { hill, cave, list } = ironInSight(goal === 'hill');
+    const { hill, cave, list } = ironSights(goal === 'hill');
     was = goal === 'hill' ? hill : cave;
     if (was && _furnaceJob && furnaceJobNear() && Math.hypot(was.x - from.x, was.y - from.y, was.z - from.z) <= IRON_PICK_FURNACE) return null;
     if (!was || list.length < 2) return null;
