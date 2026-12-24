@@ -225,6 +225,24 @@ test('chantier d à côté : cible et échéance données, arrêt au compte de l
   assert.deepStrictEqual(await run({ mates: NAKED }, { tok: { cancelled: true } }), [0, 'cancelled', 0]);
 });
 
+// Un fer caché, sans place d'où le prendre (veinMine le note) : la sortie bornée finissait « timeout », et la même grappe était reprise à la cuisson suivante.
+test('chantier borné, filon sans accès : la grappe est mise de côté ; sans cette note, ou avec du fer pris, elle reste bonne', async () => {
+  const run = async (blind, got = 0) => {
+    const sb = sandbox({ ores: [[4, 70, 0]], aid: PLAN(), worn: FULL4, mates: NAKED });
+    sb._diamondFaceVisible = () => false;
+    sb.bot._mcaBlind = [{ x: 4, y: 70, z: 0, t: sb.t - 5000, why: 'unreachable' }];              // d'avant ce chantier : ne compte pas
+    sb.floodFillVein = async () => {
+      if (blind) sb.bot._mcaBlind = sb.bot._mcaBlind.concat({ x: 4, y: 70, z: 0, t: sb.t, why: 'unreachable' });
+      if (got) sb.items.push({ name: 'raw_iron', count: got });
+      sb.t += 40000;
+      return got;
+    };
+    await sb.go({ target: { key: 'cote', x: 4, y: 70, z: 0, count: 2, ores: [{ x: 4, y: 70, z: 0 }, { x: 4, y: 71, z: 0 }] }, tok: { cancelled: false }, deadline: sb.t + 30000 });
+    return [done(sb).outcome, sb.notes.length];
+  };
+  assert.deepStrictEqual([await run(true), await run(false), await run(true, 2)], [['timeout', 1], ['timeout', 0], ['timeout', 0]]);
+});
+
 // dixv1/NethBot1 5,52 (24/12) : huit fers cassés, l'heure tombe, /home. Et sur 50 parties, 4,2 fers laissés par terre par partie.
 test('sortie bornée : il casse ce qu il a le temps de ramasser ; tout est en poche à l heure', async () => {
   const target = { key: 'cote', x: 3, y: 70, z: 0, count: 12, dist: 4, ores: VEIN(12).map(([x, y, z]) => ({ x, y, z })) };

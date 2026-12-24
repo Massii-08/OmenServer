@@ -15124,7 +15124,9 @@ async function runMountainIron(opts = {}) {
     ores: target.count, reached: m.reached, gone: m.gone, mined: m.mined, iron_got: got, took_s: Math.round((Date.now() - t0) / 1000),
     why: m.why, cut: m.cut, left: m.left, travel_s: Math.round(m.travel_ms / 1000), mine_s: Math.round(m.mine_ms / 1000) });
   // Mise de côté 30 min, sauf un chantier qu'on nous a fait quitter, ou faute de pioche, ou qui avançait : ce qui reste est encore bon.
-  if (!/^(cancelled|interrupted|enough|dusk|no_pick)$/.test(m.outcome) && !(m.outcome === 'timeout' && (got > 0 || opts.deadline))) _mountainNoteTried(target.key, m.outcome);
+  // Pressé par l'heure, il est bon aussi, sauf un filon sans place d'où le prendre (veinMine) : la cuisson suivante y retournait.
+  const blind = (bot._mcaBlind || []).some((b) => b.t >= t0);
+  if (!/^(cancelled|interrupted|enough|dusk|no_pick)$/.test(m.outcome) && !(m.outcome === 'timeout' && (got > 0 || (opts.deadline && !blind)))) _mountainNoteTried(target.key, m.outcome);
   if (got > 0) return { ok: true, iron_got: got };
   if (m.outcome === 'dusk' || m.outcome === 'enough') return { held: m.outcome };
   return { ok: false, reason: m.outcome === 'done' ? 'no_iron' : m.outcome };
