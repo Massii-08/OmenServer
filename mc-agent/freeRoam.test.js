@@ -43,6 +43,12 @@ test('cautionNight : la nuit disparaît pour le diamant complet, intacte pour le
     assert.strictEqual(diamondNightPlan({ free: true, night: true, goalSkill: 'huntCook' }), 'need');
     assert.strictEqual(diamondNightPlan({ free: true, night: true, foodCritical: true }), 'need');
   });
+  // site7/NethBot1 35,54 (24/12) : armure de diamant, 20 PV, personne autour, sur le point de descendre. Muré jusqu'à l'aube, 3,8 min.
+  test('diamondNightPlan : il partait au fond → il y va, descendre le met à l abri', () => {
+    assert.strictEqual(diamondNightPlan({ free: true, night: true, goalName: 'descend_y54', goalSkill: 'descendDiagonal' }), 'work');
+    assert.strictEqual(diamondNightPlan({ free: true, night: true, goalName: 'descend_y54', goalSkill: 'descendDiagonal', deepWorkWarp: true }), 'go_deep', 'le chantier connu d abord');
+    assert.strictEqual(diamondNightPlan({ free: true, night: true, goalName: 'sword', goalSkill: 'craft' }), 'shelter');
+  });
   test('diamondNightPlan : nuit en surface sans besoin → redescend, sinon abri', () => {
     assert.strictEqual(diamondNightPlan({ free: true, night: true, goalName: 'descend_y54', deepWorkWarp: true }), 'go_deep');
     assert.strictEqual(diamondNightPlan({ free: true, night: true, goalName: 'descend_y54' }), 'shelter');

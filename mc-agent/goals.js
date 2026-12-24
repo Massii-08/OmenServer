@@ -308,6 +308,8 @@ const DEEP_ENOUGH_Y = -45;
 function galleryY(y, targetY) {
   return Number.isFinite(y) && y > targetY + 2 && y <= DEEP_ENOUGH_Y ? Math.floor(y) : targetY;
 }
+/** Pierres à murer : celle des abysses vaut la claire. Ne compter que la claire faisait remonter de y -53 à y 0 (24/12 : 5 bots sur 12, 19 min). */
+const wallStones = (c) => invCount(c.inv, 'cobblestone') + invCount(c.inv, 'cobbled_deepslate');
 const _diamondChains = new Map();
 /** Chaîne diamant pour une cible donnée (mémoïsée : la chaîne est un tableau stable par cible). */
 function diamondChain(target) {
@@ -345,7 +347,7 @@ function diamondChain(target) {
         || (!tableHeld(c) && !c.hasTable && anyPlanks(c.inv) < 4 && anyLog(c.inv) < 1),
       skill: 'craft', args: { name: 'iron_pickaxe', count: 1 } },
     // 16 cobble = ~stack/2 : assez pour murer 2-3 nappes de lave + bridging. Monotone via DT.
-    { name: 'cobble_buffer', met: (c) => invCount(c.inv, 'cobblestone') >= 16 || DT(c),
+    { name: 'cobble_buffer', met: (c) => wallStones(c) >= 16 || DT(c),
       skill: 'gather',       args: { name: 'stone', count: 16 } },
     // Y cible -54 : juste au-dessus de la nappe de lave (Y=-55→-63, cf. spec). Une descente lancée va jusque-là ;
     // refusée plus bas que DEEP_ENOUGH_Y, elle n'est pas relancée, la chasse commence.
@@ -697,7 +699,7 @@ const diamondsOK = (c) => invCount(c.inv, 'diamond') >= armorNeed(c, 4);
 const DA_WORN = (c) => armorWornOk(c, 4);
 const DIAMOND_ARMOR_CHAIN = [
   ...IRON_ARMOR_CHAIN.map((g) => withFinal(g, DA_WORN)),
-  { name: 'cobble_buffer',  met: (c) => invCount(c.inv, 'cobblestone') >= 16 || diamondsOK(c) || DA_WORN(c),
+  { name: 'cobble_buffer',  met: (c) => wallStones(c) >= 16 || diamondsOK(c) || DA_WORN(c),
     skill: 'gather',        args: { name: 'stone', count: 16 } },
   { name: 'descend_y54',    met: (c) => (c.y !== undefined && c.y <= -52) || diamondsOK(c) || DA_WORN(c),
     skill: 'descendDiagonal', args: { targetY: -54 } },

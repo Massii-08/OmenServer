@@ -38,7 +38,7 @@ const NIGHT_NEED_SKILLS = new Set(['huntCook', 'gatherLog', 'craftPlanks', 'fish
 /**
  * PUR — que fait un mineur en diamant complet la nuit ?
  * o = { free, night (true/false/null), underground, goalName, goalSkill, foodCritical, deepWorkWarp }
- * → 'none' (pas concerné : règles normales) | 'work' (il travaille) | 'need' (vrai besoin de surface)
+ * → 'none' (pas concerné : règles normales) | 'work' (il travaille, ou descend travailler) | 'need' (vrai besoin de surface)
  *   | 'go_deep' (redescendre au chantier) | 'shelter' (abri de surface historique)
  */
 function diamondNightPlan(o = {}) {
@@ -47,6 +47,7 @@ function diamondNightPlan(o = {}) {
   if (o.underground) return 'work';
   if (o.foodCritical || NIGHT_NEED_GOALS.has(o.goalName) || NIGHT_NEED_SKILLS.has(o.goalSkill)) return 'need';
   if (o.deepWorkWarp) return 'go_deep';
+  if (o.goalSkill === 'descendDiagonal') return 'work';      // il partait au fond : le trou qu'il creuse l'y mène, pas d'attente (24/12)
   return 'shelter';
 }
 

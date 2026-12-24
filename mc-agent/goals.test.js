@@ -196,6 +196,18 @@ test('galleryY : la galerie de repli se perce à sa hauteur de -51 à -45 ; bran
   }
 });
 
+// 24/12, quatre parties longues : le fond donne de la pierre des abysses par piles (il en jette), le but ne comptait que la claire. Cinq bots
+// sur douze sont remontés de y -53 à y 0 pour 16 pierres : 19 min, puis la redescente.
+test('DIAMOND cobble_buffer : la pierre des abysses fait la réserve, elle mure la lave aussi bien', () => {
+  const { DIAMOND_ARMOR_CHAIN } = require('./goals');
+  for (const chain of [DIAMOND_CHAIN, DIAMOND_ARMOR_CHAIN]) {
+    const goal = chain.find((g) => g.name === 'cobble_buffer');
+    assert.strictEqual(goal.met({ inv: { cobbled_deepslate: 32 }, y: -53 }), true);
+    assert.strictEqual(goal.met({ inv: { cobbled_deepslate: 10, cobblestone: 6 }, y: -53 }), true, 'les deux ensemble');
+    assert.strictEqual(goal.met({ inv: { cobbled_deepslate: 9, cobblestone: 6 }, y: -53 }), false);
+  }
+});
+
 test('DIAMOND cobble_buffer : met=true si cobble>=16 OU cible continue atteinte', () => {
   const goal = DIAMOND_CHAIN.find((g) => g.name === 'cobble_buffer');
   assert.strictEqual(goal.met({ inv: { cobblestone: 16 } }), true);
