@@ -21,9 +21,18 @@ const STAND_REACH = 4.2;           // en se plaçant : l'arrivée est à ± 0,2 
 const EYE = 1.62;
 const BREAK_GAP_MS = 250;          // 5 ticks entre deux blocs, comme un client vanilla ; l'anti-xray révèle les voisins pendant ce temps
 const ORE_TRIES = 3;
-const STAND_MS = 10000;            // se placer = quelques blocs
+const STAND_MS = 6000;             // se placer = quelques blocs (31 parties : 98 % des marches réussies durent moins de 4,4 s)
 const STANDS_MAX = 12;
 const MISSES_MAX = 2;              // placé, et toujours rien en vue
+// Le bloc qui cache un minerai s'ouvre d'ici (31 parties : 44 filons abandonnés, 189 s de marche pour rien, souvent pour un seul bloc de pierre).
+const COVER_NEAR = 3;              // sans marcher d'abord : un seul bloc, et le minerai tout près de l'œil
+const COVERS_MAX = 2;              // après une marche qui n'a rien mis en vue
+const OPENS_MAX = 6;               // par filon
+// Une recherche de place vient d'échouer : un filon voisin ne la refait pas aussitôt (14 des 44 abandons, 65 s).
+const BLIND_MS = 60000;
+const BLIND_NEAR = 2;              // entre les deux minerais de départ, par axe
+const BLIND_AWAY = 6;              // parti plus loin que ça : tout est à refaire
+const BLIND_MAX = 8;
 const VEIN_MS = 42000;             // sous la plus courte échéance des appelants (montagne, 45 s) : rien ne continue derrière eux
 const LAST_PICKUP_MS = 6000;       // part gardée pour ramasser
 // Une heure à tenir (`deadline`) : le coup de pioche, puis le ramassage de tout ce qui est tombé (720 filons de 50 parties, huit fois sur dix).
@@ -46,6 +55,9 @@ const DROPS = { iron: 'raw_iron', gold: 'raw_gold', coal: 'coal', diamond: 'diam
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const _key = (c) => c.x + ',' + c.y + ',' + c.z;
 const _cell = (p) => ({ x: Math.floor(p.x), y: Math.floor(p.y + 0.001), z: Math.floor(p.z) });
+const _same = (a, b) => a.x === b.x && a.y === b.y && a.z === b.z;
+/** Plein : il arrête le regard et retient un objet. Sa forme fait foi ; à défaut (vieux bouchons), sa boîte. */
+const _full = (b) => !!b && (b.shapes ? b.shapes.length > 0 : b.boundingBox === 'block');
 
 /** PUR — un coup de pioche de plus tient-il avant `until` (absent : oui), ramassage des `fallen` déjà par terre compris ? */
 function digFits(now, until, fallen) {
@@ -62,9 +74,9 @@ function eyeOf(bot) {
   return new Vec3(p.x, p.y + (bot.entity.eyeHeight || EYE), p.z);
 }
 
-/** Distance de `eye` à la face de `c` la plus proche qu'on voit vraiment (même visée que dig 'raycast'), ou null. */
-function faceInView(bot, c, eye, reach = REACH) {
-  let best = null;
+/** Les faces de `c` tournées vers l'œil et à portée, la plus proche d'abord : { dir, len } jusqu'à leur centre. */
+function facesTo(c, eye, reach) {
+  const faces = [];
   for (const a of ['x', 'y', 'z']) {
     const d = eye[a] - (c[a] + 0.5);
     if (Math.abs(d) <= 0.5) continue;                          // face vue par la tranche
@@ -72,15 +84,51 @@ function faceInView(bot, c, eye, reach = REACH) {
     to[a] += Math.sign(d) * 0.5;
     const v = to.minus(eye);
     const len = v.norm();
-    if (!(len > 0) || len > reach || (best !== null && len >= best)) continue;
-    const hit = bot.world.raycast(eye, v.scaled(1 / len), len + 0.5);
-    if (hit && hit.position && hit.position.x === c.x && hit.position.y === c.y && hit.position.z === c.z) best = len;
+    if (len > 0 && len <= reach) faces.push({ dir: v.scaled(1 / len), len });
   }
-  return best;
+  return faces.sort((p, q) => p.len - q.len);
 }
 
-/** But de trajet : une case d'où au moins un de ces minerais est à portée et en vue, sans être posé dessus. */
-function standGoal(bot, ores) {
+/** Distance de `eye` à la face de `c` la plus proche qu'on voit vraiment (même visée que dig 'raycast'), ou null. */
+function faceInView(bot, c, eye, reach = REACH) {
+  for (const { dir, len } of facesTo(c, eye, reach)) {
+    const hit = bot.world.raycast(eye, dir, len + 0.5);
+    if (hit && hit.position && _same(hit.position, c)) return len;
+  }
+  return null;
+}
+
+/** Pour chaque face de `c` à portée, les blocs pleins qui la cachent, dans l'ordre du regard. → [{ list, len }] */
+function coversOf(bot, c, eye) {
+  return facesTo(c, eye, REACH).map(({ dir, len }) => {
+    const list = [];
+    // Avec un `matcher`, le vrai lancer de rayon ne teste plus lui-même la forme des blocs traversés.
+    bot.world.raycast(eye, dir, len + 0.5, (b, it) => {
+      if (!(b.shapes && it && it.intersect ? it.intersect(b.shapes, b.position) : _full(b))) return false;
+      if (_same(b.position, c)) return true;
+      list.push(b);
+      return false;
+    });
+    return { list, len };
+  });
+}
+
+/** Ce sur quoi tombe l'objet du minerai `c` ; les blocs `gone`, qu'on aura ouverts, ne le retiennent plus. */
+function below(bot, c, maxScan, gone = []) {
+  const blockAt = (q) => (gone.some((b) => _same(b.position, q)) ? { name: 'air', boundingBox: 'empty' } : bot.blockAt(new Vec3(q.x, q.y, q.z)));
+  return assessDrop(bot, { x: c.x, y: c.y - 1, z: c.z }, { maxScan, blockAt });
+}
+/** L'objet du minerai `c` se ramassera-t-il ? Posé sur du solide, pas plus de DROP_FALL sous les pieds. */
+function dropsNear(bot, c, feetY, gone) {
+  const d = below(bot, c, 12, gone);
+  return d.surface === 'solid' && feetY - (c.y - d.depth) <= DROP_FALL;
+}
+
+/**
+ * But de trajet : une case d'où au moins un de ces minerais est à portée et en vue, sans être posé dessus.
+ * `opens(bloc)` : l'appelant ouvrira lui-même, une fois là, le bloc qui couvre un minerai. Sans elle (index.js), il doit être en vue en arrivant.
+ */
+function standGoal(bot, ores, opens = null) {
   const eye = (n) => new Vec3(Math.floor(n.x) + 0.5, Math.floor(n.y) + EYE, Math.floor(n.z) + 0.5);
   const dist = (e, c) => Math.hypot(e.x - c.x - 0.5, e.y - c.y - 0.5, e.z - c.z - 0.5);
   return {
@@ -95,6 +143,9 @@ function standGoal(bot, ores) {
         // Contre le corps : en vue une fois la case ouverte (l'A* compte des blocs qu'il n'a pas encore creusés).
         if (flat === 1 && (c.y === f.y || c.y === f.y + 1)) return true;
         if (flat === 0 && c.y === f.y + 2) return true;
+        // En diagonale au-dessous : un seul bloc peut le couvrir, au niveau des pieds.
+        const lid = flat === 1 && c.y === f.y - 1 ? bot.blockAt(new Vec3(c.x, c.y + 1, c.z)) : null;
+        if (lid && (!_full(lid) || (opens && opens(lid))) && dropsNear(bot, c, f.y)) return true;
         return dist(e, c) <= STAND_REACH + 0.5 && faceInView(bot, c, e, STAND_REACH) !== null;
       });
     },
@@ -232,11 +283,23 @@ async function lean(bot, e, { stop, sleep, lava }) {
   finally { bot.setControlState('forward', false); bot.setControlState('sneak', false); }
 }
 
+/** La dernière recherche de place ratée tout près du minerai `c`, il y a peu et sans être reparti depuis, ou null. */
+function blindAt(bot, c, t) {
+  const near = (b) => t - b.t < BLIND_MS && Math.max(Math.abs(b.x - c.x), Math.abs(b.y - c.y), Math.abs(b.z - c.z)) <= BLIND_NEAR
+    && bot.entity.position.distanceTo(b.from) <= BLIND_AWAY;
+  return (bot._mcaBlind || []).filter(near).pop() || null;
+}
+function markBlind(bot, c, why, t) {
+  const b = { x: c.x, y: c.y, z: c.z, t, why, from: bot.entity.position.clone() };
+  bot._mcaBlind = (bot._mcaBlind || []).concat(b).slice(-BLIND_MAX);
+}
+
 /**
  * Vide le filon qui commence en `start`. o = { family, sameVein(nom), clearLava(cell) → sec ?, lava(cell), equip(bloc), canHarvest(bloc),
  *   noTool(bloc), repick() (async, refaire une pioche), capped(), busy(), guard(cell) → il s'est passé quelque chose, emit, maxVein, maxMs, deadline, now, sleep }.
  * `deadline` : l'heure de repartir ; il ne casse que ce qu'il a le temps de ramasser avant (dixv1 : huit fers cassés, aucun en poche).
- * → { dug, got, stands, left, why, … } ; `dug` = cassés et relus. Trace `vein_mined`.
+ * → { dug, got, stands, opened, left, why, … } ; `dug` = cassés et relus, `opened` = blocs ouverts pour découvrir un minerai, `again` = 1 : une
+ * recherche venait d'échouer ici, il n'a pas remarché. Trace `vein_mined`, avec `from`, la case des pieds au début.
  */
 async function mineVein(bot, start, token, o) {
   const { now = Date.now, sleep = _sleep, busy = null, guard = null, maxVein = 64 } = o;
@@ -246,7 +309,8 @@ async function mineVein(bot, start, token, o) {
   const gen = bot._mcaVeinGen = (bot._mcaVeinGen || 0) + 1;    // un nouvel appel arrête celui que son appelant a laissé expirer
   const name = DROPS[o.family] || o.family;
   const had = _count(bot, name);
-  const r = { dug: 0, got: 0, stands: 0, left: 0, why: 'done', dig_ms: 0, walk_ms: 0, pick_ms: 0, wait_ms: 0 };
+  const r = { dug: 0, got: 0, stands: 0, opened: 0, left: 0, why: 'done', dig_ms: 0, walk_ms: 0, pick_ms: 0, wait_ms: 0 };
+  const p0 = _cell(bot.entity.position);
   const cells = new Map();
   const at = (c) => bot.blockAt(new Vec3(c.x, c.y, c.z));
   const isVein = (b) => !!b && o.sameVein(b.name);
@@ -279,7 +343,6 @@ async function mineVein(bot, start, token, o) {
     }
     return list.filter((c) => c.state === 'ore');
   };
-  const below = (c, scanMax) => assessDrop(bot, { x: c.x, y: c.y - 1, z: c.z }, { maxScan: scanMax, blockAt: (q) => bot.blockAt(new Vec3(q.x, q.y, q.z)) });
   /** Le prochain à casser d'ici : le voisin du dernier, celui qui porte le bot après les autres. */
   const pick = (ores) => {
     const eye = eyeOf(bot), feet = _cell(bot.entity.position);
@@ -288,7 +351,7 @@ async function mineVein(bot, start, token, o) {
       const d = faceInView(bot, c, eye);
       if (d === null) continue;
       const under = c.x === feet.x && c.z === feet.z && c.y === feet.y - 1;
-      if (under && !(below(c, 2).surface === 'solid')) continue;    // un trou dessous : on le prendra d'à côté
+      if (under && !(below(bot, c, 2).surface === 'solid')) continue;    // un trou dessous : on le prendra d'à côté
       const s = (last ? Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z) : d) + (under ? 100 : 0);
       if (s < bestS) { best = c; bestS = s; }
     }
@@ -296,18 +359,55 @@ async function mineVein(bot, start, token, o) {
   };
   let last = null, fresh = [], misses = 0;
 
+  const tried = new Set();                                     // les blocs à ouvrir, un essai chacun
+  /** Ce bloc peut-il être ouvert ? La garde des trajets (liquides, gravier au-dessus, coffres, zones protégées), et pas de lave contre lui. */
+  const opens = (b) => {
+    if (tried.size >= OPENS_MAX || tried.has(_key(b.position)) || isVein(b) || (o.lava && o.lava(b.position))) return false;
+    const mv = bot.pathfinder && bot.pathfinder.movements;
+    return !(mv && typeof mv.safeToBreak === 'function') || !!mv.safeToBreak(b);
+  };
+  /** Le bloc à casser d'ici pour découvrir un minerai connu, ou null : par la face la moins bouchée, puis la plus proche. */
+  const cover = (ores) => {
+    const eye = eyeOf(bot), feet = _cell(bot.entity.position), floor = { x: feet.x, y: feet.y - 1, z: feet.z };
+    // Le premier s'ouvre d'ici (jamais celui qui porte le bot), les suivants s'ouvriront ou sont du filon, et l'objet ne sera pas perdu.
+    const usable = (c, list) => list.length > 0 && list.length <= (misses ? COVERS_MAX : 1)
+      && !_same(list[0].position, floor) && list.every((b, i) => opens(b) || (i > 0 && isVein(b)))
+      && faceInView(bot, list[0].position, eye) !== null && dropsNear(bot, c, feet.y, list);
+    const views = [];
+    for (const c of ores) {
+      if (!misses && eye.distanceTo(new Vec3(c.x + 0.5, c.y + 0.5, c.z + 0.5)) > COVER_NEAR) continue;
+      for (const v of coversOf(bot, c, eye)) if (usable(c, v.list)) views.push(v);
+    }
+    views.sort((p, q) => p.list.length - q.list.length || p.len - q.len);
+    return views.length ? views[0].list[0] : null;
+  };
+
+  /** Un coup de pioche borné sur la case `c`, si `is` y reconnaît encore le bloc. */
+  const strike = async (c, is) => {
+    for (let k = 0; k < 16 && bot.entity.onGround === false && !bot.entity.isInWater; k++) await sleep(50);   // en l'air, 5 fois plus long
+    const b = at(c);
+    if (!is(b)) return false;
+    await boundedDig(bot, b, { token, dig: (q) => bot.dig(q, false, 'raycast'), onError: (e) => swallow('vein:dig', e) });
+    await sleep(BREAK_GAP_MS);
+    return true;
+  };
+  const openOne = async (lid) => {
+    const c = lid.position;
+    tried.add(_key(c));
+    await o.equip(at(c));
+    if (!o.canHarvest(at(c))) return;                                               // à mains nues, 7,5 s de pierre
+    if (!(await strike(c, _full))) return;
+    if (!_full(at(c))) r.opened++;
+    else if (busy && busy()) tried.delete(_key(c));                                 // coupé par la survie : pas un essai
+  };
   const digOne = async (c) => {
-    if (below(c, 12).surface === 'lava') { c.state = 'left'; return; }              // l'objet y brûlerait
+    if (below(bot, c, 12).surface === 'lava') { c.state = 'left'; return; }         // l'objet y brûlerait
     if (!(await o.clearLava(c))) { c.state = 'left'; return; }
     await o.equip(at(c));
     // Cassée en ouvrant la route : on en refait une ici (dixs1/NethBot3, 33 s de trajet, 8 fers à deux blocs, reparti vers un autre filon).
     if (!o.canHarvest(at(c)) && o.repick && !r.repick) { r.repick = 1; if (await o.repick()) await o.equip(at(c)); }
     if (!o.canHarvest(at(c))) { c.state = 'left'; r.why = 'no_tool'; o.noTool(at(c)); return; }
-    for (let k = 0; k < 16 && bot.entity.onGround === false && !bot.entity.isInWater; k++) await sleep(50);   // en l'air, 5 fois plus long
-    const b = at(c);
-    if (!isVein(b)) return;
-    await boundedDig(bot, b, { token, dig: (q) => bot.dig(q, false, 'raycast'), onError: (e) => swallow('vein:dig', e) });
-    await sleep(BREAK_GAP_MS);
+    if (!(await strike(c, isVein))) return;
     if (!isVein(at(c))) { r.dug++; c.state = 'open'; last = c; fresh.push(c); return; }
     if (!(busy && busy()) && ++c.tries >= ORE_TRIES) c.state = 'left';              // coupé par la survie : pas un essai
   };
@@ -327,27 +427,33 @@ async function mineVein(bot, start, token, o) {
       if (guard && await timed('wait_ms', () => guard(start))) continue;
       const ores = scan();
       const c = pick(ores);
-      if (c) {
-        misses = 0;
+      if (c) misses = 0;
+      const lid = c || fresh.length ? null : cover(ores);                          // un joueur casse le bloc qui gêne, d'où il est
+      if (c || lid) {
         if (bot.pathfinder && bot.pathfinder.goal) bot.pathfinder.setGoal(null);     // reste d'une approche : on creuse sur place
-        await timed('dig_ms', () => digOne(c));
+        await timed('dig_ms', () => (c ? digOne(c) : openOne(lid)));
         continue;
       }
       if (fresh.length) { await pickup(); continue; }                              // il rapproche du reste du filon
       if (!ores.length) break;
       if (misses >= MISSES_MAX || r.stands >= STANDS_MAX) { r.why = 'hidden'; break; }
+      const blind = blindAt(bot, start, now());
+      if (blind) { r.why = blind.why; r.again = 1; break; }
       misses++;
       r.stands++;
-      const err = await timed('walk_ms', () => goTo(bot, standGoal(bot, ores), Math.min(STAND_MS, digUntil - now()), token));
-      if (err && /NoPath|no path/i.test(err)) { r.why = 'no_path'; break; }
-      if (err && /timeout|too long|to long/i.test(err)) { r.why = 'unreachable'; break; }
+      const err = await timed('walk_ms', () => goTo(bot, standGoal(bot, ores, opens), Math.min(STAND_MS, digUntil - now()), token));
+      if (err && /NoPath|no path/i.test(err)) r.why = 'no_path';
+      else if (err && /timeout|too long|to long/i.test(err)) r.why = 'unreachable';
+      else continue;
+      if (!r.dug) markBlind(bot, start, r.why, now());
+      break;
     }
     if (fresh.length && !lost()) await pickup();
   } finally {
     r.left = [...cells.values()].filter((c) => c.state !== 'open').length;
     r.got = Math.max(0, _count(bot, name) - had);
     r.ms = now() - t0;
-    if (o.emit) o.emit({ type: 'vein_mined', ore: o.family, ...r, x: start.x, y: start.y, z: start.z });
+    if (o.emit) o.emit({ type: 'vein_mined', ore: o.family, ...r, x: start.x, y: start.y, z: start.z, from: [p0.x, p0.y, p0.z] });
   }
   return r;
 }

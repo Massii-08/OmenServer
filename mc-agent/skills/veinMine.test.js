@@ -35,9 +35,13 @@ function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], i
     inventory: { items: () => inv.slice(), emptySlotCount: () => (full ? 0 : 20) },
     registry: { blocksByName: {} },
     blockAt: (p) => mk(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)),
-    world: { raycast(from, dir, range) {
+    // Comme le vrai (WorldSync) : `matcher` juge CHAQUE bloc traversé, air compris, et celui qu'il accepte est rendu tel quel.
+    world: { raycast(from, dir, range, matcher = null) {
       const it = new RaycastIterator(from, dir, range);
-      for (let q = from.floored(); q; q = it.next()) if (isSolid(q.x, q.y, q.z)) return { position: new Vec3(q.x, q.y, q.z) };
+      for (let q = from.floored(); q; q = it.next()) {
+        const b = mk(q.x, q.y, q.z);
+        if (matcher ? matcher(b, it) : isSolid(q.x, q.y, q.z)) return b;
+      }
       return null;
     } },
     async equip(it) { bot.heldItem = it; calls.equip.push(it.name); },
@@ -448,4 +452,309 @@ test('tireur traité avant chaque coup de pioche', async () => {
   setVeinHooks({ guard: async () => { n++; w.calls.log.push('guard'); return n === 1; } });
   assert.strictEqual(await w.mine([3, 65, 0]), 2);
   assert.deepStrictEqual(w.calls.log.slice(0, 4), ['guard', 'guard', 'dig', 'guard'], 'vrai = il s’est passé quelque chose, on relit avant de creuser');
+});
+
+// ─── Le bloc qui cache (24/12, 31 parties : 44 filons abandonnés, 189 s de marche pour rien) ───
+// Le trajet amène le bot en diagonale au-dessus du minerai, caché par un seul bloc. Ni la pioche ni le trajet n'acceptaient cette place : il
+// repartait creuser 15 à 20 blocs ailleurs, coupé au bout de 10 s. Un joueur casse le bloc qui gêne, d'où il est.
+const bank = (x, y) => y < 64 || x >= 1;                        // paroi contre le bot : le fer (1,63,0) est caché par (1,64,0)
+const buried = (o) => world({ solid: bank, blocks: ores([[1, 63, 0]]), ...o });
+/** La même paroi, avec `n` cases vides sous le minerai. */
+const shaft = (n) => (x, y, z) => bank(x, y) && !(x === 1 && z === 0 && y < 63 && y >= 63 - n);
+const walks = (w, go) => { w.bot.pathfinder.goto = async (g) => { w.calls.goto.push(g); w.calls.log.push('goto'); return go(); }; return w; };
+/** La recherche de chemin expire, comme en jeu : rien n'est ouvert en route. */
+const searchFails = (w, ms = 5000) => walks(w, () => { w.advance(ms); throw Object.assign(new Error('Took to long to decide path to goal!'), { name: 'Timeout' }); });
+/** Déjà à la place choisie : le trajet aboutit sans un pas. */
+const staysPut = (w) => walks(w, () => w.advance(TICK));
+
+test('un seul bloc cache le minerai en diagonale au-dessous : ouvert d’ici, sans trajet', async () => {
+  const w = buried();
+  w.bot.pathfinder.goal = { reste: 'd’une approche' };
+  const dig = w.bot.dig;
+  let goal = null;
+  w.bot.dig = async (b) => { goal = goal || w.bot.pathfinder.goal; return dig(b); };
+  assert.strictEqual(await w.mine([1, 63, 0]), 1);
+  assert.deepStrictEqual(w.calls.dig, ['1,64,0', '1,63,0']);
+  assert.deepStrictEqual(w.calls.log.slice(0, 2), ['dig', 'dig'], 'aucun trajet avant');
+  assert.strictEqual(goal, null, 'il creuse sur place');
+  const e = w.last();
+  assert.deepStrictEqual([e.stands, e.opened, e.dug, e.got, e.left, e.why], [0, 1, 1, 1, 0, 'done']);
+  assert.deepStrictEqual([e.dig_ms, e.walk_ms], [2 * (DIG_MS + V.BREAK_GAP_MS), 0], 'l’ouverture compte comme du creusage');
+});
+
+test('l’objet serait perdu (gouffre, ou plus de 4 blocs sous les pieds) : on n’ouvre rien', async () => {
+  for (const [n, digs] of [[0, 2], [3, 2], [4, 0], [40, 0]]) {
+    const w = searchFails(buried({ solid: shaft(n) }));
+    await w.mine([1, 63, 0]);
+    assert.strictEqual(w.calls.dig.length, digs, `${n} cases vides sous le minerai`);
+  }
+});
+
+test('minerai au plafond, caché par un bloc : ouvert si l’objet retombe à ses pieds, pas au-dessus d’un gouffre', async () => {
+  const low = (x, y) => y < 64 || y >= 66;                      // galerie de deux de haut, le fer juste au-dessus du plafond
+  const feet = [0.85, 64, 0.5];                                 // du milieu de la case, le plafond au-dessus de sa tête le cacherait aussi
+  const w = world({ solid: low, feet, blocks: ores([[1, 67, 0]]) });
+  assert.strictEqual(await w.mine([1, 67, 0]), 1);
+  assert.deepStrictEqual([w.calls.dig, w.have('raw_iron'), w.last().stands], [['1,66,0', '1,67,0'], 1, 0]);
+  const pit = searchFails(world({ solid: (x, y, z) => low(x, y) && !(x === 1 && z === 0 && y < 64 && y > 40), feet, blocks: ores([[1, 67, 0]]) }));
+  await pit.mine([1, 67, 0]);
+  assert.deepStrictEqual(pit.calls.dig, [], 'le bloc ouvert ne retiendra plus l’objet');
+});
+
+test('la garde des trajets refuse le bloc, ou de la lave est contre lui : on n’ouvre pas', async () => {
+  const guarded = (ok) => {
+    const w = searchFails(buried()), asked = [];
+    w.bot.pathfinder.movements = { ok, safeToBreak(b) { asked.push(key(b.position.x, b.position.y, b.position.z)); return this.ok; } };
+    return { w, asked };
+  };
+  const no = guarded(false), yes = guarded(true);
+  await no.w.mine([1, 63, 0]);
+  assert.deepStrictEqual([no.w.calls.dig, no.asked.includes('1,64,0'), no.w.last().opened], [[], true, 0]);
+  await yes.w.mine([1, 63, 0]);
+  assert.deepStrictEqual(yes.w.calls.dig, ['1,64,0', '1,63,0']);
+  const hot = searchFails(buried({ blocks: { ...ores([[1, 63, 0]]), '2,64,0': 'lava' } }));
+  await hot.mine([1, 63, 0]);
+  assert.deepStrictEqual(hot.calls.dig, []);
+});
+
+test('sans pioche : le bloc qui cache n’est pas ouvert à mains nues', async () => {
+  const w = searchFails(buried({ items: [{ name: 'cobblestone', type: 4, count: 3 }] }));
+  await w.mine([1, 63, 0]);
+  assert.deepStrictEqual([w.calls.dig, w.last().opened], [[], 0]);
+});
+
+test('minerai sous le sol qui porte le bot : ce sol n’est jamais ouvert ; d’une case à côté, si', async () => {
+  const w = staysPut(world({ blocks: ores([[0, 62, 0]]) }));
+  assert.strictEqual(await w.mine([0, 62, 0]), 0);
+  assert.deepStrictEqual([w.calls.dig, w.last().why, w.last().stands], [[], 'hidden', 2]);
+  const side = staysPut(world({ feet: [1.5, 64, 0.5], blocks: ores([[0, 62, 0]]) }));
+  assert.strictEqual(await side.mine([0, 62, 0]), 1);
+  assert.deepStrictEqual([side.calls.dig, side.last().stands], [['0,63,0', '0,62,0'], 1], 'à plus de 3 blocs de l’œil : une place d’abord');
+});
+
+test('deux blocs cachent : jamais avant une marche, ouverts après une marche qui n’a rien montré ; trois, jamais', async () => {
+  const deep = (x) => staysPut(world({ solid: bank, blocks: ores([[x, 65, 0]]) }));
+  const two = deep(3);
+  assert.strictEqual(await two.mine([3, 65, 0]), 1);
+  assert.deepStrictEqual(two.calls.log.slice(0, 4), ['goto', 'dig', 'dig', 'dig']);
+  assert.deepStrictEqual([two.calls.dig, two.last().opened], [['1,65,0', '2,65,0', '3,65,0'], 2]);
+  const three = deep(4);
+  assert.strictEqual(await three.mine([4, 65, 0]), 0);
+  assert.deepStrictEqual([three.calls.dig, three.last().why], [[], 'hidden']);
+});
+
+test('derrière le bloc qui cache, un autre fer du filon : la pierre s’ouvre, puis les deux fers sont pris', async () => {
+  const w = staysPut(world({ solid: bank, blocks: ores([[2, 65, 0], [3, 65, 0]]) }));
+  assert.strictEqual(await w.mine([3, 65, 0]), 2);
+  assert.deepStrictEqual([w.calls.dig, w.last().opened], [['1,65,0', '2,65,0', '3,65,0'], 1]);
+  // Un fer DEVANT, relié à rien de connu : ce n'est pas un bloc à ouvrir, son objet resterait par terre.
+  const front = staysPut(world({ solid: bank, blocks: ores([[1, 65, 0], [3, 65, 0]]) }));
+  await front.mine([3, 65, 0]);
+  assert.deepStrictEqual([front.calls.dig, front.last().why], [[], 'hidden']);
+});
+
+test('le bloc qui cache ne montre le centre d’aucune face : la pioche le refuserait, on n’y touche pas', async () => {
+  const dug = async (...open) => {
+    const w = staysPut(world({ solid: () => true, blocks: { ...ores([[0, 64, 0], [0, 65, 0], [0, 64, 1], ...open], 'air'), ...ores([[1, 63, 2]]) } }));
+    await w.mine([1, 63, 2]);
+    return w.calls.dig;
+  };
+  assert.deepStrictEqual(await dug(), []);
+  assert.strictEqual((await dug([0, 65, 1]))[0], '1,64,1', 'le même bloc, dès qu’on le voit de face');
+});
+
+test('par quelle face : celle qui a le moins de blocs devant, puis la plus proche', async () => {
+  const near = buried({ feet: [0.5, 64, 1.5] });                // un bloc devant le dessus, un bloc devant le côté, plus loin
+  await near.mine([1, 63, 0]);
+  assert.strictEqual(near.calls.dig[0], '1,64,0');
+  const few = staysPut(world({ solid: bank, blocks: ores([[1, 63, 2]]) }));     // deux devant le dessus, un seul devant le côté, plus loin
+  await few.mine([1, 63, 2]);
+  assert.strictEqual(few.calls.dig[0], '0,63,2');
+});
+
+test('ce qui est tombé est ramassé avant d’ouvrir la suite', async () => {
+  const w = world({ solid: bank, blocks: ores([[1, 64, 0], [2, 64, 0]]) });
+  const dig = w.bot.dig, bag = [];
+  w.bot.dig = async (b) => { bag.push(w.have('raw_iron')); return dig(b); };
+  assert.strictEqual(await w.mine([1, 64, 0]), 2);
+  assert.deepStrictEqual([w.calls.dig, bag], [['1,64,0', '1,65,0', '2,64,0'], [0, 1, 1]]);
+});
+
+test('arrivé au bord de la case : la face la moins bouchée est derrière le sol qui le porte, il ouvre par l’autre', async () => {
+  // D'ici le dessus du fer est derrière deux blocs, son côté derrière un seul : celui sur lequel le bot se tient.
+  const w = staysPut(buried({ feet: [0.85, 64, 0.5] }));
+  assert.strictEqual(await w.mine([1, 63, 0]), 1);
+  assert.deepStrictEqual(w.calls.dig, ['1,65,0', '1,64,0', '1,63,0']);
+});
+
+test('le minerai est loin : la marche s’arrête en diagonale au-dessus, rien n’est creusé en route, puis il ouvre', async () => {
+  const w = buried({ feet: [-5.5, 64, 0.5] });
+  const dig = w.bot.dig;
+  let from = null;
+  w.bot.dig = async (b) => { from = from || [w.bot.entity.position.clone(), w.calls.tunnel.length]; return dig(b); };
+  assert.strictEqual(await w.mine([1, 63, 0]), 1);
+  assert.deepStrictEqual(w.calls.log.slice(0, 3), ['goto', 'dig', 'dig']);
+  assert.deepStrictEqual([from[0].floored(), from[1]], [new Vec3(0, 64, 0), 0]);
+  assert.deepStrictEqual([w.last().stands, w.last().opened, w.last().got], [1, 1, 1]);
+});
+
+test('but de trajet : en diagonale au-dessus, si le bloc qui couvre s’ouvre et que l’objet se ramasse', () => {
+  const end = (w, opens) => V.standGoal(w.bot, [{ x: 1, y: 63, z: 0 }], opens).isEnd(new Vec3(0, 64, 0));
+  const asked = [];
+  assert.strictEqual(end(buried(), (b) => asked.push(key(b.position.x, b.position.y, b.position.z)) > 0), true);
+  assert.deepStrictEqual(asked, ['1,64,0'], 'la garde juge le bloc qui couvre');
+  assert.strictEqual(end(buried(), () => false), false, 'la garde refuse');
+  assert.deepStrictEqual([3, 4, 40].map((n) => end(buried({ solid: shaft(n) }), () => true)), [true, false, false], 'l’objet tomberait trop bas');
+  // Sans cette garde (les deux appels d'index.js, qui exigent une face visible en arrivant) : rien ne doit plus couvrir le minerai.
+  assert.strictEqual(end(buried()), false);
+  const rock = world({ solid: () => true, blocks: { ...ores([[1, 63, 0]]), '1,64,0': 'air' } });
+  assert.strictEqual(end(rock), true, 'case vide au-dessus : en vue une fois la sienne ouverte');
+  rock.m.set('0,65,0', 'water');
+  assert.strictEqual(end(rock, () => true), false, 'jamais la tête sous l’eau');
+});
+
+test('le bloc à ouvrir résiste (casse refusée par le serveur) : un seul essai, et le minerai est pris d’ailleurs', async () => {
+  const w = buried({ refuse: (k) => k === '1,64,0' });
+  assert.strictEqual(await w.mine([1, 63, 0]), 1);
+  assert.strictEqual(w.calls.dig.filter((k) => k === '1,64,0').length, 1);
+  assert.deepStrictEqual([w.last().opened, w.last().stands, w.have('raw_iron')], [0, 1, 1]);
+  const stuck = staysPut(buried({ refuse: (k) => k === '1,64,0' }));
+  await stuck.mine([1, 63, 0]);
+  assert.deepStrictEqual([stuck.calls.dig, stuck.last().why], [['1,64,0'], 'hidden']);
+});
+
+test('ouverture coupée par un combat : reprise après, ce n’était pas un essai', async () => {
+  let busy = null, once = true;
+  const w = buried({ onTick: (t, bot) => {
+    if (!once || !bot.targetDigBlock) return;
+    once = false; busy = 'duel'; bot.stopDigging();
+    setTimeout(() => { busy = null; }, 50);
+  } });
+  setVeinHooks({ busy: () => busy });
+  assert.strictEqual(await w.mine([1, 63, 0]), 1);
+  assert.deepStrictEqual(w.calls.dig, ['1,64,0', '1,64,0', '1,63,0']);
+});
+
+test('six blocs ouverts au plus par filon', async () => {
+  const line = Array.from({ length: 30 }, (_, z) => [2, 65, z]);
+  const w = world({ solid: bank, blocks: ores(line) });
+  await w.mine([2, 65, 0], null, { maxMs: 300000 });
+  assert.strictEqual(w.last().opened, 6);
+  assert.strictEqual(w.calls.dig.filter((k) => k.startsWith('1,')).length, 6);
+  assert.ok(w.last().dug > 12, `les suivants, cachés de même, se prennent en marchant comme avant (${w.last().dug})`);
+});
+
+test('jeton annulé après l’ouverture : plus un coup de pioche', async () => {
+  const token = { cancelled: false };
+  const w = buried({ onTick: (t) => { if (t >= DIG_MS) token.cancelled = true; } });
+  await w.mine([1, 63, 0], token);
+  assert.deepStrictEqual([w.calls.dig, w.last().why], [['1,64,0'], 'cancelled']);
+});
+
+// Le bouchon est de nous : la même scène avec le vrai lancer de rayon, les vrais blocs et la vraie garde des trajets.
+test('sur les vraies bibliothèques : le bloc qui cache est ouvert, sauf sous du gravier, contre de l’eau, ou si c’est un coffre', async () => {
+  const registry = require('prismarine-registry')('1.21.4');
+  const World = require('prismarine-world')(registry), Chunk = require('prismarine-chunk')(registry);
+  const { Movements } = require('mineflayer-pathfinder');
+  const run = async (more = {}) => {
+    const chunk = new Chunk({ minY: -64, worldHeight: 384 }), real = new World(null).sync, dug = [];
+    const put = (x, y, z, n) => chunk.setBlockStateId(new Vec3(x, y, z), registry.blocksByName[n].defaultState);
+    for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 48; y < 72; y++) if (bank(x - 4, y)) put(x, y, z, 'stone');
+    put(5, 63, 4, 'iron_ore');
+    for (const [k, n] of Object.entries(more)) put(...k.split(',').map(Number), n);
+    real.setColumn(0, 0, chunk);
+    const w = searchFails(world({ feet: [4.5, 64, 4.5] }));
+    Object.assign(w.bot, { registry, world: real, blockAt: (p) => real.getBlock(p), dig: async (b) => { dug.push(b.name); real.setBlockStateId(b.position, 0); } });
+    w.bot.pathfinder.movements = new Movements(w.bot);
+    await w.mine([5, 63, 4]);
+    return [dug, w.last().opened];
+  };
+  assert.deepStrictEqual(await run(), [['stone', 'iron_ore'], 1]);
+  assert.deepStrictEqual(await run({ '4,64,4': 'torch' }), [['stone', 'iron_ore'], 1], 'une torche ne cache rien');
+  for (const [at, n] of [['5,65,4', 'gravel'], ['6,64,4', 'water'], ['5,64,4', 'chest']]) assert.deepStrictEqual(await run({ [at]: n }), [[], 0], n);
+});
+
+// 14 des 44 abandons refaisaient, à moins de 4 blocs et de 90 s, une recherche qui venait d'expirer (65 s).
+const far = (o) => searchFails(world({ solid: wall, blocks: ores([[6, 65, 0], [6, 65, 2], [6, 67, 2], [6, 65, 3]]), ...o }));
+const seen = (w) => [w.last().why, w.last().stands, w.last().again];
+
+test('recherche qui vient d’expirer : le filon voisin s’arrête aussitôt, avec la même raison', async () => {
+  const w = far();
+  await w.mine([6, 65, 0]);
+  assert.deepStrictEqual(seen(w), ['unreachable', 1, undefined]);
+  const t = w.time();
+  await w.mine([6, 65, 2]);
+  await w.mine([6, 67, 2]);
+  assert.deepStrictEqual([seen(w), w.calls.goto.length, w.time() - t], [['unreachable', 0, 1], 1, 0]);
+  await w.mine([6, 65, 3]);
+  assert.deepStrictEqual([seen(w), w.calls.goto.length], [['unreachable', 1, undefined], 2], 'à trois blocs, c’est une autre place');
+  const none = walks(far(), () => { w.advance(1000); throw Object.assign(new Error('No path to the goal!'), { name: 'NoPath' }); });
+  await none.mine([6, 65, 0]);
+  await none.mine([6, 65, 2]);
+  assert.deepStrictEqual([seen(none), none.calls.goto.length], [['no_path', 0, 1], 1]);
+});
+
+test('une minute plus tard, ou parti à plus de 6 blocs : la marche est de nouveau tentée', async () => {
+  const w = far();
+  await w.mine([6, 65, 0]);
+  w.advance(40000);
+  await w.mine([6, 65, 2]);
+  assert.strictEqual(w.last().again, 1);
+  w.advance(21000);
+  await w.mine([6, 65, 2]);
+  assert.deepStrictEqual([seen(w), w.calls.goto.length], [['unreachable', 1, undefined], 2], 'un arrêt immédiat ne prolonge pas la mémoire');
+  for (const [x, n] of [[-4.5, 1], [-6.5, 2]]) {
+    const v = far();
+    await v.mine([6, 65, 0]);
+    v.bot.entity.position.x = x;                                // mineflayer déplace le même objet
+    await v.mine([6, 65, 2]);
+    assert.strictEqual(v.calls.goto.length, n, `parti en x ${x}`);
+  }
+});
+
+test('place retenue : ce qui est en vue ou s’ouvre d’ici est pris quand même, sans marcher vers le reste', async () => {
+  const w = searchFails(world({ solid: bank, blocks: ores([[1, 61, 0], [1, 63, 0], [2, 63, 0], [3, 63, 0]]) }));
+  await w.mine([1, 61, 0]);
+  assert.deepStrictEqual([seen(w), w.calls.dig], [['unreachable', 1, undefined], []]);
+  assert.strictEqual(await w.mine([1, 63, 0]), 2);
+  assert.deepStrictEqual([seen(w), w.last().opened, w.calls.dig], [['unreachable', 0, 1], 1, ['1,64,0', '1,63,0', '2,63,0']]);
+});
+
+test('un minerai cassé avant l’échec : la place n’est pas retenue ; et la liste reste courte', async () => {
+  const w = searchFails(world({ solid: wall, blocks: ores([0, 1, 2, 3, 4, 5, 6, 7, 8].map((z) => [3, 65, z])) }));
+  assert.ok(await w.mine([3, 65, 0]) >= 3);
+  assert.deepStrictEqual(seen(w), ['unreachable', 1, undefined]);
+  await w.mine([3, 65, 8]);
+  assert.deepStrictEqual(seen(w), ['unreachable', 1, undefined]);
+  const zs = [0, 3, 6, 9, 12, 15, 18, 21, 24];
+  const many = searchFails(world({ solid: wall, blocks: ores(zs.map((z) => [6, 65, z])) }), 1000);
+  for (const z of zs) await many.mine([6, 65, z]);
+  assert.deepStrictEqual([many.calls.goto.length, many.bot._mcaBlind.length], [9, 8]);
+  await many.mine([6, 65, 24]);
+  assert.strictEqual(many.last().again, 1, 'la dernière est connue');
+  await many.mine([6, 65, 0]);
+  assert.strictEqual(many.last().again, undefined, 'la plus ancienne est oubliée');
+});
+
+test('se placer : coupé au bout de 6 s (98 % des marches réussies durent moins de 4,4 s)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const settle = async () => { for (let k = 0; k < 5; k++) await new Promise((r) => setImmediate(r)); };
+  const w = walks(world({ solid: wall, blocks: ores([[6, 65, 0]]) }), () => new Promise(() => {}));
+  let done = false;
+  w.mine([6, 65, 0]).then(() => { done = true; });
+  await settle();
+  t.mock.timers.tick(5900);
+  await settle();
+  assert.deepStrictEqual([w.calls.goto.length, done], [1, false]);
+  t.mock.timers.tick(200);
+  await settle();
+  assert.strictEqual(done, true);
+  assert.strictEqual(w.last().why, 'unreachable');
+});
+
+test('trace : la case des pieds au début du filon', async () => {
+  const w = world({ solid: wall, feet: [-7.5, 64, 0.5], blocks: ores([[3, 66, 0]]) });
+  await w.mine([3, 66, 0]);
+  assert.deepStrictEqual([w.last().from, w.last().opened], [[-8, 64, 0], 0]);
+  assert.notStrictEqual(Math.floor(w.bot.entity.position.x), -8);
 });
