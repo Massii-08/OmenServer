@@ -117,6 +117,11 @@ function weaponCharged({ held, lastHitAt, now } = {}) {
   return isWeapon(held) && cooldownReady(lastHitAt, now, held);
 }
 
+/** PUR — un coup peut-il partir maintenant ? Avec l'arme si on en a une, sinon avec ce qu'on tient. */
+function swingReady({ held, weapon, lastHitAt, now } = {}) {
+  return (isWeapon(held) || !isWeapon(weapon)) && cooldownReady(lastHitAt, now, held);
+}
+
 /**
  * PUR — distance de suivi pour mineflayer-pvp (défaut du plugin : 2). Un marcheur : on le laisse venir. Un
  * tireur : 1, car GoalFollow ne rafraîchit sa cible que si elle bouge de PLUS que cette distance — à 2, un
@@ -195,6 +200,6 @@ function createDuelStats() {
 
 module.exports = {
   weaponNear, createChaseWatch, CHASE_LOST_MS, CHASE_HIDDEN_MS,
-  swingPlan, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, weaponCharged, followRangeFor, backStepOk, straightOk, createDuelStats,
+  swingPlan, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, weaponCharged, swingReady, followRangeFor, backStepOk, straightOk, createDuelStats,
   DUEL_REACH, DUEL_LINGER_MS, DUEL_MAX_MS, DUEL_REST_MS, PVP_ATTACK_RANGE, WALKERS, SHOOTERS,
 };

@@ -189,6 +189,7 @@ const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./
 const { fleeTarget } = require('./skills/fleeFrom');
 const { shieldStance, shieldAction, createShooterWatch, aimBearing, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
+const { createBlowWatch, parryPlan, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, sur le bouclier
 const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
 const { createFightBreaker, isZombieDuel, isLoneZombieContact, isArmoredLoneZombie, ARMORED_LONE_CREEPER_DIST } = require('./fightBreaker');
 // SYSTÈME À 3 HOMES (Massii 27/07) : safe = LA BASE, work = le chantier courant, death = la dette
@@ -519,6 +520,11 @@ let _shieldRaisedAt = 0;
 let _shieldThreats = [];          // tireurs à portée au dernier relevé : lus par le garde, le duel, l'aura et les repas
 let _shieldReadAt = 0;
 const _shieldWatch = createShooterWatch({ sees: (e) => skeletonSees(e) });
+const _blowWatch = createBlowWatch();
+let _shieldBlows = [];            // marcheurs dont le coup peut tomber : on leur fait face
+let _parry = null;                // { up, hold } au dernier relevé (parryTick)
+let _parryIdleMs = 0;             // prêt à frapper, bouclier baissé, et personne ne frappe
+let _shieldLoweredAt = 0;
 setInterval(() => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } }, 150);   // filet : shieldSteer l'appelle à chaque tick
 let _skelPlannerPending = false;                // un startAutonomous est arrivé pendant la charge
 // DETTE DE RELANCE (live 24/10, NethBot1 s599 / NethBot2 s583) : la charge en cours a coupé le planner et doit
@@ -15624,14 +15630,25 @@ function wireShieldGuard() {
     return act.apply(this, arguments);
   };
   bot.deactivateItem = function shieldTrackedDeactivate() {
+    if (_shieldRaised) _shieldLoweredAt = Date.now();
     _shieldRaised = false;
     return deact.apply(this, arguments);
   };
   try {
     bot.on('spawn', () => { _shieldRaised = false; _shieldGuardWant = false; });
     bot.on('entitySpawn', (e) => { if (e && /arrow$/.test(e.name || '')) _shieldWatch.shot(e.objectData, Date.now()); });
-    bot.on('entityHurt', (e, by) => { if (e === bot.entity && by && RANGED.has(by.name)) noteArrow('hit', by); });
-    bot._client.on('entity_status', (p) => { if (bot.entity && p.entityId === bot.entity.id && p.entityStatus === 29) noteArrow('blocked', null); });
+    bot.on('entitySwingArm', (e) => { if (e && duel.WALKERS.has(e.name)) _blowWatch.swung(e.id, Date.now()); });
+    bot.on('entityHurt', (e, by) => {
+      if (!by || !e) return;
+      if (by === bot.entity) _blowWatch.pushed(e.id, Date.now());
+      else if (e === bot.entity && RANGED.has(by.name)) noteArrow('hit', by);
+      else if (e === bot.entity && duel.WALKERS.has(by.name)) noteBlow('hit', by);
+    });
+    bot._client.on('entity_status', (p) => {
+      if (!bot.entity || p.entityId !== bot.entity.id || p.entityStatus !== 29) return;
+      const by = bot.entities[_blowWatch.striker(Date.now())];      // son bras part juste avant
+      if (by && by.position) noteBlow('blocked', by); else noteArrow('blocked', null);
+    });
   } catch (e) { swallow('shield:wire', e); }
   return true;
 }
@@ -15652,6 +15669,11 @@ function arrowDue() {
   return shieldOnArm() && Date.now() - _shieldReadAt < 400 && _shieldThreats.some((t) => t.due && (t.los || t.hot));
 }
 
+/** Le coup d'un zombie va tomber sur le bouclier : le nôtre part juste après. */
+function blowDue() {
+  return !!_parry && _parry.hold && Date.now() - _shieldReadAt < 400;
+}
+
 /** Un tireur à portée voit le bot : ce n'est pas le moment de manger. */
 function underFire() {
   return Date.now() - _shieldReadAt < 400 && _shieldThreats.some((t) => t.los);
@@ -15659,7 +15681,7 @@ function underFire() {
 
 /** Où tourner le bouclier à ce tick ; null : le regard est aux autres. */
 function shieldAim() {
-  return _shieldGuardWant && _shieldRaised ? aimBearing(_shieldThreats, bot.entity.position) : null;
+  return _shieldGuardWant && _shieldRaised ? aimBearing(_shieldBlows.concat(_shieldThreats), bot.entity.position) : null;
 }
 
 /** Bilan des flèches : reçue (bouclier levé ? depuis quand ? tourné où ? sinon pourquoi baissé) ou parée. */
@@ -15678,35 +15700,70 @@ function noteArrow(got, by) {
   emit(ev);
 }
 
+/** Bilan des coups d'un marcheur : reçu (et pourquoi le bouclier n'y était pas) ou paré. */
+function noteBlow(got, by) {
+  const me = bot.entity.position, p = by.position;
+  const off = Math.atan2(me.x - p.x, me.z - p.z) - (bot.entity.yaw || 0);
+  const ang = Math.round(Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) * 180 / Math.PI);
+  const ev = { type: 'blow', got, mob: by.name, held: foeHeldName(by), up: _shieldRaised, hp: Math.round((bot.health || 0) * 10) / 10,
+    dist: Math.round(Math.hypot(p.x - me.x, p.y - me.y, p.z - me.z) * 10) / 10, ang };
+  if (_shieldRaised) ev.up_ms = Date.now() - _shieldRaisedAt;
+  if (got === 'hit') {
+    ev.why = !shieldOnArm() ? 'none' : shieldFlight() ? 'flight' : duelBusy() ? 'busy' : !_shieldRaised ? 'down'
+      : ev.up_ms < BLOW_COVER_MS ? 'late' : ang > 90 ? 'turned' : 'up';
+  }
+  emit(ev);
+}
+
+/**
+ * Face aux marcheurs (parry.js) : `_parry` dit au bouclier de monter et au duel d'attendre leur coup. Pas pendant une pose, un
+ * abri ou une fuite : les mains et les jambes sont ailleurs. → ceux à qui faire face, comme des tireurs prêts à lâcher.
+ */
+function parryTick(mobs, me, now, v) {
+  const dt = Math.min(200, now - _shieldReadAt);
+  _parry = null;
+  if (!shieldOnArm() || shieldFlight() || duelBusy()) return [];
+  const foes = _blowWatch.scan(mobs.filter((e) => duel.WALKERS.has(e.name) && e.isValid !== false), me, now, { v, sees: canSeeEntityNow });
+  const w = foes.length ? bestWeapon(bot) : null;
+  const ready = foes.length > 0 && duel.swingReady({ held: bot.heldItem ? bot.heldItem.name : null, weapon: w ? w.name : null, lastHitAt: _auraLastHitAt, now });
+  const reach = foes.some((f) => f.dist <= duel.PVP_ATTACK_RANGE);
+  if (!ready || !reach) _parryIdleMs = 0; else if (!_shieldRaised) _parryIdleMs += dt;
+  const still = !!bot.getControlState && !['forward', 'back', 'left', 'right'].some((k) => bot.getControlState(k));   // ce que les jambes VEULENT faire
+  _parry = parryPlan({ foes, ready, reach, up: _shieldRaised, upFor: now - _shieldRaisedAt, idleMs: _parryIdleMs, still });
+  return _parry.up ? foes.filter((f) => f.inMs <= BLOW_STILL_MS).map((f) => ({ id: f.id, e: f.e, dist: f.dist, los: true, due: true })) : [];
+}
+
 /**
  * Tick du bouclier, AU RYTHME DE L'ARC (shieldGuard.js) : levé et tourné vers le tireur dès qu'une flèche peut arriver, baissé
  * entre deux pour frapper ou courir ; à l'arrêt, tenu tant qu'un tireur voit le bot. Relevé seulement sur transition
- * (le délai vanilla de 5 ticks repartirait à zéro).
+ * (le délai vanilla de 5 ticks repartirait à zéro). `v` : notre vitesse (shieldSteer), en blocs/s.
  */
-function shieldGuardTick() {
-  if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) { _shieldGuardWant = false; _shieldThreats = []; return; }
+function shieldGuardTick(v = null) {
+  if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) { _shieldGuardWant = false; _shieldThreats = []; _shieldBlows = []; _parry = null; return; }
   wireShieldGuard();
   const now = Date.now();
   const me = bot.entity.position;
   const mobs = Object.values(bot.entities || {}).filter((e) => e && e.position && e !== bot.entity);
   _shieldThreats = _shieldWatch.scan(mobs.filter((e) => RANGED.has(e.name)), me, now);
+  _shieldBlows = parryTick(mobs, me, now, v);
   _shieldReadAt = now;
-  if (!_shieldThreats.length && !_shieldRaised) { _shieldGuardWant = false; return; }
+  const hasShield = shieldOnArm();
+  const walker = !hasShield && mobs.some((e) => duel.WALKERS.has(e.name) && Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z) <= duel.DUEL_REACH);
+  if (!_shieldThreats.length && !_shieldBlows.length && !_shieldRaised && !walker) { _shieldGuardWant = false; return; }
   const nearest = _shieldThreats.find((t) => t.los) || null;
   // usingHeldItem retombe à faux sur n'importe quel entity_status : lever puis baisser le bouclier annulait la bouchée.
   const eating = (!!bot.usingHeldItem && !_shieldRaised) || eatLockActive();
   const tgt = (bot.pvp && bot.pvp.target) || auraTarget(mobs, me, { reach: STRIKE_REACH, canSee: canSeeEntityNow });
   const strikeDist = tgt && tgt.position ? Math.hypot(tgt.position.x - me.x, tgt.position.y - me.y, tgt.position.z - me.z) : null;
-  const hasShield = shieldOnArm();
-  // Bouclier encore dans le sac et un tireur nous voit : l'équiper (hors charge — l'equip est refusé
+  // Bouclier encore dans le sac et un tireur nous voit, ou un zombie est là : l'équiper (hors charge — l'equip est refusé
   // pendant un rush — et hors repas), au plus 1×/3 s.
-  const sh = hasShield || !nearest ? null : _skelShield();
+  const sh = hasShield || !(nearest || walker) ? null : _skelShield();
   if (sh && !eating && !_skelRushBusy && now - _shieldEquipAt > 3000) {
     _shieldEquipAt = now;
     bot.equip(sh, 'off-hand').catch((e) => swallow('shield:equip', e));
   }
   const moving = !!bot.targetDigBlock || !!(bot.pathfinder && bot.pathfinder.isMoving && bot.pathfinder.isMoving());
-  const stance = shieldStance({ hasShield, threats: _shieldThreats, eating, strikeDist, moving, flight: shieldFlight() });
+  const stance = shieldStance({ hasShield, threats: _shieldBlows.concat(_shieldThreats), eating, strikeDist, moving, flight: shieldFlight() });
   _shieldGuardWant = stance === 'up';
   const act = shieldAction({ stance, raised: _shieldRaised });
   if (act === 'raise') {
@@ -20479,7 +20536,7 @@ bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit }));   // refusée t
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
 bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised, eyes: endermanEyes,
-  before: () => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } } }));
+  before: (v) => { try { shieldGuardTick(v); } catch (e) { swallow('tick:shield', e); } } }));
 bot.loadPlugin(pvp);
 // FIN DE COMBAT (pvpStop.js) : pvp.stop() sans drapeau pathfinder ni attente de 5 s. `_creeperHold` n'est lu
 // qu'à l'appel (déclaré plus bas).
@@ -21845,7 +21902,7 @@ function auraTick() {
       return;
     }
     if (plan.act !== 'hit') return;
-    if (typeof arrowDue === 'function' && arrowDue()) return;
+    if (typeof arrowDue === 'function' && (arrowDue() || blowDue())) return;
     if (typeof _shieldRaised !== 'undefined' && _shieldRaised) { bot.deactivateItem(); return; }   // le coup part au tick suivant
     _auraLastHitAt = now;
     bot.attack(target);
@@ -22458,6 +22515,7 @@ let _duelSprint = false;               // course sur un tireur en cours
 let _duelWiredBot = null;              // bot déjà enveloppé
 let _duelHeld = null;                  // dernier objet en main (en changer remet la recharge à zéro)
 let _pvpSwingAt = 0;                   // coup de mineflayer-pvp en route
+const LOWERED_MS = 40;                 // bouclier baissé : le coup part au tick suivant, comme une main
 
 /** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
 function duelBusy() {
@@ -22515,7 +22573,7 @@ function duelSwing(target, inRange, near = true) {
   };
   const act = duel.swingPlan(o);
   if (act === 'wait') { _duelStats.wait(duel.waitReason(o)); return; }
-  if (act === 'hit' && arrowDue()) { _duelStats.wait('shield'); return; }
+  if (act === 'hit' && (arrowDue() || blowDue() || now - _shieldLoweredAt < LOWERED_MS)) { _duelStats.wait('shield'); return; }
   _pvpSwingAt = now;
   if (act === 'equip') { Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('duel:equip', e)); return; }
   if (_shieldRaised) { bot.deactivateItem(); _pvpSwingAt = 0; return; }   // bouclier levé : baissé d'abord, le coup au tick suivant
@@ -22577,7 +22635,7 @@ function wireDuel() {
   const attack = bot.attack, dig = bot.dig, equip = bot.equip;
   bot.attack = function duelTimedAttack(target) {
     const now = Date.now();
-    if (target) _strikes.note(target.id, now);
+    if (target) { _strikes.note(target.id, now); _blowWatch.pushed(target.id, now); }
     _auraLastHitAt = now;
     _pvpSwingAt = 0;
     _duelLock.hit(now);

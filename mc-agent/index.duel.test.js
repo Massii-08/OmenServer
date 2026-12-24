@@ -44,7 +44,7 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     lookAt: () => Promise.resolve(),
     setControlState(k, v) { calls.push(`${k}:${v}`); },
     blockAt: (q) => (q.y < 64 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }),
-    deactivateItem() { calls.push('shield_down'); sb._shieldRaised = false; },
+    deactivateItem() { calls.push('shield_down'); sb._shieldRaised = false; sb._shieldLoweredAt = clock.t; },
     pathfinder: { goal: null, stop() {}, setGoal(g) { calls.push('goal:' + (g ? g.name || 'x' : null)); this.goal = g; }, isMoving: () => false },
   });
   bot.pvp = Object.create(PVP.prototype);
@@ -60,12 +60,12 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
     createApproach: P.createApproach,
     pfGoals: { GoalFollow: class { constructor(entity, r) { Object.assign(this, { name: 'follow', entity, rangeSq: r * r }); } }, GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
-    _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false, shieldOnArm: () => !!sb.shield, arrowDue: () => !!sb.due,
+    _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false, shieldOnArm: () => !!sb.shield, arrowDue: () => !!sb.due, blowDue: () => !!sb.blow, _shieldLoweredAt: 0, _blowWatch: require('./parry').createBlowWatch(),
     _strikes: require('./skeletonResponse').createStrikeLog(), enderSpare: () => !!sb.spare,
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS', 'LOWERED_MS'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
   for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'hopStrike', 'hopStrikeTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
@@ -516,4 +516,21 @@ test('zombie visible au contact, pioche en main : l épée sort toujours', () =>
   sb.bot.pvp.target = z;
   sb.bot.pvp.update();
   assert.ok(sb.calls.includes('equip:stone_sword'));
+});
+
+// carteE7/NethBot1 6,14 (parry.js) : bouclier levé, son coup va tomber dessus ; frapper maintenant, c'est le prendre en plein.
+test('le coup d un zombie va tomber sur le bouclier : le nôtre attend, puis part au tick qui suit', async () => {
+  const z = foe('zombie', 1.8);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb.shield = true; sb.blow = true; sb._shieldRaised = true; sb.bot.pvp.target = z;
+  const step = async (n) => { for (let i = 0; i < n; i++) { sb.bot.pvp.update(); await new Promise((r) => setImmediate(r)); sb.clock.t += 50; } };
+  const hits = () => sb.calls.filter((c) => c.startsWith('attack:')).length;
+  await step(6);
+  assert.ok(!sb.calls.includes('shield_down') && hits() === 0, 'on tient');
+  sb.blow = false; sb.bot.deactivateItem();                      // il a frappé : le garde baisse le bouclier
+  sb.bot.pvp.update(); await new Promise((r) => setImmediate(r));
+  assert.strictEqual(hits(), 0, 'pas dans le même tick');
+  sb.clock.t += 50;
+  await step(1);
+  assert.strictEqual(hits(), 1);
 });
