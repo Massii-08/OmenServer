@@ -966,7 +966,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan,
-  EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, teamLoad,furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
+  EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, teamLoad, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,

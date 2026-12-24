@@ -12132,7 +12132,7 @@ const FORGE_MAX_MS = 300000;         // la cuisson, et la grappe prise pendant c
 const FUEL_GOALS = new Set(['armor_fuel', 'ingot_fuel', 'help_fuel', 'gift_fuel', 't1_coal', 'ingot_coal', 'help_coal', 'gift_coal']);
 // Buts qui forgent, craftent ou cuisent eux-mêmes : la forge d'une pièce ne leur prend pas leurs lingots. Pas `ensureArmor` : il forge CETTE
 // armure, et hors de la forge il restait sans `_forgeWait` (carteC36/NethBot3 : plastron tout prêt de NethBot2 refusé 35 s, « busy ensureArmor »).
-const FORGE_SKIP_SKILLS = new Set(['smeltIron', 'craft','craftPlanks', 'craftGiftSet', 'huntCook', 'ensurePick',
+const FORGE_SKIP_SKILLS = new Set(['smeltIron', 'craft', 'craftPlanks', 'craftGiftSet', 'huntCook', 'ensurePick',
   'smeltCharcoal', 'diaArmor', 'craftDiamondArmor', 'deliverMapperArmor', 'deliverWood', 'craftIronAid', 'deliverIronAid']);
 
 // AU BOUT DE LA CHAÎNE TOUT LE FER EST LÀ (23/12) : la pièce d'armure d'abord, la pioche en fer ensuite. carteB5/NethBot2 et
@@ -18864,7 +18864,7 @@ const PILLAR_TICK_MS = 500;
 
 /**
  * Ce monstre compte-t-il pour la tour ? Seulement à ≤ 2 blocs ou en vue : trois zombies dans une grotte, derrière la roche,
- * ont fait monter quatre tours de 90 s (carteE28/NethBot1, 24/12 : 280 s perdues). Les autres (creeper) gardent leur test.
+ * l'ont fait attendre trois fois 93 s en haut (carteE28/NethBot1, 24/12). Les autres (creeper) gardent leur test.
  */
 function pillarFoe(e, self) {
   if (!e || !e.position || !meleePillar.MELEE_MOBS.has(e.name)) return true;
@@ -18974,7 +18974,7 @@ async function meleePillarRun(why, plan) {
           holdGoal(_creeperHold, Date.now() + 20000, 'melee_pillar');   // descente : 3 casses à la main au pire
           await pillarDescend(placed, tok);
         }
-        // Tour inutile (personne à frapper, ou 90 s sans les lasser) : pas de remontée aussitôt (quatre de suite, carteE28).
+        // Tour inutile (personne à frapper, ou 90 s sans les lasser) : pas de remontée aussitôt (trois de suite, carteE28).
         if (endWhy === 'idle' || endWhy === 'max') _meleePillarFailAt = Date.now();
       }
     } catch (e) { endWhy = endWhy || 'error'; }

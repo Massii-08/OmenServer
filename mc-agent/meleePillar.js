@@ -33,7 +33,7 @@ const PILLAR_MIN_HEIGHT = 2;          // 2 suffit contre un zombie (1,95 de haut
 const PILLAR_HOLD_MAX_MS = 90000;     // l'attente au sommet est BORNÉE (règle de vitesse du propriétaire)
 const PILLAR_CLEAR_RADIUS = 6;        // la grappe est « partie » quand plus aucun mob de mêlée à ≤ 6 (horizontal)
 const PILLAR_CLEAR_MS = 2000;         // …et depuis 2 s : un zombie qui passe derrière un coin n'est pas parti
-const PILLAR_IDLE_MS = 12000;         // personne à frapper depuis 12 s : la tour ne sert plus (carteE28 : 4 × 90 s d'attente)
+const PILLAR_IDLE_MS = 12000;         // personne à frapper depuis 12 s : la tour ne sert plus (carteE28 : trois attentes de 93 s de suite)
 const PILLAR_CREEPER_RADIUS = 6;      // un creeper à ≤ 6 : on redescend (il soufflerait le pilier)
 const PILLAR_STRIKE_REACH = 3.4;      // des yeux au corps du mob (colonne), ≈ portée de frappe vanilla
 const PILLAR_FAIL_COOLDOWN_MS = 20000; // pilier raté (pas de bloc posable, pose ratée) : pas de rafale d'essais
@@ -164,6 +164,6 @@ function pillarStrikeTarget(self, entities, reach = PILLAR_STRIKE_REACH) {
 
 module.exports = {
   MELEE_MOBS, PILLAR_TRIGGER_RADIUS, PILLAR_MIN_MOBS, PILLAR_HEIGHT, PILLAR_MIN_HEIGHT,
-  PILLAR_HOLD_MAX_MS, PILLAR_CLEAR_RADIUS, PILLAR_CLEAR_MS, PILLAR_IDLE_MS,PILLAR_CREEPER_RADIUS, PILLAR_STRIKE_REACH, PILLAR_FAIL_COOLDOWN_MS,
+  PILLAR_HOLD_MAX_MS, PILLAR_CLEAR_RADIUS, PILLAR_CLEAR_MS, PILLAR_IDLE_MS, PILLAR_CREEPER_RADIUS, PILLAR_STRIKE_REACH, PILLAR_FAIL_COOLDOWN_MS,
   meleeNear, scaffoldCount, headroomOk, meleePillarPlan, pillarHoldStatus, pillarStrikeTarget,
 };
