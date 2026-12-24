@@ -1260,6 +1260,25 @@ test('wood_sword : une hache en poche en tient lieu (premier arbre, 23/12)', () 
   assert.strictEqual(g.met({ inv: { oak_planks: 8, stick: 4, stone_axe: 1 } }), true);
 });
 
+// 24/12 : cinq bûches exigées d'un bot qui n'a plus qu'une table ou des bâtons à refaire, trois ou quatre déjà en poche : sept sorties de 12 à
+// 102 s, dont deux depuis le fond (carteB18/NethBot1 5,65 à y 16 ; carteB16/NethBot3 9,35 à y 28, son plastron cuisait).
+test('pioche en pierre en poche : le bois qui suffit à la table et aux bâtons suffit, on ne ressort pas en couper', () => {
+  const chain = chainFor('iron_armor');
+  const next = (inv, c = {}) => firstUnmet(chain, { inv, worn: [], y: 16, ...c }).name;
+  assert.strictEqual(next({ stone_pickaxe: 1, spruce_log: 3, cobblestone: 40 }), 'planks', 'carteB18/NethBot1 : ni table ni bâtons');
+  assert.strictEqual(next({ stone_pickaxe: 1, spruce_planks: 12, cobblestone: 40 }), 'crafting_table');
+  assert.strictEqual(next({ stone_pickaxe: 2, oak_log: 3, crafting_table: 1, cobblestone: 9 }, { y: 80 }), 'planks', 'carteC18/NethBot1 : plus de bâtons');
+  assert.strictEqual(next({ stone_pickaxe: 1, oak_planks: 3, crafting_table: 1, cobblestone: 9 }), 'sticks');
+  assert.ok(!['logs', 'planks', 'wooden_pickaxe'].includes(next({ stone_pickaxe: 1, crafting_table: 1, stick: 4, cobblestone: 1 })), 'il ne manque que des pierres');
+  // Ce qui manque vraiment se coupe toujours.
+  assert.strictEqual(next({ stone_pickaxe: 1, spruce_log: 1, cobblestone: 40 }), 'logs', 'quatre planches pour six');
+  assert.strictEqual(next({ stone_pickaxe: 1, oak_planks: 3, birch_planks: 3, cobblestone: 40 }), 'logs', 'aucune essence ne fait une table');
+  assert.strictEqual(next({ stone_pickaxe: 1, oak_planks: 3, birch_planks: 3, oak_log: 1, cobblestone: 40 }), 'planks', 'la bûche fait le compte : on la débite avant la table');
+  // Sans pioche en pierre, premier passage : rien ne change.
+  assert.strictEqual(next({ spruce_log: 3 }), 'logs');
+  assert.strictEqual(next({ wooden_pickaxe: 1, spruce_log: 3, stick: 4 }), 'logs');
+});
+
 test('logs et plank_buffer : la poche est comptée, une seule sortie au bois', () => {
   const chain = chainFor('iron_armor');
   const logs = chain.find((g) => g.name === 'logs'), buf = chain.find((g) => g.name === 'plank_buffer');
