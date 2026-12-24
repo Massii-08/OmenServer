@@ -106,9 +106,9 @@ const oregrab = require('./oregrab');
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
-  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
+  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron,
-  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, batteryShares, batteryFuel, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
+  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, fuelValue, ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey, preyGroup, stagePoint } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
@@ -125,7 +125,7 @@ const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
 const { descendDiagonal: _descendDiagonalRaw } = require('./skills/descendDiagonal');   // gardé plus bas (anti-vide)
 const { cardinalFromYaw } = require('./skills/descendDiagonal');
 const { ahead } = require('./heading');
-const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry } = require('./stoneDig');
+const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry, flatStone } = require('./stoneDig');
 const { stoneSite } = require('./stoneSite');           // où commencer l'escalier des premières pierres
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
@@ -11366,9 +11366,14 @@ function furnaceCraftable() {
 }
 
 const STONE_FOE_DIST = 12;                // un monstre plus près : pas de chantier, on allume avec ce qu'on a
+/** Par où ouvrir un couloir de pierre à plat, d'ici (stoneDig.flatStone), ou null. */
+function flatRock() {
+  return flatStone({ feet: bot.entity.position.floored(), read: (x, y, z) => bot.blockAt(vec3Lib(x, y, z)) });
+}
+
 /** Des pierres à casser ici pour les fours qui manquent ? → { dig: combien au plus }, ou {} : pas ici, pas maintenant. */
 function stoneHere() {
-  if (pickTier(bot.inventory.items()) !== 'stone' || !stoneStairPlan({ y: bot.entity.position.y, tier: 'stone' })) return {};
+  if (pickTier(bot.inventory.items()) !== 'stone' || !(stoneStairPlan({ y: bot.entity.position.y, tier: 'stone' }) || flatRock())) return {};
   if (isInWater(bot) || pluggedHere() || craftCombatNow()) return {};
   const foe = _nearestThreatDist();
   return foe != null && foe < STONE_FOE_DIST ? {} : { dig: DIG_STONE_MAX };
@@ -11382,10 +11387,11 @@ function batteryHere(where) {
   const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
   if (typeof standingTableBlock === 'function' && standingTableBlock()) items.push({ name: 'crafting_table', count: 1 });
   if (where === 'shelter') return { items, canCraft: false };
-  const day = bot.entity.position.y >= STONE_SPARE_Y && !lavaNearby(bot, 4);
+  const lava = lavaNearby(bot, 4);
   const inv = buildCtxInv(bot);
   const short = armorNeed({ inv, worn: [..._wornArmor()] }, 3) - (inv.iron_ingot || 0);     // les pièces suivantes profitent des mêmes fours
-  return Object.assign({ items, canCraft: furnaceCraftable(), keep: day ? STONE_SPARE_KEEP : BATTERY_STONE_KEEP, short }, stoneHere());
+  return Object.assign({ items, canCraft: furnaceCraftable(), keep: bot.entity.position.y >= STONE_SPARE_Y && !lava ? STONE_SPARE_KEEP : BATTERY_STONE_KEEP, short },
+    lava ? { keepMs: Infinity } : null, stoneHere());          // la lave est là : sa réserve ne devient pas des fours
 }
 
 /** La poche rattrape la fabrication : lue trop tôt, elle montre encore les bûches (carteC15/NethBot3 : 10 fers dans un seul four). */
@@ -11393,6 +11399,19 @@ async function pocketShows(name, n) {
   const have = () => _invTotal((i) => i.name === name);
   for (let k = 0; k < 30 && have() < n; k++) await sleep(50);
   return have() >= n;
+}
+
+/** Un four posé quitte la poche un temps après s'être montré au sol : lue tout de suite, elle en compte un de trop. */
+async function pocketLess(name, n) {
+  for (let k = 0; k < 10 && _invTotal((i) => i.name === name) > n; k++) await sleep(50);
+}
+
+/** Ouvrir un de mes fours et le refermer : sa fenêtre porte la poche du serveur, elle remplace la nôtre. true = ouverte. */
+async function peekFurnace(pos) {
+  const f = await openMyFurnace(pos);
+  if (!f) return false;
+  try { f.close(); } catch (e) { swallow('furnace:close', e); }
+  return true;
 }
 
 /** Des pierres par un escalier (trois blocs par marche) vers `site` ; raté par le geste, un quart de tour et un seul autre. → la raison de fin. */
@@ -11415,25 +11434,54 @@ async function stoneByStair({ site, stop, end, name, tok }) {
   return why;
 }
 
+/** `count` pierres par un couloir à plat, deux par pas, là où l'escalier ne descend plus (tunnelTo : ses gardes contre la lave, l'eau et le vide). → la raison de fin. */
+async function stoneFlat({ count, stop, end, name, tok }) {
+  const at = flatRock();
+  if (!at) return 'no_rock';
+  const p = bot.entity.position.floored();
+  const steps = at.walk + Math.ceil(count / 2) + 2;
+  const r = await boundedTask((t) => tunnelTo(bot, { x: p.x + 0.5 + at.dx * (steps + 3), y: p.y, z: p.z + 0.5 + at.dz * (steps + 3) }, { maxSteps: steps },   // il s'arrête à trois blocs de son but
+    { get cancelled() { return t.cancelled || stop(); } }), Math.max(1000, end - Date.now()) + 4000, { name, parent: tok });
+  return (r && r.reason) || null;
+}
+
 const STONE_DIG_MAX_MS = 30000;
 /**
  * Les pierres des fours qui manquent, juste avant d'allumer (huit pierres : huit secondes ; un four de plus sur douze fers : une
- * minute). La table debout descend avec lui. Bornée : au pire il allume avec ce qu'il a. Jamais de throw.
+ * minute). La table debout descend avec lui (`table`). L'escalier d'abord, le reste à plat. Bornée, et finie à `last` au plus tard : au pire il
+ * allume avec ce qu'il a. Jamais de throw.
  */
-async function digFurnaceStone(plan, keep, tok) {
+async function digFurnaceStone(plan, keep, tok, { last = Infinity, table = true } = {}) {
   const t0 = Date.now();
-  const end = t0 + Math.min(STONE_DIG_MAX_MS, 8000 + 1.5 * plan.stone * DIG_STONE_MS);
+  const end = Math.min(last, t0 + Math.min(STONE_DIG_MAX_MS, 8000 + 1.5 * plan.stone * DIG_STONE_MS));
   const enough = () => furnacesFromStone(bot.inventory.items(), plan.n > 1 ? keep : 0) >= plan.craft;
   const stop = () => enough() || Date.now() >= end;          // un combat ne l'arrête pas : l'escalier l'attend, puis reprend
   const n0 = _invTotal((i) => i.name === 'cobblestone');
+  const got = () => _invTotal((i) => i.name === 'cobblestone') - n0;
   let why = null;
+  let flat = false;
   try {
-    await reclaimStandingTable();
-    why = await stoneByStair({ site: await stoneStart('stone', tok), stop, end, name: 'furnace_stone', tok });
+    if (table) await reclaimStandingTable();
+    if (stoneStairPlan({ y: bot.entity.position.y, tier: 'stone' })) why = await stoneByStair({ site: await stoneStart('stone', tok), stop, end, name: 'furnace_stone', tok });
+    if (!tok.cancelled && !enough() && end - Date.now() > 3000) {
+      flat = true;
+      why = await stoneFlat({ count: Math.max(2, plan.stone - got()), stop, end, name: 'furnace_stone', tok });
+    }
   } catch (e) { swallow('furnace:stone', e); why = 'error'; }
   const ok = enough();
   if (!ok) why = tok.cancelled ? 'cancelled' : Date.now() >= end ? 'timeout' : why || 'stopped';
-  emit({ type: 'furnace_stone', want: plan.stone, got: _invTotal((i) => i.name === 'cobblestone') - n0, ovens: plan.craft, ok, why: ok ? null : why, took_ms: Date.now() - t0 });
+  emit({ type: 'furnace_stone', want: plan.stone, got: got(), ovens: plan.craft, ok, why: ok ? null : why, took_ms: Date.now() - t0, flat: flat || undefined, late: table ? undefined : true });
+}
+
+/** `count` fours taillés ; la table reste debout pour la pièce d'armure qui suit, au fond de la mine elle est reprise aussitôt. → true : faits, et la poche n'en montre pas le compte. */
+async function craftFurnaces(count, where, late) {
+  const held = () => _invTotal((i) => i.name === 'furnace');
+  const n0 = held();
+  const r = await craftSmart({ name: 'furnace', count, _inPlace: where === 'mine', _stay: where !== 'mine' });
+  const ok = !!(r && r.ok);
+  if (ok) await pocketShows('furnace', n0 + count);
+  emit({ type: 'furnace_batch', count, ok, reason: ok ? null : ((r && r.reason) || 'error'), made: held() - n0, late });
+  return ok && held() !== n0 + count;
 }
 
 let _extraWhy = null;                     // pourquoi le dernier four de plus n'a pas été posé
@@ -11459,6 +11507,7 @@ async function placeExtraFurnace(near, seen = null, mine = []) {
     const r = await placeAt(bot, 'furnace', spot, { placeMs: 500 });
     if (r.ok && await waitForBlock(r.pos, 'furnace')) return { x: r.pos.x, y: r.pos.y, z: r.pos.z };
     why = r.error || r.reason || 'unconfirmed';
+    if (/abort/i.test(why)) tried.delete(id(spot.cell));       // le coup de pioche coupé par un autre geste (24/12, cinq lots) : la case est bonne
   }
   const found = late();
   if (found) return { x: found.x, y: found.y, z: found.z };
@@ -11467,64 +11516,122 @@ async function placeExtraFurnace(near, seen = null, mine = []) {
   return null;
 }
 
-/** Ce four ne garde que `keep` fers, le reste revient en poche. Celui qui cuisait repart de zéro. → combien sont revenus. */
+/** Un four de plus à côté de ceux de `units` → true. Jamais pendant un combat, ni deux fois dans une case refusée. */
+function ovenAdder(units, tok) {
+  const tried = new Map();
+  return async () => {
+    const p = tok.cancelled || craftCombatNow() ? null : await furnaceHands(() => placeExtraFurnace(units[0].pos, tried, units.map((u) => u.pos)));
+    if (p) units.push({ pos: p, count: 0 });
+    return !!p;
+  };
+}
+
+/**
+ * Ne laisser que `keep` objets dans cette case du four (0 : le fer, 1 : le feu), le reste en poche. Par moitiés, au clic droit : la case du fer n'est
+ * jamais vide, celui qui cuit garde sa cuisson (tout reprendre la remet à zéro).
+ */
+async function leaveInSlot(f, slot, keep) {
+  const n = () => { const i = slot ? f.fuelItem() : f.inputItem(); return i ? i.count : 0; };
+  for (let k = 0; k < 7 && n() > keep; k++) {
+    await bot.clickWindow(slot, 1, 0);
+    while (n() < keep && f.selectedItem) await bot.clickWindow(slot, 1, 0);
+    await bot.putSelectedItemRange(f.inventoryStart, f.inventoryEnd, f, null);
+  }
+}
+
+/** Ce four ne garde que `keep` fers et de quoi les finir ; le reste, fer et combustible, revient en poche. → combien de fers sont revenus. */
 async function thinFurnace(u, keep) {
+  if (!(bot.inventory.emptySlotCount() >= 2)) return 0;       // la main se vide dans la poche : sans place, ce serait par terre
   const f = (await openMyFurnace(u.pos)) || (await openMyFurnace(u.pos));
   if (!f) return 0;
-  const count = (i) => (i ? i.count : 0);
-  const out = count(f.outputItem());
-  const n0 = count(f.inputItem());
-  let left = n0;
+  const held = (name) => f.items().reduce((s, i) => s + (i.name === name ? i.count : 0), 0);
+  const raw = f.inputItem() ? f.inputItem().count : 0;
+  const fuel = f.fuelItem();
+  const name = fuel && u.load && fuel.name === u.load.name ? fuel.name : null;   // chargé par un autre, ou avant une relance : on ne touche pas à son feu
+  const iron0 = held('raw_iron');
+  const fire0 = name ? held(name) : 0;
   try {
-    if (n0 > keep) {
-      await f.takeInput();
-      left = 0;
-      await f.putInput(bot.registry.itemsByName.raw_iron.id, null, keep);
-      left = keep;
+    if (raw > keep) {
+      await leaveInSlot(f, 0, keep);
+      if (name) await leaveInSlot(f, 1, ovenNeeds((u.load.qty - fuel.count) * fuelValue(name) - (u.count - raw), keep, name));
+      await sleep(150);                                     // le serveur a le dernier mot
     }
-  } catch (e) { swallow('furnace:thin', e); left = count(f.inputItem()); }
+  } catch (e) { swallow('furnace:thin', e); }
+  const moved = held('raw_iron') - iron0;
+  const burn = name ? held(name) - fire0 : 0;
   try { f.close(); } catch (e) { swallow('furnace:close', e); }
-  if (left !== n0) { u.count = out + left; u.end = Date.now() + left * SMELT_ITEM_MS; }
-  return n0 - left;
+  if (moved > 0) Object.assign(u, { count: u.count - moved, end: u.end - moved * SMELT_ITEM_MS });
+  if (burn > 0) u.load = { name, qty: u.load.qty - burn };
+  return Math.max(0, moved);
 }
 
 /**
  * UN FOUR CUIT, D'AUTRES SONT EN POCHE (24/12 : quatre lots sur 73 à un seul four, 40 à 50 s chacun). On les pose pendant qu'il tourne et le
- * fer qui attend son tour y passe. `n` fours voulus ; `more()` en pose un de plus dans `units` ; `save()` retient le lot. Rien ne bouge
- * sans de quoi allumer les nouveaux. Trace `furnace_spread`.
+ * fer qui attend son tour y passe avec son combustible (furnaceJob.spreadShare). `n` fours voulus ; `more()` en pose un de plus dans `units` ;
+ * `save()` retient le lot. Rien ne bouge sans de quoi allumer les nouveaux. Trace `furnace_spread` (`late` : relancé pendant l'attente).
  */
-async function spreadFurnaces(units, n, tok, more, save) {
+async function spreadFurnaces(units, n, tok, more, save, late) {
   const t0 = Date.now();
+  const left = () => Math.round(Math.max(0, ...units.filter((u) => u.count > 0).map((u) => u.end - Date.now())) / 1000);
+  const was = left();
   const lit = units.filter((u) => u.count > 0);
-  const share = (k) => {                                       // k fours neufs → ce que gardent ceux qui cuisent, et de quoi charger les autres
-    const items = bot.inventory.items().filter((i) => i.name !== 'stick').map((i) => ({ name: i.name, count: i.count }));   // les bâtons sont pour la pioche
-    const top = Math.max(...lit.map((u) => u.count));
-    for (let keep = Math.ceil(lit.reduce((s, u) => s + u.count, 0) / (lit.length + k)); keep < top; keep++) {
-      const f = batteryFuel(items, batteryShares(lit.reduce((s, u) => s + Math.max(0, u.count - keep), 0), k));
-      if (f && !f.convert.length) return { keep, loads: f.loads };
-    }
-    return null;
-  };
   const fresh = units.filter((u) => !u.count);
+  const share = (k) => spreadShare({ lit: lit.map((u) => ovenAt(u, Date.now())), items: bot.inventory.items().map((i) => ({ name: i.name, count: i.count })), k });
+  const worth = () => { for (let k = n - lit.length; k > fresh.length; k--) if (share(k)) return true; return false; };
   let why = null;
-  while (!why && units.length < n && share(fresh.length + 1)) {
-    if (!(await more())) { why = _extraWhy || 'refused'; break; }
+  while (units.length < n && worth()) {
+    if (!(await more())) { why = tok.cancelled ? 'cancelled' : craftCombatNow() ? 'combat' : _extraWhy || 'refused'; break; }
     fresh.push(units[units.length - 1]);
     save();
   }
-  const s = fresh.length && !tok.cancelled && !craftCombatNow() ? share(fresh.length) : null;
+  let s = null;                                               // un fer a pu cuire entre-temps : l'un des fours neufs reste alors vide
+  if (!tok.cancelled && !craftCombatNow()) for (let k = fresh.length; k > 0 && !s; k--) s = share(k);
   let moved = 0;
-  for (const u of s ? lit : []) if (u.count > s.keep && !tok.cancelled) moved += await furnaceHands(() => thinFurnace(u, s.keep));
+  for (const u of s ? lit : []) if (ovenAt(u, Date.now()).left > s.keep && !tok.cancelled) moved += await furnaceHands(() => thinFurnace(u, s.keep));
   if (moved) save();
   for (let i = 0; moved && i < s.loads.length && !tok.cancelled; i++) {
     const l = s.loads[i];
     const r = await furnaceHands(() => loadFurnace(fresh[i].pos, { count: l.count, load: { name: l.name, qty: l.qty } }));
     if (r.closed || r.empty) continue;
-    fresh[i].count = r.count;
-    fresh[i].end = Date.now() + r.count * SMELT_ITEM_MS;
+    Object.assign(fresh[i], { count: r.count, end: Date.now() + r.count * SMELT_ITEM_MS, load: r.load });
     save();
   }
-  emit({ type: 'furnace_spread', from: lit.length, furnaces: units.filter((u) => u.count > 0).length, moved, why, took_ms: Date.now() - t0 });
+  emit({ type: 'furnace_spread', from: lit.length, furnaces: units.filter((u) => u.count > 0).length, moved, why, took_ms: Date.now() - t0, late, was_s: was, left_s: left() });
+}
+
+const SPREAD_LATE_MAX = 2;                // relances par lot
+const SPREAD_LATE_DIST = 12;
+/**
+ * LE LOT CUIT DANS TROP PEU DE FOURS (24/12, douze parties : carteB27/NethBot2 5,92, un combat coupe la pose, 16 fers dans un four, deux en poche, 165 s ;
+ * carteE18/NethBot1 5,25, la pierre manque, 14 fers, 103 s debout). Devant et au calme, ceux qui manquent se posent et le fer s'y partage ; `dig` : rien
+ * d'autre à faire, il casse la pierre et les taille d'abord. Seulement si le lot finit plus tôt (furnaceJob.latePlan). true = il a agi. Jamais de throw.
+ */
+async function spreadLate(tok, { dig = false } = {}) {
+  const calm = () => !!_furnaceJob && !_furnaceJob.dug && !tok.cancelled && !craftCombatNow();
+  const tries = (_furnaceJob && _furnaceJob.spreads) || 0;
+  if (!calm() || tries >= SPREAD_LATE_MAX || Date.now() - _furnaceJob.at < tries * 10000 || !(_furnaceJob.readyAt - Date.now() >= SPREAD_LEFT_MS)) return false;
+  if ((_furnaceDist() || 0) > SPREAD_LATE_DIST || isInWater(bot) || pluggedHere() || !(bot.inventory.emptySlotCount() >= 2)) return false;
+  const where = bot.entity.position.y > 30 ? 'surface' : 'mine';
+  const { keep } = batteryHere(where);
+  const plan = (o) => latePlan(Object.assign(batteryHere(where), { units: furnaceUnits(_furnaceJob), now: Date.now(), walkMs: 250 * (_furnaceDist() || 0), max: BATTERY_MAX, keep }, o));
+  const outside = !nightLockdownNow() || nightUndergroundNow();   // nu, de nuit, en surface : pas de chantier
+  let p = plan(dig && outside ? {} : { dig: 0 });
+  if (!p) return false;
+  let job = Object.assign({}, _furnaceJob, { spreads: tries + 1 });
+  setFurnaceJob(job);
+  try {
+    const dug = p.stone > 0;
+    if (dug) await digFurnaceStone({ stone: p.stone, craft: p.craft, n: 2 }, keep, tok, { last: takeFrom(job) - 6000, table: false });
+    if (calm() && (_furnaceDist() || 0) > 3.5) await furnaceReach(_furnaceJob, 15000, tok);
+    if (dug && calm()) p = plan({ dig: 0 });
+    if (!p || !calm()) return true;
+    if (p.craft > 0 && await craftFurnaces(p.craft, where, true) && calm()) await furnaceHands(() => peekFurnace(_furnaceJob.pos));
+    if (!calm()) return true;
+    const units = furnaceUnits(_furnaceJob);
+    const save = () => { job = furnaceJobOf(_furnaceJob || job, units); setFurnaceJob(job); };
+    await spreadFurnaces(units, units.filter((u) => u.count > 0).length + p.k, tok, ovenAdder(units, tok), save, true);
+  } catch (e) { swallow('furnace:spread_late', e); }
+  return true;
 }
 
 /** Le four est-il allumé ? true / false, null quand le bloc ne le dit pas. */
@@ -11597,18 +11704,16 @@ async function startFurnaceJob(count, opts = {}) {
     return planNow(max, false);                              // planches en retard, ou conversion ratée : loadFurnace relit la poche
   };
   const most = where === 'shelter' ? 1 : BATTERY_MAX;        // muré : une seule paroi à ouvrir
+  const held = () => _invTotal((i) => i.name === 'furnace');
   let plan = planNow(most, true, true);
   if (plan && plan.stone > 0) {
     await digFurnaceStone(plan, keep, tok);
     if (tok.cancelled) return false;
     plan = planNow(most, true);
   }
+  let stale = false;
   if (plan && plan.craft > 0) {
-    const n0 = _invTotal((i) => i.name === 'furnace');
-    // La table reste debout pour la pièce d'armure qui suit ; au fond de la mine elle est reprise aussitôt.
-    const r = await craftSmart({ name: 'furnace', count: plan.craft, _inPlace: where === 'mine', _stay: where !== 'mine' });
-    if (r && r.ok) await pocketShows('furnace', n0 + plan.craft);
-    emit({ type: 'furnace_batch', count: plan.craft, ok: !!(r && r.ok), reason: r && r.ok ? null : ((r && r.reason) || 'error'), made: _invTotal((i) => i.name === 'furnace') - n0 });
+    stale = await craftFurnaces(plan.craft, where);
     plan = planNow(most, false);
   }
   plan = await withPlanks(plan, most);
@@ -11616,17 +11721,17 @@ async function startFurnaceJob(count, opts = {}) {
   const place = await placeFurnace(where);
   if (!place || !place.ok || !place.pos) return false;
   units.push({ pos: { x: place.pos.x, y: place.pos.y, z: place.pos.z }, count: 0 });
+  // Taillés, et la poche en montre un de moins (24/12 : 24 fabrications sur 90, le lot partait à deux fours et le troisième restait en poche). Elle
+  // n'est remise à l'heure que par une fenêtre : celle du four qu'il vient de poser.
+  if (stale && !tok.cancelled && await furnaceHands(() => peekFurnace(units[0].pos))) plan = (await withPlanks(planNow(most, false), most)) || plan;
   let short = null;                                          // un four en poche qui n'est pas posé dit pourquoi
   const wanted = plan.n;
-  const tried = new Map();
-  const more = async () => {
-    const p = tok.cancelled || craftCombatNow() ? null : await furnaceHands(() => placeExtraFurnace(units[0].pos, tried, units.map((u) => u.pos)));
-    if (p) units.push({ pos: p, count: 0 });
-    return !!p;
-  };
+  const had = held();
+  const more = ovenAdder(units, tok);
   while (units.length < plan.n && !short) {
     if (!(await more())) short = tok.cancelled ? 'cancelled' : craftCombatNow() ? 'combat' : _extraWhy;
   }
+  await pocketLess('furnace', had - (units.length - 1));
   if (units.length < plan.n) plan = await withPlanks(planNow(units.length, false), units.length);
   const seen = sig(most, { dig: 0 });                        // la poche au moment de charger, pour dire ce qui a manqué
   const at = Date.now();
@@ -11645,6 +11750,7 @@ async function startFurnaceJob(count, opts = {}) {
     if (r.closed || r.empty) continue;
     units[i].count = r.count;
     units[i].end = Date.now() + r.count * SMELT_ITEM_MS;      // vu allumé : l'heure est juste, sans marge (lastItems attend un serveur lent)
+    units[i].load = r.load;                                   // ce qui dépasse servira à d'autres fours (spreadLate)
     fuel.push(`${r.load.name}x${r.load.qty}`);
     if (r.ok) lit++;
     readyAt = Math.max(readyAt, units[i].end);
@@ -11879,6 +11985,8 @@ async function furnaceJobTick() {
     } else if (plan.act === 'abandon') {
       emit({ type: 'smelt_while_mining', phase: 'abandon', why: plan.why, count: _furnaceJob && _furnaceJob.count });
       setFurnaceJob(null);
+    } else if (plan.act === 'wait' && (_furnaceDist() || 0) <= 5 && typeof spreadLate === 'function') {
+      await spreadLate(taskToken);                             // encore à côté : les fours qu'un combat a laissés en poche
     }
   } catch (e) { /* best-effort */ }
   finally { _furnaceJobBusy = false; }
@@ -12035,8 +12143,10 @@ async function stoneNearFurnace(count, until, tok) {
   const stop = () => cobble() - n0 >= count || Date.now() + 1500 + 500 * (_furnaceDist() || 0) >= until;
   let why = 'no_rock';
   try {
-    const site = await stoneStart('stone', tok);
-    if (site) why = await stoneByStair({ site, stop, end: until - 4000, name: 'near_furnace', tok });
+    if (stoneStairPlan({ y: bot.entity.position.y, tier: 'stone' })) {
+      const site = await stoneStart('stone', tok);
+      if (site) why = await stoneByStair({ site, stop, end: until - 4000, name: 'near_furnace', tok });
+    } else why = await stoneFlat({ count, stop, end: until - 4000, name: 'near_furnace', tok });
   } catch (e) { swallow('furnace:stone', e); why = 'error'; }
   const got = cobble() - n0;
   return { ok: got > 0, got, reason: got >= count ? null : why || 'timeout' };
@@ -12068,8 +12178,14 @@ async function workNearFurnace(until, tok) {
   const around = (p) => furnaceAround(_furnaceJob, p);
   let away = false;                                          // une corvée l'a emmené : il en revient dès qu'il n'a plus rien à faire
   let side;                                                  // la grappe où partir d'ici (sideIron) ; undefined : à chercher, au départ et après chaque sortie
+  const relaunch = async (o) => {                            // parti dans trop peu de fours : d'autres maintenant, et il finit plus tôt
+    if (typeof spreadLate !== 'function' || !(await spreadLate(tok || taskToken, o))) return false;
+    if (_furnaceJob) until = Math.min(until, takeFrom(_furnaceJob));
+    return true;
+  };
   // Emmené loin (laisse, mort, /home) : le four ne cuit plus sans nous, attendre là-bas ne sert à rien (carteC7/NethBot1 : 82 s).
   while (Date.now() < until && !(tok && tok.cancelled) && _furnaceJob && !_furnaceJob.dug && furnaceJobNear()) {
+    if (await relaunch()) continue;
     let left = until - Date.now();
     let w = null;
     const range = Math.floor(Math.min(24, NEAR_WORK_DIST + (_furnaceDist() || 0)));   // compté du bot ; `around` compte du four
@@ -12093,7 +12209,7 @@ async function workNearFurnace(until, tok) {
         w = nearWorkPick({
           seen: { iron, coal: need.coal > 0 && exposed('coal'), wood: need.wood > 0 && block('wood'), stone: need.stone > 0 && block('stone'), site: !!side },
           hasPick: sum(/_pickaxe$/) > 0, ironWanted: short || nextArmorCost({ inv, worn: [..._wornArmor()] }) > 0,
-          coal: sum(/^(coal|charcoal)$/), need, tried, outside,
+          coal: sum(/^(coal|charcoal)$/), need, tried, outside, rush: !!(side && side.rush),
         });
       } catch (e) { swallow('furnace:near_work', e); w = null; }
     }
@@ -12108,6 +12224,7 @@ async function workNearFurnace(until, tok) {
         emit({ type: 'near_furnace_back', dist: Math.round(dist), via, ok: !cut, reason: cut || null, took_ms: Date.now() - t0, left_ms: Math.max(0, until - Date.now()) });
         continue;
       }
+      if (await relaunch({ dig: true })) { away = true; continue; }   // rien d'autre à faire : la pierre des fours qui manquent
       if (typeof takeDoneFurnace === 'function' && await takeDoneFurnace(tok)) continue;
       if (typeof plugStep === 'function') await plugStep('furnace_wait');
       _furnaceWaitUntil = Date.now() + 2500;                   // immobile exprès : `unjam` cassait « le bloc devant », le four
@@ -14155,16 +14272,19 @@ async function ironBest(list, from, need) {
   return { hit, est: found && hit === found ? r.rest[0] : null, cells: r ? r.cells : null, spent };
 }
 
-/** Ces lingots sont-ils attendus ? La première pièce portée, l'armure que ce lot termine avec la poche, ou le don qu'il complète. */
+/** Ces lingots sont-ils attendus ? 'last' : l'armure que ce lot termine avec la poche, ou le don qu'il complète ; 'first' : la première pièce portée ; null. */
 function lotAwaited() {
-  if (world.objective && world.objective.type === 'iron_help') return helpIronLeftNow() <= 0;
+  if (world.objective && world.objective.type === 'iron_help') return helpIronLeftNow() <= 0 ? 'last' : null;
   const inv = buildCtxInv(bot); const worn = [..._wornArmor()];
-  return !worn.length || (inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) >= armorNeed({ inv, worn }, 3);
+  if ((inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) >= armorNeed({ inv, worn }, 3)) return 'last';
+  return worn.length ? null : 'first';
 }
 
 /**
- * Pendant la cuisson : la grappe où partir d'ici, ou null. Mêmes grappes et mêmes gardes que les buts de fer (PV, nuit, nid, réservées), et
- * jamais sans trajet calculé ; la meilleure refusée (furnaceJob.sideTrip), une seule autre est regardée. Trace `furnace_side`.
+ * Pendant la cuisson : la grappe où partir d'ici, ou null. Mêmes grappes et mêmes gardes que les buts de fer (PV, nuit, nid, réservées) ;
+ * sans trajet calculé, une colline toute proche seulement, là où le but suivant partirait de toute façon. La meilleure refusée
+ * (furnaceJob.sideTrip), une seule autre est regardée. `hold` : lotAwaited. Trace `furnace_side` : `late_s` = le retard prévu à la reprise
+ * (accepté quand `go`), `guess` = trajet deviné.
  */
 async function sideIron(until, hold) {
   const p = bot.entity && bot.entity.position;
@@ -14178,15 +14298,16 @@ async function sideIron(until, hold) {
     const need = ironShortNow();
     for (let k = 0; k < 2 && list.length && !said.go; k++) {
       const { hit, est } = await ironBest(list, from, need);
-      const trip = sideTrip({ job: { pos }, site: hit, from, est, left: (until - Date.now()) / 1000, need, home: furnaceHome(), hold });
-      if (trip.go || !k) said = { ...trip, site: hit, est };
+      const late = hit ? sideLate({ hold, hp: bot.health, kind: hit.kind, night: isNight(bot), shield: shieldOnArm() }) : 0;
+      const trip = sideTrip({ job: { pos }, site: hit, from, est, left: (until - Date.now()) / 1000, need, home: furnaceHome(), hold: !!hold, late, blind: !!hit && hit.kind === 'hill' });
+      if (trip.go || !k) said = { ...trip, site: hit };
       list = list.filter((c) => c !== hit);
     }
   } catch (e) { swallow('furnace:side', e); said = { why: 'error' }; }
   ironFresh();
   const { site, est, back } = said; const sec = (n) => (n == null ? null : Math.round(n));
   emit({ type: 'furnace_side', go: !!said.go, why: said.why || null, ...(site ? { kind: site.kind, x: Math.round(site.x), y: Math.round(site.y), z: Math.round(site.z), ores: site.count } : {}),
-    est_s: sec(est), back_s: sec(back), left_s: sec((until - Date.now()) / 1000), hold: !!hold, of, calc_ms: Date.now() - t0 });
+    est_s: sec(est), back_s: sec(back), left_s: sec((until - Date.now()) / 1000), late_s: sec(said.late), guess: said.guess, hold: !!hold, of, calc_ms: Date.now() - t0 });
   return said.go ? said : null;
 }
 
