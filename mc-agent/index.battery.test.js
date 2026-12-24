@@ -19,7 +19,7 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'craftHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
-  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'digFurnaceStone', 'pocketShows', 'nearNeedsNow'];
+  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'stoneByStair', 'digFurnaceStone', 'stoneNearFurnace', 'pocketShows', 'nearNeedsNow'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
 /** o.near : ce qui est en vue autour du four ({ coal, stone, wood }) ; o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
@@ -56,7 +56,7 @@ function sandbox(o = {}) {
     world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false },
     _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _fillCapBusy: false, _oreGrabBusy: false, _tpCount: 0, CRAFT_COMBAT_WAIT_MS: 8000,
     _nearestThreatDist: () => (sb.foe == null ? null : sb.foe), craftCombatNow: () => !!sb.fight,
-    went: [],
+    went: [], foe: o.foe,
     _mountainGo: async (g) => { sb.went.push(clock.t); clock.t += 1000; Object.assign(pos, { x: g.x + 0.5, y: g.y, z: g.z + 1.5 }); }, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
     pfGoals: { GoalNear: function G(x, y, z) { Object.assign(this, { x, y, z }); } }, vec3Lib: (x, y, z) => ({ x, y, z }),
     _workSet: false, _workPos: null, loadBaseState: () => sb.memo || {}, saveBaseState: (m) => { sb.memo = m; },
@@ -86,7 +86,7 @@ function sandbox(o = {}) {
     },
     // L'escalier : trois pierres par marche, 0,8 s pièce. o.rock = 0 : que de la terre.
     pickTier: STONE.pickTier, stoneStairPlan: STONE.stoneStairPlan, stoneStairRetry: STONE.stoneStairRetry, turnYaw: (y) => y + 1, caveIronPick: { yawOf: () => 0 },
-    stoneStart: async () => null, lavaNearby: () => !!o.lava, pluggedHere: () => false, skeletonFirstFlee: () => {}, fightGateDeps: () => ({}), survivalTick: async () => {}, eat: async () => {}, _creeperFlee: null,
+    stoneStart: async () => (o.deep ? { dx: 1, dz: 0 } : null), lavaNearby: () => !!o.lava, pluggedHere: () => false, skeletonFirstFlee: () => {}, fightGateDeps: () => ({}), survivalTick: async () => {}, eat: async () => {}, _creeperFlee: null,
     standingTableBlock: () => (sb.table ? { name: 'crafting_table' } : null),
     reclaimStandingTable: async () => { if (sb.table) { sb.table = false; add('crafting_table', 1); clock.t += 1500; } },
     descendDiagonal: async (b, a) => {
@@ -94,6 +94,7 @@ function sandbox(o = {}) {
       for (let k = 0; k < 40; k++) {
         if (a.stopWhen()) return { ok: true, stopped: true };
         clock.t += 2400; add('cobblestone', o.rock == null ? 3 : o.rock);
+        if (o.deep) { pos.x += 1; pos.y -= 1; sb.end = sb.job().readyAt; }
         if (o.onStep) o.onStep(sb, k);
       }
       return { ok: false, reason: 'max_depth' };
@@ -103,7 +104,7 @@ function sandbox(o = {}) {
     require: () => ({ scanExposedOres: (b, q) => (near.coal && q.names.includes('coal_ore') ? [{ x: 4, y: 64, z: 0 }] : []) }),
     smeltWithFurnace: async (i, out, n) => { sb.direct = n; return { ok: true, got: n }; },
     bot: {
-      health: 20, entity: { position: pos, onGround: true },
+      health: 20, entity: { position: pos, onGround: true }, look: async () => { if (o.noLook) throw new Error('look'); },
       inventory: { items: () => Object.keys(bag).filter((n) => bag[n] > 0).map((name) => ({ name, count: bag[name] })) },
       registry: { itemsByName: Object.fromEntries(Object.entries(IDS).map(([k, id]) => [k, { id }])), blocksByName: { furnace: { id: 50 }, stone: { id: 52 }, oak_log: { id: 53 } } },
       findBlock: () => null, findBlocks: ({ matching }) => ((near.stone && matching.includes(52)) || (near.wood && matching.includes(53)) ? [{ x: 3, y: 64, z: 0 }] : []), blockAt: (p) => block(p), pathfinder: { goto: async () => {} },
@@ -216,12 +217,35 @@ test('pendant la cuisson, il ne ramasse que ce qui manque : le reste du temps il
   };
   const calm = await run({ bag: { furnace: 3, coal: 6, cobblestone: 10 } });
   assert.deepStrictEqual([...calm.gathers], [], 'trois fours et trois charbons : tout est là pour les seize fers qui restent');
-  const one = await run({ rock: 0, bag: { coal: 6, cobblestone: 2 } });
-  assert.deepStrictEqual([...one.gathers], [['stone', 18]], 'un seul four : de quoi en tailler deux');
   const dark = await run({ bag: { furnace: 3, coal: 3, cobblestone: 10 } });
   assert.deepStrictEqual([...dark.gathers], [['coal_ore', 3]], 'plus rien à brûler ensuite');
   const wood = await run({ near: { stone: true, wood: true }, woodNeed: 13, bag: { furnace: 3, coal: 6, cobblestone: 10 } });
   assert.deepStrictEqual([...wood.gathers], [['oak_log', 4]], 'bâtons, bouclier : le bois qui manque');
+});
+
+// 24/12 : collectBlock prend une pierre toutes les deux secondes, 12 en 25 s.
+test('corvée de pierre : par l escalier, et il est remonté devant quand ça finit', async () => {
+  const run = async (o) => {
+    const sb = sandbox({ near: { stone: true }, foe: 5, onOpen: (s) => { s.foe = null; }, deep: true, ...o, bag: { ...RICH, torch: 8, coal: 6, cobblestone: 2, ...o.bag } });
+    assert.strictEqual((await sb.cookIron(8, 'armor', { work: true })).got, 8);
+    clean(sb);
+    return { sb, work: sb.events.filter((e) => e.type === 'near_furnace_work') };
+  };
+  const { sb, work } = await run({});
+  assert.deepStrictEqual([...sb.gathers], [], 'plus par collectBlock');
+  assert.deepStrictEqual(work.map((e) => [e.kind, e.want, e.ok, e.got, e.reason]), [['stone', 18, true, 18, null]], 'un seul four : de quoi en tailler deux');
+  assert.ok(work[0].took_ms < 20000, `${work[0].took_ms} ms`);
+  assert.ok(sb.went[0] - T0 < 30000, 'il remonte tout de suite');
+  assert.strictEqual(sb.went.length, 1, 'et il est encore devant à la fin');
+  // Pas le temps de tout prendre : il s arrête assez tôt pour remonter.
+  const short = await run({ bag: { furnace: 2 }, rock: 1, lava: true });
+  assert.ok(short.work[0].got > 0 && short.work[0].got < short.work[0].want && short.work[0].ok);
+  assert.ok(short.sb.went[0] <= short.sb.end, 'remonté avant la fin');
+  // Un monstre à côté : pas de chantier.
+  assert.deepStrictEqual((await run({ onOpen: null })).work, []);
+  // Un geste qui casse ne coûte pas les lingots.
+  const bad = sandbox({ near: { stone: true }, foe: 5, onOpen: (s) => { s.foe = null; }, deep: true, noLook: true, bag: { ...RICH, coal: 6, cobblestone: 2 } });
+  assert.strictEqual((await bad.cookIron(8, 'armor', { work: true })).got, 8);
 });
 
 test('la corvée finie, il revient devant le four, il n attend pas là-bas que les lingots soient prêts', async () => {

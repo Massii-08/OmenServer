@@ -10859,6 +10859,26 @@ async function pocketShows(name, n) {
   return have() >= n;
 }
 
+/** Des pierres par un escalier (trois blocs par marche) vers `site` ; raté par le geste, un quart de tour et un seul autre. → la raison de fin. */
+async function stoneByStair({ site, stop, end, name, tok }) {
+  let why = null;
+  for (let k = 1; k <= 2 && !stop() && !tok.cancelled; k++) {
+    const pl = stoneStairPlan({ y: bot.entity.position.y, tier: pickTier(bot.inventory.items()) });
+    if (!pl) break;
+    if (k > 1) await bot.look(turnYaw(bot.entity.yaw), 0, true);
+    else if (site) await bot.look(caveIronPick.yawOf(site), 0, true);
+    const r = await boundedTask((t) => descendDiagonal(bot, Object.assign({}, pl, { stopWhen: stop, shaft: false, survivalEvery: 4,
+      onSurvivalTick: async () => {
+        if (_creeperFlee) return;
+        try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+        try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
+      } }), t), Math.max(1000, end - Date.now()) + 4000, { name, parent: tok });
+    why = (r && r.reason) || null;
+    if (!stoneStairRetry({ reason: why, tries: k })) break;
+  }
+  return why;
+}
+
 const STONE_DIG_MAX_MS = 30000;
 /**
  * Les pierres des fours qui manquent, juste avant d'allumer (huit pierres : huit secondes ; un four de plus sur douze fers : une
@@ -10873,21 +10893,7 @@ async function digFurnaceStone(plan, keep, tok) {
   let why = null;
   try {
     await reclaimStandingTable();
-    const site = await stoneStart('stone', tok);
-    for (let k = 1; k <= 2 && !stop() && !tok.cancelled; k++) {
-      const pl = stoneStairPlan({ y: bot.entity.position.y, tier: pickTier(bot.inventory.items()) });
-      if (!pl) break;
-      if (k > 1) await bot.look(turnYaw(bot.entity.yaw), 0, true);
-      else if (site) await bot.look(caveIronPick.yawOf(site), 0, true);
-      const r = await boundedTask((t) => descendDiagonal(bot, Object.assign({}, pl, { stopWhen: stop, shaft: false, survivalEvery: 4,
-        onSurvivalTick: async () => {
-          if (_creeperFlee) return;
-          try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
-          try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
-        } }), t), Math.max(1000, end - Date.now()) + 4000, { name: 'furnace_stone', parent: tok });
-      why = (r && r.reason) || null;
-      if (!stoneStairRetry({ reason: why, tries: k })) break;
-    }
+    why = await stoneByStair({ site: await stoneStart('stone', tok), stop, end, name: 'furnace_stone', tok });
   } catch (e) { swallow('furnace:stone', e); why = 'error'; }
   const ok = enough();
   if (!ok) why = tok.cancelled ? 'cancelled' : Date.now() >= end ? 'timeout' : why || 'stopped';
@@ -11360,13 +11366,31 @@ function fuelInSight() {
 const NEAR_WORK_NAMES = {
   iron: ['iron_ore', 'deepslate_iron_ore'], coal: ['coal_ore', 'deepslate_coal_ore'], stone: ['stone'],
 };
+/**
+ * Corvée de pierre pendant la cuisson, par l'escalier elle aussi (24/12 : collectBlock, une pierre toutes les deux secondes) ; il garde
+ * le temps d'en remonter. → { ok, got, reason }
+ */
+async function stoneNearFurnace(count, until, tok) {
+  const cobble = () => _invTotal((i) => i.name === 'cobblestone');
+  const n0 = cobble();
+  const stop = () => cobble() - n0 >= count || Date.now() + 1500 + 500 * (_furnaceDist() || 0) >= until;
+  let why = 'no_rock';
+  try {
+    const site = await stoneStart('stone', tok);
+    if (site) why = await stoneByStair({ site, stop, end: until - 4000, name: 'near_furnace', tok });
+  } catch (e) { swallow('furnace:stone', e); why = 'error'; }
+  const got = cobble() - n0;
+  return { ok: got > 0, got, reason: got >= count ? null : why || 'timeout' };
+}
+
 /** Ce qui manque pour finir, ce lot sorti (furnaceJob.nearNeeds) : mon armure, ou celle du coéquipier que j'équipe. */
 function nearNeedsNow() {
   const b = batteryHere();
   const aid = world.objective && world.objective.type === 'iron_help' ? helpIronLeftNow() : 0;
   const wood = _invTotal((i) => i.name.endsWith('_planks')) + PLANKS_PER_LOG * _invTotal((i) => i.name.endsWith('_log'));
-  return nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep: b.keep, planks: woodStillNeeded() - wood,
+  const need = nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep: b.keep, planks: woodStillNeeded() - wood,
     iron: Math.max(b.short - (Number(_furnaceJob.count) || 0), _invTotal((i) => i.name === 'raw_iron') + aid) });
+  return b.dig ? need : Object.assign(need, { stone: 0 });      // pas d'escalier ici, ou pas maintenant (stoneHere)
 }
 
 /** Travail d'appoint autour du four jusqu'à `until` : seulement ce qui manque, sinon attendre devant, prêt. Jamais de throw. */
@@ -11427,6 +11451,7 @@ async function workNearFurnace(until, tok) {
     const skip = (p) => !around(p) || (ore && !ores.isExposed(bot, p));
     const r = w.kind === 'site'
       ? await boundedTask((t) => runMountainIron({ target: site, tok: t, deadline: until + SIDE_OVER_MS }), left + SIDE_OVER_MS + 5000, { name: 'near_furnace', parent: tok || undefined })
+      : w.kind === 'stone' ? await stoneNearFurnace(w.count, until, tok || taskToken)
       : await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 12000, lavaClear: 2, skip }, t),
         Math.max(8000, left - 3000), { name: 'near_furnace', parent: tok || undefined });   // 3 s pour revenir devant
     away = true;
