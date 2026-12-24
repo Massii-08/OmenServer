@@ -26,6 +26,6 @@ test('ramassage opportuniste : muet pendant un filon, comme pendant un craft', (
 });
 
 test('le filon connaît qui tient la main (repas, lave, creeper, duel…)', () => {
-  assert.match(src, /setVeinHooks\(\{ busy: handBusy\b/);
+  assert.match(src, /setVeinHooks\(\{ busy: handBusy, repick: \(\) => rebuildPickHere\('vein', \{ ore: true \}\) \}\)/);   // la pioche en bois ne compte pas (24/12)
   assert.match(src, /const \{[^}]*floodFillVein, setVeinHooks, veinBusy,[^}]*\} = require\('\.\/skills\/branchMine'\)/);
 });

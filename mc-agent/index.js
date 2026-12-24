@@ -6480,7 +6480,7 @@ const IRON_EXTRA_FUEL = ['wooden_hoe', 'wooden_shovel', 'wooden_axe', 'wooden_sw
 // le reprend → le bot garde 1 four en poche et fond où qu'il soit (surface OU fond du tunnel à fer).
 // `fuelOverride` : liste de combustibles imposée (ex. charbon de bois : EXCLURE les bûches, sinon
 // le four brûle l'input qu'on veut fondre).
-// `opts.maxMs` : plafond du poll du four (défaut de smelt : 3 min). La cuisson de VIANDE le réduit à
+// `opts.maxMs` : plafond du poll du four (défaut de smelt : 10 s la pièce, plus 30 s). La cuisson de VIANDE le réduit à
 // ce que le budget « nourriture » peut payer (10 s la pièce) — cf. food.cookPlan.
 async function smeltWithFurnace(input, output, count, fuelOverride, opts = {}) {
   // Un four de mine en cours (fondre en minant) : jamais un 2e four à côté. Le planner le ramasse AVANT
@@ -6522,6 +6522,9 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
     if (!place.ok) return { ok: false, reason: 'no_furnace', why: place.reason };
     pos = place.pos;
   }
+  // Un jet de cailloux en cours finit d'abord (24/12, carteB30/NethBot3) : son dernier clic ferme, côté serveur, le four qu'on vient
+  // d'ouvrir. Aucun autre ne commence pendant la fonte (`_stillBusy`). `_craftDepth` reste libre : la défense en a besoin.
+  for (const t0 = Date.now(); typeof _fillCapBusy !== 'undefined' && _fillCapBusy && Date.now() - t0 < 1500;) await sleep(100);
   // BÛCHES → PLANCHES avant d'allumer (analyse 26/07) : une bûche brute fond 1,5 objet, ses 4 planches en
   // fondent 6. Le charbon passe d'abord, sauf les deux derniers quand le bois couvre la fonte (torches) :
   // même décision que le four laissé à cuire (fuelPrepPlan). Best-effort : craft raté → on brûle comme avant.
@@ -10988,31 +10991,39 @@ async function shelterWhileSealed(info) {
 // ─── PIOCHE CASSÉE EN BAS (21/10, NethBot2 : 6 `no_pickaxe` en 37 min d'iron_deep) ──────────────
 // Le branch-mine abandonnait à chaque casse ; un timer (pickFixPass) refaisait la pioche à côté, puis le
 // planner relançait un couloir neuf. Un joueur sort sa table et refait une pioche pierre sur place.
-/** Re-crafte une pioche pierre ICI (table portable). true si le bot a une pioche en sortant. */
-// Raison du dernier échec de rebuildPickHere (lue par la branche descendDiagonal → no_pick_stuck). Niveau MODULE.
-let _lastPickRebuildWhy = null;
+// Raison du dernier échec de rebuildPickHere (lue par la branche descendDiagonal → no_pick_stuck), et la poche qu'il avait. Niveau MODULE.
+let _lastPickRebuildWhy = null, _pickMiss = null;
 let _noPickStuckAt = 0;
-async function rebuildPickHere(where) {
+/**
+ * Refait une pioche en pierre ICI (table portable). Celle en bois ou en or n'en dispense pas : elle ne récolte pas le fer (24/12,
+ * carteD14/NethBot3 : 13 minerais visités en 69 s, aucun cassé, pierres et bâtons en poche).
+ * → a-t-il de quoi travailler ? `ore` : pierre ou mieux ; sinon (percer la roche), n'importe quelle pioche.
+ */
+async function rebuildPickHere(where, { ore = false } = {}) {
   _lastPickRebuildWhy = null;
-  const items = () => (bot.inventory && bot.inventory.items()) || [];
-  const has = () => items().some((i) => i && /_pickaxe$/.test(i.name));
-  const n = (re) => items().reduce((s, i) => s + (i && re.test(i.name) ? i.count : 0), 0);
-  if (has()) return true;
+  const n = (re) => ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i && re.test(i.name) ? i.count : 0), 0);
+  const good = () => n(/^(stone|iron|diamond|netherite)_pickaxe$/) > 0;
+  if (good()) return true;
+  const stone = () => n(/^(cobblestone|cobbled_deepslate)$/);
+  const left = () => !ore && n(/_pickaxe$/) > 0;
+  const pocket = () => [stone() >= 3, n(/^stick$/), n(/_planks$/), n(/_log$/)].join();
+  const lacks = stone() < 3 || (n(/^stick$/) < 2 && n(/_planks$/) < 2 && n(/_log$/) < 1);
+  // Même poche qu'au dernier échec (le filon ou la jambe d'après) : sans matière c'est encore non, un craft raté attend 30 s. Ni essai ni ligne.
+  if (_pickMiss && _pickMiss.pocket === pocket() && (lacks || Date.now() - _pickMiss.at < 30000)) { _lastPickRebuildWhy = _pickMiss.why; return left(); }
+  const miss = (why, more) => {
+    _lastPickRebuildWhy = why;
+    _pickMiss = { why, pocket: pocket(), at: Date.now() };
+    emit({ type: 'pick_rebuild_failed', where, reason: why, ...more });
+    return left();
+  };
   try {
-    if (n(/^stick$/) < 2 && (n(/_planks$/) >= 2 || n(/_log$/) >= 1)) {
-      await withTimeout(craftSmart({ name: 'stick', count: 1 }), 30000, () => {});
-    }
-    if (n(/^(cobblestone|cobbled_deepslate)$/) < 3 || n(/^stick$/) < 2) {
-      emit({ type: 'pick_rebuild_failed', where, reason: 'no_matter', cobble: n(/^(cobblestone|cobbled_deepslate)$/), sticks: n(/^stick$/) });
-      _lastPickRebuildWhy = 'no_matter';
-      return false;
-    }
+    if (!lacks && n(/^stick$/) < 2) await withTimeout(craftSmart({ name: 'stick', count: 1 }), 30000, () => {});
+    if (lacks || n(/^stick$/) < 2) return miss('no_matter', { cobble: stone(), sticks: n(/^stick$/) });
     const r = await withTimeout(craftSmart({ name: 'stone_pickaxe', count: 1 }), 45000, () => {});
-    if (has()) { emit({ type: 'pick_rebuilt', where }); return true; }
-    emit({ type: 'pick_rebuild_failed', where, reason: (r && r.reason) || 'craft_failed' });
-    _lastPickRebuildWhy = (r && r.reason) || 'craft_failed';
-  } catch (e) { _lastPickRebuildWhy = 'error'; }
-  return false;
+    if (!good()) return miss((r && r.reason) || 'craft_failed');
+    emit({ type: 'pick_rebuilt', where });
+    return true;
+  } catch (e) { return miss('error'); }
 }
 
 // ─── FONDRE EN MINANT (21/10, furnaceJob.js) ─────────────────────────────────────────────────────
@@ -11905,9 +11916,11 @@ async function finishFurnaceJob(why, maxWaitMs = 90000, opts = {}) {
 // font plus que s'équiper tant que le planner travaille ; fondre et forger se fait ici, dans son contexte :
 // entre deux buts (forgeFrontier), dans le hook du branch-mine et entre deux diamants (mineForgeTick).
 // ⚠️ NIVEAU MODULE (piège #56).
-let _forgeRetryAt = 0;            // forge sans progrès → 3 min sans retenter
+let _forgeRetryAt = 0,            // forge sans progrès → 3 min sans retenter
+  _forgeStalled = false,          // la dernière a buté sur un four figé, tout le fer revenu : reprise en 10 s, une fois de suite
+  _forgeSkipAt = 0;               // dernier event forge_skipped (≤ 1 / 20 s)
 let _forgeWait = false;           // fonte de la forge entre deux buts : une attente debout, pas un geste (mateGateNow)
-const FORGE_RETRY_MS = 180000;
+const FORGE_RETRY_MS = 180000, FORGE_STALL_RETRY_MS = 10000;
 const FORGE_MAX_MS = 300000;         // la cuisson, et la grappe prise pendant ce temps
 const FUEL_GOALS = new Set(['armor_fuel', 'ingot_fuel', 'help_fuel', 'gift_fuel', 't1_coal', 'ingot_coal', 'help_coal', 'gift_coal']);
 // Buts qui forgent, craftent ou cuisent eux-mêmes : la forge d'une pièce ne leur prend pas leurs lingots.
@@ -12223,11 +12236,22 @@ async function forgeFrontier(g) {
 
 /** Dans la mine (hook du branch-mine) et entre deux diamants : lingots prêts → forger la pièce SUR PLACE. */
 async function mineForgeTick() {
-  if (Date.now() < _forgeRetryAt || taskToken.cancelled || craftLowHpBlocked()) return;
+  const tok = taskToken;   // CAPTURÉ
   const sig = forgeSig();
   const plan = forgePlan(sig);
-  if (!plan || plan.act !== 'craft' || !(bot.entity && bot.entity.onGround) || isInWater(bot)) return;
-  await _forgeRun('mine', plan, { ironKeep: sig.ironKeep, noSmelt: true, inPlace: true }, 60000, null);
+  if (tok.cancelled || !plan || plan.act !== 'craft') return;
+  const inAir = () => !(bot.entity && bot.entity.onGround);
+  let why = Date.now() < _forgeRetryAt ? 'retry' : craftLowHpBlocked() ? 'low_hp' : null;
+  if (!why) {
+    // Il vient de casser ses fours, parfois sous ses pieds : qu'il retombe (24/12, carteC27/NethBot3 : dix lingots portés 2,4 min pour rien).
+    for (const t0 = Date.now(); inAir() && !isInWater(bot) && !tok.cancelled && Date.now() - t0 < 1500;) await sleep(100);
+    if (tok.cancelled) return;
+    why = isInWater(bot) ? 'water' : inAir() ? 'in_air' : null;
+  }
+  if (!why) { await _forgeRun('mine', plan, { ironKeep: sig.ironKeep, noSmelt: true, inPlace: true }, 60000, null); return; }
+  if (Date.now() - _forgeSkipAt < 20000) return;
+  _forgeSkipAt = Date.now();
+  emit({ type: 'forge_skipped', why, ingots: sig.ingots, cost: sig.nextCost });
 }
 
 async function _forgeRun(where, plan, armorOpts, ms, goalName) {
@@ -12235,6 +12259,8 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   const tok = taskToken;   // CAPTURÉ
   const before = _wornArmor().size;
   const armed = typeof shieldOnArm === 'function' && shieldOnArm();
+  const iron = () => { const s = forgeSig(); return s.ingots + s.raw; };
+  const iron0 = iron();
   const wasBusy = _armorBusy;
   _armorBusy = true;                                           // ni /tpa d'équipe ni autre forge pendant ce temps
   _skillInFlight++;                                            // le chien de garde et la migration le voient comme un skill
@@ -12249,7 +12275,9 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   const left = gained ? null : forgePlan(forgeSig());
   const dry = !!left && left.act === 'smelt' && !forgeBurns(left.need);
   const cut = tok.cancelled || (r && r.reason === 'cancelled') || (_rdvPending && _rdvPending.cut);   // un donneur, une blessure, la faim : elle reprend au retour
-  if (!gained && !dry && !cut) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
+  const stalled = !gained && /^smelt:(stalled|timeout)$/.test((r && r.why) || '') && iron() >= iron0 && !_forgeStalled;
+  if (!gained && !dry && !cut) _forgeRetryAt = Date.now() + (stalled ? FORGE_STALL_RETRY_MS : FORGE_RETRY_MS);
+  _forgeStalled = stalled;
   emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: gained, worn, reason: gained ? null : ((r && (r.why || r.reason)) || 'no_piece'),
     took_ms: Date.now() - t0 });
 }
@@ -13519,7 +13547,7 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
   };
   const tunnel = async () => {
     if (dist() > 12 || !(await ready('tunnel'))) return;
-    await rebuildPickHere('cave_tunnel');           // sans effet si une pioche reste ; sinon tunnelTo rendait `no_pickaxe`
+    await rebuildPickHere('cave_tunnel');           // sans effet si une pioche en pierre reste ; sans aucune, tunnelTo rendait `no_pickaxe`
     if (tok.cancelled) return;
     const y0 = bot.entity.position.y;
     // Minerai plus haut : des marches montantes (3 blocs à ouvrir chacune), là où elle rendait `target_above`.
@@ -13935,6 +13963,8 @@ async function runCaveIron(opts = {}) {
       },
       // Même geste que devant un diamant : se placer d'où une face est à portée et en vue, creuser permis.
       reveal: (o) => _standAt(o, 12000, stop),
+      canMine: () => _caveInvTier() >= 2,       // comme à la montagne
+      repick: () => rebuildPickHere('cave', { ore: true }),
       mineVein: async (o) => {
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return 0; }
         const before = rawIron();
@@ -13968,7 +13998,8 @@ async function runCaveIron(opts = {}) {
   }
   // BUDGET (23/10) : tout essai compte, sauf annulé ou coupé en route (23/12) — cf. caveIron.caveBudgetRecord. Le verdict
   // est rendu au prochain ironCaveCtx (cache vidé).
-  const cut = !!opts.target && !!r && (!!r.cut || r.reason === 'timeout');   // arrêtée à l'heure ou au compte : ce qui reste est encore bon
+  // Arrêtée à l'heure ou au compte, ou faute de pioche (la grotte n'y est pour rien) : ce qui reste est encore bon, on y revient.
+  const cut = !!r && (r.reason === 'no_pick' || (!!opts.target && (!!r.cut || r.reason === 'timeout')));
   if (!cut || r.iron_got > 0) _caveBudgetRecord(r);
   _ironCaveCache = { at: 0, cave: null };
   // Une préemption (migration, combat, nuit) n'est pas un verdict sur la grotte.
@@ -14048,7 +14079,7 @@ async function runLooseIron({ target, tok, deadline = Infinity }) {
   else { try { await _caveRouteTo(target.ores, tok, errs); } finally { _caveDown = null; } }
   const there = near() <= 4.5;
   if (there && !tok.cancelled) {
-    await collectDrops(bot, target.ores, 'iron', { token: tok, busy: handBusy, until: Math.min(Date.now() + 10000, deadline + 3000), lava: (c) => !!bmNeighborsHaveLava(bot, c) });
+    await collectDrops(bot, target.ores, 'iron', { token: tok, busy: handBusy, until: Math.min(Date.now() + 10000, deadline + 3000), leave: deadline, lava: (c) => !!bmNeighborsHaveLava(bot, c) });
   }
   const why = tok.cancelled ? 'cancelled' : there ? null : errs.length ? String(errs[errs.length - 1].name || errs[errs.length - 1].message).slice(0, 40) : 'no_route';
   if (!/^(cancelled|GoalChanged|PathStopped)$/.test(why)) _loose.tried(target.ids);   // coupé en route : le tas n'y est pour rien
@@ -14575,7 +14606,7 @@ async function _mountainGoto(ore, tok, leftMs, outside = true) {
 
 /** Ramasser ce qui est tombé, d'une case voisine (skills/veinMine.js) ; `tok.grab` : le compte atteint n'arrête pas ce geste. */
 async function _mountainPickup(at, want, tok) {
-  await collectDrops(bot, at, 'iron', { token: tok.grab || tok, busy: handBusy, until: Date.now() + 10000, stop: () => _rawIron() >= want,
+  await collectDrops(bot, at, 'iron', { token: tok.grab || tok, busy: handBusy, until: Date.now() + 10000, leave: tok.until, stop: () => _rawIron() >= want,
     lava: (c) => !!bmNeighborsHaveLava(bot, c) });
 }
 
@@ -14652,7 +14683,7 @@ async function runMountainIron(opts = {}) {
       stop: () => (opts.target ? mountainIronPick.mountainStop({ left: ironShortNow(), raw: _rawIron(), worn: _wornArmor().size, tod: bot.time && bot.time.timeOfDay != null ? bot.time.timeOfDay : null })
         : _mountainStopNow(!!target.night, target.ores)), moved: () => _tpCount !== tp0,
       canMine: () => _caveInvTier() >= 2,       // pioche pierre+ (toolGuard)
-      repick: () => rebuildPickHere('mountain'),
+      repick: () => rebuildPickHere('mountain', { ore: true }),
       // De jour, en surface : se battre, fuir, manger. Torches et four de mine (jusqu'à 90 s) sont pour le sous-sol.
       survival: async () => {
         if (_teamClaims) { try { _teamClaims.refresh(target.key); } catch (e) { swallow('mountain:claim', e); } }
@@ -14677,8 +14708,8 @@ async function runMountainIron(opts = {}) {
   emit({ type: 'mountain_iron', phase: 'done', outcome: m.outcome, visible: target.visible, x: target.x, y: target.y, z: target.z,
     ores: target.count, reached: m.reached, gone: m.gone, mined: m.mined, iron_got: got, took_s: Math.round((Date.now() - t0) / 1000),
     why: m.why, cut: m.cut, left: m.left, travel_s: Math.round(m.travel_ms / 1000), mine_s: Math.round(m.mine_ms / 1000) });
-  // Mise de côté 30 min, sauf un chantier qu'on nous a fait quitter ou qui avançait : ce qui reste est encore bon.
-  if (!/^(cancelled|interrupted|enough|dusk)$/.test(m.outcome) && !(m.outcome === 'timeout' && (got > 0 || opts.deadline))) _mountainNoteTried(target.key, m.outcome);
+  // Mise de côté 30 min, sauf un chantier qu'on nous a fait quitter, ou faute de pioche, ou qui avançait : ce qui reste est encore bon.
+  if (!/^(cancelled|interrupted|enough|dusk|no_pick)$/.test(m.outcome) && !(m.outcome === 'timeout' && (got > 0 || opts.deadline))) _mountainNoteTried(target.key, m.outcome);
   if (got > 0) return { ok: true, iron_got: got };
   if (m.outcome === 'dusk' || m.outcome === 'enough') return { held: m.outcome };
   return { ok: false, reason: m.outcome === 'done' ? 'no_iron' : m.outcome };
@@ -16043,6 +16074,7 @@ async function capFillStacks() {
   // Jamais au milieu d'un craft (inventaire en cours de manipulation), fenêtre ouverte (four, coffre)
   // ni d'un coup de pioche (se retourner fausserait la face visée → dig_failed) : on attend le suivant.
   if (_craftDepth > 0 || bot.currentWindow || bot.targetDigBlock) return;
+  if (typeof _stillBusy !== 'undefined' && _stillBusy) return;   // une fonte va ouvrir son four : la fin d'un jet le refermerait (24/12)
   try { if (craftCombatNow()) return; } catch (err) { /* inconnu → on tente */ }   // ne pas tourner le dos à un mob
   // MURÉ DANS SON ABRI (23/10, session 420 : la même liste jetée deux fois à 9 min d'écart) : jeté contre
   // la paroi d'un trou 1×1, l'excédent retombe sur le bot et il le re-ramasse. On attend la sortie (le
@@ -16072,6 +16104,7 @@ async function capFillStacks() {
     if (turned === null) return;   // sans viser la case libre, jeter = au hasard (contre un mur) : on attend
     for (const it of out) {
       if (_craftDepth > 0 || bot.currentWindow) break;   // four ou table ouverts depuis (23/12) : tossStack viderait leurs cases et les fermerait
+      if (typeof _stillBusy !== 'undefined' && _stillBusy) break;   // une fonte commence et n'attend plus que nous
       // Le temps de se tourner, un `equip` a pu mettre la pioche dans cette case (carteC1/NethBot2, 41,49 : jetée à 123 coups).
       const now = Number.isInteger(it.slot) && bot.inventory.slots ? bot.inventory.slots[it.slot] : it;
       if (!now || now.name !== it.name || now.count !== it.count) continue;
@@ -18724,7 +18757,7 @@ function handBusy() {
   if (_meleePillar) return 'pillar';
   return duelActive() ? 'duel' : null;
 }
-setVeinHooks({ busy: handBusy, repick: () => rebuildPickHere('vein') });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
+setVeinHooks({ busy: handBusy, repick: () => rebuildPickHere('vein', { ore: true }) });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
 
 // Fer VU : 1,4 à 2,4 fers/min dans une grotte contre 0,7 en galerie (19 min mesurées, 23/12). La descente et la galerie
 // rendent la main dès qu'une grappe est à portée : le planner choisit alors `iron_cave`, placé avant elles.

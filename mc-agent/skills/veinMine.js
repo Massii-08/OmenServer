@@ -34,8 +34,10 @@ const FAR = 32;                    // plus loin que ça du filon : le bot a ét�
 const PICKUP_MAX = 10;
 const PICKUP_GO_MS = 5000;
 const PICKUP_WAIT_MS = 900;        // 10 ticks de délai de ramassage, plus la latence
+const PICKUP_AGAIN_MS = 2500;      // second passage : il est à deux pas
 const APPEAR_MS = 700;             // serveur chargé : l'objet est annoncé bien après le bloc (mesuré : plus de 250 ms)
 const LEAN = 1.5;                  // d'une case voisine, un pas penché suffit (boîte de ramassage : 1,42)
+const CLOSE = 0.9;                 // second passage : où que le bot s'arrête dans la case, l'objet est dans la boîte
 const DROP_SPREAD = 3;
 const DROP_FALL = 4;               // tombé plus bas : on n'y descend pas
 const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
@@ -124,13 +126,13 @@ function inPickup(p, e) {
 }
 
 /** But : une case d'où l'objet se ramasse, ou presque (on se penche). Il suit l'objet, et tombe s'il est déjà en poche. */
-function dropGoal(bot, e) {
+function dropGoal(bot, e, reach = LEAN) {
   let at = e.position.clone();
   return {
-    heuristic: (n) => Math.max(0, Math.hypot(Math.floor(n.x) + 0.5 - at.x, Math.floor(n.z) + 0.5 - at.z) - LEAN) + Math.max(0, Math.abs(n.y - at.y) - 2),
+    heuristic: (n) => Math.max(0, Math.hypot(Math.floor(n.x) + 0.5 - at.x, Math.floor(n.z) + 0.5 - at.z) - reach) + Math.max(0, Math.abs(n.y - at.y) - 2),
     isEnd: (n) => {
       const dy = at.y - Math.floor(n.y);
-      return Math.abs(Math.floor(n.x) + 0.5 - at.x) <= LEAN && Math.abs(Math.floor(n.z) + 0.5 - at.z) <= LEAN && dy > -0.6 && dy < 2.1;
+      return Math.abs(Math.floor(n.x) + 0.5 - at.x) <= reach && Math.abs(Math.floor(n.z) + 0.5 - at.z) <= reach && dy > -0.6 && dy < 2.1;
     },
     hasChanged: () => { if (e.position.distanceTo(at) < 0.6) return false; at = e.position.clone(); return true; },
     isValid: () => _alive(bot, e),
@@ -163,41 +165,69 @@ function _bagFull(bot, name) {
 }
 
 /**
- * Passer UNE fois sur ce qui est tombé des cases `cells` (minerai de `family`), au plus proche d'abord. Un objet
- * inatteignable est laissé, il ne bloque pas les autres. opts = { token, busy, stop(), until, now, sleep, lava(cell) }. → objets gagnés
+ * Passer sur ce qui est tombé des cases `cells` (minerai de `family`), au plus proche d'abord. Un objet inatteignable est laissé, il ne
+ * bloque pas les autres. opts = { token, busy, stop(), until, leave, now, sleep, lava(cell) } ; `leave` : l'heure de repartir, aucun
+ * second passage ne la dépasse. → objets gagnés
  */
 async function collectDrops(bot, cells, family, opts = {}) {
   const { token = null, busy = null, now = Date.now, sleep = _sleep, lava = null } = opts;
   const name = DROPS[family] || family;
   const until = Number.isFinite(opts.until) ? opts.until : now() + 10000;
-  const stop = () => !!(token && token.cancelled) || now() >= until || (typeof opts.stop === 'function' && !!opts.stop());
+  const leave = Number.isFinite(opts.leave) ? Math.min(until, opts.leave) : until;
+  let end = until;
+  const stop = () => !!(token && token.cancelled) || now() >= end || (typeof opts.stop === 'function' && !!opts.stop());
   const before = _count(bot, name);
   const tried = new Set();
   let patience = APPEAR_MS;
-  const gone = async (e, ms) => { for (let k = 0; k < ms && _alive(bot, e) && !stop(); k += 50) await sleep(50); };
+  const boxed = (e) => inPickup(bot.entity.position, e);
+  /** Le temps qu'il entre en poche ; annoncé hors de portée entre-temps, il n'y a plus rien à attendre ici. */
+  const gone = async (e, ms) => { for (let k = 0; k < ms && boxed(e) && _alive(bot, e) && !stop(); k += 50) await sleep(50); };
+  const push = (e) => lean(bot, e, { stop: () => stop() || !!(busy && busy()), sleep, lava });
+  /**
+   * ENCORE LÀ après l'attente (24/12, 47 parties : un fer sur quatre cassé seul et laissé). Le client le croit là où il est NÉ jusqu'à ce
+   * que le serveur corrige, une fois par seconde ; il a roulé. Sa place est relue : un pas vers lui, et s'il est plus loin on va dessus.
+   */
+  const again = async (e, at, err) => {
+    const moved = e.position.distanceTo(at) >= 0.6;
+    if (!moved && /no ?path|timeout|to+ long/i.test(err || '')) return;                            // aucun chemin n'y mène
+    if (_bagFull(bot, name) || now() + PICK_BASE_MS + PICK_EACH_MS > leave || (lava && lava(_cell(e.position)))) return;
+    if (!(await waitHandFree(bot, { token, busy }))) return;
+    end = leave;
+    if (moved || boxed(e)) await push(e);                       // sinon on vient de se pencher vers lui, pour rien
+    if (_alive(bot, e) && !boxed(e) && !stop()) await goTo(bot, dropGoal(bot, e, CLOSE), Math.min(PICKUP_AGAIN_MS, end - now()), token);
+    await gone(e, 400);
+    end = until;
+  };
   while (tried.size < PICKUP_MAX && !stop() && !_bagFull(bot, name)) {
     const e = nearestDrop(bot, cells, name, tried);
     if (!e && !tried.size && (patience -= 50) >= 0) { await sleep(50); continue; }   // rien vu encore : il arrive
     if (!e) break;
     if (!(await waitHandFree(bot, { token, busy }))) continue;
     tried.add(e.id);
-    if (!inPickup(bot.entity.position, e)) await goTo(bot, dropGoal(bot, e), Math.min(PICKUP_GO_MS, until - now()), token);
-    if (inPickup(bot.entity.position, e)) await gone(e, PICKUP_WAIT_MS);
-    else if (_alive(bot, e)) { await lean(bot, e, { stop: () => stop() || !!(busy && busy()), sleep, lava }); await gone(e, 400); }
+    const at = e.position.clone();
+    const err = boxed(e) ? null : await goTo(bot, dropGoal(bot, e), Math.min(PICKUP_GO_MS, until - now()), token);
+    if (boxed(e)) await gone(e, PICKUP_WAIT_MS);
+    else if (_alive(bot, e)) { await push(e); await gone(e, 400); }
+    if (_alive(bot, e) && !stop()) await again(e, at, err);
   }
   return Math.max(0, _count(bot, name) - before);
 }
 
-/** L'objet est à un cheveu de la boîte : un pas vers lui, accroupi (aucun bord ne fait tomber). */
+/**
+ * L'objet est à un cheveu de la boîte : un pas vers lui, accroupi (aucun bord ne fait tomber). Il y est déjà sans entrer en poche : il
+ * n'est pas où on le croit, le même pas, jusqu'à ce que sa place soit corrigée.
+ */
 async function lean(bot, e, { stop, sleep, lava }) {
-  const p = bot.entity.position;
+  const p = bot.entity.position, dy = e.position.y - p.y;
   if (typeof bot.setControlState !== 'function' || (bot.pathfinder && bot.pathfinder.goal)) return;   // un autre tient la marche
   if (Math.abs(e.position.x - p.x) > LEAN + 0.4 || Math.abs(e.position.z - p.z) > LEAN + 0.4 || (lava && lava(_cell(p)))) return;
+  if (!(dy > -0.7 && dy < 2.25)) return;                       // au fond d'un trou : se pencher n'y change rien
+  const was = inPickup(p, e);
   try {
     Promise.resolve(bot.lookAt(e.position)).catch((err) => swallow('vein:lean', err));
     bot.setControlState('sneak', true);
     bot.setControlState('forward', true);
-    for (let k = 0; k < 12 && _alive(bot, e) && !inPickup(bot.entity.position, e) && !stop(); k++) await sleep(50);
+    for (let k = 0; k < 12 && _alive(bot, e) && inPickup(bot.entity.position, e) === was && !stop(); k++) await sleep(50);
   } catch (err) { swallow('vein:lean', err); }
   finally { bot.setControlState('forward', false); bot.setControlState('sneak', false); }
 }
@@ -230,7 +260,8 @@ async function mineVein(bot, start, token, o) {
     const p = bot.entity && bot.entity.position;
     return !p || Math.hypot(p.x - start.x, p.y - start.y, p.z - start.z) > FAR ? 'displaced' : null;
   };
-  const cut = () => lost() || (token && token.cancelled ? 'enough' : now() >= digUntil || !digFits(now(), o.deadline, fresh.length) ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
+  const cut = () => lost() || (r.why === 'no_tool' ? 'no_tool'                      // le même outil pour tout le filon : inutile d'essayer les autres
+    : token && token.cancelled ? 'enough' : now() >= digUntil || !digFits(now(), o.deadline, fresh.length) ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
 
   /** Relit le filon : les voisins par les faces d'une case ouverte, ou d'un minerai s'ils sont eux-mêmes en vue. → ce qui reste */
   const scan = () => {
@@ -283,7 +314,7 @@ async function mineVein(bot, start, token, o) {
   const pickup = () => timed('pick_ms', () => {
     const from = fresh;
     fresh = [];
-    return collectDrops(bot, from, o.family, { token: grab, busy, stop: lost, until: endAt, now, sleep, lava: o.lava });
+    return collectDrops(bot, from, o.family, { token: grab, busy, stop: lost, until: endAt, leave: o.deadline, now, sleep, lava: o.lava });
   });
 
   try {

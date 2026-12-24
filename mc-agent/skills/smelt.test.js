@@ -134,38 +134,66 @@ test('smelt : charge juste ce qu il faut de combustible (1 charbon fond 8 objets
 // lisait des cases périmées jusqu'au délai, puis le four était cassé avec le fer dedans.
 const { EventEmitter } = require('node:events');
 
-function liveFurnace({ raw = 4, coal = 4, onPoll = null, burns = true } = {}) {
-  const f = new EventEmitter();
-  const bag = { raw_iron: raw, coal, iron_ingot: 0 };
+// 24/12 — `timed` : il cuit au temps (10 s l'objet, un charbon part à l'allumage) sur une horloge simulée, au lieu d'un objet par relevé.
+// `deaf` : combien d'ouvertures le serveur a déjà refermées ; nos clics n'y bougent que l'écran. `bars` : ce que l'écran reçoit de la
+// flamme ('all' ; 'zero' = le total manque, elle reste à 0 ; null = rien). `warm` : flamme d'avant, en s. `wake` : serveur gelé jusque-là.
+function liveFurnace({ raw = 4, coal = 4, onPoll = null, burns = true, timed = false, deaf = 0, bars = 'all', warm = 0, wake = 0 } = {}) {
+  const bag = { raw_iron: raw, coal, iron_ingot: 0 };            // bag et slot : la vérité du serveur
   const slot = { in: 0, fuel: 0, out: 0 };
   const byId = { 1: 'raw_iron', 2: 'iron_ingot', 3: 'coal' };
+  const list = (b) => Object.entries(b).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count }));
   let polls = 0;
-  const move = (k, name) => { const n = slot[k]; bag[name] += n; slot[k] = 0; return { name, count: n }; };
+  let shown = bag;                                               // ce que rend bot.inventory
   const bot = {
-    bag, slot,
+    bag, slot, opens: 0, events: [],
+    _emit: (e) => bot.events.push(e),
     registry: { itemsByName: { raw_iron: { id: 1 }, iron_ingot: { id: 2 }, coal: { id: 3 } }, blocksByName: { furnace: { id: 9 } } },
-    inventory: { items: () => Object.entries(bag).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count })) },
+    inventory: { items: () => list(shown) },
     findBlock: () => ({ position: { x: 0, y: 64, z: 0 } }),
     currentWindow: null,
-    openFurnace: async () => { bot.currentWindow = f; return f; },
+    openFurnace: async () => { const w = bot.opens++ ? screen() : f; if (bot.opens <= deaf) w.deafen(); bot.currentWindow = w; return w; },
   };
-  Object.assign(f, {
-    putInput: async (id, m, q) => { bag[byId[id]] -= q; slot.in += q; },
-    putFuel: async (id, m, q) => { bag[byId[id]] -= q; slot.fuel += q; },
-    inputItem: () => (slot.in ? { name: 'raw_iron', count: slot.in } : null),
-    fuelItem: () => (slot.fuel ? { name: 'coal', count: slot.fuel } : null),
-    outputItem: () => {
-      polls++;
-      if (onPoll) onPoll(polls, bot, f);
-      if (burns && slot.in && bot.currentWindow === f) { slot.in--; slot.out++; }
-      return slot.out ? { name: 'iron_ingot', count: slot.out } : null;
-    },
-    takeOutput: async () => move('out', 'iron_ingot'),
-    takeInput: async () => move('in', 'raw_iron'),
-    takeFuel: async () => move('fuel', 'coal'),
-    close: () => { if (bot.currentWindow === f) { bot.currentWindow = null; f.emit('close'); } },
-  });
-  return { bot, f };
+  const screen = () => {
+    const w = new EventEmitter();
+    let b = bag, s = slot;                                       // ce que montre cette fenêtre
+    const move = (k, name) => { const n = s[k]; b[name] += n; s[k] = 0; return { name, count: n }; };
+    return Object.assign(w, {
+      fuel: null, totalFuel: null, progress: null, deaf: false,
+      deafen: () => { b = { ...b }; s = { ...s }; w.deaf = true; },
+      items: () => list(b),
+      putInput: async (id, m, q) => { b[byId[id]] -= q; s.in += q; },
+      putFuel: async (id, m, q) => { b[byId[id]] -= q; s.fuel += q; },
+      inputItem: () => (s.in ? { name: 'raw_iron', count: s.in } : null),
+      fuelItem: () => (s.fuel ? { name: 'coal', count: s.fuel } : null),
+      outputItem: () => {
+        polls++;
+        if (onPoll) onPoll(polls, bot, w);
+        if (!timed && burns && s.in && bot.currentWindow === w) { s.in--; s.out++; }
+        return s.out ? { name: 'iron_ingot', count: s.out } : null;
+      },
+      takeOutput: async () => move('out', 'iron_ingot'),
+      takeInput: async () => move('in', 'raw_iron'),
+      takeFuel: async () => move('fuel', 'coal'),
+      close: () => { if (bot.currentWindow === w) { bot.currentWindow = null; shown = b; w.emit('close'); } },
+    });
+  };
+  const f = screen();
+  let t = 0, flame = warm, prog = 0;
+  const second = () => {                                         // une seconde de jeu
+    if (!burns || t < wake) return;
+    if (!flame && slot.in && slot.fuel) { slot.fuel--; flame = 80; }
+    if (!flame) return;
+    flame--;
+    if (slot.in && ++prog === 10) { prog = 0; slot.in--; slot.out++; }
+    const w = bot.currentWindow;
+    if (!w || w.deaf || !bars) return;
+    w.totalFuel = bars === 'zero' ? null : 1600;
+    w.fuel = bars === 'zero' ? 0 : flame / 80;
+    w.progress = bars === 'zero' ? 0 : prog / 10;
+    w.emit('update');
+  };
+  const time = { pollMs: 1000, now: () => t, sleep: async (ms) => { for (const end = t + ms; t < end;) { t += 100; if (t % 1000 === 0) second(); } } };
+  return { bot, f, time };
 }
 const RUN = { input: 'raw_iron', output: 'iron_ingot', count: 4, fuel: ['coal'], pollMs: 1 };
 
@@ -211,6 +239,98 @@ test('smelt : prise impossible (poche pleine) → take_failed, sans boucler jusq
   const r = await smelt(bot, { ...RUN, maxMs: 5000 });
   assert.strictEqual(r.reason, 'take_failed');
   assert.ok(r.left > 0);
+});
+
+// ─── LE FOUR FIGÉ (24/12, carteB30/NethBot3 : 182 s debout devant un four où rien ne bougeait) ───────────────────────────
+// Cause probable : un `close_window` parti du tri de poche. Paper ne regarde pas de quelle fenêtre il parle, ferme le four et ne le
+// dit pas au client (lu dans le jar 1.21.4) : l'écran montre un four chargé, le fer n'a jamais quitté la poche.
+const timedRun = (w, opts, tok) => smelt(w.bot, { ...RUN, ...w.time, ...opts }, tok);
+
+test('smelt : four sourd jusqu à la réouverture → vu en quatre secondes, rouvert, rechargé, tout est fondu', async () => {
+  const w = liveFurnace({ timed: true, deaf: 1 });
+  assert.deepStrictEqual(await timedRun(w), { ok: true, got: 4 });
+  assert.deepStrictEqual(w.bot.bag, { raw_iron: 0, coal: 3, iron_ingot: 4 });
+  assert.strictEqual(w.bot.opens, 2);
+  assert.deepStrictEqual(w.bot.events, [{ type: 'smelt_stall', n: 1, in: 4, out: 0, fuel: 1, progress: null, flame: null, pocket: 0,
+    real: { in: 0, out: 0, fuel: 0, pocket: 4 } }], 'ce que montrait l écran, puis ce que dit le serveur');
+  assert.ok(w.time.now() < 47000, `${w.time.now()} ms`);
+});
+
+test('smelt : four sourd pour toujours → stalled en moins de dix secondes, une seule réouverture, le fer est en poche', async () => {
+  const w = liveFurnace({ timed: true, deaf: Infinity });
+  assert.deepStrictEqual(await timedRun(w), { ok: false, got: 0, left: 0, want: 4, reason: 'stalled' });
+  assert.deepStrictEqual(w.bot.events.map((e) => [e.type, e.n]), [['smelt_stall', 1], ['smelt_stall', 2]]);
+  assert.strictEqual(w.bot.opens, 2);
+  assert.strictEqual(w.bot.bag.raw_iron, 4);
+  assert.deepStrictEqual(w.bot.inventory.items(), [{ name: 'raw_iron', count: 4 }, { name: 'coal', count: 4 }], 'vu du bot aussi');
+  assert.ok(w.time.now() < 10000, `${w.time.now()} ms`);
+});
+
+for (const [nom, opts] of [
+  ['ordinaire', {}],
+  ['dont la flamme et la progression ne sont jamais reçues (null)', { bars: null }],
+  ['retrouvé allumé, total de la flamme inconnu : elle reste à 0', { bars: 'zero', warm: 30 }],
+]) {
+  test(`smelt : un four ${nom} cuit dix secondes par objet, il n est pas figé`, async () => {
+    const w = liveFurnace({ timed: true, ...opts });
+    assert.deepStrictEqual(await timedRun(w), { ok: true, got: 4 });
+    assert.strictEqual(w.bot.opens, 1);
+    assert.deepStrictEqual(w.bot.events, []);
+  });
+}
+
+for (const [nom, when, opts] of [
+  ['entre deux objets', (s) => s.in === 3 && !s.out, {}],
+  ['un lingot en sortie, que l écran croit pris', (s) => s.out === 1, {}],
+  // Rouvert allumé, mineflayer ne reçoit pas toujours le total de la flamme : elle reste à 0 pendant qu'il brûle le dernier charbon.
+  ['dernier charbon, flamme illisible', (s) => s.in === 3 && !s.out, { coal: 1, bars: 'zero' }],
+]) {
+  test(`smelt : fenêtre devenue sourde en pleine cuisson (${nom}) → rouverte au bout de treize secondes, rien n est perdu ni compté deux fois`, async () => {
+    const w = liveFurnace({ timed: true, ...opts, onPoll: (n, b, f) => { if (b.opens === 1 && !f.deaf && when(b.slot)) f.deafen(); } });
+    assert.deepStrictEqual(await timedRun(w), { ok: true, got: 4 });
+    assert.strictEqual(w.bot.bag.iron_ingot, 4);
+    assert.deepStrictEqual([w.bot.opens, w.bot.events.length], [2, 1]);
+    assert.ok(w.time.now() < 47000, `il a continué de cuire pendant ce temps : ${w.time.now()} ms`);
+  });
+}
+
+test('smelt : un serveur gelé six secondes ressemble à un four figé → rouvert, mais rien n est chargé deux fois', async () => {
+  const w = liveFurnace({ timed: true, raw: 8, wake: 6000 });
+  assert.deepStrictEqual(await timedRun(w), { ok: true, got: 4 });
+  assert.deepStrictEqual(w.bot.bag, { raw_iron: 4, coal: 3, iron_ingot: 4 });
+  assert.deepStrictEqual(w.bot.events.map((e) => e.real), [{ in: 4, out: 0, fuel: 1, pocket: 4 }]);
+});
+
+test('smelt : figé et impossible à rouvrir → stalled, avec ce qui peut être resté dedans (l appelant y retourne)', async () => {
+  const w = liveFurnace({ timed: true, deaf: 1 });
+  const open = w.bot.openFurnace;
+  w.bot.openFurnace = async () => { if (w.bot.opens) throw new Error('window_not_open:3'); return open(); };
+  assert.deepStrictEqual(await timedRun(w), { ok: false, got: 0, left: 4, want: 4, reason: 'stalled' });
+  assert.deepStrictEqual(w.bot.events.map((e) => [e.n, e.real]), [[1, null]]);
+});
+
+test('smelt : jeton annulé pendant la réouverture → cancelled, rien n est rechargé', async () => {
+  const tok = { cancelled: false };
+  const w = liveFurnace({ timed: true, deaf: 1 });
+  const open = w.bot.openFurnace;
+  let loads = 0;
+  w.bot.openFurnace = async () => {
+    const f = await open();
+    if (w.bot.opens === 2) { tok.cancelled = true; f.putInput = async () => { loads++; }; }
+    return f;
+  };
+  const r = await timedRun(w, {}, tok);
+  assert.deepStrictEqual([r.reason, r.left, loads, w.bot.bag.raw_iron], ['cancelled', 0, 0, 4]);
+});
+
+test('smelt : le plafond suit le nombre d objets (10 s chacun, plus 30 s) ; l appelant peut imposer le sien', async () => {
+  // La fenêtre vit (le serveur parle à chaque relevé) mais rien ne cuit : seul le plafond arrête la fonte.
+  for (const [count, maxMs, end] of [[1, undefined, 40], [4, undefined, 70], [4, 9000, 9]]) {
+    const w = liveFurnace({ timed: true, burns: false, onPoll: (n, b, f) => f.emit('update') });
+    assert.strictEqual((await timedRun(w, { count, maxMs })).reason, 'timeout');
+    const s = w.time.now() / 1000;
+    assert.ok(s >= end && s <= end + 2, `${s} s pour ${end}`);
+  }
 });
 
 test('logsToConvert : un seul charbon ne suffit pas pour 12 → on convertit ce qui manque', () => {

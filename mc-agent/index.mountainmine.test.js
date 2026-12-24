@@ -113,6 +113,22 @@ test('la grappe prise pendant une cuisson : arrêtée au compte de l équipe, et
   assert.deepStrictEqual(await go({ items: [{ name: 'iron_pickaxe', count: 1 }], worn: FULL4 }), [0, 'enough']);
 });
 
+// 24/12 (carteB23/NethBot1 : 81 s de trajet devant 20 minerais, pioche en bois) : la colline n'y est pour rien, on y reviendra.
+test('pioche en pierre cassée, rien pour en refaire : no_pick tout de suite, et la grappe n est pas mise de côté', async () => {
+  for (const [breaksAt, iron] of [[0, 0], [2, 2]]) {
+    const sb = sandbox();
+    const asked = [];
+    let tier = breaksAt ? 2 : 0, dug = 0;
+    sb._caveInvTier = () => tier;
+    sb.rebuildPickHere = async (...a) => { asked.push(a); return false; };
+    sb.onDig = () => { if (++dug === breaksAt) { tier = 0; sb.items[0].name = 'wooden_pickaxe'; } };
+    const r = await sb.go();
+    assert.deepStrictEqual([done(sb).outcome, done(sb).iron_got, r.ok, r.reason], ['no_pick', iron, iron > 0, iron ? undefined : 'no_pick']);
+    assert.deepStrictEqual(sb.notes, [], 'on peut y revenir');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(asked.at(-1))), ['mountain', { ore: true }]);
+  }
+});
+
 test('il ne lui manque pas ce qu un aidant lui apporte', () => {
   const sb = sandbox({ items: [{ name: 'iron_pickaxe', count: 1 }], worn: ['iron_helmet', 'iron_leggings', 'iron_chestplate'] });
   assert.strictEqual(sb.short(), 4);
@@ -211,13 +227,16 @@ test('sortie bornée : il casse ce qu il a le temps de ramasser ; tout est en po
   }
 });
 
-test('le filon vidé de près connaît l heure lui aussi', async () => {
-  const seen = [];
-  const sb = sandbox({ ores: [[3, 70, 0]], aid: PLAN(), worn: FULL4, mates: NAKED });
-  sb._diamondFaceVisible = () => false;
-  sb.floodFillVein = async (b, ore, tok, max, o) => { seen.push(o.deadline); return 0; };
-  await sb.go({ target: { key: 'cote', x: 3, y: 70, z: 0, count: 1, ores: [{ x: 3, y: 70, z: 0 }] }, tok: { cancelled: false }, deadline: sb.t + 30000 });
-  assert.deepStrictEqual(seen, [1e12 + 30000]);
+test('le filon vidé de près connaît l heure lui aussi, et le ramassage (pas de second passage après elle)', async () => {
+  for (const near of [true, false]) {
+    const seen = [];
+    const sb = sandbox({ ores: [[3, 70, 0]], aid: PLAN(), worn: FULL4, mates: NAKED });
+    sb._diamondFaceVisible = () => !near;
+    sb.floodFillVein = async (b, ore, tok, max, o) => { seen.push(o.deadline); return 0; };
+    sb.collectDrops = async (b, cells, fam, o) => { seen.push(o.leave); };
+    await sb.go({ target: { key: 'cote', x: 3, y: 70, z: 0, count: 1, ores: [{ x: 3, y: 70, z: 0 }] }, tok: { cancelled: false }, deadline: sb.t + 30000 });
+    assert.deepStrictEqual(seen, [1e12 + 30000]);
+  }
 });
 
 test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, l équipe incomplète → il finit la grappe sous sa main, un plastron d avance', async () => {

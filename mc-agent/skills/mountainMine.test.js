@@ -118,3 +118,14 @@ test('tout déjà parti → gone ; plus de pioche → no_pick', async () => {
   const c = rig({ d: () => ({ canMine: () => pick, repick: async () => (pick = true) }) });
   assert.deepStrictEqual([(await mountainMine(c.d)).outcome, c.s.visits], ['done', [5, 20]]);
 });
+
+// 24/12 : cassée devant le DERNIER minerai, le chantier finissait « done » et la grappe, encore pleine, était mise de côté.
+test('pioche cassée devant le dernier minerai → no_pick, il reste à prendre ; refaite entre-temps → il est pris', async () => {
+  for (const makes of [false, true]) {
+    let pick = true, asked = 0;
+    const { s, d } = rig({ ores: [O(5)], d: (st) => ({ canMine: () => pick, repick: async () => { asked++; return (pick = makes); },
+      dig: async (q) => { if (st.visits.length < 2) { pick = false; return []; } return [q]; }, vein: async () => 0 }) });
+    const r = await mountainMine(d);
+    assert.deepStrictEqual([r.outcome, r.mined, r.left, asked, s.visits.length], makes ? ['done', 1, 0, 1, 2] : ['no_pick', 0, 1, 1, 1]);
+  }
+});

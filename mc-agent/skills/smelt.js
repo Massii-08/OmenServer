@@ -5,7 +5,16 @@ const { openFurnaceSoon } = require('./openTable');
 // (planches/buches) ou charbon, pris dans l'inventaire. Le four est posé par l'appelant
 // (placeBlockNear 'furnace', table/four PORTABLE). On récolte la sortie au fur et à mesure et on
 // re-charge du combustible si le four s'éteint avant la fin. Garde-fou de temps (maxMs).
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const _n = (i) => (i ? i.count || 1 : 0);
+
+// LE FOUR FIGÉ (24/12, carteB30/NethBot3 : 182 s debout devant un four où rien ne bougeait). Cause probable : un `close_window` parti
+// d'un autre geste ferme le four côté serveur sans que le client l'apprenne, et nos clics ne changent plus que l'écran. En jeu, un
+// four chargé s'allume dans la seconde, puis le serveur parle de sa flamme à chaque tick et un objet cuit en 10 s. Plus long que ça
+// sans rien de neuf → on ferme et on rouvre, une fois.
+const LIT_MS = 4000;                       // chargé, jamais allumé
+const IDLE_MS = 13000;                     // allumé, puis plus rien
+const REOPEN_MS = 300;
 
 function _itemId(bot, name) {
   const d = bot.registry && bot.registry.itemsByName && bot.registry.itemsByName[name];
@@ -26,12 +35,12 @@ function _findFurnace(bot) {
  *  count : combien d'items fondre (borné par l'inventaire)
  *  fuel  : liste de noms de combustibles acceptés (ex. ['coal','charcoal','oak_planks',...])
  *  keep  : { nom: quantité } à ne pas brûler
- *  maxMs : plafond du poll (défaut : 3 min, ou le temps vanilla de `count` objets s'il est plus long)
+ *  maxMs : plafond du poll (défaut : 10 s par objet, plus 30 s)
  * Retour : { ok:true, got } | { ok:false, got, reason, left, want }
- *  reason : window_closed (fenêtre fermée par autre chose), cancelled, timeout, no_fuel_left, put_failed,
- *           take_failed ; `left` = objets restés DANS le four (0 = tout est revenu en poche).
+ *  reason : window_closed (fenêtre fermée par autre chose), stalled (figé, même rouvert), cancelled, timeout, no_fuel_left,
+ *           put_failed, take_failed ; `left` = objets restés DANS le four (0 = tout est revenu en poche).
  */
-async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, pollMs = 1000, maxMs = null } = {}, token = null) {
+async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, pollMs = 1000, maxMs = null, now = Date.now, sleep = _sleep } = {}, token = null) {
   const inId = _itemId(bot, input);
   if (inId == null) return { ok: false, reason: 'unknown_item' };
   const fblock = _findFurnace(bot);
@@ -62,22 +71,33 @@ async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, poll
   // four côté serveur. `furnace.slots` garde alors ses dernières valeurs : la boucle lisait des cases
   // périmées jusqu'au délai (3 min), puis l'appelant cassait le four avec le fer dedans.
   let closed = false;
-  if (typeof furnace.once === 'function') furnace.once('close', () => { closed = true; });
-  const tracked = bot.currentWindow != null && bot.currentWindow === furnace;
+  let tracked = false;
+  let heardAt = -Infinity;                       // dernière nouvelle de la flamme : le serveur parle, donc cette fenêtre vit
+  let quietAt = 0, seen = null, lit = false;     // depuis quand rien ne bouge, ce qu'on voyait, la flamme a-t-elle pris
+  const watch = () => {
+    const w = furnace;
+    closed = false; lit = false; seen = null; heardAt = -Infinity;
+    if (typeof w.once === 'function') w.once('close', () => { if (w === furnace) closed = true; });
+    if (typeof w.on === 'function') w.on('update', () => { heardAt = now(); });
+    tracked = bot.currentWindow != null && bot.currentWindow === w;
+  };
+  watch();
   const isClosed = () => closed || (tracked && bot.currentWindow !== furnace);
   const inItem = () => (furnace.inputItem && furnace.inputItem()) || null;
   const outItem = () => (furnace.outputItem && furnace.outputItem()) || null;
   const fuelSlot = () => (furnace.fuelItem && furnace.fuelItem()) || null;
+  const fuelIn = () => (fuelSlot() ? burnValue(fuelSlot().name) * _n(fuelSlot()) : 0);   // objets que cette case peut fondre
+  const held = (name) => pocket().reduce((s, i) => s + (i && i.name === name ? i.count : 0), 0);
 
-  const left0 = fuelSlot();                                      // un four retrouvé peut avoir son combustible : il compte
-  let loaded = left0 ? burnValue(left0.name) * (left0.count || 1) : 0;   // objets que le combustible chargé peut fondre
-  const inPocket = pocket().reduce((s, i) => s + (i && i.name === input ? i.count : 0), 0);
+  let loaded = fuelIn();                                         // un four retrouvé peut avoir son combustible : il compte
+  const inPocket = held(input);
+  const ingots0 = held(output);
   const want = Math.min(count, inPocket, Math.floor(fuelUnits(spare(), fuel) + loaded));   // ce qu'on peut VRAIMENT fondre
   if (want < 1) {
     try { furnace.close && furnace.close(); } catch (e) { swallow('smelt:close', e); }
     return { ok: false, reason: inPocket < 1 ? 'no_input' : 'no_fuel' };
   }
-  const limit = maxMs != null ? maxMs : Math.max(180000, want * 10000 + 20000);
+  const limit = maxMs != null ? maxMs : want * 10000 + 30000;
 
   let got = 0;
   let reason = null;
@@ -85,6 +105,7 @@ async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, poll
   let takeErrs = 0;
   let burnEnd = 0;                         // fin estimée de la flamme, d'après ce qu'on a chargé
   let dry = 0;                             // relevés consécutifs « à sec »
+  let stalls = 0;                          // fois où le four a été trouvé figé
   let left = 0;
   /** Charge la prochaine sorte, DOSÉE pour `need` objets (23/10 : un charbon par objet gâchait 28 fontes). Refusée → la suivante. */
   const feed = async (need) => {
@@ -94,27 +115,57 @@ async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, poll
       try {
         await furnace.putFuel(_itemId(bot, f.name), null, qty);
         loaded += qty * per;
-        burnEnd = Math.max(burnEnd, Date.now()) + qty * per * 10000;
+        burnEnd = Math.max(burnEnd, now()) + qty * per * 10000;
+        seen = null;                                             // ce mouvement est le nôtre, pas celui du four
         return true;
       } catch (e) { swallow('smelt:put_fuel', e); bad.add(f.name); }
     }
     return false;
   };
-  try {
+  const fuelUp = async () => { if (loaded < want && !fuelSlot()) await feed(want - loaded); };
+  const load = async (n) => {
     // Un four RETROUVÉ peut contenir autre chose : ses cases occupées refuseraient notre chargement.
     const out0 = outItem();
     if (out0 && out0.name && output && out0.name !== output) { try { await furnace.takeOutput(); } catch (e) { swallow('smelt:foreign_output', e); } }
     const in0 = inItem();
     if (in0 && in0.name && in0.name !== input && furnace.takeInput) { try { await furnace.takeInput(); } catch (e) { swallow('smelt:foreign_input', e); } }
-    try { await furnace.putInput(inId, null, want); } catch (e) { putErr = true; swallow('smelt:put_input', e); }
-    const fuelUp = async () => { if (loaded < want && !fuelSlot()) await feed(want - loaded); };
+    if (n > 0) { try { await furnace.putInput(inId, null, n); } catch (e) { putErr = true; swallow('smelt:put_input', e); } }
     await fuelUp();
+  };
+  // `furnace.fuel` = flamme restante, de 0 à 1 (null = pas reçue). Sans le total (mineflayer le manque en ouvrant un four déjà
+  // allumé), il reste à 0 même en feu : on se fie alors au serveur qui en parle à chaque tick, et à ce qu'on a chargé.
+  const burning = () => (furnace.fuel != null && furnace.totalFuel !== null ? Number(furnace.fuel) > 0
+    : now() < burnEnd || now() - heardAt < 2000);
+  /** Plus rien ne bouge ? 4 s tant que la flamme n'a jamais pris (le combustible chargé est toujours là), 13 s ensuite. */
+  const frozen = (out) => {
+    const cells = [_n(inItem()), _n(out), _n(fuelSlot())].join();
+    const bars = [furnace.progress, furnace.fuel].join();
+    if (Number(furnace.fuel) > 0 || Number(furnace.progress) > 0 || (seen && seen.cells !== cells)) lit = true;
+    if (!seen || seen.cells !== cells || seen.bars !== bars) { seen = { cells, bars }; quietAt = now(); }
+    return now() - Math.max(quietAt, heardAt) >= (lit || !fuelSlot() ? IDLE_MS : LIT_MS);
+  };
+  /** Fermer puis rouvrir : le serveur renvoie les vraies cases et la vraie poche, on recharge ce qui manque. null = pas rouvert. */
+  const reopen = async () => {
+    try { furnace.close && furnace.close(); } catch (e) { swallow('smelt:close', e); }
+    closed = true;
+    await sleep(REOPEN_MS);
+    try { furnace = await openFurnaceSoon(bot, fblock); } catch (e) { swallow('smelt:reopen', e); return null; }
+    watch();
+    const real = { in: _n(inItem()), out: _n(outItem()), fuel: _n(fuelSlot()), pocket: held(input) };
+    got = Math.max(0, held(output) - ingots0);                   // ce qu'on croyait pris peut n'avoir jamais bougé
+    loaded = got + real.out + fuelIn();
+    burnEnd = 0; dry = 0;
+    if (!(token && token.cancelled)) await load(Math.min(want - got - real.out - real.in, real.pocket));
+    return real;
+  };
+  try {
+    await load(want);
 
-    const started = Date.now();
+    const started = now();
     while (got < want) {
       if (isClosed()) { reason = 'window_closed'; break; }
       if (token && token.cancelled) { reason = 'cancelled'; break; }
-      if (Date.now() - started > limit) { reason = 'timeout'; break; }
+      if (now() - started > limit) { reason = 'timeout'; break; }
       const hasInput = !!inItem();
       const out = outItem();
       if (out && out.count >= 1) {
@@ -139,17 +190,23 @@ async function smelt(bot, { input, output, count = 1, fuel = [], keep = {}, poll
       // re-charge du combustible si le four est à sec mais qu'il reste de l'input à fondre. Une case vide
       // n'est PAS une panne sèche (22/12) : le combustible quitte sa case dès qu'il s'allume — le dernier
       // charbon faisait abandonner la fonte aussitôt, et un charbon de trop partait à chaque allumage.
-      // `furnace.fuel` = flamme restante (0 à 1 ; null = progression pas reçue, on se fie à ce qu'on a
-      // chargé). Deux relevés à sec avant d'agir.
+      // Deux relevés à sec avant d'agir.
       // Deux sortes à la suite (une planche puis des bâtons) : la suivante entre dès que la case est libre, flamme encore allumée.
       if (hasInput) await fuelUp();
-      const burning = furnace.fuel != null ? Number(furnace.fuel) > 0 : Date.now() < burnEnd;
-      dry = (!fuelSlot() && hasInput && !burning) ? dry + 1 : 0;
+      dry = (!fuelSlot() && hasInput && !burning()) ? dry + 1 : 0;
       if (dry >= 2) {
         if (!(await feed((inItem() || {}).count || 1))) { reason = isClosed() ? 'window_closed' : 'no_fuel_left'; break; }
         dry = 0;
       }
       if (!hasInput) { reason = putErr ? 'put_failed' : null; break; }   // plus rien à fondre ni à récupérer
+      if (frozen(out)) {
+        const e = { type: 'smelt_stall', n: ++stalls, in: _n(inItem()), out: _n(out), fuel: _n(fuelSlot()),
+          progress: furnace.progress, flame: furnace.fuel, pocket: held(input) };
+        const real = stalls > 1 ? null : await reopen();
+        if (typeof bot._emit === 'function') bot._emit(Object.assign(e, { real }));   // ce que montrait l'écran, puis ce que dit le serveur
+        if (!real) { reason = token && token.cancelled ? 'cancelled' : 'stalled'; break; }
+        continue;
+      }
       await sleep(pollMs);
     }
   } finally {

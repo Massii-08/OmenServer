@@ -24,6 +24,7 @@ const TORCH_EVERY_ORES = 3;          // une torche tous les 3 minerais traités 
  *   approach(ore)       → bool   se met à portée du minerai (borné)
  *   canSee(ore)         → bool   ligne de vue (garde anti-« à travers la paroi »)
  *   reveal(ore)         → bool   se place d'où une face est visible (borné, facultatif)
+ *   canMine(), repick() → bool   tient de quoi récolter le fer ; sinon en refaire une ici (facultatifs) — ni l'un ni l'autre → `no_pick`
  *   mineVein(ore)       → number minerais bruts gagnés (filon compris)
  *   survivalTick()      → Promise  combat/fuite/manger (best-effort)
  *   placeTorch()        → Promise  (best-effort)
@@ -73,13 +74,17 @@ async function caveIron(o = {}, token = null) {
   // minage : arrivé, on garde au moins CAVE_MINE_MIN_MS pour le filon.
   if (!timed) deadline = Math.max(deadline, now() + CAVE_MINE_MIN_MS);
 
-  let processed = 0;
+  // Plus rien pour récolter le fer : les minerais restants ne se visitent pas un par un (24/12, carteD14/NethBot3 : 13 en 69 s, aucun cassé).
+  const armed = () => safe(() => o.canMine(), true);
+  const noPick = () => (stats.mined > 0 ? done('no_pick') : fail('no_pick'));
+  let processed = 0, taken = 0;
   for (const ore of cave.ores) {
     if (cancelled()) return stats.mined > 0 ? done() : fail('cancelled');
     if (now() >= deadline || (typeof o.stop === 'function' && o.stop())) return stats.mined > 0 ? Object.assign(done(), { cut: true }) : fail('timeout');
     await safe(() => o.refreshClaim(), null);
     let st = await safe(() => o.oreState(ore), 'unknown');
     if (st === 'gone') { goneOre(ore); continue; }
+    if (!(await armed()) && !(await safe(() => o.repick(), false)) && !cancelled()) return noPick();
     const near = await safe(() => o.approach(ore), false);
     if (cancelled()) continue;
     if (!near) { stats.unreached++; continue; }
@@ -96,6 +101,7 @@ async function caveIron(o = {}, token = null) {
     if (!seen) { stats.hidden++; continue; }
     const n = Number(await safe(() => o.mineVein(ore), 0)) || 0;
     if (n > 0) {
+      taken++;
       stats.mined += n;
       emit({ type: 'ore_mined', world: o.world, material: ore.material, x: ore.x, y: ore.y, z: ore.z });
     }
@@ -103,6 +109,7 @@ async function caveIron(o = {}, token = null) {
     await safe(() => o.survivalTick(), null);
     if (processed % TORCH_EVERY_ORES === 0) await safe(() => o.placeTorch(), null);
   }
+  if (taken + stats.gone < cave.ores.length && !cancelled() && !(await armed())) return noPick();   // cassée devant le dernier
   if (stats.mined > 0) return done();
   return fail(stats.gone === cave.ores.length ? 'all_gone' : (stats.hidden > 0 ? 'hidden' : 'nothing_mined'));
 
@@ -110,10 +117,10 @@ async function caveIron(o = {}, token = null) {
     stats.gone++;
     emit({ type: 'ore_gone', world: o.world, x: ore.x, y: ore.y, z: ore.z });
   }
-  function done() {
+  function done(why) {                             // `why` : arrêtée avant la fin, il en reste
     const m = meas();
-    emit(Object.assign({ type: 'cave_mined', ores: stats.mined, gone: stats.gone, hidden: stats.hidden }, m));
-    return Object.assign({ ok: true }, m, stats);
+    emit(Object.assign({ type: 'cave_mined', ores: stats.mined, gone: stats.gone, hidden: stats.hidden }, why && { why }, m));
+    return Object.assign({ ok: true }, why && { reason: why }, m, stats);
   }
 }
 

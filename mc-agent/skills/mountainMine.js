@@ -77,8 +77,8 @@ async function mountainMine(d) {
     const got = await d.dig(ore, left.slice(), step);
     for (const o of got) drop(o);
     r.mined += got.length;
-    // Pas en vue d'ici (derrière un bloc) : l'ancien geste, qui s'en approche et l'ouvre.
-    if (!got.includes(ore) && !step.cancelled) { r.mined += await d.vein(ore, step); drop(ore); }
+    // Pas en vue d'ici (derrière un bloc) : l'ancien geste, qui s'en approche et l'ouvre. Sa pioche cassée devant : le minerai reste à prendre.
+    if (!got.includes(ore) && !step.cancelled) { const n = await d.vein(ore, step); r.mined += n; if (n || d.canMine()) drop(ore); }
     r.mine_ms += d.now() - t1;
   }
   r.left = left.length;

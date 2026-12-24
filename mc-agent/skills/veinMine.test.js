@@ -16,9 +16,10 @@ const key = (x, y, z) => `${x},${y},${z}`;
 /**
  * Monde en temps virtuel : vrai lancer de rayon, objets qui tombent et se ramassent comme en jeu (boîte du joueur
  * élargie de 1 ; 0,5 ; 1, délai de 10 ticks). `solid` = la roche ; `blocks` par-dessus ; pieds du bot en `feet`.
+ * Le fer retombe à `scatter` du minerai ; pendant `stale` ms, le client le croit encore là où il est né.
  */
 function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], items = [PICK], full = false,
-  hidden = null, refuse = null, onTick = null, scatter = [0, 0], late = 0 } = {}) {
+  hidden = null, refuse = null, onTick = null, scatter = [0, 0], late = 0, stale = 0 } = {}) {
   const m = new Map(Object.entries(blocks));
   const calls = { dig: [], goto: [], tunnel: [], log: [], equip: [], emits: [] };
   const inv = items.map((i) => ({ ...i }));
@@ -52,8 +53,8 @@ function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], i
       if (refuse && refuse(k)) return;
       const ore = nameAt(b.position.x, b.position.y, b.position.z);
       m.set(k, 'air');
-      if (/iron_ore/.test(ore)) drop('raw_iron', b.position.x + 0.5 + scatter[0], b.position.y, b.position.z + 0.5 + scatter[1]);
-      if (/coal_ore/.test(ore)) drop('coal', b.position.x + 0.5, b.position.y, b.position.z + 0.5);
+      if (/iron_ore/.test(ore)) drop('raw_iron', b.position, scatter);
+      if (/coal_ore/.test(ore)) drop('coal', b.position, [0, 0]);
     },
     stopDigging() { bot.targetDigBlock = null; },
     async lookAt(p) { const q = bot.entity.position; yaw = Math.atan2(p.z - q.z, p.x - q.x); },
@@ -96,11 +97,11 @@ function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], i
       },
     },
   };
-  function drop(name, x, y, z) {
-    let Y = y;
-    while (!isSolid(Math.floor(x), Y - 1, Math.floor(z)) && Y > y - 20) Y--;
+  function drop(name, c, [dx, dz]) {
+    const born = new Vec3(c.x + 0.5, c.y, c.z + 0.5), real = born.offset(dx, 0, dz);
+    while (!isSolid(Math.floor(real.x), real.y - 1, Math.floor(real.z)) && real.y > c.y - 20) real.y--;
     const id = nextId++;
-    bot.entities[id] = { id, name: 'item', position: new Vec3(x, Y, z), isValid: true, at: t, name0: name,
+    bot.entities[id] = { id, name: 'item', position: stale > 0 ? born : real.clone(), real, isValid: true, at: t, name0: name,
       getDroppedItem() { return t - this.at < late ? null : { name, count: 1 }; } };   // `late` : le serveur l'annonce en retard
   }
   function advance(ms) {
@@ -115,8 +116,9 @@ function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], i
       }
       if (!isSolid(Math.floor(p.x), Math.floor(p.y) - 1, Math.floor(p.z))) p.y -= 1;
       for (const e of Object.values(bot.entities)) {
-        if (full || t - e.at < 500 || Math.abs(e.position.x - p.x) >= 1.425 || Math.abs(e.position.z - p.z) >= 1.425
-          || e.position.y - p.y <= -0.75 || e.position.y - p.y >= 2.3) continue;
+        if (stale > 0 && t - e.at >= stale) e.position.update(e.real);   // le serveur corrige sa place
+        if (full || t - e.at < 500 || Math.abs(e.real.x - p.x) >= 1.425 || Math.abs(e.real.z - p.z) >= 1.425
+          || e.real.y - p.y <= -0.75 || e.real.y - p.y >= 2.3) continue;
         e.isValid = false; delete bot.entities[e.id];
         const it = inv.find((i) => i.name === e.name0);
         if (it) it.count++; else inv.push({ name: e.name0, count: 1 });
@@ -194,6 +196,82 @@ test('l’objet du dernier minerai arrive en retard (serveur chargé) : on l’a
   w.m.set('3,65,0', 'air'); w.m.set('3,64,0', 'air');           // une alcôve : il tombe hors de la boîte de ramassage
   assert.strictEqual(await w.mine([4, 65, 0]), 1);
   assert.strictEqual(w.have('raw_iron'), 1);
+});
+
+// 47 parties (24/12) : un fer sur quatre cassé seul et laissé, après 900 ms debout là où l'objet est NÉ. Il avait roulé plus loin, et le
+// client ne l'apprend qu'une fois par seconde. Repassé deux secondes après, le bot l'avait vingt fois sur vingt-deux.
+const oneOre = (o) => world({ blocks: ores([[1, 64, 0]]), ...o });   // contre lui : l'objet naît dans la boîte de ramassage
+const mineOne = async (w, token, more) => { assert.strictEqual(await w.mine([1, 64, 0], token, more), 1); return w.last(); };
+
+test('objet roulé hors de portée pendant que le client le croit là où il est né : un second passage, à sa vraie place', async () => {
+  for (const stale of [600, 1000, 1500]) {                     // corrigé pendant l'attente, à la fin, ou pendant le second passage
+    const e = await mineOne(oneOre({ scatter: [1.4, 0], stale }));
+    assert.deepStrictEqual([e.dug, e.got], [1, 1], `corrigé après ${stale} ms`);
+    assert.ok(e.pick_ms <= 2000, `corrigé après ${stale} ms : ${e.pick_ms} ms`);
+  }
+  // Même chose au bout d'un trajet, et en contrebas.
+  const far = world({ blocks: ores([[2, 64, 0]]), scatter: [1, 0], stale: 1300 });
+  assert.strictEqual(await far.mine([2, 64, 0]), 1);
+  assert.strictEqual(far.last().got, 1);
+  const low = await mineOne(oneOre({ solid: (x, y) => y < (x < 1 ? 64 : 62), stale: 1000 }));
+  assert.strictEqual(low.got, 1, 'tombé dans le trou, à côté de lui');
+  assert.ok(low.pick_ms <= 1200, `sans se pencher au-dessus du trou : ${low.pick_ms} ms`);
+});
+
+test('objet annoncé dans la boîte et jamais pris : on s’en rapproche vraiment, au lieu d’attendre encore au même endroit', async () => {
+  const w = oneOre({ scatter: [0.6, 0], stale: Infinity });     // le serveur ne corrige pas : il est à 1,6 bloc, le client dit 1
+  const e = await mineOne(w);
+  assert.strictEqual(e.got, 1);
+  assert.ok(e.pick_ms <= 900 + 300, `${e.pick_ms} ms`);
+  assert.deepStrictEqual(w.calls.goto, [], 'un pas suffit, aucun trajet');
+});
+
+test('objet vraiment inatteignable : deux passages au plus, un seul s’il n’y a pas de chemin et qu’il n’a pas bougé', async () => {
+  const ghost = await mineOne(oneOre({ scatter: [6, 0], stale: Infinity }));   // annoncé à ses pieds, il n'y est pas
+  assert.strictEqual(ghost.got, 0);
+  assert.ok(ghost.pick_ms <= 900 + 600 + 400, `${ghost.pick_ms} ms`);
+  // En cage, une fenêtre à hauteur des yeux : le fer tombe derrière la grille.
+  const cage = [[1, 64, 0], [-1, 64, 0], [0, 64, 1], [0, 64, -1], [-1, 65, 0], [0, 65, 1], [0, 65, -1], [0, 66, 0], [1, 66, 0], [0, 63, 0]];
+  const w = world({ blocks: { ...ores(cage, 'bedrock'), '3,65,0': 'iron_ore' } });
+  assert.strictEqual(await w.mine([3, 65, 0]), 1);
+  assert.strictEqual(w.last().got, 0);
+  assert.strictEqual(w.calls.goto.length, 1, 'pas de second trajet');
+  // Il a roulé contre de la lave : un seul passage, comme avant.
+  const hot = oneOre({ scatter: [1.4, 0], stale: 1000 });
+  hot.m.set('3,64,0', 'lava');
+  assert.strictEqual((await mineOne(hot)).got, 0);
+  assert.deepStrictEqual([hot.calls.goto, hot.bot.entity.position.x], [[], 0.5]);
+});
+
+test('trajet vers l’objet coupé par un combat : le second passage le reprend', async () => {
+  const w = world({ blocks: ores([[3, 64, 0]]) });
+  const real = w.bot.pathfinder.goto;
+  let n = 0;
+  w.bot.pathfinder.goto = async (g) => { if (n++) return real(g); w.advance(300); throw Object.assign(new Error('The goal was changed before it could be completed!'), { name: 'GoalChanged' }); };
+  assert.strictEqual(await w.mine([3, 64, 0]), 1);
+  assert.deepStrictEqual([n, w.last().got], [2, 1]);
+});
+
+test('second passage : jamais dans le cas normal, ni après l’heure de repartir, ni jeton annulé, ni sac plein', async () => {
+  const plain = oneOre({});
+  assert.strictEqual((await mineOne(plain)).pick_ms, 250, 'pris dès que le jeu le permet, comme avant');
+  assert.deepStrictEqual([plain.calls.goto, plain.bot.entity.position.x], [[], 0.5], 'sans un pas');
+  const late = oneOre({ scatter: [1.4, 0], stale: 1000 });
+  assert.strictEqual((await mineOne(late, null, { deadline: 2700 })).got, 0);
+  assert.ok(late.time() <= 2700, `fini à ${late.time()} ms`);
+  assert.strictEqual((await mineOne(oneOre({ scatter: [1.4, 0], stale: 1000 }), null, { deadline: 4000 })).got, 1, 'il a le temps');
+  const token = { cancelled: false };
+  const cut = oneOre({ scatter: [6, 0], stale: Infinity, onTick: (t) => { if (t >= 2500) token.cancelled = true; } });
+  await mineOne(cut, token);
+  assert.ok(cut.time() <= 2550, `annulé en se rapprochant : ${cut.time()} ms`);
+  const x = cut.bot.entity.position.x;
+  cut.advance(500);
+  assert.strictEqual(cut.bot.entity.position.x, x, 'plus aucune touche enfoncée');
+  let picked = 0;
+  const bag = oneOre({ scatter: [1.4, 0], stale: 1000 });
+  bag.bot.inventory.emptySlotCount = () => (picked++ ? 0 : 20);  // le sac se remplit pendant l'attente
+  assert.strictEqual((await mineOne(bag)).got, 0);
+  assert.deepStrictEqual([bag.calls.goto, bag.bot.entity.position.x], [[], 0.5]);
 });
 
 test('sac plein : l’objet reste au sol et le bot n’attend pas (collectBlock attendait 30 s par minerai)', async () => {
@@ -303,6 +381,16 @@ test('pioche cassée en arrivant (dixs1/NethBot3) : refaite sur place et le filo
   };
   assert.deepStrictEqual(await go(true), [2, 1, 'done']);
   assert.deepStrictEqual(await go(false), [0, 1, 'no_tool']);
+});
+
+// 24/12 (carteD14/NethBot3 : 13 minerais visités en 69 s, zéro fer) : tout un filon demande le même outil.
+test('rien pour récolter ce filon : arrêt au premier minerai, les autres ne sont ni essayés ni dégagés de leur lave', async () => {
+  const w = world({ solid: wall, blocks: { ...ores([[3, 65, 0], [3, 65, 1], [3, 65, 2]]), '3,66,2': 'lava' },
+    items: [{ name: 'wooden_pickaxe', type: 800, count: 1 }, { name: 'cobblestone', type: 4, count: 20 }] });
+  let asked = 0;
+  setVeinHooks({ repick: async () => { asked++; return false; } });
+  assert.strictEqual(await w.mine([3, 65, 0]), 0);
+  assert.deepStrictEqual([asked, w.calls.dig.length, w.last().why, w.last().left, w.m.get('3,66,2')], [1, 0, 'no_tool', 3, 'lava']);
 });
 
 test('jamais plus long que son échéance : rien ne continue après l’appelant', async () => {

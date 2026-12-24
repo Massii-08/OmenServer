@@ -281,6 +281,42 @@ test('fonte du fer : bâtons et outils en bois en trop acceptés, la réserve di
   assert.ok(!q.fuel.includes('stick'), 'la viande ne brûle pas les bâtons');
 });
 
+test('fonte immédiate : la fin d un jet de cailloux d abord, une seconde et demie au plus ; la main reste libre pendant la cuisson', async () => {
+  const run = async (tossEnds) => {
+    const sb = sandbox({ bag: { raw_iron: 4, coal: 3 } });
+    sb.bot.findBlock = () => ({ position: { x: 1, y: 64, z: 0 } });              // four déjà debout : rien à poser, on l'ouvre tout de suite
+    sb._fillCapBusy = true;
+    sb.sleep = async (ms) => { sb.clock.t += ms; if (sb.clock.t - T0 >= tossEnds) sb._fillCapBusy = false; };
+    let at = null;
+    sb.smelt = async () => { at = [sb.clock.t - T0, sb._fillCapBusy, sb._craftDepth]; return { ok: true, got: 4 }; };
+    await sb._smeltWithFurnaceInner('raw_iron', 'iron_ingot', 4);
+    return at;
+  };
+  assert.deepStrictEqual(await run(360), [400, false, 0], 'carteB30/NethBot3 : le jet finissait 0,36 s après le début de la fonte');
+  assert.deepStrictEqual(await run(60000), [1500, true, 0]);
+});
+
+test('four figé, tout le fer revenu en poche → la forge reprend dix secondes plus tard, une fois de suite ; sinon trois minutes', async () => {
+  const run = async (whys, lose = 0) => {
+    const sb = sandbox({ bag: { raw_iron: 12, coal: 4 } });
+    const waits = [];
+    for (const why of whys) {
+      sb.ensureArmor = async () => { sb.bag.raw_iron -= lose; if (!why) sb._wornArmor = () => new Set(['iron_boots', 'iron_helmet']); return { ok: !why, why }; };
+      sb._wornArmor = () => new Set(['iron_boots']);
+      const was = sb.G('_forgeRetryAt');
+      await sb._forgeRun('frontier', { act: 'smelt', need: 8 }, {}, 1000, 'iron_cave');
+      waits.push(sb.G('_forgeRetryAt') === was ? 0 : (sb.G('_forgeRetryAt') - sb.clock.t) / 1000);
+      sb.clock.t += 1000;
+    }
+    return waits;
+  };
+  assert.deepStrictEqual(await run(['smelt:stalled', 'smelt:stalled', 'smelt:stalled']), [10, 180, 10]);
+  assert.deepStrictEqual(await run(['smelt:timeout', 'smelt:stalled']), [10, 180]);
+  assert.deepStrictEqual(await run(['smelt:stalled', null, 'smelt:stalled']), [10, 0, 10], 'une pièce entre les deux : ce n est plus de suite');
+  assert.deepStrictEqual(await run(['smelt:stalled'], 1), [180], 'du fer manque : il est peut-être resté dans le four');
+  assert.deepStrictEqual(await run(['smelt:no_furnace']), [180]);
+});
+
 test('forgeFrontier : fer brut sans combustible ou objectif sans armure → rien', async () => {
   const dry = sandbox({ bag: { raw_iron: 4 } });
   await dry.forgeFrontier({ name: 'logs', skill: 'gatherLog' });
@@ -297,6 +333,41 @@ test('mineForgeTick : lingots prêts → forge sur place sans fondre ; fer brut 
   const sb = sandbox({ bag: { iron_ingot: 5 } });
   await sb.mineForgeTick();
   assert.deepStrictEqual({ ...sb.armorCalls[0] }, { ironKeep: 0, noSmelt: true, inPlace: true });
+});
+
+// carteC27/NethBot3 7,34 (24/12) : dix lingots repris, trois fours cassés sous lui ou contre lui, et les jambières forgées 2,4 min plus tard seulement.
+test('mineForgeTick : encore en l air → il attend ses pieds, une seconde et demie au plus, puis forge', async () => {
+  const run = async (lands, o) => {
+    const sb = sandbox({ bag: { iron_ingot: 10 }, ...o });
+    sb.bot.entity.onGround = false;
+    sb.sleep = async (ms) => { sb.clock.t += ms; if (sb.clock.t - T0 >= lands) sb.bot.entity.onGround = true; if (o && o.cutAt && sb.clock.t - T0 >= o.cutAt) sb.taskToken.cancelled = true; };
+    await sb.mineForgeTick();
+    return { forged: sb.armorCalls.length, ms: sb.clock.t - T0, skips: ev(sb, 'forge_skipped').map((e) => ({ ...e })) };
+  };
+  assert.deepStrictEqual(await run(600), { forged: 1, ms: 600, skips: [] });
+  assert.deepStrictEqual(await run(Infinity), { forged: 0, ms: 1500, skips: [{ type: 'forge_skipped', why: 'in_air', ingots: 10, cost: 4 }] });
+  assert.deepStrictEqual(await run(Infinity, { cutAt: 300 }), { forged: 0, ms: 300, skips: [] }, 'jeton annulé : il rend la main, sans rien dire');
+  assert.deepStrictEqual(await run(600, { cutAt: 600 }), { forged: 0, ms: 600, skips: [] }, 'annulé en touchant le sol : pas de forge non plus');
+  assert.deepStrictEqual(await run(Infinity, { bag: { raw_iron: 10, coal: 4 } }), { forged: 0, ms: 0, skips: [] }, 'rien à forger tout de suite : aucune attente');
+});
+
+test('mineForgeTick : des lingots pour une pièce et pas de forge → forge_skipped dit pourquoi, une fois par vingt secondes', async () => {
+  const why = async (set) => {
+    const sb = sandbox({ bag: { iron_ingot: 5 } });
+    set(sb);
+    await sb.mineForgeTick();
+    assert.strictEqual(sb.armorCalls.length, 0);
+    assert.strictEqual(sb.clock.t, T0, 'pas d attente pour ce qui ne passera pas en une seconde');
+    return ev(sb, 'forge_skipped').map((e) => e.why);
+  };
+  assert.deepStrictEqual(await why((sb) => { sb.craftLowHpBlocked = () => true; }), ['low_hp']);
+  assert.deepStrictEqual(await why((sb) => { sb.isInWater = () => true; sb.bot.entity.onGround = false; }), ['water']);
+  const sb = sandbox({ bag: { iron_ingot: 5 } });
+  await sb.mineForgeTick();                                          // la pièce ne sort pas : trois minutes de repos
+  assert.strictEqual(sb.armorCalls.length, 1);
+  for (let i = 0; i < 5; i++) { sb.clock.t += 9000; await sb.mineForgeTick(); }
+  assert.strictEqual(sb.armorCalls.length, 1);
+  assert.deepStrictEqual(ev(sb, 'forge_skipped').map((e) => e.why), ['retry', 'retry']);
 });
 
 test('ramassage pendant un skill → s\'équiper seulement ; fenêtre de four ouverte → reporté', async () => {
