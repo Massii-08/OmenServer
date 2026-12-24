@@ -387,6 +387,43 @@ test('maxTurns : lave devant → jamais de virage, on s arrête', async () => {
   assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 })).reason, 'lava_ahead');
 });
 
+// carteE7/NethBot1 (24/12) : la mare était sur le côté de la troisième marche, les cinq sondages ne regardent que devant.
+test('lave à deux blocs d une case à ouvrir, même de côté ou derrière la roche → l escalier passe ailleurs', async () => {
+  const far = (dig, lava) => Math.min(...dig.map((q) => Math.max(Math.abs(q.x - lava[0]), Math.abs(q.y - lava[1]), Math.abs(q.z - lava[2]))));
+  for (const lava of [[3, 8, 1], [3, 8, 2], [3, 8, -2], [4, 6, 1], [5, 7, 0], [2, 6, 0]]) {
+    const { bot, calls } = makeBot({ startY: 10, world: { [lava.join(',')]: 'lava' }, yaw: EAST });
+    const r = await descendDiagonal(bot, { targetY: 2, maxDepth: 40, maxTurns: 6 });
+    assert.strictEqual(r.ok, true, JSON.stringify([lava, r]));
+    assert.ok(far(calls.dig, lava) > 2, JSON.stringify([lava, calls.dig]));
+  }
+  // Sans virage permis (appelant ancien) : il rend la main avant d'ouvrir.
+  const { bot, calls } = makeBot({ startY: 10, world: { '3,8,2': 'lava' }, yaw: EAST });
+  const r = await descendDiagonal(bot, { targetY: 2, maxDepth: 40 });
+  assert.strictEqual(r.reason, 'lava_ahead');
+  assert.ok(far(calls.dig, [3, 8, 2]) > 2, JSON.stringify(calls.dig));
+});
+
+// carteE8/NethBot1 (24/12) : la mare touchait la première marche, la lave a descendu l'escalier derrière lui.
+test('au bord d une mare : il s en éloigne ; la lave contre ses propres cases : pas de marche d ici', async () => {
+  const run = async (lava) => {
+    const { bot, calls } = makeBot({ startY: 10, world: { [lava]: 'lava' }, yaw: EAST });
+    return { r: await descendDiagonal(bot, { targetY: 5, maxDepth: 30, maxTurns: 6 }), dig: calls.dig };
+  };
+  const shore = await run('1,9,0');                          // la surface de la mare est au ras du sol
+  assert.strictEqual(shore.r.ok, true, JSON.stringify(shore.r));
+  assert.ok(shore.dig.length && shore.dig.every((q) => q.x < 0), JSON.stringify(shore.dig));
+  for (const lava of ['1,10,0', '0,11,1', '0,12,0']) {
+    const wet = await run(lava);
+    assert.strictEqual(wet.r.reason, 'lava_ahead', lava);
+    assert.strictEqual(wet.dig.length, 0, lava);
+  }
+});
+
+test('au fond (y ≤ -45) la lave est partout : seuls les sondages d avant comptent', async () => {
+  const { bot } = makeBot({ startY: -46, world: { '3,-48,2': 'lava' }, yaw: EAST });
+  assert.strictEqual((await descendDiagonal(bot, { targetY: -49, maxDepth: 40, maxTurns: 6 })).ok, true);
+});
+
 test('goto rejeté aussitôt (un autre a changé le but) : on souffle au lieu de brûler les paliers', async () => {
   const { bot } = makeBot({ startY: 10 });
   const real = bot.pathfinder.goto; let n = 0;

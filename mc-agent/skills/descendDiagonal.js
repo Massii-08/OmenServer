@@ -163,10 +163,43 @@ function buildGoal(x, y, z) {
 
 const CAPS = [{ dx: 1, dz: 0 }, { dx: -1, dz: 0 }, { dx: 0, dz: 1 }, { dx: 0, dz: -1 }];
 
+// LAVE À DEUX BLOCS (24/12, carteE6/NethBot3, carteE7 et carteE8/NethBot1 : quatre contacts en trois parties). Les sondages ne
+// regardent que devant ; la mare longeait l'escalier, et la marche ouverte s'est remplie par le côté, ou derrière lui, par où il était
+// passé. Aucune case ouverte à LAVA_R blocs, sauf s'il en est déjà là et que ce pas l'en éloigne. Au fond, elle est partout : comme avant.
+const LAVA_R = 2;
+const LAVA_DEEP_Y = -45;
+/** À combien de blocs (cube) la lave est-elle de la colonne de cases (x, y0..y1, z) ? LAVA_R + 1 = rien de si près. */
+function lavaGap(bot, x, y0, y1, z) {
+  let gap = LAVA_R + 1;
+  for (let a = -LAVA_R; a <= LAVA_R; a++) {
+    for (let b = -LAVA_R; b <= LAVA_R; b++) {
+      for (let h = y0 - LAVA_R; h <= y1 + LAVA_R; h++) {
+        const g = Math.max(Math.abs(a), Math.abs(b), y0 - h, h - y1);
+        if (g >= gap) continue;
+        const q = bot.blockAt(_at({ x: x + a, y: h, z: z + b }));
+        if (q && isLava(q.name)) gap = g;
+      }
+    }
+  }
+  return gap;
+}
+/** Debout en `p`, peut-il ouvrir la colonne de cases (x, y0..y1, z) ? `free` : elle l'est déjà, il y marche seulement ; jamais plus près. */
+function lavaOk(bot, p, x, y0, y1, z, free = false) {
+  if (p.y <= LAVA_DEEP_Y) return true;
+  const gap = lavaGap(bot, x, y0, y1, z);
+  if (gap > LAVA_R) return true;
+  const here = lavaGap(bot, p.x, p.y, p.y + 1, p.z);
+  if (free) return gap > here || (gap === LAVA_R && here === LAVA_R);
+  if (gap <= here) return false;
+  // Contre ses propres cases, à côté ou au-dessus, elle entrerait et descendrait l'escalier derrière lui : pas de marche d'ici.
+  const hot = (a, h, b) => { const q = bot.blockAt(_at({ x: p.x + a, y: p.y + h, z: p.z + b })); return !!q && isLava(q.name); };
+  return !hot(0, 2, 0) && !CAPS.some((d) => hot(d.dx, 0, d.dz) || hot(d.dx, 1, d.dz));
+}
+
 // L'ESCALIER TOURNE (22/12, `maxTurns`) : l'eau ou le vide devant n'occupe souvent qu'un côté. Rendre
 // `water_ahead` faisait marcher le bot 30-50 blocs puis rejouer toute la préparation (ref1 B1 : 5 fois en 7 min).
 // Un joueur tourne sur sa marche. Seulement AVANT d'avoir creusé, vers un côté dont les cases à ouvrir ne
-// touchent aucun liquide. Jamais pour la lave.
+// touchent aucun liquide, et loin de toute lave.
 function dryAhead(bot, p, d) {
   const at = (x, y, z) => bot.blockAt(_at({ x, y, z }));
   const ax = p.x + d.dx, az = p.z + d.dz;
@@ -178,7 +211,7 @@ function dryAhead(bot, p, d) {
     const b = at(x, y, z);
     if (!b || isWater(b.name) || isLava(b.name) || DANGER.has(b.name)) return false;
   }
-  return true;
+  return lavaOk(bot, p, ax, p.y - 1, p.y + 1, az);
 }
 /** … et un sol sous la marche (l'eau est déjà écartée). */
 function sideClear(bot, p, d) {
@@ -209,7 +242,8 @@ function flatClear(bot, p, d) {
   if (isBad(floor) || floor.boundingBox !== 'block' || (FALLING.has(floor.name) && (!under || VOID.has(under.name)))) return false;
   const cells = [[ax, p.y + 2, az]];
   for (const y of [p.y, p.y + 1]) cells.push([ax, y, az], [ax + d.dx, y, az + d.dz], [ax + d.dz, y, az + d.dx], [ax - d.dz, y, az - d.dx]);
-  return cells.every(([x, y, z]) => !isBad(at(x, y, z)));
+  if (!cells.every(([x, y, z]) => !isBad(at(x, y, z)))) return false;
+  return lavaOk(bot, p, ax, p.y, p.y + 1, az, VOID.has(at(ax, p.y, az).name) && VOID.has(at(ax, p.y + 1, az).name));
 }
 
 /** Par où reprendre la descente : le cap qui demande le moins de pas à plat avant une marche au sol ferme. `strict` : jamais hors de capOk. → { dir, left } | null */
@@ -339,6 +373,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     // Pas vers un nid, sauf s'il y en a de tous les côtés ; dirigé, c'est la profondeur à garder pour avancer, et elle ne se discute pas.
     if (!liked(p, PLUMB) && (steer || CAPS.some((d) => liked(p, d)))) return no('way');
     if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(s.block)) return no('reach');
+    if (!lavaOk(bot, p, x, y - 1, y - 1, z)) return no('lava');
     if (col.top - y >= OPEN_MAX && !col.lid) {
       if (col.tried) return no('open');
       col.tried = true;
@@ -455,7 +490,11 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     if (stagnant >= STUCK_TURN_STEPS && stagnant % STUCK_TURN_STEPS === 0 && lastTurnAt !== steps && turn(true)) { lastTurnAt = steps; continue; }
 
-    // À plat, `flatClear` a déjà tout regardé.
+    // La lave d'abord : un autre côté s'il y en a un, sinon il rend la main avant d'ouvrir. À plat, `flatClear` a déjà tout regardé.
+    if (!flat && !lavaOk(bot, { x: fx, y: fy, z: fz }, ahead.x, fy - 1, fy + 1, ahead.z)) {
+      if (turn() || detour(FLAT_MAX)) continue;
+      return { ok: false, reachedY, reason: 'lava_ahead' };
+    }
     const probes = flat ? [] : [ahead, aheadLow, aheadHigh, ahead2, ahead2Low].map((q) => bot.blockAt(_at(q)));
     if (maxTurns > 0 && probes.some((b) => b && isWater(b.name)) && !probes.some((b) => b && isLava(b.name)) && (turn() || detour(FLAT_MAX))) continue;
     for (const b of probes) {
