@@ -855,10 +855,15 @@ const _wornOutAt = {};               // dernier gear_worn_out émis par pièce (
 let _offhandWornReported = new Set();  // idem pour la MAIN SECONDAIRE (bouclier usé)
 let _deathMark = null;        // dernière position marquée death {x,y,z,at} → dédup anti-spam du watchdog
 let _imminentBusy = false;    // anti-rafale : un seul warp de sauvetage PV à la fois
-// true = un vrai sauvetage (fuite/warp) est en vol. false pendant un simple « signet » (PV bas, rien autour) :
-// il se réarmait toutes les 4 s tant que les PV restaient bas et interdisait la sortie nourriture, donc la
-// guérison — 64 des 68 `trip:busy` des parties du 22/12 tombaient là.
+// true = un vrai sauvetage (fuite/warp) est en vol. Un simple « signet » ne prend plus la main du tout (24/12) : réarmé
+// 4 s sur 5, il coupait le duel, le repli et la fuite d'un bot à 6 PV (carteE8/NethBot2, mort 4,5 s après).
 let _imminentRescue = false;
+let _imminentSeq = 0;         // numéro du départ qui tient la main : la minuterie d'un autre ne la lui prend pas
+let _imminentRetryAt = 0;     // le dernier départ n'a pas abouti : pas de nouvel essai avant
+let _imminentHp = 20;         // PV du dernier paquet : une baisse réveille le chien de garde sans attendre sa seconde
+let _markNextAt = 0;          // rythme propre du signet
+let _struckBy = null;         // dernier monstre qui m'a touché { id, at }
+let _shooterSeen = null;      // dernier tireur qui m'a vu { id, at }
 let _homeRefusedAt = {};      // RC3 : refus TP Essentials par home {safe|chantier|death → ts} — un /home
                               // refusé (« destination unsafe », monde noyé) ne téléporte PAS : sans ça
                               // le filet de secours était un no-op silencieux (zombie 1.8 PV, vécu NethBot2)
@@ -14104,17 +14109,53 @@ function imminentState() {
     nearbyHostiles: (function () { try { return nearbyHostiles(bot, 6).length; } catch (e) { return 0; } })(),
     armorPieces: (function () { try { return _wornArmor().size; } catch (e) { return null; } })(),
     shooterSees: _shooterThreatNow(),
+    ..._loneFoeSignals(),
   };
 }
 
-/** Un squelette voit le bot (≤ 16 blocs) et le home safe est assez loin pour lui échapper. Jamais de throw. */
+/** Âge en ms d'une note { id, at } sur un monstre ; null s'il est mort, parti, ou s'il n'y en a pas. */
+function _foeAgo(rec) {
+  const e = rec && bot.entities ? bot.entities[rec.id] : null;
+  return e && e.isValid !== false ? Date.now() - rec.at : null;
+}
+
+/** Un monstre vient de me toucher (coup ou flèche : la source est le tireur). Un équipier, une chute : rien. */
+function noteStruck(source) {
+  if (!source || source.type === 'player') return;
+  _struckBy = { id: source.id, at: Date.now() };
+  if (RANGED.has(source.name)) _shooterSeen = _struckBy;
+}
+
+/** Il est mort : ni son coup ni son regard ne comptent plus. */
+function noteFoeDead(e) {
+  if (e && _struckBy && _struckBy.id === e.id) _struckBy = null;
+  if (e && _shooterSeen && _shooterSeen.id === e.id) _shooterSeen = null;
+}
+
+/** Blocs jusqu'au home safe ; null s'il n'y en a pas, ou pour un cartographe. */
+function _safeHomeDist() {
+  return !IS_MAPPER && _safeHomePos && bot.entity && bot.entity.position ? _distTo(_safeHomePos) : null;
+}
+
+/** ≤ 6 PV : distance du home, du monstre EN VUE le plus proche, et âge du dernier coup reçu. Muré, rien ne l'atteint. Jamais de throw. */
+function _loneFoeSignals() {
+  try {
+    if (!(bot.health <= homewarp.IMMINENT_HP) || cellSealedNow()) return {};
+    const foe = foesInSight()[0];
+    return { homeDist: _safeHomeDist(), foeDist: foe ? foe.dist : null, struckMs: _foeAgo(_struckBy) };
+  } catch (e) { return {}; }
+}
+
+/** Un squelette voit le bot (≤ 16 blocs), ou le voyait il y a moins de 3 s, et le home safe est assez loin pour lui échapper. Jamais de throw. */
 function _shooterThreatNow() {
   try {
     const p = bot.entity && bot.entity.position;
-    if (IS_MAPPER || !p || !_safeHomePos) return false;
-    if (Math.hypot(_safeHomePos.x - p.x, _safeHomePos.y - p.y, _safeHomePos.z - p.z) < 24) return false;
-    return Object.values(bot.entities || {}).some((e) => e && e.position && RANGED.has(e.name)
-      && e.position.distanceTo(p) <= 16 && skeletonSees(e));
+    if (!(_safeHomeDist() >= homewarp.HOME_FAR)) return false;
+    const e = Object.values(bot.entities || {}).find((x) => x && x.position && RANGED.has(x.name)
+      && x.position.distanceTo(p) <= 16 && skeletonSees(x));
+    if (e) { _shooterSeen = { id: e.id, at: Date.now() }; return true; }
+    const ago = _foeAgo(_shooterSeen);
+    return ago !== null && ago < homewarp.STRUCK_MS && !cellSealedNow();
   } catch (e) { return false; }
 }
 
@@ -14130,13 +14171,96 @@ function imminentVerdictNow(s) {
   let verdict = homewarp.effectiveVerdict(homewarp.classifyImminent(s), _homeRefusedAt.safe, Date.now());
   if (verdict === 'escape' && safeHomeVeto('imminent')) verdict = 'escape_no_warp';
   if (early && verdict !== 'escape') verdict = null;
-  const shooterOnly = !!(s && s.shooterSees) && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false })) !== 'escape';
-  // Fuite due au SEUL tireur, /home indisponible : s'immobiliser sous les flèches serait pire → signet comme avant.
-  if (shooterOnly && verdict === 'escape_no_warp') verdict = 'bookmark';
+  const solo = homewarp.classifyImminent(s) === 'escape'
+    && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false, foeDist: null, struckMs: null })) !== 'escape';
+  // Fuite due à UN SEUL ennemi, /home indisponible : s'immobiliser sous ses coups serait pire → signet, il se bat ou fuit.
+  if (solo && verdict === 'escape_no_warp') verdict = 'bookmark';
   // Butin en cours de reprise : son ramassage décide lui-même quand partir, sauf noyade ou lave.
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !(s && s.inWater)) verdict = null;   // il court : ni mur, ni /home vers les mêmes monstres
-  return { verdict, early, shooterOnly };
+  return { verdict, early, solo };
+}
+
+const IMMINENT_RETRY_MS = 8000;
+const MARK_EVERY_MS = 4000;
+
+/** Un départ prend la main pour `ms` au plus. Rend la fonction qui la rend plus tôt ; aucune des deux ne touche au départ d'un autre. */
+function holdImminent(ms) {
+  const seq = ++_imminentSeq;
+  _imminentBusy = true;
+  _imminentRescue = true;
+  const release = () => { if (seq === _imminentSeq) _imminentBusy = false; };
+  setTimeout(release, ms);
+  return release;
+}
+
+/** Chien de garde des PV : 1 / s (onSpawn) et à chaque coup reçu (imminentOnHurt). */
+function imminentTick() {
+  if (_imminentBusy || taskToken.cancelled) return;
+  const now = Date.now();
+  const s = imminentState();
+  // Verdict DÉGRADÉ si le /home safe vient d'être refusé ou si le home est campé : cf. imminentVerdictNow.
+  // `early` = bande essaim 6-10 PV (homewarp.swarmEscapeEarly) ; `solo` = un seul ennemi.
+  const { verdict, early, solo } = imminentVerdictNow(s);
+  if (!(s.health <= homewarp.IMMINENT_HP)) _dzAlertHp = null;
+  if (!verdict) return;
+  const leave = verdict === 'escape' && now >= _imminentRetryAt;
+  if (verdict === 'escape' && !leave && early) return;
+  // CAMP DE MORT (piste n°2) : ≥2 alertes espacées dans la même zone 64 → bannie + FUITE
+  // active (vécu Bot2 : 25× imminent au même spot, il RESTAIT sous les coups des mobs armés).
+  // La bande essaim (early) n'est pas une alerte « à une seconde de mourir » : elle ne compte pas.
+  if (!early && deathzones.freshAlert({ verdict, health: s.health, lastHp: _dzAlertHp })) {
+    _dzAlertHp = s.health;
+    const pZ = bot.entity && bot.entity.position;
+    if (pZ) {
+      const dz = deathzones.note(_dzones, pZ.x, pZ.z, now);
+      _dzones = dz.zones;
+      if (dz.newlyBanned) {
+        emit({ type: 'death_camp_ban', x: Math.round(dz.zone.x), z: Math.round(dz.zone.z) });
+        if (verdict !== 'escape') fleeDeathCamp(pZ).catch(() => {});   // escape warpe déjà
+      }
+    }
+  }
+  if (leave) {
+    // Sortir VIVANT du piège (noyade/lave/essaim) → sécurisation (pilier/mur/flottaison)
+    // PUIS /home safe (secure-then-warp : sur serveur à warmup, un TP sous les coups est annulé).
+    emit({ type: 'imminent_escape', hp: s.health, inWater: s.inWater, lava: s.lavaNear, hostiles: s.nearbyHostiles,
+           ...(solo ? { solo: s.shooterSees ? 'shooter' : (s.struckMs !== null && s.struckMs < homewarp.STRUCK_MS ? 'hit' : 'near') } : {}),
+           ...(solo && s.shooterSees ? { shooter: true } : {}), ...(early ? { early: true, armor: s.armorPieces } : {}) });
+    const release = holdImminent(12000);   // secure (≤6 s) + warmup (≤9 s), anti-spam
+    try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
+    // Face à un seul ennemi, le mur préalable (jusqu'à 6 s) coûte plus que le départ : /home tout de suite.
+    const late = (r) => { if (r && r.warped) return; _imminentRetryAt = Date.now() + IMMINENT_RETRY_MS; release(); };   // pas parti : il se bat
+    safeWarpHome('safe', solo ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).then(late, late);
+    if (s.nearbyHostiles >= NEST_MOBS) noteNest(bot.entity.position, 'imminent', s.nearbyHostiles);
+  } else if (verdict === 'escape_no_warp') {
+    emit({ type: 'imminent_escape_no_warp', hp: s.health, inWater: s.inWater });
+    holdImminent(6000);
+    try { stopMotion({ force: true, vital: s.inWater ? 'drown_escape' : 'imminent_escape' }); } catch (e) {}
+    if (s.inWater) { try { escapeWater(bot, { emit, vital: true }).catch(() => {}); } catch (e) {} }
+    const pN = bot.entity && bot.entity.position;
+    if (pN && bookmarkDeathHere()) _deathMark = { x: pN.x, y: pN.y, z: pN.z, at: now };
+  } else if (now >= _markNextAt) {
+    // 'bookmark' : mort probable inévitable (chute/générique) → marquer le lieu pour ramassage, sans prendre la main.
+    // DÉDUP anti-spam : ne re-sethome death QUE si on a bougé (>8 blocs) ou après 30 s (le bot
+    // peut rester longtemps à PV bas sans mourir — vécu bot1 : 9× re-sethome au même xyz).
+    _markNextAt = now + MARK_EVERY_MS;
+    const p = bot.entity && bot.entity.position;
+    const moved = !_deathMark || !p || (Math.abs(p.x - _deathMark.x) + Math.abs(p.z - _deathMark.z)) > 8 || (now - _deathMark.at) > 30000;
+    if (moved && p) {
+      emit({ type: 'imminent_bookmark_death', hp: s.health, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) });
+      // Garde lave + ouverture de la dette PERSISTÉE (le home suit la dernière mort).
+      if (bookmarkDeathHere()) _deathMark = { x: p.x, y: p.y, z: p.z, at: now };
+    }
+  }
+}
+
+/** Un coup à 10 PV ou moins n'attend pas la seconde suivante : carteE6/NethBot1 est mort 1,3 s après le sien. */
+function imminentOnHurt() {
+  const hp = bot.health, was = _imminentHp;
+  _imminentHp = hp;
+  if (!(hp > 0 && hp < was && hp <= homewarp.SWARM_ESCAPE_HP)) return;
+  try { imminentTick(); } catch (e) { swallow('imminent:hurt', e); }
 }
 
 /**
@@ -19861,62 +19985,10 @@ async function onSpawn() {
             if (okR) noteSafeHome(pR, 'reset');   // y ≥ 58 vérifié ci-dessus → safe de surface
             if (okR) emit({ type: 'safe_home_reset', x: Math.round(pR.x), y: Math.round(pR.y), z: Math.round(pR.z) });
           }
-          const s = imminentState();
-          // Verdict DÉGRADÉ si le /home safe vient d'être refusé ou si le home est campé : cf.
-          // imminentVerdictNow (niveau module). `early` = bande essaim 6-10 PV (homewarp.swarmEscapeEarly).
-          const { verdict, early, shooterOnly } = imminentVerdictNow(s);
-          if (!(s.health <= homewarp.IMMINENT_HP)) _dzAlertHp = null;
-          if (!verdict) return;
-          _imminentBusy = true;
-          _imminentRescue = verdict !== 'bookmark';
-          // CAMP DE MORT (piste n°2) : ≥2 alertes espacées dans la même zone 64 → bannie + FUITE
-          // active (vécu Bot2 : 25× imminent au même spot, il RESTAIT sous les coups des mobs armés).
-          // La bande essaim (early) n'est pas une alerte « à une seconde de mourir » : elle ne compte pas.
-          if (!early && deathzones.freshAlert({ verdict, health: s.health, lastHp: _dzAlertHp })) {
-            _dzAlertHp = s.health;
-            const pZ = bot.entity && bot.entity.position;
-            if (pZ) {
-              const dz = deathzones.note(_dzones, pZ.x, pZ.z, Date.now());
-              _dzones = dz.zones;
-              if (dz.newlyBanned) {
-                emit({ type: 'death_camp_ban', x: Math.round(dz.zone.x), z: Math.round(dz.zone.z) });
-                if (verdict !== 'escape') fleeDeathCamp(pZ).catch(() => {});   // escape warpe déjà
-              }
-            }
-          }
-          if (verdict === 'escape') {
-            // Sortir VIVANT du piège (noyade/lave/essaim) → sécurisation (pilier/mur/flottaison)
-            // PUIS /home safe (secure-then-warp : sur serveur à warmup, un TP sous les coups est annulé).
-            emit({ type: 'imminent_escape', hp: s.health, inWater: s.inWater, lava: s.lavaNear, hostiles: s.nearbyHostiles,
-                   ...(shooterOnly ? { shooter: true } : {}), ...(early ? { early: true, armor: s.armorPieces } : {}) });
-            try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
-            // Face à un tireur seul, le mur préalable (jusqu'à 6 s) coûte plus que le départ : /home tout de suite.
-            safeWarpHome('safe', shooterOnly ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).catch(() => {});
-            if (s.nearbyHostiles >= NEST_MOBS) noteNest(bot.entity.position, 'imminent', s.nearbyHostiles);
-            setTimeout(() => { _imminentBusy = false; }, 12000); // secure (≤6 s) + warmup (≤9 s), anti-spam
-          } else if (verdict === 'escape_no_warp') {
-            emit({ type: 'imminent_escape_no_warp', hp: s.health, inWater: s.inWater });
-            try { stopMotion({ force: true, vital: s.inWater ? 'drown_escape' : 'imminent_escape' }); } catch (e) {}
-            if (s.inWater) { try { escapeWater(bot, { emit, vital: true }).catch(() => {}); } catch (e) {} }
-            const pN = bot.entity && bot.entity.position;
-            if (pN && bookmarkDeathHere()) _deathMark = { x: pN.x, y: pN.y, z: pN.z, at: Date.now() };
-            setTimeout(() => { _imminentBusy = false; }, 6000);
-          } else {
-            // 'bookmark' : mort probable inévitable (chute/générique) → marquer le lieu pour ramassage.
-            // DÉDUP anti-spam : ne re-sethome death QUE si on a bougé (>8 blocs) ou après 30 s (le bot
-            // peut rester longtemps à PV bas sans mourir — vécu bot1 : 9× re-sethome au même xyz).
-            const p = bot.entity && bot.entity.position;
-            const now = Date.now();
-            const moved = !_deathMark || !p || (Math.abs(p.x - _deathMark.x) + Math.abs(p.z - _deathMark.z)) > 8 || (now - _deathMark.at) > 30000;
-            if (moved && p) {
-              emit({ type: 'imminent_bookmark_death', hp: s.health, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) });
-              // Garde lave + ouverture de la dette PERSISTÉE (le home suit la dernière mort).
-              if (bookmarkDeathHere()) _deathMark = { x: p.x, y: p.y, z: p.z, at: now };
-            }
-            setTimeout(() => { _imminentBusy = false; }, 4000);
-          }
+          imminentTick();
         } catch (e) { _imminentBusy = false; }
       }, 1000);
+      bot.on('health', imminentOnHurt);
     }
     bootDone = true;
   }
@@ -21624,6 +21696,8 @@ bot.on('forcedMove', () => {
   rescueVoidAfterTeleport().catch((e) => emit({ type: 'error', message: 'void_rescue: ' + String((e && e.message) || e) }));
 });
 bot.on('entityHurt', (e, source) => { try { if (e && bot.entity && e === bot.entity) noteEndermanHurt(source); } catch (err) {} });
+bot.on('entityHurt', (e, source) => { if (bot.entity && e === bot.entity) noteStruck(source); });
+bot.on('entityDead', (e) => noteFoeDead(e));
 setInterval(() => { endermanTick().catch((e) => { swallow('tick:endermanTick', e); }); }, 500);
 bot.on('physicsTick', () => { try { endermanGazeTick(); } catch (e) { swallow('tick:endermanGaze', e); } });
 
