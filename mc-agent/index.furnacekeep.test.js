@@ -368,6 +368,8 @@ test('coffre de base : les planches de la fonte à venir ne sont pas déposées'
 test('câblage : trajet entre deux buts, départs, et jamais de sortie nue la nuit pour un four', () => {
   assert.match(fnSrc('runSkillWithTelemetry'), /furnaceTripStep\(g\)/);
   assert.match(fnSrc('ensureFood'), /foodWarpHome\(/); assert.match(fnSrc('foodWarpHome'), /furnaceBeforeLeaving\('food'/);
+  // carteC20/NethBot2 7,24 : douze fers repris crus pour aller manger. Ce qui cuit reste à cuire, il revient au même endroit.
+  for (const f of ['foodRunTick', 'foodWarpHome']) assert.match(fnSrc(f), /furnaceBeforeLeaving\('food', \{[^\n]*back: true/);
   assert.match(fnSrc('safeWarpHome'), /iron_aid\|rdv\|wood_trip[\s\S]*furnaceBeforeLeaving/);
   assert.match(fnSrc('_duskDeepStep'), /furnaceBeforeLeaving\('night'/);
   assert.match(fnSrc('safeWarpHome'), /confine_enforce/);
