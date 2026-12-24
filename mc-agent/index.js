@@ -215,6 +215,7 @@ const { installTrueGoto } = require('./trueGoto');   // un premier calcul inache
 const { keepPathCells } = require('./pathCells');   // le chemin provisoire ne déplace plus les cases de la recherche
 const { installPillarPlace, avoidRefused } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
 const { shortlist, settle, lateOres } = require('./ironWorth');                      // montagne ou grotte : laquelle rapporte le plus, en secondes
+const { looseIron } = require('./looseIron');                                          // le fer qu'il a cassé et laissé par terre
 const { routeToOre, routeGoal, routeMoves, routeSnags, refusedSteps, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
@@ -11931,7 +11932,7 @@ async function runSkillWithTelemetry(g) {
   }
   const _iron = typeof ironChoiceStep === 'function' ? await ironChoiceStep(g) : null;   // quelle grappe, montagne ou grotte : au prix du trajet, d'ici
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
-  if (_iron) return _iron;
+  if (_iron && !_iron.loose) return _iron;
   const _t0 = Date.now();
   const _wood0 = g.skill === 'gatherLog' && typeof woodHeld === 'function' ? woodHeld() : 0;
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
@@ -11944,7 +11945,7 @@ async function runSkillWithTelemetry(g) {
     aloft = true;
     _skillInFlight++;
     _curGoal = _cg;                                           // lu par trySquad (squadHold)
-    try { return await runGoalSkill(g, _gen); } finally { land(); }
+    try { return await (_iron ? runLooseIron({ target: _iron.loose, tok: taskToken }) : runGoalSkill(g, _gen)); } finally { land(); }
   };
   let r;
   try { r = await boundedTask(run, timeoutFor(g.skill), { name: g.skill, own: true }); } finally { land(); }
@@ -13472,6 +13473,63 @@ const IRON_PICK_FURNACE = 16;                        // four en route à côté 
 let _ironSeen = { hill: [], cave: [] };              // les grappes que chaque classement vient de voir
 let _ironPick = null;                                // { at, kind, key, pos } : choisie, pas encore partie
 
+const _loose = looseIron();                          // son fer resté au sol
+const LOOSE_BEFORE = new Set(['descendDiagonal', 'branchMine', 'caveHunt', 'surfaceIronTrip']);   // plus une grappe en vue : ce fer-là avant de creuser
+const LOOSE_IRON_S = 10;                             // de trajet par fer : au retour compris, la galerie n'en donne pas un en vingt secondes
+const _looseWorld = () => bot._worldKey || 'overworld';
+
+/** Un de ces objets, tel que le client le voit maintenant ; null : hors de vue. */
+function _looseSeen(id) {
+  const e = bot.entities[id];
+  let it = null;
+  try { it = e && e.position && e.isValid !== false ? e.getDroppedItem() : null; } catch (err) { it = null; }   // pas encore de métadonnées
+  return it && it.name === 'raw_iron' ? { id, x: e.position.x, y: e.position.y, z: e.position.z, n: it.count || 1 } : null;
+}
+
+/** Les guetteurs : un minerai de fer s'ouvre à portée de bras et personne n'en est plus près (c'est lui), un objet tombe, s'en va, est ramassé. */
+function watchLooseIron() {
+  if (bot._mcaLooseEye) return;
+  bot._mcaLooseEye = true;
+  const on = (ev, fn) => bot.on(ev, (...a) => { try { fn(...a); } catch (e) { swallow('iron:loose', e); } });
+  const dist = (e, b) => Math.hypot(e.position.x - b.position.x - 0.5, e.position.y + 1.6 - b.position.y - 0.5, e.position.z - b.position.z - 0.5);
+  on('blockUpdate', (old, b) => {
+    if (!old || !b || !caveIronPick.isIronOre(old.name) || caveIronPick.isIronOre(b.name) || !bot.entity) return;
+    const d = dist(bot.entity, b);
+    if (d <= 6 && !Object.values(bot.entities).some((e) => e.type === 'player' && e !== bot.entity && e.position && dist(e, b) < d)) _loose.broke(b.position, Date.now());
+  });
+  on('itemDrop', (e) => { const q = e && _looseSeen(e.id); if (q) _loose.drop(q, Date.now(), _looseWorld()); });
+  on('entityGone', (e) => { if (e && e.position) _loose.gone(e.id, e.position, bot.entity && bot.entity.position); });
+  on('playerCollect', (who, e) => { if (e) _loose.taken(e.id); });
+}
+
+/** Son fer au sol, là où il peut aller maintenant : ni blessé, ni dans l'eau, ni dans un nid ; la nuit sans armure, sous terre et tout près. */
+function looseSpots() {
+  const p = bot.entity && bot.entity.position;
+  const all = p ? _loose.spots(p, _looseSeen, Date.now(), _looseWorld()) : [];
+  if (!all.length || !(bot.health >= mountainIronPick.MOUNTAIN_MIN_HP) || isInWater(bot)) return [];
+  const bare = isNight(bot) && _wornArmor().size < 2;
+  return all.filter((c) => !nestAt(c) && (!bare || (nightUndergroundNow() && c.y <= p.y + mountainIronPick.MOUNTAIN_NIGHT_MAX_CLIMB
+    && Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) <= mountainIronPick.MOUNTAIN_NIGHT_MAX_DIST)));
+}
+
+/** Reprendre un de ces tas : le trajet calculé, puis les objets un à un. Trace `iron_loose`. */
+async function runLooseIron({ target, tok, deadline = Infinity }) {
+  const t0 = Date.now(); const raw0 = _rawIron(); const errs = [];
+  const near = () => { const p = bot.entity && bot.entity.position; return p ? Math.min(...target.ores.map((q) => Math.hypot(q.x + 0.5 - p.x, q.y - p.y, q.z + 0.5 - p.z))) : Infinity; };
+  const dist = near();
+  if (dist <= 4.5) _loose.tried(target.ids);          // il est à côté : ce ramassage-là vient d'échouer, celui-ci est le dernier
+  else { try { await _caveRouteTo(target.ores, tok, errs); } finally { _caveDown = null; } }
+  const there = near() <= 4.5;
+  if (there && !tok.cancelled) {
+    await collectDrops(bot, target.ores, 'iron', { token: tok, busy: handBusy, until: Math.min(Date.now() + 10000, deadline + 3000), lava: (c) => !!bmNeighborsHaveLava(bot, c) });
+  }
+  const why = tok.cancelled ? 'cancelled' : there ? null : errs.length ? String(errs[errs.length - 1].name || errs[errs.length - 1].message).slice(0, 40) : 'no_route';
+  if (!/^(cancelled|GoalChanged|PathStopped)$/.test(why)) _loose.tried(target.ids);   // coupé en route : le tas n'y est pour rien
+  const got = Math.max(0, _rawIron() - raw0);
+  emit({ type: 'iron_loose', x: Math.round(target.x), y: Math.round(target.y), z: Math.round(target.z), n: target.count, got, dist: Math.round(dist), age_s: target.age, took_s: Math.round((Date.now() - t0) / 1000), why });
+  return tok.cancelled ? { ok: false, reason: 'cancelled' } : { ok: true, got };
+}
+
 /** La grappe choisie, tant qu'elle est fraîche et que le bot n'a pas bougé ; sinon null. */
 function ironPickNow() {
   const e = bot && bot.entity && bot.entity.position;
@@ -13503,17 +13561,20 @@ function ironSights(withHill = true) {
   ironFresh();
   const hill = withHill ? mountainIronForPlanner() : null; const cave = ironCaveForPlanner();
   return { hill, cave, list: [...(hill ? _ironSeen.hill : []).map((c) => ({ kind: 'hill', ...c })),
-    ...(cave ? _ironSeen.cave : []).filter((c) => !hill || c.y < mountainIronPick.MOUNTAIN_MIN_Y).map((c) => ({ kind: 'cave', ...c }))] };   // au-dessus de 64, il est déjà dans l'autre liste
+    ...(cave ? _ironSeen.cave : []).filter((c) => !hill || c.y < mountainIronPick.MOUNTAIN_MIN_Y).map((c) => ({ kind: 'cave', ...c })),   // au-dessus de 64, il est déjà dans l'autre liste
+    ...looseSpots()] };
 }
 
 /** Une seule recherche de trajet vers les grappes de `list`. → { hit, est, cells } : la plus rentable, et son trajet en secondes (null : seulement deviné). */
 async function ironBest(list, from, need) {
+  if (!list.length) return {};
   const t0 = Date.now();
   const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
   const top = shortlist(list, from, need);
   const r = await routeToOre(_routeSnags.past(_routeCell(), t0), from, lateOres(top, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120, noPut: _routeSnags.noPut(bot._mcaNoPlace, t0) });
   const found = r && r.ore && !(r.places > blocks) ? top[r.ore.of] : null;
   const hit = settle(top, from, need, found ? { hit: found, est: r.rest[0], full: r.cells >= 1.95 * IRON_PICK_CELLS } : {});
+  if (hit && hit.kind === 'drop' && hit !== found) return ironBest(list.filter((c) => c.kind !== 'drop'), from, need);   // sans trajet calculé, on n'y va pas
   return { hit, est: found && hit === found ? r.rest[0] : null, cells: r ? r.cells : null };
 }
 
@@ -13554,7 +13615,7 @@ async function sideIron(until, hold) {
 
 /** La sortie elle-même, bornée : il quitte la grappe à temps pour ses lingots. Blessé en route, il est coupé comme pendant un but de mine (dyingCutTick). */
 async function runSideIron(side, t0, tok) {
-  const run = side.site.kind === 'cave' ? runCaveIron : runMountainIron;
+  const run = side.site.kind === 'cave' ? runCaveIron : side.site.kind === 'drop' ? runLooseIron : runMountainIron;
   _sideTrip = true;
   try { return await boundedTask((t) => run({ target: side.site, tok: t, deadline: t0 + 1000 * side.until }), 1000 * side.until + 5000, { name: 'near_furnace', parent: tok || undefined }); }
   finally { _sideTrip = false; }
@@ -13564,16 +13625,22 @@ async function runSideIron(side, t0, tok) {
  * Juste avant de partir au fer : une seule recherche de trajet vers toutes les grappes en vue (lateOres : les secondes que chacune doit
  * rattraper). La gagnante passe devant dans son classement. Le but montagne regarde aussi les grottes : si l'une gagne, il rend la main
  * et le planner y va ; le but grotte, qui ne vient qu'après, ne regarde que les siennes, donc les deux ne se renvoient pas la main.
+ * Son propre fer resté au sol est dans la balance ; s'il gagne, { loose } : ce but-là commence par aller le reprendre.
  * Trace `iron_choice` : `was` = ce que l'ancien classement prenait, `est_s` = le trajet calculé de la gagnante, null = seulement deviné.
  */
 async function ironChoiceStep(g) {
   const goal = g.skill === 'mountainIron' ? 'hill' : g.skill === 'caveIron' ? 'cave' : null;
   const from = bot.entity && bot.entity.position && { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z };
-  if (!goal || !from || ironPickNow()) return null;
+  if (!from || ironPickNow() || !(goal || LOOSE_BEFORE.has(g.skill))) return null;
   if (nightUndergroundNow() && (nightLockdownNow() || nightTuckedNow())) return null;   // la nuit dans sa poche : portée courte, pas de détour
   const t0 = Date.now();
   let was = null; let best = {}; let of = 0;
   try {
+    if (!goal) {
+      const loose = looseSpots(); const need = loose.length ? ironShortNow() : 0;
+      const { hit, est } = need > 0 ? await ironBest(loose, from, need) : {};
+      return hit && est <= LOOSE_IRON_S * Math.min(need, hit.count) ? { loose: hit } : null;
+    }
     const { hill, cave, list } = ironSights(goal === 'hill');
     was = goal === 'hill' ? hill : cave;
     if (was && _furnaceJob && furnaceJobNear() && Math.hypot(was.x - from.x, was.y - from.y, was.z - from.z) <= IRON_PICK_FURNACE) return null;
@@ -13582,12 +13649,12 @@ async function ironChoiceStep(g) {
     best = await ironBest(list, from, Math.max(4, ironShortNow()));
   } catch (e) { swallow('iron:choice', e); }
   const { hit = null, est = null, cells = null } = best;
-  if (hit) _ironPick = { at: Date.now(), kind: hit.kind, key: hit.key, pos: from };
+  if (hit && hit.kind !== 'drop') _ironPick = { at: Date.now(), kind: hit.kind, key: hit.key, pos: from };
   ironFresh();
   const q = hit || was;
   if (q) emit({ type: 'iron_choice', goal: g.name, kind: hit ? hit.kind : goal, x: Math.round(q.x), y: Math.round(q.y), z: Math.round(q.z), ores: q.count, est_s: est == null ? null : Math.round(est),
     was: { x: Math.round(was.x), y: Math.round(was.y), z: Math.round(was.z), ores: was.count }, same: !hit || hit.key === was.key, of, cells, calc_ms: Date.now() - t0 });
-  return hit && hit.kind !== goal ? { held: 'iron_choice' } : null;
+  return hit && hit.kind === 'drop' ? { loose: hit } : hit && hit.kind !== goal ? { held: 'iron_choice' } : null;
 }
 
 // ─── FER DES MONTAGNES (25/10, mountainIron.js) ──────────────────────────────────────────────────
@@ -20214,6 +20281,7 @@ async function onSpawn() {
     }
     installReflexes(bot, _reflexHooks);
     installFillCap();   // plafond de remblai : jamais 10 piles de cobble en poche (23/10)
+    watchLooseIron();   // son fer resté au sol (looseIron.js)
     try { wireEatLock(); } catch (e) { emit({ type: 'eat_lock_wire_failed', err: String((e && e.message) || e) }); }
     if (!IS_MAPPER) { try { wireSkeletonHurt(); } catch (e) { emit({ type: 'skeleton_hurt_wire_failed', err: String((e && e.message) || e) }); } }
     // TÉLÉPORTATION (#10) : détecte tout TP (admin /tp, /home, portail, respawn) → émet

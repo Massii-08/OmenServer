@@ -20,6 +20,13 @@ test('au-delà du besoin, le minerai de trop ne compte pas : la plus proche des 
   assert.ok(Number.isFinite(W.gainOf('hill', 5, 0)) && Number.isFinite(W.gainOf('cave', 5, -3)));
 });
 
+test('fer resté au sol : dix secondes par fer, sans rien pour le four ; huit à vingt secondes valent mieux que dix en montagne à trente', () => {
+  assert.ok(Math.abs(W.gainOf('drop', 1) - 10.6) < 1e-9);
+  assert.ok(W.gainOf('drop', 8) - 20 > W.gainOf('hill', 10) - 31);
+  assert.ok(W.gainOf('drop', 2) - 6 > W.gainOf('hill', 10) - 31 && W.gainOf('drop', 1) - 6 < W.gainOf('hill', 10) - 31, 'un seul attend son tour');
+  assert.strictEqual(W.gainOf('drop', 9, 3), W.gainOf('drop', 3));
+});
+
 test('retards : la meilleure grappe part à zéro, chaque minerai connaît la sienne', () => {
   const list = [{ kind: 'hill', count: 2, ores: [{ x: 1, y: 70, z: 1 }, { x: 2, y: 70, z: 1 }] }, { kind: 'cave', count: 9, ores: [{ x: 9, y: 40, z: 9, material: 'iron_ore' }] }];
   const o = W.lateOres(list, 24);
