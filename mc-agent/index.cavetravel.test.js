@@ -81,6 +81,7 @@ function world(o = {}) {
     canSeeEntityNow: (e) => !e.hidden, escapeMaster: () => sb.alert, handBusy: () => sb.alert || sb.busy, _waterLock: { holder: () => null },
     _skelRushBusy: false, _imminentBusy: false, _escaping: false, panicInFlight: false, _ironCaveCache: null,
     stopMotion() { pf.setGoal(null); },
+    withSearchRadius: require('./movement').withSearchRadius, ROUTE_SEARCH_RADIUS: require('./movement').ROUTE_SEARCH_RADIUS,
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { const c = pf.canDig; pf.canDig = t.canDig; try { return await fn(); } finally { pf.canDig = c; } },
     pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); }, GoalNearXZ: function (x, z, r) { Object.assign(this, { x, z, r }); } },
     MOUNTAIN_ROUTE_MIN: 8, _mountainRoute: async () => {},               // le trajet calculé a ses tests (index.mountainmine.test.js)
@@ -510,6 +511,16 @@ test('aucun trajet, ou il faudrait plus de blocs qu\'en poche : l\'approche d\'a
     assert.strictEqual((await sb.ck.run(sb.go())).ok, true, JSON.stringify(sb.events));
     assert.deepStrictEqual(of(sb, 'cave_route').map((e) => [e.ok, e.est_s]), [[null, null]]);
   }
+});
+
+// Zone d'un creeper sur le trajet : le vrai chemin dépasse le plafond général (« No path » alors qu'il existe).
+test('trajet calculé : le plafond de recherche est levé à 1200 pendant le trajet, puis revient', async () => {
+  const seen = [];
+  const sb = world({ route: () => straight({ x: 0 }, { x: 29, z: 0 }), way: (g) => { if (g.route) seen.push(sb.bot.pathfinder.searchRadius); return 4; } });
+  sb.bot.pathfinder.searchRadius = 256;
+  assert.strictEqual(await sb.ck.run(sb.routeTo([{ x: 30, y: 40, z: 0 }], { cancelled: false }, [])), true, JSON.stringify(sb.events));
+  assert.ok(seen.length && seen.every((r) => r === 1200), JSON.stringify(seen.slice(0, 3)));
+  assert.strictEqual(sb.bot.pathfinder.searchRadius, 256);
 });
 
 test('trajet calculé qui cale : 15 s, puis l\'approche d\'avant ; ni vol de but ni grappe mise de côté', async () => {

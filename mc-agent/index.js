@@ -32,7 +32,7 @@ const { parseOrder } = require('./orders');
 const { createTaskController } = require('./tasks');
 const { createMemory } = require('./memory');
 const { bestWeapon, bestToolFor } = require('./tools');
-const { shouldSprint, applyPathfinderBounds, withTempMovements, surfaceWalk } = require('./movement');   // sprint « vrai joueur » ON par défaut (Massii 2026-06-22) + bornage A* (anti-OOM 2026-07-25)
+const { shouldSprint, applyPathfinderBounds, withTempMovements, surfaceWalk, withSearchRadius, ROUTE_SEARCH_RADIUS } = require('./movement');   // sprint « vrai joueur » ON par défaut (Massii 2026-06-22) + bornage A* (anti-OOM 2026-07-25)
 const { installBridgeGuard } = require('./bridges');   // pas de pont au-dessus d'une vallée / de l'eau (Massii 19/10)
 const lavaGuard = require('./lavaGuard');   // lave : ni creuser un bloc qui la retient, ni longer son bord (23/10)
 // `lava_avoided {where}` : au plus un par lieu toutes les 10 s (NIVEAU MODULE : appelé depuis des timers).
@@ -13928,8 +13928,8 @@ async function _caveRouteTo(ores, tok, errs, maxS = 90, again = false) {
     const goal = routeGoal(pfGoals.Goal, r);
     _routeBusy = true;
     try {
-      await withTempMovements(bot, Movements, moves,
-        () => _caveGo(goal, 10000 + 2500 * r.rest[0], errs, () => goal.heuristic(bot.entity.position.floored()) / 8, CAVE_DIG_IDLE_MS));
+      await withSearchRadius(bot, ROUTE_SEARCH_RADIUS, () => withTempMovements(bot, Movements, moves,
+        () => _caveGo(goal, 10000 + 2500 * r.rest[0], errs, () => goal.heuristic(bot.entity.position.floored()) / 8, CAVE_DIG_IDLE_MS)));
     } finally { _routeBusy = false; if (dive && _caveDown) _caveDown.start = null; }
     ok = errs.length === n && !tok.cancelled;
     if (errs.length > n) why = _routeMissed(errs[errs.length - 1]);
@@ -14814,7 +14814,8 @@ async function _mountainRoute(ore, tok, leftMs, errs, again = false) {
   if (r && !tok.cancelled) {
     const n = errs.length;
     _routeBusy = true;
-    try { await _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs, moves); } finally { _routeBusy = false; }
+    const go = () => _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs, moves);
+    try { await withSearchRadius(bot, ROUTE_SEARCH_RADIUS, go); } finally { _routeBusy = false; }
     ok = errs.length === n;
     if (!ok) why = _routeMissed(errs[errs.length - 1]);
   }

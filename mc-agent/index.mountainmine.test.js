@@ -34,6 +34,7 @@ function sandbox(o = {}) {
     ground: 0, picks: [], handBusy: () => null, _oreGrabBusy: false, digFits: require('./skills/veinMine').digFits,
     collectDrops: async (b, cells, fam, op) => { sb.picks.push({ cells: cells.length, fam }); while (sb.ground && !op.token.cancelled && !op.stop()) { sb.ground--; add('raw_iron', 1); sb.t += 400; } },
     floodFillVein: async () => 0, _diamondFaceVisible: () => true, bmNeighborsHaveLava: () => null, bestToolFor: () => items[0],
+    withSearchRadius: require('./movement').withSearchRadius, ROUTE_SEARCH_RADIUS: require('./movement').ROUTE_SEARCH_RADIUS,
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { (sb.moves = sb.moves || []).push(t); return fn(); },
     withTimeout: (p) => Promise.resolve(p).catch(() => ({ ok: false })),
     pfGoals: { GoalNear: function (x, y, z) { Object.assign(this, { x, y, z }); } },
