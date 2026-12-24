@@ -247,6 +247,24 @@ test('trop loin ou trop tard : tant pis pour la viande', async () => {
   assert.strictEqual(w.G.ovens().length, 0);
 });
 
+// EN AIDANT, ON N'ATTEND JAMAIS LA VIANDE (carteD28 : 10 et 19 s devant le four pendant que le dernier attendait son plastron).
+test('meatJobCollect : en entraide, ce qui est cuit est pris et le reste revient cru, sans attendre ; hors entraide, il attend', async () => {
+  const run = async (type) => {
+    const pos = { x: 1, y: 64, z: 0 };
+    const lot = { input: { name: 'porkchop', count: 2 }, out: { name: 'cooked_porkchop', count: 1 } };
+    const w = world({ hp: 20, inv: { furnace: 1 }, stand: [pos], full: { '1,64,0': lot } });
+    w.sb.world = { objective: { type } };
+    w.sb._meatJob = { pos, out: 'cooked_porkchop', count: 3, at: w.t, readyAt: w.t + 7000 };                                     // sous MEAT_WAIT_MS : « wait »
+    const t0 = w.t;
+    await w.sb.meatJobCollect('goal');
+    return [w.t - t0, w.inv.cooked_porkchop || 0, w.inv.porkchop || 0];
+  };
+  const [aid, cooked, raw] = await run('iron_help');
+  assert.ok(aid < 5000, `${aid / 1000} s`);
+  assert.deepStrictEqual([cooked, raw], [1, 2]);
+  assert.ok((await run('iron_armor'))[0] >= 7000, 'pour moi, la viande vaut l attente');
+});
+
 test('le jeton annulé, la vie finie, une remise qui attend : la main est rendue', async () => {
   const tok = { cancelled: false };
   const w = world({ inv: PIG, onTick: (x) => { if (x.t - 1e6 > 4000) tok.cancelled = true; } });

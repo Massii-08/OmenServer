@@ -110,7 +110,7 @@ const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nig
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron,
-  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, fuelValue, ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
+  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, teamLoad, furnaceAtHand, fuelValue, ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey, preyGroup, stagePoint } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
@@ -6857,6 +6857,8 @@ async function meatJobCollect(why) {
   try {
     const plan = () => meatCollectPlan({ job: j, now: Date.now(), dist: _distToJob(j), threatDist: _nearestThreatDist(), hp: bot.health });
     let act = plan();
+    // En aidant, on n'attend jamais la viande : ce qui est cuit est pris, le reste revient cru (carteD28 : 10 et 19 s, le dernier attendait son plastron).
+    if (act === 'wait' && typeof world !== 'undefined' && world.objective && world.objective.type === 'iron_help') act = 'take';
     while (act === 'wait' && !tok.cancelled) { await sleep(500); act = plan(); }
     if (act === 'forget') { _meatJob = null; emit({ type: 'meat_job', phase: 'forgotten', count: j.count }); }
     if (act !== 'take' || tok.cancelled) return false;
@@ -11829,6 +11831,11 @@ async function startFurnaceJob(count, opts = {}) {
   for (let i = 0; plan && i < plan.units.length; i++) {
     if (i > 0 && (tok.cancelled || craftCombatNow())) break;   // ce fer-là attend en poche
     const u = plan.units[i];
+    // Un combat l'a éloigné : revenir avant de charger, comme takeFurnace (carteD29/NethBot3 : deux clics ratés depuis 9,5 blocs, fours abandonnés).
+    if (typeof _distToJob === 'function' && _distToJob(units[i]) > 4.5 && !tok.cancelled && !craftCombatNow()) {
+      const p = units[i].pos;
+      await _mountainGo(new pfGoals.GoalNear(p.x, p.y, p.z, 2), 6000, tok, []);
+    }
     const r = await furnaceHands(() => loadFurnace(units[i].pos, u));
     relit += r.relit;
     if (r.closed && i === 0) break;
@@ -12121,8 +12128,9 @@ const FORGE_RETRY_MS = 180000, FORGE_STALL_RETRY_MS = 10000, FORGE_SAY_MS = 2000
   FORGE_FOE_DIST = 12;             // un monstre en vue plus près : ni nouveau tour, ni four à charger
 const FORGE_MAX_MS = 300000;         // la cuisson, et la grappe prise pendant ce temps
 const FUEL_GOALS = new Set(['armor_fuel', 'ingot_fuel', 'help_fuel', 'gift_fuel', 't1_coal', 'ingot_coal', 'help_coal', 'gift_coal']);
-// Buts qui forgent, craftent ou cuisent eux-mêmes : la forge d'une pièce ne leur prend pas leurs lingots.
-const FORGE_SKIP_SKILLS = new Set(['smeltIron', 'ensureArmor', 'craft', 'craftPlanks', 'craftGiftSet', 'huntCook', 'ensurePick',
+// Buts qui forgent, craftent ou cuisent eux-mêmes : la forge d'une pièce ne leur prend pas leurs lingots. Pas `ensureArmor` : il forge CETTE
+// armure, et hors de la forge il restait sans `_forgeWait` (carteC36/NethBot3 : plastron tout prêt de NethBot2 refusé 35 s, « busy ensureArmor »).
+const FORGE_SKIP_SKILLS = new Set(['smeltIron', 'craft','craftPlanks', 'craftGiftSet', 'huntCook', 'ensurePick',
   'smeltCharcoal', 'diaArmor', 'craftDiamondArmor', 'deliverMapperArmor', 'deliverWood', 'craftIronAid', 'deliverIronAid']);
 
 // AU BOUT DE LA CHAÎNE TOUT LE FER EST LÀ (23/12) : la pièce d'armure d'abord, la pioche en fer ensuite. carteB5/NethBot2 et
@@ -12373,7 +12381,14 @@ async function cookIron(count, why, opts = {}) {
   const plan = batteryPlan(Object.assign(batteryHere(), { count: want }));
   if (opts.work && want >= 3 && !_furnaceJobBusy && !wet && plan && plan.count >= Math.min(want, opts.need || want) && furnaceMakeWay()) {
     const ing1 = cnt('iron_ingot');
-    if (await startFurnaceJob(want)) {
+    const from = bot.entity && bot.entity.position ? { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } : null;
+    let lit = await startFurnaceJob(want);
+    // Chassé de ses fours par un combat : une seconde fois au calme, pas debout devant un seul (carteD29/NethBot3 : 10 fers, 100 s).
+    const at = bot.entity && bot.entity.position;
+    if (!lit && !_furnaceJob && !(tok && tok.cancelled) && from && at && Math.hypot(at.x - from.x, at.y - from.y, at.z - from.z) > 4) {
+      if (await furnaceCalm(tok)) lit = await startFurnaceJob(want);
+    }
+    if (lit) {
       const n = _furnaceJob ? Number(_furnaceJob.count) || plan.count : plan.count;
       await finishFurnaceJob(why, n * 10000 + 15000, { work: true });
       const got = cnt('iron_ingot') - ing1;
@@ -12383,7 +12398,8 @@ async function cookIron(count, why, opts = {}) {
     }
     if (tok && tok.cancelled) return { ok: false, reason: 'cancelled', got: fromJob };
   }
-  return smeltWithFurnace('raw_iron', 'iron_ingot', want);
+  // Debout devant UN four : rien que de quoi payer la prochaine pièce (`stand`) ; forgeFrontier refait un tour et retente la batterie.
+  return smeltWithFurnace('raw_iron', 'iron_ingot', Math.min(want, opts.stand || want));
 }
 
 /** Refaire la pioche dans le contexte du planner (le timer de 20 s s'abstient pendant un skill). */
@@ -12484,7 +12500,7 @@ async function forgeFrontier(g) {
     _forgeSaid[why] = Date.now();
     emit({ type: 'forge_skipped', where: 'frontier', goal: g.name, why, fuel, raw: sig.raw, ingots: sig.ingots, cost: sig.nextCost, need: plan.need });
   };
-  if (FORGE_SKIP_SKILLS.has(g.skill) && !armorFirst(g)) { if (g.skill !== 'ensureArmor') skip('skill'); return; }
+  if (FORGE_SKIP_SKILLS.has(g.skill) && !armorFirst(g)) { skip('skill'); return; }
   if (craftLowHpBlocked()) { skip('low_hp'); return; }
   const danger = () => (_rdvPending ? 'rdv' : craftLowHpBlocked() ? 'low_hp' : nightLockdownNow() && !nightUndergroundNow() ? 'night'
     : foesInSight().some((f) => f.dist <= FORGE_FOE_DIST) ? 'foe' : null);
@@ -16207,11 +16223,19 @@ async function ensureArmor(opts = {}) {
     const raw = Math.min(cnt('raw_iron'), cnt('raw_iron') + cnt('iron_ingot') - ironKeep);
     // À plusieurs fours, tout ce qui servira cuit d'un coup : 24 fers dans 3 fours = 80 s, un seul arrêt.
     const ovens = opts.work ? batteryPlan(Object.assign(batteryHere(), { count: Math.min(raw, total) })) : null;
-    const batch = smeltBatch({ need: plan0.need, raw, total, furnaces: ovens ? ovens.n : 1 });
+    const own = smeltBatch({ need: plan0.need, raw, total, furnaces: ovens ? ovens.n : 1 });
+    // Ce lot finit mon armure : le fer que l'équipe attend cuit au même feu (teamLoad ; carteC37 : 4 bruts gardés, don 58 s plus tard).
+    let extra = 0;
+    if (opts.work && own >= total && typeof teamIronNow === 'function') {
+      const team = teamIronNow();
+      extra = teamLoad(Object.assign(batteryHere(), { own, spare: raw - own, team }));
+      if (extra > 0) emit({ type: 'team_load', own, extra, raw, team });
+    }
+    const batch = own + extra;
     // event diagnostic (fix n°4 water-wall) : l'échec de fonte était AVALÉ → armor_no_progress
     // en boucle sans cause visible (vécu live NethBot3 : 0 combustible, indevinable des events).
     let sm = null;
-    try { sm = await cookIron(batch, 'armor', { work: !!opts.work, need: plan0.need }); }
+    try { sm = await cookIron(batch, 'armor', { work: !!opts.work, need: plan0.need, stand: plan0.need }); }
     catch (e) { swallow('gear:armor_smelt', e); sm = { ok: false, reason: 'threw:' + ((e && e.message) ? String(e.message).slice(0, 60) : 'error') }; }
     // `got` dit si le four a produit QUELQUE CHOSE (partial vs no_output) ; `why` : la cause d'un no_furnace.
     if (!sm || !sm.ok) {

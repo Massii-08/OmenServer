@@ -378,6 +378,7 @@ const BATTERY_MAX = 5;                    // 24/12, douze parties : trois au plu
 const BATTERY_EASY = 3;                   // au-delà : jamais de pierre à casser avant d'allumer (latePlan, pendant que ça cuit), et chacun doit
 const MORE_OVEN_MS = 5000;                // rapporter ça EN PLUS de ses gestes : une seconde de cuisson n'est attendue debout qu'une fois sur deux, un geste toujours
 const BATTERY_MIN_IRON = 4;               // moins : les gestes d'un four de plus coûtent autant que la cuisson
+const BATTERY_SPLIT_IRON = 3;             // mais au premier choix, trois fers se partagent : 8 fournées de 3 dans UN four, 32 à 49 s, contre 24 à 27 en 3 ou 4
 const BATTERY_STONE_KEEP = 16;            // sous terre : la réserve anti-lave (cobble_lava : 12) et un peu de marge
 const STONE_SPARE_Y = 58;                 // plus haut, sans lave à côté : de quoi poser un pied suffit
 const STONE_SPARE_KEEP = 4;
@@ -486,7 +487,7 @@ function _batteryFor(o, want) {
   const later = Math.max(0, short - want);                   // le fer des pièces suivantes cuira dans les mêmes fours
   let one = null;
   let best = null;
-  for (let n = 1; n <= (want >= BATTERY_MIN_IRON ? Math.max(1, max) : 1); n++) {
+  for (let n = 1; n <= (want >= BATTERY_SPLIT_IRON ? Math.max(1, max) : 1); n++) {
     const craft = Math.max(0, n - have);
     const rock = _stoneFor(n > 1 ? o : Object.assign({}, o, { keep: 0 }), craft);   // le premier passe avant la réserve
     if (!rock || (n > BATTERY_EASY && rock.stone)) break;
@@ -515,6 +516,24 @@ function batteryPlan({ items = [], count = 0, canCraft = false, max = BATTERY_MA
   const o = { items, canCraft, max, keep, keepMs, dig, digMs, short };
   for (let c = Math.max(0, Math.floor(Number(count) || 0)); c > 0; c--) { const p = _batteryFor(o, c); if (p) return p; }
   return null;
+}
+
+// LE DERNIER LOT EMPORTE LE FER DE L'ÉQUIPE (24/12). Mesuré sur 25 parties : 12 forges finales de donneur sur 45 cuisaient 1 ou 2 fers devant UN
+// four avec 2 à 10 fers bruts de plus en poche que l'équipe attendait ; ce fer repartait à part, 30 à 45 s de plus avant le premier don.
+const TEAM_LOAD_MAX = 8;          // un plastron
+const TEAM_DELAY_MS = 22000;      // deux couches de plus : celui qui attend finit après moi, une fournée à part lui coûte 35 à 45 s (carteD29/NethBot1 : 41 s)
+
+/** PUR — combien de fers de l'équipe mettre au même feu que les `own` miens ; `battery` : les arguments de batteryPlan sans `count`. Mon feu d'abord. */
+function teamLoad({ own = 0, spare = 0, team = 0, ...battery } = {}) {
+  if (!(own > 0)) return 0;
+  const plan = (count) => batteryPlan(Object.assign({}, battery, { count }));
+  const mine = plan(own);
+  if (!mine || mine.count !== own) return 0;
+  for (let k = Math.floor(Math.min(spare, team, TEAM_LOAD_MAX)); k > 0; k--) {
+    const p = plan(own + k);
+    if (p && p.count === own + k && p.ms - mine.ms <= TEAM_DELAY_MS) return k;
+  }
+  return 0;
 }
 
 /** PUR — pourquoi pas plus de `n` fours, ou pas tout le fer ? 'fuel', 'table', 'stone' : ce qui manquait ; 'placed' : le calcul en voulait plus (la pose) ; 'other'. */
@@ -947,7 +966,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan,
-  EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
+  EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, teamLoad,furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,

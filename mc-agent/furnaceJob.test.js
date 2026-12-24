@@ -239,7 +239,7 @@ test('nearNeeds : assez de fours et de quoi les chauffer → rien à ramasser ; 
   assert.strictEqual(need({ coal: 3, cobblestone: 2 }, { ovens: 1 }).stone, 26, 'carteE7/NethBot1 3,45 : un four, trois à tailler et la réserve');
   assert.strictEqual(need({ coal: 3, cobblestone: 2 }, { ovens: 1, keep: 16 }).stone, 38, 'au fond : la réserve anti-lave');
   assert.strictEqual(need({ coal: 3, furnace: 3 }, { ovens: 1 }).stone, 0, 'trois autres en poche');
-  assert.strictEqual(need({ coal: 3 }, { ovens: 1, iron: 3 }).stone, 0, 'trois fers : un four suffit');
+  assert.strictEqual(need({ coal: 3 }, { ovens: 1, iron: 2 }).stone, 0, 'deux fers : un four suffit (trois se partagent depuis le 24/12)');
   assert.strictEqual(need({ oak_planks: 12 }).coal, 0, 'le bois en poche fond la suite');
   assert.strictEqual(need({ oak_planks: 5 }, { iron: 12 }).coal, 1, 'carteD8/NethBot1 4,90 : 5 planches et pas un charbon à la fin');
   assert.strictEqual(need({}).coal, 3, 'plus rien à brûler : un par four');
