@@ -56,11 +56,15 @@ test('fer en vue : la galerie de fer rend la main, une galerie de diamant non', 
   assert.deepStrictEqual([down(), y54()], [true, false]);
 });
 
-test('handBusy : repas, creeper, panique, pilier, duel ; sinon rien', () => {
+test('handBusy : repas, creeper, panique, pilier, muret, duel ; sinon rien', () => {
   const sb = { eat: false, duel: false, _lavaExit: null, _witchFlee: null, _creeperFlee: null, panicInFlight: false, _meleePillar: null, eatLockActive: () => sb.eat, duelActive: () => sb.duel };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + fnSrc('handBusy'), sb);
   assert.strictEqual(sb.handBusy(), null);
+  // carteE22/NethBot1 1,53 (24/12) : le filon reprenait sa pioche entre l'equip et la pose, la tête du mur n'est jamais partie (20 → 2,5 PV).
+  sb.bot = { _mcaCoverInFlight: null }; assert.strictEqual(sb.handBusy(), null);
+  sb.bot._mcaCoverInFlight = Promise.resolve(); assert.strictEqual(sb.handBusy(), 'cover');
+  sb.bot._mcaCoverInFlight = null; assert.strictEqual(sb.handBusy(), null);
   sb.duel = true; assert.strictEqual(sb.handBusy(), 'duel');
   sb._meleePillar = {}; assert.strictEqual(sb.handBusy(), 'pillar');
   sb.panicInFlight = true; assert.strictEqual(sb.handBusy(), 'panic');

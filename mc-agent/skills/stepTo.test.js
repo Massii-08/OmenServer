@@ -117,6 +117,28 @@ test('coupé net, touche relâchée : jeton annulé, fuite, but posé, télépor
   }
 });
 
+// Un pas coupé rend « non » et l'appelant repart aussitôt avec pathfinder : au milieu d'une pose, le bot marchait et le mur restait à moitié (24/12).
+test('coupé par un muret qui se pose : arrive() attend qu il soit fini, puis le pas reprend', async () => {
+  const w = world(flatWorld, { yaw: EAST });
+  const legs = createStepper(w.bot, { busy: () => (w.bot._mcaCoverInFlight ? 'cover' : null) });
+  assert.strictEqual(legs.start({ x: 1, y: 10, z: 0 }), true);
+  await waitTicks(w.bot, 2);
+  let put, cut = null, refused = null;
+  w.bot._mcaCoverInFlight = new Promise((r) => { put = r; });
+  legs.arrive().then((v) => { cut = v; });
+  await waitTicks(w.bot, 8);
+  assert.strictEqual(legs.start({ x: 1, y: 10, z: 0 }), false);
+  legs.arrive().then((v) => { refused = v; });
+  await waitTicks(w.bot, 4);
+  assert.deepStrictEqual([cut, refused, w.bot.keys.forward], [null, null, false], 'à l arrêt pendant la pose');
+  w.bot._mcaCoverInFlight = null; put();
+  await waitTicks(w.bot, 2);
+  assert.deepStrictEqual([cut, refused], [false, false]);
+  assert.strictEqual(legs.start({ x: 1, y: 10, z: 0 }), true);
+  assert.strictEqual(await legs.arrive(), true);
+  legs.end(); w.stop();
+});
+
 test('retenu par quelque chose d invisible → `still`, l appelant reprend pathfinder', async () => {
   const w = world(flatWorld, { yaw: EAST });
   const legs = createStepper(w.bot);

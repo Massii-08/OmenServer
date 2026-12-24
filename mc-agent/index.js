@@ -18470,6 +18470,8 @@ function handBusy() {
   if (_witchFlee) return 'witch';
   if (panicInFlight) return 'panic';
   if (_meleePillar) return 'pillar';
+  // Un muret se pose (skills/takeCover.js) : la pioche reprise entre l'equip et la pose l'annulait, 6 fois sur 9 (24/12, 44 murets).
+  if (typeof bot !== 'undefined' && bot && bot._mcaCoverInFlight) return 'cover';
   return duelActive() ? 'duel' : null;
 }
 setVeinHooks({ busy: handBusy, repick: () => rebuildPickHere('vein') });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
@@ -22628,8 +22630,8 @@ function auraTick() {
     const target = auraTarget(_ents, self, { canSee: canSeeEntityNow });
     if (!target) {
       // Rien au contact : un hostile qui APPROCHE (≤ 6 blocs, visible) → l'épée en main avant le contact
-      // (aura.auraReadyPlan — Massii 24/10, « terre en main »). Abri / pilier en cours = pose de blocs : on
-      // ne leur vole pas la main.
+      // (aura.auraReadyPlan — Massii 24/10, « terre en main »). Abri / pilier / muret en cours = pose de blocs :
+      // on ne leur vole pas la main. (Au contact, `target` : l'arme prime.)
       const nearFoe = auraTarget(_ents, self, { reach: AURA_READY_REACH, canSee: canSeeEntityNow });
       if (!nearFoe) return;
       const wr = bestWeapon(bot);
@@ -22637,7 +22639,7 @@ function auraTick() {
       const rp = auraReadyPlan({
         near: true, weapon: wr ? wr.name : null, held: bot.heldItem ? bot.heldItem.name : null,
         digging: !!bot.targetDigBlock, eating: !!bot.usingHeldItem || eatLockActive(),
-        pvpTarget: bot.pvp ? bot.pvp.target : null, busy: !!_shelterInFlight || !!_meleePillar,
+        pvpTarget: bot.pvp ? bot.pvp.target : null, busy: !!_shelterInFlight || !!_meleePillar || !!bot._mcaCoverInFlight,
         lastReadyAt: _auraReadyAt, now: nowR,
       });
       if (rp.act !== 'equip') return;
