@@ -19126,6 +19126,7 @@ async function onSpawn() {
   watchPickLoss(bot, { emit });
   bot._worldMemory = worldMemoryBootstrap;
   bot._teamClaims = _teamClaims;       // lu par skills/fellTree.js (chacun son arbre) ; au 1er spawn, reposé à sa création
+  bot._treeCell = () => _routeCell(1); // idem : le chemin à pied jusqu'à chaque arbre
   bot._worldKey = worldKey(bot, args['world-label']);
   // RC4 : cibles dirigées ÉPUISÉES (arrivé dessus, rien trouvé) — Set session lu par explore.js.
   // Survit aux respawns MC (même process) : une prairie pelée le reste après une mort.

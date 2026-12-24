@@ -13,6 +13,7 @@ const { swallow } = require('../swallow');
 const { bestToolFor } = require('../tools');
 const { stagePoint } = require('./hunt');
 const { surfaceWalk } = require('../movement');
+const { AIR, ROCK, LEAF, HARD, sliced } = require('../oreRoute');
 let goals = null, Movements = null;
 try { ({ goals, Movements } = require('mineflayer-pathfinder')); } catch (e) { goals = null; }
 
@@ -39,6 +40,18 @@ const TURNS = [0, 45, -45, 90];
 const OUTFIT_LOGS = 3;             // trois bûches = table, bâtons, hache et pioche de bois
 const TOP_LEFT = 2;                // le compte y est : il finit le tronc s'il n'en reste que deux
 const NEARER = 4;                  // rapproché d'au moins 4 blocs : l'arbre n'est pas inatteignable, le trajet est à finir
+
+// LE CHEMIN, PAS LE VOL D'OISEAU (24/12). 239 arbres rejoués sur le vrai relief : 19 n'avaient aucun chemin à pied, et ont pris 353 s de marche sur
+// 590 (19 s pièce, 1 s pour les autres). Carte n°1 : derrière une butte aux flancs à pic, puis au bord d'un ravin, quatre arbres « à 17 blocs, de
+// plain-pied » passaient devant ceux du bas de la pente ; dix parties de suite, 12 à 30 s chaque fois, et trois chutes de 19 blocs (70 s de plus).
+const STEP_S = 0.2, DIAG_S = 0.28, UP_S = 0.42, DROP_S = 0.3, SINK_S = 0.15, DROP_MAX = 3;   // les pas d'oreRoute.js ; mesuré ici : 105 s pour 132 prévues
+const FLOOD_S = 20;                // cent blocs à plat
+const ARRIVE = 2.9;                // d'ici, le pied du tronc est à portée de bras
+const SIDE_D = 3;                  // l'arbre d'à côté, de plain-pied : rien à calculer
+const SPARE_S = 1.5;               // par bûche : de quoi avoir un second choix si le premier est pris entre-temps
+const UNSEEN_S = 40;               // pas de chemin à pied : après tous les autres
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const CORNERS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 
 const _k = (x, y, z) => x + ',' + y + ',' + z;
 
@@ -74,18 +87,84 @@ function trunksOf(logs, at) {
   return out;
 }
 
-/** PUR — secondes par bûche : trajet (distance + dénivelé) + coupe, rapportés au nombre de bûches utiles. */
-function trunkCost(t, { pos, want = 1, mates = [] } = {}) {
+const _useful = (t, want) => Math.max(1, Math.min(t.n, Math.max(1, want)));
+/**
+ * PUR — secondes par bûche : trajet + coupe, rapportés au nombre de bûches utiles. Trajet : `walk` (walkTimes) quand on l'a calculé, sinon distance
+ * et dénivelé.
+ */
+function trunkCost(t, { pos, want = 1, mates = [], walk = null } = {}) {
   const d = Math.hypot(t.x + 0.5 - pos.x, t.z + 0.5 - pos.z);
   const climb = Math.abs(t.y - pos.y);
-  let s = d / WALK_BPS + climb * CLIMB_S + APPROACH_S;
+  const fly = d / WALK_BPS + climb * CLIMB_S, foot = walk && walk.get(treeKey(t));
+  let s = (!walk ? fly : foot === undefined ? fly + UNSEEN_S : foot) + APPROACH_S;
   for (const m of mates || []) {
     if (!m) continue;
     const md = Math.hypot(t.x + 0.5 - m.x, t.z + 0.5 - m.z);
     if (md <= MATE_RADIUS && md < d) { s += MATE_PENALTY_S; break; }
   }
-  const useful = Math.max(1, Math.min(t.n, Math.max(1, want)));
-  return s / useful + HAND_LOG_S;
+  return s / _useful(t, want) + HAND_LOG_S;
+}
+
+/**
+ * PUR — secondes de marche jusqu'à portée de chaque tronc, par le sol naturel : Map(treeKey → s), sans ceux qu'on n'atteint pas. Marches d'un
+ * bloc, chutes de trois au plus, feuillage ouvert à la main ; ni roche percée, ni nage, ni pont. S'arrête dès qu'aucun tronc restant ne peut battre
+ * les deux meilleurs. `cell(x, y, z)` → { k, s } (oreRoute.kindOf). Générateur : rend la main toutes les 64 cases.
+ */
+function* walkTimes(cell, trunks, ctx, { maxS = FLOOD_S } = {}) {
+  const from = { x: Math.floor(ctx.pos.x), y: Math.floor(ctx.pos.y + 0.01), z: Math.floor(ctx.pos.z) };
+  const pass = (x, y, z) => { const c = cell(x, y, z); return c.k === AIR ? 0 : c.k === LEAF ? c.s : Infinity; };
+  const room = (x, y, z) => pass(x, y, z) + pass(x, y + 1, z);
+  const ground = (x, y, z) => { const k = cell(x, y, z).k; return k === ROCK || k === HARD || k === LEAF; };   // au départ, un bot est souvent sur un arbre
+  const out = new Map(), cost = new Map(), queue = [], found = [];
+  const add = (x, y, z, c) => {
+    if (!(c <= maxS) || Math.abs(x - from.x) > 127 || Math.abs(z - from.z) > 127) return;
+    const k = ((x - from.x + 128) * 256 + z - from.z + 128) * 512 + y + 64;
+    if (cost.has(k) && cost.get(k) <= c) return;
+    cost.set(k, c);
+    const b = Math.floor(c * 20);
+    (queue[b] || (queue[b] = [])).push({ x, y, z, c, k });
+  };
+  add(from.x, from.y, from.z, 0);
+  const want = ctx.want || 1;
+  let left = (trunks || []).slice(), n = 0;
+  for (let b = 0; b < queue.length && left.length; b++) {
+    for (const q of queue[b] || []) {
+      if (q.c > cost.get(q.k)) continue;                       // retrouvée plus vite entre-temps
+      if (++n % 64 === 0) yield n;
+      left = left.filter((t) => {
+        if (Math.hypot(t.x - q.x, t.y - q.y, t.z - q.z) > ARRIVE) return true;
+        out.set(treeKey(t), q.c);
+        found.push(trunkCost(t, { ...ctx, walk: out }));
+        return false;
+      });
+      if (!left.length) break;
+      for (const [dx, dz] of SIDES) {
+        const x = q.x + dx, z = q.z + dz, w = room(x, q.y, z);
+        if (w < Infinity) {
+          for (let d = 0; d <= DROP_MAX; d++) {
+            if (ground(x, q.y - d - 1, z)) { add(x, q.y - d, z, q.c + w + (d ? DROP_S + 0.08 * d : STEP_S)); break; }
+            if (cell(x, q.y - d - 1, z).k !== AIR) break;
+          }
+        } else if (ground(x, q.y, z)) add(x, q.y + 1, z, q.c + UP_S + room(x, q.y + 1, z) + pass(q.x, q.y + 2, q.z));
+      }
+      const under = cell(q.x, q.y - 1, q.z);
+      if (under.k === LEAF) {                                  // descendre à travers le feuillage
+        for (let d = 1; d <= DROP_MAX + 1; d++) {
+          if (ground(q.x, q.y - d - 1, q.z)) { add(q.x, q.y - d, q.z, q.c + under.s + SINK_S * d); break; }
+          if (cell(q.x, q.y - d - 1, q.z).k !== AIR) break;
+        }
+      }
+      for (const [dx, dz] of CORNERS) {
+        const x = q.x + dx, z = q.z + dz;
+        if (room(x, q.y, z) === 0 && ground(x, q.y - 1, z) && room(x, q.y, q.z) === 0 && room(q.x, q.y, z) === 0) add(x, q.y, z, q.c + DIAG_S);
+      }
+    }
+    if (!found.length) continue;
+    found.sort((p, q) => p - q);
+    const most = left.reduce((m, t) => Math.max(m, _useful(t, want)), 1);
+    if ((b / 20 + APPROACH_S) / most + HAND_LOG_S >= Math.min(found[0] + SPARE_S, found.length > 1 ? found[1] : Infinity)) break;
+  }
+  return out;
 }
 
 /** PUR — le tronc le moins cher par bûche, ou null. `skip(t)` : pied récemment raté. */
@@ -113,6 +192,7 @@ function rankTrunks(trunks, ctx) {
 }
 
 const treeKey = (t) => 'tree:' + t.x + ',' + t.z;
+const _taken = (claims, t, self) => { const c = claims && typeof claims.peek === 'function' ? claims.peek(treeKey(t)) : null; return !!c && c.by !== self; };
 /**
  * CHACUN SON ARBRE (23/12, rdvp1 : trois bots sur le même tronc, 5, 0 et 0 bûches — `pickSpread` ne voit que les
  * coéquipiers à ≤ 10 blocs, et le premier était déjà parti). Le moins cher que personne ne tient, réservé dans les
@@ -122,8 +202,7 @@ function claimTree(claims, trunks, ctx, self) {
   if (!claims || typeof claims.tryClaim !== 'function') return { tree: pickSpread(trunks, ctx, self), key: null };
   const order = rankTrunks(trunks, ctx);
   for (const t of order) {
-    const c = typeof claims.peek === 'function' ? claims.peek(treeKey(t)) : null;
-    if (c && c.by !== self) continue;                          // lecture seule : pas un verrou par arbre pris
+    if (_taken(claims, t, self)) continue;                     // lecture seule : pas un verrou par arbre pris
     if (claims.tryClaim(treeKey(t))) return { tree: t, key: treeKey(t) };
   }
   return { tree: order[0] || null, key: null };
@@ -216,6 +295,7 @@ function _droppedLog(bot, base, skip = null) {
  *   reason : 'no_tree' (rien d'abattable en vue → chemin historique), 'unreachable', 'closer' (raté mais nettement
  *   rapproché) et 'interrupted' (un autre minuteur a pris le but) : l'arbre reste bon, on re-choisit d'ici ; 'no_dig', 'danger', 'cancelled'.
  * opts = { ids, want, maxDistance, isDead(pos), goto(bot, goal, ms, abortIf), danger(), defend(), claims,
+ *          cell() → le monde lu par oreRoute (sans lui : arbres comparés à vol d'oiseau),
  *          outfit(bûches ramassées) → true si quelque chose a été fabriqué }.
  */
 async function fellNearestTree(bot, opts = {}, token = null) {
@@ -245,10 +325,19 @@ async function _fell(bot, opts, token, held) {
   } catch (e) { swallow('fell:mates', e); }
   const trunks = trunksOf(logs, (x, y, z) => { const b = at3(x, y, z); return b ? { name: b.name, solid: b.boundingBox === 'block' } : null; });
   const left0 = trunks.filter((t) => !(isDead && isDead(t)));
-  const pick = claimTree(opts.claims, left0, { pos: { x: p0.x, y: p0.y, z: p0.z }, want, mates }, bot.username);
+  const ctx = { pos: { x: p0.x, y: p0.y, z: p0.z }, want, mates };
+  const free = left0.filter((t) => !_taken(opts.claims, t, bot.username)), near = pickTrunk(free, ctx), c0 = Date.now();
+  if (typeof opts.cell === 'function' && near && (Math.hypot(near.x + 0.5 - p0.x, near.z + 0.5 - p0.z) > SIDE_D || Math.abs(near.y - p0.y) > 1)) {
+    try { const walk = await sliced(walkTimes(opts.cell(), free, ctx)); if (walk.size) ctx.walk = walk; } catch (e) { swallow('fell:walk_times', e); }
+  }
+  const pick = claimTree(opts.claims, left0, ctx, bot.username);
   const tree = pick.tree;
   held.key = pick.key;
   if (!tree) return { ok: false, reason: 'no_tree' };
+  const est = (t) => { const s = ctx.walk && ctx.walk.get(treeKey(t)); return s === undefined || s === null ? null : +s.toFixed(1); };
+  if (ctx.walk && tree !== near && bot._emit) {
+    bot._emit({ type: 'tree_choice', x: tree.x, y: tree.y, z: tree.z, est_s: est(tree), was: { x: near.x, y: near.y, z: near.z, est_s: est(near) }, calc_ms: Date.now() - c0 });
+  }
 
   // À portée de bras : la bûche du bas se casse d'ici, en la VOYANT. Sans ces deux tests (vieux bouchon) : on va au pied.
   const inArm = () => {
@@ -269,7 +358,7 @@ async function _fell(bot, opts, token, held) {
       const p1 = bot.entity.position;
       const left = Math.hypot(tree.x + 0.5 - p1.x, tree.z + 0.5 - p1.z);
       const reason = dist - left >= NEARER ? 'closer' : (w.why === 'stolen' ? 'interrupted' : 'unreachable');
-      return { ok: false, reason, tree, dist: Math.round(dist), left: Math.round(left), dy: Math.round(tree.y - p1.y), walk_ms: Date.now() - t0, why: w.why, err: w.err || undefined };
+      return { ok: false, reason, tree, est_s: est(tree) || undefined, dist: Math.round(dist), left: Math.round(left), dy: Math.round(tree.y - p1.y), walk_ms: Date.now() - t0, why: w.why, err: w.err || undefined };
     }
     if (held.key) { try { opts.claims.refresh(held.key); } catch (e) { swallow('fell:refresh', e); } }
   }
@@ -331,11 +420,11 @@ async function _fell(bot, opts, token, held) {
     }
   }
   const got = Math.max(0, picked());
-  const res = { got, dug, tree, n: tree.n, dist: Math.round(dist), walk_ms: walkMs, took_ms: Date.now() - t0 };
+  const res = { got, dug, tree, n: tree.n, est_s: est(tree) || undefined, dist: Math.round(dist), walk_ms: walkMs, took_ms: Date.now() - t0 };
   if (cancelled()) return Object.assign(res, { ok: got > 0, reason: 'cancelled' });
   if (inDanger()) return Object.assign(res, { ok: got > 0, reason: 'danger' });
   if (dug === 0 && got === 0) return Object.assign(res, { ok: false, reason: 'no_dig' });
   return Object.assign(res, { ok: true });
 }
 
-module.exports = { walkToTree, trunksOf, trunkCost, pickTrunk, pickSpread, claimTree, treeKey, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
+module.exports = { walkToTree, walkTimes, trunksOf, trunkCost, pickTrunk, pickSpread, claimTree, treeKey, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
