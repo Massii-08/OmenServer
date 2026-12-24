@@ -128,8 +128,18 @@ test('pendant une fuite ou un combat de creeper, l outil et le minage des autres
   assert.deepStrictEqual(sb.calls, ['equip:wooden_axe', 'dig:crafting_table']);
   assert.match(String(far), /Digging aborted/, 'loin de sa table, le coup de pioche ne ferait qu un trou fantôme');
 });
-test('creeper : le pathfinder qui creuse pour partir, le mur qu on pose, la noyade → les mains sont libres', () => {
-  for (const o of [{ flee: { keys: false, mode: 'away' } }, { flee: { keys: true, mode: 'wall', walling: true } }, { flee: { keys: true, mode: 'run' }, water: {} }]) {
+// Arène (24/12) : la reprise de la table attendait la fin de la course, la pose du mur lui rouvrait la porte. Sa hache prenait la place du
+// second bloc : 20 murs ratés sur 40, les deux morts de la scène.
+test('creeper : pendant qu il pose son mur, l outil des autres attend encore ; le bloc passe', async () => {
+  const sb = sandbox({ digging: false, held: 'stone_sword' });
+  sb.sleep = () => new Promise(() => {});
+  sb._creeperFlee = { keys: false, mode: 'wall', walling: true, took: 'stone_sword' };
+  sb.bot.equip({ name: 'stone_axe' }, 'hand'); sb.bot.dig({ name: 'crafting_table' }); sb.bot.equip({ name: 'cobblestone' }, 'hand');
+  await settle();
+  assert.deepStrictEqual(sb.calls, ['equip:cobblestone']);
+});
+test('creeper : le pathfinder qui creuse pour partir, la noyade → les mains sont libres', () => {
+  for (const o of [{ flee: { keys: false, mode: 'away' } }, { flee: { keys: true, mode: 'run' }, water: {} }]) {
     const sb = sandbox({ digging: false, held: 'stone_sword' });
     sb._creeperFlee = o.flee; sb._waterEscape = o.water || null;
     sb.bot.equip({ name: 'stone_pickaxe' }, 'hand'); sb.bot.dig({ name: 'stone' });

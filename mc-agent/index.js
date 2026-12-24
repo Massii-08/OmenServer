@@ -23443,12 +23443,12 @@ function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
 
 /**
  * Une fuite ou un combat de creeper tient les mains : l'outil et le coup de pioche d'une autre compétence attendent. Chaque outil sorti
- * vide la recharge (carteE23/NethBot2, 2,41 : sa table reprise pendant la mèche, deux coups perdus, mort ; 13 combats sur 155). Pas quand
- * le pathfinder creuse pour partir, ni pour le mur, ni sous l'eau.
+ * vide la recharge (carteE23/NethBot2, 2,41 : sa table reprise pendant la mèche, deux coups perdus, mort ; 13 combats sur 155), ou prend
+ * la place du second bloc du mur (arène, 20 murs ratés sur 40). Pas quand le pathfinder creuse pour partir, ni sous l'eau.
  */
 function creeperHands() {
   const f = _creeperFlee;
-  return !!f && !!f.keys && !f.walling && !_waterEscape && !_lavaExit;
+  return !!f && !!(f.keys || f.walling) && !_waterEscape && !_lavaExit;
 }
 
 /** Un `dig` ou un outil demandé en plein combat attend sa fin (verrous bornés : DUEL_MAX_MS, CREEPER_LEAVE_MAX_MS). */
