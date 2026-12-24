@@ -119,7 +119,7 @@ function sandbox(o = {}) {
     letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('FURNACE_CARVE_DIST'), constSrc('LATE_COOK_MS'),
     'const carveTo = async () => ({ ok: false }); const handBusy = () => null;',
     ...['setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop', 'furnaceReach', 'furnaceCarve',
-      '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'thinFurnace', 'spreadFurnaces', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay', 'batteryHere'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
+      '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'thinFurnace', 'spreadFurnaces', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'peekFurnace', 'pocketLess', 'smashFurnace', 'furnaceMakeWay', 'batteryHere'].map(fnSrc), constSrc('FURNACE_JOB_KEEP_SKILLS'),
     fnSrc('_furnaceDist'), fnSrc('furnaceJobNear'), fnSrc('setFurnaceJob'), letSrc('_furnaceJobRestored'), fnSrc('restoreFurnaceJob'),
     fnSrc('deferFurnaceJob'), fnSrc('placeFurnace'), fnSrc('emptyFurnace'), fnSrc('startFurnaceJob'), fnSrc('collectFurnaceJob'), fnSrc('furnaceJobTick'), fnSrc('finishFurnaceJob'),
     'this.tryNightWork = tryNightWork; this.nightUndergroundNow = nightUndergroundNow; this.nightSkipGoal = nightSkipGoal;',

@@ -70,4 +70,28 @@ function stoneStairRetry({ reason, tries } = {}) {
   return reason === 'path_stuck' || STAIR_RETRY_RE.test(String(reason || ''));
 }
 
-module.exports = { stoneStairRetry, STONE_STAIR_TRIES, pickTier, stoneBatchWant, stoneStairPlan, STONE_BATCH, STONE_STAIR_MIN_Y, STONE_STAIR_MAX_STEPS };
+// AU-DESSOUS DE L'ESCALIER (24/12, carteE18 : arrivé à y 20 il rend 12 pierres sur 24, puis 2 sur 11 ; de 34 lots partis dans trop peu de fours, 19 étaient
+// sous y 22). Un couloir à plat, pieds et tête : deux pierres par pas. La deepslate concassée fait des fours elle aussi.
+const FLAT_WALK_MAX = 5;                  // la paroi d'une grotte : quelques pas, pas une promenade
+const FLAT_ROCK = /^(stone|cobblestone|deepslate|cobbled_deepslate)$/;
+
+/**
+ * PUR — par où l'ouvrir ? La paroi la plus proche devant soi, dans les quatre sens, telle qu'on la voit : pieds et tête dans la roche, le sol ferme
+ * jusque-là et rien qui coule. sig = { feet: {x,y,z}, read(x,y,z) → bloc } → { dx, dz, walk (pas jusqu'à elle) } | null
+ */
+function flatStone({ feet, read } = {}) {
+  if (!feet || typeof read !== 'function') return null;
+  let best = null;
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (let k = 1; k <= FLAT_WALK_MAX + 1; k++) {
+      const [floor, low, high] = [-1, 0, 1].map((dy) => read(feet.x + dx * k, feet.y + dy, feet.z + dz * k));
+      if (!floor || !low || !high || floor.boundingBox !== 'block' || [low, high].some((b) => /water|lava|fire|cobweb/.test(b.name))) break;
+      if (low.boundingBox === 'empty' && high.boundingBox === 'empty') continue;
+      if (FLAT_ROCK.test(low.name) && FLAT_ROCK.test(high.name) && (!best || k - 1 < best.walk)) best = { dx, dz, walk: k - 1 };
+      break;
+    }
+  }
+  return best;
+}
+
+module.exports = { flatStone, stoneStairRetry, STONE_STAIR_TRIES, pickTier, stoneBatchWant, stoneStairPlan, STONE_BATCH, STONE_STAIR_MIN_Y, STONE_STAIR_MAX_STEPS };

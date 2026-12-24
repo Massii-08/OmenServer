@@ -44,9 +44,22 @@ test('batteryPlan : 4 fers → deux fours ; 3 fers → un seul', () => {
 });
 
 test('batteryPlan : la réserve de pierre (anti-lave) reste en poche, le deepslate concassé compte en plus', () => {
-  assert.strictEqual(F.batteryPlan({ items: bag({ furnace: 1, cobblestone: 20, coal: 9 }), count: 8, canCraft: true }).n, 1);
+  assert.strictEqual(F.batteryPlan({ items: bag({ furnace: 1, cobblestone: 20, coal: 9 }), count: 5, canCraft: true }).n, 1);
   assert.strictEqual(F.batteryPlan({ items: bag({ furnace: 1, cobblestone: 24, coal: 9 }), count: 8, canCraft: true }).n, 2);
   assert.strictEqual(F.batteryPlan({ items: bag({ furnace: 1, cobblestone: 4, cobbled_deepslate: 16, coal: 9 }), count: 8, canCraft: true }).n, 3);
+});
+
+// 24/12, carteE18/NethBot1 5,25 : 24 pierres voulues, 12 prises, vingt en poche ; seize gardées, 14 fers dans UN four, 142 s.
+test('batteryPlan : la réserve cède quand elle coûte plus de trente secondes de cuisson, jamais près de la lave', () => {
+  const o = { items: bag({ crafting_table: 1, stick: 4, furnace: 1, cobblestone: 20, birch_planks: 10 }), count: 14, canCraft: true, keep: F.BATTERY_STONE_KEEP };
+  const p = F.batteryPlan(o);
+  assert.deepStrictEqual([p.n, p.craft, p.stone, p.cookMs], [3, 2, 0, 60000]);
+  assert.strictEqual(F.batteryPlan(Object.assign({ keepMs: Infinity }, o)).n, 1, 'la lave est à quatre blocs');
+  const q = F.batteryPlan(Object.assign({ dig: 28 }, o));
+  assert.deepStrictEqual([q.n, q.stone], [2, 4], 'quatre pierres à casser ici : sept secondes, la réserve reste');
+  assert.strictEqual(F.batteryPlan(Object.assign({ dig: 28, digMs: 9000 }, o)).stone, 0, 'trop chères');
+  const two = F.batteryPlan({ items: bag({ furnace: 2, cobblestone: 12, coal: 9 }), count: 10, canCraft: true, keep: F.BATTERY_STONE_KEEP });
+  assert.deepStrictEqual([two.n, two.craft], [2, 0], 'un troisième four ne gagnerait que dix secondes');
 });
 
 // LES PIERRES D'ABORD (23/12, dixs1) : 12 fers dans un four = 167 s, 9 dans un four = 94 s ; huit pierres se cassent en huit secondes.
@@ -55,7 +68,7 @@ test('batteryPlan : au jour, quatre pierres suffisent en réserve ; sous terre, 
   const o = { items: bag({ cobblestone: 28, coal: 9 }), count: 12, canCraft: true };
   const p = F.batteryPlan(Object.assign({ keep: F.STONE_SPARE_KEEP }, o));
   assert.deepStrictEqual([p.n, p.craft, p.stone], [3, 3, 0]);
-  assert.strictEqual(F.batteryPlan(o).n, 1);
+  assert.strictEqual(F.batteryPlan(Object.assign({ keepMs: Infinity }, o)).n, 1);
 });
 
 test('batteryPlan : les pierres qui manquent se prennent avant d allumer, trois fours dès la première fournée', () => {
