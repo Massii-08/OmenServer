@@ -6,6 +6,8 @@
 // c'est une seule : même une table posée à 3 blocs, en diagonale d'un coin de section, passe inaperçue.
 // Ici : quand la recherche d'origine rend moins que demandé, on lit aussi les sections que la boule touche et qu'elle a
 // sautées. La vision ne change pas (même rayon, mêmes chunks déjà reçus). Recherche par identifiant de bloc seulement.
+const { quickBlocks, wantTable, wantedCells } = require('./quickFind');
+
 const SEC = 16;
 const MAX_RADIUS = 64;
 const SAY_EVERY_MS = 60000;
@@ -32,21 +34,16 @@ function cornerSections(point, r) {
 
 /** Les blocs `ids` de ces sections, à ≤ r de `point`. `need` : on s'arrête dès qu'il y en a assez. */
 function scanSections(bot, sections, ids, point, r, need) {
-  const kinds = bot.registry.blocksByStateId;
-  const ok = new Map();
-  const wanted = (state) => {
-    if (!ok.has(state)) ok.set(state, !!kinds[state] && ids.has(kinds[state].id));
-    return ok.get(state);
-  };
+  const want = wantTable(bot, ids);
   const minY = bot.game.minY;
   const out = [];
   for (const s of sections) {
     if (out.length >= need) break;
     const column = bot.world.getColumn(s.x, s.z);
     const sec = column && column.sections[s.y - (minY >> 4)];
-    if (!sec || (sec.palette && !sec.palette.some(wanted))) continue;
-    for (let i = 0; i < SEC * SEC * SEC; i++) {
-      if (!wanted(sec.data.get(i))) continue;
+    const hits = sec && wantedCells(sec, want);
+    if (hits) for (let i = 0; i < SEC * SEC * SEC; i++) {
+      if (hits[i] !== 1) continue;
       const at = point.offset(s.x * SEC + (i & 15) - point.x, s.y * SEC + (i >> 8) - point.y, s.z * SEC + ((i >> 4) & 15) - point.z);
       if (at.distanceTo(point) <= r) out.push(at);
     }
@@ -61,11 +58,13 @@ function installFindCorners(bot, { emit = () => {}, now = Date.now, onError = ()
   const orig = bot.findBlocks;
   let saidAt = -Infinity;
   bot.findBlocks = function findBlocksWithCorners(options) {
-    const hits = orig.call(this, options);
+    let hits = null;
+    try { hits = quickBlocks(bot, options); } catch (e) { onError(e); }   // la même réponse, sans fabriquer les blocs
+    if (!hits) hits = orig.call(this, options);
     try {
       const { matching, maxDistance: r = 16, count = 1, useExtraInfo } = options;
       if (hits.length >= count || r > MAX_RADIUS || useExtraInfo || typeof matching === 'function') return hits;
-      const ids = new Set([].concat(matching));
+      const ids = [].concat(matching);
       const point = (options.point || bot.entity.position).floored();
       const more = scanSections(bot, cornerSections(point, r), ids, point, r, count - hits.length);
       if (!more.length) return hits;

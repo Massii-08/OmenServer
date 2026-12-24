@@ -146,6 +146,7 @@ function nextOreTarget(memory, world, from, opts = {}) {
 
 // Vrai Vec3 pour bot.blockAt (leçon dcd874d : un POJO nu throw .floored en vrai mineflayer).
 let vec3; try { vec3 = require('vec3'); } catch (e) { vec3 = null; }
+const { stateReader, stateTable } = require('./quickFind');
 function _at(x, y, z) { return vec3 ? vec3(x, y, z) : { x, y, z }; }
 
 const ORE_NAMES = [
@@ -180,6 +181,11 @@ const _OFFS = [
 function isExposed(bot, pos) {
   if (!pos || !bot || typeof bot.blockAt !== 'function') return false;
   const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z);
+  const at = stateReader(bot);
+  if (at) {                                                // en jeu : les numéros d'état suffisent (quickFind.js)
+    const open = stateTable(bot.registry, 'ores:open', _isOpen);
+    return _OFFS.some(([dx, dy, dz]) => { const s = at(x + dx, y + dy, z + dz); return s !== null && open[s] === 1; });
+  }
   for (const [dx, dy, dz] of _OFFS) {
     if (_isOpen(bot.blockAt(_at(x + dx, y + dy, z + dz)))) return true;
   }
@@ -194,10 +200,12 @@ function isExposed(bot, pos) {
 function isWaterAdjacent(bot, pos) {
   if (!pos || !bot || typeof bot.blockAt !== 'function') return false;
   const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z);
+  const at = stateReader(bot); const wet = at && stateTable(bot.registry, 'ores:water', (b) => _WATER.has(b.name));
   for (let dx = -2; dx <= 2; dx++) {
     for (let dy = -2; dy <= 2; dy++) {
       for (let dz = -2; dz <= 2; dz++) {
         if (dx === 0 && dy === 0 && dz === 0) continue;    // le bloc du minerai lui-même
+        if (at) { const s = at(x + dx, y + dy, z + dz); if (s !== null && wet[s]) return true; continue; }
         const b = bot.blockAt(_at(x + dx, y + dy, z + dz));
         if (b && _WATER.has(b.name)) return true;           // 1re eau trouvée → wet (early-exit)
       }
