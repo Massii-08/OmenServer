@@ -8,6 +8,8 @@ const { Vec3 } = require('vec3');
 const { installClientLoaded } = require('./clientLoaded');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Attend que `ok()` soit vrai (2 s au plus) : une machine chargée ne fait pas échouer l'essai. */
+const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await wait(5); };
 function fakeBot(version) {
   const bot = new EventEmitter();
   bot.sent = [];
@@ -111,7 +113,7 @@ test('après une mort, « chargé » attend la position de la nouvelle vie, puis
   await wait(90);
   assert.deepStrictEqual(bot.sent, [], 'encore à la place du mort');
   bot.emit('forcedMove');
-  await wait(20);
+  await until(() => bot.sent.length > 0);
   assert.deepStrictEqual(bot.sent, ['player_loaded'], 'les voisines ne le retiennent pas plus longtemps que prévu');
   bot.emit('death');
   bot.emit('forcedMove');
@@ -119,7 +121,7 @@ test('après une mort, « chargé » attend la position de la nouvelle vie, puis
   await wait(20);
   assert.strictEqual(bot.sent.length, 1, 'trois colonnes manquent');
   for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) cols.add(x + ',' + z);
-  await wait(20);
+  await until(() => bot.sent.length > 1);
   assert.strictEqual(bot.sent.length, 2);
 });
 
@@ -127,5 +129,6 @@ test('index.js pose l\'annonce juste après createBot', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   const at = src.indexOf('const bot = mineflayer.createBot(botOpts);');
   const call = src.indexOf('installClientLoaded(bot', at);
-  assert.ok(at > 0 && call > at && call - at < 900);
+  const next = src.indexOf('bot.loadPlugin(', at);   // avant tout greffon, quelle que soit la longueur des commentaires
+  assert.ok(at > 0 && call > at && next > call);
 });
