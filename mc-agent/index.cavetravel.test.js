@@ -67,6 +67,7 @@ function world(o = {}) {
     }),
   };
   const sb = {
+    caveIronEnough: () => false,                 // l'armure n'est pas encore payée : la grappe se finit
     ck, pos, events: [], items, noted: [], budget: [], foreign: 0, alert: null, busy: null, tunnels: 0, rebuilt: [], digs: [],
     at: () => Math.round((ck.t - T0) / 1000),
     emit(e) { sb.events.push(Object.assign({ s: sb.at() }, e)); },
