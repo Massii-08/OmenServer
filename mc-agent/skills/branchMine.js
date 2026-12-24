@@ -601,8 +601,8 @@ async function safeDigAndOpportunism(bot, target, token, debug, loopOpts) {
 
   // ROCHE NUE → dig DIRECT (phase 3) : collectBlock re-pathfindait vers CHAQUE drop (~1-2 s/bloc
   // de surcoût × milliers de blocs). Les drops tombent dans le tunnel 1×2 — le bot les aspire en
-  // avançant (approach() du palier suivant passe dessus). Pioche la MOINS CHÈRE pour la roche
-  // (la durabilité fer = 3 lingots/250 blocs, plus cher que le gain de vitesse — vécu V3Res1).
+  // avançant (approach() du palier suivant passe dessus).
+  // Pioche : diamant s'il y en a, fer dans l'ardoise au-delà de 60 coups, sinon pierre (gear.js).
   // SANS PIOCHE : jamais de minage à la MAIN (~9 s/bloc deepslate, vécu V3Res4) → bail propre,
   // l'appelant déclenche la récupération de pioche.
   const pickName = cheapestPickFor((bot.inventory && bot.inventory.items()) || [], block.name);

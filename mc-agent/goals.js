@@ -179,7 +179,7 @@ const IRON_CHAIN = [
 ];
 
 // --- Chaîne DIAMANT « zéro → ≥1 diamant ». Étend IRON_CHAIN (pioche fer requise pour drop diamant)
-// puis ajoute 3 buts diamant : buffer cobble (anti-lave murage) → descente Y≤-52 (escalier 1×2
+// puis ajoute 3 buts diamant : buffer cobble (anti-lave murage) → descente Y≤-45 (escalier 1×2
 // diagonal) → branch mining à Y=-54. MONOTONIE via D : tous les buts amont héritent d'un `|| D(c)`
 // pour ne pas redevenir "non satisfaits" quand le cobble/iron est consommé après obtention du diamant.
 // CIBLE CONTINUE (Massii, live 26/07 : « il ne doivent pas s'arreter a seulement quelque diamant,
@@ -279,6 +279,16 @@ function diaWoodGoal(g) {
   return Object.assign({}, g, { met: (c) => g.met(c) || DI(c) || (_diaProof(c) && diaWoodEnough(c)) });
 }
 const CAVE_DIAMOND_BAND_Y = -16;   // au-dessous, on est dans la bande des grottes à diamant
+// Assez bas pour chasser : la densité de diamant à -45 vaut 87 % de celle de -54. Sept marches d'escalier de plus, ou un refus, coûtent
+// bien plus (24/12, siteD14/NethBot3 : `air_at_y_-50` au milieu d'une grotte à diamants, 3 min 36 à relancer la même descente).
+const DEEP_ENOUGH_Y = -45;
+/**
+ * PUR — hauteur de la galerie de repli, quand il n'y a plus de grotte en vue. Assez bas mais plus de deux blocs au-dessus de `targetY`,
+ * branchMine rendrait `wrong_depth` en boucle : elle se perce à la hauteur du bot. Sinon, `targetY`.
+ */
+function galleryY(y, targetY) {
+  return Number.isFinite(y) && y > targetY + 2 && y <= DEEP_ENOUGH_Y ? Math.floor(y) : targetY;
+}
 const _diamondChains = new Map();
 /** Chaîne diamant pour une cible donnée (mémoïsée : la chaîne est un tableau stable par cible). */
 function diamondChain(target) {
@@ -318,13 +328,13 @@ function diamondChain(target) {
     // 16 cobble = ~stack/2 : assez pour murer 2-3 nappes de lave + bridging. Monotone via DT.
     { name: 'cobble_buffer', met: (c) => invCount(c.inv, 'cobblestone') >= 16 || DT(c),
       skill: 'gather',       args: { name: 'stone', count: 16 } },
-    // Y cible -54 : juste au-dessus de la nappe de lave (Y=-55→-63, cf. spec). On accepte y<=-52
-    // (marge de tolérance — l'escalier descend par paliers, on s'arrête dès qu'on franchit le seuil).
+    // Y cible -54 : juste au-dessus de la nappe de lave (Y=-55→-63, cf. spec). Une descente lancée va jusque-là ;
+    // refusée plus bas que DEEP_ENOUGH_Y, elle n'est pas relancée, la chasse commence.
     // GROTTES D'ABORD (Massii 24/10 : « pourquoi creuser des galeries au lieu d'aller dans les grottes ») :
     // déjà dans la bande des diamants (≤ -16) avec un diamant EXPOSÉ connu à ≤ 64 blocs (`c.caveDiamondNear`,
     // ctxExtra) → pas d'escalier, la grotte d'abord. Sans lui, chaque diamant de grotte au-dessus de -52
     // relançait un escalier jusqu'à -54 (19 relances en 106 min, NethBot1, sessions 582-584).
-    { name: 'descend_y54',   met: (c) => (c.y !== undefined && c.y <= -52) || DT(c)
+    { name: 'descend_y54',   met: (c) => (c.y !== undefined && c.y <= DEEP_ENOUGH_Y) || DT(c)
         || (!!c.caveDiamondNear && c.y !== undefined && c.y <= CAVE_DIAMOND_BAND_Y),
       skill: 'descendDiagonal', args: { targetY: -54 } },
     // CAVE-FIRST (Massii, live 26/07 : « les diamants il les allait chercher dans les cave = pas de
@@ -1173,4 +1183,4 @@ function firstUnmet(chain, ctx, skip) {
 
 module.exports = {
   BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, craftableFromPocket, plankable, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
-  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, ironWanted, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
+  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, DEEP_ENOUGH_Y, galleryY, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, ironWanted, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };

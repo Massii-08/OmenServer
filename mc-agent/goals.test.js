@@ -174,6 +174,28 @@ test('DIAMOND descend_y54 : met=false en surface, true en profondeur, true si ci
   assert.strictEqual(goal.met({ inv: { diamond: DIAMOND_TARGET }, y: 70 }), true);
 });
 
+// 24/12, siteD14/NethBot3 : au milieu d'une grotte à diamants, la descente refusée à -49, -51, -50 puis -53, et relancée 3 min 36.
+const { DIAMOND_ARMOR_CHAIN, DEEP_ENOUGH_Y, galleryY } = require('./goals');
+test('DIAMOND descend_y54 : atteint dès -45, la chasse commence ; l armure en diamant veut toujours -52 (sa galerie l exige)', () => {
+  const dia = DIAMOND_CHAIN.find((g) => g.name === 'descend_y54');
+  const arm = DIAMOND_ARMOR_CHAIN.find((g) => g.name === 'descend_y54');
+  assert.deepStrictEqual([-44, -45, -49, -51, -52].map((y) => dia.met({ inv: {}, y })), [false, true, true, true, true]);
+  assert.deepStrictEqual([-45, -49, -51, -52].map((y) => arm.met({ inv: {}, y })), [false, false, false, true]);
+  assert.strictEqual(dia.met({ inv: {} }), false, 'hauteur inconnue');
+  assert.strictEqual(firstUnmet(DIAMOND_CHAIN, { inv: { iron_pickaxe: 1, cobblestone: 16, stick: 4 }, y: -49 }).name, 'diamond_caves');
+  assert.strictEqual(dia.args.targetY, -54, 'une descente lancée va toujours au fond');
+  assert.strictEqual(DEEP_ENOUGH_Y, -45);
+});
+
+test('galleryY : la galerie de repli se perce à sa hauteur de -51 à -45 ; branchMine ne la refuse nulle part au fond', () => {
+  assert.deepStrictEqual([-54, -52, -51, -45, -44, undefined, null, NaN].map((y) => galleryY(y, -54)), [-54, -54, -51, -45, -54, -54, -54, -54]);
+  assert.strictEqual(galleryY(-51.5, -54), -52, 'sur une dalle : un entier');
+  for (let y = -60; y <= -45; y += 0.25) {
+    const t = galleryY(y, -54);
+    assert.ok(Number.isInteger(t) && y <= t + 2 && y >= t - 6, `${y} → ${t} : hors de la fenêtre de skills/branchMine.js`);
+  }
+});
+
 test('DIAMOND cobble_buffer : met=true si cobble>=16 OU cible continue atteinte', () => {
   const goal = DIAMOND_CHAIN.find((g) => g.name === 'cobble_buffer');
   assert.strictEqual(goal.met({ inv: { cobblestone: 16 } }), true);

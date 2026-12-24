@@ -85,7 +85,7 @@ const { equipItem, eat } = require('./skills/equip');
 const { loiter } = require('./skills/loiter');
 const fs = require('fs');
 const { runPlanner } = require('./planner');
-const { chainFor, buildCtxInv, firstUnmet, armorNeed, ironWanted, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket, plankable } = require('./goals');
+const { chainFor, buildCtxInv, firstUnmet, armorNeed, ironWanted, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, galleryY, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket, plankable } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
 const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
@@ -604,6 +604,21 @@ function _noteWorkDepth() {
     const st = loadBaseState() || {};
     saveBaseState(Object.assign({}, st, { workDepth: { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), at: Date.now() } }));
   } catch (e) { /* best-effort */ }
+}
+
+/**
+ * Descente : un chantier qu'on SAIT en surface (signet du four, trajet bois) n'est pas un puits. Oublié sans s'y téléporter (24/12, site6 :
+ * y 96 à 100, trois fois sur trois). La note ne vaut que si elle parle du signet d'aujourd'hui, celui de `_workPos` et de la dernière pose
+ * (`pick_recovery` le repose sans la noter) ; dans le doute on y va, l'atterrissage jugera. → true s'il l'a oublié.
+ */
+function dropSurfaceWork() {
+  const d = (loadBaseState() || {}).workDepth, home = bot._mcaWorkHome;
+  if (!d || !Number.isFinite(d.y) || d.y < 45) return false;
+  if (!_workPos || !(Math.hypot(d.x - _workPos.x, d.z - _workPos.z) <= 8)) return false;
+  if (home && !(Math.hypot(d.x - home.x, d.y - home.y, d.z - home.z) <= 8)) return false;
+  _workSet = false;
+  emit({ type: 'work_not_deep', y: d.y, known: true });
+  return true;
 }
 
 // ── CHANTIER DE DIAMANT PERSISTÉ (deepWork.js, Massii 24/10) ─────────────────────────────────────
@@ -8258,7 +8273,8 @@ async function runGoalSkill(goal, gen) {
       }
     }
     let _viaWork = false;
-    if (NO_GIVE && _workSet && !workNest('go') && bot.entity && bot.entity.position && bot.entity.position.y > 30) {
+    if (NO_GIVE && _workSet && !workNest('go') && bot.entity && bot.entity.position && bot.entity.position.y > 30
+      && !(typeof dropSurfaceWork === 'function' && dropSurfaceWork())) {
       _viaWork = true;
       emit({ type: 'descend_via_home_work' });
       // Pendant l'attente du TP + le settle (jusqu'à ~9 s), l'escalier compte déjà comme en cours : le
@@ -8373,10 +8389,12 @@ async function runGoalSkill(goal, gen) {
     } finally { _diamondHuntBusy = false; }
     if (rCH && rCH.reason === 'no_cave_target') {
       emit({ type: 'cave_travel', reason: 'no_cave_target' });
+      const _gy = (goal.args && goal.args.targetY) || -54;
       return await branchMine(bot, Object.assign(
         { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
           onNoPickaxe: () => rebuildPickHere('branch') },
-        { targetY: (goal.args && goal.args.targetY) || -54, mainLength: 16, branchSpacing: 4, branchLength: 4 },
+        { targetY: typeof galleryY === 'function' && bot.entity && bot.entity.position ? galleryY(bot.entity.position.y, _gy) : _gy,
+          mainLength: 16, branchSpacing: 4, branchLength: 4 },
         lifeGuardOpts('branchMine', _gen)),
       _tok);
     }

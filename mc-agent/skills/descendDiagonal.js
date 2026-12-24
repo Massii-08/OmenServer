@@ -345,7 +345,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
   // SANS PIOCHE : on ne creuse JAMAIS la roche à la main (~9 s/bloc deepslate, absurde —
   // vécu V3Res4). L'appelant déclenche la récupération de pioche. Relu avant CHAQUE bloc : elle casse en pleine marche.
   const noPick = () => !hasPick(bot);
-  // Pioche la moins chère pour la roche (durabilité fer > gain de vitesse, vécu V3Res1), rechoisie à chaque reprise.
+  // Pioche : diamant s'il y en a, fer dans l'ardoise au-delà de 60 coups, sinon pierre (gear.js), rechoisie à chaque reprise.
   const hold = async (b) => { const tool = toolFor(bot, b); return !tool || holdTool(bot, tool.name, token, digRetryMs); };
   /** Casse `t`, outil en main et posé au sol. null = c'est fait, 'carried' = emporté loin de lui, sinon le résultat à rendre. */
   const cut = async (t, { start = null, aim = null } = {}) => {
