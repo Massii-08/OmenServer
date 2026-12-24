@@ -353,7 +353,8 @@ test('un ou deux fers manquent → cuits tout de suite, debout, en pleine galeri
   assert.deepStrictEqual([worn.size, ev(sb, 'forge_skipped').length], [4, 0]);
 });
 
-// carteE17/NethBot3 6,61 (24/12) : un fer cuit sur les deux qui manquaient, `no_piece`, puis trois minutes sans forge avec treize fers bruts.
+// carteE17/NethBot3 6,61 (24/12) : une bûche débitée, UN fer cuit sur les deux qui manquaient (`no_piece`), treize bruts encore en poche. La forge se
+// mettait alors trois minutes au repos ; dans cette partie le but d'armure l'a refaite trois secondes après.
 test('fonte coupée à mi-chemin → la forge finit tout de suite, pas trois minutes plus tard', async () => {
   const { sb, worn } = forging({ worn: THREE, bag: { raw_iron: 13, iron_ingot: 6, coal: 4 } });
   const cook = sb.ensureArmor;

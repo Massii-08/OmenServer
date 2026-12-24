@@ -12435,7 +12435,7 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   const dry = !!left && left.act === 'smelt' && !forgeBurns(left.need);
   const cut = tok.cancelled || (r && r.reason === 'cancelled') || (_rdvPending && _rdvPending.cut);   // un donneur, une blessure, la faim : elle reprend au retour
   const stalled = !gained && /^smelt:(stalled|timeout)$/.test((r && r.why) || '') && iron() >= iron0 && !_forgeStalled;
-  const some = !!left && left.act === 'smelt' && forgeSig().ingots > ingots0;    // cuit en partie : le reste tout de suite (carteE17/NethBot3 : 3 min de repos pour un fer)
+  const some = !!left && left.act === 'smelt' && forgeSig().ingots > ingots0;    // cuit en partie : le reste tout de suite, sans les trois minutes de repos (carteE17/NethBot3 : un fer sur les deux)
   if (!gained && !dry && !cut && !some) _forgeRetryAt = Date.now() + (stalled ? FORGE_STALL_RETRY_MS : FORGE_RETRY_MS);
   _forgeStalled = stalled;
   emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: gained, worn, reason: gained ? null : ((r && (r.why || r.reason)) || 'no_piece'),
