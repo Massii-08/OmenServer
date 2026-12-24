@@ -50,9 +50,12 @@ function columnSafe(moves, cache, x, y, z) {
   return ok;
 }
 
-/** En courant (ou en sautant tout de suite) droit vers `node`, y arrive-t-on d'une traite ? Vraie physique, état réel. */
+/**
+ * En courant (ou en sautant tout de suite) droit vers `node`, y arrive-t-on d'une traite ? Vraie physique, état réel, et l'allure permise :
+ * sprint coupé par la faim, le saut jugé en courant n'était jamais tenté par la bibliothèque, qui le juge au pas.
+ */
 function glides(bot, world, moves, cache, node, jump) {
-  const st = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump, sprint: true, sneak: false });
+  const st = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump, sprint: moves.allowSprinting !== false, sneak: false });
   const low = Math.min(st.pos.y, node.y) - 0.6;
   for (let i = 0; i < (jump ? JUMP_TICKS : RUN_TICKS); i++) {
     st.yaw = Math.atan2(st.pos.x - node.x, st.pos.z - node.z);
@@ -65,6 +68,15 @@ function glides(bot, world, moves, cache, node, jump) {
     if (Math.abs(node.x - st.pos.x) <= REACH && Math.abs(node.z - st.pos.z) <= REACH && Math.abs(node.y - st.pos.y) < 1) return true;
   }
   return false;
+}
+
+/** Des cases coupées avant `aim`, celles qui sont encore devant `p` : rendues toutes, elles ramenaient le bot à la première, sans fin (dixu2/NethBot2, 33 s). */
+function stillAhead(cut, aim, p) {
+  const all = cut.concat(aim);
+  let i = 0;
+  for (let j = 1; j < all.length; j++) if (p.distanceTo(all[j]) < p.distanceTo(all[i])) i = j;
+  if (i + 1 < all.length && p.distanceTo(all[i + 1]) < all[i].distanceTo(all[i + 1])) i++;   // déjà entre les deux
+  return all.slice(i, -1);
 }
 
 /**
@@ -181,8 +193,9 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     if (!on || busy() || !free(path[0]) || bot.usingHeldItem) { calm(); return; }
     wanted = !!bot.getControlState('forward');
     if (!wanted && skipped.length && path[0] === aim) {
-      path.unshift(...skipped); skipped = []; aim = path[0]; restUntil = now() + REST_MS;
-      return;
+      const left = stillAhead(skipped, aim, p);
+      skipped = [];
+      if (left.length) { path.unshift(...left); aim = path[0]; restUntil = now() + REST_MS; return; }
     }
     halt = !wanted && e.onGround ? halt + 1 : 0;
     if (!pushFrom || p.distanceTo(pushFrom) >= PUSH_MOVED) { pushFrom = p.clone(); push = 0; } else push++;
@@ -191,4 +204,4 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
   return { bad };
 }
 
-module.exports = { installStride, glides, columnSafe, cellKey };
+module.exports = { installStride, glides, stillAhead, columnSafe, cellKey };
