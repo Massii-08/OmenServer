@@ -19,12 +19,13 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'craftHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
-  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'digFurnaceStone', 'pocketShows'];
+  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'digFurnaceStone', 'pocketShows', 'nearNeedsNow'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
-/** o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
+/** o.near : ce qui est en vue autour du four ({ coal, stone, wood }) ; o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
 function sandbox(o = {}) {
   const clock = { t: T0 };
+  const near = o.near || {};
   const bag = Object.assign({ furnace: 1 }, o.bag);
   const ovens = new Map();
   const add = (n, q) => { bag[n] = (bag[n] || 0) + q; };
@@ -96,13 +97,15 @@ function sandbox(o = {}) {
       }
       return { ok: false, reason: 'max_depth' };
     },
-    gather: async () => { clock.t += 5000; return { ok: false, reason: 'collect_failed' }; }, require: () => ({ scanExposedOres: () => [] }),
+    gathers: [], woodStillNeeded: () => o.woodNeed || 0,
+    gather: async (b, a) => { sb.gathers.push([a.name[0], a.count]); clock.t += 5000; return { ok: false, reason: 'collect_failed' }; },
+    require: () => ({ scanExposedOres: (b, q) => (near.coal && q.names.includes('coal_ore') ? [{ x: 4, y: 64, z: 0 }] : []) }),
     smeltWithFurnace: async (i, out, n) => { sb.direct = n; return { ok: true, got: n }; },
     bot: {
       health: 20, entity: { position: pos, onGround: true },
       inventory: { items: () => Object.keys(bag).filter((n) => bag[n] > 0).map((name) => ({ name, count: bag[name] })) },
-      registry: { itemsByName: Object.fromEntries(Object.entries(IDS).map(([k, id]) => [k, { id }])), blocksByName: { furnace: { id: 50 }, stone: { id: 52 } } },
-      findBlock: () => null, findBlocks: () => [], blockAt: (p) => block(p), pathfinder: { goto: async () => {} },
+      registry: { itemsByName: Object.fromEntries(Object.entries(IDS).map(([k, id]) => [k, { id }])), blocksByName: { furnace: { id: 50 }, stone: { id: 52 }, oak_log: { id: 53 } } },
+      findBlock: () => null, findBlocks: ({ matching }) => ((near.stone && matching.includes(52)) || (near.wood && matching.includes(53)) ? [{ x: 3, y: 64, z: 0 }] : []), blockAt: (p) => block(p), pathfinder: { goto: async () => {} },
       openFurnace: async (b) => {
         opens++; clock.t += 150; sb.depth.push(sb._craftDepth);
         for (const l of late.splice(0)) l.fn();                      // ouverte, la fenêtre montre la poche du serveur
@@ -199,6 +202,25 @@ test('un combat pendant qu un four est prêt en avance : rien ne bouge, tout est
   assert.strictEqual(sb.bag.furnace, 3);
   assert.strictEqual(sb.job(), null);
   clean(sb);
+});
+
+// 24/12, huit parties : 61 corvées de charbon, de bois et de pierre pendant la cuisson, 17 utiles ; la pierre 4 fois sur 19.
+test('pendant la cuisson, il ne ramasse que ce qui manque : le reste du temps il attend devant, prêt à partir', async () => {
+  const near = { coal: true, stone: true, wood: true };
+  const run = async (o) => {
+    const sb = sandbox({ near, ...o, bag: { ...RICH, torch: 8, ...o.bag } });
+    assert.strictEqual((await sb.cookIron(8, 'armor', { work: true })).got, 8);
+    clean(sb);
+    return sb;
+  };
+  const calm = await run({ bag: { furnace: 3, coal: 6, cobblestone: 10 } });
+  assert.deepStrictEqual([...calm.gathers], [], 'trois fours et trois charbons : tout est là pour les seize fers qui restent');
+  const one = await run({ rock: 0, bag: { coal: 6, cobblestone: 2 } });
+  assert.deepStrictEqual([...one.gathers], [['stone', 18]], 'un seul four : de quoi en tailler deux');
+  const dark = await run({ bag: { furnace: 3, coal: 3, cobblestone: 10 } });
+  assert.deepStrictEqual([...dark.gathers], [['coal_ore', 3]], 'plus rien à brûler ensuite');
+  const wood = await run({ near: { stone: true, wood: true }, woodNeed: 13, bag: { furnace: 3, coal: 6, cobblestone: 10 } });
+  assert.deepStrictEqual([...wood.gathers], [['oak_log', 4]], 'bâtons, bouclier : le bois qui manque');
 });
 
 test('sans pierre ni four de rechange : un seul four, comme avant', async () => {
