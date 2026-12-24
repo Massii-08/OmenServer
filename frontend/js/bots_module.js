@@ -1334,6 +1334,7 @@ const BotsModule = {
  const showForm = !!this._mcaWorkerForm;
  // L'état « lancement en cours » est rendu ici : l'auto-refresh 5s recrée les boutons.
  const launching = this._mcaLaunchingGroup === g.id;
+ const off = launching ? ' disabled style="opacity:.5;cursor:not-allowed;"' : '';
  const rows = workers.map((b) => {
   const sess = this._botSession(b.username);
   const online = !!sess;
@@ -1344,7 +1345,7 @@ const BotsModule = {
    : `<span class="badge" style="margin-left:6px;">${Lang.t('mcagent.bot.offline')}</span>`;
   const actionBtn = online
    ? `<button class="btn btn-secondary btn-sm" onclick="BotsModule.stopWorkerBot('${this._escapeHtml(String(sess.id))}')">${Lang.t('mcagent.bot.stop')}</button>`
-   : `<button class="btn btn-primary btn-sm"${launching ? ' disabled' : ''} onclick="BotsModule.startWorkerBot('${this._escapeHtml(b.id)}')">${Lang.t('mcagent.bot.launch')}</button>`;
+   : `<button class="btn btn-primary btn-sm"${off} onclick="BotsModule.startWorkerBot('${this._escapeHtml(b.id)}')">${Lang.t('mcagent.bot.launch')}</button>`;
   const quotaBlock = (online && sess.quota) ? this._quotaBars(sess) : '';
   return `
   <div style="padding:10px 12px;background:var(--bg-elev-2);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;">
@@ -1370,7 +1371,7 @@ const BotsModule = {
  ].map(([value, key]) => `<option value="${value}"${value === mode ? ' selected' : ''}>${Lang.t(key)}</option>`).join('');
  const showLaunchAll = launching || workers.filter((b) => !this._botSession(b.username)).length >= 2;
  const launchAllBtn = showLaunchAll
-  ? `<button id="mca-w-launch-all" class="btn btn-primary btn-sm"${launching ? ' disabled' : ''} onclick="BotsModule.startAllWorkerBots()">${Lang.t(launching ? 'mcagent.bot.launch_all_busy' : 'mcagent.bot.launch_all')}</button>`
+  ? `<button id="mca-w-launch-all" class="btn btn-primary btn-sm"${off} onclick="BotsModule.startAllWorkerBots()">${Lang.t(launching ? 'mcagent.bot.launch_all_busy' : 'mcagent.bot.launch_all')}</button>`
   : '';
  root.innerHTML = `
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
