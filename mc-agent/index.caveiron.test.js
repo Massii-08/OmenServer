@@ -82,7 +82,7 @@ function sandbox(o = {}) {
     letSrc('_caveLastRawIron'), letSrc('_caveTooFarEmitAt'),
     fnSrc('_caveRawIron'), fnSrc('_caveBudgetBlocks'), fnSrc('_caveBudgetRecord'),
     fnSrc('_caveInvTier'), fnSrc('_caveLiveIronScan'), fnSrc('_caveWorld'), fnSrc('_caveWorldOres'), fnSrc('loadCaveFails'), fnSrc('noteCaveTried'),
-    fnSrc('ironCaveCtx'), fnSrc('runCaveIron'), fnSrc('ironCaveBeforeGather'),
+    fnSrc('ironCaveCtx'), fnSrc('caveIronEnough'), fnSrc('runCaveIron'), fnSrc('ironCaveBeforeGather'),
     'this.ironCaveBeforeGather = ironCaveBeforeGather;',
     'this.ironCaveCtx = ironCaveCtx; this.runCaveIron = runCaveIron; this.noteCaveTried = noteCaveTried;',
     'this.resetCache = () => { _ironCaveCache = { at: 0, cave: null }; };'].join('\n'));
@@ -222,7 +222,28 @@ test('runCaveIron({ target, tok, deadline }) : cette grappe-là, à l heure dite
   assert.strictEqual((await go({ ok: true, mined: 3, iron_got: 3 })).base.caveFails.length, 1, 'finie : notée comme les autres');
   const plain = sandbox({ ores: GRAPPE });
   await plain.runCaveIron();
-  assert.deepStrictEqual([plain.captured.deadline, plain.captured.stop], [undefined, null]);
+  assert.strictEqual(plain.captured.deadline, undefined);
+});
+
+// 24/12 (carteB28/NethBot1 9,0) : la montagne s'arrêtait au compte, la grotte finissait toujours sa grappe.
+test('la sortie à la grotte s arrête quand la poche paie l armure ; ce qui reste est encore bon, et rien n est noté raté', async () => {
+  const go = async (skillResult, o = {}) => {
+    const sb = sandbox({ ores: GRAPPE, skillResult, ...o });
+    sb._mountainStopNow = (night, ores) => { sb.asked = [night, ores.length]; return sb.full ? 'enough' : null; };
+    sb.r = await sb.runCaveIron();
+    return sb;
+  };
+  const sb = await go({ ok: true, reason: 'enough', mined: 2, iron_got: 2, cut: 'enough' });
+  assert.strictEqual(sb.captured.stop(), false);
+  sb.full = true;
+  assert.strictEqual(sb.captured.stop(), true);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(sb.asked)), [true, 3], 'la nuit ne coupe pas une grotte');
+  assert.deepStrictEqual([sb.r.ok, sb.base.caveFails], [true, undefined], 'on pourra y revenir');
+  const gift = await go({ ok: false, reason: 'enough', iron_got: 0 });
+  assert.deepStrictEqual([JSON.parse(JSON.stringify(gift.r)), gift.base.caveFails], [{ held: 'enough' }, undefined], 'un cadeau reçu en route : ni succès ni échec');
+  const donor = await go({ ok: true, mined: 3, iron_got: 3 }, { objective: 'iron_help' });
+  donor.full = true;
+  assert.strictEqual(donor.captured.stop(), false, 'un donneur vide la grappe');
 });
 
 test('runCaveIron : claim refusée → cave_failed claimed, skill non lancé', async () => {

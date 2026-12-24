@@ -23,6 +23,7 @@ function sandbox(o = {}) {
     vec3Lib: V, taskToken: { cancelled: false }, _tpCount: 0, _teamClaims: null, _caveTripBusy: false, _mountainBusy: false, _furnaceJob: null, furnaceJobNear: () => true,
     _mountainCache: {}, mountainIronPick: require('./mountainIron'), caveIronPick: require('./caveIron'),
     mountainMine: require('./skills/mountainMine').mountainMine, armorNeed: require('./goals').armorNeed, buildCtxInv: require('./goals').buildCtxInv,
+    ironWanted: G.ironWanted, shieldOnArm: () => o.shield !== false,
     helpIronLeft: G.helpIronLeft, world: { objective: { type: o.aid === undefined ? 'iron_armor' : 'iron_help' } }, ironAidNow: () => (typeof o.aid === 'function' ? o.aid(sb) : o.aid),
     ironAidPure: require('./ironAid'), presence: { list: () => { sb.reads = (sb.reads || 0) + 1; return o.mates || []; } },
     PASSIVE_FOOD_MOBS: require('./survival').PASSIVE_FOOD_MOBS, caveApproachBudgetMs: require('./skills/caveHunt').approachBudgetMs,
@@ -56,7 +57,7 @@ function sandbox(o = {}) {
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
     grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'), grab(/^const MOUNTAIN_ROUTE_MIN = .+$/m, 'MOUNTAIN_ROUTE_MIN'),
     grab(/^const ROUTE_STALL_MS = .+$/m, 'ROUTE_STALL_MS'), grab(/^let _routeBusy = .+$/m, '_routeBusy'), grab(/^const _routeSnags = .+$/m, '_routeSnags'),
-    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', 'ironShortNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_ironAtHand', '_routePlan', '_routeMissed', '_mountainRoute', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', 'ironWantedNow', 'ironShortNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_ironAtHand', '_routePlan', '_routeMissed', '_mountainRoute', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
     'this.busy = () => _routeBusy; this.go = runMountainIron; this.gain = skillExpiredGain; this.short = ironShortNow;'].join('\n'), sb);
   return sb;
 }
@@ -127,6 +128,14 @@ test('pioche en pierre cassée, rien pour en refaire : no_pick tout de suite, et
     assert.deepStrictEqual(sb.notes, [], 'on peut y revenir');
     assert.deepStrictEqual(JSON.parse(JSON.stringify(asked.at(-1))), ['mountain', { ore: true }]);
   }
+});
+
+// 24/12 (carteD18/NethBot3 4,31 ; dixv10/NethBot3 4,19) : trois fers de plus pour une pioche que l'armure n'attend pas, 35 à 77 s de colline.
+test('le compte : l armure et le lingot du bouclier, pas la pioche en fer', async () => {
+  const at = async (o) => { const sb = sandbox({ worn: ['iron_helmet', 'iron_leggings', 'iron_chestplate'], items: [{ name: 'raw_iron', count: 2 }], ores: VEIN(8), ...o });
+    return [sb.short(), (await sb.go()).iron_got, done(sb).outcome]; };
+  assert.deepStrictEqual(await at({}), [2, 2, 'enough'], 'bottes : quatre fers');
+  assert.deepStrictEqual(await at({ shield: false }), [3, 3, 'enough'], 'et un pour le bouclier');
 });
 
 test('il ne lui manque pas ce qu un aidant lui apporte', () => {

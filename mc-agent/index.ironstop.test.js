@@ -5,14 +5,14 @@ const assert = require('node:assert');
 const vm = require('node:vm');
 const SRC = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (n) => { const m = SRC.match(new RegExp(`^(?:async )?function ${n}\\([\\s\\S]*?^}`, 'm')); assert.ok(m, n); return m[0]; };
-const { armorNeed } = require('./goals');
+const { armorNeed, ironWanted } = require('./goals');
 
 function sandbox(o = {}) {
   const sb = { inv: o.inv || {}, worn: o.worn || [], cave: null, _furnaceJob: o.job || null, near: o.near !== false, bot: {}, _ironAid: null,
-    world: { objective: { type: 'iron_armor' } }, Math, Number, armorNeed, swallow: () => {},
+    world: { objective: { type: 'iron_armor' } }, Math, Number, armorNeed, ironWanted, shieldOnArm: () => o.shield !== false, swallow: () => {},
     buildCtxInv: () => sb.inv, _wornArmor: () => sb.worn, furnaceJobNear: () => sb.near, incomingLeave: () => o.coming || [], ironCaveForPlanner: () => sb.cave };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + ['ironStillToFind', 'ironCaveWatch', 'ironDeepStop'].map(fnSrc).join('\n'), sb);
+  vm.runInContext("'use strict';\n" + ['ironWantedNow', 'ironStillToFind', 'ironCaveWatch', 'ironDeepStop'].map(fnSrc).join('\n'), sb);
   return sb;
 }
 const WORN3 = ['iron_chestplate', 'iron_leggings', 'iron_helmet'];
@@ -23,6 +23,8 @@ test('besoin de fer : poche, pièces portées et four proche déduits', () => {
   assert.strictEqual(sandbox({ inv: { iron_pickaxe: 1 }, worn: WORN3, coming: ['iron_boots'] }).ironStillToFind(), 0, 'les bottes arrivent');
   sb.near = false;
   assert.strictEqual(sb.ironStillToFind(), 3, 'un four laissé loin ne compte pas');
+  assert.strictEqual(sandbox({ inv: { stone_pickaxe: 1, raw_iron: 1 }, worn: WORN3 }).ironStillToFind(), 3, 'la pioche en fer n est pas dans le compte');
+  assert.strictEqual(sandbox({ inv: { stone_pickaxe: 1, raw_iron: 1 }, worn: WORN3, shield: false }).ironStillToFind(), 4, 'le lingot du bouclier y est');
 });
 
 test('ironDeepStop : charger ou vider le four ne fausse pas le compte', () => {

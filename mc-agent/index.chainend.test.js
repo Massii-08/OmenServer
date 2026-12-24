@@ -27,7 +27,7 @@ function sandbox(o = {}) {
     taskToken: { cancelled: false }, world: { objective: { type: o.objective || 'iron_armor' } }, bot: {}, buildCtxInv: () => sb.inv, ctxExtra: () => ({ worn: sb.worn }),
     _furnaceJob: o.furnace ? { count: 8 } : null, FURNACE_JOB_KEEP_SKILLS: new Set(), furnaceHolds: () => false,
     finishFurnaceJob: async () => { clock.t += 30000; o.furnace(sb); sb._furnaceJob = null; }, ironAidShareStep: async () => {}, _wornArmor: () => sb.worn,
-    pickFrontier: async () => {}, craftLowHpBlocked: () => false, _forgeRetryAt: 0, FORGE_MAX_MS: 1,
+    pickFrontier: async () => {}, craftLowHpBlocked: () => false, _forgeRetryAt: 0, FORGE_MAX_MS: 1, FORGE_ROUNDS: 4,
     forgeSig: () => ({ ironKeep: 0 }), forgePlan: () => (o.forge ? { act: 'craft' } : null), _forgeRun: async () => { clock.t += 3000; sb.forged = (sb.forged || 0) + 1; o.forge(sb); },
     boundedTask: async (f) => f(), timeoutFor: () => 1, _skillInFlight: 0, _curGoal: null, MINING_GOALS: new Set(), _zoneMiningMs: 0, isLowHpSkip: () => false,
     runGoalSkill: async (g) => { sb.ran.push(g.name); return { ok: true }; },

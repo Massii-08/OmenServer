@@ -31,7 +31,8 @@ const TORCH_EVERY_ORES = 3;          // une torche tous les 3 minerais traités 
  *   markWork()          → bool   pose le home work à l'entrée (best-effort)
  *   refreshClaim()      → void
  *   emit, now, maxMs
- *   deadline, stop() : pendant une cuisson, l'heure de repartir (absolue, sans minage garanti) et le compte atteint → `cut`
+ *   deadline, stop() : pendant une cuisson, l'heure de repartir (absolue, sans minage garanti) et le compte atteint → `cut` ;
+ *     sans `deadline` (la vraie sortie), le compte atteint → `cut: 'enough'`, ou raison `enough` si rien n'était encore miné
  * @returns {Promise<{ok:boolean, reason?:string, mined:number, gone:number, hidden:number, took_s:number,
  *   travel_s:number, mine_s:number, iron_got:number}>}
  */
@@ -80,6 +81,8 @@ async function caveIron(o = {}, token = null) {
   let processed = 0, taken = 0;
   for (const ore of cave.ores) {
     if (cancelled()) return stats.mined > 0 ? done() : fail('cancelled');
+    // Le compte atteint pendant une vraie sortie : on rentre forger, sans noter la grappe (carteB28/NethBot1 9,0 : 49 s de tunnel de trop).
+    if (!timed && now() < deadline && typeof o.stop === 'function' && o.stop()) return stats.mined > 0 ? Object.assign(done('enough'), { cut: 'enough' }) : fail('enough');
     if (now() >= deadline || (typeof o.stop === 'function' && o.stop())) return stats.mined > 0 ? Object.assign(done(), { cut: true }) : fail('timeout');
     await safe(() => o.refreshClaim(), null);
     let st = await safe(() => o.oreState(ore), 'unknown');

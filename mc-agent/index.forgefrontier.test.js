@@ -43,7 +43,7 @@ function sandbox(o = {}) {
     stoneHere: () => ({}), woodStillNeeded: () => 0, helpIronLeftNow: () => 0, ironAidPure: require('./ironAid'), ironAidNow: () => null, teamIronNow: () => 0, digFurnaceStone: async () => {}, pocketShows: async () => true, lavaNearby: () => false, 
     FURNACE_CARVE_DIST: 20, LATE_COOK_MS: 12000, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
     craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false,
-    _tpCount: 0, _tpWarmupAt: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
+    _tpCount: 0, _tpWarmupAt: 0, _lifeGen: 1, _nearestThreatDist: () => null, foesInSight: () => sb.foes || [], _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
     runGoalSkill: async (g) => { sb.fuelRuns = (sb.fuelRuns || []).concat(g); return o.fuelFound ? (add('coal', 3), { ok: true }) : { ok: false, reason: 'not_found' }; },
     _workSet: false, _workPos: null, loadBaseState: () => ({}), saveBaseState: () => true,
     craftLowHpBlocked: () => false, isInWater: () => false, nightLockdownNow: () => !!o.night, nightUndergroundNow: () => false,
@@ -250,6 +250,48 @@ test('forgeFrontier : assez de fer pour une pièce → ensureArmor ; échec → 
   assert.strictEqual(sb._skillInFlight, 0); assert.strictEqual(sb._armorBusy, false);
   await sb.forgeFrontier({ name: 'logs', skill: 'gatherLog' });
   assert.strictEqual(sb.armorCalls.length, 1, 'cooldown');
+});
+
+// ─── ELLE BOUCLE (24/12) ─── 29 parties : une pièce posée, la poche payait déjà la suivante 73 fois sur 201 et tout le reste 37 fois ; le but
+// choisi avant la forge partait quand même. dixv10/NethBot3 4,19 : casque et jambières, 9 bruts, puis 35 s de colline avant le four du plastron.
+const PIECES = [['iron_boots', 4], ['iron_helmet', 5], ['iron_leggings', 7], ['iron_chestplate', 8]];
+/** ensureArmor du bac : cuit ce qui manque à la pièce la moins chère, puis forge tout ce que les lingots paient. */
+function forging(o, after = () => {}) {
+  const sb = sandbox(o);
+  const worn = new Set(o.worn || []);
+  sb._wornArmor = () => worn;
+  const next = () => PIECES.find(([p]) => !worn.has(p));
+  sb.ensureArmor = async (a) => {
+    sb.armorCalls.push(a);
+    const short = next()[1] - (sb.bag.iron_ingot || 0);
+    if (short > 0) { sb.bag.raw_iron -= short; sb.bag.iron_ingot = (sb.bag.iron_ingot || 0) + short; }
+    for (let p = next(); p && sb.bag.iron_ingot >= p[1]; p = next()) { worn.add(p[0]); sb.bag.iron_ingot -= p[1]; }
+    after(sb);
+    return { ok: true };
+  };
+  return { sb, worn };
+}
+const HILL = { name: 'mountain_iron', skill: 'mountainIron' };
+
+test('la forge boucle : la poche paie la suivante → elle recommence sans rendre la main', async () => {
+  const run = async (o, after) => { const { sb, worn } = forging(o, after); await sb.forgeFrontier(HILL); return [worn.size, sb.armorCalls.length]; };
+  assert.deepStrictEqual(await run({ worn: ['iron_boots'], bag: { iron_ingot: 12, raw_iron: 9, coal: 4 } }), [4, 2], 'casque et jambières, puis le plastron');
+  assert.deepStrictEqual(await run({ bag: { raw_iron: 24, coal: 6 } }), [4, 4], 'nu, tout son fer en poche : les quatre');
+  assert.deepStrictEqual(await run({ worn: ['iron_boots'], bag: { iron_ingot: 12, raw_iron: 7, coal: 4 } }), [3, 1], 'sept bruts ne font pas un plastron');
+});
+
+test('la forge boucle, mais rend la main : jeton tombé, donneur qui appelle, monstre en vue, blessé, pièce qui ne sort pas', async () => {
+  const run = async (after) => { const { sb, worn } = forging({ worn: ['iron_boots'], bag: { iron_ingot: 12, raw_iron: 9, coal: 4 } }, after); await sb.forgeFrontier(HILL); return [worn.size, sb.armorCalls.length]; };
+  assert.deepStrictEqual(await run((sb) => { sb.taskToken.cancelled = true; }), [3, 1]);
+  assert.deepStrictEqual(await run((sb) => { sb.taskToken = { cancelled: false }; }), [3, 1], 'le jeton du suivant n est pas le sien');
+  assert.deepStrictEqual(await run((sb) => { sb._rdvPending = { from: 'NethBot1' }; }), [3, 1]);
+  assert.deepStrictEqual(await run((sb) => { sb.foes = [{ name: 'creeper', dist: 8 }]; }), [3, 1]);
+  assert.deepStrictEqual(await run((sb) => { sb.foes = [{ name: 'zombie', dist: 20 }]; }), [4, 2], 'loin : il a le temps de charger');
+  assert.deepStrictEqual(await run((sb) => { sb.craftLowHpBlocked = () => true; }), [3, 1]);
+  assert.deepStrictEqual(await run((sb) => { sb.nightLockdownNow = () => true; }), [3, 1], 'la nuit tombe sur un nu : l abri d abord');
+  const stuck = sandbox({ bag: { raw_iron: 24, coal: 6 } });
+  await stuck.forgeFrontier(HILL);
+  assert.strictEqual(stuck.armorCalls.length, 1, 'rien n est sorti : pas de seconde fonte');
 });
 
 test('forge coupée (blessé pendant la sortie, mort) → elle reprend au but suivant, pas trois minutes plus tard', async () => {

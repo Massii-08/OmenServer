@@ -377,11 +377,16 @@ function armorWornOk(c, minRank) {
 // le planner re-boucle), puis ÉQUIPEMENT vérifié (porter ≠ avoir en poche).
 const IA = (c) => armorNeed(c, 3) === 0;          // 4 slots couverts fer-ou-mieux (poche ou porté)
 const IA_WORN = (c) => armorWornOk(c, 3);         // 4 slots PORTÉS fer-ou-mieux (DoD T1)
-// Fer TOTAL encore requis : 3 lingots pioche (si manquante) + besoin d'armure RESTANT.
+// Fer TOTAL encore requis : le besoin d'armure RESTANT. La pioche en fer n'y est plus (24/12) : trois fers de plus à chercher,
+// 35 à 77 s de colline ou de grotte alors que la poche payait tout le reste (carteD18/NethBot3, dixv10/NethBot3) ; le surplus la paie.
 // `c.furnaceIron` (22/12) : fer DANS le four laissé à cuire à portée (ctxExtra) — il est à nous, on ne le re-mine pas.
 const ironTotal = (c) => invCount(c.inv, 'iron_ingot') + invCount(c.inv, 'raw_iron') + (Number(c.furnaceIron) || 0);
-const ironNeedTotal = (c) => (invCount(c.inv, 'iron_pickaxe') >= 1 ? 0 : 3) + armorNeed(c, 3);
-const ironOK = (c) => ironTotal(c) >= ironNeedTotal(c);
+const ironOK = (c) => ironTotal(c) >= armorNeed(c, 3);
+/** PUR — ce qu'une sortie rapporte, poche non déduite : l'armure qui manque et le lingot du bouclier. Complet : 0. */
+function ironWanted(c) {
+  const n = armorNeed(c, 3);
+  return n > 0 && !hasShield(c) ? n + 1 : n;
+}
 // Préfixe bois/pierre/four d'IRON_CHAIN — SANS ses buts fer (gather de surface). Vécu run nether
 // (24 sessions mortes en death_loop) : le fer de SURFACE est introuvable (anneaux explore 240
 // stériles) → roaming → noyades + mobs → morts en boucle. Le fer vient du BRANCH-MINING à Y16
@@ -612,7 +617,8 @@ const IRON_ARMOR_CHAIN = [
     skill: 'gatherLog',   args: { count: 4 } },
   { name: 'iron_ingot',   met: (c) => invCount(c.inv, 'iron_ingot') >= 4 || invCount(c.inv, 'iron_pickaxe') >= 1 || IA(c),
     skill: 'smeltIron',   args: { count: 4 } },
-  { name: 'iron_pickaxe', met: (c) => invCount(c.inv, 'iron_pickaxe') >= 1 || IA(c),
+  // Avec le surplus seulement : elle a mangé trois lingots du plastron (carteE17/NethBot3 6,87 ; carteB30/NethBot3 12,05).
+  { name: 'iron_pickaxe', met: (c) => invCount(c.inv, 'iron_pickaxe') >= 1 || IA(c) || ironTotal(c) < 3 + armorNeed(c, 3),
     skill: 'craft',       args: { name: 'iron_pickaxe', count: 1 } },
   // BOUCLIER — juste après la pioche, très loin AVANT l'armure (1 lingot contre 24). `met` est
   // volontairement SATISFIABLE-OU-SAUTABLE : sans lingot libre ou sans 6 planches CRAFTABLES le
@@ -1166,4 +1172,4 @@ function firstUnmet(chain, ctx, skip) {
 
 module.exports = {
   BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, craftableFromPocket, plankable, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
-  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
+  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, ironWanted, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
