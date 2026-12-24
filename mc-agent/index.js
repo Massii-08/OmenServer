@@ -206,7 +206,7 @@ const { createSurvey, isSurfaceSample } = require('./survey');   // cartographie
 const { deepSpotCheck, shouldRefreshDeepWork, deepWorkWarpPlan, deepWorkLanded, deepWorkLoad } = require('./deepWork');   // chantier de diamant persisté (24/10)
 const { mapperNightPlan } = require('./mapperNight');   // nuit du cartographe : rentrer au home ou se terrer ICI (21/10)
 const { installLightFix } = require('./lightFix');   // lumière du serveur lue en miroir par prismarine-chunk
-const { installVanillaHitbox } = require('./hitbox');   // largeur du joueur = celle du jeu (piège #82)
+const { installVanillaHitbox, installShiftedBoxes } = require('./hitbox');   // largeur du joueur = celle du jeu (piège #82) ; stalagmites et bambous à leur vraie place
 const { installClientLoaded } = require('./clientLoaded');   // annonce « monde chargé », sinon les premiers coups de pioche sont ignorés (#82)
 const { installPlaceReturnGuard } = require('./placeReturn');   // retour de pose impossible → abandonné (piège #82)
 const { installSteadyLegs } = require('./steadyLegs');   // en trajet, un regard d'un autre système ne dévie plus le pas ni le saut
@@ -20807,6 +20807,7 @@ if (authMode === 'microsoft') {
 const bot = mineflayer.createBot(botOpts);
 // Largeur du joueur = celle du jeu (0.6f/2) : sinon Paper 1.21.11 refuse chaque pas contre un mur (piège #82).
 installVanillaHitbox(bot, (ok) => emit({ type: 'vanilla_hitbox', ok }));
+installShiftedBoxes(bot, (kinds) => emit({ type: 'shifted_boxes', kinds }));   // sinon il pousse contre une stalagmite que le serveur met ailleurs
 installLightFix(bot, (state) => emit({ type: 'light_fix', state }));
 // Sans cette annonce, le serveur ignore les 3 premières secondes d'actions après chaque spawn : blocs fantômes (#82).
 const clientLoaded = installClientLoaded(bot, { onSent: (ms, fast) => emit({ type: 'client_loaded', ms, fast }) });
