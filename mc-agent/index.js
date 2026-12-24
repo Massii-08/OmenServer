@@ -10682,31 +10682,39 @@ async function shelterWhileSealed(info) {
 // ─── PIOCHE CASSÉE EN BAS (21/10, NethBot2 : 6 `no_pickaxe` en 37 min d'iron_deep) ──────────────
 // Le branch-mine abandonnait à chaque casse ; un timer (pickFixPass) refaisait la pioche à côté, puis le
 // planner relançait un couloir neuf. Un joueur sort sa table et refait une pioche pierre sur place.
-/** Re-crafte une pioche pierre ICI (table portable). true si le bot a une pioche en sortant. */
-// Raison du dernier échec de rebuildPickHere (lue par la branche descendDiagonal → no_pick_stuck). Niveau MODULE.
-let _lastPickRebuildWhy = null;
+// Raison du dernier échec de rebuildPickHere (lue par la branche descendDiagonal → no_pick_stuck), et la poche qu'il avait. Niveau MODULE.
+let _lastPickRebuildWhy = null, _pickMiss = null;
 let _noPickStuckAt = 0;
-async function rebuildPickHere(where) {
+/**
+ * Refait une pioche en pierre ICI (table portable). Celle en bois ou en or n'en dispense pas : elle ne récolte pas le fer (24/12,
+ * carteD14/NethBot3 : 13 minerais visités en 69 s, aucun cassé, pierres et bâtons en poche).
+ * → a-t-il de quoi travailler ? `ore` : pierre ou mieux ; sinon (percer la roche), n'importe quelle pioche.
+ */
+async function rebuildPickHere(where, { ore = false } = {}) {
   _lastPickRebuildWhy = null;
-  const items = () => (bot.inventory && bot.inventory.items()) || [];
-  const has = () => items().some((i) => i && /_pickaxe$/.test(i.name));
-  const n = (re) => items().reduce((s, i) => s + (i && re.test(i.name) ? i.count : 0), 0);
-  if (has()) return true;
+  const n = (re) => ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i && re.test(i.name) ? i.count : 0), 0);
+  const good = () => n(/^(stone|iron|diamond|netherite)_pickaxe$/) > 0;
+  if (good()) return true;
+  const stone = () => n(/^(cobblestone|cobbled_deepslate)$/);
+  const left = () => !ore && n(/_pickaxe$/) > 0;
+  const pocket = () => [stone() >= 3, n(/^stick$/), n(/_planks$/), n(/_log$/)].join();
+  const lacks = stone() < 3 || (n(/^stick$/) < 2 && n(/_planks$/) < 2 && n(/_log$/) < 1);
+  // Même poche qu'au dernier échec (le filon ou la jambe d'après) : sans matière c'est encore non, un craft raté attend 30 s. Ni essai ni ligne.
+  if (_pickMiss && _pickMiss.pocket === pocket() && (lacks || Date.now() - _pickMiss.at < 30000)) { _lastPickRebuildWhy = _pickMiss.why; return left(); }
+  const miss = (why, more) => {
+    _lastPickRebuildWhy = why;
+    _pickMiss = { why, pocket: pocket(), at: Date.now() };
+    emit({ type: 'pick_rebuild_failed', where, reason: why, ...more });
+    return left();
+  };
   try {
-    if (n(/^stick$/) < 2 && (n(/_planks$/) >= 2 || n(/_log$/) >= 1)) {
-      await withTimeout(craftSmart({ name: 'stick', count: 1 }), 30000, () => {});
-    }
-    if (n(/^(cobblestone|cobbled_deepslate)$/) < 3 || n(/^stick$/) < 2) {
-      emit({ type: 'pick_rebuild_failed', where, reason: 'no_matter', cobble: n(/^(cobblestone|cobbled_deepslate)$/), sticks: n(/^stick$/) });
-      _lastPickRebuildWhy = 'no_matter';
-      return false;
-    }
+    if (!lacks && n(/^stick$/) < 2) await withTimeout(craftSmart({ name: 'stick', count: 1 }), 30000, () => {});
+    if (lacks || n(/^stick$/) < 2) return miss('no_matter', { cobble: stone(), sticks: n(/^stick$/) });
     const r = await withTimeout(craftSmart({ name: 'stone_pickaxe', count: 1 }), 45000, () => {});
-    if (has()) { emit({ type: 'pick_rebuilt', where }); return true; }
-    emit({ type: 'pick_rebuild_failed', where, reason: (r && r.reason) || 'craft_failed' });
-    _lastPickRebuildWhy = (r && r.reason) || 'craft_failed';
-  } catch (e) { _lastPickRebuildWhy = 'error'; }
-  return false;
+    if (!good()) return miss((r && r.reason) || 'craft_failed');
+    emit({ type: 'pick_rebuilt', where });
+    return true;
+  } catch (e) { return miss('error'); }
 }
 
 // ─── FONDRE EN MINANT (21/10, furnaceJob.js) ─────────────────────────────────────────────────────
@@ -13208,7 +13216,7 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
   };
   const tunnel = async () => {
     if (dist() > 12 || !(await ready('tunnel'))) return;
-    await rebuildPickHere('cave_tunnel');           // sans effet si une pioche reste ; sinon tunnelTo rendait `no_pickaxe`
+    await rebuildPickHere('cave_tunnel');           // sans effet si une pioche en pierre reste ; sans aucune, tunnelTo rendait `no_pickaxe`
     if (tok.cancelled) return;
     const y0 = bot.entity.position.y;
     // Minerai plus haut : des marches montantes (3 blocs à ouvrir chacune), là où elle rendait `target_above`.
@@ -13624,6 +13632,8 @@ async function runCaveIron(opts = {}) {
       },
       // Même geste que devant un diamant : se placer d'où une face est à portée et en vue, creuser permis.
       reveal: (o) => _standAt(o, 12000, stop),
+      canMine: () => _caveInvTier() >= 2,       // comme à la montagne
+      repick: () => rebuildPickHere('cave', { ore: true }),
       mineVein: async (o) => {
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return 0; }
         const before = rawIron();
@@ -13657,7 +13667,8 @@ async function runCaveIron(opts = {}) {
   }
   // BUDGET (23/10) : tout essai compte, sauf annulé ou coupé en route (23/12) — cf. caveIron.caveBudgetRecord. Le verdict
   // est rendu au prochain ironCaveCtx (cache vidé).
-  const cut = !!opts.target && !!r && (!!r.cut || r.reason === 'timeout');   // arrêtée à l'heure ou au compte : ce qui reste est encore bon
+  // Arrêtée à l'heure ou au compte, ou faute de pioche (la grotte n'y est pour rien) : ce qui reste est encore bon, on y revient.
+  const cut = !!r && (r.reason === 'no_pick' || (!!opts.target && (!!r.cut || r.reason === 'timeout')));
   if (!cut || r.iron_got > 0) _caveBudgetRecord(r);
   _ironCaveCache = { at: 0, cave: null };
   // Une préemption (migration, combat, nuit) n'est pas un verdict sur la grotte.
@@ -14341,7 +14352,7 @@ async function runMountainIron(opts = {}) {
       stop: () => (opts.target ? mountainIronPick.mountainStop({ left: ironShortNow(), raw: _rawIron(), worn: _wornArmor().size, tod: bot.time && bot.time.timeOfDay != null ? bot.time.timeOfDay : null })
         : _mountainStopNow(!!target.night, target.ores)), moved: () => _tpCount !== tp0,
       canMine: () => _caveInvTier() >= 2,       // pioche pierre+ (toolGuard)
-      repick: () => rebuildPickHere('mountain'),
+      repick: () => rebuildPickHere('mountain', { ore: true }),
       // De jour, en surface : se battre, fuir, manger. Torches et four de mine (jusqu'à 90 s) sont pour le sous-sol.
       survival: async () => {
         if (_teamClaims) { try { _teamClaims.refresh(target.key); } catch (e) { swallow('mountain:claim', e); } }
@@ -14366,8 +14377,8 @@ async function runMountainIron(opts = {}) {
   emit({ type: 'mountain_iron', phase: 'done', outcome: m.outcome, visible: target.visible, x: target.x, y: target.y, z: target.z,
     ores: target.count, reached: m.reached, gone: m.gone, mined: m.mined, iron_got: got, took_s: Math.round((Date.now() - t0) / 1000),
     why: m.why, cut: m.cut, left: m.left, travel_s: Math.round(m.travel_ms / 1000), mine_s: Math.round(m.mine_ms / 1000) });
-  // Mise de côté 30 min, sauf un chantier qu'on nous a fait quitter ou qui avançait : ce qui reste est encore bon.
-  if (!/^(cancelled|interrupted|enough|dusk)$/.test(m.outcome) && !(m.outcome === 'timeout' && (got > 0 || opts.deadline))) _mountainNoteTried(target.key, m.outcome);
+  // Mise de côté 30 min, sauf un chantier qu'on nous a fait quitter, ou faute de pioche, ou qui avançait : ce qui reste est encore bon.
+  if (!/^(cancelled|interrupted|enough|dusk|no_pick)$/.test(m.outcome) && !(m.outcome === 'timeout' && (got > 0 || opts.deadline))) _mountainNoteTried(target.key, m.outcome);
   if (got > 0) return { ok: true, iron_got: got };
   if (m.outcome === 'dusk' || m.outcome === 'enough') return { held: m.outcome };
   return { ok: false, reason: m.outcome === 'done' ? 'no_iron' : m.outcome };
@@ -18411,7 +18422,7 @@ function handBusy() {
   if (_meleePillar) return 'pillar';
   return duelActive() ? 'duel' : null;
 }
-setVeinHooks({ busy: handBusy, repick: () => rebuildPickHere('vein') });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
+setVeinHooks({ busy: handBusy, repick: () => rebuildPickHere('vein', { ore: true }) });   // un filon se vide sur place (skills/veinMine.js) : la survie passe avant chaque coup de pioche
 
 // Fer VU : 1,4 à 2,4 fers/min dans une grotte contre 0,7 en galerie (19 min mesurées, 23/12). La descente et la galerie
 // rendent la main dès qu'une grappe est à portée : le planner choisit alors `iron_cave`, placé avant elles.

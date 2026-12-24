@@ -187,6 +187,56 @@ test('pioche cassée : planches seulement → bâtons puis pioche ; sans matièr
   assert.ok(sb.events.some((e) => e.type === 'pick_rebuild_failed' && e.reason === 'no_matter'));
 });
 
+// 24/12 : la pioche en BOIS gardée en poche passait pour une pioche. carteD14/NethBot3 : 13 minerais visités en 69 s, zéro fer ;
+// carteB23/NethBot1 : 81 s devant 20 minerais ; pierres et bois en poche à chaque fois.
+const POCKET = (...l) => l.map(([name, count = 1]) => ({ name, count }));
+test('pioche en bois ou en or : elle ne récolte pas le fer, celle en pierre est refaite ; de la pierre au netherite, rien à faire', async () => {
+  for (const poor of ['wooden_pickaxe', 'golden_pickaxe']) for (const opts of [undefined, { ore: true }]) {
+    const sb = sandbox({ items: POCKET([poor], ['cobbled_deepslate', 3], ['stick', 2]) });
+    assert.strictEqual(await sb.rebuildPickHere('vein', opts), true);
+    assert.deepStrictEqual(sb.crafted, ['stone_pickaxe'], poor);
+    assert.ok(sb.events.some((e) => e.type === 'pick_rebuilt' && e.where === 'vein'));
+  }
+  for (const good of ['stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']) {
+    const sb = sandbox({ items: POCKET(['wooden_pickaxe'], [good], ['cobblestone', 20], ['stick', 9]) });
+    assert.deepStrictEqual([await sb.rebuildPickHere('vein', { ore: true }), sb.crafted, sb.events.length], [true, undefined, 0], good);
+  }
+});
+
+test('impossible d en refaire une : non pour un minerai ; pour percer la roche, celle en bois suffit encore', async () => {
+  const ask = async (items, where, opts, more) => sandbox({ items, ...more }).rebuildPickHere(where, opts);
+  const short = () => POCKET(['wooden_pickaxe'], ['cobblestone', 2], ['stick', 4]);
+  assert.strictEqual(await ask(short(), 'vein', { ore: true }), false);
+  assert.strictEqual(await ask(short(), 'cave_legs'), true);
+  assert.strictEqual(await ask(short().slice(1), 'cave_legs'), false, 'plus aucune pioche');
+  const all = () => POCKET(['wooden_pickaxe'], ['cobblestone', 9], ['stick', 4]);
+  assert.strictEqual(await ask(all(), 'mountain', { ore: true }, { craftFails: true }), false);
+  assert.strictEqual(await ask(all(), 'branch', undefined, { craftFails: true }), true);
+});
+
+test('sans matière, d un filon à l autre : une ligne au journal, aucun craft ; la matière arrive, elle est faite aussitôt', async () => {
+  const sb = sandbox({ items: POCKET(['wooden_pickaxe'], ['cobblestone', 9]) });
+  for (let k = 0; k < 20; k++) {
+    assert.strictEqual(await sb.rebuildPickHere('vein', { ore: true }), false);
+    assert.strictEqual(await sb.rebuildPickHere('cave_legs'), true);
+    sb.items[1].count++; sb.clock.t += 10000;                 // il perce : la pierre monte, ce sont les bâtons qui manquent
+  }
+  assert.deepStrictEqual([sb.events.filter((e) => e.type === 'pick_rebuild_failed').length, sb.crafted], [1, undefined]);
+  assert.strictEqual(run(sb, '_lastPickRebuildWhy'), 'no_matter', 'la raison reste lisible (no_pick_stuck)');
+  sb.items.push({ name: 'stick', count: 2 });
+  assert.strictEqual(await sb.rebuildPickHere('vein', { ore: true }), true);
+  assert.deepStrictEqual(sb.crafted, ['stone_pickaxe']);
+});
+
+test('craft raté, matière en poche : un essai par demi-minute, pas un par filon', async () => {
+  const sb = sandbox({ craftFails: true, items: POCKET(['wooden_pickaxe'], ['cobblestone', 9], ['stick', 4]) });
+  for (let k = 0; k < 5; k++) { await sb.rebuildPickHere('vein', { ore: true }); sb.clock.t += 5000; }
+  assert.deepStrictEqual([sb.crafted, sb.events.length], [['stone_pickaxe'], 1]);
+  sb.clock.t += 10000;
+  await sb.rebuildPickHere('vein', { ore: true });
+  assert.strictEqual(sb.crafted.length, 2);
+});
+
 test('fondre en minant : 9 minerais + charbon au fond → four posé, chargé, le bot repart ; ramassé une fois cuit', async () => {
   const sb = sandbox({ pos: { y: 16 }, world: { '1,16,0': 'furnace' },
     items: [{ name: 'stone_pickaxe', count: 1 }, { name: 'raw_iron', count: 9 }, { name: 'furnace', count: 1 }, { name: 'coal', count: 4 }] });

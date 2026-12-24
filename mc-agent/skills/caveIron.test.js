@@ -134,6 +134,48 @@ test('pendant une cuisson : l heure de repartir ne s allonge pas, et le compte a
   assert.strictEqual((await caveIron(Object.assign({ cave: cave(2) }, deps()))).cut, undefined);
 });
 
+// 24/12 : la pioche en pierre cassait devant un filon, celle en bois restait : carteD14/NethBot3 13 minerais visités en 69 s, zéro fer.
+const seen = (d, k) => d.calls.filter((c) => c.startsWith(k + ':')).length;
+const armed = (d, o = {}) => {
+  let pick = o.pick !== false;
+  const mine = d.mineVein;
+  return Object.assign(d, { repicks: 0, canMine: () => pick,
+    repick: async () => { d.repicks++; return (pick = !!o.makes); },
+    mineVein: async (ore) => {
+      if (seen(d, 'mine') === o.breaksAt) pick = false;
+      if (pick) return mine(ore);
+      d.calls.push('mine:' + ore.x);
+      return 0;
+    } });
+};
+
+test('plus rien pour récolter le fer, impossible d en refaire : le site s arrête là, no_pick', async () => {
+  const d = armed(deps(), { breaksAt: 0 });
+  const r = await caveIron(Object.assign({ cave: cave(13) }, d));
+  assert.deepStrictEqual([r.ok, r.reason, seen(d, 'approach')], [false, 'no_pick', 1]);
+  assert.strictEqual(d.events.at(-1).why, 'no_pick');
+  // Du fer déjà pris : l'essai est réussi, et la raison de l'arrêt est dite.
+  const p = armed(deps(), { breaksAt: 2 });
+  const q = await caveIron(Object.assign({ cave: cave(13) }, p));
+  assert.deepStrictEqual([q.ok, q.mined, q.reason, seen(p, 'approach')], [true, 2, 'no_pick', 3]);
+  assert.deepStrictEqual([p.events.at(-1).type, p.events.at(-1).why], ['cave_mined', 'no_pick']);
+  // Le dernier minerai aussi : « nothing_mined » mettait de côté une grappe encore pleine.
+  assert.strictEqual((await caveIron(Object.assign({ cave: cave(1) }, armed(deps(), { breaksAt: 0 })))).reason, 'no_pick');
+});
+
+test('cassée en route : refaite avant de marcher vers le minerai suivant, et la grappe est vidée ; sinon il ne marche pas', async () => {
+  const d = armed(deps(), { pick: false, makes: true });
+  assert.deepStrictEqual([(await caveIron(Object.assign({ cave: cave(3) }, d))).mined, d.repicks], [3, 1]);
+  const no = armed(deps(), { pick: false });
+  const r = await caveIron(Object.assign({ cave: cave(3) }, no));
+  assert.deepStrictEqual([r.reason, seen(no, 'approach'), no.repicks], ['no_pick', 0, 1]);
+  const gone = armed(deps({ state: { '20,40,2': 'gone', '22,40,2': 'gone' } }), { pick: false });
+  assert.strictEqual((await caveIron(Object.assign({ cave: cave(2) }, gone))).reason, 'all_gone', 'déjà pris par un autre : pas une affaire de pioche');
+  const tok = { cancelled: false };
+  const cut = Object.assign(armed(deps(), { pick: false }), { repick: async () => { tok.cancelled = true; return false; } });
+  assert.strictEqual((await caveIron(Object.assign({ cave: cave(3) }, cut), tok)).reason, 'cancelled', 'coupé pendant qu il la refait');
+});
+
 test('annulation (jeton) : on rend la main', async () => {
   const tok = { cancelled: false };
   const d = deps();

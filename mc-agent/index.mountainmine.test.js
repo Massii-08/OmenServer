@@ -113,6 +113,22 @@ test('la grappe prise pendant une cuisson : arrêtée au compte de l équipe, et
   assert.deepStrictEqual(await go({ items: [{ name: 'iron_pickaxe', count: 1 }], worn: FULL4 }), [0, 'enough']);
 });
 
+// 24/12 (carteB23/NethBot1 : 81 s de trajet devant 20 minerais, pioche en bois) : la colline n'y est pour rien, on y reviendra.
+test('pioche en pierre cassée, rien pour en refaire : no_pick tout de suite, et la grappe n est pas mise de côté', async () => {
+  for (const [breaksAt, iron] of [[0, 0], [2, 2]]) {
+    const sb = sandbox();
+    const asked = [];
+    let tier = breaksAt ? 2 : 0, dug = 0;
+    sb._caveInvTier = () => tier;
+    sb.rebuildPickHere = async (...a) => { asked.push(a); return false; };
+    sb.onDig = () => { if (++dug === breaksAt) { tier = 0; sb.items[0].name = 'wooden_pickaxe'; } };
+    const r = await sb.go();
+    assert.deepStrictEqual([done(sb).outcome, done(sb).iron_got, r.ok, r.reason], ['no_pick', iron, iron > 0, iron ? undefined : 'no_pick']);
+    assert.deepStrictEqual(sb.notes, [], 'on peut y revenir');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(asked.at(-1))), ['mountain', { ore: true }]);
+  }
+});
+
 test('il ne lui manque pas ce qu un aidant lui apporte', () => {
   const sb = sandbox({ items: [{ name: 'iron_pickaxe', count: 1 }], worn: ['iron_helmet', 'iron_leggings', 'iron_chestplate'] });
   assert.strictEqual(sb.short(), 4);

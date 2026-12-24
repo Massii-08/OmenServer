@@ -168,6 +168,37 @@ test('runCaveIron : grappe ratée → réservation laissée (les autres l\'évit
   }
 });
 
+// 24/12 : plus de pioche pour le fer et rien pour en refaire. La grotte n'y est pour rien : ni mise de côté, ni budget, et on y revient.
+test('runCaveIron : no_pick ne bannit pas la grappe ; le planner refait la pioche, puis la revise', async () => {
+  const G = require('./goals');
+  for (const res of [{ ok: false, reason: 'no_pick', iron_got: 0, took_s: 40 }, { ok: true, reason: 'no_pick', mined: 2, iron_got: 2, took_s: 60 }]) {
+    const sb = sandbox({ ores: GRAPPE, skillResult: res });
+    const next = () => { sb.resetCache(); return G.firstUnmet(G.IRON_ARMOR_CHAIN, { inv: G.buildCtxInv(sb.bot), y: 25, ironCave: sb.ironCaveCtx() }).name; };
+    const r = await sb.runCaveIron();
+    assert.strictEqual(r.reason, 'no_pick');
+    assert.deepStrictEqual([sb.base.caveFails, Object.keys(sb.claims).length], [undefined, 0]);
+    const tries = ((sb.base.caveBudget || {}).attempts || []).map((a) => a.iron);
+    assert.deepStrictEqual(tries, res.ok ? [2] : [], 'le fer pris compte, l arrêt faute de pioche non');
+    sb.items = [['wooden_pickaxe', 1], ['cobblestone', 20], ['stick', 4], ['crafting_table', 1], ['furnace', 1], ['coal', 4], ['stone_sword', 1], ['stone_axe', 1]].map(([name, count]) => ({ name, count }));
+    assert.strictEqual(next(), 'stone_pickaxe');
+    sb.items[0].name = 'stone_pickaxe';
+    sb.items.push({ name: 'stone_pickaxe', count: 1 });
+    assert.strictEqual(next(), 'iron_cave');
+  }
+});
+
+test('runCaveIron : le skill sait s il tient de quoi récolter le fer, et refait sa pioche', async () => {
+  const sb = sandbox({ ores: GRAPPE });
+  const asked = [];
+  sb.rebuildPickHere = async (...a) => { asked.push(a); return false; };
+  await sb.runCaveIron();
+  assert.strictEqual(sb.captured.canMine(), true);
+  sb.items = [{ name: 'wooden_pickaxe', count: 1 }];
+  assert.strictEqual(sb.captured.canMine(), false);
+  assert.strictEqual(await sb.captured.repick(), false);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(asked)), [['cave', { ore: true }]]);
+});
+
 // Partir à la grotte pendant une cuisson (24/12) : le jeton et l'heure sont ceux de la cuisson, la maison reste au four.
 test('runCaveIron({ target, tok, deadline }) : cette grappe-là, à l heure dite, sans déplacer la maison ; coupée, elle reste bonne', async () => {
   const target = { key: 'cave:x', x: 20, y: 50, z: 0, count: 3, ores: GRAPPE };

@@ -230,7 +230,8 @@ async function mineVein(bot, start, token, o) {
     const p = bot.entity && bot.entity.position;
     return !p || Math.hypot(p.x - start.x, p.y - start.y, p.z - start.z) > FAR ? 'displaced' : null;
   };
-  const cut = () => lost() || (token && token.cancelled ? 'enough' : now() >= digUntil || !digFits(now(), o.deadline, fresh.length) ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
+  const cut = () => lost() || (r.why === 'no_tool' ? 'no_tool'                      // le même outil pour tout le filon : inutile d'essayer les autres
+    : token && token.cancelled ? 'enough' : now() >= digUntil || !digFits(now(), o.deadline, fresh.length) ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
 
   /** Relit le filon : les voisins par les faces d'une case ouverte, ou d'un minerai s'ils sont eux-mêmes en vue. → ce qui reste */
   const scan = () => {

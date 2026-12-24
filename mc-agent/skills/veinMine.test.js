@@ -305,6 +305,16 @@ test('pioche cassée en arrivant (dixs1/NethBot3) : refaite sur place et le filo
   assert.deepStrictEqual(await go(false), [0, 1, 'no_tool']);
 });
 
+// 24/12 (carteD14/NethBot3 : 13 minerais visités en 69 s, zéro fer) : tout un filon demande le même outil.
+test('rien pour récolter ce filon : arrêt au premier minerai, les autres ne sont ni essayés ni dégagés de leur lave', async () => {
+  const w = world({ solid: wall, blocks: { ...ores([[3, 65, 0], [3, 65, 1], [3, 65, 2]]), '3,66,2': 'lava' },
+    items: [{ name: 'wooden_pickaxe', type: 800, count: 1 }, { name: 'cobblestone', type: 4, count: 20 }] });
+  let asked = 0;
+  setVeinHooks({ repick: async () => { asked++; return false; } });
+  assert.strictEqual(await w.mine([3, 65, 0]), 0);
+  assert.deepStrictEqual([asked, w.calls.dig.length, w.last().why, w.last().left, w.m.get('3,66,2')], [1, 0, 'no_tool', 3, 'lava']);
+});
+
 test('jamais plus long que son échéance : rien ne continue après l’appelant', async () => {
   const line = Array.from({ length: 60 }, (_, z) => [3, 65, z]);
   const w = world({ solid: wall, blocks: ores(line) });
