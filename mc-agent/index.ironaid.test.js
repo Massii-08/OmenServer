@@ -1596,6 +1596,66 @@ test('il a mangé sans moi pendant ma chasse : je m arrête et je rentre, sans a
   assert.deepStrictEqual([feeds(sb, 'done')[0].ok, feeds(sb, 'done')[0].why, sb.calls.includes('walk:46'), sb.calls.includes('return')], [false, 'served', false, true]);
 });
 
+/** Secouriste avec de quoi en poche, dehors, à 30 blocs du mourant ; `step(sb, n, stop)` = ce qui arrive à chaque marche. */
+function chaser(step, o = {}) {
+  const sb = feeder({ him: Object.assign({ x: 130, y: 70, z: 90, safe: null }, o.him), night: false, items: [it('stone_pickaxe'), it('iron_sword'), it('cooked_beef', 5)] });
+  sb.bot.entity.position = V(100, 70, 90);
+  let n = 0;
+  sb.gotoWithTimeout = async (b, g, ms, stop) => { sb.calls.push('walk:' + g.x); sb.t += 6000; sb.mates[0].at = sb.t; step(sb, ++n, g); if (!stop()) sb.t += ms; };
+  return sb;
+}
+
+// carteD11 7,53 → 9,07 : 95 s de poursuite pour un repas ; NethBot2 avait mangé trois fois, sa demande de vivres courait encore.
+test('il a mangé, il ne se meurt plus : je m arrête, même si sa demande de vivres court encore', async () => {
+  const sb = chaser((s, n) => { if (n === 1) delete s.mates[0].sos; });
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  assert.ok(sb.mates[0].foodWant > 0);
+  assert.deepStrictEqual([feeds(sb, 'done')[0].why, sb.t - T0 <= 15000], ['served', true], `${sb.t - T0} ms`);
+});
+
+test('il court après des bêtes, plus vite que moi : je ne le poursuis pas, je l appelle à sa base', async () => {
+  // Trop loin de chez lui pour que sa base paraisse plus courte au départ ; il s'éloigne de quarante blocs par marche.
+  const sb = chaser((s, n, g) => { if (Math.abs(g.x - 46) <= 24) s.bot.entity.position = V(46, 70, 46); else s.mates[0].x += 40; }, { him: { safe: { x: 46, y: 70, z: 46 } } });
+  await sb.G('foodRescueStep')(1);
+  const stop = sb.events.find((e) => e.type === 'aid_walk_stalled');
+  assert.deepStrictEqual([stop && stop.why, stop && stop.took_ms <= 40000], ['away', true], JSON.stringify(stop));
+  assert.ok(sb.calls.includes('claim:rdv:NethBot1:NethBot3'), sb.calls.join());
+});
+
+test('je perce vers lui et il s en va, ou il a mangé : la percée s arrête tout de suite', async () => {
+  for (const what of ['away', 'fed']) {
+    const sb = chaser(() => {}, { him: { x: 112 } });
+    let cut = null;
+    sb.tunnelTo = async (b, t, opt, tk) => {
+      for (let i = 0; i < 45 && !tk.cancelled; i++) { sb.t += 1000; sb.mates[0].at = sb.t; if (i === 2) { if (what === 'away') sb.mates[0].x = 160; else delete sb.mates[0].sos; } }
+      cut = tk.cancelled; sb.dug = (sb.dug || 0) + 1; return { ok: false, reason: 'cancelled' };
+    };
+    sb.gotoWithTimeout = async (b, g, ms, stop) => { sb.t += 1000; stop(); };
+    assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+    assert.deepStrictEqual([sb.dug, cut], [1, true], what);
+  }
+});
+
+test('à sept blocs sous ma base : /home ne se verrait pas (moins de 16 blocs), j y vais à pied au lieu de neuf secondes d attente', () => {
+  const plan = require('./rendezvous').tripPlan({ self: { x: 69, y: 73, z: 6 }, mate: { x: 111, y: 64, z: 76 }, safe: { x: 70, y: 80, z: 4 }, mateSafe: { x: 71, y: 80, z: 4 } });
+  assert.deepStrictEqual([plan.mode, plan.viaHome], ['rdv', false]);
+});
+
+test('/home parti sans qu on le voie, ma base à quelques pas : je continue à pied, le rendez-vous n est pas manqué', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+  claimsOf(sb, {});
+  sb.bot.entity.position = V(50, 70, 46);
+  sb.safeWarpHome = async () => ({ warped: false });
+  sb.gotoWithTimeout = atBaseOnly(sb);
+  schedule(sb, [[4000, () => { sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+  assert.strictEqual(await sb.G('meetAtBase')('NethBot2', { viaHome: true }, { x: 46, y: 70, z: 46 }, { cancelled: false }, 1), true);
+  const far = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+  claimsOf(far, {});
+  far.safeWarpHome = async () => ({ warped: false });
+  assert.strictEqual(await far.G('meetAtBase')('NethBot2', { viaHome: true }, { x: 46, y: 70, z: 46 }, { cancelled: false }, 1), false);
+  assert.strictEqual(rdv(far, 'donor')[0].why, 'no_home');
+});
+
 test('rien attrapé : je rends la main (un autre peut y aller) et je ne recommence pas tout de suite', async () => {
   const sb = feeder({ meat: 0 });
   assert.strictEqual(await sb.G('foodRescueStep')(1), true);
