@@ -146,7 +146,27 @@ test('sinkCheck : quatre niveaux regardés, parois comprises ; il dit pourquoi n
   assert.strictEqual(why({ '0,58,0': 'gravel', '0,57,0': 'air' }), 'floor', 'ce gravier ne tient à rien');
   assert.strictEqual(why({ '0,62,0': 'gravel' }), 'falling');
   for (const n of ['oak_planks', 'chest', 'bedrock', 'obsidian', 'spawner', 'furnace']) assert.strictEqual(why({ '0,59,0': n }), 'ground', n);
-  assert.strictEqual(sinkCheck(at({}), 0, -50, 0).why, 'deep', 'près de la lave du fond : l escalier et ses sondages');
+  // Au fond, la lave commence à -55 : depuis -51 il la voit encore, sous lui et dans les quatre parois. Plus bas, l'escalier et ses sondages.
+  assert.deepStrictEqual([-45, -50, -51, -52, -53].map((y) => sinkCheck(at({}), 0, y, 0).why), [null, null, null, 'deep', 'deep']);
+  for (const k of ['0,-55,0', '1,-55,0', '-1,-55,0', '0,-55,1', '0,-55,-1', '0,-53,1']) {
+    assert.strictEqual(sinkCheck(at({ [k]: 'lava' }), 0, -51, 0).why, 'lava', k);
+  }
+});
+
+// 24/12, siteD14 : de -45 à -54 en escalier, trois blocs par marche et 3,5 s chacune.
+test('jusqu au fond : tout droit de -40 à -52, deux marches ; une mare à -55 sous lui, il la voit et ne s y mouille pas', async () => {
+  const deep = (x, y, z) => rock(x, y + 100, z) && 'deepslate';
+  const pool = (x, y, z) => (y <= -55 && Math.abs(x) <= 2 && Math.abs(z) <= 2 ? 'lava' : deep(x, y, z));
+  for (const [land, levels, steps] of [[deep, 12, 2], [pool, 11, 3]]) {
+    const w = world(land, { pos: [0.5, -40, 0.5], yaw: EAST });
+    miner(w); const bot = builder(w), f = follow(w), t0 = bot.ticks;
+    const r = await descendDiagonal(bot, { targetY: -54, maxDepth: 60, maxTurns: 6, shaft: true });
+    const say = `${JSON.stringify(r)} ${bot.dug.length} blocs, ${bot.ticks - t0} ticks`;
+    assert.strictEqual(r.ok, true, say);
+    assert.deepStrictEqual([bot.entity.position.y, r.shaft.levels, bot.dug.length], [-54, levels, levels + 3 * steps], say);
+    assert.ok(!f.wet && f.under.every((u) => !u.near.some((n) => LIQUID.test(n))), say);
+    w.stop();
+  }
 });
 
 test('sous les pieds : ni vide, ni lave, ni eau, ni sol qui brûle ou qui tombe ; il change de colonne et continue', async () => {

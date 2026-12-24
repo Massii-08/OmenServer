@@ -195,7 +195,7 @@ async function _tunnel(bot, target, opts, token, legs) {
       // Reachability « vrai joueur » : bloc ni visible ni à portée → on passe (re-tenté au pas suivant).
       if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(t)) continue;
       if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(t)) continue;
-      // PHASE 3 : meilleure pioche pour tout (cheapestPickFor = vitesse d'abord désormais) +
+      // Pioche : diamant s'il y en a, fer dans l'ardoise au-delà de 60 coups, sinon pierre (gear.js) ;
       // equip avec CACHE (on ne ré-équipe pas l'outil déjà en main : ~50-100 ms/bloc économisés).
       const pickName = cheapestPickFor((bot.inventory && bot.inventory.items()) || [], t.name);
       let tool = null;
