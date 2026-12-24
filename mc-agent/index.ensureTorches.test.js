@@ -12,6 +12,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { coalForIron } = require('./furnaceJob');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 function grab(re, label) {
@@ -30,14 +31,16 @@ function itemsFor(coal, stick, torch) {
   return out;
 }
 
-function sandbox({ coal, stick = 4, torch = 0 }) {
+const TORCH_DARK_Y = Number((SRC.match(/^const TORCH_DARK_Y = (\d+)/m) || [])[1]);
+/** iron : les fers qu'il a encore à fondre (index.ironToCookNow) ; y : sa hauteur. */
+function sandbox({ coal, stick = 4, torch = 0, iron = 0, y = 16 }) {
   const sb = {
-    craftCalls: [], events: [],
+    craftCalls: [], events: [], coalForIron, TORCH_DARK_Y, ironToCookNow: () => iron,
     emit(e) { sb.events.push(e); },
     gather: async () => ({ ok: false }),
     craftSmart: async (args) => { sb.craftCalls.push(args); return { ok: true }; },
     bot: {
-      registry: { blocksByName: {} },
+      registry: { blocksByName: {} }, entity: { position: { y } },
       findBlock: () => null,
       inventory: { items: () => itemsFor(coal, stick, torch) },
     },
@@ -63,6 +66,25 @@ test('ensureTorches : avec >= 8 charbons, demande toujours un lot de 8 (comporte
   assert.strictEqual(sb.craftCalls[0].count, 8);
 });
 
+// 24/12, 65 parties : 14 donneurs partis chercher de quoi brûler ; deux avaient encore 5 et 4 charbons une minute plus tôt.
+test('le charbon du fer n est pas pour les torches : complet, un plastron à cuire pour un coéquipier (carteC15/NethBot1, carteB20/NethBot1)', async () => {
+  const c15 = sandbox({ coal: 5, stick: 7, iron: 8 });
+  await run(c15, 'ensureTorches()');
+  assert.deepStrictEqual(c15.craftCalls.map((c) => c.count), [4], 'un charbon reste : huit fers');
+  assert.deepStrictEqual(c15.events.map((e) => [e.item, e.n, e.kept]), [['torch', 4, 1]]);
+  const two = sandbox({ coal: 2, stick: 3, torch: 5, iron: 16 });
+  await run(two, 'ensureTorches()');
+  assert.strictEqual(two.craftCalls.length, 0, 'deux charbons, seize fers : il a encore cinq torches');
+});
+
+test('plus une torche et un seul charbon : au fond il s éclaire, dehors il garde de quoi fondre', async () => {
+  const made = async (o, opts) => { const sb = sandbox({ coal: 1, stick: 2, iron: 8, ...o }); await run(sb, `ensureTorches(${opts || ''})`); return sb.craftCalls.map((c) => c.count); };
+  assert.deepStrictEqual(await made({ y: 12 }), [1]);
+  assert.deepStrictEqual(await made({ y: 80 }), []);
+  assert.deepStrictEqual(await made({ y: 80 }, '{ charcoal: true }'), [1], 'il va descendre');
+  assert.deepStrictEqual(await made({ y: 80, iron: 0 }), [1], 'plus rien à fondre');
+});
+
 test('ensureTorches : déjà 8 torches en poche → ne tente rien', async () => {
   const sb = sandbox({ coal: 12, torch: 8 });
   await run(sb, 'ensureTorches()');
@@ -76,7 +98,7 @@ function coalWorld(o = {}) {
   const sb = {
     now: 1e6, asked: [], events: [], inv: o.inv || [{ name: 'stick', count: 4 }],
     emit(e) { sb.events.push(e); }, swallow() {}, taskToken: { cancelled: false }, craftSmart: async () => ({ ok: true }),
-    Date: { now: () => sb.now }, _caveTripBusy: !!o.cave, _mountainBusy: !!o.mountain,
+    Date: { now: () => sb.now }, _caveTripBusy: !!o.cave, _mountainBusy: !!o.mountain, coalForIron, ironToCookNow: () => 0,
     gather: async (b, q) => { sb.asked.push(q); sb.now += 9000; return o.got === undefined ? { ok: false, reason: 'collect_failed' } : { ok: true, got: o.got }; },
     bot: {
       registry: { blocksByName: { coal_ore: { id: 7 } } }, inventory: { items: () => sb.inv },

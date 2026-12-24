@@ -56,6 +56,13 @@ function teamIronNeed({ selfName, mates, now } = {}) {
   return Math.max(0, fresh.reduce((n, m) => n + (missingOf(m).length ? teamDeficit(m, []) : -ironOf(m)), 0));
 }
 
+/** Fers que ce bot aura encore à fondre : son armure (`own`, négatif = des lingots en trop) et, si l'équipe en attend, une pièce de plus ;
+ *  complet, celle qu'il prépare (`aid`) ou ce que l'équipe attend, deux plastrons au plus. 24/12 : 14 donneurs à court en 65 parties, 54 s pièce. */
+function ironToCook({ own = 0, aid = 0, team = 0 } = {}) {
+  const piece = COST.iron_chestplate;
+  return own > 0 ? own + Math.min(num(team), piece) : Math.max(0, own + Math.max(num(aid), Math.min(num(team), 2 * piece)));
+}
+
 /** Pièces que des coéquipiers m'apportent (`aidTo` = moi), encore manquantes. Le retardataire mine pour les AUTRES.
  *  Une pièce d'avance (`aidSpare`) ne compte qu'une fois forgée : son fer à lui la paie déjà, il ne l'attend pas. */
 function incomingPieces({ me, mates, missing, now } = {}) {
@@ -330,5 +337,5 @@ function pickNearbyShare({ ingots, need, visible, mates, now, reserve = 0 } = {}
   return best ? { to: best.to, amount: best.amount } : null;
 }
 
-module.exports = { giftMoot, sparePieces, teamIronNeed, afterFail, giftLeftFor, leftRoute, LEFT_TTL_MS, LEFT_HOLD_MS, NEAR_DIST, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
+module.exports = { giftMoot, sparePieces, teamIronNeed, ironToCook, afterFail, giftLeftFor, leftRoute, LEFT_TTL_MS, LEFT_HOLD_MS, NEAR_DIST, incomingPieces, leaveToHelpers, surplusGift, planIronAid, mateShortage, missingOf, noteMates, aidRoute, mapperWaiting, pickNearbyShare, COST,
   FRESH_MS, STALE_IRON_MS, GIVE_UP_MS, GIVE_UP_REST_MS, MAX_FAILS, FAIL_REST_MS, WALK_MAX, HAND_DIST, SHARE_DIST };

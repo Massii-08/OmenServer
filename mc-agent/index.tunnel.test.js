@@ -79,7 +79,7 @@ test('ensureTorches({charcoal}) : sans charbon, avec un four et ≥ 2 bûches �
   const calls = [];
   const sb = {
     emit: (e) => calls.push(['emit', e.type]),
-    taskToken: null, torchCoal: async () => {},
+    taskToken: null, torchCoal: async () => {}, coalForIron: () => 3, ironToCookNow: () => 24,
     gather: async () => ({ ok: false }),
     logBase: (n) => (/_log$/.test(n) && !/^stripped_/.test(n) ? n.replace(/_log$/, '') : null),
     smeltWithFurnace: async (input, output, count) => { calls.push(['smelt', input, output, count]); inv.push({ name: 'charcoal', count: 1 }); return { ok: true }; },

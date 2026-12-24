@@ -342,6 +342,12 @@ function spareFuelUnits(items) {
   return Math.floor(u);
 }
 
+/** PUR — charbons à laisser pour fondre `iron` fers : ce que le bois en trop ne fond pas, un charbon pour huit. */
+function coalForIron(items, iron) {
+  const wood = (items || []).filter((i) => i && !_isCoal(i.name));
+  return Math.max(0, Math.ceil(((Number(iron) || 0) - spareFuelUnits(wood)) / 8));
+}
+
 // ─── PLUSIEURS FOURS CÔTE À CÔTE (23/12) ─────────────────────────────────────────────────────────
 // Mesuré sur 9 parties : 105 lots et 10 471 s d'attente, 10 s par fer dans UN four (un lot de 8 : 89 s en médiane).
 // Un joueur pose deux ou trois fours et répartit. Le job garde un four principal (`pos`, `count` = le TOTAL) et les
@@ -703,7 +709,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
-  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, LEAVE_NEAR,
+  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,

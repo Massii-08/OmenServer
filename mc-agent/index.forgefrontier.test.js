@@ -21,7 +21,7 @@ const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob
   'armorFirst', 'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeBurns', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
   '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop', 'furnaceReach', 'furnaceCarve',
-  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay', 'batteryHere', 'nearNeedsNow', 'runSideIron', 'lotAwaited'];
+  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay', 'batteryHere', 'ironToCookNow', 'nearNeedsNow', 'runSideIron', 'lotAwaited'];
 
 /** Monde minimal : une poche, un four qui cuit à l'horloge du bac (10 s par fer), des minerais en vue. */
 function sandbox(o = {}) {
@@ -40,7 +40,7 @@ function sandbox(o = {}) {
     ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor, armorNeed,
     world: { objective: { type: o.objective || 'iron_armor' } }, taskToken: { cancelled: false },
     _rdvPending: null, _skillInFlight: 0, _autoRunners: 1, _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _stillBusy: false, _pickFixBusy: false, _armorBusy: false,
-    stoneHere: () => ({}), woodStillNeeded: () => 0, helpIronLeftNow: () => 0, digFurnaceStone: async () => {}, pocketShows: async () => true, lavaNearby: () => false, 
+    stoneHere: () => ({}), woodStillNeeded: () => 0, helpIronLeftNow: () => 0, ironAidPure: require('./ironAid'), ironAidNow: () => null, teamIronNow: () => 0, digFurnaceStone: async () => {}, pocketShows: async () => true, lavaNearby: () => false, 
     FURNACE_CARVE_DIST: 20, LATE_COOK_MS: 12000, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
     craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false,
     _tpCount: 0, _tpWarmupAt: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
