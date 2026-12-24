@@ -240,6 +240,14 @@ test('safeWarpHome : home sain → comportement d avant (le /home part)', async 
   assert.ok(calls.includes('await'));
 });
 
+test('safeWarpHome en feu : la maison campée ou noyée ne l arrête plus ; annulé par le feu, ni mur ni second /home', async () => {
+  const { sb, calls } = warpGlue({ disk: { memo: campedMemo() }, bot: { time: { timeOfDay: NIGHT } }, _safeHomePos: { x: 0, y: 70, z: 0 },
+    awaitWarp: async () => ({ warped: false, cancelled: true }) });
+  await sb.safeWarpHome('safe', { ctx: 'burn', tactic: 'none' });
+  assert.deepStrictEqual(sb.chat, ['/home safe']);
+  assert.ok(!calls.some((c) => c.startsWith('secure')));
+});
+
 test('safeWarpHome dans l eau : jump tenu pendant l attente du /home (stopMotion le relâchait → le bot coulait)', async () => {
   const c = {}; let pendant = null;
   const { sb, calls } = warpGlue({ _safeHomePos: { x: 0, y: 70, z: 0 }, isInWater: () => true, stopMotion: () => { c.jump = false; },

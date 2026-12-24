@@ -30,6 +30,7 @@ const TORCH_EVERY_ORES = 3;          // une torche tous les 3 minerais traités 
  *   markWork()          → bool   pose le home work à l'entrée (best-effort)
  *   refreshClaim()      → void
  *   emit, now, maxMs
+ *   deadline, stop() : pendant une cuisson, l'heure de repartir (absolue, sans minage garanti) et le compte atteint → `cut`
  * @returns {Promise<{ok:boolean, reason?:string, mined:number, gone:number, hidden:number, took_s:number,
  *   travel_s:number, mine_s:number, iron_got:number}>}
  */
@@ -52,7 +53,8 @@ async function caveIron(o = {}, token = null) {
     return Object.assign({ ok: false, reason: why }, m, stats);
   };
   if (!cave || !Array.isArray(cave.ores) || !cave.ores.length) return fail('no_cave_target');
-  let deadline = t0 + (Number.isFinite(o.maxMs) ? o.maxMs : CAVE_MAX_MS);
+  const timed = Number.isFinite(o.deadline);
+  let deadline = timed ? o.deadline : t0 + (Number.isFinite(o.maxMs) ? o.maxMs : CAVE_MAX_MS);
   const safe = async (fn, dflt) => { try { return typeof fn === 'function' ? await fn() : dflt; } catch (e) { return dflt; } };
   const cancelled = () => !!(token && token.cancelled);
 
@@ -69,12 +71,12 @@ async function caveIron(o = {}, token = null) {
   await safe(() => o.placeTorch(), null);
   // Un long trajet (escalier dirigé vers une grappe profonde, 22/10) ne doit pas manger le temps de
   // minage : arrivé, on garde au moins CAVE_MINE_MIN_MS pour le filon.
-  deadline = Math.max(deadline, now() + CAVE_MINE_MIN_MS);
+  if (!timed) deadline = Math.max(deadline, now() + CAVE_MINE_MIN_MS);
 
   let processed = 0;
   for (const ore of cave.ores) {
     if (cancelled()) return stats.mined > 0 ? done() : fail('cancelled');
-    if (now() >= deadline) return stats.mined > 0 ? done() : fail('timeout');
+    if (now() >= deadline || (typeof o.stop === 'function' && o.stop())) return stats.mined > 0 ? Object.assign(done(), { cut: true }) : fail('timeout');
     await safe(() => o.refreshClaim(), null);
     let st = await safe(() => o.oreState(ore), 'unknown');
     if (st === 'gone') { goneOre(ore); continue; }

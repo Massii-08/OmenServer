@@ -887,6 +887,15 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     try { await waitHandFree(bot, { token, busy: opts.handBusy }); } catch (e) { swallow('branch_mine:hand', e); }
     lastProgressAt += Math.max(0, now() - t0);
   };
+  /** Poursuivi (24/12) : posé, il bouche derrière lui et continue (index.js, closeBehind). Ce temps-là n'est pas un blocage. */
+  const guardBack = async (h) => {
+    if (!opts.behind || !opts.behind.due(h)) return;
+    const t0 = now();
+    if (legs && legs.cell) await legs.arrive();
+    if (legs) await legs.land();
+    await opts.behind.close(h);
+    lastProgressAt += Math.max(0, now() - t0);
+  };
   const checkStall = () => {
     const posKey = flooredPos();
     const oreNow = oreSignal();
@@ -938,6 +947,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       const headTarget = p(footTarget.x, footTarget.y + 1, footTarget.z);
       try { await stepUp(footTarget, heading); } catch (e) { /* dig direct prendra le relais */ }
       if (stale()) return staleOut();
+      await guardBack(heading);
       // Anti-chute : trou sous la prochaine case (grotte/ravin) → on ne s'y jette PAS, on TOURNE
       // (le serpentin contourne au lieu de tomber/stopper — plus robuste qu'un break sur 1er trou).
       let floorOk = true;
@@ -1041,6 +1051,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     // Approche AVANT le dig : sinon hors range à i>=6 (cf. risque #5). GoalNear 3 = arrive à ≤3 blocs.
     try { await stepUp(footTarget, dir); } catch (e) { if (debug) dbg('iter', { phase: 'branchMine:approachThrew', err: String(e).slice(0,150) }); }
     if (stale()) return staleOut();
+    await guardBack(dir);
     // Sol manquant sous la prochaine case (grotte) → ponté, sinon on arrête le tunnel ici (anti-chute).
     try { if (!(await ensureFloor(bot, footTarget))) { stopReason = 'drop'; break; } } catch (e) { /* best-effort */ }
     let stepWet = false;

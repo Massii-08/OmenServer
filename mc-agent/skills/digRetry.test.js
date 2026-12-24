@@ -98,7 +98,7 @@ test('un combat qui coupe longtemps ne compte pas dans le temps perdu, mais rest
 });
 
 test('jeton annulé au milieu d une reprise → rendu tout de suite', async () => {
-  const { bot, block, reread } = rig();
+  const { bot, block, reread } = rig({ digMs: 400 });   // sous charge, la case finissait avant la coupure
   const token = { cancelled: false };
   bot.on('digStart', () => setTimeout(() => { token.cancelled = true; bot.stopDigging(); }, 2));
   const r = await digPersist(bot, block, { reread, retryMs: 5, token });
@@ -120,5 +120,5 @@ test('cutterFromStack : le vrai appelant, pathfinder nommé, plomberie et stopMo
 
 test('index.js : le tunnel reprend lui aussi un coup coupé par la survie', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.js'), 'utf8');
-  assert.match(src, /_tunnelToRaw\(b, target, Object\.assign\(\{ handBusy \}, opts\), token\)/);
+  assert.match(src, /_tunnelToRaw\(b, target, Object\.assign\(\{ handBusy\b[^\n]* \}, opts\), token\)/);
 });

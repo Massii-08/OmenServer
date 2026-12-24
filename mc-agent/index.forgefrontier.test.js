@@ -20,8 +20,8 @@ const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob
   'startFurnaceJob', 'collectFurnaceJob', 'finishFurnaceJob', 'plannerBusy', 'gearGestureBusy', 'ironKeepNow', 'forgeSig', 'mineSmeltMin',
   'armorFirst', 'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeBurns', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
   '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
-  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach', 'furnaceCarve',
-  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay', 'batteryHere', 'nearNeedsNow'];
+  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop', 'furnaceReach', 'furnaceCarve',
+  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay', 'batteryHere', 'nearNeedsNow', 'runSideIron', 'lotAwaited'];
 
 /** Monde minimal : une poche, un four qui cuit à l'horloge du bac (10 s par fer), des minerais en vue. */
 function sandbox(o = {}) {
@@ -43,7 +43,7 @@ function sandbox(o = {}) {
     stoneHere: () => ({}), woodStillNeeded: () => 0, helpIronLeftNow: () => 0, digFurnaceStone: async () => {}, pocketShows: async () => true, lavaNearby: () => false, 
     FURNACE_CARVE_DIST: 20, LATE_COOK_MS: 12000, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
     craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false,
-    _tpCount: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
+    _tpCount: 0, _tpWarmupAt: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
     runGoalSkill: async (g) => { sb.fuelRuns = (sb.fuelRuns || []).concat(g); return o.fuelFound ? (add('coal', 3), { ok: true }) : { ok: false, reason: 'not_found' }; },
     _workSet: false, _workPos: null, loadBaseState: () => ({}), saveBaseState: () => true,
     craftLowHpBlocked: () => false, isInWater: () => false, nightLockdownNow: () => !!o.night, nightUndergroundNow: () => false,
@@ -81,7 +81,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [letSrc('_forgeWait'), letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
+  vm.runInContext("'use strict';\n" + [letSrc('_forgeWait'), letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_sideTrip'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
     constSrc('FORGE_SKIP_SKILLS'), constSrc('ARMOR_FIRST_GOALS'), constSrc('NEAR_WORK_NAMES'), constSrc('NEAR_WORK_DROPS'), letSrc('_pickupEquipTimer'), 'const PICKUP_EQUIP_DELAY_MS = 1200;'].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.G = (n) => eval(n);').join('\n'), sb);
   return sb;
@@ -124,14 +124,21 @@ test('travail d appoint : autour du four et à son niveau (carteC9/NethBot2, esc
   assert.ok(gone.job(), 'le four reste en mémoire');
 });
 
-// Donneur, 8 fers au four, une grappe à 10 blocs : elle se mine pendant la cuisson, le four attend au plus le dernier minerai.
-test('fer encore attendu → la grappe d à côté pendant la cuisson, bornée ; plus rien d attendu, ou bot nu la nuit → devant le four', async () => {
+// 24/12, huit parties : 78 lots, 42 s d'attente chacun, et la grappe suivante à 18 s de là. La règle est dans furnaceJob.sideTrip.
+test('fer encore attendu → la grappe suivante pendant la cuisson, colline ou grotte, bornée ; plus rien d attendu, ou bot nu la nuit → devant le four', async () => {
   const run = async (o = {}) => {
     const sb = sandbox({ objective: 'iron_help', worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'], bag: { raw_iron: 5, coal: 20, stone_pickaxe: 1 }, ...o });
-    sb.trips = [];
+    sb.trips = []; sb.asked = [];
     sb.ironShortNow = () => (o.short == null ? 12 : o.short);
-    sb.mountainIronForPlanner = () => ({ key: 'k', x: 4, y: 70, z: 8, count: 9, dist: 10, night: !!o.pocket });
-    sb.runMountainIron = async (a) => { sb.trips.push(a); sb.clock.t += o.tripMs || 45000; sb.bag.raw_iron = (sb.bag.raw_iron || 0) + 9; return { ok: true, iron_got: 9 }; };
+    sb.sideIron = async (until, hold) => {
+      sb.asked.push([until - sb.clock.t, hold]);
+      return sb.trips.length ? null : { go: true, site: { kind: o.kind || 'hill', key: 'k', x: 4, y: 70, z: 8, count: 9 }, est: 8.4, back: 7, until: 80 };
+    };
+    const trip = (kind) => async (a) => {
+      sb.trips.push({ ...a, kind, ms: a.deadline - sb.clock.t, side: sb.G('_sideTrip') });
+      sb.clock.t += o.tripMs || 45000; sb.bag.raw_iron = (sb.bag.raw_iron || 0) + 9; return { ok: true, iron_got: 9 };
+    };
+    sb.runMountainIron = trip('hill'); sb.runCaveIron = trip('cave');
     const r = await sb.cookIron(5, 'smelt_goal', { work: true });
     assert.strictEqual(sb.swallowed, undefined);
     assert.strictEqual(r.got, 5);
@@ -139,15 +146,30 @@ test('fer encore attendu → la grappe d à côté pendant la cuisson, bornée ;
   };
   const sb = await run();
   assert.strictEqual(sb.trips.length, 1);
-  assert.deepStrictEqual([sb.trips[0].target.key, sb.bag.raw_iron, ev(sb, 'near_furnace_work')[0].kind, ev(sb, 'near_furnace_work')[0].got], ['k', 9, 'site', 9]);
-  assert.ok(sb.trips[0].deadline - T0 <= 75000, 'au plus 20 s après la cuisson');
+  assert.deepStrictEqual([sb.trips[0].target.key, sb.bag.raw_iron, sb.trips[0].kind, sb.trips[0].ms], ['k', 9, 'hill', 80000]);
+  const e = ev(sb, 'near_furnace_work')[0];
+  assert.deepStrictEqual([e.kind, e.got, e.ore, e.est_s, e.back_s], ['site', 9, 'hill', 8, 7]);
   assert.ok(sb.trips[0].tok, 'annulable avec la fonte');
-  assert.strictEqual((await run({ short: 0 })).trips.length, 0);
-  assert.strictEqual((await run({ night: true, worn: [] })).trips.length, 0);
-  assert.strictEqual((await run({ pocket: true })).trips.length, 0, 'poche de nuit sous la roche : autre règle');
+  assert.deepStrictEqual([sb.trips[0].side, sb.G('_sideTrip')], [true, false], 'blessé en route, il est coupé comme dans un but de mine');
+  assert.strictEqual((await run({ kind: 'cave' })).trips[0].kind, 'cave');
+  const quick = await run({ tripMs: 15000 });
+  assert.deepStrictEqual([quick.trips.length, quick.asked.length], [1, 2], 'revenu tôt : on regarde la suivante, une fois');
+  assert.strictEqual((await run({ short: 0 })).asked.length, 0);
+  assert.strictEqual((await run({ night: true, worn: [] })).asked.length, 0);
   // Un minerai VISIBLE à deux pas du four se prend aussi quand il est pour un équipier.
   const cave = await run({ ores: [{ name: 'iron_ore' }] });
   assert.deepStrictEqual([...cave.gathers[0].name], ['iron_ore', 'deepslate_iron_ore']);
+});
+
+test('lingots attendus : la première pièce portée, l armure que ce lot termine, le don qu il complète', () => {
+  const held = (o, more) => { const sb = sandbox(o); sb.setFurnaceJob({ pos: { x: 1, y: 64, z: 0 }, count: o.lot, at: T0, readyAt: T0 + 40000 }); Object.assign(sb, more); return sb.lotAwaited(); };
+  assert.strictEqual(held({ lot: 9 }), true, 'aucune pièce sur lui');
+  assert.strictEqual(held({ lot: 9, worn: ['iron_helmet'] }), false, 'il lui en faut 19');
+  assert.strictEqual(held({ lot: 9, worn: ['iron_helmet', 'iron_chestplate', 'iron_boots'] }), true, 'les jambières finissent l armure');
+  assert.strictEqual(held({ lot: 5, bag: { iron_ingot: 2 }, worn: ['iron_helmet', 'iron_chestplate', 'iron_boots'] }), true, 'avec la poche');
+  const FULL = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
+  assert.strictEqual(held({ lot: 5, objective: 'iron_help', worn: FULL }, { helpIronLeftNow: () => 0 }), true);
+  assert.strictEqual(held({ lot: 5, objective: 'iron_help', worn: FULL }, { helpIronLeftNow: () => 3 }), false);
 });
 
 test('nu, de nuit, en surface : on attend devant le four au lieu de s\'éloigner', async () => {
@@ -210,6 +232,15 @@ test('forgeFrontier : assez de fer pour une pièce → ensureArmor ; échec → 
   assert.strictEqual(sb._skillInFlight, 0); assert.strictEqual(sb._armorBusy, false);
   await sb.forgeFrontier({ name: 'logs', skill: 'gatherLog' });
   assert.strictEqual(sb.armorCalls.length, 1, 'cooldown');
+});
+
+test('forge coupée (blessé pendant la sortie, mort) → elle reprend au but suivant, pas trois minutes plus tard', async () => {
+  for (const cut of [(sb) => { sb.taskToken.cancelled = true; }, (sb) => { sb.boundedTask = async () => ({ ok: false, reason: 'cancelled' }); }]) {
+    const sb = sandbox({ bag: { raw_iron: 8, coal: 2 } });
+    sb.ensureArmor = async (a) => { sb.armorCalls.push(a); return { ok: false, why: 'cancelled' }; };
+    cut(sb); await sb._forgeRun('frontier', { act: 'smelt', need: 4 }, {}, 1000, 'iron_cave');
+    assert.strictEqual(sb.G('_forgeRetryAt'), 0);
+  }
 });
 
 test('forgeFrontier : fer brut, rien à brûler → le combustible devient le but, puis la forge ; introuvable → 4 min sans retenter', async () => {

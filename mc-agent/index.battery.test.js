@@ -18,7 +18,7 @@ const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'craftHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
-  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt',
+  'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop',
   'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'stoneByStair', 'digFurnaceStone', 'stoneNearFurnace', 'pocketShows', 'nearNeedsNow'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
@@ -54,7 +54,7 @@ function sandbox(o = {}) {
     Date: { now: () => clock.t }, Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error, Infinity,
     ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor, armorNeed,
     world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false },
-    _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _fillCapBusy: false, _oreGrabBusy: false, _tpCount: 0, CRAFT_COMBAT_WAIT_MS: 8000,
+    _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _fillCapBusy: false, _oreGrabBusy: false, _tpCount: 0, _tpWarmupAt: 0, CRAFT_COMBAT_WAIT_MS: 8000,
     _nearestThreatDist: () => (sb.foe == null ? null : sb.foe), craftCombatNow: () => !!sb.fight,
     went: [], foe: o.foe,
     _mountainGo: async (g) => { sb.went.push(clock.t); clock.t += 1000; Object.assign(pos, { x: g.x + 0.5, y: g.y, z: g.z + 1.5 }); }, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,

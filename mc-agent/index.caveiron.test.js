@@ -168,6 +168,32 @@ test('runCaveIron : grappe ratée → réservation laissée (les autres l\'évit
   }
 });
 
+// Partir à la grotte pendant une cuisson (24/12) : le jeton et l'heure sont ceux de la cuisson, la maison reste au four.
+test('runCaveIron({ target, tok, deadline }) : cette grappe-là, à l heure dite, sans déplacer la maison ; coupée, elle reste bonne', async () => {
+  const target = { key: 'cave:x', x: 20, y: 50, z: 0, count: 3, ores: GRAPPE };
+  const go = async (skillResult) => {
+    const sb = sandbox({ skillResult });
+    sb.ironShortNow = () => sb.short; sb.short = 5; sb.ticks = [];
+    sb.descentSurvivalTick = async () => sb.ticks.push('léger'); sb.branchSurvivalTick = async () => sb.ticks.push('complet');
+    sb.r = await sb.runCaveIron({ target, tok: { cancelled: false }, deadline: T0 + 60000 });
+    return sb;
+  };
+  const sb = await go({ ok: true, mined: 2, iron_got: 2, cut: true });
+  const c = sb.captured;
+  assert.deepStrictEqual([c.cave.key, c.deadline, c.markWork(), sb._workSet], ['cave:x', T0 + 60000, false, false]);
+  await c.survivalTick();
+  assert.deepStrictEqual(sb.ticks, ['léger'], 'ni charbon à chercher, ni four à surveiller');
+  assert.strictEqual(c.stop(), false);
+  sb.short = 0;
+  assert.strictEqual(c.stop(), true, 'le compte de l équipe');
+  assert.deepStrictEqual(sb.base.caveFails || [], [], 'arrêtée à l heure : ce qui reste est encore bon');
+  assert.strictEqual((await go({ ok: false, reason: 'timeout', iron_got: 0 })).base.caveFails, undefined);
+  assert.strictEqual((await go({ ok: true, mined: 3, iron_got: 3 })).base.caveFails.length, 1, 'finie : notée comme les autres');
+  const plain = sandbox({ ores: GRAPPE });
+  await plain.runCaveIron();
+  assert.deepStrictEqual([plain.captured.deadline, plain.captured.stop], [undefined, null]);
+});
+
 test('runCaveIron : claim refusée → cave_failed claimed, skill non lancé', async () => {
   const sb = sandbox({ ores: GRAPPE });
   const key = sb.ironCaveCtx().key;

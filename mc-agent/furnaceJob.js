@@ -19,6 +19,7 @@ const SMELT_JOB_ABANDON_DIST = 96;        // ≈ la distance de simulation : plu
 const SMELT_JOB_ABANDON_MS = 2 * 3600 * 1000;
 const FURNACE_RETRY_MS = 3 * 60 * 1000;   // après une ouverture ratée : on ne re-tente pas avant 3 min
 const FURNACE_WORK_NEAR = 16;             // le chantier `work` est « au four » s'il est à ≤ 16 blocs (XZ)
+const { MINE_S, ironOf } = require('./ironWorth');
 
 /** PUR — unités de fonte d'un combustible (vanilla : charbon 8, planche 1,5, bûche 1,5). */
 function fuelValue(name) {
@@ -126,7 +127,7 @@ function furnaceJobRestore(memo, now) {
  * PUR — comment aller ramasser le four de mine ?
  * sig = { dist (3D, null = ?), dy (bot.y - four.y), workDist (chantier `work` ↔ four, XZ ; null = pas de
  * chantier), workDy (chantier.y - four.y, null = ?), inWater, trip ('walk' | 'warp_work' : un trajet déjà jugé
- * rentable par furnaceTripPlan) } → 'here' | 'walk' | 'warp_work' | 'later'.
+ * rentable par furnaceTripPlan), home (homeHelps : la maison est devant lui, plus vite que la marche) } → 'here' | 'walk' | 'warp_work' | 'later'.
  * Vécu 22/10 (NethBot1) : four 40 blocs SOUS la surface, bot remonté au /home safe → 40 s de pathfinder
  * vers le four à chaque but, 8 ouvertures ratées, fonte d'armure bloquée 14 min. Le chantier `work`
  * était posé à côté du four : un /home work et on y est.
@@ -140,7 +141,7 @@ function furnaceCollectRoute(sig = {}) {
   const w = Number(s.workDist);
   const workAtFurnace = s.workDist != null && Number.isFinite(w) && w <= FURNACE_WORK_NEAR && !s.inWater
     && !(s.workDy != null && Math.abs(Number(s.workDy)) > FURNACE_WORK_NEAR);   // même XZ mais 40 blocs plus haut : inutile
-  if (workAtFurnace && (d > 24 || dy > 8 || dy < -12)) return 'warp_work';   // bien dessous aussi : un puits ne se remonte pas à pied
+  if (workAtFurnace && (d > 24 || dy > 8 || dy < -12 || s.home)) return 'warp_work';   // bien dessous aussi : un puits ne se remonte pas à pied
   if (d <= SMELT_JOB_COLLECT_DIST) return 'walk';
   if (s.trip === 'warp_work' && !s.inWater) return 'warp_work';
   return s.trip === 'walk' ? 'walk' : 'later';
@@ -590,20 +591,43 @@ function furnaceAround(job, p) {
   return Math.hypot(p.x - job.pos.x, p.z - job.pos.z) <= NEAR_WORK_DIST && dy >= -NEAR_WORK_DOWN && dy <= NEAR_WORK_UP;
 }
 
-// LA GRAPPE D'À CÔTÉ PENDANT LA CUISSON (23/12, six parties : 78 fontes de 50 s ; un bot incomplet y travaille 28 % du temps, un
-// donneur 6 % ; 16 fois sur 27 la grappe de montagne suivante était à portée du four, et il n'y partait que ses lingots repris).
-const SIDE_DIST = 20;
-const SIDE_UP = 12;
-const SIDE_DOWN = 10;
-const SIDE_MIN_ORES = 3;
-const SIDE_MIN_LEFT_MS = 18000;           // moins : le retour au four mange le gain
-const SIDE_OVER_MS = 20000;               // le four attend le dernier minerai : revenir à la grappe coûterait plus
-/** PUR — cette grappe se mine-t-elle pendant ce qu'il reste de cuisson (`left`) ? Approche mesurée : environ 1,5 s par bloc. */
-function sideSite({ job, site, left } = {}) {
-  if (!job || !job.pos || !site || !(site.count >= SIDE_MIN_ORES) || !(left >= SIDE_MIN_LEFT_MS)) return false;
-  const dy = site.y - job.pos.y;
-  if (Math.hypot(site.x - job.pos.x, site.z - job.pos.z) > SIDE_DIST || dy > SIDE_UP || dy < -SIDE_DOWN) return false;
-  return left + SIDE_OVER_MS >= 1500 * site.dist + 12000;
+// LA GRAPPE SUIVANTE PENDANT LA CUISSON (24/12, huit parties : 78 lots, 42 s d'attente chacun, 137 s par bot ; à 20 blocs et en montagne
+// seulement, il n'y partait que huit fois). L'aller se paie de toute façon, maintenant ou une fois les lingots repris : partir maintenant ne
+// coûte que le RETOUR au four. À pied il vaut l'aller ; par la maison `work`, posée devant les fours à l'allumage, cinq secondes.
+const SIDE_FAR = 44;                      // du four, en 3D : à 48 il n'est plus « à portée » (furnaceJobNear), vers 64 il ne cuit plus
+const SIDE_BACK = 0.7;                    // part de la cuisson restante que le retour peut coûter
+const SIDE_LATE_S = 40;                   // les lingots peuvent attendre ça, le temps de finir la grappe
+const SIDE_SLACK_S = 20;                  // le minage a traîné : il la finit quand même
+const SIDE_FEW_S = 6;                     // des lingots attendus : deux ou trois fers suffisent pour y aller
+const HOME_NEAR = 8;                      // la maison est « devant » les fours
+const HOME_JUMP = 17;                     // un saut plus court ne se voit pas (index.awaitWarp : 16 blocs) et se marche aussi vite
+const HOME_S = 5;                         // /home work et le pas qui suit : 3,7 s mesurées
+
+/** PUR — la maison `work` ({ x, y, z } ; y null : inconnu) ramène-t-elle devant ce four plus vite que la marche, depuis `from` ? */
+function homeHelps(job, from, home) {
+  if (!job || !job.pos || !from || !home || home.y == null) return false;
+  if (Math.hypot(home.x - job.pos.x, home.z - job.pos.z) > HOME_NEAR || Math.abs(home.y - job.pos.y) > HOME_NEAR) return false;
+  return Math.hypot(home.x - from.x, home.y - from.y, home.z - from.z) > HOME_JUMP;
+}
+
+/** PUR — un chemin déjà ouvert, en secondes (29 retours mesurés). */
+const openWalk = (a, b) => 0.55 * Math.hypot(a.x - b.x, a.z - b.z) + 0.5 * Math.abs(a.y - b.y);
+
+/**
+ * PUR — partir de `from` miner `site` ({ kind: 'hill' | 'cave', count, x, y, z }) pendant les `left` secondes de cuisson qui restent ? `est` :
+ * l'aller calculé ; `need` : le fer qui manque encore ; `hold` : ces lingots sont attendus (première pièce portée, armure ou don que ce lot
+ * termine), il doit être revenu quand c'est cuit. → { go, back, until } : le retour, et quand quitter la grappe, en secondes d'ici ; ou { go: false, why }.
+ */
+function sideTrip({ job, site, from, est = null, left = 0, need = Infinity, home = null, hold = false } = {}) {
+  if (est == null) return { go: false, why: 'no_route' };
+  if (Math.hypot(site.x - job.pos.x, site.y - job.pos.y, site.z - job.pos.z) > SIDE_FAR) return { go: false, why: 'far' };
+  // Le chemin de l'aller, ouvert, ne coûte pas plus au retour ; s'il est parti d'une corvée, ce qui la sépare du four en plus.
+  const back = homeHelps(job, site, home) ? HOME_S : Math.min(2 + openWalk(site, job.pos), est + openWalk(from, job.pos));
+  if (back > SIDE_BACK * left) return { go: false, why: 'back', back };
+  const mine = Math.min(need, ironOf(site.kind, site.count)) * MINE_S[site.kind];
+  const cap = left + (hold ? 0 : SIDE_LATE_S);
+  if (est + back + (hold ? Math.min(mine, SIDE_FEW_S) : mine) > cap) return { go: false, why: 'late', back };
+  return { go: true, back, until: cap - back + (hold ? 0 : SIDE_SLACK_S) };
 }
 
 /**
@@ -654,7 +678,7 @@ function nearNeeds({ items = [], ovens = 0, iron = 0, planks = 0, keep = BATTERY
 }
 
 /**
- * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée, site = grappe de montagne (sideSite) ;
+ * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée, site = la grappe suivante (sideTrip) ;
  * coal = poche ; need = ce qui manque (nearNeeds) ; tried = sortes déjà faites pendant cette cuisson.
  */
 function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0, need = {}, tried = [], outside = true } = {}) {
@@ -680,7 +704,7 @@ module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, LEAVE_NEAR,
-  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, sideSite, SIDE_OVER_MS,
+  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, fuelAtLoad, furnaceJobPlan, jobReadyAt,

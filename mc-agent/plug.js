@@ -56,4 +56,34 @@ function plugSpot({ from, standAt, holesAt, foes = [], blocks = 0, maxSteps = PL
   return best;
 }
 
-module.exports = { plugWanted, plugSpot, PLUG_RADIUS, PLUG_FOES, PLUG_FOES_BRAVE, PLUG_HURT_HP, PLUG_MAX_HOLES, PLUG_MAX_STEPS };
+// ─── FERMER DERRIÈRE SOI (24/12, carteE6/NethBot1 1,31 → 1,64) ──────────────────────────────────
+// Échappé à un zombie à la pelle de fer (9,8 PV par coup), il creuse son escalier de pierre et le laisse ouvert : le zombie y
+// descend derrière lui, mort 18 s plus tard. Sur 1834 chantiers (64 parties), un monstre revient dans les 90 s pour 30 des 194
+// ouverts moins de 30 s après un combat, 19 morts (10 %) ; pour 34 des 1640 autres, 17 morts (1 %).
+const BEHIND_MS = 30000;        // pas revu depuis : il ne suit plus
+const BEHIND_RADIUS = 24;
+const BEHIND_SIGHT = 16;        // je le vois de si près : lui aussi
+const BEHIND_MAX_CELLS = 3;     // plus : une salle, ou l'entrée à ciel ouvert. À la marche suivante
+
+/** PUR : ce monstre peut-il arriver dans mon dos, moi qui creuse vers `dir` ? Devant, à ma hauteur, c'est le duel qui répond. */
+function fromBehind(foe, me, dir) {
+  const dx = foe.x - me.x, dy = foe.y - me.y, dz = foe.z - me.z;
+  return Math.hypot(dx, dy, dz) <= BEHIND_RADIUS && (dy >= 2 || dx * dir.dx + dz * dir.dz <= 1);
+}
+
+/**
+ * PUR : les cases à boucher autour d'un bot posé en `feet` qui creuse vers `dir`, dans l'ordre de la pose (le dessus en dernier).
+ * `open` = cases ouvertes (nightSealCells) ; solid(c) = de quoi s'appuyer ; busy(c) = un corps y déborde.
+ * [] = déjà fermé. null = pas ici : trop ouvert, rien contre quoi poser, ou quelqu'un dedans.
+ */
+function behindCells(open, { feet, dir, solid, busy = () => false, max = BEHIND_MAX_CELLS }) {
+  const cells = open.filter((c) => c.x !== feet.x + dir.dx || c.z !== feet.z + dir.dz).sort((a, b) => a.y - b.y);
+  if (cells.length > max) return null;
+  const held = (c, i) => [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].some(([x, y, z]) => {
+    const n = { x: c.x + x, y: c.y + y, z: c.z + z };
+    return cells.slice(0, i).some((q) => q.x === n.x && q.y === n.y && q.z === n.z) || solid(n);
+  });
+  return cells.every((c, i) => !busy(c) && held(c, i)) ? cells : null;
+}
+
+module.exports = { fromBehind, behindCells, BEHIND_MS, BEHIND_RADIUS, BEHIND_SIGHT, BEHIND_MAX_CELLS, plugWanted, plugSpot, PLUG_RADIUS, PLUG_FOES, PLUG_FOES_BRAVE, PLUG_HURT_HP, PLUG_MAX_HOLES, PLUG_MAX_STEPS };

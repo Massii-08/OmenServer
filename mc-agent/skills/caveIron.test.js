@@ -120,6 +120,20 @@ test('long trajet (escalier dirigé) : le temps de minage reste garanti après l
   assert.deepStrictEqual([r.ok, r.mined], [true, 3]);
 });
 
+test('pendant une cuisson : l heure de repartir ne s allonge pas, et le compte atteint arrête la grappe entamée', async () => {
+  const d = deps({ step: 20_000 });
+  const r = await caveIron(Object.assign({ cave: cave(5), deadline: d.clock.t + 50_000 }, d));
+  assert.deepStrictEqual([r.ok, r.mined, r.cut], [true, 3, true]);
+  const late = deps();
+  late.travel = async () => { late.clock.t += 60_000; return true; };
+  const l = await caveIron(Object.assign({ cave: cave(3), deadline: late.clock.t + 50_000 }, late));
+  assert.deepStrictEqual([l.ok, l.reason], [false, 'timeout']);
+  const enough = deps();
+  const e = await caveIron(Object.assign({ cave: cave(5), stop: () => enough.calls.filter((c) => c.startsWith('mine')).length >= 2 }, enough));
+  assert.deepStrictEqual([e.ok, e.mined, e.cut], [true, 2, true]);
+  assert.strictEqual((await caveIron(Object.assign({ cave: cave(2) }, deps()))).cut, undefined);
+});
+
 test('annulation (jeton) : on rend la main', async () => {
   const tok = { cancelled: false };
   const d = deps();

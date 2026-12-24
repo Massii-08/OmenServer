@@ -86,6 +86,14 @@ test('le watchdog d\'index.js passe bien par imminentState + imminentVerdictNow,
   assert.match(SRC, /if \(!early && deathzones\.freshAlert\(\{ verdict, health: s\.health, lastHp: _dzAlertHp \}\)\) \{\s*\n\s*_dzAlertHp = s\.health;\s*\n\s*const pZ = bot\.entity && bot\.entity\.position;\s*\n\s*if \(pZ\) \{\s*\n\s*const dz = deathzones\.note\(/);
 });
 
+test('dans la lave ou en feu : la sortie de lave choisit entre l eau et la maison, sauf ennemi', () => {
+  const v = (o) => { const g = glue(o); g.lavaNearby = () => true; g._lavaExit = { phase: 'burn' }; return g.api.imminentVerdictNow(g.api.imminentState()).verdict; };
+  assert.strictEqual(v({ health: 5 }), 'bookmark');
+  assert.strictEqual(v({ health: 5, veto: true }), 'bookmark');
+  assert.strictEqual(v({ health: 5, hostiles: 2 }), 'escape');
+  assert.strictEqual(v({ health: 5, shooter: true }), 'escape');
+});
+
 test('watchdog PV : un seul ennemi → départ ; /home indisponible → signet, jamais planté ; butin en cours → il décide', () => {
   const v = (o) => { const g = glue(o); return g.api.imminentVerdictNow(g.api.imminentState()); };
   assert.deepStrictEqual({ ...v({ health: 5, hostiles: 1, worn: 4, shooter: true }) }, { verdict: 'escape', early: false, solo: true });

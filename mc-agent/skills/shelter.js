@@ -107,12 +107,19 @@ function dawnExitDecision(opts) {
 // 1-3 hostiles encore là (`dawn_wait reason:timeout hostiles_left:3` → `out` → mort 4 s après) ;
 // (3) un creeper calme à 6-10 blocs ne comptait pas (`out` → creeper à 3,6 blocs 1 s après → explosion).
 // Règle (opt-in, `deps.exitThreats`) : ne sortir que si
-//   - l'heure MC est dans [0, 11500] (soleil levé : zombies et squelettes à découvert brûlent) ;
 //   - aucun hostile non-creeper à ≤ 16 blocs EN VUE de la sortie ;
 //   - aucun creeper à ≤ 10 blocs (calme ou non) ;
-// sinon attendre par tranches de 10 s, borné à 180 s, puis sortir quand même. Armé ou nu : même règle.
+// sinon attendre, relu chaque seconde, borné à 180 s, puis sortir quand même.
+// PLUS PERSONNE = DEHORS (24/12, 64 parties : 13 min à attendre `dark` sans un monstre, dont 180 s le soir pour carteC15/NethBot3 ;
+// et jusqu'à 10 s de trop à chaque attente). L'heure ne compte plus que pour un blessé (≤ 10 PV) au petit matin, quarante secondes au plus :
+// quatre morts sur onze sorties. De jour, armé au-dessus de 10 PV, un seul ennemi ne le retient pas (shouldShelter ne le terrerait pas pour lui).
 const DAWN_SAFE_EXIT_MAX_MS = 180 * 1000;
-const DAWN_SAFE_CHECK_MS = 10 * 1000;
+const DAWN_SAFE_CHECK_MS = 1000;
+const DAWN_CALM_READS = 2;             // caché derrière un tronc, il n'est pas parti : deux relevés vides de suite
+const DAWN_DARK_FROM = 23200;          // fin de la nuit ; les monstres brûlent un peu plus tard
+const EXIT_HURT_HP = 10;
+const EXIT_RIM = 3;                    // un ennemi au bord du trou…
+const EXIT_RIM_CREEPER = 6;            // …ou un creeper qui l'atteindrait pendant qu'il remonte
 // BORNE EXPIRÉE, MONSTRE AU CONTACT (run keepInventory OFF, 25/10 : `dawn_wait timeout hostiles_left:1`
 // → sortie → mort 7 s plus tard, zombie villageois). Passé la borne, on ne sort QUE si personne n'est à
 // ≤ DAWN_CLOSE_BLOCKS (`close`, relevé par l'appelant) ; sinon on prolonge, borné à + DAWN_CLOSE_EXTRA_MS.
@@ -122,26 +129,31 @@ const DAWN_CLOSE_EXTRA_MS = 240 * 1000;
 const DAY_SAFE_END = 11500;            // timeOfDay ∈ [0, 11500] = jour franc
 
 /**
- * PUR — sortir de l'abri ? opts = { hostiles, creepers, timeOfDay, waitedMs, maxMs, close?, hardMaxMs? }.
+ * PUR — sortir de l'abri ? opts = { hostiles, creepers, timeOfDay, waitedMs, maxMs, close?, hardMaxMs?, hp?, armed?, nearest? }.
  * `close` = menaces à ≤ DAWN_CLOSE_BLOCKS : passé `maxMs`, elles prolongent l'attente jusqu'à `hardMaxMs`
  * (déf. maxMs + 240 s), raison 'close'. Absent → contrat d'origine (timeout = go).
- * → { act: 'go'|'wait', reason: 'timeout'|'dark'|'creeper'|'hostiles'|'clear' }.
+ * → { act: 'go'|'wait', reason: 'timeout'|'dark'|'creeper'|'hostiles'|'clear'|'fit' }.
  * Entrées absentes/absurdes : comptées 0 / heure ignorée (jamais coincé dans le trou sur une erreur).
  */
 function dawnExitPlan(opts) {
   const o = (opts && typeof opts === 'object') ? opts : {};
   const maxMs = (Number.isFinite(o.maxMs) && o.maxMs >= 0) ? o.maxMs : DAWN_SAFE_EXIT_MAX_MS;
   const waited = (Number.isFinite(o.waitedMs) && o.waitedMs > 0) ? o.waitedMs : 0;
+  const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const creepers = n(o.creepers);
+  const around = n(o.hostiles) + creepers;
+  const tod = Number.isFinite(o.timeOfDay) && o.timeOfDay >= 0 ? o.timeOfDay % 24000 : 0;
+  const sunrise = tod > DAWN_DARK_FROM && Number.isFinite(o.hp) && o.hp <= EXIT_HURT_HP;
+  if (!around && !sunrise) return { act: 'go', reason: 'clear' };
+  if (around === 1 && o.armed === true && o.hp > EXIT_HURT_HP && tod <= DAY_SAFE_END
+    && !(o.nearest < (creepers ? EXIT_RIM_CREEPER : EXIT_RIM))) return { act: 'go', reason: 'fit' };
   if (waited >= maxMs) {
     const hard = (Number.isFinite(o.hardMaxMs) && o.hardMaxMs >= maxMs) ? o.hardMaxMs : maxMs + DAWN_CLOSE_EXTRA_MS;
-    if (Number.isFinite(o.close) && o.close > 0 && waited < hard) return { act: 'wait', reason: 'close' };
+    if (n(o.close) && waited < hard) return { act: 'wait', reason: 'close' };
     return { act: 'go', reason: 'timeout' };
   }
-  const t = o.timeOfDay;
-  if (Number.isFinite(t) && t >= 0 && (t % 24000) > DAY_SAFE_END) return { act: 'wait', reason: 'dark' };
-  if (Number.isFinite(o.creepers) && o.creepers > 0) return { act: 'wait', reason: 'creeper' };
-  if (Number.isFinite(o.hostiles) && o.hostiles > 0) return { act: 'wait', reason: 'hostiles' };
-  return { act: 'go', reason: 'clear' };
+  if (!around) return { act: 'wait', reason: 'dark' };
+  return { act: 'wait', reason: creepers ? 'creeper' : 'hostiles' };
 }
 
 // ─── ABRI QUITTÉ (discipline de nuit, 19/10 soir) ────────────────────────────────────────────────
@@ -231,10 +243,11 @@ async function _waitOutDawnMobs(bot, token, deps, emit, sleep, isDisplaced = nul
 }
 
 /**
- * Variante « sortie sûre » de l'étape 3bis (deps.exitThreats → { hostiles, creepers }, relu à chaque pas ;
+ * Variante « sortie sûre » de l'étape 3bis (deps.exitThreats → { hostiles, creepers, close, hp, armed, nearest }, relu à chaque pas ;
  * l'heure vient de bot.time.timeOfDay). Un event `dawn_hold {reason, waited_s}` à chaque changement de
- * raison, puis le `dawn_wait` habituel à la sortie (reason : 'clear' | 'timeout' | 'cancelled' | 'displaced').
- * Borne : deps.dawnWaitMaxMs s'il est fourni (abri de menace de jour), sinon 180 s ; pas : 10 s.
+ * raison, puis le `dawn_wait` habituel à la sortie (reason : 'clear' | 'fit' | 'timeout' | 'cancelled' | 'displaced').
+ * Borne : deps.dawnWaitMaxMs s'il est fourni (abri de menace de jour), sinon 180 s ; pas : 1 s. Un monstre à ≤ 12 blocs la prolonge
+ * jusqu'à deps.dawnHardMaxMs (déf. + 240 s).
  */
 async function _waitSafeExit(bot, token, deps, emit, sleep, isDisplaced) {
   const maxMs = Number.isFinite(deps.dawnWaitMaxMs) ? deps.dawnWaitMaxMs : DAWN_SAFE_EXIT_MAX_MS;
@@ -243,14 +256,16 @@ async function _waitSafeExit(bot, token, deps, emit, sleep, isDisplaced) {
     let r = null;
     try { r = deps.exitThreats(); } catch (e) { r = null; }
     const tod = bot && bot.time && Number.isFinite(bot.time.timeOfDay) ? bot.time.timeOfDay : null;
-    return { hostiles: r && Number.isFinite(r.hostiles) ? r.hostiles : 0,
+    return Object.assign({}, r, { hostiles: r && Number.isFinite(r.hostiles) ? r.hostiles : 0,
       creepers: r && Number.isFinite(r.creepers) ? r.creepers : 0,
-      close: r && Number.isFinite(r.close) ? r.close : 0, timeOfDay: tod };
+      close: r && Number.isFinite(r.close) ? r.close : 0, timeOfDay: tod });
   };
   const t0 = Date.now();
   let waitedMs = 0;
   let first = null;
   let lastReason = null;
+  let seen = false;          // un monstre l'a retenu : il faut DAWN_CALM_READS relevés vides pour le croire parti
+  let calm = 0;
   let cur = { hostiles: 0, creepers: 0, close: 0 };
   const done = (reason) => {
     if (first === null) return;
@@ -261,10 +276,12 @@ async function _waitSafeExit(bot, token, deps, emit, sleep, isDisplaced) {
     if (token && token.cancelled) { done('cancelled'); return { cancelled: true }; }
     if (isDisplaced && isDisplaced()) { done('displaced'); return { cancelled: false, displaced: true }; }
     cur = read();
-    const plan = dawnExitPlan({ hostiles: cur.hostiles, creepers: cur.creepers, close: cur.close, timeOfDay: cur.timeOfDay, waitedMs, maxMs });
-    if (plan.act !== 'wait') { done(plan.reason); return { cancelled: false }; }
+    const plan = dawnExitPlan(Object.assign({}, cur, { waitedMs, maxMs, hardMaxMs: deps.dawnHardMaxMs }));
+    calm = plan.reason === 'clear' ? calm + 1 : 0;
+    if (plan.act !== 'wait' && !(seen && calm > 0 && calm < DAWN_CALM_READS)) { done(plan.reason); return { cancelled: false }; }
+    if (cur.hostiles + cur.creepers > 0) seen = true;
     if (first === null) first = cur.hostiles + cur.creepers;
-    if (plan.reason !== lastReason) {
+    if (plan.act === 'wait' && plan.reason !== lastReason) {
       lastReason = plan.reason;
       emit({ type: 'dawn_hold', reason: plan.reason, waited_s: Math.round(waitedMs / 1000),
         hostiles: cur.hostiles, creepers: cur.creepers, tod: cur.timeOfDay });

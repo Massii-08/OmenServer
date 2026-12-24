@@ -11,6 +11,8 @@ const G = require('./shieldGuard');
 const { auraTarget } = require('./aura');
 const { shooterSees } = require('./skeletonResponse');
 const { RANGED } = require('./reflexes');
+const duel = require('./duel');
+const parry = require('./parry');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const grab = (re, label) => { const m = SRC.match(re); assert.ok(m, `${label} introuvable`); return m[0]; };
@@ -33,6 +35,7 @@ function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z
     deactivateItem() { calls.deact++; this.usingHeldItem = false; },
     equip: async (it, dest) => { calls.equip.push([it.name, dest]); },
     lookAt: async () => { calls.look++; },
+    getControlState: (k) => k === 'back' && moving,
     on(ev, f) { this.handlers[ev] = f; },
     _client: { on(ev, f) { bot.handlers['raw:' + ev] = f; }, write(n) { calls.sent.push(n); } },
   };
@@ -40,7 +43,8 @@ function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z
   const clock = { t: 1_700_000_000_000 };
   const sb = Object.assign({ bot, RANGED, shooterSees, Date: { now: () => clock.t }, Math, Object, auraTarget, canSeeEntityNow: () => true,
     emit: (e) => events.push(e), vec3Lib: (x, y, z) => ({ x, y, z }), 
-    escapeMaster: () => flight, _waterEscape: null, _respawnFlee: null, eatLockActive: () => bot._eatLockUntil > clock.t }, G);
+    escapeMaster: () => flight, _waterEscape: null, _respawnFlee: null, eatLockActive: () => bot._eatLockUntil > clock.t,
+    duel, duelBusy: () => !!sb.busy, bestWeapon: () => bag.find((i) => /_sword$/.test(i.name)) || null, foeHeldName: (e) => (e.equipment ? e.equipment[0].name : null), _auraLastHitAt: 0, BLOW_COVER_MS: parry.COVER_MS, BLOW_STILL_MS: parry.STILL_MS }, G, parry);
   vm.createContext(sb);
   vm.runInContext(`'use strict';
     ${constSrc('SKEL_RANGE')}
@@ -48,8 +52,10 @@ function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z
     let _shieldEquipAt = -Infinity; let _shieldEmitAt = -Infinity; let _shieldRaises = 0; let _skelRushBusy = false;
     let _shieldThreats = []; let _shieldReadAt = 0; let _shieldRaisedAt = 0;
     ${constSrc('_shieldWatch')}
-    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldOnArm', 'shieldFlight', 'arrowDue', 'underFire', 'shieldAim', 'noteArrow', 'shieldGuardTick'].map(fnSrc).join('\n')}
-    globalThis.api = { tick: shieldGuardTick, shield: _skelShield, release: shieldPulseRelease, aim: shieldAim, due: arrowDue, fire: underFire,
+    let _shieldBlows = []; let _parry = null; let _parryIdleMs = 0; let _shieldLoweredAt = 0;
+    ${/^const _blowWatch = /m.test(SRC) ? constSrc('_blowWatch') : ''}
+    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldOnArm', 'shieldFlight', 'arrowDue', 'underFire', 'shieldAim', 'noteArrow', 'noteBlow', 'blowDue', 'parryTick', 'shieldGuardTick'].filter((n) => SRC.includes(`function ${n}(`)).map(fnSrc).join('\n')}
+    globalThis.api = { tick: shieldGuardTick, shield: _skelShield, release: shieldPulseRelease, aim: shieldAim, due: arrowDue, fire: underFire, blow: typeof blowDue === 'function' ? blowDue : () => false,
       get raised() { return _shieldRaised; }, get want() { return _shieldGuardWant; } };`, sb);
   /** Ticks de 50 ms pendant `ms`, l'arc dans l'état `d`. */
   const run = (ms, d) => { if (d != null && ents[7]) ents[7].metadata[8] = d ? 1 : 0; for (let i = 0; i < ms; i += 50) { clock.t += 50; sb.api.tick(); } };
@@ -214,4 +220,77 @@ test('une flèche d un arc jamais vu bandé : ce tireur est tenu pour toujours p
   h.bot.handlers.entitySpawn({ name: 'arrow', objectData: 7 });
   h.run(50);
   assert.deepStrictEqual(h.calls.act, [true]);
+});
+
+// ─── LE COUP DU ZOMBIE (parry.js, 24/12) ─────────────────────────────────────────────────────────────────────────────
+/** Un zombie à la pelle de fer à `x` blocs, l'épée vide depuis maintenant ; le squelette est mort. */
+function melee(x, o = {}) {
+  const h = setup(Object.assign({ skel: null, moving: true, bag: [{ name: 'stone_sword' }] }, o));
+  h.bot.heldItem = { name: 'stone_sword' };
+  h.sb._auraLastHitAt = h.clock.t;
+  h.z = h.bot.entities[8] = { id: 8, name: 'zombie', type: 'hostile', kind: 'Hostile mobs', isValid: true, equipment: [{ name: 'iron_shovel' }], position: { x, y: 64, z: 0 } };
+  return h;
+}
+
+// carteE7/NethBot1 6,14 : bouclier au bras, deux coups de 9,4 PV en 1,2 s, jamais levé.
+test('un zombie arrive et l épée est vide : bouclier levé et tourné vers lui', () => {
+  const h = melee(2.4);
+  h.run(100);
+  assert.deepStrictEqual(h.calls.act, [true]);
+  assert.ok(Math.abs(h.api.aim().yaw - Math.atan2(-2.4, 0)) < 1e-6);
+  assert.strictEqual(h.api.blow(), false, 'l épée se recharge : rien à retenir');
+  assert.strictEqual(h.api.fire(), false, 'ce n est pas un tireur');
+});
+
+test('épée prête, son coup va tomber : on tient ; il a frappé : baissé, à nous ; et on relève avant le suivant', () => {
+  const h = melee(1.3);
+  h.run(700);
+  assert.strictEqual(h.api.raised, true);
+  assert.strictEqual(h.api.blow(), true, 'le nôtre attend');
+  h.bot.handlers.entitySwingArm(h.z);
+  h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 29 });
+  assert.deepStrictEqual(h.events.filter((e) => e.type === 'blow').map((e) => [e.got, e.mob, e.held, e.up]), [['blocked', 'zombie', 'iron_shovel', true]]);
+  assert.ok(!h.events.some((e) => e.type === 'arrow'), 'ce n est pas une flèche');
+  h.run(50);
+  assert.strictEqual(h.api.raised, false);
+  assert.strictEqual(h.api.blow(), false);
+  h.sb._auraLastHitAt = h.clock.t;                  // notre coup est parti
+  h.run(300);
+  assert.strictEqual(h.api.raised, false, 'une seconde de libre');
+  h.run(250);
+  assert.strictEqual(h.api.raised, true);
+});
+
+test('dans un cul-de-sac on ne recule pas : relevé dès que le nôtre est parti', () => {
+  const h = melee(1.3, { moving: false });
+  h.run(300);
+  h.bot.handlers.entitySwingArm(h.z);
+  h.sb._auraLastHitAt = h.clock.t;
+  h.run(150);
+  assert.strictEqual(h.api.raised, true);
+});
+
+test('zombie loin, caché, ou qu on sème en courant ; abri en cours : le bouclier ne bouge pas', () => {
+  const far = melee(5); far.run(100); assert.deepStrictEqual(far.calls.act, []);
+  const hid = melee(1.5); hid.sb.canSeeEntityNow = () => false; hid.run(100); assert.deepStrictEqual(hid.calls.act, []);
+  const run = melee(2.2); run.sb.api.tick({ x: -5, z: 0 }); assert.deepStrictEqual(run.calls.act, []);
+  const dig = melee(1.5); dig.sb.busy = true; dig.run(100); assert.deepStrictEqual(dig.calls.act, []);
+});
+
+test('bouclier dans le sac et un zombie qui arrive : au bras', () => {
+  const h = melee(4, { offhand: null, bag: [{ name: 'shield' }, { name: 'stone_sword' }] });
+  h.run(50);
+  assert.deepStrictEqual(h.calls.equip, [['shield', 'off-hand']]);
+});
+
+test('un coup reçu dit pourquoi', () => {
+  const none = melee(1.3, { offhand: null });
+  none.run(50);
+  none.bot.handlers.entityHurt(none.bot.entity, none.z);
+  const late = melee(1.3);
+  late.run(100);
+  late.bot.handlers.entityHurt(late.bot.entity, late.z);
+  const why = (h) => h.events.filter((e) => e.type === 'blow').map((e) => [e.got, e.up, e.why]);
+  assert.deepStrictEqual(why(none), [['hit', false, 'none']]);
+  assert.deepStrictEqual(why(late), [['hit', true, 'late']]);
 });

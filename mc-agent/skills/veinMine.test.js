@@ -315,6 +315,27 @@ test('jamais plus long que son échéance : rien ne continue après l’appelant
   assert.strictEqual(w.have('raw_iron'), w.last().dug, 'le dernier passage de ramassage a sa part du temps');
 });
 
+// dixv1/NethBot1 5,28 (24/12), parti pendant une cuisson : huit fers cassés en 12,7 s, l'heure tombe, /home, les huit par terre à 27 blocs.
+test('heure de repartir : il ne casse que ce qu’il a le temps de ramasser, et rien ne reste par terre', async () => {
+  const eight = ores([[3, 64, 0], [3, 65, 0], [3, 66, 0], [3, 64, 1], [3, 65, 1], [3, 66, 1], [3, 64, -1], [3, 65, -1]]);
+  for (const s of [3, 5, 8, 11, 14]) {
+    const w = world({ solid: wall, blocks: eight });
+    const dug = await w.mine([3, 65, 0], null, { deadline: s * 1000 });
+    assert.ok(dug >= 1 && w.time() <= s * 1000, `${s} s : ${dug} cassés, fini à ${w.time()} ms`);
+    assert.strictEqual(w.have('raw_iron'), dug, `${s} s : tout ce qui est cassé est en poche`);
+    if (dug < 8) assert.strictEqual(w.last().why, 'timeout');
+  }
+  const none = world({ solid: wall, blocks: eight });
+  assert.strictEqual(await none.mine([3, 65, 0], null, { deadline: 1500 }), 0, 'pas le temps d’un seul : il n’y touche pas');
+  const free = world({ solid: wall, blocks: eight });
+  assert.strictEqual(await free.mine([3, 65, 0]), 8, 'sans heure, rien ne change');
+});
+
+test('un coup de pioche de plus tient-il avant l’heure ? Il compte le coup, et ce qui est déjà par terre', () => {
+  assert.deepStrictEqual([V.digFits(0, 2500, 0), V.digFits(0, 2400, 0), V.digFits(0, 2500, 1), V.digFits(0, 5300, 7), V.digFits(0, 5200, 7)], [true, false, false, true, false]);
+  assert.strictEqual(V.digFits(0, undefined, 30), true);
+});
+
 test('minerai hors d’atteinte : un essai, puis on rend la main', async () => {
   const w = world({ solid: (x, y) => y < 64 && x < 6 && x > -6 && Math.abs(y - 60) < 6, blocks: ores([[12, 80, 0]]) });
   assert.strictEqual(await w.mine([12, 80, 0]), 0);

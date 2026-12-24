@@ -205,7 +205,7 @@ function cutSandbox(o = {}) {
   const skill = { cancelled: false, skillParent: { cancelled: false } };
   const sb = { events: [], NO_GIVE: true, IS_MAPPER: false, rescue: R, dyingHungry: HF.dyingHungry, _dying: false, _dyingSaidAt: 0, _healing: false, _healRestUntil: 0, Date: { now: () => T0 },
     _skillInFlight: 1, _curGoal: { name: 'iron_deep', skill: 'branchMine', at: T0 - 20000 }, _grazePreempted: null, _foodRunBusy: false, _huntCookBusy: 0, _rdvBusy: false, _stillBusy: false,
-    _imminentBusy: false, _armorBusy: false, _migrating: false, _escaping: false, _deathDebtBusy: false, _foodTripBusy: false, _craftDepth: 0, _nightHold: 0, _shelterInFlight: null,
+    _imminentBusy: false, _armorBusy: false, _sideTrip: false, _migrating: false, _escaping: false, _deathDebtBusy: false, _foodTripBusy: false, _craftDepth: 0, _nightHold: 0, _shelterInFlight: null,
     bot: { health: o.hp, food: o.food, entity: { position: { x: 0, y: 14, z: 0 } }, pvp: {}, currentWindow: null }, foodPoints: () => o.points || 0, buildCtxInv: () => ({}),
     isInWater: () => false, criticalGesture: () => false, stopMotion() { sb.stopped = true; }, taskToken: skill, skill };
   Object.assign(sb, o.over);
@@ -221,6 +221,8 @@ test('dyingCutTick : 3 PV en pleine galerie → le but est coupé, qu il ait de 
   const heal = cutSandbox({ hp: 2.56, food: 16, points: 4, over: { _curGoal: { name: 'descend_y16', skill: 'descendDiagonal', at: T0 - 20000 } } });
   assert.deepStrictEqual([heal.skill.cancelled, heal.events[0].type, heal.events[0].goal], [true, 'heal_cut', 'descend_y16']);
   assert.strictEqual(cutSandbox({ hp: 5, food: 20 }).events[0].type, 'heal_cut', 'la vie remonte : on l attend à l abri');
+  assert.strictEqual(cutSandbox({ hp: 3, food: 11, over: { _armorBusy: true } }).events.length, 0, 'à la forge : il finit');
+  assert.strictEqual(cutSandbox({ hp: 3, food: 11, over: { _armorBusy: true, _sideTrip: true } }).skill.cancelled, true, 'parti miner pendant la cuisson : coupé comme en galerie');
   for (const o of [{ hp: 8, food: 11 }, { hp: 3, food: 16, points: 4, over: { _healRestUntil: T0 + 1000 } }, { hp: 3, food: 16, points: 4, over: { bot: { health: 3, food: 16, entity: {}, pvp: { target: {} }, currentWindow: null } } }]) {
     assert.strictEqual(cutSandbox(o).events.length, 0);
   }

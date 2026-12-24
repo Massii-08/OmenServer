@@ -323,7 +323,7 @@ function guardGlue({ dieAt }) {
     events: [], calls: [], t: T0, _lifeGen: 2, Math, Object, Number, Promise,
     emit(e) { sb.events.push(e); }, Date: { now: () => sb.t },
     bot: { health: 20, entity: { position: { x: 0, y: Y, z: 0 } }, time: { timeOfDay: 18000 } },
-    _shelterInFlight: null, _shelterTok: null, _shelterStartedAt: 0, lastShelterT: 0, _stillBusy: false, _meleePillar: null, _respawnFlee: null, THREAT_HIDE_MAX_MS: 90000,
+    _shelterInFlight: null, _shelterTok: null, _shelterStartedAt: 0, lastShelterT: 0, _stillBusy: false, _meleePillar: null, _respawnFlee: null, THREAT_HIDE_MAX_MS: 90000, HIDE_CLOSE_EXTRA_MS: 15000,
     spawnDangerNow: () => ({ mob: 'zombie', dist: 2 }), meleePillarPlanNow: () => ({ act: 'none' }), isNight: () => true,
     respawnFleePlan: () => ({ dest: { x: -20, z: 0 }, hostiles: 1, dist: 2 }), respawnThreatsNow: () => [], fleeStuck: () => false,
     RESPAWN_FLEE_LEGS: 2, RESPAWN_FLEE_LEG_MS: 3000, RESPAWN_STUCK_MS: 600,
