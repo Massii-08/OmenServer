@@ -13641,7 +13641,7 @@ async function runCaveIron(opts = {}) {
 const IRON_PICK_MS = 30000;                          // le temps de repasser par le planner et de partir
 const IRON_PICK_MOVE = 6;                            // plus loin, le prix n'est plus le bon
 const IRON_PICK_LIST = 8;                            // grappes de chaque genre mises en balance
-const IRON_PICK_CELLS = 20000;                       // par bout : 1,6 s de calcul au pire
+const IRON_PICK_CELLS = 20000;                       // par bout : 0,6 s de calcul au pire au banc, 1,4 s en jeu, par tranches de 8 ms
 const IRON_PICK_FURNACE = 16;                        // four en route à côté : la grappe à ce rayon se prend en attendant
 let _ironSeen = { hill: [], cave: [] };              // les grappes que chaque classement vient de voir
 let _ironPick = null;                                // { at, kind, key, pos } : choisie, pas encore partie
@@ -13728,11 +13728,30 @@ function hillWaits(g, ctx, chain, held) {
 
 function ironFresh() { _ironCaveCache = { at: 0, cave: null }; _mountainCache = { at: 0, target: null, visible: 0 }; }
 
-/** Les grappes en vue, relues : la première de chaque classement, et toutes dans `list`. */
-function ironSights(withHill = true) {
+let _routeWait = 0;                                  // calculs de trajet que le bot attend : le ramassage au passage ne cherche pas son chemin pendant ce temps
+/**
+ * Un calcul de trajet que le bot attend, debout. Un autre chemin qui se cherche en même temps prend 40 ms par tick, et mineflayer rejoue les
+ * ticks en retard par quatre : 10 ms pour nous, 160 pour lui (carteB21/NethBot3 : 0,4 s de calcul, 11,8 s d'attente). Le ramassage au passage,
+ * que notre départ couperait de toute façon, finit son coup de pioche puis lâche son but. Un autre but (fuite, combat) reste.
+ */
+async function routeAlone(run) {
+  _routeWait++;
+  try {
+    const grabbing = () => typeof _oreGrabBusy !== 'undefined' && _oreGrabBusy;
+    for (const t0 = Date.now(); grabbing() && bot.targetDigBlock && Date.now() - t0 < 1500;) await sleep(50);
+    if (grabbing() && _oreGrabGoal && bot.pathfinder.goal === _oreGrabGoal) stopMotion();
+    return await run();
+  } finally { _routeWait--; }
+}
+
+/** Les grappes en vue, relues : la première de chaque classement, et toutes dans `list`. Il rend la main entre les deux lectures (4 ms chacune). */
+async function ironSights(withHill = true) {
   _ironSeen = { hill: [], cave: [] };
   ironFresh();
-  const hill = withHill ? mountainIronForPlanner() : null; const cave = ironCaveForPlanner();
+  const hill = withHill ? mountainIronForPlanner() : null;
+  await new Promise((r) => setImmediate(r));
+  const cave = ironCaveForPlanner();
+  await new Promise((r) => setImmediate(r));
   return { hill, cave, list: [...(hill ? _ironSeen.hill : []).map((c) => ({ kind: 'hill', ...c })),
     ...(cave ? _ironSeen.cave : []).filter((c) => !hill || c.y < mountainIronPick.MOUNTAIN_MIN_Y).map((c) => ({ kind: 'cave', ...c })),   // au-dessus de 64, il est déjà dans l'autre liste
     ...looseSpots()] };
@@ -13743,12 +13762,12 @@ async function ironBest(list, from, need) {
   if (!list.length) return {};
   const t0 = Date.now();
   const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
-  const top = shortlist(list, from, need);
-  const r = await routeToOre(_routeSnags.past(_routeCell(), t0), from, lateOres(top, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120, noPut: _routeSnags.noPut(bot._mcaNoPlace, t0) });
+  const top = shortlist(list, from, need); const spent = {};
+  const r = await routeAlone(() => routeToOre(_routeSnags.past(_routeCell(), t0), from, lateOres(top, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120, noPut: _routeSnags.noPut(bot._mcaNoPlace, t0), spent }));
   const found = r && r.ore && !(r.places > blocks) ? top[r.ore.of] : null;
   const hit = settle(top, from, need, found ? { hit: found, est: r.rest[0], full: r.cells >= 1.95 * IRON_PICK_CELLS } : {});
   if (hit && hit.kind === 'drop' && hit !== found) return ironBest(list.filter((c) => c.kind !== 'drop'), from, need);   // sans trajet calculé, on n'y va pas
-  return { hit, est: found && hit === found ? r.rest[0] : null, cells: r ? r.cells : null };
+  return { hit, est: found && hit === found ? r.rest[0] : null, cells: r ? r.cells : null, spent };
 }
 
 /** Ces lingots sont-ils attendus ? La première pièce portée, l'armure que ce lot termine avec la poche, ou le don qu'il complète. */
@@ -13768,7 +13787,7 @@ async function sideIron(until, hold) {
   const from = { x: p.x, y: p.y, z: p.z }; const t0 = Date.now(); const { pos } = _furnaceJob;
   let said = { why: 'none' }; let of = 0;
   try {
-    const s = ironSights();
+    const s = await ironSights();
     let list = (s.hill && s.hill.night ? [] : s.list).filter((c) => Math.hypot(c.x - pos.x, c.y - pos.y, c.z - pos.z) <= SIDE_FAR);
     of = list.length;
     const need = ironShortNow();
@@ -13814,19 +13833,20 @@ async function ironChoiceStep(g) {
       const { hit, est } = need > 0 ? await ironBest(loose, from, need) : {};
       return hit && est <= LOOSE_IRON_S * Math.min(need, hit.count) ? { loose: hit } : null;
     }
-    const { hill, cave, list } = ironSights(goal === 'hill');
+    const { hill, cave, list } = await ironSights(goal === 'hill');
     was = goal === 'hill' ? hill : cave;
     if (was && _furnaceJob && furnaceJobNear() && Math.hypot(was.x - from.x, was.y - from.y, was.z - from.z) <= IRON_PICK_FURNACE) return null;
     if (!was || list.length < 2) return null;
     of = list.length;
     best = await ironBest(list, from, Math.max(4, ironShortNow()));
   } catch (e) { swallow('iron:choice', e); }
-  const { hit = null, est = null, cells = null } = best;
+  const { hit = null, est = null, cells = null, spent = {} } = best;
   if (hit && hit.kind !== 'drop') _ironPick = { at: Date.now(), kind: hit.kind, key: hit.key, pos: from };
   ironFresh();
   const q = hit || was;
   if (q) emit({ type: 'iron_choice', goal: g.name, kind: hit ? hit.kind : goal, x: Math.round(q.x), y: Math.round(q.y), z: Math.round(q.z), ores: q.count, est_s: est == null ? null : Math.round(est),
-    was: { x: Math.round(was.x), y: Math.round(was.y), z: Math.round(was.z), ores: was.count }, same: !hit || hit.key === was.key, of, cells, calc_ms: Date.now() - t0 });
+    was: { x: Math.round(was.x), y: Math.round(was.y), z: Math.round(was.z), ores: was.count }, same: !hit || hit.key === was.key, of, cells, calc_ms: Date.now() - t0,
+    own_ms: spent.own || 0, worst_ms: spent.worst || 0 });                              // le calcul lui-même, et sa pire tranche : le reste de calc_ms est aux autres
   return hit && hit.kind === 'drop' ? { loose: hit } : hit && hit.kind !== goal ? { held: 'iron_choice' } : null;
 }
 
@@ -14113,7 +14133,8 @@ async function _routePlan(ores, o = {}, check = false) {
   const out = { r: null }; const t0 = Date.now();
   for (let k = 0; k < 3 && Date.now() - t0 < 3000; k++) {
     const now = Date.now();
-    const r = await routeToOre(_routeSnags.past(_routeCell(), now), bot.entity.position, ores, { ...o, blocks, noPut: _routeSnags.noPut(bot._mcaNoPlace, now) });
+    const calc = () => routeToOre(_routeSnags.past(_routeCell(), now), bot.entity.position, ores, { ...o, blocks, noPut: _routeSnags.noPut(bot._mcaNoPlace, now) });
+    const r = await (typeof routeAlone === 'function' ? routeAlone(calc) : calc());
     if (!r || r.places > blocks) return out;
     const moves = { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) };
     const bad = !check ? [] : await withTempMovements(bot, Movements, moves, () => {
@@ -21545,7 +21566,7 @@ setInterval(async () => {
       rareHunt: _diamondHuntBusy || _mountainBusy,     // caveHunt vise déjà le diamant : pas de détour par-dessus son approche
       // Un filon se vide sur place (skills/veinMine.js) : il mine et ramasse lui-même. Et la main est à celui qui POSE (23/12, carteD4) :
       // la pioche ressortie toutes les 2 s pendant que le pathfinder se hissait, 9 coups lâchés en 18 s, trajet perdu.
-      ...((veinBusy() || _routeBusy || (bot._mcaPlacing && bot._mcaPlacing())) && { migrating: true }),
+      ...((veinBusy() || _routeBusy || (typeof _routeWait !== 'undefined' && _routeWait > 0) || (bot._mcaPlacing && bot._mcaPlacing())) && { migrating: true }),
     });
     let scope = scopeNow();
     if (!scope.run) return;   // migration EXCLUSIVE : ni but posé, ni dig lancé sous ses jambes

@@ -41,7 +41,7 @@ const pickup = (s, more) => timer(cut('let _oreGrabBusy = false;', '// ── FA
 const unjam = (s, more) => timer(cut('let _jamEsc = null;', '// Anti-stuck FLOTTANT'), s.bot, s.events, more);
 
 test('ramassage au passage : il prend le minerai à portée, sauf pendant un trajet calculé ou tant que le pathfinder a un bloc à poser', async () => {
-  for (const [more, placing, dug] of [[{}, null, 1], [{}, () => false, 1], [{ _routeBusy: true }, null, 0], [{}, () => true, 0]]) {
+  for (const [more, placing, dug] of [[{}, null, 1], [{}, () => false, 1], [{ _routeBusy: true }, null, 0], [{ _routeWait: 0 }, null, 1], [{ _routeWait: 1 }, null, 0], [{}, () => true, 0]]) {
     const s = scene('coal_ore');
     s.bot.pathfinder.goal = { trip: true };
     if (placing) s.bot._mcaPlacing = placing;

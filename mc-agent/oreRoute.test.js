@@ -284,6 +284,17 @@ test('le calcul rend la main entre deux tranches', async () => {
   assert.ok(pauses >= 15, pauses + ' pauses');
 });
 
+test('le calcul entier tient en tranches de moins de 10 ms, mise en place comprise, et dit ce qu il a pris', async () => {
+  let reads = 0; const ground = land((x) => 80 + (x > 6 ? 1 : 0));
+  const cell = (x, y, z) => { reads++; return ground(x, y, z); };                       // 5 µs par case lue (en jeu 34 µs par case explorée, une dizaine de lectures)
+  const ores = Array.from({ length: 15 }, (_, i) => ({ x: 40 + 9 * (i % 5), y: 80, z: -20 + 15 * Math.floor(i / 5) }));
+  const spent = {}; let pauses = 0;
+  const r = await routeToOre(cell, { x: 0.5, y: 80, z: 0.5 }, ores, { now: () => reads / 200, spent, pause: async () => { pauses++; } });
+  assert.ok(r && pauses >= 5, pauses + ' pauses');
+  assert.ok(spent.worst < 10, 'la pire tranche : ' + spent.worst + ' ms');
+  assert.ok(Math.abs(spent.own - reads / 200) < 1, 'tout le calcul est compté : ' + spent.own + ' ms');
+});
+
 test('le but suit le chemin : la case qui touche le filon à travers le mur ne vaut pas mieux que la marche suivante', () => {
   class Goal { heuristic() { return 0; } isEnd() { return true; } hasChanged() { return false; } isValid() { return true; } }
   const path = []; for (let i = 0; i <= 10; i++) path.push({ x: -10 + i, y: 70 + i, z: 0 }); for (let i = 1; i <= 20; i++) path.push({ x: i, y: 80, z: 0 });
