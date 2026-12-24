@@ -259,6 +259,22 @@ test('walkTimes : la marche par le sol, pas la ligne droite ; ravin, falaise ou 
   assert.ok(perched > flat + 0.6 && perched < flat + 3, 'du haut d un arbre : ' + perched);
 });
 
+test('treeSeconds : les secondes à pied depuis n importe où, la base comprise ; muré = null, pas chargé = undefined', async () => {
+  const { bot } = world({ trees: [{ x: 10, z: 0, h: 5 }] });
+  const seen = [];
+  const find = bot.findBlocks;
+  bot.findBlocks = (q) => { seen.push([q.point.x, q.maxDistance]); return find.call(bot, q); };
+  const from = (x) => new Vec3(x, 70, 0.5), flat = relief(() => 70);
+  const s = await F.treeSeconds(bot, from(0.5), { ids: [LOG], cell: flat, maxDistance: 32 });
+  assert.ok(s > 0.5 && s < 3, 'dix blocs à plat : ' + s);
+  assert.ok(await F.treeSeconds(bot, from(6.5), { ids: [LOG], cell: flat }) < s, 'mesuré depuis l endroit demandé');
+  assert.deepStrictEqual(seen, [[0.5, 32], [6.5, 48]]);
+  assert.strictEqual(await F.treeSeconds(bot, from(0.5), { ids: [LOG], cell: relief((x) => (x >= 4 && x <= 6 ? 90 : 70)) }), null, 'un mur de vingt blocs');
+  const blockAt = bot.blockAt;
+  bot.blockAt = (p) => (p.x > 100 ? null : blockAt.call(bot, p));
+  assert.strictEqual(await F.treeSeconds(bot, from(150.5), { ids: [LOG], cell: flat }), undefined);
+});
+
 test('walkTimes : il s arrête dès que le reste ne peut plus gagner, avec un second choix', async () => {
   let n = 0;
   const cell = (x, y, z) => { n++; return relief(() => 70)(x, y, z); };

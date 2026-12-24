@@ -167,6 +167,18 @@ function* walkTimes(cell, trunks, ctx, { maxS = FLOOD_S } = {}) {
   return out;
 }
 
+/** Secondes de marche de `from` (Vec3) jusqu'à l'arbre le plus vite atteint à pied ; null : aucun, undefined : l'endroit n'est pas chargé. */
+async function treeSeconds(bot, from, { ids, cell, claims = null, maxDistance = 48 } = {}) {
+  const at3 = (x, y, z) => { const v = from.clone(); v.x = x; v.y = y; v.z = z; return bot.blockAt(v); };
+  if (!at3(from.x, from.y, from.z)) return undefined;
+  const logs = bot.findBlocks({ point: from, matching: ids, maxDistance, count: SCAN_COUNT }) || [];
+  const free = trunksOf(logs, (x, y, z) => { const b = at3(x, y, z); return b ? { name: b.name, solid: b.boundingBox === 'block' } : null; })
+    .filter((t) => !_taken(claims, t, bot.username));
+  if (!free.length) return null;
+  const walk = await sliced(walkTimes(cell, free, { pos: { x: from.x, y: from.y, z: from.z }, want: 4 }));
+  return walk.size ? Math.min(...walk.values()) : null;
+}
+
 /** PUR — le tronc le moins cher par bûche, ou null. `skip(t)` : pied récemment raté. */
 function pickTrunk(trunks, ctx) {
   let best = null, bc = Infinity;
@@ -427,4 +439,4 @@ async function _fell(bot, opts, token, held) {
   return Object.assign(res, { ok: true });
 }
 
-module.exports = { walkToTree, walkTimes, trunksOf, trunkCost, pickTrunk, pickSpread, claimTree, treeKey, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
+module.exports = { walkToTree, walkTimes, treeSeconds, trunksOf, trunkCost, pickTrunk, pickSpread, claimTree, treeKey, fellNearestTree, TRUNK_REACH, MATE_PENALTY_S };
