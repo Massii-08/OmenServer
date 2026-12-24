@@ -123,6 +123,30 @@ test('wallCells : au pied d une marche, le mur commence une case plus haut ; en 
   assert.strictEqual(F.wallCells({ blockAt: world([]), plan: null }), null);
 });
 
+// 24/12, sonde sur le vrai serveur, bot nu : sans bouclier, mort à 2,5 blocs et 15,5 PV perdus à 4 ; levé face à lui 295 ms avant
+// le souffle, 0 PV perdu, même à 1,2 bloc ; levé 212 ms avant, mort.
+test('braceNow : il gonfle et la course ne nous en sort pas → bouclier à mi-mèche ; un coup prêt passe d abord, mais jamais trop tard', () => {
+  const o = { shield: true, fusing: true, fuseMs: 550, dist: 3 };
+  assert.strictEqual(F.braceNow(o), true, 'aucune issue');
+  assert.strictEqual(F.braceNow({ ...o, shield: false }), false);
+  assert.strictEqual(F.braceNow({ ...o, fusing: false }), false);
+  assert.strictEqual(F.braceNow({ ...o, dist: 6.8 }), false, 'hors du souffle');
+  assert.strictEqual(F.braceNow({ ...o, fuseMs: 200 }), false, 'encore le temps d un autre geste');
+  assert.strictEqual(F.braceNow({ ...o, hit: true }), false, 'le coup d abord');
+  assert.strictEqual(F.braceNow({ ...o, hit: true, fuseMs: 850 }), true, 'plus le temps : le bouclier ne couvre que 0,25 s après la levée');
+  assert.strictEqual(F.braceNow({ ...o, clear: () => 700 }), false, 'la course nous en sort à temps');
+  assert.strictEqual(F.braceNow({ ...o, clear: () => 1100 }), true, 'elle ne nous en sort pas');
+});
+
+// 24/12, arène, zombie dans le dos : « vain » au bout de 3,5 s alors qu il arrivait (8 blocs, puis 4), et 4 s sans un coup : mort.
+test('createVain : tant qu il vient, l attendre n est pas vain ; planté là-bas depuis 3,5 s, si', () => {
+  const v = F.createVain(); let gap = 12;
+  for (let t = 0; t <= 4000; t += 50, gap -= 0.13) assert.strictEqual(v.tick({ now: t, gap: Math.max(gap, 4.9), ready: true, hit: false, idleMs: t }), false, `à ${t} ms, ${gap.toFixed(1)} blocs`);
+  const w = F.createVain(); let at = null;
+  for (let t = 0; t <= 4000 && at == null; t += 50) if (w.tick({ now: t, gap: 7, ready: true, hit: false, idleMs: t })) at = t;
+  assert.strictEqual(at, 3500);
+});
+
 test('isDead : le corps d un creeper tué reste une seconde ; PV inconnus → vivant', () => {
   const m = []; m[9] = 0;
   assert.strictEqual(F.isDead({ metadata: m }), true);

@@ -22,6 +22,10 @@ const SAFE_GAP = 12;             // le travail ne reprend pas avant
 const VAIN_MS = 1000;            // arme chargée, lui à moins de 5 blocs, et pas un coup possible : ce combat ne mène à rien
 const VAIN_FAR_MS = 3500;        // plus loin : il ne vient pas, et on ne l'atteint pas
 const VAIN_HOLD_MS = 4000;       // on y a renoncé : un autre geste, au moins ce temps-là
+const FUSE_MS = 1500;            // la mèche, du premier gonflement au souffle
+const BLAST_GAP = 6.5;           // plus loin, il ne blesse plus
+const BRACE_MS = 500;            // bouclier au bras : levé à mi-mèche, il ne couvre que 0,25 s après la levée
+const BRACE_LAST_MS = 800;       // un coup est prêt et il est à portée : le coup d'abord, jusque-là
 const MEMO_MS = 60000;           // un seul mur par creeper dans la minute ; deux fuites : il nous harcèle
 const KNOWN_MS = 30000;          // attendu 4 s sans le voir venir : ignoré tant qu'il reste caché
 
@@ -101,20 +105,32 @@ function strikeStep({ gap, reach, fusing, fuseMs = 0, ready, room, idleMs = 0 } 
 
 /**
  * Un combat qui ne mène à rien : une seconde l'arme chargée à moins de 5 blocs sans coup possible, ou 3,5 s à se regarder de
- * plus loin. `tick` → true à l'instant où l'on renonce ; `on(now)` : on vient de renoncer, un autre geste s'impose.
+ * plus loin sans qu'il vienne. `tick` → true à l'instant où l'on renonce ; `on(now)` : on vient de renoncer, un autre geste s'impose.
  */
 function createVain() {
-  let since = null, until = 0;
+  let since = null, until = 0, mark = null;
   return {
     tick({ now, gap, ready, hit, idleMs = 0 }) {
       if (now < until) return false;
       if (hit || !ready || gap >= CHARGE_GAP) since = null; else if (since == null) since = now;
-      if ((since == null || now - since < VAIN_MS) && (hit || idleMs < VAIN_FAR_MS)) return false;
-      since = null; until = now + VAIN_HOLD_MS;
+      // Il approche, ou un coup vient de le renvoyer : l'attendre n'est pas perdre son temps, les 3,5 s repartent.
+      if (!mark) mark = { gap, at: now - idleMs }; else if (gap <= mark.gap - 0.8 || gap > mark.gap + 2) mark = { gap, at: now };
+      if ((since == null || now - since < VAIN_MS) && (hit || Math.min(idleMs, now - mark.at) < VAIN_FAR_MS)) return false;
+      since = null; mark = null; until = now + VAIN_HOLD_MS;
       return true;
     },
     on: (now) => now < until,
   };
+}
+
+/**
+ * PUR — acculé, il gonfle : bouclier levé, face à lui, sans bouger ? Mesuré sur le vrai serveur, bot nu : levé 0,3 s avant le
+ * souffle, 0 PV perdu ; sans, mort à 2,5 blocs. `hit` : un coup est prêt et il est à portée ; `clear()` : dans combien de ms
+ * la course nous met hors du souffle (Infinity : pas d'issue).
+ */
+function braceNow({ shield, fusing, fuseMs = 0, dist, hit = false, clear = () => Infinity } = {}) {
+  if (!shield || !fusing || !(dist < BLAST_GAP) || fuseMs < (hit ? BRACE_LAST_MS : BRACE_MS)) return false;
+  return clear() > FUSE_MS - fuseMs - 100;
 }
 
 /** PUR — sortir l'arme tout de suite, ou frapper d'abord avec ce qu'on tient ? Changer d'objet coûte 0,6 s de recharge. */
@@ -145,6 +161,6 @@ function createFoeMemo() {
 }
 
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, drawFirst, crowds, createFoeMemo,
-  REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
+  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, braceNow, drawFirst, crowds, createFoeMemo,
+  BLAST_GAP, REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };
