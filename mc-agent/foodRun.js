@@ -88,7 +88,7 @@ async function runEnsureFood(d) {
  * deps : { token, inventory():carte, passiveInView():bool,
  *          hunt({count,token,ms,cancel}):Promise<{ok,kills}>,
  *          rawStacks():[{name,out,count}] (le plus abondant d'abord), hasFurnace():bool,
- *          cook({name,out,count,maxMs}):Promise<nombre>,
+ *          cook({name,out,count,maxMs}):Promise<nombre>, healLot?():Promise<nombre> (blessé : cuit et mange sur place),
  *          hasRod():bool, fish({ms,token,cancel}):Promise<{ok,caught,reason}>,
  *          emit(e):void, now?():ms }
  * opts : { budget?, budgetMs?, waves=1, huntMs=45000, goalPoints? }
@@ -299,7 +299,15 @@ async function runHuntCook(d, target, opts = {}) {
       }
     }
 
-    if (!cancelled() && safe(d.enough, false)) return finish({ ok: true, got: points() });
+    // LE LOT DE SOIN (24/12, dep `healLot`) : à 10 PV ou moins, ce qu'il vient de ramasser cuit ici et se mange aussitôt ; la sortie est finie.
+    if (!cancelled()) {
+      const enough = safe(d.enough, false);
+      let healed = 0;
+      if (typeof d.healLot === 'function') { try { healed = Number(await d.healLot()) || 0; } catch (e) { /* best-effort */ } }
+      stats.cooked += healed;
+      if (cancelled()) return finish({ ok: false, reason: 'cancelled' });
+      if (enough || healed > 0) return finish({ ok: true, got: points() });
+    }
 
     // 2) CUISSON — un four EN POCHE, ≥ 2 crus du même type, du temps ET un but pas encore atteint : cuire
     //    est un MOYEN d'y arriver (3 → 8 points la pièce), pas un rituel. Le cru qui atteint déjà le but

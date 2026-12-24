@@ -326,7 +326,8 @@ const {
 } = require('./food');
 const { runEnsureFood, runHuntCook, foodRunPreempt } = require('./foodRun');
 const { meatJobPlan, meatCollectPlan } = require('./meatJob');
-const { isRawMeat, rawEatAllowed, ateFields, cookLotPlan, ironFuelReserve, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS, COOK_FAIL_COOLDOWN_MS } = require('./cookMeat');
+const { isRawMeat, rawEatAllowed, ateFields, cookLotPlan, ironFuelReserve, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS, COOK_FAIL_COOLDOWN_MS,
+  healLotPlan, HEAL_LOT_HP, HEAL_TARGET, HEAL_ENOUGH } = require('./cookMeat');
 // L'EXPÉDITION VERS LE GIBIER (19/10) : à vraie faim, de jour, en surface, sans aucun passif à ≤ 32 blocs,
 // UNE marche vers la cellule à animaux la plus proche connue de la carte du groupe. Les décisions pures
 // (où, faut-il partir, quelle jambe, quelles cellules écarter) sont dans foodTrip.js, l'ordre des
@@ -3242,7 +3243,8 @@ function mateGateNow(skill, hasSafe, { near = false, guarded = false } = {}) {
   const walled = guarded && !!_shelterInFlight;
   return rdvPure.receiverGate({ hp: near ? 20 : bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill, guarded: guarded && !(walled && atMyBase()),
     fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe,
-    busy: (_stillBusy && !walled) || _imminentBusy || _smeltOppBusy || (_armorBusy && !_forgeWait) || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
+    // Devant sa viande qui cuit, il répond comme avant : healCook rend la main, le lot se reprend au retour.
+    busy: (_stillBusy && !walled && !(typeof _healCooking !== 'undefined' && _healCooking)) || _imminentBusy || _smeltOppBusy || (_armorBusy && !_forgeWait) || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
       || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow });
 }
 
@@ -3642,9 +3644,10 @@ let _feedStepAt = 0;
 let _feedSaidAt = 0;
 let _sos = null;                       // { at, level } : MA détresse
 
-/** Ma détresse, publiée à la seconde, dans les deux sens. */
+/** Ma détresse, publiée à la seconde, dans les deux sens. Devant ses fours, le repas cuit : personne n'a à lâcher son travail. */
 function sosTick() {
-  const level = REGROUP && !IS_MAPPER && !_deathDebtBusy && bot.health > 0 ? feedPure.distress({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)),
+  const cooking = typeof _healCooking !== 'undefined' && _healCooking;
+  const level = REGROUP && !IS_MAPPER && !_deathDebtBusy && !cooking && bot.health > 0 ? feedPure.distress({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)),
     dying: dyingNow(), caveOk: caveIronPick.caveHpOk(bot.health, _wornArmor().size), night: foodDark() }) : null;
   if (level === (_sos ? _sos.level : null)) return;
   const now = Date.now();
@@ -4398,8 +4401,12 @@ const HURT_BITE_HP = 10;
 async function huntBite() {
   if ((bot.health <= HURT_BITE_HP || bot.food <= 8) && bot.food < 18 && foodPoints(buildCtxInv(bot)) > 0) await hungerNetTick('hunt');
 }
-/** À 6 PV ou moins, de quoi remonter la faim à 18 et un peu plus : on arrête de chasser, healFirstStep prend la suite. */
-function huntHealReady() { return bot.health <= HOLD_HP && bot.food + foodPoints(buildCtxInv(bot)) >= 20; }
+/** La chasse d'un blessé a-t-elle assez rapporté ? De quoi cuire : le lot de soin, compté cuit. Sinon, à 6 PV ou moins, de quoi remonter la faim à 18 et un peu plus. */
+function huntHealReady() {
+  const lot = typeof healLotNow === 'function' ? healLotNow() : null;
+  if (lot && lot.can) return lot.held;
+  return bot.health <= HOLD_HP && bot.food + foodPoints(buildCtxInv(bot)) >= 20;
+}
 
 /**
  * Nourri là-haut : retour au chantier, soigné d'abord. (carteE1/NethBot2, 20,06 : 0,15 PV, faim 18, `/home work`, mort à y 14 une
@@ -4545,7 +4552,7 @@ async function grazeStep(g) {
         }
         return huntPassive(bot, { count: pack ? 6 : dusk ? 4 : 3, maxDistance: dusk ? HUNT_SIGHT_RADIUS : 48, maxCost: dusk ? DUSK_COST : GRAZE_DIST_HUNGRY + 8, worth: look.mode === 'dusk' ? undefined : huntWorth,
           ms: Math.max(10000, ms - (Date.now() - t0)) }, tok,
-        { graceMs: dusk ? 8000 : 0, enough: () => foodPoints(buildCtxInv(bot)) >= (pack ? PACK_POINTS : 18), makeRoom: () => huntMakeRoom(), between: () => huntBite(), onPrey: (o) => noteHuntPrey(o, dusk ? look.mode : 'graze') });
+        { graceMs: dusk ? 8000 : 0, enough: () => foodPoints(buildCtxInv(bot)) >= (pack ? PACK_POINTS : 18) || huntHealReady(), makeRoom: () => huntMakeRoom(), between: () => huntBite(), onPrey: (o) => noteHuntPrey(o, dusk ? look.mode : 'graze') });
       }, ms + 15000, { name: 'graze' });
     } finally { _huntCookBusy--; if (!pack) _grazeDay.spent += Date.now() - t0; }
     if (pack) {
@@ -4555,6 +4562,7 @@ async function grazeStep(g) {
     else if (Date.now() - t0 < 3000 && !(r && r.kills)) _grazeDay.tries--;   // rien n'est parti
     emit({ type: 'graze_done', mode: look.mode, goal: g && g.name, kills: (r && r.kills) || 0, loot: _foodLooted - looted0, causes: (r && r.causes) || undefined,
       walked: walked ? walked.moved : undefined, points: foodPoints(buildCtxInv(bot)), food: bot.food, took_ms: Date.now() - t0 });
+    if (r && r.kills && typeof healCook === 'function') await healCook('hunt');   // blessé : ce qu'il vient de prendre cuit avant de repartir
     return r;
   } catch (e) { swallow('food:graze', e); return null; }
 }
@@ -6365,6 +6373,8 @@ async function recoverLowHp(goalName, opts = {}) {
         sealed = false; at = here();
         if (opts.noRun) { outcome = 'moved'; break; }         // healFirstStep le remet à l'abri là où il est
       }
+      // LE LOT DE SOIN (24/12) : la viande crue passe d'abord au four, dans son trou aussi.
+      if (typeof healCook === 'function' && await healCook('low_hp_recover', { sealed, token: opts.token }) > 0) { eats++; continue; }
       // `noRun` : jamais de sortie nourriture depuis son trou, l'appelant décide.
       const step = lowHpStep(Object.assign(lowHpSignals(), { sealed, eatFails, targetHp, waitedMs: Date.now() - t0 }, opts.noRun ? { foodRunTriedRecently: true } : null));
       if (step === 'ok') { outcome = 'healed'; break; }
@@ -6480,6 +6490,7 @@ async function smeltWithFurnace(input, output, count, fuelOverride, opts = {}) {
   // il ne bloque plus les autres fours — seul un four de mine à portée de retour garde la priorité.
   if (_furnaceJob && furnaceJobNear()) return { ok: false, reason: 'furnace_job_running' };
   if (typeof _meatJob !== 'undefined' && _meatJob) await meatJobCollect('smelt');   // sinon le four de la viande serait pris pour un four libre
+  if (typeof healLeftCollect === 'function') await healLeftCollect('smelt');
   _stillBusy = true;    // immobilité LÉGITIME (poll du four ≤3 min) — le desync-watchdog ne doit pas tirer
   // RAISON TOUJOURS RENSEIGNÉE (vu en session vivante : `armor_smelt ok:false reason:"?"`, un échec
   // à la cause PERDUE sur le chemin qui fabrique l'armure). Le trou est dans `smelt` lui-même
@@ -6830,7 +6841,7 @@ async function meatJobCollect(why) {
     if (await takeFurnace(j, why, tok)) return false;          // il en reste dedans : on repassera
     _meatJob = null;
     await sleep(250);
-    if (await furnaceCalm(tok)) {
+    if (!j.keep && await furnaceCalm(tok)) {                   // `keep` : un four qui était déjà là
       await makeRoomForTableReclaim('furnace');
       await furnaceHands(() => reclaimBlock(j.pos, 'furnace'), { dig: true });
     }
@@ -6863,6 +6874,7 @@ async function cookBetweenGoals(g) {
   const w0 = Date.now();
   while (_cookBusy && Date.now() - w0 < COOK_LOT_HARD_MS) await sleep(500);
   if (typeof _meatJob !== 'undefined' && _meatJob && Date.now() >= _meatJob.readyAt) await meatJobCollect('goal');
+  if (typeof healCookStep === 'function') { await healCookStep(); await healLeftCollect('goal'); }   // blessé : son lot, puis ce qu'un soin interrompu a laissé
   if (g && g.skill === 'huntCook') return;                   // la chasse cuit son propre lot
   try { await cookMeatLot('goal'); } catch (e) { /* best-effort */ }
 }
@@ -6918,6 +6930,297 @@ async function cookMeatLot(tag = 'goal', { walk = true, sealed = false } = {}) {
   if (!got && reason) ev.reason = reason;
   emit(ev);
   return got;
+}
+
+// ─── LE LOT DE SOIN (24/12, cookMeat.healLotPlan) ─────────────────────────────────────────────────
+// À 10 PV ou moins, la viande passe au four AVANT d'être mangée : un morceau par four, dix secondes, et chacun rend huit à dix PV au lieu
+// de deux. Entre deux buts, dans son trou, au bout d'une chasse, à l'arrêt dans un escalier ou une galerie. Un bot en forme, le fer et les
+// remises : rien ne change. ⚠️ NIVEAU MODULE (piège #56) : lu par le filet, le réflexe de repas et la garde des fours.
+const HEAL_FOE_SEEN = 16;         // personne en vue plus près : on commence (et un archer compte de là)
+const HEAL_FOE_NEAR = 8;          // en pleine cuisson, un monstre vu plus près : on s'en va
+const HEAL_REACH = 4;             // un four debout sert d'où l'on est, sans un pas
+const HEAL_KEEP_MS = 20000;       // le cru attend son four : vingt secondes…
+const HEAL_KEEP_HUNT_MS = 60000;  // …une minute en chasse, le temps du morceau qui manque
+const HEAL_STAY_MS = COOK_LOT_HARD_MS;   // devant ses fours, au plus
+const HEAL_DIGEST_MS = 15000;     // un porc cuit remplit la jauge : douze secondes avant que la faim laisse passer le suivant
+const HEAL_KICK_MS = 4000;        // après la dernière bouchée, le temps de repasser dix PV
+const HEAL_QUEUE_MS = 12000;      // mon fer finit d'ici là : la viande prend la suite
+const HEAL_HOOKED = new Set(['branchMine', 'descendDiagonal']);   // leur crochet de survie cuit le lot (healCookMine), le but n'est pas coupé
+const NO_HEAL_LOT = Object.freeze({ go: false, reason: 'off', can: false, held: false, rawFirst: null, pieces: 0, loads: [], convert: [] });
+let _healCooking = false;
+let _healOvens = [];              // fours de soin en cours ou laissés : { pos, name, out, count, at, readyAt, next, mine (posé par moi), fails }
+let _healOffUntil = 0;            // lot raté : une minute ; interrompu : dix secondes
+let _healKeepAt = 0;              // le cru attend depuis…
+
+/** Une remise en cours, dans un sens ou dans l'autre, ou une pièce prête à partir : le four attendra. */
+function giftUnderway() {
+  return !!(_ironAidBusy || _rdvBusy || _rdvPending || _giftRecvBusy || _foodRecvBusy || aidFirstNow());
+}
+
+/** Une fuite, un combat, ou un monstre EN VUE à moins de `near` blocs (un archer : seize) : pas question de rester planté là. */
+function healFoe(near) {
+  if (escapeMaster() || (bot.pvp && bot.pvp.target)) return true;
+  return foesInSight().some((f) => f.dist <= (RANGED.has(f.name) ? HEAL_FOE_SEEN : near));
+}
+
+/** Fours debout, éteints et en vue, à portée de main, qui ne sont pas les miens en cours. Le plus proche d'abord. */
+function freeOvens() {
+  const def = bot.registry.blocksByName.furnace;
+  if (!def || typeof bot.findBlocks !== 'function') return [];
+  const busy = [_furnaceJob, _meatJob, ..._parkedFurnaces.filter((j) => j.count > 0), ..._healOvens];
+  return bot.findBlocks({ matching: [def.id], maxDistance: HEAL_REACH, count: 8 })
+    .filter((p) => !busy.some((j) => _jobHas(j, p)) && furnaceLit(p) !== true && _diamondFaceVisible(p));
+}
+
+/** Ma viande est déjà au four, sous ma main : l'attendre vaut mieux que d'avaler du cru. */
+function healOvensHere() {
+  return _healOvens.filter((u) => u.count > 0 && !(u.retryAt > Date.now()) && _distToJob(u) <= 4.5 && _diamondFaceVisible(u.pos));
+}
+
+/** Mon fer finit bientôt à portée de main (ou un de ses fours a fini) : la viande prendra la suite. */
+function ironOvenSoon() {
+  const j = _furnaceJob;
+  return !!j && j.count > 0 && _distToJob(j) <= 4.5 && (j.readyAt - Date.now() <= HEAL_QUEUE_MS || !!doneEarly(j, Date.now()));
+}
+
+/** Le lot de soin pour l'instant présent. Muré : un seul four de la poche, une seule paroi à ouvrir. Jamais de throw. */
+function healLotNow({ sealed = false } = {}) {
+  if (!(bot.health > 0 && bot.health <= HEAL_LOT_HP) || IS_MAPPER) return NO_HEAL_LOT;
+  try {
+    const gift = giftUnderway();
+    const clear = sealed || !healFoe(HEAL_FOE_SEEN);
+    if (!gift && healOvensHere().length) return Object.assign({}, NO_HEAL_LOT, { go: clear, can: true, held: true, reason: 'left' });
+    if (Date.now() < _healOffUntil || isInWater(bot)) return NO_HEAL_LOT;
+    const pocket = _invTotal((i) => i.name === 'furnace');
+    return healLotPlan({ hp: bot.health, food: bot.food, sat: bot.foodSaturation, items: bot.inventory.items(), iron: ironToCookNow(), clear, gift,
+      ovens: freeOvens().length + (sealed ? Math.min(1, pocket) : pocket) + (ironOvenSoon() ? 1 : 0) });
+  } catch (e) { swallow('heal:plan', e); return NO_HEAL_LOT; }
+}
+
+/**
+ * Blessé, il va avaler du CRU : 'cook' (au four, tout de suite), 'keep' (il attend son four, borné), null (il le mange, comme avant : rien
+ * pour cuire, un seul morceau hors chasse, très bas, ou en plein but au-dessus de 6 PV — dessous, dyingCutTick coupe le but).
+ */
+function healRawUse(tag = 'net', { sealed = false } = {}) {
+  const lot = healLotNow({ sealed });
+  if (!lot.can || lot.rawFirst) return null;
+  const keep = (ms) => {
+    const now = Date.now();
+    if (!_healKeepAt || now - _healKeepAt > 3 * 60000) _healKeepAt = now;
+    return now - _healKeepAt < ms ? 'keep' : null;
+  };
+  if (tag === 'hunt' || _huntCookBusy > 0) return keep(HEAL_KEEP_HUNT_MS);
+  if (!lot.go) return null;
+  if (tag !== 'net' || (!_rdvGoalRuns && netCookFree())) return 'cook';
+  if (_skillInFlight > 0 && bot.health > HOLD_HP && !(_curGoal && HEAL_HOOKED.has(_curGoal.skill))) return null;
+  return keep(HEAL_KEEP_MS);
+}
+
+/** Les mangeurs qui ne passent pas par le filet (réflexe, tick de survie) se taisent : healCook mange lui-même, ou le cru attend son four. */
+function healHoldsBite({ sealed = false } = {}) {
+  if (_healCooking) return true;
+  if (!(bot.health <= HEAL_LOT_HP)) return false;
+  const food = pickFood(bot.inventory.items() || []);
+  return !!food && isRawMeat(food.name) && healRawUse('net', { sealed }) !== null;
+}
+
+/** Pas d'autre four que ceux de mon fer, qui finit : les lingots sortent, le four revient en poche. */
+async function healOvenQueue(stop, tok) {
+  const end = Date.now() + HEAL_QUEUE_MS + 8000;
+  while (_furnaceJob && !stop() && Date.now() < end) {
+    let done = false;
+    if (!_furnaceJobBusy) {
+      _furnaceJobBusy = true;
+      try {
+        done = await takeDoneFurnace(tok);
+        if (!done && _furnaceJob && Date.now() >= _furnaceJob.readyAt) { await collectFurnaceJob('heal', { maxMs: 15000 }); done = true; }
+      } finally { _furnaceJobBusy = false; }
+    }
+    if (done) return;
+    await sleep(300);
+  }
+}
+
+/** Un four pour cette part : un debout et libre d'abord, sinon un de la poche. Gardé en mémoire AVANT d'être chargé. → l'unité, ou null */
+async function healOvenFill(l, units, { sealed, seen, full }) {
+  const load = async (p, mine) => {
+    const now = Date.now();
+    const u = { pos: { x: p.x, y: p.y, z: p.z }, name: l.name, out: l.out, count: l.count, at: now, readyAt: jobReadyAt(now, l.count), next: now + SMELT_ITEM_MS, mine, fails: 0 };
+    _healOvens.push(u);
+    const r = await furnaceHands(() => loadFurnace(u.pos, { item: l.name, count: l.count, load: l.fuel, free: !mine }));
+    u.count = r.closed || r.empty || r.busy ? 0 : r.count || l.count;
+    if (r.load) u.fuel = `${r.load.name}x${r.load.qty}`;
+    if (u.count || mine) return u;
+    _healOvens = _healOvens.filter((x) => x !== u);
+    return null;
+  };
+  for (const p of freeOvens()) {
+    const id = `${p.x},${p.y},${p.z}`;
+    if (full.has(id)) continue;
+    full.add(id);
+    const u = await load(p, false);
+    if (u) return u;
+  }
+  const mine = units.filter((u) => u.mine).map((u) => u.pos);
+  if (_invTotal((i) => i.name === 'furnace') > 0 && !(sealed && mine.length)) {
+    const r = sealed ? await placeFurnace('shelter') : null;
+    const pos = r ? r.ok && r.pos : await furnaceHands(() => placeExtraFurnace(mine[0] || null, seen, mine));
+    if (pos) return load(pos, true);
+  }
+  // Un four debout était plein, ou pas une case de plus : cette part cuit derrière la première.
+  const same = units.find((u) => u.count > 0 && u.name === l.name);
+  const r = same ? await furnaceHands(() => loadFurnace(same.pos, { item: l.name, count: l.count, load: l.fuel })) : null;
+  if (!r || !r.ok) return null;
+  same.count += r.count;
+  same.readyAt += r.count * SMELT_ITEM_MS;
+  return same;
+}
+
+/** Prend ce que ce four a déjà cuit, le reste continue. Fini ou éteint, il rend tout (count 0). → morceaux cuits, null si le geste rate */
+async function healOvenTake(u) {
+  return furnaceHands(async () => {
+    const f = await openMyFurnace(u.pos);
+    if (!f) return null;
+    const got = f.outputItem() ? f.outputItem().count : 0;
+    const left = f.inputItem() ? f.inputItem().count : 0;
+    const all = !left || (!got && furnaceLit(u.pos) === false);
+    let ok = true;
+    if (all) ok = await emptyFurnace(f);
+    else if (got) { try { await f.takeOutput(); } catch (e) { swallow('heal:take', e); ok = false; } }
+    try { f.close(); } catch (e) { swallow('furnace:close', e); }
+    if (!ok) { await makeRoomForTableReclaim(u.out); return null; }
+    u.count = all ? 0 : left;
+    if (all && !u.mine) _healOvens = _healOvens.filter((x) => x !== u);
+    u.next = Math.max(Date.now() + 400, u.next + got * SMELT_ITEM_MS);
+    return got;
+  });
+}
+
+/** Reprend un four vidé que j'ai posé. Gêné, il reste en mémoire (healLeftCollect). true = repris */
+async function healOvenBack(u, tok) {
+  if (!(await furnaceCalm(tok))) return false;
+  await makeRoomForTableReclaim('furnace');
+  _healOvens = _healOvens.filter((x) => x !== u);              // sorti de la liste AVANT le coup de pioche (isMyFurnace)
+  await furnaceHands(() => reclaimBlock(u.pos, 'furnace'), { dig: true });
+  const b = bot.blockAt(vec3Lib(u.pos.x, u.pos.y, u.pos.z));
+  if (!b || b.name !== 'furnace') return true;
+  _healOvens.push(u);
+  return false;
+}
+
+/**
+ * Cuire le lot de soin et le manger au fur et à mesure. Fenêtres fermées entre deux gestes : bouclier et réflexes restent entiers. Un
+ * monstre approche, un donneur appelle, un jeton tombe : il s'en va, la viande se reprend en repassant (healLeftCollect), sinon tant pis.
+ * → morceaux repris cuits. Toujours tracé (`heal_cook`), jamais de throw.
+ */
+async function healCook(via = 'goal', { sealed = false, token = null } = {}) {
+  if (_healCooking || _cookBusy) return 0;
+  let lot = healLotNow({ sealed });
+  if (!lot.go) return 0;
+  const tok = taskToken;   // CAPTURÉ
+  const gen = _lifeGen;
+  const t0 = Date.now();
+  const ev = { type: 'heal_cook', via, pieces: 0, cooked: 0, ate: 0, hp0: bot.health, food0: bot.food };
+  let units = healOvensHere();                                 // un soin interrompu ici même : on reprend là
+  const all = units.slice();
+  let why = null;
+  let hpSeen = bot.health;
+  const out = () => {
+    const hit = bot.food > 0 && bot.health < hpSeen - 0.9;     // à jeun complet, c'est la faim
+    hpSeen = bot.health;
+    if (tok.cancelled || (token && token.cancelled) || lifeStale(gen) || migrationOwnsBot()) return 'cancelled';
+    if (_rdvPending || _giftRecvBusy || _foodRecvBusy) return 'gift';
+    if (units.some((u) => _distToJob(u) > 5.5)) return 'moved';
+    if (!sealed && (hit || healFoe(HEAL_FOE_NEAR))) return 'threat';
+    return Date.now() - t0 > HEAL_STAY_MS ? 'timeout' : null;
+  };
+  _healCooking = true; _cookBusy = true; _stillBusy = true;    // immobilité voulue
+  try {
+    stopMotion();
+    if (!units.length) {
+      if (lot.rawFirst && await eatBite({ name: lot.rawFirst }, 'heal_cook', { sealed })) { ev.raw_first = lot.rawFirst; lot = healLotNow({ sealed }); }
+      if (lot.go && !freeOvens().length && !(_invTotal((i) => i.name === 'furnace') > 0)) await healOvenQueue(out, tok);
+      for (const c of lot.convert) {                           // craftItem : craftSmart refuse tout à ces PV
+        const n0 = _invTotal((i) => i.name === c.to);
+        await furnaceHands(() => craftItem(bot, { name: c.to, count: c.logs }));
+        await pocketShows(c.to, n0 + c.logs * PLANKS_PER_LOG);
+      }
+      _extraWhy = null;
+      const o = { sealed, seen: new Map(), full: new Set() };
+      for (const l of lot.loads) {
+        why = out();
+        if (why) break;
+        const u = await healOvenFill(l, units, o);
+        if (u && !units.includes(u)) { units.push(u); all.push(u); }
+      }
+      ev.pieces = units.reduce((n, u) => n + u.count, 0);
+      if (!why && !units.some((u) => u.count > 0)) why = lot.go ? _extraWhy || 'no_oven' : lot.reason;
+    }
+    let last = Date.now();                                     // dernière bouchée, ou dernier morceau sorti
+    let biteAt = 0;
+    while (!why) {
+      why = out();
+      if (why) break;
+      const food = pickFood(bot.inventory.items() || []);
+      const meal = food && FOODS.has(food.name) ? food : null; // jamais le cru : il est là pour cuire
+      if (meal && bot.food < 20 && bot.health < HEAL_TARGET && Date.now() >= biteAt) {
+        if (await eatBite(meal, 'heal_cook', { sealed })) { ev.ate++; last = Date.now(); } else biteAt = Date.now() + 500;
+        continue;
+      }
+      const due = units.find((u) => u.count > 0 && Date.now() >= u.next);
+      if (due) {
+        const got = await healOvenTake(due);
+        if (got != null) { ev.cooked += got; due.fails = 0; last = Date.now(); continue; }
+        due.next = Date.now() + 500;
+        if (++due.fails < 3) continue;
+        due.retryAt = Date.now() + 60000;                      // il ne s'ouvre pas : on ne l'attend plus
+        units = units.filter((u) => u !== due);
+        if (!units.length && !ev.cooked) why = 'closed';
+        continue;
+      }
+      const back = craftCombatNow() ? null : units.find((u) => u.mine && !u.count);
+      if (back) { units = units.filter((u) => u !== back); await healOvenBack(back, tok); continue; }
+      // Rassasié, il reprend un PV par demi-seconde : sorti de la zone rouge avant de repartir, il n'ira pas se creuser un trou pour rien.
+      const rising = ev.ate > 0 && bot.food >= 20 && bot.health <= HEAL_LOT_HP && Date.now() - last < HEAL_KICK_MS;
+      if (!units.some((u) => u.count > 0) && !rising && (!meal || bot.health >= HEAL_ENOUGH || Date.now() - last > HEAL_DIGEST_MS)) break;
+      await sleep(200);
+    }
+    if (!why || why === 'no_spot') for (const u of units.filter((x) => x.mine && !x.count)) if (!(await healOvenBack(u, tok))) break;   // un combat au pied du four a fini
+    if (sealed && !tok.cancelled && !cellSealedNow()) await withTimeout(nightSeal(), 10000, () => {});   // la niche du four
+  } catch (e) { swallow('heal:cook', e); why = why || 'error'; }
+  finally { _healCooking = false; _cookBusy = false; _stillBusy = !!_shelterInFlight; }
+  if (why === 'threat') for (const u of units) u.fled = Date.now();
+  if (ev.cooked > 0) { _healOffUntil = 0; _healKeepAt = 0; } else _healOffUntil = Date.now() + (/^(threat|gift|cancelled|moved)$/.test(why) ? 10000 : 60000);
+  emit(Object.assign(ev, { furnaces: all.length, standing: all.filter((u) => !u.mine).length, fuel: all.map((u) => u.fuel).filter(Boolean).join('+') || null,
+    left: all.reduce((n, u) => n + (_healOvens.includes(u) ? u.count : 0), 0), hp: bot.health, food: bot.food, outcome: why || 'ok', took_ms: Date.now() - t0 }));
+  return ev.cooked;
+}
+
+/** Entre deux buts, blessé : sa viande au four d'abord. À 6 PV ou moins, la nuit ou sous terre, healFirstStep le met à couvert, et elle cuit là. */
+async function healCookStep() {
+  const t0 = Date.now();
+  while (_healCooking && Date.now() - t0 < HEAL_STAY_MS) await sleep(500);   // lancée par le filet : elle finit
+  return bot.health <= HOLD_HP && (nightUndergroundNow() || isNight(bot)) ? 0 : healCook('goal');
+}
+
+/** À l'arrêt entre deux paliers d'un escalier ou d'une galerie (crochets de survie) : le lot s'y cuit. */
+async function healCookMine() {
+  return _curGoal && HEAL_HOOKED.has(_curGoal.skill) ? healCook('mine') : 0;
+}
+
+/**
+ * Ce qu'un soin interrompu a laissé (viande, fours) : repris en repassant, comme la viande cuite à côté du fer. Trop loin ou trop vieux : tant pis.
+ * Chassé par un monstre, il n'y retourne pas exprès avant une minute, ni blessé (la règle du chantier fui, fledWork).
+ */
+async function healLeftCollect(why) {
+  for (const u of _healCooking || _meatJob ? [] : _healOvens.slice()) {
+    if (taskToken.cancelled) return;
+    if (u.fled && _distToJob(u) > 4.5 && (bot.health < FLED_HP || Date.now() - u.fled < FLED_CALM_MS)) continue;
+    _healOvens = _healOvens.filter((x) => x !== u);
+    _meatJob = { pos: u.pos, name: u.name, out: u.out, count: u.count, at: u.at, readyAt: u.readyAt, keep: !u.mine };
+    await meatJobCollect(why);
+    if (_meatJob) { _meatJob = null; _healOvens.push(u); }     // pas maintenant : on repassera
+  }
 }
 
 // Charbon de bois : s'assure d'avoir `count` bûches (gather+explore au besoin) puis les fond.
@@ -7247,6 +7550,7 @@ async function huntCookGoal(target, opts = {}) {
       // Cuisson du LOT (23/10, cookMeat.js) : remplace l'étape « cuire pour atteindre le but » — on cuit
       // ≥ 3 crus quel que soit le but, hors du budget de 60 s (plafond propre ~45 s).
       cookLot: () => cookMeatLot('hunt'),
+      healLot: () => healCook('hunt'),                         // blessé : deux morceaux suffisent, l'armure attend
       hasFurnace: () => _invTotal((i) => i.name === 'furnace') > 0,
       cook: async ({ name, out, count, maxMs }) => {
         // Sans combustible, la fonte est impossible : ne pas poser puis reprendre un four (~5-8 s) pour
@@ -7875,7 +8179,9 @@ async function runGoalSkill(goal, gen) {
     }
     // Cap imposé par un `drop_ahead` répété (descendDiagonal prend son cap dans le yaw) : appliqué ICI,
     // juste avant l'appel — les pré-hooks (armure, chasse, steering) ont pu tourner la tête entre-temps.
-    const _dArgs = goal.name === 'descend_y16' ? Object.assign({}, goal.args, { stopWhen: ironCaveWatch(goal.name) }) : (goal.args || {});
+    // Blessé avec de quoi cuire, il s'arrête entre deux paliers le temps du repas (lot de soin) ; en forme, ce crochet ne fait rien.
+    const _dCook = { onSurvivalTick: typeof healCookMine === 'function' ? healCookMine : null };
+    const _dArgs = Object.assign(_dCook, goal.args, goal.name === 'descend_y16' ? { stopWhen: ironCaveWatch(goal.name) } : null);
     await applyDescendHeading();
     let r = await descendDiagonal(bot, _dArgs, _tok);
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
@@ -10813,7 +11119,8 @@ function furnaceMakeWay() {
 
 /** Une case est-elle un de mes fours pleins ? Lu par le pathfinder à chaque bloc qu'il voudrait casser. */
 function isMyFurnace(p) {
-  return _jobHas(_furnaceJob, p) || _parkedFurnaces.some((j) => _jobHas(j, p)) || (typeof _meatJob !== 'undefined' && _jobHas(_meatJob, p));
+  return _jobHas(_furnaceJob, p) || _parkedFurnaces.some((j) => _jobHas(j, p)) || (typeof _meatJob !== 'undefined' && _jobHas(_meatJob, p))
+    || (typeof _healOvens !== 'undefined' && _healOvens.some((u) => _jobHas(u, p)));
 }
 
 /** La case `p` est-elle un des fours du job (principal ou d'appoint) ? */
@@ -11219,7 +11526,8 @@ function furnaceLit(pos) {
 /**
  * Charge un four posé, puis attend de le voir ALLUMÉ : c'est la preuve que le serveur a reçu fer et combustible. Resté
  * éteint, il est vidé et rechargé une fois. Le combustible se relit fenêtre ouverte (furnaceJob.fuelAtLoad).
- * → { ok, closed (il ne s'ouvre pas), empty (rien à y mettre), relit, load, count (ce qui y est) }
+ * `unit.free` : un four qui était déjà là. Plein, il n'est pas à nous (busy) ; un reste de combustible sert.
+ * → { ok, closed (il ne s'ouvre pas), busy, empty (rien à y mettre), relit, load, count (ce qui y est) }
  */
 async function loadFurnace(pos, unit) {
   const id = (name) => bot.registry.itemsByName[name] && bot.registry.itemsByName[name].id;
@@ -11230,9 +11538,10 @@ async function loadFurnace(pos, unit) {
     let ok = false;
     try {
       if (k) await emptyFurnace(f);
+      else if (unit.free && (f.inputItem() || f.outputItem())) { f.close(); return { ok: false, busy: true, relit: 0 }; }
       now = fuelAtLoad((typeof f.items === 'function' ? f : bot.inventory).items(), unit);
       if (now) {
-        await f.putFuel(id(now.load.name), null, now.load.qty);
+        if (!(unit.free && f.fuelItem())) await f.putFuel(id(now.load.name), null, now.load.qty);
         await f.putInput(id(unit.item || 'raw_iron'), null, now.count);
         ok = true;
       }
@@ -12091,6 +12400,8 @@ async function runSkillWithTelemetry(g) {
   const _food = typeof foodFirstStep === 'function' ? await foodFirstStep(g, _gen) : null;
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_food) return _food;
+  if (typeof healCookStep === 'function') await healCookStep();   // 10 PV ou moins et de quoi cuire : la viande au four, avant de repartir
+  if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _heal = typeof healFirstStep === 'function' ? await healFirstStep(g) : null;
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_heal) return _heal;
@@ -16826,6 +17137,7 @@ async function branchSurvivalTick() {
   if (typeof mineForgeTick === 'function') { try { await mineForgeTick(); } catch (e) { swallow('forge:mine', e); } }
   // CUIRE LA VIANDE au fond de la mine (23/10) — APRÈS le four de fer : s'il vient de partir avec le four,
   // la viande attend (la fonte du fer est prioritaire). Sans marcher (four en poche ou ≤ 4 blocs).
+  if (typeof healCookMine === 'function') await healCookMine();   // blessé, elle passe devant
   try { await cookMeatLot('mine', { walk: false }); } catch (e) {}
 }
 
@@ -16838,6 +17150,7 @@ async function descentSurvivalTick() {
   if (typeof _creeperFlee !== 'undefined' && _creeperFlee) return;
   try { await survivalTick(bot, { fleeFrom: tunnelAwareFlee, emit, hunt: false, seenOnly: true, canSee: canSeeEntityNow, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
   try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
+  if (typeof healCookMine === 'function') await healCookMine();
 }
 
 // ── Phase 2 : branch-mine RÉEL au Y optimal du type (anti-xray : on ne voit plus à travers
@@ -20269,7 +20582,10 @@ async function onSpawn() {
       isDuel: () => !IS_MAPPER && _fightBreakerWired && _fightSituation().duel,
       isLastStand: () => !IS_MAPPER && _fightBreakerWired && _fightSituation().lastStand,
       // PAS DE BOUCHÉE AU CONTACT (26/10, eatSafe.combatEatBlocked) : muré dans l'abri → on mange quand même.
-      eatBlocked: () => _combatEatHeld('reflex', { sealed: shelterHoldNow() && !mateGuardNow() }),   // couvert par un équipier n'est pas muré
+      eatBlocked: () => {
+        const sealed = shelterHoldNow() && !mateGuardNow();    // couvert par un équipier n'est pas muré
+        return healHoldsBite({ sealed }) || _combatEatHeld('reflex', { sealed });
+      },
       // DÉLAI DE RÉACTION humain sur les réflexes (anti aimbot 0 ms / anti-ban) — TOUJOURS actif
       // (sécurité, pas seulement en humanize) : ~300 ms par défaut (les captures ne mesurent pas
       // encore reaction.*). Coût nul sur le minage (ce n'est pas un réflexe). Cf. paquet 1.
@@ -20979,6 +21295,7 @@ function fightGateDeps() {
     held: () => typeof _creeperFlee !== 'undefined' && !!_creeperFlee,
     canEngage: () => { try { return _fightCanEngage(); } catch (e) { return { ok: true }; } },
     onFlee: (r) => { try { _fightNoteFlee(r && r.ok); } catch (e) {} },
+    eatHeld: () => typeof healHoldsBite === 'function' && healHoldsBite(),   // le cru attend son four
   };
 }
 
@@ -21905,7 +22222,7 @@ async function eatBite(food, tag, { sealed = false } = {}) {
 }
 
 async function hungerNetTick(tag = 'net', { sealed = false } = {}) {
-  if (_hungerBusy) return false;
+  if (_hungerBusy || (typeof _healCooking !== 'undefined' && _healCooking)) return false;   // devant ses fours, healCook le fait manger
   let ate = false;
   try {
     if (!bot.inventory || bot.food == null) return false;
@@ -21933,6 +22250,15 @@ async function hungerNetTick(tag = 'net', { sealed = false } = {}) {
       // CRU (23/10, cookMeat.js) : pickFood prend déjà le cuit d'abord ; indemne, le cru n'est mangé qu'à
       // faim ≤ 6, s'il est impossible de cuire, ou après 90 s d'attente sans occasion. BLESSÉ (24/10) : le
       // cru tout de suite — sauf bot libre, cuisson possible et PV ≥ 10 (cuire d'abord ne coûte rien).
+      // LOT DE SOIN (24/12) : à 10 PV ou moins et de quoi cuire, il passe au four, ou il attend son four (borné).
+      const lot = isRawMeat(food.name) && typeof healRawUse === 'function' ? healRawUse(tag, { sealed }) : null;
+      if (lot === 'keep') break;
+      if (lot === 'cook') {
+        if (await healCook(tag, { sealed }) > 0) return true;
+        if (_healOvens.length) break;                          // chassé de ses fours : pas de bouchée sous le nez du monstre
+        food = pickFood(bot.inventory.items() || []);
+        if (!food) break;
+      }
       if (isRawMeat(food.name)) {
         const hurt = healEatWanted({ health: bot.health, food: bot.food });
         const deferredMs = _rawDeferSince ? Date.now() - _rawDeferSince : 0;
@@ -22073,6 +22399,7 @@ async function foodRunTick({ inGoal = false } = {}) {
   // Une chasse déjà en vol (hook de descente du planner, kit…) : pas de 2e sortie par-dessus — elles se
   // voleraient le pathfinder l'une l'autre (23/10).
   if (_huntCookBusy > 0) return;
+  if (typeof _healCooking !== 'undefined' && _healCooking) return;   // blessé devant ses fours : la poche est vide, le repas cuit
   if (!inGoal && typeof aidBeforeFood === 'function' && aidBeforeFood()) return;   // la pièce d'un équipier d'abord
   let _foodTok = null;   // jeton de la sortie quand elle a PRÉEMPTÉ le planner (cf. foodRun.foodRunPreempt)
   try {

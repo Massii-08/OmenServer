@@ -10,6 +10,8 @@
 //      les 28 s nécessaires à 2 pièces (`no_time`) ;
 //   3. le filet anti-faim (timer 5 s) avalait le cru aussitôt (blessé + faim < 18), avant toute cuisson.
 // Cru = 2-3 points, cuit = 6-8 + bien plus de saturation : on jetait les deux tiers de chaque bête.
+const { FOOD_POINTS } = require('./food');
+const { batteryShares, batteryFuel, coalForIron } = require('./furnaceJob');
 
 const RAW2COOKED = Object.freeze({
   beef: 'cooked_beef', porkchop: 'cooked_porkchop', chicken: 'cooked_chicken',
@@ -106,7 +108,113 @@ function ateFields(name) {
   return { raw: isRawMeat(name), cooked: typeof name === 'string' && name.startsWith('cooked_') };
 }
 
+// ─── LE LOT DE SOIN (24/12) ──────────────────────────────────────────────────────────────────────
+// 85 parties, à 10 PV ou moins : 343 viandes mangées crues pour 25 cuites, et 1,7 min pour remonter à 16 PV (6,6 au pire).
+// Un porc cru rend trois PV, cuit il en rend dix en huit secondes. Un joueur blessé met un morceau par four et mange dix
+// secondes plus tard. La règle d'un bot en forme (cookLotPlan : trois pièces, l'armure d'abord) ne change pas.
+const HEAL_LOT_HP = 10;
+const HEAL_LOT_MIN = 2;               // un seul morceau se mange cru, comme avant
+const HEAL_LOT_MAX = 4;
+const HEAL_TARGET = 18;               // PV visés par le nombre de morceaux
+const HEAL_ENOUGH = 16;               // …et ceux qui suffisent : la chasse s'arrête, il repart
+const HEAL_RAW_HP = 4;                // si bas, un morceau cru tout de suite s'il relance la régénération
+const SATURATION = Object.freeze({ cooked_beef: 12.8, cooked_porkchop: 12.8, cooked_mutton: 9.6, cooked_salmon: 9.6, cooked_chicken: 7.2, cooked_rabbit: 6, cooked_cod: 6, apple: 2.4 });
+const _isCoal = (n) => n === 'coal' || n === 'charcoal';
+const _cooked = (n) => RAW2COOKED[n] || n;                       // une viande crue compte cuite, le reste pour ce qu'il est
+const _points = (n) => FOOD_POINTS[_cooked(n)] || 0;
+const _sat = (n) => SATURATION[_cooked(n)] || 1.2 * _points(n);  // pain, pomme de terre, soupe
+const _isMeal = (n) => n !== 'rotten_flesh' && !isRawMeat(n) && FOOD_POINTS[n] >= 4;
+
+/** PUR — PV atteints en mangeant tout cela dès que la faim le permet : 1,5 point le PV, la saturation d'abord, et 18 de faim au moins. */
+function healReach({ hp = 0, food = 0, sat = 0 } = {}, pieces = []) {
+  let h = hp;
+  let f = food;
+  let s = Math.max(0, Math.min(Number(sat) || 0, food));
+  const left = pieces.slice();
+  while (h < 20) {
+    if (left.length && f < 20 && (s < 1.5 || f < 18)) {
+      const n = left.shift();
+      f = Math.min(20, f + _points(n));
+      s = Math.min(f, s + _sat(n));
+    } else if (f >= 18) {
+      const a = Math.min(s, 1.5);
+      s -= a;
+      f -= 1.5 - a;
+      h += 1;
+    } else break;
+  }
+  return Math.min(20, h);
+}
+
+/** PUR — qui va dans quel four : une seule sorte par four, les fours de reste à celle qui cuirait le plus longtemps. → [{ name, out, count }] */
+function ovenShares(names, ovens) {
+  const kinds = [];
+  for (const name of names) {
+    const k = kinds.find((x) => x.name === name);
+    if (k) k.count++; else if (kinds.length < ovens) kinds.push({ name, count: 1, ovens: 1 });
+  }
+  for (let free = ovens - kinds.length; free > 0; free--) {
+    const k = kinds.slice().sort((a, b) => b.count / b.ovens - a.count / a.ovens)[0];
+    if (!k || k.count <= k.ovens) break;
+    k.ovens++;
+  }
+  return kinds.flatMap((k) => batteryShares(k.count, k.ovens).map((count) => ({ name: k.name, out: RAW2COOKED[k.name], count })));
+}
+
+/** PUR — le feu de ces fours : bois et bâtons en trop d'abord ; le charbon seulement si ce qui reste fond encore `iron` fers. → batteryFuel | null */
+function healFuel(items, counts, iron) {
+  const wood = batteryFuel(items.filter((i) => !_isCoal(i.name)), counts);
+  if (wood) return wood;
+  const f = batteryFuel(items, counts);
+  if (!f) return null;
+  const burnt = (n) => f.loads.reduce((s, l) => s + (l.name === n ? l.qty : 0), 0);
+  const left = items.map((i) => ({ name: i.name, count: i.count - burnt(i.name) }));
+  const coal = left.reduce((s, i) => s + (_isCoal(i.name) ? i.count : 0), 0);
+  return coal >= coalForIron(left, iron) ? f : null;
+}
+
+/**
+ * PUR — un blessé cuit-il sa viande maintenant ? sig = { hp, food, sat, items, ovens (fours en poche ou debout à portée de main),
+ * clear (personne en vue, ou muré), gift (une remise en cours), iron (fers que le charbon doit encore fondre) }.
+ * → { go, reason, can (il cuirait : four et feu sont là), held (la poche tient le lot : inutile de chasser encore), rawFirst (le morceau à
+ *     manger cru d'abord, ou null), pieces, loads: [{ name, out, count, fuel: {name, qty} }], convert: [{ from, to, logs }] }
+ */
+function healLotPlan({ hp = 0, food = 0, sat = 0, items = [], ovens = 0, clear = true, gift = false, iron = 0 } = {}) {
+  const out = (reason, o) => Object.assign({ go: false, reason, can: false, held: false, rawFirst: null, pieces: 0, loads: [], convert: [] }, o);
+  if (!(hp > 0 && hp <= HEAL_LOT_HP)) return out('fine');
+  if (gift) return out('gift');
+  if (!(ovens > 0)) return out('no_furnace');
+  const pocket = Object.entries((items || []).reduce((t, i) => { if (i && i.name) t[i.name] = (t[i.name] || 0) + (Number(i.count) || 0); return t; }, {})).map(([name, count]) => ({ name, count }));
+  const value = (n) => _points(n) + _sat(n);
+  const each = (list) => list.sort((a, b) => value(b.name) - value(a.name)).flatMap((st) => Array(Math.min(st.count, HEAL_LOT_MAX)).fill(st.name)).slice(0, HEAL_LOT_MAX);
+  const meals = each(pocket.filter((i) => _isMeal(i.name)));     // ce qui est prêt se mange d'abord (reflexes.pickFood)
+  const reach = (pieces) => healReach({ hp, food, sat }, meals.concat(pieces));
+  if (reach([]) >= HEAL_ENOUGH) return out('healing');
+  if (!healFuel(pocket, batteryShares(HEAL_LOT_MIN, ovens), iron)) return out('no_fuel');
+  const stacks = rawMeatStacks(pocket);
+  const best = each(stacks);
+  const raw = stacks.reduce((s, st) => s + st.count, 0);
+  // Très bas : un cru tout de suite, le moins bon, s'il ramène la faim à 18 — pas s'il entame un lot tout juste prêt. À jeun complet, toujours.
+  const worst = meals.length ? [] : stacks.slice().reverse();
+  const bite = food < 1 ? worst[0] : hp <= HEAL_RAW_HP && food < 18 && raw !== HEAL_LOT_MIN ? worst.find((st) => food + FOOD_POINTS[st.name] >= 18) : null;
+  const rawFirst = bite ? bite.name : null;
+  if (raw < HEAL_LOT_MIN) return out('few_raw', { can: true, rawFirst });
+  const held = reach(best) >= HEAL_ENOUGH;
+  if (!clear) return out('threat', { can: true, held, rawFirst });
+  let n = 1;
+  while (n < best.length && reach(best.slice(0, n)) < HEAL_TARGET) n++;
+  for (n = Math.max(n, Math.min(ovens, HEAL_LOT_MIN)); n > 0; n--) {     // pas de feu pour tout : un morceau de moins
+    const shares = ovenShares(best.slice(0, n), ovens);
+    const f = healFuel(pocket, shares.map((s) => s.count), iron);
+    if (!f) continue;
+    const loads = shares.map((s, i) => Object.assign(s, { fuel: { name: f.loads[i].name, qty: f.loads[i].qty } }));
+    return out('ok', { go: true, can: true, held, rawFirst, pieces: loads.reduce((a, l) => a + l.count, 0), loads, convert: f.convert });
+  }
+  return out('no_fuel');
+}
+
 module.exports = {
+  HEAL_LOT_HP, HEAL_LOT_MIN, HEAL_LOT_MAX, HEAL_TARGET, HEAL_ENOUGH, healReach, healLotPlan,
   RAW2COOKED, COOK_LOT_MIN, COOK_PIECE_MIN, COOK_ITEM_MS, COOK_OVERHEAD_MS, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS,
   COOK_FUEL_MARGIN, COOK_FAIL_COOLDOWN_MS, RAW_EAT_HUNGER, RAW_DEFER_MAX_MS,
   isRawMeat, rawMeatStacks, rawMeatCount, ironFuelReserve, cookLotPlan, rawEatAllowed, ateFields,

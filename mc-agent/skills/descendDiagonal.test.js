@@ -609,6 +609,13 @@ test('plus un bloc de gagné : la main est rendue, même si le temps passe dans 
   }
 });
 
+test('un repas cuit au crochet de survie (24/12, index.js healCookMine) n est pas du surplace', async () => {
+  const { bot } = makeBot({ startY: 20 });
+  let meals = 0;
+  const r = await descendDiagonal(bot, { targetY: 5, survivalEvery: 4, digRetryMs: 1, stallMs: 80, onSurvivalTick: () => (meals++ ? null : nap(120)) });
+  assert.deepStrictEqual([r.ok, r.reachedY <= 5, meals > 1], [true, true, true], JSON.stringify(r));
+});
+
 test('descente lente mais qui avance : jamais coupée par la garde de surplace', async () => {
   const { bot } = makeBot({ startY: 20 });
   const real = bot.pathfinder.goto;
