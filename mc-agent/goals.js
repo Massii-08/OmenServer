@@ -84,6 +84,15 @@ const woodSafe = (c) => tableHeld(c) && invCount(c.inv, 'stick') >= 2;
 // homedeath : pioche casse à Y16 → planner re-dérive wooden_pickaxe → bois → forêt → re-descente).
 // Une pioche pierre ne requiert JAMAIS de bois → si les matériaux sont en poche, on va droit au craft.
 const canStonePick = (c) => invCount(c.inv, 'cobblestone') >= 3 && invCount(c.inv, 'stick') >= 2 && tableHeld(c);
+// DÉJÀ OUTILLÉ (24/12) : pioche en pierre ou mieux en poche, le bois ne sert plus qu'à refaire la table et les bâtons qui manquent. Les
+// cinq bûches du premier passage restaient exigées : sept sorties de 12 à 102 s avec trois ou quatre bûches en poche, dont deux depuis le
+// fond. `logs` : bûches comprises (`planks` les débite ensuite) ; sinon en planches. Une table se fait d'une seule essence.
+const toolWood = (c, logs) => {
+  if (pickCount(c) < 1) return false;
+  const table = tableHeld(c), sticks = invCount(c.inv, 'stick') >= 2;
+  const one = (n) => { const a = planksPlan(c.inv, n, { logReserve: 0 }).action; return logs ? a !== 'impossible' : a === 'none'; };
+  return anyPlanks(c.inv) + (logs ? anyLog(c.inv) * 4 : 0) >= (table ? 0 : 4) + (sticks ? 0 : 2) && (table || one(4)) && (sticks || one(2));
+};
 /**
  * PUR — ce but se fabrique-t-il avec le bois DÉJÀ en poche ? (23/12 : la moitié des remontées pour du bois partaient pour
  * des planches avec les bûches en poche.) Mêmes règles que les compétences (planks.js) ; un but qui coupe un arbre : jamais.
@@ -133,9 +142,9 @@ const IRON_CHAIN = [
   // bâtons + pioches + buffer de descente (plank_buffer = 6 bûches) + combustible — tout le début de
   // partie en un trajet, au lieu de revenir couper 6 bûches de plus avant la descente. `met` inchangé
   // (≥ 5) : on n'y retourne pas pour autant.
-  { name: 'logs',           met: (c) => anyLog(c.inv) >= 5 || anyPlanks(c.inv) >= 8 || I(c) || (W(c) && woodSafe(c)) || canStonePick(c),
+  { name: 'logs',           met: (c) => anyLog(c.inv) >= 5 || anyPlanks(c.inv) >= 8 || I(c) || (W(c) && woodSafe(c)) || canStonePick(c) || toolWood(c, true),
     skill: 'gatherLog',     args: { count: 16 } },
-  { name: 'planks',         met: (c) => anyPlanks(c.inv) >= 8 || I(c) || (W(c) && woodSafe(c)) || canStonePick(c),
+  { name: 'planks',         met: (c) => anyPlanks(c.inv) >= 8 || I(c) || (W(c) && woodSafe(c)) || canStonePick(c) || toolWood(c),
     skill: 'craftPlanks',   args: { count: 6 } }, // ~24 planks : table 4 + sticks 4 + pioche bois 3 + combustible + marge
   { name: 'crafting_table', met: (c) => tableHeld(c) || I(c),
     skill: 'craft',         args: { name: 'crafting_table', count: 1 } },
@@ -151,7 +160,7 @@ const IRON_CHAIN = [
     skill: 'craft',         args: { name: 'wooden_sword', count: 1 } },
   // no_pickaxe churn-breaker : si cobble+sticks+table en poche → pioche pierre craftable direct, on
   // saute la pioche bois (et donc le bois de surface). Sinon comportement inchangé.
-  { name: 'wooden_pickaxe', met: (c) => W(c) || I(c) || canStonePick(c),
+  { name: 'wooden_pickaxe', met: (c) => W(c) || I(c) || canStonePick(c) || pickCount(c) >= 1,
     skill: 'craft',         args: { name: 'wooden_pickaxe', count: 1 } },
   { name: 'cobble_pick',    met: (c) => invCount(c.inv, 'cobblestone') >= 3 || S(c) || I(c),
     skill: 'gather',        args: { name: 'stone', count: 3 } },
