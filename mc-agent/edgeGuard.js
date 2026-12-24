@@ -24,6 +24,8 @@ const LEAP_TICKS = 40;              // un saut puis six blocs de chute en prenne
 const KEYS = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'];
 const STILL = 0.005;                // blocs par tick : il ne glissera plus
 const press = (...on) => Object.fromEntries(KEYS.map((k) => [k, on.includes(k)]));
+/** Les touches de `c`, sauf `over`. Une à une : celles de `bot.controlState` sont des accesseurs, Object.assign n'en copie aucune (position NaN). */
+const but = (c, over) => Object.fromEntries(KEYS.map((k) => [k, !!(k in over ? over : c)[k]]));
 const BRAKE = press('sneak');
 // Freiner d'abord ; si cela ne suffit plus (un coup, une flèche), la touche qui l'écarte.
 const WAYS = [BRAKE, press('back'), press('left'), press('right'), press('back', 'left'), press('back', 'right'), press('forward'), press('forward', 'left'), press('forward', 'right')];
@@ -224,6 +226,21 @@ function carried(blockAt, x, y, z, half = 0.3) {
   return false;
 }
 
+/** PUR — au milieu de quelle case est-il porté ? La sienne ; sinon, le corps dépassant d'un bord, la plus proche de celles qui le tiennent. → p si aucune. */
+function footing(blockAt, p, half = 0.3) {
+  const under = (x, z) => carried(blockAt, x + 0.5, p.y, z + 0.5, 0.2);
+  const cx = Math.floor(p.x); const cz = Math.floor(p.z); const r = half - 0.001;
+  if (under(cx, cz)) return p;
+  let best = null;
+  for (let x = Math.floor(p.x - r); x <= Math.floor(p.x + r); x++) {
+    for (let z = Math.floor(p.z - r); z <= Math.floor(p.z + r); z++) {
+      const d = Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z);
+      if ((!best || d < best.d) && under(x, z)) best = { x, z, d };
+    }
+  }
+  return best ? vec3(best.x + 0.5, p.y, best.z + 0.5) : p;
+}
+
 /**
  * Accroupi, un joueur ne tombe pas d'un bord. La physique de mineflayer compte pour appui le MUR que touche le corps : dans une
  * galerie, un bot que la garde accroupissait passait le bord quand même. On refait ici la règle du jeu, par-dessus la sienne.
@@ -266,7 +283,7 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
     if (c && c === mine && st.onGround && !st.isInWater && !st.isInLava && leaves(st, c.jump) && !free()
       && leapHazard(bot, c, { yaw: st.yaw, run: (s, w) => base.call(this, s, w) })) {
       onHold('jump', st.pos);
-      st.jumpQueued = false; st.control = Object.assign({}, c, { jump: false, sprint: false, sneak: true });
+      st.jumpQueued = false; st.control = but(c, { jump: false, sprint: false, sneak: true });
       try { return sneakHeld.call(this, st, world); } finally { st.control = c; keys = c; }
     }
     if (!c || !c.sneak || leaves(st, c.jump) || !st.onGround || st.isInWater || st.isInLava) return base.call(this, st, world);
@@ -293,7 +310,7 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
     // On ne court qu'en avant. La bibliothèque donne l'élan du sprint à tout saut, même sur place : en posant un bloc sous ses pieds, sprint
     // encore tenu, il partait d'un cinquième de bloc par tick hors de sa tour (labo, carte E, −52,21,−30 : 25 blocs).
     if (c && c === mine && c.sprint && !c.forward && leaves(st, c.jump)) {
-      st.control = mine = Object.assign({}, c, { sprint: false });
+      st.control = mine = but(c, { sprint: false });
       try { return braked.call(this, st, world); } finally { st.control = c; mine = keys = c; }
     }
     // Avant tout le reste, et debout aussi : `fullStop` (mineflayer-pathfinder) relâche l'accroupi, PUIS recentre. En posant un pont, le
@@ -322,4 +339,4 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
   return true;
 }
 
-module.exports = { safeDrop, below, edgeHazard, leaves, burns, leapHazard, installFallGuard, carried, installSneakHold, CAREFUL_HP };
+module.exports = { safeDrop, below, edgeHazard, leaves, burns, leapHazard, installFallGuard, carried, footing, installSneakHold, CAREFUL_HP };

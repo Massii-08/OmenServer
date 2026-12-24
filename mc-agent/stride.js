@@ -7,13 +7,17 @@
 //   4. sur une case qu'il n'atteindra pas (rive trop haute, bord gardé) : même chemin redonné sans fin, 3,5 s par essai.
 //   5. sur l'arête des cases : elle ne centre le chemin que jusqu'au premier bloc à ouvrir, et compte sur un nouveau calcul après
 //      chaque coup. Le bloc du haut d'une marche descendante (deux crans au-dessus de la case) n'en déclenche pas : il longeait la
-//      paroi jusqu'à la case d'à côté du but, et y restait (15 s, carte B).
+//      paroi jusqu'à la case d'à côté du but, et y restait (15 s, carte B) ;
+//   6. au bord d'un vide, d'où le corps dépasse d'un tiers de bloc : le chemin partait de la case de son centre, celle du vide. Le premier
+//      bloc d'un pont se posait contre de l'air (cinq secondes d'attente), ou restait hors d'atteinte pour de bon.
 // Rien n'est changé dans node_modules : `path_update` donne le tableau VIVANT du chemin (même astuce que placeReturn.js).
 //
 // Couper court n'est permis que si la VRAIE physique, simulée d'ici, y va d'une traite : sans toucher un mur, sans eau, sans
 // trou, sans case pénalisée par nos gardes (lave, blocs à éviter). Sinon la bibliothèque garde sa case suivante.
 const { performance } = require('perf_hooks');
+const vec3 = require('vec3');
 const { PlayerState } = require('prismarine-physics');
+const { footing } = require('./edgeGuard');
 
 const REACH = 0.35;             // tolérance d'arrivée de la bibliothèque
 const HALF = 0.3;               // demi-largeur du joueur
@@ -101,6 +105,13 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
   let sum = zero(), last = null, top = null;     // top : le dernier appui, ou le sommet du saut en cours
   const calm = () => { halt = 0; push = 0; pushFrom = null; };
 
+  // Un chemin part du bloc qui le porte, pas du vide où son corps dépasse.
+  const pathFrom = pf().getPathFromTo;
+  pf().getPathFromTo = function footed(moves, start, goal, opts) {
+    const e = bot.entity;
+    return pathFrom.call(this, moves, e && start === e.position && e.onGround ? footing((x, y, z) => bot.blockAt(vec3(x, y, z), false), start) : start, goal, opts);
+  };
+
   /** Relance le calcul d'ici sans lâcher les touches (`goal_moved`), sans passer par setGoal ni ses verrous. */
   function restart() {
     const g = pf().goal;
@@ -174,7 +185,7 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     // Elle se croit arrivée à une case : le calcul en cours n'est plus pris pour un blocage.
     if (free(path[0]) && push < PUSH_TICKS / 2) path.unshift(here());
   });
-  const drop = () => { path = null; aim = null; skipped = []; partial = false; startAt = null; };
+  const drop = () => { path = null; aim = null; skipped = []; partial = false; startAt = null; posing = false; };
   bot.on('goal_updated', () => { drop(); calm(); });
   bot.on('path_stop', drop);
   bot.on('path_reset', (why) => { if (why === 'stuck') deadEnd('stuck'); drop(); });
@@ -192,6 +203,22 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     bot.setControlState('back', false); bot.setControlState('sneak', false);   // la garde du bord le reprend dans le même tick s'il le faut
   }
 
+  /**
+   * Une pose qui ne donnera rien : le chemin est refait d'ici. Un bloc posé le fait toujours refaire (`path_reset`). Une pose finie sans cela, c'est la
+   * fin d'une autre qui l'a effacée : la bibliothèque croit le bloc là et avance au-dessus du vide. Et à reculons, arrêté au bord, il n'atteindra
+   * plus le bloc visé : elle l'attendait sans fin.
+   */
+  let posing = false, hung = 0;
+  function vainPose(moved) {
+    const going = pf().isBuilding(), lost = posing && !going;
+    posing = going;
+    hung = going && backing && moved < 0.001 ? hung + 1 : 0;
+    if (!lost && hung < HALT_TICKS) return;
+    if (hung) deadEnd('pose');
+    hung = 0;
+    restart();
+  }
+
   // Avant elle : couper court d'ici. `here()` lui fait noter que le bot avance.
   bot.prependListener('physicsTick', () => {
     letGo();
@@ -205,6 +232,7 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     letGo();
     const e = bot.entity, p = e.position, on = !!path && path.length > 0;
     if (last && on && !busy() && !e.isInWater) { sum.ticks++; sum.blocks += Math.hypot(p.x - last.x, p.z - last.z); }
+    vainPose(last ? p.distanceTo(last) : 1);
     last = p.clone();
     if (now() - sum.t >= reportMs) {
       const s = sum.ticks / 20;
