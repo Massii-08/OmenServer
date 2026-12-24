@@ -163,13 +163,31 @@ test('fer encore attendu → la grappe suivante pendant la cuisson, colline ou g
 
 test('lingots attendus : la première pièce portée, l armure que ce lot termine, le don qu il complète', () => {
   const held = (o, more) => { const sb = sandbox(o); sb.setFurnaceJob({ pos: { x: 1, y: 64, z: 0 }, count: o.lot, at: T0, readyAt: T0 + 40000 }); Object.assign(sb, more); return sb.lotAwaited(); };
-  assert.strictEqual(held({ lot: 9 }), true, 'aucune pièce sur lui');
-  assert.strictEqual(held({ lot: 9, worn: ['iron_helmet'] }), false, 'il lui en faut 19');
-  assert.strictEqual(held({ lot: 9, worn: ['iron_helmet', 'iron_chestplate', 'iron_boots'] }), true, 'les jambières finissent l armure');
-  assert.strictEqual(held({ lot: 5, bag: { iron_ingot: 2 }, worn: ['iron_helmet', 'iron_chestplate', 'iron_boots'] }), true, 'avec la poche');
+  assert.strictEqual(held({ lot: 9 }), 'first', 'aucune pièce sur lui');
+  assert.strictEqual(held({ lot: 28 }), 'last', 'le premier lot finit toute l armure : il ne sera pas en retard');
+  assert.strictEqual(held({ lot: 9, worn: ['iron_helmet'] }), null, 'il lui en faut 19');
+  assert.strictEqual(held({ lot: 9, worn: ['iron_helmet', 'iron_chestplate', 'iron_boots'] }), 'last', 'les jambières finissent l armure');
+  assert.strictEqual(held({ lot: 5, bag: { iron_ingot: 2 }, worn: ['iron_helmet', 'iron_chestplate', 'iron_boots'] }), 'last', 'avec la poche');
   const FULL = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
-  assert.strictEqual(held({ lot: 5, objective: 'iron_help', worn: FULL }, { helpIronLeftNow: () => 0 }), true);
-  assert.strictEqual(held({ lot: 5, objective: 'iron_help', worn: FULL }, { helpIronLeftNow: () => 3 }), false);
+  assert.strictEqual(held({ lot: 5, objective: 'iron_help', worn: FULL }, { helpIronLeftNow: () => 0 }), 'last');
+  assert.strictEqual(held({ lot: 5, objective: 'iron_help', worn: FULL }, { helpIronLeftNow: () => 3 }), null);
+});
+
+// dixv8/NethBot1 2,03 : le trajet accepté avec du retard se fait tout de suite ; une corvée de charbon le mangerait. Et le lot est repris au retour.
+test('partir en retard pour la première pièce : avant le charbon, puis les lingots repris, une seule sortie', async () => {
+  const sb = sandbox({ bag: { raw_iron: 9, coal: 2, stone_pickaxe: 1 }, ores: [{ name: 'coal_ore' }] });
+  sb.trips = 0; sb.asked = [];
+  sb.ironShortNow = () => 18;
+  sb.sideIron = async (until, hold) => {
+    sb.asked.push([Math.round((until - sb.clock.t) / 1000), hold]);
+    return sb.trips ? null : { go: true, site: { kind: 'hill', key: 'k', x: 4, y: 70, z: 8, count: 10 }, est: 21, back: 5, late: 20, rush: true, until: 43 };
+  };
+  sb.runMountainIron = async () => { sb.trips++; sb.clock.t += 110000; sb.bag.raw_iron = 7; return { ok: true, iron_got: 7 }; };
+  const r = await sb.cookIron(9, 'armor', { work: true });
+  assert.strictEqual(sb.swallowed, undefined);
+  assert.deepStrictEqual([sb.trips, sb.asked.length, sb.asked[0][1], sb.gathers.length], [1, 1, 'first', 0], 'parti avant le charbon, et une fois');
+  assert.deepStrictEqual([r.got, sb.bag.iron_ingot, sb.bag.raw_iron, sb.job()], [9, 9, 7, null], 'le lot repris au retour');
+  assert.strictEqual(ev(sb, 'near_furnace_work')[0].kind, 'site');
 });
 
 test('nu, de nuit, en surface : on attend devant le four au lieu de s\'éloigner', async () => {

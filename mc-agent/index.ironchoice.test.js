@@ -8,7 +8,7 @@ const vm = require('vm');
 const { routeToOre, routeSnags, kindOf } = require('./oreRoute');
 const { shortlist, settle, lateOres } = require('./ironWorth');
 const { looseIron } = require('./looseIron');
-const { sideTrip, SIDE_FAR } = require('./furnaceJob');
+const { sideTrip, sideLate, SIDE_FAR } = require('./furnaceJob');
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (n) => { const m = SRC.match(new RegExp(`^(?:async )?function ${n}\\([\\s\\S]*?^\\}$`, 'm')); assert.ok(m, n); return m[0]; };
 const BLOCK = SRC.slice(SRC.indexOf('const IRON_PICK_MS'), SRC.indexOf('// ─── FER DES MONTAGNES'));
@@ -24,7 +24,7 @@ const HILL = CHAIN[0]; const CAVE = CHAIN[1]; const free = () => false;
 function bench({ hills = [], caves = [], cell = flat, night = false, short = 27, home = null } = {}) {
   const ev = []; let t = 1e6; let calls = 0; let last = null; const eyes = {}; const did = [];
   const sb = {
-    Date: { now: () => t }, Math, Number, console, setImmediate, shortlist, settle, lateOres, sideTrip, SIDE_FAR, furnaceHome: () => home, _furnaceJob: null, furnaceJobNear: () => true,
+    Date: { now: () => t }, Math, Number, console, setImmediate, shortlist, settle, lateOres, sideTrip, sideLate, SIDE_FAR, shieldOnArm: () => false, furnaceHome: () => home, _furnaceJob: null, furnaceJobNear: () => true,
     bot: { entity: { position: { x: 0.5, y: 80, z: 0.5 } }, inventory: { items: () => [{ name: 'cobblestone', count: 20 }] }, entities: {}, health: 20, on: (n, f) => { eyes[n] = f; } },
     SCAFFOLD: ['cobblestone'], CAVE_ROUTE_BOX: { r: 80, down: 96, up: 24 }, mountainIronPick: { MOUNTAIN_MIN_Y: 65, MOUNTAIN_MIN_HP: 10, MOUNTAIN_NIGHT_MAX_DIST: 24, MOUNTAIN_NIGHT_MAX_CLIMB: 3 },
     looseIron, caveIronPick: { isIronOre: (n) => /iron_ore$/.test(n) }, isInWater: () => false, isNight: () => night, _wornArmor: () => new Set(), nestAt: () => null, raw: 0,
@@ -170,6 +170,36 @@ test('pendant la cuisson : colline et grotte dans la même balance, trajet calcu
   const late = await ask({ hills: [pile('grosse', 34, 12)] }, 8);
   assert.deepStrictEqual([late.trip, late.ev[0].go, late.ev[0].why], [null, false, 'back']);
   assert.deepStrictEqual([(await ask({ hills: two, night: true })).trip, (await ask({ hills: two, night: true })).calls()], [null, 0]);
+});
+
+// 24/12, douze parties : 24 s debout devant le premier lot, 29 fois, puis la même grappe. La règle est dans furnaceJob.sideTrip.
+test('première pièce : il part quand même s il revient à peine trop tard ; blessé, ou en grotte sans bouclier, il reste', async () => {
+  const oven = { pos: { x: 1, y: 80, z: 1 }, count: 9 };
+  const ask = async (o, left, hold, { hp = 20, shield = false } = {}) => {
+    const b = bench({ home: { x: 1, y: 80, z: 1 }, ...o }); b.sb._furnaceJob = oven; b.sb.bot.health = hp; b.sb.shieldOnArm = () => shield;
+    b.trip = await b.sb.side(1e6 + 1000 * left, hold); return b;
+  };
+  const hills = [pile('h', 34, 9)];
+  const cell = (x, y) => (y < 80 || (x >= 8 && x < 12 && y < 100) ? STONE : FREE);          // quatre blocs de roche à percer : 13 s
+  const strict = await ask({ hills, cell }, 20, 'last');
+  assert.deepStrictEqual([strict.trip, strict.ev[0].why, strict.ev[0].hold, strict.ev[0].late_s], [null, 'late', true, 4], 'le lot qui finit l armure : comme avant');
+  const first = await ask({ hills, cell }, 20, 'first');
+  const e = first.ev[0];
+  assert.deepStrictEqual([e.go, e.hold, e.est_s, e.back_s, e.late_s, e.guess], [true, true, 13, 5, 16, undefined], 'neuf fers, seize secondes de retard');
+  assert.ok(first.trip.until > 13 + 18 + 7 && first.trip.rush, 'la grappe entière, tout de suite');
+  const hurt = await ask({ hills, cell }, 20, 'first', { hp: 13 });
+  assert.deepStrictEqual([hurt.trip, hurt.ev[0].why], [null, 'late'], 'treize points de vie');
+  const caves = [pile('c', 34, 4)];
+  assert.strictEqual((await ask({ caves, cell }, 20, 'first')).trip, null, 'une grotte, sans bouclier');
+  assert.strictEqual((await ask({ caves, cell }, 20, 'first', { shield: true })).trip.site.key, 'c');
+  // Aucun trajet calculé : une colline tout près se compte au plus large ; une grotte, jamais.
+  const wall = (x, y, z) => (x === 0 && z === 0 && y >= 80 ? FREE : kindOf(null));
+  const near = [pile('h', 20, 4)];
+  const blind = await ask({ hills: near, cell: wall }, 60, 'first');
+  assert.deepStrictEqual([blind.trip.site.key, blind.ev[0].go, blind.ev[0].guess], ['h', true, true]);
+  assert.ok(blind.ev[0].est_s >= 50 && blind.trip.est >= 50, 'le trajet deviné sert aussi à la suite');
+  assert.strictEqual((await ask({ hills: near, cell: wall }, 20, 'first')).ev[0].why, 'late');
+  assert.strictEqual((await ask({ caves: [pile('c', 20, 4)], cell: wall }, 60, 'first', { shield: true })).ev[0].why, 'no_route');
 });
 
 // 24/12, dixv1/NethBot1 : huit fers cassés, rappelé au four avant de les ramasser ; à 5,76 il part en miner dix autres à 33 blocs.

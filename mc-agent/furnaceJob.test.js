@@ -250,11 +250,59 @@ test('sideTrip : des lingots attendus (première pièce, armure finie) → reven
   assert.strictEqual(at({ left: 20, hold: false }).go, true);
   assert.strictEqual(at({ est: 30 }).why, 'late');
 });
+// 24/12, douze parties : 29 refus pour des lingots attendus, 24 s debout chacun, et 21 fois il part ensuite à la même grappe.
+test('sideTrip : la première pièce peut attendre un peu, jamais plus de vingt secondes ni que ce qui reste à cuire', () => {
+  const at = (o, n = 7) => F.sideTrip({ job: OVEN, from: OVEN.pos, home: HOME, site: { kind: 'hill', count: n, x: 21, y: 98, z: 18 }, est: 36, left: 38, need: 18, hold: true, late: 20, ...o });
+  const go = (o, n) => { const r = at(o, n); return [r.go, r.back, Math.round(r.late), r.why]; };
+  assert.deepStrictEqual(go({}), [true, 5, 17, undefined], 'carteC26/NethBot3 3,72 : sept fers à 36 s');
+  assert.ok(at({}).until >= 36 + 14 + 8, 'mountainMine ne change plus de minerai dans les huit dernières secondes : il finit la grappe');
+  assert.ok(at({}).until + 5 <= 38 + 20 + 8);
+  assert.deepStrictEqual(go({ late: 0 }), [false, 5, 9, 'late'], 'le lot qui finit l armure, ou un don : à l heure, comme avant');
+  assert.deepStrictEqual(go({ est: 20, left: 29 }, 4), [true, 5, 4, undefined], 'carteB27/NethBot2 2,05');
+  assert.deepStrictEqual(go({ est: 27, left: 18 }, 2), [true, 5, 18, undefined], 'carteC26/NethBot1 2,92 : autant de retard que de cuisson');
+  assert.deepStrictEqual(go({ est: 28, left: 14 }, 2), [false, 5, 23, 'late'], 'carteC26/NethBot1 2,99 : il perdrait plus qu il ne gagne');
+  assert.deepStrictEqual(go({ est: 50, left: 28 }, 8), [false, 5, 43, 'late'], 'carteC28/NethBot1 2,93');
+  // Une grande grappe : le plus gros tient dans les vingt secondes, il laisse le reste.
+  const part = at({ est: 21, left: 20 }, 10);
+  assert.deepStrictEqual([part.go, Math.round(part.late), part.until], [true, 20, 21 + 14 + 8], 'dixv8/NethBot1 2,03 : sept fers sur dix');
+  assert.deepStrictEqual(go({ est: 27, left: 26 }, 13), [false, 5, 32, 'late'], 'sept sur treize : non');
+  // Jamais plus difficile que sans ce droit au retard.
+  for (const est of [2, 8, 15, 22]) for (const left of [20, 30, 45]) for (const n of [1, 5, 15, 30]) {
+    if (at({ est, left, late: 0 }, n).go) assert.ok(at({ est, left }, n).go, `${n} fers à ${est} s, reste ${left}`);
+  }
+});
+test('sideLate : valide, et une colline de jour ou le bouclier au bras ; les autres lots attendus restent à l heure', () => {
+  const s = (o) => F.sideLate({ hold: 'first', hp: 20, kind: 'hill', night: false, shield: false, ...o });
+  assert.strictEqual(s({}), 20);
+  assert.strictEqual(s({ hp: 14 }), 20);
+  assert.strictEqual(s({ hp: 13.5 }), 0, 'blessé');
+  assert.strictEqual(s({ hold: 'last' }), 0);
+  assert.strictEqual(s({ hold: null }), 0);
+  assert.strictEqual(s({ kind: 'cave' }), 0, 'une grotte sans bouclier');
+  assert.strictEqual(s({ kind: 'cave', shield: true }), 20);
+  assert.strictEqual(s({ night: true }), 0);
+});
+// Neuf chantiers de colline partis sans trajet calculé : tous arrivés, en 32 à 77 s pour 18 à 49 blocs.
+test('sideTrip : une colline sans trajet calculé, à moins de trente blocs, se compte au plus large', () => {
+  const at = (o, site) => F.sideTrip({ job: { pos: { x: 84, y: 82, z: 30 } }, from: { x: 84, y: 82, z: 30 }, home: { x: 84, y: 82, z: 30 }, site: { kind: 'hill', count: 8, x: 78, y: 99, z: 43, ...site }, est: null, left: 60, need: 18, hold: true, late: 20, blind: true, ...o });
+  const go = at({});
+  assert.strictEqual(go.go, true);
+  assert.ok(go.est >= 51 && go.est <= 60, `dixv9/NethBot1 : 51 s, dixv8/NethBot3 : 56 s ; ici ${go.est}`);
+  assert.strictEqual(go.guess, true);
+  assert.strictEqual(at({ left: 29 }).why, 'late', 'dixv9/NethBot1 1,89 : il serait revenu 43 s trop tard');
+  assert.strictEqual(at({ blind: false }).why, 'no_route');
+  assert.strictEqual(at({}, { x: 60 }).why, 'no_route', 'à 32 blocs');
+  assert.strictEqual(at({ est: 20, left: 29 }).guess, undefined, 'un trajet calculé reste celui qui compte');
+  // carteB29/NethBot3 7,18 : personne n'attend ces lingots, cinq fers à quatorze blocs.
+  const b29 = F.sideTrip({ job: { pos: { x: 53, y: 84, z: 7 } }, from: { x: 53, y: 84, z: 7 }, site: { kind: 'hill', count: 5, x: 64, y: 93, z: 16 }, left: 38, need: 12, blind: true });
+  assert.strictEqual(b29.go, true);
+});
 test('nearWorkPick : fer visible, puis la grappe d à côté ; à court de charbon, le charbon d abord', () => {
   const base = { seen: { site: true, coal: true, stone: true }, hasPick: true, ironWanted: true, coal: 5, tried: [] };
   assert.strictEqual(F.nearWorkPick(base).kind, 'site');
   assert.strictEqual(F.nearWorkPick({ ...base, seen: { ...base.seen, iron: true } }).kind, 'iron');
   assert.strictEqual(F.nearWorkPick({ ...base, coal: 2 }).kind, 'coal', 'un charbon par four, trois fours');
+  assert.strictEqual(F.nearWorkPick({ ...base, coal: 2, rush: true }).kind, 'site', 'déjà en retard en partant (dixv8/NethBot1 2,03 : 18 s de charbon pour rien, et plus le temps d y aller)');
   assert.strictEqual(F.nearWorkPick({ ...base, coal: 1, seen: { site: true } }).kind, 'site');
   assert.strictEqual(F.nearWorkPick({ ...base, tried: ['site'] }).kind, 'coal');
   assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false }).kind, 'coal');

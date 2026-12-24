@@ -605,6 +605,13 @@ const SIDE_BACK = 0.7;                    // part de la cuisson restante que le 
 const SIDE_LATE_S = 40;                   // les lingots peuvent attendre ça, le temps de finir la grappe
 const SIDE_SLACK_S = 20;                  // le minage a traîné : il la finit quand même
 const SIDE_FEW_S = 6;                     // des lingots attendus : deux ou trois fers suffisent pour y aller
+// La première pièce portée peut attendre un peu (24/12, douze parties : 29 refus, 24 s debout chacun, et 21 fois il part ensuite à la même grappe).
+const SIDE_FIRST_S = 20;                  // … ça au plus, et jamais plus que la cuisson qui restait
+const SIDE_FIRST_HP = 14;
+const SIDE_MOST = 2 / 3;                  // la grappe entière n'y tient pas : le plus gros, ou rien
+const SIDE_LAST_S = 8;                    // mountainMine ne change plus de minerai dans les huit dernières secondes
+// Colline sans trajet calculé : neuf chantiers partis quand même, tous arrivés, en 32 à 77 s pour 18 à 49 blocs (le trajet deviné d'ironWorth.js : 32 à 52 s).
+const SIDE_BLIND = { max: 30, at: 40, flat: 0.55, up: 0.45 };
 const HOME_NEAR = 8;                      // la maison est « devant » les fours
 const HOME_JUMP = 17;                     // un saut plus court ne se voit pas (index.awaitWarp : 16 blocs) et se marche aussi vite
 const HOME_S = 5;                         // /home work et le pas qui suit : 3,7 s mesurées
@@ -619,21 +626,45 @@ function homeHelps(job, from, home) {
 /** PUR — un chemin déjà ouvert, en secondes (29 retours mesurés). */
 const openWalk = (a, b) => 0.55 * Math.hypot(a.x - b.x, a.z - b.z) + 0.5 * Math.abs(a.y - b.y);
 
+/** PUR — le retard permis à des lingots attendus (index.lotAwaited), en secondes : la première pièce, bot valide, et une colline de jour ou le bouclier au bras. */
+function sideLate({ hold, hp, kind, night = false, shield = false } = {}) {
+  return hold === 'first' && hp >= SIDE_FIRST_HP && ((kind === 'hill' && !night) || shield) ? SIDE_FIRST_S : 0;
+}
+
+/** PUR — l'aller vers une colline qu'aucun trajet calculé n'atteint, au plus large ; null : trop loin pour le deviner. */
+function blindTrip(from, site) {
+  const flat = Math.hypot(site.x - from.x, site.z - from.z); const dy = site.y - from.y;
+  return Math.hypot(flat, dy) <= SIDE_BLIND.max ? SIDE_BLIND.at + SIDE_BLIND.flat * flat + SIDE_BLIND.up * Math.max(0, dy) : null;
+}
+
 /**
  * PUR — partir de `from` miner `site` ({ kind: 'hill' | 'cave', count, x, y, z }) pendant les `left` secondes de cuisson qui restent ? `est` :
- * l'aller calculé ; `need` : le fer qui manque encore ; `hold` : ces lingots sont attendus (première pièce portée, armure ou don que ce lot
- * termine), il doit être revenu quand c'est cuit. → { go, back, until } : le retour, et quand quitter la grappe, en secondes d'ici ; ou { go: false, why }.
+ * l'aller calculé (null : aucun ; `blind` : le but suivant partirait quand même, on le devine) ; `need` : le fer qui manque encore ; `hold` : ces
+ * lingots sont attendus (première pièce portée, armure ou don que ce lot termine), il doit être revenu quand c'est cuit, ou avec `late` secondes
+ * de retard au plus (sideLate). → { go, back, until, late, est, guess?, rush? } : le retour, quand quitter la grappe en secondes d'ici, le retard
+ * prévu à la reprise, et `rush` : plus une seconde à donner à une autre corvée avant ; ou { go: false, why }.
  */
-function sideTrip({ job, site, from, est = null, left = 0, need = Infinity, home = null, hold = false } = {}) {
-  if (est == null) return { go: false, why: 'no_route' };
-  if (Math.hypot(site.x - job.pos.x, site.y - job.pos.y, site.z - job.pos.z) > SIDE_FAR) return { go: false, why: 'far' };
+function sideTrip({ job, site, from, est = null, left = 0, need = Infinity, home = null, hold = false, late = 0, blind = false } = {}) {
+  const guess = est == null && blind ? blindTrip(from, site) : null;
+  const go = est == null ? guess : est;
+  if (go == null) return { go: false, why: 'no_route' };
+  const seen = guess == null ? { est: go } : { est: go, guess: true };
+  if (Math.hypot(site.x - job.pos.x, site.y - job.pos.y, site.z - job.pos.z) > SIDE_FAR) return { go: false, why: 'far', ...seen };
   // Le chemin de l'aller, ouvert, ne coûte pas plus au retour ; s'il est parti d'une corvée, ce qui la sépare du four en plus.
-  const back = homeHelps(job, site, home) ? HOME_S : Math.min(2 + openWalk(site, job.pos), est + openWalk(from, job.pos));
-  if (back > SIDE_BACK * left) return { go: false, why: 'back', back };
+  const back = homeHelps(job, site, home) ? HOME_S : Math.min(2 + openWalk(site, job.pos), go + openWalk(from, job.pos));
+  if (back > SIDE_BACK * left) return { go: false, why: 'back', back, ...seen };
   const mine = Math.min(need, ironOf(site.kind, site.count)) * MINE_S[site.kind];
-  const cap = left + (hold ? 0 : SIDE_LATE_S);
-  if (est + back + (hold ? Math.min(mine, SIDE_FEW_S) : mine) > cap) return { go: false, why: 'late', back };
-  return { go: true, back, until: cap - back + (hold ? 0 : SIDE_SLACK_S) };
+  const after = (dig) => Math.max(0, go + dig + back - left);
+  if (!hold || !(late > 0)) {
+    const cap = left + (hold ? 0 : SIDE_LATE_S);
+    const dig = hold ? Math.min(mine, SIDE_FEW_S) : mine;
+    if (go + back + dig > cap) return { go: false, why: 'late', back, late: after(dig), ...seen };
+    return { go: true, back, until: cap - back + (hold ? 0 : SIDE_SLACK_S), late: after(dig), ...seen };
+  }
+  // Il gagne la cuisson qui reste, il ne perd jamais plus. Ce que ce retard laisse miner : toute la grappe, ou le plus gros ; à l'heure, trois fers suffisent.
+  const fits = Math.min(mine, left + Math.min(late, left) - back - go);
+  if (fits < SIDE_MOST * mine && go + back + Math.min(mine, SIDE_FEW_S) > left) return { go: false, why: 'late', back, late: after(mine), ...seen };
+  return { go: true, back, until: go + fits + SIDE_LAST_S, late: after(fits), rush: after(fits) > 0, ...seen };
 }
 
 /**
@@ -684,14 +715,14 @@ function nearNeeds({ items = [], ovens = 0, iron = 0, planks = 0, keep = BATTERY
 }
 
 /**
- * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée, site = la grappe suivante (sideTrip) ;
- * coal = poche ; need = ce qui manque (nearNeeds) ; tried = sortes déjà faites pendant cette cuisson.
+ * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée, site = la grappe suivante (sideTrip),
+ * `rush` : il y part déjà en retard ; coal = poche ; need = ce qui manque (nearNeeds) ; tried = sortes déjà faites pendant cette cuisson.
  */
-function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0, need = {}, tried = [], outside = true } = {}) {
+function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0, need = {}, tried = [], outside = true, rush = false } = {}) {
   if (!outside) return null;
   const ok = (k) => !!seen[k] && need[k] !== 0 && !tried.includes(k);
   if (hasPick && ironWanted && ok('iron')) return { kind: 'iron', count: 4 };
-  if (hasPick && ironWanted && ok('site') && !(coal < BATTERY_MAX && ok('coal'))) return { kind: 'site', count: 0 };   // un charbon par four
+  if (hasPick && ironWanted && ok('site') && (rush || !(coal < BATTERY_MAX && ok('coal')))) return { kind: 'site', count: 0 };   // un charbon par four
   if (hasPick && ok('coal')) return { kind: 'coal', count: need.coal };
   if (ok('wood')) return { kind: 'wood', count: need.wood };
   if (hasPick && ok('stone')) return { kind: 'stone', count: need.stone };
@@ -722,7 +753,7 @@ module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron, LEAVE_NEAR,
-  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, SIDE_FAR,
+  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, fuelAtLoad, furnaceJobPlan, jobReadyAt,

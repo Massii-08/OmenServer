@@ -106,7 +106,7 @@ const oregrab = require('./oregrab');
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
-  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
+  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron,
   BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, batteryShares, batteryFuel, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
@@ -11771,7 +11771,7 @@ async function workNearFurnace(until, tok) {
         w = nearWorkPick({
           seen: { iron, coal: need.coal > 0 && exposed('coal'), wood: need.wood > 0 && block('wood'), stone: need.stone > 0 && block('stone'), site: !!side },
           hasPick: sum(/_pickaxe$/) > 0, ironWanted: short || nextArmorCost({ inv, worn: [..._wornArmor()] }) > 0,
-          coal: sum(/^(coal|charcoal)$/), need, tried, outside,
+          coal: sum(/^(coal|charcoal)$/), need, tried, outside, rush: !!(side && side.rush),
         });
       } catch (e) { swallow('furnace:near_work', e); w = null; }
     }
@@ -13813,16 +13813,19 @@ async function ironBest(list, from, need) {
   return { hit, est: found && hit === found ? r.rest[0] : null, cells: r ? r.cells : null, spent };
 }
 
-/** Ces lingots sont-ils attendus ? La première pièce portée, l'armure que ce lot termine avec la poche, ou le don qu'il complète. */
+/** Ces lingots sont-ils attendus ? 'last' : l'armure que ce lot termine avec la poche, ou le don qu'il complète ; 'first' : la première pièce portée ; null. */
 function lotAwaited() {
-  if (world.objective && world.objective.type === 'iron_help') return helpIronLeftNow() <= 0;
+  if (world.objective && world.objective.type === 'iron_help') return helpIronLeftNow() <= 0 ? 'last' : null;
   const inv = buildCtxInv(bot); const worn = [..._wornArmor()];
-  return !worn.length || (inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) >= armorNeed({ inv, worn }, 3);
+  if ((inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) >= armorNeed({ inv, worn }, 3)) return 'last';
+  return worn.length ? null : 'first';
 }
 
 /**
- * Pendant la cuisson : la grappe où partir d'ici, ou null. Mêmes grappes et mêmes gardes que les buts de fer (PV, nuit, nid, réservées), et
- * jamais sans trajet calculé ; la meilleure refusée (furnaceJob.sideTrip), une seule autre est regardée. Trace `furnace_side`.
+ * Pendant la cuisson : la grappe où partir d'ici, ou null. Mêmes grappes et mêmes gardes que les buts de fer (PV, nuit, nid, réservées) ;
+ * sans trajet calculé, une colline toute proche seulement, là où le but suivant partirait de toute façon. La meilleure refusée
+ * (furnaceJob.sideTrip), une seule autre est regardée. `hold` : lotAwaited. Trace `furnace_side` : `late_s` = le retard prévu à la reprise
+ * (accepté quand `go`), `guess` = trajet deviné.
  */
 async function sideIron(until, hold) {
   const p = bot.entity && bot.entity.position;
@@ -13836,15 +13839,16 @@ async function sideIron(until, hold) {
     const need = ironShortNow();
     for (let k = 0; k < 2 && list.length && !said.go; k++) {
       const { hit, est } = await ironBest(list, from, need);
-      const trip = sideTrip({ job: { pos }, site: hit, from, est, left: (until - Date.now()) / 1000, need, home: furnaceHome(), hold });
-      if (trip.go || !k) said = { ...trip, site: hit, est };
+      const late = hit ? sideLate({ hold, hp: bot.health, kind: hit.kind, night: isNight(bot), shield: shieldOnArm() }) : 0;
+      const trip = sideTrip({ job: { pos }, site: hit, from, est, left: (until - Date.now()) / 1000, need, home: furnaceHome(), hold: !!hold, late, blind: !!hit && hit.kind === 'hill' });
+      if (trip.go || !k) said = { ...trip, site: hit };
       list = list.filter((c) => c !== hit);
     }
   } catch (e) { swallow('furnace:side', e); said = { why: 'error' }; }
   ironFresh();
   const { site, est, back } = said; const sec = (n) => (n == null ? null : Math.round(n));
   emit({ type: 'furnace_side', go: !!said.go, why: said.why || null, ...(site ? { kind: site.kind, x: Math.round(site.x), y: Math.round(site.y), z: Math.round(site.z), ores: site.count } : {}),
-    est_s: sec(est), back_s: sec(back), left_s: sec((until - Date.now()) / 1000), hold: !!hold, of, calc_ms: Date.now() - t0 });
+    est_s: sec(est), back_s: sec(back), left_s: sec((until - Date.now()) / 1000), late_s: sec(said.late), guess: said.guess, hold: !!hold, of, calc_ms: Date.now() - t0 });
   return said.go ? said : null;
 }
 
