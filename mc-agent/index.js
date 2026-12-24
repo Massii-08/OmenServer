@@ -2718,6 +2718,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
     } else if (!offeredAt && !foe) {                           // jamais un joueur nu appelé au milieu des monstres
       if (!_teamClaims.tryClaim(off)) return miss('claim_failed');
       offeredAt = now; refreshAt = now;
+      if (_beatNow) _beatNow();                                // il lit dans mon battement que je suis sur place, la pièce en poche
       emit({ type: 'rdv', role: 'donor', phase: 'call', to, x: base.x, y: base.y, z: base.z, took_ms: now - t0 });
     } else if (offeredAt && now - refreshAt > 20000) { refreshAt = now; _teamClaims.refresh(off); }
     const ent = bot.players[to] && bot.players[to].entity;
@@ -3272,12 +3273,17 @@ function pauseShelterForGift() {
   return true;
 }
 
-const OWN_ARMOR_MS = 45000;            // un rendez-vous en prend autant ou plus
-/** Tout ce qui manque à mon armure cuit déjà à côté, bientôt prêt (carteD6/NethBot1 8,02 : trois fours et 30 s à attendre, coupés pour un plastron reçu 80 s plus tard). */
-function ownArmorCooking(now = Date.now()) {
-  if (_sos || !_furnaceJob || !furnaceJobNear() || !(_furnaceJob.readyAt - now <= OWN_ARMOR_MS)) return false;
+/** Tout ce qui manque à mon armure cuit déjà à côté, et ce sera prêt avant ce qu'on m'apporte (carteD6/NethBot1 8,02 : trois fours et 30 s à
+ *  attendre, coupés pour un plastron reçu 80 s plus tard). Mais le donneur est à ma base avec mes dernières pièces : quelques secondes (dixu3). */
+function ownArmorCooking(now = Date.now(), offers = []) {
+  if (_sos || !_furnaceJob || !furnaceJobNear()) return false;
   const inv = buildCtxInv(bot);
-  return (inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) >= armorNeed({ inv, worn: [..._wornArmor()] }, 3);
+  const worn = [..._wornArmor()];
+  if ((inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) < armorNeed({ inv, worn }, 3)) return false;
+  const have = worn.concat(bot.inventory.items().map((i) => i.name));
+  const missing = GIFT_PIECES.filter((p) => !have.some((h) => String(h).endsWith(p.slice(4))));
+  const here = rdvPure.donorHere({ me: bot.username, mates: presence ? presence.list() : [], offers, missing, safe: rdvSafeNow(), now });
+  return rdvPure.ownForgeFirst({ leftMs: _furnaceJob.readyAt - now, here: !!here });
 }
 
 /** RECEVEUR (2 s) : quelqu'un m'appelle à ma base → je me libère. Le planner reste maître : il exécute le trajet. */
@@ -3288,9 +3294,9 @@ function rdvReceiverTick() {
     const offers = rdvOffers();
     if (!offers.length) return;
     const skill = _skillInFlight > 0 && _curGoal ? _curGoal.skill : null;
-    const why = mateGateNow(skill, !!rdvSafeNow(), { guarded: true }) || (typeof ownArmorCooking === 'function' && ownArmorCooking(now) ? 'own_iron' : null);
+    const why = mateGateNow(skill, !!rdvSafeNow(), { guarded: true }) || (typeof ownArmorCooking === 'function' && ownArmorCooking(now, offers) ? 'own_iron' : null);
     if (why) {
-      if (now - _rdvSaidAt > 10000) { _rdvSaidAt = now; emit({ type: 'rdv', role: 'receiver', phase: 'not_now', from: offers[0], why, skill }); }
+      if (now - _rdvSaidAt > 10000) { _rdvSaidAt = now; emit({ type: 'rdv', role: 'receiver', phase: 'not_now', from: offers[0], why, skill, left_s: _furnaceJob ? Math.round((_furnaceJob.readyAt - now) / 1000) : undefined }); }
       return;
     }
     _rdvPending = { at: now, cut: false };

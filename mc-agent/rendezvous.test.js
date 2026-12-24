@@ -21,6 +21,13 @@ test('donneur sous terre → son /home safe d abord ; sans home sûr à soi, sou
   assert.strictEqual(R.tripPlan({ ...o, safe: null }).mode, 'walk');
 });
 
+// 38 remises : du départ à la pièce prise, 7 s en médiane, 3 sur 4 sous 15. dixu3/NethBot2 7,42 : 30 s de four et le plastron à deux pas.
+test('mes fours ou ce qu on m apporte : le plus court des deux, et sans donneur sur place l ancienne borne', () => {
+  const at = (leftMs, here) => R.ownForgeFirst({ leftMs, here });
+  assert.deepStrictEqual([at(30000, true), at(15000, true), at(9000, true), at(-2000, true)], [false, false, true, true]);
+  assert.deepStrictEqual([at(30000, false), at(45000, false), at(46000, false), at(NaN, false)], [true, true, false, false]);
+});
+
 // dixu3/NethBot1 6,39 : /home compté 8 s (0,3 s en vrai, 72 départs) → 40 s par sa base contre 38 à pied ; il a marché 61 s.
 test('/home part tout de suite : mon home puis trente blocs, plutôt que tout le trajet depuis la mine', () => {
   const o = { self: { x: 77, y: 98, z: 42 }, mate: { x: -10, y: 104, z: -68, under: true }, safe: { x: 53, y: 108, z: 18 }, mateSafe: { x: 69, y: 66, z: -8 } };

@@ -150,6 +150,23 @@ function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = n
   return waitedMs >= ANSWER_MS ? 'no_answer' : 'wait';
 }
 
+const OWN_ARMOR_MS = 45000;          // donneur pas encore là : le rendez-vous en prend autant ou plus que mes fours
+const OWN_FORGE_S = 6;               // four éteint → pièce enfilée : reprendre les lots, façonner
+const TAKE_S = 15;                   // donneur sur place : du départ à la pièce prise, 7 s en médiane, 3 fois sur 4 sous 15 (24/12, 38 remises)
+const HERE_FRESH_MS = 60000;
+
+/** Tout ce qui me manque cuit déjà : attendre mes fours (`leftMs`) ? `here` = un donneur est à ma base avec tout ce qui me manque. */
+function ownForgeFirst({ leftMs, here = false } = {}) {
+  return here ? leftMs / 1000 + OWN_FORGE_S <= TAKE_S : leftMs <= OWN_ARMOR_MS;
+}
+
+/** Le donneur (parmi `offers`) qui est à ma base `safe` avec TOUTES mes pièces manquantes en poche, d'après son battement ; ou null. */
+function donorHere({ me, mates, offers, missing, safe, now } = {}) {
+  if (!fin(safe) || !(missing || []).length) return null;
+  return (mates || []).find((m) => m && (offers || []).includes(m.name) && m.aidTo === me && m.aidHeld && now - m.at <= HERE_FRESH_MS
+    && fin(m) && flat(m, safe) <= 24 && missing.every((p) => (m.aidPieces || []).includes(p))) || null;
+}
+
 /** Skills du receveur qu'on peut couper sans rien casser (minage, coupe) ; un craft ou un four se finit d'abord. */
 const CUTTABLE = new Set(['branchMine', 'caveIron', 'mountainIron', 'descendDiagonal', 'gather', 'gatherLog', 'ensurePick']);
 
@@ -182,6 +199,6 @@ function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDis
   return 'stay';
 }
 
-module.exports = { WARP_S, WARP_WAIT_S, tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, spotFoe, coverable, offerKey, answerKey, CUTTABLE,
+module.exports = { ownForgeFirst, donorHere, WARP_S, WARP_WAIT_S, tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, spotFoe, coverable, offerKey, answerKey, CUTTABLE,
   NEST_FRESH_MS, DANGER_REST_MS, CALL_MAX_MS,
   BASE_WALK_MAX, WALK_NEAR, SURFACE_Y, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, RECALL_MS, NO_HOME_REST_MS, STALL_MS, TUNNEL_IDLE_MS, STALL_GAIN };
