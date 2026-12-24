@@ -21,6 +21,11 @@ const BACK = 0.05;                  // et il recule de ça jusqu'à l'appui
 const NUDGE = 0.75;                 // une position écrite à la main ; plus loin, c'est une téléportation
 const LEAP_TICKS = 40;              // un saut puis six blocs de chute en prennent 27
 const KEYS = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'];
+const STILL = 0.005;                // blocs par tick : il ne glissera plus
+const press = (...on) => Object.fromEntries(KEYS.map((k) => [k, on.includes(k)]));
+const BRAKE = press('sneak');
+// Freiner d'abord ; si cela ne suffit plus (un coup, une flèche), la touche qui l'écarte.
+const WAYS = [BRAKE, press('back'), press('left'), press('right'), press('back', 'left'), press('back', 'right'), press('forward'), press('forward', 'left'), press('forward', 'right')];
 const GUARDED = Symbol.for('mca.edgeGuard.guarded');
 const HELD = Symbol.for('mca.edgeGuard.sneakHold');
 
@@ -75,6 +80,49 @@ function edgeHazard({ blockAt, pos, vel, hp } = {}) {
 /** PUR — la touche saut va-t-elle décoller au prochain tick ? (`jumpTicks` : le délai du jeu entre deux sauts.) */
 const leaves = (s, jump) => !!(jump || s.jumpQueued) && !(s.jumpTicks > 1);
 
+/** PUR — un corps en `p` brûle-t-il ? Règle du serveur : toute sa boîte. La bibliothèque n'en regarde que le cœur, un dixième de bloc trop tard. */
+function burns(blockAt, p, half = 0.3) {
+  const e = 0.001;
+  for (let x = Math.floor(p.x - half + e); x <= Math.floor(p.x + half - e); x++) {
+    for (let z = Math.floor(p.z - half + e); z <= Math.floor(p.z + half - e); z++) {
+      for (let y = Math.floor(p.y + e); y <= Math.floor(p.y + 1.8 - e); y++) if (isLava(blockAt(x, y, z))) return true;
+    }
+  }
+  return false;
+}
+
+/** PUR — de la lave contre la case où il se tient, aux pieds ou à la tête, coins compris : plus loin, un sprint s'arrête avant. */
+function lavaBeside(blockAt, p) {
+  const x = Math.floor(p.x); const y = Math.floor(p.y + 0.01); const z = Math.floor(p.z);
+  for (let a = x - 1; a <= x + 1; a++) for (let c = z - 1; c <= z + 1; c++) if (isLava(blockAt(a, y, c)) || isLava(blockAt(a, y + 1, c))) return true;
+  return false;
+}
+
+const copy = (st) => Object.assign(Object.create(Object.getPrototypeOf(st)), st, { pos: st.pos.clone(), vel: st.vel.clone() });
+
+/**
+ * LA SUITE, JOUÉE D'AVANCE dans la vraie physique depuis l'état `from` : les touches `keys` tenues jusqu'à ce qu'il soit posé (null : lâchées
+ * tout de suite), puis il freine, accroupi, jusqu'à l'arrêt. `y0` : la hauteur d'où il part. → null | 'lava' | 'fall'.
+ */
+function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y }) {
+  const st = copy(from); st.control = keys || BRAKE;
+  const deepest = hp <= CAREFUL_HP ? safeDrop(hp) : WALK_DROP;
+  for (let i = 0; i < LEAP_TICKS; i++) {
+    if (burns(blockAt, st.pos)) return 'lava';
+    const fell = y0 - st.pos.y;
+    const on = st.isInWater ? 'water' : st.onGround ? 'floor' : null;
+    if (on || fell > deepest) {
+      const b = on ? { depth: 0, on } : below(blockAt, Math.floor(st.pos.x), Math.floor(st.pos.y), Math.floor(st.pos.z));
+      if (b.on === 'lava') return 'lava';
+      if (tooDeep({ depth: Math.round(fell) + b.depth, on: b.on }, hp)) return 'fall';
+      if (on !== 'floor' || (Math.abs(st.vel.x) < STILL && Math.abs(st.vel.z) < STILL)) return null;
+      st.control = BRAKE;
+    }
+    run(st);
+  }
+  return null;
+}
+
 /**
  * UN SAUT AU BORD (24/12, carteB16/NethBot1 1,00, carteB17/NethBot1 0,81, carteB18/NethBot3 1,09 : 19 blocs, 20 PV → 4). La garde se
  * taisait dès la touche saut enfoncée. Accroupi par elle au coin du vide, le pathfinder n'avançait plus et essayait de sauter ; elle le
@@ -86,19 +134,9 @@ function leapHazard(bot, keys = {}, { yaw = bot.entity.yaw, run = (st, w) => bot
   control.jump = true;
   const world = { getBlock: (p) => bot.blockAt(p, false) };
   const st = new PlayerState(bot, control); st.yaw = yaw;
-  const y0 = st.pos.y; const hp = bot.health; const deepest = hp <= CAREFUL_HP ? safeDrop(hp) : WALK_DROP;
-  for (let i = 0; i < LEAP_TICKS; i++) {
-    run(st, world);
-    control.jump = false;
-    if (st.isInLava) return 'lava';
-    const fell = y0 - st.pos.y;
-    const on = st.isInWater ? 'water' : st.onGround ? 'floor' : null;
-    if (!on && fell <= deepest) continue;
-    const b = on ? { depth: 0, on } : below((x, y, z) => world.getBlock(vec3(x, y, z)), Math.floor(st.pos.x), Math.floor(st.pos.y), Math.floor(st.pos.z));
-    if (b.on === 'lava') return 'lava';
-    return tooDeep({ depth: Math.round(fell) + b.depth, on: b.on }, hp) ? 'fall' : null;
-  }
-  return null;
+  const y0 = st.pos.y;
+  run(st, world);
+  return playOut(st, Object.assign(control, { jump: false }), { run: (q) => run(q, world), blockAt: (x, y, z) => world.getBlock(vec3(x, y, z)), hp: bot.health, y0 });
 }
 
 /**
@@ -175,8 +213,14 @@ function carried(blockAt, x, y, z, half = 0.3) {
  * or un accroupi déborde du bord d'un tiers de bloc : il le posait au-dessus du vide.
  * Un saut qui retomberait trop bas ne part pas non plus (leapHazard) : jugé ici, au moment de décoller, car un déblocage appuie
  * entre deux ticks. `free()` : une fuite ou une pose en cours, on ne retient aucun saut.
- * `onHold(pourquoi, pos)` : il serait tombé ('edge' : le bord, 'centre' : recentré, 'jump' : un saut). Rend false si la physique
- * n'est pas encore là. Idempotent.
+ *
+ * LONGER LA LAVE, COURIR SUR UNE PENTE (24/12, carteC20/NethBot3 2,87, carteC18/NethBot2 3,63, carteC19/NethBot3 4,14 : dans la lave en pleine
+ * course, une marche plus bas ou au bout d'un saut). Regarder la case d'après ne suffit pas : au sprint il faut deux tiers de bloc pour
+ * s'arrêter, et en l'air rien n'arrête. Donc, à chaque tick : s'il le joue, pourra-t-il encore s'arrêter avant ? Sinon il freine
+ * maintenant, et repart au tick suivant : il passe au pas là où un joueur ralentit, et court partout ailleurs.
+ *
+ * `onHold(pourquoi, pos)` : il serait tombé ('edge' : le bord, 'centre' : recentré, 'jump' : un saut) ou n'aurait plus pu s'arrêter ('lava',
+ * 'fall'). Rend false si la physique n'est pas encore là. Idempotent.
  */
 function installSneakHold(bot, onHold = () => {}, free = () => false) {
   const ph = bot && bot.physics;
@@ -190,7 +234,7 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
     last = e && e.onGround ? { x: e.position.x, y: e.position.y, z: e.position.z } : null;
   });
   bot.on('forcedMove', () => { last = null; });
-  ph.simulatePlayer = function sneakHeld(st, world) {
+  const sneakHeld = function sneakHeld(st, world) {
     const c = st.control; keys = c;
     if (c && c === mine && st.onGround && !st.isInWater && !st.isInLava && leaves(st, c.jump) && !free()
       && leapHazard(bot, c, { yaw: st.yaw, run: (s, w) => base.call(this, s, w) })) {
@@ -219,8 +263,31 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
     if (c === mine) onHold('edge', p);
     return out;
   };
+  let ground = null;                 // la hauteur de son dernier appui
+  bot.on('forcedMove', () => { ground = null; });
+  ph.simulatePlayer = function braked(st, world) {
+    const c = st.control;
+    if (st.onGround) ground = st.pos.y;
+    if (!c || c !== mine || st.isInWater || st.isInLava || free()) return sneakHeld.call(this, st, world);
+    const was = copy(st);
+    const at = (x, y, z) => world.getBlock(vec3(x, y, z));
+    const o = { run: (s) => sneakHeld.call(this, s, world), blockAt: at, hp: bot.health, y0: ground === null ? st.pos.y : ground };
+    const risk = (k) => (st.onGround && !lavaBeside(at, st.pos) && carried(at, st.pos.x, st.pos.y, st.pos.z, ph.playerHalfWidth) ? null : playOut(st, null, o) && playOut(st, k, o));
+    try {
+      const out = sneakHeld.call(this, st, world);
+      const why = risk(c);
+      if (!why) return out;
+      for (const k of why === 'fall' && !was.onGround ? [BRAKE] : WAYS) {   // une chute déjà partie : lâcher les touches, rien d'autre n'y peut
+        Object.assign(st, copy(was)); st.jumpQueued = false; st.control = k;
+        sneakHeld.call(this, st, world);
+        if (!risk(k)) { onHold(why, was.pos); return out; }
+      }
+      Object.assign(st, was); st.control = c;       // rien n'y fait : ses touches à lui
+      return sneakHeld.call(this, st, world);
+    } finally { st.control = c; keys = c; }
+  };
   ph[HELD] = true;
   return true;
 }
 
-module.exports = { safeDrop, below, edgeHazard, leaves, leapHazard, installFallGuard, carried, installSneakHold, CAREFUL_HP };
+module.exports = { safeDrop, below, edgeHazard, leaves, burns, leapHazard, installFallGuard, carried, installSneakHold, CAREFUL_HP };

@@ -312,3 +312,40 @@ test('un saut posé entre deux ticks (déblocage) : retenu au-dessus de 27 blocs
   const pool = (d) => (x, y) => (x >= 3 && y === 64 - d ? WATER : cliff(d)(x, y));
   for (let d = 8; d <= 20; d++) assert.deepStrictEqual(leap(pool(d)), [false, false], `en forme, un bassin à ${d} blocs : l eau amortit, il peut y sauter`);
 });
+
+// ─── LONGER LA LAVE (24/12, carte C : carteC20/NethBot3 2,87, carteC18/NethBot2 3,63, carteC19/NethBot3 4,14) ───
+const burning = (b) => E.burns((x, y, z) => b.w.getBlock(new Vec3(x, y, z)), b.bot.entity.position);
+/** Il court vers −x depuis (6.5, 64). → { burnt, x, y, t } */
+const dash = (world, { keys = { forward: true, sprint: true }, ticks = 80, hold = true, z = 0.5, x = 6.5 } = {}) => {
+  const held = []; const b = body(world, { x, z, yaw: Math.PI / 2, hold, onHold: (why) => held.push(why) }); let burnt = false;
+  b.run(3); b.run(ticks, keys, () => { burnt = burnt || burning(b); });
+  const p = b.bot.entity.position; return { burnt, x: p.x, y: p.y, held };
+};
+
+test('au sprint droit sur la lave, de plain-pied ou une marche plus bas : il s arrête avant de la toucher', () => {
+  const flat = (x, y) => (y < 64 ? STONE : x < 0 && y === 64 ? LAVA : AIR);
+  const step = (x, y) => (x >= 1 ? (y < 64 ? STONE : AIR) : y < 63 ? STONE : x < 0 && y === 63 ? LAVA : AIR);   // carteC20 : la marche d un bloc, la coulée contre elle
+  for (const world of [flat, step]) {
+    assert.strictEqual(dash(world, { hold: false }).burnt, true, 'd origine, il y entrait');
+    const r = dash(world);
+    assert.deepStrictEqual([r.burnt, r.held.includes('lava')], [false, true], JSON.stringify(r));
+    assert.ok(r.x < 1.4, 'il va jusqu au bord : ' + r.x);
+  }
+  const down = dash(step, { keys: { forward: true }, ticks: 200 });
+  assert.deepStrictEqual([down.burnt, down.y], [false, 63], 'au pas, il descend la marche sans la toucher');
+});
+
+test('courir le long de la lave ne ralentit pas, et une pente raide se descend sans chute de plus de six blocs', () => {
+  const beside = (x, y, z) => (y < 64 ? STONE : z < 0 && y === 64 ? LAVA : AIR);
+  const dry = (x, y) => (y < 64 ? STONE : AIR);
+  const [a, b] = [dash(beside, { ticks: 30 }), dash(dry, { ticks: 30 })];
+  assert.deepStrictEqual([a.burnt, a.held], [false, []]); assert.strictEqual(a.x, b.x);
+  const slope = (x, y) => (y < (x >= 3 ? 90 : 90 - 3 * Math.min(3 - x, 7)) ? STONE : AIR);                // trois blocs par bloc : la case d après n est jamais trop basse
+  const worst = (hold) => {
+    const p = body(slope, { x: 6.5, y: 90, z: 0.5, yaw: Math.PI / 2, hold }); let from = 90; let most = 0;
+    p.run(3); p.run(120, { forward: true, sprint: true }, (bot) => { const e = bot.entity; if (e.onGround) { most = Math.max(most, from - e.position.y); from = e.position.y; } });
+    return { most, y: p.bot.entity.position.y };
+  };
+  assert.ok(worst(false).most > 6, 'd origine, l élan l emportait : ' + JSON.stringify(worst(false)));
+  const r = worst(true); assert.ok(r.most <= 6 && r.y < 90, JSON.stringify(r));
+});
