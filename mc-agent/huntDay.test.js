@@ -559,3 +559,18 @@ test('grazeStep : bête vers un troupeau lointain → pas « à côté du four �
   assert.deepStrictEqual([far.lights, far.hunts.length], [[], 0]);
   assert.match(fnSrc('runSkillWithTelemetry'), /grazeStep\(g, \{ frontier: true \}\)[\s\S]*forgeFrontier\(g\)/);
 });
+
+// siteC2 9,06 min (24/12) : NethBot3 partait nourrir quelqu'un alors qu'un équipier arrivait sur lui.
+test('partage AVEC /tpa : un équipier arrive → pas de /tpa ni de réservation ; 10 s après, il part ; à pied, inchangé', async () => {
+  const mate = { name: 'B', at: Date.now(), x: 30, y: 64, z: 0, foodStock: 0, foodWant: 18, foodAt: Date.now() - 1000 };
+  let coming = 'C';
+  const sb = giftSandbox({ mate, tpa: true }); sb.mateArriving = () => coming; sb.awaitWarp = async () => ({ warped: false }); sb.stopMotion = () => {};
+  await vm.runInContext('peerFoodGiftStep(0)', sb);
+  assert.deepStrictEqual([sb.said, sb.claims, sb._foodGiftCheckAt], [[], [], 0]);
+  coming = null;
+  await vm.runInContext('peerFoodGiftStep(0)', sb);
+  assert.deepStrictEqual(sb.said, ['/tpa B']);
+  const foot = giftSandbox({ mate }); foot.mateArriving = () => 'C';
+  await vm.runInContext('peerFoodGiftStep(0)', foot);
+  assert.strictEqual(foot.handed.length, 1);
+});

@@ -1056,19 +1056,37 @@ setInterval(() => {
 // (teleport-delay : le bot a bougé/pris un coup pendant le warmup) = échec explicite ; sinon
 // timeout. Remplace les sleep(3000) aveugles — plus RAPIDE sur serveur direct (delay 0 : sort dès
 // le saut détecté) et plus COUVRANT sur serveur à warmup 5 s (attend jusqu'à 9 s).
+// `to` (équipier rejoint) : posé par le serveur à ≤ 2 blocs de lui = arrivé, même entre voisins (siteC2, 24/12).
 async function awaitWarp(opts = {}) {
   const maxMs = opts.maxMs || 9000;
   const from = bot.entity && bot.entity.position && bot.entity.position.clone
     ? bot.entity.position.clone() : null;
   const t0 = Date.now();
-  while (Date.now() - t0 < maxMs) {
-    await sleep(300);
-    if (_tpCancelledAt > t0) return { warped: false, cancelled: true };
-    const p = bot.entity && bot.entity.position;
-    if (from && p && Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) > 16) return { warped: true };
+  let placed = false;
+  const onPlaced = () => { placed = true; };
+  const listen = !!(opts.to && typeof bot.on === 'function');
+  if (listen) bot.on('forcedMove', onPlaced);
+  try {
+    while (Date.now() - t0 < maxMs) {
+      await sleep(300);
+      if (_tpCancelledAt > t0) return { warped: false, cancelled: true };
+      const p = bot.entity && bot.entity.position;
+      if (from && p && Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) > 16) return { warped: true };
+      const mate = placed && p && bot.players && bot.players[opts.to] && bot.players[opts.to].entity;
+      if (mate && mate.position && Math.hypot(p.x - mate.position.x, p.y - mate.position.y, p.z - mate.position.z) <= 2) return { warped: true };
+    }
+    return { warped: false };
+  } finally {
+    if (listen) bot.removeListener('forcedMove', onPlaced);
   }
-  return { warped: false };
 }
+
+// Un équipier dont j'ai accepté le /tpa arrive : je reste là, je ne pars pas vers un autre (siteC2, 8,90 min).
+const MATE_IN_MS = 10000;
+let _mateIn = null;   // { who, at } — NIVEAU MODULE (piège #56)
+function mateArriving() { return _mateIn && Date.now() - _mateIn.at < MATE_IN_MS ? _mateIn.who : null; }
+// Remises en cours : donner passe avant recevoir à manger (siteC2, 9,06 min).
+let _handOffBusy = 0;
 
 // FUITE d'un camp de mort fraîchement banni : vers le home safe s'il est HORS de la zone (warp
 // sécurisé), sinon à PIED 90 blocs dans une direction aléatoire (mieux que rester sous les coups).
@@ -1387,6 +1405,7 @@ async function tryRegroup(opts = {}) {
   // le regroupement d'après-mort) : jamais de /tpa — mesuré 22/10, NethBot1 téléporté à 593 blocs en
   // plein escalier (`cave_stair_done y:15 dropped:45` : ce n'était pas l'escalier qui descendait trop).
   if (_caveTripBusy || _skelRushBusy) return { ok: false, reason: 'busy' };
+  if (typeof mateArriving === 'function' && mateArriving()) return { ok: false, reason: 'busy' };
   if (opts && opts.periodic) {
     const longTask = _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || !!bot.targetDigBlock
       || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _huntCookBusy > 0;
@@ -1452,7 +1471,7 @@ async function trySquad() {
   // ramènerait au chef au milieu de la marche (ou de la chasse sur place) sans qu'il ait mangé.
   // `_craftDepth` (fix 20/10) : un /tpa tiré pendant un craft à la table laissait la table à 100 blocs
   // (`squad_join` → `table_abandoned` → `t1_sword craft_failed`, NethBot2 session 278).
-  const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
+  const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || (typeof mateArriving === 'function' && !!mateArriving()) || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
   const pick = squadTarget({
     // `y`/`ironZone` de SOI : sans eux un mineur productif se croirait « rien du tout » et
     // remonterait rejoindre un flâneur resté en surface — l'inverse exact du but.
@@ -2112,6 +2131,7 @@ async function handOffPieces(to, pieces, counts = null, extra = null) {
       return true;
     } catch (e) { swallow('gift:toss', e); return false; }
   };
+  if (typeof _handOffBusy !== 'undefined') _handOffBusy += 1;
   try { bot.on('playerCollect', onCollect); } catch (e) {}
   try {
     while (tries < HANDOFF_MAX_TRIES && Date.now() - t0 < HANDOFF_TOTAL_MS) {
@@ -2205,6 +2225,7 @@ async function handOffPieces(to, pieces, counts = null, extra = null) {
     }
     return { given: 0, by: null, tries, reason };
   } finally {
+    if (typeof _handOffBusy !== 'undefined') _handOffBusy -= 1;
     try { bot.removeListener('playerCollect', onCollect); } catch (e) {}
   }
 }
@@ -2933,7 +2954,7 @@ async function reachMate(to, tok, gen, baseOnly = false) {
   if (route === 'tpa') {
     try { stopMotion(); } catch (e) { swallow('iron_aid:stop', e); }
     bot.chat('/tpa ' + to);
-    const w = await awaitWarp({ maxMs: 20000 });
+    const w = await awaitWarp({ maxMs: 20000, to });
     if (w.warped) return lifeStale(gen) ? null : 'tpa';
     emit({ type: 'gift_tpa_failed', to, aid: true });
     route = ironAidPure.aidRoute({ self: p, mate: m, safe });   // refusé, muet ou annulé : à pied
@@ -3643,7 +3664,7 @@ async function kitGiftStep(gen) {
     emit({ type: 'kit_gift', phase: 'go', to, via, trip_s: Math.round(job.s), y: Math.round(from.y), worn: _wornArmor().size });
     marked = from.y < rdvPure.SURFACE_Y && rdvBookmarkWork();
     if (via === 'home') away = !!(await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' })).warped;
-    else if (via === 'tpa') { bot.chat('/tpa ' + to); away = !!(await awaitWarp({ maxMs: 20000 })).warped; }
+    else if (via === 'tpa') { bot.chat('/tpa ' + to); away = !!(await awaitWarp({ maxMs: 20000, to })).warped; }
     if (via !== 'walk' && !away) ho.reason = 'no_warp';
     else if (!dead() && await walkToMate(to, _tok, gen, KIT_WALK_MS)) {
       _teamClaims.refresh('kit:' + to);
@@ -4106,6 +4127,7 @@ async function peerWoodGiftStep(gen) {
     if (IS_MAPPER || isLumberjackObjective() || !presence || !_teamClaims) return null;
     const now = Date.now();
     if (now - _peerGiftCheckAt < PEER_GIFT_CHECK_MS) return null;
+    if (typeof mateArriving === 'function' && mateArriving()) return null;   // il arrive sur moi : je reste
     _peerGiftCheckAt = now;
     if (_migrating || migrationOwnsBot() || _woodReq) return null;      // je demande moi-même : je ne donne pas
     if (!isAllowed('/tpa x', whitelist)) return null;
@@ -4137,7 +4159,7 @@ async function peerWoodGiftStep(gen) {
     markWorkBeforeTrip('peer_wood_gift');
     emit({ type: 'wood_tpa', to: pick.to, amount: pick.logs + pick.planks / 4, logs: pick.logs, planks: pick.planks, peer: true });
     try { bot.chat('/tpa ' + pick.to); } catch (e) { release(); return null; }
-    const w = await awaitWarp({ maxMs: 20000 });
+    const w = await awaitWarp({ maxMs: 20000, to: pick.to });
     if (lifeStale(gen)) { release(); return null; }
     if (!w.warped) {
       _woodFailed.set(pick.to, Date.now());
@@ -4761,6 +4783,7 @@ async function peerFoodGiftStep(gen) {
     if (IS_MAPPER || !presence || !_teamClaims) return null;
     const now = Date.now();
     if (now - _foodGiftCheckAt < PEER_GIFT_CHECK_MS) return null;
+    if (typeof mateArriving === 'function' && mateArriving() && isAllowed('/tpa x', whitelist)) return null;   // à pied : inchangé
     _foodGiftCheckAt = now;
     if (_migrating || migrationOwnsBot()) return null;
     const byTpa = isAllowed('/tpa x', whitelist);
@@ -4781,7 +4804,7 @@ async function peerFoodGiftStep(gen) {
       try { stopMotion(); } catch (e) { swallow('food_gift:stop', e); }
       markWorkBeforeTrip('peer_food_gift');
       bot.chat('/tpa ' + pick.to);
-      const w = await awaitWarp({ maxMs: 20000 });
+      const w = await awaitWarp({ maxMs: 20000, to: pick.to });
       if (lifeStale(gen)) return null;
       warped = !!w.warped;
       if (warped) {
@@ -4803,7 +4826,7 @@ async function peerFoodGiftStep(gen) {
 
 /** RECEVEUR : le donneur arrive → on s'arrête (verrou de but), on ramasse à ≤ 6 blocs, on mange. ≤ 20 s. */
 async function receiveFoodFrom(donor) {
-  if (_foodRecvBusy) return;
+  if (_foodRecvBusy || (typeof _handOffBusy !== 'undefined' && _handOffBusy > 0)) return;
   _foodRecvBusy = true;
   const gen = _lifeGen; const t0 = Date.now();
   const before = foodPoints(buildCtxInv(bot));
@@ -4816,6 +4839,7 @@ async function receiveFoodFrom(donor) {
     if (free()) { holdGoal(_creeperHold, t0 + 20000, 'gift_receive'); holdSetGoal(bot.pathfinder, _creeperHold, null); }
     while (Date.now() - t0 < 20000 && !lifeStale(gen)) {
       await sleep(500);
+      if (typeof _handOffBusy !== 'undefined' && _handOffBusy > 0) break;   // je dois pouvoir reculer de mon lancer
       await openToMate(donor);
       _teamClaims.tryClaim(readyKey);                          // à l'arrêt : il peut lancer (waitGiftReady)
       const p = bot.entity && bot.entity.position;
@@ -4955,7 +4979,7 @@ async function deliverWoodSkill() {
   bookmarkCuttingSpot('wood_tpa');
   emit({ type: 'wood_tpa', to, amount: t.amount });
   try { bot.chat('/tpa ' + to); } catch (e) { release(); return { ok: false, reason: 'chat_failed' }; }
-  const w = await awaitWarp({ maxMs: 20000 });
+  const w = await awaitWarp({ maxMs: 20000, to });
   if (!w.warped) {
     _woodFailed.set(to, Date.now());
     release();
@@ -8483,7 +8507,7 @@ async function runGoalSkill(goal, gen) {
     // chaîne à l'endroit du cartographe, à l'autre bout de la carte (son puits de mine abandonné).
     markWorkBeforeTrip('gift_tpa');
     try { bot.chat('/tpa ' + to); } catch (e) { ljAfterGift(to, 0); return { ok: false, reason: 'chat_failed' }; }
-    const w = await awaitWarp({ maxMs: 20000 });
+    const w = await awaitWarp({ maxMs: 20000, to });
     if (!w.warped) {
       // Échec de TP : on RELÂCHE la réservation pour qu'un autre worker (peut-être plus proche
       // ou moins malchanceux) puisse servir ce cartographe. Le set reste en poche, rien n'est perdu.
@@ -22290,6 +22314,7 @@ bot.on('messagestr', (msg) => {
   const tpTrusted = tpWho && (isTrusted(tpWho, policy.trusted) || (policy.group_bots || []).includes(tpWho));
   if (tpTrusted && isAllowed('/tpaccept', whitelist)) {
     bot.chat('/tpaccept'); emit({ type: 'command', command: '/tpaccept', reason: 'tp:' + tpWho });
+    if (typeof _mateIn !== 'undefined') _mateIn = { who: tpWho, at: Date.now() };
     // LIVRAISON qui me vise (le demandeur tient `marmor:<moi>`) : je m'arrête et je ramasse (24/10).
     try {
       const claim = _teamClaims ? _teamClaims.peek('marmor:' + bot.username) : null;

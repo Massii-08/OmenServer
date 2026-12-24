@@ -98,7 +98,7 @@ function sandbox(o = {}) {
       HANDOFF_RECEIVE_WAIT_MS, isGiftForMe, slotsToFree, pickupTargets, tossReady, deliveryProof, handoffNext, receiverNext,
       HANDOFF_RETREAT_DIST, retreatCell, HANDOFF_AIM_MS, HANDOFF_READY_MS, HANDOFF_TOTAL_MS, HANDOFF_GONE_DIST, HANDOFF_FETCH_RADIUS,
       HANDOFF_FETCH_MS, tossCell, inPickupReach, giftTossPlan, lostAfter, isKitItemName } = H;`,
-    "const GIFT_PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];", letSrc('_giftRecvBusy'), fnSrc('_groundItems'), fnSrc('_pocketCount'), fnSrc('_waitPlayerEntity'),
+    "const GIFT_PIECES = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];", letSrc('_giftRecvBusy'), letSrc('_handOffBusy'), fnSrc('_groundItems'), fnSrc('_pocketCount'), fnSrc('_waitPlayerEntity'),
     fnSrc('stepAwayFromGift'), fnSrc('giftWorld'), fnSrc('giftPlanNow'), fnSrc('takeGiftSpot'), fnSrc('waitGiftReady'), fnSrc('aimGift'), fnSrc('handOffPieces'), fnSrc('receiveGiftFrom'), ...COVER, ...(o.room ? ROOM : []),
     'this.handOffPieces = handOffPieces; this.receiveGiftFrom = receiveGiftFrom; this.stepAwayFromGift = stepAwayFromGift;'].join('\n'),
   Object.assign(sb, { H }));
@@ -575,4 +575,48 @@ test('receveur 4/4 sans pioche : il attend la trousse au lieu de repartir, et lu
   await sb.receiveGiftFrom('NethBot1', { aid: true });
   assert.deepStrictEqual([sb.events.find((x) => x.type === 'gift_received').outcome, sb.landed], ['done', 'NethBot1']);
   assert.ok(sb.tossed.length >= 5, sb.tossed.join());
+});
+
+// siteC2 9,06 min (24/12) : NethBot1 recevait à manger (verrou de but) pendant qu'il devait reculer de son plastron.
+const busyNow = (sb) => vm.runInContext('_handOffBusy', sb);
+function foodRecv() {
+  const sb = sandbox({ me: 'NethBot2', players: { NethBot1: { x: 2, y: 64, z: 0 } } });
+  sb._teamClaims = { tryClaim: () => true, release: () => true, peek: () => null };
+  Object.assign(sb, { foodPoints: () => 0, openToMate: async () => {}, hungerNetTick: async () => {}, _foodRecvBusy: false, _foodAsk: null });
+  vm.runInContext(fnSrc('receiveFoodFrom') + '\nthis.receiveFoodFrom = receiveFoodFrom;', sb);
+  return sb;
+}
+
+test('receiveFoodFrom : une remise en cours l empêche de démarrer', async () => {
+  const sb = foodRecv();
+  vm.runInContext('_handOffBusy = 1', sb);
+  const t0 = sb.clock;
+  await sb.receiveFoodFrom('NethBot1');
+  assert.deepStrictEqual([sb.clock - t0, sb.events.length, sb._creeperHold.owner], [0, 0, null]);
+});
+
+test('receiveFoodFrom : une remise qui commence pendant l attente le fait sortir, verrou de but rendu', async () => {
+  const sb = foodRecv();
+  const t0 = sb.clock;
+  let held = null;
+  sb.onTick = (s) => { if (s.clock - t0 >= 1500) { held = held || s._creeperHold.owner; vm.runInContext('_handOffBusy = 1', s); } };
+  await sb.receiveFoodFrom('NethBot1');
+  assert.deepStrictEqual([held, sb.clock - t0, sb._creeperHold.owner], ['gift_receive', 1500, null]);
+});
+
+test('handOffPieces : `_handOffBusy` levé pendant la remise, revenu à 0 après réussite, rien à jeter et changement de vie', async () => {
+  const make = () => arena({ donor: { x: 0.5, y: 64, z: 0.5 }, receiver: { x: 3.3, y: 64, z: 0.5 }, solid: (x, y) => y < 64, facing: { x: 5, y: 65, z: 0.5 } });
+  const ok = make();
+  const run = ok.handOffPieces('NethBot2', ['iron_chestplate']);
+  assert.strictEqual(busyNow(ok), 1);
+  assert.strictEqual((await run).given, 1);
+  assert.strictEqual(busyNow(ok), 0);
+  const none = make();
+  assert.strictEqual((await none.handOffPieces('NethBot2', ['iron_leggings'])).reason, 'nothing_to_toss');
+  assert.strictEqual(busyNow(none), 0);
+  const dead = make();
+  const p = dead.handOffPieces('NethBot2', ['iron_chestplate']);
+  dead._lifeGen = 1;
+  assert.strictEqual((await p).reason, 'life_changed');
+  assert.strictEqual(busyNow(dead), 0);
 });
