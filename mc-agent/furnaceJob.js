@@ -502,14 +502,106 @@ function batteryWhy(o, n) {
   return more({ items: plus('coal', 'cobblestone'), canCraft: true }) ? 'several' : 'other';
 }
 
-const _unit = (pos, count, end) => Object.assign({ pos, count: Number(count) || 0 }, typeof end === 'number' ? { end } : {});
+// LE LOT PARTI DANS TROP PEU DE FOURS (24/12, douze parties : un combat, une pose refusée ou la pierre qui manque ; 73 à 165 s debout devant UN four,
+// et c'était le dernier bot). Dès que c'est calme on en pose d'autres, et ce qui attend son tour y passe avec son combustible.
+const SPREAD_LEFT_MS = 20000;             // moins de cuisson que ça : rien à gagner
+const SPREAD_START_MS = 4000;             // joué : 6 s pour un four de plus, 8,6 s pour deux
+const SPREAD_UNIT_MS = 2300;
+const SPREAD_TAKE_MS = 2200;              // et le vider, le casser, le ramasser à la fin
+const SPREAD_GAIN_MS = 6000;
 
-/** PUR — les fours d'un job : [{ pos, count, end? }], le principal d'abord. `end` : l'heure à laquelle ce four-là a fini. */
+/**
+ * PUR — un four qui cuit, vu à l'heure `t` : { left (fers pas encore cuits, celui du feu compris), fuel (ce qui n'est pas entamé), whole (les fers
+ * que l'élément entamé porte encore) }. Chargé sans qu'on sache de quoi : fuel null.
+ */
+function ovenAt(u, t) {
+  const cooked = Math.min(u.count, Math.max(0, u.count - ((u.end || 0) - t) / SMELT_ITEM_MS));
+  const done = Math.floor(cooked + 1e-6);
+  const v = u.load ? fuelValue(u.load.name) : 0;
+  if (!(v > 0)) return { left: u.count - done, fuel: null, whole: 0 };
+  const used = Math.min(u.load.qty, Math.max(1, Math.ceil(cooked / v - 1e-6)));
+  return { left: u.count - done, fuel: { name: u.load.name, qty: u.load.qty - used }, whole: used * v - done };
+}
+
+/** PUR — combustible non entamé qu'il faut laisser à un four pour qu'il finisse `keep` fers. */
+const ovenNeeds = (whole, keep, name) => Math.ceil(Math.max(0, keep - whole) / fuelValue(name));
+
+/** PUR — ce que la poche peut mettre au feu tel quel : charbon et planches, le bois d'une table et des bâtons mis de côté (les bûches d'abord). */
+function _pocketFire(items) {
+  const t = _totals(items);
+  const names = Object.keys(t);
+  let keep = woodReserve(items) - PLANKS_PER_LOG * names.filter((n) => n.endsWith('_log')).reduce((s, n) => s + t[n], 0);
+  const fire = {};
+  for (const n of names.filter((x) => x.endsWith('_planks')).sort((a, b) => t[b] - t[a])) {
+    const q = Math.min(Math.max(0, keep), t[n]);
+    keep -= q;
+    fire[n] = t[n] - q;
+  }
+  for (const n of names.filter(_isCoal)) fire[n] = t[n];
+  return fire;
+}
+
+/**
+ * PUR — partager entre les fours qui cuisent (`lit`, vus par ovenAt) et `k` fours neufs : ce que chacun garde au plus et ce qui part ailleurs, au plus
+ * tôt fini. Celui qui cuit garde de quoi finir ce qu'il garde ; le reste de son feu suit le fer.
+ * → { keep, most (fers du plus chargé), loads: [{ name, qty, count }], dark (le charbon des torches y passe) } | null
+ */
+function spreadShare({ lit = [], items = [], k = 0 } = {}) {
+  const total = lit.reduce((s, u) => s + u.left, 0);
+  const top = Math.max(0, ...lit.map((u) => u.left));
+  if (!(k > 0) || !total) return null;
+  const pocket = _pocketFire(items);
+  const coalKeep = (_totals(items).torch || 0) >= TORCH_ENOUGH ? 0 : TORCH_COAL_KEEP;
+  for (let most = Math.ceil(total / (lit.length + k)); most < top; most++) {
+    for (let keep = most; keep > 0; keep--) {
+      const moved = lit.reduce((s, u) => s + Math.max(0, u.left - keep), 0);
+      if (moved > k * most) break;
+      if (moved < k) continue;
+      const fire = Object.assign({}, pocket);
+      for (const u of lit) if (u.left > keep && u.fuel) fire[u.fuel.name] = (fire[u.fuel.name] || 0) + Math.max(0, u.fuel.qty - ovenNeeds(u.whole, keep, u.fuel.name));
+      const coal = (fire.coal || 0) + (fire.charcoal || 0);
+      // La table et les bâtons sont déjà mis de côté : fuelPrepPlan ne les retient pas une seconde fois.
+      const bag = Object.keys(fire).map((name) => ({ name, count: fire[name] })).concat({ name: 'crafting_table', count: 1 }, { name: 'stick', count: 2 }, { name: 'torch', count: TORCH_ENOUGH });
+      const f = batteryLoads(bag, moved, k, coalKeep);
+      if (!f || f.convert.length || f.cookMs > most * SMELT_ITEM_MS) continue;
+      return { keep, most, loads: f.loads, dark: coal - f.loads.reduce((s, l) => s + (_isCoal(l.name) ? l.qty : 0), 0) < Math.min(coalKeep, coal) };
+    }
+  }
+  return null;
+}
+
+/**
+ * PUR — en poser d'autres maintenant ? Mêmes coûts que batteryPlan (tailler, casser la pierre, la réserve), mais le four cuit pendant qu'on s'y met.
+ * sig = { units (furnaceUnits), now, items, canCraft, keep, keepMs, dig, digMs, walkMs (revenir devant), max }
+ * → { k (fours de plus à charger), craft, stone (pierres à casser d'abord), ms, left } | null
+ */
+function latePlan({ units = [], now = 0, items = [], canCraft = false, keep = BATTERY_STONE_KEEP, keepMs = STONE_KEEP_MS, dig = 0, digMs = DIG_STONE_MS, walkMs = 0, max = BATTERY_MAX } = {}) {
+  const lit = units.filter((u) => u.count > 0);
+  const left = Math.max(0, ...lit.map((u) => (u.end || 0) - now));
+  if (left < SPREAD_LEFT_MS || !lit.some((u) => ovenAt(u, now).left >= BATTERY_MIN_IRON)) return null;
+  const have =(_totals(items).furnace || 0) + units.length - lit.length;   // déjà posés, restés vides
+  let best = null;
+  for (let k = 1; k <= max - lit.length; k++) {
+    const craft = Math.max(0, k - have);
+    const rock = _stoneFor({ items, canCraft, keep, keepMs, dig, digMs }, craft);
+    if (!rock) break;
+    const prep = walkMs + rock.ms + (craft ? FURNACE_CRAFT_MS : 0) + SPREAD_START_MS + k * SPREAD_UNIT_MS;
+    const s = spreadShare({ lit: lit.map((u) => ovenAt(u, now + prep)), items, k });
+    if (!s) continue;
+    const ms = prep + rock.toll + s.most * SMELT_ITEM_MS + k * SPREAD_TAKE_MS + (s.dark ? TORCH_COAL_MS : 0);
+    if (left - ms >= SPREAD_GAIN_MS && (!best || ms < best.ms)) best = { k, craft, stone: rock.stone, ms, left };
+  }
+  return best;
+}
+
+const _unit = (pos, count, end, load) => Object.assign({ pos, count: Number(count) || 0 }, typeof end === 'number' ? { end } : {}, load ? { load } : {});
+
+/** PUR — les fours d'un job : [{ pos, count, end?, load? }], le principal d'abord. `end` : l'heure à laquelle ce four-là a fini ; `load` : son feu, au départ. */
 function furnaceUnits(job) {
   if (!job || !job.pos) return [];
   const extra = Array.isArray(job.extra) ? job.extra : [];
   const rest = extra.reduce((s, u) => s + (Number(u.count) || 0), 0);
-  return [_unit(job.pos, Math.max(0, (Number(job.count) || 0) - rest), job.end)].concat(extra.map((u) => _unit(u.pos, u.count, u.end)));
+  return [_unit(job.pos, Math.max(0, (Number(job.count) || 0) - rest), job.end, job.load)].concat(extra.map((u) => _unit(u.pos, u.count, u.end, u.load)));
 }
 
 /** PUR — le même job réduit (ou étendu) aux fours `units` ; plus aucun → null. Il est prêt quand le dernier qui reste a fini. */
@@ -518,8 +610,10 @@ function furnaceJobOf(job, units) {
   const j = Object.assign({}, job, { pos: units[0].pos, count: units.reduce((s, u) => s + (Number(u.count) || 0), 0) });
   delete j.extra;
   delete j.end;
+  delete j.load;
   if (typeof units[0].end === 'number') j.end = units[0].end;
-  if (units.length > 1) j.extra = units.slice(1).map((u) => _unit(u.pos, u.count, u.end));
+  if (units[0].load) j.load = units[0].load;
+  if (units.length > 1) j.extra = units.slice(1).map((u) => _unit(u.pos, u.count, u.end, u.load));
   const ends = units.filter((u) => u.count > 0).map((u) => u.end);
   if (ends.length && ends.every((e) => typeof e === 'number')) j.readyAt = Math.max(...ends);
   return j;
@@ -769,6 +863,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 
 module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
+  ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,

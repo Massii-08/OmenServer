@@ -278,6 +278,92 @@ test('furnaceSpots : une case où déborde un corps est écartée', () => {
   assert.deepStrictEqual(l[0].cell, { x: 1, y: 64, z: -1 });
 });
 
+// LE LOT PARTI DANS TROP PEU DE FOURS (24/12 : un combat, une pose refusée ou la pierre qui manque ; de 73 à 165 s debout devant UN four).
+const P0 = { x: 0, y: 64, z: 0 };
+const P1 = { x: 1, y: 64, z: 0 };
+/** Un four chargé à l'heure 0 : `count` fers et leur combustible. */
+const oven = (count, name, qty, o) => Object.assign({ pos: P0, count, end: count * 10000, load: { name, qty } }, o);
+
+test('le combustible de chaque four suit le lot, une relance du process aussi', () => {
+  const j = F.furnaceJobOf({ at: 0, spreads: 1 }, [oven(6, 'coal', 1), oven(5, 'oak_planks', 4, { pos: P1 })]);
+  const again = F.furnaceJobRestore({ furnaceJob: JSON.parse(JSON.stringify(j)) }, 1000);
+  assert.deepStrictEqual(F.furnaceUnits(again).map((u) => u.load), [{ name: 'coal', qty: 1 }, { name: 'oak_planks', qty: 4 }]);
+  assert.strictEqual(F.furnaceJobOf(again, F.furnaceUnits(again)).spreads, 1);
+  assert.deepStrictEqual(F.furnaceUnits(F.furnaceJobOf(j, [{ pos: P1, count: 2 }])), [{ pos: P1, count: 2 }], 'le four d un autre n hérite de rien');
+});
+
+test('ovenAt : ce qui reste dans un four qui cuit, et ce que la planche entamée porte encore', () => {
+  // carteB27/NethBot2 5,92 : seize fers, onze planches.
+  assert.deepStrictEqual(F.ovenAt(oven(16, 'spruce_planks', 11), 16000), { left: 15, fuel: { name: 'spruce_planks', qty: 9 }, whole: 2 });
+  assert.deepStrictEqual(F.ovenAt(oven(16, 'spruce_planks', 11), 80500), { left: 8, fuel: { name: 'spruce_planks', qty: 5 }, whole: 1 });
+  assert.deepStrictEqual(F.ovenAt(oven(6, 'coal', 1), 0), { left: 6, fuel: { name: 'coal', qty: 0 }, whole: 8 });
+  assert.strictEqual(F.ovenAt(oven(6, 'coal', 1), 99000).left, 0);
+  assert.deepStrictEqual(F.ovenAt({ pos: P0, count: 6, end: 60000 }, 15000), { left: 5, fuel: null, whole: 0 }, 'feu inconnu : on n y touchera pas');
+});
+
+const shared = (u, t, k, items = {}) => {
+  const r = F.spreadShare({ lit: [F.ovenAt(u, t)], items: bag(items), k });
+  return r && `${r.keep} | ${r.loads.map((l) => `${l.count}/${l.qty}`).join(' ')}`;
+};
+
+test('spreadShare : le fer et le feu en trop passent dans les fours neufs (fers/planches des vrais lots, rien en poche)', () => {
+  assert.strictEqual(shared(oven(16, 'spruce_planks', 11), 16000, 2), '6 | 6/4 3/2', 'carteB27/NethBot2 5,92 : 60 s au lieu de 144');
+  assert.strictEqual(shared(oven(6, 'oak_planks', 4), 10000, 1), '2 | 3/2', 'carteC27/NethBot2 5,21');
+  assert.strictEqual(shared(oven(14, 'birch_planks', 10), 10000, 1), '7 | 6/4', 'carteE17/NethBot2 5,36');
+  assert.strictEqual(shared(oven(12, 'spruce_planks', 8), 0, 2), '6 | 3/2 3/2', 'carteD20/NethBot2 4,49');
+  assert.strictEqual(shared(oven(6, 'coal', 1), 10000, 1), null, 'un seul charbon, déjà au feu');
+  assert.strictEqual(shared(oven(6, 'coal', 1), 10000, 2, { coal: 2 }), '2 | 2/1 1/1', 'celui de la poche');
+});
+
+test('spreadShare : le bois de la poche, moins la table et les bâtons à refaire', () => {
+  assert.strictEqual(shared(oven(6, 'coal', 1), 10000, 1, { oak_planks: 6 }), null);
+  for (const pocket of [{ oak_planks: 8 }, { oak_planks: 2, crafting_table: 1, stick: 2 }, { oak_planks: 2, oak_log: 2 }]) assert.strictEqual(shared(oven(6, 'coal', 1), 10000, 1, pocket), '3 | 2/2', JSON.stringify(pocket));
+  assert.strictEqual(shared(oven(6, 'coal', 1), 10000, 1, { crafting_table: 1, stick: 9 }), null, 'les bâtons sont pour la pioche');
+});
+
+test('spreadShare : à tout âge d un lot, aucun fer perdu et jamais un four sans de quoi finir', () => {
+  let seen = 0;
+  for (const [name, v] of [['oak_planks', 1.5], ['coal', 8]]) for (let n = 4; n <= 24; n++) for (let t = 0; t < n * 10000; t += 3700) for (let k = 1; k <= 3; k++) {
+    const at = F.ovenAt(oven(n, name, Math.ceil(n / v)), t);
+    const r = F.spreadShare({ lit: [at], items: [], k });
+    if (!r) continue;
+    const label = JSON.stringify([name, n, t, k, at, r]);
+    const sum = (f) => r.loads.reduce((s, l) => s + l[f], 0);
+    seen++;
+    assert.strictEqual(r.keep + sum('count'), at.left, label);
+    assert.ok(r.loads.length === k && r.loads.every((l) => l.count > 0 && l.qty * v >= l.count), label);
+    assert.ok(r.keep >= 1 && at.whole + (at.fuel.qty - sum('qty')) * v >= r.keep, label);
+    assert.ok(Math.max(r.keep, ...r.loads.map((l) => l.count)) === r.most && r.most < at.left, label);
+  }
+  assert.ok(seen > 500, `${seen} partages`);
+});
+
+test('latePlan : les lots mesurés, relancés dès que c est calme', () => {
+  const plan = (units, now, items, o) => { const p = F.latePlan(Object.assign({ units, now, items: bag(items) }, o)); return p && [p.k, p.craft, p.stone]; };
+  assert.deepStrictEqual(plan([oven(16, 'spruce_planks', 11)], 10000, { furnace: 2 }), [2, 0, 0], 'carteB27/NethBot2 5,92');
+  assert.deepStrictEqual(plan([oven(6, 'oak_planks', 4)], 8000, { furnace: 2 }), [1, 0, 0], 'carteC27/NethBot2 5,21');
+  assert.deepStrictEqual(plan([oven(14, 'birch_planks', 10)], 10000, { furnace: 1 }), [1, 0, 0], 'carteE17/NethBot2 5,36');
+  // carteE18/NethBot1 5,863 : revenu devant, 103 s debout, vingt pierres en poche au fond.
+  const e18 = [[oven(14, 'birch_planks', 10)], 37000, { cobblestone: 20, crafting_table: 1, stick: 4 }];
+  const o = { canCraft: true, keep: F.BATTERY_STONE_KEEP };
+  assert.deepStrictEqual(plan(...e18, { ...o, dig: 28 }), [2, 2, 12], 'douze pierres cassées sur place, deux fours');
+  assert.deepStrictEqual(plan(...e18, o), [2, 2, 0], 'sans chantier, la réserve');
+  assert.strictEqual(plan(...e18, { ...o, keepMs: Infinity }), null, 'pas près de la lave');
+  assert.strictEqual(plan(...e18, { ...o, canCraft: false, dig: 28 }), null, 'pas de table');
+  const p = F.latePlan({ units: e18[0], now: e18[1], items: bag(e18[2]), ...o, dig: 28 });
+  assert.ok(p.left === 103000 && p.ms < 65000, JSON.stringify(p));
+});
+
+test('latePlan : un four déjà posé et resté vide sert ; rien à gagner, rien ne bouge', () => {
+  const units = [oven(14, 'birch_planks', 10), { pos: P1, count: 0 }];
+  assert.strictEqual(F.latePlan({ units, now: 10000 }).craft, 0);
+  assert.strictEqual(F.latePlan({ units, now: 122000 }), null, 'dix-huit secondes : trop tard');
+  assert.strictEqual(F.latePlan({ units: [oven(3, 'coal', 1)], now: 0, items: bag({ furnace: 2, coal: 9 }) }), null, 'trois fers');
+  assert.strictEqual(F.latePlan({ units: [oven(14, 'birch_planks', 10)], now: 10000, items: bag({ furnace: 1 }), walkMs: 110000 }), null, 'trop loin');
+  assert.strictEqual(F.latePlan({ units: Array.from({ length: F.BATTERY_MAX }, () => oven(8, 'coal', 1)), now: 0, items: bag({ furnace: 2, coal: 9 }) }), null, 'au complet');
+  assert.strictEqual(F.latePlan(), null);
+});
+
 test('smeltBatch : avec plusieurs fours, une fournée plus grosse (une seule fois les gestes)', () => {
   assert.strictEqual(F.smeltBatch({ need: 4, raw: 30, total: 24 }), 12, 'un four : inchangé');
   assert.strictEqual(F.smeltBatch({ need: 4, raw: 30, total: 24, furnaces: 3 }), 24);
