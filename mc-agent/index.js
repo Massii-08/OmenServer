@@ -22471,6 +22471,7 @@ const CREEPER_RELEASE_GAP = 8;         // plus près, et s'il peut venir : la ma
 const CREEPER_LEAVE_MAX_MS = 20000;
 const CREEPER_TRAP_RADIUS = 10;        // au fond d'un trou, il descend : on réagit de là, pas à 5 blocs
 const CREEPER_ZONE_MS = 30000;         // après une fuite, le trajet suivant contourne sa zone
+const CREEPER_PACK_RADIUS = 20;        // les autres creepers dont la course doit tenir compte (ils nous repèrent à 16)
 let _auraLastHitAt = 0;                // dernier coup OU dernier changement d'arme (remet le cooldown à zéro)
 let _auraBusy = false;                 // un equip est en vol
 let _auraReadyAt = 0;                  // dernière arme sortie « à l'approche » (aura.auraReadyPlan, anti ping-pong)
@@ -22663,12 +22664,21 @@ function creeperFleeStep(best, self, now) {
   const foes = Object.values(bot.entities || {}).filter((e) => e && e !== best && e.position && e.isValid !== false && (e.name === 'creeper' ? !creeperFight.isDead(e) : isThreatHostile(e)));
   if (foes.some((e) => creeperFight.crowds({ name: e.name, ranged: RANGED.has(e.name), dist: near(e) }) && canSeeEntityNow(e))) f.crowdAt = now;
   const hiddenAt = (n) => n.dist >= creeperFight.WALL_MIN && !hasLineOfSight({ x: c.x, y: c.y + 1.45, z: c.z }, { x: n.x + 0.5, y: n.y + 1.62, z: n.z + 0.5 }, (q) => blockAt(q.x, q.y, q.z));
+  // Tous les creepers des environs marchent vers nous pendant la course, et chacun sait depuis quand il gonfle.
+  const lits = f.lits || (f.lits = new Map());
+  const pack = [best].concat(foes.filter((e) => e.name === 'creeper' && near(e) <= CREEPER_PACK_RADIUS)).map((e) => {
+    if (!isCreeperFusing(e)) lits.delete(e.id); else if (!lits.has(e.id)) lits.set(e.id, now);
+    return { x: e.position.x, y: e.position.y, z: e.position.z, litMs: lits.has(e.id) ? now - lits.get(e.id) : null };
+  });
+  let plan;                                                // une fois par tick : la réponse ne change pas entre deux questions
   const route = () => {
-    if (creeperEscape.keepRoute({ dest: f.dest, creeper: c, self, movedLast: moved })) return f.dest;
-    const o = { blockAt, self, creeper: c, foes: foes.map((e) => e.position), keep: creeperFight.SAFE_GAP + 1 };
+    if (plan !== undefined) return plan;
+    const o = { blockAt, self, creeper: c, creepers: pack };
+    if (creeperEscape.keepRoute({ ...o, dest: f.dest, at: f.at || 0, movedLast: moved })) return (plan = f.dest);
+    Object.assign(o, { foes: foes.filter((e) => e.name !== 'creeper').map((e) => e.position), keep: creeperFight.SAFE_GAP + 1 });
     f.at = 0;
     // Rien au-delà de 7,5 blocs : au moins un coin, hors de sa vue.
-    return (f.dest = creeperEscape.escapeRoute(o) || (seen ? creeperEscape.escapeRoute({ ...o, stopAt: hiddenAt }) : null));
+    return (plan = f.dest = creeperEscape.escapeRoute(o) || (seen ? creeperEscape.escapeRoute({ ...o, stopAt: hiddenAt }) : null));
   };
   // Peut-on vraiment le frapper ? D'ici, ou par un chemin court à pied (une demi-case de marge : on ne s'arrête pas au centre).
   const hits = (q, m) => creeperFight.reachTo(q, c) <= creeperFight.REACH - m;
@@ -22703,6 +22713,7 @@ function creeperFleeStep(best, self, now) {
     return;
   }
   if (mode === 'run' && moved < 0.8) f.stuck = true;       // les touches calent (rebord, bloc partiel) : le pathfinder finit
+  if (mode === 'strike' && f.mode !== mode) f.idleAt = now;   // l'attente d'avant ne compte plus : « vain » retombait au 1er tick (carteE11, 232,1 s)
   f.mode = mode;
   f.keys = !(mode === 'run' && f.stuck);
   const at = [f.dest && f.dest.x, f.dest && f.dest.y, f.dest && f.dest.z].join();

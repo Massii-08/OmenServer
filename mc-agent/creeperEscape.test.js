@@ -59,6 +59,48 @@ test('keepRoute : on garde un trajet qui avance (reposer le but coupe le pathfin
   assert.ok(ESCAPE_MIN > 7, 'la mèche ne s éteint qu au-delà de 7 blocs');
 });
 
+// 24/12, carteC21/NethBot1 et carteE11/NethBot3 : la fuite menait DANS un creeper. Rejoué sur leurs terrains : 47 soufflés sur 300
+// contre un creeper (il court au fond d'une poche et l'y attend), 21 sur 300 contre deux en vallée ouverte (il fuit l'un vers l'autre).
+const COULOIR = ['####################', '#..................#', '####################'];
+test('deux creepers : fuir l un ne mène pas à l autre ; en terrain ouvert, loin des deux', () => {
+  const a = at(3, 1), b = at(18, 1), self = at(8, 1);
+  assert.strictEqual(escapeRoute({ blockAt: cave(COULOIR), self, creeper: a, creepers: [a, b] }), null, 'pris entre les deux');
+  const champ = cave(['##############################'].concat(Array(28).fill('#............................#'), ['##############################']));
+  const c = at(9, 14), d = at(21, 14); const r = escapeRoute({ blockAt: champ, self: at(14, 14), creeper: c, creepers: [c, d], keep: 13 });
+  assert.ok(r && gap(r, c) >= ESCAPE_MIN && gap(r, d) >= ESCAPE_MIN, JSON.stringify(r));
+  for (const [k, p] of r.path.entries()) assert.ok(Math.min(gap(p, c), gap(p, d)) - 0.6 * (k + 1) > 1.5, 'jamais dans les bras de l un ou de l autre');
+});
+test('une sortie près de lui n en est une que s il n a pas le temps d y être, lui aussi en marche', () => {
+  const cote = (x) => cave(['####################', '#..................#'].concat(Array(14).fill('#'.repeat(x) + '.' + '#'.repeat(19 - x)), ['####################']));
+  const c = at(8, 1);
+  assert.strictEqual(escapeRoute({ blockAt: cote(4), self: at(2, 1), creeper: c, creepers: [c] }), null, 'deux pas vers lui : il en fait autant, on se croise à 2 blocs');
+  const loin = at(14, 1); assert.ok(escapeRoute({ blockAt: cote(4), self: at(2, 1), creeper: loin, creepers: [loin] }), 'de plus loin, on a le temps');
+});
+test('au fond d une poche avec lui sur les talons, ce n est pas une sortie', () => {
+  const poche = cave(['############', '#..........#', '############']); const c = { x: 3, y: 10, z: 1.5 };
+  assert.strictEqual(escapeRoute({ blockAt: poche, self: at(6, 1), creeper: c, creepers: [c] }), null, 'quatre pas de poche : il gonfle derrière nous, encore à portée');
+  const loin = at(2, 1); assert.ok(escapeRoute({ blockAt: cave(COULOIR), self: at(7, 1), creeper: loin, creepers: [loin] }), 'le couloir continue : on court');
+});
+test('un creeper derrière la roche, qui ne peut pas venir, ne ferme pas la sortie', () => {
+  const b = cave(['####################', '#..................#', '####################', '####################', '########....########', '####################']);
+  const c = at(1, 1), mure = at(10, 4);
+  assert.ok(escapeRoute({ blockAt: b, self: at(5, 1), creeper: c, creepers: [c, mure] }));
+});
+test('déjà allumé et tout près : on ne part que si l on est hors du souffle à temps', () => {
+  const c = { ...at(2, 1), litMs: 100 }, tard = { ...at(2, 1), litMs: 900 };
+  assert.ok(escapeRoute({ blockAt: cave(COULOIR), self: at(4, 1), creeper: c, creepers: [c] }));
+  assert.strictEqual(escapeRoute({ blockAt: cave(COULOIR), self: at(4, 1), creeper: tard, creepers: [tard] }), null);
+});
+test('keepRoute : un creeper venu en travers du trajet, ou un trajet dont le combat nous a éloignés → on le refait', () => {
+  const u = cave(['##############', '#............#', '############.#', '############.#', '############.#', '#............#', '##############']);
+  const path = []; for (let x = 3; x <= 12; x++) path.push({ x, y: 10, z: 1 }); for (let z = 2; z <= 5; z++) path.push({ x: 12, y: 10, z }); for (let x = 11; x >= 2; x--) path.push({ x, y: 10, z: 5 });
+  const dest = { x: 2, y: 10, z: 5, path }; const o = { blockAt: u, dest, self: at(3, 1), movedLast: 3, at: 0 };
+  const coude = at(12, 3); assert.strictEqual(keepRoute({ ...o, creeper: coude, creepers: [coude] }), false, 'il est dans le coude');
+  const droit = { x: 16, y: 10, z: 1, path: Array.from({ length: 12 }, (_, i) => ({ x: 5 + i, y: 10, z: 1 })) }; const c = at(1, 1);
+  assert.strictEqual(keepRoute({ blockAt: cave(COULOIR), dest: droit, creeper: c, creepers: [c], self: at(6, 1), movedLast: 3, at: 1 }), true, 'il suit derrière : on garde');
+  assert.strictEqual(keepRoute({ blockAt: cave(['####################'].concat(Array(9).fill('#..................#'), ['####################'])), dest: droit, creeper: c, creepers: [c], self: at(9, 8), movedLast: Infinity, at: 0 }), false, 'à 7 blocs du trajet');
+});
+
 // 23/12 : la course se fait aux touches, sans attendre le pathfinder (pausep1 : 2,8 blocs en 3,6 s de « fuite »).
 const { steer, lineOk } = require('./creeperEscape');
 test('escapeRoute rend le trajet case par case ; steer vise la plus lointaine rejointe tout droit', () => {

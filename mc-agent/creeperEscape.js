@@ -37,34 +37,127 @@ function stepTo(blockAt, c, dx, dz) {
   return null;
 }
 
-/**
- * PUR — la case où courir SANS creuser, ou null (cul-de-sac, monde inconnu). La première à ≥ `keep` blocs du creeper ;
- * à défaut la plus éloignée, si elle met hors de portée de la mèche. `stopAt(case)` (sorcière) : une case qui suffit déjà,
- * parce qu'elle sort de sa vue. → { x, y, z, steps, dist }
- */
-function escapeRoute({ blockAt, self, creeper, foes = [], keep = ESCAPE_KEEP, stopAt = null } = {}) {
-  if (typeof blockAt !== 'function' || !okPos(self) || !okPos(creeper)) return null;
-  const far = (c, p) => Math.hypot(c.x + 0.5 - p.x, c.y - p.y, c.z + 0.5 - p.z);
-  const start = { x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z), steps: 0 };
-  start.dist = far(start, creeper);
-  const queue = [start];
-  const seen = new Set([start.x + ',' + start.y + ',' + start.z]);
-  let best = null;
-  for (let i = 0; i < queue.length && i < MAX_NODES; i++) {
-    const c = queue[i];
-    if (c.dist > start.dist && c.dist >= ESCAPE_MIN && (!best || c.dist > best.dist)) best = c;   // jamais un pas vers lui
-    if (c.steps && stopAt && stopAt(c)) { best = c; break; }
-    if (best && best.dist >= keep) break;
+// ── LA POURSUITE (24/12) ── Le trajet se juge contre des creepers qui MARCHENT, tous à la fois. Avant, un seul comptait, planté là
+// où il était : la fuite menait à l'autre (carteC21/NethBot1), ou au fond d'une poche où il arrivait derrière (carteE11/NethBot3).
+const STEP_MS = 220;                // un bloc de course, virages et marches compris (4,6 blocs/s)
+const PURSUIT = 0.6;                // ce qu'un creeper fait pendant ce temps (2,7 blocs/s)
+const HEAD_START = 1;               // un pas perdu à se retourner et à s'élancer
+const LIGHT = 3.2;                  // d'ici il s'arrête et gonfle
+const FUSE_STEPS = 6;               // 1,5 s de mèche, marge comprise
+const BLAST = 6.5;                  // plus près quand il saute, on est blessé (mesuré : 15,5 PV à 4 blocs, 1,5 à 5,5)
+const PUT_OUT = 7;                  // plus loin, il s'éteint et repart
+const SETTLE = 5;                   // la place qu'il faut à l'arrivée pour un mur, un coup ou le bouclier
+const DIAG = Math.SQRT2;            // il coupe en biais, on compte ses pas de case en case
+
+/** Les cases que ce creeper atteint à pied (il saute d'un bloc, tombe de trois), et en combien de pas. */
+function walkCells(blockAt, p, max = 14) {
+  const cells = [{ x: Math.floor(p.x), y: Math.floor(p.y + 0.01), z: Math.floor(p.z), s: 0 }];
+  const seen = new Set([cells[0].x + ',' + cells[0].y + ',' + cells[0].z]);
+  for (let i = 0; i < cells.length && i < 400; i++) {
+    const c = cells[i];
+    if (c.s >= max) continue;
     for (const [dx, dz] of DIRS) {
       const n = stepTo(blockAt, c, dx, dz);
       if (!n) continue;
       const key = n.x + ',' + n.y + ',' + n.z;
       if (seen.has(key)) continue;
       seen.add(key);
+      n.s = c.s + 1;
+      cells.push(n);
+    }
+  }
+  return cells;
+}
+
+/** Rien de plein entre ses yeux et les nôtres, d'une case à l'autre ? Sans vue il ne gonfle pas. */
+function sights(blockAt, q, n) {
+  const dx = n.x - q.x, dy = n.y - q.y + 0.17, dz = n.z - q.z, k = Math.ceil(Math.hypot(dx, dy, dz) * 4);
+  for (let i = 1; i < k; i++) if (full(blockAt(Math.floor(q.x + 0.5 + dx * i / k), Math.floor(q.y + 1.45 + dy * i / k), Math.floor(q.z + 0.5 + dz * i / k)))) return false;
+  return true;
+}
+
+/**
+ * Les creepers le long d'un trajet, au pire : `lit` par case = où chacun s'est arrêté pour gonfler. `next(avant, case)` complète la
+ * case (`room` : au plus près où l'un d'eux peut être quand on y arrive) ; faux si l'un nous barre la route ou nous souffle.
+ */
+function pursuit({ blockAt, creepers, head = HEAD_START, light = LIGHT }) {
+  const mobs = creepers.map((p) => ({ x: p.x, y: p.y, z: p.z, litMs: p.litMs, cells: null }));
+  const far = (n, p) => Math.hypot(n.x + 0.5 - p.x, n.y - p.y, n.z + 0.5 - p.z);
+  const gap = (m, n) => {
+    const t = (n.steps + head) * PURSUIT, d = far(n, m);
+    if (d - t >= SETTLE) return d - t;
+    let best = Infinity;
+    for (const q of m.cells || (m.cells = walkCells(blockAt, m))) {
+      if (q.s / DIAG > t) break;
+      const e = Math.hypot(n.x - q.x, n.y - q.y, n.z - q.z);
+      if (e < best && (e >= light || sights(blockAt, q, n))) best = e;
+    }
+    return best;
+  };
+  return {
+    first(n) {
+      n.lit = mobs.map((m) => (m.litMs != null || gap(m, n) < light - 0.2 ? { s: -(m.litMs || 0) / STEP_MS, x: m.x, y: m.y, z: m.z } : null));
+      n.room = Math.min(...mobs.map((m) => far(n, m)));
+      return n;
+    },
+    next(c, n) {
+      n.lit = []; n.room = Infinity;
+      for (let i = 0; i < mobs.length; i++) {
+        const m = mobs[i], was = c.lit[i];
+        if (was) {
+          const d = far(n, was);
+          if (d <= PUT_OUT && (n.steps - was.s >= FUSE_STEPS ? d < BLAST : d < 1.5 && d < far(c, was))) return false;
+          n.lit.push(d > PUT_OUT ? null : was); n.room = Math.min(n.room, d);
+          continue;
+        }
+        const g = gap(m, n), d = far(n, m);
+        n.room = Math.min(n.room, g);
+        if (g >= light) { n.lit.push(null); continue; }
+        if (g < 1.5 || d < far(c, m)) return false;                  // il y est avant nous, ou c'est nous qui allons vers lui
+        const r = Math.min(1, light / d);
+        n.lit.push({ s: n.steps, x: n.x + 0.5 + (m.x - n.x - 0.5) * r, y: n.y + (m.y - n.y) * r, z: n.z + 0.5 + (m.z - n.z - 0.5) * r });
+      }
+      return true;
+    },
+    /** S'arrêter là : personne n'y gonfle à portée, et il reste de quoi faire autre chose. */
+    ends: (n, room = SETTLE) => n.room >= room && n.lit.every((l) => !l || far(n, l) >= BLAST),
+  };
+}
+
+/**
+ * PUR — la case où courir SANS creuser, ou null (cul-de-sac, monde inconnu). La première à ≥ `keep` blocs du creeper ;
+ * à défaut la plus éloignée, si elle met hors de portée de la mèche. `stopAt(case)` (sorcière) : une case qui suffit déjà,
+ * parce qu'elle sort de sa vue. `creepers` ({x, y, z, litMs} : tous, `creeper` compris) : ils marchent vers nous pendant la
+ * course. → { x, y, z, steps, dist, path }
+ */
+function escapeRoute({ blockAt, self, creeper, creepers = null, foes = [], keep = ESCAPE_KEEP, stopAt = null } = {}) {
+  if (typeof blockAt !== 'function' || !okPos(self) || !okPos(creeper)) return null;
+  const all = creepers && creepers.length ? creepers.filter(okPos) : [creeper];
+  const far = (c, p) => Math.hypot(c.x + 0.5 - p.x, c.y - p.y, c.z + 0.5 - p.z);
+  const near = (c) => Math.min(...all.map((p) => far(c, p)));
+  const chase = creepers ? pursuit({ blockAt, creepers: all }) : null;
+  const start = { x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z), steps: 0 };
+  start.dist = near(start);
+  if (chase) chase.first(start);
+  const queue = [start];
+  const seen = new Set([start.x + ',' + start.y + ',' + start.z]);
+  let best = null;
+  for (let i = 0; i < queue.length && i < MAX_NODES; i++) {
+    const c = queue[i];
+    if (c.dist > start.dist && c.dist >= ESCAPE_MIN && (!best || c.dist > best.dist) && (!chase || chase.ends(c))) best = c;   // jamais un pas vers lui
+    if (c.steps && stopAt && stopAt(c) && (!chase || chase.ends(c, SETTLE - 1))) { best = c; break; }
+    if (best && best.dist >= keep) break;
+    for (const [dx, dz] of DIRS) {
+      const n = stepTo(blockAt, c, dx, dz);
+      if (!n) continue;
+      const key = n.x + ',' + n.y + ',' + n.z;
+      if (seen.has(key)) continue;
       n.steps = c.steps + 1;
       n.prev = c;
-      n.dist = far(n, creeper);
-      if (n.dist < c.dist && n.dist < CREEPER_CLEAR + n.steps * CREEPER_PACE) continue;   // il y serait avant nous
+      n.dist = near(n);
+      if (chase) { if (!chase.next(c, n)) continue; }              // par un autre chemin, la case peut encore servir
+      seen.add(key);
+      if (!chase && n.dist < c.dist && n.dist < CREEPER_CLEAR + n.steps * CREEPER_PACE) continue;   // il y serait avant nous
       if (foes.some((f) => far(n, f) < FOE_CLEAR)) continue;
       queue.push(n);
     }
@@ -143,11 +236,46 @@ function steer({ blockAt, self, path, at = 0 } = {}) {
   return { at, x: t.x + 0.5, z: t.z + 0.5, jump: path[at].y > Math.floor(self.y + 0.01), sprint: !(n < 2 && risky) };
 }
 
-/** PUR — garder le trajet en cours ? Le reposer sans raison coupe le pathfinder : arrêt, touches relâchées, minage annulé. */
-function keepRoute({ dest, creeper, self, movedLast = Infinity } = {}) {
+const OFF_PATH = 2.5;               // plus loin de ce qui reste du trajet, on ne le suit plus (un combat nous en a écartés)
+
+/** Ce qui reste du trajet, les creepers là où ils sont maintenant : personne en travers ? (sans le pas perdu au départ) */
+function pathHolds({ blockAt, self, path, at = 0, creepers }) {
+  let k = -1, near = OFF_PATH;
+  for (let i = at; i < path.length; i++) {
+    const d = Math.hypot(path[i].x + 0.5 - self.x, path[i].y - self.y, path[i].z + 0.5 - self.z);
+    if (d < near) { near = d; k = i; }
+  }
+  if (k < 0) return false;
+  const chase = pursuit({ blockAt, creepers, head: 0, light: LIGHT - 0.4 });
+  let c = chase.first({ x: Math.floor(self.x), y: Math.floor(self.y + 0.01), z: Math.floor(self.z), steps: 0 });
+  for (let i = k; i < path.length; i++) {
+    const n = { x: path[i].x, y: path[i].y, z: path[i].z, steps: i - k + 1 };
+    if (!chase.next(c, n)) return false;
+    c = n;
+  }
+  return true;
+}
+
+/**
+ * PUR — garder le trajet en cours ? Le reposer sans raison coupe le pathfinder : arrêt, touches relâchées, minage annulé.
+ * `creepers` : tous, pour juger le reste du trajet et pas seulement l'arrivée.
+ */
+function keepRoute({ dest, creeper, self, movedLast = Infinity, blockAt = null, at = 0, creepers = null } = {}) {
   if (!dest || !okPos(creeper) || !okPos(self)) return false;
   const gap = (p) => Math.hypot(dest.x + 0.5 - p.x, dest.y - p.y, dest.z + 0.5 - p.z);
-  return gap(self) > 1 && gap(creeper) >= ESCAPE_MIN && gap(self) < gap(creeper) && movedLast >= 0.8;
+  if (!(gap(self) > 1 && gap(creeper) >= ESCAPE_MIN && gap(self) < gap(creeper) && movedLast >= 0.8)) return false;
+  return !creepers || !dest.path || pathHolds({ blockAt, self, path: dest.path, at, creepers });
+}
+
+/** PUR — combien de ms avant d'être à `radius` blocs de lui, en suivant ce trajet ; Infinity s'il n'y mène pas. */
+function clearMs({ self, path, at = 0, creeper, radius = BLAST - 0.5 } = {}) {
+  if (!okPos(self) || !okPos(creeper)) return Infinity;
+  if (Math.hypot(self.x - creeper.x, self.y - creeper.y, self.z - creeper.z) >= radius) return 0;
+  if (!Array.isArray(path)) return Infinity;
+  for (let i = at; i < path.length; i++) {
+    if (Math.hypot(path[i].x + 0.5 - creeper.x, path[i].y - creeper.y, path[i].z + 0.5 - creeper.z) >= radius) return (i - at + 1) * STEP_MS;
+  }
+  return Infinity;
 }
 
 const ZONE = Symbol.for('mca.creeperEscape.zone');
@@ -176,4 +304,4 @@ function installFoeZone(moves, foesNow) {
   return true;
 }
 
-module.exports = { installFoeZone, stepTo, escapeRoute, approachPath, keepRoute, lineOk, steer, ESCAPE_MIN, ESCAPE_KEEP };
+module.exports = { installFoeZone, stepTo, escapeRoute, approachPath, keepRoute, clearMs, lineOk, steer, ESCAPE_MIN, ESCAPE_KEEP, BLAST };
