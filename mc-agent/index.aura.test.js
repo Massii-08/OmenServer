@@ -65,12 +65,12 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     lavaGuard: require('./lavaGuard'),   // fuite creeper : fenêtre stricte anti-lave (23/10)
   };
   vm.createContext(sb);
-  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_RELEASE_GAP', 'CREEPER_LEAVE_MAX_MS', 'CREEPER_TRAP_RADIUS', 'CREEPER_ZONE_MS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
-  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperZone', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit', '_shelterTok', 'lastShelterT', '_meleePillar']) run(sb, letSrc(l));
+  for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_RELEASE_GAP', 'CREEPER_LEAVE_MAX_MS', 'CREEPER_TRAP_RADIUS', 'CREEPER_ZONE_MS', 'CREEPER_PACK_RADIUS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
+  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperBlast', '_creeperZone', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit', '_shelterTok', 'lastShelterT', '_meleePillar']) run(sb, letSrc(l));
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
-  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'creeperWalksTo', 'creeperCanCome', 'creeperTraps', 'creeperZoneNow', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
+  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'creeperWalksTo', 'creeperCanCome', 'creeperTraps', 'creeperZoneNow', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'shieldOnArm', 'creeperBrace', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
   return sb;
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -298,6 +298,22 @@ test('creeperTick : la course cale (0 bloc en 1 s) → le pathfinder prend la su
   sb.bot.blockAt = tunnel(-20, 20); sb.bot.entity.position = { x: 0.5, y: 70, z: 0.5 };
   for (let i = 0; i < 9; i++) { run(sb, 'creeperTick()'); sb.clock.t += 250; }
   assert.deepStrictEqual(sb.calls.filter((c) => c.startsWith('goal:')), ['goal:case -9,70,0']);
+});
+test('creeperMoveTick : coincé, il gonfle à 3 blocs, bouclier au bras → touches lâchées, une seule fois ; il a sauté → on reprend', () => {
+  const setup = (shield) => {
+    const sb = sandbox({ entities: [fusingCreeper(4.2)] });
+    sb.bot.inventory.slots = []; if (shield) sb.bot.inventory.slots[45] = { name: 'shield' };
+    sb.bot.blockAt = tunnel(-1, 20); run(sb, 'creeperTick()');
+    for (let i = 1; i <= 15; i++) { move(sb); if (i % 5 === 0) run(sb, 'creeperTick()'); }
+    return sb;
+  };
+  const sb = setup(true);
+  assert.deepStrictEqual(sb.events.filter((e) => e.type === 'creeper_brace').map((e) => [e.dist, e.fuse_ms >= 500 && e.fuse_ms <= 600]), [[4.2, true]]);
+  assert.ok(vm.runInContext('!!_creeperBlast', sb));
+  assert.deepStrictEqual([sb.keys.forward, sb.keys.back, sb.keys.sprint], [false, false, false]);
+  sb.bot.entities = {}; move(sb, 200);
+  assert.ok(vm.runInContext('!_creeperBlast', sb), 'le souffle est passé');
+  assert.ok(!setup(false).events.some((e) => e.type === 'creeper_brace'), 'sans bouclier, rien à lever');
 });
 test('creeperTick : seul et armé → épée sortie, un coup en sprint à 3 blocs de portée, puis à reculons ; mort → le travail reprend', async () => {
   const cr = mob('creeper', 5.5); cr.metadata = [];

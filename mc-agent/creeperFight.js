@@ -22,6 +22,10 @@ const SAFE_GAP = 12;             // le travail ne reprend pas avant
 const VAIN_MS = 1000;            // arme chargée, lui à moins de 5 blocs, et pas un coup possible : ce combat ne mène à rien
 const VAIN_FAR_MS = 3500;        // plus loin : il ne vient pas, et on ne l'atteint pas
 const VAIN_HOLD_MS = 4000;       // on y a renoncé : un autre geste, au moins ce temps-là
+const FUSE_MS = 1500;            // la mèche, du premier gonflement au souffle
+const BLAST_GAP = 6.5;           // plus loin, il ne blesse plus
+const BRACE_MS = 500;            // bouclier au bras : levé à mi-mèche, il ne couvre que 0,25 s après la levée
+const BRACE_LAST_MS = 800;       // un coup est prêt et il est à portée : le coup d'abord, jusque-là
 const MEMO_MS = 60000;           // un seul mur par creeper dans la minute ; deux fuites : il nous harcèle
 const KNOWN_MS = 30000;          // attendu 4 s sans le voir venir : ignoré tant qu'il reste caché
 
@@ -117,6 +121,16 @@ function createVain() {
   };
 }
 
+/**
+ * PUR — acculé, il gonfle : bouclier levé, face à lui, sans bouger ? Mesuré sur le vrai serveur, bot nu : levé 0,3 s avant le
+ * souffle, 0 PV perdu ; sans, mort à 2,5 blocs. `hit` : un coup est prêt et il est à portée ; `clear()` : dans combien de ms
+ * la course nous met hors du souffle (Infinity : pas d'issue).
+ */
+function braceNow({ shield, fusing, fuseMs = 0, dist, hit = false, clear = () => Infinity } = {}) {
+  if (!shield || !fusing || !(dist < BLAST_GAP) || fuseMs < (hit ? BRACE_LAST_MS : BRACE_MS)) return false;
+  return clear() > FUSE_MS - fuseMs - 100;
+}
+
 /** PUR — sortir l'arme tout de suite, ou frapper d'abord avec ce qu'on tient ? Changer d'objet coûte 0,6 s de recharge. */
 function drawFirst({ gap, held, weapon, ready }) {
   if (!weapon || held === weapon) return false;
@@ -145,6 +159,6 @@ function createFoeMemo() {
 }
 
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, drawFirst, crowds, createFoeMemo,
-  REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
+  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, braceNow, drawFirst, crowds, createFoeMemo,
+  BLAST_GAP, REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };

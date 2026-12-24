@@ -33,8 +33,10 @@ function shieldItem({ offhand, items } = {}) {
  *   strikeDist = distance à la cible qu'on frappe (charge/riposte pvp), null si on ne frappe pas
  *   moving     = on va quelque part : entre deux flèches, bouclier baissé, on court
  *   flight     = fuite dédiée (creeper, lave, nage…) : derrière un bouclier on marche, on ne fuit pas
+ *   `blast` sur une menace : un creeper va sauter et on l'attend là (index.js, creeperBrace) → levé quoi qu'il arrive
  */
 function shieldStance({ hasShield, threats, eating, strikeDist, moving = false, flight = false, range = GUARD_RANGE, reach = STRIKE_REACH } = {}) {
+  if (hasShield && Array.isArray(threats) && threats.some((t) => t && t.blast)) return 'up';
   if (!hasShield || flight) return 'down';
   const seen = (Array.isArray(threats) ? threats : [])
     .filter((t) => t && (t.los !== false || t.hot) && _num(t.dist) && t.dist <= range);

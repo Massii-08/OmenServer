@@ -195,6 +195,14 @@ test('guardSteer : on va où l on allait, le regard à moins de 36° du tireur, 
   assert.ok(!still.forward && !still.back && !still.left && !still.right);
 });
 
+// 24/12 : pendant toute fuite de creeper le bouclier restait baissé, même coincé contre un creeper qui gonfle.
+test('shieldStance : baissé pendant une fuite, sauf face au creeper qui va sauter', () => {
+  const t = { dist: 3, los: true, due: true };
+  assert.strictEqual(shieldStance({ hasShield: true, threats: [t], flight: true }), 'down');
+  assert.strictEqual(shieldStance({ hasShield: true, threats: [{ ...t, blast: true }], flight: true, eating: true, strikeDist: 2 }), 'up');
+  assert.strictEqual(shieldStance({ hasShield: false, threats: [{ ...t, blast: true }], flight: true }), 'down');
+});
+
 test('guardSteer : un cap qui tremble ne fait pas changer de touches à chaque tick', () => {
   let prev = null, flips = 0;
   for (let i = 0; i < 60; i++) {

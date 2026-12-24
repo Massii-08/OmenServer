@@ -283,6 +283,24 @@ test('bouclier dans le sac et un zombie qui arrive : au bras', () => {
   assert.deepStrictEqual(h.calls.equip, [['shield', 'off-hand']]);
 });
 
+test('creeper qui va sauter, pas d issue : bouclier levé et tourné vers lui en pleine fuite ; il a sauté → baissé', () => {
+  const h = setup({ skel: null, flight: 'creeper' });
+  h.sb.api.tick(); assert.deepStrictEqual(h.calls.act, []);
+  h.sb._creeperBlast = { e: { id: 9, name: 'creeper', position: { x: 0, y: 64, z: 3 } }, seenAt: h.sb.Date.now() };
+  h.sb.api.tick();
+  assert.deepStrictEqual(h.calls.act, [true]);
+  assert.ok(Math.abs(Math.abs(h.sb.api.aim().yaw) - Math.PI) < 0.01, JSON.stringify(h.sb.api.aim()));
+  h.sb._creeperBlast = null; h.sb.api.tick();
+  assert.deepStrictEqual([h.calls.deact > 0, h.sb.api.aim()], [true, null]);
+});
+
+test('une fuite de creeper commence, le bouclier est dans le sac : au bras', () => {
+  const h = setup({ skel: null, flight: 'creeper', offhand: null, bag: [{ name: 'shield' }] });
+  h.sb._creeperFlee = { mode: 'run' };
+  h.sb.api.tick();
+  assert.deepStrictEqual(h.calls.equip, [['shield', 'off-hand']]);
+});
+
 test('un coup reçu dit pourquoi', () => {
   const none = melee(1.3, { offhand: null });
   none.run(50);
