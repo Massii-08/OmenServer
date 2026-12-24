@@ -2420,10 +2420,24 @@ function ironAidNow(force) {
   const after = _ironAid ? _ironAid.to + ':' + _ironAid.pieces.join() + ':' + _ironAid.ingots : '';
   if (after !== before) {
     emit(_ironAid ? { type: 'iron_aid', to: _ironAid.to, pieces: _ironAid.pieces.slice(), ingots: _ironAid.ingots,
-      need: _ironAid.need, deficit: _ironAid.deficit, dist: _ironAid.dist, support: _ironAid.support || undefined, spare: _ironAid.spare || undefined } : { type: 'iron_aid', to: null });
+      need: _ironAid.need, deficit: _ironAid.deficit, dist: _ironAid.dist, support: _ironAid.support || undefined, spare: _ironAid.spare || undefined }
+      : { type: 'iron_aid', to: null, open: (presence ? presence.list() : []).filter((m) => m && m.name !== bot.username && m.role !== 'mapper' && ironAidPure.missingOf(m).length).map((m) => m.name).join() || undefined });   // open : pas fini, mais un autre s'en occupe
     try { if (_beatNow) _beatNow(); } catch (e) { swallow('iron_aid:beat', e); }
   }
   return _ironAid;
+}
+
+let _aidPaid = null;                   // { key, at } : la pièce promise est en poche, ou tout son fer fondu ou au four ici
+let _aidPaidSaid = 0;
+/** Depuis quand ce que j'ai promis est sûr (0 = pas encore) : un autre donneur ne le double pas (ironAid.sureHelper). */
+function aidPaidNow(inv) {
+  const a = world.objective && world.objective.type === 'iron_help' ? _ironAid : null;
+  const cooked = (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0);
+  const made = a ? a.pieces.reduce((n, x) => n + (_pocketCount([x]) > 0 ? ironAidPure.COST[x] : 0), 0) : 0;   // forgée depuis le dernier plan
+  const key = a && a.pieces.length && cooked + made >= a.need ? a.to + ':' + a.pieces.join() : null;
+  if (!key) _aidPaid = null;
+  else if (!_aidPaid || _aidPaid.key !== key) _aidPaid = { key, at: Date.now() };
+  return _aidPaid ? _aidPaid.at : 0;
 }
 
 /** Ce que mon heartbeat dit aux autres : mon fer, et pour qui je travaille. */
@@ -2432,6 +2446,7 @@ function ironAidBeat(inv) {
   if (_ironAid && world.objective && world.objective.type === 'iron_help') {
     out.aidTo = _ironAid.to; out.aidPieces = _ironAid.pieces.slice(); out.aidIngots = _ironAid.ingots;
     out.aidHeld = !!_ironAid.ready; out.aidSupport = !!_ironAid.support; out.aidSpare = !!_ironAid.spare;
+    out.aidSince = aidPaidNow(inv) || undefined;
   }
   const safe = rdvSafeNow();                                   // « viens me retrouver là » (rendezvous.js)
   if (safe) out.safe = safe;
@@ -3713,6 +3728,8 @@ function ironAidReceiveTick() {
     if (lost) emit({ type: 'no_pick', hp: bot.health, y: Math.round(bot.entity.position.y), food: bot.food });
   }
   if (REGROUP && (wanting || _sos || !_aidBeatAt) && Date.now() - _aidBeatAt >= IRON_AID_BEAT_MS) { _aidBeatAt = Date.now(); if (_beatNow) _beatNow(); }
+  const paid = REGROUP && _ironAid ? aidPaidNow(buildCtxInv(bot)) : 0;
+  if (paid !== _aidPaidSaid) { _aidPaidSaid = paid; if (_beatNow) _beatNow(); }   // « elle est au four » : l'autre donneur l'apprend tout de suite
   if (REGROUP && (_wornArmor().size < 4 || _sos)) rdvReceiverTick();   // une pièce, ou de quoi manger
   if (REGROUP && _wornArmor().size < 4) giftLeftTick();
   const p = bot.entity.position;
