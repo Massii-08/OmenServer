@@ -20,7 +20,7 @@ function grab(re, label) {
 }
 const fnSrc = (name) => grab(new RegExp(`^(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), `function ${name}`);
 const letSrc = (name) => grab(new RegExp(`^let ${name} = [^;]+;`, 'm'), `let ${name}`);
-const NEST_FNS = ['loadNests', 'nestBrave', 'nestAt', 'workHomePos', 'noteNest', 'dropWorkInNest', 'workNest', 'shareNests', 'returnToWork'];
+const NEST_FNS = ['loadNests', 'nestBrave', 'nestAt', 'workHomePos', 'noteNest', 'dropWorkInNest', 'fledWork', 'workNest', 'shareNests', 'returnToWork'];
 
 /** Un bot, son mémo de base, l'horloge simulée ; `disk` partagé = le même bot après un redémarrage. */
 function world(o = {}) {
@@ -40,7 +40,7 @@ function world(o = {}) {
     awaitWarp: async () => { w.waited = true; return { warped: true }; },
   };
   vm.createContext(sb);
-  vm.runInContext([letSrc('_nestsLoaded'), letSrc('_nestEvAt'), ...NEST_FNS.map(fnSrc)].join('\n'), sb);
+  vm.runInContext([letSrc('_nestsLoaded'), letSrc('_nestEvAt'), letSrc('_fledAt'), grab(/^const FLED_RADIUS = .*$/m, 'FLED_RADIUS'), ...NEST_FNS.map(fnSrc)].join('\n'), sb);
   bot._mcaWorkVeto = (op) => sb.workNest(op);
   if (o.work) bot._mcaWorkHome = o.work;
   w.go = (x, y, z) => { bot.entity.position = { x, y, z }; };
@@ -223,4 +223,44 @@ test('une grappe d où un équipier s est fait chasser : de côté pour moi auss
 test('index.js : le battement de présence dit les grappes tenues et lit celles des autres', () => {
   assert.match(SRC, /shareCaveCuts\(presence\.list\(\)\);/);
   assert.match(SRC, /cuts: caveIronPick\.caveCuts\(loadCaveFails\(Date\.now\(\)\), Date\.now\(\)\)/);
+});
+
+// ── Fuir devant un ou deux archers ne fait pas un nid, mais on n'y retourne pas aussitôt ─────────────
+const B26 = { x: 1, y: 32, z: -17 };
+const fuite = (sb, w, at) => vm.runInContext(`_fledAt = ${JSON.stringify(Object.assign({}, at, { at: w.t }))};`, sb);
+
+test('carteB26/NethBot3 rejoué : chassé par deux archers, revenu 0,4 s après à 6,8 PV : refusé une minute, et tant qu il est blessé', async () => {
+  const { w, sb, bot, sent } = world({ work: B26 });
+  fuite(sb, w, { x: -2, y: 34, z: -27 });
+  w.go(72, 86, 2); bot.health = 6.8; w.t += 400;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), false);
+  assert.strictEqual(await sb.returnToWork('x'), false);
+  assert.strictEqual(w.waited, undefined);
+  assert.deepStrictEqual(w.of('home_refused_nest').map((e) => e.why), ['fled']);
+  assert.strictEqual(sb._workSet, true, 'le chantier n est pas oublié');
+  w.worn = FER3; bot.health = 17.3; w.t += 24000;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), false, 'en armure et en forme, mais ils sont encore là (8,48)');
+  w.t += 36000;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), 'work', 'une minute sans joueur : ils sont partis');
+  bot.health = 9;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), false, 'blessé, il se soigne d abord');
+  w.t += 4 * 60000;
+  assert.strictEqual(homewarp.goHome(bot, 'work'), 'work', 'cinq minutes au plus');
+  assert.deepStrictEqual(sent, ['/home work', '/home work']);
+});
+
+test('fuite loin du chantier : il reste ouvert ; près de lui, le four n est pas repris par /home work dans la minute', () => {
+  const { w, sb } = world({ work: B26 });
+  vm.runInContext(letSrc('_workPos') + '\n' + fnSrc('_workAt') + '\n_workPos = { x: 1, z: -17 };', sb);
+  fuite(sb, w, { x: 40, y: 34, z: -27 });
+  assert.strictEqual(sb.workNest('go'), null);
+  assert.ok(sb._workAt());
+  fuite(sb, w, { x: 4, y: 30, z: -20 });
+  assert.strictEqual(sb._workAt(), null);
+  w.t += 61000;
+  assert.ok(sb._workAt());
+});
+
+test('câblage : tout repli d urgence hors de l eau et de la lave est retenu, qu il fasse un nid ou non', () => {
+  assert.match(fnSrc('imminentTick'), /noteNest\(bot\.entity\.position, 'imminent', s\.nearbyHostiles\);\n\s+else if \(!s\.inWater && !s\.lavaNear\) \{ const f = bot\.entity\.position; _fledAt = \{ x: f\.x, y: f\.y, z: f\.z, at: now \}; \}/);
 });

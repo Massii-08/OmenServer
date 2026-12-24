@@ -121,7 +121,7 @@ function veille({ hp = 20, worn = 0, at = [50, 49, 27], home = [68, 66, -5], mob
     events: [], clock: { t: T0 }, warps: [], stops: [], marks: 0, Math, Object, Number, Promise,
     bot: { health: hp, food: 15, oxygenLevel: 20, entity: { id: 1, position: V(...at) }, entities: {} },
     homewarp, nearbyHostiles, IS_MAPPER: false, RANGED: new Set(['skeleton', 'stray', 'bogged']), taskToken: { cancelled: false },
-    deathzones: require('./deathzones'), NEST_MOBS: 3, noteNest: () => {}, fleeDeathCamp: async () => {}, escapeWater: async () => {},
+    deathzones: require('./deathzones'), NEST_MOBS: 3, noteNest: () => {}, _fledAt: null, fleeDeathCamp: async () => {}, escapeWater: async () => {},
     isInWater: () => false, lavaNearby: () => false, _wornArmor: () => new Set(Array.from({ length: worn }, (_, i) => `p${i}`)),
     _homeRefusedAt: {}, safeHomeVeto: () => (veto ? { why: 'camped' } : null), _safeHomePos: home && { x: home[0], y: home[1], z: home[2] },
     _foodTripBusy: false, _huntCookBusy: 0, _deathDebtBusy: false, _respawnDash: null, taskCtl: { active: null }, skeletonRushFinishing: () => false, skeletonRushYield: (by) => { sb.rendu = by; },

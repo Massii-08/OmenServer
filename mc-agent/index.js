@@ -728,6 +728,8 @@ function abandonWorkIfDeathSpot(x, z) {
 // 10 min, sauf en armure), fait un nid : ni /home work, ni /sethome work, ni grotte, ni escalier. Gardé au mémo, partagé.
 let _nestsLoaded = false;
 let _nestEvAt = {};           // une trace / 30 s et par événement
+let _fledAt = null;           // {x,y,z,at} : dernier repli d'urgence qui n'a pas fait un nid
+const FLED_RADIUS = 16; const FLED_CALM_MS = 60000; const FLED_MAX_MS = 5 * 60000; const FLED_HP = 12;   // au bout d'une minute sans joueur, ils sont partis
 
 function loadNests() {
   if (_nestsLoaded) return;
@@ -778,9 +780,21 @@ function noteNest(p, why, mobs) {
   if (r.fresh && typeof _beatNow === 'function') _beatNow();   // les équipiers le savent tout de suite
 }
 
+/**
+ * Le chantier que je viens de fuir, sans assez de monstres pour en faire un nid (des archers à huit blocs) : fermé une minute, et tant que
+ * je suis blessé. (carteB26/NethBot3, 8,57 : 6,8 PV, `/home work` 0,4 s après son repli, au milieu des mêmes archers, mort en deux secondes.)
+ */
+function fledWork() {
+  const w = _fledAt && workHomePos();
+  if (!w || Math.hypot(w.x - _fledAt.x, w.y - _fledAt.y, w.z - _fledAt.z) > FLED_RADIUS) return null;
+  const ms = Date.now() - _fledAt.at;
+  if (ms >= FLED_MAX_MS || (ms >= FLED_CALM_MS && bot.health >= FLED_HP)) return null;
+  return { x: _fledAt.x, y: _fledAt.y, z: _fledAt.z, why: 'fled' };
+}
+
 /** Veto de homewarp pour `work` : 'set' = le poser ici, 'go' = y retourner. → le nid, ou null. */
 function workNest(op) {
-  const n = nestAt(op === 'set' ? bot.entity && bot.entity.position : workHomePos());
+  const n = nestAt(op === 'set' ? bot.entity && bot.entity.position : workHomePos()) || (op === 'go' ? fledWork() : null);
   if (n && op === 'go' && !(Date.now() - (_nestEvAt.go || 0) < 30000)) {
     _nestEvAt.go = Date.now();
     emit({ type: 'home_refused_nest', x: Math.round(n.x), y: n.y, z: Math.round(n.z), why: n.why });
@@ -8399,7 +8413,7 @@ async function _duskDeepStep(sig) {
   try { deaths = _recentDeathPositions(); } catch (e) { deaths = []; }
   let work = null;
   try { const st = loadBaseState() || {}; work = st.workDepth || null; } catch (e) { work = null; }
-  if (work && typeof nestAt === 'function' && nestAt(work)) work = null;   // un nid de monstres : l'escalier, ailleurs
+  if (work && typeof nestAt === 'function' && (nestAt(work) || (typeof fledWork === 'function' && fledWork()))) work = null;   // un nid de monstres : l'escalier, ailleurs
   const night = _nightId();
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) { inWater = false; }
@@ -10826,7 +10840,7 @@ function noteFurnaceDug(old, b) {
 
 /** Le chantier `work` : { x, z, y } (y null si inconnue), ou null (dans un nid aussi : /home work y est refusé). */
 function _workAt() {
-  if (!_workSet || !_workPos || (typeof workHomePos === 'function' && nestAt(workHomePos()))) return null;
+  if (!_workSet || !_workPos || (typeof workHomePos === 'function' && (nestAt(workHomePos()) || (typeof fledWork === 'function' && fledWork())))) return null;
   const d = (loadBaseState() || {}).workDepth;
   const same = d && Math.hypot(d.x - _workPos.x, d.z - _workPos.z) <= 3;
   return { x: _workPos.x, z: _workPos.z, y: same ? d.y : null };
@@ -14780,6 +14794,7 @@ function imminentTick() {
     const late = (r) => { if (r && r.warped) return; _imminentRetryAt = Date.now() + IMMINENT_RETRY_MS; release(); };   // pas parti : il se bat
     safeWarpHome('safe', solo || (typeof _lavaExit !== 'undefined' && _lavaExit) ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).then(late, late);
     if (s.nearbyHostiles >= NEST_MOBS) noteNest(bot.entity.position, 'imminent', s.nearbyHostiles);
+    else if (!s.inWater && !s.lavaNear) { const f = bot.entity.position; _fledAt = { x: f.x, y: f.y, z: f.z, at: now }; }
   } else if (verdict === 'escape_no_warp') {
     emit({ type: 'imminent_escape_no_warp', hp: s.health, inWater: s.inWater });
     holdImminent(6000);
