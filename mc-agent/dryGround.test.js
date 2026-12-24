@@ -94,7 +94,8 @@ function sandbox({ over = {}, pos = [0.5, 65, 0.5], wet = false, swim, walk = tr
     HOME_SAFE: 'safe', SAFE_HOME_MIN_Y: 58, SAFE_MISSING_MEMO_KEY: 'safeHomeMissingAt', memo: {},
     loadBaseState: () => sb.memo, saveBaseState: (m) => { sb.memo = m; return true; }, noted: [],
     noteSafeHome: (p, why) => { sb._safeWet = false; sb._safeHomeSet = true; sb.noted.push(why); return true; },
-    spawnDangerNow: () => null, _lifeGen: 1, _safeWet: false, _safeArrival: null, _safeArrivalAt: 0, _safeHomeSet: true, _safeHomeSurface: true, _homeRefusedAt: {}, ...extra };
+    spawnDangerNow: () => null, _lifeGen: 1, _safeWet: false, _safeArrival: null, _safeArrivalAt: 0, _safeHomeSet: true, _safeHomeSurface: true, _homeRefusedAt: {},
+    _lavaExit: null, _dousedAt: 0, _safeHomePos: null, _distTo: (q) => bot.entity.position.distanceTo(new Vec3(q.x, q.y, q.z)), ...extra };
   vm.createContext(sb);
   const c = SRC.match(/^const DRY_WALK_MS = [^\n]+$/m)[0].replace('const', 'var');
   vm.runInContext(c + '\n' + ['reachDryLand', 'noteSafeArrival', 'landFirstAtSpawn', 'safeHomeVeto'].map(fnSrc).join('\n'), sb);
@@ -125,6 +126,13 @@ test('arrivée sèche, ou autre téléport → rien', async () => {
   assert.strictEqual(sb._safeWet, false); assert.strictEqual(sb.events.length, 0);
   const w = sandbox({ wet: true }); w.bot._mcaLastHome = { name: 'work', at: Date.now() };
   assert.strictEqual(await w.noteSafeArrival(), false); assert.strictEqual(w.swims, 0);
+});
+test('rentré en feu, il a couru à l eau : la maison reste bonne ; noyée, elle est condamnée quand même', async () => {
+  const at = (x) => ({ wet: true, extra: { _dousedAt: Date.now(), _safeHomePos: { x, y: 65, z: 0.5 } } });
+  const loin = sandbox(at(18.5));
+  assert.strictEqual(await loin.noteSafeArrival(), false); assert.strictEqual(loin._safeWet, false); assert.strictEqual(loin.swims, 0);
+  const dedans = sandbox(at(1.5)); await dedans.noteSafeArrival();
+  assert.strictEqual(dedans._safeWet, true);
 });
 test('réapparition : eau → rive d abord ; berge avec hostile → la garde d abord ; sol sec → rien', async () => {
   const e = sandbox({ over: LAC, wet: true, swim: (s) => { s.wet = false; s.bot.entity.position = new Vec3(6.5, 65, 0.5); } });

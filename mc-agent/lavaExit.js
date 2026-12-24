@@ -11,8 +11,13 @@ const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const HOT = /lava|fire|magma|cactus|sweet_berry|powder_snow|wither_rose|cobweb/;
 const EXIT_NODES = 500;
 const EXIT_RADIUS = 7;
-const WATER_NODES = 900;
-const WATER_STEPS = 22;             // ~4 s de course ; au-delà le feu a presque fini
+const WATER_NODES = 2500;
+const WATER_STEPS = 22;             // ~4 s de course : de quoi se dérouter d'un travail
+const LAVA_FIRE_S = 15;             // ce que dure le feu après la lave, 1 PV par seconde
+const LAVA_HP = 10;                 // PV par bloc de lave à nager : 0,8 bloc/s, 4 PV par demi-seconde
+const RUN_BPS = 5;
+const KEEP_HP = 6;                  // ce qu'il doit lui rester une fois éteint (en dessous, un monstre suffit à le renvoyer chez lui)
+const HOME_GAIN = 4;                // rentrer coûte un trajet : pas pour moins de deux cœurs
 
 const full = (b) => !!b && b.boundingBox === 'block';
 const isLava = (b) => !!b && (b.name === 'lava' || b.name === 'flowing_lava');
@@ -31,16 +36,22 @@ function safety(blockAt, c) {
 }
 
 /**
- * PUR — le plus court chemin hors de la lave ou du feu, à travers la lave s'il le faut. → { x, y, z, steps, next } | null.
- * `next` = la première case à viser. Une case qui borde la lave ne vaut que s'il n'y a pas mieux à 2 pas de plus.
+ * PUR — le plus court chemin hors de la lave ou du feu, à travers la lave s'il le faut. → { x, y, z, steps, next, lava } | null.
+ * `next` = la première case à viser, `lava` = blocs de lave à nager d'ici là. Une case qui borde la lave ne vaut que s'il n'y a pas
+ * mieux à 2 pas de plus.
  */
 function exitRoute({ blockAt, self } = {}) {
   if (typeof blockAt !== 'function' || !self) return null;
   const start = Object.assign(cellOf(self), { steps: 0, first: null });
+  const hot = isLava(blockAt(start.x, start.y, start.z));
+  start.lava = 0;
+  /** Ce qui reste de la case de départ dans cette direction, demi-largeur comprise. */
+  const rest = (n) => (n.x !== start.x ? (n.x > start.x ? start.x + 1 - self.x : self.x - start.x) + 0.2
+    : n.z !== start.z ? (n.z > start.z ? start.z + 1 - self.z : self.z - start.z) + 0.2 : n.y > start.y ? start.y + 1 - self.y : 0);
   const queue = [start];
   const seen = new Set([start.x + ',' + start.y + ',' + start.z]);
   let edge = null;
-  const done = (c) => ({ x: c.x, y: c.y, z: c.z, steps: c.steps, next: c.first || { x: c.x, y: c.y, z: c.z } });
+  const done = (c) => ({ x: c.x, y: c.y, z: c.z, steps: c.steps, lava: c.lava, next: c.first || { x: c.x, y: c.y, z: c.z } });
   for (let i = 0; i < queue.length && i < EXIT_NODES; i++) {
     const c = queue[i];
     if (edge && c.steps > edge.steps + 2) break;
@@ -56,17 +67,39 @@ function exitRoute({ blockAt, self } = {}) {
       const n = { x: c.x + dx, y: c.y + dy, z: c.z + dz };
       if (Math.max(Math.abs(n.x - start.x), Math.abs(n.y - start.y), Math.abs(n.z - start.z)) > EXIT_RADIUS) continue;
       if (!pass(blockAt(n.x, n.y, n.z)) || !pass(blockAt(n.x, n.y + 1, n.z))) continue;
-      // Monter d'une marche : la tête doit passer, et il faut un appui (la marche elle-même).
-      if (dy === 1 && (dx || dz) && (!pass(blockAt(c.x, c.y + 2, c.z)) || !full(blockAt(n.x, n.y - 1, n.z)))) continue;
+      // Monter d'une marche : la tête doit passer, et il faut un appui (la marche elle-même). Au-dessus de la lave, en l'air, rien
+      // ne le porte : il ne saute pas de là (carteC15/NethBot3, carteC18/NethBot2 et carteC19/NethBot3 visaient une rive deux blocs trop haute).
+      if (dy === 1 && (dx || dz) && (!pass(blockAt(c.x, c.y + 2, c.z)) || !full(blockAt(n.x, n.y - 1, n.z)) || !(wet || full(blockAt(c.x, c.y - 1, c.z))))) continue;
       const key = n.x + ',' + n.y + ',' + n.z;
       if (seen.has(key)) continue;
       seen.add(key);
       n.steps = c.steps + 1;
+      n.lava = (c === start ? (hot ? rest(n) : 0) : c.lava) + (isLava(blockAt(n.x, n.y, n.z)) ? 1 : 0);
       n.first = c.first || { x: n.x, y: n.y, z: n.z };
       queue.push(n);
     }
   }
   return edge ? done(edge) : null;
+}
+
+/**
+ * PUR — en feu (24/12 : 15 s de feu après la lave, 15 PV ; trois morts à la carte C, brûlés dans la grotte ou trop tard à la maison).
+ * Chaque voie se compte en PV : la lave encore à nager (`lava` blocs, null = pas de sortie), puis 1 PV par seconde jusqu'à
+ * l'eau (`water` pas, null = aucune à pied) ou jusqu'à la fin du feu (`left` secondes). À pied s'il lui en reste assez ; sinon la
+ * maison (`home()` → { steps: pas de la maison à l'eau, camped } | null) si elle coûte nettement moins, ou moins tout court quand un
+ * coup de plus le tuerait ici.
+ * → { go: 'water' | 'home' | 'stay', foot, far }
+ */
+function burnPlan({ hp, left = LAVA_FIRE_S, lava = 0, water = null, bucket = false, home = null } = {}) {
+  const run = (steps) => Math.min(left, Number.isFinite(steps) ? steps / RUN_BPS + 0.5 : left);
+  const foot = lava === null ? Infinity : lava * LAVA_HP + (bucket ? 1 : run(water));
+  const near = lava !== null && (bucket || Number.isFinite(water)) ? 'water' : 'stay';
+  if (hp - foot >= KEEP_HP) return { go: near, foot, far: null };
+  const h = typeof home === 'function' ? home() : null;
+  if (!h) return { go: near, foot, far: null };
+  const far = (lava === 0 ? 0.5 : 1) + run(h.steps);
+  const better = !h.camped && far < foot && (foot - far >= HOME_GAIN || hp - foot < HOME_GAIN);
+  return { go: better || hp <= foot ? 'home' : near, foot, far };
 }
 
 /** PUR — l'eau la plus proche à pied sans creuser, pour s'éteindre. → { x, y, z, steps } | null. */
@@ -96,4 +129,4 @@ function waterRoute({ blockAt, self, maxSteps = WATER_STEPS } = {}) {
   return null;
 }
 
-module.exports = { exitRoute, waterRoute, safety, WATER_STEPS };
+module.exports = { exitRoute, waterRoute, burnPlan, safety, WATER_STEPS, LAVA_FIRE_S, KEEP_HP, RUN_BPS };
