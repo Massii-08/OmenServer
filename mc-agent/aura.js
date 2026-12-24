@@ -39,10 +39,14 @@ function attackCooldownMs(name) {
   return Math.ceil(1000 / _speed(name));
 }
 
+// L'épée se charge en 12,5 ticks ; au douzième le serveur la compte à 0,99999994, et quatre coups de 5 laissent 0,000001 PV à un creeper
+// ou à un squelette : il en faut un cinquième (arène 24/12, 6 fois sur 6 ; au treizième tick, mort). 640 ms : treize ticks, moins le jeu de l'horloge.
+const SWORD_LATE_MS = 15;
+
 /** PUR — le cooldown est-il écoulé depuis le dernier coup ? */
 function cooldownReady(lastHitAt, now, heldName) {
   if (!lastHitAt) return true;
-  return now - lastHitAt >= attackCooldownMs(heldName);
+  return now - lastHitAt >= attackCooldownMs(heldName) + (heldName && heldName.endsWith('_sword') ? SWORD_LATE_MS : 0);
 }
 
 /** PUR — une arme de mêlée ? (épée ou hache, comme tools.bestWeapon) */

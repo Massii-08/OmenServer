@@ -27,6 +27,8 @@ const run = (sb, code) => vm.runInContext("'use strict';\n" + code, sb);
 const mob = (name, dx, extra = {}) => Object.assign({ id: 100 + dx, name, kind: 'Hostile mobs', type: 'hostile',
   position: { x: dx, y: 70, z: 0 }, height: 1.95, isValid: true }, extra);
 
+const RISE = [0, 0.42, 0.75, 1, 1.17, 1.25, 1.25, 1.18, 1.02, 0.8, 0.5, 0.12, 0];   // un saut, tick par tick, dans la vraie physique
+
 function sandbox({ entities = [], held = null, items = [], digging = false, using = false, pvpTarget = null, clock = { t: 1_700_000_000_000 }, shelter = null } = {}) {
   const sb = {
     events: [], calls: [], keys: {}, clock,
@@ -63,6 +65,8 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     _shelterInFlight: shelter, _stillBusy: false,
     shelterInPit: require('./skills/shelter').inPit,
     lavaGuard: require('./lavaGuard'),   // fuite creeper : fenêtre stricte anti-lave (23/10)
+    attackCooldownMs: A.attackCooldownMs, edgeGuard: { leapHazard: () => sb.hazard || null },
+    crit: Object.assign({}, require('./crit'), { headroom: () => !!sb.room, critTick: (b, { can }) => [7, 8, 9, 10].find((i) => can({ x: b.entity.position.x, y: 70 + RISE[i], z: 0 }, i * 50)) || null }),
   };
   vm.createContext(sb);
   for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_RELEASE_GAP', 'CREEPER_LEAVE_MAX_MS', 'CREEPER_TRAP_RADIUS', 'CREEPER_ZONE_MS', 'CREEPER_PACK_RADIUS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
@@ -70,7 +74,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
-  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'creeperArm', 'creeperDraw', 'creeperDue', 'creeperWalksTo', 'creeperCanCome', 'creeperTraps', 'creeperZoneNow', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'shieldOnArm', 'creeperBrace', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
+  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'critLeap', 'creeperArm', 'creeperHop', 'creeperDraw', 'creeperDue', 'creeperWalksTo', 'creeperCanCome', 'creeperTraps', 'creeperZoneNow', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'shieldOnArm', 'creeperBrace', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
   return sb;
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -378,6 +382,91 @@ test('creeperTick : la roche juste derrière lui avant le premier coup → l ép
 });
 test('creeperTick : la hache du bûcheron reste dans sa main après le combat', async () => {
   assert.strictEqual((await axeFight({ held: 'stone_axe', from: 7.9, blows: 5 })).did, '!creeper !creeper !creeper');
+});
+/**
+ * Le combat tick par tick, avec la place de sauter : le creeper vient à 2,7 blocs/s, s'arrête à 3 blocs pour gonfler, et un coup
+ * le renvoie (3,5 blocs en sprint, 2 sinon). Le serveur : ×1,5 en retombant, sans sprint. → les coups portés, '*' = critique.
+ */
+const leapFight = async ({ held, from, hp = 20, items = ['stone_pickaxe', 'stone_sword', 'stone_axe'], ticks = 160, wall = Infinity, hazard = null, each = () => {} }) => {
+  const cr = mob('creeper', from); cr.metadata = []; cr.metadata[9] = hp;
+  const sb = sandbox({ entities: [cr], held, items });
+  Object.assign(sb, { room: true, hazard, _wornArmor: () => new Set() });
+  sb.bot.blockAt = (q) => (q.y < 70 || q.x >= wall ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' });
+  const me = sb.bot.entity, keys = sb.bot.setControlState, blows = [];
+  Object.assign(me, { onGround: true, velocity: { x: 0, y: -0.08, z: 0 } });
+  let air = 0, jump = false, x = from, stun = 0, lit = 0;
+  sb.bot.setControlState = (k, v) => { keys(k, v); if (k === 'jump' && v) jump = true; };
+  sb.bot.attack = () => {
+    const c = air >= 7 && !sb.keys.sprint, far = sb.keys.sprint ? 3.5 : 2;
+    blows.push((c ? '*' : '') + sb.bot.heldItem.name.replace('stone_', '')); sb.at = sb.clock.t;
+    cr.metadata[9] = Math.max(0, cr.metadata[9] - require('./creeperFight').blowOf(sb.bot.heldItem.name) * (c ? 1.5 : 1));
+    x = Math.min(x + far, wall - 0.3); stun = 10;
+  };
+  run(sb, 'creeperTick()'); await flush();
+  for (let i = 1; i <= ticks && cr.metadata[9] > 0; i++) {
+    if (me.onGround && jump) air = 1; else if (air) air = air >= 12 ? 0 : air + 1;
+    jump = false;
+    me.onGround = !air; me.position = { x: 0, y: 70 + (RISE[air] || 0), z: 0 }; me.velocity.y = air ? RISE[air + 1] - RISE[air] || -0.4 : -0.08;
+    if (stun) stun--; else if (x > 2.95) x -= 0.135;
+    if (x <= 3) { lit = lit || sb.clock.t; cr.metadata[16] = 1; } else if (x > 7) { lit = 0; cr.metadata[16] = -1; }
+    cr.position = { x, y: 70, z: 0 };
+    const n = blows.length; move(sb); await flush();
+    if (air > 1) assert.strictEqual(blows.length, n, 'en l air, le coup ne part qu avec notre position');
+    run(sb, 'if (_creeperFlee && _creeperFlee.hop) creeperMoveTick(true)');
+    if (i % 5 === 0) { run(sb, 'creeperTick()'); await flush(); }
+    each(sb, { cr, air, lit });
+  }
+  sb.clock.t += 250; run(sb, 'creeperTick()'); await flush();
+  return { sb, did: blows.join(' '), ev: sb.events.find((e) => e.type === 'creeper_strike'), left: cr.metadata[9] };
+};
+// Arène (24/12) : 9 au sol, 13,5 en retombant. Un coup en sprint, qui le renvoie, puis un critique qui le tue.
+test('creeper, la place de sauter : la hache, un coup en sprint et un critique ; deux coups au lieu de trois', async () => {
+  const { did, ev } = await leapFight({ held: 'stone_pickaxe', from: 7.9 });
+  assert.strictEqual(did, 'axe *axe');
+  assert.deepStrictEqual([ev.hits, ev.crits, ev.killed, ev.weapon], [2, 1, 1, 'stone_axe']);
+});
+test('creeper : l épée ouvre à 4,5 blocs, la hache finit en deux coups simples, sans saut pour rien', async () => {
+  const jumps = []; const { did } = await leapFight({ held: 'stone_sword', from: 4.5, each: (sb, { air }) => { if (air === 1) jumps.push(sb.clock.t); } });
+  assert.strictEqual(did, 'sword axe axe'); assert.deepStrictEqual(jumps, []);
+});
+test('creeper bloqué contre la roche : un critique à chaque recharge, trois coups d épée au lieu de quatre', async () => {
+  let lit = 0; const { sb, did, ev } = await leapFight({ held: 'stone_sword', from: 3, wall: 3.3, each: (s, o) => { lit = lit || o.lit; } });
+  assert.strictEqual(did, 'sword *sword *sword'); assert.strictEqual(ev.crits, 2);
+  assert.ok(sb.at - lit <= 1350, `la mèche dure 1,5 s, le dernier coup tombe à ${sb.at - lit} ms`);
+});
+// Arène (24/12, pien0) : quatre soufflés sur douze. L'épée prête, on attendait le critique : premier coup à 2,8 blocs au lieu de 3,8, la mèche déjà allumée.
+test('creeper qui vient, la roche dans le dos : l épée prête, le premier coup part au plus loin, sans saut', async () => {
+  const at = []; const { did } = await leapFight({ held: 'stone_sword', from: 4.2, wall: 4.5, each: (sb, { cr }) => { if (sb.at && !at.length) at.push(sb.at, cr.position.x); } });
+  assert.match(did, /^sword /); assert.ok(at[1] > 3, 'à ' + at[1] + ' blocs, mèche éteinte');
+});
+// Même scène : repoussé contre la marche, son élan prolongé le mettait hors de portée ; saut 0,25 s trop tard, soufflé avant le troisième coup.
+test('creeperHop : bloqué, on juge sa place, pas son élan, et le saut tient dans la recharge ; renvoyé, on suit son élan', () => {
+  const sb = sandbox({ held: 'stone_sword', items: ['stone_sword'] }); sb.room = true;
+  Object.assign(sb.bot.entity, { position: { x: 0, y: 70, z: 0 }, onGround: true, velocity: { x: 0, y: -0.08, z: 0 } });
+  const hop = (ms, o) => {
+    sb.f = { foe: mob('creeper', 3, { position: { x: 3, y: 70, z: 0 } }), room: true, hp: 7, flung: false, track: { see: () => ({ x: 2, z: 0, age: 50 }) }, ...o };
+    run(sb, `_auraLastHitAt = Date.now() - ${ms}`);
+    return run(sb, `creeperHop(f, bot.entity.position, { held: 'stone_sword', ready: ${ms >= 625}, hit: ${ms >= 625}, fusing: false, fuseMs: 0, gap: 3 }, Date.now())`);
+  };
+  assert.deepStrictEqual([hop(50), hop(300), hop(700)], [null, 'jump', null]);
+  assert.strictEqual(hop(300, { flung: true }), null, 'il s éloigne encore');
+  assert.strictEqual(hop(300, { track: { see: () => ({ x: -2.7, z: 0, age: 50 }) } }), 'jump', 'il revient : le saut, pas l attente');
+  assert.strictEqual(hop(50, { track: { see: () => ({ x: -2.7, z: 0, age: 50 }) } }), null, 'jamais « attendre » : arme prête, on charge');
+});
+test('creeper : mèche allumée et un coup prêt à portée → il part, pas de saut ; en l air, le plan ne le fait pas partir en courant', async () => {
+  const cr = mob('creeper', 2.9, { position: { x: 3.4, y: 70, z: 0.5 } }); cr.metadata = []; cr.metadata[9] = 11; cr.metadata[16] = 1;
+  const sb = sandbox({ entities: [cr], held: 'stone_axe', items: ['stone_axe'] });
+  Object.assign(sb, { room: true, _wornArmor: () => new Set() }); sb.bot.blockAt = tunnel(-20, 20);
+  Object.assign(sb.bot.entity, { position: { x: 0.5, y: 70, z: 0.5 }, onGround: true, velocity: { x: 0, y: -0.08, z: 0 } });
+  run(sb, 'creeperTick()'); move(sb);
+  assert.deepStrictEqual([sb.calls.filter((c) => c === 'attack:creeper').length, sb.keys.jump], [1, false]);
+  run(sb, 'const f0 = _creeperFlee; f0.hop = Date.now(); f0.mode = "strike"; f0.fuseAt = Date.now() - 1000'); sb.clock.t += 100;
+  run(sb, 'creeperTick()'); assert.strictEqual(run(sb, '_creeperFlee.mode'), 'strike');
+  sb.clock.t += 500; run(sb, 'creeperTick()'); assert.strictEqual(run(sb, '_creeperFlee.mode'), 'run', 'mèche tardive et une issue : retombé, il part');
+});
+test('creeper : un vide ou de la lave au bout du saut → jamais de saut, trois coups', async () => {
+  const { did } = await leapFight({ held: 'stone_pickaxe', from: 7.9, hazard: 'lava' });
+  assert.strictEqual(did, 'axe axe axe');
 });
 // Arène (24/12), cul-de-sac : la hache sortie avec un zombie dans le dos, 1,25 s sans un coup, 13,6 PV perdus au lieu de 5.
 test('creeperTick : un zombie au contact et pas d issue → l épée, pas la hache', async () => {

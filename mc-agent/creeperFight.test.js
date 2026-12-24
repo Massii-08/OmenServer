@@ -129,6 +129,35 @@ test('creeperWeapon : un autre monstre au contact → l épée, qui sert contre 
   assert.strictEqual(arm({ crowd: true, held: 'stone_sword', gap: 5, hp: 15, sinceMs: 300, hitMs: 300 }), 'stone_sword');
   assert.strictEqual(F.creeperWeapon({ names: ['stone_axe'], held: null, crowd: true }), 'stone_axe', 'pas d épée');
 });
+// Le coup critique (crit.js) : ×1,5 en retombant d'un saut. 9 puis 13,5 : deux coups de hache.
+test('creeperWeapon : la place de sauter → deux coups de hache ; prête une demi-seconde après son arrivée au plus', () => {
+  const hop = (o) => arm({ crit: true, ...o });
+  for (const held of ['stone_pickaxe', 'stone_sword']) for (const gap of [5.5, 8]) assert.strictEqual(hop({ held, gap }), 'stone_axe', `${held}, à ${gap} blocs : 2 coups au lieu de 3`);
+  for (const gap of [3.2, 4, 5]) assert.strictEqual(hop({ gap }), 'stone_sword', 'à ' + gap + ' : la mèche brûlerait plus d une demi-seconde devant une hache vide');
+  assert.strictEqual(hop({ gap: 5, held: 'stone_sword', hp: 15, sinceMs: 300, hitMs: 300 }), 'stone_axe', 'encore deux coups dans les deux cas : 9 + 6 n a pas besoin du critique');
+  assert.strictEqual(hop({ gap: 6, held: 'stone_sword', hp: 7 }), 'stone_axe', 'un coup simple de hache, plutôt qu un critique d épée à réussir');
+  assert.strictEqual(hop({ gap: 6, held: 'stone_sword', hp: 5 }), 'stone_sword', 'un coup d épée suffit');
+  assert.strictEqual(hop({ names: ['diamond_sword', 'stone_axe'], held: 'diamond_sword' }), 'diamond_sword', '7 puis 13,5 : deux coups aussi');
+});
+test('creeperWeapon : bloqué contre la roche, avec la place de sauter → l épée, chaque coup critique ; la hache si elle est déjà prête', () => {
+  const stuck = (o) => arm({ gap: 3.2, flung: false, crit: true, ...o });
+  assert.strictEqual(stuck({ held: 'stone_sword' }), 'stone_sword', '5 + 7,5 + 7,5 en 1,25 s');
+  assert.strictEqual(stuck({ held: 'stone_pickaxe', sinceMs: 0 }), 'stone_sword');
+  assert.strictEqual(stuck({ held: 'stone_axe' }), 'stone_axe', '9 + 13,5 en 1,25 s');
+  assert.strictEqual(stuck({ held: 'stone_axe', hp: 11, sinceMs: 300, hitMs: 300 }), 'stone_axe', 'le critique le tue');
+});
+test('hopNow : sauter seulement si le critique tue et que le coup simple ne tue pas ; mèche allumée, jamais à la place d un coup prêt', () => {
+  const hop = (o) => F.hopNow({ hp: 11, blow: 9, hit: false, fusing: false, flung: true, ...o });
+  assert.strictEqual(hop(), true);
+  assert.strictEqual(hop({ hit: true }), true, 'à portée, mèche éteinte : 0,35 s de plus, et il est mort');
+  assert.strictEqual(hop({ hit: true, fusing: true }), false, 'ce coup part maintenant');
+  assert.strictEqual(hop({ fusing: true }), true, 'l arme se recharge de toute façon');
+  for (const hp of [20, 9, 2]) assert.strictEqual(hop({ hp }), false, hp > 9 ? 'le coup en sprint le renvoie plus loin' : 'un coup simple suffit');
+  // Arène (24/12, pien0) : devant un creeper qui descend l'escalier, on attendait le critique l'épée prête ; premier coup à 2,8 blocs, mèche allumée, soufflé.
+  assert.strictEqual(hop({ hp: 20, flung: false }), true, 'il ne recule pas : le saut tient dans la recharge');
+  assert.strictEqual(hop({ hp: 20, flung: false, ready: true }), false, 'arme prête : le coup le plus tôt possible');
+  assert.strictEqual(hop({ hp: 11, flung: false, ready: true, hit: true }), false);
+});
 test('spareBlow : un coup au zombie tant que le creeper n est pas à portée ; à la hache, seulement si elle est rechargée à mi-mèche', () => {
   const at = (gap, held) => F.spareBlow({ gap, held });
   assert.deepStrictEqual([at(3.4, 'stone_sword'), at(3.7, 'stone_sword'), at(6, 'stone_sword')], [false, true, true]);

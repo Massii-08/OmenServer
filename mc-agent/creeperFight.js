@@ -8,6 +8,7 @@
 // PUR : aucune lecture du monde. Câblage : index.js, creeperFleeStep (le choix) et creeperMoveTick (les touches).
 
 const { attackCooldownMs } = require('./aura');
+const { CRIT } = require('./crit');
 
 const REACH = 3;                 // portée d'un joueur : de l'œil à la boîte du creeper (0,6 × 1,7)
 const CHARGE_GAP = 4.8;          // d'ici, deux ou trois foulées amènent le coup à ~3,2 blocs, mèche éteinte
@@ -92,16 +93,17 @@ function creeperMove({ dist, seen, fusing, fuseMs = 0, armed, alone, hp, route =
 
 /**
  * PUR — un pas du combat : 'hit' | 'charge' (vers lui, en sprint) | 'back' (à reculons, face à lui) | 'hold'.
- * @param {{gap, reach, fusing, fuseMs, ready, room, idleMs}} o  gap : centre à centre ; room : la place derrière soi est
- *   libre ; idleMs : depuis quand on l'attend sans bouger
+ * @param {{gap, reach, fusing, fuseMs, ready, room, idleMs, hop}} o  gap : centre à centre ; room : la place derrière soi est
+ *   libre ; idleMs : depuis quand on l'attend sans bouger ; hop : il vient, et un critique le tuera : on l'attend pour sauter
  */
-function strikeStep({ gap, reach, fusing, fuseMs = 0, ready, room, idleMs = 0 } = {}) {
+function strikeStep({ gap, reach, fusing, fuseMs = 0, ready, room, idleMs = 0, hop = false } = {}) {
   if (ready && reach <= REACH) return 'hit';
   if (fusing) {
     if (room) return 'back';                                        // il ne bouge plus : au-delà de 7 blocs la mèche s'éteint
     return ready && fuseMs < LATE_FUSE_MS && gap <= CHARGE_GAP ? 'charge' : 'hold';
   }
   if (!ready) return room && gap < KEEP_GAP ? 'back' : 'hold';
+  if (hop) return 'hold';
   return gap <= CHARGE_GAP || idleMs >= IDLE_MS ? 'charge' : 'hold';
 }
 
@@ -157,6 +159,9 @@ const PACE = 2.7;                // blocs/s, quand il vient
 const FLUNG_DIST = 1.1;          // un coup qui le renvoie le déplace d'autant en 0,3 s ; bloqué, jamais de plus d'un bloc
 const SEE_MS = 300;
 const SPARE_LATE_MS = 700;       // la mèche dure 1,5 s : frappé à sa moitié, il repart encore à 6 blocs
+const LATE_MS = 500;             // une arme prête d'autant plus tard que l'autre : la mèche brûlerait devant une main vide
+const RISE_MS = 350;             // un saut : le temps de monter et de commencer à retomber
+const HOP_FUSE_MS = 1200;        // mèche allumée : le critique tombe avant, ou l'on ne saute pas
 
 /** PUR — PV ôtés par un coup à pleine charge (Java 1.21). La table de survival.js compte exprès les haches comme les épées. */
 function blowOf(name) {
@@ -178,21 +183,40 @@ function flings({ blockAt, self, foe }) {
 /**
  * PUR — épée ou hache contre CE creeper → le nom de l'arme (null : aucune). Celle qui le tue en le moins de coups ; à égalité,
  * celle qui sera prête à son arrivée, et jamais d'échange qui ne gagne rien. Un autre monstre au contact : l'épée, pour les deux.
- * @param {{names, held, sinceMs, hp, gap, hitMs, flung, switched, crowd}} o  sinceMs : âge de la recharge ; hitMs : depuis notre
- *   dernier coup sur lui ; flung : un coup le renvoie ; switched : arme déjà échangée depuis (deux creepers côte à côte : sans fin)
+ * @param {{names, held, sinceMs, hp, gap, hitMs, flung, switched, crowd, crit}} o  sinceMs : âge de la recharge ; hitMs : depuis
+ *   notre dernier coup sur lui ; flung : un coup le renvoie ; switched : arme déjà échangée depuis (deux creepers côte à côte :
+ *   sans fin) ; crit : la place de sauter, donc le coup critique (crit.js)
  */
-function creeperWeapon({ names, held, sinceMs = Infinity, hp = 20, gap = 0, hitMs = Infinity, flung = true, switched = false, crowd = false } = {}) {
+function creeperWeapon({ names, held, sinceMs = Infinity, hp = 20, gap = 0, hitMs = Infinity, flung = true, switched = false, crowd = false, crit = false } = {}) {
   const best = (re) => names.filter((n) => re.test(n)).sort((a, b) => blowOf(b) - blowOf(a) || attackCooldownMs(a) - attackCooldownMs(b))[0];
   const kit = [best(/_sword$/), best(/_axe$/)].filter(Boolean);
   if (kit.length < 2 || crowd) return kit[0] || null;
   if (kit.includes(held) && (switched || (!flung && hitMs < SEE_MS))) return held;   // trop tôt pour savoir s'il recule
   const top = Math.max(...kit.map(blowOf));
   const wait = (n) => Math.max(0, attackCooldownMs(n) - (n === held ? sinceMs : 0));
-  const close = (left) => (left > 0 ? Math.min(...kit.map((n) => attackCooldownMs(n) + close(left - blowOf(n)))) : 0);   // la suite, s'il reste collé
+  const more = crit ? CRIT : 1;
+  // Renvoyé : un coup par retour, et le critique seulement s'il le tue (hopNow). Collé : la cadence, et tout coup qu'on attend peut l'être.
+  const hits = (left, blow, k) => (left <= 0 ? 0 : left <= blow * k ? 1 : 1 + hits(left - blow, top, k));
+  const close = (left, k) => (left > 0 ? Math.min(...kit.map((n) => attackCooldownMs(n) + close(left - blowOf(n) * k, k))) : 0);
   const here = Math.max((gap - HIT_GAP) / PACE * 1000, RETURN_MS - hitMs);
-  const cost = (n) => (flung ? Math.max(wait(n), here) + Math.ceil(Math.max(0, hp - blowOf(n)) / top) * RETURN_MS : wait(n) + close(hp - blowOf(n)));
-  return kit.sort((a, b) => cost(a) - cost(b) || close(hp - blowOf(a)) - close(hp - blowOf(b))
-    || (b === held) - (a === held) || (flung ? Math.ceil(hp / blowOf(a)) - Math.ceil(hp / blowOf(b)) : attackCooldownMs(a) - attackCooldownMs(b)))[0];
+  const at = (n) => Math.max(wait(n), here), late = Math.min(...kit.map(at)) + LATE_MS;
+  const keys = (n) => {
+    const b = blowOf(n), swap = n === held ? 0 : 1;
+    if (!flung) return [wait(n) + close(hp - b * (wait(n) >= RISE_MS ? more : 1), more), close(hp - b, more), swap, attackCooldownMs(n)];
+    return [crit && at(n) > late ? 1 : 0, hits(hp, b, more), hits(hp, b, 1), at(n), close(hp - b, 1), swap, Math.ceil(hp / b)];
+  };
+  const [a, b] = kit.map(keys), i = a.findIndex((v, k) => v !== b[k]);
+  return i >= 0 && b[i] < a[i] ? kit[1] : kit[0];
+}
+
+/**
+ * PUR — sauter pour un coup critique ? S'il le tue, et qu'un coup simple ne le tue pas : sans sprint, il recule moins ; mèche
+ * allumée, un coup possible (`hit`) part tout de suite. Contre la roche il ne recule pas et chaque dixième compte : le saut
+ * tient dans la recharge, ou rien (`ready` : l'arme est prête).
+ */
+function hopNow({ hp, blow, ready, hit, fusing, flung }) {
+  if (hp <= blow) return false;
+  return flung ? hp <= blow * CRIT && !(hit && fusing) : !ready;
 }
 
 /** PUR — cet autre monstre EN VUE empêche-t-il de se battre ? */
@@ -217,6 +241,6 @@ function createFoeMemo() {
 }
 
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, braceNow, drawFirst, blowOf, spareBlow, flings, creeperWeapon, crowds, createFoeMemo,
-  FLUNG_DIST, BLAST_GAP, REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
+  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, braceNow, drawFirst, blowOf, spareBlow, flings, creeperWeapon, hopNow, crowds, createFoeMemo,
+  HOP_FUSE_MS, FLUNG_DIST, BLAST_GAP, REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };
