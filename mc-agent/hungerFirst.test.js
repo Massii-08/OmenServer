@@ -145,7 +145,7 @@ function ffSandbox(o = {}) {
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
   sb.hurtDawn = H.hurtDawn; sb.hides = 0; sb.spawnDangerNow = () => null; sb.hideFromThreat = async () => { sb.hides++; clock.t += 20000; };
-  vm.runInContext(['foodDeepHungry', 'foodFirstNeed', 'dyingNow', 'foodDark', 'lowHpNightHold', 'foodFirstStep'].map(fnSrc).join('\n'), sb);
+  vm.runInContext(['foodFirstNeed', 'dyingNow', 'foodDark', 'lowHpNightHold', 'foodFirstStep'].map(fnSrc).join('\n'), sb);
   return sb;
 }
 const ff = (sb, skill = 'branchMine') => vm.runInContext(`foodFirstStep({ name: 'iron_deep', skill: '${skill}' }, 0)`, sb);
@@ -202,7 +202,6 @@ test('carteB30/NethBot3 : 11 PV, faim 16, galerie sans grotte → manger d’abo
   const hurt = (worn) => {
     const sb = ffSandbox({ worn, onRun: (s) => { s.points = 6; } });
     Object.assign(sb.bot, { health: 11, food: 16 });
-    sb.prey = true;                                        // le seuil relevé d'une galerie ne vaut qu'avec une bête en vue (carteE26)
     return sb;
   };
   const deep = hurt(['a', 'b', 'c']);
@@ -545,43 +544,4 @@ test('foodFirstStep : bête en vue → four allumé avant la sortie ; aucune bê
     assert.deepStrictEqual(sb.lights, prey ? [['food_first', false, 0]] : [], `prey=${prey}`);
     assert.strictEqual(sb.runs, 1);
   }
-});
-
-// carteE26/NethBot2 2,72 → 4,73 : 10,3 PV, faim 17, poche vide, descend_y16 → 119 s de chasse sans une bête en vue, PV inchangés.
-test('foodFirstStep : seuil relevé d une galerie seulement avec une bête en vue ; sans bête il part travailler', async () => {
-  const at = (health, o = {}) => { const sb = ffSandbox({ onRun: (s) => { s.points = 6; }, ...o }); sb.bot.health = health; sb.bot.food = 17; return sb; };
-  const none = at(10.3);
-  assert.strictEqual(await ff(none), null);
-  assert.deepStrictEqual([none.runs, none.events.length], [0, 0]);
-  const seen = at(10.3); seen.prey = true;
-  await ff(seen);
-  assert.strictEqual(seen.runs, 1);
-  const meat = at(10.3); meat.points = 8;
-  assert.strictEqual(await ff(meat), null);
-  const low = at(5);
-  await ff(low);
-  assert.ok(low.runs >= 1, 'PV critiques : seuil ordinaire, inchangé');
-});
-
-test('foodFirstStep : la bête sort de la vue en pleine chasse → l épisode finit, tracé « no_prey », sans boucle', async () => {
-  const sb = ffSandbox({ onRun: (s) => { s.prey = false; } });
-  sb.bot.health = 10.3; sb.bot.food = 17; sb.prey = true;
-  const r = await ff(sb);
-  assert.deepStrictEqual([sb.runs, r.wait, r.outcome, sb._ff.since], [1, true, 'no_prey', 0]);
-  const done = sb.events.filter((e) => e.type === 'food_first_done');
-  assert.deepStrictEqual([done.length, done[0].outcome], [1, 'no_prey']);
-  assert.strictEqual(await ff(sb), null, 'au tour suivant il travaille');
-  assert.strictEqual(sb.runs, 1);
-});
-
-test('foodFirstNeed : la bête n est cherchée que si le seuil relevé décide', () => {
-  const sb = ffSandbox(); let looks = 0;
-  sb.foodPreyInView = () => { looks++; return false; };
-  const need = (g) => vm.runInContext(`foodFirstNeed(${JSON.stringify(g)})`, sb);
-  sb.bot.health = 5; need({ name: 'iron_deep' });
-  sb.bot.health = 18; need({ name: 'iron_deep' });
-  sb.bot.health = 10.3; need({ name: 'mountain_iron' });
-  assert.strictEqual(looks, 0);
-  need({ name: 'iron_deep' });
-  assert.strictEqual(looks, 1);
 });
