@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { assessDrop, safeToDrop } = require('./fallCheck');
+const { assessDrop, safeToDrop, isSpike, spikeFall, SPIKE_TOP } = require('./fallCheck');
 
 // monde vertical simulé : map y → nom de bloc (colonne x=0,z=0)
 function columnAt(col) {
@@ -61,6 +61,24 @@ test('safeToDrop : une chute SANS degat est toujours acceptee, meme blesse', () 
 test('safeToDrop : des qu il y a du degat, le garde PV reprend', () => {
   assert.strictEqual(safeToDrop({ depth: 3, surface: 'solid' }, 14), false);  // 1 degat, blesse
   assert.strictEqual(safeToDrop({ depth: 3, surface: 'solid' }, 20), true);
+});
+
+// ─── LA POINTE D UNE STALAGMITE (24/12, carteE16/NethBot1 4,81 et carteE21/NethBot3 3,3 : 16 et 12 PV d un coup) ───
+test('stalagmite : la vraie pointe est reconnue, tournée vers le haut seulement, et ce n est pas un sol', () => {
+  const registry = require('prismarine-registry')('1.21.4');
+  const Block = require('prismarine-block')(registry);
+  const d = registry.blocksByName.pointed_dripstone; const spikes = [];
+  for (let s = d.minStateId; s <= d.maxStateId; s++) if (isSpike(Block.fromStateId(s, 0))) spikes.push(Block.fromStateId(s, 0));
+  assert.deepStrictEqual(spikes.map((b) => [b.getProperties().thickness, b.getProperties().vertical_direction]), [['tip', 'up'], ['tip', 'up']], 'dans l eau ou non');
+  assert.ok(spikes.every((b) => b.shapes[0][4] === SPIKE_TOP));
+  assert.ok(![null, undefined, { name: 'pointed_dripstone' }, { name: 'stone' }].some(isSpike), 'état inconnu : comme avant');
+  const at = (q) => (q.y === 5 ? spikes[0] : { name: 'air', boundingBox: 'empty' });
+  assert.deepStrictEqual(assessDrop(null, { x: 0, y: 8, z: 0 }, { blockAt: at }), { depth: 3, surface: 'spike' });
+});
+
+test('stalagmite : trois blocs, gratuits ailleurs, en prennent cinq ; personne ne saute dessus, même en forme', () => {
+  assert.deepStrictEqual([1, 2, 3, 4, 9].map((n) => Math.ceil(spikeFall(n + 1 - SPIKE_TOP) - 3)), [1, 3, 5, 7, 17], 'PV perdus : ⌈2 × (chute − 1)⌉, règle du serveur');
+  for (const depth of [0, 1, 2, 6]) assert.strictEqual(safeToDrop({ depth, surface: 'spike' }, 20), false);
 });
 
 test('safeToDrop : lave/vide restent refuses meme a faible profondeur', () => {

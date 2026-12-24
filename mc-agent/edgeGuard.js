@@ -9,6 +9,7 @@
 
 const vec3 = require('vec3');
 const { PlayerState } = require('prismarine-physics');
+const { isSpike, spikeFall, SPIKE_TOP } = require('./skills/fallCheck');
 
 const CAREFUL_HP = 8;
 const HP_MARGIN = 4;                // une chute ne doit jamais laisser moins que ça
@@ -23,6 +24,8 @@ const LEAP_TICKS = 40;              // un saut puis six blocs de chute en prenne
 const KEYS = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak'];
 const STILL = 0.005;                // blocs par tick : il ne glissera plus
 const press = (...on) => Object.fromEntries(KEYS.map((k) => [k, on.includes(k)]));
+/** Les touches de `c`, sauf `over`. Une à une : celles de `bot.controlState` sont des accesseurs, Object.assign n'en copie aucune (position NaN). */
+const but = (c, over) => Object.fromEntries(KEYS.map((k) => [k, !!(k in over ? over : c)[k]]));
 const BRAKE = press('sneak');
 // Freiner d'abord ; si cela ne suffit plus (un coup, une flèche), la touche qui l'écarte.
 const WAYS = [BRAKE, press('back'), press('left'), press('right'), press('back', 'left'), press('back', 'right'), press('forward'), press('forward', 'left'), press('forward', 'right')];
@@ -39,14 +42,14 @@ function safeDrop(hp) {
   return hp <= CAREFUL_HP ? 3 : 3 + Math.floor(hp - HP_MARGIN);
 }
 
-/** PUR — sous la case (x, y, z) des pieds : { depth, on: 'floor' | 'water' | 'lava' | 'void' | 'unknown' }. */
+/** PUR — sous la case (x, y, z) des pieds : { depth, on: 'floor' | 'spike' (stalagmite) | 'water' | 'lava' | 'void' | 'unknown' }. */
 function below(blockAt, x, y, z, max = SCAN_DOWN) {
   for (let d = 0; d <= max; d++) {
     const b = blockAt(x, y - d, z);
     if (!b) return { depth: d, on: 'unknown' };
     if (isLava(b)) return { depth: d, on: 'lava' };
     if (isWater(b)) return { depth: d, on: 'water' };
-    if (isFull(b)) return { depth: Math.max(0, d - 1), on: 'floor' };
+    if (isFull(b)) return { depth: Math.max(0, d - 1), on: isSpike(b) ? 'spike' : 'floor' };
   }
   return { depth: max, on: 'void' };
 }
@@ -54,10 +57,12 @@ function below(blockAt, x, y, z, max = SCAN_DOWN) {
 /**
  * PUR — un trou où l'on ne va pas. En forme aussi (carteC3/NethBot3 24,27 : y 8 → −18 après un filon), l'eau exceptée.
  * Même règle pour le bord et pour les sauts : freiné au bord d'un trou qu'il voulait sauter, le bot tomberait dedans.
+ * Une stalagmite au fond compte pour la chute sur la pierre qui ferait aussi mal : trois blocs en valent plus de sept.
  */
 function tooDeep(b, hp) {
   if (b.on === 'unknown' || !Number.isFinite(hp)) return false;
-  return hp <= CAREFUL_HP ? b.depth > safeDrop(hp) : b.on !== 'water' && b.depth > WALK_DROP;
+  const fall = b.on === 'spike' ? spikeFall(b.depth + 1 - SPIKE_TOP) : b.depth;
+  return hp <= CAREFUL_HP ? fall > safeDrop(hp) : b.on !== 'water' && fall > WALK_DROP;
 }
 
 /**
@@ -98,6 +103,16 @@ function lavaBeside(blockAt, p) {
   return false;
 }
 
+/** PUR — un corps posé en `p` l'est-il sur la pointe d'une stalagmite ? */
+function onSpike(blockAt, p, half = 0.3) {
+  const e = 0.001; const y = Math.floor(p.y);
+  if (Math.abs(p.y - y - SPIKE_TOP) > 0.01) return false;
+  for (let x = Math.floor(p.x - half + e); x <= Math.floor(p.x + half - e); x++) {
+    for (let z = Math.floor(p.z - half + e); z <= Math.floor(p.z + half - e); z++) if (isSpike(blockAt(x, y, z))) return true;
+  }
+  return false;
+}
+
 const copy = (st) => Object.assign(Object.create(Object.getPrototypeOf(st)), st, { pos: st.pos.clone(), vel: st.vel.clone() });
 
 /**
@@ -107,14 +122,17 @@ const copy = (st) => Object.assign(Object.create(Object.getPrototypeOf(st)), st,
 function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y }) {
   const st = copy(from); st.control = keys || BRAKE;
   const deepest = hp <= CAREFUL_HP ? safeDrop(hp) : WALK_DROP;
+  let peak = y0;
   for (let i = 0; i < LEAP_TICKS; i++) {
     if (burns(blockAt, st.pos)) return 'lava';
+    peak = Math.max(peak, st.pos.y);
     const fell = y0 - st.pos.y;
-    const on = st.isInWater ? 'water' : st.onGround ? 'floor' : null;
+    const on = st.isInWater ? 'water' : !st.onGround ? null : onSpike(blockAt, st.pos) ? 'spike' : 'floor';
     if (on || fell > deepest) {
       const b = on ? { depth: 0, on } : below(blockAt, Math.floor(st.pos.x), Math.floor(st.pos.y), Math.floor(st.pos.z));
       if (b.on === 'lava') return 'lava';
-      if (tooDeep({ depth: Math.round(fell) + b.depth, on: b.on }, hp)) return 'fall';
+      // Sur une pointe, la hauteur du saut compte double aussi : depuis son sommet, au quart de bloc près.
+      if (tooDeep({ depth: on === 'spike' ? peak - st.pos.y - 1 + SPIKE_TOP : Math.round(fell) + b.depth, on: b.on }, hp)) return 'fall';
       if (on !== 'floor' || (Math.abs(st.vel.x) < STILL && Math.abs(st.vel.z) < STILL)) return null;
       st.control = BRAKE;
     }
@@ -131,7 +149,7 @@ function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y }) {
  */
 function leapHazard(bot, keys = {}, { yaw = bot.entity.yaw, run = (st, w) => bot.physics.simulatePlayer(st, w) } = {}) {
   const control = {}; for (const k of KEYS) control[k] = k in keys ? !!keys[k] : bot.getControlState(k);
-  control.jump = true;
+  control.jump = true; control.sprint = control.sprint && control.forward;
   const world = { getBlock: (p) => bot.blockAt(p, false) };
   const st = new PlayerState(bot, control); st.yaw = yaw;
   const y0 = st.pos.y;
@@ -140,9 +158,9 @@ function leapHazard(bot, keys = {}, { yaw = bot.entity.yaw, run = (st, w) => bot
 }
 
 /**
- * Refuse dans une Movements les descentes trop chères pour les PV du moment, eau comprise, et les sauts par-dessus la
- * lave ou d'un trou profond. Lu à chaque calcul, donc aucun réglage à rendre. Idempotent ; les copies
- * `Object.assign` (withTempMovements) en héritent. `blockAt` reçoit x, y, z.
+ * Refuse dans une Movements les descentes trop chères pour les PV du moment, eau comprise, les sauts par-dessus la
+ * lave ou d'un trou profond, et tout ce qui retombe sur une stalagmite. Lu à chaque calcul, donc aucun réglage à rendre.
+ * Idempotent ; les copies `Object.assign` (withTempMovements) en héritent. `blockAt` reçoit x, y, z.
  */
 function installFallGuard(moves, blockAt, hp) {
   if (!moves || typeof blockAt !== 'function' || typeof hp !== 'function') return false;
@@ -160,11 +178,12 @@ function installFallGuard(moves, blockAt, hp) {
       return out;
     };
   };
-  const dropOk = (node, mv) => node.y - mv.y <= safeDrop(hp());
+  const spiked = (mv) => isSpike(blockAt(mv.x, mv.y - 1, mv.z));          // il s'y poserait : un joueur fait un pas de côté
+  const dropOk = (node, mv) => node.y - mv.y <= safeDrop(hp()) && !spiked(mv);
   wrap('getMoveDropDown', dropOk);
   wrap('getMoveDown', dropOk);
   wrap('getMoveParkourForward', (node, mv) => {
-    if (hp() < FRAIL_HP) return false;
+    if (hp() < FRAIL_HP || spiked(mv)) return false;
     const n = Math.max(Math.abs(mv.x - node.x), Math.abs(mv.z - node.z));
     const dx = Math.sign(mv.x - node.x); const dz = Math.sign(mv.z - node.z);
     for (let i = 1; i < n; i++) {
@@ -177,6 +196,7 @@ function installFallGuard(moves, blockAt, hp) {
   // Une diagonale au coin d'un mur : le corps, repoussé d'un tiers de bloc, passe l'autre coin sans aucun appui. Au-dessus d'un
   // vide, c'est là que la garde l'arrête : on ne prévoit pas un pas qu'elle refusera.
   wrap('getMoveDiagonal', (node, mv) => {
+    if (mv.y < node.y && spiked(mv)) return false;
     const y = Math.max(node.y, mv.y);
     const wall = (x, z) => isFull(blockAt(x, y, z)) || isFull(blockAt(x, y + 1, z));
     const hole = (x, z) => {
@@ -206,13 +226,28 @@ function carried(blockAt, x, y, z, half = 0.3) {
   return false;
 }
 
+/** PUR — au milieu de quelle case est-il porté ? La sienne ; sinon, le corps dépassant d'un bord, la plus proche de celles qui le tiennent. → p si aucune. */
+function footing(blockAt, p, half = 0.3) {
+  const under = (x, z) => carried(blockAt, x + 0.5, p.y, z + 0.5, 0.2);
+  const cx = Math.floor(p.x); const cz = Math.floor(p.z); const r = half - 0.001;
+  if (under(cx, cz)) return p;
+  let best = null;
+  for (let x = Math.floor(p.x - r); x <= Math.floor(p.x + r); x++) {
+    for (let z = Math.floor(p.z - r); z <= Math.floor(p.z + r); z++) {
+      const d = Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z);
+      if ((!best || d < best.d) && under(x, z)) best = { x, z, d };
+    }
+  }
+  return best ? vec3(best.x + 0.5, p.y, best.z + 0.5) : p;
+}
+
 /**
  * Accroupi, un joueur ne tombe pas d'un bord. La physique de mineflayer compte pour appui le MUR que touche le corps : dans une
  * galerie, un bot que la garde accroupissait passait le bord quand même. On refait ici la règle du jeu, par-dessus la sienne.
  * Pareil quand une main écrit sa position : en fin de trajet, mineflayer-pathfinder recentre le bot dans la case de son CENTRE,
  * or un accroupi déborde du bord d'un tiers de bloc : il le posait au-dessus du vide.
  * Un saut qui retomberait trop bas ne part pas non plus (leapHazard) : jugé ici, au moment de décoller, car un déblocage appuie
- * entre deux ticks. `free()` : une fuite ou une pose en cours, on ne retient aucun saut.
+ * entre deux ticks. `free()` : une fuite en cours, on ne retient rien. Une pose, si : c'est au bord du vide que l'on pose un pont.
  *
  * LONGER LA LAVE, COURIR SUR UNE PENTE (24/12, carteC20/NethBot3 2,87, carteC18/NethBot2 3,63, carteC19/NethBot3 4,14 : dans la lave en pleine
  * course, une marche plus bas ou au bout d'un saut). Regarder la case d'après ne suffit pas : au sprint il faut deux tiers de bloc pour
@@ -234,22 +269,27 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
     last = e && e.onGround ? { x: e.position.x, y: e.position.y, z: e.position.z } : null;
   });
   bot.on('forcedMove', () => { last = null; });
+  /** Sa position a été écrite à la main, au-dessus du vide, à moins d'un pas de là où il tenait : il y revient. Le vrai bot seul : un trajet joué d'avance s'y croyait ramené, et le frein ne voyait plus la chute. */
+  const putBack = (st, world) => {
+    const p = st.pos;
+    if (!last || !st.onGround || st.isInWater || st.isInLava || last.y !== p.y || (last.x === p.x && last.z === p.z) || Math.hypot(last.x - p.x, last.z - p.z) >= NUDGE) return false;
+    const holds = (x, z) => carried((a, b, d) => world.getBlock(vec3(a, b, d)), x, p.y, z, ph.playerHalfWidth);
+    if (holds(p.x, p.z) || !holds(last.x, last.z)) return false;
+    p.x = last.x; p.z = last.z;
+    return true;
+  };
   const sneakHeld = function sneakHeld(st, world) {
     const c = st.control; keys = c;
     if (c && c === mine && st.onGround && !st.isInWater && !st.isInLava && leaves(st, c.jump) && !free()
       && leapHazard(bot, c, { yaw: st.yaw, run: (s, w) => base.call(this, s, w) })) {
       onHold('jump', st.pos);
-      st.jumpQueued = false; st.control = Object.assign({}, c, { jump: false, sprint: false, sneak: true });
+      st.jumpQueued = false; st.control = but(c, { jump: false, sprint: false, sneak: true });
       try { return sneakHeld.call(this, st, world); } finally { st.control = c; keys = c; }
     }
     if (!c || !c.sneak || leaves(st, c.jump) || !st.onGround || st.isInWater || st.isInLava) return base.call(this, st, world);
     const p = st.pos;
     const y = p.y;
     const holds = (x, z) => carried((a, b, d) => world.getBlock(vec3(a, b, d)), x, y, z, ph.playerHalfWidth);
-    if (last && last.y === y && (last.x !== p.x || last.z !== p.z) && Math.hypot(last.x - p.x, last.z - p.z) < NUDGE && !holds(p.x, p.z) && holds(last.x, last.z)) {
-      p.x = last.x; p.z = last.z;
-      if (c === mine) onHold('centre', p);
-    }
     const x0 = p.x; const z0 = p.z;
     const out = base.call(this, st, world);
     if (p.y > y || holds(p.x, p.z) || !holds(x0, z0)) return out;
@@ -267,6 +307,15 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
   bot.on('forcedMove', () => { ground = null; });
   ph.simulatePlayer = function braked(st, world) {
     const c = st.control;
+    // On ne court qu'en avant. La bibliothèque donne l'élan du sprint à tout saut, même sur place : en posant un bloc sous ses pieds, sprint
+    // encore tenu, il partait d'un cinquième de bloc par tick hors de sa tour (labo, carte E, −52,21,−30 : 25 blocs).
+    if (c && c === mine && c.sprint && !c.forward && leaves(st, c.jump)) {
+      st.control = mine = but(c, { sprint: false });
+      try { return braked.call(this, st, world); } finally { st.control = c; mine = keys = c; }
+    }
+    // Avant tout le reste, et debout aussi : `fullStop` (mineflayer-pathfinder) relâche l'accroupi, PUIS recentre. En posant un pont, le
+    // chemin refait juste après la pose le mettait ainsi debout au-dessus du vide (carteE20/NethBot2 6,00 : 26 blocs).
+    if (c && c === mine && putBack(st, world)) onHold('centre', st.pos);
     if (st.onGround) ground = st.pos.y;
     if (!c || c !== mine || st.isInWater || st.isInLava || free()) return sneakHeld.call(this, st, world);
     const was = copy(st);
@@ -290,4 +339,4 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
   return true;
 }
 
-module.exports = { safeDrop, below, edgeHazard, leaves, burns, leapHazard, installFallGuard, carried, installSneakHold, CAREFUL_HP };
+module.exports = { safeDrop, below, edgeHazard, leaves, burns, leapHazard, installFallGuard, carried, footing, installSneakHold, CAREFUL_HP };

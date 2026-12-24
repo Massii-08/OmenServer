@@ -21,6 +21,7 @@ const { mineBlock, collectWood } = require('./skills/mineBlock');
 const { attackNearest } = require('./skills/attackNearest');
 const { fleeFrom, isFleeHostile } = require('./skills/fleeFrom');
 const { installOxygenGuard } = require('./oxygen');
+const { installHurtLog } = require('./hurtLog');   // chute, stalagmite, feu, noyade : ce qui blesse, avec les PV avant et après
 const { installReflexes, RANGED, DEFENSIVE_HEALTH, isFleeOnlyMob, FOODS, EMERGENCY_FOODS, tryEat, pickFood, eatWanted } = require('./reflexes');
 const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS } = require('./lowhp');
 const { healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, shareConsume, cookFirstWhenHurt, EAT_LOCK_MS, MAX_HEAL_BITES, combatEatBlocked, COMBAT_EAT_REACH } = require('./eatSafe');
@@ -20656,7 +20657,7 @@ async function onSpawn() {
       // CHUTES selon les PV du moment, et pas de saut par-dessus la lave (edgeGuard.js). Mêmes 3 Movements.
       const fallOn = [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
-      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld, () => !!_lavaExit || bot.pathfinder.isBuilding()) });
+      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld, () => !!_lavaExit) });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       installSteadyLegs(bot, legsKept);   // après elle : tourner la tête en marchant ne dévie plus le pas
       // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
@@ -21761,6 +21762,7 @@ installOxygenGuard(bot, { onForeign: () => {
   emit({ type: 'oxygen_foreign_ignored' });
 } });
 bot.once('spawn', () => emit({ type: 'oxygen_guard_on' }));
+installHurtLog(bot, { emit, onError: (e) => swallow('hurt:log', e) });   // dès maintenant : le registre des dégâts arrive avant l'entrée en jeu
 bot.on('windowOpen', (w) => { strayWindowGuard(w).catch((e) => { swallow('window:stray', e); }); });
 // SANS-GIVE : filtre dur sur TOUTE commande sortante (défense en profondeur — même un chemin
 // oublié qui tenterait /give //tp //effect est coupé ici, avec un event pour l'observabilité).
@@ -23816,7 +23818,8 @@ function edgeGuardTick() {
     _edgeSneak = true;
   } else if (_edgeSneak) {
     _edgeSneak = false;
-    bot.setControlState('sneak', false);
+    // Une pose commence : le pathfinder vient de reprendre l'accroupi à son compte. Le lui relâcher le mettait debout, à reculons, au bord du vide.
+    if (!bot.pathfinder || !bot.pathfinder.isBuilding()) bot.setControlState('sneak', false);
   }
 }
 

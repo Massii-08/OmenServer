@@ -12,7 +12,7 @@
 // (le caller relâche la claim, un autre bot — ou un autre angle — retentera).
 const { bestToolFor } = require('../tools');
 const { cheapestPickFor } = require('../gear');
-const { assessDrop, safeToDrop } = require('./fallCheck');     // saut « joueur réel » vs pont
+const { assessDrop, safeToDrop, isSpike } = require('./fallCheck');     // saut « joueur réel » vs pont
 const { digPersist, toolFor, hasPick } = require('./digRetry');
 const { createStepper } = require('./stepTo');                 // le pas direct, pathfinder en repli
 const { swallow } = require('../swallow');
@@ -163,12 +163,13 @@ async function _tunnel(bot, target, opts, token, legs) {
     {
       const u1 = bot.blockAt(_at({ x: stepCell.x, y: stepCell.y - 1, z: stepCell.z }));
       const u2 = bot.blockAt(_at({ x: stepCell.x, y: stepCell.y - 2, z: stepCell.z }));
-      if (u1 && VOID.has(u1.name) && u2 && VOID.has(u2.name)) {
+      const tip = descending && isSpike(u1);                   // une stalagmite juste sous la marche : sa case est prise, rien à y poser
+      if (tip || (u1 && VOID.has(u1.name) && u2 && (VOID.has(u2.name) || isSpike(u2)))) {
         const a = assessDrop(bot, { x: stepCell.x, y: stepCell.y - 1, z: stepCell.z },
           { blockAt: (q) => bot.blockAt(_at(q)) });
         const noOvershoot = (stepCell.y - 1 - a.depth) >= Math.floor(target.y) - 4;
         if (!(safeToDrop(a, bot.health) && noOvershoot)) {
-          const bridged = await _bridge(bot, { x: stepCell.x, y: stepCell.y - 1, z: stepCell.z });
+          const bridged = !tip && await _bridge(bot, { x: stepCell.x, y: stepCell.y - 1, z: stepCell.z });
           if (!bridged) {
             if (axisSwaps < 1) {
               axisSwaps++;

@@ -132,6 +132,64 @@ test('sprint coupé par la faim : il monte la marche au pas, sans revenir sur se
   assert.ok(!all.bad, all.join(' | '));
 });
 
+// ─── LE PONT (24/12, carteE20/NethBot2 5,88 : 17 s pour 7 blocs, dont deux par bloc à pousser en avant ET en arrière) ───
+/** Un vide de trois blocs, des pavés en main. Dès qu'il recule vers le bord pour poser, le pont apparaît : le chemin est refait, il n'a plus qu'à marcher. */
+async function bridged(stride) {
+  let filled = false, both = 0, alone = 0, n = 0;
+  const world = (x, y) => (y < 64 && (x < 3 || x > 5 || (filled && y === 63)) ? 'stone' : 'air');
+  const setup = (bot) => {
+    const it = { type: registry.itemsByName.cobblestone.id, name: 'cobblestone', count: 32 }, c = bot.controlState;
+    bot.inventory.items = () => [it]; bot.pathfinder.movements.scafoldingBlocks = [it.type]; bot.pathfinder.movements.allowParkour = false;
+    bot.equip = async () => {}; bot.placeBlock = () => new Promise(() => {});
+    bot.on('physicsTick', () => {                          // après la bibliothèque, avant la foulée
+      if (filled) { if (c.forward && c.back) both++; else if (c.back) alone++; return; }
+      if (!bot.pathfinder.isBuilding() || !c.back || ++n < 4) return;       // l'aller-retour du serveur
+      const was = [3, 4, 5].map((x) => bot.blockAt(new Vec3(x, 63, 0)));
+      filled = true;
+      for (const b of was) bot.emit('blockUpdate', b, bot.blockAt(b.position));
+    });
+  };
+  const r = await walk(world, [0.5, 64, 0.5], new PF.goals.GoalBlock(9, 64, 0), { stride, setup, ticks: 300 });
+  return { done: r.done, ticks: r.ticks, filled, both, alone, sneak: r.bot.controlState.sneak };
+}
+
+test('la pose finie, « reculer » est relâché : il marche sur le pont tout de suite', async () => {
+  const old = await bridged(false), neu = await bridged(true);
+  assert.ok(old.filled && old.both + old.alone >= 30, 'témoin : ' + JSON.stringify(old));
+  assert.deepStrictEqual([neu.done, neu.both, neu.alone, neu.sneak], [true, 0, 0, false], JSON.stringify(neu));
+  assert.ok(neu.ticks <= old.ticks - 30, `sans attendre : ${old.ticks} → ${neu.ticks} ticks`);
+});
+
+test('« reculer » tenu par un autre (combat, esquive) n\'est pas touché ; en avant et en arrière ensemble, il avance', async () => {
+  const bot = makeBot(flat(), [0.5, 64, 0.5]); installStride(bot);
+  bot.setControlState('back', true); bot.setControlState('sneak', true);
+  for (let i = 0; i < 20; i++) bot.step();
+  assert.deepStrictEqual([bot.controlState.back, bot.controlState.sneak], [true, true]);
+  const push = (b) => { let n = 0; b.on('physicsTick', () => { if (++n === 10) b.setControlState('back', true); }); };   // une touche restée pressée en pleine marche
+  const r = await walk(flat(), [0.5, 64, 0.5], new PF.goals.GoalBlock(9, 64, 0), { stride: true, setup: push, ticks: 120 });
+  assert.ok(r.done && r.ticks <= 60, `${r.done} ${r.ticks}`);
+});
+
+// labo, carte E, -57,25,-27 (24/12) : arrêté au bord, son centre dépasse déjà au-dessus du vide. Le chemin partait de cette case-là : le premier
+// bloc du pont se posait contre de l'air, cinq secondes d'attente, ou il fallait d'abord creuser celui qui le portait.
+test('le corps dépasse du bord : le chemin part du bloc qui le porte, et la première pose s\'appuie sur lui', () => {
+  const ravine = (x, y, z) => (y < 64 && (x < 3 || x > 5) && z < 2 ? 'stone' : 'air');
+  const it = { type: registry.itemsByName.cobblestone.id, name: 'cobblestone', count: 32 };
+  const first = (from, { stride = true, world = ravine, onGround = true } = {}) => {
+    const bot = makeBot(world, from); bot.entity.onGround = onGround; if (stride) installStride(bot);
+    bot.inventory.items = () => [it]; const m = bot.pathfinder.movements; m.scafoldingBlocks = [it.type]; m.allowParkour = false;
+    const put = bot.pathfinder.getPathTo(m, new PF.goals.GoalBlock(9, 64, 0)).path.flatMap((n) => n.toPlace)[0];
+    return put && `${put.x},${put.y},${put.z} ${bot.blockAt(new Vec3(put.x, put.y, put.z)).name}`;
+  };
+  assert.strictEqual(first([3.2, 64, 0.5], { stride: false }), '3,63,0 air', 'témoin');
+  assert.strictEqual(first([3.2, 64, 0.5]), '2,63,0 stone');
+  assert.strictEqual(first([2.8, 64, 0.5]), '2,63,0 stone', 'son centre sur le bloc : comme avant');
+  assert.strictEqual(first([3.29, 64, 1.9]), '2,63,1 stone', 'au coin, le plus proche des deux');
+  assert.strictEqual(first([3.2, 64.4, 0.5], { onGround: false }), '3,63,0 air', 'en l\'air, rien ne le porte : la bibliothèque décide');
+  const wall = (x, y, z) => (x === 3 && z === 1 && y < 70 ? 'stone' : ravine(x, y, z));   // un mur contre son flanc ne le porte pas
+  assert.strictEqual(first([3.2, 64, 0.7], { world: wall }), '2,63,0 stone');
+});
+
 test('stillAhead : de derrière, rien ; entre deux cases, la suivante', () => {
   const cut = [1, 2, 3, 4, 5].map((x) => node(x + 0.5, 64, 0.5)), aim = node(9.5, 64, 0.5);
   const left = (x) => stillAhead(cut, aim, new Vec3(x, 64, 0.5)).map((n) => n.x);

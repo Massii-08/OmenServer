@@ -761,6 +761,39 @@ test('sans maxTurns (appelant ancien) : ni virage ni palier à plat, drop_ahead 
   assert.strictEqual(m.calls.goto.length, 0);
 });
 
+// ─── UNE STALAGMITE SOUS LA MARCHE (24/12, carteE21/NethBot3 3,3 : l escalier débouche dans une grotte, 20 PV → 8) ───
+const TIP = { name: 'pointed_dripstone', boundingBox: 'block', getProperties: () => ({ thickness: 'tip', vertical_direction: 'up' }) };
+/** Un trou de `gap` blocs sous la marche de l est, une pointe au fond. */
+function spikePit(gap) {
+  const m = makeCave((x, y, z) => x === 1 && z === 0 && y <= 8 && y > 8 - gap, { startY: 10, yaw: EAST });
+  const at = m.bot.blockAt;
+  m.bot.blockAt = (p) => (p.x === 1 && p.y === 8 - gap && p.z === 0 && !m.world[`1,${p.y},0`] ? Object.assign({ position: p }, TIP) : at(p));
+  m.landed = () => m.calls.goto.filter((g) => m.bot.blockAt(pos(g.x, g.y - 1, g.z)).name === 'pointed_dripstone');
+  return m;
+}
+
+test('une pointe sous la marche, contre elle ou deux blocs plus bas : il tourne, ou pose un bloc, jamais dessus', async () => {
+  for (const gap of [0, 1, 2]) {
+    const m = spikePit(gap);
+    const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 20, maxTurns: 6 });
+    assert.deepStrictEqual([r.ok, m.landed(), Math.max(...m.falls) <= 1], [true, [], true], gap + ' ' + JSON.stringify(r));
+    const n = spikePit(gap);                                             // un appelant qui ne tourne pas
+    const r2 = await descendDiagonal(n.bot, { targetY: 4, maxDepth: 20 });
+    assert.deepStrictEqual([r2.ok, r2.reason, n.landed()], gap ? [true, undefined, []] : [false, 'drop_ahead', []], gap + ' ' + JSON.stringify(r2));
+    assert.strictEqual((n.calls.placeBlock || []).length, gap ? 1 : 0, 'la case de la pointe est prise : rien à y poser');
+  }
+});
+
+test('des pointes de l autre côté aussi : le virage et le palier à plat les évitent', async () => {
+  const m = makeCave((x, y, z) => x === 1 && z === 0 && y === 8, { startY: 10, yaw: EAST });
+  const at = m.bot.blockAt; const tips = new Set(['1,7,0', '0,8,1', '0,8,-1', '0,9,2']);
+  m.bot.blockAt = (p) => { const k = `${p.x},${p.y},${p.z}`; return tips.has(k) && !m.world[k] ? Object.assign({ position: p }, TIP) : at(p); };
+  delete m.bot.placeBlock;
+  const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 20, maxTurns: 6 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.deepStrictEqual(m.calls.goto.filter((g) => tips.has(`${g.x},${g.y - 1},${g.z}`)), []);
+});
+
 // ─── ESCALIER DIRIGÉ (23/12) : `steer(pieds, cap)` relu à chaque marche ─────────────────────────────────────────────
 const steerTo = (t) => (p, dir) => require('../caveIron').stairDir(p, t, dir);
 

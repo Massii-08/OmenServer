@@ -29,7 +29,7 @@ const veinMine = require('./veinMine');
 const { ahead: cardinalFromYaw } = require('../heading');
 const { bestToolFor, canHarvestWith } = require('../tools');
 const { cheapestPickFor } = require('../gear');
-const { assessDrop, safeToDrop } = require('./fallCheck');
+const { assessDrop, safeToDrop, isSpike } = require('./fallCheck');
 const { gather } = require('./gather');
 const lawnMine = require('../lawnMine');
 const torchRules = require('../torches');
@@ -507,7 +507,7 @@ async function ensureFloor(bot, footTarget) {
   const u1 = bot.blockAt(p(footTarget.x, footTarget.y - 1, footTarget.z));
   if (!u1 || u1.boundingBox === 'block' || isLava(u1.name)) return true; // sol ok (la lave est gérée par neighborsHaveLava)
   const u2 = bot.blockAt(p(footTarget.x, footTarget.y - 2, footTarget.z));
-  if (u2 && u2.boundingBox === 'block') return true;                     // trou d'1 : chute bénigne
+  if (u2 && u2.boundingBox === 'block' && !isSpike(u2)) return true;     // trou d'1 : chute bénigne, sauf sur une stalagmite
   if (await wallLava(bot, p(footTarget.x, footTarget.y - 1, footTarget.z))) return true; // pont posé
   const a = assessDrop(bot, { x: footTarget.x, y: footTarget.y - 1, z: footTarget.z },
     { blockAt: (q) => bot.blockAt(p(q.x, q.y, q.z)) });

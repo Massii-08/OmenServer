@@ -84,6 +84,25 @@ test('chute qui coûte : selon les PV pour la pierre ; un minerai, lui, se prend
   ore.stop();
 });
 
+// carteE16/NethBot1 4,81 (24/12) : la grotte sous le minerai qu'il casse, une stalagmite neuf blocs plus bas : 20 PV → 4. Sur la pierre, six.
+test('une stalagmite sous le bloc qui le porte : jamais de la pierre, un minerai se prend de côté ; juste dessous, elle ne coûte rien', async () => {
+  const over = (gap, more) => { const m = { ...more }; for (let y = 8; y > 8 - gap; y--) m[`0,${y},0`] = null; m[`0,${8 - gap},0`] = 'pointed_dripstone'; return scene(floor(12, m)); };
+  for (const gap of [2, 8]) {
+    const rock = over(gap);
+    await refuses(rock.bot.dig(rock.b(0, 9, 0)));
+    assert.deepStrictEqual(rock.events, [{ type: 'dig_refused_void', block: 'stone', depth: gap, on: 'spike', aside: false }]);
+    rock.stop();
+    const ore = over(gap, { '0,9,0': 'iron_ore' });
+    await ore.bot.dig(ore.b(0, 9, 0));
+    await waitTicks(ore.bot, 20);
+    assert.deepStrictEqual([ore.bot.entity.position.y >= 9, ore.events[0].aside, ore.bot.dug.slice(-1)[0]], [true, true, [0, 9, 0]]);
+    ore.stop();
+  }
+  const low = over(0);
+  assert.strictEqual(floorDrop(low.bot, low.b(0, 9, 0)), null, 'un bloc de chute : 1 PV');
+  low.stop();
+});
+
 test('lave, colonne pas chargée, gravier suspendu dessous : non ; gravier posé sur du dur : oui', () => {
   const drop = (more, bottom) => { const s = scene(floor(1, more, bottom)); const d = floorDrop(s.bot, s.b(0, 9, 0)); s.stop(); return d && [d.surface, d.ok]; };
   assert.deepStrictEqual(drop({ '0,8,0': 'lava' }), ['lava', false]);

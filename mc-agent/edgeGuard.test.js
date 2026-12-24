@@ -97,14 +97,15 @@ for (const [nom, world, hp, stays] of [['27 blocs de vide à 5,4 PV', cliff(27),
 }
 
 // ─── Le bord VU et pourtant passé (23/12, carteE3/NethBot2 11,88, carteC11/NethBot1 16,75, escp1/NethBot1 et 2) ───
-/** Un corps dans la vraie physique : `world(x, y, z)` rend le bloc, `press` les touches à chaque tick. */
-function body(world, { x, z, yaw = -Math.PI / 2, y = 64, hold = true, onHold, free }) {
+/** Un corps dans la vraie physique : `world(x, y, z)` rend le bloc, `press` les touches à chaque tick. `live` : des touches comme `bot.controlState`, des accesseurs. */
+function body(world, { x, z, yaw = -Math.PI / 2, y = 64, hold = true, onHold, free, live = false }) {
   const data = require('minecraft-data')('1.21.4');
   const Block = require('prismarine-block')('1.21.4');
   const { Physics, PlayerState } = require('prismarine-physics');
   const block = (p) => { const f = p.floored(); const b = Block.fromStateId(data.blocksByName[world(f.x, f.y, f.z).name].defaultState, 0); b.position = f; return b; };
   const w = { getBlock: block };
   const control = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+  const face = {}; for (const k of Object.keys(control)) Object.defineProperty(face, k, { get: () => control[k] });
   const handlers = { physicsTick: [], forcedMove: [] };
   const bot = { version: '1.21.4', health: 20, blockAt: block, physics: Physics(data, w), pathfinder: { isBuilding: () => false }, inventory: { slots: [] }, jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0,
     on: (t, f) => handlers[t].push(f), prependListener: (t, f) => handlers[t].unshift(f),
@@ -114,7 +115,7 @@ function body(world, { x, z, yaw = -Math.PI / 2, y = 64, hold = true, onHold, fr
   if (hold) assert.strictEqual(E.installSneakHold(bot, onHold, free), true);
   const tick = (press = {}, after = () => {}) => {
     Object.assign(control, press);
-    const st = new PlayerState(bot, control);
+    const st = new PlayerState(bot, live ? face : control);
     bot.physics.simulatePlayer(st, w); st.apply(bot);
     for (const f of handlers.physicsTick) f();
     after(bot);
@@ -144,9 +145,11 @@ test('accroupi, il passe encore une demi-marche, longe le bord et monte sur une 
   assert.ok(body(up, { x: 1.5, z: 0.5 }).run(120, { forward: true, sneak: true }).y > 64.4);
 });
 
-test('debout, ou en l air, rien n est retenu : seul l accroupi au sol', () => {
-  assert.ok(body(cliff(27), { x: 1.5, z: 0.5 }).run(200, { forward: true }).y < 64);
+test('debout, ou en l air, la règle du bord ne joue pas : une chute permise se fait, une chute trop haute est freinée avant', () => {
+  assert.ok(body(cliff(5), { x: 1.5, z: 0.5 }).run(200, { forward: true }).y < 64);
   assert.ok(body(cliff(5), { x: 1.5, z: 0.5 }).run(200, { forward: true, sneak: true, jump: true, sprint: true }).y < 64, 'un saut voulu part, quand la chute est permise');
+  // Joué d'avance, le trajet se croyait ramené sur son appui (« centre ») : le frein annonçait « rien à craindre » au pas même où il tombait.
+  for (const keys of [{ forward: true }, { forward: true, sprint: true }]) assert.strictEqual(body(cliff(27), { x: 1.5, z: 0.5 }).run(200, keys).y, 64);
 });
 
 test('débordant du bord, recentré à la main dans la case du vide (fullStop du pathfinder) : il revient sur son appui', () => {
@@ -159,6 +162,75 @@ test('débordant du bord, recentré à la main dans la case du vide (fullStop du
     const p = b.run(40, { sneak: true });
     assert.strictEqual(p.y === 64, hold, String(p));
   }
+});
+
+// ─── POSER UN PONT (24/12, carteE20/NethBot2 6,00, carteC15/NethBot2 7,79, carteC11/NethBot1 16,75 : 26, 23 et 15 blocs de chute) ───
+/** Le `fullStop` du pathfinder : il relâche tout, l'accroupi compris, PUIS recentre le bot dans la case de son centre. */
+const fullStop = (b) => (bot) => { for (const k in b.control) b.control[k] = false; const { position: p, velocity: v } = bot.entity; v.x = 0; v.z = 0; p.x = Math.floor(p.x) + 0.5; p.z = Math.floor(p.z) + 0.5; };
+
+test('fullStop au bord, en posant un pont : relâché debout au-dessus du vide, il revient sur son appui', () => {
+  for (const hold of [false, true]) {
+    const held = [];
+    const b = body(cliff(27), { x: 1.5, z: 0.5, hold, free: () => true, onHold: (why) => held.push(why) });   // `free` : une pose est en cours
+    b.run(120, { forward: true, sneak: true });
+    const x = b.bot.entity.position.x;
+    assert.ok(x > 3, 'le centre est déjà au-dessus du vide');
+    b.tick({}, fullStop(b));
+    assert.strictEqual(b.bot.entity.position.x, 3.5, 'recentré dans la case du vide');
+    const p = b.run(40);
+    assert.deepStrictEqual([p.y === 64, held], [hold, hold ? ['centre'] : []], String(p));
+    if (hold) assert.strictEqual(p.x, x, 'là où il tenait');
+  }
+});
+
+test('une pose commence au bord : l accroupi que la bibliothèque vient de prendre n est pas relâché par la garde', () => {
+  const b = body(cliff(27), { x: 1.5, z: 0.5 });
+  let building = false; b.bot.pathfinder.isBuilding = () => building;
+  const sb = { bot: b.bot, edgeGuard: E, _lavaExit: null, _edgeSneak: false, vec3Lib: (x, y, z) => new Vec3(x, y, z), _auraEmit: () => {}, edgeHeld: () => {}, swallow: (c, e) => { throw e; } };
+  vm.createContext(sb); vm.runInContext(SRC.match(/^function edgeGuardTick\(\) \{[\s\S]*?^\}$/m)[0], sb);
+  b.bot.on('physicsTick', () => { if (building) Object.assign(b.control, { sneak: true, back: true }); });      // moveToEdge : à reculons, accroupi
+  b.bot.on('physicsTick', () => vm.runInContext('edgeGuardTick()', sb));
+  b.run(60, { forward: true });
+  assert.deepStrictEqual([sb._edgeSneak, b.control.sneak], [true, true], 'la garde le tient au bord');
+  building = true; b.bot.entity.yaw = Math.PI / 2; fullStop(b)(b.bot);                                           // le dos au vide
+  b.tick();
+  assert.strictEqual(b.control.sneak, true, 'elle est à la bibliothèque maintenant');
+  assert.strictEqual(b.run(60).y, 64);
+});
+
+test('pendant une pose, debout, une touche tenue ne le fait pas sortir du bord', () => {
+  const b = body(cliff(27), { x: 2.6, z: 0.5, yaw: Math.PI / 2 });
+  b.bot.pathfinder.isBuilding = () => true;
+  b.run(3);
+  assert.strictEqual(b.run(60, { back: true, sprint: true }).y, 64);
+});
+
+test('sauter sur place pour poser un bloc sous ses pieds, sprint encore tenu : il retombe sur sa tour', () => {
+  const tower = (x, y, z) => (x === 2 && z === 0 && y < 64 ? STONE : y < 37 ? STONE : AIR);                 // un bloc de large, vingt-sept de haut
+  // `live` : des touches qu'Object.assign ne copie pas. Le labo les donne ainsi : la position devenait NaN (carte E, -54,21,-29).
+  for (const [hold, stays, live] of [[false, false], [true, true], [true, true, true]]) {
+    const held = []; const b = body(tower, { x: 2.5, z: 0.5, hold, live, onHold: (why) => held.push(why) });
+    b.bot.pathfinder.isBuilding = () => true;
+    b.run(3); let top = 64;
+    const p = b.run(40, { jump: true, sprint: true }, (bot) => { top = Math.max(top, bot.entity.position.y); });
+    assert.strictEqual(p.y >= 64, stays, 'la bibliothèque le lançait d un cinquième de bloc par tick vers l avant : ' + p);
+    if (hold) assert.deepStrictEqual([top > 65, held, p.x, p.z], [true, [], 2.5, 0.5], 'il monte bien, et n en bouge pas');
+  }
+  const far = (hold) => { const b = body(cliff(27), { x: -3.5, z: 0.5, hold }); b.run(3); return b.run(12, { forward: true, sprint: true, jump: true }).x; };
+  assert.strictEqual(far(true), far(false), 'en avant, le saut lancé garde tout son élan');
+});
+
+test('recentré par fullStop : une marche se descend toujours, et un trajet simulé la descend aussi', () => {
+  const step = cliff(1);
+  const b = body(step, { x: 2.9, z: 0.5 });
+  b.run(5, { forward: true });
+  b.tick({}, fullStop(b));
+  assert.ok(b.run(30, { forward: true }).y === 63, 'il repart et descend');
+  const s = body(step, { x: 2.9, z: 0.5 }); s.run(3);
+  const st = new s.PlayerState(s.bot, { forward: true, back: false, left: false, right: false, jump: false, sprint: false, sneak: false });
+  st.pos.x = 3.5;                                          // un trajet essayé d'avance part d'où il veut
+  s.bot.physics.simulatePlayer(st, s.w);
+  assert.ok(st.pos.y < 64 && st.pos.x >= 3.5, String(st.pos));
 });
 
 test('un bloc retiré sous lui, une téléportation : personne ne le ramène', () => {
@@ -206,7 +278,7 @@ test('edgeGuardTick + vraie physique : en sprint dans une galerie qui débouche 
 });
 
 test('index.js pose la règle du jeu avec la garde des chutes, et la mesure', () => {
-  assert.match(SRC, /hold: edgeGuard\.installSneakHold\(bot, edgeHeld, \(\) => !!_lavaExit \|\| bot\.pathfinder\.isBuilding\(\)\)/);
+  assert.match(SRC, /hold: edgeGuard\.installSneakHold\(bot, edgeHeld, \(\) => !!_lavaExit\)/);
   assert.match(SRC, /_auraEmit\('edge_held'/);
 });
 
@@ -235,28 +307,37 @@ test('le vrai pathfinder : pas de diagonale qui frôle un mur au-dessus d un vid
 });
 
 /** Le VRAI pathfinder, la foulée, la garde et la vraie physique, horloge virtuelle. `filter` : la garde des chutes sur ses Movements. */
-async function trek(world, from, goal, { filter = true, ticks = 160, hp = 20 } = {}) {
+async function trek(terrain, from, goal, { filter = true, ticks = 160, hp = 20, blocks = 0, lag = 2, hand = 0, bend = null, think = 0.002 } = {}) {
   const { EventEmitter } = require('node:events'); const { performance } = require('node:perf_hooks');
   const { Physics, PlayerState } = require('prismarine-physics');
   const registry = require('prismarine-registry')('1.21.4'); const Block = require('prismarine-block')(registry);
   const bot = new EventEmitter(); bot.setMaxListeners(0);
   const ctl = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+  const put = new Map(); const world = (x, y, z) => put.get(`${x},${y},${z}`) || terrain(x, y, z);   // les blocs posés, par-dessus le terrain
   const block = (p) => { const f = p.floored(); const b = Block.fromStateId(registry.blocksByName[world(f.x, f.y, f.z).name].defaultState, 0); b.position = f; return b; };
+  const stack = { type: registry.itemsByName.cobblestone.id, name: 'cobblestone', count: blocks }; const jobs = []; let i = 0;
   Object.assign(bot, {
     registry, version: '1.21.4', game: { minY: -64, height: 384 }, entities: {}, health: hp, food: 20, jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0,
-    inventory: { items: () => [], slots: [] }, controlState: ctl, blockAt: block, stopDigging() {},
+    inventory: { items: () => (stack.count > 0 ? [stack] : []), slots: [] }, controlState: ctl, blockAt: block, stopDigging() {},
+    equip: () => new Promise((r) => (hand ? jobs.push({ at: i + hand, run: r }) : r())),
+    // La pose revient `lag` ticks plus tard. Un clic contre de l'air remplit CET air : règle du serveur, et mineflayer attend cinq secondes l'autre case.
+    placeBlock: (ref, face) => new Promise((resolve, reject) => jobs.push({ at: i + lag, run: () => {
+      const held = block(ref.position).boundingBox === 'block'; const at = held ? ref.position.plus(face) : ref.position; const was = block(at);
+      put.set(`${at.x},${at.y},${at.z}`, STONE); stack.count--; bot.emit('blockUpdate', was, block(at));
+      if (held) resolve(); else jobs.push({ at: i + 100, run: () => reject(new Error('timeout')) });
+    } })),
     setControlState: (k, v) => { if (ctl[k] === v) return; ctl[k] = v; if (k === 'jump' && v) bot.jumpQueued = true; },   // comme mineflayer : le saut demandé reste en file
     getControlState: (k) => ctl[k], clearControlStates: () => { for (const k in ctl) bot.setControlState(k, false); },
-    entity: { position: new Vec3(...from), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false, isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, attributes: {}, effects: {}, height: 1.8, width: 0.6, eyeHeight: 1.62, metadata: [] },
-    look: async (y) => { bot.entity.yaw = y; }, lookAt: async () => {},
+    entity: { position: new Vec3(...from), velocity: new Vec3(0, -0.0784, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false, isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, attributes: {}, effects: {}, height: 1.8, width: 0.6, eyeHeight: 1.62, metadata: [] },   // −0,0784 : la vitesse d'un corps posé
+    look: async (y) => { bot.entity.yaw = y; }, lookAt: async (q) => { const d = q.minus(bot.entity.position); bot.entity.yaw = Math.atan2(-d.x, -d.z); },
   });
   const real = { getBlock: block };
   bot.physics = Physics(registry, real); bot.physics.playerHalfWidth = require('./hitbox').VANILLA_HALF_WIDTH;
   const realNow = performance.now; let t = 0; const held = [];
-  Object.defineProperty(performance, 'now', { value: () => (t += 0.002), configurable: true, writable: true });
+  Object.defineProperty(performance, 'now', { value: () => (t += think), configurable: true, writable: true });
   try {
     PF.pathfinder(bot); require('./stride').installStride(bot, { onEvent: () => {} });
-    const m = new PF.Movements(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = [];
+    const m = new PF.Movements(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = blocks ? [stack.type] : [];
     if (filter) E.installFallGuard(m, world, () => bot.health);
     bot.pathfinder.setMovements(m);
     const sb = { bot, edgeGuard: E, _lavaExit: null, _edgeSneak: false, vec3Lib: (x, y, z) => new Vec3(x, y, z), _auraEmit: () => {}, edgeHeld: (why) => held.push(why), swallow: (c, e) => { throw e; } };
@@ -264,10 +345,15 @@ async function trek(world, from, goal, { filter = true, ticks = 160, hp = 20 } =
     E.installSneakHold(bot, (why) => held.push(why));
     bot.on('physicsTick', () => vm.runInContext('edgeGuardTick()', sb));
     let done = false; bot.on('goal_reached', () => { done = true; });
+    if (bend) bot.once('path_update', (r) => bend(r.path));   // le premier chemin, faussé
     bot.pathfinder.setGoal(goal);
-    let i = 0;
-    for (; i < ticks && !done && bot.entity.position.y > 60; i++) { t = Math.max(t, i * 50); bot.physics.simulatePlayer(new PlayerState(bot, ctl), real).apply(bot); bot.emit('physicsTick'); await null; }
-    return { done, i, y: bot.entity.position.y, held };
+    for (; i < ticks && !done && bot.entity.position.y > 60; i++) {
+      t = Math.max(t, i * 50);
+      for (const j of jobs.filter((q) => q.at <= i)) { jobs.splice(jobs.indexOf(j), 1); j.run(); }
+      await null; await null; await null; await null;        // les suites de la pose, avant le tick
+      bot.physics.simulatePlayer(new PlayerState(bot, ctl), real).apply(bot); bot.emit('physicsTick'); await null; await null; await null;
+    }
+    return { done, i, y: bot.entity.position.y, held, put: put.size };
   } finally { Object.defineProperty(performance, 'now', { value: realNow, configurable: true, writable: true }); }
 }
 const near = (x, y, z) => new PF.goals.GoalBlock(x, y, z);
@@ -299,18 +385,93 @@ test('les sauts qui retombent sur du sûr partent toujours : une marche au bord 
 });
 
 test('un saut posé entre deux ticks (déblocage) : retenu au-dessus de 27 blocs, libre au-dessus de trois ou vers l autre bord', () => {
-  const leap = (world, free) => {
-    const held = []; const b = body(world, { x: 2.2, z: 0.5, onHold: (why) => held.push(why), free });
+  const leap = (world, free, live) => {
+    const held = []; const b = body(world, { x: 2.2, z: 0.5, onHold: (why) => held.push(why), free, live });
     b.run(3); b.run(40, { forward: true, sprint: true, jump: true });
-    return [b.bot.entity.position.y >= 64, held.includes('jump')];
+    return [b.bot.entity.position.y >= 64 && b.bot.entity.position.x > 2, held.includes('jump')];
   };
   assert.deepStrictEqual(leap(cliff(27)), [true, true]);
+  assert.deepStrictEqual(leap(cliff(27), undefined, true), [true, true], 'les touches de bot.controlState');
   assert.deepStrictEqual(leap(cliff(1, LAVA)), [true, true], 'la lave aussi');
   assert.deepStrictEqual(leap(cliff(3)), [false, false]);
   assert.deepStrictEqual(leap((x, y) => (x >= 3 && x <= 4 ? (y < 40 ? STONE : AIR) : y < 64 ? STONE : AIR)).slice(1), [false], 'il atteint l autre bord');
-  assert.deepStrictEqual(leap(cliff(27), () => true), [false, false], 'une fuite ou une pose en cours : on ne retient pas');
+  assert.deepStrictEqual(leap(cliff(27), () => true), [false, false], 'une fuite en cours : on ne retient pas');
   const pool = (d) => (x, y) => (x >= 3 && y === 64 - d ? WATER : cliff(d)(x, y));
   for (let d = 8; d <= 20; d++) assert.deepStrictEqual(leap(pool(d)), [false, false], `en forme, un bassin à ${d} blocs : l eau amortit, il peut y sauter`);
+});
+
+// ─── UN PONT EN ENTIER (24/12, carteE20/NethBot2 6,00, carteC15/NethBot2 7,79, carteC11/NethBot1 16,75) ───
+test('un pont de six blocs au-dessus de 27 blocs de vide : il arrive, sans tomber ni poser contre l air, en moins de 1,3 s par bloc', async () => {
+  const ravine = (x, y) => (x >= 3 && x <= 8 ? (y < 37 ? STONE : AIR) : y < 64 ? STONE : AIR);
+  const bad = [];
+  for (const x of [0.5, 2.3, 2.7, 3.1, 3.25]) for (const z of [0.3, 0.5, 0.8]) for (const lag of [1, 3]) {
+    const r = await trek(ravine, [x, 64, z], near(11, 64, 0), { blocks: 32, lag, ticks: 600 });
+    if (!r.done || r.y !== 64 || r.put !== 6 || r.i > 40 + 6 * 26) bad.push(JSON.stringify({ x, z, lag, done: r.done, y: r.y, put: r.put, s: r.i / 20 }));
+  }
+  assert.deepStrictEqual(bad, []);
+});
+
+// labo, carte E, -57,25,-27 (24/12) : la prise en main dure un tick. Une de trop refait la pose finie, et sa fin efface la pose suivante : la bibliothèque
+// croit le bloc posé, avance, et la pose d'après s'appuie sur du vide. Accroupi au bord, à reculons, il l'attendait sans fin.
+test('une pose qui s appuie sur du vide : il ne reste pas au bord, il refait son chemin et finit le pont', async () => {
+  const ravine = (x, y) => (x >= 3 && x <= 8 ? (y < 37 ? STONE : AIR) : y < 64 ? STONE : AIR);
+  const bad = [];
+  for (const x of [0.5, 2.3, 2.7, 3.25]) for (const z of [0.3, 0.5, 0.8]) for (const lag of [1, 2, 3]) {
+    const r = await trek(ravine, [x, 64, z], near(11, 64, 0), { blocks: 32, lag, hand: 1, ticks: 600 });
+    if (!r.done || r.y !== 64) bad.push(JSON.stringify({ x, z, lag, done: r.done, y: r.y, put: r.put, s: r.i / 20 }));
+  }
+  assert.deepStrictEqual(bad, []);
+});
+
+test('à reculons, arrêté au bord, devant un bloc hors d atteinte : une demi-seconde, puis un nouveau chemin', async () => {
+  const ravine = (x, y) => (x >= 3 && x <= 8 ? (y < 37 ? STONE : AIR) : y < 64 ? STONE : AIR);
+  // L'appui de la première pose un bloc trop loin, dans le vide : comme si le bloc posé juste avant avait disparu.
+  const far = (path) => { path.find((n) => n.toPlace.length).toPlace[0].x++; };
+  for (const x of [0.5, 2.3, 2.7]) {
+    const r = await trek(ravine, [x, 64, 0.5], near(11, 64, 0), { blocks: 32, ticks: 600, bend: far });
+    assert.deepStrictEqual([r.done, r.y, r.put], [true, 64, 6], `départ ${x}`);
+    assert.ok(r.i <= 40 + 6 * 26 + 30, `départ ${x} : ${r.i / 20} s`);
+  }
+});
+
+// ─── UNE STALAGMITE EN BAS (24/12, grotte de la carte E : carteE16/NethBot1 4,81, carteE21/NethBot3 3,3 : 16 et 12 PV d un coup) ───
+const SPIKE = Object.assign(B('pointed_dripstone', true), { getProperties: () => ({ thickness: 'tip', vertical_direction: 'up', waterlogged: false }) });
+/** Le plateau de `cliff`, une pointe au fond du trou, sur sa pierre. */
+const spiked = (depth) => (x, y) => (x >= 3 && y === 63 - depth ? SPIKE : cliff(depth)(x, y));
+
+test('au-dessus d une stalagmite, la garde compte la chute doublée, comme le jeu', () => {
+  assert.deepStrictEqual(E.below((x, y) => spiked(5)(x, y), 3, 64, 0), { depth: 5, on: 'spike' });
+  const at = (world, hp) => E.edgeHazard({ blockAt: world, pos: { x: 2.7, y: 64, z: 0.5 }, vel: { x: 0.2, z: 0 }, hp });
+  assert.deepStrictEqual([at(cliff(5), 20), at(spiked(5), 20), at(spiked(3), 20)], [null, 'fall', 'fall'], 'cinq blocs : 2 PV sur la pierre, 9 sur la pointe');
+  assert.deepStrictEqual([at(spiked(2), 20), at(spiked(2), 6), at(spiked(1), 6), at(cliff(3), 6)], [null, 'fall', 'fall', null], 'blessé : rien qui coûte');
+  assert.strictEqual(at(spiked(0), 6), null, 'de plain-pied, elle ne fait rien');
+});
+
+test('le vrai pathfinder : il ne se pose sur une stalagmite ni en descendant, ni en diagonale, ni en creusant, ni d un saut', () => {
+  for (const depth of [1, 2, 3]) {
+    assert.strictEqual(falls(moves(spiked(depth))).length, falls(moves(cliff(depth), 20)).length, 'd origine, c est un sol comme un autre');
+    assert.deepStrictEqual(falls(moves(spiked(depth), 20)), [], `${depth} blocs plus bas`);
+  }
+  assert.ok(falls(moves(spiked(0), 20)).some((n) => n.y === 64), 'de plain-pied, il passe');
+  const thin = (x, y) => (y === 63 ? STONE : y > 63 ? AIR : y === 60 ? SPIKE : y < 60 ? STONE : AIR);              // une dalle, la pointe dessous
+  const down = (m) => m.getNeighbors(Object.assign({}, node)).filter((n) => n.x === 2 && n.z === 0 && n.y < 64);
+  assert.deepStrictEqual([down(moves(thin)).length, down(moves(thin, 20)).length], [1, 0]);
+  const gap = (x, y) => (x === 3 ? (y < 60 ? STONE : AIR) : x === 4 && y === 63 ? SPIKE : y < 64 ? STONE : AIR);
+  const jump = (m) => falls(m).some((n) => n.x === 4 && n.parkour);
+  assert.deepStrictEqual([jump(moves(gap)), jump(moves(gap, 20))], [true, false], 'un saut retombe toujours de plus haut');
+});
+
+test('vraie physique : en marchant, en courant, en sautant, il ne tombe pas de trois blocs sur une stalagmite', () => {
+  const out = (world, keys, hold) => {
+    const held = []; const b = body(world, { x: 1.5, z: 0.5, hold, onHold: (why) => held.push(why) });
+    b.run(3); return [b.run(60, keys).y < 64, held.length > 0];
+  };
+  for (const keys of [{ forward: true }, { forward: true, sprint: true }, { forward: true, sprint: true, jump: true }]) {
+    const say = JSON.stringify(keys);
+    assert.deepStrictEqual(out(spiked(3), keys, false), [true, false], say);
+    assert.deepStrictEqual(out(spiked(3), keys, true), [false, true], say);
+    assert.deepStrictEqual(out(cliff(3), keys, true), [true, false], 'sur la pierre, trois blocs ne coûtent rien : ' + say);
+  }
 });
 
 // ─── LONGER LA LAVE (24/12, carte C : carteC20/NethBot3 2,87, carteC18/NethBot2 3,63, carteC19/NethBot3 4,14) ───

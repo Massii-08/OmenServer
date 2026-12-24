@@ -463,6 +463,17 @@ test('branchMine : trou de grotte sous la prochaine case -> pont posé (placeBlo
   assert.strictEqual(r.ok, true);
 });
 
+test('branchMine : un bloc d air puis une stalagmite sous la prochaine case → pont posé, au lieu d une chute « bénigne »', async () => {
+  const run = async (under) => {
+    const { bot, calls } = makeBot({ y: -54, world: { '2,-55,0': 'air' } }); const at = bot.blockAt;
+    bot.blockAt = (p) => (under && p.x === 2 && p.y === -56 && p.z === 0 ? Object.assign({ position: p }, under) : at(p));
+    const r = await branchMine(bot, { targetY: -54, mainLength: 4, branchSpacing: 999, branchLength: 0 });
+    return [r.ok, calls.placeBlock.length];
+  };
+  assert.deepStrictEqual(await run(null), [true, 0], 'sur la pierre, un trou d un bloc ne coûte rien');
+  assert.deepStrictEqual(await run({ name: 'pointed_dripstone', boundingBox: 'block', getProperties: () => ({ thickness: 'tip', vertical_direction: 'up' }) }), [true, 1]);
+});
+
 test('branchMine (Massii #5) : AUCUNE pioche → no_pickaxe, zéro dig à la main', async () => {
   const { bot, calls } = makeBot({ y: -54, inv: [
     { name: 'cobblestone', count: 32, type: 'block' },
