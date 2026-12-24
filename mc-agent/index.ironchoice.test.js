@@ -7,6 +7,7 @@ const path = require('path');
 const vm = require('vm');
 const { routeToOre, routeSnags, kindOf } = require('./oreRoute');
 const { shortlist, settle, lateOres } = require('./ironWorth');
+const { sideTrip, SIDE_FAR } = require('./furnaceJob');
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (n) => { const m = SRC.match(new RegExp(`^(?:async )?function ${n}\\([\\s\\S]*?^\\}$`, 'm')); assert.ok(m, n); return m[0]; };
 const BLOCK = SRC.slice(SRC.indexOf('const IRON_PICK_MS'), SRC.indexOf('// ─── FER DES MONTAGNES'));
@@ -19,10 +20,10 @@ const pile = (key, x, n, y = 80) => ({ key, x, y, z: 0, count: n, ores: Array.fr
 
 const CHAIN = [{ name: 'mountain_iron', skill: 'mountainIron', met: (c) => !c.mountainIron }, { name: 'iron_cave', skill: 'caveIron', met: (c) => !c.ironCave }, { name: 'descend_y16', skill: 'descendDiagonal', met: () => false }];
 const HILL = CHAIN[0]; const CAVE = CHAIN[1]; const free = () => false;
-function bench({ hills = [], caves = [], cell = flat, night = false, short = 27 } = {}) {
+function bench({ hills = [], caves = [], cell = flat, night = false, short = 27, home = null } = {}) {
   const ev = []; let t = 1e6; let calls = 0; let last = null;
   const sb = {
-    Date: { now: () => t }, Math, Number, console, setImmediate, shortlist, settle, lateOres, _furnaceJob: null, furnaceJobNear: () => true,
+    Date: { now: () => t }, Math, Number, console, setImmediate, shortlist, settle, lateOres, sideTrip, SIDE_FAR, furnaceHome: () => home, _furnaceJob: null, furnaceJobNear: () => true,
     bot: { entity: { position: { x: 0.5, y: 80, z: 0.5 } }, inventory: { items: () => [{ name: 'cobblestone', count: 20 }] } },
     SCAFFOLD: ['cobblestone'], CAVE_ROUTE_BOX: { r: 80, down: 96, up: 24 }, mountainIronPick: { MOUNTAIN_MIN_Y: 65 },
     routeToOre: (...a) => { calls++; last = a; return routeToOre(...a); }, _routeCell: () => cell, _routeSnags: routeSnags(), ironShortNow: () => short,
@@ -30,7 +31,7 @@ function bench({ hills = [], caves = [], cell = flat, night = false, short = 27 
     swallow: (c, e) => { throw e; }, emit: (e) => ev.push(e), _ironCaveCache: null, _mountainCache: null,
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + BLOCK + '\nthis.step = ironChoiceStep; this.waits = hillWaits; this.short = ironShortlist; this.taken = ironPickTaken;', sb);
+  vm.runInContext("'use strict';\n" + BLOCK + '\nthis.step = ironChoiceStep; this.waits = hillWaits; this.short = ironShortlist; this.taken = ironPickTaken; this.side = sideIron;', sb);
   sb.mountainIronForPlanner = () => (hills.length ? sb.short('hill', hills[0], hills) : null);
   sb.ironCaveForPlanner = () => (caves.length ? sb.short('cave', caves[0], caves) : null);
   return { sb, ev, calls: () => calls, last: () => last, wait: (ms) => { t += ms; } };
@@ -109,6 +110,31 @@ test('four en route à côté : la grappe à douze blocs se prend en attendant ;
   b.sb.furnaceJobNear = () => false;
   await b.sb.step(HILL);
   assert.strictEqual(b.sb.mountainIronForPlanner().key, 'b');
+});
+
+// 24/12 : 17 corvées sur 48 pendant que la grappe suivante, connue, était à quinze secondes ; 14 fois en grotte, que la corvée ne regardait pas.
+test('pendant la cuisson : colline et grotte dans la même balance, trajet calculé, et la meilleure qui laisse le temps de revenir', async () => {
+  const slope = (x, y) => (y < (x >= -3 ? 80 : Math.max(64, 83 + x)) ? STONE : FREE);
+  const oven = { pos: { x: 1, y: 80, z: 1 }, count: 9 };
+  const ask = async (o, left = 50, hold = false) => { const b = bench({ cell: slope, ...o }); b.sb._furnaceJob = oven; b.trip = await b.sb.side(1e6 + 1000 * left, hold); return b; };
+  const cave = await ask({ caves: [pile('c', -16, 3, 67)] });
+  assert.deepStrictEqual([cave.trip.site.kind, cave.trip.site.key], ['cave', 'c']);
+  const e = cave.ev[0];
+  assert.deepStrictEqual([e.type, e.go, e.kind, e.ores, e.why, e.hold, e.left_s], ['furnace_side', true, 'cave', 3, null, false, 50]);
+  assert.ok(e.est_s > 0 && e.est_s < 25 && e.back_s > 0, JSON.stringify(e));
+  assert.strictEqual((await ask({ hills: [pile('h', 15, 1)] })).trip.site.key, 'h', 'un minerai isolé, tout près');
+  // La plus grosse d'abord ; refusée, une autre est regardée.
+  const two = [pile('grosse', 34, 12), pile('petite', 9, 3)];
+  assert.strictEqual((await ask({ hills: two }, 70)).trip.site.key, 'grosse');
+  const short = await ask({ hills: two }, 17, true);
+  assert.deepStrictEqual([short.trip.site.key, short.calls(), short.ev[0].hold], ['petite', 2, true], 'des lingots attendus : il ne part pas si loin');
+  assert.strictEqual((await ask({ hills: two, home: { x: 1, y: 80, z: 1 } }, 17.5, true)).trip.site.key, 'grosse', 'la maison est au four : cinq secondes de retour');
+  // Rien : trop loin, plus le temps, ou la nuit dans sa poche.
+  const none = await ask({ hills: [pile('loin', 60, 12)] });
+  assert.deepStrictEqual([none.trip, none.calls(), none.ev[0].why], [null, 0, 'none']);
+  const late = await ask({ hills: [pile('grosse', 34, 12)] }, 8);
+  assert.deepStrictEqual([late.trip, late.ev[0].go, late.ev[0].why], [null, false, 'back']);
+  assert.deepStrictEqual([(await ask({ hills: two, night: true })).trip, (await ask({ hills: two, night: true })).calls()], [null, 0]);
 });
 
 test('câblage : le choix se fait au moment de partir, les deux classements le suivent, les deux sorties le consomment', () => {
