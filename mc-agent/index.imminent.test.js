@@ -13,6 +13,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const homewarp = require('./homewarp');
 const caveIronPick = require('./caveIron');
+const { nearbyHostiles } = require('./survival');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 function grab(re, label) {
@@ -25,10 +26,10 @@ const run = (sb, code) => vm.runInContext("'use strict';\n" + code, sb);
 
 const T0 = 1_700_000_000_000;
 
-function glue({ health = 20, hostiles = 0, worn = 0, water = false, refusedAt, veto = false, food = 15, cave = { key: 'c1' }, shooter = false, loot = false } = {}) {
+function glue({ health = 20, hostiles = 0, worn = 0, water = false, refusedAt, veto = false, food = 15, cave = { key: 'c1' }, shooter = false, loot = false, lone = {} } = {}) {
   const sb = {
     events: [], clock: { t: T0 }, vetoCalls: 0,
-    _foodTripBusy: false, _huntCookBusy: 0, _deathDebtBusy: loot, _shooterThreatNow: () => shooter,
+    _foodTripBusy: false, _huntCookBusy: 0, _deathDebtBusy: loot, _shooterThreatNow: () => shooter, _loneFoeSignals: () => lone,
     bot: { health, food, oxygenLevel: 20 },
     homewarp, caveIronPick,
     isInWater: () => water,
@@ -53,19 +54,19 @@ test('watchdog PV : 9 PV, 2 mobs, nu → départ anticipé (escape, early)', () 
   const s = sb.api.imminentState();
   assert.strictEqual(s.armorPieces, 0);
   assert.strictEqual(s.nearbyHostiles, 2);
-  assert.deepStrictEqual({ ...sb.api.imminentVerdictNow(s) }, { verdict: 'escape', early: true, shooterOnly: false });
+  assert.deepStrictEqual({ ...sb.api.imminentVerdictNow(s) }, { verdict: 'escape', early: true, solo: false });
 });
 
 test('watchdog PV : bande 6-10 dégradée (home campé / refusé) → null, jamais escape_no_warp (rester planté à 9 PV)', () => {
   const camped = glue({ health: 9, hostiles: 3, worn: 1, veto: true });
-  assert.deepStrictEqual({ ...camped.api.imminentVerdictNow(camped.api.imminentState()) }, { verdict: null, early: true, shooterOnly: false });
+  assert.deepStrictEqual({ ...camped.api.imminentVerdictNow(camped.api.imminentState()) }, { verdict: null, early: true, solo: false });
   const refused = glue({ health: 9, hostiles: 3, worn: 1, refusedAt: T0 - 1000 });
-  assert.deepStrictEqual({ ...refused.api.imminentVerdictNow(refused.api.imminentState()) }, { verdict: null, early: true, shooterOnly: false });
+  assert.deepStrictEqual({ ...refused.api.imminentVerdictNow(refused.api.imminentState()) }, { verdict: null, early: true, solo: false });
 });
 
-test('watchdog PV : ≤ 6 PV inchangé (escape, escape_no_warp si campé, bookmark à un mob)', () => {
+test('watchdog PV : ≤ 6 PV (escape, escape_no_warp si campé, repère à un mob quand la maison est à côté)', () => {
   const a = glue({ health: 4, hostiles: 2, worn: 4 });
-  assert.deepStrictEqual({ ...a.api.imminentVerdictNow(a.api.imminentState()) }, { verdict: 'escape', early: false, shooterOnly: false });
+  assert.deepStrictEqual({ ...a.api.imminentVerdictNow(a.api.imminentState()) }, { verdict: 'escape', early: false, solo: false });
   const b = glue({ health: 4, hostiles: 2, veto: true });
   assert.strictEqual(b.api.imminentVerdictNow(b.api.imminentState()).verdict, 'escape_no_warp');
   const c = glue({ health: 3, hostiles: 1 });
@@ -81,18 +82,176 @@ test('watchdog PV : fer complet ou un seul mob à 9 PV → rien (et le veto n\'e
 });
 
 test('le watchdog d\'index.js passe bien par imminentState + imminentVerdictNow, et la bande essaim ne note pas de camp de mort', () => {
-  assert.match(SRC, /const s = imminentState\(\);\s*\n[\s\S]{0,300}const \{ verdict, early, shooterOnly \} = imminentVerdictNow\(s\);/);
+  assert.match(fnSrc('imminentTick'), /const s = imminentState\(\);\s*\n[\s\S]{0,300}const \{ verdict, early, solo \} = imminentVerdictNow\(s\);/);
   assert.match(SRC, /if \(!early && deathzones\.freshAlert\(\{ verdict, health: s\.health, lastHp: _dzAlertHp \}\)\) \{\s*\n\s*_dzAlertHp = s\.health;\s*\n\s*const pZ = bot\.entity && bot\.entity\.position;\s*\n\s*if \(pZ\) \{\s*\n\s*const dz = deathzones\.note\(/);
 });
 
-test('watchdog PV : tireur seul → départ ; /home indisponible → signet, jamais planté ; butin en cours → il décide', () => {
+test('watchdog PV : un seul ennemi → départ ; /home indisponible → signet, jamais planté ; butin en cours → il décide', () => {
   const v = (o) => { const g = glue(o); return g.api.imminentVerdictNow(g.api.imminentState()); };
-  assert.deepStrictEqual({ ...v({ health: 5, hostiles: 1, worn: 4, shooter: true }) }, { verdict: 'escape', early: false, shooterOnly: true });
+  assert.deepStrictEqual({ ...v({ health: 5, hostiles: 1, worn: 4, shooter: true }) }, { verdict: 'escape', early: false, solo: true });
+  const lone = { homeDist: 33, foeDist: 1.4, struckMs: 50 };
+  assert.deepStrictEqual({ ...v({ health: 2.5, hostiles: 1, lone }) }, { verdict: 'escape', early: false, solo: true });
+  assert.strictEqual(v({ health: 2.5, hostiles: 1, lone, veto: true }).verdict, 'bookmark', 'home campé : il se bat ou fuit');
+  assert.strictEqual(v({ health: 2.5, hostiles: 1, lone, refusedAt: T0 - 1000 }).verdict, 'bookmark');
+  assert.strictEqual(v({ health: 2.5, hostiles: 1, lone, loot: true }).verdict, null, 'son butin garde la main');
+  assert.strictEqual(v({ health: 2.5, hostiles: 3, lone }).solo, false, 'un essaim n est pas un seul ennemi');
   assert.strictEqual(v({ health: 8, worn: 2, shooter: true }).verdict, 'escape');
   assert.strictEqual(v({ health: 5, shooter: true, veto: true }).verdict, 'bookmark');
   assert.strictEqual(v({ health: 5, hostiles: 3, shooter: true, veto: true }).verdict, 'escape_no_warp', 'essaim : règle historique');
   assert.strictEqual(v({ health: 5, hostiles: 3, loot: true }).verdict, null);
   assert.strictEqual(v({ health: 5, water: true, loot: true }).verdict, 'escape', 'la noyade garde la main');
+});
+
+// ─── LE CHIEN DE GARDE EN ENTIER, SUR HORLOGE (24/12) ─────────────────────────────────────────────────────────────
+// `tour()` = sa seconde ; `coup(id, pv)` = le paquet de dégâts, puis les PV, comme le serveur les envoie.
+const V = (x, y, z) => ({ x, y, z, distanceTo(o) { return Math.hypot(x - o.x, y - o.y, z - o.z); } });
+function veille({ hp = 20, worn = 0, at = [50, 49, 27], home = [68, 66, -5], mobs = [], veto = false, warp = async () => ({ warped: true }), mure = false } = {}) {
+  const timers = [];
+  const mob = (m) => ({ id: m.id, name: m.name, kind: 'Hostile mobs', type: 'hostile', isValid: true, position: V(...m.at), vu: m.vu !== false });
+  const sb = {
+    events: [], clock: { t: T0 }, warps: [], stops: [], marks: 0, Math, Object, Number, Promise,
+    bot: { health: hp, food: 15, oxygenLevel: 20, entity: { id: 1, position: V(...at) }, entities: {} },
+    homewarp, nearbyHostiles, IS_MAPPER: false, RANGED: new Set(['skeleton', 'stray', 'bogged']), taskToken: { cancelled: false },
+    deathzones: require('./deathzones'), NEST_MOBS: 3, noteNest: () => {}, fleeDeathCamp: async () => {}, escapeWater: async () => {},
+    isInWater: () => false, lavaNearby: () => false, _wornArmor: () => new Set(Array.from({ length: worn }, (_, i) => `p${i}`)),
+    _homeRefusedAt: {}, safeHomeVeto: () => (veto ? { why: 'camped' } : null), _safeHomePos: home && { x: home[0], y: home[1], z: home[2] },
+    _foodTripBusy: false, _huntCookBusy: 0, _deathDebtBusy: false, _respawnDash: null,
+    canSeeEntityNow: (e) => e.vu, skeletonSees: (e) => e.vu, isThreatHostile: () => true, cellSealedNow: () => mure,
+    bookmarkDeathHere: () => { sb.marks++; return true; }, swallow: (c, e) => { throw e; },
+  };
+  for (const m of mobs) sb.bot.entities[m.id] = mob(m);
+  sb.emit = (e) => sb.events.push(e);
+  sb.Date = { now: () => sb.clock.t };
+  sb.setTimeout = (f, ms) => { timers.push({ at: sb.clock.t + ms, f }); return timers.length; };
+  sb.stopMotion = (o) => { sb.stops.push(o || {}); };
+  sb.safeWarpHome = (name, o) => { sb.warps.push({ t: sb.clock.t - T0, name, ...o }); return warp(sb); };
+  vm.createContext(sb);
+  for (const n of ['_imminentBusy', '_imminentRescue', '_imminentSeq', '_deathMark', '_markNextAt', '_dzAlertHp', '_dzones', '_struckBy', '_shooterSeen', '_imminentHp', '_imminentRetryAt'])
+    run(sb, `var ${n} = ` + grab(new RegExp(`^let ${n} = ([^;]*);`, 'm'), `let ${n} (niveau module)`).replace(/^let \w+ = /, ''));
+  for (const c of ['IMMINENT_RETRY_MS', 'MARK_EVERY_MS']) run(sb, grab(new RegExp(`^const ${c} = .*$`, 'm'), `const ${c}`));
+  for (const f of ['_distTo', 'foesInSight', '_foeAgo', 'noteStruck', 'noteFoeDead', '_safeHomeDist', '_loneFoeSignals', '_shooterThreatNow', 'imminentState', 'imminentVerdictNow', 'holdImminent', 'imminentTick', 'imminentOnHurt']) run(sb, fnSrc(f));
+  sb.tour = () => sb.imminentTick();
+  sb.coup = (id, pv) => { sb.noteStruck(sb.bot.entities[id]); sb.bot.health = pv; sb.imminentOnHurt(); };
+  sb.avance = (ms) => {
+    const end = sb.clock.t + ms;
+    for (;;) {
+      const due = timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      timers.splice(timers.indexOf(due), 1); sb.clock.t = due.at; due.f();
+    }
+    sb.clock.t = end;
+  };
+  sb.vus = (type) => sb.events.filter((e) => e.type === type);
+  return sb;
+}
+
+test('rejeu carteE8/NethBot2 1,277 : la flèche le met à 6 PV, le tireur vient de passer derrière un bloc → il rentre à l instant, sans mur', () => {
+  const sb = veille({ hp: 12, mobs: [{ id: 7, name: 'skeleton', at: [55, 50, 30], vu: false }, { id: 8, name: 'skeleton', at: [44, 49, 24], vu: false }] });
+  sb.imminentOnHurt();
+  sb.coup(7, 6);
+  assert.deepStrictEqual(sb.warps, [{ t: 0, name: 'safe', ctx: 'imminent', tactic: 'none' }]);
+  assert.strictEqual(sb.vus('imminent_bookmark_death').length, 0);
+  assert.deepStrictEqual([sb.vus('imminent_escape')[0].solo, sb.vus('imminent_escape')[0].shooter], ['shooter', true]);
+});
+
+test('rejeu carteE6/NethBot1 1,614 : la pelle en fer du zombie, 12,3 → 2,5 PV dans l escalier → il rentre (mort 1,3 s plus tard)', () => {
+  const sb = veille({ hp: 12.3, at: [74, 44, 30], home: [75, 66, 5], mobs: [{ id: 3, name: 'zombie', at: [74, 45, 31] }] });
+  sb.tour();
+  assert.strictEqual(sb.events.length, 0, 'à 12 PV rien');
+  sb.coup(3, 2.5);
+  assert.strictEqual(sb.warps.length, 1);
+  assert.strictEqual(sb.vus('imminent_escape')[0].solo, 'hit');
+});
+
+test('rejeu carteC2/NethBot1 20,72 : 2 pièces, un zombie à 3 blocs pendant la chasse, 7,8 → 3,6 PV → il rentre', () => {
+  const sb = veille({ hp: 7.8, worn: 2, at: [128, 76, 173], home: [105, 64, 83], mobs: [{ id: 3, name: 'zombie', at: [128, 77, 176] }] });
+  sb.tour();
+  assert.strictEqual(sb.warps.length, 0);
+  sb.coup(3, 3.6);
+  assert.strictEqual(sb.warps.length, 1);
+});
+
+test('un repère ne retient jamais une fuite, et rien de lui ne lève le verrou d une fuite partie après', () => {
+  const sb = veille({ hp: 5, worn: 4, warp: () => new Promise(() => {}), mobs: [{ id: 3, name: 'zombie', at: [51, 49, 27] }] });
+  sb.tour();
+  assert.strictEqual(sb.vus('imminent_bookmark_death').length, 1, 'armure complète : il se bat');
+  assert.strictEqual(sb._imminentBusy, false, 'ni le duel, ni le repli, ni la fuite n attendent');
+  assert.strictEqual(sb.stops.length, 0);
+  sb.avance(1000);
+  sb.bot.entities[4] = Object.assign({}, sb.bot.entities[3], { id: 4 });
+  sb.tour();
+  assert.strictEqual(sb.warps.length, 1, 'un deuxième monstre : départ, une seconde après le repère');
+  sb.avance(6000);
+  assert.strictEqual(sb._imminentBusy, true, 'le départ tient son verrou');
+  sb.avance(6000);
+  assert.strictEqual(sb._imminentBusy, false);
+});
+
+test('le repère garde son rythme : ni message ni /sethome death à chaque seconde', () => {
+  const sb = veille({ hp: 5, home: null });
+  for (let i = 0; i < 8; i++) { sb.tour(); sb.avance(1000); }
+  assert.deepStrictEqual([sb.vus('imminent_bookmark_death').length, sb.marks], [1, 1]);
+  const refuse = veille({ hp: 5, home: null });
+  refuse.bookmarkDeathHere = () => { refuse.marks++; return false; };
+  for (let i = 0; i < 8; i++) { refuse.tour(); refuse.avance(1000); }
+  assert.strictEqual(refuse.marks, 2, 'refusé (lave, butin) : un essai toutes les 4 s au plus');
+});
+
+test('un départ qui échoue rend la main tout de suite ; la minuterie d un départ ne lève pas le verrou du suivant', async () => {
+  const zombie = { id: 3, name: 'zombie', at: [51, 49, 27] };
+  const sb = veille({ hp: 5, mobs: [zombie], warp: async () => ({ warped: false }) });
+  sb.tour();
+  assert.strictEqual(sb._imminentBusy, true);
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(sb._imminentBusy, false, 'pas parti : il se bat');
+  sb.avance(8000);
+  sb.safeWarpHome = () => new Promise(() => {});
+  sb.tour();
+  assert.strictEqual(sb._imminentBusy, true);
+  sb.avance(4500);                                           // 12,5 s après le premier départ
+  assert.strictEqual(sb._imminentBusy, true, 'la minuterie du premier est passée');
+  sb.avance(8000);
+  assert.strictEqual(sb._imminentBusy, false);
+});
+
+test('un départ refusé sur-le-champ ne recommence pas chaque seconde : il pose son repère et se bat', async () => {
+  const sb = veille({ hp: 5, mobs: [{ id: 3, name: 'zombie', at: [51, 49, 27] }], warp: async () => ({ warped: false, camped: true }) });
+  for (let i = 0; i < 7; i++) { sb.tour(); await new Promise((r) => setImmediate(r)); sb.avance(1000); }
+  assert.deepStrictEqual([sb.warps.length, sb.stops.length, sb.marks], [1, 1, 1]);
+  assert.strictEqual(sb._imminentBusy, false);
+});
+
+test('un tireur vu il y a moins de 3 s compte encore ; mort, parti, ou lui muré : non', () => {
+  const tireur = () => veille({ hp: 7, mobs: [{ id: 7, name: 'skeleton', at: [60, 49, 27] }] });
+  const rejoue = (f, ms) => { const sb = tireur(); sb.bot.health = 9; sb.tour(); sb.bot.entities[7].vu = false; f(sb); sb.avance(ms); sb.bot.health = 7; sb.tour(); return sb.warps.length; };
+  assert.strictEqual(rejoue(() => {}, 2000), 1);
+  assert.strictEqual(rejoue(() => {}, 3100), 0);
+  assert.strictEqual(rejoue((sb) => sb.noteFoeDead({ id: 7 }), 1000), 0);
+  assert.strictEqual(rejoue((sb) => { delete sb.bot.entities[7]; }, 1000), 0);
+  assert.strictEqual(rejoue((sb) => { sb.cellSealedNow = () => true; }, 1000), 0);
+});
+
+test('un seul monstre : tué, joueur, derrière la roche, muré → pas de départ', () => {
+  const pres = { id: 3, name: 'zombie', at: [51, 49, 27] }, roche = { id: 3, name: 'zombie', at: [54, 49, 27], vu: false };
+  const tue = veille({ hp: 8, mobs: [pres] });
+  tue.noteStruck(tue.bot.entities[3]); tue.noteFoeDead({ id: 3 }); delete tue.bot.entities[3]; tue.bot.health = 4; tue.tour();
+  assert.strictEqual(tue.warps.length, 0, 'il vient de le tuer');
+  const ami = veille({ hp: 8 });
+  ami.noteStruck({ id: 9, type: 'player' }); ami.bot.entities[9] = { id: 9, position: V(51, 49, 27), isValid: true, type: 'player', vu: true, name: 'player' };
+  assert.strictEqual(ami._struckBy, null, 'le coup d épée d un équipier');
+  const mur = veille({ hp: 5, mobs: [roche] });
+  mur.tour();
+  assert.strictEqual(mur.warps.length, 0, 'on ne voit pas à travers la roche');
+  const mure = veille({ hp: 5, mobs: [pres], mure: true });
+  mure.tour();
+  assert.strictEqual(mure.warps.length, 0, 'muré, rien ne l atteint');
+});
+
+test('câblage : un tour par seconde, un autre à chaque coup reçu, et qui a frappé', () => {
+  const spawn = fnSrc('onSpawn');
+  assert.match(spawn, /imminentTick\(\);\s*\n\s*\} catch \(e\) \{ _imminentBusy = false; \}\s*\n\s*\}, 1000\);\s*\n\s*bot\.on\('health', imminentOnHurt\);/);
+  assert.match(SRC, /^bot\.on\('entityHurt', [^\n]*noteStruck\(source\)/m);
+  assert.match(SRC, /^bot\.on\('entityDead', [^\n]*noteFoeDead\(e\)/m);
 });
 
 test('planner : grotte sautée sous 12 PV (event throttlé 1 / min), visée au-dessus', () => {

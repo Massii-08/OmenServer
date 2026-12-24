@@ -117,9 +117,30 @@ test('classifyImminent : noyade/lave/essaim → escape (goSpawn, les 3 morts bê
   assert.strictEqual(classifyImminent({ health: 4, nearbyHostiles: 5 }), 'escape');
 });
 
-test('classifyImminent : chute/générique (1 seul mob, à sec) → bookmark death', () => {
+test('classifyImminent : chute/générique, ou un monstre sans maison où rentrer → bookmark death', () => {
   assert.strictEqual(classifyImminent({ health: 3 }), 'bookmark');
   assert.strictEqual(classifyImminent({ health: 3, nearbyHostiles: 1 }), 'bookmark');
+});
+
+// ─── UN SEUL MONSTRE (24/12) : 1021 repères relevés ; avec un monstre au contact, 22 morts sur 62 dans les 6 s ───
+test('classifyImminent : à 6 PV ou moins, un seul monstre au contact ou un coup tout frais → rentrer', () => {
+  const s = { health: 5, armorPieces: 2, homeDist: 40, foeDist: null, struckMs: null };
+  assert.strictEqual(classifyImminent({ ...s, foeDist: 5.9 }), 'escape', 'en vue à 6 blocs');
+  assert.strictEqual(classifyImminent({ ...s, struckMs: 2900 }), 'escape', 'frappé il y a moins de 3 s, monstre caché');
+  assert.strictEqual(classifyImminent({ ...s, health: 6, struckMs: 0 }), 'escape');
+  assert.strictEqual(classifyImminent(s), 'bookmark', 'personne : on marque, on ne rentre pas');
+  assert.strictEqual(classifyImminent({ ...s, foeDist: 6.5 }), 'bookmark');
+  assert.strictEqual(classifyImminent({ ...s, struckMs: 3000 }), 'bookmark');
+});
+
+test('classifyImminent : un seul monstre, mais maison trop proche ou inconnue, armure complète, ou plus de 6 PV → comme avant', () => {
+  const s = { health: 5, armorPieces: 2, homeDist: 40, foeDist: 3, struckMs: 100 };
+  assert.strictEqual(classifyImminent({ ...s, homeDist: 23 }), 'bookmark');
+  assert.strictEqual(classifyImminent({ ...s, homeDist: 24 }), 'escape');
+  assert.strictEqual(classifyImminent({ ...s, homeDist: null }), 'bookmark');
+  assert.strictEqual(classifyImminent({ ...s, armorPieces: 4 }), 'bookmark');
+  assert.strictEqual(classifyImminent({ ...s, armorPieces: null }), 'bookmark');
+  assert.strictEqual(classifyImminent({ ...s, health: 6.5 }), null, 'au-dessus, il se bat ou se replie');
 });
 
 // ─── ESSAIM : S'ÉCHAPPER AVANT LE SEUIL CRITIQUE (chrono 22/10 12:10-14:36) ──────────────────────
