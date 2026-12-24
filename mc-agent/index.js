@@ -4163,16 +4163,10 @@ function dyingNow() {
 }
 
 /** `g` : seule une galerie (faute de grotte) sans armure complète relève le seuil ; ailleurs, à 11 PV, le travail reste utile. */
-function foodDeepHungry(g) {
-  return !!g && (g.name === 'descend_y16' || g.name === 'iron_deep') && _wornArmor().size < 4
-    && needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), deep: true });
-}
-
-/** Le seuil relevé ne vaut qu'avec une bête en vue (carteE26/NethBot2 : 10,3 PV, 119 s de chasse à vide ; 18 repas forcés sur 33 sans rien, 821 s). */
 function foodFirstNeed(g) {
   try {
-    if (needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)) })) return true;
-    return foodDeepHungry(g) && foodPreyInView();             // la bête n'est cherchée que si ce seuil décide
+    const deep = !!g && (g.name === 'descend_y16' || g.name === 'iron_deep') && _wornArmor().size < 4;
+    return needsFoodFirst({ health: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), deep });
   } catch (e) { return false; }
 }
 
@@ -4273,15 +4267,14 @@ async function foodFirstStep(g, gen) {
     }
     if (step === 'none' || step === 'release') {
       if (!need && !_ff.since && (_ff.heldMs || _ff.vain)) _ff = { since: 0, runs: 0, releasedAt: _ff.releasedAt };
-      const lost = step !== 'release' && !need && typeof foodDeepHungry === 'function' && foodDeepHungry(g);   // galerie : plus de bête en vue, pas nourri
       if (_ff.since && (step === 'release' || !need)) {
-        emit({ type: 'food_first_done', outcome: step === 'release' ? 'released' : lost ? 'no_prey' : 'fed', runs: _ff.runs, herd_known: herdKnown,
+        emit({ type: 'food_first_done', outcome: step === 'release' ? 'released' : 'fed', runs: _ff.runs, herd_known: herdKnown,
           points: foodPoints(buildCtxInv(bot)), hp: bot.health, food: bot.food, took_ms: now - _ff.since });
         _ff = { since: 0, runs: 0, releasedAt: step === 'release' ? now : 0 };
         if (!need) _foodAsk = null;
       }
       // Nourri : manger tout de suite, puis le planner re-dérive (la descente aura sa propre porte).
-      if (acted && step === 'none' && !need) { await hungerNetTick('food_first'); return { ok: false, reason: 'recovering', wait: true, outcome: lost ? 'no_prey' : 'fed' }; }
+      if (acted && step === 'none' && !need) { await hungerNetTick('food_first'); return { ok: false, reason: 'recovering', wait: true, outcome: 'fed' }; }
       return null;
     }
     acted = true;
