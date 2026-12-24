@@ -634,7 +634,7 @@ function furnaceStay({ job, now, near, skill, local = false } = {}) {
 
 /**
  * PUR — ce qui manque vraiment pour finir, ce lot sorti : { coal, wood (bûches), stone } à ramasser pendant la cuisson, 0 = laisser.
- * 24/12, huit parties : 61 corvées de charbon, de bois et de pierre, 17 utiles (pierre 4 sur 19 : les trois fours étaient déjà là), et
+ * 24/12, huit parties : 61 corvées de charbon, de bois et de pierre, 21 utiles (pierre 5 sur 19 : les trois fours étaient déjà là), et
  * chacune fait reprendre les lingots deux secondes plus tard.
  * `ovens` : les fours qui cuisent, ils reviennent en poche ; `iron` : les fers encore à fondre après eux ; `planks` : ce qui manque au
  * compte du bois (goals.woodNeed) ; `keep` : les pierres à garder.

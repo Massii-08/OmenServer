@@ -186,11 +186,11 @@ test('nearWorkPick : fer visible, puis charbon, bois, pierre, autant qu il en ma
   assert.strictEqual(F.nearWorkPick({ seen: { site: true, coal: true }, hasPick: true, ironWanted: true, coal: 0, need: { coal: 0 } }).kind, 'site');
 });
 
-// 24/12, huit parties : 61 corvées de charbon, de bois et de pierre pendant la cuisson, 17 utiles.
+// 24/12, huit parties : 61 corvées de charbon, de bois et de pierre pendant la cuisson, 21 utiles.
 test('nearNeeds : trois fours et de quoi les chauffer → rien à ramasser ; sinon juste ce qui manque', () => {
   const kit = { crafting_table: 1, stick: 4, torch: 8 };
   const need = (bag, o) => F.nearNeeds({ items: Object.entries({ ...kit, ...bag }).map(([name, count]) => ({ name, count })), ovens: 3, iron: 16, keep: 4, ...o });
-  assert.deepStrictEqual(need({ coal: 3, cobblestone: 10 }), { coal: 0, wood: 0, stone: 0 }, '15 corvées de pierre sur 19 : les trois fours étaient là');
+  assert.deepStrictEqual(need({ coal: 3, cobblestone: 10 }), { coal: 0, wood: 0, stone: 0 }, '14 corvées de pierre sur 19 : les trois fours étaient là');
   assert.strictEqual(need({ coal: 3, cobblestone: 2 }, { ovens: 1 }).stone, 18, 'carteE7/NethBot1 3,45 : un four, deux à tailler et la réserve');
   assert.strictEqual(need({ coal: 3, cobblestone: 2 }, { ovens: 1, keep: 16 }).stone, 30, 'au fond : la réserve anti-lave');
   assert.strictEqual(need({ coal: 3, furnace: 2 }, { ovens: 1 }).stone, 0, 'deux autres en poche');

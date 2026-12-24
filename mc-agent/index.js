@@ -10877,6 +10877,26 @@ async function pocketShows(name, n) {
   return have() >= n;
 }
 
+/** Des pierres par un escalier (trois blocs par marche) vers `site` ; raté par le geste, un quart de tour et un seul autre. → la raison de fin. */
+async function stoneByStair({ site, stop, end, name, tok }) {
+  let why = null;
+  for (let k = 1; k <= 2 && !stop() && !tok.cancelled; k++) {
+    const pl = stoneStairPlan({ y: bot.entity.position.y, tier: pickTier(bot.inventory.items()) });
+    if (!pl) break;
+    if (k > 1) await bot.look(turnYaw(bot.entity.yaw), 0, true);
+    else if (site) await bot.look(caveIronPick.yawOf(site), 0, true);
+    const r = await boundedTask((t) => descendDiagonal(bot, Object.assign({}, pl, { stopWhen: stop, shaft: false, survivalEvery: 4,
+      onSurvivalTick: async () => {
+        if (_creeperFlee) return;
+        try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
+        try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
+      } }), t), Math.max(1000, end - Date.now()) + 4000, { name, parent: tok });
+    why = (r && r.reason) || null;
+    if (!stoneStairRetry({ reason: why, tries: k })) break;
+  }
+  return why;
+}
+
 const STONE_DIG_MAX_MS = 30000;
 /**
  * Les pierres des fours qui manquent, juste avant d'allumer (huit pierres : huit secondes ; un four de plus sur douze fers : une
@@ -10891,21 +10911,7 @@ async function digFurnaceStone(plan, keep, tok) {
   let why = null;
   try {
     await reclaimStandingTable();
-    const site = await stoneStart('stone', tok);
-    for (let k = 1; k <= 2 && !stop() && !tok.cancelled; k++) {
-      const pl = stoneStairPlan({ y: bot.entity.position.y, tier: pickTier(bot.inventory.items()) });
-      if (!pl) break;
-      if (k > 1) await bot.look(turnYaw(bot.entity.yaw), 0, true);
-      else if (site) await bot.look(caveIronPick.yawOf(site), 0, true);
-      const r = await boundedTask((t) => descendDiagonal(bot, Object.assign({}, pl, { stopWhen: stop, shaft: false, survivalEvery: 4,
-        onSurvivalTick: async () => {
-          if (_creeperFlee) return;
-          try { await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: false, ...fightGateDeps() }); } catch (e) { swallow('survival:tick', e); }
-          try { await eat(bot); } catch (e) { swallow('survival:eat', e); }
-        } }), t), Math.max(1000, end - Date.now()) + 4000, { name: 'furnace_stone', parent: tok });
-      why = (r && r.reason) || null;
-      if (!stoneStairRetry({ reason: why, tries: k })) break;
-    }
+    why = await stoneByStair({ site: await stoneStart('stone', tok), stop, end, name: 'furnace_stone', tok });
   } catch (e) { swallow('furnace:stone', e); why = 'error'; }
   const ok = enough();
   if (!ok) why = tok.cancelled ? 'cancelled' : Date.now() >= end ? 'timeout' : why || 'stopped';
@@ -11378,13 +11384,32 @@ function fuelInSight() {
 const NEAR_WORK_NAMES = {
   iron: ['iron_ore', 'deepslate_iron_ore'], coal: ['coal_ore', 'deepslate_coal_ore'], stone: ['stone'],
 };
+const NEAR_WORK_DROPS = { iron: /^raw_iron$/, site: /^raw_iron$/, coal: /^coal$/, stone: /^cobblestone$/, wood: /_log$/ };
+/**
+ * Corvée de pierre pendant la cuisson, par l'escalier elle aussi (24/12 : collectBlock, une pierre toutes les deux secondes) ; il garde
+ * le temps d'en remonter. → { ok, got, reason }
+ */
+async function stoneNearFurnace(count, until, tok) {
+  const cobble = () => _invTotal((i) => i.name === 'cobblestone');
+  const n0 = cobble();
+  const stop = () => cobble() - n0 >= count || Date.now() + 1500 + 500 * (_furnaceDist() || 0) >= until;
+  let why = 'no_rock';
+  try {
+    const site = await stoneStart('stone', tok);
+    if (site) why = await stoneByStair({ site, stop, end: until - 4000, name: 'near_furnace', tok });
+  } catch (e) { swallow('furnace:stone', e); why = 'error'; }
+  const got = cobble() - n0;
+  return { ok: got > 0, got, reason: got >= count ? null : why || 'timeout' };
+}
+
 /** Ce qui manque pour finir, ce lot sorti (furnaceJob.nearNeeds) : mon armure, ou celle du coéquipier que j'équipe. */
 function nearNeedsNow() {
   const b = batteryHere();
   const aid = world.objective && world.objective.type === 'iron_help' ? helpIronLeftNow() : 0;
   const wood = _invTotal((i) => i.name.endsWith('_planks')) + PLANKS_PER_LOG * _invTotal((i) => i.name.endsWith('_log'));
-  return nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep: b.keep, planks: woodStillNeeded() - wood,
+  const need = nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep: b.keep, planks: woodStillNeeded() - wood,
     iron: Math.max(b.short - (Number(_furnaceJob.count) || 0), _invTotal((i) => i.name === 'raw_iron') + aid) });
+  return b.dig ? need : Object.assign(need, { stone: 0 });      // pas d'escalier ici, ou pas maintenant (stoneHere)
 }
 
 /** Travail d'appoint autour du four jusqu'à `until` : seulement ce qui manque, sinon attendre devant, prêt. Jamais de throw. */
@@ -11393,6 +11418,7 @@ async function workNearFurnace(until, tok) {
   const names = (kind) => NEAR_WORK_NAMES[kind] || Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
   const ores = require('./ores');
   const around = (p) => furnaceAround(_furnaceJob, p);
+  let away = false;                                          // une corvée l'a emmené : il en revient dès qu'il n'a plus rien à faire
   // Emmené loin (laisse, mort, /home) : le four ne cuit plus sans nous, attendre là-bas ne sert à rien (carteC7/NethBot1 : 82 s).
   while (Date.now() < until && !(tok && tok.cancelled) && _furnaceJob && !_furnaceJob.dug && furnaceJobNear()) {
     const left = until - Date.now();
@@ -11421,6 +11447,15 @@ async function workNearFurnace(until, tok) {
       } catch (e) { swallow('furnace:near_work', e); w = null; }
     }
     if (!w) {
+      // 24/12 : il restait là où la corvée finissait, et ne revenait qu'une fois les lingots prêts (2,7 à 5,5 s de perdues, 1 s sans corvée).
+      const dist = away ? _furnaceDist() || 0 : 0;
+      away = false;
+      if (dist > 3.5) {
+        const t0 = Date.now();
+        const cut = await furnaceReach(_furnaceJob, 40000, tok || taskToken);
+        emit({ type: 'near_furnace_back', dist: Math.round(dist), ok: !cut, reason: cut || null, took_ms: Date.now() - t0, left_ms: Math.max(0, until - Date.now()) });
+        continue;
+      }
       if (typeof takeDoneFurnace === 'function' && await takeDoneFurnace(tok)) continue;
       if (typeof plugStep === 'function') await plugStep('furnace_wait');
       _furnaceWaitUntil = Date.now() + 2500;                   // immobile exprès : `unjam` cassait « le bloc devant », le four
@@ -11433,10 +11468,16 @@ async function workNearFurnace(until, tok) {
     lavaGuard.strictFor(Math.min(left, 30000), t0);
     const ore = w.kind === 'iron' || w.kind === 'coal';
     const skip = (p) => !around(p) || (ore && !ores.isExposed(bot, p));
-    const r = w.kind === 'site'
+    const held = () => _invTotal((i) => NEAR_WORK_DROPS[w.kind].test(i.name));
+    const n0 = held();
+    let r = w.kind === 'site'
       ? await boundedTask((t) => runMountainIron({ target: site, tok: t, deadline: until + SIDE_OVER_MS }), left + SIDE_OVER_MS + 5000, { name: 'near_furnace', parent: tok || undefined })
+      : w.kind === 'stone' ? await stoneNearFurnace(w.count, until, tok || taskToken)
       : await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 12000, lavaClear: 2, skip }, t),
         Math.max(8000, left - 3000), { name: 'near_furnace', parent: tok || undefined });   // 3 s pour revenir devant
+    away = true;
+    // Coupée par l'échéance, la corvée rend `timeout` sans son compte : la poche fait foi.
+    if (!(r && r.ok) && held() > n0) r = Object.assign({}, r, { ok: true, got: held() - n0 });
     // Une sorte qui rend se refait tant que le four cuit ; ratée, ou rendue sans rien faire : plus avant la fin.
     if (!(r && r.ok && r.got !== 0) || Date.now() - t0 < 1000) tried.push(w.kind);
     emit({ type: 'near_furnace_work', kind: w.kind, want: w.count || undefined, ok: !!(r && r.ok), got: (r && (r.iron_got || r.got)) || 0, reason: (r && r.reason) || null, took_ms: Date.now() - t0,
