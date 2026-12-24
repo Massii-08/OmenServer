@@ -44,8 +44,8 @@ test('première fournée de 4 ou 9 lingots : le bouclier part avant la pièce, l
   const four = await forge({ iron_ingot: 4, spruce_planks: 8 });
   assert.deepStrictEqual(four.made, ['shield']);
   assert.deepStrictEqual([four.bag.iron_ingot, four.slots[45].name, four.r.ok], [3, 'shield', true], 'au bras, et ce n est pas un échec');
-  const nine = await forge({ iron_ingot: 9, oak_log: 3 });
-  assert.deepStrictEqual(nine.made, ['shield', 'iron_boots'], 'les bûches comptent comme des planches');
+  const nine = await forge({ iron_ingot: 9, oak_log: 4 });
+  assert.deepStrictEqual(nine.made, ['shield', 'iron_boots'], 'les bûches comptent, au-delà des deux de réserve (planks.LOG_RESERVE)');
   assert.deepStrictEqual(nine.stays, [true, true], 'la table reste posée entre les deux');
 });
 
