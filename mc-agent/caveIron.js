@@ -373,9 +373,12 @@ function rankIronCaves(ores, from, o = {}) {
 // PV : NE PAS ENTRER EN GROTTE BLESSÉ (chrono 22/10 12:10-14:36). 12 morts de mineurs pendant
 // `iron_cave` contre 5 en branch-mine pour deux fois plus de temps passé : une grotte ouverte, c'est
 // plusieurs mobs à la fois et des squelettes à 15 blocs. 4 de ces morts avaient lancé l'escalier vers
-// la grappe à ≤ 6 PV. Sous 12 PV, le but est sauté : le bot mine en galerie (étroite, éclairée, un
+// la grappe à ≤ 6 PV. Sous le seuil, le but est sauté : le bot mine en galerie (étroite, éclairée, un
 // seul front) jusqu'à ce que ses PV remontent ou qu'il réapparaisse plein.
-const CAVE_MIN_HP = 12;
+// 12 → 10 (24/12, 61 parties) : 10 bots sur 183 sont restés des minutes entre 10 et 12 PV (rien à manger, donc aucune
+// guérison), grotte refusée, 49 min en galerie presque vide. À 10 PV comme à 12 on encaisse deux coups de zombie (4,5 en
+// difficile), le troisième tue ; pertes sur 531 sorties : 8,7 % à ≥ 10 PV, 5,8 % à ≥ 12.
+const CAVE_MIN_HP = 10;
 // 4 pièces de fer arrêtent la moitié d'un coup de zombie ou d'une flèche : 8 PV y valent 16 PV nu (23/12).
 const CAVE_MIN_HP_IRON = 8;
 

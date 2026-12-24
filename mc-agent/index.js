@@ -1762,7 +1762,7 @@ function ctxExtra() {
     mapperTarget: gift.target, giftReady: gift.ready, giftBatch: !!gift.batch, noWood, passiveNear,
     giftNeed: (gift.target && Number.isFinite(gift.need)) ? gift.need : undefined,
     // Fer en grotte : la grappe EXPOSÉE la plus rentable (null → but `iron_cave` sauté). Caché 30 s.
-    // …et seulement à ≥ 12 PV (caveIron.caveHpOk, chrono 22/10) : blessé, on mine en galerie.
+    // …et seulement à ≥ 10 PV (caveIron.caveHpOk) : blessé, on mine en galerie.
     ironCave: ironCaveForPlanner(),
     // Fer des montagnes (25/10) : grappe de fer VISIBLE au-dessus de y 64 (null → but `mountain_iron` sauté).
     mountainIron: (typeof mountainIronForPlanner === 'function') ? mountainIronForPlanner() : null,
@@ -6266,7 +6266,8 @@ async function craftHands(fn) {
 /** Les clics d'un craft (skills/craft). */
 async function craftItem(b, args) { return craftHands(() => craftClicks(b, args)); }
 
-/** Combat en cours à portée de craft ? (pvp actif, ou hostile non neutre à ≤ 5 blocs). Jamais de throw. */
+/** Combat en cours à portée de craft ? (pvp actif, ou hostile non neutre à ≤ 5 blocs, à ≤ 2 blocs ou en vue : 14 attentes
+ *  de 2 à 8 s sur 61 parties sans un seul coup, des monstres murés). Jamais de throw. */
 function craftCombatNow() {
   try {
     if (bot.pvp && bot.pvp.target) return true;
@@ -6275,7 +6276,8 @@ function craftCombatNow() {
     for (const e of Object.values(bot.entities || {})) {
       if (!e || e.isValid === false || !e.position) continue;
       if (!isFleeHostile(e) || NEUTRAL_NO_PROVOKE.has(e.name)) continue;
-      if (Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z) <= CRAFT_COMBAT_RADIUS) return true;
+      const d = Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z);
+      if (d <= CRAFT_COMBAT_RADIUS && (d <= 2 || typeof canSeeEntityNow !== 'function' || canSeeEntityNow(e))) return true;
     }
   } catch (e) { /* lecture ratée → pas de combat */ }
   return false;
@@ -6360,7 +6362,7 @@ const LOWHP_PROCEED_PAUSE_MS = 2000;   // le même but revient aussitôt après 
 const LOWHP_MAX_REFUSED = 8;           // bouchées RETENUES d'affilée (une par seconde) : au-delà, ça vaut un échec
 let _noRegenGoal = null;               // …et lequel c'était
 // PAS DE RÉGÉNÉRATION POSSIBLE (25/10, NethBot1 : faim 3, 4 PV, aucune nourriture, sortie nourriture vide) :
-// la garde PV des grottes (< 12) refusait le minage, la récupération rendait `no_regen`, et le bot restait
+// la garde PV des grottes (< 12 alors) refusait le minage, la récupération rendait `no_regen`, et le bot restait
 // immobile une heure (la faim ne tombait jamais à 0 pour le tuer). Après un `no_regen`, pendant 5 min, on
 // mine quand même, quels que soient les PV — attendre ne rapporte rien (25/10 bis : NethBot1 figé à 2 PV). Niveau MODULE (piège #56).
 let _noRegenAt = 0;
@@ -14131,7 +14133,7 @@ async function caveNightSeal() {
 /**
  * REPRISE (23/12, skills/caveTravel.js) : une fuite, un combat, une bouchée ou un échange coupe le TRAJET, pas l'essai. Le danger
  * passé (_caveSettle : jamais par-dessus), on repart d'où l'on est vers la même grappe, puis vers chaque minerai. Bornes : 3
- * reprises de suite sans gagner 3 blocs, 4 min, 12 PV. `gave.why` = pourquoi on a renoncé (lu par runCaveIron).
+ * reprises de suite sans gagner 3 blocs, 4 min, caveHpOk (10 PV). `gave.why` = pourquoi on a renoncé (lu par runCaveIron).
  */
 function _caveResumable(d, tok, mineTok, gave) {
   const { travel, approach } = d;
@@ -18860,13 +18862,25 @@ const PILLAR_POLL_MS = 400;
 const PILLAR_HIT_EVERY_MS = 650;    // ≈ cooldown d'une épée
 const PILLAR_TICK_MS = 500;
 
+/**
+ * Ce monstre compte-t-il pour la tour ? Seulement à ≤ 2 blocs ou en vue : trois zombies dans une grotte, derrière la roche,
+ * ont fait monter quatre tours de 90 s (carteE28/NethBot1, 24/12 : 280 s perdues). Les autres (creeper) gardent leur test.
+ */
+function pillarFoe(e, self) {
+  if (!e || !e.position || !meleePillar.MELEE_MOBS.has(e.name)) return true;
+  const d = Math.hypot(e.position.x - self.x, e.position.y - self.y, e.position.z - self.z);
+  if (d <= 2) return true;
+  if (d > 12) return false;   // trop loin pour la tour : pas de rayon à tirer
+  return typeof canSeeEntityNow !== 'function' || canSeeEntityNow(e);
+}
+
 /** Entrées de meleePillarPlan relevées sur le vrai bot. Jamais de throw (→ plan 'none'). */
 function meleePillarPlanNow() {
   try {
     const p = bot.entity && bot.entity.position;
     if (!p || bot.health == null || bot.health <= 0) return { act: 'none', reason: 'no_position' };
     const self = { x: p.x, y: p.y, z: p.z };   // COPIE (Vec3 muté en place)
-    const entities = Object.values(bot.entities || {});
+    const entities = Object.values(bot.entities || {}).filter((e) => pillarFoe(e, self));
     const near = meleePillar.meleeNear(self, entities);
     let fightAdvised = false;
     try {
@@ -18937,15 +18951,19 @@ async function meleePillarRun(why, plan) {
         emit({ type: 'melee_pillar', phase: 'failed', why, mobs: plan.mobs, h: placed, reason: (up && up.reason) || endWhy });
       } else {
         emit({ type: 'melee_pillar', phase: 'hold', why, mobs: plan.mobs, h: placed });
+        const holdAt = Date.now();
+        let seenAt = holdAt;
         for (;;) {
           if (tok.cancelled || bot.health == null || bot.health <= 0) { endWhy = 'cancelled'; break; }
           const q = bot.entity && bot.entity.position;
           if (!q) { endWhy = 'cancelled'; break; }
           const self = { x: q.x, y: q.y, z: q.z };
-          const ents = Object.values(bot.entities || {});
+          // Au pied de la tour, ses propres blocs cachent le zombie : ce qu'on peut frapper d'en haut compte aussi.
+          const ents = Object.values(bot.entities || {}).filter((e) => pillarFoe(e, self) || !!meleePillar.pillarStrikeTarget(self, [e]));
           const now = Date.now();
-          const s = meleePillar.pillarHoldStatus({ self, entities: ents, t0, now });
+          const s = meleePillar.pillarHoldStatus({ self, entities: ents, t0, now, seenAt, lastHitAt: Math.max(holdAt, _auraLastHitAt) });
           melee = s.melee;
+          if (melee > 0) seenAt = now;
           if (s.done) { endWhy = s.why; break; }
           holdGoal(_creeperHold, now + PILLAR_POLL_MS * 4, 'melee_pillar');   // verrou PROLONGÉ, jamais figé
           const foe = meleePillar.pillarStrikeTarget(self, ents);
@@ -18956,6 +18974,8 @@ async function meleePillarRun(why, plan) {
           holdGoal(_creeperHold, Date.now() + 20000, 'melee_pillar');   // descente : 3 casses à la main au pire
           await pillarDescend(placed, tok);
         }
+        // Tour inutile (personne à frapper, ou 90 s sans les lasser) : pas de remontée aussitôt (quatre de suite, carteE28).
+        if (endWhy === 'idle' || endWhy === 'max') _meleePillarFailAt = Date.now();
       }
     } catch (e) { endWhy = endWhy || 'error'; }
     finally {

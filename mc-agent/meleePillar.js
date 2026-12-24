@@ -32,6 +32,8 @@ const PILLAR_HEIGHT = 3;              // …on monte de 3
 const PILLAR_MIN_HEIGHT = 2;          // 2 suffit contre un zombie (1,95 de haut) : en dessous, échec → fuite
 const PILLAR_HOLD_MAX_MS = 90000;     // l'attente au sommet est BORNÉE (règle de vitesse du propriétaire)
 const PILLAR_CLEAR_RADIUS = 6;        // la grappe est « partie » quand plus aucun mob de mêlée à ≤ 6 (horizontal)
+const PILLAR_CLEAR_MS = 2000;         // …et depuis 2 s : un zombie qui passe derrière un coin n'est pas parti
+const PILLAR_IDLE_MS = 12000;         // personne à frapper depuis 12 s : la tour ne sert plus (carteE28 : 4 × 90 s d'attente)
 const PILLAR_CREEPER_RADIUS = 6;      // un creeper à ≤ 6 : on redescend (il soufflerait le pilier)
 const PILLAR_STRIKE_REACH = 3.4;      // des yeux au corps du mob (colonne), ≈ portée de frappe vanilla
 const PILLAR_FAIL_COOLDOWN_MS = 20000; // pilier raté (pas de bloc posable, pose ratée) : pas de rafale d'essais
@@ -112,10 +114,11 @@ function meleePillarPlan(o = {}) {
 
 /**
  * PUR — l'attente au sommet est-elle finie ?
- * @returns {{done:boolean, why:'clear'|'max'|'creeper'|null, melee:number}}
- *   'clear' : plus aucun mob de mêlée à ≤ clearRadius (horizontal — ils sont en dessous) ;
+ * @returns {{done:boolean, why:'clear'|'max'|'idle'|'creeper'|null, melee:number}}
+ *   'clear' : plus aucun mob de mêlée à ≤ clearRadius (horizontal — ils sont en dessous), depuis
+ *   PILLAR_CLEAR_MS si `seenAt` (dernière fois qu'il y en avait un) est donné ;
  *   'creeper' : un creeper à ≤ PILLAR_CREEPER_RADIUS (il soufflerait le pilier : on redescend, la fuite
- *   creeper prend la main) ; 'max' : borne de 90 s.
+ *   creeper prend la main) ; 'max' : borne de 90 s ; 'idle' : aucun coup depuis PILLAR_IDLE_MS (`lastHitAt`).
  */
 function pillarHoldStatus(o = {}) {
   const opts = (o && typeof o === 'object') ? o : {};
@@ -133,8 +136,10 @@ function pillarHoldStatus(o = {}) {
     }
   }
   if (creeper) return { done: true, why: 'creeper', melee };
-  if (melee === 0) return { done: true, why: 'clear', melee };
+  const justSeen = _num(opts.now) && _num(opts.seenAt) && opts.now - opts.seenAt < PILLAR_CLEAR_MS;
+  if (melee === 0 && !justSeen) return { done: true, why: 'clear', melee };
   if (_num(opts.now) && _num(opts.t0) && opts.now - opts.t0 >= maxMs) return { done: true, why: 'max', melee };
+  if (_num(opts.now) && _num(opts.lastHitAt) && opts.now - opts.lastHitAt >= PILLAR_IDLE_MS) return { done: true, why: 'idle', melee };
   return { done: false, why: null, melee };
 }
 
@@ -159,6 +164,6 @@ function pillarStrikeTarget(self, entities, reach = PILLAR_STRIKE_REACH) {
 
 module.exports = {
   MELEE_MOBS, PILLAR_TRIGGER_RADIUS, PILLAR_MIN_MOBS, PILLAR_HEIGHT, PILLAR_MIN_HEIGHT,
-  PILLAR_HOLD_MAX_MS, PILLAR_CLEAR_RADIUS, PILLAR_CREEPER_RADIUS, PILLAR_STRIKE_REACH, PILLAR_FAIL_COOLDOWN_MS,
+  PILLAR_HOLD_MAX_MS, PILLAR_CLEAR_RADIUS, PILLAR_CLEAR_MS, PILLAR_IDLE_MS,PILLAR_CREEPER_RADIUS, PILLAR_STRIKE_REACH, PILLAR_FAIL_COOLDOWN_MS,
   meleeNear, scaffoldCount, headroomOk, meleePillarPlan, pillarHoldStatus, pillarStrikeTarget,
 };

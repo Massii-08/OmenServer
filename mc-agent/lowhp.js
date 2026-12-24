@@ -44,7 +44,7 @@ function isCritical(health) {
  *   'proceed' rien à manger, sortie déjà tentée : attendre ne rendra AUCUN PV — la main est rendue.
  */
 function lowHpStep(s = {}) {
-  // `targetHp` (24/10) : seuil d'un skill PLUS exigeant que le critique (caveHunt refuse sous 12 PV, `low_hp`) —
+  // `targetHp` (24/10) : seuil d'un skill PLUS exigeant que le critique (caveHunt refuse blessé, `low_hp`) —
   // on récupère jusqu'à lui, pas seulement jusqu'à 6.
   const target = typeof s.targetHp === 'number' && Number.isFinite(s.targetHp) ? s.targetHp : null;
   if (target != null ? !(typeof s.health === 'number' && s.health < target) : !isCritical(s.health)) return 'ok';
@@ -80,13 +80,13 @@ function lowHpStep(s = {}) {
  * (NethBot2, ×16 en 10 min à 1,1 PV) au lieu de la récupération.
  */
 // 24/10 (NethBot1, `diamond_caves → goal_failed low_hp` ×12 en 10 min) : la garde PV de caveHunt rend la
-// raison BRUTE `low_hp` (sous 12 PV, caveIron.CAVE_MIN_HP) — elle échappait aussi à la récupération.
+// raison BRUTE `low_hp` (sous caveIron.CAVE_MIN_HP) — elle échappait aussi à la récupération.
 function isLowHpSkip(reason) {
   return typeof reason === 'string' && /(^|:)low_hp(_skip)?$/.test(reason);
 }
 
 /** PV à atteindre pour une raison PV donnée : `low_hp` (garde de grotte) → 12 ; `low_hp_skip` → critique (null). */
-const LOWHP_CAVE_TARGET = 12;                // = caveIron.CAVE_MIN_HP (pas d'import : cycle évité)
+const LOWHP_CAVE_TARGET = 12;                // qui se soigne se soigne jusque-là (la grotte, elle, s'ouvre dès 10)
 function lowHpTargetFor(reason) {
   return (typeof reason === 'string' && /(^|:)low_hp$/.test(reason)) ? LOWHP_CAVE_TARGET : null;
 }

@@ -356,6 +356,19 @@ test('recoverLowHp : déplacé de sa case (fuite, /home), il n est plus muré : 
   assert.strictEqual((await run(open, "recoverLowHp('furnace', { targetHp: 10, noRun: true })")).outcome, 'moved', 'à découvert aussi, loin d où il était');
 });
 
+// 61 parties : 14 attentes « combat » de 2 à 8 s sans un coup échangé — des monstres murés.
+test('craftCombatNow : un hostile muré ne retient pas le craft ; en vue ou à ≤ 2 blocs, si', () => {
+  const now = (dx, seen) => {
+    const sb = sandbox({ entities: [zombie(dx)] });
+    if (seen !== undefined) sb.canSeeEntityNow = () => seen;
+    return run(sb, 'craftCombatNow()');
+  };
+  assert.strictEqual(now(4, false), false);
+  assert.strictEqual(now(4, true), true);
+  assert.strictEqual(now(1.5, false), true);
+  assert.strictEqual(now(4), true, 'sans lecture de vue : comme avant');
+});
+
 test('recoverLowHp : le même but refusé coup sur coup → deux secondes de pause, pas une boucle en ms', async () => {
   const sb = recoverSandbox({ health: 9, food: 4 });
   const again = () => run(sb, "recoverLowHp('diamond_caves', { targetHp: 12 })");
