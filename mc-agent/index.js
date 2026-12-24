@@ -16022,7 +16022,7 @@ async function establishBase(opts = {}) {
     // prennent un point brut sur le cap, de plus en plus proche.
     let rGoto = null;
     let spot = null;
-    const plans = [
+    const plans = opts.still ? [] : [
       { dist: basecamp.BASE_DIST, biomes },
       { dist: 90, biomes: null },
       { dist: 70, biomes: null },
@@ -21571,7 +21571,7 @@ async function onSpawn() {
         // autonome et le /tpa de regroupement démarrent au même spawn et prennent le pathfinder :
         // le trajet d'installation était annulé dans la seconde, le bot ne bougeait pas d'un bloc.
         _baseEstablishing = true;
-        await establishBase();
+        await establishBase({ still: !!(_loot && _loot.ok) });   // équipé, sur son chantier : la base se pose là, ou attend (siteC6/NethBot2 2,70 : neuf fers en poche, 157 s à pied pour rien)
       }
     }
     // Puis, si --regroup : rejoindre le groupe (no-op silencieux quand le flag est éteint).

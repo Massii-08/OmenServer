@@ -364,6 +364,17 @@ test('l ordre de la nouvelle vie : la course, puis la terre ferme, le butin, la 
   assert.match(SRC, /^bot\.on\('death', \(\) => \{\n[^\n]*\n[^\n]*\n[^\n]*_respawnDash\) dashEnd\('died', Date\.now\(\)\);/m);
 });
 
+test('butin repris sur son chantier, aucune base posée : il la pose là ou s en passe, il ne quitte pas sa mine', async () => {
+  const s = fnSrc('onSpawn'); const i = s.indexOf("if (act === 'return' && _campRescued)"); const j = s.indexOf('await establishBase(', i); const k = s.indexOf('\n', j);
+  assert.ok(i > 0 && j > i);
+  const go = async (_loot) => {
+    const out = []; const sb = { act: 'establish', _loot, _campRescued: false, _dash: null, emit: () => {}, establishBase: async (o) => { out.push(o.still); } };
+    await vm.runInNewContext(`(async () => { ${s.slice(i, k)}\n } })()`, sb); return out;
+  };
+  assert.deepStrictEqual([await go({ ok: true }), await go({ ok: false }), await go(null)], [[true], [false], [false]]);
+  assert.match(fnSrc('establishBase'), /const plans = opts\.still \? \[\] : \[\n/, 'sans trajet : la suite de la fonction juge l endroit où il est');
+});
+
 test('ceux qui prenaient les jambes ou la main se taisent pendant la course', () => {
   assert.match(fnSrc('duelBusy'), /!!_respawnDash/);
   assert.match(fnSrc('auraTick'), /_respawnDash && !_respawnDash\.stalled\) return;/);
