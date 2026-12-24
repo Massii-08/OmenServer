@@ -131,7 +131,7 @@ function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y }) {
  */
 function leapHazard(bot, keys = {}, { yaw = bot.entity.yaw, run = (st, w) => bot.physics.simulatePlayer(st, w) } = {}) {
   const control = {}; for (const k of KEYS) control[k] = k in keys ? !!keys[k] : bot.getControlState(k);
-  control.jump = true;
+  control.jump = true; control.sprint = control.sprint && control.forward;
   const world = { getBlock: (p) => bot.blockAt(p, false) };
   const st = new PlayerState(bot, control); st.yaw = yaw;
   const y0 = st.pos.y;
@@ -212,7 +212,7 @@ function carried(blockAt, x, y, z, half = 0.3) {
  * Pareil quand une main écrit sa position : en fin de trajet, mineflayer-pathfinder recentre le bot dans la case de son CENTRE,
  * or un accroupi déborde du bord d'un tiers de bloc : il le posait au-dessus du vide.
  * Un saut qui retomberait trop bas ne part pas non plus (leapHazard) : jugé ici, au moment de décoller, car un déblocage appuie
- * entre deux ticks. `free()` : une fuite ou une pose en cours, on ne retient aucun saut.
+ * entre deux ticks. `free()` : une fuite en cours, on ne retient rien. Une pose, si : c'est au bord du vide que l'on pose un pont.
  *
  * LONGER LA LAVE, COURIR SUR UNE PENTE (24/12, carteC20/NethBot3 2,87, carteC18/NethBot2 3,63, carteC19/NethBot3 4,14 : dans la lave en pleine
  * course, une marche plus bas ou au bout d'un saut). Regarder la case d'après ne suffit pas : au sprint il faut deux tiers de bloc pour
@@ -234,6 +234,15 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
     last = e && e.onGround ? { x: e.position.x, y: e.position.y, z: e.position.z } : null;
   });
   bot.on('forcedMove', () => { last = null; });
+  /** Sa position a été écrite à la main, au-dessus du vide, à moins d'un pas de là où il tenait : il y revient. Le vrai bot seul : un trajet joué d'avance s'y croyait ramené, et le frein ne voyait plus la chute. */
+  const putBack = (st, world) => {
+    const p = st.pos;
+    if (!last || !st.onGround || st.isInWater || st.isInLava || last.y !== p.y || (last.x === p.x && last.z === p.z) || Math.hypot(last.x - p.x, last.z - p.z) >= NUDGE) return false;
+    const holds = (x, z) => carried((a, b, d) => world.getBlock(vec3(a, b, d)), x, p.y, z, ph.playerHalfWidth);
+    if (holds(p.x, p.z) || !holds(last.x, last.z)) return false;
+    p.x = last.x; p.z = last.z;
+    return true;
+  };
   const sneakHeld = function sneakHeld(st, world) {
     const c = st.control; keys = c;
     if (c && c === mine && st.onGround && !st.isInWater && !st.isInLava && leaves(st, c.jump) && !free()
@@ -246,10 +255,6 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
     const p = st.pos;
     const y = p.y;
     const holds = (x, z) => carried((a, b, d) => world.getBlock(vec3(a, b, d)), x, y, z, ph.playerHalfWidth);
-    if (last && last.y === y && (last.x !== p.x || last.z !== p.z) && Math.hypot(last.x - p.x, last.z - p.z) < NUDGE && !holds(p.x, p.z) && holds(last.x, last.z)) {
-      p.x = last.x; p.z = last.z;
-      if (c === mine) onHold('centre', p);
-    }
     const x0 = p.x; const z0 = p.z;
     const out = base.call(this, st, world);
     if (p.y > y || holds(p.x, p.z) || !holds(x0, z0)) return out;
@@ -267,6 +272,15 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
   bot.on('forcedMove', () => { ground = null; });
   ph.simulatePlayer = function braked(st, world) {
     const c = st.control;
+    // On ne court qu'en avant. La bibliothèque donne l'élan du sprint à tout saut, même sur place : en posant un bloc sous ses pieds, sprint
+    // encore tenu, il partait d'un cinquième de bloc par tick hors de sa tour (labo, carte E, −52,21,−30 : 25 blocs).
+    if (c && c === mine && c.sprint && !c.forward && leaves(st, c.jump)) {
+      st.control = mine = Object.assign({}, c, { sprint: false });
+      try { return braked.call(this, st, world); } finally { st.control = c; mine = keys = c; }
+    }
+    // Avant tout le reste, et debout aussi : `fullStop` (mineflayer-pathfinder) relâche l'accroupi, PUIS recentre. En posant un pont, le
+    // chemin refait juste après la pose le mettait ainsi debout au-dessus du vide (carteE20/NethBot2 6,00 : 26 blocs).
+    if (c && c === mine && putBack(st, world)) onHold('centre', st.pos);
     if (st.onGround) ground = st.pos.y;
     if (!c || c !== mine || st.isInWater || st.isInLava || free()) return sneakHeld.call(this, st, world);
     const was = copy(st);

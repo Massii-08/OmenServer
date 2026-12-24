@@ -20072,7 +20072,7 @@ async function onSpawn() {
       // CHUTES selon les PV du moment, et pas de saut par-dessus la lave (edgeGuard.js). Mêmes 3 Movements.
       const fallOn = [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]
         .map((m) => edgeGuard.installFallGuard(m, (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), () => bot.health));
-      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld, () => !!_lavaExit || bot.pathfinder.isBuilding()) });
+      emit({ type: 'fall_guard_on', nominal: fallOn[0], collectBlock: fallOn[1], pvp: fallOn[2], hold: edgeGuard.installSneakHold(bot, edgeHeld, () => !!_lavaExit) });
       if (!bot._mcaEdgeGuard) { bot._mcaEdgeGuard = true; bot.on('physicsTick', edgeGuardTick); }   // après le pathfinder : le dernier mot
       installSteadyLegs(bot, legsKept);   // après elle : tourner la tête en marchant ne dévie plus le pas
       // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
@@ -23210,7 +23210,8 @@ function edgeGuardTick() {
     _edgeSneak = true;
   } else if (_edgeSneak) {
     _edgeSneak = false;
-    bot.setControlState('sneak', false);
+    // Une pose commence : le pathfinder vient de reprendre l'accroupi à son compte. Le lui relâcher le mettait debout, à reculons, au bord du vide.
+    if (!bot.pathfinder || !bot.pathfinder.isBuilding()) bot.setControlState('sneak', false);
   }
 }
 
