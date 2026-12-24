@@ -647,6 +647,8 @@ test('creeperTick : coincé sans arme, le creeper à 6 blocs → un mur, compté
   const sb = setup(2);
   run(sb, 'creeperTick()'); await flush(); await flush();
   assert.strictEqual(sb.events.find((e) => e.type === 'creeper_wall').ok, true);
+  const { dist, open, n } = sb.events.find((e) => e.type === 'creeper_wall');   // pourquoi un mur rate (35 sur 51)
+  assert.deepStrictEqual([dist, open, n], [6, false, 2]);
   sb.clock.t += 250; run(sb, 'creeperTick()');
   assert.ok(!sb.events.some((e) => e.type === 'creeper_flee_end'), 'le chantier ne reprend pas tout de suite derrière le mur');
   sb.clock.t += 4000; run(sb, 'creeperTick()');

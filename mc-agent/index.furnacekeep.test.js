@@ -53,8 +53,8 @@ function sandbox(o = {}) {
   };
   if (o.work) sb.memo.workDepth = { ...o.work };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + ['_furnaceJob', '_furnaceJobBusy', '_furnaceJobRestored', '_parkedFurnaces'].map(letSrc).concat(FNS.map(fnSrc))
-    .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.parked = () => _parkedFurnaces;').join('\n'), sb);
+  vm.runInContext("'use strict';\n" + ['_furnaceJob', '_furnaceJobBusy', '_furnaceJobRestored', '_parkedFurnaces', '_tripBusy'].map(letSrc).concat(FNS.map(fnSrc))
+    .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.parked = () => _parkedFurnaces; this.trip = () => _tripBusy;').join('\n'), sb);
   return sb;
 }
 const job = (x, y, z, count = 8, more = {}) => ({ pos: { x, y, z }, count, at: T0 - 200000, readyAt: T0 - 60000, ...more });
@@ -272,6 +272,26 @@ test('trajet : 10 fers à 110 blocs valent le retour ; pas blessé, pas menacé,
   assert.strictEqual(ph(night, 'trip').length, 0);
 });
 
+// carteE30/NethBot3 : 1 min 43 dans la roche vers ses fours, ses deux équipiers l appelant à la base. Le trajet se coupe comme un skill.
+test('trajet : il tourne avec un jeton à lui (furnace_trip), sous un drapeau que le rendez-vous lit ; coupé, le four reste noté', async () => {
+  let during = null, opts = null;
+  const planner = { cancelled: false };
+  const sb = sandbox({ pos: { x: 110, y: 66 }, go: (s) => { during = s.trip(); if (s.taskToken !== planner) s.taskToken.cancelled = true; } });
+  sb.taskToken = planner;
+  sb.boundedTask = async (f, ms, o) => {
+    opts = { ms, ...o };
+    const tok = { cancelled: false, skillParent: planner };
+    sb.taskToken = tok;
+    try { return await f(tok); } finally { sb.taskToken = planner; }
+  };
+  sb.setFurnaceJob(job(0, 66, 0, 10));
+  await sb.furnaceTripStep({ skill: 'branchMine' });
+  assert.deepStrictEqual([during, sb.trip(), opts.name, opts.own, planner.cancelled], [true, false, 'furnace_trip', true, false]);
+  assert.ok(opts.ms > 180000, 'plus long que la borne du trajet lui-même');
+  assert.strictEqual(sb.job().count, 10, 'coupé en route : le four reste en mémoire');
+  assert.strictEqual(sb.job().retryAt - sb.clock.t, 20000, 'nouvel essai dans 20 s');
+});
+
 test('trajet par /home work quand le chantier est au four', async () => {
   const sb = sandbox({ pos: { x: 80, y: 65, z: 115 }, work: { x: 2, y: 16, z: 2 } });
   sb.setFurnaceJob(job(0, 16, 0, 8));
@@ -367,6 +387,8 @@ test('coffre de base : les planches de la fonte à venir ne sont pas déposées'
 
 test('câblage : trajet entre deux buts, départs, et jamais de sortie nue la nuit pour un four', () => {
   assert.match(fnSrc('runSkillWithTelemetry'), /furnaceTripStep\(g\)/);
+  // Appelé pendant le trajet, il y va juste après : pas après tout le but suivant.
+  assert.match(fnSrc('runSkillWithTelemetry'), /furnaceTripStep\(g\);[^\n]*\n\s*if \([^\n]*_rdvPending && await rdvReceiveStep\(_gen\)/);
   assert.match(fnSrc('ensureFood'), /foodWarpHome\(/); assert.match(fnSrc('foodWarpHome'), /furnaceBeforeLeaving\('food'/);
   // carteC20/NethBot2 7,24 : douze fers repris crus pour aller manger. Ce qui cuit reste à cuire, il revient au même endroit.
   for (const f of ['foodRunTick', 'foodWarpHome']) assert.match(fnSrc(f), /furnaceBeforeLeaving\('food', \{[^\n]*back: true/);

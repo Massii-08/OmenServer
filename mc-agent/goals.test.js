@@ -1088,6 +1088,16 @@ test('iron_armor : sans combustible au fond, le charbon est cherché AVANT la fo
   assert.strictEqual(g.optional, true, 'pas de charbon en vue → mis de côté, on passe au bois (jamais un stall)');
 });
 
+// Huit détours au charbon sur 273 bots (30 à 131 s), tous pendant que 8 à 17 fers cuisaient déjà à côté.
+test('iron_armor : le fer déjà au four ne demande plus de combustible — la fonte ramasse, sans détour au charbon', () => {
+  const ch = chainFor('iron_armor');
+  const cooking = OCT23_NETHBOT1(); cooking.inv.stone_pickaxe = 2; cooking.inv.iron_ingot = 3; cooking.inv.raw_iron = 3; cooking.furnaceIron = 9;
+  assert.strictEqual(firstUnmet(ch, cooking).name, 'iron_ingot');
+  // (jambières portées : avec un lingot, le fer compte, il n'a pas à redescendre en miner)
+  const short = OCT23_NETHBOT1(); short.inv.stone_pickaxe = 2; short.inv.raw_iron = 5; short.inv.iron_ingot = 1; short.furnaceIron = 2; short.worn.push('iron_leggings');
+  assert.strictEqual(firstUnmet(ch, short).name, 'ingot_coal');   // 1 lingot et 2 au four sur 4 : il en reste à fondre
+});
+
 test('iron_armor : charbon sauté (en surface) → bûches ; combustible suffisant → la fonte part tout de suite', () => {
   const ch = chainFor('iron_armor');
   const surf = OCT23_NETHBOT1(); surf.y = 70;

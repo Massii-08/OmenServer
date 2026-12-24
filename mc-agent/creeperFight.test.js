@@ -209,6 +209,59 @@ test('exposed / wallHolds : un mur ne vaut que si pieds ET tête sont masqués, 
   assert.strictEqual(F.wallHolds({ dist: 5, open: true }), false);
 });
 
+// wallPlan : 51 murs mesurés, 35 ratés — `coverPlan` n'essayait que l'axe dominant (carteE30/NethBot2, 3,97 : mort derrière).
+const { hasLineOfSight } = require('./threatgate');
+/** Monde de roche, ouvert où `open(x, y, z)` ; sol plein sous y = 64. */
+const cave = (open) => (x, y, z) => (y >= 64 && open(x, y, z) ? { name: 'air', boundingBox: 'empty' } : { name: 'stone', boundingBox: 'block' });
+const plan = (blockAt, self, foe) => F.wallPlan({ blockAt, self, foe, los: hasLineOfSight });
+/** La ligne est-elle fermée une fois les cases de `cells` posées ? */
+const closed = (blockAt, self, foe, cells) => {
+  const put = new Set(cells.map((c) => [c.x, c.y, c.z].join()));
+  return !F.exposed({ self, foe, clear: (a, b) => hasLineOfSight(a, b, (q) => (put.has([q.x, q.y, q.z].join()) ? { boundingBox: 'block' } : blockAt(q.x, q.y, q.z))) });
+};
+const xz = (cells) => [...new Set(cells.map((c) => c.x + ',' + c.z))];
+
+test('wallPlan : galerie droite d un bloc de large → les deux cases devant, comme aujourd hui', () => {
+  const g = cave((x, y, z) => z === 0 && y <= 65);
+  assert.deepStrictEqual(plan(g, { x: 0.5, y: 64, z: 0.5 }, { x: 4.5, y: 64, z: 0.5 }), [{ x: 1, y: 64, z: 0 }, { x: 1, y: 65, z: 0 }]);
+});
+
+test('wallPlan : au coude, creeper en biais et axe dominant déjà plein → l autre colonne, et la ligne est fermée', () => {
+  const g = cave((x, y, z) => y <= 65 && ((x === 0 && z >= 0 && z <= 4) || (z >= 1 && z <= 4 && x >= 0 && x <= 5)));
+  const self = { x: 0.5, y: 64, z: 0.7 }, foe = { x: 3.5, y: 64, z: 3.4 };
+  assert.strictEqual(closed(g, self, foe, []), false, 'il nous voit');
+  const cells = plan(g, self, foe);
+  assert.deepStrictEqual(xz(cells), ['0,1']);
+  assert.ok(closed(g, self, foe, cells));
+});
+
+test('wallPlan : en terrain ouvert, creeper en diagonale exacte → deux colonnes (quatre blocs), ligne fermée', () => {
+  const g = cave(() => true);
+  const self = { x: 0.5, y: 64, z: 0.5 }, foe = { x: 3.5, y: 64, z: 3.5 };
+  const cells = plan(g, self, foe);
+  assert.strictEqual(cells.length, 4);
+  assert.deepStrictEqual(xz(cells), ['1,0', '0,1']);
+  // (au coin exact le rayon échantillonné se faufile entre deux blocs qui se touchent : on juge un cheveu à côté)
+  assert.ok(closed(g, self, { x: 3.5, y: 64, z: 3.2 }, cells));
+});
+
+test('wallPlan : du vide d un côté → la colonne qui tient passe devant celle qui ne peut pas', () => {
+  // Creeper en diagonale, mais à l'ouest comme à l'est seule la colonne z a de quoi s'accrocher.
+  const floor = (x, y, z) => y === 63 && x <= 0;
+  const g = (x, y, z) => (floor(x, y, z) ? { boundingBox: 'block' } : { boundingBox: 'empty' });
+  const self = { x: 0.5, y: 64, z: 0.5 }, foe = { x: 4.5, y: 64, z: 3.5 };
+  const holds = plan(g, self, foe);
+  assert.ok(xz(holds).includes('0,1'), JSON.stringify(holds));
+});
+
+test('wallPlan : au pied d une marche la colonne monte d une case ; rien ne ferme → le plan d aujourd hui', () => {
+  const stair = cave((x, y, z) => z === 0 && x <= 0 && y >= 64 - x && y <= 66 - x);
+  assert.deepStrictEqual(plan(stair, { x: 0.5, y: 64, z: 0.5 }, { x: -3.5, y: 68, z: 0.5 }), [{ x: -1, y: 65, z: 0 }, { x: -1, y: 66, z: 0 }]);
+  // Il nous surplombe : aucun mur de deux blocs ne coupe la ligne.
+  assert.deepStrictEqual(plan(cave(() => true), { x: 0.5, y: 64, z: 0.5 }, { x: 3.5, y: 72, z: 0.5 }), [{ x: 1, y: 64, z: 0 }, { x: 1, y: 65, z: 0 }]);
+  assert.strictEqual(plan(cave(() => true), { x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 68, z: 0.5 }), null);
+});
+
 // carteE3/NethBot3 7,3 : dans un escalier, « pieds et tête » tombe sur la marche (déjà pleine) et laisse le haut ouvert.
 test('wallCells : au pied d une marche, le mur commence une case plus haut ; en plaine il ne change pas', () => {
   const plan = [{ x: 1, y: 64, z: 0 }, { x: 1, y: 65, z: 0 }];

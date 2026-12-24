@@ -127,6 +127,33 @@ test('repli en échec mais lot partiel de l\'escalier en poche → ok (le partie
   assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: true, got: 2 });
 });
 
+// carteE30/NethBot1 et carteE12/NethBot3, même rivière : le repli prenait la pierre la plus proche, au fond de l'eau (80 et 45 s).
+test('repli : jamais la pierre du fond de l eau — dessus et côtés au sec ; rien de sec → un seul essai sans le filtre', async () => {
+  const run = async (results) => {
+    const sb = sandbox({ items: [], stoneNear: true });
+    const asked = [];
+    sb.dryGround = require('./dryGround');
+    sb.vec3Lib = (x, y, z) => ({ x, y, z });
+    // Rivière en x < 0 : eau au-dessus de la pierre du lit, et contre la berge (x = 0).
+    sb.bot.blockAt = (q) => ({ name: q.x < 0 && q.y === 64 ? 'water' : 'stone' });
+    sb.gather = async (bot, a) => { asked.push(a); return results[asked.length - 1]; };
+    const r = await vm.runInContext('gatherStone(' + JSON.stringify(G(3)) + ')', sb);
+    return { r, asked };
+  };
+  const dry = await run([{ ok: true, got: 3 }]);
+  assert.strictEqual(dry.asked.length, 1);
+  const { skip } = dry.asked[0];
+  assert.strictEqual(skip({ x: -3, y: 63, z: 0 }), true, 'sous l eau');
+  assert.strictEqual(skip({ x: 0, y: 64, z: 0 }), true, 'eau sur un côté');
+  assert.strictEqual(skip({ x: 4, y: 63, z: 0 }), false, 'sèche');
+  const none = await run([{ ok: false, reason: 'not_found' }, { ok: false, reason: 'not_found' }]);
+  assert.strictEqual(none.asked.length, 2);
+  assert.ok(!none.asked[1].skip);
+  assert.strictEqual(none.r.ok, false);
+  const some = await run([{ ok: true, got: 1, reason: 'not_found' }]);
+  assert.strictEqual(some.asked.length, 1, 'quelque chose ramassé : on ne recommence pas');
+});
+
 test('câblage : le but gather pierre passe par gatherStone', () => {
   assert.match(SRC, /if \(goal\.args\.name === 'stone'\) return gatherStone\(goal\);/);
 });

@@ -284,7 +284,7 @@ const { panicWall } = require('./skills/panicWall');
 const { tunnelFlee } = require('./skills/tunnelGuard');
 // COUVERT anti-squelette (tueur n°1 des bots nus, preuve live world_ax4 25/07) : couper la
 // ligne de vue d'un tireur au lieu de charger/fuir à découvert. Décision pure dans cover.js.
-const { shouldTakeCover, coverPlan } = require('./cover');
+const { shouldTakeCover } = require('./cover');
 // DISCIPLINE DE TORCHE calée sur la capture réelle (131/97 torches en 33 min chez les humains,
 // torche en main ~10 % du temps) — le bot n'éclairait QUE le tunnel de branch-mine.
 const { shouldPlaceTorch, nearestTorchDist, sharedTorchRegistry } = require('./torches');
@@ -2347,6 +2347,7 @@ let _rdvPending = null;                // { at, cut } : un donneur m'appelle à 
 let _rdvPreempted = null;              // nom du but coupé pour y aller (lu par runSkillWithTelemetry)
 let _rdvBusy = false;                  // je suis au rendez-vous : le planner attend, la nuit ne m'abrite pas ailleurs
 let _rdvGoalRuns = 0;                  // buts du planner en cours, préparatifs compris (0 = en pause ou éteint)
+let _tripBusy = false;                 // en route vers un four lointain (furnaceTripStep) : un appel le coupe comme un skill
 let _rdvSaidAt = 0;
 let _aidBeatAt = 0;
 let _aidDeath = null;                  // { x, y, z, at } : ma dernière mort (pas de livraison au milieu de ses monstres)
@@ -3277,8 +3278,9 @@ function cutSkillForMate(say) {
   let t = taskToken;
   while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
   if (!t || !t.skillParent) return false;
-  _rdvPreempted = _curGoal ? _curGoal.name : null;             // sans but en cours : la forge entre deux buts
-  emit(Object.assign(say, { phase: 'cut', goal: _curGoal ? _curGoal.name : null, skill: _curGoal ? _curGoal.skill : 'forge' }));
+  const trip = typeof _tripBusy !== 'undefined' && _tripBusy;  // le trajet vers un four, entre deux buts : aucun but n'est coupé
+  _rdvPreempted = !trip && _curGoal ? _curGoal.name : null;    // sans but en cours : la forge entre deux buts
+  emit(Object.assign(say, { phase: 'cut', goal: _curGoal ? _curGoal.name : null, skill: trip ? 'furnace_trip' : _curGoal ? _curGoal.skill : 'forge' }));
   t.cancelled = true;
   if (!criticalGesture()) stopMotion();
   return true;
@@ -3399,7 +3401,13 @@ function rdvReceiverTick() {
     answer();
     return;
   }
-  if (_skillInFlight > 0 && (_curGoal || _forgeWait)) {        // debout devant son four : il cuit sans moi, ou il est éteint (carteC13)
+  // Parti vers un four lointain : entre deux buts, le planner n'y reviendrait qu'au bout (carteE30/NethBot3, 114 blocs, 1 min 43).
+  // Encore à plus de 16 blocs, on coupe ; plus près, il finit d'abord. Les fours restent notés (nouvel essai dans 20 s).
+  if (typeof _tripBusy !== 'undefined' && _tripBusy) {
+    if (!_rdvPending.cut && _furnaceJob && _distToJob(_furnaceJob) > 16 && cutSkillForMate({ type: 'rdv', role: 'receiver' })) answer();
+    return;
+  }
+  if (_skillInFlight > 0 && (_curGoal || _forgeWait)) {       // debout devant son four : il cuit sans moi, ou il est éteint (carteC13)
     if (_rdvPending.cut || (_curGoal && !rdvPure.CUTTABLE.has(_curGoal.skill))) return;
     if (cutSkillForMate({ type: 'rdv', role: 'receiver' })) answer();
     return;
@@ -7848,7 +7856,12 @@ async function gatherStone(goal) {
     await mineDown(bot, { count: 4, land: true }, tok);   // `count` (pas `depth`, ignoré : 1 seul bloc creusé) + atterrissage entre deux coups
     if (tok.cancelled) return { ok: false, reason: 'cancelled' };
   }
-  const r = await gather(bot, { ...goal.args, count: Math.max(1, count - got), explore: true, maxPathFails: 3, lavaClear: 2 }, tok);
+  const opts = { ...goal.args, count: Math.max(1, count - got), explore: true, maxPathFails: 3, lavaClear: 2 };
+  // Jamais la pierre du fond de l'eau : 5 à 25 fois plus lent et il se noie (carteE30/NethBot1, carteE12/NethBot3 : 80 et 45 s).
+  const wet = typeof dryGround !== 'undefined' && ((p) => [[0, 0, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+    .some(([x, y, z]) => dryGround.isWet(bot.blockAt(vec3Lib(p.x + x, p.y + y, p.z + z)))));
+  let r = await gather(bot, wet ? { ...opts, skip: wet } : opts, tok);
+  if (wet && !tok.cancelled && r && r.reason === 'not_found' && !r.got) r = await gather(bot, opts, tok);   // rien de sec : une fois sans le filtre
   // Trois pierres de suite sans chemin : la place est bouchée, pas les pierres. Un escalier neuf ouvre un passage.
   if (plan && r && r.reason === 'path_stuck' && !tok.cancelled && stoneStairRetry({ reason: r.reason, tries })) {
     await stair();
@@ -11280,7 +11293,8 @@ async function furnaceReach(j, maxMs, tok, opts = {}) {
     if (dist() > 6 && !cut() && !tok.cancelled) await _caveLegsTo(j.pos, tok, errs, Math.min(end, Date.now() + 45000));
     if (dist() <= 3.5) break;
     if (cut()) { cuts++; await _caveSettle(tok); continue; }
-    if (dist() > d0 - 1.5) return (await furnaceCarve(j, tok)) || dist() <= 5 ? null : 'no_path';
+    // Coupé en route (appel d'un équipier) : ce n'est pas la roche — 'cancelled', nouvel essai dans 20 s et non 3 min.
+    if (dist() > d0 - 1.5 && !tok.cancelled) return (await furnaceCarve(j, tok)) || dist() <= 5 ? null : tok.cancelled ? 'cancelled' : 'no_path';
   }
   return null;
 }
@@ -11349,8 +11363,11 @@ async function furnaceTripStep(g) {
       cost_s: Math.round(best.plan.ms / 1000), worth_s: Math.round(best.plan.worth / 1000) });
     _furnaceJobBusy = true;
     _lastGoalAt = Date.now();                                  // trajet légitime : pas un planner figé
-    try { await collectFurnaceJob('trip', { trip: best.plan.via, maxMs: Math.min(180000, Math.max(60000, best.plan.ms)) }); }
-    finally { _furnaceJobBusy = false; }
+    if (typeof _tripBusy !== 'undefined') _tripBusy = true;
+    const maxMs = Math.min(180000, Math.max(60000, best.plan.ms));
+    // Un jeton à lui : un appel d'équipier le coupe sans toucher au planner. Borne : le trajet, ses rallonges (90 s), puis les fours.
+    try { await boundedTask(() => collectFurnaceJob('trip', { trip: best.plan.via, maxMs }), maxMs + 150000, { name: 'furnace_trip', own: true }); }
+    finally { _furnaceJobBusy = false; if (typeof _tripBusy !== 'undefined') _tripBusy = false; }
   } catch (e) { swallow('furnace:trip', e); }
 }
 
@@ -12781,6 +12798,7 @@ async function runSkillWithTelemetry(g) {
   // Four de mine en cours et but qui n'est pas du minage : ramasser les lingots d'abord (21/10).
   // En surface aussi (22/12) : seul un but sur place laisse cuire ; les autres attendent en travaillant à côté.
   if (typeof furnaceTripStep === 'function') await furnaceTripStep(g);   // un four resté loin : le chercher s'il vaut le trajet
+  if (typeof _rdvPending !== 'undefined' && _rdvPending && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_furnaceJob && typeof furnaceHolds === 'function') {
     if (!furnaceHolds(g)) { try { await finishFurnaceJob('goal', 150000, { work: true }); } catch (e) { swallow('furnace:finish', e); } }
@@ -23535,11 +23553,13 @@ async function creeperWall(creeper) {
   try {
     holdSetGoal(bot.pathfinder, _creeperHold, null);
     bot._eatLockUntil = 0;                       // une bouchée retiendrait le bloc jusqu'à 2,6 s
-    const plan = creeperFight.wallCells({ blockAt: blockReader(), plan: coverPlan(bot.entity.position, creeper.position) });
-    const r = await withTimeout(takeCover(bot, creeper, { plan }), 2500, () => {});
+    const at = (v) => ({ x: v.x, y: v.y, z: v.z });
+    const plan = creeperFight.wallPlan({ blockAt: blockReader(), self: at(bot.entity.position), foe: at(creeper.position), los: hasLineOfSight });
+    const r =await withTimeout(takeCover(bot, creeper, { plan }), 2500, () => {});
     const p = bot.entity.position, q = creeper.position;
-    f.walled = !!(r && r.ok) && creeperFight.wallHolds({ dist: Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), open: creeperOpenLine(creeper, { x: p.x, y: p.y, z: p.z }) });
-    emit({ type: 'creeper_wall', ok: f.walled, placed: (r && r.placed) || 0, ...coverWhy(r) });
+    const dist = Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), open = creeperOpenLine(creeper, at(p));
+    f.walled = !!(r && r.ok) && creeperFight.wallHolds({ dist, open });
+    emit({ type: 'creeper_wall', ok: f.walled, placed: (r && r.placed) || 0, dist: Math.round(dist * 10) / 10, open, n: plan ? plan.length : 0, ...coverWhy(r) });
   } catch (e) { swallow('creeper:wall', e); } finally { f.walling = false; }
 }
 

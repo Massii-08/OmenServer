@@ -9,6 +9,7 @@
 
 const { attackCooldownMs } = require('./aura');
 const { CRIT } = require('./crit');
+const { coverPlan, coverColumn } = require('./cover');
 
 const REACH = 3;                 // portée d'un joueur : de l'œil à la boîte du creeper (0,6 × 1,7)
 const CHARGE_GAP = 4.8;          // d'ici, deux ou trois foulées amènent le coup à ~3,2 blocs, mèche éteinte
@@ -68,6 +69,47 @@ function wallCells({ blockAt, plan }) {
   if (!plan) return null;
   const foot = plan[0], b = blockAt(foot.x, foot.y, foot.z);
   return b && b.boundingBox === 'block' ? plan.map((c) => ({ ...c, y: c.y + 1 })) : plan;
+}
+
+/**
+ * PUR — les cases à remplir pour qu'il ne nous voie plus, ou null. L'axe dominant seul ratait 35 murs sur 51 : dans une
+ * galerie, un creeper en biais, les deux cases visées sont déjà de la roche et l'ouverture d'à côté reste ouverte. On essaie
+ * les quatre colonnes voisines, puis deux à deux, et on garde celle qui ferme avec le moins de blocs ; une colonne sans rien
+ * où s'accrocher (skills/takeCover.js) passe après. Rien ne ferme : le plan d'avant. `los` = threatgate.hasLineOfSight.
+ */
+function wallPlan({ blockAt, self, foe, los }) {
+  const usual = wallCells({ blockAt, plan: coverPlan(self, foe) });
+  if (!usual) return null;
+  const dx = foe.x - self.x, dz = foe.z - self.z;
+  const ex = [Math.sign(dx) || 1, 0], ez = [0, Math.sign(dz) || 1];
+  const [a, b] = Math.abs(dx) >= Math.abs(dz) ? [ex, ez] : [ez, ex];
+  const full = (x, y, z) => { const bl = blockAt(x, y, z); return !!bl && bl.boundingBox === 'block'; };
+  const holds = ({ x, y, z }) => full(x, y, z) || full(x, y - 1, z)
+    || [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([i, k]) => full(x + i, y, z + k) || full(x + i, y - 1, z + k));
+  const cols = [a, b, [-a[0], -a[1]], [-b[0], -b[1]]].map(([i, k]) => {
+    const cells = wallCells({ blockAt, plan: coverColumn(self, i, k) });
+    return { cells, loose: !holds(cells[0]) };
+  });
+  const bx = Math.floor(self.x), bz = Math.floor(self.z), key = (x, y, z) => x + ',' + y + ',' + z;
+  const closes = (cells) => {
+    const put = new Set(cells.map((c) => key(c.x, c.y, c.z)));
+    // Deux blocs qui se touchent par l'arête : rien ne passe entre eux, mais le rayon échantillonné s'y faufile (diagonale exacte).
+    for (const p of cells) for (const q of cells) {
+      if (p.y !== q.y || Math.abs(p.x - q.x) !== 1 || Math.abs(p.z - q.z) !== 1) continue;
+      for (const [x, z] of [[p.x, q.z], [q.x, p.z]]) if (x !== bx || z !== bz) put.add(key(x, p.y, z));
+    }
+    const at = (p) => (put.has(key(p.x, p.y, p.z)) ? { boundingBox: 'block' } : blockAt(p.x, p.y, p.z));
+    return !exposed({ self, foe, clear: (from, to) => los(from, to, at) });
+  };
+  const pairs = cols.flatMap((c, i) => cols.slice(i + 1).map((d) => [c, d]));
+  for (const group of [cols.map((c) => [c]), pairs]) {
+    const found = group.map((g) => {
+      const cells = g.flatMap((c) => c.cells);
+      return { cells, loose: g.some((c) => c.loose), n: cells.filter((c) => !full(c.x, c.y, c.z)).length };
+    }).filter((o) => closes(o.cells)).sort((o, p) => o.loose - p.loose || o.n - p.n)[0];
+    if (found) return found.cells;
+  }
+  return usual;
 }
 
 /**
@@ -242,6 +284,6 @@ function createFoeMemo() {
 }
 
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, braceNow, drawFirst, blowOf, spareBlow, flings, creeperWeapon, hopNow, crowds, createFoeMemo,
+  reachTo, isDead, exposed, wallHolds, wallCells, wallPlan, creeperMove, strikeStep, createVain, braceNow, drawFirst, blowOf, spareBlow, flings, creeperWeapon, hopNow, crowds, createFoeMemo,
   HOP_FUSE_MS, FLUNG_DIST, BLAST_GAP, REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };
