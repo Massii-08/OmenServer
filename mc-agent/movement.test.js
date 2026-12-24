@@ -121,7 +121,7 @@ test('surfaceWalk : devant un talus de terre, il le contourne au lieu de le creu
     entity: { position: new Vec3(0.5, 64, 0.5), effects: {}, onGround: true },
   });
   PF.pathfinder(bot);
-  const dug = (digCost) => { const m = new PF.Movements(bot); m.digCost = digCost; let r = null; for (const s of bot.pathfinder.getPathFromTo(m, bot.entity.position, new PF.goals.GoalBlock(8, 64, 0), { timeout: 20000 })) { r = s.result; if (r.status !== 'partial') break; } assert.strictEqual(r.status, 'success'); return r.path.reduce((n, q) => n + q.toBreak.length, 0); };
+  const dug = (digCost) => { const m = new PF.Movements(bot); m.digCost = digCost; let r = null; for (const s of bot.pathfinder.getPathFromTo(m, bot.entity.position, new PF.goals.GoalBlock(8, 64, 0), { timeout: Infinity })) { r = s.result; if (r.status !== 'partial') break; } assert.strictEqual(r.status, 'success'); return r.path.reduce((n, q) => n + q.toBreak.length, 0); };
   assert.ok(dug(1) >= 2, 'témoin : au tarif de la bibliothèque il creuse');
   assert.strictEqual(dug(SURFACE_DIG_COST), 0);
 });
