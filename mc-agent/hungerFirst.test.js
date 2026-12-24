@@ -19,6 +19,16 @@ test('needsFoodFirst : l’impasse mesurée (4,6 PV, faim 12, poche vide) ; pas 
   assert.strictEqual(H.needsFoodFirst({ health: 4, food: null, points: 0 }), false);
 });
 
+test('needsFoodFirst deep : la galerie faute de grotte relève le seuil à moins de 12 PV, rien d’autre ne change', () => {
+  const s = { health: 11, food: 16, points: 0 };
+  assert.strictEqual(H.needsFoodFirst({ ...s, deep: true }), true);
+  assert.strictEqual(H.needsFoodFirst(s), false);
+  assert.strictEqual(H.needsFoodFirst({ ...s, health: 12, deep: true }), false, 'la grotte est permise');
+  assert.strictEqual(H.needsFoodFirst({ ...s, food: 18, deep: true }), false, 'il régénère');
+  assert.strictEqual(H.needsFoodFirst({ ...s, points: 3, deep: true }), false, 'il a de quoi manger');
+  assert.strictEqual(H.needsFoodFirst({ ...s, health: 10 }), true, 'comme avant');
+});
+
 test('hungerFirstStep : demander, attendre 45 s, chasser, puis TOUJOURS rendre la main', () => {
   const s = { need: true, now: T0, since: T0 - 1000, runs: 0, askedAt: 0, releasedAt: 0, donor: 'B', herdKnown: true };
   assert.strictEqual(H.hungerFirstStep(s), 'ask');
@@ -186,6 +196,22 @@ test('foodFirstStep : bot sain, ou but de craft → le but part aussitôt, sans 
   const craft = ffSandbox(); craft.bot.health = 8;   // blessé mais pas critique : le craft se fait sur place
   assert.strictEqual(await ff(craft, 'craft'), null);
   assert.deepStrictEqual([ok.events.length, craft.events.length], [0, 0]);
+});
+
+test('carteB30/NethBot3 : 11 PV, faim 16, galerie sans grotte → manger d’abord ; montagne ou armure complète → le but part', async () => {
+  const hurt = (worn) => {
+    const sb = ffSandbox({ worn, onRun: (s) => { s.points = 6; } });
+    Object.assign(sb.bot, { health: 11, food: 16 });
+    return sb;
+  };
+  const deep = hurt(['a', 'b', 'c']);
+  assert.strictEqual((await ff(deep))?.outcome, 'fed');
+  assert.deepStrictEqual([deep.runs, deep.events[0].type], [1, 'food_first']);
+  const mountain = hurt(['a', 'b', 'c']);
+  assert.strictEqual(await vm.runInContext("foodFirstStep({ name: 'mountain_iron', skill: 'mountainIron' }, 0)", mountain), null);
+  const full = hurt(['a', 'b', 'c', 'd']);
+  assert.strictEqual(await ff(full), null);
+  assert.deepStrictEqual([mountain.runs, mountain.events.length, full.runs, full.events.length], [0, 0, 0, 0]);
 });
 
 // ── perte2/NethBot2 (41-52 min) : 2,16 PV, faim 14, poche vide, y -24, nuit ─────────────────────────
