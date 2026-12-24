@@ -76,7 +76,7 @@ function unsafe(at, x, y, z, down = 0) {
  *  fell()                 : le bloc sous ses pieds vient de partir, le prochain `land` attend la chute.
  *  center()               : au milieu de sa case, d'un pas de côté sans tourner la tête (le trou sous lui fait un bloc). true = fait.
  *  start(cell, {down})    : part vers une case du même niveau, dans l'axe, déjà ouverte. Ne bloque pas. false = refusé.
- *  arrive()               : attend la fin du pas. true = sur la case.
+ *  arrive()               : attend la fin du pas (et du muret qui l'a coupé). true = sur la case.
  *  stop(why), end()       : lâche la touche ; end() rend le bilan { n, ok, fail }.
  * Faux bot sans physique : tout est refusé, l'appelant garde pathfinder.
  */
@@ -212,7 +212,13 @@ function createStepper(bot, { token = null, busy = null } = {}) {
         timer: setTimeout(() => finish(false, 'timeout'), WALL_MS + 1000 * cells) };
       return true;
     },
-    arrive() { const j = job; return j ? new Promise((r) => j.waiters.push(r)) : Promise.resolve(last); },
+    async arrive() {
+      const j = job;
+      const ok = j ? await new Promise((r) => j.waiters.push(r)) : last;
+      // Un muret se pose (takeCover.js) : l'appelant repartirait aussitôt avec pathfinder, et poser en marchant échoue.
+      if (!ok && bot && bot._mcaCoverInFlight) { try { await bot._mcaCoverInFlight; } catch (e) { swallow('step:cover', e); } }
+      return ok;
+    },
     fell() { due = true; },
     center() {
       const e = bot.entity, p = e.position;

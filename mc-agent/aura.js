@@ -104,7 +104,7 @@ function auraPlan(o = {}) {
 // qu'au contact (≤ 3 blocs), donc le PREMIER coup partait souvent avec l'objet tenu (terre, torche,
 // pioche) et le cooldown 1.9+ de l'équipement tombait pendant que le mob frappait. Un hostile à ≤ 6 blocs
 // et visible → l'épée en main AVANT le contact. Jamais pendant un dig (le minage garde son outil), un
-// repas, un combat mineflayer-pvp (il équipe lui-même) ni une pose de blocs (abri, pilier : `busy`) ;
+// repas, un combat mineflayer-pvp (il équipe lui-même) ni une pose de blocs (abri, pilier, muret : `busy`) ;
 // au plus 1 changement / AURA_READY_EVERY_MS (un minage qui reprend sa pioche entre deux blocs ne doit pas
 // faire ping-pong avec l'épée).
 const AURA_READY_REACH = 6;

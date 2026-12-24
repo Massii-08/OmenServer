@@ -52,7 +52,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
       deactivateItem: () => sb.calls.push('lache_bouchee'),
     },
     bestWeapon: (b) => { const w = b.inventory.items().find((i) => i.name.endsWith('_sword') || i.name.endsWith('_axe')); return w || null; },
-    auraTarget: A.auraTarget, auraPlan: A.auraPlan, hasLineOfSight: TG.hasLineOfSight,
+    auraTarget: A.auraTarget, auraPlan: A.auraPlan, auraReadyPlan: A.auraReadyPlan, AURA_READY_REACH: A.AURA_READY_REACH, hasLineOfSight: TG.hasLineOfSight,
     creeperPlan: CR.creeperPlan, isCreeperFusing: CR.isCreeperFusing, creeperAwayPoint: CR.awayPoint,
     creeperFleeDone: CR.fleeDone, CREEPER_FLEE_KEEP: CR.FLEE_KEEP,
     createHoldState: GH.createHoldState, holdSetGoal: GH.holdSetGoal, holdGoal: GH.hold, releaseGoalHold: GH.release, resumeGoalHold: GH.resume,
@@ -66,7 +66,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
   };
   vm.createContext(sb);
   for (const c of ['AURA_EVENT_EVERY_MS', 'CREEPER_SCAN_RADIUS', 'CREEPER_FLEE_MAX_MS', 'CREEPER_REPLAN_MS', 'CREEPER_DIG_REPLAN_MS', 'CREEPER_MOVE_TICK_MS', 'CREEPER_FIGHT_MAX_MS', 'CREEPER_WATCH_MS', 'CREEPER_RELEASE_GAP', 'CREEPER_LEAVE_MAX_MS', 'CREEPER_TRAP_RADIUS', 'CREEPER_ZONE_MS', 'CREEPER_PACK_RADIUS', '_creeperMemo', '_creeperHold']) run(sb, constSrc(c));
-  for (const l of ['_auraLastHitAt', '_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperBlast', '_creeperZone', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit', '_shelterTok', 'lastShelterT', '_meleePillar']) run(sb, letSrc(l));
+  for (const l of ['_auraLastHitAt', '_auraReadyAt','_auraBusy', '_auraEvAt', '_creeperFlee', '_creeperBlast', '_creeperZone', '_craftDepth', '_craftHands', '_respawnFlee', '_lavaExit', '_shelterTok', 'lastShelterT', '_meleePillar']) run(sb, letSrc(l));
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
@@ -98,6 +98,21 @@ test('auraTick : arme en poche, bûche en main → équipe (pas de coup ce tick,
   sb.clock.t += 700;
   run(sb, 'auraTick()');
   assert.deepStrictEqual(sb.calls, ['equip:stone_sword', 'attack:zombie']);
+});
+
+// carteE22/NethBot2 1,85 et carteE7/NethBot3 1,33 (24/12) : l'arme sortie 0,1 à 0,2 s après la décision de murer, la pose partait sans bloc en main.
+test('auraTick : un muret se pose contre un archer → l arme attend qu il soit fini ; un zombie au contact, elle prime', async () => {
+  const sb = sandbox({ entities: [mob('skeleton', 5)], held: 'cobblestone', items: ['cobblestone', 'stone_sword'] });
+  sb.bot._mcaCoverInFlight = Promise.resolve();
+  run(sb, 'auraTick()'); await flush();
+  assert.deepStrictEqual(sb.calls, [], 'le bloc reste en main');
+  sb.bot.entities[1] = mob('zombie', 2);
+  run(sb, 'auraTick()'); await flush();
+  assert.deepStrictEqual(sb.calls, ['equip:stone_sword'], 'au contact');
+  delete sb.bot.entities[1];
+  sb.bot.heldItem = { name: 'cobblestone' }; sb.bot._mcaCoverInFlight = null; sb.clock.t += 3000;
+  run(sb, 'auraTick()'); await flush();
+  assert.deepStrictEqual(sb.calls, ['equip:stone_sword', 'equip:stone_sword'], 'muret fini : l arme à l approche, comme avant');
 });
 
 test('auraTick : fabrication en attente → frappe ; fenêtre ouverte → rien', () => {
@@ -146,6 +161,12 @@ test('creeperTick : creeper qui gonfle à 5 blocs → fuite à 12 blocs et plus 
   assert.ok(sb.calls.includes('goal:-8,0'), sb.calls.join('|'));
   const ev = sb.events.find((e) => e.type === 'creeper_flee');
   assert.ok(ev && ev.fusing === true && ev.dist === 5);
+});
+
+// Arène, 24/12 : flèche en l'air, bouclier levé ; la fuite le baissait comme une bouchée, il remontait un tick après, trop tard pour couvrir.
+test('creeperTick : la fuite commence bouclier levé → ce n est pas une bouchée, la garde décide seule', () => {
+  const flee = (up) => { const sb = sandbox({ entities: [fusingCreeper(5)], using: true }); sb._shieldRaised = up; run(sb, 'creeperTick()'); return sb.calls.includes('lache_bouchee'); };
+  assert.deepStrictEqual([flee(true), flee(false)], [false, true]);
 });
 
 test('creeperTick : creeper CALME à 3 blocs (les 11 morts) → fuite franche à 12 blocs, plus de petit pas à 6', () => {

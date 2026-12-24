@@ -158,6 +158,25 @@ test('creeper à mi-chemin : le trajet attend la fin de la fuite, repart vers la
   assert.ok(sb.digs[0] < 60, `miné à ${sb.digs[0]} s`);
 });
 
+// carteE21/NethBot1 1,84, carteE22/NethBot2 1,87, carteE7/NethBot3 1,33 (24/12) : le trajet repartait 0,5 s après l'arrêt, au milieu de la pose.
+test('un muret contre un archer à mi-chemin : le trajet attend qu il soit posé, puis repart vers la même grappe et mine', async () => {
+  const sb = world();
+  Object.assign(sb, { eatLockActive: () => false, duelActive: () => false, _lavaExit: null, _creeperFlee: null, _witchFlee: null, _meleePillar: null });
+  vm.runInContext(fnSrc('handBusy'), sb);                       // le vrai
+  let during = 0, x0 = null, x1 = null;
+  sb.ck.set(() => {
+    sb.stopMotion(); x0 = sb.pos.x;
+    sb.bot._mcaCoverInFlight = Promise.resolve();
+    const seen = sb.ck.set(() => { if (sb.bot.pathfinder.goal) during++; }, 100, 100);
+    sb.ck.set(() => { sb.bot._mcaCoverInFlight = null; x1 = sb.pos.x; sb.ck.q.delete(seen); }, 2500);
+  }, 10000);
+  const r = await sb.ck.run(sb.go());
+  assert.strictEqual(r.ok, true, JSON.stringify(sb.events));
+  assert.deepStrictEqual([during, x1], [0, x0], 'il ne bouge pas pendant la pose');
+  assert.deepStrictEqual(of(sb, 'cave_resume').map((e) => [e.act, e.alert]), [['go', 'cover']]);
+  assert.deepStrictEqual([sb.budget, sb.noted], [['done'], ['done']], 'une pause, pas un abandon');
+});
+
 test('la sortie nourriture attend dès la moitié du trajet, puis pendant le minage ; plus après', async () => {
   const seen = [];
   const sb = world({ way: (g, dig, s) => { const w = s.way(); seen.push([Math.round(w.dist()), foodWaits({ food: 12, hp: 20, d0: w.d0, d: w.dist(), mining: w.mining })]); return 1; } });

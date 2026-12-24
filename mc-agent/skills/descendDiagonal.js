@@ -129,6 +129,7 @@ async function bridgeGap(bot, where, ms = BRIDGE_MS, faces = BRIDGE_FACES) {
   const items = (bot.inventory && bot.inventory.items()) || [];
   const mat = items.find((i) => BRIDGE_BLOCKS.includes(i.name));
   if (!mat || typeof bot.placeBlock !== 'function') return false;
+  if (bot._mcaPlaceReady) await bot._mcaPlaceReady(where);   // sous un arc bandé : hors du délai (pillarPlace.js)
   const t0 = Date.now();
   for (const [dx, dy, dz] of faces) {
     const ref = bot.blockAt(_at({ x: where.x - dx, y: where.y - dy, z: where.z - dz }));

@@ -169,6 +169,16 @@ describe('takeCover', () => {
     assert.equal(r.placed, 2);
   });
 
+  it('bouclier LEVÉ (usingHeldItem aussi) → changer de main ne le baisse pas : seule la pose le fait', async () => {
+    const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
+    Object.assign(bot, { usingHeldItem: true, _mcaShieldUp: true });
+    let deact = 0;
+    bot.deactivateItem = () => { deact++; };
+    const r = await takeCover(bot, { position: new Vec3(14, 64, 0) });
+    assert.equal(deact, 0);
+    assert.equal(r.placed, 2);
+  });
+
   it('pose jamais confirmée (mineflayer attend 5 s) → bornée PAR POSE, reason place_timeout, le budget global tient', async () => {
     const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
     bot.placeBlock = () => new Promise(() => {});      // le blockUpdate n arrive jamais
@@ -202,6 +212,17 @@ describe('takeCover', () => {
     assert.equal(b.ok, true);
     assert.equal(b.joined, true);
     assert.equal(bot._mcaCoverInFlight, null);
+  });
+
+  // carteD17/NethBot1 5,13 : muret posé sous l'arc d'un second archer, flèche reçue bouclier relevé depuis 206 ms.
+  it('une flèche arrive : le muret attend qu elle passe, et l attente ne mange pas le délai de la pose', async () => {
+    const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
+    const order = [], put = bot.placeBlock;
+    bot.placeBlock = (ref, face) => { order.push('pose'); return put(ref, face); };
+    bot._mcaPlaceReady = (d) => { order.push(`${d.x},${d.y},${d.z}`); return order.length > 1 ? null : new Promise((r) => setTimeout(r, 60)); };
+    const r = await takeCover(bot, { position: new Vec3(14, 64, 0) }, { placeTimeoutMs: 40 });
+    assert.deepEqual(order, ['1,64,0', 'pose', '1,65,0', 'pose']);
+    assert.deepEqual([r.ok, r.placed], [true, 2]);
   });
 
   it('pickCoverBlock : prend un bloc sacrifiable, jamais un item précieux', () => {

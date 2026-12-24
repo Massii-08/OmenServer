@@ -110,6 +110,15 @@ describe('pillarUp (#7)', () => {
     assert.equal(r.cancelled, true);
   });
 
+  it('une flèche arrive : il l attend au sol, derrière son bouclier, et saute après', async () => {
+    const bot = jumpBot();
+    const seen = [];
+    bot._mcaPlaceReady = async (d) => { seen.push([!!bot.controls.jump, d.x, d.y, d.z]); };
+    const r = await pillarUp(bot, { height: 1 }, null, { sleep: bot._sleep });
+    assert.equal(r.placed, 1);
+    assert.deepEqual(seen, [[false, 0, 64, 0]]);
+  });
+
   it('SCAFFOLD : cobblestone et dirt en font partie, pas la crafting_table', () => {
     assert.ok(SCAFFOLD.includes('cobblestone'));
     assert.ok(SCAFFOLD.includes('dirt'));

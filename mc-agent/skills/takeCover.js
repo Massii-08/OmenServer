@@ -69,7 +69,8 @@ async function _takeCover(bot, shooter, opts) {
   let equipped = false;
   async function equip() {
     if (equipped && bot.heldItem && bot.heldItem.name === block.name) return true;
-    try { if (bot.usingHeldItem && typeof bot.deactivateItem === 'function') bot.deactivateItem(); } catch (e) {}
+    // Le bouclier, lui, ne gêne pas l'equip : le baisser ici laissait passer la flèche suivante (il ne couvre qu'après 5 ticks).
+    try { if (bot.usingHeldItem && !bot._mcaShieldUp && typeof bot.deactivateItem === 'function') bot.deactivateItem(); } catch (e) {}
     try {
       if (!bot.heldItem || bot.heldItem.name !== block.name) await bot.equip(block, 'hand');
     } catch (e) { /* vérifié juste dessous */ }
@@ -79,6 +80,7 @@ async function _takeCover(bot, shooter, opts) {
 
   let error = null;
   async function _placeOn(ref, face, target) {
+    if (bot._mcaPlaceReady) await bot._mcaPlaceReady(target);   // la flèche d'un autre d'abord, hors du délai de la pose (pillarPlace.js)
     let timer = null;
     const outcome = await Promise.race([
       Promise.resolve().then(() => bot.placeBlock(ref, face)).then(() => 'placed', (e) => { error = String((e && e.message) || e); return 'place_rejected'; }),

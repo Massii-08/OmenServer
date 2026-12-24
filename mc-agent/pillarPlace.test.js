@@ -227,7 +227,7 @@ test('deux poses refusées sur la même case : le pathfinder n en prévoit pas d
 test('branché dans index.js, une seule fois', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   assert.match(src, /for \(const m of \[moves, bot\.collectBlock && bot\.collectBlock\.movements, bot\.pvp && bot\.pvp\.movements\]\) avoidRefused\(m, bot\);/);
-  assert.match(src, /bot\.loadPlugin\(\(b\) => installPillarPlace\(b, \{ onEvent: emit \}\)\);/);
+  assert.match(src, /bot\.loadPlugin\(\(b\) => installPillarPlace\(b, \{ onEvent: emit, shot: shotComing \}\)\);/);
   const w = world();
   assert.strictEqual(installPillarPlace(w.bot), true);
   assert.strictEqual(installPillarPlace(w.bot), false);
@@ -255,4 +255,89 @@ test('la main reste au pathfinder tant qu il a un bloc à poser devant lui, et e
   bot.emit('path_update', { path: [node(true)] });
   bot.pathfinder.setGoal(null);
   assert.strictEqual(bot._mcaPlacing(), false, 'trajet fini');
+});
+
+// ─── UNE FLÈCHE ARRIVE (24/12) ───────────────────────────────────────────────────────────────────────────────────────
+// carteD17/NethBot1 4,99 et 5,13, carteC29/NethBot3 5,92 : un four, un muret, un étage posés sous un arc bandé. Poser fait baisser le
+// bouclier et il ne couvre qu'après 5 ticks : trois flèches reçues bouclier « levé » depuis 130 à 206 ms.
+/** Une flèche arrive tant que `w.shot` ; l'horloge suit les ticks, le bot tient un four. `raw` : [x visé, bloc en main]. */
+function underFire() {
+  const w = Object.assign(world(), { raw: [], said: [], shot: true, t: 1000 });
+  w.bot.heldItem = { type: 4, name: 'furnace' };
+  w.bot.equip = async (type) => { w.bot.heldItem = { type, name: type === 4 ? 'furnace' : 'other' }; };
+  w.bot.placeBlock = async (ref) => { w.raw.push([ref.position.x, w.bot.heldItem.name]); };
+  installPillarPlace(w.bot, { shot: () => w.shot, now: () => w.t, onEvent: (e) => w.said.push(e) });
+  const { tick } = w;
+  w.tick = async (n = 1) => { for (let i = 0; i < n; i++) { w.t += 50; await tick(); } };
+  w.put = (x) => w.bot.placeBlock({ name: 'stone', position: new Vec3(x, 63, 0) }, UP);
+  return w;
+}
+
+test('une flèche arrive : il la laisse passer derrière son bouclier, puis pose ; la main a repris son bloc', async () => {
+  const w = underFire();
+  const job = w.put(3);
+  await w.tick(8);
+  assert.deepStrictEqual(w.raw, []);
+  w.bot.heldItem = { type: 9, name: 'stone_sword' };                    // un zombie a fait sortir l'épée
+  w.shot = false;
+  await w.tick();
+  await job;
+  assert.deepStrictEqual(w.raw, [[3, 'furnace']]);
+  assert.deepStrictEqual(w.said, [{ type: 'place_wait', ms: 450, got: 'passed' }]);
+  await w.put(4);                                                       // rien n'arrive : tout de suite
+  assert.deepStrictEqual([w.raw.length, w.said.length], [2, 1]);
+});
+
+test('deux archers se relaient : 1,2 s d attente au plus, puis il pose tout ce qu il a à poser', async () => {
+  const w = underFire();
+  const job = w.put(3);
+  await w.tick(23);
+  assert.strictEqual(w.raw.length, 0);
+  await w.tick(2);
+  await job;
+  assert.deepStrictEqual([w.raw.length, w.said[0].got], [1, 'timeout']);
+  await w.put(4);
+  await w.put(5);
+  assert.strictEqual(w.raw.length, 3, 'le reste du muret suit sans rattendre');
+  await w.tick(30);
+  const later = w.put(6);
+  await w.tick(2);
+  assert.strictEqual(w.raw.length, 3, 'plus tard, la suivante est attendue');
+  w.shot = false;                                                       // l'horloge s'arrête avec l'essai : ne rien laisser en attente
+  await w.tick();
+  await later;
+});
+
+test('parti ailleurs pendant l attente : rien n est posé, et ce n est pas un refus de la case', async () => {
+  const w = underFire();
+  for (let i = 0; i < 2; i++) {
+    w.shot = true;
+    let err = null;
+    const job = w.put(3).catch((e) => { err = e; });
+    await w.tick(2);
+    w.bot.entity.position = w.bot.entity.position.offset(2.5, 0, 0);
+    w.shot = false;
+    await w.tick();
+    await job;
+    assert.match(String(err && err.message), /moved away/);
+    w.t += 5000;
+  }
+  assert.deepStrictEqual([w.raw, w.bot._mcaNoPlace(3, 64, 0)], [[], false]);
+});
+
+test('se hisser sous un arc bandé : la pose attend, puis part du haut du saut', async () => {
+  let shot = true;
+  const w = world();
+  pathfinder(w.bot);
+  installPillarPlace(w.bot, { shot: () => shot });
+  w.bot.pathfinder.getPathTo = () => ({ status: 'success', path: [{ x: 0, y: 65, z: 0, toBreak: [], toPlace: [{ x: 0, y: 63, z: 0, dx: 0, dy: 1, dz: 0, jump: true }] }] });
+  w.bot.pathfinder.setMovements({ clearCollisionIndex() {}, getScaffoldingItem: () => ({ name: 'dirt' }) });
+  w.bot.pathfinder.setGoal({ isEnd: (n) => n.y >= 65, isValid: () => true, hasChanged: () => false });
+  await w.tick(15);
+  assert.deepStrictEqual([w.sent, w.bot._mcaPlaceHeld], [[], true]);
+  shot = false;
+  for (let i = 0; i < 20 && !w.stone; i++) await w.tick();
+  assert.strictEqual(w.sent.length, 1);
+  assert.ok(w.sent[0] >= 1, `pose à +${w.sent[0]}`);
+  assert.strictEqual(w.bot._mcaPlaceHeld, false);
 });

@@ -720,6 +720,17 @@ test('petit trou à parois, pose qui ne répond jamais → bornée, puis une aut
   assert.ok(Date.now() - t0 < 1500);
 });
 
+test('un archer le vise : le pont attend sa flèche, et cette attente n est pas prise sur le délai de la pose', async () => {
+  const m = makeCave((x, y, z) => y <= 8 && Math.abs(x) + Math.abs(z) === 1, { startY: 10, yaw: EAST });
+  const waited = [], late = [];
+  const put = m.bot.placeBlock.bind(m.bot);
+  m.bot._mcaPlaceReady = (d) => new Promise((r) => setTimeout(() => { waited.push(`${d.x},${d.y},${d.z}`); r(); }, 60));
+  m.bot.placeBlock = async (ref, face) => { if (!waited.length) late.push(1); return put(ref, face); };
+  const r = await descendDiagonal(m.bot, { targetY: 4, maxDepth: 20, maxTurns: 6, bridgeMs: 30 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.deepStrictEqual([waited.length >= 1, late.length, m.calls.placeBlock.length >= 1], [true, 0, true]);
+});
+
 test('perché sur un pilier au milieu du vide : sans bloc, drop_ahead tout de suite ; avec, il descend le long en posant', async () => {
   const pillar = (x, y, z) => y <= 9 && (x !== 0 || z !== 0);
   const m = makeCave(pillar, { startY: 10, yaw: EAST });

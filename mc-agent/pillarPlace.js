@@ -8,6 +8,10 @@
 // 27 fenêtres ouvertes, deux minutes perdues. Un clic droit les OUVRE, sauf accroupi. La bibliothèque s'accroupit bien, mais chez elle
 // seulement : mineflayer l'annonce dans `player_input` dès la 1.21.3, où le serveur ne le lit qu'à partir de la 1.21.6. Entre les
 // deux il attend `entity_action`, comme avant ; un vrai client envoie les deux.
+//
+// SOUS UN ARC BANDÉ (24/12, carteD17/NethBot1 4,99 et 5,13, carteC29/NethBot3 5,92) : poser fait baisser le bouclier, qui ne couvre de
+// nouveau qu'après 5 ticks. Un four, un muret, un étage posés sous l'arc : trois flèches reçues. Un joueur prend la flèche sur son
+// bouclier, puis pose : il a une bonne seconde avant la suivante.
 const { USABLE_BLOCK } = require('./furnaceJob');
 
 const RISE_TICKS = 30;         // deux sauts : plafond, eau, bête sur la tête → il ne montera pas
@@ -19,6 +23,9 @@ const HOLD_MS = 1500;          // chaque bloc posé fait recalculer le chemin : 
 const TICK_MS = 150;           // un tick en prend 50 : au-delà, la physique est arrêtée
 const REFUSALS = 2;            // une case refusée deux fois ne sera pas acceptée la troisième
 const REFUSED_MS = 60000;
+const SHOT_MS = 1200;          // attendre la flèche, pas plus
+const AGAIN_MS = 1200;         // puis poser ce qu'on a à poser, sans rattendre
+const STRAYED = 1.5;           // parti d'autant pendant l'attente : cette pose n'a plus de sens
 const AVOIDS = Symbol('mca.avoidRefused');
 
 /** Le corps, pieds en `p`, est-il dans la case `d` ou juste au-dessus d'elle ? */
@@ -37,9 +44,10 @@ function avoidRefused(moves, bot) {
 
 /**
  * Remplace `bot.placeBlock`. Traces `pillar_place` : n poses sous les pieds depuis la dernière, `ko` ratées, `ms` en moyenne ;
- * `place_refused` : deuxième échec sur la même case, contre le bloc `on`.
+ * `place_refused` : deuxième échec sur la même case, contre le bloc `on` ; `place_wait` : une flèche attendue avant de poser.
+ * `shot(case)` : une flèche arrive-t-elle, sans rien de plus pressé que d'attendre pour y poser ?
  */
-function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = SEEN_MS } = {}) {
+function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = SEEN_MS, shot = () => false } = {}) {
   if (!bot || typeof bot.placeBlock !== 'function' || typeof bot._placeBlockWithOptions !== 'function' || bot._mcaPillarPlace) return false;
   bot._mcaPillarPlace = true;
   const place = bot.placeBlock;
@@ -75,14 +83,29 @@ function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = 
     } finally { crouch(false); }
   }
 
+  let waiting = null, waitedAt = -Infinity;
+  async function outwait(d) {
+    const t0 = now();
+    bot._mcaPlaceHeld = true;                                  // shieldSteer.js : il reste au sol
+    try { while (now() - t0 < SHOT_MS && shot(d)) await nextTick(); } finally { waiting = null; waitedAt = now(); bot._mcaPlaceHeld = false; }
+    onEvent({ type: 'place_wait', ms: waitedAt - t0, got: waitedAt - t0 < SHOT_MS ? 'passed' : 'timeout' });
+  }
+  /** Avant de poser en `d` (à appeler hors de sa propre minuterie). null : on peut ; sinon la fin de l'attente, le même bloc en main. */
+  bot._mcaPlaceReady = (d) => {
+    if (!waiting && (now() - waitedAt < AGAIN_MS || !shot(d))) return null;
+    const item = bot.heldItem;
+    waiting = waiting || outwait(d);
+    return waiting.then(() => (item && (!bot.heldItem || bot.heldItem.type !== item.type) ? bot.equip(item.type, 'hand') : undefined));
+  };
+
   const refused = new Map();                                   // case → { n, at }
   bot._mcaNoPlace = (x, y, z) => {
     const r = refused.size ? refused.get(`${x},${y},${z}`) : null;
     return !!r && r.n >= REFUSALS && now() - r.at < REFUSED_MS;
   };
-  /** Retenir l'issue. Un saut lâché en route (chemin recalculé) n'est pas un refus : rien n'est parti. */
+  /** Retenir l'issue. Un saut lâché en route (chemin recalculé), un bot parti ailleurs n'est pas un refus : rien n'est parti. */
   const judged = (job, d, ref) => job.then((v) => { refused.delete(`${d.x},${d.y},${d.z}`); return v; }, (e) => {
-    if (!/jump released/.test(String(e && e.message))) {
+    if (!/jump released|moved away/.test(String(e && e.message))) {
       if (refused.size > 200) refused.clear();
       const key = `${d.x},${d.y},${d.z}`, r = refused.get(key);
       const k = r && now() - r.at < REFUSED_MS ? r.n + 1 : 1;
@@ -114,7 +137,15 @@ function installPillarPlace(bot, { onEvent = () => {}, now = Date.now, seenMs = 
     const p = bot.entity && bot.entity.position;
     if (!ref || !ref.position || !face || !p) return place.apply(this, arguments);
     const d = ref.position.offset(face.x, face.y, face.z);
-    const how = USABLE_BLOCK.test(ref.name || '') ? crouched : (job) => job();
+    const gesture = USABLE_BLOCK.test(ref.name || '') ? crouched : (job) => job();
+    const how = (job) => {
+      const x = p.x, z = p.z, wait = bot._mcaPlaceReady(d);
+      return wait ? wait.then(() => {
+        const q = bot.entity.position;
+        if (Math.hypot(q.x - x, q.z - z) > STRAYED) throw new Error('moved away while an arrow was coming');
+        return gesture(job);
+      }) : gesture(job);
+    };
     if (face.y !== 1 || face.x || face.z || !bot.getControlState('jump') || !over(p, d)) return judged(how(() => place.apply(this, arguments)), d, ref);
     const key = `${d.x},${d.y},${d.z}`;
     if (!pending || pending.key !== key) {
