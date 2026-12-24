@@ -124,7 +124,7 @@ function veille({ hp = 20, worn = 0, at = [50, 49, 27], home = [68, 66, -5], mob
     deathzones: require('./deathzones'), NEST_MOBS: 3, noteNest: () => {}, fleeDeathCamp: async () => {}, escapeWater: async () => {},
     isInWater: () => false, lavaNearby: () => false, _wornArmor: () => new Set(Array.from({ length: worn }, (_, i) => `p${i}`)),
     _homeRefusedAt: {}, safeHomeVeto: () => (veto ? { why: 'camped' } : null), _safeHomePos: home && { x: home[0], y: home[1], z: home[2] },
-    _foodTripBusy: false, _huntCookBusy: 0, _deathDebtBusy: false, _respawnDash: null,
+    _foodTripBusy: false, _huntCookBusy: 0, _deathDebtBusy: false, _respawnDash: null, taskCtl: { active: null }, skeletonRushFinishing: () => false, skeletonRushYield: (by) => { sb.rendu = by; },
     canSeeEntityNow: (e) => e.vu, skeletonSees: (e) => e.vu, isThreatHostile: () => true, cellSealedNow: () => mure,
     bookmarkDeathHere: () => { sb.marks++; return true; }, swallow: (c, e) => { throw e; },
   };
@@ -170,6 +170,28 @@ test('rejeu carteE6/NethBot1 1,614 : la pelle en fer du zombie, 12,3 → 2,5 PV 
   sb.coup(3, 2.5);
   assert.strictEqual(sb.warps.length, 1);
   assert.strictEqual(sb.vus('imminent_escape')[0].solo, 'hit');
+});
+
+test('rejeu carteE13/NethBot3 4,18 : pendant sa charge sur le squelette le jeton du planner est annulé, les PV se gardent quand même', () => {
+  const charge = (o = {}) => {
+    const sb = veille({ hp: 14.1, worn: 1, at: [81, 58, 73], home: [70, 65, 6], mobs: [{ id: 7, name: 'skeleton', at: [77, 58, 73] }] });
+    sb.taskToken.cancelled = true;
+    sb.taskCtl.active = 'skeleton_rush';
+    sb.skeletonRushFinishing = () => !!o.fini;
+    return sb;
+  };
+  const a = charge();
+  a.coup(7, 3.3);
+  assert.deepStrictEqual([a.warps.length, a.rendu, a.vus('imminent_escape')[0].solo], [1, 'imminent', 'shooter'], 'la charge rend la main et il rentre');
+  const b = charge({ fini: true });
+  b.coup(7, 9.2);
+  assert.strictEqual(b.events.length, 0, 'à 9 PV, un squelette presque mort se finit');
+  b.coup(7, 3.3);
+  assert.strictEqual(b.warps.length, 1, 'à 3 PV, non');
+  const c = charge();
+  c.taskCtl.active = null;
+  c.coup(7, 3.3);
+  assert.strictEqual(c.events.length, 0, 'bot arrêté : personne ne décide à sa place');
 });
 
 test('rejeu carteC2/NethBot1 20,72 : 2 pièces, un zombie à 3 blocs pendant la chasse, 7,8 → 3,6 PV → il rentre', () => {

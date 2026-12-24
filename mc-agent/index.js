@@ -14738,14 +14738,16 @@ function holdImminent(ms) {
 
 /** Chien de garde des PV : 1 / s (onSpawn) et à chaque coup reçu (imminentOnHurt). */
 function imminentTick() {
-  if (_imminentBusy || taskToken.cancelled) return;
+  // La charge sur un squelette prend le jeton, celui du planner est annulé : la garde des PV continue quand même (carteE13/NethBot3, 24/12 :
+  // 20 PV à 0 en quatre flèches ; 133 charges, aucune alerte, 44 finies à 7 PV ou moins, 11 morts). Un bot arrêté n'a plus de tâche.
+  if (_imminentBusy || (taskToken.cancelled && taskCtl.active !== 'skeleton_rush')) return;
   const now = Date.now();
   const s = imminentState();
   // Verdict DÉGRADÉ si le /home safe vient d'être refusé ou si le home est campé : cf. imminentVerdictNow.
   // `early` = bande essaim 6-10 PV (homewarp.swarmEscapeEarly) ; `solo` = un seul ennemi.
   const { verdict, early, solo } = imminentVerdictNow(s);
   if (!(s.health <= homewarp.IMMINENT_HP)) _dzAlertHp = null;
-  if (!verdict) return;
+  if (!verdict || (early && skeletonRushFinishing())) return;   // au-dessus de 6 PV, un squelette déjà touché et à portée se finit
   const leave = verdict === 'escape' && now >= _imminentRetryAt;
   if (verdict === 'escape' && !leave && early) return;
   // CAMP DE MORT (piste n°2) : ≥2 alertes espacées dans la même zone 64 → bannie + FUITE
@@ -14770,6 +14772,7 @@ function imminentTick() {
            ...(solo ? { solo: s.shooterSees ? 'shooter' : early && s.cornered ? 'cornered' : (s.struckMs !== null && s.struckMs < homewarp.STRUCK_MS ? 'hit' : 'near') } : {}),
            ...(solo && s.shooterSees ? { shooter: true } : {}), ...(early ? { early: true, armor: s.armorPieces } : {}) });
     const release = holdImminent(12000);   // secure (≤6 s) + warmup (≤9 s), anti-spam
+    skeletonRushYield('imminent');
     try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
     // Face à un seul ennemi, le mur préalable (jusqu'à 6 s) coûte plus que le départ : /home tout de suite.
     const late = (r) => { if (r && r.warped) return; _imminentRetryAt = Date.now() + IMMINENT_RETRY_MS; release(); };   // pas parti : il se bat
