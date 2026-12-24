@@ -58,6 +58,17 @@ test('carteC10 : deux squelettes cachés, un four à fabriquer → deux ou trois
   assert.strictEqual(m.w.events.length, 1);
 });
 
+// pillarPlace.js (24/12) : sous un arc bandé, une pose attend la flèche, 1,2 s au plus. Prise sur les 1,5 s du bloc, l'attente le ferait partir après coup.
+test('un archer le vise : chaque bloc attend sa flèche avant que son délai parte', async () => {
+  const m = monde({ air: ESCALIER, foes: SQUELETTES });
+  const order = [];
+  m.bot._mcaPlaceReady = async (c) => { order.push('attend ' + key(c.x, c.y, c.z)); };
+  m.sb.withTimeout = (p) => { order.push('délai'); return p; };
+  assert.strictEqual(await m.sb.plugStep('furnace'), true);
+  assert.deepStrictEqual(order, m.w.placed.flatMap((c) => ['attend ' + c, 'délai']));
+  assert.match(fnSrc('closeBehind'), /await bot\._mcaPlaceReady\(c\);\n\s+if \(await withTimeout\(_nightFill\(c\), 1500/);
+});
+
 test('au bord d une salle : quelques marches plus haut, puis il bouche', async () => {
   const salle = [];
   for (let x = 1; x <= 6; x++) for (let y = 39; y <= 43; y++) for (let z = -4; z <= 4; z++) salle.push([x, y, z]);

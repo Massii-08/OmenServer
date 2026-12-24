@@ -99,12 +99,12 @@ function createShooterWatch({ sees, range = GUARD_RANGE } = {}) {
       if (known.size > 32) for (const [id, k] of known) if (now - k.t > 10000) known.delete(id);
       return out.sort((a, b) => a.dist - b.dist);
     },
-    /** Une flèche de ce tireur vient d'apparaître. */
-    shot(id, now) {
+    /** Une flèche de ce tireur vient d'apparaître ; `e` : lui, son arc est encore bandé à l'écran même si aucun tick ne l'a lu. */
+    shot(id, now, e = null) {
       const k = known.get(id);
       if (!k) return;
       k.shotAt = now;
-      if (k.drawn || now - k.loosedAt <= 1500) { read++; return; }
+      if (k.drawn || now - k.loosedAt <= 1500 || (e && Number(e.metadata && e.metadata[8]) & 1)) { read++; return; }
       k.blind = true; missed++;
     },
     /** Sa flèche vient d'être parée ou reçue : rien n'arrive plus de lui avant la suivante. */
@@ -114,6 +114,10 @@ function createShooterWatch({ sees, range = GUARD_RANGE } = {}) {
     },
   };
 }
+
+const GONE_BY_MS = 120;        // attendue depuis plus que ça : elle est passée à côté
+/** PUR — sa flèche va tomber ici : arc bandé et il nous voit, ou déjà partie. (`due` le dit aussi, par prudence, d'un tireur dont l'arc ne se lit pas.) */
+function arrowComing(t) { return !!t.due && !!(t.los || (t.hot && !t.drawn)) && Number.isFinite(t.inMs) && t.inMs > -GONE_BY_MS; }
 
 /** PUR — la flèche vise où l'on est ; à cette vitesse (blocs/s), elle tombe derrière. `foe`, `me` : positions. */
 function arrowMisses({ me, foe, v } = {}) {
@@ -175,7 +179,6 @@ function aimBearing(threats, me) {
 // le bouclier restait baissé toute la fuite. Un joueur se retourne juste avant la flèche, la prend sur le bouclier, et repart.
 const FLIGHT_LEAD_MS = 450;    // 250 pour couvrir, trois ticks pour se tourner : une demi-seconde au pas, pas plus
 const FLIGHT_LATE_MS = 200;    // il ne couvrirait plus à temps : autant courir. Levé, à deux ticks de la flèche, il le reste
-const FLIGHT_TAIL_MS = 120;    // attendue depuis plus que ça : elle est passée à côté
 const CREEPER_PACE = 2.7;      // blocs/s
 const CREEPER_GAP = 3.4;       // il allume à 3 blocs ; la course l'éteint (au-delà de 7) bien avant qu'il saute
 const CREEPER_GAP_FACED = 2.4; // devant, son souffle est sur le bouclier lui aussi
@@ -191,8 +194,7 @@ const HELD_OFF = 75 * Math.PI / 180;
  */
 function flightParry({ me, v = null, up = false, shots = [], creepers = [], foes = [] } = {}) {
   const no = (why) => ({ up: false, why, face: [] });
-  const s = shots.filter((t) => t.due && (t.los || (t.hot && !t.drawn)) && Number.isFinite(t.inMs) && t.inMs > -FLIGHT_TAIL_MS)
-    .sort((a, b) => a.inMs - b.inMs)[0];
+  const s = shots.filter(arrowComing).sort((a, b) => a.inMs - b.inMs)[0];
   if (!s) return no(null);
   if (!up) {
     if (s.inMs > FLIGHT_LEAD_MS) return no('wait');
@@ -232,4 +234,4 @@ function guardSteer({ heading, bearing, prev = null } = {}) {
   return { forward: c > 0.1, back: c < -0.1, left: s > 0.1, right: s < -0.1, yaw: _wrap(heading - k * STEP), k };
 }
 
-module.exports = { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, covered, aimBearing, flightParry, guardSteer, GUARD_RANGE, STRIKE_REACH };
+module.exports = { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowComing, arrowMisses, covered, aimBearing, flightParry, guardSteer, GUARD_RANGE, STRIKE_REACH };

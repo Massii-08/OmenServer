@@ -94,7 +94,7 @@ function installShieldSteer(bot, { aim, raised = () => false, before = () => {},
     }
     const f = want.forward - want.back, l = want.left - want.right;
     let heading = target.still || (!f && !l) ? null : wantYaw + Math.atan2(l, f);   // `still` : entre deux flèches écartées, un pas en découvrirait une
-    let jump = want.jump;
+    let jump = want.jump && !bot._mcaPlaceHeld;   // pillarPlace.js attend la flèche pour poser sous lui : inutile de sauter sur place
     if (jump && want.sprint && heading != null && e.onGround && gapAhead(heading)) {
       if (++brace > BRACE_TICKS) { leaping = true; release(); return; }
       heading = null; jump = false;             // courir, ce serait tourner le dos : on tient la place

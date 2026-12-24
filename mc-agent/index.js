@@ -188,7 +188,7 @@ const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foo
 const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
 const { fleeTarget } = require('./skills/fleeFrom');
-const { shieldStance, shieldAction, createShooterWatch, aimBearing, flightParry, STRIKE_REACH } = require('./shieldGuard');
+const { shieldStance, shieldAction, createShooterWatch, arrowComing, aimBearing, flightParry, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
 const { createBlowWatch, parryPlan, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, sur le bouclier
 const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
@@ -10208,6 +10208,7 @@ async function plugStep(goal) {
     const side = (c) => (c.x + 0.5 - p.x) * (foes[0].x - p.x) + (c.z + 0.5 - p.z) * (foes[0].z - p.z);
     for (const c of nightSealOpen().sort((a, b) => side(b) - side(a))) {
       if (tok.cancelled || Date.now() - t0 > PLUG_MAX_MS) break;
+      if (bot._mcaPlaceReady) await bot._mcaPlaceReady(c);
       if (await withTimeout(_nightFill(c), 1500, () => {}) === true) placed++;
     }
     const open = nightSealOpen().length;
@@ -10265,6 +10266,7 @@ async function closeBehind(skill, dir) {
     let placed = 0;
     for (const c of cells) {
       if (tok.cancelled || handBusy()) break;
+      if (bot._mcaPlaceReady) await bot._mcaPlaceReady(c);
       if (await withTimeout(_nightFill(c), 1500, () => {}) === true) placed++;
     }
     const left = todo();
@@ -16334,7 +16336,11 @@ function wireShieldGuard() {
   };
   try {
     bot.on('spawn', () => { _shieldRaised = false; _shieldGuardWant = false; });
-    bot.on('entitySpawn', (e) => { if (e && /arrow$/.test(e.name || '')) _shieldWatch.shot(e.objectData, Date.now()); });
+    // Qui a tiré n'est que dans le paquet : mineflayer ne le met pas sur l'entité. Plantée loin de lui, c'est une vieille flèche qui rentre dans notre vue.
+    bot._client.on('spawn_entity', (p) => {
+      const a = bot.entities[p.entityId], by = bot.entities[p.objectData];
+      if (a && /arrow$/.test(a.name || '') && by && by.position && Math.hypot(by.position.x - p.x, by.position.z - p.z) < 2) _shieldWatch.shot(by.id, Date.now(), by);
+    });
     bot.on('entitySwingArm', (e) => { if (e && duel.WALKERS.has(e.name)) _blowWatch.swung(e.id, Date.now()); });
     bot.on('entityHurt', (e, by) => {
       if (!by || !e) return;
@@ -16371,6 +16377,17 @@ function arrowDue() {
 function blowDue() {
   if (typeof _creeperBlast !== 'undefined' && _creeperBlast && Date.now() - _creeperBlast.seenAt < 400) return true;
   return !!_parry && _parry.hold && Date.now() - _shieldReadAt < 400;
+}
+
+/** Avant de poser en `d` (pillarPlace.js) : une flèche arrive, et rien ne presse plus (fuite, chute, sauvetage, lave à boucher). */
+function shotComing(d) {
+  if (!shieldOnArm() || shieldFlight() || Date.now() - _shieldReadAt >= 400 || !_shieldThreats.some(arrowComing)) return false;
+  const v = bot.entity.velocity;
+  if (bot.physicsEnabled === false || (!bot.entity.onGround && v && v.y < -0.6)) return false;
+  return ![[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([x, y, z]) => {
+    const b = bot.blockAt(vec3Lib(d.x + x, d.y + y, d.z + z));
+    return !!b && /lava/.test(b.name || '');
+  });
 }
 
 /** Un tireur à portée voit le bot : ce n'est pas le moment de manger. */
@@ -21236,7 +21253,7 @@ bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('fin
 bot.loadPlugin(pathfinder);
 keepPathCells();   // passer sur un coffre, ou s'arrêter pile au but : « No path » dès que le calcul était coupé au mauvais moment
 installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
-bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit }));   // refusée trop bas : 5 s perdues par étage hissé
+bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit, shot: shotComing }));   // refusée trop bas : 5 s perdues par étage hissé
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
 bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised, eyes: endermanEyes,

@@ -87,6 +87,7 @@ async function pillarUp(bot, { height = 1 } = {}, token = null, opts = {}) {
 
     let success = false;
     for (let attempt = 0; attempt < 2 && !success; attempt++) {
+      if (bot._mcaPlaceReady) await bot._mcaPlaceReady(feet);   // sous un arc bandé : la flèche au sol, le saut après (pillarPlace.js)
       const startY = bot.entity && bot.entity.position ? bot.entity.position.y : null;
       try { bot.setControlState('jump', true); } catch (e) {}
       const apex = await waitForApex(bot, { sleep, timeoutMs: apexTimeoutMs, pollMs: opts.pollMs, startY, minDy: apexMinDy });

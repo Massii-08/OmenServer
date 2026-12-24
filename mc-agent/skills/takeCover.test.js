@@ -204,6 +204,17 @@ describe('takeCover', () => {
     assert.equal(bot._mcaCoverInFlight, null);
   });
 
+  // carteD17/NethBot1 5,13 : muret posé sous l'arc d'un second archer, flèche reçue bouclier relevé depuis 206 ms.
+  it('une flèche arrive : le muret attend qu elle passe, et l attente ne mange pas le délai de la pose', async () => {
+    const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
+    const order = [], put = bot.placeBlock;
+    bot.placeBlock = (ref, face) => { order.push('pose'); return put(ref, face); };
+    bot._mcaPlaceReady = (d) => { order.push(`${d.x},${d.y},${d.z}`); return order.length > 1 ? null : new Promise((r) => setTimeout(r, 60)); };
+    const r = await takeCover(bot, { position: new Vec3(14, 64, 0) }, { placeTimeoutMs: 40 });
+    assert.deepEqual(order, ['1,64,0', 'pose', '1,65,0', 'pose']);
+    assert.deepEqual([r.ok, r.placed], [true, 2]);
+  });
+
   it('pickCoverBlock : prend un bloc sacrifiable, jamais un item précieux', () => {
     assert.equal(pickCoverBlock({ inventory: { items: () => [{ name: 'diamond' }, { name: 'dirt' }] } }).name, 'dirt');
     assert.equal(pickCoverBlock({ inventory: { items: () => [{ name: 'oak_planks' }] } }).name, 'oak_planks');

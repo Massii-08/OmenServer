@@ -58,8 +58,8 @@ function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z
     let _shieldBlows = []; let _parry = null; let _parryIdleMs = 0; let _shieldLoweredAt = 0; let _flightParry = null; let _flightWhy = null;
     ${constSrc('CREEPER_SCAN_RADIUS')}
     ${/^const _blowWatch = /m.test(SRC) ? constSrc('_blowWatch') : ''}
-    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldOnArm', 'shieldFlight', 'arrowDue', 'underFire', 'shieldAim', 'noteArrow', 'noteBlow', 'blowDue', 'parryTick', 'flightParryTick', 'shieldGuardTick'].filter((n) => SRC.includes(`function ${n}(`)).map(fnSrc).join('\n')}
-    globalThis.api = { tick: shieldGuardTick, shield: _skelShield, release: shieldPulseRelease, aim: shieldAim, due: arrowDue, fire: underFire, blow: typeof blowDue === 'function' ? blowDue : () => false,
+    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldOnArm', 'shieldFlight', 'arrowDue', 'underFire', 'shieldAim', 'noteArrow', 'noteBlow', 'blowDue', 'parryTick', 'flightParryTick', 'shotComing', 'shieldGuardTick'].filter((n) => SRC.includes(`function ${n}(`)).map(fnSrc).join('\n')}
+    globalThis.api = { tick: shieldGuardTick, shield: _skelShield, release: shieldPulseRelease, aim: shieldAim, due: arrowDue, fire: underFire, blow: typeof blowDue === 'function' ? blowDue : () => false, shot: typeof shotComing === 'function' ? shotComing : () => null,
       get raised() { return _shieldRaised; }, get want() { return _shieldGuardWant; } };`, sb);
   /** Ticks de 50 ms pendant `ms`, l'arc dans l'état `d`. */
   const run = (ms, d) => { if (d != null && ents[7]) ents[7].metadata[8] = d ? 1 : 0; for (let i = 0; i < ms; i += 50) { clock.t += 50; sb.api.tick(); } };
@@ -68,6 +68,14 @@ function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z
 
 /** L'écart, en degrés, entre le regard voulu et ce qui est en (x, z). */
 const offTo = (h, x, z) => { const a = h.api.aim().yaw - Math.atan2(-x, -z); return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) * 180 / Math.PI; };
+
+/** Une flèche de `id` apparaît, comme le serveur l'annonce ; `at` : ailleurs que devant lui. */
+const loose = (h, id, at = {}) => {
+  const by = h.bot.entities[id].position;
+  h.bot.entities[90] = { id: 90, name: 'arrow', type: 'projectile', position: { x: by.x, y: by.y + 1.5, z: by.z } };
+  h.bot.handlers['raw:spawn_entity'](Object.assign({ entityId: 90, type: 6, x: by.x, y: by.y + 1.5, z: by.z, objectData: id }, at));
+  delete h.bot.entities[90];
+};
 
 test('_skelShield trouve le bouclier en MAIN SECONDAIRE (avant : null → jamais levé)', () => {
   const h = setup();
@@ -300,9 +308,25 @@ test('chaque flèche laisse une trace : reçue (et pourquoi), ou parée', () => 
 test('une flèche d un arc jamais vu bandé : ce tireur est tenu pour toujours prêt', () => {
   const h = setup({ moving: true });
   h.run(100);
-  h.bot.handlers.entitySpawn({ name: 'arrow', objectData: 7 });
+  loose(h, 7);
   h.run(50);
   assert.deepStrictEqual(h.calls.act, [true]);
+});
+
+// Sondé en arène (24/12) : mineflayer 4.37 ne met PAS `objectData` sur l'entité, seul le paquet dit qui a tiré. Lu au mauvais endroit
+// depuis le 23/12, le tireur n'était jamais connu.
+test('une vieille flèche qui rentre dans notre vue, ou un bot qui a ramé pendant que l arc se bandait : pas un tireur caché', () => {
+  const old = setup({ moving: true });
+  old.run(100);
+  loose(old, 7, { x: 30, z: 4 });                 // plantée loin de lui
+  old.run(50);
+  const lag = setup({ moving: true });
+  lag.run(100);
+  lag.bot.entities[7].metadata[8] = 1;            // bandé, aucun tick de la garde entre les deux
+  loose(lag, 7);
+  lag.bot.entities[7].metadata[8] = 0;
+  lag.run(1000);
+  assert.deepStrictEqual([old.calls.act, lag.calls.act], [[], []]);
 });
 
 // ─── LE COUP DU ZOMBIE (parry.js, 24/12) ─────────────────────────────────────────────────────────────────────────────
@@ -367,7 +391,7 @@ test('deux archers : la flèche parée est celle qui arrivait, l autre compte en
   const h = setup({ moving: true, skel: { x: 5, y: 64, z: 0 } });
   const far = h.bot.entities[10] = Object.assign({}, h.bot.entities[7], { id: 10, metadata: { 8: 0 }, position: { x: 0, y: 64, z: 12, offset: () => ({ x: 0, y: 65, z: 12 }) } });
   h.run(100); far.metadata[8] = 1; h.run(600); h.run(500, true);       // le lointain a bandé 600 ms avant le proche
-  h.bot.handlers.entitySpawn({ name: 'arrow', objectData: 10 });
+  loose(h, 10);
   far.metadata[8] = 0; h.run(350);
   h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 29 });
   assert.strictEqual(h.events.filter((e) => e.type === 'arrow').pop().dist, 12);
@@ -424,6 +448,34 @@ test('une fuite de creeper commence, le bouclier est dans le sac : au bras', () 
   h.sb._creeperFlee = { mode: 'run' };
   h.sb.api.tick();
   assert.deepStrictEqual(h.calls.equip, [['shield', 'off-hand']]);
+});
+
+// ─── POSER UN BLOC SOUS LES FLÈCHES (24/12, pillarPlace.js) ──────────────────────────────────────────────────────────
+test('poser un bloc : pas pendant qu une flèche arrive', () => {
+  const h = setup();
+  const cell = { x: 1, y: 64, z: 0 };
+  const s = [];
+  h.run(200); s.push(h.api.shot(cell));                       // l'arc au repos
+  h.run(300, true); s.push(h.api.shot(cell));                 // à peine bandé : le bouclier aura le temps de couvrir
+  h.run(200); s.push(h.api.shot(cell));
+  h.run(400); loose(h, 7); h.run(100, false); s.push(h.api.shot(cell));   // en vol
+  h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 29 });
+  h.run(50); s.push(h.api.shot(cell));                        // parée
+  assert.deepStrictEqual(s, [false, false, true, true, false]);
+});
+
+test('mais tout de suite s il y a plus pressé : fuite, chute, lave, sauvetage ; ou si attendre ne sert à rien', () => {
+  const cell = { x: 1, y: 64, z: 0 };
+  const under = (o, f = () => {}) => { const h = setup(o); h.run(100); h.run(600, true); f(h); return h.api.shot(cell); };
+  const solidBut = (h, x, name) => { const at = h.bot.blockAt; h.bot.blockAt = (p) => (p.x === x && p.y === 64 && !p.z ? { name, boundingBox: name === 'lava' ? 'empty' : 'block', shapes: [[0, 0, 0, 1, 1, 1]] } : at(p)); };
+  assert.strictEqual(under({}), true, 'témoin');
+  assert.strictEqual(under({ flight: 'creeper' }), false, 'fuite');
+  assert.strictEqual(under({ offhand: null }), false, 'pas de bouclier');
+  assert.strictEqual(under({}, (h) => { h.bot.entity.onGround = false; h.bot.entity.velocity = { x: 0, y: -0.9, z: 0 }; }), false, 'chute');
+  assert.strictEqual(under({}, (h) => { h.bot.entity.onGround = false; h.bot.entity.velocity = { x: 0, y: 0.2, z: 0 }; }), true, 'un saut n en est pas une');
+  assert.strictEqual(under({}, (h) => { h.bot.physicsEnabled = false; }), false, 'sauvetage au-dessus du vide');
+  assert.strictEqual(under({}, (h) => solidBut(h, 2, 'lava')), false, 'lave');
+  assert.strictEqual(under({}, (h) => solidBut(h, 2, 'stone')), true, 'la pierre, elle, ne presse pas');
 });
 
 test('un coup reçu dit pourquoi', () => {

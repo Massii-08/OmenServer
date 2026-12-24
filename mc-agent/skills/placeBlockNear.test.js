@@ -83,3 +83,12 @@ test('placeAt : refus du serveur → échec dit, en une fois', async () => {
   assert.strictEqual(r.ok, false);
   assert.strictEqual(calls.length, 1);
 });
+
+// carteD17/NethBot1 4,99 : trois fours posés sous un arc bandé.
+test('une flèche arrive : le four attend qu elle passe, et l attente ne mange pas le délai de la pose', async () => {
+  const { bot, calls } = rig();
+  let asked = 0;
+  bot._mcaPlaceReady = () => { asked++; return new Promise((r) => setTimeout(() => { calls.push(['passée']); r(); }, 60)); };
+  const r = await placeBlockNear(bot, 'furnace', { placeMs: 20 });
+  assert.deepStrictEqual([r.ok, asked, calls.map((c) => c[0])], [true, 1, ['passée', 'place']]);
+});

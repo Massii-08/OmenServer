@@ -152,6 +152,19 @@ test('entre deux flèches écartées, on ne marche pas : le regard au degré pr�
   assert.ok(p.distanceTo(bot.entity.position) > 3, 'il court de nouveau');
 });
 
+// pillarPlace.js : sous un arc bandé, la pose attend la flèche ; le pathfinder, lui, redemande son saut à chaque tick.
+test('une pose attend la flèche : il reste au sol au lieu de sauter sur place', async () => {
+  const bot = makeBot(flat, [0.5, 64, 0.5]);
+  installShieldSteer(bot, { aim: () => ({ yaw: 0, pitch: 0 }), raised: () => true, human: true });
+  bot.step();
+  bot._mcaPlaceHeld = true;
+  for (let i = 0; i < 20; i++) { bot.setControlState('jump', true); bot.step(); assert.ok(bot.entity.onGround, `tick ${i}`); }
+  assert.strictEqual(bot.getControlState('jump'), true, 'l autre lit toujours ce qu il a demandé');
+  bot._mcaPlaceHeld = false;
+  bot.step(); bot.step();
+  assert.ok(bot.entity.position.y > 64.3, `y ${bot.entity.position.y}`);
+});
+
 test('le demi-tour prend quelques ticks, comme une main', async () => {
   const r = await walk({ goal: new PF.goals.GoalBlock(30, 64, 0), foe: [-10, 64, 0.5], on: (i) => i >= 10, ticks: 30 });
   const a = r.trace.slice(10, 15).map((s) => Math.round(s.off));

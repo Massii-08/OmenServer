@@ -109,6 +109,7 @@ const PLACE_MS = 1500;
 const MAX_REFUSED = 4;
 async function _place(bot, ref, face, name, st) {
   if (st.refused >= MAX_REFUSED) throw new Error('place_refused');
+  if (bot._mcaPlaceReady && ref.position) await bot._mcaPlaceReady(ref.position.plus(face));   // sous un arc bandé : hors du délai (pillarPlace.js)
   let timer = null;
   try {
     const p = Promise.resolve(bot.placeBlock(ref, face));
