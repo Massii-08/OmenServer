@@ -91,6 +91,15 @@ test('squelette qui voit le bot à 8 blocs → bouclier levé (main secondaire),
   assert.ok(Math.abs(h.sb.api.aim().yaw - Math.atan2(-8, 0)) < 1e-6, 'face au tireur à l\'arrêt');
 });
 
+test('les gestes d ailleurs savent que c est le bouclier qui est levé, pas une bouchée', () => {
+  const h = setup();
+  const up = [h.bot._mcaShieldUp];
+  h.sb.api.tick(); up.push(h.bot._mcaShieldUp);
+  h.bot.deactivateItem(); up.push(h.bot._mcaShieldUp);
+  h.bot.activateItem(); up.push(h.bot._mcaShieldUp);
+  assert.deepStrictEqual(up.map(Boolean), [false, true, false, false]);
+});
+
 test('l\'impulsion historique de 2 s ne baisse PAS un bouclier que le garde tient', () => {
   const h = setup();
   h.sb.api.tick();

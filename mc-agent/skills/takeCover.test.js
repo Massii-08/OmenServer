@@ -169,6 +169,16 @@ describe('takeCover', () => {
     assert.equal(r.placed, 2);
   });
 
+  it('bouclier LEVÉ (usingHeldItem aussi) → changer de main ne le baisse pas : seule la pose le fait', async () => {
+    const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
+    Object.assign(bot, { usingHeldItem: true, _mcaShieldUp: true });
+    let deact = 0;
+    bot.deactivateItem = () => { deact++; };
+    const r = await takeCover(bot, { position: new Vec3(14, 64, 0) });
+    assert.equal(deact, 0);
+    assert.equal(r.placed, 2);
+  });
+
   it('pose jamais confirmée (mineflayer attend 5 s) → bornée PAR POSE, reason place_timeout, le budget global tient', async () => {
     const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
     bot.placeBlock = () => new Promise(() => {});      // le blockUpdate n arrive jamais

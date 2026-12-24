@@ -16313,6 +16313,7 @@ function wireShieldGuard() {
   if (!bot || _shieldWrappedBot === bot) return false;
   if (typeof bot.activateItem !== 'function' || typeof bot.deactivateItem !== 'function') return false;
   _shieldWrappedBot = bot;
+  Object.defineProperty(bot, '_mcaShieldUp', { get: () => _shieldRaised, configurable: true });   // pour les skills : `usingHeldItem` est vrai aussi en mangeant
   const act = bot.activateItem, deact = bot.deactivateItem;
   // Sondé sur Paper (23/12) : un clic droit sur un bloc (poser, ouvrir) arrête l'objet en usage côté serveur, bouclier
   // compris, sans rien dire ; et bouclier levé, l'autre main ne sert à rien (la bouchée est ignorée).
@@ -23002,7 +23003,9 @@ function creeperTick() {
     skeletonRushYield('creeper_flee');
     if (bot.pvp && bot.pvp.target) { try { bot.pvp.stop(); } catch (e) {} }
     if (bot.targetDigBlock && typeof bot.stopDigging === 'function') { _auraLastHitAt = now; try { bot.stopDigging(); } catch (e) {} }   // le dernier coup de pioche a vidé la recharge
-    if (bot.usingHeldItem || eatLockActive()) { bot._eatLockUntil = 0; try { bot.deactivateItem(); } catch (e) { swallow('creeper:eat', e); } }   // en mangeant on marche au pas
+    // En mangeant on marche au pas. Un bouclier levé n'est pas une bouchée : le garde le baisse, ou pas si une flèche est en l'air.
+    const shielded = typeof _shieldRaised !== 'undefined' && _shieldRaised;
+    if ((bot.usingHeldItem && !shielded) || eatLockActive()) { bot._eatLockUntil = 0; try { bot.deactivateItem(); } catch (e) { swallow('creeper:eat', e); } }
     holdGoal(_creeperHold, now + 2 * CREEPER_REPLAN_MS, 'creeper');
     // Fuite : la lave bordière devient un DERNIER recours dans l'A* (23/10 : creeper_flee puis la lave 0,5 s
     // après, NethBot2 ×2). Un sprint au bord d'une mare finit dedans au moindre écart.

@@ -163,6 +163,12 @@ test('creeperTick : creeper qui gonfle à 5 blocs → fuite à 12 blocs et plus 
   assert.ok(ev && ev.fusing === true && ev.dist === 5);
 });
 
+// Arène, 24/12 : flèche en l'air, bouclier levé ; la fuite le baissait comme une bouchée, il remontait un tick après, trop tard pour couvrir.
+test('creeperTick : la fuite commence bouclier levé → ce n est pas une bouchée, la garde décide seule', () => {
+  const flee = (up) => { const sb = sandbox({ entities: [fusingCreeper(5)], using: true }); sb._shieldRaised = up; run(sb, 'creeperTick()'); return sb.calls.includes('lache_bouchee'); };
+  assert.deepStrictEqual([flee(true), flee(false)], [false, true]);
+});
+
 test('creeperTick : creeper CALME à 3 blocs (les 11 morts) → fuite franche à 12 blocs, plus de petit pas à 6', () => {
   const sb = sandbox({ entities: [mob('creeper', 3)] });
   run(sb, 'creeperTick()');
