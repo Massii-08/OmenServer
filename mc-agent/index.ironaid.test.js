@@ -36,6 +36,7 @@ function sandbox(o = {}) {
     criticalGesture: () => false, HOME_WORK: 'work', _workSet: !!o.workSet, _workPos: null, _noteWorkDepth() {}, _botXZ: () => ({ x: sb.bot.entity.position.x, z: sb.bot.entity.position.z }),
     homewarp: { bookmark: (b, n) => { sb.calls.push('bookmark:' + n); return true; } },
     buildCtxInv, wornIronCount, armorNeed, GIFT_SET_INGOTS: 24, _giftTarget: null,
+    furnaceUnits: require('./furnaceJob').furnaceUnits, SMELT_ITEM_MS: 10000, ironWantedNow: (inv, worn) => require('./goals').ironWanted({ inv, worn, offhand: null }),
     world: { objective: { type: o.objective || 'iron_help', status: 'in_progress' } },
     _wornArmor: () => new Set(o.worn || FULL),
     _pocketCount: (l) => sb.items.filter((i) => l.includes(i.name)).reduce((n, i) => n + i.count, 0),
@@ -740,11 +741,11 @@ test('fenêtre que personne n a demandée : refermée au bout d une seconde, mê
   assert.match(SRC, /bot\.on\('windowOpen', \(w\) => \{ strayWindowGuard\(w\)/);
 });
 
-test('surplus : la pièce remise, le fer en trop suit (réserve de pioche gardée)', async () => {
+test('surplus : la pièce remise, le fer en trop suit (rien réservé pour la pioche : elle passe après son armure)', async () => {
   const sb = sandbox({ items: [it('iron_boots'), it('raw_iron', 9)], mates: [NEEDY({ missing: ['iron_chestplate', 'iron_boots'], need: 12, worn: 2, armor: 2 })] });
   await sb.G('deliverIronAidSkill')();
   assert.ok(sb.calls.includes('hand:NethBot2:iron_boots') && sb.calls.includes('hand:NethBot2:raw_iron=undefined'), sb.calls.join());
-  assert.strictEqual(gifts(sb)[0].extra.raw_iron, 6);
+  assert.strictEqual(gifts(sb)[0].extra.raw_iron, 8);
 });
 
 /** Receveur au fond, 3 pièces portées, donneur NethBot1 à sa base. */
@@ -1737,4 +1738,32 @@ test('mourant, appelé pour rien (le donneur est mort en route) : /back le remet
 test('le secours passe avant l abri du soir, la trousse, l entraide et mon propre repas', () => {
   assert.match(SRC.match(/^async function runSkillWithTelemetry\(g\) \{[\s\S]*?^\}$/m)[0],
     /await foodRescueStep\(_gen\)[\s\S]*?await holdForNight\(g\)[\s\S]*?await maybeNightShelter\(\)[\s\S]*?await foodRescueStep\(_gen\)[\s\S]*?await kitGiftStep\(_gen\)[\s\S]*?await foodFirstStep\(g, _gen\)/);
+});
+
+// carteB37/NethBot1 7,44 : huit fers pour la dernière pièce, quatre fours en train de se poser, deux fers dans le premier ; coupé, 26 s perdues.
+test('forge en cours : le fer brut en poche compte comme en train de cuire ; donneur sur place ou faim : il part', () => {
+  const at = ({ job = { count: 2, readyAt: T0 + 20000 }, raw = 6, hungry, donor } = {}) => {
+    const sb = receiver({ items: [it('stone_pickaxe'), it('raw_iron', raw), it('furnace', 3)],
+      mates: donor ? [{ name: 'NethBot1', role: 'worker', at: T0 - 3000, x: 42, y: 70, z: 40, armor: 4, worn: 4, missing: [], aidTo: 'NethBot3', aidPieces: ['iron_helmet', 'iron_chestplate'], aidHeld: true }] : undefined });
+    Object.assign(sb, { taskToken: { cancelled: false, skillParent: { cancelled: false, skillParent: null } }, _skillInFlight: 1, _curGoal: null, _armorBusy: true, _forgeWait: true,
+      _furnaceJob: job && Object.assign({ pos: { x: 0, y: 0, z: 0 } }, job), furnaceJobNear: () => true });
+    if (hungry) sb.G('_sos = { at: 0, level: 1 }');
+    sb.worn = FULL.filter((p) => p !== 'iron_chestplate');
+    sb.G('rdvReceiverTick')();
+    return rdv(sb, 'receiver').map((e) => e.phase + ':' + (e.why || e.skill)).join();
+  };
+  assert.strictEqual(at(), 'not_now:own_iron');
+  assert.strictEqual(at({ job: null, raw: 8 }), 'not_now:own_iron', 'les fours pas encore retenus');
+  assert.strictEqual(at({ raw: 4 }), 'cut:forge', 'il manque deux fers');
+  assert.strictEqual(at({ donor: true, raw: 30 }), 'cut:forge', 'le donneur a la pièce et la cuisson est longue');
+  assert.strictEqual(at({ hungry: true }), 'cut:forge');
+});
+
+// L'ARMURE DU VOISIN PASSE AVANT MA PIOCHE EN FER (goals.js ironWanted : la pioche se fait avec le surplus).
+test('donneur complet sans pioche en fer : ses trois derniers lingots vont au voisin incomplet', async () => {
+  const sb = sandbox({ objective: 'iron_armor', items: [it('iron_ingot', 3)], players: { NethBot2: { entity: { position: V(160, 20, 24) } } } });
+  await sb.G('ironAidShareStep')(1);
+  assert.ok(sb.calls.includes('hand:NethBot2:iron_ingot=3'), sb.calls.join());
+  const give = sandbox({ items: [it('iron_ingot', 3)] });
+  assert.deepStrictEqual({ ...(await give.G('giveSpareIron')('NethBot2', [])) }, { iron_ingot: 3 });
 });

@@ -370,3 +370,41 @@ test('nearestFuel : le plus proche des deux ; le charbon exige une pioche', () =
   assert.strictEqual(F.nearestFuel({ coal: 3, wood: null, hasPick: true }), 'coal');
   assert.strictEqual(F.nearestFuel({ coal: null, wood: null, hasPick: true }), null);
 });
+
+// LE FER EN POCHE (24/12, 48 parties : 21 fois devant ses fours avec du fer brut, allumé après la récolte, 30 s perdues).
+const NOW = 1_800_000_000_000;
+const oven = (count, s, i = 0) => ({ pos: { x: i, y: 64, z: 0 }, count, end: NOW + s * 1000 });
+const bagOf = (o) => Object.keys(o).map((name) => ({ name, count: o[name] }));
+const pocket = (units, raw, bag, o) => F.pocketPlan(Object.assign({ units, raw, items: bagOf(bag), now: NOW, canCraft: true, keep: 4 }, o));
+const sum = (p) => p.units.reduce((s, u) => s + u.count, 0);
+
+test('pocketPlan : carteE16/NethBot1, treize fers au feu et douze en poche → des fours neufs maintenant', () => {
+  const p = pocket([oven(7, 40), oven(6, 35, 1)], 12, { cobblestone: 32, coal: 5, crafting_table: 1 });
+  assert.ok(p, 'un plan');
+  assert.deepStrictEqual([p.count, sum(p)], [12, 12]);
+  assert.ok(p.units.length >= 2 && p.units.length <= 3 && p.craft === p.units.length, JSON.stringify(p));
+  assert.ok(p.later - p.ms >= 6000, JSON.stringify(p));
+});
+
+test('pocketPlan : carteB37/NethBot1, deux fers au feu, six en poche, trois fours en poche', () => {
+  const p = pocket([oven(2, 20)], 6, { furnace: 3, coal: 8 }, { canCraft: false });
+  assert.deepStrictEqual([p.count, p.units.length, p.craft], [6, 3, 0]);
+});
+
+test('pocketPlan : rien sans marge, sans assez de fer, sans four, ni au-delà de `max`', () => {
+  const rich = { furnace: 3, coal: 9 };
+  assert.strictEqual(pocket([oven(2, 8)], 12, rich), null, 'huit secondes restantes');
+  assert.strictEqual(pocket([], 12, rich), null, 'rien ne cuit');
+  assert.strictEqual(pocket([oven(8, 80)], 2, rich), null, 'deux fers, pas désœuvré');
+  assert.ok(pocket([oven(8, 80)], 2, rich, { idle: true }), 'désœuvré, deux fers suffisent');
+  assert.strictEqual(pocket([oven(8, 80)], 12, { coal: 9 }), null, 'ni four ni pierre');
+  assert.strictEqual(pocket([oven(8, 80)], 12, { furnace: 3 }), null, 'ni feu');
+  assert.strictEqual(pocket([oven(8, 80), oven(8, 80, 1)], 24, { furnace: 5, coal: 9 }, { max: 3 }).units.length, 1);
+  assert.strictEqual(pocket([oven(8, 80)], 24, rich, { max: 1 }), null);
+});
+
+test('pocketPlan : fin proche et beaucoup de fer → une partie seulement ; si c est plus lent, rien', () => {
+  const p = pocket([oven(3, 30)], 20, { furnace: 1, coal: 10 }, { canCraft: false });
+  assert.ok(p && p.count > 0 && p.count < 20, JSON.stringify(p));
+  assert.strictEqual(pocket([oven(2, 13)], 4, { furnace: 1, coal: 4 }, { canCraft: false, walkMs: 30000 }), null);
+});

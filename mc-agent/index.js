@@ -110,7 +110,7 @@ const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nig
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron,
-  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, fuelValue, ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
+  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, fuelValue, ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey, preyGroup, stagePoint } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
@@ -3199,8 +3199,8 @@ async function giveSpareIron(to, given) {
   const m = (presence.list() || []).find((x) => x && x.name === to);
   if (!m) return null;
   const inv = buildCtxInv(bot);
-  const gift = ironAidPure.surplusGift({ ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0,
-    reserve: inv.iron_pickaxe || inv.diamond_pickaxe ? 0 : 3, deficit: ironAidPure.mateShortage(m, { taken: given }).deficit });
+  // Rien de réservé : la pioche en fer se fait avec le surplus, après l'armure du voisin (goals.ironWanted).
+  const gift = ironAidPure.surplusGift({ ingots: inv.iron_ingot || 0, raw: inv.raw_iron || 0, deficit: ironAidPure.mateShortage(m, { taken: given }).deficit });
   if (!gift) return null;
   const ho = await handOffPieces(to, Object.keys(gift), gift);
   return ho.given > 0 ? gift : null;
@@ -3346,14 +3346,20 @@ function pauseShelterForGift() {
 /** Tout ce qui manque à mon armure cuit déjà à côté, et ce sera prêt avant ce qu'on m'apporte (carteD6/NethBot1 8,02 : trois fours et 30 s à
  *  attendre, coupés pour un plastron reçu 80 s plus tard). Mais le donneur est à ma base avec mes dernières pièces : quelques secondes (dixu3). */
 function ownArmorCooking(now = Date.now(), offers = []) {
-  if (_sos || !_furnaceJob || !furnaceJobNear()) return false;
+  const job = _furnaceJob;
+  if (_sos || (job ? !furnaceJobNear() : !_forgeWait)) return false;
   const inv = buildCtxInv(bot);
   const worn = [..._wornArmor()];
-  if ((inv.iron_ingot || 0) + (Number(_furnaceJob.count) || 0) < armorNeed({ inv, worn }, 3)) return false;
+  // En pleine forge, le fer brut en poche va au four : il compte comme au feu (carteB37/NethBot1 7,44 : huit fers, coupé au premier four posé).
+  const raw = _forgeWait ? inv.raw_iron || 0 : 0;
+  if (!job && !raw) return false;
+  if ((inv.iron_ingot || 0) + (Number(job && job.count) || 0) + raw < armorNeed({ inv, worn }, 3)) return false;
+  const ovens = Math.max(1, furnaceUnits(job).length + (inv.furnace || 0));
+  const leftMs = Math.max(job ? job.readyAt - now : 0, Math.ceil(raw / ovens) * SMELT_ITEM_MS);
   const have = worn.concat(bot.inventory.items().map((i) => i.name));
   const missing = GIFT_PIECES.filter((p) => !have.some((h) => String(h).endsWith(p.slice(4))));
   const here = rdvPure.donorHere({ me: bot.username, mates: presence ? presence.list() : [], offers, missing, safe: rdvSafeNow(), now });
-  return rdvPure.ownForgeFirst({ leftMs: _furnaceJob.readyAt - now, here: !!here });
+  return rdvPure.ownForgeFirst({ leftMs, here: !!here });
 }
 
 /** RECEVEUR (2 s) : quelqu'un m'appelle à ma base → je me libère. Le planner reste maître : il exécute le trajet. */
@@ -3504,8 +3510,8 @@ async function ironAidShareStep(gen) {
     if (!Object.values(visible).some((d) => d <= ironAidPure.SHARE_DIST)) return;
     _ironShareAt = now;
     const inv = buildCtxInv(bot);
-    // Mon besoin : mes pièces manquantes, et ma pioche de fer si je n'en ai pas encore.
-    const need = armorNeed({ inv, worn: [..._wornArmor()] }, 3) + (inv.iron_pickaxe || inv.diamond_pickaxe ? 0 : 3);
+    // Mon besoin : mes pièces manquantes et le lingot du bouclier. Ma pioche en fer passe APRÈS l'armure du voisin (goals.ironWanted).
+    const need = ironWantedNow(inv, [..._wornArmor()]);
     const gift = ironAidPure.pickNearbyShare({ ingots: inv.iron_ingot || 0, need, visible, now, mates: presence.list(),
       reserve: _giftTarget ? GIFT_SET_INGOTS : 0 });
     if (!gift || _nearestThreatDist() <= 10 && _nearestThreatDist() !== null) return;
@@ -11647,6 +11653,63 @@ async function spreadLate(tok, { dig = false } = {}) {
   return true;
 }
 
+const POCKET_TRIES = 3;                   // par lot
+const POCKET_DIST = 24;
+/**
+ * LE FER EN POCHE PART AU FOUR PENDANT QUE LE PREMIER LOT CUIT (24/12, carteE16/NethBot1 3,09 → 4,45 : treize fers dans deux fours, douze minés
+ * entre-temps et allumés 80 s plus tard). Fours en poche, posés vides ou taillés dans la pierre en poche (furnaceJob.pocketPlan). `idle` : rien
+ * d'autre à faire. Le lot est retenu après CHAQUE four : coupé au milieu, aucun n'est oublié. true = il a agi. Jamais de throw.
+ */
+async function pocketLot(tok, { idle = false } = {}) {
+  const calm = () => !!_furnaceJob && !_furnaceJob.dug && !tok.cancelled && !craftCombatNow();
+  const tries = (_furnaceJob && _furnaceJob.pockets) || 0;
+  const raw = () => Math.min(SMELT_JOB_MAX, _invTotal((i) => i.name === 'raw_iron'));
+  if (!calm() || tries >= POCKET_TRIES || raw() < 1) return false;
+  if ((_furnaceDist() || 0) > POCKET_DIST || isInWater(bot) || pluggedHere() || !(bot.inventory.emptySlotCount() >= 2)) return false;
+  const where = bot.entity.position.y > 30 ? 'surface' : 'mine';
+  const plan = () => pocketPlan(Object.assign(batteryHere(where), { units: furnaceUnits(_furnaceJob), now: Date.now(), raw: raw(), walkMs: 250 * (_furnaceDist() || 0), max: BATTERY_MAX, idle }));
+  let p = plan();
+  if (!p) return false;
+  const t0 = Date.now();
+  const had = raw();
+  const wasS = Math.round(Math.max(0, _furnaceJob.readyAt - t0) / 1000);
+  let job = Object.assign({}, _furnaceJob, { pockets: tries + 1 });
+  setFurnaceJob(job);
+  let loaded = 0;
+  let ovens = 0;
+  let why = null;
+  try {
+    if ((_furnaceDist() || 0) > 3.5) await furnaceReach(_furnaceJob, 15000, tok);
+    if (calm() && p.craft > 0 && await craftFurnaces(p.craft, where, true) && calm()) await furnaceHands(() => peekFurnace(_furnaceJob.pos));
+    p = calm() ? plan() : null;                               // le fer a continué de cuire
+    if (p) {
+      const units = furnaceUnits(_furnaceJob);
+      const save = () => {
+        job = furnaceJobOf(_furnaceJob || job, units);
+        job.readyAt = Math.max(job.readyAt, ...units.filter((u) => u.count > 0 && u.end).map((u) => u.end));
+        setFurnaceJob(job);
+      };
+      const fresh = units.filter((u) => !u.count);
+      const add = ovenAdder(units, tok);
+      while (fresh.length < p.units.length && calm() && await add()) { fresh.push(units[units.length - 1]); save(); }
+      if (fresh.length < p.units.length) why = _extraWhy;
+      for (let i = 0; i < Math.min(fresh.length, p.units.length) && calm(); i++) {
+        const l = p.units[i];
+        const r = await furnaceHands(() => loadFurnace(fresh[i].pos, { count: l.count, load: l.load }));
+        if (r.empty) why = 'gone';
+        if (r.closed || r.empty) continue;
+        Object.assign(fresh[i], { count: r.count, end: Date.now() + r.count * SMELT_ITEM_MS, load: r.load });
+        loaded += r.count;
+        ovens++;
+        save();
+      }
+    }
+  } catch (e) { swallow('furnace:pocket', e); }
+  if (tok.cancelled) why = 'cancelled'; else if (craftCombatNow()) why = 'combat';
+  emit({ type: 'furnace_pocket', raw: had, loaded, furnaces: ovens, left_s: wasS, why, took_ms: Date.now() - t0 });
+  return true;
+}
+
 /** Le four est-il allumé ? true / false, null quand le bloc ne le dit pas. */
 function furnaceLit(pos) {
   const b = bot.blockAt(vec3Lib(pos.x, pos.y, pos.z));
@@ -12201,9 +12264,15 @@ async function workNearFurnace(until, tok) {
     if (_furnaceJob) until = Math.min(until, takeFrom(_furnaceJob));
     return true;
   };
+  const pocket = async (o) => {                              // le fer miné depuis part au four : la fin peut reculer, on attend CE lot-là
+    if (typeof pocketLot !== 'function' || !(await pocketLot(tok || taskToken, o))) return false;
+    if (_furnaceJob) until = takeFrom(_furnaceJob);
+    return true;
+  };
   // Emmené loin (laisse, mort, /home) : le four ne cuit plus sans nous, attendre là-bas ne sert à rien (carteC7/NethBot1 : 82 s).
   while (Date.now() < until && !(tok && tok.cancelled) && _furnaceJob && !_furnaceJob.dug && furnaceJobNear()) {
     if (await relaunch()) continue;
+    if (await pocket({ idle: false })) continue;
     let left = until - Date.now();
     let w = null;
     const range = Math.floor(Math.min(24, NEAR_WORK_DIST + (_furnaceDist() || 0)));   // compté du bot ; `around` compte du four
@@ -12243,6 +12312,7 @@ async function workNearFurnace(until, tok) {
         continue;
       }
       if (await relaunch({ dig: true })) { away = true; continue; }   // rien d'autre à faire : la pierre des fours qui manquent
+      if (await pocket({ idle: true })) continue;
       if (typeof takeDoneFurnace === 'function' && await takeDoneFurnace(tok)) continue;
       if (typeof plugStep === 'function') await plugStep('furnace_wait');
       _furnaceWaitUntil = Date.now() + 2500;                   // immobile exprès : `unjam` cassait « le bloc devant », le four

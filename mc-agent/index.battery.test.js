@@ -20,7 +20,7 @@ const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob
   'placeExtraFurnace', 'thinFurnace', 'spreadFurnaces', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop',
   'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'stoneByStair', 'digFurnaceStone', 'stoneNearFurnace', 'pocketShows', 'ironToCookNow', 'nearNeedsNow',
-  'flatRock', 'stoneFlat', 'peekFurnace', 'pocketLess', 'craftFurnaces', 'ovenAdder', 'leaveInSlot', 'spreadLate', 'furnaceJobTick'];
+  'flatRock', 'stoneFlat', 'peekFurnace', 'pocketLess', 'craftFurnaces', 'ovenAdder', 'leaveInSlot', 'spreadLate', 'pocketLot', 'furnaceJobTick'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
 /** o.near : ce qui est en vue autour du four ({ coal, stone, wood }) ; o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
@@ -180,7 +180,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('NEAR_WORK_NAMES'), constSrc('NEAR_WORK_DROPS'), constSrc('STONE_FOE_DIST'), constSrc('STONE_DIG_MAX_MS'), constSrc('SPREAD_LATE_MAX'), constSrc('SPREAD_LATE_DIST')].concat(FNS.map(fnSrc))
+  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('NEAR_WORK_NAMES'), constSrc('NEAR_WORK_DROPS'), constSrc('STONE_FOE_DIST'), constSrc('STONE_DIG_MAX_MS'), constSrc('SPREAD_LATE_MAX'), constSrc('SPREAD_LATE_DIST'), constSrc('POCKET_TRIES'), constSrc('POCKET_DIST')].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.parked = () => _parkedFurnaces;').join('\n'), sb);
   return sb;
 }
@@ -912,4 +912,64 @@ test('capFillStacks : une fenêtre ou un craft ouverts entre deux piles arrêten
   const f = fnSrc('capFillStacks');
   const loop = f.slice(f.indexOf('for (const it of out)'));
   assert.match(loop, /if \(_craftDepth > 0 \|\| bot\.currentWindow\) break;[^\n]*\n[\s\S]*tossStack/);
+});
+
+// LE FER EN POCHE (24/12, 48 parties : 21 fois devant ses fours avec du fer brut ; carteE16/NethBot1 3,09 → 4,45).
+const pocketed = (sb) => sb.events.filter((e) => e.type === 'furnace_pocket');
+/** Un lot lancé avec `iron` fers dans un seul four, puis `more` fers et `ovens` fours de plus en poche. */
+async function cooking(iron, more, ovens, o = {}) {
+  const sb = sandbox({ ...o, bag: { furnace: 1, coal: 12, crafting_table: 1, stick: 4, raw_iron: iron } });   // sans pioche : pas d escalier à pierres
+  assert.strictEqual(await sb.startFurnaceJob(iron), true);
+  Object.assign(sb.bag, { raw_iron: more, furnace: ovens });
+  return sb;
+}
+
+test('pocketLot : les fours s ajoutent au lot et la fin recule', async () => {
+  const sb = await cooking(2, 12, 3);
+  const was = sb.job().readyAt;
+  assert.strictEqual(await sb.pocketLot(sb.taskToken), true);
+  const [e] = pocketed(sb);
+  assert.deepStrictEqual([e.raw, e.furnaces, e.why], [12, 3, null]);
+  assert.ok(e.loaded >= 9 && e.left_s > 12 && e.left_s <= 20, JSON.stringify(e));
+  assert.deepStrictEqual([sb.job().count, FJ.furnaceUnits(sb.job()).length, sb.ovens.size, sb.bag.raw_iron], [2 + e.loaded, 4, 4, 12 - e.loaded]);
+  assert.ok(sb.job().readyAt > was, 'le dernier four neuf finit après le premier');
+  assert.strictEqual(await sb.pocketLot(sb.taskToken), false, 'trop peu de fer, ou plus : rien');
+  clean(sb);
+});
+
+test('pocketLot : coupé en plein chargement, aucun four posé n est oublié', async () => {
+  const sb = await cooking(2, 12, 3, { onOpen: (x, p, n) => { if (x.armed && n >= x.armed) x.taskToken.cancelled = true; } });
+  let loads = 0;
+  const open = sb.bot.openFurnace;
+  sb.bot.openFurnace = async (b) => { const f = await open(b); const put = f.putInput; f.putInput = async (...a) => { await put(...a); if (++loads === 1) sb.taskToken.cancelled = true; }; return f; };
+  await sb.pocketLot(sb.taskToken);
+  assert.strictEqual(FJ.furnaceUnits(sb.job()).length, sb.ovens.size);
+  assert.strictEqual(sb.ovens.size, 4);
+  assert.strictEqual(sb.job().count + sb.bag.raw_iron, 14, 'aucun fer perdu');
+  assert.ok(sb.bag.raw_iron > 0);
+  clean(sb);
+});
+
+test('pocketLot : un combat, une poche pleine ou trois essais déjà faits → rien', async () => {
+  const sb = await cooking(8, 12, 3);
+  sb.fight = true;
+  assert.strictEqual(await sb.pocketLot(sb.taskToken), false);
+  sb.fight = false;
+  sb.setFurnaceJob(Object.assign({}, sb.job(), { pockets: 3 }));
+  assert.strictEqual(await sb.pocketLot(sb.taskToken), false);
+  assert.deepStrictEqual([sb.ovens.size, sb.bag.raw_iron, pocketed(sb).length], [1, 12, 0]);
+  clean(sb);
+});
+
+test('pendant qu il attend, le fer arrivé en poche part au four et la récolte attend le nouveau lot', async () => {
+  let given = false;
+  const sb = sandbox({ bag: { ...RICH, raw_iron: 3, furnace: 1, cobblestone: 0 }, onSleep: (x) => { if (!given && x.job() && x.clock.t - T0 > 5000) { given = true; x.bag.raw_iron = 12; x.bag.furnace += 3; } } });
+  await sb.startFurnaceJob(3);
+  await sb.finishFurnaceJob('goal', 40000, { work: true });
+  const [e] = pocketed(sb);
+  assert.strictEqual(pocketed(sb).length, 1);
+  assert.ok(e.loaded >= 8, JSON.stringify(e));
+  assert.deepStrictEqual([sb.bag.iron_ingot, sb.bag.raw_iron], [3 + e.loaded, 12 - e.loaded], 'tout le lot ajouté est repris');
+  assert.deepStrictEqual([sb.job(), sb.ovens.size, sb.lost], [null, 0, 0]);
+  clean(sb);
 });
