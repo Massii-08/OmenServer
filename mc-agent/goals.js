@@ -278,6 +278,18 @@ function diaWoodGoal(g) {
   // gaté par `_diaProof` : en début de partie (aucun diamant) la chaîne fer garde ses besoins de bois.
   return Object.assign({}, g, { met: (c) => g.met(c) || DI(c) || (_diaProof(c) && diaWoodEnough(c)) });
 }
+// LA PIOCHE EN FER, LÀ OÙ LE FER SE VOIT (24/12, siteD14) : armure finie à 5,1 / 5,5 / 5,7 min, pioche à 9,8 / 9,5 / 8,3. `iron_ore` cherchait
+// ses trois fers au hasard (3,2 / 2,1 / 1,3 min), 41 minerais de montagne en vue ; pendant l'armure, les mêmes trois coûtent 25 s.
+const PICK_IRON = 3;
+/** PUR — fers qui manquent à la pioche en fer, four en route compris ; 0 avec une pioche fer ou mieux en poche. */
+function pickIronShort(c) { return diamondPickCount(c) >= 1 ? 0 : Math.max(0, PICK_IRON - ironTotal(c)); }
+const _PICK_IRON_GOALS = [
+  { name: 'mountain_iron', met: (c) => pickIronShort(c) <= 0 || !S(c) || !c.mountainIron, skill: 'mountainIron', args: {} },
+  { name: 'iron_cave',     met: (c) => pickIronShort(c) <= 0 || !S(c) || !c.ironCave, skill: 'caveIron', args: {} },
+];
+// Le fer en vue d'abord, `iron_ore` derrière quand rien ne se voit. Lui compte aussi brut et lingots ENSEMBLE : le chantier s'arrête à trois fers
+// en tout, et un lingot resté de l'armure plus deux bruts relançaient la recherche au hasard pour un seul fer.
+const _pickIronFirst = (g) => (g.name === 'iron_ore' ? [..._PICK_IRON_GOALS, withFinal(g, (c) => ironTotal(c) >= PICK_IRON)] : [g]);
 const CAVE_DIAMOND_BAND_Y = -16;   // au-dessous, on est dans la bande des grottes à diamant
 const _diamondChains = new Map();
 /** Chaîne diamant pour une cible donnée (mémoïsée : la chaîne est un tableau stable par cible). */
@@ -292,7 +304,7 @@ function diamondChain(target) {
     DIA_ARMOR_GOAL,
     // Buts d'OUTIL : satisfaits aussi par une pioche diamant RÉELLEMENT en poche (sinon un bot à pioche
     // diamant seule re-crafterait pioche bois → pierre → fer).
-    ...IRON_CHAIN.map((g) => (_TOOL_GOALS.has(g.name)
+    ...IRON_CHAIN.flatMap(_pickIronFirst).map((g) => (_TOOL_GOALS.has(g.name)
       ? Object.assign({}, g, { met: (c) => g.met(c) || invCount(c.inv, 'diamond_pickaxe') + invCount(c.inv, 'netherite_pickaxe') >= 1 })
       : (_DIA_WOOD_GOALS.has(g.name) ? diaWoodGoal(g) : withFinal(g, DI)))),
     // ÉPÉE (24/10) : une fois l'outillage assuré (pioche d'abord : sans elle on ne mine rien), l'arme —
@@ -1173,4 +1185,4 @@ function firstUnmet(chain, ctx, skip) {
 
 module.exports = {
   BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, craftableFromPocket, plankable, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
-  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, ironWanted, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
+  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, diamondTargetOf, diamondPickCount, pickIronShort, PICK_IRON, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, ironWanted, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };

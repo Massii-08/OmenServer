@@ -85,7 +85,7 @@ const { equipItem, eat } = require('./skills/equip');
 const { loiter } = require('./skills/loiter');
 const fs = require('fs');
 const { runPlanner } = require('./planner');
-const { chainFor, buildCtxInv, firstUnmet, armorNeed, ironWanted, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket, plankable } = require('./goals');
+const { chainFor, buildCtxInv, firstUnmet, armorNeed, ironWanted, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket, plankable, diamondPickCount, pickIronShort, PICK_IRON } = require('./goals');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
 const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
@@ -13634,12 +13634,13 @@ function ironCaveForPlanner() {
 
 /**
  * La grappe de fer exposé à viser, ou null. Chaînes armure + chaînes d'équipe (IRON_CAVE_OBJECTIVES) ;
- * `opts.force` pour un autre objectif (récolte de fer de la chaîne diamant). Pioche pierre+ en poche.
+ * `opts.force` pour un autre objectif (récolte de fer de la chaîne diamant), comme la pioche en fer à faire (pickIronNow). Pioche pierre+ en poche.
  * Sources (24/10) : la carte partagée ET le fer VU par le bot (_caveLiveIronScan) — la plus rentable.
  */
 function ironCaveCtx(opts = {}) {
   const objT = world && world.objective && world.objective.type;
-  if (!caveIronPick.ironCaveObjectiveOk(objT, opts)) return null;
+  const pick = typeof pickIronNow === 'function' && pickIronNow() > 0;
+  if (!caveIronPick.ironCaveObjectiveOk(objT, { force: !!(opts && opts.force) || pick })) return null;   // avant le cache : porte fermée, il ne garde rien
   const now = Date.now();
   const tier = _caveInvTier();
   if (now - _ironCaveCache.at < IRON_CAVE_CACHE_MS && !(tier > _ironCaveCache.tier)) return _ironCaveCache.cave;
@@ -14655,7 +14656,9 @@ function _mountainScan() {
 function mountainIronForPlanner() {
   const now = Date.now();
   const tier = _caveInvTier();                  // la pioche en pierre vient d'être faite : le « rien » d'avant ne vaut plus
-  if (now - _mountainCache.at < MOUNTAIN_CACHE_MS && now >= _mountainCache.at && !(tier > _mountainCache.tier)) return _mountainCache.target;
+  const pick = typeof pickIronNow === 'function' && pickIronNow() > 0;   // pareil quand celle en fer vient à manquer (cassée, armure finie)
+  const same = !(tier > _mountainCache.tier) && pick === !!_mountainCache.pick;
+  if (now - _mountainCache.at < MOUNTAIN_CACHE_MS && now >= _mountainCache.at && same) return _mountainCache.target;
   let target = null;
   let visible = 0;
   try {
@@ -14673,7 +14676,7 @@ function mountainIronForPlanner() {
     try { underground = night && typeof nightUndergroundNow === 'function' && nightUndergroundNow(); } catch (e) { underground = false; }
     if (underground && typeof nightTuckedNow === 'function' && nightTuckedNow()) worn = Math.min(worn, 1);   // même poche, même portée courte
     const gate = mountainIronPick.mountainGate({
-      objectiveOk: caveIronPick.ironCaveObjectiveOk(objT, {}), pickTier: _caveInvTier(), tod: known ? bot.time.timeOfDay : null,
+      objectiveOk: caveIronPick.ironCaveObjectiveOk(objT, { force: pick }), pickTier: _caveInvTier(), tod: known ? bot.time.timeOfDay : null,
       hp: bot && bot.health, y: p ? p.y : null, night, worn, inWater, underground,
     });
     if (gate.ok && p) {
@@ -14695,7 +14698,7 @@ function mountainIronForPlanner() {
       emit({ type: 'mountain_iron', phase: 'skipped', why: 'night', worn });
     }
   } catch (e) { target = null; }
-  _mountainCache = { at: now, target, visible, tier };
+  _mountainCache = { at: now, target, visible, tier, pick };
   return target;
 }
 
@@ -14801,6 +14804,22 @@ function teamIronNow() {
   return n;
 }
 
+/** Fers que demande la pioche en fer, poche NON déduite : trois tant qu'elle manque, l'armure finie (diamant) ou pour l'objectif pioche ; zéro sinon.
+ *  C'est le compte d'un chantier : ce qui manque ENCORE tombe à zéro au troisième fer, et sans compte il viderait la montagne (mountainStop). */
+function pickIronCount() {
+  const objT = world && world.objective && world.objective.type;
+  if (objT !== 'diamond' && objT !== 'iron_pickaxe') return 0;
+  const inv = buildCtxInv(bot);
+  if (objT === 'diamond' && armorNeed({ inv, worn: [..._wornArmor()] }, 3) > 0) return 0;
+  return diamondPickCount({ inv }) >= 1 ? 0 : PICK_IRON;
+}
+
+/** Ce qu'il en manque encore, poche et four en route déduits : ouvre les portes du fer en vue (mountainIronForPlanner, ironCaveCtx). */
+function pickIronNow() {
+  if (pickIronCount() <= 0) return 0;
+  return pickIronShort({ inv: buildCtxInv(bot), furnaceIron: _furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0 });
+}
+
 /** Fer qui manque encore au-delà de ma poche et du four : à moi (même compte que _mountainStopNow), puis à l'équipe. */
 function ironShortNow() {
   const inv = buildCtxInv(bot);
@@ -14808,7 +14827,8 @@ function ironShortNow() {
   const helping = !!world.objective && world.objective.type === 'iron_help';
   const worn = [..._wornArmor()];
   const coming = typeof incomingLeave === 'function' ? incomingLeave(worn.concat(Object.keys(inv).filter((n) => inv[n] > 0))) : [];   // une pièce qu'on m'apporte
-  const own = helping ? 0 : ironWantedNow(inv, worn.concat(coming));
+  const pick = typeof pickIronCount === 'function' ? pickIronCount() : 0;
+  const own = helping ? 0 : pick || ironWantedNow(inv, worn.concat(coming));
   const aid = helping ? ironAidNow() : null;
   return aid && aid.spare ? Math.max(teamIronNow() - have, helpIronLeftNow()) : own + teamIronNow() - have;   // une pièce d'avance n'est dans aucun manque
 }
@@ -14816,7 +14836,7 @@ function ironShortNow() {
 let _mountainExtra = false;                      // avance déjà annoncée sur ce chantier
 /** Compte atteint, mais du minerai reste à ≤ 8 blocs et l'équipe en manque : 3 s par minerai, des minutes pour revenir (jourp1
  *  15,3 : 3 pris sur 15, une pièce manquant à chacun des deux autres). `over` = fer déjà pris en plus ; un plastron d'avance, deux pour un donneur.
- *  `mine` : le lingot de mon bouclier, pris de la même façon ou pas du tout. */
+ *  `mine` : le lingot de mon bouclier ou les trois d'une pioche de rechange, pris de la même façon ou pas du tout. */
 function mountainExtraOk(ores, over, cap, mine = 0) {
   const p = bot.entity && bot.entity.position;
   if (!p || !ores || over >= cap || over >= teamIronNow() + mine) return false;
@@ -14834,18 +14854,20 @@ function _mountainStopNow(night, ores) {
   // devant le filon, sans rien miner (carteC7/NethBot1 25,5 : 9 minerais laissés, puis 15 min de galerie).
   const helping = !!world.objective && world.objective.type === 'iron_help';
   const left = helping ? helpIronLeftNow() : undefined;
-  const need = armorNeed({ inv, worn: [...worn] }, 3);
+  const pick = typeof pickIronCount === 'function' ? pickIronCount() : 0;   // armure finie : les trois fers de la pioche, compte du DÉPART
+  const need = pick || armorNeed({ inv, worn: [...worn] }, 3);
   const have = raw + (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0);
   const reached = helping ? left <= 0 : need > 0 && have >= need;
   return mountainIronPick.mountainStop({ left, need, have, raw, worn: worn.size, night,
-    more: reached && mountainExtraOk(ores, helping ? have : have - need, helping ? 16 : 8, helping ? 0 : ironWantedNow(inv, [...worn]) - need),
+    more: reached && mountainExtraOk(ores, helping ? have : have - need, helping ? 16 : 8, helping ? 0 : pick || ironWantedNow(inv, [...worn]) - need),
     tod: bot.time && bot.time.timeOfDay != null ? bot.time.timeOfDay : null,
   });
 }
 
-/** En grotte comme à la montagne : mon armure est payée (et rien sous la main pour l'équipe) → on rentre forger. Un donneur vide la grappe. */
+/** En grotte comme à la montagne : mon armure ou ma pioche est payée (et rien sous la main pour l'équipe) → on rentre forger. Un donneur vide la grappe. */
 function caveIronEnough(ores) {
-  return !!world.objective && world.objective.type === 'iron_armor' && _mountainStopNow(true, ores) === 'enough';
+  const mine = (!!world.objective && world.objective.type === 'iron_armor') || (typeof pickIronCount === 'function' && pickIronCount() > 0);
+  return mine && _mountainStopNow(true, ores) === 'enough';
 }
 
 /** Un but de trajet, borné, et coupé dès que le jeton tombe (soir, compte atteint, échéance) ou qu'un trajet calculé n'avance plus. */
