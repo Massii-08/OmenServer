@@ -811,6 +811,28 @@ test('huntCook + cookLot : une dep qui jette n interrompt pas la chaîne', async
   assert.ok(w.events.some((e) => e.type === 'hunt_cook_done'));
 });
 
+test('huntCook + healLot (24/12) : blessé, son lot cuit et se mange, la sortie finit là ; en forme, tout continue', async () => {
+  const hurt = withCookLot(huntWorld({ huntGives: { porkchop: 2 } }));
+  hurt.deps.enough = () => (hurt.inv.porkchop || 0) >= 2;
+  hurt.deps.healLot = async () => { hurt.calls.push(['healLot']); hurt.inv.porkchop = 0; return 2; };
+  const r = await runHuntCook(hurt.deps, 6);
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(names(hurt).filter((n) => /Lot$/.test(n)), ['healLot'], 'pas de second lot derrière');
+  assert.strictEqual(hurt.events.find((e) => e.type === 'hunt_cook_done').cooked, 2);
+
+  const raw = withCookLot(huntWorld({ huntGives: { porkchop: 2 } }));   // assez, mais rien pour cuire : il rentre se soigner, comme avant
+  raw.deps.enough = () => (raw.inv.porkchop || 0) >= 2;
+  raw.deps.healLot = async () => { throw new Error('boom'); };
+  assert.strictEqual((await runHuntCook(raw.deps, 6)).ok, true);
+  assert.strictEqual(names(raw).includes('cookLot'), false);
+
+  const fit = withCookLot(huntWorld({ huntGives: { beef: 4 } }));
+  fit.deps.enough = () => false;
+  fit.deps.healLot = async () => { fit.calls.push(['healLot']); return 0; };
+  await runHuntCook(fit.deps, 4);
+  assert.ok(names(fit).includes('cookLot'), 'la règle d’un bot en forme');
+});
+
 // ── 23/10 : la sortie nourriture du timer PRÉEMPTE le planner (le pathfinder n'a qu'un but) ──
 test('foodRunPreempt : planner aux commandes, objectif en cours → on prend la main', () => {
   const { foodRunPreempt } = require('./foodRun');

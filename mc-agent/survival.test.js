@@ -236,6 +236,12 @@ test('survivalTick : faim + nourriture en poche -> eat', async () => {
   assert.strictEqual(act, 'eat');
   assert.strictEqual(calls.consume, 1);
 });
+test('survivalTick : blessé, son cru attend le four (eatHeld, 24/12)', async () => {
+  const { bot, calls } = fakeBot({ food: 6, items: [['porkchop', 3]] });
+  assert.strictEqual(await survivalTick(bot, { fleeFrom: () => true, eatHeld: () => true }), null);
+  assert.ok(!calls.consume);
+  assert.strictEqual(await survivalTick(bot, { fleeFrom: () => true, eatHeld: () => false }), 'eat');
+});
 test('survivalTick : faim + rien à manger + cochon proche -> hunt (attaque le passif)', async () => {
   const { bot, calls } = fakeBot({
     food: 6,

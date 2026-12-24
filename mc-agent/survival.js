@@ -411,7 +411,8 @@ async function survivalTick(bot, deps = {}) {
     emit(duel ? { type: 'survival', action: 'fight', target: target.name, duel: true } : { type: 'survival', action: 'fight', target: target.name });
     return 'fight';
   }
-  if (await eatAny(bot)) { emit({ type: 'survival', action: 'eat' }); return 'eat'; }
+  // `eatHeld` (24/12) : blessé, son cru attend le four (index.js, healRawUse).
+  if (!(typeof deps.eatHeld === 'function' && deps.eatHeld()) && await eatAny(bot)) { emit({ type: 'survival', action: 'eat' }); return 'eat'; }
   if (hold) return null;   // pas de chasse hors du trou
   // `hunt: false` (23/12) : un minage ou un escalier tient le pathfinder. `pvp.attack` n'attend rien et lui vole chaque but
   // (rdvp1/NethBot3 : 22 trajets coupés sur 25). La bête toute proche passe par la coupure propre (grazeCutTick).
