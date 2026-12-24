@@ -105,6 +105,21 @@ test('le soir : avec du fer → ok ; les mains vides → ni échec ni succès', 
   assert.ok(!('ok' in r));
 });
 
+test('la grappe prise pendant une cuisson : arrêtée au compte de l équipe, et le soir comme les autres', async () => {
+  const target = { key: 'k', x: 3, y: 70, z: 0, count: 5, ores: VEIN(5).map(([x, y, z]) => ({ material: 'iron_ore', x, y, z })) };
+  const go = async (o, more) => { const sb = sandbox({ ores: VEIN(5), ...o }); Object.assign(sb, more); const r = await sb.go({ target, tok: { cancelled: false }, deadline: sb.Date.now() + 90000 }); return [r.iron_got || 0, done(sb).outcome]; };
+  assert.deepStrictEqual(await go({}), [5, 'done']);
+  assert.deepStrictEqual(await go({ tod: 12100 }), [0, 'dusk']);
+  assert.deepStrictEqual(await go({ items: [{ name: 'iron_pickaxe', count: 1 }], worn: FULL4 }), [0, 'enough']);
+});
+
+test('il ne lui manque pas ce qu un aidant lui apporte', () => {
+  const sb = sandbox({ items: [{ name: 'iron_pickaxe', count: 1 }], worn: ['iron_helmet', 'iron_leggings', 'iron_chestplate'] });
+  assert.strictEqual(sb.short(), 4);
+  sb.incomingLeave = () => ['iron_boots'];
+  assert.strictEqual(sb.short(), 0);
+});
+
 test('expiration avec du fer gagné → succès ; sans fer, ou pour un autre but → inchangé', async () => {
   const sb = sandbox();
   await sb.go();

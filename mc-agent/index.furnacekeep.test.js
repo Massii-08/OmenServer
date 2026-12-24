@@ -17,7 +17,7 @@ const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\
 const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'restoreFurnaceJob', 'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob',
-  'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'bookmarkFurnace', 'furnaceReach', 'furnaceCarve', 'ironMissingNow', 'furnaceTripStep',
+  'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop', 'bookmarkFurnace', 'furnaceReach', 'furnaceCarve', 'ironMissingNow', 'furnaceTripStep',
   'furnaceBeforeLeaving', 'deferFurnaceJob', 'emptyFurnace', 'collectFurnaceJob', 'furnaceJobTick', '_invTotal',
   '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay'];
 
@@ -32,7 +32,7 @@ function sandbox(o = {}) {
     _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, FURNACE_CARVE_DIST: 20, LATE_COOK_MS: 12000, handBusy: () => null, rebuildPickHere: async () => !o.noPick,
     boundedTask: async (f) => f(sb.taskToken), carveTo: async (b, t, opts) => { sb.carves = (sb.carves || 0) + 1; clock.t += 8000; if (o.carve) o.carve(sb, t, opts); return { ok: !!o.carve, reason: o.carve ? null : 'no_progress' }; },
     IS_MAPPER: false, NO_GIVE: true, HOME_WORK: 'work', isLumberjackObjective: () => false, _loadDeepWork: () => null, _ironAid: null,
-    world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false }, _tpCount: 0, _lastGoalAt: 0, _wornArmor: () => new Set(),
+    world: { objective: { type: 'iron_armor' } }, taskToken: { cancelled: false }, _tpCount: 0, _tpWarmupAt: 0, _lastGoalAt: 0, _wornArmor: () => new Set(),
     memo: o.memo || {}, loadBaseState: () => sb.memo, saveBaseState: (m) => { sb.memo = m; },
     _workSet: !!o.work, _workPos: o.work ? { x: o.work.x, z: o.work.z } : null, _botXZ: () => ({ x: sb.bot.entity.position.x, z: sb.bot.entity.position.z }),
     _noteWorkDepth: () => { const p = sb.bot.entity.position; sb.memo = Object.assign({}, sb.memo, { workDepth: { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) } }); },
@@ -78,6 +78,20 @@ test('dixs1/NethBot1 (17 blocs en 76 s, 12 lingots prêts) : le trajet calculé 
   let n = 0;
   assert.deepStrictEqual(await go({ route: (s, t, errs) => (n++ ? there(s, t) : (errs.push(new Error('The goal was changed before it could be completed!')), false)) }), [true, 2, 0, 1],
     'coupé par un combat : on le laisse finir, puis on recalcule');
+});
+
+// Retour de la grappe : la maison `work` a été posée devant les fours à l'allumage, elle ramène en cinq secondes.
+test('maison devant les fours : le retour passe par elle au-delà de 17 blocs ; pas sur un serveur qui fait attendre', async () => {
+  const go = async (o, more) => { const s = sandbox({ pos: { x: 20 }, work: { x: 1, y: 16, z: 1 }, ...o }); Object.assign(s, more); s.setFurnaceJob(job(0, 16, 0)); return [await s.collectFurnaceJob('armor'), s.warps || 0, s.goes || 0]; };
+  assert.deepStrictEqual(await go({}), [true, 1, 0]);
+  assert.deepStrictEqual(await go({ pos: { x: 12 } }), [true, 0, 1], 'tout près : à pied');
+  assert.deepStrictEqual(await go({}, { _tpWarmupAt: T0 - 60000 }), [true, 0, 1]);
+  assert.deepStrictEqual(await go({ work: { x: 12, y: 16, z: 1 } }), [true, 0, 1], 'elle n est pas devant');
+  const hop = sandbox({ pos: { x: 20 }, work: { x: 1, y: 16, z: 1 } });
+  assert.deepStrictEqual([await hop.furnaceHop(job(0, 16, 0)), hop.warps], [true, 1]);
+  const refused = sandbox({ pos: { x: 20 }, work: { x: 1, y: 16, z: 1 } });
+  refused.homewarp.goWork = () => false;
+  assert.strictEqual(await refused.furnaceHop(job(0, 16, 0)), false);
 });
 
 test('rdvp1 : four 11 blocs plus haut dans la roche, aucun chemin → jambes creusées', async () => {

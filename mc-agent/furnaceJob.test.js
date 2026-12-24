@@ -80,6 +80,7 @@ test('furnaceCollectRoute : à côté / à pied / par /home work / plus tard', (
   assert.strictEqual(R({ dist: 45, dy: 40, workDist: null }), 'walk', 'pas de chantier : on tente à pied');
   assert.strictEqual(R({ dist: 14, dy: -10, workDist: 4 }), 'walk', 'four AU-DESSUS, tout près (galerie voisine) : à pied, pas de TP en plein branch-mine');
   assert.strictEqual(R({ dist: 300, dy: 10, workDist: null }), 'later');
+  assert.strictEqual(R({ dist: 20, dy: 2, workDist: 1, workDy: 0, home: true }), 'warp_work', 'la maison est devant les fours : cinq secondes');
   assert.strictEqual(R({ dist: 300, dy: 10, workDist: 40 }), 'later', 'le chantier est ailleurs');
   assert.strictEqual(R({ dist: 300, dy: 10, workDist: 4, inWater: true }), 'later', 'jamais de /home depuis l eau');
   assert.strictEqual(R({ dist: null, dy: 0, workDist: null }), 'walk');
@@ -206,18 +207,48 @@ test('nearNeeds : trois fours et de quoi les chauffer → rien à ramasser ; sin
   assert.strictEqual(need({}, { iron: 0, planks: -5 }).wood, 0);
 });
 
-// 23/12, six parties : 78 fontes de 50 s, où un donneur travaille 6 % du temps ; 16 fois sur 27 il partait ensuite à une grappe voisine.
-test('sideSite : la grappe d à côté se mine pendant la cuisson, pas celle d en face', () => {
-  const at = (x, y, z, count, dist, left) => F.sideSite({ job: { pos: { x: 0, y: 100, z: 0 } }, site: { x, y, z, count, dist }, left });
-  assert.strictEqual(at(3, 91, 0, 6, 10, 28000), true, 'carteC11/NethBot2 14,9');
-  assert.strictEqual(at(12, 97, 0, 6, 12, 40000), true, 'pausep1/NethBot3 5,7');
-  assert.strictEqual(at(17, 110, 0, 8, 20, 48000), true, 'pausep1/NethBot3 3,6');
-  assert.strictEqual(at(17, 110, 0, 8, 20, 15000), false, 'plus le temps');
-  assert.strictEqual(at(10, 100, 0, 8, 10, 15000), false, 'le retour au four mangerait le gain');
-  assert.strictEqual(at(37, 114, 0, 8, 39, 38000), false, 'carteD1/NethBot1 5,0 : à 37 blocs');
-  assert.strictEqual(at(16, 86, 0, 4, 21, 38000), false, 'carteB11/NethBot2 5,8 : 14 blocs plus bas');
-  assert.strictEqual(at(10, 100, 0, 2, 10, 38000), false, 'deux minerais ne valent pas le détour');
-  assert.strictEqual(F.sideSite({ job: null, site: null, left: 40000 }), false);
+// 24/12, huit parties : 78 lots, 137 s d'attente par bot. L'aller se paie dans les deux cas : c'est le retour au four qui décide.
+const OVEN = { pos: { x: 0, y: 100, z: 0 } };
+const HOME = { x: 1, y: 100, z: 1 };
+test('homeHelps : la maison devant le four, et le bot à plus de 17 blocs d elle', () => {
+  const H = (from, home) => F.homeHelps(OVEN, from, home);
+  assert.strictEqual(H({ x: 30, y: 95, z: 0 }, HOME), true);
+  assert.strictEqual(H({ x: 12, y: 100, z: 0 }, HOME), false, 'si près, la marche va aussi vite, et le saut ne se voit pas');
+  assert.strictEqual(H({ x: 3, y: 60, z: 0 }, HOME), true, '40 blocs plus bas');
+  assert.strictEqual(H({ x: 30, y: 95, z: 0 }, { x: 14, y: 100, z: 0 }), false, 'la maison n est pas devant le four');
+  assert.strictEqual(H({ x: 30, y: 95, z: 0 }, { x: 1, y: 86, z: 1 }), false, 'quatorze blocs dessous : dans la roche (rdvp1)');
+  assert.strictEqual(H({ x: 30, y: 95, z: 0 }, { x: 1, y: null, z: 1 }), false);
+  assert.strictEqual(H({ x: 30, y: 95, z: 0 }, null), false);
+});
+test('sideTrip : il part quand le retour coûte moins que 0,7 fois ce qui reste à cuire, colline ou grotte', () => {
+  const at = (o) => F.sideTrip({ job: OVEN, from: OVEN.pos, site: { kind: 'hill', count: 8, x: 17, y: 110, z: 0 }, est: 12, left: 50, need: 24, ...o });
+  const go = at({});
+  assert.strictEqual(go.go, true);
+  assert.strictEqual(go.back, 12, 'le chemin de l aller, ouvert');
+  assert.strictEqual(Math.round(at({ est: 30 }).back), 16, '17 blocs à plat et 10 plus haut : l aller creusait');
+  assert.strictEqual(Math.round(at({ from: { x: -10, y: 100, z: 0 } }).back), 16, 'parti d une corvée, dix blocs de l autre côté');
+  assert.strictEqual(go.until, 98, 'la grappe finie au plus tard, et une minute de plus que la cuisson pour les lingots');
+  assert.strictEqual(at({ left: 16 }).why, 'back', 'le retour mangerait la cuisson');
+  assert.strictEqual(at({ left: 18 }).go, true);
+  assert.strictEqual(at({ est: null }).why, 'no_route', 'jamais sur un trajet deviné');
+  assert.strictEqual(at({ est: 65 }).why, 'late');
+  const deep = { kind: 'cave', count: 4, x: 20, y: 75, z: 0 };
+  assert.strictEqual(at({ site: deep, est: 22, left: 30 }).why, 'back', 'à pied : 22 s');
+  const home = at({ site: deep, est: 22, left: 30, home: HOME });
+  assert.deepStrictEqual([home.go, home.back], [true, 5], 'la maison est au four');
+  assert.strictEqual(at({ site: { kind: 'cave', count: 1, x: 4, y: 98, z: 0 }, est: 4, left: 20 }).go, true, 'un seul minerai, à cinq secondes : 8 des 17 grappes laissées en avaient un ou deux');
+  assert.strictEqual(at({ site: { kind: 'hill', count: 8, x: 40, y: 80, z: 0 }, est: 20, home: HOME }).why, 'far');
+  assert.strictEqual(at({ site: { kind: 'hill', count: 20, x: 17, y: 110, z: 0 }, est: 30, left: 30, need: 24 }).why, 'late');
+  assert.strictEqual(at({ site: { kind: 'hill', count: 20, x: 17, y: 110, z: 0 }, est: 30, left: 30, need: 6 }).go, true, 'six fers lui suffisent');
+});
+test('sideTrip : des lingots attendus (première pièce, armure finie) → revenu quand c est cuit, quitte à laisser du minerai', () => {
+  const at = (o) => F.sideTrip({ job: OVEN, from: OVEN.pos, site: { kind: 'hill', count: 9, x: 12, y: 100, z: 0 }, est: 8, left: 40, hold: true, ...o });
+  const go = at({});
+  assert.strictEqual(go.go, true);
+  assert.ok(go.until + go.back <= 40, `il quitte la grappe à ${go.until} s, le retour en prend ${go.back}`);
+  assert.strictEqual(at({ left: 20 }).why, 'late', '8 s pour y aller, 8 pour revenir : pas trois fers dans ce qui reste');
+  assert.strictEqual(at({ left: 20, hold: false }).go, true);
+  assert.strictEqual(at({ est: 30 }).why, 'late');
 });
 test('nearWorkPick : fer visible, puis la grappe d à côté ; à court de charbon, le charbon d abord', () => {
   const base = { seen: { site: true, coal: true, stone: true }, hasPick: true, ironWanted: true, coal: 5, tried: [] };
