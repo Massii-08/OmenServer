@@ -104,14 +104,24 @@ function mateShortage(m, { taken = [], ignoreIron = false, extraIron = 0, ingots
   return { open, short, deficit, left: iron };
 }
 
-/** COUVERT N'EST PAS PORTÉ : quelle pièce préparer d'avance pour `m` ? Celle que ses lingots ne paient pas et que personne
- *  n'a en main ; en double s'il ne reste qu'elle. De la moins chère à la plus chère ; [] = il porte tout. */
-function sparePieces(m, helpers) {
+const SURE_MS = 180000;                  // il a la pièce (ou son fer) depuis 3 min sans l'avoir remise : elle ne vient pas toute seule
+
+/** Un autre donneur a ses pièces en poche, ou tout leur fer fondu ou au four (`aidSince`), et rien ne le bloque : elles arrivent, 1 à 2 min.
+ *  Du fer brut ne dit rien (carteE6/NethBot3 : 9 bruts, une minute et demie à chercher du charbon). */
+function sureHelper(o, now) {
+  if (o.pinned || o.sos || !(Array.isArray(o.aidPieces) && o.aidPieces.length)) return false;
+  return num(o.aidSince) ? now - num(o.aidSince) <= SURE_MS : !!o.aidHeld;
+}
+
+/** COUVERT N'EST PAS PORTÉ : quelle pièce préparer d'avance pour `m` ? Celle que ses lingots ne paient pas et que personne n'a dite,
+ *  puis celle qu'un autre a dite sans un fer pour la faire. Jamais en double de celle qui arrive (34 doublons relevés, 22 min de second
+ *  donneur ; dixu3 : deux plastrons pour NethBot2). De la moins chère à la plus chère ; [] = plus rien d'utile à faire pour lui. */
+function sparePieces(m, helpers, now) {
   const said = new Set();
-  const held = new Set();
-  for (const o of helpers) for (const p of (Array.isArray(o.aidPieces) ? o.aidPieces : [])) { said.add(p); if (o.aidHeld) held.add(p); }
-  const unpaid = mateShortage(m, { ingotsOnly: true }).short;
-  return [unpaid.filter((p) => !said.has(p)), unpaid.filter((p) => !held.has(p)), unpaid].find((l) => l.length) || missingOf(m).sort(byCost);
+  const sure = new Set();
+  for (const o of helpers) for (const p of (Array.isArray(o.aidPieces) ? o.aidPieces : [])) { said.add(p); if (sureHelper(o, now)) sure.add(p); }
+  const unpaid = mateShortage(m, { ingotsOnly: true }).short.filter((p) => !sure.has(p));
+  return [unpaid.filter((p) => !said.has(p)), unpaid].find((l) => l.length) || (sure.size ? [] : missingOf(m).sort(byCost));
 }
 
 const SERVED_NEAR = 24;                  // des lingots à un équipier qui vient de réunir son fer : d'ici, on les lui donne quand même
@@ -203,10 +213,10 @@ function planIronAid({ selfName, selfWorn, self, pocket, mates, now, canTp = fal
       if (!support) {
         // Couvert, pas porté (carteC13 16.80 : au diamant à cinq blocs de la grappe ; l'équipier attend son plastron 4,9 min) : d'avance.
         if ((latched && !(st && st.never)) || (st && now - st.since > GIVE_UP_MS)) continue;
-        const l = sparePieces(him, helpers);
-        if (!l.length) continue;
+        const l = sparePieces(him, helpers, now);
+        inPocket = missingOf(him).filter((p) => good.includes(p));   // déjà forgée : je la porte, le premier arrivé la donne
+        if (!l.length && !inPocket.length) continue;
         s = { open: l, short: l, deficit: 0, left: 0 };
-        inPocket = missingOf(him).filter((p) => good.includes(p));
         spare = true;
       }
     }

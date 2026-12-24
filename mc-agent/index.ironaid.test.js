@@ -270,6 +270,23 @@ test('heartbeat : mon fer et pour qui je travaille', () => {
     aidHeld: false, aidSupport: false, aidSpare: false, safe: { x: 40, y: 70, z: 40 } });
 });
 
+test('battement : depuis quand la pièce promise est au four, dit dans les deux secondes (un autre la double au bout de trois minutes)', () => {
+  const sb = sandbox({ items: [it('raw_iron', 8)] });
+  const since = () => sb.G('ironAidBeat')(buildCtxInv(sb.bot)).aidSince;
+  sb.G('ironAidNow')();
+  sb.G('ironAidReceiveTick')();
+  assert.strictEqual(since(), undefined, 'du brut : rien n est sûr');
+  sb.items.length = 0; sb._furnaceJob = { count: 8, readyAt: sb.t + 30000 }; sb.furnaceJobNear = () => true; sb.t += 20000;
+  const at = sb.t; const beats = () => sb.calls.filter((c) => c === 'beat').length; const n = beats();
+  sb.G('ironAidReceiveTick')(); sb.G('ironAidReceiveTick')();
+  assert.deepStrictEqual([beats() - n, since()], [1, at]);
+  sb.t += 40000; sb._furnaceJob = null; sb.items.push(it('iron_chestplate'));
+  assert.strictEqual(since(), at, 'forgée à l instant, plan pas encore relu : le compte continue');
+  sb.mates[0] = NEEDY({ missing: [], armor: 4, need: 0 });
+  sb.G('ironAidNow')(true);
+  assert.strictEqual(since(), undefined);
+});
+
 test('l équipier a tout son fer mais ne porte pas ses pièces : je reste à l aide, mon battement dit « pièce d avance »', async () => {
   const mates = [NEEDY({ need: 8, missing: ['iron_chestplate'], armor: 3, iron: 8, ingots: 8 })];
   const sb = sandbox({ mates, items: [it('raw_iron', 2)] });
