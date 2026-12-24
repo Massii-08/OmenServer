@@ -26,6 +26,10 @@ const STANDS_MAX = 12;
 const MISSES_MAX = 2;              // placé, et toujours rien en vue
 const VEIN_MS = 42000;             // sous la plus courte échéance des appelants (montagne, 45 s) : rien ne continue derrière eux
 const LAST_PICKUP_MS = 6000;       // part gardée pour ramasser
+// Une heure à tenir (`deadline`) : le coup de pioche, puis le ramassage de tout ce qui est tombé (720 filons de 50 parties, huit fois sur dix).
+const DIG_MS = 1600;
+const PICK_BASE_MS = 500;
+const PICK_EACH_MS = 400;
 const FAR = 32;                    // plus loin que ça du filon : le bot a été emmené (mort, /home)
 const PICKUP_MAX = 10;
 const PICKUP_GO_MS = 5000;
@@ -40,6 +44,11 @@ const DROPS = { iron: 'raw_iron', gold: 'raw_gold', coal: 'coal', diamond: 'diam
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const _key = (c) => c.x + ',' + c.y + ',' + c.z;
 const _cell = (p) => ({ x: Math.floor(p.x), y: Math.floor(p.y + 0.001), z: Math.floor(p.z) });
+
+/** PUR — un coup de pioche de plus tient-il avant `until` (absent : oui), ramassage des `fallen` déjà par terre compris ? */
+function digFits(now, until, fallen) {
+  return !Number.isFinite(until) || now + DIG_MS + PICK_BASE_MS + PICK_EACH_MS * (fallen + 1) <= until;
+}
 
 /** Le bot sait-il viser et creuser d'une place ? (faux : vieux bouchons de test) */
 function canMineInPlace(bot) {
@@ -195,14 +204,15 @@ async function lean(bot, e, { stop, sleep, lava }) {
 
 /**
  * Vide le filon qui commence en `start`. o = { family, sameVein(nom), clearLava(cell) → sec ?, lava(cell), equip(bloc), canHarvest(bloc),
- *   noTool(bloc), repick() (async, refaire une pioche), capped(), busy(), guard(cell) → il s'est passé quelque chose, emit, maxVein, maxMs, now, sleep }.
+ *   noTool(bloc), repick() (async, refaire une pioche), capped(), busy(), guard(cell) → il s'est passé quelque chose, emit, maxVein, maxMs, deadline, now, sleep }.
+ * `deadline` : l'heure de repartir ; il ne casse que ce qu'il a le temps de ramasser avant (dixv1 : huit fers cassés, aucun en poche).
  * → { dug, got, stands, left, why, … } ; `dug` = cassés et relus. Trace `vein_mined`.
  */
 async function mineVein(bot, start, token, o) {
   const { now = Date.now, sleep = _sleep, busy = null, guard = null, maxVein = 64 } = o;
   const t0 = now();
   const endAt = t0 + (o.maxMs || VEIN_MS);
-  const digUntil = endAt - LAST_PICKUP_MS;
+  const digUntil = Math.min(endAt - LAST_PICKUP_MS, Number.isFinite(o.deadline) ? o.deadline - DIG_MS - PICK_BASE_MS - PICK_EACH_MS : Infinity);
   const gen = bot._mcaVeinGen = (bot._mcaVeinGen || 0) + 1;    // un nouvel appel arrête celui que son appelant a laissé expirer
   const name = DROPS[o.family] || o.family;
   const had = _count(bot, name);
@@ -220,7 +230,7 @@ async function mineVein(bot, start, token, o) {
     const p = bot.entity && bot.entity.position;
     return !p || Math.hypot(p.x - start.x, p.y - start.y, p.z - start.z) > FAR ? 'displaced' : null;
   };
-  const cut = () => lost() || (token && token.cancelled ? 'enough' : now() >= digUntil ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
+  const cut = () => lost() || (token && token.cancelled ? 'enough' : now() >= digUntil || !digFits(now(), o.deadline, fresh.length) ? 'timeout' : r.dug >= maxVein ? 'max_vein' : o.capped && o.capped() ? 'capped' : null);
 
   /** Relit le filon : les voisins par les faces d'une case ouverte, ou d'un minerai s'ils sont eux-mêmes en vue. → ce qui reste */
   const scan = () => {
@@ -280,6 +290,7 @@ async function mineVein(bot, start, token, o) {
     cells.set(_key(start), { x: start.x, y: start.y, z: start.z, state: 'ore', tries: 0 });
     for (;;) {
       const why = cut();
+      if (why === 'timeout' && o.deadline && fresh.length && !lost()) { await pickup(); continue; }   // ramassé plus vite que prévu : encore un, s'il tient
       if (why) { r.why = why; break; }
       if (!(await timed('wait_ms', () => waitHandFree(bot, { token, busy }))) || lost()) continue;
       if (guard && await timed('wait_ms', () => guard(start))) continue;
@@ -310,4 +321,4 @@ async function mineVein(bot, start, token, o) {
   return r;
 }
 
-module.exports = { mineVein, collectDrops, standGoal, dropGoal, faceInView, inPickup, canMineInPlace, VEIN_MS, REACH, BREAK_GAP_MS };
+module.exports = { mineVein, collectDrops, standGoal, dropGoal, faceInView, inPickup, canMineInPlace, digFits, VEIN_MS, REACH, BREAK_GAP_MS };
