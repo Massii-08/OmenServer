@@ -128,10 +128,19 @@ test('pendant une cuisson : l heure de repartir ne s allonge pas, et le compte a
   late.travel = async () => { late.clock.t += 60_000; return true; };
   const l = await caveIron(Object.assign({ cave: cave(3), deadline: late.clock.t + 50_000 }, late));
   assert.deepStrictEqual([l.ok, l.reason], [false, 'timeout']);
-  const enough = deps();
-  const e = await caveIron(Object.assign({ cave: cave(5), stop: () => enough.calls.filter((c) => c.startsWith('mine')).length >= 2 }, enough));
+  const two = (o) => { const w = deps(); return caveIron(Object.assign({ cave: cave(5), stop: () => w.calls.filter((c) => c.startsWith('mine')).length >= 2 }, w, o)); };
+  const e = await two({ deadline: d.clock.t + 1e9 });
   assert.deepStrictEqual([e.ok, e.mined, e.cut], [true, 2, true]);
   assert.strictEqual((await caveIron(Object.assign({ cave: cave(2) }, deps()))).cut, undefined);
+});
+
+// carteB28/NethBot1 9,0 (24/12) : la poche payait le plastron, 49 s de tunnel pour le dernier minerai de la grappe.
+test('la vraie sortie s arrête au compte, elle aussi ; le compte atteint avant le premier minerai → `enough`, pas un échec d endroit', async () => {
+  const w = deps();
+  const r = await caveIron(Object.assign({ cave: cave(5), stop: () => w.calls.filter((c) => c.startsWith('mine')).length >= 2 }, w));
+  assert.deepStrictEqual([r.ok, r.mined, r.cut], [true, 2, 'enough']);
+  const g = await caveIron(Object.assign({ cave: cave(3), stop: () => true }, deps()));
+  assert.deepStrictEqual([g.ok, g.reason], [false, 'enough']);
 });
 
 // 24/12 : la pioche en pierre cassait devant un filon, celle en bois restait : carteD14/NethBot3 13 minerais visités en 69 s, zéro fer.

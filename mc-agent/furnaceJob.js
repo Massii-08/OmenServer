@@ -342,6 +342,28 @@ function spareFuelUnits(items) {
   return Math.floor(u);
 }
 
+/**
+ * PUR — bûches à débiter avant une fonte SURVEILLÉE de `count` fers : ce que le four brûlera, réserve gardée (fuelKeep). Les planches de la première
+ * paient souvent la table (24/12, carteE17/NethBot3 : une bûche débitée, un fer cuit sur les deux attendus). Une bûche brûlée entière ne compte pas :
+ * elle vaut quatre fois plus débitée. → [{ name, logs }]
+ */
+function logsForSmelt(items, count, { ignoreCoal = false } = {}) {
+  const t = _totals(items), cut = {};
+  const isLog = (n) => n.endsWith('_log') && !n.startsWith('stripped_');
+  const burns = () => {
+    const keep = fuelKeep(Object.keys(t).map((name) => ({ name, count: t[name] })));
+    return Object.keys(t).reduce((u, n) => u + (isLog(n) || (ignoreCoal && _isCoal(n)) ? 0
+      : Math.max(0, t[n] - (keep[n] || 0)) * (n === 'stick' ? 0.5 : WOODEN_TOOL.test(n) ? 1 : fuelValue(n))), 0);
+  };
+  while (burns() < (Number(count) || 0)) {
+    const log = Object.keys(t).filter((n) => isLog(n) && t[n] > 0).sort((a, b) => t[b] - t[a])[0];
+    if (!log) break;
+    const planks = log.replace(/_log$/, '_planks');
+    t[log]--; t[planks] = (t[planks] || 0) + PLANKS_PER_LOG; cut[log] = (cut[log] || 0) + 1;
+  }
+  return Object.keys(cut).map((name) => ({ name, logs: cut[name] }));
+}
+
 /** PUR — charbons à laisser pour fondre `iron` fers : ce que le bois en trop ne fond pas, un charbon pour huit. */
 function coalForIron(items, iron) {
   const wood = (items || []).filter((i) => i && !_isCoal(i.name));
@@ -875,7 +897,7 @@ module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
-  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron, LEAVE_NEAR,
+  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,

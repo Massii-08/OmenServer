@@ -3,6 +3,37 @@ const test = require('node:test');
 const assert = require('node:assert');
 const F = require('./furnaceJob');
 
+// carteE17/NethBot3 6,61 (24/12) : la forge comptait sur deux fers, une bûche débitée, un seul fer cuit. Sur 10 080 poches essayées, 623 promettaient
+// ainsi plus que la fonte debout n'en cuisait : les planches de la table étaient comptées comme du feu.
+test('logsForSmelt : débiter juste assez pour que le four ait tout son feu, la réserve gardée', () => {
+  const at = (bag, n, o) => F.logsForSmelt(Object.keys(bag).map((name) => ({ name, count: bag[name] })), n, o).map((l) => [l.name, l.logs]);
+  assert.deepStrictEqual(at({ birch_log: 2, stick: 2 }, 2), [['birch_log', 2]], 'la première bûche paie la table');
+  assert.deepStrictEqual(at({ birch_log: 2, stick: 7 }, 2), [], 'cinq bâtons en trop : deux fers');
+  assert.deepStrictEqual(at({ birch_log: 2, stick: 2, crafting_table: 1 }, 2), [['birch_log', 1]]);
+  assert.deepStrictEqual(at({ oak_log: 1, birch_log: 1, stick: 2 }, 2), [['oak_log', 1], ['birch_log', 1]], 'deux essences');
+  assert.deepStrictEqual(at({ oak_planks: 8, oak_log: 2, crafting_table: 1, stick: 2 }, 8), [], 'les planches suffisent');
+  assert.deepStrictEqual(at({ coal: 1, oak_log: 2, stick: 2 }, 8), [], 'le charbon aussi');
+  assert.deepStrictEqual(at({ coal: 1, oak_log: 3, crafting_table: 1, stick: 2 }, 8, { ignoreCoal: true }), [['oak_log', 2]], 'sauf s il est pour les torches');
+  assert.deepStrictEqual(at({ stripped_oak_log: 3, stick: 2 }, 2), []);
+});
+
+test('ce que forgeBurns promet, la fonte debout le tient, quelle que soit la poche', () => {
+  const S = require('./skills/smelt');
+  const FUEL = ['coal', 'oak_planks', 'birch_planks', 'oak_log', 'birch_log', 'wooden_axe', 'stick'];
+  let n = 0;
+  for (const crafting_table of [0, 1]) for (const stick of [0, 1, 4]) for (const oak_planks of [0, 1, 2, 3, 5]) for (const oak_log of [0, 1, 2]) for (const birch_planks of [0, 3])
+    for (const birch_log of [0, 1]) for (const coal of [0, 1]) for (const wooden_axe of [0, 1]) for (const need of [1, 2, 4, 8]) {
+      const bag = { crafting_table, stick, oak_planks, oak_log, birch_planks, birch_log, coal, wooden_axe };
+      const items = () => Object.keys(bag).filter((k) => bag[k] > 0).map((name) => ({ name, count: bag[name] }));
+      if (F.fuelPrepPlan(items(), need).smeltable < need && F.spareFuelUnits(items()) < need) continue;
+      const before = JSON.stringify(bag);
+      for (const { name, logs } of F.logsForSmelt(items(), need)) { bag[name] -= logs; bag[name.replace('_log', '_planks')] += 4 * logs; }
+      assert.ok(Math.floor(S.fuelUnits(S.spareItems(items(), F.fuelKeep(items())), FUEL)) >= need, `${need} fers, ${before}`);
+      n++;
+    }
+  assert.ok(n > 1000, `${n} poches`);
+});
+
 test('fuelLoadPlan : charbon d abord, juste ce qu il faut', () => {
   assert.deepStrictEqual(F.fuelLoadPlan([{ name: 'coal', count: 5 }, { name: 'oak_planks', count: 20 }], 12),
     { loads: [{ name: 'coal', qty: 2 }], units: 16, smeltable: 12 });

@@ -23,6 +23,16 @@ test('besoin de fer : poche, pièces portées et four proche déduits', () => {
   assert.strictEqual(sandbox({ inv: { iron_pickaxe: 1 }, worn: WORN3, coming: ['iron_boots'] }).ironStillToFind(), 0, 'les bottes arrivent');
   sb.near = false;
   assert.strictEqual(sb.ironStillToFind(), 3, 'un four laissé loin ne compte pas');
+  assert.strictEqual(sandbox({ inv: { stone_pickaxe: 1, raw_iron: 1 }, worn: WORN3 }).ironStillToFind(), 3, 'la pioche en fer n est pas dans le compte');
+});
+
+// carteB30/NethBot3 7,26 (24/12) : sept lingots, le fer brut qui manquait au plastron, et la galerie continuait pour la pioche en fer.
+test('ironDeepStop : le fer du plastron trouvé → la galerie s arrête, sans chercher ceux de la pioche', () => {
+  const sb = sandbox({ inv: { stone_pickaxe: 1, iron_ingot: 7 }, worn: ['iron_boots', 'iron_helmet', 'iron_leggings'] });
+  const stop = sb.ironDeepStop('iron_deep');
+  assert.strictEqual(stop(), false);
+  sb.inv.raw_iron = 1;
+  assert.strictEqual(stop(), true);
 });
 
 test('ironDeepStop : charger ou vider le four ne fausse pas le compte', () => {

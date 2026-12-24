@@ -1211,6 +1211,26 @@ test('fer dans le four : compté dans le total (pas de re-minage) et le four pos
   assert.strictEqual(by('armor_furnace').met({ ...c, furnaceIron: 12, furnaceNear: true }), true);
 });
 
+// ── LA PIOCHE EN FER ATTEND (24/12) : carteD18/NethBot3 4,31, trois pièces portées, 9 fers, le plastron en vaut 8 : 77 s de colline pour les trois de la pioche ──
+test('de quoi finir l armure : ni colline, ni grotte, ni galerie pour les trois fers de la pioche', () => {
+  const by = (n) => chainFor('iron_armor').filter((g) => g.name === n).at(-1);
+  const three = ['iron_boots', 'iron_helmet', 'iron_leggings'];
+  const c = (iron) => ({ inv: { stone_pickaxe: 1, furnace: 1, raw_iron: iron }, worn: three, y: 75, mountainIron: { count: 8 }, ironCave: { count: 8 } });
+  for (const n of ['mountain_iron', 'iron_cave', 'descend_y16', 'iron_deep']) {
+    assert.deepStrictEqual([by(n).met(c(8)), by(n).met(c(7))], [true, false], n);
+  }
+  const pick = (iron_ingot, raw_iron = 0) => by('iron_pickaxe').met({ inv: { stone_pickaxe: 1, iron_ingot, raw_iron }, worn: three, y: 75 });
+  assert.strictEqual(pick(5, 5), true, 'dix fers, huit pour le plastron : pas de pioche (carteE17/NethBot3 6,87)');
+  assert.strictEqual(pick(11), false, 'trois de trop : une pioche');
+});
+
+test('ironWanted : ce qu une sortie rapporte, l armure et le lingot du bouclier', () => {
+  const { ironWanted } = require('./goals');
+  const four = ['iron_boots', 'iron_helmet', 'iron_leggings', 'iron_chestplate'];
+  assert.deepStrictEqual([ironWanted({ inv: {} }), ironWanted({ inv: { shield: 1 } }), ironWanted({ inv: {}, offhand: 'shield' })], [25, 24, 24]);
+  assert.deepStrictEqual([ironWanted({ inv: {}, worn: four.slice(1) }), ironWanted({ inv: {}, worn: four })], [5, 0], 'complet : rien, même sans bouclier');
+});
+
 // ── TABLE DEBOUT (23/12, rdvp1 : `crafting_table` relancé et `table_recycled` ~10 fois par bot, 4,3 s chacune) ──
 test('table laissée debout : les crafts s enchaînent sans repasser par crafting_table ; disparue, le but redevient dû', () => {
   const chain = chainFor('iron_armor');
