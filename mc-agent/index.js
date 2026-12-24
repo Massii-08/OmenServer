@@ -62,11 +62,12 @@ const creeperEscape = require('./creeperEscape');
 const creeperFight = require('./creeperFight');   // creeper : partir en sprint, ou le frapper puis reculer
 const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être entamé
 const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold, resume: resumeGoalHold, isHeld: goalHeld } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
-const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH, cooldownReady } = require('./aura');
+const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH, attackCooldownMs, cooldownReady } = require('./aura');
+const { gateSpot, gateFits, GATE_CALM_MS, GATE_IDLE_MS } = require('./gate');   // un passage fermé devant eux, et on frappe par-dessus
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { createApproach } = require('./approach');   // le marcheur qui vient, pris en main avant son premier coup
 const { gather, woodExpeditionCount, woodExploreShape, deadBlockIsLive } = require('./skills/gather');
-const { trunksOf } = require('./skills/fellTree');
+const { trunksOf, treeSeconds } = require('./skills/fellTree');
 const { gotoWithTimeout } = require('./skills/explore');   // trajet borné ET interruptible (abortIf)
 // Kit de secours en coffre (run 10, 20/10) — décisions PURES, glue « KIT DE SECOURS EN COFFRE ».
 const { depositPlan, restorePlan, STASH_NEAR_BASE } = require('./stash');
@@ -105,9 +106,9 @@ const oregrab = require('./oregrab');
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
-  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel,
+  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron,
-  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
+  BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, batteryShares, batteryFuel, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey, preyGroup, stagePoint } = require('./skills/hunt');
 const { fishCatch, rodPlan } = require('./skills/fish');   // pêche : la nourriture qui ne s'épuise pas
@@ -298,7 +299,7 @@ const {
   nightLockdown, nightPlannerStep, lockdownShelterNote, NIGHT_SHELTER_GAP_MS, NIGHT_UNDERGROUND_Y,
   // FAMINE (run world_mn15, 18/08 — 5 « starved to death » en 10 min sur des bots BLINDÉS) :
   // le déclencheur PRÉCOCE de la quête de nourriture, et son rationnement adaptatif (v7).
-  foodRunNeeded, foodRunCooldownAfter, FOOD_RUN_COOLDOWN_MS,
+  foodRunNeeded, foodRunCooldownAfter, FOOD_RUN_COOLDOWN_MS, mealWaits,
   // Plancher de surface de la chasse — lu par `fishAtKnownWater` (mode « expédition », non appelé).
   FOOD_SURFACE_Y, FOOD_HOME_HUNGER, FOOD_HOME_NEAR,
 } = require('./caution');
@@ -869,6 +870,7 @@ let _imminentSeq = 0;         // numéro du départ qui tient la main : la minut
 let _imminentRetryAt = 0;     // le dernier départ n'a pas abouti : pas de nouvel essai avant
 let _imminentHp = 20;         // PV du dernier paquet : une baisse réveille le chien de garde sans attendre sa seconde
 let _markNextAt = 0;          // rythme propre du signet
+let _corneredAt = 0;          // adossé à un zombie qui tue en deux coups, rien à fermer ni où courir (crowdTick)
 let _struckBy = null;         // dernier monstre qui m'a touché { id, at }
 let _shooterSeen = null;      // dernier tireur qui m'a vu { id, at }
 let _homeRefusedAt = {};      // RC3 : refus TP Essentials par home {safe|chantier|death → ts} — un /home
@@ -7519,6 +7521,8 @@ async function runGoalSkill(goal, gen) {
   // HOME CAMPÉ (19/10) : le bois est en surface, mais pas dans le camp qui vient de nous tuer — campé
   // de nuit ou avec un hostile signalé là-haut, pas de trajet (ni signet de chantier) : on tente le
   // skill sur place, et le besoin de bois reste armé pour la prochaine passe (cooldown 2 min).
+  const _fuel = DONOR_FUEL.has(goal.name) ? await donorFuel(_tok) : null;
+  if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
   if (woodTripWanted(goal)) {
     _lastWoodTripAt = Date.now();
     if (!safeHomeVeto('wood_trip')) {
@@ -7676,7 +7680,7 @@ async function runGoalSkill(goal, gen) {
     // NethBot3 bouclait sur une forêt pelée), borné 120 s ; le repli reste le bois.
     if (FUEL_GOALS.has(goal.name)) {
       const seen = fuelInSight();
-      const pick = nearestFuel(seen);
+      const pick = _fuel ? (_fuel === 'coal' ? 'coal' : 'wood') : nearestFuel(seen);
       if (pick === 'coal' || (pick === null && goal.name === 'armor_fuel' && seen.hasPick)) {
         const rc = await boundedTask((tok) => gather(bot, pick === 'coal'
           ? { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: false, maxDistance: 48 }
@@ -7709,7 +7713,7 @@ async function runGoalSkill(goal, gen) {
     // sous l'herbe PARTOUT → pas de pierre visible ≤32 ? on creuse 4 blocs et on mine sur place.
     if (goal.args.name === 'stone') return gatherStone(goal);
     // But CHARBON pour une fonte alors que le bois est plus proche : quelques bûches font la même chaleur.
-    if (FUEL_GOALS.has(goal.name) && nearestFuel(fuelInSight()) === 'wood') {
+    if (FUEL_GOALS.has(goal.name) && (_fuel ? _fuel !== 'coal' : nearestFuel(fuelInSight()) === 'wood')) {
       const logs = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
       const rw = await gatherWoodSafely({ name: logs, count: 4, explore: false, maxDistance: 48, fell: true });
       if (rw && rw.ok) return rw;
@@ -8330,6 +8334,7 @@ function shelterHoldNow() {
     // Perché sur le pilier anti-mêlée : on TIENT la case comme dans un abri (ni fuite, ni poursuite pvp
     // qui le feraient sauter dans la grappe) — ce qui est à portée est frappé sur place.
     if (_meleePillar) return true;
+    if (typeof _gate !== 'undefined' && _gate) return true;   // pareil derrière le bloc posé devant eux
     if (typeof mateGuardNow === 'function' && mateGuardNow()) return true;   // un équipier en armure me couvre le temps d'une remise
     if (!_shelterInFlight || !bot || !bot.entity) return false;
     return shelterHold(bot._mcaShelterCell, bot.entity.position);
@@ -11094,19 +11099,94 @@ async function digFurnaceStone(plan, keep, tok) {
 }
 
 let _extraWhy = null;                     // pourquoi le dernier four de plus n'a pas été posé
-/** Un four de plus, près du premier, sans fermer la dernière sortie (furnaceJob.furnaceSpots). → sa position, ou null. */
-async function placeExtraFurnace(near) {
-  const spots = furnaceSpots({ feet: bot.entity.position.floored(), near, read: (x, y, z) => bot.blockAt(vec3Lib(x, y, z)),
-    canDig: bot.inventory.items().some((i) => i.name.endsWith('_pickaxe')), busy: (c) => bodyIn(bot, c) });
+/**
+ * Un four de plus, près du premier, sans fermer la dernière sortie (furnaceJob.furnaceSpots). → sa position, ou null.
+ * UNE POSE REFUSÉE N'ARRÊTE RIEN (24/12, carteB21/NethBot2 : un `place_timeout`, 6 fers dans un seul four, deux en poche). La case est
+ * relue (posé quand même : on s'en sert), puis on choisit de nouveau, sur ce que le serveur vient de rétablir. Quatre cases au plus, une
+ * demi-seconde chacune. `seen` : les cases déjà refusées à ce lot ; `mine` : ses fours.
+ */
+async function placeExtraFurnace(near, seen = null, mine = []) {
+  const tried = seen || new Map();
+  const id = (c) => `${c.x},${c.y},${c.z}`;
+  const name = (c) => { const b = bot.blockAt(vec3Lib(c.x, c.y, c.z)); return b ? b.name : null; };
+  const late = () => [...tried.values()].map((t) => t.cell).find((c) => name(c) === 'furnace' && !mine.some((p) => id(p) === id(c)));
   let why = 'no_spot';
-  for (const spot of spots.slice(0, 2)) {
-    const r = await placeAt(bot, 'furnace', spot);
+  for (let k = 0; k < 4 && !late(); k++) {
+    if (k && craftCombatNow()) { why = 'combat'; break; }
+    const spot = furnaceSpots({ feet: bot.entity.position.floored(), near, read: (x, y, z) => bot.blockAt(vec3Lib(x, y, z)),
+      canDig: bot.inventory.items().some((i) => i.name.endsWith('_pickaxe')), busy: (c) => bodyIn(bot, c) })
+      .find((s) => { const t = tried.get(id(s.cell)); return !t || t.was !== name(s.cell); });   // refusée telle quelle : inutile d'insister
+    if (!spot) break;
+    tried.set(id(spot.cell), { cell: spot.cell, was: name(spot.cell) });
+    const r = await placeAt(bot, 'furnace', spot, { placeMs: 500 });
     if (r.ok && await waitForBlock(r.pos, 'furnace')) return { x: r.pos.x, y: r.pos.y, z: r.pos.z };
     why = r.error || r.reason || 'unconfirmed';
   }
+  const found = late();
+  if (found) return { x: found.x, y: found.y, z: found.z };
   _extraWhy = why;
-  emit({ type: 'furnace_place_failed', where: 'extra', reason: why });
+  emit({ type: 'furnace_place_failed', where: 'extra', reason: why, tried: tried.size });
   return null;
+}
+
+/** Ce four ne garde que `keep` fers, le reste revient en poche. Celui qui cuisait repart de zéro. → combien sont revenus. */
+async function thinFurnace(u, keep) {
+  const f = (await openMyFurnace(u.pos)) || (await openMyFurnace(u.pos));
+  if (!f) return 0;
+  const count = (i) => (i ? i.count : 0);
+  const out = count(f.outputItem());
+  const n0 = count(f.inputItem());
+  let left = n0;
+  try {
+    if (n0 > keep) {
+      await f.takeInput();
+      left = 0;
+      await f.putInput(bot.registry.itemsByName.raw_iron.id, null, keep);
+      left = keep;
+    }
+  } catch (e) { swallow('furnace:thin', e); left = count(f.inputItem()); }
+  try { f.close(); } catch (e) { swallow('furnace:close', e); }
+  if (left !== n0) { u.count = out + left; u.end = Date.now() + left * SMELT_ITEM_MS; }
+  return n0 - left;
+}
+
+/**
+ * UN FOUR CUIT, D'AUTRES SONT EN POCHE (24/12 : quatre lots sur 73 à un seul four, 40 à 50 s chacun). On les pose pendant qu'il tourne et le
+ * fer qui attend son tour y passe. `n` fours voulus ; `more()` en pose un de plus dans `units` ; `save()` retient le lot. Rien ne bouge
+ * sans de quoi allumer les nouveaux. Trace `furnace_spread`.
+ */
+async function spreadFurnaces(units, n, tok, more, save) {
+  const t0 = Date.now();
+  const lit = units.filter((u) => u.count > 0);
+  const share = (k) => {                                       // k fours neufs → ce que gardent ceux qui cuisent, et de quoi charger les autres
+    const items = bot.inventory.items().filter((i) => i.name !== 'stick').map((i) => ({ name: i.name, count: i.count }));   // les bâtons sont pour la pioche
+    const top = Math.max(...lit.map((u) => u.count));
+    for (let keep = Math.ceil(lit.reduce((s, u) => s + u.count, 0) / (lit.length + k)); keep < top; keep++) {
+      const f = batteryFuel(items, batteryShares(lit.reduce((s, u) => s + Math.max(0, u.count - keep), 0), k));
+      if (f && !f.convert.length) return { keep, loads: f.loads };
+    }
+    return null;
+  };
+  const fresh = units.filter((u) => !u.count);
+  let why = null;
+  while (!why && units.length < n && share(fresh.length + 1)) {
+    if (!(await more())) { why = _extraWhy || 'refused'; break; }
+    fresh.push(units[units.length - 1]);
+    save();
+  }
+  const s = fresh.length && !tok.cancelled && !craftCombatNow() ? share(fresh.length) : null;
+  let moved = 0;
+  for (const u of s ? lit : []) if (u.count > s.keep && !tok.cancelled) moved += await furnaceHands(() => thinFurnace(u, s.keep));
+  if (moved) save();
+  for (let i = 0; moved && i < s.loads.length && !tok.cancelled; i++) {
+    const l = s.loads[i];
+    const r = await furnaceHands(() => loadFurnace(fresh[i].pos, { count: l.count, load: { name: l.name, qty: l.qty } }));
+    if (r.closed || r.empty) continue;
+    fresh[i].count = r.count;
+    fresh[i].end = Date.now() + r.count * SMELT_ITEM_MS;
+    save();
+  }
+  emit({ type: 'furnace_spread', from: lit.length, furnaces: units.filter((u) => u.count > 0).length, moved, why, took_ms: Date.now() - t0 });
 }
 
 /** Le four est-il allumé ? true / false, null quand le bloc ne le dit pas. */
@@ -11197,10 +11277,15 @@ async function startFurnaceJob(count, opts = {}) {
   if (!place || !place.ok || !place.pos) return false;
   units.push({ pos: { x: place.pos.x, y: place.pos.y, z: place.pos.z }, count: 0 });
   let short = null;                                          // un four en poche qui n'est pas posé dit pourquoi
-  while (units.length < plan.n && !short) {
-    const p = tok.cancelled || craftCombatNow() ? null : await furnaceHands(() => placeExtraFurnace(units[0].pos));
+  const wanted = plan.n;
+  const tried = new Map();
+  const more = async () => {
+    const p = tok.cancelled || craftCombatNow() ? null : await furnaceHands(() => placeExtraFurnace(units[0].pos, tried, units.map((u) => u.pos)));
     if (p) units.push({ pos: p, count: 0 });
-    else short = tok.cancelled ? 'cancelled' : craftCombatNow() ? 'combat' : _extraWhy;
+    return !!p;
+  };
+  while (units.length < plan.n && !short) {
+    if (!(await more())) short = tok.cancelled ? 'cancelled' : craftCombatNow() ? 'combat' : _extraWhy;
   }
   if (units.length < plan.n) plan = await withPlanks(planNow(units.length, false), units.length);
   const seen = sig(most, { dig: 0 });                        // la poche au moment de charger, pour dire ce qui a manqué
@@ -11232,8 +11317,13 @@ async function startFurnaceJob(count, opts = {}) {
     return false;
   }
   emit({ type: 'smelt_while_mining', phase: 'start', raw: units.reduce((n, u) => n + u.count, 0), fuel: fuel.join('+'), ok, furnaces: fuel.length, relit: relit || undefined, ...units[0].pos });
-  if ((fuel.length < most && count / fuel.length > 4) || units.reduce((n, u) => n + u.count, 0) < count) {
-    emit({ type: 'furnace_few', raw: count, furnaces: fuel.length, spare: _invTotal((i) => i.name === 'furnace'), why: short || batteryWhy(seen, units.length) });
+  if (ok && short && units.length < wanted && !tok.cancelled && !craftCombatNow()) {
+    const save = () => { const j = furnaceJobOf({ at, readyAt }, units); readyAt = j.readyAt; setFurnaceJob(j); };
+    try { await spreadFurnaces(units, wanted, tok, more, save); } catch (e) { swallow('furnace:spread', e); }
+  }
+  const hot = units.filter((u) => u.count > 0).length;
+  if ((hot < most && count / hot > 4) || units.reduce((n, u) => n + u.count, 0) < count) {
+    emit({ type: 'furnace_few', raw: count, furnaces: hot, spare: _invTotal((i) => i.name === 'furnace'), why: short || batteryWhy(seen, units.length) });
   }
   if (ok && typeof bookmarkFurnace === 'function') bookmarkFurnace(units[0].pos);
   if (ok && where !== 'shelter' && typeof meatBeside === 'function') await meatBeside(readyAt - Date.now(), units[0].pos);
@@ -11539,6 +11629,38 @@ function mineSmeltMin() {
 function furnaceHolds(g) {
   return furnaceStay({ job: _furnaceJob, now: Date.now(), near: furnaceJobNear(), skill: g && g.skill,
     local: !!(g && g.args && g.args.name === 'stone') });
+}
+
+const DONOR_FUEL = new Set(['help_fuel', 'help_coal']);
+/**
+ * À COURT EN PORTANT UN COÉQUIPIER (24/12 : 15 sorties en 69 parties, 55 s pièce ; cinq fois 25 à 62 s de marche vers un arbre « à 4 ou 28 blocs »,
+ * de l'autre côté de la roche, la pioche cassée en route trois fois). Les secondes d'abord : le charbon en vue par la route calculée, l'arbre d'ici
+ * à pied, celui de la base par /home. La base gagne : il y est quand on rend la main. → 'coal' | 'wood' | 'home' | null (furnaceJob.fuelRoute).
+ */
+async function donorFuel(tok) {
+  const t0 = Date.now(), s = { coal: null, wood: null, home: null };
+  try {
+    const here = bot.entity.position.clone(), base = rdvSafeNow(true);
+    const ids = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log')).map((n) => bot.registry.blocksByName[n].id);
+    const trees = (from, maxDistance) => treeSeconds(bot, from, { ids, cell: _routeCell(1), claims: _teamClaims, maxDistance });
+    const wood = await trees(here, 48);
+    s.wood = wood === undefined ? null : wood;
+    if (bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))) {
+      const ores = require('./ores').scanExposedOres(bot, { maxDistance: 24, count: 8, names: ['coal_ore', 'deepslate_coal_ore'] }) || [];
+      const plan = ores.length ? await _routePlan(ores, { maxS: 20 }) : null;
+      if (plan && plan.r) s.coal = plan.r.rest[0];
+    }
+    if (base && _distTo(base) >= 20) { const at = here.clone(); at.x = base.x; at.y = base.y; at.z = base.z; s.home = await trees(at, 32); }
+  } catch (e) { swallow('help:fuel', e); }
+  let pick = fuelRoute(s);
+  const calc_ms = Date.now() - t0;
+  if (pick === 'home' && !tok.cancelled) {
+    const w = await safeWarpHome('safe', { ctx: 'iron_aid' });
+    if (!(w && w.warped)) pick = fuelRoute({ ...s, home: null });
+  }
+  const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : v === undefined ? 'unread' : null);
+  emit({ type: 'fuel_route', pick, coal_s: r1(s.coal), wood_s: r1(s.wood), home_s: r1(s.home), calc_ms, took_ms: Date.now() - t0 });
+  return pick;
 }
 
 /** Combustible visible : distance du charbon EXPOSÉ et du bois le plus proche (null = pas en vue), pioche ? */
@@ -14529,9 +14651,10 @@ function _safeHomeDist() {
 /** ≤ 6 PV : distance du home, du monstre EN VUE le plus proche, et âge du dernier coup reçu. Muré, rien ne l'atteint. Jamais de throw. */
 function _loneFoeSignals() {
   try {
-    if (!(bot.health <= homewarp.IMMINENT_HP) || cellSealedNow()) return {};
+    const cornered = Date.now() - _corneredAt < homewarp.CORNERED_MS;
+    if (!(cornered || bot.health <= homewarp.IMMINENT_HP) || cellSealedNow()) return {};
     const foe = foesInSight()[0];
-    return { homeDist: _safeHomeDist(), foeDist: foe ? foe.dist : null, struckMs: _foeAgo(_struckBy) };
+    return { homeDist: _safeHomeDist(), foeDist: foe ? foe.dist : null, struckMs: _foeAgo(_struckBy), cornered };
   } catch (e) { return {}; }
 }
 
@@ -14561,7 +14684,7 @@ function imminentVerdictNow(s) {
   if (verdict === 'escape' && safeHomeVeto('imminent')) verdict = 'escape_no_warp';
   if (early && verdict !== 'escape') verdict = null;
   const solo = homewarp.classifyImminent(s) === 'escape'
-    && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false, foeDist: null, struckMs: null })) !== 'escape';
+    && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false, foeDist: null, struckMs: null, cornered: false })) !== 'escape';
   // /home indisponible devant un ou plusieurs monstres : s'immobiliser sous leurs coups serait pire → signet, il se bat ou se replie.
   if (verdict === 'escape_no_warp' && !(s.inWater || s.lavaNear)) verdict = 'bookmark';
   // Dans la lave ou en feu, personne autour : la sortie choisit déjà entre l'eau et la maison (burnDecide, 24/12).
@@ -14569,6 +14692,7 @@ function imminentVerdictNow(s) {
   // Butin en cours de reprise : son ramassage décide lui-même quand partir, sauf noyade ou lave.
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !(s && s.inWater)) verdict = null;   // il court : ni mur, ni /home vers les mêmes monstres
+  if (typeof _gate !== 'undefined' && _gate && !(s && (s.inWater || s.lavaNear))) verdict = null;   // rien ne l'atteint derrière son bloc
   return { verdict, early, solo };
 }
 
@@ -14616,7 +14740,7 @@ function imminentTick() {
     // Sortir VIVANT du piège (noyade/lave/essaim) → sécurisation (pilier/mur/flottaison)
     // PUIS /home safe (secure-then-warp : sur serveur à warmup, un TP sous les coups est annulé).
     emit({ type: 'imminent_escape', hp: s.health, inWater: s.inWater, lava: s.lavaNear, hostiles: s.nearbyHostiles,
-           ...(solo ? { solo: s.shooterSees ? 'shooter' : (s.struckMs !== null && s.struckMs < homewarp.STRUCK_MS ? 'hit' : 'near') } : {}),
+           ...(solo ? { solo: s.shooterSees ? 'shooter' : early && s.cornered ? 'cornered' : (s.struckMs !== null && s.struckMs < homewarp.STRUCK_MS ? 'hit' : 'near') } : {}),
            ...(solo && s.shooterSees ? { shooter: true } : {}), ...(early ? { early: true, armor: s.armorPieces } : {}) });
     const release = holdImminent(12000);   // secure (≤6 s) + warmup (≤9 s), anti-spam
     try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
@@ -15702,7 +15826,7 @@ async function foodWarpHome({ ms, y, food }) {
   _surfaceTripBusy = true;
   try {
     emit({ type: 'food_surface_trip', y: Math.round(y), food });
-    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: true });
+    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: true, back: true });   // ce qui cuit reste à cuire
     // Signet du chantier AVANT de remonter : foodRunTick y renvoie le bot une fois nourri (/home work).
     markWorkBeforeTrip('food');
     _foodSurfaceTripAt = Date.now();
@@ -15846,6 +15970,7 @@ function escapeMaster() {
   if (_creeperFlee) return 'creeper';
   if (_witchFlee) return 'witch';
   if (_crowd) return 'crowd';
+  if (typeof _gate !== 'undefined' && _gate) return 'gate';
   if (typeof _respawnDash !== 'undefined' && _respawnDash) return 'respawn';
   return Date.now() < _witchFightUntil ? 'witch_fight' : null;
 }
@@ -17976,7 +18101,7 @@ function meleePillarPlanNow() {
     return meleePillar.meleePillarPlan({
       self, entities, fightAdvised, inWater, headroom,
       blocks: meleePillar.scaffoldCount(bot.inventory.items(), SCAFFOLD),
-      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit || !!_witchFlee)) || (typeof _respawnDash !== 'undefined' && !!_respawnDash),   // fuite creeper en cours : elle tient le verrou de but
+      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _gate !== 'undefined' && !!_gate) || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit || !!_witchFlee)) || (typeof _respawnDash !== 'undefined' && !!_respawnDash),   // fuite creeper en cours : elle tient le verrou de but
       now: Date.now(), lastFailAt: _meleePillarFailAt,
     });
   } catch (e) { return { act: 'none', reason: 'error' }; }
@@ -20113,8 +20238,8 @@ async function onSpawn() {
         // + withTimeout sur chaque étape : un placeBlock peut throw après 5 s en grotte ouverte.
         if (panicInFlight || skeletonRushFinishing()) return;
         if (_creeperFlee) return;   // un mur à deux blocs d'un creeper : immobile sous le souffle
-        // Sur le pilier anti-mêlée : pas de mur autour d'un perchoir (et pas de stopMotion) — manger seulement.
-        if (_meleePillar) { Promise.resolve().then(() => eat(bot)).catch(() => {}); return; }
+        // Sur le pilier anti-mêlée ou derrière son bloc : pas de mur autour d'un perchoir (et pas de stopMotion) — manger seulement.
+        if (_meleePillar || _gate) { Promise.resolve().then(() => eat(bot)).catch(() => {}); return; }
         panicInFlight = true;
         (async () => {
           // DANS L'EAU : « si ils sont en train de suffoquer ça sert à rien de se faire un box en
@@ -21839,9 +21964,36 @@ let _foodRunCooldownMs = FOOD_RUN_COOLDOWN_MS;
 // combat (wireCombatLoot). Le rationnement n'est PAS consommé : à l'aube la quête part au 1er tick.
 let _foodRunSterile = 0;   // sorties sans aucun gain d'affilée (niveau MODULE, piège #56)
 let _foodAlertHolds = 0;   // ticks de suite retenus par une alerte (trois au plus : un verrou jamais rendu affamerait le bot)
+let _mealHeld = null;      // { key, at } : à 6 de faim ou moins, le filon (ou la cuisson) qu'il finit avant de partir
+
+/** Le filon ou la cuisson que le repas couperait, ou null. */
+function foodWorkNow() {
+  if (_skillInFlight > 0 && _curGoal && (isMiningGoal(_curGoal) || /^(mountainIron|surfaceIronTrip)$/.test(_curGoal.skill))) return 'vein';
+  return _furnaceJob && furnaceJobNear() ? 'furnace' : null;
+}
+/** Combat probable : un monstre en vue, un coup reçu il y a moins de 20 s, ou une grotte. */
+function foodFightNow() {
+  const hit = _foeAgo(_struckBy);
+  return (hit !== null && hit < 20000) || _seenThreatDist() !== null || !!(_skillInFlight > 0 && _curGoal && /^cave/.test(_curGoal.skill));
+}
+/** Le travail en cours passe avant le repas (caution.mealWaits) → 'vein' | 'furnace' ; null : il part. */
+function mealHeldBy() {
+  const work = foodWorkNow();
+  if (!work) return null;
+  const now = Date.now();
+  const key = work === 'furnace' ? work : _curGoal.at;
+  if (bot.food > 6) _mealHeld = null;
+  else if (!_mealHeld || now - _mealHeld.at > 5 * 60000) _mealHeld = { key, at: now };
+  const near = cheapestPrey(bot, { radius: 48 });
+  const wait = mealWaits({ food: bot.food, hp: bot.health, work, preyCost: near ? near.cost : null, fight: foodFightNow(),
+    heldMs: !_mealHeld ? 0 : _mealHeld.key === key ? now - _mealHeld.at : Infinity });
+  if (!wait) _mealHeld = null;                                 // bredouille, il finira un autre filon avant de chercher encore
+  return wait ? work : null;
+}
 /**
  * Ce qui retient une sortie nourriture due, ou null (23/12). Une alerte : prendre la main arrête la fuite (carteE3/NethBot3 7.37,
  * creeper à 4,6 blocs, mort 6 s après). Une sortie de grotte passée la moitié : carteC13/NethBot2 16.8, 79 s perdues à 8 blocs de 11 fers.
+ * Et, en forme, le filon ou la cuisson en cours.
  */
 function foodHeldBy() {
   const who = _caveAlert();
@@ -21849,7 +22001,8 @@ function foodHeldBy() {
   if (who && _foodAlertHolds <= 3) return who;
   _foodAlertHolds = 0;
   const w = _caveWay;
-  return w && foodWaits({ food: bot.food, hp: bot.health, d0: w.d0, d: w.dist(), mining: w.mining }) ? 'iron_cave' : null;
+  if (w && foodWaits({ food: bot.food, hp: bot.health, d0: w.d0, d: w.dist(), mining: w.mining })) return 'iron_cave';
+  return typeof mealHeldBy === 'function' ? mealHeldBy() : null;
 }
 /** `inGoal` : appelée DEPUIS un but du planner (recoverLowHp) — il tient déjà la main, l'attendre serait s'attendre soi-même (30 s perdues, 4 fois sur 4). */
 async function foodRunTick({ inGoal = false } = {}) {
@@ -21905,7 +22058,7 @@ async function foodRunTick({ inGoal = false } = {}) {
     // capture), puis le planner est rallumé dans le `finally`.
     _foodTok = inGoal ? null : await foodRunTakeover();
     if (_foodTok && _foodTok.cancelled) return;          // un autre maître a pris la main pendant l'attente
-    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: bot.food <= 6 });   // le fer prêt part avec nous
+    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: bot.food <= 6, back: true });   // le fer prêt part avec nous
     // 70 s (19/10 : « la VITESSE ») et non plus 240 s : ensureFood tient dans un budget de 60 s dont
     // chaque phase est rognée, ces 10 s de marge ne sont qu'un garde-fou d'exécution. + FOOD_TRIP_MS :
     // l'EXPÉDITION vers le gibier (aucun passif en vue, vraie faim, jour) a son propre plafond de 75 s,
@@ -23082,6 +23235,9 @@ let _chaseAt = 0;                      // relu 4 fois par seconde : la ligne de 
 let _crowd = null;                     // repli en cours { target, t0, from, markAt }
 let _crowdRestUntil = 0;
 let _crowdRuns = [];                    // débuts des replis récents
+let _gate = null;                      // passage fermé : on frappe par-dessus { cells, stand, t0, seenAt, hitAt, hits, hp }
+let _gateNextAt = 0;                   // pas de nouvel essai avant
+let _gateSeekAt = 0;                   // rien à fermer ici : prochain coup d'œil
 let _duelBack = false;                 // on tient la touche « reculer »
 let _duelSprint = false;               // course sur un tireur en cours
 let _duelWiredBot = null;              // bot déjà enveloppé
@@ -23135,6 +23291,15 @@ function pvpDuelUpdate() {
   } catch (e) { swallow('duel:pvp', e); }
 }
 
+/** Adossé et sans bouclier : ce marcheur sera collé avant que l'épée soit prête (duel.shoveDue) ? */
+function shoveNow(target, o) {
+  if (_gate || shieldOnArm() || !o.inRange || o.eating || o.busy || (o.weapon && o.held !== o.weapon)) return false;
+  if (o.pendingAt && o.now - o.pendingAt < 300) return false;      // un coup est déjà en route
+  const a = target.position, m = bot.entity.position;
+  return duel.shoveDue({ name: target.name, gap: Math.max(Math.abs(a.x - m.x), Math.abs(a.z - m.z)), pace: target.metadata && target.metadata[16] === true ? 5.2 : undefined,
+    readyMs: attackCooldownMs(o.held) - (o.now - o.lastHitAt), sinceHit: _strikes.since(target.id, o.now) }) && !duel.backStepOk(blockReader(), m, a);
+}
+
 /** UN coup sur `target` si l'arme est en main et rechargée. Seul endroit d'où part un coup de duel. */
 function duelSwing(target, inRange, near = true) {
   const now = Date.now();
@@ -23144,13 +23309,14 @@ function duelSwing(target, inRange, near = true) {
     lastHitAt: _auraLastHitAt, now, eating: eatLockActive(), pendingAt: _pvpSwingAt, busy: duelBusy(),
   };
   const act = duel.swingPlan(o);
-  if (act === 'wait') { _duelStats.wait(duel.waitReason(o)); return; }
+  const shove = act === 'wait' && shoveNow(target, o);
+  if (act === 'wait' && !shove) { _duelStats.wait(duel.waitReason(o)); return; }
   if (act === 'hit' && (arrowDue() || blowDue() || now - _shieldLoweredAt < LOWERED_MS)) { _duelStats.wait('shield'); return; }
   _pvpSwingAt = now;
   if (act === 'equip') { Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('duel:equip', e)); return; }
   if (_shieldRaised) { bot.deactivateItem(); _pvpSwingAt = 0; return; }   // bouclier levé : baissé d'abord, le coup au tick suivant
   // Bouclier au bras, pas de coup de mineflayer-pvp : il le laisse baissé une demi-seconde par coup et le relève sans regarder l'arc.
-  if (target === bot.pvp.target && !shieldOnArm()) { bot.pvp.attemptAttack(); return; }
+  if (target === bot.pvp.target && !shieldOnArm() && !shove) { bot.pvp.attemptAttack(); return; }
   Promise.resolve(bot.lookAt(target.position.offset(0, (target.height || 1.8) * 0.8, 0), true))
     .then(() => { if (bot.health > 0 && target.isValid !== false) bot.attack(target); })
     .catch((e) => swallow('duel:strike', e));
@@ -23208,6 +23374,7 @@ function wireDuel() {
   bot.attack = function duelTimedAttack(target) {
     const now = Date.now();
     if (target) { _strikes.note(target.id, now); _blowWatch.pushed(target.id, now); }
+    if (typeof _gate !== 'undefined' && _gate) { _gate.hits++; _gate.hitAt = now; }
     _auraLastHitAt = now;
     _pvpSwingAt = 0;
     _duelLock.hit(now);
@@ -23284,7 +23451,8 @@ function crowdFoes(r) {
   return Object.values(bot.entities || {})
     .filter((e) => e && e.position && e.isValid !== false && crowd.MELEE.has(e.name)
       && Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z) <= r && canSeeEntityNow(e))
-    .map((e) => ({ id: e.id, name: e.name, held: foeHeldName(e), x: e.position.x, y: e.position.y, z: e.position.z }));
+    .map((e) => ({ id: e.id, name: e.name, held: foeHeldName(e), x: e.position.x, y: e.position.y, z: e.position.z,
+      pace: e.metadata && e.metadata[16] === true ? 5.2 : undefined }));                 // un bébé
 }
 
 /** Poursuivants du repli en cours, cachés par un coin compris (crowd.pursuers). */
@@ -23296,30 +23464,92 @@ function crowdPursuers(self) {
   return crowd.pursuers(all, _crowd.known, self);
 }
 
-/** Choisit où se replier d'ici et pose le but, sous le verrou 'crowd'. null = nulle part (rien n'est posé). */
-function crowdGo(self, foes, now) {
+/** Un passage à fermer devant eux, ici ou à quelques pas (gate.js), ou null. */
+function gateFor(self, foes, now) {
+  const block = now >= _gateNextAt ? pickCoverBlock(bot) : null;
+  if (!block) return null;
+  const g = gateSpot({ blockAt: blockReader(), self, foes, blocks: block.count || 1, maxSteps: foes.length > 1 ? undefined : 4, shut: foes.some((f) => f.pace) });
+  return g && { kind: 'gate', x: g.stand.x, y: g.stand.y, z: g.stand.z, cells: g.cells, slit: g.slit, steps: g.steps };
+}
+
+/** Choisit où se replier d'ici et pose le but, sous le verrou 'crowd'. null = nulle part (rien n'est posé). `plan` : crowd.crowdPlan. */
+function crowdGo(self, foes, now, plan) {
   const blockAt = (x, y, z) => bot.blockAt(vec3Lib(x, y, z));
   const near = foes.slice().sort((a, b) => Math.hypot(a.x - self.x, a.y - self.y, a.z - self.z) - Math.hypot(b.x - self.x, b.y - self.y, b.z - self.z));
-  const target = crowd.retreatTarget({ blockAt, self, foes, food: bot.food,
-    route: () => creeperEscape.escapeRoute({ blockAt, self, creeper: near[0], foes: near.slice(1), keep: 14 }) });
+  const lone = !!plan && plan.n === 1;
+  const target = (lone && gateFor(self, foes, now)) || (plan && plan.act === 'gate' ? null : crowd.retreatTarget({ blockAt, self, foes, food: bot.food, lone,
+    route: () => creeperEscape.escapeRoute({ blockAt, self, creeper: near[0], foes: near.slice(1), keep: 14 }) }));
   if (!target) return null;
   if (bot.pvp && bot.pvp.target) bot.pvp.stop();
   duelRelease();
   if (_creeperHold.owner !== 'crowd') releaseGoalHold(_creeperHold);
   holdGoal(_creeperHold, now + crowd.RETREAT_MAX_MS + 500, 'crowd');
   lavaGuard.strictFor(crowd.RETREAT_MAX_MS, now);
-  holdSetGoal(bot.pathfinder, _creeperHold, target.kind === 'away' ? new pfGoals.GoalNearXZ(target.x, target.z, 2)
+  const here = target.kind === 'gate' && !target.steps;
+  holdSetGoal(bot.pathfinder, _creeperHold, here ? null : target.kind === 'away' ? new pfGoals.GoalNearXZ(target.x, target.z, 2)
     : new pfGoals.GoalBlock(target.x, target.y, target.z));
-  if (bot.food > 6) bot.setControlState('sprint', true);
+  if (bot.food > 6 && !here) bot.setControlState('sprint', true);
   return target;
+}
+
+/** Arrivé derrière le passage : le corps tout entier dans la case, puis les blocs. → true tant que c'est à lui de jouer. */
+function gateClose(c, self, now) {
+  const t = c.target;
+  if (c.closing) { if (now - c.thereAt > 3000) gateShut(c, null); return true; }
+  if (_creeperHold.owner !== 'crowd' || Math.floor(self.x) !== t.x || Math.floor(self.z) !== t.z || Math.abs(self.y - t.y) > 0.6) return false;
+  c.thereAt = c.thereAt || now;
+  bot.setControlState('sprint', false);
+  const over = t.cells.find((q) => Math.abs(self.x - q.x - 0.5) < 0.81 && Math.abs(self.z - q.z - 0.5) < 0.81);
+  if (over && now - c.thereAt < 600) {
+    Promise.resolve(bot.lookAt(vec3Lib(over.x + 0.5, self.y + 1.5, over.z + 0.5), true)).catch((e) => swallow('gate:look', e));
+    bot.setControlState('back', true);
+    return true;
+  }
+  bot.setControlState('back', false);
+  holdSetGoal(bot.pathfinder, _creeperHold, null);
+  c.closing = true;
+  takeCover(bot, null, { plan: t.cells, placeTimeoutMs: 400, budgetMs: 1000 })
+    .catch((e) => { swallow('gate:place', e); return null; }).then((r) => gateShut(c, r));
+  return true;
+}
+
+/** Les blocs sont posés, ou pas. */
+function gateShut(c, r) {
+  if (_crowd !== c || !(bot.health > 0)) return;            // une fuite ou la mort est passée par là
+  const now = Date.now(), t = c.target, p = bot.entity.position;
+  const stand = { x: t.x, y: t.y, z: t.z };
+  const shut = gateFits({ gate: { stand, cells: t.cells }, self: p, blockAt: blockReader() });
+  _crowd = null;
+  _fightBreaker.grant({ t: now, ms: 8000 });
+  emit({ type: 'crowd_retreat', phase: 'end', why: shut ? 'shut' : 'open', to: 'gate', hp: Math.round(bot.health * 10) / 10, took_ms: now - c.t0,
+    cells: t.cells.length, slit: t.slit, steps: t.steps, ...(shut ? {} : { place: (r && r.reason) || null }) });
+  if (shut && t.slit) { _gate = { stand, cells: t.cells, t0: now, seenAt: now, hitAt: now, hits: 0, hp: bot.health }; return; }
+  if (!shut) _gateNextAt = now + 3000;                      // pas de second essai sous ses coups : courir, rentrer ou se battre
+  if (_creeperHold.owner === 'crowd') resumeGoalHold(bot.pathfinder, _creeperHold);
+}
+
+/** Derrière son bloc : on ne bouge plus, on frappe par-dessus (duelTick) ; quand il n'y a plus personne, le travail reprend. */
+function gateTick(self, now) {
+  const g = _gate;
+  if (crowdFoes(crowd.PURSUIT_DIST).length) g.seenAt = now;
+  const why = duelBusy() || _skelBusy || _creeperHold.owner !== 'crowd' ? 'preempted' : !gateFits({ gate: g, self, blockAt: blockReader() }) ? 'open'
+    : _struckBy && _struckBy.at > g.t0 && now - _struckBy.at < 1000 ? 'hit' : underFire() ? 'shooter'
+      : now - g.seenAt >= GATE_CALM_MS ? 'clear' : now - g.hitAt >= GATE_IDLE_MS ? 'max' : null;
+  if (!why) { holdGoal(_creeperHold, now + 1000, 'crowd'); _fightBreaker.grant({ t: now, ms: 1000 }); return; }
+  _gate = null;
+  _gateNextAt = now + 3000;
+  if (_creeperHold.owner === 'crowd') resumeGoalHold(bot.pathfinder, _creeperHold);
+  emit({ type: 'gate', why, ms: now - g.t0, cells: g.cells.length, hits: g.hits, lost: Math.round(Math.max(0, g.hp - bot.health) * 10) / 10, hp: Math.round(bot.health * 10) / 10 });
 }
 
 /** Repli devant un groupe (crowd.js) : un couloir où un seul m'atteint, sinon loin de tous. Puis on fait face. */
 function crowdTick(now) {
   const p = bot.entity.position;
   const self = { x: p.x, y: p.y, z: p.z };
+  if (_gate) { gateTick(self, now); return; }
   if (_crowd) {
     const c = _crowd;
+    if (c.target.kind === 'gate' && gateClose(c, self, now)) return;
     const movedLast = Math.hypot(self.x - c.mark.x, self.z - c.mark.z);
     const near = crowdPursuers(self);
     if (typeof noteChaser === 'function') for (const f of near) noteChaser(f.id);
@@ -23332,8 +23562,8 @@ function crowdTick(now) {
     }
     // Toujours talonné au bout du trajet : on repart, sans rendre la main entre les deux.
     if (crowd.retreatAgain({ why: end, kind: c.target.kind, near, self, legs: c.legs, food: bot.food })) {
-      const target = crowdGo(self, near, now);
-      if (target) { Object.assign(c, { target, legAt: now, legs: c.legs + 1, mark: self, markAt: now }); return; }
+      const target = crowdGo(self, near, now, { n: near.length });
+      if (target) { Object.assign(c, { target, legAt: now, legs: c.legs + 1, mark: self, markAt: now, thereAt: 0 }); return; }
     }
     _crowd = null;
     const after = crowd.afterRetreat({ why: end, runs: _crowdRuns.length });
@@ -23349,17 +23579,32 @@ function crowdTick(now) {
   const foes = crowdFoes(crowd.CROWD_RADIUS);
   if (!foes.length) return;
   _duelStats.foes(foes.length);
-  const plan = crowd.crowdPlan({ foes, self, hp: bot.health, armorPieces: armorPieces(bot), armorPts: armorPoints(bot) });
-  if (plan.act !== 'retreat') return;
-  const target = crowdGo(self, foes, now);
-  if (!target) { _crowdRestUntil = now + 1500; return; }
+  const plan = crowd.crowdPlan({ foes, self, hp: bot.health, armorPieces: armorPieces(bot), armorPts: armorPoints(bot), shield: shieldOnArm(),
+    room: foes.length === 1 ? duel.roomBehind(blockReader(), self, foes[0]) : undefined });
+  if (plan.act === 'hold' || (plan.n === 1 && now < _gateSeekAt)) return;
+  const target = crowdGo(self, foes, now, plan);
+  if (!target) {
+    if (plan.n > 1) { _crowdRestUntil = now + 1500; return; }
+    _gateSeekAt = now + (plan.leave ? 150 : 400);          // un coup le repousse : la place de fermer peut venir
+    if (plan.leave && now - _corneredAt >= 1500) crowdCornered(plan, now);
+    return;
+  }
   if (bot.targetDigBlock) bot.stopDigging();
   _crowdRuns = _crowdRuns.filter((t) => now - t < crowd.RUNS_MS).concat(now);
   _crowd = { target, t0: now, legAt: now, legs: 1, known: new Set(foes.map((f) => f.id)), mark: self, markAt: now };
   if (typeof noteChaser === 'function') for (const f of foes) noteChaser(f.id);
   emit({ type: 'crowd_retreat', phase: 'start', to: target.kind, n: plan.n, worst_hit: plan.worstHit, hp: Math.round(bot.health * 10) / 10,
     mobs: foes.map((f) => f.name) });
+  if (target.kind === 'gate') gateClose(_crowd, self, now);
   if (typeof noteNest === 'function' && plan.n >= NEST_MOBS) noteNest(self, 'crowd', foes.map((f) => f.name));
+}
+
+/** Adossé devant un zombie qui tue en deux coups, rien à fermer, nulle part où courir : la maison si elle est loin, sinon on se bat. */
+function crowdCornered(plan, now) {
+  _corneredAt = now;
+  _fightBreaker.grant({ t: now, ms: 8000 });
+  imminentTick();
+  emit({ type: 'cornered', hp: Math.round(bot.health * 10) / 10, worst_hit: plan.worstHit, home: _imminentBusy });
 }
 
 /** Tick du duel (100 ms). */
@@ -23367,7 +23612,7 @@ function duelTick() {
   if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) {
     _duelLock.reset(); if (bot) duelRelease();
     if (_creeperHold.owner === 'duel' || _creeperHold.owner === 'crowd') releaseGoalHold(_creeperHold);
-    _crowd = null;
+    _crowd = null; _gate = null;
     const o = _duelStats.end({ hp: 0, now: Date.now() });
     if (o) emit(Object.assign({ type: 'duel', dead: true }, o));
     return;
@@ -23398,7 +23643,7 @@ function duelTick() {
   const inReach = dist <= duel.PVP_ATTACK_RANGE;
   const charged = duel.weaponCharged({ held: bot.heldItem ? bot.heldItem.name : null, lastHitAt: _auraLastHitAt, now });
   const ours = (bot.pvp && bot.pvp.target) || !(bot.pathfinder && bot.pathfinder.isMoving());
-  if (ours && !eatLockActive() && duel.wantBackStep(foe.name, dist, charged)
+  if (ours && !_gate && !eatLockActive() && duel.wantBackStep(foe.name, dist, charged)
       && duel.backStepOk((x, y, z) => bot.blockAt(vec3Lib(x, y, z)), me, foe.position)) {
     Promise.resolve(bot.lookAt(foe.position.offset(0, 1.5, 0), true)).catch((e) => swallow('duel:look', e));
     if (!_duelBack) { _duelBack = true; _duelStats.back(); }

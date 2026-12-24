@@ -698,6 +698,18 @@ function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0
   return null;
 }
 
+const HOME_TREE_S = 10;                   // l'arbre de la base, quand elle est trop loin pour être lue
+/**
+ * PUR — à court en portant un coéquipier : le combustible le plus vite en main, trajet compris (24/12, carteB21/NethBot1 : 61 s de percée vers un
+ * arbre à 28 blocs, la pioche cassée, quand /home le posait près d'un autre). Secondes de marche, null = pas atteint : `coal` par la route
+ * calculée, `wood` à pied d'ici, `home` à pied de la base (undefined = pas lue). → 'coal' | 'wood' | 'home' | null (rien de mesuré).
+ */
+function fuelRoute({ coal = null, wood = null, home }) {
+  const all = [['wood', wood], ['coal', coal], ['home', home === undefined ? HOME_S + HOME_TREE_S : home === null ? null : HOME_S + home]];
+  const far = all.filter(([, s]) => s !== null && Number.isFinite(s)).sort((a, b) => a[1] - b[1]);
+  return far.length ? far[0][0] : null;
+}
+
 /** PUR — combustible visible le plus proche (distances, null = pas en vue) : 'coal' | 'wood' | null. */
 function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
   const c = hasPick && coal != null ? coal : Infinity;
@@ -710,7 +722,7 @@ module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron, LEAVE_NEAR,
-  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, SIDE_FAR,
+  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, SIDE_FAR,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, fuelAtLoad, furnaceJobPlan, jobReadyAt,

@@ -143,6 +143,15 @@ test('classifyImminent : un seul monstre, mais maison trop proche ou inconnue, a
   assert.strictEqual(classifyImminent({ ...s, health: 6.5 }), null, 'au-dessus, il se bat ou se replie');
 });
 
+// carteE7/NethBot1 6,14 : 11,6 PV, pelle de fer à 9,8 PV par coup, rien pour reculer. Attendre 6 PV, c'est attendre le coup d'avant la mort.
+test('classifyImminent : adossé à un zombie qui tue en deux coups → rentrer, à n importe quels PV', () => {
+  const s = { health: 11.6, armorPieces: 0, homeDist: 40, cornered: true, nearbyHostiles: 1 };
+  assert.strictEqual(classifyImminent(s), 'escape');
+  assert.strictEqual(classifyImminent({ ...s, cornered: false }), null);
+  assert.strictEqual(classifyImminent({ ...s, homeDist: 23 }), null, 'il l y suivrait');
+  assert.strictEqual(classifyImminent({ ...s, homeDist: null }), null);
+});
+
 // ─── ESSAIM : S'ÉCHAPPER AVANT LE SEUIL CRITIQUE (chrono 22/10 12:10-14:36) ──────────────────────
 // 15 `imminent_escape` à ≥ 2 hostiles pour les 3 mineurs, 11 suivis de la mort en 0-3 s (le plus
 // souvent AVANT le /home : la mise en sécurité seule prend jusqu'à 6 s). À ≤ 6 PV contre deux mobs en

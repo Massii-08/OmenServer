@@ -3,7 +3,32 @@
 // (FOOD_RUN_HUNGER), alors que sous 18 la régénération est déjà coupée : le bot restait à 1-2 PV.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { foodRunNeeded, FOOD_RUN_HUNGER } = require('./caution');
+const { foodRunNeeded, FOOD_RUN_HUNGER, mealWaits } = require('./caution');
+
+// 24/12 : sur 64 parties, 38 sorties sur 103 lâchaient un filon ou un four allumé avec plus de 8 PV et plus de 6 de faim.
+test('mealWaits : en forme, un filon ou une cuisson passe avant le repas (rejeu de quatre parties)', () => {
+  const cas = {
+    'dixu3/NethBot2 4,71 : premier bloc d une grappe de dix, bêtes à 59 blocs': { food: 9, hp: 20, work: 'vein', preyCost: 59 },
+    'dixv1/NethBot1 3,08 : en route vers neuf fers': { food: 9, hp: 20, work: 'vein', preyCost: 144 },
+    'carteC20/NethBot2 7,24 : douze fers au four, les derniers de son armure': { food: 8, hp: 19, work: 'furnace', preyCost: null },
+    'carteE9/NethBot3 5,88 : vingt-cinq fers au four': { food: 9, hp: 19, work: 'furnace', preyCost: 185 },
+  };
+  for (const [name, s] of Object.entries(cas)) assert.strictEqual(mealWaits(s), true, name);
+  const vein = { food: 9, hp: 20, work: 'vein', preyCost: null };
+  assert.strictEqual(mealWaits({ ...vein, work: null }), false, 'ni filon ni four : comme avant');
+  assert.strictEqual(mealWaits({ ...vein, preyCost: 40 }), false, 'une bête à moins de dix secondes');
+  assert.strictEqual(mealWaits({ ...vein, hp: 8 }), false, 'blessé : il ne remonte plus');
+  assert.strictEqual(mealWaits({ ...vein, hp: 11 }), true, 'rien ne le menace');
+  assert.strictEqual(mealWaits({ ...vein, hp: 11, fight: true }), false, 'un combat probable sans régénération');
+  assert.strictEqual(mealWaits({ ...vein, hp: 20, fight: true }), true, 'en forme, il se bat');
+});
+
+test('mealWaits : 6 de faim ou moins, la course est coupée : il finit le filon entamé (90 s au plus), puis il part', () => {
+  const s = { food: 4, hp: 18, work: 'vein', preyCost: 150 };       // dixv1/NethBot1 6,08 : coupé en route vers dix fers, rien trouvé
+  assert.deepStrictEqual([0, 60000, 90000, Infinity].map((heldMs) => mealWaits({ ...s, heldMs })), [true, true, false, false]);
+  assert.strictEqual(mealWaits({ ...s, food: 2 }), false, 'presque à sec : tout de suite');
+  assert.strictEqual(mealWaits({ ...s, food: undefined }), false, 'faim inconnue');
+});
 
 test('foodRunNeeded : blessé (≤ 10 PV) à faim 15-17 et ventre vide → quête prioritaire', () => {
   assert.strictEqual(foodRunNeeded({ food: 17, health: 2, foodItems: 0, now: 1e6, lastRunAt: 0 }), true);

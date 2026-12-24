@@ -430,6 +430,33 @@ test('foodHeldBy : une alerte retient trois ticks de suite au plus ; ensuite seu
   assert.strictEqual(now(), null);
 });
 
+// dixu3/NethBot2 4,71 et carteC20/NethBot2 7,24 : en forme, 8 ou 9 de faim, coupés au premier bloc d'une grappe et devant douze fers au four.
+test('foodHeldBy : en plein filon ou près de ses fours allumés le repas attend ; à 6 de faim il finit celui-là, pas le suivant', () => {
+  const sb = { t: 1e6, Date: { now: () => sb.t }, _caveAlert: () => null, _caveWay: null, foodWaits: require('./skills/caveTravel').foodWaits,
+    mealWaits: require('./caution').mealWaits, isMiningGoal: require('./regroup').isMiningGoal, bot: { food: 9, health: 20 },
+    _skillInFlight: 1, _curGoal: { name: 'mountain_iron', skill: 'mountainIron', at: 1 }, _furnaceJob: null, near: true, furnaceJobNear: () => sb.near,
+    prey: null, cheapestPrey: () => sb.prey, foe: null, _seenThreatDist: () => sb.foe, _struckBy: null, _foeAgo: (r) => (r ? sb.t - r.at : null) };
+  vm.createContext(sb);
+  run(sb, [SRC.match(/^let _foodAlertHolds = .+$/m)[0], SRC.match(/^let _mealHeld = .+$/m)[0], ...['foodWorkNow', 'foodFightNow', 'mealHeldBy', 'foodHeldBy'].map(fnSrc)].join('\n'));
+  const now = (o = {}) => { Object.assign(sb, o); return run(sb, 'foodHeldBy()'); };
+  assert.strictEqual(now(), 'vein');
+  assert.strictEqual(now({ prey: { cost: 30 } }), null, 'une bête à deux pas');
+  assert.strictEqual(now({ prey: null, _curGoal: { name: 'ingot_coal', skill: 'gather', at: 2 } }), null, 'ni filon ni four');
+  assert.strictEqual(now({ _furnaceJob: { readyAt: 2e6 } }), 'furnace');
+  assert.strictEqual(now({ near: false }), null, 'four laissé loin derrière');
+  Object.assign(sb.bot, { health: 11 });
+  assert.strictEqual(now({ _curGoal: { name: 'iron_deep', skill: 'branchMine', at: 3 } }), 'vein');
+  assert.strictEqual(now({ foe: 12 }), null, 'blessé, un monstre en vue');
+  assert.strictEqual(now({ foe: null, _struckBy: { at: sb.t - 5000 } }), null, 'touché il y a cinq secondes');
+  assert.strictEqual(now({ _struckBy: null, _curGoal: { name: 'iron_cave', skill: 'caveIron', at: 4 } }), null, 'blessé, dans une grotte');
+  Object.assign(sb.bot, { health: 18, food: 4 });
+  assert.strictEqual(now({ _curGoal: { name: 'mountain_iron', skill: 'mountainIron', at: 5 } }), 'vein', 'le filon entamé');
+  assert.strictEqual(now({ t: sb.t + 60000 }), 'vein');
+  assert.strictEqual(now({ t: sb.t + 30000 }), null, '90 s au plus');
+  assert.strictEqual(now(), 'vein', 'sortie bredouille : un filon avant de chercher encore');
+  assert.strictEqual(now({ _curGoal: { name: 'mountain_iron', skill: 'mountainIron', at: 6 } }), null, 'le suivant attendra');
+});
+
 // carteE3/NethBot3 7,22-7,47 : la sortie nourriture part en pleine fuite, son but est reposé à la fin, il ressort vers le creeper.
 test('foodRunTick : un creeper est là → la sortie attend la fin de la fuite avant de prendre la main', async () => {
   const sb = foodTickSandbox({ y: 15, food: 6 }); const order = [];
