@@ -4,6 +4,7 @@
 #   equipe : trois mineurs, objectif iron_armor, no_give + regroup (ce que l'API recoit pour le but final)
 #   menu   : les objectifs du menu actuel du site, sans option, comme un clic
 # Toutes les donnees restent dans /dev/shm/mc-bench/<bras> : rien n'est lu ni ecrit dans data/ de la production.
+# MC_SRC=<dossier qui contient mc-agent/> : essayer des bots pas encore installes, toujours avec le lanceur du site.
 import json
 import os
 import pathlib
@@ -17,6 +18,7 @@ MAX = float(sys.argv[4]) if len(sys.argv) > 4 else 25
 TUER = [(x.split('@')[0], float(x.split('@')[1])) for x in sys.argv[5:]]
 HOME = pathlib.Path.home()
 PROD = HOME / 'Projet serveur'
+BOTS = pathlib.Path(os.environ.get('MC_SRC') or PROD)
 B = HOME / 'mc-bench-1214'
 D = pathlib.Path('/dev/shm/mc-bench') / A
 S = D / 'srv'
@@ -28,7 +30,7 @@ if D.exists() or (B / A).exists():
 # 1. copie de la version installee (sans node_modules : lien en lecture)
 CODE.mkdir(parents=True)
 for d in ('backend', 'mc-agent'):
-    shutil.copytree(PROD / d, CODE / d, ignore=shutil.ignore_patterns('node_modules', '__pycache__', '.claude-flow', '.swarm'))
+    shutil.copytree((BOTS if d == 'mc-agent' else PROD) / d, CODE / d, ignore=shutil.ignore_patterns('node_modules', '__pycache__', '.claude-flow', '.swarm'))
 (CODE / 'mc-agent' / 'node_modules').symlink_to(PROD / 'mc-agent' / 'node_modules')
 (CODE / 'data').mkdir()
 (D / 'logs').mkdir()
