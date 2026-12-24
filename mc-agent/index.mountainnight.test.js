@@ -20,7 +20,7 @@ test('runMountainIron trace mountain_iron start/done avec le compte de blocs vis
   const body = SRC.slice(SRC.indexOf('async function runMountainIron'), SRC.indexOf('async function runMountainIron') + 6000);
   assert.match(body, /type: 'mountain_iron', phase: 'start', visible: target\.visible/);
   assert.match(body, /type: 'mountain_iron', phase: 'done', outcome: m\.outcome, visible: target\.visible/);
-  assert.match(body, /floodFillVein\(bot, ore, step\)/);          // outil récoltant + garde lave, coupé par l'arrêt du chantier
+  assert.match(body, /floodFillVein\(bot, ore, step, 64, \{ deadline: step\.until \}\)/);   // outil récoltant + garde lave, coupé par l'arrêt du chantier, à l'heure dite
   assert.match(body, /_caveInvTier\(\) >= 2/);                      // jamais sans pioche pierre+
 });
 
