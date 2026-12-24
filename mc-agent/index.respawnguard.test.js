@@ -176,6 +176,7 @@ function hideSandbox({ inFlight = null, night = false, shelter = null, fled = fa
   sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
   vm.createContext(sb);
   run(sb, constSrc('THREAT_HIDE_MAX_MS'));
+  run(sb, constSrc('HIDE_CLOSE_EXTRA_MS'));
   run(sb, fnSrc('withTimeout'));
   run(sb, fnSrc('hideFromThreat'));
   return sb;

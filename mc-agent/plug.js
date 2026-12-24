@@ -58,8 +58,8 @@ function plugSpot({ from, standAt, holesAt, foes = [], blocks = 0, maxSteps = PL
 
 // ─── FERMER DERRIÈRE SOI (24/12, carteE6/NethBot1 1,31 → 1,64) ──────────────────────────────────
 // Échappé à un zombie à la pelle de fer (9,8 PV par coup), il creuse son escalier de pierre et le laisse ouvert : le zombie y
-// descend derrière lui, mort 18 s plus tard. Sur 1780 chantiers (96 parties), un monstre revient dans les 90 s pour 29 des 192
-// ouverts moins de 30 s après un combat, 19 morts (10 %) ; pour 34 des 1588 autres, 17 morts (1 %).
+// descend derrière lui, mort 18 s plus tard. Sur 1834 chantiers (64 parties), un monstre revient dans les 90 s pour 30 des 194
+// ouverts moins de 30 s après un combat, 19 morts (10 %) ; pour 34 des 1640 autres, 17 morts (1 %).
 const BEHIND_MS = 30000;        // pas revu depuis : il ne suit plus
 const BEHIND_RADIUS = 24;
 const BEHIND_SIGHT = 16;        // je le vois de si près : lui aussi
