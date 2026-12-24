@@ -132,6 +132,44 @@ test('sprint coupé par la faim : il monte la marche au pas, sans revenir sur se
   assert.ok(!all.bad, all.join(' | '));
 });
 
+// ─── LE PONT (24/12, carteE20/NethBot2 5,88 : 17 s pour 7 blocs, dont deux par bloc à pousser en avant ET en arrière) ───
+/** Un vide de trois blocs, des pavés en main. Dès qu'il recule vers le bord pour poser, le pont apparaît : le chemin est refait, il n'a plus qu'à marcher. */
+async function bridged(stride) {
+  let filled = false, both = 0, alone = 0, n = 0;
+  const world = (x, y) => (y < 64 && (x < 3 || x > 5 || (filled && y === 63)) ? 'stone' : 'air');
+  const setup = (bot) => {
+    const it = { type: registry.itemsByName.cobblestone.id, name: 'cobblestone', count: 32 }, c = bot.controlState;
+    bot.inventory.items = () => [it]; bot.pathfinder.movements.scafoldingBlocks = [it.type]; bot.pathfinder.movements.allowParkour = false;
+    bot.equip = async () => {}; bot.placeBlock = () => new Promise(() => {});
+    bot.on('physicsTick', () => {                          // après la bibliothèque, avant la foulée
+      if (filled) { if (c.forward && c.back) both++; else if (c.back) alone++; return; }
+      if (!bot.pathfinder.isBuilding() || !c.back || ++n < 4) return;       // l'aller-retour du serveur
+      const was = [3, 4, 5].map((x) => bot.blockAt(new Vec3(x, 63, 0)));
+      filled = true;
+      for (const b of was) bot.emit('blockUpdate', b, bot.blockAt(b.position));
+    });
+  };
+  const r = await walk(world, [0.5, 64, 0.5], new PF.goals.GoalBlock(9, 64, 0), { stride, setup, ticks: 300 });
+  return { done: r.done, ticks: r.ticks, filled, both, alone, sneak: r.bot.controlState.sneak };
+}
+
+test('la pose finie, « reculer » est relâché : il marche sur le pont tout de suite', async () => {
+  const old = await bridged(false), neu = await bridged(true);
+  assert.ok(old.filled && old.both + old.alone >= 30, 'témoin : ' + JSON.stringify(old));
+  assert.deepStrictEqual([neu.done, neu.both, neu.alone, neu.sneak], [true, 0, 0, false], JSON.stringify(neu));
+  assert.ok(neu.ticks <= old.ticks - 30, `sans attendre : ${old.ticks} → ${neu.ticks} ticks`);
+});
+
+test('« reculer » tenu par un autre (combat, esquive) n\'est pas touché ; en avant et en arrière ensemble, il avance', async () => {
+  const bot = makeBot(flat(), [0.5, 64, 0.5]); installStride(bot);
+  bot.setControlState('back', true); bot.setControlState('sneak', true);
+  for (let i = 0; i < 20; i++) bot.step();
+  assert.deepStrictEqual([bot.controlState.back, bot.controlState.sneak], [true, true]);
+  const push = (b) => { let n = 0; b.on('physicsTick', () => { if (++n === 10) b.setControlState('back', true); }); };   // une touche restée pressée en pleine marche
+  const r = await walk(flat(), [0.5, 64, 0.5], new PF.goals.GoalBlock(9, 64, 0), { stride: true, setup: push, ticks: 120 });
+  assert.ok(r.done && r.ticks <= 60, `${r.done} ${r.ticks}`);
+});
+
 test('stillAhead : de derrière, rien ; entre deux cases, la suivante', () => {
   const cut = [1, 2, 3, 4, 5].map((x) => node(x + 0.5, 64, 0.5)), aim = node(9.5, 64, 0.5);
   const left = (x) => stillAhead(cut, aim, new Vec3(x, 64, 0.5)).map((n) => n.x);

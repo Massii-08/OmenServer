@@ -179,8 +179,22 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
   bot.on('path_stop', drop);
   bot.on('path_reset', (why) => { if (why === 'stuck') deadEnd('stuck'); drop(); });
 
+  /**
+   * Pour poser un pont elle recule, accroupie, jusqu'au bord. Le bloc apparaît, elle refait son chemin et oublie ces deux touches : il poussait
+   * en avant ET en arrière, deux secondes sur place, ou repartait seul à reculons, debout, jusqu'au vide (labo, carte E, −54,15,−30).
+   * Accroupi ET à reculons pendant une pose : ce sont les siennes. Un combat ou une esquive reculent sans poser, on n'y touche pas.
+   */
+  let backing = false;
+  function letGo() {
+    if (pf().isBuilding()) { backing = bot.getControlState('back') && bot.getControlState('sneak'); return; }
+    if (!backing) return;
+    backing = false;
+    bot.setControlState('back', false); bot.setControlState('sneak', false);   // la garde du bord le reprend dans le même tick s'il le faut
+  }
+
   // Avant elle : couper court d'ici. `here()` lui fait noter que le bot avance.
   bot.prependListener('physicsTick', () => {
+    letGo();
     const e = bot.entity;
     top = top == null || e.onGround || e.isInWater ? e.position.y : Math.max(top, e.position.y);
     if (wanted !== null && bot.getControlState('forward') !== wanted) calm();   // un autre tient les touches
@@ -188,6 +202,7 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
   });
   // Après elle : la case visée ne passe plus → on lui rend le chemin, puis on cherche ailleurs.
   bot.on('physicsTick', () => {
+    letGo();
     const e = bot.entity, p = e.position, on = !!path && path.length > 0;
     if (last && on && !busy() && !e.isInWater) { sum.ticks++; sum.blocks += Math.hypot(p.x - last.x, p.z - last.z); }
     last = p.clone();
@@ -199,6 +214,7 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     wanted = null;
     if (!on || busy() || !free(path[0]) || bot.usingHeldItem) { calm(); return; }
     wanted = !!bot.getControlState('forward');
+    if (wanted && bot.getControlState('back')) bot.setControlState('back', false);   // elle marche : les deux ensemble, il ne bougerait plus
     if (!wanted && skipped.length && path[0] === aim) {
       const left = stillAhead(skipped, aim, p);
       skipped = [];
