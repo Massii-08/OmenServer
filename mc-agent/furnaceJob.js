@@ -633,17 +633,36 @@ function furnaceStay({ job, now, near, skill, local = false } = {}) {
 }
 
 /**
- * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée, site = grappe de montagne (sideSite) ;
- * coal / wood (équiv. planches) / cobble = poche ; tried = sortes déjà faites pendant cette cuisson.
+ * PUR — ce qui manque vraiment pour finir, ce lot sorti : { coal, wood (bûches), stone } à ramasser pendant la cuisson, 0 = laisser.
+ * 24/12, huit parties : 61 corvées de charbon, de bois et de pierre, 21 utiles (pierre 5 sur 19 : les trois fours étaient déjà là), et
+ * chacune fait reprendre les lingots deux secondes plus tard.
+ * `ovens` : les fours qui cuisent, ils reviennent en poche ; `iron` : les fers encore à fondre après eux ; `planks` : ce qui manque au
+ * compte du bois (goals.woodNeed) ; `keep` : les pierres à garder.
  */
-function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0, wood = 0, cobble = 0, tried = [], outside = true } = {}) {
+function nearNeeds({ items = [], ovens = 0, iron = 0, planks = 0, keep = BATTERY_STONE_KEEP } = {}) {
+  const have = items.concat({ name: 'furnace', count: ovens });
+  const t = _totals(have);
+  const short = Math.max(0, planks);
+  const plan = batteryPlan({ items: have.concat({ name: 'coal', count: 64 }, { name: 'cobblestone', count: 64 }), count: iron, canCraft: true, keep });
+  // Un charbon libère cinq planches : à deux pas du four, il évite une sortie bois.
+  let coal = plan ? Math.min(BATTERY_MAX, Math.ceil(Math.min(iron, short * 1.5) / 8)) : 0;
+  while (plan && coal < BATTERY_MAX && !batteryLoads(have.concat({ name: 'coal', count: coal }), plan.count, plan.n, 0)) coal++;
+  if (plan && !t.torch) coal = Math.max(coal, TORCH_COAL_KEEP - (t.coal || 0) - (t.charcoal || 0));
+  return { coal, wood: Math.ceil(short / PLANKS_PER_LOG), stone: plan ? stoneShort(have, plan.craft, keep) : 0 };
+}
+
+/**
+ * PUR — quoi faire autour du four pendant la cuisson ? seen = {iron, coal, wood, stone} visibles à portée, site = grappe de montagne (sideSite) ;
+ * coal = poche ; need = ce qui manque (nearNeeds) ; tried = sortes déjà faites pendant cette cuisson.
+ */
+function nearWorkPick({ seen = {}, hasPick = false, ironWanted = false, coal = 0, need = {}, tried = [], outside = true } = {}) {
   if (!outside) return null;
-  const ok = (k) => !!seen[k] && !tried.includes(k);
+  const ok = (k) => !!seen[k] && need[k] !== 0 && !tried.includes(k);
   if (hasPick && ironWanted && ok('iron')) return { kind: 'iron', count: 4 };
   if (hasPick && ironWanted && ok('site') && !(coal < BATTERY_MAX && ok('coal'))) return { kind: 'site', count: 0 };   // un charbon par four
-  if (hasPick && coal < 16 && ok('coal')) return { kind: 'coal', count: 4 };
-  if (wood < 24 && ok('wood')) return { kind: 'wood', count: 3 };
-  if (hasPick && cobble < 32 && ok('stone')) return { kind: 'stone', count: 12 };
+  if (hasPick && ok('coal')) return { kind: 'coal', count: need.coal };
+  if (ok('wood')) return { kind: 'wood', count: need.wood };
+  if (hasPick && ok('stone')) return { kind: 'stone', count: need.stone };
   return null;
 }
 
@@ -659,7 +678,7 @@ module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, LEAVE_NEAR,
-  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, sideSite, SIDE_OVER_MS,
+  woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, sideSite, SIDE_OVER_MS,
   FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, fuelAtLoad, furnaceJobPlan, jobReadyAt,
