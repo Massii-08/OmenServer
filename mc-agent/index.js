@@ -298,7 +298,7 @@ const {
   nightLockdown, nightPlannerStep, lockdownShelterNote, NIGHT_SHELTER_GAP_MS, NIGHT_UNDERGROUND_Y,
   // FAMINE (run world_mn15, 18/08 — 5 « starved to death » en 10 min sur des bots BLINDÉS) :
   // le déclencheur PRÉCOCE de la quête de nourriture, et son rationnement adaptatif (v7).
-  foodRunNeeded, foodRunCooldownAfter, FOOD_RUN_COOLDOWN_MS,
+  foodRunNeeded, foodRunCooldownAfter, FOOD_RUN_COOLDOWN_MS, mealWaits,
   // Plancher de surface de la chasse — lu par `fishAtKnownWater` (mode « expédition », non appelé).
   FOOD_SURFACE_Y, FOOD_HOME_HUNGER, FOOD_HOME_NEAR,
 } = require('./caution');
@@ -15638,7 +15638,7 @@ async function foodWarpHome({ ms, y, food }) {
   _surfaceTripBusy = true;
   try {
     emit({ type: 'food_surface_trip', y: Math.round(y), food });
-    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: true });
+    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: true, back: true });   // ce qui cuit reste à cuire
     // Signet du chantier AVANT de remonter : foodRunTick y renvoie le bot une fois nourri (/home work).
     markWorkBeforeTrip('food');
     _foodSurfaceTripAt = Date.now();
@@ -21775,9 +21775,36 @@ let _foodRunCooldownMs = FOOD_RUN_COOLDOWN_MS;
 // combat (wireCombatLoot). Le rationnement n'est PAS consommé : à l'aube la quête part au 1er tick.
 let _foodRunSterile = 0;   // sorties sans aucun gain d'affilée (niveau MODULE, piège #56)
 let _foodAlertHolds = 0;   // ticks de suite retenus par une alerte (trois au plus : un verrou jamais rendu affamerait le bot)
+let _mealHeld = null;      // { key, at } : à 6 de faim ou moins, le filon (ou la cuisson) qu'il finit avant de partir
+
+/** Le filon ou la cuisson que le repas couperait, ou null. */
+function foodWorkNow() {
+  if (_skillInFlight > 0 && _curGoal && (isMiningGoal(_curGoal) || /^(mountainIron|surfaceIronTrip)$/.test(_curGoal.skill))) return 'vein';
+  return _furnaceJob && furnaceJobNear() ? 'furnace' : null;
+}
+/** Combat probable : un monstre en vue, un coup reçu il y a moins de 20 s, ou une grotte. */
+function foodFightNow() {
+  const hit = _foeAgo(_struckBy);
+  return (hit !== null && hit < 20000) || _seenThreatDist() !== null || !!(_skillInFlight > 0 && _curGoal && /^cave/.test(_curGoal.skill));
+}
+/** Le travail en cours passe avant le repas (caution.mealWaits) → 'vein' | 'furnace' ; null : il part. */
+function mealHeldBy() {
+  const work = foodWorkNow();
+  if (!work) return null;
+  const now = Date.now();
+  const key = work === 'furnace' ? work : _curGoal.at;
+  if (bot.food > 6) _mealHeld = null;
+  else if (!_mealHeld || now - _mealHeld.at > 5 * 60000) _mealHeld = { key, at: now };
+  const near = cheapestPrey(bot, { radius: 48 });
+  const wait = mealWaits({ food: bot.food, hp: bot.health, work, preyCost: near ? near.cost : null, fight: foodFightNow(),
+    heldMs: !_mealHeld ? 0 : _mealHeld.key === key ? now - _mealHeld.at : Infinity });
+  if (!wait) _mealHeld = null;                                 // bredouille, il finira un autre filon avant de chercher encore
+  return wait ? work : null;
+}
 /**
  * Ce qui retient une sortie nourriture due, ou null (23/12). Une alerte : prendre la main arrête la fuite (carteE3/NethBot3 7.37,
  * creeper à 4,6 blocs, mort 6 s après). Une sortie de grotte passée la moitié : carteC13/NethBot2 16.8, 79 s perdues à 8 blocs de 11 fers.
+ * Et, en forme, le filon ou la cuisson en cours.
  */
 function foodHeldBy() {
   const who = _caveAlert();
@@ -21785,7 +21812,8 @@ function foodHeldBy() {
   if (who && _foodAlertHolds <= 3) return who;
   _foodAlertHolds = 0;
   const w = _caveWay;
-  return w && foodWaits({ food: bot.food, hp: bot.health, d0: w.d0, d: w.dist(), mining: w.mining }) ? 'iron_cave' : null;
+  if (w && foodWaits({ food: bot.food, hp: bot.health, d0: w.d0, d: w.dist(), mining: w.mining })) return 'iron_cave';
+  return typeof mealHeldBy === 'function' ? mealHeldBy() : null;
 }
 /** `inGoal` : appelée DEPUIS un but du planner (recoverLowHp) — il tient déjà la main, l'attendre serait s'attendre soi-même (30 s perdues, 4 fois sur 4). */
 async function foodRunTick({ inGoal = false } = {}) {
@@ -21841,7 +21869,7 @@ async function foodRunTick({ inGoal = false } = {}) {
     // capture), puis le planner est rallumé dans le `finally`.
     _foodTok = inGoal ? null : await foodRunTakeover();
     if (_foodTok && _foodTok.cancelled) return;          // un autre maître a pris la main pendant l'attente
-    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: bot.food <= 6 });   // le fer prêt part avec nous
+    if (typeof furnaceBeforeLeaving === 'function') await furnaceBeforeLeaving('food', { hurry: bot.food <= 6, back: true });   // le fer prêt part avec nous
     // 70 s (19/10 : « la VITESSE ») et non plus 240 s : ensureFood tient dans un budget de 60 s dont
     // chaque phase est rognée, ces 10 s de marge ne sont qu'un garde-fou d'exécution. + FOOD_TRIP_MS :
     // l'EXPÉDITION vers le gibier (aucun passif en vue, vraie faim, jour) a son propre plafond de 75 s,

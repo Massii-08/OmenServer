@@ -401,6 +401,24 @@ function foodRunNeeded(sig = {}) {
   return true;
 }
 
+// LE FILON ET LA CUISSON D'ABORD (24/12). 64 parties : 38 sorties sur 103 lâchaient un filon ou un four allumé avec plus de 8 PV et plus de
+// 6 de faim ; 23 min, 21 fois sans rien rapporter. dixu3/NethBot2 4,71 : 20 PV, 9 de faim, coupé au premier bloc d'une grappe de dix.
+const MEAL_HUNGER = 6;                       // la course est coupée
+const MEAL_HP = 8;
+const MEAL_FIT_HP = 12;                      // au-dessus il se bat ; en dessous, sans régénération, un combat probable l'envoie manger
+const MEAL_PREY_COST = 43;                   // dix secondes de marche, dénivelé compris (hunt.preyCost)
+const MEAL_LAST_VEIN_MS = 90000;
+
+/**
+ * PUR — la sortie nourriture due attend-elle la fin du travail en cours ? `work` = 'vein' | 'furnace' | null, `preyCost` = la bête la plus
+ * proche, `fight` = combat probable, `heldMs` = depuis quand il finit son dernier filon à 6 de faim ou moins (Infinity : il est fini).
+ */
+function mealWaits({ food, hp, work, preyCost = null, fight = false, heldMs = 0 } = {}) {
+  if (!work || !(hp > MEAL_HP) || (fight && !(hp > MEAL_FIT_HP))) return false;
+  if (preyCost !== null && preyCost <= MEAL_PREY_COST) return false;
+  return food > MEAL_HUNGER || (food > 2 && heldMs < MEAL_LAST_VEIN_MS);
+}
+
 // ─── 7) v7 : ALLER LÀ OÙ LA NOURRITURE EST (run world_mn15, ~5 h de flotte v6) ──────────────────
 //
 // La section 6 avait branché la chaîne ; les compteurs du run montrent qu'elle tournait À VIDE :
@@ -554,7 +572,7 @@ module.exports = {
   normalizeSmeltResult,
   sprintAllowed, SPRINT_HUNGER_FLOOR, SPRINT_HUNGER_RESUME,
   stringHuntNeeded, STRING_HUNT_MIN_WORN,
-  foodRunNeeded, FOOD_RUN_HUNGER, FOOD_RUN_COOLDOWN_MS,
+  foodRunNeeded, FOOD_RUN_HUNGER, FOOD_RUN_COOLDOWN_MS, mealWaits,
   spiderHuntWindow, spiderHuntStreak, SPIDER_NO_SPIDER_MAX, SPIDER_BACKOFF_MS, SPIDER_DAWN_END,
   foodRunCooldownAfter, FOOD_RUN_STERILE_COOLDOWN_MS, FOOD_RUN_HERD_RETRY_MS,
   surfaceTripNeeded, FOOD_SURFACE_Y, FOOD_SURFACE_HUNGER, FOOD_HOME_HUNGER, FOOD_HOME_NEAR, FOOD_RUN_STUCK_MS,
