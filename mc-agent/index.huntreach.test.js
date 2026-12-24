@@ -51,6 +51,7 @@ function sandbox(o = {}) {
     nearbyHostiles: () => (o.combat || []).map((h) => ({ name: h.name, position: { x: h.d, y: 0, z: 0 } })),
     attackDamage: () => (o.atk == null ? 6 : o.atk),
     combatEatBlocked: E.combatEatBlocked, COMBAT_EAT_REACH: E.COMBAT_EAT_REACH,
+    ...(o.lava ? { escapeMaster: () => 'lava', _lavaExit: o.lava } : {}),
     bot: {
       food: o.food, health: o.health, entity: { position: { x: 0, y: 0, z: 0 } },
       pvp: { target: o.fighting ? { name: 'zombie' } : null },
@@ -281,4 +282,10 @@ test('filet : muré dans l abri, zombie collé → il mange', async () => {
 test('filet : zombie à 5 blocs → bouchée normale', async () => {
   const sb = sandbox({ food: 6, health: 11, items: ['beef'], combat: [{ name: 'zombie', d: 5 }] });
   assert.strictEqual(await sb.hungerNetTick(), true);
+});
+
+test('en feu : il mange quand il attend sans bouger la fin du feu, pas quand il court à l eau', async () => {
+  const o = { food: 14, health: 9, items: ['bread'], combat: [] };
+  assert.strictEqual(await sandbox({ ...o, lava: { phase: 'burn', idle: true } }).hungerNetTick(), true);
+  assert.strictEqual(await sandbox({ ...o, lava: { phase: 'burn' } }).hungerNetTick(), false);
 });

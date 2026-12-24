@@ -1554,7 +1554,7 @@ async function safeWarpHome(name, opts = {}) {
   const NOT_SENT = { warped: false, cancelled: false, notSent: true };
   let r = homewarp.goHome(bot, name, goOpts) ? await awaitWarp(opts) : NOT_SENT;
   if (dead()) return drop();
-  if (!r.warped && r.cancelled) {       // annulé (coup reçu/mouvement) → re-sécuriser + 1 retry
+  if (!r.warped && r.cancelled && goOpts.ctx !== 'burn') {   // annulé (coup reçu/mouvement) → re-sécuriser + 1 retry ; en feu, il le serait encore
     emit({ type: 'safe_warp_retry', name, tactic });
     await wall(tactic === 'none' ? 'seal' : tactic);
     if (dead()) return drop();
@@ -14065,6 +14065,7 @@ function noteSafeArrival() {
   _safeArrival = (async () => {
     await sleep(600);                       // position et blocs de l'arrivée reçus
     if (gen !== _lifeGen || bot.isAlive === false || !isInWater(bot)) return false;
+    if ((_lavaExit || Date.now() - _dousedAt < 3000) && _safeHomePos && _distTo(_safeHomePos) > 2) return false;   // il brûlait : c'est lui qui a couru à l'eau
     _safeWet = true;
     _safeHomeSet = false;
     _safeHomeSurface = false;
@@ -14198,6 +14199,8 @@ function imminentVerdictNow(s) {
     && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false, foeDist: null, struckMs: null })) !== 'escape';
   // Fuite due à UN SEUL ennemi, /home indisponible : s'immobiliser sous ses coups serait pire → signet, il se bat ou fuit.
   if (solo && verdict === 'escape_no_warp') verdict = 'bookmark';
+  // Dans la lave ou en feu, personne autour : la sortie choisit déjà entre l'eau et la maison (burnDecide, 24/12).
+  if (typeof _lavaExit !== 'undefined' && _lavaExit && !(s && (s.nearbyHostiles > 0 || s.shooterSees)) && /^escape/.test(verdict || '')) verdict = 'bookmark';
   // Butin en cours de reprise : son ramassage décide lui-même quand partir, sauf noyade ou lave.
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !(s && s.inWater)) verdict = null;   // il court : ni mur, ni /home vers les mêmes monstres
@@ -14254,7 +14257,7 @@ function imminentTick() {
     try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
     // Face à un seul ennemi, le mur préalable (jusqu'à 6 s) coûte plus que le départ : /home tout de suite.
     const late = (r) => { if (r && r.warped) return; _imminentRetryAt = Date.now() + IMMINENT_RETRY_MS; release(); };   // pas parti : il se bat
-    safeWarpHome('safe', solo ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).then(late, late);
+    safeWarpHome('safe', solo || (typeof _lavaExit !== 'undefined' && _lavaExit) ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).then(late, late);
     if (s.nearbyHostiles >= NEST_MOBS) noteNest(bot.entity.position, 'imminent', s.nearbyHostiles);
   } else if (verdict === 'escape_no_warp') {
     emit({ type: 'imminent_escape_no_warp', hp: s.health, inWater: s.inWater });
@@ -14293,6 +14296,7 @@ function imminentOnHurt() {
  * Un /home safe tapé sur ORDRE (commande LLM/joueur) ne passe pas par ici : il n'est jamais bloqué.
  */
 function safeHomeVeto(ctx) {
+  if (ctx === 'burn') return null;   // en feu : déjà pesé (burnHome), et une maison dans l'eau l'éteint
   if (_safeWet) return { veto: true, why: 'wet' };   // il dépose dans l'eau : personne n'y retourne avant re-pose
   if (ctx === 'rdv') return null;   // un donneur en armure est SUR PLACE et n'appelle que si le coin est calme (meetAtBase)
   if (ctx === 'iron_aid' && _wornArmor().size >= 4 && bot.health >= 12) return null;   // et lui, complet et en forme, y va
@@ -20589,7 +20593,7 @@ bot._mcaSafeVeto = (ctx) => !!safeHomeVeto(ctx);
 // Qui tient les jambes ou la main ? Lu à chaque tick par le pas direct (skills/stepTo.js) : il lâche tout aussitôt.
 bot._mcaMoveHeld = () => escapeMaster() || handBusy() || (_waterLock.holder() ? 'swim' : null) || (goalHeld(_creeperHold, Date.now()) ? _creeperHold.owner || 'hold' : null);
 // ANTI-VIDE (22/10) : homewarp.bookmark refuse un home au-dessus du vide — on le DIT (jamais en silence).
-bot._mcaWarpHold = (n, o) => _deathDebtBusy && !(o && (o.ctx === 'death_loot' || o.ctx === 'imminent'));   // cf. recoverDeathLoot
+bot._mcaWarpHold = (n, o) => _deathDebtBusy && !(o && (o.ctx === 'death_loot' || o.ctx === 'imminent' || o.ctx === 'burn'));   // cf. recoverDeathLoot
 bot._mcaOnBookmarked = (i) => _onBookmarked(i);   // mémo deepWork (un /sethome work ailleurs remplace le chantier)
 bot._mcaWorkVeto = (op) => workNest(op);          // ni /sethome work ni /home work dans un nid de monstres
 bot._mcaOnBookmarkRefused = (i) => { try {
@@ -21207,7 +21211,8 @@ let _eatBackoffUntil = 0;
 // bouchée : un hostile à ≤ 3,5 blocs et un coup possible (ou PV > 4). Trace `eat_held_combat` au plus / 5 s.
 let _combatEatHeldEmitAt = -Infinity;
 function _combatEatHeld(tag, { sealed = false } = {}) {
-  if (typeof escapeMaster === 'function' && escapeMaster() && !sealed) return true;   // on court ou on mure : les mains sont prises
+  const still = typeof _lavaExit !== 'undefined' && !!_lavaExit && _lavaExit.idle === true;   // il finit de brûler sans bouger : il mange
+  if (typeof escapeMaster === 'function' && escapeMaster() && !sealed && !still) return true;   // on court ou on mure : les mains sont prises
   if (!sealed && typeof underFire === 'function' && underFire()) return true;          // un tireur nous voit : d'abord sortir de sa vue
   let nearestDist = null;
   try {
@@ -21864,6 +21869,8 @@ let _creeperZone = null;               // le dernier creeper fui, encore vivant 
 let _lavaExit = null;                  // sortie de lave en cours : { t0, hp0, phase, lease, ... } | null
 let _dousing = false;                  // seau d'eau en main
 let _burnCheckAt = 0;
+let _hot = { at: 0, s: 0 };            // dernier contact qui l'a enflammé, et ce que le feu dure après
+let _dousedAt = 0;                     // éteint dans l'eau : ce bain-là n'est pas une maison noyée
 let _edgeSneak = false;                // c'est NOUS qui tenons l'accroupi
 let _edgeHeldAt = 0;
 let _witchFlee = null;                 // fuite de sorcière en cours | null
@@ -22250,6 +22257,8 @@ const LAVA_EXIT_TICK_MS = 50;
 const LAVA_EXIT_MAX_MS = 8000;
 const BURN_CHECK_MS = 500;
 const BURN_ALONE_HP = 14;              // en feu sans lave (flèche, zombie) : au-dessus, le travail continue
+const BURN_STEPS = 40;                 // ~8 s de course : la moitié du feu que laisse la lave
+const BURN_WARP_MS = 1500;             // un /home sans délai part en 0,1 s ; l'arrivée est lisible peu après
 
 /** 'lava' | 'fire' (les pieds dedans) | 'burning' (en feu) | null. */
 function burnState() {
@@ -22262,10 +22271,54 @@ function burnState() {
   return typeof flags === 'number' && (flags & 0x01) && !ent.isInWater ? 'burning' : null;
 }
 
+/** Secondes de feu qui restent : 15 après la lave, 8 après un feu, 5 si l'on n'en a pas vu la cause (flèche, zombie). Lu à chaque tick. */
+function burnLeft(st, now) {
+  const left = () => _hot.s - (now - _hot.at) / 1000;
+  if (!st) { if (now - _hot.at > 1000) _hot.s = 0; return 0; }   // la marque « en feu » arrive un instant après le contact
+  if (st === 'lava') _hot = { at: now, s: lavaExit.LAVA_FIRE_S };
+  else if (st === 'fire' && left() < 8) _hot = { at: now, s: 8 };
+  else if (st === 'burning' && !(_hot.s > 0)) _hot = { at: now, s: 5 };
+  return Math.max(1, left());
+}
+
+/** La maison vue par un bot en feu : { steps : pas jusqu'à l'eau (null = pas vue), camped } ; null = aucun /home à attendre, ou il y est déjà. */
+function burnHome(blockAt) {
+  if (!_safeHomePos || safeWarpDown() || safeHomeKnownMissing() || _distTo(_safeHomePos) < 8) return null;
+  const v = safeHomeVeto('burn_look');
+  const w = v && v.why === 'wet' ? { steps: 0 } : lavaExit.waterRoute({ blockAt, self: _safeHomePos, maxSteps: BURN_STEPS });
+  return { steps: w ? w.steps : null, camped: !!v && v.why !== 'wet' };
+}
+
+/** Ce qu'il fait de son feu (lavaExit.burnPlan). `self` = d'où il courra, `lava` = cases de lave jusque-là ; null = pas de sortie. */
+function burnDecide({ blockAt, self, left, lava = 0, bucket = false, home = true }) {
+  const reach = Math.ceil(Math.min(BURN_STEPS, lavaExit.RUN_BPS * Math.min(left, bot.health)));
+  const water = self ? lavaExit.waterRoute({ blockAt, self, maxSteps: reach }) : null;
+  const plan = lavaExit.burnPlan({ hp: bot.health, left, lava, water: water && water.steps, bucket, home: home && (() => burnHome(blockAt)) });
+  return Object.assign(plan, { water, left });
+}
+
+/** /home, une fois par sortie ; dans la lave, ses touches continuent de le sortir tant qu'il n'est pas parti. */
+function burnWarp(x, plan, now) {
+  x.warpAt = now;
+  const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+  emit({ type: 'burn_home', hp: r1(bot.health), left: r1(plan.left), foot: r1(plan.foot), far: r1(plan.far), phase: x.phase });
+  const h = bot._mcaLastHome;
+  if (h && h.name === HOME_SAFE && now - h.at < BURN_WARP_MS) return;      // un /home de secours vient de partir
+  const release = holdImminent(4000);
+  safeWarpHome(HOME_SAFE, { ctx: 'burn', tactic: 'none' }).catch((e) => swallow('lava:warp', e)).then(release);
+}
+
+/** Trop peu de PV pour travailler en brûlant, et à l'abri des coups : il finit de brûler sans bouger. */
+function burnIdle(left) {
+  const hit = _foeAgo(_struckBy);
+  return bot.health - left < lavaExit.KEEP_HP && !nearbyHostiles(bot, 8).length && !(hit !== null && hit < homewarp.STRUCK_MS);
+}
+
 /** Rend les touches, le bail et le but. Le skill interrompu re-choisit sa cible : son trajet passait par là. */
 function lavaExitEnd(why, now) {
   const x = _lavaExit;
   _lavaExit = null;
+  if (why === 'doused') _dousedAt = now;
   _burnCheckAt = now + (why === 'max' || why === 'preempted' ? 3000 : BURN_CHECK_MS);
   try {
     if (_creeperHold.owner === 'lava_exit') holdSetGoal(bot.pathfinder, _creeperHold, null);
@@ -22275,7 +22328,7 @@ function lavaExitEnd(why, now) {
     if (x.lease) _waterLock.release(x.lease);
   }
   emit({ type: 'lava_exit', why, took_ms: now - x.t0, lava_ms: x.lavaMs, hp0: Math.round(x.hp0 * 10) / 10,
-    hp: Math.round((bot.health || 0) * 10) / 10, to: x.to, bucket: x.bucket });
+    hp: Math.round((bot.health || 0) * 10) / 10, to: x.to, bucket: x.bucket, water: x.dest ? x.dest.steps : null, home: !!x.tpAt });
 }
 
 /** Seau d'eau aux pieds : éteint tout de suite, puis on reprend l'eau. Borné, jamais deux à la fois. */
@@ -22310,31 +22363,37 @@ function lavaSteer(route, self) {
 
 /**
  * Lave ou feu (carteC2, 23/12 : deux morts sans la moindre réaction avant 2,5 PV). Dedans → les touches jusqu'à la case
- * sûre la plus proche ; encore en feu → seau d'eau, sinon l'eau à ≤ 22 pas. Prioritaire sur tout, borné ; rend la main seul.
+ * sûre la plus proche ; encore en feu → seau d'eau, sinon l'eau à pied, sinon la maison (24/12, burnDecide), sinon il finit de
+ * brûler sans bouger. Prioritaire sur tout, borné ; rend la main seul.
  */
 function lavaExitTick() {
   if (!bot || !bot.entity || !bot.entity.position) return;
   const now = Date.now();
   try {
-    if (!(bot.health > 0)) { if (_lavaExit) lavaExitEnd('dead', now); return; }
+    if (!(bot.health > 0)) { _hot.s = 0; if (_lavaExit) lavaExitEnd('dead', now); return; }
     const p = bot.entity.position;
     const self = { x: p.x, y: p.y, z: p.z };
     const blockAt = (x, y, z) => bot.blockAt(vec3Lib(x, y, z));
     const st = burnState();
     const inside = st === 'lava' || st === 'fire';
+    const left = burnLeft(st, now);
     const bucket = () => bot.inventory.items().some((i) => i.name === 'water_bucket');
+    let plan = null;
     if (!_lavaExit) {
       if (!st) return;
       if (!inside) {
-        if (now < _burnCheckAt || bot.health > BURN_ALONE_HP || _shelterInFlight || escapeMaster()
+        if (now < _burnCheckAt || _shelterInFlight || escapeMaster()
             || (goalHeld(_creeperHold, now) && _creeperHold.owner !== 'duel')) return;
+        if (bot.health > BURN_ALONE_HP && bot.health - left >= lavaExit.KEEP_HP) return;
         _burnCheckAt = now + BURN_CHECK_MS;
-        if (!bucket() && !lavaExit.waterRoute({ blockAt, self })) return;     // rien pour s'éteindre : on continue
+        plan = burnDecide({ blockAt, self, left, bucket: bucket() });
+        if (plan.go === 'stay' && !(left > 5 && burnIdle(left))) return;     // rien pour s'éteindre : on continue
       }
       const doing = bot.targetDigBlock ? 'dig:' + bot.targetDigBlock.name : escapeMaster() || _creeperHold.owner || null;
       stopMotion({ force: true, vital: 'lava_escape', arm: true });
       bot._eatLockUntil = 0;
-      _lavaExit = { t0: now, hp0: bot.health, lavaMs: 0, lastAt: now, phase: inside ? 'lava' : 'burn', dest: null, to: null, bucket: false, warped: false,
+      _lavaExit = { t0: now, hp0: bot.health, lavaMs: 0, lastAt: now, phase: inside ? 'lava' : 'burn', dest: null, to: null, bucket: false,
+        until: now + LAVA_EXIT_MAX_MS, last: self, askedHp: null, warpAt: 0, tpAt: 0, planAt: 0,
         lease: _waterLock.acquire('lava_exit', WATER_PRIO.SURVIVAL, LAVA_EXIT_MAX_MS + 2000) };
       releaseGoalHold(_creeperHold);                       // la fuite en cours se verra « preempted »
       holdGoal(_creeperHold, now + LAVA_EXIT_MAX_MS + 500, 'lava_exit');
@@ -22345,18 +22404,33 @@ function lavaExitTick() {
     if (inside) x.lavaMs += now - x.lastAt;
     x.lastAt = now;
     if (_creeperHold.owner !== 'lava_exit') { lavaExitEnd('preempted', now); return; }
-    if (now - x.t0 >= LAVA_EXIT_MAX_MS) { lavaExitEnd('max', now); return; }
+    if (st === 'burning') {                                // le bail et le verrou durent autant que le feu, jamais plus
+      x.until = Math.max(x.until, _hot.at + _hot.s * 1000 + 1000);
+      holdGoal(_creeperHold, x.until + 500, 'lava_exit');
+      if (x.lease) _waterLock.renew(x.lease, x.until - now + 2000);
+    }
+    if (now >= x.until) { lavaExitEnd('max', now); return; }
+    // Emporté ailleurs (/home) : l'eau visée est restée là-bas (carteC18/NethBot3 : rentré à 5,6 PV, il a couru vers la grotte et y
+    // est mort, avec de l'eau à 20 pas de la maison).
+    if (Math.hypot(self.x - x.last.x, self.y - x.last.y, self.z - x.last.z) > 8) {
+      Object.assign(x, { phase: 'burn', dest: null, dry: false, tpAt: now, planAt: 0 });
+      for (const k of ['forward', 'jump']) bot.setControlState(k, false);
+      holdSetGoal(bot.pathfinder, _creeperHold, null);
+    }
+    x.last = self;
     if (inside) {
       if (x.dest) { x.dest = null; holdSetGoal(bot.pathfinder, _creeperHold, null); }
       x.phase = 'lava';
     }
     if (x.phase === 'lava' && (inside || !bot.entity.onGround)) {             // en l'air au-dessus de la mare : on continue
       const route = lavaExit.exitRoute({ blockAt, self });
-      if (route) { x.to = x.to || { x: route.x, y: route.y, z: route.z, steps: route.steps }; lavaSteer(route, self); return; }
-      bot.setControlState('jump', true);
-      if (!x.warped && bot.health <= 10) {                 // aucune sortie : le /home, tant qu'il reste de quoi arriver
-        x.warped = true;
-        safeWarpHome('safe', { ctx: 'imminent', tactic: 'none' }).catch((e) => swallow('lava:warp', e));
+      if (route) { x.to = x.to || { x: route.x, y: route.y, z: route.z, steps: route.steps }; lavaSteer(route, self); }
+      else bot.setControlState('jump', true);
+      // Au contact, puis à chaque coup : sortir et s'éteindre à pied, ou la maison tout de suite ? Le /home part pendant qu'il nage.
+      if (inside && !x.warpAt && x.askedHp !== bot.health) {
+        x.askedHp = bot.health;
+        plan = burnDecide({ blockAt, self: route && { x: route.x + 0.5, y: route.y, z: route.z + 0.5 }, left, lava: route ? route.lava : null, bucket: bucket() });
+        if (plan.go === 'home' || (!route && bot.health <= 10)) burnWarp(x, plan, now);     // sans issue, même une maison mal connue
       }
       return;
     }
@@ -22373,12 +22447,29 @@ function lavaExitTick() {
       douseWithBucket();
       return;
     }
-    if (!x.dest) {
-      x.dest = lavaExit.waterRoute({ blockAt, self });
-      if (!x.dest) { lavaExitEnd('out_burning', now); return; }
-      lavaGuard.strictFor(LAVA_EXIT_MAX_MS, now);
-      holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalBlock(x.dest.x, x.dest.y, x.dest.z));
+    if (x.dest) {                                          // il y court ; une seconde et demie sur place : pas par là
+      if (Math.hypot(self.x - x.mark.x, self.y - x.mark.y, self.z - x.mark.z) > 1) x.mark = Object.assign({ at: now }, self);
+      if (now - x.mark.at < BURN_WARP_MS) return;
+      Object.assign(x, { dest: null, dry: true, planAt: 0 });
+      holdSetGoal(bot.pathfinder, _creeperHold, null);
     }
+    if (now < x.planAt || (x.warpAt && !x.tpAt && now - x.warpAt < BURN_WARP_MS)) return;   // le /home est en route
+    x.planAt = now + BURN_CHECK_MS;
+    plan = plan || burnDecide({ blockAt, self: x.dry ? null : self, left, home: !x.warpAt });
+    if (plan.go === 'home') { burnWarp(x, plan, now); return; }
+    if (plan.water) {
+      x.dest = plan.water;
+      x.mark = Object.assign({ at: now }, self);
+      lavaGuard.strictFor(x.until - now, now);
+      holdSetGoal(bot.pathfinder, _creeperHold, new pfGoals.GoalBlock(x.dest.x, x.dest.y, x.dest.z));
+      return;
+    }
+    if (x.tpAt && now - x.tpAt < BURN_WARP_MS) return;     // le terrain de la maison arrive
+    if (burnIdle(left)) {
+      if (!x.idle) { x.idle = true; emit({ type: 'burn_wait', hp: Math.round(bot.health * 10) / 10, left: Math.round(left) }); }
+      return;
+    }
+    lavaExitEnd('out_burning', now);
   } catch (e) {
     swallow('lava:exit', e);
     if (_lavaExit) lavaExitEnd('error', now);
