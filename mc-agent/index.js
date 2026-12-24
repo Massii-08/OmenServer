@@ -105,7 +105,7 @@ const oregrab = require('./oregrab');
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
-  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, sideSite, SIDE_OVER_MS, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearWorkPick, nearestFuel,
+  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, sideSite, SIDE_OVER_MS, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits,
   BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
@@ -11373,7 +11373,16 @@ function fuelInSight() {
 const NEAR_WORK_NAMES = {
   iron: ['iron_ore', 'deepslate_iron_ore'], coal: ['coal_ore', 'deepslate_coal_ore'], stone: ['stone'],
 };
-/** Travail d'appoint autour du four jusqu'à `until`. Rien d'utile en vue → attendre devant. Jamais de throw. */
+/** Ce qui manque pour finir, ce lot sorti (furnaceJob.nearNeeds) : mon armure, ou celle du coéquipier que j'équipe. */
+function nearNeedsNow() {
+  const b = batteryHere();
+  const aid = world.objective && world.objective.type === 'iron_help' ? helpIronLeftNow() : 0;
+  const wood = _invTotal((i) => i.name.endsWith('_planks')) + PLANKS_PER_LOG * _invTotal((i) => i.name.endsWith('_log'));
+  return nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep: b.keep, planks: woodStillNeeded() - wood,
+    iron: Math.max(b.short - (Number(_furnaceJob.count) || 0), _invTotal((i) => i.name === 'raw_iron') + aid) });
+}
+
+/** Travail d'appoint autour du four jusqu'à `until` : seulement ce qui manque, sinon attendre devant, prêt. Jamais de throw. */
 async function workNearFurnace(until, tok) {
   const tried = [];
   const names = (kind) => NEAR_WORK_NAMES[kind] || Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
@@ -11397,10 +11406,11 @@ async function workNearFurnace(until, tok) {
         const short = typeof ironShortNow === 'function' && ironShortNow() > 0;   // à moi ou à l'équipe, four compris
         site = short && !tried.includes('site') ? mountainIronForPlanner() : null;
         if (site && (site.night || !sideSite({ job: _furnaceJob, site, left }))) site = null;
+        const need = nearNeedsNow();
         w = nearWorkPick({
-          seen: { iron: exposed('iron'), coal: exposed('coal'), wood: block('wood'), stone: block('stone'), site: !!site },
+          seen: { iron: exposed('iron'), coal: need.coal > 0 && exposed('coal'), wood: need.wood > 0 && block('wood'), stone: need.stone > 0 && block('stone'), site: !!site },
           hasPick: sum(/_pickaxe$/) > 0, ironWanted: short || nextArmorCost({ inv, worn: [..._wornArmor()] }) > 0,
-          coal: sum(/^(coal|charcoal)$/), wood: sum(/_planks$/) + sum(/_log$/) * 4, cobble: inv.cobblestone || 0, tried,
+          coal: sum(/^(coal|charcoal)$/), need, tried,
           outside: !nightLockdownNow() || nightUndergroundNow(),   // nu, de nuit, en surface : on ne s'éloigne pas du four
         });
       } catch (e) { swallow('furnace:near_work', e); w = null; }
@@ -11424,7 +11434,7 @@ async function workNearFurnace(until, tok) {
         Math.max(8000, left - 3000), { name: 'near_furnace', parent: tok || undefined });   // 3 s pour revenir devant
     // Une sorte qui rend se refait tant que le four cuit ; ratée, ou rendue sans rien faire : plus avant la fin.
     if (!(r && r.ok && r.got !== 0) || Date.now() - t0 < 1000) tried.push(w.kind);
-    emit({ type: 'near_furnace_work', kind: w.kind, ok: !!(r && r.ok), got: (r && (r.iron_got || r.got)) || 0, reason: (r && r.reason) || null, took_ms: Date.now() - t0,
+    emit({ type: 'near_furnace_work', kind: w.kind, want: w.count || undefined, ok: !!(r && r.ok), got: (r && (r.iron_got || r.got)) || 0, reason: (r && r.reason) || null, took_ms: Date.now() - t0,
       left_ms: Math.max(0, until - Date.now()) });
   }
 }
