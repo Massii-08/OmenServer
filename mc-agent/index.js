@@ -21670,7 +21670,13 @@ if (NO_GIVE) {
 bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('find:corners', e) }));   // arbres et tables aux coins de sections, invisibles pour mineflayer
 bot.loadPlugin(pathfinder);
 keepPathCells();   // passer sur un coffre, ou s'arrêter pile au but : « No path » dès que le calcul était coupé au mauvais moment
-installPlaceReturnGuard(bot);   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
+let _placeDropAt = 0;
+installPlaceReturnGuard(bot, { onDrop: (why, at) => {   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)
+  const t = Date.now();
+  if (t - _placeDropAt < 10000) return;
+  _placeDropAt = t;
+  emit({ type: 'place_return_drop', why, x: Math.round(at.x), y: Math.round(at.y), z: Math.round(at.z) });
+} });
 bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit }));   // refusée trop bas : 5 s perdues par étage hissé
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
