@@ -146,6 +146,8 @@ test('pose ratée (1 seul étage) → failed + cooldown : le tick suivant ne rel
 
 test('sans bloc en poche, armé pour gagner (boldFightAdvised), ou fuite creeper en cours : pas de pilier', () => {
   assert.strictEqual(sandbox({ creeperFlee: { startedAt: 1 } }).meleePillarPlanNow().reason, 'busy');
+  const g = sandbox({}); g._gate = { stand: { x: 0, y: 64, z: 0 } };
+  assert.strictEqual(g.meleePillarPlanNow().reason, 'busy', 'derrière son bloc, il ne grimpe pas');
   assert.strictEqual(sandbox({ items: [{ name: 'oak_log', count: 10 }] }).meleePillarPlanNow().reason, 'no_blocks');
   assert.strictEqual(sandbox({ fightAdvised: true }).meleePillarPlanNow().reason, 'fight_advised');
 });

@@ -279,6 +279,11 @@ function createStrikeLog() {
       const o = target === id ? { n, at } : old.get(target);
       return o && now - o.at <= STRIKE_MEMORY_MS ? o.n : 0;
     },
+    /** ms depuis le dernier coup porté à cette cible (Infinity : jamais). */
+    since(target, now) {
+      const o = target === id ? { at } : old.get(target);
+      return o ? now - o.at : Infinity;
+    },
   };
 }
 
