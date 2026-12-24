@@ -227,13 +227,16 @@ test('sortie bornée : il casse ce qu il a le temps de ramasser ; tout est en po
   }
 });
 
-test('le filon vidé de près connaît l heure lui aussi', async () => {
-  const seen = [];
-  const sb = sandbox({ ores: [[3, 70, 0]], aid: PLAN(), worn: FULL4, mates: NAKED });
-  sb._diamondFaceVisible = () => false;
-  sb.floodFillVein = async (b, ore, tok, max, o) => { seen.push(o.deadline); return 0; };
-  await sb.go({ target: { key: 'cote', x: 3, y: 70, z: 0, count: 1, ores: [{ x: 3, y: 70, z: 0 }] }, tok: { cancelled: false }, deadline: sb.t + 30000 });
-  assert.deepStrictEqual(seen, [1e12 + 30000]);
+test('le filon vidé de près connaît l heure lui aussi, et le ramassage (pas de second passage après elle)', async () => {
+  for (const near of [true, false]) {
+    const seen = [];
+    const sb = sandbox({ ores: [[3, 70, 0]], aid: PLAN(), worn: FULL4, mates: NAKED });
+    sb._diamondFaceVisible = () => !near;
+    sb.floodFillVein = async (b, ore, tok, max, o) => { seen.push(o.deadline); return 0; };
+    sb.collectDrops = async (b, cells, fam, o) => { seen.push(o.leave); };
+    await sb.go({ target: { key: 'cote', x: 3, y: 70, z: 0, count: 1, ores: [{ x: 3, y: 70, z: 0 }] }, tok: { cancelled: false }, deadline: sb.t + 30000 });
+    assert.deepStrictEqual(seen, [1e12 + 30000]);
+  }
 });
 
 test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, l équipe incomplète → il finit la grappe sous sa main, un plastron d avance', async () => {

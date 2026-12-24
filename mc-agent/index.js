@@ -13768,7 +13768,7 @@ async function runLooseIron({ target, tok, deadline = Infinity }) {
   else { try { await _caveRouteTo(target.ores, tok, errs); } finally { _caveDown = null; } }
   const there = near() <= 4.5;
   if (there && !tok.cancelled) {
-    await collectDrops(bot, target.ores, 'iron', { token: tok, busy: handBusy, until: Math.min(Date.now() + 10000, deadline + 3000), lava: (c) => !!bmNeighborsHaveLava(bot, c) });
+    await collectDrops(bot, target.ores, 'iron', { token: tok, busy: handBusy, until: Math.min(Date.now() + 10000, deadline + 3000), leave: deadline, lava: (c) => !!bmNeighborsHaveLava(bot, c) });
   }
   const why = tok.cancelled ? 'cancelled' : there ? null : errs.length ? String(errs[errs.length - 1].name || errs[errs.length - 1].message).slice(0, 40) : 'no_route';
   if (!/^(cancelled|GoalChanged|PathStopped)$/.test(why)) _loose.tried(target.ids);   // coupé en route : le tas n'y est pour rien
@@ -14295,7 +14295,7 @@ async function _mountainGoto(ore, tok, leftMs, outside = true) {
 
 /** Ramasser ce qui est tombé, d'une case voisine (skills/veinMine.js) ; `tok.grab` : le compte atteint n'arrête pas ce geste. */
 async function _mountainPickup(at, want, tok) {
-  await collectDrops(bot, at, 'iron', { token: tok.grab || tok, busy: handBusy, until: Date.now() + 10000, stop: () => _rawIron() >= want,
+  await collectDrops(bot, at, 'iron', { token: tok.grab || tok, busy: handBusy, until: Date.now() + 10000, leave: tok.until, stop: () => _rawIron() >= want,
     lava: (c) => !!bmNeighborsHaveLava(bot, c) });
 }
 

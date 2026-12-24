@@ -233,10 +233,12 @@ test('pendant la cuisson aussi : le tas à dix-sept secondes passe devant la gra
   b.sb._furnaceJob = { pos: { x: 1, y: 80, z: 1 }, count: 9 };
   const trip = await b.sb.side(1e6 + 40000, true);
   assert.deepStrictEqual([trip.site.kind, b.ev[0].type, b.ev[0].kind, b.ev[0].go], ['drop', 'furnace_side', 'drop', true]);
-  let ran = null;
+  let ran = null; let leave = null; const pick = b.sb.collectDrops;
+  b.sb.collectDrops = (x, cells, fam, o) => { leave = o.leave; return pick(x, cells); };
   b.sb.boundedTask = async (fn, ms) => { ran = ms; return fn({ cancelled: false }); }; b.sb._sideTrip = false;
   const r = await vm.runInContext('runSideIron', b.sb)(trip, 1e6, null);
   assert.deepStrictEqual([{ ...r }, ran > 5000, b.did.map((d) => d[0])], [{ ok: true, got: 8 }, true, ['route', 'ramasse']]);
+  assert.strictEqual(leave, 1e6 + 1000 * trip.until, 'l heure de repartir va jusqu au ramassage');
 });
 
 test('le minerai ouvert par un autre, plus près que lui, n est pas le sien', async () => {
