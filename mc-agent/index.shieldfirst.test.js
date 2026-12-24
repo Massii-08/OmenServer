@@ -9,14 +9,14 @@ const vm = require('node:vm');
 const GEAR = require('./gear');
 const WEAR = require('./armorWear');
 const { buildCtxInv, plankable } = require('./goals');
-const { forgePlan, smeltBatch } = require('./furnaceJob');
+const { forgePlan, smeltBatch, batteryPlan, teamLoad } = require('./furnaceJob');
 const { equipRetryPlan } = require('./caution');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (n) => { const m = SRC.match(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm')); assert.ok(m, `${n} introuvable`); return m[0]; };
 const COST = { iron_boots: 4, iron_helmet: 5, iron_leggings: 7, iron_chestplate: 8, shield: 1 };
 
-function forge(bag, { wearing = [], inPlace = false } = {}) {
+function forge(bag, { wearing = [], inPlace = false, work, more = {} } = {}) {
   const worn = new Set(wearing);
   const slots = [];
   const sb = {
@@ -35,10 +35,37 @@ function forge(bag, { wearing = [], inPlace = false } = {}) {
       return { ok: true };
     },
   };
+  Object.assign(sb, more);
   vm.createContext(sb);
   vm.runInContext(fnSrc('ensureArmor'), sb);
-  return sb.ensureArmor({ ironKeep: 0, inPlace }).then((r) => Object.assign(sb, { r, bag, slots }));
+  return sb.ensureArmor({ ironKeep: 0, inPlace, work }).then((r) => Object.assign(sb, { r, bag, slots }));
 }
+
+// Le dernier lot de mon armure emporte aussi le fer que l'équipe attend (furnaceJob.teamLoad).
+const smelt = async (bag, o) => {
+  const cooks = [];
+  const items = () => Object.keys(bag).filter((n) => bag[n] > 0).map((name) => ({ name, count: bag[name] }));
+  const sb = await forge(bag, { ...o, more: {
+    batteryPlan, teamLoad, batteryHere: () => ({ items: items(), canCraft: true }), teamIronNow: () => 5,
+    cookIron: async (count, why, opts) => { cooks.push([count, why, opts.work, opts.need, opts.stand]); return { ok: true }; },
+  } });
+  return { cooks, loads: sb.events.filter((e) => e.type === 'team_load').map((e) => [e.own, e.extra, e.raw, e.team]) };
+};
+
+test('dernier lot et équipe qui attend : own + extra au feu, et le repli debout borné à la prochaine pièce', async () => {
+  const last = ['iron_boots', 'iron_helmet', 'iron_leggings'];
+  const bag = { raw_iron: 14, coal: 12, furnace: 5, crafting_table: 1, shield: 1 };
+  const r = await smelt({ ...bag }, { wearing: last, work: true });
+  assert.deepStrictEqual(r.cooks, [[13, 'armor', true, 8, 8]]);
+  assert.deepStrictEqual(r.loads, [[8, 5, 14, 5]]);
+});
+
+test('pas le dernier lot, ou sans `work` : la fournée d avant', async () => {
+  const early = await smelt({ raw_iron: 8, coal: 12, furnace: 5, crafting_table: 1, shield: 1 }, { work: true });
+  assert.deepStrictEqual([early.cooks[0][0], early.loads], [8, []]);
+  const idle = await smelt({ raw_iron: 14, coal: 12, furnace: 5, crafting_table: 1, shield: 1 }, { wearing: ['iron_boots', 'iron_helmet', 'iron_leggings'] });
+  assert.deepStrictEqual([idle.cooks[0][0], idle.cooks[0][2], idle.loads], [8, false, []]);
+});
 
 test('première fournée de 4 ou 9 lingots : le bouclier part avant la pièce, le reste attend la fournée suivante', async () => {
   const four = await forge({ iron_ingot: 4, spruce_planks: 8 });

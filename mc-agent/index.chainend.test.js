@@ -75,6 +75,13 @@ test('la pioche en fer attend aussi ; hors armure de fer, et pour les autres cra
   assert.deepStrictEqual([c.forged, c.ran.join()], [undefined, 'shield']);
 });
 
+// Le but « iron_armor » passe lui aussi par la forge (24/12) : finie par elle, le skill ne repart pas.
+test('but iron_armor : la forge pose la dernière pièce → ensureArmor n est pas relancé', async () => {
+  const sb = sandbox({ inv: { iron_ingot: 9 }, worn: ['iron_boots', 'iron_helmet', 'iron_leggings'], forge: plate });
+  const r = await sb.go({ name: 'armor', skill: 'ensureArmor', args: {}, met: (c) => c.worn.size >= 4 });
+  assert.deepStrictEqual([r.ok, sb.forged, sb.ran], [true, 1, []]);
+});
+
 test('fournée d armure : à trois fours, 18 fers d un coup ; à un four, 12 comme avant', () => {
   const items = (o) => Object.keys(o).map((name) => ({ name, count: o[name] }));
   const n = (o, raw) => (batteryPlan({ items: items({ raw_iron: raw, ...o }), count: raw, canCraft: true }) || { n: 1 }).n;

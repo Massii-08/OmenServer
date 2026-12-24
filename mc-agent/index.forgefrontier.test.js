@@ -302,7 +302,8 @@ test('forgeFrontier : la poche paie une pièce et rien ne part → forge_skipped
   assert.deepStrictEqual(await run(), [1], 'elle forge : rien à dire');
   assert.deepStrictEqual(await run(undefined, { raw_iron: 3 }), [0], 'la poche ne paie rien : rien à dire non plus');
   assert.deepStrictEqual(await run(undefined, MIX, { name: 'help_smelt', skill: 'smeltIron' }), [0, 'skill']);
-  assert.deepStrictEqual(await run(undefined, MIX, { name: 'armor', skill: 'ensureArmor' }), [0], 'ce but forge lui-même');
+  // carteC36/NethBot3 : ce but forgeait par l'ancien chemin, sans `_forgeWait`, et refusait 35 s le plastron qu'on lui tendait.
+  assert.deepStrictEqual(await run(undefined, MIX, { name: 'armor', skill: 'ensureArmor' }), [1], 'il passe par la forge comme les autres');
   assert.deepStrictEqual(await run((sb) => { sb.craftLowHpBlocked = () => true; }), [0, 'low_hp']);
   assert.deepStrictEqual(await run(undefined, { raw_iron: 4, coal: 2, furnace: 0 }), [0, 'no_furnace']);
   assert.deepStrictEqual(await run(undefined, { raw_iron: 4 }), [0, 'no_fuel:not_found']);

@@ -188,6 +188,8 @@ const clean = (sb) => assert.strictEqual(sb.swallowed, undefined, 'erreur avalé
 const ph = (sb, p) => sb.events.filter((e) => e.type === 'smelt_while_mining' && e.phase === p);
 const RICH = { raw_iron: 8, coal: 9, cobblestone: 64, crafting_table: 1, stone_pickaxe: 1 };
 const THREE = { ...RICH, furnace: 3, cobblestone: 0 };             // trois fours en poche et pas de quoi en tailler un quatrième : 3, 3 et 2 fers
+// Un seul four : sans table. Depuis le 24/12 trois fers se partagent (BATTERY_SPLIT_IRON) et le bac sait casser la pierre qui manque.
+const ONE = { ...RICH, raw_iron: 3, cobblestone: 0, crafting_table: 0 };
 
 test('lot de 8 : quatre fours, moins de 40 s tout compris (89 s de médiane avec un seul), tout est repris', async () => {
   const sb = sandbox({ bag: RICH });
@@ -247,7 +249,7 @@ test('serveur un peu lent : on attend le dernier fer fenêtre ouverte, il ne res
 });
 
 test('plus de feu, ou un départ pressé : on n attend pas devant la fenêtre', async () => {
-  const sb = sandbox({ bag: { ...RICH, raw_iron: 3, cobblestone: 0 } });
+  const sb = sandbox({ bag: ONE });
   await sb.startFurnaceJob(3);
   [...sb.ovens.values()][0].heat = 2;                          // il s éteint avant le troisième
   sb.clock.t = sb.job().readyAt;
@@ -256,7 +258,7 @@ test('plus de feu, ou un départ pressé : on n attend pas devant la fenêtre', 
   assert.strictEqual(sb.bag.iron_ingot, 2);
   assert.strictEqual(sb.bag.raw_iron, 1);
   assert.ok(sb.clock.t - t0 < 4000);
-  const go = sandbox({ bag: { ...RICH, raw_iron: 3, cobblestone: 0 } });
+  const go = sandbox({ bag: ONE });
   await go.startFurnaceJob(3);
   go.clock.t += 12000;
   const t1 = go.clock.t;
@@ -822,7 +824,7 @@ test('un four qui ne s ouvre qu au second essai est vidé, pas cassé plein', as
 });
 
 test('un seul four, bloqué en pleine cuisson : le fer cru revient aussi, le job est fini', async () => {
-  const sb = sandbox({ bag: { ...RICH, raw_iron: 3, cobblestone: 0 } });
+  const sb = sandbox({ bag: ONE });
   await sb.startFurnaceJob(3);
   jam(sb, sb.job().pos);
   sb.clock.t += 8000;                                          // rien n'est encore fini
@@ -854,7 +856,7 @@ test('aucune ouverture de four n attend les 20 s de mineflayer', () => {
 });
 
 test('four vide dont la reprise est coupée par un combat : repris au passage suivant', async () => {
-  const sb = sandbox({ bag: { ...RICH, raw_iron: 3 } });
+  const sb = sandbox({ bag: ONE });
   await sb.startFurnaceJob(3);
   sb.clock.t = sb.job().readyAt + 1;
   sb.abortDig = true;
@@ -963,7 +965,7 @@ test('pocketLot : un combat, une poche pleine ou trois essais déjà faits → r
 
 test('pendant qu il attend, le fer arrivé en poche part au four et la récolte attend le nouveau lot', async () => {
   let given = false;
-  const sb = sandbox({ bag: { ...RICH, raw_iron: 3, furnace: 1, cobblestone: 0 }, onSleep: (x) => { if (!given && x.job() && x.clock.t - T0 > 5000) { given = true; x.bag.raw_iron = 12; x.bag.furnace += 3; } } });
+  const sb = sandbox({ bag: ONE, onSleep: (x) => { if (!given && x.job() && x.clock.t - T0 > 5000) { given = true; x.bag.raw_iron = 12; x.bag.furnace += 3; } } });
   await sb.startFurnaceJob(3);
   await sb.finishFurnaceJob('goal', 40000, { work: true });
   const [e] = pocketed(sb);
@@ -972,4 +974,37 @@ test('pendant qu il attend, le fer arrivé en poche part au four et la récolte 
   assert.deepStrictEqual([sb.bag.iron_ingot, sb.bag.raw_iron], [3 + e.loaded, 12 - e.loaded], 'tout le lot ajouté est repris');
   assert.deepStrictEqual([sb.job(), sb.ovens.size, sb.lost], [null, 0, 0]);
   clean(sb);
+});
+
+// UNE BATTERIE CHASSÉE PAR UN COMBAT (carteD29/NethBot3 : creeper, charge depuis 9,5 blocs, puis 10 fers dans UN four, 100 s).
+test('repli debout : au plus de quoi payer la prochaine pièce (`stand`) ; la batterie, elle, garde tout le lot', async () => {
+  const bag = { raw_iron: 8, furnace: 1 };                     // ni feu ni table : pas de batterie
+  const sb = sandbox({ bag });
+  await sb.cookIron(8, 'armor', { work: true, need: 4, stand: 3 });
+  const whole = sandbox({ bag });
+  await whole.cookIron(8, 'armor', { work: true });
+  assert.deepStrictEqual([sb.direct, whole.direct], [3, 8]);
+});
+
+test('chargement loin du four : il y revient d abord', async () => {
+  const far = [];
+  const sb = sandbox({ bag: THREE, onOpen: (s, p) => far.push(Math.hypot(s.bot.entity.position.x - p.x, s.bot.entity.position.z - p.z)) });
+  const place = sb.placeAt;
+  sb.placeAt = async (...a) => { const r = await place(...a); if (sb.poses === 2) sb.bot.entity.position.x = 12; return r; };
+  await sb.startFurnaceJob(8);
+  assert.ok(far.length && far.every((d) => d <= 4.5), JSON.stringify(far));
+  assert.strictEqual(sb.went.length, 1);
+});
+
+test('chassé de sa batterie puis au calme : retentée une fois ; pas chassé ou annulé : pas de second essai', async () => {
+  const run = async (first) => {
+    const sb = sandbox({ bag: THREE, onSleep: (x) => { if (x.clock.t - T0 > 3000) x.fight = false; } });
+    let n = 0;
+    sb.startFurnaceJob = async () => { n++; if (n === 1) first(sb); return false; };
+    const r = await sb.cookIron(8, 'armor', { work: true });
+    return [n, r.reason || 'ok'];
+  };
+  assert.deepStrictEqual(await run((sb) => { sb.fight = true; sb.bot.entity.position.x = 10; }), [2, 'ok']);
+  assert.deepStrictEqual(await run(() => {}), [1, 'ok']);
+  assert.deepStrictEqual(await run((sb) => { sb.bot.entity.position.x = 10; sb.taskToken.cancelled = true; }), [1, 'cancelled']);
 });
