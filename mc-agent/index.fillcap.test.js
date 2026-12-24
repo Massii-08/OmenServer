@@ -104,6 +104,26 @@ test('capFillStacks : pendant qu il se tourne, la pioche prend la case d une pil
   assert.strictEqual(JSON.stringify(events.map((e) => [e.type, e.tossed])), '[["fill_capped",["granite:5","cobblestone:61"]]]');
 });
 
+// carteB30/NethBot3 7,55 (24/12) : la fin d'un jet ferme, côté serveur, la fenêtre en cours, quelle qu'elle soit ; un four venait de s'ouvrir.
+test('capFillStacks : une fonte en cours → aucun jet ne commence ; elle commence pendant le tri → il s arrête entre deux piles', async () => {
+  const run = async (still, onToss) => {
+    const piles = [36, 37, 38].map((slot) => ({ name: 'cobblestone', count: 64, slot })); const thrown = [];
+    const bot = {
+      inventory: { slots: Object.fromEntries(piles.map((p) => [p.slot, p])), items: () => piles }, currentWindow: null, targetDigBlock: null, entity: { position: { x: 0, y: 64, z: 0 }, yaw: 0, pitch: 0 },
+      blockAt: () => null, look: async () => {}, lookAt: async () => {},
+      tossStack: async (it) => { thrown.push(it.slot); if (onToss) onToss(sb); },
+    };
+    const sb = { bot, emit() {}, fillCapDue: () => true, fillOverflow: () => piles, tossTarget: () => ({ x: 2, y: 64, z: 0 }), craftCombatNow: () => false, _stillBusy: still,
+      vec3Lib: (x, y, z) => ({ x, y, z }), _fillCapBusy: false, _fillCapAt: 0, _fillCapDeferAt: 0, _craftDepth: 0, _shelterInFlight: null, Date, Math, Number, Promise, console };
+    vm.createContext(sb);
+    await vm.runInContext(`${fnSrc('capFillStacks')}\ncapFillStacks()`, sb);
+    return { thrown, armed: sb._fillCapAt > 0 };
+  };
+  assert.deepStrictEqual(await run(false), { thrown: [36, 37, 38], armed: true });
+  assert.deepStrictEqual(await run(true), { thrown: [], armed: false }, 'le délai n est pas entamé : la passe repart au ramassage suivant');
+  assert.deepStrictEqual((await run(false, (sb) => { sb._stillBusy = true; })).thrown, [36]);
+});
+
 // carteC15/NethBot3 4,47 : la passe attend 500 ms après un coup de pioche, le trajet est reparti ; l'ancien regard rendu en plein saut.
 for (const [nom, walks, back] of [['le bot n a pas bougé la tête : le regard revient', false, 1], ['un trajet a repris la tête entre-temps : on la lui laisse', true, 0]]) {
   test(`capFillStacks : ${nom}`, async () => {

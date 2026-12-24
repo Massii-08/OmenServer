@@ -6470,7 +6470,7 @@ const IRON_EXTRA_FUEL = ['wooden_hoe', 'wooden_shovel', 'wooden_axe', 'wooden_sw
 // le reprend → le bot garde 1 four en poche et fond où qu'il soit (surface OU fond du tunnel à fer).
 // `fuelOverride` : liste de combustibles imposée (ex. charbon de bois : EXCLURE les bûches, sinon
 // le four brûle l'input qu'on veut fondre).
-// `opts.maxMs` : plafond du poll du four (défaut de smelt : 3 min). La cuisson de VIANDE le réduit à
+// `opts.maxMs` : plafond du poll du four (défaut de smelt : 10 s la pièce, plus 30 s). La cuisson de VIANDE le réduit à
 // ce que le budget « nourriture » peut payer (10 s la pièce) — cf. food.cookPlan.
 async function smeltWithFurnace(input, output, count, fuelOverride, opts = {}) {
   // Un four de mine en cours (fondre en minant) : jamais un 2e four à côté. Le planner le ramasse AVANT
@@ -6511,6 +6511,9 @@ async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts =
     if (!place.ok) return { ok: false, reason: 'no_furnace', why: place.reason };
     pos = place.pos;
   }
+  // Un jet de cailloux en cours finit d'abord (24/12, carteB30/NethBot3) : son dernier clic ferme, côté serveur, le four qu'on vient
+  // d'ouvrir. Aucun autre ne commence pendant la fonte (`_stillBusy`). `_craftDepth` reste libre : la défense en a besoin.
+  for (const t0 = Date.now(); typeof _fillCapBusy !== 'undefined' && _fillCapBusy && Date.now() - t0 < 1500;) await sleep(100);
   // BÛCHES → PLANCHES avant d'allumer (analyse 26/07) : une bûche brute fond 1,5 objet, ses 4 planches en
   // fondent 6. Le charbon passe d'abord, sauf les deux derniers quand le bois couvre la fonte (torches) :
   // même décision que le four laissé à cuire (fuelPrepPlan). Best-effort : craft raté → on brûle comme avant.
@@ -11604,9 +11607,10 @@ async function finishFurnaceJob(why, maxWaitMs = 90000, opts = {}) {
 // font plus que s'équiper tant que le planner travaille ; fondre et forger se fait ici, dans son contexte :
 // entre deux buts (forgeFrontier), dans le hook du branch-mine et entre deux diamants (mineForgeTick).
 // ⚠️ NIVEAU MODULE (piège #56).
-let _forgeRetryAt = 0;            // forge sans progrès → 3 min sans retenter
+let _forgeRetryAt = 0,            // forge sans progrès → 3 min sans retenter
+  _forgeStalled = false;          // la dernière a buté sur un four figé, tout le fer revenu : reprise en 10 s, une fois de suite
 let _forgeWait = false;           // fonte de la forge entre deux buts : une attente debout, pas un geste (mateGateNow)
-const FORGE_RETRY_MS = 180000;
+const FORGE_RETRY_MS = 180000, FORGE_STALL_RETRY_MS = 10000;
 const FORGE_MAX_MS = 300000;         // la cuisson, et la grappe prise pendant ce temps
 const FUEL_GOALS = new Set(['armor_fuel', 'ingot_fuel', 'help_fuel', 'gift_fuel', 't1_coal', 'ingot_coal', 'help_coal', 'gift_coal']);
 // Buts qui forgent, craftent ou cuisent eux-mêmes : la forge d'une pièce ne leur prend pas leurs lingots.
@@ -11934,6 +11938,8 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   const tok = taskToken;   // CAPTURÉ
   const before = _wornArmor().size;
   const armed = typeof shieldOnArm === 'function' && shieldOnArm();
+  const iron = () => { const s = forgeSig(); return s.ingots + s.raw; };
+  const iron0 = iron();
   const wasBusy = _armorBusy;
   _armorBusy = true;                                           // ni /tpa d'équipe ni autre forge pendant ce temps
   _skillInFlight++;                                            // le chien de garde et la migration le voient comme un skill
@@ -11948,7 +11954,9 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   const left = gained ? null : forgePlan(forgeSig());
   const dry = !!left && left.act === 'smelt' && !forgeBurns(left.need);
   const cut = tok.cancelled || (r && r.reason === 'cancelled') || (_rdvPending && _rdvPending.cut);   // un donneur, une blessure, la faim : elle reprend au retour
-  if (!gained && !dry && !cut) _forgeRetryAt = Date.now() + FORGE_RETRY_MS;
+  const stalled = !gained && /^smelt:(stalled|timeout)$/.test((r && r.why) || '') && iron() >= iron0 && !_forgeStalled;
+  if (!gained && !dry && !cut) _forgeRetryAt = Date.now() + (stalled ? FORGE_STALL_RETRY_MS : FORGE_RETRY_MS);
+  _forgeStalled = stalled;
   emit({ type: 'forge_frontier', where, goal: goalName, act: plan.act, ok: gained, worn, reason: gained ? null : ((r && (r.why || r.reason)) || 'no_piece'),
     took_ms: Date.now() - t0 });
 }
@@ -15743,6 +15751,7 @@ async function capFillStacks() {
   // Jamais au milieu d'un craft (inventaire en cours de manipulation), fenêtre ouverte (four, coffre)
   // ni d'un coup de pioche (se retourner fausserait la face visée → dig_failed) : on attend le suivant.
   if (_craftDepth > 0 || bot.currentWindow || bot.targetDigBlock) return;
+  if (typeof _stillBusy !== 'undefined' && _stillBusy) return;   // une fonte va ouvrir son four : la fin d'un jet le refermerait (24/12)
   try { if (craftCombatNow()) return; } catch (err) { /* inconnu → on tente */ }   // ne pas tourner le dos à un mob
   // MURÉ DANS SON ABRI (23/10, session 420 : la même liste jetée deux fois à 9 min d'écart) : jeté contre
   // la paroi d'un trou 1×1, l'excédent retombe sur le bot et il le re-ramasse. On attend la sortie (le
@@ -15772,6 +15781,7 @@ async function capFillStacks() {
     if (turned === null) return;   // sans viser la case libre, jeter = au hasard (contre un mur) : on attend
     for (const it of out) {
       if (_craftDepth > 0 || bot.currentWindow) break;   // four ou table ouverts depuis (23/12) : tossStack viderait leurs cases et les fermerait
+      if (typeof _stillBusy !== 'undefined' && _stillBusy) break;   // une fonte commence et n'attend plus que nous
       // Le temps de se tourner, un `equip` a pu mettre la pioche dans cette case (carteC1/NethBot2, 41,49 : jetée à 123 coups).
       const now = Number.isInteger(it.slot) && bot.inventory.slots ? bot.inventory.slots[it.slot] : it;
       if (!now || now.name !== it.name || now.count !== it.count) continue;

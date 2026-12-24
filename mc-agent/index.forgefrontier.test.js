@@ -281,6 +281,42 @@ test('fonte du fer : bâtons et outils en bois en trop acceptés, la réserve di
   assert.ok(!q.fuel.includes('stick'), 'la viande ne brûle pas les bâtons');
 });
 
+test('fonte immédiate : la fin d un jet de cailloux d abord, une seconde et demie au plus ; la main reste libre pendant la cuisson', async () => {
+  const run = async (tossEnds) => {
+    const sb = sandbox({ bag: { raw_iron: 4, coal: 3 } });
+    sb.bot.findBlock = () => ({ position: { x: 1, y: 64, z: 0 } });              // four déjà debout : rien à poser, on l'ouvre tout de suite
+    sb._fillCapBusy = true;
+    sb.sleep = async (ms) => { sb.clock.t += ms; if (sb.clock.t - T0 >= tossEnds) sb._fillCapBusy = false; };
+    let at = null;
+    sb.smelt = async () => { at = [sb.clock.t - T0, sb._fillCapBusy, sb._craftDepth]; return { ok: true, got: 4 }; };
+    await sb._smeltWithFurnaceInner('raw_iron', 'iron_ingot', 4);
+    return at;
+  };
+  assert.deepStrictEqual(await run(360), [400, false, 0], 'carteB30/NethBot3 : le jet finissait 0,36 s après le début de la fonte');
+  assert.deepStrictEqual(await run(60000), [1500, true, 0]);
+});
+
+test('four figé, tout le fer revenu en poche → la forge reprend dix secondes plus tard, une fois de suite ; sinon trois minutes', async () => {
+  const run = async (whys, lose = 0) => {
+    const sb = sandbox({ bag: { raw_iron: 12, coal: 4 } });
+    const waits = [];
+    for (const why of whys) {
+      sb.ensureArmor = async () => { sb.bag.raw_iron -= lose; if (!why) sb._wornArmor = () => new Set(['iron_boots', 'iron_helmet']); return { ok: !why, why }; };
+      sb._wornArmor = () => new Set(['iron_boots']);
+      const was = sb.G('_forgeRetryAt');
+      await sb._forgeRun('frontier', { act: 'smelt', need: 8 }, {}, 1000, 'iron_cave');
+      waits.push(sb.G('_forgeRetryAt') === was ? 0 : (sb.G('_forgeRetryAt') - sb.clock.t) / 1000);
+      sb.clock.t += 1000;
+    }
+    return waits;
+  };
+  assert.deepStrictEqual(await run(['smelt:stalled', 'smelt:stalled', 'smelt:stalled']), [10, 180, 10]);
+  assert.deepStrictEqual(await run(['smelt:timeout', 'smelt:stalled']), [10, 180]);
+  assert.deepStrictEqual(await run(['smelt:stalled', null, 'smelt:stalled']), [10, 0, 10], 'une pièce entre les deux : ce n est plus de suite');
+  assert.deepStrictEqual(await run(['smelt:stalled'], 1), [180], 'du fer manque : il est peut-être resté dans le four');
+  assert.deepStrictEqual(await run(['smelt:no_furnace']), [180]);
+});
+
 test('forgeFrontier : fer brut sans combustible ou objectif sans armure → rien', async () => {
   const dry = sandbox({ bag: { raw_iron: 4 } });
   await dry.forgeFrontier({ name: 'logs', skill: 'gatherLog' });
