@@ -353,6 +353,17 @@ test('le receveur ne compte pas sur une pièce d avance : il forge la sienne, sa
   assert.deepStrictEqual([inc({}), inc({ aidSpare: true }), inc({ aidSpare: true, aidHeld: true })], [[C], [], [C]]);
 });
 
+test('ironToCook : son armure et la prochaine pièce de l équipe ; complet, celle qu il prépare, deux plastrons au plus', () => {
+  const n = (o) => A.ironToCook(o);
+  assert.strictEqual(n({ own: 12, team: 30 }), 20, 'un plastron de plus, pas les trente fers de l équipe');
+  assert.strictEqual(n({ own: 12, team: 4 }), 16);
+  assert.strictEqual(n({ own: 12 }), 12);
+  assert.strictEqual(n({ own: 0, team: 30 }), 16);
+  assert.strictEqual(n({ own: -3, team: 0, aid: 8 }), 5, 'une pièce d avance, trois lingots déjà là');
+  assert.strictEqual(n({ own: -9, team: 8, aid: 8 }), 0);
+  assert.strictEqual(n({}), 0);
+});
+
 test('teamIronNeed : ce qui manque aux autres, moins leur fer et celui des équipiers complets ; ni moi, ni un absent, ni un cartographe', () => {
   const n = (mates) => A.teamIronNeed({ selfName: 'NethBot3', mates, now: T0 });
   assert.strictEqual(n([M('NethBot1', need([H, C, L, B])), M('NethBot2', need([C], 3))]), 24 + 5);

@@ -106,7 +106,7 @@ const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nig
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
   SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel,
-  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits,
+  furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron,
   BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
 const { huntPassive, cheapestPrey, preyGroup, stagePoint } = require('./skills/hunt');
@@ -11514,13 +11514,21 @@ async function stoneNearFurnace(count, until, tok) {
   return { ok: got > 0, got, reason: got >= count ? null : why || 'timeout' };
 }
 
+/** Fers encore à fondre après ce qui cuit (ironAid.ironToCook) : les torches et les corvées près du four leur laissent de quoi chauffer. */
+function ironToCookNow() {
+  const inv = buildCtxInv(bot);
+  const have = (inv.iron_ingot || 0) + (_furnaceJob && furnaceJobNear() ? Number(_furnaceJob.count) || 0 : 0);
+  const aid = ironAidNow();
+  return ironAidPure.ironToCook({ own: armorNeed({ inv, worn: [..._wornArmor()] }, 3) - have, team: teamIronNow(), aid: aid && !aid.ready ? aid.need : 0 });
+}
+
 /** Ce qui manque pour finir, ce lot sorti (furnaceJob.nearNeeds) : mon armure, ou celle du coéquipier que j'équipe. */
 function nearNeedsNow() {
   const b = batteryHere();
   const aid = world.objective && world.objective.type === 'iron_help' ? helpIronLeftNow() : 0;
   const wood = _invTotal((i) => i.name.endsWith('_planks')) + PLANKS_PER_LOG * _invTotal((i) => i.name.endsWith('_log'));
   const need = nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep: b.keep, planks: woodStillNeeded() - wood,
-    iron: Math.max(b.short - (Number(_furnaceJob.count) || 0), _invTotal((i) => i.name === 'raw_iron') + aid) });
+    iron: Math.max(ironToCookNow(), _invTotal((i) => i.name === 'raw_iron') + aid) });
   return b.dig ? need : Object.assign(need, { stone: 0 });      // pas d'escalier ici, ou pas maintenant (stoneHere)
 }
 
@@ -15365,6 +15373,7 @@ async function ensureArmor(opts = {}) {
 // Charbon d'appoint : 15 s par essai (carteC1/NethBot1, 23/12 : 2 × 90 s figé sur un charbon hors d'atteinte avant sa grotte).
 const COAL_COLLECT_MS = 15000;
 const TORCH_COAL_REST_MS = 180000;
+const TORCH_DARK_Y = 45;             // plus bas, on mine dans le noir
 let _torchCoalRest = 0;              // pas de nouvel essai avant cette heure
 /**
  * Charbon pour les torches : sans aucune torche, à côté et EN VUE, jamais au milieu d'un trajet ou d'un filon. Mesuré le 23/12
@@ -15415,9 +15424,15 @@ async function ensureTorches(opts = {}) {
   // `count: 8` en dur échouait SYSTÉMATIQUEMENT (`no_coal`) et se refaisait à chaque survivalTick
   // (toutes les ~4 paliers) jusqu'à ce que le charbon atteigne 8 — des centaines de craft_fail_ctx
   // inutiles par session de minage. Même borne que le but planner équivalent (index.js, `coalHave`).
+  // LE CHARBON DU FER RESTE (24/12, carteC15 et carteB20/NethBot1 : 5 et 4 charbons, tous en torches au début de l'aide ; une minute après,
+  // 25 et 36 s pour retrouver de quoi fondre). Plus une torche au fond, ou avant de descendre : un charbon y passe quand même.
+  const kept = coalForIron(inv(), ironToCookNow());
+  const dark = count('torch') < 1 && (!!opts.charcoal || bot.entity.position.y < TORCH_DARK_Y);
+  const n = Math.min(8, Math.max(coalAvail - kept, dark ? 1 : 0));
+  if (n < 1) return;
   try {
-    const r = await craftSmart({ name: 'torch', count: Math.min(8, coalAvail) });
-    if (r && r.ok) emit({ type: 'gear_craft', item: 'torch', ok: true, why: 'mob_aware' });
+    const r = await craftSmart({ name: 'torch', count: n });
+    if (r && r.ok) emit({ type: 'gear_craft', item: 'torch', ok: true, why: 'mob_aware', n, kept });
   } catch (e) { /* best-effort */ }
 }
 
