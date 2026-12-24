@@ -57,6 +57,58 @@ test('entraide : le mieux fourni donne, garde 12 points, sert la demande la plus
     [{ type: 3, name: 'cooked_beef', count: 1 }, { type: 2, name: 'beef', count: 1 }]);
 });
 
+const pocket = (...l) => l.map(([name, count], type) => ({ type, name, count }));
+const toss = (items, points, min) => H.foodTossPlan(pocket(...items), points, min).map((s) => [s.name, s.count]);
+
+// siteD14/NethBot1 (24/12, 34,09 à 39,60 min) : 4,8 PV, faim 16, muré à y -48 ; trois secouristes venus en 0,3 s, de la chair putréfiée en poche, rien jeté.
+test('foodTossPlan en secours : le plus nourrissant d’abord, la chair putréfiée après tout le reste ; la soupe suspecte jamais', () => {
+  assert.deepStrictEqual(toss([['rotten_flesh', 9], ['beef', 2]], 12, 7), [['beef', 2], ['rotten_flesh', 3]]);
+  assert.deepStrictEqual(toss([['rotten_flesh', 2]], 4, 3), [['rotten_flesh', 2]], 'rien d’autre : elle part');
+  assert.deepStrictEqual(toss([['rotten_flesh', 5], ['potato', 2], ['mutton', 1]], 10, 3), [['mutton', 1], ['potato', 2], ['rotten_flesh', 3]], 'après une pomme de terre à 1 point');
+  assert.deepStrictEqual(toss([['suspicious_stew', 3]], 18, 7), []);
+  assert.deepStrictEqual(toss([['suspicious_stew', 3], ['rotten_flesh', 1]], 18, 7), [['rotten_flesh', 1]]);
+  for (const min of [undefined, 0, null, NaN]) assert.deepStrictEqual(toss([['rotten_flesh', 9], ['suspicious_stew', 1], ['cooked_beef', 1]], 12, min), [['cooked_beef', 1]], 'don ordinaire : ' + min);
+});
+
+test('foodTossPlan en secours : une pièce de trop plutôt qu’une de moins jusqu’au minimum, jamais plus que demandé ensuite ; don ordinaire, jamais au-dessus', () => {
+  assert.deepStrictEqual([toss([['cooked_beef', 1]], 3, 3), toss([['rotten_flesh', 2]], 3, 3), toss([['mutton', 2]], 3, 3)],
+    [[['cooked_beef', 1]], [['rotten_flesh', 2]], [['mutton', 2]]], '3 points demandés');
+  assert.deepStrictEqual(toss([['beef', 5]], 7, 7), [['beef', 3]], 'six points le laissent à 17 de faim : il ne guérit pas');
+  assert.deepStrictEqual(toss([['chicken', 1]], 7, 7), [['chicken', 1]], 'moins que le minimum : il l’a quand même');
+  assert.deepStrictEqual(toss([['cooked_beef', 3]], 10, 3), [['cooked_beef', 1]]);
+  assert.deepStrictEqual(toss([['cooked_beef', 1], ['beef', 4]], 7, 7), [['cooked_beef', 1]], 'le minimum est atteint : le reste reste en poche');
+  assert.deepStrictEqual([toss([['cooked_beef', 1]], 3), toss([['mutton', 2]], 3), toss([['beef', 5]], -4)], [[], [['mutton', 1]], []]);
+});
+
+test('givablePoints : chair putréfiée et soupe suspecte comptent zéro, le reste comme foodPoints ; carte ou liste (piège #61)', () => {
+  const { foodPoints } = require('./food');
+  const good = [['beef', 4], ['bread', 2], ['dirt', 64]]; const junk = [['rotten_flesh', 9], ['suspicious_stew', 1]];
+  assert.strictEqual(H.givablePoints(pocket(...good, ...junk)), 22);
+  assert.strictEqual(H.givablePoints(Object.fromEntries([...good, ...junk])), 22);
+  assert.strictEqual(H.givablePoints(pocket(...good)), foodPoints(pocket(...good)));
+  assert.strictEqual(H.givablePoints(pocket(...junk)), 0);
+  for (const v of [[], {}, null, undefined, [null, { count: 3 }]]) assert.strictEqual(H.givablePoints(v), 0, JSON.stringify(v));
+});
+
+// siteB2/NethBot1 7,84, siteC2/NethBot3 9,40 et NethBot2 10,34 : `food_gift warped:true items:0 points:4|9|11`.
+test('don ordinaire : seul ce qui se donne compte dans ma réserve, et aucun voyage si rien ne doit partir', () => {
+  const gift = (items, o = {}) => H.pickFoodGift({ mates: [{ name: 'B', at: T0, foodWant: 18, foodAt: T0 - 1000, pinned: o.pinned }], selfName: 'moi', now: T0, items: pocket(...items), food: o.food || 14 });
+  assert.strictEqual(gift([['rotten_flesh', 30]]), null);
+  assert.strictEqual(gift([['rotten_flesh', 30]], { pinned: 'hurt', food: 20 }), null, 'même blessé : sans `sos`, elle ne se donne pas');
+  assert.strictEqual(gift([['rotten_flesh', 30], ['beef', 5]]), null, 'quinze points de bœuf : ma réserve');
+  assert.deepStrictEqual(gift([['rotten_flesh', 30], ['beef', 8]]), { to: 'B', points: 12 });
+  assert.strictEqual(gift([['bread', 2]], { pinned: 'hurt' }), null, 'un repas gardé, 4 points : aucun pain ne partirait');
+  assert.deepStrictEqual(gift([['bread', 3]], { pinned: 'hurt' }), { to: 'B', points: 9 });
+});
+
+test('à qui demander : celui qui n’a que de la chair putréfiée n’est pas un donneur ; un battement sans `foodGive`, comme avant', () => {
+  const ask = (...mates) => H.pickFoodDonor({ mates: mates.map((m, i) => ({ name: 'B' + i, at: T0, ...m })), selfName: 'moi', now: T0 });
+  assert.strictEqual(ask({ foodStock: 40, foodGive: 0 }), null);
+  assert.strictEqual(ask({ foodStock: 60, foodGive: 18 }, { foodStock: 30, foodGive: 30 }), 'B1', 'le mieux fourni en vivres qui se donnent');
+  assert.strictEqual(ask({ foodStock: 40 }), 'B0');
+  assert.strictEqual(H.pickFoodDonor({ mates: [{ name: 'B', at: T0, foodStock: 20, foodGive: 6 }], selfName: 'moi', now: T0, hurt: true }), null);
+});
+
 test('grazeNow : une bête à deux pas seulement, jamais un détour', () => {
   const s = { points: 0, y: 68, isDay: true, preyDist: 12, hostileDist: null, armed: true, lastAt: 0, now: T0 };
   assert.strictEqual(H.grazeNow(s), true);
@@ -188,6 +240,27 @@ test('foodFirstStep : un donneur → on demande, il livre, aucune chasse', async
   assert.strictEqual(r.outcome, 'fed');
   assert.strictEqual(sb.runs, 0);
   assert.deepStrictEqual(sb.events.map((e) => e.type), ['food_first', 'food_ask', 'food_first_done']);
+});
+
+// siteC2 : l'affamé restait 45 s à attendre un équipier dont les « 40 points » étaient de la chair putréfiée, qu'il ne donne pas.
+test('foodFirstStep : l’équipier fourni n’a que de la chair putréfiée → aucune demande, aucune attente, il part chasser', async () => {
+  const sb = ffSandbox({ mates: [{ name: 'B', at: T0, foodStock: 40, foodGive: 0 }], onRun: (s) => { s.points = 6; } });
+  sb.bot.health = 8;
+  assert.strictEqual((await ff(sb)).outcome, 'fed');
+  assert.deepStrictEqual([sb.runs, sb.events.filter((e) => e.type === 'food_ask').length], [1, 0]);
+});
+
+test('le battement : ma réserve entière (`foodStock`) et ce qui s’en donne (`foodGive`) ; pour ma faim à moi, la chair putréfiée compte', () => {
+  const beat = (...items) => {
+    const sb = { ...H, foodPoints: require('./food').foodPoints, st: {}, invB: Object.fromEntries(items), _foodAsk: null, _foodHungryAt: 0, foodFirstNeed: () => false,
+      bot: { health: 20, food: 8 }, Date: { now: () => T0 } };
+    vm.createContext(sb);
+    vm.runInContext(SRC.slice(SRC.indexOf('st.foodStock = foodPoints(invB)'), SRC.indexOf('} else _foodHungryAt = 0;')) + '}', sb);
+    return [sb.st.foodStock, sb.st.foodGive, sb.st.foodWant];
+  };
+  assert.deepStrictEqual(beat(['rotten_flesh', 9]), [18, 0, undefined], 'il mangera ça : il ne demande rien');
+  assert.deepStrictEqual(beat(['rotten_flesh', 9], ['beef', 4]), [30, 12, undefined]);
+  assert.deepStrictEqual(beat(['dirt', 9]), [0, 0, H.FOOD_WANT_POINTS]);
 });
 
 test('foodFirstStep : bot sain, ou but de craft → le but part aussitôt, sans rien émettre', async () => {

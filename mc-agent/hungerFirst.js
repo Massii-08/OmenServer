@@ -4,7 +4,7 @@
 // « à vide » 60 s de suite (`no_regen` ×9) et mourait de faim. Ordre d'un joueur : demander à un coéquipier
 // qui a de quoi, aller chasser — et si rien ne vient, reprendre le travail (jamais d'attente sans fin).
 // PUR : décisions seulement ; le câblage (présence, /tpa, jet, chasse) vit dans index.js.
-const { FOOD_POINTS } = require('./food');
+const { FOOD_POINTS, foodPoints } = require('./food');
 const { REGEN_FOOD } = require('./reflexes');
 
 const HURT_HP = 10;                   // en dessous, une mauvaise rencontre au fond est une mort
@@ -29,6 +29,7 @@ const GIFT_MIN_POINTS = 3;            // une pièce de viande crue : en dessous,
 const ASK_TTL_MS = 5 * 60000;
 const MATE_FRESH_MS = 3 * 60000;
 const NOT_GIVEN = new Set(['rotten_flesh', 'suspicious_stew']);
+const LAST_GIVEN = 'rotten_flesh';    // …sauf à un mourant, après tout le reste (siteD14/NethBot2 32,88 : faim 11 → 19, il régénère)
 
 const GRAZE_POINTS = 12;              // = food.STOCK_POINTS : au-dessus, on ne s'arrête pas
 const GRAZE_DIST = 24;                // « au passage » : quelques secondes de détour
@@ -154,14 +155,24 @@ function hungerFirstStep(s = {}) {
 
 const _fresh = (m, now) => _n(m.at) && now - m.at <= MATE_FRESH_MS;
 
-/** Le coéquipier frais le mieux fourni (≥ DONOR_MIN_POINTS, champ `foodStock` de sa présence) | null. */
+/** Points de faim que je donnerais vraiment (carte ou liste, comme foodPoints). La chair putréfiée me nourrit, moi, mais un don ordinaire
+ *  la garde : comptée, elle faisait partir un /tpa pour jeter zéro objet (siteB2/NethBot1 7,84 ; siteC2/NethBot3 9,40, NethBot2 10,34). */
+function givablePoints(inv) {
+  const items = Array.isArray(inv) ? inv : Object.entries(inv || {}).map(([name, count]) => ({ name, count }));
+  return foodPoints(items.filter((i) => i && !NOT_GIVEN.has(i.name)));
+}
+
+/** Ce qu'il donnerait, d'après son battement ; `foodStock` (tout ce qu'il a) s'il ne publie pas encore `foodGive`. */
+const _gives = (m) => Number(m.foodGive != null ? m.foodGive : m.foodStock);
+
+/** Le coéquipier frais le mieux fourni (≥ DONOR_MIN_POINTS en vivres qui se donnent) | null. */
 function pickFoodDonor({ mates, selfName, now, hurt } = {}) {
   const min = hurt === true ? HURT_KEEP_POINTS + GIFT_MIN_POINTS : DONOR_MIN_POINTS;   // cloué et blessé : même un repas (cf. givable)
   let best = null;
   for (const m of mates || []) {
     if (!m || !m.name || m.name === selfName || !_fresh(m, now) || m.foodWant > 0) continue;
-    if (!(Number(m.foodStock) >= min)) continue;
-    if (!best || m.foodStock > best.foodStock) best = m;
+    if (!(_gives(m) >= min)) continue;
+    if (!best || _gives(m) > _gives(best)) best = m;
   }
   return best ? best.name : null;
 }
@@ -173,30 +184,39 @@ function givable({ points, food, hurt } = {}) {
   return p >= DONOR_MIN_POINTS ? p - DONOR_KEEP_POINTS : 0;
 }
 
-/** Donneur : le blessé d'abord, puis la demande la plus ancienne que je peux servir → { to, points } | null. `food` = ma faim. */
-function pickFoodGift({ mates, selfName, now, points, skip, food } = {}) {
+/** Donneur : le blessé d'abord, puis la demande la plus ancienne que je peux servir → { to, points } | null. `items` = ma poche, `food` = ma faim.
+ *  Aucun voyage si l'arrondi ne laisse partir aucune pièce (quatre points à donner, des pains à cinq). */
+function pickFoodGift({ mates, selfName, now, items, points = givablePoints(items), skip, food } = {}) {
   let best = null;
   const hurt = (m) => m.pinned === 'hurt';
+  const share = (m) => givable({ points, food, hurt: hurt(m) });
   for (const m of mates || []) {
     if (!m || !m.name || m.name === selfName || !_fresh(m, now)) continue;
     if (!(m.foodWant > 0) || !_n(m.foodAt) || now - m.foodAt >= ASK_TTL_MS || (skip && skip.has(m.name))) continue;
-    if (givable({ points, food, hurt: hurt(m) }) < GIFT_MIN_POINTS) continue;
+    if (share(m) < GIFT_MIN_POINTS || (items && !foodTossPlan(items, Math.min(m.foodWant, share(m))).length)) continue;
     if (!best || (hurt(m) && !hurt(best)) || (hurt(m) === hurt(best) && m.foodAt < best.foodAt)) best = m;
   }
-  return best ? { to: String(best.name), points: Math.min(best.foodWant, givable({ points, food, hurt: hurt(best) })) } : null;
+  return best ? { to: String(best.name), points: Math.min(best.foodWant, share(best)) } : null;
 }
 
-/** Piles à jeter pour ~`points` de faim, sans jamais dépasser ce que le donneur garde. Le plus nourrissant d'abord. */
-function foodTossPlan(items, points) {
+/** Piles à jeter pour ~`points` de faim, sans jamais dépasser ce que le donneur garde. Le plus nourrissant d'abord.
+ *  `min` > 0 = SECOURS, le repas qu'il faut à un mourant (foodRescue.mealFor) : la chair putréfiée part aussi, en dernier, et l'arrondi passe
+ *  au-dessus jusqu'à `min` (trois points demandés, un steak en poche : rien ne partait). Avec de quoi, `min` est toujours atteint. */
+function foodTossPlan(items, points, min = 0) {
   let left = Number(points) || 0;
+  let due = Number(min) || 0;
+  const sos = due > 0;
+  const rank = (i) => (i.name === LAST_GIVEN ? 0 : FOOD_POINTS[i.name]);
   const out = [];
-  const ok = (items || []).filter((i) => i && i.count > 0 && FOOD_POINTS[i.name] > 0 && !NOT_GIVEN.has(i.name))
-    .sort((a, b) => FOOD_POINTS[b.name] - FOOD_POINTS[a.name]);
+  const ok = (items || []).filter((i) => i && i.count > 0 && FOOD_POINTS[i.name] > 0 && (!NOT_GIVEN.has(i.name) || (sos && i.name === LAST_GIVEN)))
+    .sort((a, b) => rank(b) - rank(a));
   for (const it of ok) {
-    const n = Math.min(it.count, Math.floor(left / FOOD_POINTS[it.name]));
+    const p = FOOD_POINTS[it.name];
+    const n = Math.min(it.count, Math.max(Math.floor(left / p), Math.ceil(due / p)));
     if (n <= 0) continue;
     out.push({ type: it.type, name: it.name, count: n });
-    left -= n * FOOD_POINTS[it.name];
+    left -= n * p;
+    due -= n * p;
   }
   return out;
 }
@@ -288,7 +308,7 @@ function sterileHere({ at, pos, from, now, food } = {}) {
 module.exports = {
   MAX_STILL_TRIPS, nightMine, MINE_THREAT_DIST, MINE_SEAL_MS, dyingHungry, vainStill, DYING_HP, DYING_OUT_HP, VAIN_MOVE, VAIN_MAX_MS,
   packWhy, PACK_COST, PACK_POINTS, DONOR_MEALS,
-  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, hurtDawn, nightBiteOk, givable, sterileHere,
+  needsFoodFirst, wantsFood, nightHold, hungerFirstStep, pickFoodDonor, pickFoodGift, givablePoints, foodTossPlan, grazeNow, grazeWhy, duskWhy, nightHuntOk, hurtDawn, nightBiteOk, givable, sterileHere,
   HURT_HP, HOLD_HP, NIGHT_WAIT_MAX_MS, EPISODE_MAX_MS, MAX_RUNS, MAX_RUNS_BLIND, RELEASE_MS, WAIT_GIFT_MS, FOOD_WANT_POINTS, DONOR_MIN_POINTS,
   DONOR_KEEP_POINTS, ASK_TTL_MS, GRAZE_DIST, GRAZE_EVERY_MS, GRAZE_FAIL_MS, GRAZE_POINTS, GRAZE_DIST_HUNGRY, GRAZE_HUNGER, DUSK_COST, DUSK_FROM,
 };

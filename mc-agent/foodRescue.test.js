@@ -26,6 +26,28 @@ test('le repas : de quoi repasser à 18 de faim, et de quoi remonter', () => {
   assert.deepStrictEqual(R.mealFor({ hp: 5.4, food: 2 }), { min: 16, want: 24 });
 });
 
+// siteD14 (24/12, 34 à 39,6 min) : trois secouristes partis avec « de quoi » (de la chair putréfiée) n'ont rien jeté ; et pour trois points, un steak ne partait pas.
+test('« j ai de quoi le nourrir » : ça part de ma poche, au moins une pièce et jusqu au repas qu il lui faut, une pièce de trop au plus', () => {
+  const { foodTossPlan } = require('./hungerFirst');
+  const { foodPoints } = require('./food');
+  const names = ['cooked_beef', 'cooked_mutton', 'bread', 'beef', 'chicken', 'rotten_flesh', 'potato', 'suspicious_stew'];
+  let seen = 0;
+  for (const a of names) for (const b of names) for (const n of [1, 2, 5]) for (const k of [0, 1, 4]) for (const mine of [8, 20]) for (const food of [2, 11, 16, 17]) for (const extra of [0, 7]) {
+    const items = [{ type: 1, name: a, count: n }, { type: 2, name: b, count: a === b ? 0 : k }];
+    const { min } = R.mealFor({ hp: 4.8, food });
+    const total = foodPoints(items);
+    const have = R.giveable({ points: total, food: mine });
+    if (!(have > 0)) continue;
+    const plan = foodTossPlan(items, Math.max(min, have - extra), min);   // comme foodRescueStep
+    const gone = foodPoints(plan);
+    const say = JSON.stringify({ items, mine, food, extra, plan });
+    assert.ok(plan.length > 0 && gone >= Math.min(total, min), say);
+    assert.ok(gone <= Math.max(have - extra, min + 7) && plan.every((p) => p.name !== 'suspicious_stew' && p.count <= items[p.type - 1].count), say);
+    seen += 1;
+  }
+  assert.ok(seen > 2000, String(seen));
+});
+
 test('carteC14 : NethBot1 à 0,35 PV, la nuit → l équipier complet y va tout de suite ; le blessé passe après, son repas dans le même voyage', () => {
   const p = pick({ mates: [NB2(), NB1()] });
   assert.deepStrictEqual([p.to, p.level, p.min, p.want], ['NethBot1', 'dying', 7, 27]);
