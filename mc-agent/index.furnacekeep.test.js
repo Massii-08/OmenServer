@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const FJ = require('./furnaceJob');
 const { smelt, spareItems, burnValue } = require('./skills/smelt');
 const { depositPlan } = require('./stash');
-const { buildCtxInv, armorNeed, ironWanted } = require('./goals');
+const { buildCtxInv, armorNeed } = require('./goals');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const grab = (re, label) => { const m = SRC.match(re); assert.ok(m, `${label} introuvable`); return m[0]; };
@@ -17,7 +17,7 @@ const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\
 const letSrc = (n) => grab(new RegExp(`^let ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'restoreFurnaceJob', 'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob',
-  'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop', 'bookmarkFurnace', 'furnaceReach', 'furnaceCarve', 'ironWantedNow', 'ironMissingNow', 'furnaceTripStep',
+  'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop', 'bookmarkFurnace', 'furnaceReach', 'furnaceCarve', 'ironMissingNow', 'furnaceTripStep',
   'furnaceBeforeLeaving', 'deferFurnaceJob', 'emptyFurnace', 'collectFurnaceJob', 'furnaceJobTick', '_invTotal',
   '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay'];
 
@@ -28,7 +28,7 @@ function sandbox(o = {}) {
   const oven = { raw: 0, out: 8 };
   const sb = {
     events: [], clock, bag, oven, emit(e) { sb.events.push(e); }, swallow(c, e) { sb.errors = (sb.errors || []).concat(c + ':' + (e && e.message)); },
-    Date: { now: () => clock.t }, ...FJ, buildCtxInv, armorNeed, ironWanted, shieldOnArm: () => true, sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
+    Date: { now: () => clock.t }, ...FJ, buildCtxInv, armorNeed, sleep: async (ms) => { clock.t += ms; if (o.onSleep) o.onSleep(sb); },
     _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, FURNACE_CARVE_DIST: 20, LATE_COOK_MS: 12000, handBusy: () => null, rebuildPickHere: async () => !o.noPick,
     boundedTask: async (f) => f(sb.taskToken), carveTo: async (b, t, opts) => { sb.carves = (sb.carves || 0) + 1; clock.t += 8000; if (o.carve) o.carve(sb, t, opts); return { ok: !!o.carve, reason: o.carve ? null : 'no_progress' }; },
     IS_MAPPER: false, NO_GIVE: true, HOME_WORK: 'work', isLumberjackObjective: () => false, _loadDeepWork: () => null, _ironAid: null,

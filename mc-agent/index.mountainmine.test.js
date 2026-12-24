@@ -136,6 +136,7 @@ test('le compte : l armure et le lingot du bouclier, pas la pioche en fer', asyn
     return [sb.short(), (await sb.go()).iron_got, done(sb).outcome]; };
   assert.deepStrictEqual(await at({}), [2, 2, 'enough'], 'bottes : quatre fers');
   assert.deepStrictEqual(await at({ shield: false }), [3, 3, 'enough'], 'et un pour le bouclier');
+  assert.deepStrictEqual(await at({ shield: false, ores: VEIN(2).concat([[30, 80, 0]]) }), [3, 2, 'enough'], 'mais on ne va pas le chercher');
 });
 
 test('il ne lui manque pas ce qu un aidant lui apporte', () => {

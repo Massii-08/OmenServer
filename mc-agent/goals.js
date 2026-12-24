@@ -382,7 +382,7 @@ const IA_WORN = (c) => armorWornOk(c, 3);         // 4 slots PORTÉS fer-ou-mieu
 // `c.furnaceIron` (22/12) : fer DANS le four laissé à cuire à portée (ctxExtra) — il est à nous, on ne le re-mine pas.
 const ironTotal = (c) => invCount(c.inv, 'iron_ingot') + invCount(c.inv, 'raw_iron') + (Number(c.furnaceIron) || 0);
 const ironOK = (c) => ironTotal(c) >= armorNeed(c, 3);
-/** PUR — ce qu'une sortie rapporte, poche non déduite : l'armure qui manque et le lingot du bouclier. Complet : 0. */
+/** PUR — fer utile, poche non déduite : l'armure qui manque et le lingot du bouclier. Complet : 0. */
 function ironWanted(c) {
   const n = armorNeed(c, 3);
   return n > 0 && !hasShield(c) ? n + 1 : n;
