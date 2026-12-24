@@ -105,4 +105,7 @@ test('tout déjà parti → gone ; plus de pioche → no_pick', async () => {
   assert.strictEqual((await mountainMine(a.d)).outcome, 'gone');
   const b = rig({ d: () => ({ canMine: () => false }) });
   assert.strictEqual((await mountainMine(b.d)).outcome, 'no_pick');
+  let pick = false;                                          // cassée entre deux minerais : refaite, on continue
+  const c = rig({ d: () => ({ canMine: () => pick, repick: async () => (pick = true) }) });
+  assert.deepStrictEqual([(await mountainMine(c.d)).outcome, c.s.visits], ['done', [5, 20]]);
 });

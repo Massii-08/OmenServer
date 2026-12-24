@@ -23,7 +23,7 @@ function nearestOre(left, from) {
 
 /**
  * d = { ores, tok, deadline, now(), pos(), stateOf(ore) 'ore'|'gone'|'unloaded', stop() → 'enough'|'dusk'|null, moved() (téléporté),
- *       canMine(), survival(), goto(ore, tok, ms) → {reached, interrupted, why}, settle(tok), wet() (async, true = coincé dans l'eau),
+ *       canMine(), repick() (async, optionnel : en refaire une ici), survival(), goto(ore, tok, ms) → {reached, interrupted, why}, settle(tok), wet() (async, true = coincé dans l'eau),
  *       dig(ore, left, tok) → [minerais cassés], vein(ore, tok) → n }   (tok.grab : le jeton du ramassage)
  * → { outcome, why, reached, gone, mined, cut, left, travel_ms, mine_ms }
  */
@@ -48,7 +48,7 @@ async function mountainMine(d) {
     const ore = nearestOre(left.filter((o) => turn(o) === first), d.pos());
     const st = d.stateOf(ore);
     if (st === 'gone') { r.gone++; drop(ore); continue; }
-    if (!d.canMine()) { r.outcome = 'no_pick'; break; }
+    if (!d.canMine() && !(d.repick && await d.repick())) { r.outcome = 'no_pick'; break; }
     await d.survival();
     if (step.cancelled) continue;
     const t0 = d.now();

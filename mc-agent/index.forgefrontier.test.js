@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const FJ = require('./furnaceJob');
-const { buildCtxInv, nextArmorCost, wantsOpportunisticArmor } = require('./goals');
+const { buildCtxInv, nextArmorCost, wantsOpportunisticArmor, armorNeed } = require('./goals');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const grab = (re, label) => { const m = SRC.match(re); assert.ok(m, `${label} introuvable`); return m[0]; };
@@ -21,7 +21,7 @@ const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob
   'armorFirst', 'furnaceHolds', 'fuelInSight', 'workNearFurnace', 'cookIron', 'pickFrontier', 'forgeBurns', 'forgeFrontier', 'mineForgeTick', '_forgeRun', '_invTotal',
   '_smeltWithFurnaceInner', 'schedulePickupEquip', 'fetchForgeFuel',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceReach', 'furnaceCarve',
-  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay'];
+  '_jobHas', 'furnacePocket', 'furnaceHands', 'craftHands', 'furnaceCalm', 'furnaceCraftable', 'placeExtraFurnace', 'furnaceLit', 'loadFurnace', 'takeFurnace', 'lastItems', 'openMyFurnace', 'smashFurnace', 'furnaceMakeWay', 'batteryHere'];
 
 /** Monde minimal : une poche, un four qui cuit à l'horloge du bac (10 s par fer), des minerais en vue. */
 function sandbox(o = {}) {
@@ -37,9 +37,10 @@ function sandbox(o = {}) {
     emit(e) { sb.events.push(e); }, swallow(ctx, e) { sb.swallowed = (sb.swallowed || []).concat(ctx + ':' + (e && e.message)); },
     Date: { now: () => clock.t }, Object, Math, Number, Array, JSON, Promise, Set, Map, String, RegExp, Error, Infinity,
     setTimeout: (fn, ms) => { sb.timers.push({ fn, ms }); return sb.timers.length; }, clearTimeout() {},
-    ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor,
+    ...FJ, buildCtxInv, nextArmorCost, wantsOpportunisticArmor, armorNeed,
     world: { objective: { type: o.objective || 'iron_armor' } }, taskToken: { cancelled: false },
     _rdvPending: null, _skillInFlight: 0, _autoRunners: 1, _craftDepth: 0, _craftHands: 0, _auraBusy: false, duelActive: () => false, _stillBusy: false, _pickFixBusy: false, _armorBusy: false,
+    stoneHere: () => ({}), digFurnaceStone: async () => {}, pocketShows: async () => true, lavaNearby: () => false, 
     FURNACE_CARVE_DIST: 20, LATE_COOK_MS: 12000, handBusy: () => null, rebuildPickHere: async () => true, carveTo: async () => ({ ok: false, reason: 'no_progress' }),
     craftCombatNow: () => false, CRAFT_COMBAT_WAIT_MS: 8000, placeAt: async () => ({ ok: false, reason: 'refused' }), bodyIn: () => false,
     _tpCount: 0, _lifeGen: 1, _nearestThreatDist: () => null, _mountainGo: async () => {}, _caveLegsTo: async () => false, _caveRouteTo: async () => false, _caveSettle: async () => true,
@@ -80,7 +81,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [letSrc('_forgeWait'), letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
+  vm.runInContext("'use strict';\n" + [letSrc('_forgeWait'), letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
     constSrc('FORGE_SKIP_SKILLS'), constSrc('ARMOR_FIRST_GOALS'), constSrc('NEAR_WORK_NAMES'), letSrc('_pickupEquipTimer'), 'const PICKUP_EQUIP_DELAY_MS = 1200;'].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.G = (n) => eval(n);').join('\n'), sb);
   return sb;

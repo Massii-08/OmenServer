@@ -195,7 +195,7 @@ async function lean(bot, e, { stop, sleep, lava }) {
 
 /**
  * Vide le filon qui commence en `start`. o = { family, sameVein(nom), clearLava(cell) → sec ?, lava(cell), equip(bloc), canHarvest(bloc),
- *   noTool(bloc), capped(), busy(), guard(cell) → il s'est passé quelque chose, emit, maxVein, maxMs, now, sleep }.
+ *   noTool(bloc), repick() (async, refaire une pioche), capped(), busy(), guard(cell) → il s'est passé quelque chose, emit, maxVein, maxMs, now, sleep }.
  * → { dug, got, stands, left, why, … } ; `dug` = cassés et relus. Trace `vein_mined`.
  */
 async function mineVein(bot, start, token, o) {
@@ -259,6 +259,8 @@ async function mineVein(bot, start, token, o) {
     if (below(c, 12).surface === 'lava') { c.state = 'left'; return; }              // l'objet y brûlerait
     if (!(await o.clearLava(c))) { c.state = 'left'; return; }
     await o.equip(at(c));
+    // Cassée en ouvrant la route : on en refait une ici (dixs1/NethBot3, 33 s de trajet, 8 fers à deux blocs, reparti vers un autre filon).
+    if (!o.canHarvest(at(c)) && o.repick && !r.repick) { r.repick = 1; if (await o.repick()) await o.equip(at(c)); }
     if (!o.canHarvest(at(c))) { c.state = 'left'; r.why = 'no_tool'; o.noTool(at(c)); return; }
     for (let k = 0; k < 16 && bot.entity.onGround === false && !bot.entity.isInWater; k++) await sleep(50);   // en l'air, 5 fois plus long
     const b = at(c);

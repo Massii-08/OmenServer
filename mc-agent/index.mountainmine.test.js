@@ -37,7 +37,7 @@ function sandbox(o = {}) {
     withTimeout: (p) => Promise.resolve(p).catch(() => ({ ok: false })),
     pfGoals: { GoalNear: function (x, y, z) { Object.assign(this, { x, y, z }); } },
     routeToOre: async (cell, from, ore, q) => { sb.routed = q.blocks; return o.route ? o.route(ore) : null; }, _routeCell: () => null, SCAFFOLD: ['cobblestone'],
-    routeGoal: (Goal, r) => Object.assign({ route: true }, r.path[r.path.length - 1]), routeMoves: (r, moves) => ({ held: r.opens, over: moves }),
+    routeGoal: (Goal, r) => Object.assign({ route: true }, r.path[r.path.length - 1]), routeMoves: (r, moves) => ({ held: r.opens, over: moves }), routeSnags: require('./oreRoute').routeSnags, refusedSteps: require('./oreRoute').refusedSteps,
     _caveLegsTo: async (t) => { sb.legs = (sb.legs || 0) + 1; sb.bot.entity.position = V(t.x - 3, t.y, t.z); return true; },
     bot: {
       username: 'NethBot1', _mcaMoves: { tag: 'du moment' },
@@ -55,8 +55,8 @@ function sandbox(o = {}) {
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [grab(/^const _rawIron = .+$/m, '_rawIron'), grab(/^let _mountainIron0 = .+$/m, '_mountainIron0'),
     grab(/^let _teamIron = .+$/m, '_teamIron'), grab(/^let _mountainExtra = .+$/m, '_mountainExtra'), grab(/^const MOUNTAIN_ROUTE_MIN = .+$/m, 'MOUNTAIN_ROUTE_MIN'),
-    grab(/^const ROUTE_STALL_MS = .+$/m, 'ROUTE_STALL_MS'), grab(/^let _routeBusy = .+$/m, '_routeBusy'),
-    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', 'ironShortNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_ironAtHand', '_mountainRoute', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
+    grab(/^const ROUTE_STALL_MS = .+$/m, 'ROUTE_STALL_MS'), grab(/^let _routeBusy = .+$/m, '_routeBusy'), grab(/^const _routeSnags = .+$/m, '_routeSnags'),
+    ...['teamIronNow', 'mountainExtraOk', 'helpIronLeftNow', 'ironShortNow', '_mountainStopNow', '_mountainGo', '_mountainReach', '_ironAtHand', '_routePlan', '_routeMissed', '_mountainRoute', '_mountainGoto', '_mountainPickup', '_mountainDig', 'skillExpiredGain', 'runMountainIron'].map(fnSrc),
     'this.busy = () => _routeBusy; this.go = runMountainIron; this.gain = skillExpiredGain; this.short = ironShortNow;'].join('\n'), sb);
   return sb;
 }
@@ -241,6 +241,65 @@ test('le trajet rate → l ancienne approche prend le relais ; un calcul qui cas
   boom.swallow = () => { boom.caught = true; };
   assert.strictEqual((await boom.go()).ok, true);
   assert.strictEqual(boom.caught, true);
+});
+
+// carteD5/NethBot3 (23/12, 4,25 → 6,2) : sept fois le même trajet, le même échec, 17 s chaque fois.
+test('raté deux fois au même endroit pour la même raison : le troisième calcul évite cette case, et celles où poser est refusé', async () => {
+  const sb = sandbox({ ores: [[30, 74, 0]], route: trip(32, 74, { places: 0 }) });
+  const calc = sb.routeToOre; const cells = []; const free = { k: 0, s: 0 };
+  sb._routeCell = () => () => free;
+  sb.routeToOre = async (cell, from, ore, q) => { cells.push(cell); sb.noPut = q.noPut; return calc(cell, from, ore, q); };
+  sb.bot._mcaNoPlace = (x) => x === 7;
+  const name = ['Stalled', 'Stalled', 'Stalled', 'GoalChanged', 'GoalChanged', 'GoalChanged'];
+  sb.bot.pathfinder.goto = async (g) => { sb.t += 100; if (g.route) throw Object.assign(new Error('raté'), { name: name[cells.length - 1] }); };
+  const run = async (x) => { sb.bot.entity.position = V(x, 70, 0); sb.ores.add('30,74,0'); await sb.go(); return cells[cells.length - 1](x, 70, 0) !== free; };
+  assert.deepStrictEqual([await run(0), await run(0), await run(0)], [false, false, true]);
+  assert.strictEqual(cells[2](4, 70, 0), free, 'cette case-là seulement');
+  assert.deepStrictEqual([await run(-9), await run(-9), await run(-9)], [false, false, false], 'coupé par un autre : le trajet n y est pour rien');
+  assert.deepStrictEqual([sb.noPut(7, 0, 0), sb.noPut(6, 0, 0)], [true, false]);
+});
+
+// carteB15/NethBot2 5,868 : « No path » en route, l'ancienne approche prend la suite, 90 s et une pioche ; carteD5/NethBot2 3,468 : avant le premier pas.
+test('« No path » : recalculé UNE fois d où il est, sans les pas que le pathfinder refuse, avant l ancienne approche', async () => {
+  const start = (fails, next, over) => {
+    const sb = sandbox(Object.assign({ ores: [[30, 74, 0]], items: [{ name: 'cobblestone', count: 20 }], route: trip(32, 74, { places: 0 }) }, over));
+    const calc = sb.routeToOre; const goto = sb.bot.pathfinder.goto;
+    sb.from = []; sb.cells = [];
+    sb._routeCell = () => () => 'libre';
+    sb.routeToOre = async (cell, from, ore, q) => { sb.from.push(from.x); sb.cells.push(cell); return calc(cell, from, ore, q); };
+    sb.bot._mcaMoves.getNeighbors = next || ((p) => [{ x: p.x + 1, y: p.y, z: p.z }]);
+    sb.bot.pathfinder.goto = async function (g) {
+      if (!g.route || !fails.length) return goto.call(this, g);
+      sb.goals.push(g); sb.t += 9000; sb.bot.entity.position = V(6, 70, 0);        // il a fait six blocs
+      throw Object.assign(new Error('raté'), { name: fails.shift() });
+    };
+    return sb;
+  };
+  const kinds = (sb) => sb.goals.map((g) => !!g.route);
+  const routes = (sb) => sb.events.filter((e) => e.type === 'mountain_route');
+
+  const once = start(['NoPath']);
+  assert.strictEqual((await once.go()).ok, true);
+  assert.deepStrictEqual([once.from, kinds(once)], [[0, 6], [true, true]], 'le second trajet part de sa vraie position et suffit');
+  assert.deepStrictEqual(routes(once).map((e) => [e.ok, e.why, e.again]), [[false, 'NoPath', undefined], [true, undefined, true]]);
+
+  const twice = start(['NoPath', 'NoPath']);
+  assert.strictEqual((await twice.go()).ok, true);
+  assert.deepStrictEqual(kinds(twice), [true, true, false], 'une seule fois');
+
+  const other = start(['Timeout']);
+  assert.strictEqual((await other.go()).ok, true);
+  assert.deepStrictEqual(kinds(other), [true, false], 'une autre raison : comme avant');
+
+  const shut = start(['NoPath'], (p) => (p.x === 9 && shut.cells.length < 3 ? [] : [{ x: p.x + 1, y: p.y, z: p.z }]));   // 9 → 10 refusé
+  assert.strictEqual((await shut.go()).ok, true);
+  assert.deepStrictEqual([shut.from, shut.cells[1](10, 74, 0), shut.cells[2](10, 74, 0) === 'libre'], [[0, 6, 6], 'libre', false]);
+  const e = routes(shut)[1];
+  assert.deepStrictEqual([e.ok, e.refused, ...e.at, e.on], [true, 1, 10, 74, 0, 'air/air/air'], 'et l événement dit quel pas');
+
+  const never = start(['NoPath'], () => []);
+  assert.strictEqual((await never.go()).ok, true);
+  assert.deepStrictEqual([kinds(never), never.from.length, routes(never)[1].ok], [[true, false], 4, null], 'trois calculs au plus, et il ne part pas pour rien');
 });
 
 test('de nuit sous la roche : pas de trajet par dehors', async () => {

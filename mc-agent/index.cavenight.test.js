@@ -153,7 +153,7 @@ test('de nuit, la marche d\'approche ne ressort pas de sa poche : arrêtée avan
     return y;
   };
   const y = await walk(true);
-  assert.ok(y >= 77 && y <= 80, 'parti de y ' + y);
+  assert.ok(y >= 77 && y <= 82, 'parti de y ' + y);               // un contrôle toutes les 250 ms, 60 ms par bloc
   assert.strictEqual(await walk(false), 84, 'de jour, ou armé : il marche jusqu\'à la première marche');
   assert.strictEqual(await walk(true, true), 84, 'pendant une fuite : on ne lui coupe pas les jambes');
 });

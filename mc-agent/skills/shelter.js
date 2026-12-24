@@ -1117,7 +1117,7 @@ function roofPlan(inv, ctx = {}) {
 /**
  * Décision PURE : faut-il se mettre à l'abri MAINTENANT ? Robuste au niveau de lumière inconnu
  * (mineflayer ne le livre pas toujours) : retombe sur la présence d'hostiles.
- * sig = { night, dusk, lightLevel (0-15|null), naked, lowHp, hostilesNear, proactive, underground, daylight }.
+ * sig = { night, dusk, lightLevel (0-15|null), naked, lowHp, hostilesNear, proactive, underground, daylight, armed }.
  * `daylight` (23/12) = heure CONNUE et plein jour : être nu à l'ombre, ou un mob de grotte sous les pieds, ne vaut
  * pas 45 s sous terre en début de partie. Blessé : l'abri reste.
  * → { shelter: bool, reason }.
@@ -1132,7 +1132,8 @@ function shouldShelter(sig = {}) {
   if (sig.night && (sig.proactive || sig.naked || sig.lowHp)) return { shelter: true, reason: 'night' };
   // CRÉPUSCULE (25/10) : nu → se terrer avant la nuit, pas en plein dedans. Armé : rien ne change.
   if (sig.dusk && sig.naked) return { shelter: true, reason: 'dusk' };
-  if (sig.daylight && !sig.lowHp && !(dark && sig.hostilesNear)) return { shelter: false, reason: 'daylight' };
+  // Dans le noir avec un monstre à 8 blocs, il se bat s'il a une arme (dix abris de jour entre 17,8 et 20 PV, 4 à 83 s sous terre chacun).
+  if (sig.daylight && !sig.lowHp && !(dark && sig.hostilesNear && !sig.armed)) return { shelter: false, reason: 'daylight' };
   // Un mob à 8 blocs ne terre plus un bot en armure complète : il se bat (23/12, deux donneurs à 17,8 et 12,5 PV).
   if (dark && (sig.naked || sig.lowHp)) return { shelter: true, reason: 'dark' };
   if (sig.hostilesNear && (sig.naked || sig.lowHp)) return { shelter: true, reason: 'hostiles' };

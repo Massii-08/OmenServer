@@ -30,6 +30,15 @@ function rig({ digMs = 20 } = {}) {
   return { bot, block, st, reread };
 }
 
+/** Horloge simulée, une milliseconde par tour : le nombre de reprises ne dépend pas de la charge de la machine. */
+async function virtual(t, run) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  let done = false;
+  const p = run().finally(() => { done = true; });
+  while (!done) { await new Promise((r) => setImmediate(r)); t.mock.timers.tick(1); }
+  return p;
+}
+
 test('coupé dix fois par un système connu → repris à chaque fois, la case finit creusée', async () => {
   const { bot, block, st, reread } = rig({ digMs: 400 });   // loin des 2 ms de la coupure : sous charge, la case finissait avant elle
   let cuts = 0;
@@ -79,11 +88,11 @@ test('coupé sans fin par le même système → rendu au bout du temps passé po
   assert.ok(Date.now() - t0 < 2000);
 });
 
-test('un combat qui coupe longtemps ne compte pas dans le temps perdu, mais reste borné', async () => {
+test('un combat qui coupe longtemps ne compte pas dans le temps perdu, mais reste borné', async (t) => {
   const { bot, block, st, reread } = rig();
   let busy = null;
   bot.on('digStart', () => setTimeout(() => { busy = 'duel'; bot.stopDigging(); setTimeout(() => { busy = null; }, 15); }, 1));
-  const r = await digPersist(bot, block, { reread, retryMs: 5, freeMs: 60, busyMaxMs: 400, busy: () => busy });
+  const r = await virtual(t, () => digPersist(bot, block, { reread, retryMs: 5, freeMs: 60, busyMaxMs: 400, busy: () => busy }));
   assert.strictEqual(r.ok, false);
   assert.ok(st.digs > 8, `${st.digs} reprises : la limite de huit coupures est levée`);
 });

@@ -76,3 +76,24 @@ test('inatteignable → un seul essai par objet, dit avec got 0', async () => {
   assert.deepStrictEqual([s.goals.length, picks(s).map((e) => e.got).join()], [1, '0'], JSON.stringify(s.events));
   s.w.stop();
 });
+
+// dixr1, dixs1 (23/12) : quatre premiers arbres sur six laissés à deux bûches. Sa marche vers un charbon coupée par le planner, le minuteur
+// repartait aussitôt vers le charbon SUIVANT : le pathfinder creusait, la bûche en cours était lâchée et le bot emmené loin du tronc.
+test('sa marche coupée par un autre, ou un autre qui creuse : il ne part pas vers le minerai suivant', async () => {
+  const run = async (why, digs) => {
+    const s = scene({ item: 'cobblestone' });
+    const ores = [new Vec3(6, 64, 3), new Vec3(6, 64, -3)];
+    for (const o of ores) s.w.set(o.x, o.y, o.z, 'coal_ore');
+    s.bot.findBlocks = ({ matching }) => ores.filter((o) => matching.includes(s.w.at(o.x, o.y, o.z).type));
+    s.bot.heldItem = { name: 'stone_pickaxe', type: s.bot.registry.itemsByName.stone_pickaxe.id };
+    let asked = 0;
+    s.bot.pathfinder.goto = async () => { asked++; if (digs) s.bot.targetDigBlock = s.w.at(0, 63, 0); throw new Error(why); };
+    await s.tick();
+    s.w.stop();
+    assert.deepStrictEqual(s.events.filter((e) => e.type === 'swallow' && e.c === 'tick:timer'), []);
+    return asked;
+  };
+  assert.strictEqual(await run('No path to the goal!', false), 2, 'pas de chemin : il essaie le suivant');
+  assert.strictEqual(await run('The goal was changed before it could be completed!', false), 1);
+  assert.strictEqual(await run('No path to the goal!', true), 1);
+});

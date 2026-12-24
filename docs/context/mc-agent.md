@@ -137,3 +137,25 @@ Extrait du CLAUDE.md racine le 2026-11-25. Pièges : #35, #36, #37, #38, #39, #4
 113. **Réunir deux branches peut perdre un import sans conflit (23/12)**. Un `require` disparu à la réunion : quatre morts par creeper avant de comprendre, le gestionnaire levait une ReferenceError avalée. `index.undef.test.js` doit tourner après CHAQUE réunion, même sans conflit.
 
 114. **Essais MC : un faux objet doit porter ce que le code lit vraiment (23/12)**. Une fausse pioche sans `type` était ignorée, l'essai échouait loin de la cause. Et relire `index.js` (1,5 Mo) à chaque scène par une expression régulière coûtait un tiers du processeur de la suite : mémoriser l'extraction.
+
+115. **mineflayer : accroupi, mais le serveur ne le sait pas (23/12)**. Dès la 1.21.3 la bibliothèque n'annonce l'accroupi que dans `player_input`, que le serveur ne lit là qu'à partir de la 1.21.6 ; entre les deux il attend encore `entity_action`. Le bot se croyait accroupi, son clic droit OUVRAIT la table, le four ou le coffre (27 poses, 27 fenêtres). `pillarPlace.js` envoie les deux paquets et tient l'accroupi un tick avant le clic. Deux refus sur la même case : plus personne n'y pose pendant une minute (`place_refused`).
+
+116. **MC Agent — après une coupure, redemander le trajet, pas l'ancien geste (23/12)**. Le premier trajet vers un filon était calculé, la REPRISE marchait tout droit puis perçait : carteE5/NethBot1, tombé 20 blocs plus bas en fuyant un creeper, a mis 3 min à revenir ; dixs1/NethBot1 65 s pour 7 blocs jusqu'à son four. Tout retour de plus de quelques blocs (`furnaceReach`, `approach`) passe par `_caveRouteTo` d'abord. Et une pioche cassée au pied du filon se refait SUR PLACE (`repick`) : sinon le planner choisit un autre filon.
+
+117. **MC Agent — un coup dont le serveur ne nomme pas l'auteur n'accuse personne (23/12)**. Un enderman dans les parages prenait la faute, le bot l'attaquait et en mourait. `hurtCulprit` ne lit que l'auteur nommé par le paquet de dégâts.
+
+118. **Banc MC : `/dev/shm` et les tests sont de la mémoire (23/12)**. Deux parties, deux arènes et trois suites à la fois : 2,7 Go d'échange disque, parties gelées 6 à 13 % du temps. `lance_tests.py` attend 2,6 Go libres avant chaque fichier. Lire `gel.py` AVANT de comparer un temps ; au-delà de 3 %, la mesure ne juge pas une correction.
+
+119. **MC Agent — un seul four pour toute la fournée coûte 80 à 140 s (23/12)**. Quatre causes cumulées : la réserve de pierres contre la lave appliquée en surface, la table restée debout non comptée, la poche lue avant que la fabrication y arrive, des bûches devenues planches entre le choix et le chargement. Lire la poche fenêtre ouverte (`fuelAtLoad`), attendre qu'elle montre la fabrication (`pocketShows`), répartir ce qui peut brûler (`batteryPlan`).
+
+120. **mineflayer-pathfinder — un chemin provisoire abîme sa propre recherche (23/12)**. `postProcessPath` recale les cases mêmes de l'A* : calcul coupé juste après un coffre (0,875) ou pile au but → « No path ». `pathCells.js` rend des copies. Et le chemin n'est centré que jusqu'au premier bloc à ouvrir : le bot longeait l'arête et s'arrêtait à côté du but (`stride.js`, `center`).
+
+121. **MC Agent — tourner la tête en marchant dévie le corps (23/12)**. mineflayer avance dans l'axe du regard, et en l'air le pathfinder ne le remet pas : un regard rendu en plein saut a jeté un bot dans la lave (carteC15/NethBot3). `steadyLegs.js` garde le cap du trajet pendant que la tête tourne.
+
+122. **MC Agent — un zombie qui tient un outil de fer frappe à 9,8 PV (23/12, PAS encore corrigé)**. Deux coups et c'est la mort sans armure. Vécu carteE6/NethBot1 : échappé une première fois, il creuse son escalier de pierre sans le boucher derrière lui, le zombie revient par là. À faire : fermer derrière soi après deux ou trois marches quand un poursuivant est connu (`plugStep`).
+
+123. **MC Agent — l'épée balaie : frapper à côté d'un enderman calme le met en colère (23/12)**. `sweptEnderman` retient le coup tant qu'il est dans le balayage. Une fois en colère, le bouclier tourné vers lui tient ; se hisser de trois blocs ne suffit pas.
+
+124. **MC Agent — l'aide ne coupe pas une cuisson qui suffit (23/12)**. Le rendez-vous d'un donneur emmenait un receveur dont les dernières pièces cuisaient à côté de lui. Il décline maintenant (`own_iron`).
+
+125. **Essais — vérifier l'ordre, pas une distance en caractères dans `index.js` (23/12)**. Deux suites entières refusées à cause d'essais qui exigeaient « moins de 500 caractères » ou « la première occurrence » : une ligne ajoutée les casse sans aucun vrai défaut.

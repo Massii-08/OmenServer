@@ -64,7 +64,7 @@ function sandbox(o = {}) {
     // modules purs réels
     lookIsUnsafe: E.lookIsUnsafe, safeLook: E.safeLook, wrapLook: E.wrapLook, creepyIndex: E.creepyIndex,
     isAngryEnderman: E.isAngryEnderman, endermanResponse: E.endermanResponse,
-    angerReason: E.angerReason, hurtCulprit: E.hurtCulprit,
+    angerReason: E.angerReason, hurtCulprit: E.hurtCulprit, sweptEnderman: E.sweptEnderman,
     IS_MAPPER: !!o.mapper, SCAFFOLD: ['dirt', 'cobblestone'], setTimeout,
     secureSpot: async (b, tactic) => { sb.calls.push('seal:' + tactic); return o.sealResult || { ok: true, tactic, placed: 4 }; },
     canDealWith: S.canDealWith, attackDamage: S.attackDamage, boldFightAdvised: S.boldFightAdvised,
@@ -77,7 +77,7 @@ function sandbox(o = {}) {
   for (const c of ['ENDER_EVENT_EVERY_MS', 'ENDER_SCAN_RADIUS', 'ENDER_ACT_MS', 'ENDER_HOLD_MS', 'DESCEND_HEADING_TTL_MS']) run(sb, constSrc(c));
   for (const l of ['_enderBusy', '_enderBusyUntil', '_enderEvAt', '_enderCreepyIdx', '_enderHurtAt', '_enderHurtId', '_enderHoldUntil',
     '_dropSites', '_dropShiftSeed', '_descendHeading', '_foodGateEvAt']) run(sb, letSrc(l));
-  for (const f of ['_enderEmit', 'enderEye', 'installEndermanGuard', 'endermanGazeTick', 'endermanTick', 'noteEndermanHurt', 'endermanHoldWait',
+  for (const f of ['_enderEmit', 'enderEye', 'installEndermanGuard', 'endermanGazeTick', 'enderSpare', 'endermanTick', 'noteEndermanHurt', 'endermanHoldWait',
     'descentFoodGateCheck', 'onDropAhead', 'applyDescendHeading']) run(sb, fnSrc(f));
   return sb;
 }
@@ -159,6 +159,16 @@ test('un enderman vient se mettre dans un regard immobile : corrigé au tick sui
   sb.calls.length = 0; sb.bot.pvp.target = sb.bot.entities[0];
   run(sb, 'endermanGazeTick()');
   assert.strictEqual(sb.calls.length, 0);
+});
+
+test('enderSpare : le coup d épée qui balaierait un enderman calme est signalé ; à la pioche, rien', () => {
+  const zo = { id: 9, name: 'zombie', kind: 'Hostile mobs', position: { x: 2, y: 70, z: 0 } };
+  const sb = sandbox({ entities: [ender(2.1, 1.4, { metadata: [] }), zo] });
+  sb.zo = zo; sb.bot.heldItem = { name: 'stone_sword' };
+  assert.strictEqual(run(sb, 'enderSpare(zo)'), true);
+  assert.deepStrictEqual(sb.events.map((e) => [e.type, e.mob, e.dist]), [['enderman_spared', 'zombie', 2.5]]);
+  sb.bot.heldItem = { name: 'stone_pickaxe' };
+  assert.strictEqual(run(sb, 'enderSpare(zo)'), false);
 });
 
 // ── Live 21/10 : 3 cartographes nus tués par un enderman qu'ils avaient frappé ──

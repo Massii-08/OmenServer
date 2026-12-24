@@ -279,6 +279,8 @@ async function _fell(bot, opts, token, held) {
   const digAt = async (i) => {
     const b = at3(tree.x, tree.y + i, tree.z);
     if (!b || !ids.includes(b.type !== undefined ? b.type : -1)) return 'gone';
+    // En l'air le coup est cinq fois plus long (45 arbres sur 417 : 15 s la bûche à la main au lieu de 3) : il retombe d'abord.
+    for (let k = 0; k < 16 && bot.entity.onGround === false && !bot.entity.isInWater && !stop(); k++) await sleep(50);
     if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(b)) return 'far';
     if (typeof bot.canSeeBlock === 'function' && !bot.canSeeBlock(b)) return 'hidden';   // pas de coupe à travers le feuillage
     const tool = bestToolFor(bot, b);
@@ -306,7 +308,7 @@ async function _fell(bot, opts, token, held) {
           if (await go(picked())) {
             spent += Math.max(0, had - _logCount(bot));
             if (!stop()) await goto(bot, new goals.GoalBlock(tree.x, tree.y, tree.z), 4000, stop);   // il a repris sa table à côté
-          }
+          } else outfit = go;                                                          // pas encore de quoi (une bûche au sol) : à la prochaine
         } catch (e) { swallow('fell:outfit', e); }
       }
       // Les deux premières parties : on entre dans le tronc, le reste se casse au-dessus de la tête.

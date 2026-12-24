@@ -38,11 +38,12 @@ function makeBot(world, from, ghost = null) {
   return bot;
 }
 
-async function walk(world, from, goal, { stride = false, ticks = 600, ghost = null, perRead = 0.002, stop = () => false } = {}) {
+async function walk(world, from, goal, { stride = false, ticks = 600, ghost = null, perRead = 0.002, stop = () => false, setup = () => {} } = {}) {
   const realNow = performance.now; let t = 0;
   Object.defineProperty(performance, 'now', { value: () => (t += perRead), configurable: true, writable: true });
   try {
     const bot = makeBot(world, from, ghost); const ev = [], resets = {}; let done = false, hits = 0;
+    setup(bot);
     if (stride) installStride(bot, { onEvent: (type, o) => ev.push(Object.assign({ type }, o)) });
     bot.on('path_reset', (why) => { resets[why] = (resets[why] || 0) + 1; });
     bot.on('goal_reached', () => { done = true; });
@@ -113,6 +114,23 @@ test('une case qu\'il n\'atteint pas est évitée au 2e essai, au lieu du même 
   assert.ok(neu.ev.some((e) => e.type === 'stride_avoid' && e.x === 5));
 });
 
+// carte B, 67,73,16 → 85,37,17 (23/12) : 15 s sans bouger, à une case en diagonale du but, puis trajet abandonné.
+test('le bloc du haut cassé en descendant une marche : il suit le milieu des cases jusqu\'au but', async () => {
+  const dug = new Set();
+  const gallery = (x, y, z) => (dug.has(x + ',' + y + ',' + z) || (z === 0 && (x === 0 ? y === 64 || y === 65 : x >= 1 && x <= 12 && (y === 63 || y === 64))) ? 'air' : 'stone');
+  const digs = (bot) => {
+    bot.pathfinder.movements.canDig = true;
+    bot.dig = async (b) => { const was = bot.blockAt(b.position); dug.add(b.position.x + ',' + b.position.y + ',' + b.position.z); bot.emit('blockUpdate', was, bot.blockAt(b.position)); };
+  };
+  const goal = () => new PF.goals.GoalBlock(12, 63, 0);
+  const old = await walk(gallery, [0.5, 64, 0.5], goal(), { ticks: 200, setup: digs });
+  assert.ok(dug.has('1,65,0') && !old.done, 'témoin : arrêté à côté du but, ' + old.bot.entity.position);
+  dug.clear();
+  const neu = await walk(gallery, [0.5, 64, 0.5], goal(), { ticks: 200, setup: digs, stride: true });
+  assert.ok(neu.done, 'au but : ' + neu.bot.entity.position);
+  assert.ok(neu.hits <= 5 && old.hits >= 20, `sans longer la paroi : ${old.hits} → ${neu.hits} ticks de contact`);
+});
+
 test('un trajet simple finit comme avant : même arrivée, aucune case écartée', async () => {
   const goal = () => new PF.goals.GoalBlock(9, 64, 4);
   const old = await walk(flat(), [0.5, 64, 0.5], goal());
@@ -126,5 +144,5 @@ test('index.js charge la foulée derrière le pathfinder', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   const at = src.indexOf('bot.loadPlugin(pathfinder);');
   const call = src.indexOf('installStride(', at);
-  assert.ok(at > 0 && call > at && call - at < 500);
+  assert.ok(at > 0 && call > at && call < src.indexOf('bot.loadPlugin(pvp);', at));   // l'ordre compte, pas le nombre de lignes entre les deux
 });

@@ -6,29 +6,42 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { Vec3 } = require('vec3');
-const { pathfinder } = require('mineflayer-pathfinder');
-const { installPillarPlace } = require('./pillarPlace');
+const { pathfinder, Movements } = require('mineflayer-pathfinder');
+const { installPillarPlace, avoidRefused } = require('./pillarPlace');
 
 const JUMP = [0.42, 0.753, 1.001, 1.166, 1.249, 1.252, 1.176, 1.024, 0.796, 0.494, 0.12, 0];   // hauteur des pieds, tick par tick
 const beat = () => new Promise((r) => setImmediate(r));
 const UP = new Vec3(0, 1, 0);
 
-/** Un bot sur le bloc (0, 63, 0), pieds à 64. `sent` : hauteur des pieds à chaque pose reçue par le serveur. */
-function world({ ceiling = false } = {}) {
+/**
+ * Un bot sur le bloc (0, 63, 0) (`base`), pieds à 64. `sent` : hauteur des pieds à chaque pose reçue par le serveur, `windows` : les
+ * fenêtres ouvertes par un clic sur une table, un four, un coffre, `low` : le tick où le serveur l'a vu s'accroupir (null : debout).
+ */
+function world({ ceiling = false, base = 'stone', version = '1.21.4' } = {}) {
   const bot = new EventEmitter();
-  const w = { bot, sent: [], looks: [], stone: false, jumpAt: -1 };
+  const w = { bot, sent: [], looks: [], stone: false, jumpAt: -1, ticks: 0, low: null, crouches: 0, windows: 0 };
   const keys = {};
+  const { supportFeature } = require('minecraft-data')(version);
+  const seen = (on) => { if (on && w.low === null) w.crouches++; w.low = on ? w.low ?? w.ticks : null; };
+  // Où le serveur lit l'accroupi : actions 0 et 1 de entity_action jusqu'à la 1.21.5, player_input à partir de la 1.21.6.
+  const write = (name, m) => {
+    if (supportFeature('entityActionUsesStringMapper')) { if (name === 'player_input') seen(!!m.inputs.shift); } else if (name === 'entity_action' && m.actionId < 2) seen(m.actionId === 0);
+  };
+  // Ce que mineflayer 4.37 envoie : player_input dès que ce paquet existe, donc dès la 1.21.3.
+  const sneak = (on) => (supportFeature('newPlayerInputPacket') ? write('player_input', { inputs: { shift: on } }) : write('entity_action', { actionId: on ? 0 : 1 }));
   Object.assign(bot, {
-    registry: require('prismarine-registry')('1.21.11'),
+    registry: require('prismarine-registry')('1.21.11'), supportFeature, _client: { write },
     entity: { position: new Vec3(0.5, 64, 0.5), isInWater: false, onGround: true, velocity: new Vec3(0, 0, 0), yaw: 1, pitch: 0 },
-    controlState: keys, setControlState: (k, v) => { keys[k] = v; }, getControlState: (k) => !!keys[k], stopDigging() {},
-    clearControlStates() { for (const k of Object.keys(keys)) keys[k] = false; },
+    controlState: keys, setControlState: (k, v) => { if (k === 'sneak' && !!keys[k] !== v) sneak(v); keys[k] = v; }, getControlState: (k) => !!keys[k], stopDigging() {},
+    clearControlStates() { for (const k of Object.keys(keys)) bot.setControlState(k, false); },
     look: async (yaw, pitch, force) => { w.looks.push([yaw, pitch, force]); }, lookAt: async () => {}, equip: async () => {},
-    blockAt: (p) => ({ name: p.y <= 63 || (w.stone && p.y === 64) ? 'stone' : 'air', position: p }),
+    blockAt: (p) => ({ name: p.y === 63 && !p.x && !p.z ? base : p.y <= 63 || (w.stone && p.y === 64) ? 'stone' : 'air', position: p }),
   });
+  w.opens = (ref) => /table|furnace|chest/.test(ref.name) && !(w.low !== null && w.low < w.ticks);   // accroupi depuis un tick au moins, sinon il l'ouvre
   // le serveur : refusé sans un mot si le corps occupe la case ; mineflayer attend alors 5 s
   bot._placeBlockWithOptions = async (ref, face) => {
     const y = bot.entity.position.y;
+    if (w.opens(ref)) { w.windows++; return new Promise(() => {}); }
     w.sent.push(+(y - 64).toFixed(3));
     if (y < ref.position.y + face.y + 1) return new Promise(() => {});
     w.stone = true;
@@ -43,6 +56,7 @@ function world({ ceiling = false } = {}) {
       bot.entity.position.y = Math.max(floor, 64 + h);
       if (bot.entity.position.y === floor) w.jumpAt = -1;
       bot.entity.onGround = bot.entity.position.y === floor;
+      w.ticks++;
       bot.emit('physicsTick');
       await beat();
     }
@@ -51,8 +65,8 @@ function world({ ceiling = false } = {}) {
 }
 
 /** Le pathfinder doit monter d'un étage : un bloc sous ses pieds, en sautant (`getMoveUp`). → ticks jusqu'au bloc posé, ou null. */
-async function climb(guard) {
-  const w = world();
+async function climb(guard, o) {
+  const w = world(o);
   pathfinder(w.bot);
   if (guard) installPillarPlace(w.bot);
   w.bot.pathfinder.getPathTo = () => ({ status: 'success', path: [{ x: 0, y: 65, z: 0, toBreak: [], toPlace: [{ x: 0, y: 63, z: 0, dx: 0, dy: 1, dz: 0, jump: true }] }] });
@@ -130,8 +144,89 @@ test('deux demandes pour la même case partagent la même pose ; un refus rend l
   assert.deepStrictEqual([said[0].type, said[0].n, said[0].ko], ['pillar_place', 1, 1]);
 });
 
+// carteD5/NethBot3 (23/12, 4,25 → 6,2) : debout sur sa table après avoir lancé son four, 27 poses, 27 fenêtres ouvertes, deux minutes perdues.
+test('debout sur une table, un four, un coffre : accroupi aux yeux du serveur avant le clic, debout ensuite, aucune fenêtre', async () => {
+  for (const version of ['1.21.1', '1.21.4', '1.21.8']) {
+    for (const base of ['crafting_table', 'furnace', 'chest']) {
+      const { ticks, w } = await climb(true, { base, version });
+      const at = `${version} ${base}`;
+      assert.ok(ticks !== null && ticks <= 12, `${at} : ${ticks} ticks, ${w.windows} fenêtres`);
+      await beat();
+      assert.deepStrictEqual([w.windows, w.crouches, w.low, w.bot.getControlState('sneak')], [0, 1, null, false], at);
+    }
+  }
+  const plain = await climb(true);
+  assert.strictEqual(plain.w.crouches, 0, 'sur de la pierre, il ne s accroupit pas');
+});
+
+test('même règle pour une pose de côté contre un four ; un refus ne le laisse pas accroupi', async () => {
+  const side = new Vec3(1, 0, 0);
+  const w = world();
+  w.bot.placeBlock = async (ref) => { if (w.opens(ref)) w.windows++; else w.sent.push(ref.name); };
+  installPillarPlace(w.bot);
+  const job = w.bot.placeBlock({ name: 'furnace', position: new Vec3(1, 64, 0) }, side);
+  await w.tick(3);
+  await job;
+  assert.deepStrictEqual([w.windows, w.sent, w.crouches, w.low], [0, ['furnace'], 1, null]);
+  await w.bot.placeBlock({ name: 'stone', position: new Vec3(1, 64, 0) }, side);       // contre de la pierre : ni accroupi, ni attente
+  assert.deepStrictEqual([w.sent, w.crouches], [['furnace', 'stone'], 1]);
+
+  const stood = world({ version: '1.21.8' });                                          // la garde du bord le relève entre-temps
+  stood.bot.placeBlock = async (ref) => { if (stood.opens(ref)) stood.windows++; else stood.sent.push(ref.name); };
+  installPillarPlace(stood.bot);
+  const late = stood.bot.placeBlock({ name: 'furnace', position: new Vec3(1, 64, 0) }, side);
+  stood.bot.setControlState('sneak', false);
+  await stood.tick(4);
+  await late;
+  assert.deepStrictEqual([stood.windows, stood.sent, stood.low], [0, ['furnace'], null]);
+
+  const no = world();
+  no.bot.placeBlock = async () => { throw new Error('refused'); };
+  installPillarPlace(no.bot);
+  let err = null;
+  no.bot.placeBlock({ name: 'chest', position: new Vec3(1, 64, 0) }, side).catch((e) => { err = e; });
+  await no.tick(3);
+  assert.match(String(err && err.message), /refused/);
+  assert.deepStrictEqual([no.crouches, no.low, no.bot.getControlState('sneak')], [1, null, false]);
+});
+
+test('deux poses refusées sur la même case : le pathfinder n en prévoit pas de troisième, une minute durant ; un saut lâché n en est pas une', async () => {
+  let t = 0;
+  const w = world({ version: '1.21.4' });
+  const { bot } = w;
+  const registry = bot.registry; const Block = require('prismarine-block')(registry);
+  const kind = (p) => (p.y <= 63 ? 'stone' : 'air');
+  bot.blockAt = (p) => { const b = Block.fromStateId(registry.blocksByName[kind(p)].defaultState, 0); b.position = p.floored(); return b; };
+  bot.inventory = { items: () => [{ type: registry.itemsByName.dirt.id, count: 9 }] };
+  bot.entities = {};
+  pathfinder(bot);
+  const said = [];
+  installPillarPlace(bot, { seenMs: 20, now: () => t, onEvent: (e) => said.push(e) });
+  const moves = new Movements(bot);
+  assert.deepStrictEqual([avoidRefused(moves, bot), avoidRefused(moves, bot), avoidRefused(null, bot)], [true, false, false]);
+  const up = () => { const list = []; moves.getMoveUp({ x: 0, y: 64, z: 0, remainingBlocks: 9 }, list); return list.length; };
+  const floor = { name: 'crafting_table', position: new Vec3(0, 63, 0) };
+  bot._placeBlockWithOptions = () => new Promise(() => {});              // le serveur ne pose rien
+  const fail = async () => { bot.setControlState('jump', true); const p = bot.placeBlock(floor, UP).catch((e) => e); await w.tick(12); return String((await p).message); };
+
+  bot.setControlState('jump', true);
+  const off = bot.placeBlock(floor, UP).catch((e) => e);
+  bot.setControlState('jump', false);
+  await w.tick(2);
+  assert.match(String((await off).message), /released/);
+  assert.match(await fail(), /refused/);
+  assert.strictEqual(up(), 1, 'un refus : une bête a pu passer');
+  assert.match(await fail(), /refused/);
+  assert.strictEqual(up(), 0);
+  assert.deepStrictEqual(said.filter((e) => e.type === 'place_refused').map((e) => [e.x, e.y, e.z, e.on]), [[0, 64, 0, 'crafting_table']]);
+  assert.deepStrictEqual([bot._mcaNoPlace(0, 64, 0), bot._mcaNoPlace(0, 65, 0)], [true, false]);
+  t += 60000;
+  assert.strictEqual(up(), 1, 'une minute après, il réessaie');
+});
+
 test('branché dans index.js, une seule fois', () => {
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+  assert.match(src, /for \(const m of \[moves, bot\.collectBlock && bot\.collectBlock\.movements, bot\.pvp && bot\.pvp\.movements\]\) avoidRefused\(m, bot\);/);
   assert.match(src, /bot\.loadPlugin\(\(b\) => installPillarPlace\(b, \{ onEvent: emit \}\)\);/);
   const w = world();
   assert.strictEqual(installPillarPlace(w.bot), true);

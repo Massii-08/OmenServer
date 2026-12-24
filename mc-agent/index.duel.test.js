@@ -61,12 +61,12 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     createApproach: P.createApproach,
     pfGoals: { GoalFollow: class { constructor(entity, r) { Object.assign(this, { name: 'follow', entity, rangeSq: r * r }); } }, GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
     _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false, shieldOnArm: () => !!sb.shield, arrowDue: () => !!sb.due,
-    _strikes: require('./skeletonResponse').createStrikeLog(),
+    _strikes: require('./skeletonResponse').createStrikeLog(), enderSpare: () => !!sb.spare,
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'hopStrike', 'hopStrikeTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -100,6 +100,30 @@ test('un outil demandé pendant le duel attend ; l arme et la nourriture passent
   sb.bot.equip({ name: 'stone_sword' }, 'hand');
   sb.bot.equip({ name: 'cooked_beef' }, 'hand');
   assert.deepStrictEqual(sb.calls, ['equip:stone_sword', 'equip:cooked_beef']);
+});
+
+// Le balayage de l'épée énervait l'enderman calme d'à côté (mesuré, 5 fois sur 5). Un coup donné en l'air ne balaie pas.
+test('un enderman calme à côté de la cible : le coup part en l air, une fois le serveur prévenu qu on a quitté le sol', () => {
+  const z = foe('zombie', 2.5);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  const hits = () => sb.calls.filter((c) => c.startsWith('attack:')).length;
+  const tick = (onGround) => { sb.bot.entity.onGround = onGround; sb.bot.emit('physicsTick'); };
+  sb.bot.attack(z);
+  assert.strictEqual(hits(), 1, 'personne à ménager : tout de suite');
+  sb.spare = true; sb.calls.length = 0;
+  sb.bot.attack(z);
+  assert.deepStrictEqual(sb.calls, ['jump:true']);
+  tick(true); tick(false);
+  assert.strictEqual(hits(), 0, 'le serveur nous croit encore au sol');
+  tick(false);
+  assert.deepStrictEqual(sb.calls.map((c) => c.replace(/@.*/, '')), ['jump:true', 'jump:false', 'attack:stone_sword']);
+  tick(false);
+  assert.strictEqual(hits(), 1, 'un seul coup');
+  // sous l'eau, bloqué : pas de saut possible, pas de coup, et la touche est relâchée
+  sb.calls.length = 0;
+  sb.bot.attack(z);
+  for (let i = 0; i < 12; i++) tick(true);
+  assert.deepStrictEqual(sb.calls, ['jump:true', 'jump:false']);
 });
 
 // seizep2/NethBot1 3,58 : une torche demandée à l'instant où le zombie arrive. La fabrication attendait « la fin du combat »

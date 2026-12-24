@@ -15,6 +15,7 @@ const HARD = 3;                 // on marche dessus, on ne l'ouvre pas
 const BAD = 4;                  // lave, danger, bloc inconnu : ni l'un ni l'autre
 const WATER = 5;                // on nage à sa surface, on n'ouvre rien à côté
 const OUT = { k: BAD, s: Infinity };
+const SHUT = { k: LEAF, s: Infinity };   // fermée au calcul : ni sol, ni passage, ni bloc à ouvrir
 
 // Secondes par pas, mesurées au banc sur le relief (foulée comprise).
 const FLAT_S = 0.2;
@@ -34,6 +35,8 @@ const SLACK = 1.1;              // à 10 % du plus court, on s'arrête de cherch
 const BOX = { r: 12, down: 4, up: 32 };   // autour du départ, là où l'on peut ouvrir pour sortir
 const COLS = 14;                // tronçons de côté autour du départ : au-delà, rien n'est chargé
 
+const SNAG_MS = 5 * 60000;      // au-delà, le terrain a pu changer
+const REFUSED_MS = 60000;       // un pas refusé par le pathfinder : souvent une bête dans le passage
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DIAGS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const DANGER = /^(lava|kelp|kelp_plant|seagrass|tall_seagrass|bubble_column|cobweb|fire|soul_fire|powder_snow|sweet_berry_bush|cactus|magma_block|pointed_dripstone|campfire|soul_campfire|wither_rose|nether_portal|end_portal)$/;
@@ -156,7 +159,7 @@ const lift = (dy) => (dy > 0 ? 0.22 * dy : -0.11 * dy);
  * Sans sol dessous (eau profonde, ou `hung` : hissé sur un bloc pas encore posé), la bibliothèque ne prévoit pas de saut d'un
  * cran : il se hisse jusqu'au niveau.
  */
-function ahead({ at, open, floor, free, stands, swims }, x, y, z, dig, hung, blocks, go) {
+function ahead({ at, open, floor, free, stands, swims, noPut }, x, y, z, dig, hung, blocks, go) {
   const up2 = at(x, y + 2, z).k === AIR; const wet = at(x, y, z).k === WATER; const firm = !hung && floor(x, y, z);
   let ledge = false;                                                      // une marche trop haute pour sauter, juste à côté
   for (const [dx, dz] of DIRS) {
@@ -177,7 +180,7 @@ function ahead({ at, open, floor, free, stands, swims }, x, y, z, dig, hung, blo
   for (const [dx, dz] of DIAGS) if (stands(x + dx, y, z + dz) && free(x + dx, y, z) && free(x, y, z + dz)) go(x + dx, y, z + dz, DIAG_S);
   if (wet) return;
   const roof = blocks || dig ? open(x, y + 2, z) : Infinity;
-  if (blocks && (dig || (ledge && up2))) go(x, y + 1, z, roof + PILLAR_S);
+  if (blocks && (dig || (ledge && up2)) && !noPut(x, y, z)) go(x, y + 1, z, roof + PILLAR_S);
   if (!dig) return;
   if (floor(x, y - 1, z)) go(x, y - 1, z, SINK_S + open(x, y - 1, z));
   for (const [dx, dz] of DIRS) {
@@ -192,7 +195,7 @@ function ahead({ at, open, floor, free, stands, swims }, x, y, z, dig, hung, blo
 }
 
 /** À rebours : les cases d'où l'on entre dans celle-ci, en l'ouvrant s'il le faut. `blocks` : 0 si l'on en repart d'un saut. */
-function behind({ at, open, floor, free, stands, swims }, x, y, z, blocks, go) {
+function behind({ at, open, floor, free, stands, swims, noPut }, x, y, z, blocks, go) {
   const wet = swims(x, y, z);
   const into = wet ? SWIM_S - FLAT_S : open(x, y, z) + open(x, y + 1, z);
   if (into === Infinity) return;
@@ -215,7 +218,7 @@ function behind({ at, open, floor, free, stands, swims }, x, y, z, blocks, go) {
   let up = 0;
   for (let n = 1; blocks && n <= blocks && n <= PILLAR_MAX; n++) {
     up += PILLAR_S + open(x, y - n + 2, z);
-    if (up === Infinity || open(x, y - n, z) === Infinity) break;
+    if (up === Infinity || open(x, y - n, z) === Infinity || noPut(x, y - n, z)) break;
     if (floor(x, y - n, z)) { go(x, y - n, z, up); break; }
   }
 }
@@ -223,10 +226,12 @@ function behind({ at, open, floor, free, stands, swims }, x, y, z, blocks, go) {
 /**
  * La recherche. Générateur : rend la main toutes les 128 cases (cf. sliced). → { g, path: cases du bot au minerai, cells } ou null.
  * Chaque bout s'étend dans l'ordre du total estimé (ce qui est fait + la course à plat qui reste) ; fini dès que rien ne peut faire mieux.
+ * Plusieurs minerais : `late` = les secondes de retard dont chacun part (ironWorth.js), `maxS` les compte ; → `ore`, celui du bout.
  */
 function* searchRoute(cell, from, ore, o = {}) {
   const ores = Array.isArray(ore) ? ore : [ore]; const box = o.box || BOX;
   const g = space(cell, from); const { key, un, sec, at, open, floor, stands, swims } = g;
+  g.noPut = o.noPut || (() => false);
   const maxCells = o.maxCells || MAX_CELLS; const blocks = o.blocks || 0;
   const x0 = Math.floor(from.x); const z0 = Math.floor(from.z);
   const y0 = Math.floor(from.y + 0.01) + (at(x0, Math.floor(from.y + 0.01), z0).k === ROCK ? 1 : 0);   // demi-bloc, terre labourée
@@ -239,7 +244,7 @@ function* searchRoute(cell, from, ore, o = {}) {
   // f : bits 1 et 2 = coût connu depuis le bot, depuis le minerai ; 4 et 8 = définitif.
   const left = (x, y, z) => {                                             // au moins ce qui reste jusqu'au plus proche des minerais
     let m = Infinity;
-    for (const q of ores) m = Math.min(m, FLAT_S * octile(x - q.x, z - q.z) + lift(Math.sign(q.y - y) * Math.max(0, Math.abs(q.y - y) - 6)));
+    for (const q of ores) m = Math.min(m, (q.late || 0) + FLAT_S * octile(x - q.x, z - q.z) + lift(Math.sign(q.y - y) * Math.max(0, Math.abs(q.y - y) - 6)));
     return m;
   };
   const add = (w, x, y, z, c, prev) => {
@@ -262,10 +267,11 @@ function* searchRoute(cell, from, ore, o = {}) {
   for (const dy of [0, -1, 1]) if (!heaps[0].size) for (const [dx, dz] of DIRS.concat(DIAGS)) if (stands(x0 + dx, y0 + dy, z0 + dz)) add(0, x0 + dx, y0 + dy, z0 + dz, FLAT_S, -1);
   if (!heaps[0].size) return null;
   // L'arrivée : contre le minerai (GoalNear 2), ou d'où on le frappe sans rien ouvrir.
+  const atOre = (q, x, y, z) => ((x - q.x) ** 2 + (y - q.y) ** 2 + (z - q.z) ** 2 <= 4 ? floor(x, y, z) && open(x, y, z) + open(x, y + 1, z) < Infinity
+    : stands(x, y, z) && seesOre(at, x, y, z, q));
   for (const q of ores) for (let dx = -4; dx <= 4; dx++) for (let dy = -6; dy <= 4; dy++) for (let dz = -4; dz <= 4; dz++) {
     const x = q.x + dx; const y = q.y + dy; const z = q.z + dz;
-    const ok = dx * dx + dy * dy + dz * dz <= 4 ? floor(x, y, z) && open(x, y, z) + open(x, y + 1, z) < Infinity : stands(x, y, z) && seesOre(at, x, y, z, q);
-    if (ok) add(1, x, y, z, 0, -1);
+    if (atOre(q, x, y, z)) add(1, x, y, z, q.late || 0, -1);
   }
   for (let n = 1; ; n++) {
     if (n % 128 === 0) yield n;
@@ -292,7 +298,9 @@ function* searchRoute(cell, from, ore, o = {}) {
     while (a.x === b.x && a.z === b.z && a.y < b.y - 1) path.push(a = { x: a.x, y: a.y + 1, z: a.z });   // hissé de plusieurs blocs : un par un
     path.push(b);
   }
-  return { g, path, cells: count[0] + count[1] };
+  const end = path[path.length - 1];
+  const hit = ores.filter((q) => atOre(q, end.x, end.y, end.z)).sort((a, b) => (a.late || 0) - (b.late || 0))[0];
+  return { g, path, cells: count[0] + count[1], ore: hit };
 }
 
 const name = (x, y, z) => x + ',' + y + ',' + z;
@@ -335,11 +343,54 @@ async function sliced(gen, { sliceMs = 10, now = Date.now, pause = () => new Pro
 
 /**
  * Le trajet le plus court vers un minerai, en secondes : { path, rest: secondes qui restent depuis chaque case, dug, put: cases à
- * ouvrir et où poser, opens, places, cells } ou null (rien sous 90 s). `o.blocks` : blocs à poser en poche.
+ * ouvrir et où poser, opens, places, cells } ou null (rien sous 90 s). `o.blocks` : blocs à poser en poche ; `o.noPut(x, y, z)` :
+ * le serveur refuse de poser là.
  */
 async function routeToOre(cell, from, ore, o = {}) {
   const r = await sliced(searchRoute(cell, from, ore, o), o);
-  return r && Object.assign({ path: r.path, cells: r.cells }, measure(r.g, r.path));
+  return r && Object.assign({ path: r.path, cells: r.cells, ore: r.ore }, measure(r.g, r.path));
+}
+
+/** Les pas du trajet que le pathfinder ne sait pas faire : `next(case)` → celles où il irait depuis elle. → [[case, suivante]…], par tranches. */
+function refusedSteps(path, next, o) {
+  return sliced((function* () {
+    const bad = [];
+    for (let i = 0; i + 1 < path.length; i++) {
+      const b = path[i + 1];
+      if (!next(path[i]).some((n) => n.x === b.x && n.y === b.y && n.z === b.z)) bad.push([path[i], b]);
+      yield i;
+    }
+    return bad;
+  })(), o);
+}
+
+/**
+ * OÙ LES TRAJETS SE SONT ARRÊTÉS (23/12, carteD5/NethBot3 : le même, 17 s, relancé sept fois). `note` après un échec, `refuse` pour un pas
+ * que le pathfinder ne sait pas faire ; `past` : le monde où sont fermés ces pas, et l'endroit qui en a arrêté deux pour la même
+ * raison ; `noPut` : là où ne pas se hisser. Le trajet suivant passe ailleurs, ou part de la case d'à côté.
+ */
+function routeSnags() {
+  let seen = [];                                                          // h : cases fermées en hauteur ; 0 = on y passe, on n'y pose pas
+  const closed = (now) => { seen = seen.filter((s) => now < s.until); return seen.filter((s) => s.n >= 2); };
+  return {
+    note(p, why, now) {
+      const q = { x: Math.floor(p.x), y: Math.floor(p.y + 0.2), z: Math.floor(p.z) };   // debout sur un coffre : 0,875
+      const s = seen.find((v) => v.why === why && now < v.until && Math.max(Math.abs(v.x - q.x), Math.abs(v.y - q.y), Math.abs(v.z - q.z)) <= 1);
+      if (s) { s.n++; s.until = now + SNAG_MS; } else seen.push(Object.assign(q, { why, h: 2, n: 1, until: now + SNAG_MS }));
+    },
+    refuse(a, b, now) {
+      const up = a.x === b.x && a.z === b.z ? b.y - a.y : 0;              // hissé : c'est la pose qui est refusée ; sous ses pieds : ce bloc seulement
+      seen.push({ x: b.x, y: up > 0 ? a.y : b.y, z: b.z, h: up > 0 ? 0 : up < 0 ? 1 : 2, n: 2, until: now + REFUSED_MS });
+    },
+    past(cell, now) {
+      const shut = new Set(); for (const s of closed(now)) for (let i = 0; i < s.h; i++) shut.add(name(s.x, s.y + i, s.z));
+      return shut.size ? (x, y, z) => (shut.has(name(x, y, z)) ? SHUT : cell(x, y, z)) : cell;
+    },
+    noPut(also, now) {
+      const no = new Set(); for (const s of closed(now)) if (!s.h) no.add(name(s.x, s.y, s.z));
+      return (x, y, z) => (no.size > 0 && no.has(name(x, y, z))) || (!!also && also(x, y, z));
+    },
+  };
 }
 
 const STEP_COST = 8;            // ce que vaut une seconde du trajet pour l'A* (son pas vaut 1, soit 0,2 s) : il colle au chemin sans tout explorer
@@ -375,4 +426,4 @@ function routeMoves({ dug, put }, moves) {
   };
 }
 
-module.exports = { kindOf, routeToOre, routeGoal, routeMoves, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER };
+module.exports = { kindOf, routeToOre, routeGoal, routeMoves, routeSnags, refusedSteps, sliced, AIR, ROCK, LEAF, HARD, BAD, WATER };
