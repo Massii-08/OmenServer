@@ -117,6 +117,15 @@ test('receveur à la base : repart équipé, seul, en danger ou au bout du temps
   assert.strictEqual(R.receiverStep({ ...b, elapsedMs: 90000, receiving: true }), 'stay');
 });
 
+test('donneur en vue sans appel : pour moi, pièce en poche qui me manque, battement frais, à 24 blocs au plus', () => {
+  const m = { name: 'B', at: 100000, aidTo: 'A', aidHeld: true, aidPieces: ['iron_helmet'] };
+  const see = (o = {}, dists = { B: 11 }) => R.donorInSight({ me: 'A', mates: [{ ...m, ...o }], missing: ['iron_helmet', 'iron_boots'], dists, now: 100000 });
+  assert.strictEqual(see(), 'B');
+  for (const o of [{ aidTo: 'C' }, { aidHeld: false }, { aidPieces: ['iron_leggings'] }, { at: 1000 }]) assert.strictEqual(see(o), null, JSON.stringify(o));
+  assert.strictEqual(see({}, { B: 60 }), null);
+  assert.strictEqual(see({}, {}), null, 'pas en vue');
+});
+
 test('l appel passe par le vrai claims.js : lu par l autre, expire si le donneur meurt', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rdv-')), 'claims.json');
   let t = 1000;

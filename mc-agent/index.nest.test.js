@@ -126,6 +126,7 @@ test('simple fuite : /home work refusé le temps qu elle dure, mais le chantier 
   bot.health = 18;
   assert.strictEqual(homewarp.goHome(bot, 'work'), 'work');
   w.worn = ['iron_helmet', 'leather_chestplate', 'iron_leggings'];
+  bot.health = 17;   // à 18 PV et plus, deux pièces de fer suffisent
   assert.strictEqual(homewarp.goHome(bot, 'work'), false, 'du cuir n est pas une armure');
   w.t += deathSpotsMod.NEST_FLED_TTL_MS + 1000;
   assert.strictEqual(homewarp.goHome(bot, 'work'), 'work');
@@ -137,6 +138,22 @@ test('nid de mort : l armure n y change rien (carteC2/NethBot1, 4 pièces et 20 
   sb.noteNest(bot.entity.position, 'death', []);
   assert.strictEqual(sb._workSet, false);
   assert.strictEqual(homewarp.goHome(bot, 'work'), false);
+});
+
+// carteB41/NethBot2 : 20 PV, deux pièces, `/home work` refusé à cause de trois zombies notés 110 s plus tôt ; deux minutes à pied.
+test('simple fuite : guéri (18 PV) et deux pièces de fer, on y retourne ; sinon non, et un nid de mort reste fermé', () => {
+  const go = (health, worn, why = 'crowd') => {
+    const { sb, bot } = world({ work: TRAVAIL, at: { x: 41, y: -19, z: 80 }, worn });
+    sb.noteNest(bot.entity.position, why, ['zombie', 'zombie', 'zombie']);
+    bot.health = health;
+    return homewarp.goHome(bot, 'work');
+  };
+  const FER2 = FER3.slice(0, 2);
+  assert.strictEqual(go(20, FER2), 'work');
+  assert.strictEqual(go(18, FER2), 'work');
+  assert.strictEqual(go(17, FER2), false);
+  assert.strictEqual(go(20, FER3.slice(0, 1)), false);
+  assert.strictEqual(go(20, FER2, 'death'), false);
 });
 
 test('four : pas de trajet par /home work tant que le chantier est dans un nid', () => {

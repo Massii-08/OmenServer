@@ -742,9 +742,13 @@ function loadNests() {
   try { deathSpots.addNests((loadBaseState() || {}).nests); } catch (e) { swallow('nest:load', e); }
 }
 
-/** Au moins 3 pièces de fer et plus de 14 PV : il nettoie le lieu qu'il a fui à moitié nu. Là où l'on est mort, non. */
+/** Plus de 14 PV et 3 pièces de fer, ou 18 PV et 2 (carteB41/NethBot2 : ses fours à 11 blocs d'un groupe fui, deux minutes à pied) :
+ *  il nettoie le lieu qu'il a fui à moitié nu. Là où l'on est mort, non. */
 function nestBrave() {
-  try { return bot.health > 14 && wornIronCount([..._wornArmor()]) >= 3; } catch (e) { return false; }
+  try {
+    const iron = wornIronCount([..._wornArmor()]);
+    return (bot.health > 14 && iron >= 3) || (bot.health >= 18 && iron >= 2);
+  } catch (e) { return false; }
 }
 
 /** Le nid qui couvre ce point ({x,y,z}), ou null. */
@@ -2590,8 +2594,9 @@ async function walkHeld(tok, watch, maxMs = CAVE_CALM_MS) {
 }
 
 const AID_AWAY_DIST = 16;                // il s'en va plus vite que je ne le rejoins
-/** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien). */
-async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
+/** Marche bornée jusqu'à `to`. → true à ≤ 4 blocs ; false dès 30 s sans s'en rapprocher (integ4 : 4 min pour rien).
+ *  `opts.away` : je le rejoins à sa base, false dès qu'il en repart (l'appelant l'appelle). */
+async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS, opts = {}) {
   const t0 = Date.now();
   const left = () => (maxMs < IRON_AID_WALK_MS ? maxMs - (Date.now() - t0) : Infinity);   // une trousse : un détour court, coupé net à l'heure
   const w0 = matePos(to);
@@ -2613,7 +2618,8 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
     if (w.seen && _distTo(m) <= 4) return true;
     // Des vivres pour quelqu'un qui court après des bêtes : on ne le poursuit pas, l'appelant essaie sa base (reachMate).
     if (d0 == null) d0 = _distTo(m);
-    else if (_aidTrip && _aidTrip.feed && _distTo(m) >= d0 + AID_AWAY_DIST) {
+    // Pareil pour qui je rejoignais à sa base et qui en repart (carteE29/NethBot1 : 97 s de poursuite, un appel en prenait 10 à 15).
+    else if ((opts.away || (_aidTrip && _aidTrip.feed)) && _distTo(m) >= d0 + AID_AWAY_DIST) {
       emit({ type: 'aid_walk_stalled', to, why: 'away', dist: Math.round(_distTo(m)), took_ms: Date.now() - t0 });
       return false;
     }
@@ -2632,7 +2638,7 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
       const now = Date.now();
       // En vue et tout près : ma réservation l'arrête (ironAidReceiveTick). Prise par un autre donneur → je continue. À manger : `food:`,
       // jamais `iron:` (carteD11 : gardée après la poursuite, elle a fait attendre 45 s le casque de NethBot1, à un bloc de lui).
-      if (_aidTrip && _aidTrip.feed && now - farAt >= AID_MOOT_CHECK_MS) {   // hors de vue, `m` date du départ : son battement dit où il est
+      if ((opts.away || (_aidTrip && _aidTrip.feed)) && now - farAt >= AID_MOOT_CHECK_MS) {   // hors de vue, `m` date du départ : son battement dit où il est
         farAt = now;
         const c = matePos(to);
         if (c && _distTo(c.pos) >= d0 + AID_AWAY_DIST) return true;            // jugé en tête de boucle
@@ -2940,8 +2946,11 @@ async function reachMate(to, tok, gen, baseOnly = false) {
     emit({ type: 'aid_trip', to, mode: there ? 'walk' : 'rdv', via_home: viaHome, walk_s: null, rdv_s: Number.isFinite(plan.rdvS) ? Math.round(plan.rdvS) : null, hurt: true });
     if (!there) return base && (await meet({ ...plan, viaHome })) ? 'rdv' : null;
     if (viaHome) await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
-    return (await walkToMate(to, tok, gen)) ? 'safe_walk' : null;
+    if (await walkToMate(to, tok, gen, undefined, { away: true })) return 'safe_walk';
+    if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return null;
+    return base && (await meet({ ...plan, viaHome: false })) ? 'rdv' : null;   // reparti : on l'appelle
   }
+  let atHome = false;                                          // je marche vers lui parce qu'il est à sa base
   if (route !== 'hand') {
     const plan = rdvPlan(m);
     const secs = (v) => (Number.isFinite(v) ? Math.round(v) : null);
@@ -2953,11 +2962,15 @@ async function reachMate(to, tok, gen, baseOnly = false) {
       if (_rdvMiss === 'no_answer' && rdvPure.walkSeconds(bot.entity.position, latest()) > 45 && (await meet({ ...plan, viaHome: false }))) return 'rdv';
       if (tok.cancelled || lifeStale(gen)) return null;
       route = ironAidPure.aidRoute({ self: bot.entity.position, mate: latest() });   // repli : la marche
-    } else if (plan.viaHome) route = 'safe_walk';              // il est à sa base, moi au fond : mon /home, puis quelques pas
+    } else {
+      atHome = plan.why === 'at_base';
+      if (plan.viaHome) route = 'safe_walk';                   // il est à sa base, moi au fond : mon /home, puis quelques pas
+    }
   }
   if (!route) return null;
+  if (atHome && typeof _beatNow === 'function' && _beatNow) _beatNow();   // il sait tout de suite que j'arrive
   if (route === 'safe_walk') await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
-  if (await walkToMate(to, tok, gen)) return route;
+  if (await walkToMate(to, tok, gen, undefined, atHome ? { away: true } : undefined)) return route;
   if (tok.cancelled || lifeStale(gen) || aidMoot(to)) return null;
   const plan = rdvPlan(null);                                  // à pied, ça ne passe pas : la base, si on ne vient pas de l'essayer
   return plan.mode === 'rdv' && (await meet(plan)) ? 'rdv' : null;
@@ -3461,7 +3474,17 @@ async function rdvReceiveStep(gen) {
     for (;;) {
       if (lifeStale(gen)) { end = 'died'; break; }
       _lastGoalAt = Date.now();
-      const live = rdvOffers();
+      let live = rdvOffers();
+      // Plus d'appel, mais un autre donneur arrive à pied avec ma pièce (carteE29/NethBot3 : `done`, NethBot1 à 11 blocs, casque en poche).
+      if (!live.length && typeof rdvPure.donorInSight === 'function') {
+        const mates = presence ? presence.list() : [];
+        const have = [..._wornArmor(), ...bot.inventory.items().map((i) => i.name)];
+        const missing = GIFT_PIECES.filter((p) => !have.some((h) => String(h).endsWith(p.slice(4))));
+        const dists = {};
+        for (const m of mates) { const e = m && bot.players[m.name] && bot.players[m.name].entity; if (e && e.position) dists[m.name] = _distTo(e.position); }
+        const donor = rdvPure.donorInSight({ me: bot.username, mates, missing, dists, now: Date.now() });
+        if (donor) live = [donor];
+      }
       rdvTakeNow(live);
       const near = live.map((n) => bot.players[n] && bot.players[n].entity).filter((e) => e && e.position).map((e) => _distTo(e.position));
       const donorDist = near.length ? Math.min(...near) : null;
@@ -8562,12 +8585,16 @@ async function tryKitUpgrade() {
 // seuls les réflexes minimaux) : avant chaque skill, on règle les menaces comme le fait la boucle
 // mapper (combat 1-2 hostiles / fuite si submergé ou PV bas / manger), avec cap anti-blocage.
 async function settleSurvivalKit() {
+  let dryMeals = 0;                                            // repas sans effet d'affilée
   for (let i = 0; i < 10; i++) {
     if (taskToken.cancelled) return;
+    const food0 = bot.food;
     // La chasse a son étape (grazeStep, foodFirstStep) : ici `pvp.attack` partait sur la bête la plus proche, 13 s, sans rien ramasser.
     const action = await survivalTick(bot, { fleeFrom: skeletonFirstFlee, emit, hunt: IS_MAPPER || !NO_GIVE, holdPosition: shelterHoldNow, strikeInPlace, ...fightGateDeps() });
     if (!action) return;
     await sleep(1500);
+    // Le bouclier levé coupe chaque bouchée (carteC34/NethBot1 : 18 « manger » d'affilée, 62 s) : deux sans effet, au travail.
+    if (action === 'eat') { dryMeals = bot.food > food0 ? 0 : dryMeals + 1; if (dryMeals >= 2) return; }
   }
 }
 

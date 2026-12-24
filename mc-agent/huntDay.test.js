@@ -316,6 +316,22 @@ test('avant un but, la survie se bat, fuit et mange, mais ne chasse plus (grazeS
   assert.deepStrictEqual([await go({}), await go({ IS_MAPPER: true }), await go({ NO_GIVE: false })], [false, true, true]);
 });
 
+// carteC34/NethBot1 : un squelette à 9 blocs, le bouclier levé coupe chaque bouchée ; 18 « manger » d'affilée, 62 s.
+test('deux repas sans effet : on passe au travail ; une bouchée qui réussit, la boucle continue', async () => {
+  const go = async (bite) => {
+    let n = 0;
+    const sb = { NO_GIVE: true, IS_MAPPER: false, taskToken: {}, bot: { food: 6 }, emit() {}, skeletonFirstFlee: 1, shelterHoldNow: 2, strikeInPlace: 3, fightGateDeps: () => ({}), sleep: async () => {} };
+    sb.survivalTick = async () => { n += 1; bite(sb.bot, n); return 'eat'; };
+    vm.createContext(sb);
+    vm.runInContext(fnSrc('settleSurvivalKit'), sb);
+    await sb.settleSurvivalKit();
+    return n;
+  };
+  assert.strictEqual(await go(() => {}), 2);
+  assert.strictEqual(await go((b) => { b.food += 1; }), 10, 'il mange vraiment : jusqu au cap');
+  assert.strictEqual(await go((b, n) => { if (n === 2) b.food += 5; }), 4, 'la bouchée réussie remet le compteur à zéro');
+});
+
 test('pickFoodDonor : cloué et blessé, un équipier qui a deux repas suffit (carteC9 : 5 min à 3,3 PV, NethBot3 avait 13 points)', () => {
   const mates = [{ name: 'C', at: T0, foodStock: 13 }];
   assert.strictEqual(H.pickFoodDonor({ mates, selfName: 'A', now: T0 }), null);

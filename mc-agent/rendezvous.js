@@ -174,6 +174,13 @@ function donorHere({ me, mates, offers, missing, safe, now } = {}) {
     && fin(m) && flat(m, safe) <= 24 && missing.every((p) => (m.aidPieces || []).includes(p))) || null;
 }
 
+/** Un donneur venu à pied n'appelle pas : celui qui est en vue (`dists[nom]` ≤ 24), pour moi, une pièce qui me manque en poche ; ou null. */
+function donorInSight({ me, mates, missing, dists, now } = {}) {
+  const d = (mates || []).find((m) => m && m.aidTo === me && m.aidHeld && now - m.at <= HERE_FRESH_MS
+    && (dists || {})[m.name] <= 24 && (m.aidPieces || []).some((p) => (missing || []).includes(p)));
+  return d ? d.name : null;
+}
+
 /** Skills du receveur qu'on peut couper sans rien casser (minage, coupe) ; un craft ou un four se finit d'abord. */
 const CUTTABLE = new Set(['branchMine', 'caveIron', 'mountainIron', 'descendDiagonal', 'gather', 'gatherLog', 'ensurePick']);
 
@@ -206,6 +213,6 @@ function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDis
   return 'stay';
 }
 
-module.exports = { guardHolds, ownForgeFirst, donorHere, WARP_S, WARP_WAIT_S, tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, spotFoe, coverable, offerKey, answerKey, CUTTABLE,
+module.exports = { guardHolds, ownForgeFirst, donorHere, donorInSight, WARP_S, WARP_WAIT_S, tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, spotFoe, coverable, offerKey, answerKey, CUTTABLE,
   NEST_FRESH_MS, DANGER_REST_MS, CALL_MAX_MS,
   BASE_WALK_MAX, WALK_NEAR, SURFACE_Y, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, RECALL_MS, NO_HOME_REST_MS, STALL_MS, TUNNEL_IDLE_MS, STALL_GAIN };
