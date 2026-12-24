@@ -622,6 +622,46 @@ function latePlan({ units = [], now = 0, items = [], canCraft = false, keep = BA
   return best;
 }
 
+// LE FER EN POCHE (24/12, 48 parties : 21 fois devant ses fours avec du fer brut, allumé après la récolte, 30 s perdues ; carteB37/NethBot1 7,49 :
+// deux fers au feu, six en poche et trois fours, 22 s debout avant d'allumer).
+const POCKET_LEFT_MS = 12000;             // moins : le temps de poser, le lot est fini
+
+/**
+ * PUR — combien des `raw` fers en poche allumer maintenant dans des fours neufs (en poche, posés vides, ou taillés dans la pierre en poche : jamais
+ * de pierre à aller casser), à côté de ceux qui cuisent ? Sinon ils partent après la récolte. `idle` : rien d'autre à faire, un seul fer suffit.
+ * → { units: [{ count, load }], craft, count, ms (tout fini), later (tout fini en attendant) } | null
+ */
+function pocketPlan({ units = [], now = 0, raw = 0, items = [], canCraft = false, keep = BATTERY_STONE_KEEP, keepMs = STONE_KEEP_MS, walkMs = 0, max = BATTERY_MAX, idle = false } = {}) {
+  const lit = units.filter((u) => u.count > 0);
+  const left = Math.max(0, ...lit.map((u) => (u.end || 0) - now));
+  const want = Math.floor(Number(raw) || 0);
+  if (!lit.length || left < POCKET_LEFT_MS || want < (idle ? 1 : BATTERY_MIN_IRON)) return null;
+  const t = _totals(items);
+  const have = (t.furnace || 0) + units.length - lit.length;   // déjà posés, restés vides
+  const ovens = Math.max(1, Math.min(max, lit.length + have + (canCraft ? furnacesFromStone(items, keep) : 0)));
+  const coal = (t.coal || 0) + (t.charcoal || 0);
+  const coalKeep = (t.torch || 0) >= TORCH_ENOUGH ? 0 : TORCH_COAL_KEEP;
+  const after = (iron) => (iron > 0 ? SPREAD_START_MS + _laterMs(iron, ovens) : 0);   // ce qui attend la fin du lot
+  const later = left + after(want);
+  let best = null;
+  for (let c = want; c > 0; c--) {                            // à égalité, le plus de fer au feu
+    for (let n = 1; n <= Math.min(max - lit.length, c); n++) {
+      const craft = Math.max(0, n - have);
+      const rock = _stoneFor({ items, canCraft, keep, keepMs, dig: 0 }, craft);
+      if (!rock) break;
+      const fuel = batteryLoads(items, c, n, coalKeep);
+      if (!fuel || fuel.convert.length) continue;
+      const dark = coal - fuel.loads.reduce((s, l) => s + (_isCoal(l.name) ? l.qty : 0), 0) < Math.min(coalKeep, coal);
+      const prep = walkMs + (craft ? FURNACE_CRAFT_MS : 0) + SPREAD_START_MS + n * SPREAD_UNIT_MS;
+      const ms = Math.max(prep + fuel.cookMs + rock.toll + (dark ? TORCH_COAL_MS : 0), left + after(want - c));
+      if (later - ms >= SPREAD_GAIN_MS && (!best || ms < best.ms)) {
+        best = { units: fuel.loads.map((l) => ({ count: l.count, load: { name: l.name, qty: l.qty } })), craft, count: c, ms, later };
+      }
+    }
+  }
+  return best;
+}
+
 const _unit = (pos, count, end, load) => Object.assign({ pos, count: Number(count) || 0 }, typeof end === 'number' ? { end } : {}, load ? { load } : {});
 
 /** PUR — les fours d'un job : [{ pos, count, end?, load? }], le principal d'abord. `end` : l'heure à laquelle ce four-là a fini ; `load` : son feu, au départ. */
@@ -895,7 +935,7 @@ function nearestFuel({ coal = null, wood = null, hasPick = false } = {}) {
 
 module.exports = {
   BATTERY_MAX, BATTERY_MIN_IRON, BATTERY_STONE_KEEP, FURNACE_STONE, USABLE_BLOCK, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MS, DIG_STONE_MAX, batteryWhy,
-  ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS,
+  ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan,
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
