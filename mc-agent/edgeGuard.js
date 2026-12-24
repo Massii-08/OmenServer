@@ -326,7 +326,8 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
       const out = sneakHeld.call(this, st, world);
       const why = risk(c);
       if (!why) return out;
-      for (const k of why === 'fall' && !was.onGround ? [BRAKE] : WAYS) {   // une chute déjà partie : lâcher les touches, rien d'autre n'y peut
+      const near = ground !== null && was.pos.y > ground - 1;   // un coup l'a soulevé : à hauteur de son appui, il peut encore revenir dessus
+      for (const k of why === 'fall' && !was.onGround && !near ? [BRAKE] : WAYS) {   // une chute déjà partie : lâcher les touches, rien d'autre n'y peut
         Object.assign(st, copy(was)); st.jumpQueued = false; st.control = k;
         sneakHeld.call(this, st, world);
         if (!risk(k)) { onHold(why, was.pos); return out; }

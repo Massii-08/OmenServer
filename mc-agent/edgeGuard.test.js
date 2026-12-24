@@ -496,6 +496,18 @@ test('au sprint droit sur la lave, de plain-pied ou une marche plus bas : il s a
   assert.deepStrictEqual([down.burnt, down.y], [false, 63], 'au pas, il descend la marche sans la toucher');
 });
 
+// ─── TOUCHÉ AU BORD (24/12, siteC5/NethBot2 8,05 : une flèche le soulève au bout de sa corniche, 16,6 blocs, 14,1 PV → 1,1) ───
+test('soulevé par un coup au bord du vide : tant que ses pieds sont à hauteur de son appui, il revient dessus en l air', () => {
+  for (const [x, a] of [[2.1, 0], [2.4, 0.6], [2.4, -0.6], [2.65, 0], [2.65, 0.6]]) {
+    const end = (hold, held = []) => {
+      const b = body(cliff(27), { x, z: 0.5, hold, onHold: (why) => held.push(why) }); b.run(3);
+      b.bot.entity.velocity = new Vec3(0.4 * Math.cos(a), 0.4, 0.4 * Math.sin(a));       // le recul du jeu : 0,4 bloc par tick, et autant vers le haut
+      const p = b.run(44); return [p.y === 64, held.includes('fall')];
+    };
+    assert.deepStrictEqual([end(false), end(true)], [[false, false], [true, true]], `x ${x}, angle ${a}`);
+  }
+});
+
 test('courir le long de la lave ne ralentit pas, et une pente raide se descend sans chute de plus de six blocs', () => {
   const beside = (x, y, z) => (y < 64 ? STONE : z < 0 && y === 64 ? LAVA : AIR);
   const dry = (x, y) => (y < 64 ? STONE : AIR);
