@@ -464,7 +464,8 @@ const BED_GOAL = {
   name: 'bed',
   // Le mouton, seulement armure complète (23/12) : 26 parties, 37,5 min de recherche pour 4 lits posés, et /home ou /back
   // ramènent un mort chez lui en 6 s. Laine ou lit déjà en poche : trois secondes, on le fait.
-  met: (c) => BED.bedGoalMet(Object.assign({}, c, { planksOk: plankable((c && c.inv) || {}, BED.BED_PLANKS), sheepNear: !!(c && c.sheepNear) && IA(c) })),
+  // ET APRÈS L'AIDE (24/12, `mateWaits`) : 8 parties sur 8, 2 à 74 s de moutons pendant qu'un équipier attendait son fer.
+  met: (c) => !!(c && c.mateWaits) || BED.bedGoalMet(Object.assign({}, c, { planksOk: plankable((c && c.inv) || {}, BED.BED_PLANKS), sheepNear: !!(c && c.sheepNear) && IA(c) })),
   skill: 'ensureBed',
 };
 // LE FER D'ABORD (23/12) : 24 départs, 36 à 42 s d'escalier vers le bas pour 30 pierres avant de partir, puis 10 à 30 blocs à
@@ -823,6 +824,7 @@ const IRON_HELP_CHAIN = [
   // Atteint seulement quand plus personne n'a besoin de moi : c'est la livraison qui l'obtient.
   { name: 'help_deliver',  met: (c) => !c.ironAid,
     skill: 'deliverIronAid' },
+  BED_GOAL,                                                          // tout le monde est servi : le lit qu'on a laissé pour après
 ];
 
 // ─── ARMURER LES CARTOGRAPHES (Massii, 26/07) ───────────────────────────────────────────────────

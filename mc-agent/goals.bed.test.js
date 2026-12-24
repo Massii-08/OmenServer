@@ -40,3 +40,15 @@ test('bûcheron : le lit passe après SES pièces, avant l\'armure cartographe ;
   assert.strictEqual(firstUnmet(LUMBERJACK_CHAIN, Object.assign({}, base, { worn, sheepNear: true })).name, 'bed');
   assert.strictEqual(firstUnmet(LUMBERJACK_CHAIN, base).name, 'gift_craft');
 });
+
+// 24/12 : sept parties, 307 s de moutons (17 % du temps des bots équipés) pendant qu'un équipier attendait son fer.
+test('équipé et un équipier attend : l aide d abord ; le lit quand plus personne n attend', () => {
+  const c = { inv: { oak_log: 3, stone_pickaxe: 1 }, worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'], sheepNear: true, y: 70 };
+  const next = (o, more) => { const g = firstUnmet(chainFor(o), Object.assign({}, c, more)); return g && g.name; };
+  assert.strictEqual(next('iron_armor', { mateWaits: true }), null, 'la chaîne finit tout de suite');
+  assert.strictEqual(next('iron_armor', { mateWaits: true, inv: { white_bed: 1 } }), null, 'même un lit en poche');
+  assert.strictEqual(next('iron_armor'), 'bed');
+  assert.strictEqual(next('iron_help', { mateWaits: true, ironAid: { to: 'NethBot3', pieces: ['iron_boots'], need: 0, ready: true } }), 'help_deliver');
+  assert.strictEqual(next('iron_help', { ironAid: null }), 'bed', 'le dernier est servi');
+  assert.strictEqual(next('iron_help', { ironAid: null, sheepNear: false }), null);
+});

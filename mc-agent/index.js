@@ -1740,6 +1740,7 @@ function ctxExtra() {
     // four (on n'en refait pas un). Ramassé avant tout but qui s'éloigne (furnaceHolds).
     // Entraide fer (goals.IRON_HELP_CHAIN) : le plan, null si personne n'a besoin de moi ; absent hors de cette chaîne.
     ironAid: (typeof ironAidNow === 'function' && world.objective && world.objective.type === 'iron_help') ? ironAidNow() : undefined,
+    mateWaits: typeof mateWaitsNow === 'function' && mateWaitsNow(),
     furnaceNear: !!(_furnaceJob && furnaceJobNear()),
     furnaceIron: (_furnaceJob && furnaceJobNear()) ? Number(_furnaceJob.count) || 0 : 0,
   };
@@ -2442,6 +2443,16 @@ function ironAidForChain() {
   if (!REGROUP || !presence || IS_MAPPER) return undefined;
   if (!(world.objective && world.objective.type === 'iron_help')) _ironAidPasses = 0;
   return ironAidNow(true);
+}
+
+let _bedLater = null;                  // pour qui j'ai laissé mon lit à plus tard (l'événement, une fois)
+/** Mon armure est finie et un équipier attend la sienne : il passe avant mon lit (goals.BED_GOAL). */
+function mateWaitsNow() {
+  const o = world.objective && world.objective.type;
+  const aid = (o === 'iron_armor' || o === 'iron_help') && wornIronCount([..._wornArmor()]) >= 4 ? ironAidNow() : null;
+  if (aid && _bedLater !== aid.to) emit({ type: 'bed_later', to: aid.to });
+  _bedLater = aid ? aid.to : null;
+  return !!aid;
 }
 
 /** Lingots encore à fondre pour la pièce visée (0 = pas de plan : le compte du but). */
@@ -3711,6 +3722,7 @@ async function ironAidPhaseStep(objT, mates, now) {
   if (IS_MAPPER || !world.objective || world.objective.status !== 'in_progress') return false;
   if (objT === 'iron_help') {
     if (_ironAidBusy || ironAidNow(true)) { _ironAidIdle = 0; return true; }
+    if (_curGoal && _curGoal.skill === 'ensureBed') return true;   // mon lit, laissé pour après : il se finit
     if (++_ironAidIdle < 2 || ironAidPure.mapperWaiting(mates, now)) return false;
     _ironAidIdle = 0;
     _teamSwitchAt = now;
@@ -8672,6 +8684,7 @@ async function ensureBedGoal() {
     const huntT0 = Date.now();
     while (woolMissing(inv) > 0 && tries < 6) {
       if (tok.cancelled) return { ok: false, reason: 'cancelled' };
+      if (typeof mateWaitsNow === 'function' && mateWaitsNow()) return { ok: false, reason: 'mate_waits', wait: true };
       if (Date.now() - huntT0 > BED_HUNT_BUDGET_MS) break;    // budget épuisé → no_wool, retry dans 10 min
       tries++;
       const r = await huntPassive(bot, { count: 1, maxDistance: BED_SHEEP_HUNT_RADIUS, names: ['sheep'] }, tok);
