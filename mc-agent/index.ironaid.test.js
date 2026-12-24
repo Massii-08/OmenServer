@@ -865,6 +865,109 @@ test('receveur : donneur absent (mort en route) → reparti en ~8 s, et cet appe
   assert.ok(!sb.calls.some((c) => c.startsWith('safe')));
 });
 
+// carteD11 8,58 → 9,34 : le casque de NethBot1 à un bloc de NethBot2, 52 s debout. Un secouriste resté à 75 blocs tenait `iron:NethBot2`.
+test('secouriste à pied : il n arrête pas les donneurs de pièces, et ne laisse aucune réservation derrière lui', async () => {
+  const sb = feeder({ him: { x: 130, y: 70, z: 90, safe: null }, night: false, items: [it('stone_pickaxe'), it('iron_sword'), it('cooked_beef', 5)] });
+  sb.bot.entity.position = V(100, 70, 90);
+  let n = 0;
+  sb.gotoWithTimeout = async (b, g, ms, stop) => {              // il passe à dix blocs de moi, puis repart après ses moutons
+    sb.t += 3000; n += 1;
+    b.players.NethBot1.entity = n === 1 ? { position: V(110, 70, 90) } : null;
+    stop(); sb.t += ms;
+  };
+  assert.strictEqual(await sb.G('foodRescueStep')(1), true);
+  assert.strictEqual(feeds(sb, 'done')[0].ok, false);
+  assert.ok(!sb.calls.includes('claim:iron:NethBot1'), sb.calls.join());
+  assert.deepStrictEqual(Object.keys(sb.table).filter((k) => sb.table[k] === 'NethBot3'), []);
+});
+
+test('un donneur de pièces dépassé par son receveur rend son tour : un autre, sur place, peut donner', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 130, y: 70, z: 20 })], players: { NethBot2: {} } });
+  const table = claimsOf(sb, {});
+  sb.bot.entity.position = V(100, 70, 20);
+  const seen = [];
+  sb.gotoWithTimeout = async (b, g, ms, stop) => {
+    for (const x of [110, 140]) { sb.t += 3000; b.players.NethBot2.entity = { position: V(x, 70, 20) }; stop(); seen.push(table['iron:NethBot2'] || null); }
+    sb.t += ms;
+  };
+  await sb.G('walkToMate')('NethBot2', { cancelled: false }, 1, 60000);
+  assert.deepStrictEqual(seen.slice(0, 2), ['NethBot3', null]);
+});
+
+test('le donneur prend son tour dès que l autre répond, et lance dans la demi-seconde où il apparaît', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+  const table = claimsOf(sb, {});
+  sb.gotoWithTimeout = atBaseOnly(sb);
+  let handAt = null;
+  let before = null;
+  sb.handOffPieces = async (to, p) => { handAt = sb.t; return { given: p.length, by: 'collected' }; };
+  const seenAt = 10600;
+  schedule(sb, [[4000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }],
+    [seenAt, () => { before = table['iron:NethBot2']; sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; }]]);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.strictEqual(before, 'NethBot3', 'mon tour est pris avant qu il arrive');
+  assert.ok(handAt - T0 - seenAt <= 500, `${handAt - T0 - seenAt} ms`);
+  assert.deepStrictEqual(Object.keys(table).filter((k) => table[k] === 'NethBot3'), []);
+});
+
+test('il a répondu sans venir : mon tour est rendu avec l appel', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [DEEP()], players: { NethBot2: {} } });
+  const table = claimsOf(sb, {});
+  sb.gotoWithTimeout = atBaseOnly(sb);
+  sb.bot.entity.position = V(50, 70, 46);
+  schedule(sb, [[3000, () => { table['rdvok:NethBot2'] = 'NethBot2'; }]]);
+  await sb.G('meetAtBase')('NethBot2', { viaHome: false }, { x: 46, y: 70, z: 46 }, { cancelled: false }, 1);
+  assert.strictEqual(rdv(sb, 'donor').find((e) => e.phase === 'missed').why, 'no_show');
+  assert.deepStrictEqual(Object.keys(table).filter((k) => table[k] === 'NethBot3'), []);
+});
+
+test('receveur arrivé : prêt à recevoir au premier tour, sans attendre celui de 2 s', async () => {
+  const sb = receiver();
+  sb.table['iron:NethBot3'] = 'NethBot1';
+  let at = null;
+  sb.receiveGiftFrom = async (d) => { if (at == null) at = [d, sb.t - T0]; sb._giftRecvBusy = true; };
+  schedule(sb, [[3000, () => { sb.worn = FULL; sb._giftRecvBusy = false; delete sb.table['rdv:NethBot3:NethBot1']; }]]);
+  sb.G('_rdvPending = { at: Date.now(), cut: true }');
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  assert.deepStrictEqual(at, ['NethBot1', 0]);
+});
+
+// Même partie : 3 PV, empoisonné, à un bloc de NethBot1 en fer complet ; `reflex flee` à 8,603, 16 blocs plus loin avant le lancer.
+test('blessé à côté d un équipier en armure complète pendant une remise : il ne fuit pas, sauf creeper ou tireur', () => {
+  const at = (o = {}) => {
+    const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, armor: 4, worn: o.worn == null ? 4 : o.worn }] });
+    sb.bot.entity.position = V(40, 70, 40);
+    sb.bot.players.NethBot1.entity = { position: V(40 + (o.dist || 2), 70, 40) };
+    sb.foes = o.foes || [{ name: 'zombie', dist: 9, ent: {} }];
+    if (o.idle !== true) sb.G('_rdvBusy = true');
+    return sb.G('mateGuardNow')();
+  };
+  assert.strictEqual(at(), true);
+  assert.strictEqual(at({ foes: [] }), true);
+  for (const name of ['creeper', 'skeleton', 'witch']) assert.strictEqual(at({ foes: [{ name, dist: 12, ent: {} }] }), false, name);
+  assert.strictEqual(at({ dist: 9 }), false, 'trop loin pour me couvrir');
+  assert.strictEqual(at({ worn: 3 }), false);
+  assert.strictEqual(at({ idle: true }), false, 'hors remise, les réflexes restent les mêmes');
+});
+
+test('chassé de la base par une fuite, son donneur toujours là : il revient à la base, pas au chantier', async () => {
+  const sb = receiver();
+  schedule(sb, [[1000, () => { sb.bot.entity.position = V(40, 70, 70); }], [20000, () => { sb.worn = FULL; delete sb.table['rdv:NethBot3:NethBot1']; }]]);
+  sb.gotoWithTimeout = async (b, g) => { sb.calls.push('walk:' + g.x + ',' + g.z); b.entity.position = V(g.x, g.y, g.z); };
+  sb.G('_rdvPending = { at: Date.now(), cut: true }');
+  assert.strictEqual(await sb.G('rdvReceiveStep')(1), true);
+  const end = rdv(sb, 'receiver').find((e) => e.phase === 'end');
+  assert.deepStrictEqual([end.why, end.gained, sb.calls.indexOf('walk:40,40') > 0], ['done', 1, true], sb.calls.join());
+  // Il n'y arrive pas : il reste de ce côté, le donneur l'appelle encore.
+  const far = receiver();
+  schedule(far, [[1000, () => { far.bot.entity.position = V(40, 70, 70); }]]);
+  far.gotoWithTimeout = async (b, g, ms) => { far.t += ms; };
+  far.G('_rdvPending = { at: Date.now(), cut: true }');
+  await far.G('rdvReceiveStep')(1);
+  assert.ok(!far.calls.includes('return:rdv'), far.calls.join());
+  assert.strictEqual(far.events.find((e) => e.type === 'work_return_held').why, 'donor');
+});
+
 test('receveur nu, de nuit : il ne traverse pas 30 blocs pour une pièce au sol ; habillé, de jour ou à deux pas, il y va', async () => {
   const left = { to: 'NethBot3', pieces: ['iron_helmet'], x: 70, y: 70, z: 44, at: T0 - 10000 };
   const go = (o, l = {}) => { const sb = receiver({ mates: [{ name: 'NethBot1', at: T0, left: { ...left, ...l } }], ...o }); delete sb.table['rdv:NethBot3:NethBot1']; const g = sb.G('giftLeftNow')(); return g && g.via; };

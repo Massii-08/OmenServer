@@ -34,6 +34,8 @@ test('shelterHoldNow : vrai SEULEMENT abri en cours + bot enterré dans sa case'
   bot.entity.position = { x: 0.5, y: 62, z: 0.5 };
   sb._shelterInFlight = null;                                       // pas d'abri en cours
   assert.strictEqual(run(sb, 'shelterHoldNow()'), false);
+  sb.mateGuardNow = () => true;                                     // un équipier en armure à deux pas, une remise en cours
+  assert.strictEqual(run(sb, 'shelterHoldNow()'), true);
 });
 
 test('strikeInPlace : arrête la poursuite pvp, frappe, ne pose aucun but', () => {
