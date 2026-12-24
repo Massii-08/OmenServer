@@ -62,7 +62,8 @@ const creeperEscape = require('./creeperEscape');
 const creeperFight = require('./creeperFight');   // creeper : partir en sprint, ou le frapper puis reculer
 const crowd = require('./crowd');   // plusieurs monstres : repli avant d'être entamé
 const { createHoldState, installGoalHold, holdSetGoal, hold: holdGoal, release: releaseGoalHold, resume: resumeGoalHold, isHeld: goalHeld } = require('./goalHold');   // fuite creeper : le planner ne vole plus le but
-const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH, cooldownReady } = require('./aura');
+const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH, attackCooldownMs, cooldownReady } = require('./aura');
+const { gateSpot, gateFits, GATE_CALM_MS, GATE_IDLE_MS } = require('./gate');   // un passage fermé devant eux, et on frappe par-dessus
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { createApproach } = require('./approach');   // le marcheur qui vient, pris en main avant son premier coup
 const { gather, woodExpeditionCount, woodExploreShape, deadBlockIsLive } = require('./skills/gather');
@@ -869,6 +870,7 @@ let _imminentSeq = 0;         // numéro du départ qui tient la main : la minut
 let _imminentRetryAt = 0;     // le dernier départ n'a pas abouti : pas de nouvel essai avant
 let _imminentHp = 20;         // PV du dernier paquet : une baisse réveille le chien de garde sans attendre sa seconde
 let _markNextAt = 0;          // rythme propre du signet
+let _corneredAt = 0;          // adossé à un zombie qui tue en deux coups, rien à fermer ni où courir (crowdTick)
 let _struckBy = null;         // dernier monstre qui m'a touché { id, at }
 let _shooterSeen = null;      // dernier tireur qui m'a vu { id, at }
 let _homeRefusedAt = {};      // RC3 : refus TP Essentials par home {safe|chantier|death → ts} — un /home
@@ -8267,6 +8269,7 @@ function shelterHoldNow() {
     // Perché sur le pilier anti-mêlée : on TIENT la case comme dans un abri (ni fuite, ni poursuite pvp
     // qui le feraient sauter dans la grappe) — ce qui est à portée est frappé sur place.
     if (_meleePillar) return true;
+    if (typeof _gate !== 'undefined' && _gate) return true;   // pareil derrière le bloc posé devant eux
     if (!_shelterInFlight || !bot || !bot.entity) return false;
     return shelterHold(bot._mcaShelterCell, bot.entity.position);
   } catch (e) { return false; }
@@ -14465,9 +14468,10 @@ function _safeHomeDist() {
 /** ≤ 6 PV : distance du home, du monstre EN VUE le plus proche, et âge du dernier coup reçu. Muré, rien ne l'atteint. Jamais de throw. */
 function _loneFoeSignals() {
   try {
-    if (!(bot.health <= homewarp.IMMINENT_HP) || cellSealedNow()) return {};
+    const cornered = Date.now() - _corneredAt < homewarp.CORNERED_MS;
+    if (!(cornered || bot.health <= homewarp.IMMINENT_HP) || cellSealedNow()) return {};
     const foe = foesInSight()[0];
-    return { homeDist: _safeHomeDist(), foeDist: foe ? foe.dist : null, struckMs: _foeAgo(_struckBy) };
+    return { homeDist: _safeHomeDist(), foeDist: foe ? foe.dist : null, struckMs: _foeAgo(_struckBy), cornered };
   } catch (e) { return {}; }
 }
 
@@ -14497,7 +14501,7 @@ function imminentVerdictNow(s) {
   if (verdict === 'escape' && safeHomeVeto('imminent')) verdict = 'escape_no_warp';
   if (early && verdict !== 'escape') verdict = null;
   const solo = homewarp.classifyImminent(s) === 'escape'
-    && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false, foeDist: null, struckMs: null })) !== 'escape';
+    && homewarp.classifyImminent(Object.assign({}, s, { shooterSees: false, foeDist: null, struckMs: null, cornered: false })) !== 'escape';
   // /home indisponible devant un ou plusieurs monstres : s'immobiliser sous leurs coups serait pire → signet, il se bat ou se replie.
   if (verdict === 'escape_no_warp' && !(s.inWater || s.lavaNear)) verdict = 'bookmark';
   // Dans la lave ou en feu, personne autour : la sortie choisit déjà entre l'eau et la maison (burnDecide, 24/12).
@@ -14505,6 +14509,7 @@ function imminentVerdictNow(s) {
   // Butin en cours de reprise : son ramassage décide lui-même quand partir, sauf noyade ou lave.
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !(s && s.inWater)) verdict = null;   // il court : ni mur, ni /home vers les mêmes monstres
+  if (typeof _gate !== 'undefined' && _gate && !(s && (s.inWater || s.lavaNear))) verdict = null;   // rien ne l'atteint derrière son bloc
   return { verdict, early, solo };
 }
 
@@ -14552,7 +14557,7 @@ function imminentTick() {
     // Sortir VIVANT du piège (noyade/lave/essaim) → sécurisation (pilier/mur/flottaison)
     // PUIS /home safe (secure-then-warp : sur serveur à warmup, un TP sous les coups est annulé).
     emit({ type: 'imminent_escape', hp: s.health, inWater: s.inWater, lava: s.lavaNear, hostiles: s.nearbyHostiles,
-           ...(solo ? { solo: s.shooterSees ? 'shooter' : (s.struckMs !== null && s.struckMs < homewarp.STRUCK_MS ? 'hit' : 'near') } : {}),
+           ...(solo ? { solo: s.shooterSees ? 'shooter' : early && s.cornered ? 'cornered' : (s.struckMs !== null && s.struckMs < homewarp.STRUCK_MS ? 'hit' : 'near') } : {}),
            ...(solo && s.shooterSees ? { shooter: true } : {}), ...(early ? { early: true, armor: s.armorPieces } : {}) });
     const release = holdImminent(12000);   // secure (≤6 s) + warmup (≤9 s), anti-spam
     try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
@@ -15782,6 +15787,7 @@ function escapeMaster() {
   if (_creeperFlee) return 'creeper';
   if (_witchFlee) return 'witch';
   if (_crowd) return 'crowd';
+  if (typeof _gate !== 'undefined' && _gate) return 'gate';
   if (typeof _respawnDash !== 'undefined' && _respawnDash) return 'respawn';
   return Date.now() < _witchFightUntil ? 'witch_fight' : null;
 }
@@ -17912,7 +17918,7 @@ function meleePillarPlanNow() {
     return meleePillar.meleePillarPlan({
       self, entities, fightAdvised, inWater, headroom,
       blocks: meleePillar.scaffoldCount(bot.inventory.items(), SCAFFOLD),
-      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit || !!_witchFlee)) || (typeof _respawnDash !== 'undefined' && !!_respawnDash),   // fuite creeper en cours : elle tient le verrou de but
+      busy: !!_meleePillar || !!bot.vehicle || !!_creeperFlee || (typeof _gate !== 'undefined' && !!_gate) || (typeof _crowd !== 'undefined' && (!!_crowd || !!_lavaExit || !!_witchFlee)) || (typeof _respawnDash !== 'undefined' && !!_respawnDash),   // fuite creeper en cours : elle tient le verrou de but
       now: Date.now(), lastFailAt: _meleePillarFailAt,
     });
   } catch (e) { return { act: 'none', reason: 'error' }; }
@@ -20049,8 +20055,8 @@ async function onSpawn() {
         // + withTimeout sur chaque étape : un placeBlock peut throw après 5 s en grotte ouverte.
         if (panicInFlight || skeletonRushFinishing()) return;
         if (_creeperFlee) return;   // un mur à deux blocs d'un creeper : immobile sous le souffle
-        // Sur le pilier anti-mêlée : pas de mur autour d'un perchoir (et pas de stopMotion) — manger seulement.
-        if (_meleePillar) { Promise.resolve().then(() => eat(bot)).catch(() => {}); return; }
+        // Sur le pilier anti-mêlée ou derrière son bloc : pas de mur autour d'un perchoir (et pas de stopMotion) — manger seulement.
+        if (_meleePillar || _gate) { Promise.resolve().then(() => eat(bot)).catch(() => {}); return; }
         panicInFlight = true;
         (async () => {
           // DANS L'EAU : « si ils sont en train de suffoquer ça sert à rien de se faire un box en
@@ -23046,6 +23052,9 @@ let _chaseAt = 0;                      // relu 4 fois par seconde : la ligne de 
 let _crowd = null;                     // repli en cours { target, t0, from, markAt }
 let _crowdRestUntil = 0;
 let _crowdRuns = [];                    // débuts des replis récents
+let _gate = null;                      // passage fermé : on frappe par-dessus { cells, stand, t0, seenAt, hitAt, hits, hp }
+let _gateNextAt = 0;                   // pas de nouvel essai avant
+let _gateSeekAt = 0;                   // rien à fermer ici : prochain coup d'œil
 let _duelBack = false;                 // on tient la touche « reculer »
 let _duelSprint = false;               // course sur un tireur en cours
 let _duelWiredBot = null;              // bot déjà enveloppé
@@ -23099,6 +23108,15 @@ function pvpDuelUpdate() {
   } catch (e) { swallow('duel:pvp', e); }
 }
 
+/** Adossé et sans bouclier : ce marcheur sera collé avant que l'épée soit prête (duel.shoveDue) ? */
+function shoveNow(target, o) {
+  if (_gate || shieldOnArm() || !o.inRange || o.eating || o.busy || (o.weapon && o.held !== o.weapon)) return false;
+  if (o.pendingAt && o.now - o.pendingAt < 300) return false;      // un coup est déjà en route
+  const a = target.position, m = bot.entity.position;
+  return duel.shoveDue({ name: target.name, gap: Math.max(Math.abs(a.x - m.x), Math.abs(a.z - m.z)), pace: target.metadata && target.metadata[16] === true ? 5.2 : undefined,
+    readyMs: attackCooldownMs(o.held) - (o.now - o.lastHitAt), sinceHit: _strikes.since(target.id, o.now) }) && !duel.backStepOk(blockReader(), m, a);
+}
+
 /** UN coup sur `target` si l'arme est en main et rechargée. Seul endroit d'où part un coup de duel. */
 function duelSwing(target, inRange, near = true) {
   const now = Date.now();
@@ -23108,13 +23126,14 @@ function duelSwing(target, inRange, near = true) {
     lastHitAt: _auraLastHitAt, now, eating: eatLockActive(), pendingAt: _pvpSwingAt, busy: duelBusy(),
   };
   const act = duel.swingPlan(o);
-  if (act === 'wait') { _duelStats.wait(duel.waitReason(o)); return; }
+  const shove = act === 'wait' && shoveNow(target, o);
+  if (act === 'wait' && !shove) { _duelStats.wait(duel.waitReason(o)); return; }
   if (act === 'hit' && (arrowDue() || blowDue() || now - _shieldLoweredAt < LOWERED_MS)) { _duelStats.wait('shield'); return; }
   _pvpSwingAt = now;
   if (act === 'equip') { Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('duel:equip', e)); return; }
   if (_shieldRaised) { bot.deactivateItem(); _pvpSwingAt = 0; return; }   // bouclier levé : baissé d'abord, le coup au tick suivant
   // Bouclier au bras, pas de coup de mineflayer-pvp : il le laisse baissé une demi-seconde par coup et le relève sans regarder l'arc.
-  if (target === bot.pvp.target && !shieldOnArm()) { bot.pvp.attemptAttack(); return; }
+  if (target === bot.pvp.target && !shieldOnArm() && !shove) { bot.pvp.attemptAttack(); return; }
   Promise.resolve(bot.lookAt(target.position.offset(0, (target.height || 1.8) * 0.8, 0), true))
     .then(() => { if (bot.health > 0 && target.isValid !== false) bot.attack(target); })
     .catch((e) => swallow('duel:strike', e));
@@ -23172,6 +23191,7 @@ function wireDuel() {
   bot.attack = function duelTimedAttack(target) {
     const now = Date.now();
     if (target) { _strikes.note(target.id, now); _blowWatch.pushed(target.id, now); }
+    if (typeof _gate !== 'undefined' && _gate) { _gate.hits++; _gate.hitAt = now; }
     _auraLastHitAt = now;
     _pvpSwingAt = 0;
     _duelLock.hit(now);
@@ -23248,7 +23268,8 @@ function crowdFoes(r) {
   return Object.values(bot.entities || {})
     .filter((e) => e && e.position && e.isValid !== false && crowd.MELEE.has(e.name)
       && Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z) <= r && canSeeEntityNow(e))
-    .map((e) => ({ id: e.id, name: e.name, held: foeHeldName(e), x: e.position.x, y: e.position.y, z: e.position.z }));
+    .map((e) => ({ id: e.id, name: e.name, held: foeHeldName(e), x: e.position.x, y: e.position.y, z: e.position.z,
+      pace: e.metadata && e.metadata[16] === true ? 5.2 : undefined }));                 // un bébé
 }
 
 /** Poursuivants du repli en cours, cachés par un coin compris (crowd.pursuers). */
@@ -23260,30 +23281,92 @@ function crowdPursuers(self) {
   return crowd.pursuers(all, _crowd.known, self);
 }
 
-/** Choisit où se replier d'ici et pose le but, sous le verrou 'crowd'. null = nulle part (rien n'est posé). */
-function crowdGo(self, foes, now) {
+/** Un passage à fermer devant eux, ici ou à quelques pas (gate.js), ou null. */
+function gateFor(self, foes, now) {
+  const block = now >= _gateNextAt ? pickCoverBlock(bot) : null;
+  if (!block) return null;
+  const g = gateSpot({ blockAt: blockReader(), self, foes, blocks: block.count || 1, maxSteps: foes.length > 1 ? undefined : 4, shut: foes.some((f) => f.pace) });
+  return g && { kind: 'gate', x: g.stand.x, y: g.stand.y, z: g.stand.z, cells: g.cells, slit: g.slit, steps: g.steps };
+}
+
+/** Choisit où se replier d'ici et pose le but, sous le verrou 'crowd'. null = nulle part (rien n'est posé). `plan` : crowd.crowdPlan. */
+function crowdGo(self, foes, now, plan) {
   const blockAt = (x, y, z) => bot.blockAt(vec3Lib(x, y, z));
   const near = foes.slice().sort((a, b) => Math.hypot(a.x - self.x, a.y - self.y, a.z - self.z) - Math.hypot(b.x - self.x, b.y - self.y, b.z - self.z));
-  const target = crowd.retreatTarget({ blockAt, self, foes, food: bot.food,
-    route: () => creeperEscape.escapeRoute({ blockAt, self, creeper: near[0], foes: near.slice(1), keep: 14 }) });
+  const lone = !!plan && plan.n === 1;
+  const target = (lone && gateFor(self, foes, now)) || (plan && plan.act === 'gate' ? null : crowd.retreatTarget({ blockAt, self, foes, food: bot.food, lone,
+    route: () => creeperEscape.escapeRoute({ blockAt, self, creeper: near[0], foes: near.slice(1), keep: 14 }) }));
   if (!target) return null;
   if (bot.pvp && bot.pvp.target) bot.pvp.stop();
   duelRelease();
   if (_creeperHold.owner !== 'crowd') releaseGoalHold(_creeperHold);
   holdGoal(_creeperHold, now + crowd.RETREAT_MAX_MS + 500, 'crowd');
   lavaGuard.strictFor(crowd.RETREAT_MAX_MS, now);
-  holdSetGoal(bot.pathfinder, _creeperHold, target.kind === 'away' ? new pfGoals.GoalNearXZ(target.x, target.z, 2)
+  const here = target.kind === 'gate' && !target.steps;
+  holdSetGoal(bot.pathfinder, _creeperHold, here ? null : target.kind === 'away' ? new pfGoals.GoalNearXZ(target.x, target.z, 2)
     : new pfGoals.GoalBlock(target.x, target.y, target.z));
-  if (bot.food > 6) bot.setControlState('sprint', true);
+  if (bot.food > 6 && !here) bot.setControlState('sprint', true);
   return target;
+}
+
+/** Arrivé derrière le passage : le corps tout entier dans la case, puis les blocs. → true tant que c'est à lui de jouer. */
+function gateClose(c, self, now) {
+  const t = c.target;
+  if (c.closing) { if (now - c.thereAt > 3000) gateShut(c, null); return true; }
+  if (_creeperHold.owner !== 'crowd' || Math.floor(self.x) !== t.x || Math.floor(self.z) !== t.z || Math.abs(self.y - t.y) > 0.6) return false;
+  c.thereAt = c.thereAt || now;
+  bot.setControlState('sprint', false);
+  const over = t.cells.find((q) => Math.abs(self.x - q.x - 0.5) < 0.81 && Math.abs(self.z - q.z - 0.5) < 0.81);
+  if (over && now - c.thereAt < 600) {
+    Promise.resolve(bot.lookAt(vec3Lib(over.x + 0.5, self.y + 1.5, over.z + 0.5), true)).catch((e) => swallow('gate:look', e));
+    bot.setControlState('back', true);
+    return true;
+  }
+  bot.setControlState('back', false);
+  holdSetGoal(bot.pathfinder, _creeperHold, null);
+  c.closing = true;
+  takeCover(bot, null, { plan: t.cells, placeTimeoutMs: 400, budgetMs: 1000 })
+    .catch((e) => { swallow('gate:place', e); return null; }).then((r) => gateShut(c, r));
+  return true;
+}
+
+/** Les blocs sont posés, ou pas. */
+function gateShut(c, r) {
+  if (_crowd !== c || !(bot.health > 0)) return;            // une fuite ou la mort est passée par là
+  const now = Date.now(), t = c.target, p = bot.entity.position;
+  const stand = { x: t.x, y: t.y, z: t.z };
+  const shut = gateFits({ gate: { stand, cells: t.cells }, self: p, blockAt: blockReader() });
+  _crowd = null;
+  _fightBreaker.grant({ t: now, ms: 8000 });
+  emit({ type: 'crowd_retreat', phase: 'end', why: shut ? 'shut' : 'open', to: 'gate', hp: Math.round(bot.health * 10) / 10, took_ms: now - c.t0,
+    cells: t.cells.length, slit: t.slit, steps: t.steps, ...(shut ? {} : { place: (r && r.reason) || null }) });
+  if (shut && t.slit) { _gate = { stand, cells: t.cells, t0: now, seenAt: now, hitAt: now, hits: 0, hp: bot.health }; return; }
+  if (!shut) _gateNextAt = now + 3000;                      // pas de second essai sous ses coups : courir, rentrer ou se battre
+  if (_creeperHold.owner === 'crowd') resumeGoalHold(bot.pathfinder, _creeperHold);
+}
+
+/** Derrière son bloc : on ne bouge plus, on frappe par-dessus (duelTick) ; quand il n'y a plus personne, le travail reprend. */
+function gateTick(self, now) {
+  const g = _gate;
+  if (crowdFoes(crowd.PURSUIT_DIST).length) g.seenAt = now;
+  const why = duelBusy() || _skelBusy || _creeperHold.owner !== 'crowd' ? 'preempted' : !gateFits({ gate: g, self, blockAt: blockReader() }) ? 'open'
+    : _struckBy && _struckBy.at > g.t0 && now - _struckBy.at < 1000 ? 'hit' : underFire() ? 'shooter'
+      : now - g.seenAt >= GATE_CALM_MS ? 'clear' : now - g.hitAt >= GATE_IDLE_MS ? 'max' : null;
+  if (!why) { holdGoal(_creeperHold, now + 1000, 'crowd'); _fightBreaker.grant({ t: now, ms: 1000 }); return; }
+  _gate = null;
+  _gateNextAt = now + 3000;
+  if (_creeperHold.owner === 'crowd') resumeGoalHold(bot.pathfinder, _creeperHold);
+  emit({ type: 'gate', why, ms: now - g.t0, cells: g.cells.length, hits: g.hits, lost: Math.round(Math.max(0, g.hp - bot.health) * 10) / 10, hp: Math.round(bot.health * 10) / 10 });
 }
 
 /** Repli devant un groupe (crowd.js) : un couloir où un seul m'atteint, sinon loin de tous. Puis on fait face. */
 function crowdTick(now) {
   const p = bot.entity.position;
   const self = { x: p.x, y: p.y, z: p.z };
+  if (_gate) { gateTick(self, now); return; }
   if (_crowd) {
     const c = _crowd;
+    if (c.target.kind === 'gate' && gateClose(c, self, now)) return;
     const movedLast = Math.hypot(self.x - c.mark.x, self.z - c.mark.z);
     const near = crowdPursuers(self);
     if (typeof noteChaser === 'function') for (const f of near) noteChaser(f.id);
@@ -23296,8 +23379,8 @@ function crowdTick(now) {
     }
     // Toujours talonné au bout du trajet : on repart, sans rendre la main entre les deux.
     if (crowd.retreatAgain({ why: end, kind: c.target.kind, near, self, legs: c.legs, food: bot.food })) {
-      const target = crowdGo(self, near, now);
-      if (target) { Object.assign(c, { target, legAt: now, legs: c.legs + 1, mark: self, markAt: now }); return; }
+      const target = crowdGo(self, near, now, { n: near.length });
+      if (target) { Object.assign(c, { target, legAt: now, legs: c.legs + 1, mark: self, markAt: now, thereAt: 0 }); return; }
     }
     _crowd = null;
     const after = crowd.afterRetreat({ why: end, runs: _crowdRuns.length });
@@ -23313,17 +23396,32 @@ function crowdTick(now) {
   const foes = crowdFoes(crowd.CROWD_RADIUS);
   if (!foes.length) return;
   _duelStats.foes(foes.length);
-  const plan = crowd.crowdPlan({ foes, self, hp: bot.health, armorPieces: armorPieces(bot), armorPts: armorPoints(bot) });
-  if (plan.act !== 'retreat') return;
-  const target = crowdGo(self, foes, now);
-  if (!target) { _crowdRestUntil = now + 1500; return; }
+  const plan = crowd.crowdPlan({ foes, self, hp: bot.health, armorPieces: armorPieces(bot), armorPts: armorPoints(bot), shield: shieldOnArm(),
+    room: foes.length === 1 ? duel.roomBehind(blockReader(), self, foes[0]) : undefined });
+  if (plan.act === 'hold' || (plan.n === 1 && now < _gateSeekAt)) return;
+  const target = crowdGo(self, foes, now, plan);
+  if (!target) {
+    if (plan.n > 1) { _crowdRestUntil = now + 1500; return; }
+    _gateSeekAt = now + (plan.leave ? 150 : 400);          // un coup le repousse : la place de fermer peut venir
+    if (plan.leave && now - _corneredAt >= 1500) crowdCornered(plan, now);
+    return;
+  }
   if (bot.targetDigBlock) bot.stopDigging();
   _crowdRuns = _crowdRuns.filter((t) => now - t < crowd.RUNS_MS).concat(now);
   _crowd = { target, t0: now, legAt: now, legs: 1, known: new Set(foes.map((f) => f.id)), mark: self, markAt: now };
   if (typeof noteChaser === 'function') for (const f of foes) noteChaser(f.id);
   emit({ type: 'crowd_retreat', phase: 'start', to: target.kind, n: plan.n, worst_hit: plan.worstHit, hp: Math.round(bot.health * 10) / 10,
     mobs: foes.map((f) => f.name) });
+  if (target.kind === 'gate') gateClose(_crowd, self, now);
   if (typeof noteNest === 'function' && plan.n >= NEST_MOBS) noteNest(self, 'crowd', foes.map((f) => f.name));
+}
+
+/** Adossé devant un zombie qui tue en deux coups, rien à fermer, nulle part où courir : la maison si elle est loin, sinon on se bat. */
+function crowdCornered(plan, now) {
+  _corneredAt = now;
+  _fightBreaker.grant({ t: now, ms: 8000 });
+  imminentTick();
+  emit({ type: 'cornered', hp: Math.round(bot.health * 10) / 10, worst_hit: plan.worstHit, home: _imminentBusy });
 }
 
 /** Tick du duel (100 ms). */
@@ -23331,7 +23429,7 @@ function duelTick() {
   if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) {
     _duelLock.reset(); if (bot) duelRelease();
     if (_creeperHold.owner === 'duel' || _creeperHold.owner === 'crowd') releaseGoalHold(_creeperHold);
-    _crowd = null;
+    _crowd = null; _gate = null;
     const o = _duelStats.end({ hp: 0, now: Date.now() });
     if (o) emit(Object.assign({ type: 'duel', dead: true }, o));
     return;
@@ -23362,7 +23460,7 @@ function duelTick() {
   const inReach = dist <= duel.PVP_ATTACK_RANGE;
   const charged = duel.weaponCharged({ held: bot.heldItem ? bot.heldItem.name : null, lastHitAt: _auraLastHitAt, now });
   const ours = (bot.pvp && bot.pvp.target) || !(bot.pathfinder && bot.pathfinder.isMoving());
-  if (ours && !eatLockActive() && duel.wantBackStep(foe.name, dist, charged)
+  if (ours && !_gate && !eatLockActive() && duel.wantBackStep(foe.name, dist, charged)
       && duel.backStepOk((x, y, z) => bot.blockAt(vec3Lib(x, y, z)), me, foe.position)) {
     Promise.resolve(bot.lookAt(foe.position.offset(0, 1.5, 0), true)).catch((e) => swallow('duel:look', e));
     if (!_duelBack) { _duelBack = true; _duelStats.back(); }

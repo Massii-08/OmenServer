@@ -28,26 +28,41 @@ function mobHit(name, held, armorPts = 0) {
 }
 
 const HEAVY_HIT = 7;                // zombie armé : 2-3 coups suffisent
-/** PV sous lesquels on se replie devant `n` ennemis. */
+/** PV sous lesquels on se replie devant `n` ennemis (deux ou plus). */
 function retreatBelow(n, armorPieces, worstHit) {
   const armored = armorPieces >= 3;
   if (n >= 3) return armored ? 16 : 21;
-  if (n === 2) return (armored ? 12 : 16) + (worstHit >= HEAVY_HIT ? 3 : 0);
-  return worstHit >= HEAVY_HIT ? 14 : 0;
+  return (armored ? 12 : 16) + (worstHit >= HEAVY_HIT ? 3 : 0);
 }
+
+// SEUL CONTRE UN, SANS BOUCLIER (24/12, carteE7/NethBot1 6,14, carteE6/NethBot1 1,62) : adossé, on ne porte que deux coups avant le
+// sien, puis il en donne un par seconde. À 2,33 blocs/s il ne rattrape pas un joueur qui recule : tout tient à la place derrière.
+const WALKERS = new Set(['zombie', 'husk', 'zombie_villager', 'drowned']);
+const KITE_ROOM = 3;                // blocs libres dans le dos pour reculer en frappant jusqu'au bout
+const HEART = 2;                    // deux coups qui laissent un demi-cœur tuent aussi
 
 /**
  * PUR — tenir ou se replier ? `foes` = [{ name, held, x, y, z }] de mêlée, visibles, à ≤ CROWD_RADIUS.
- * → { act: 'hold' | 'retreat', n, worstHit }. Un seul ennemi déjà collé : on finit le duel (fuir = coups dans le dos).
+ * shield = bouclier au bras ; room = blocs libres derrière nous, à l'opposé du plus proche (duel.roomBehind).
+ * → { act, n, worstHit, leave } ; act : 'hold' le duel continue | 'gate' il continue, sauf si un passage se ferme (gate.js) |
+ * 'retreat' fermer, sinon aller ailleurs ; leave = et s'il n'y a nulle part où aller, rentrer.
  */
-function crowdPlan({ foes = [], self, hp, armorPieces = 0, armorPts = 0 } = {}) {
+function crowdPlan({ foes = [], self, hp, armorPieces = 0, armorPts = 0, shield = false, room = Infinity } = {}) {
   const near = foes.filter((f) => MELEE.has(f.name));
   const n = near.length;
   const worstHit = near.reduce((m, f) => Math.max(m, mobHit(f.name, f.held, armorPts)), 0);
-  const out = { act: 'hold', n, worstHit };
+  const out = { act: 'hold', n, worstHit, leave: false };
   if (!n || !self || !Number.isFinite(hp)) return out;
-  const d = Math.min(...near.map((f) => Math.hypot(f.x - self.x, f.y - self.y, f.z - self.z)));
-  if (n === 1 && d <= 3.5) return out;
+  if (n === 1) {
+    const f = near[0];
+    if (!WALKERS.has(f.name)) {                              // wither, vindicateur : pas encore collé, et il fait mal
+      if (worstHit >= HEAVY_HIT && hp < 14 && Math.hypot(f.x - self.x, f.y - self.y, f.z - self.z) > 3.5) out.act = 'retreat';
+      return out;
+    }
+    if (shield || hp > 2 * worstHit + HEART) return out;
+    if (worstHit < HEAVY_HIT || room >= KITE_ROOM) out.act = 'gate'; else Object.assign(out, { act: 'retreat', leave: true });
+    return out;
+  }
   if (hp < retreatBelow(n, armorPieces, worstHit)) out.act = 'retreat';
   return out;
 }
@@ -96,21 +111,24 @@ function awayPoint(self, foes, dist = 14) {
   return best;
 }
 
-/** PUR — où se replier ? Sans sprint (faim ≤ 6) ou devant des araignées, seul un couloir vaut le coup. null = tenir. */
-function retreatTarget({ blockAt, self, foes, food = 20, route = null } = {}) {
-  const spot = chokeSpot(blockAt, self, foes);
+/**
+ * PUR — où se replier ? Sans sprint (faim ≤ 6) ou devant des araignées, seul un couloir vaut le coup. null = tenir.
+ * lone = devant un seul : le cul-de-sac est un piège, et sans chemin connu on ne part pas (la roche, c'est lui dans le dos).
+ */
+function retreatTarget({ blockAt, self, foes, food = 20, route = null, lone = false } = {}) {
+  const spot = lone ? null : chokeSpot(blockAt, self, foes);
   if (spot) return Object.assign({ kind: 'choke' }, spot);
   if (food <= 6 || foes.every((f) => FAST.has(f.name))) return null;
   const way = route && route();                             // un couloir ouvert, sans rien creuser
   if (way) return { kind: 'run', x: way.x, y: way.y, z: way.z };
-  return Object.assign({ kind: 'away' }, awayPoint(self, foes));
+  return lone ? null : Object.assign({ kind: 'away' }, awayPoint(self, foes));
 }
 
 /** PUR — le repli en cours est-il fini ? null = non, sinon 'arrived' | 'clear' | 'stuck' | 'max'. */
 function retreatDone({ target, self, foesNear, elapsedMs, movedLast = Infinity } = {}) {
   if (!foesNear) return 'clear';
   const mid = target.kind === 'away' ? 0 : 0.5;              // 'choke' et 'run' visent une case, 'away' un point
-  if (Math.hypot(target.x + mid - self.x, target.z + mid - self.z) <= ({ choke: 0.6, run: 1 }[target.kind] || 2)) return 'arrived';
+  if (target.kind !== 'gate' && Math.hypot(target.x + mid - self.x, target.z + mid - self.z) <= ({ choke: 0.6, run: 1 }[target.kind] || 2)) return 'arrived';
   if (elapsedMs >= 1200 && movedLast < 1) return 'stuck';
   return elapsedMs >= RETREAT_MAX_MS ? 'max' : null;
 }

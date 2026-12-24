@@ -39,6 +39,18 @@ function swingPlan(o = {}) {
   return 'hit';
 }
 
+// REPOUSSER (24/12, carteE7/NethBot1 : surpris à 3 blocs, `waits recharge`, deux coups de pelle de fer) : la recharge ne règle que
+// les dégâts, un coup faible repousse autant qu'un coup plein ; mais pas deux fois en dix ticks (le serveur l'ignore).
+const SHOVE_GAP_MS = 500;
+const CONTACT = 1.43;          // il frappe à cette distance, par axe
+const WALK = 2.33;             // blocs/s
+const LATE_MS = 200;           // sa position a jusqu'à trois ticks de retard, notre coup met un tick
+/** PUR — sera-t-il collé avant que l'épée soit prête ? Alors on le repousse maintenant. gap = écart par axe ; sinceHit = ms depuis notre dernier coup sur lui. */
+function shoveDue({ name, gap, pace = WALK, readyMs, sinceHit } = {}) {
+  if (!WALKERS.has(name) || !(readyMs > 0) || !(sinceHit >= SHOVE_GAP_MS)) return false;
+  return (gap - CONTACT) / pace * 1000 <= readyMs + LATE_MS;
+}
+
 /** PUR — pourquoi pas de coup à ce tick ? (bilan du duel : dig1/NethBot1, 6,5 s et 0 coup sans aucune trace) */
 function waitReason(o = {}) {
   if (o.eating) return 'eat';
@@ -150,6 +162,19 @@ function backStepOk(blockAt, me, foe) {
   return [0.6, 1.1].every((s) => _standOk(blockAt, Math.floor(me.x + (dx / n) * s), y, Math.floor(me.z + (dz / n) * s)));
 }
 
+/** PUR — combien de blocs libres dans le dos, tout droit à l'opposé de l'ennemi, au même niveau (`max` au plus) ? */
+function roomBehind(blockAt, me, foe, max = 4) {
+  const dx = me.x - foe.x, dz = me.z - foe.z, n = Math.hypot(dx, dz);
+  if (!(n > 0.05)) return 0;
+  const y = Math.floor(me.y + 0.01);
+  let room = 0;
+  for (let s = 0.6; s <= max + 0.3; s += 0.5) {
+    if (!_standOk(blockAt, Math.floor(me.x + (dx / n) * s), y, Math.floor(me.z + (dz / n) * s))) return room;
+    room = Math.min(max, s);
+  }
+  return max;
+}
+
 /** PUR — peut-on courir droit sur ce tireur ? Même niveau, ≤ 16 blocs, 3 cases de large plates et sûres. */
 function straightOk(blockAt, me, foe) {
   const dx = foe.x - me.x, dz = foe.z - me.z, n = Math.hypot(dx, dz);
@@ -200,6 +225,6 @@ function createDuelStats() {
 
 module.exports = {
   weaponNear, createChaseWatch, CHASE_LOST_MS, CHASE_HIDDEN_MS,
-  swingPlan, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, weaponCharged, swingReady, followRangeFor, backStepOk, straightOk, createDuelStats,
+  swingPlan, shoveDue, waitReason, leadsMoves, DUEL_YIELD_MS, isDuelTool, createDuelLock, wantBackStep, weaponCharged, swingReady, followRangeFor, backStepOk, roomBehind, straightOk, createDuelStats,
   DUEL_REACH, DUEL_LINGER_MS, DUEL_MAX_MS, DUEL_REST_MS, PVP_ATTACK_RANGE, WALKERS, SHOOTERS,
 };

@@ -369,9 +369,15 @@ function loneFoeEscape(s) {
   return (Number.isFinite(s.foeDist) && s.foeDist <= LONE_FOE_DIST) || (Number.isFinite(s.struckMs) && s.struckMs < STRUCK_MS);
 }
 
+const CORNERED_MS = 1000;
+/** Adossé à un zombie qui tue en deux coups, sans bouclier ni passage à fermer (crowd.js) : à n'importe quels PV, la maison si elle est assez loin (pur). */
+function corneredEscape(s) {
+  return !!s && s.cornered === true && Number.isFinite(s.homeDist) && s.homeDist >= HOME_FAR;
+}
+
 function classifyImminent(s) {
   const h = s && s.health;
-  if (typeof h === 'number' && h > IMMINENT_HP) return (swarmEscapeEarly(s) || shooterEscapeEarly(s)) ? 'escape' : null;
+  if (typeof h === 'number' && h > IMMINENT_HP) return (swarmEscapeEarly(s) || shooterEscapeEarly(s) || corneredEscape(s)) ? 'escape' : null;
   if (typeof h !== 'number' || h > IMMINENT_HP) return null;
   // Quête de nourriture qui traverse à la nage, souffle plein, rien d'hostile (banc 22/12) : à 2,6 PV sans
   // régénération, chaque ruisseau renvoyait au /home safe et annulait la seule sortie qui pouvait sauver le bot.
@@ -413,7 +419,7 @@ function dropsWithin(entities, center, radius) {
 module.exports = {
   refusedSethome, bookmark, groundVerdict, blockReader, goHome, goSpawn, goSafe: goSpawn, goWork, delhome,
   sanitizeName, RESERVED, classifyImminent, dropsWithin,
-  IMMINENT_HP, SWARM_ESCAPE_HP, HOME_FAR, STRUCK_MS, swarmEscapeEarly, loneFoeEscape, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
+  IMMINENT_HP, SWARM_ESCAPE_HP, HOME_FAR, STRUCK_MS, swarmEscapeEarly, loneFoeEscape, corneredEscape, CORNERED_MS, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
   isNoHomeSet, missingHome,
   isTpWarmup, isTpCancelled, isTpAlreadyPending, secureTactic,
 };

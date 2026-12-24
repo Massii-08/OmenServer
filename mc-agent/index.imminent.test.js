@@ -135,7 +135,7 @@ function veille({ hp = 20, worn = 0, at = [50, 49, 27], home = [68, 66, -5], mob
   sb.stopMotion = (o) => { sb.stops.push(o || {}); };
   sb.safeWarpHome = (name, o) => { sb.warps.push({ t: sb.clock.t - T0, name, ...o }); return warp(sb); };
   vm.createContext(sb);
-  for (const n of ['_imminentBusy', '_imminentRescue', '_imminentSeq', '_deathMark', '_markNextAt', '_dzAlertHp', '_dzones', '_struckBy', '_shooterSeen', '_imminentHp', '_imminentRetryAt'])
+  for (const n of ['_imminentBusy', '_imminentRescue', '_imminentSeq', '_deathMark', '_markNextAt', '_dzAlertHp', '_dzones', '_struckBy', '_shooterSeen', '_imminentHp', '_imminentRetryAt', '_corneredAt'])
     run(sb, `var ${n} = ` + grab(new RegExp(`^let ${n} = ([^;]*);`, 'm'), `let ${n} (niveau module)`).replace(/^let \w+ = /, ''));
   for (const c of ['IMMINENT_RETRY_MS', 'MARK_EVERY_MS']) run(sb, grab(new RegExp(`^const ${c} = .*$`, 'm'), `const ${c}`));
   for (const f of ['_distTo', 'foesInSight', '_foeAgo', 'noteStruck', 'noteFoeDead', '_safeHomeDist', '_loneFoeSignals', '_shooterThreatNow', 'imminentState', 'imminentVerdictNow', 'holdImminent', 'imminentTick', 'imminentOnHurt']) run(sb, fnSrc(f));
@@ -178,6 +178,22 @@ test('rejeu carteC2/NethBot1 20,72 : 2 pièces, un zombie à 3 blocs pendant la 
   assert.strictEqual(sb.warps.length, 0);
   sb.coup(3, 3.6);
   assert.strictEqual(sb.warps.length, 1);
+});
+
+test('rejeu carteE7/NethBot1 6,14 : 11,6 PV, adossé, une pelle de fer, aucun passage à fermer → il rentre avant le premier coup', () => {
+  const sb = veille({ hp: 11.6, at: [105, -1, -22], home: [69, 64, 6], mobs: [{ id: 3, name: 'zombie', at: [105, -1, -19] }] });
+  sb.tour();
+  assert.strictEqual(sb.warps.length, 0, 'tant qu il a une issue, il se bat');
+  sb._corneredAt = sb.clock.t;                                // posé par le duel (crowdTick), qui appelle le chien de garde
+  sb.tour();
+  assert.deepStrictEqual(sb.warps, [{ t: 0, name: 'safe', ctx: 'imminent', tactic: 'none' }]);
+  assert.strictEqual(sb.vus('imminent_escape')[0].solo, 'cornered');
+  const pres = veille({ hp: 11.6, home: [60, 50, 27], mobs: [{ id: 3, name: 'zombie', at: [51, 49, 27] }] });
+  pres._corneredAt = pres.clock.t; pres.tour();
+  assert.strictEqual(pres.warps.length, 0, 'la maison est à dix blocs : il l y suivrait');
+  const vieux = veille({ hp: 11.6, mobs: [{ id: 3, name: 'zombie', at: [51, 49, 27] }] });
+  vieux._corneredAt = vieux.clock.t - 1500; vieux.tour();
+  assert.strictEqual(vieux.warps.length, 0, 'c était tout à l heure');
 });
 
 test('un repère ne retient jamais une fuite, et rien de lui ne lève le verrou d une fuite partie après', () => {
