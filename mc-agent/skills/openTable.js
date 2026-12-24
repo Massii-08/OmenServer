@@ -11,9 +11,41 @@ const GIVE_UP_MS = 8000;
 // Un four ne dépend d'aucun craft en attente : on le sait plus vite, et l'appelant a un second essai (puis la pioche).
 const FURNACE_OPEN = { reclickMs: 1200, giveUpMs: 3000, what: 'furnace' };
 
-async function _reclick(bot, block) {
+// ACCROUPI AUX YEUX DU SERVEUR (carteE23/bot 2, 24/12 : jusqu'à 19 `table_reclick` fermés de suite, alors que creuser,
+// marcher et poser passaient). HYPOTHÈSE : c'est le seul état qui laisse poser et empêche d'ouvrir ; les traces trancheront.
+// Le serveur renvoie ses drapeaux dans metadata[0] (bit 0x02 = accroupi) : on le croit lui, pas notre `controlState`.
+function serverSneaks(bot) {
+  try { return (bot.entity.metadata[0] & 0x02) !== 0; } catch (_) { return false; }    // pas d'information : debout
+}
+
+/** Se relever pour le serveur aussi. → true s'il nous voyait accroupi (sinon rien n'est envoyé). */
+function standUp(bot) {
+  if (!serverSneaks(bot)) return false;
   try {
     if (typeof bot.setControlState === 'function') bot.setControlState('sneak', false);
+    // 1.21.3 à 1.21.5 : `player_input` n'y accroupit ni ne relève, le serveur attend `entity_action` (cf. pillarPlace.js).
+    if (bot.supportFeature('newPlayerInputPacket') && !bot.supportFeature('entityActionUsesStringMapper')) bot._client.write('entity_action', { entityId: bot.entity.id, actionId: 1, jumpBoost: 0 });
+  } catch (e) { swallow('table:standUp', e); }
+  return true;
+}
+
+/** Ce qu'il faut savoir d'une table restée fermée. Chaque lecture est protégée : une trace ne fait rien échouer. */
+function _whyShut(bot, block) {
+  const read = (f) => { try { const v = f(); return v === undefined ? null : v; } catch (_) { return null; } };
+  const p = block.position;
+  return {
+    x: read(() => Math.floor(p.x)), y: read(() => Math.floor(p.y)), z: read(() => Math.floor(p.z)),
+    d: read(() => Math.round(bot.entity.position.offset(0, 1.62, 0).distanceTo(p.offset(0.5, 0.5, 0.5)) * 10) / 10),
+    held: read(() => bot.heldItem.name),
+    srv: read(() => bot.entity.metadata[0]),
+    is: read(() => bot.blockAt(p).name),
+  };
+}
+
+async function _reclick(bot, block, onStood) {
+  try {
+    if (typeof bot.setControlState === 'function') bot.setControlState('sneak', false);
+    if (standUp(bot)) onStood();
     if (typeof bot.lookAt === 'function') await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), true);
     await bot.activateBlock(block);
   } catch (e) { swallow('table:reclick', e); }
@@ -23,9 +55,13 @@ async function _reclick(bot, block) {
 async function withTableWindow(bot, block, start, { reclickMs = RECLICK_MS, giveUpMs = GIVE_UP_MS, what = null } = {}) {
   const can = block && typeof bot.listeners === 'function' && typeof bot.activateBlock === 'function';
   const before = can ? bot.listeners('windowOpen') : [];
+  let stood = can && standUp(bot) ? 1 : 0;          // avant le 1er clic ; sans bloc, il n'y a rien à ouvrir
+  const sayStood = (opened) => {
+    if (stood && typeof bot._emit === 'function') bot._emit({ type: 'stood_up', n: stood, opened, ...block.position && { x: Math.floor(block.position.x), y: Math.floor(block.position.y), z: Math.floor(block.position.z) } });
+  };
   const job = start();
   const waiting = can ? bot.listeners('windowOpen').filter((l) => !before.includes(l)) : [];
-  if (!waiting.length) return job;                  // rien n'attend une fenêtre (craft 2×2, fenêtre déjà ouverte)
+  if (!waiting.length) { sayStood(null); return job; }    // rien n'attend une fenêtre (craft 2×2, fenêtre déjà ouverte)
   let opened = false;
   const onOpen = () => { opened = true; stop(); };
   let nudge = null, limit = null;
@@ -33,7 +69,7 @@ async function withTableWindow(bot, block, start, { reclickMs = RECLICK_MS, give
   bot.on('windowOpen', onOpen);
   let clicks = 1;
   const gaveUp = new Promise((resolve, reject) => {
-    nudge = setInterval(() => { clicks++; _reclick(bot, block); }, reclickMs);
+    nudge = setInterval(() => { clicks++; _reclick(bot, block, () => { stood++; }); }, reclickMs);
     limit = setTimeout(() => {
       if (opened) return;
       stop();
@@ -45,7 +81,8 @@ async function withTableWindow(bot, block, start, { reclickMs = RECLICK_MS, give
   try { return await Promise.race([job, gaveUp]); }
   finally {
     stop();
-    if (clicks > 1 && typeof bot._emit === 'function') bot._emit(Object.assign({ type: 'table_reclick', clicks, opened }, what ? { block: what } : {}));
+    if (clicks > 1 && typeof bot._emit === 'function') bot._emit(Object.assign({ type: 'table_reclick', clicks, opened }, what ? { block: what } : {}, opened ? {} : _whyShut(bot, block)));
+    sayStood(opened);
   }
 }
 
@@ -54,4 +91,4 @@ function openFurnaceSoon(bot, block, opts = {}) {
   return withTableWindow(bot, block, () => bot.openFurnace(block), Object.assign({}, FURNACE_OPEN, opts));
 }
 
-module.exports = { withTableWindow, openFurnaceSoon, RECLICK_MS, GIVE_UP_MS, FURNACE_OPEN };
+module.exports = { withTableWindow, openFurnaceSoon, serverSneaks, standUp, RECLICK_MS, GIVE_UP_MS, FURNACE_OPEN };

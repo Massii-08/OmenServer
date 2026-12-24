@@ -85,3 +85,83 @@ test('four sourd : abandon en trois secondes environ, sans écouteur qui traîne
   const { FURNACE_OPEN } = require('./openTable');
   assert.ok(FURNACE_OPEN.giveUpMs <= 3500 && FURNACE_OPEN.reclickMs < FURNACE_OPEN.giveUpMs / 2);
 });
+
+// ─── ACCROUPI AUX YEUX DU SERVEUR (carteE23/bot 2, 24/12) : 19 `table_reclick` de suite, posable mais pas ouvrable ───
+const { serverSneaks, standUp } = require('./openTable');
+
+/** Banc de la table, plus les drapeaux que le serveur renvoie (metadata[0]) et le fil des envois dans l'ordre. */
+function crouchRig({ opensAt = 1, flags, stringMapper = false }) {
+  const r = rig({ opensAt });
+  const { bot, log } = r;
+  const wire = [];
+  bot.entity = { id: 42, position: new Vec3(1.5, 64, 3.5), metadata: flags === undefined ? undefined : [flags] };
+  bot.supportFeature = (f) => f === 'newPlayerInputPacket' || (f === 'entityActionUsesStringMapper' && stringMapper);
+  bot._client = { write: (name, data) => wire.push({ name, data }) };
+  bot.setControlState = (k, v) => { log[k] = v; wire.push({ name: 'control:' + k, data: v }); };
+  const click = bot.activateBlock;
+  bot.activateBlock = async (b) => { wire.push({ name: 'click' }); return click(b); };
+  return Object.assign(r, { wire });
+}
+const actions = (wire) => wire.filter((w) => w.name === 'entity_action');
+const stoodUps = (log) => log.events.filter((e) => e.type === 'stood_up');
+
+test('accroupi aux yeux du serveur : relevé par entity_action avant le premier clic, et dit', async () => {
+  const { bot, log, table, recipe, wire } = crouchRig({ flags: 2 });
+  await assert.rejects(withTableWindow(bot, table, () => bot.craft(recipe, 1, table), FAST), /non craftingTable/);
+  const sent = wire.findIndex((w) => w.name === 'entity_action');
+  assert.ok(sent >= 0 && sent < wire.findIndex((w) => w.name === 'click'), 'relevé avant le clic');
+  assert.deepStrictEqual(wire[sent].data, { entityId: 42, actionId: 1, jumpBoost: 0 });
+  assert.strictEqual(log.sneak, false);
+  assert.deepStrictEqual(log.events, [{ type: 'stood_up', n: 1, opened: true, x: 1, y: 64, z: 1 }]);
+});
+
+test('toujours accroupi au re-clic : relevé à chaque fois, compté une seule fois à la fin', async () => {
+  const { bot, log, table, recipe, wire } = crouchRig({ flags: 2, opensAt: 2 });
+  await assert.rejects(withTableWindow(bot, table, () => bot.craft(recipe, 1, table), FAST), /non craftingTable/);
+  assert.strictEqual(actions(wire).length, 2);
+  assert.deepStrictEqual(stoodUps(log), [{ type: 'stood_up', n: 2, opened: true, x: 1, y: 64, z: 1 }]);
+});
+
+for (const [nom, flags] of [['debout', 0], ['en course', 8], ['sans metadata', undefined]]) {
+  test(`serveur ${nom} : aucun paquet, aucun stood_up`, async () => {
+    const { bot, log, table, recipe, wire } = crouchRig({ flags });
+    await assert.rejects(withTableWindow(bot, table, () => bot.craft(recipe, 1, table), FAST), /non craftingTable/);
+    assert.deepStrictEqual(actions(wire), []);
+    assert.deepStrictEqual(log.events, []);
+  });
+}
+
+test('1.21.6 et plus : setControlState seulement, pas d entity_action', async () => {
+  const { bot, log, table, recipe, wire } = crouchRig({ flags: 2, stringMapper: true });
+  await assert.rejects(withTableWindow(bot, table, () => bot.craft(recipe, 1, table), FAST), /non craftingTable/);
+  assert.deepStrictEqual(actions(wire), []);
+  assert.deepStrictEqual(wire[0], { name: 'control:sneak', data: false });
+  assert.strictEqual(stoodUps(log).length, 1);
+});
+
+test('serverSneaks / standUp : ne lèvent jamais sur un bot incomplet', () => {
+  for (const bot of [null, {}, { entity: {} }, { entity: { metadata: [] } }]) {
+    assert.strictEqual(serverSneaks(bot), false);
+    assert.strictEqual(standUp(bot), false);
+  }
+  assert.strictEqual(standUp({ entity: { metadata: [2] } }), true);
+});
+
+test('jamais ouverte : table_reclick dit où, à quelle distance, quoi en main, et ce que le serveur voit', async () => {
+  const { bot, log, table, recipe } = crouchRig({ flags: 0, opensAt: 0 });
+  bot.heldItem = { name: 'cobblestone' };
+  bot.blockAt = (p) => (p.equals(table.position) ? { name: 'crafting_table' } : null);
+  await assert.rejects(withTableWindow(bot, table, () => bot.craft(recipe, 1, table), FAST), /window_not_open/);
+  const [e] = log.events;
+  assert.ok(e.clicks > 1);
+  // yeux (1.5, 65.62, 3.5) → centre (1.5, 64.5, 1.5) : 2,29
+  assert.deepStrictEqual(e, { type: 'table_reclick', clicks: e.clicks, opened: false, x: 1, y: 64, z: 1, d: 2.3, held: 'cobblestone', srv: 0, is: 'crafting_table' });
+});
+
+test('jamais ouverte, bot qui ne sait rien dire : la trace rend null, pas d erreur', async () => {
+  const { bot, log, table, recipe } = rig({ opensAt: 0 });
+  bot.blockAt = () => { throw new Error('chunk absent'); };
+  await assert.rejects(withTableWindow(bot, table, () => bot.craft(recipe, 1, table), FAST), /window_not_open/);
+  const [e] = log.events;
+  assert.deepStrictEqual(e, { type: 'table_reclick', clicks: e.clicks, opened: false, x: 1, y: 64, z: 1, d: null, held: null, srv: null, is: null });
+});
