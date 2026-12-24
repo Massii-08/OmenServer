@@ -1262,6 +1262,80 @@ test('secp1 34.3 : l A* s épuise sur le trajet entier → une étape à 24 bloc
   assert.ok(e && e.why === 'no_path' && e.dist > 24, JSON.stringify(no.events));
 });
 
+// carteE29/NethBot1 → NethBot3 : à sa base au départ, reparti par /home work trois secondes après ; 97 s de poursuite à pied et en tunnel.
+/** Donneur loin, receveur à sa base ; `parti` = il se téléporte à 100 blocs dès la première marche, puis répond à l'appel. */
+function atBaseTrip(parti) {
+  const HIM = (x, at) => DEEP({ x, y: 70, z: 46, at });
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [HIM(46, T0 - 5000)], players: { NethBot2: {} } });
+  sb.bot.entity.position = V(150, 70, 40);
+  const table = claimsOf(sb, {});
+  let gone = false;
+  sb.gotoWithTimeout = async (b, g, ms, stop) => {
+    sb.calls.push('walk:' + g.x);
+    if (parti && !gone) {
+      gone = true;
+      sb.mates[0] = HIM(146, sb.t);
+      for (let t = 0; t < ms; t += 250) { sb.t += 250; if (stop()) return; }
+      return;
+    }
+    b.entity.position = V(g.x, g.y, g.z);
+    if (!parti) b.players.NethBot2.entity = { position: V(g.x, g.y, g.z) };
+  };
+  sb.sleep = async (ms) => { sb.t += ms; if (table['rdv:NethBot2:NethBot3']) { table['rdvok:NethBot2'] = 'NethBot2'; sb.bot.players.NethBot2.entity = { position: V(46, 70, 47) }; } };
+  return sb;
+}
+
+test('receveur à sa base qui repart pendant la marche : on s arrête en quelques secondes et on l appelle', async () => {
+  const sb = atBaseTrip(true);
+  const r = await sb.G('deliverIronAidSkill')();
+  assert.ok(r.ok, JSON.stringify([r, sb.events, sb.calls]));
+  assert.strictEqual(sb.events.find((e) => e.type === 'aid_trip').why, 'at_base');
+  const e = sb.events.find((x) => x.type === 'aid_walk_stalled');
+  assert.ok(e && e.why === 'away' && e.took_ms <= 8000, JSON.stringify(e));
+  assert.strictEqual(gifts(sb)[0].via, 'rdv');
+  assert.strictEqual(sb.calls[sb.calls.indexOf('safe') - 1], 'beat', 'il est prévenu avant mon /home : ' + sb.calls.join());
+});
+
+test('receveur à sa base qui y reste : la marche et la remise comme avant', async () => {
+  const sb = atBaseTrip(false);
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok, JSON.stringify(sb.events));
+  assert.deepStrictEqual([gifts(sb)[0].via, rdv(sb, 'donor').length, sb.events.filter((e) => e.type === 'aid_walk_stalled').length], ['safe_walk', 0, 0]);
+});
+
+test('receveur blessé qu on rejoint à sa base, reparti pendant la marche : le rendez-vous', async () => {
+  const sb = atBaseTrip(true);
+  sb.G('_aidTrip = null');
+  assert.strictEqual(await sb.G('reachMate')('NethBot2', { cancelled: false }, 1, true), 'rdv');
+  assert.strictEqual(sb.events.find((x) => x.type === 'aid_walk_stalled').why, 'away');
+});
+
+test('marche « surface » : un receveur qui s éloigne n est pas lâché pour autant', async () => {
+  const sb = sandbox({ items: [it('iron_chestplate')], mates: [NEEDY({ x: 60, y: 70, z: 20, safe: { x: 46, y: 70, z: -80 } })], players: { NethBot2: {} } });
+  sb.bot.entity.position = V(90, 70, 20);
+  claimsOf(sb, {});
+  sb.gotoWithTimeout = async (b, g, ms, stop) => { sb.mates[0] = NEEDY({ x: -80, y: 70, z: 20, at: sb.t, safe: { x: 46, y: 70, z: -80 } }); for (let t = 0; t < ms; t += 250) { sb.t += 250; if (stop()) return; } };
+  await sb.G('deliverIronAidSkill')();
+  assert.strictEqual(sb.events.find((e) => e.type === 'aid_trip').why, 'surface', JSON.stringify(sb.events));
+  assert.ok(!sb.events.some((e) => e.type === 'aid_walk_stalled' && e.why === 'away'));
+});
+
+// carteE29/NethBot3 7,126 : fini avec NethBot2, `done`, alors que NethBot1 était à 11 blocs, casque en poche, sans appel posé.
+test('receveur : un second donneur en vue, sans appel, avec ma pièce → il l attend ; trop loin, pièce déjà portée ou mains vides → il repart', async () => {
+  const go = async ({ x = 51, pieces = ['iron_helmet'], held = true } = {}) => {
+    const sb = receiver({ players: { NethBot1: {}, NethBot4: { entity: { position: V(x, 70, 40) } } },
+      mates: [{ name: 'NethBot4', role: 'worker', at: T0 - 3000, x, y: 70, z: 40, aidTo: 'NethBot3', aidPieces: pieces, aidHeld: held }] });
+    sb.worn = FULL.slice(2);
+    schedule(sb, [[3000, () => { sb.worn = [...sb.worn, 'iron_chestplate']; delete sb.table['rdv:NethBot3:NethBot1']; }],
+      [8000, () => { if (sb.G('_rdvBusy')) sb.worn = FULL; }]]);
+    sb.G('_rdvPending = { at: Date.now(), cut: true }');
+    await sb.G('rdvReceiveStep')(1);
+    const end = rdv(sb, 'receiver').find((e) => e.phase === 'end');
+    return [end.why, end.gained];
+  };
+  assert.deepStrictEqual(await go(), ['done', 2]);
+  for (const o of [{ x: 100 }, { pieces: ['iron_leggings'] }, { held: false }]) assert.deepStrictEqual(await go(o), ['done', 1], JSON.stringify(o));
+});
+
 test('le donneur part avec une pioche, et la refait avant de percer', async () => {
   const sb = sandbox({ items: [it('iron_chestplate')] });
   await sb.G('deliverIronAidSkill')();
