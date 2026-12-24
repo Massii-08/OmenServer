@@ -24,6 +24,7 @@ function grab(re, label) {
 const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'), n);
 const lineSrc = (n) => grab(new RegExp(`^(?:let|const) ${n} = [^;]+;`, 'm'), n);
 
+const RISE = [0, 0.42, 0.75, 1, 1.17, 1.25, 1.25, 1.18, 1.02, 0.8, 0.5, 0.12, 0];   // un saut, tick par tick, dans la vraie physique
 const foe = (name, dx) => ({ id: 7, name, kind: 'Hostile mobs', type: 'hostile', position: vec(dx, 64, 0.5), height: 1.95, isValid: true });
 function vec(x, y, z) {
   return { x, y, z, offset: (a, b, c) => vec(x + a, y + b, z + c), distanceTo: (o) => Math.hypot(o.x - x, o.y - y, o.z - z) };
@@ -41,7 +42,7 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     stopDigging() { calls.push('stop_dig'); bot.targetDigBlock = null; },
     dig(b) { calls.push('dig:' + b.name); return Promise.resolve(); },
     equip(it) { const n = it.name || it; calls.push('equip:' + n); bot.heldItem = { name: n }; bot.emit('heldItemChanged', bot.heldItem); return Promise.resolve(); },
-    attack(e) { calls.push('attack:' + bot.heldItem.name + '@' + (clock.t - 1_700_000_000_000)); },
+    attack(e) { calls.push('attack:' + bot.heldItem.name + '@' + (clock.t - 1_700_000_000_000)); if (sb.onAttack) sb.onAttack(e); },
     lookAt: () => Promise.resolve(),
     setControlState(k, v) { calls.push(`${k}:${v}`); },
     blockAt: (q) => (q.y < 64 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }),
@@ -57,7 +58,7 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     auraTarget: A.auraTarget, attackCooldownMs: A.attackCooldownMs, canSeeEntityNow: () => true, eatLockActive: () => false,
     _shelterInFlight: shelter, _meleePillar: null, panicInFlight: false, _imminentBusy: false, _respawnFlee: null, _creeperFlee: null, _craftDepth: 0, _craftHands: 0, _auraLastHitAt: 0,
     duel: D, _creeperHold: G.createHoldState(), goalHeld: G.isHeld, holdGoal: G.hold, holdSetGoal: G.holdSetGoal, releaseGoalHold: G.release, resumeGoalHold: G.resume,
-    creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null,
+    creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null, digAbortError: require('./digBound').digAbortError,
     crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
     createApproach: P.createApproach,
     pfGoals: { GoalFollow: class { constructor(entity, r) { Object.assign(this, { name: 'follow', entity, rangeSq: r * r }); } }, GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
@@ -65,11 +66,14 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     _strikes: require('./skeletonResponse').createStrikeLog(), enderSpare: () => !!sb.spare,
     gateSpot: Gate.gateSpot, gateFits: Gate.gateFits, pickCoverBlock: () => (sb.stones > 0 ? { name: 'cobblestone', count: sb.stones } : null), takeCover: async () => ({ ok: false }),
     blockReader: () => (x, y, z) => bot.blockAt(vec(x, y, z)), imminentTick: () => { calls.push('imminent'); }, _struckBy: null, underFire: () => !!sb.shooter, _corneredAt: 0, GATE_CALM_MS: Gate.GATE_CALM_MS, GATE_IDLE_MS: Gate.GATE_IDLE_MS,
+    // Le coup critique : la place de sauter (`sb.room`) et un saut à plat, sans son élan ; la vraie physique est dans crit.test.js.
+    creeperFight: require('./creeperFight'), cooldownReady: A.cooldownReady, edgeGuard: { leapHazard: () => sb.hazard || null }, queueMicrotask: (f) => f(),
+    crit: Object.assign({}, require('./crit'), { headroom: () => !!sb.room, critTick: (b, { can }) => [7, 8, 9, 10].find((i) => can({ x: b.entity.position.x, y: 64 + RISE[i], z: b.entity.position.z }, i * 50)) || null }),
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_gate', '_gateNextAt', '_gateSeekAt', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS', 'LOWERED_MS'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'shoveNow', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'gateFor', 'gateClose', 'gateShut', 'gateTick', 'crowdCornered', 'hopStrike', 'hopStrikeTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_gate', '_gateNextAt', '_gateSeekAt', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS', 'LOWERED_MS', '_duelHop', '_duelTrack', 'LEAPT'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'creeperHands', 'duelGate', 'digTooFar', 'chaseLost', 'pvpDuelUpdate', 'shoveNow', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'gateFor', 'gateClose', 'gateShut', 'gateTick', 'crowdCornered', 'hopStrike', 'hopStrikeTick', 'critLeap', 'duelLeap', 'duelHopTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -103,6 +107,44 @@ test('un outil demandé pendant le duel attend ; l arme et la nourriture passent
   sb.bot.equip({ name: 'stone_sword' }, 'hand');
   sb.bot.equip({ name: 'cooked_beef' }, 'hand');
   assert.deepStrictEqual(sb.calls, ['equip:stone_sword', 'equip:cooked_beef']);
+});
+
+// carteE23/NethBot2 (2,41) : le creeper gonflait, et la reprise de sa table ressortait la hache entre deux coups : recharge à zéro deux
+// fois, trois coups au lieu de quatre, mort. Sur 399 journaux, 13 combats sur 155 avec un minage par-dessus.
+test('pendant une fuite ou un combat de creeper, l outil et le minage des autres attendent ; l arme du combat et une bouchée, non', async () => {
+  const sb = sandbox({ digging: false, held: 'stone_sword' });
+  const wake = []; sb.sleep = () => new Promise((r) => { wake.push(r); });
+  sb._creeperFlee = { keys: true, mode: 'strike', took: 'stone_sword' };
+  const at = (x) => ({ name: 'crafting_table', position: vec(x, 64, 0) });
+  let far = null;
+  const all = [sb.bot.equip({ name: 'wooden_axe' }, 'hand'), sb.bot.dig(at(2)), sb.bot.dig(at(14)).catch((e) => { far = e; })];
+  await settle();
+  assert.deepStrictEqual(sb.calls, []);
+  sb.bot.equip({ name: 'stone_sword' }, 'hand'); sb.bot.equip({ name: 'bread' }); sb.bot.equip({ name: 'stone_axe' }, 'off-hand');
+  assert.deepStrictEqual(sb.calls.splice(0), ['equip:stone_sword', 'equip:bread', 'equip:stone_axe']);
+  sb._creeperFlee.took = 'stone_axe'; sb.bot.equip({ name: 'stone_axe' }, 'hand');
+  assert.deepStrictEqual(sb.calls.splice(0), ['equip:stone_axe'], 'l arme de ce combat-là');
+  sb._creeperFlee = null; wake.forEach((r) => r()); await Promise.all(all);
+  assert.deepStrictEqual(sb.calls, ['equip:wooden_axe', 'dig:crafting_table']);
+  assert.match(String(far), /Digging aborted/, 'loin de sa table, le coup de pioche ne ferait qu un trou fantôme');
+});
+// Arène (24/12) : la reprise de la table attendait la fin de la course, la pose du mur lui rouvrait la porte. Sa hache prenait la place du
+// second bloc : 20 murs ratés sur 40, les deux morts de la scène.
+test('creeper : pendant qu il pose son mur, l outil des autres attend encore ; le bloc passe', async () => {
+  const sb = sandbox({ digging: false, held: 'stone_sword' });
+  sb.sleep = () => new Promise(() => {});
+  sb._creeperFlee = { keys: false, mode: 'wall', walling: true, took: 'stone_sword' };
+  sb.bot.equip({ name: 'stone_axe' }, 'hand'); sb.bot.dig({ name: 'crafting_table' }); sb.bot.equip({ name: 'cobblestone' }, 'hand');
+  await settle();
+  assert.deepStrictEqual(sb.calls, ['equip:cobblestone']);
+});
+test('creeper : le pathfinder qui creuse pour partir, la noyade → les mains sont libres', () => {
+  for (const o of [{ flee: { keys: false, mode: 'away' } }, { flee: { keys: true, mode: 'run' }, water: {} }]) {
+    const sb = sandbox({ digging: false, held: 'stone_sword' });
+    sb._creeperFlee = o.flee; sb._waterEscape = o.water || null;
+    sb.bot.equip({ name: 'stone_pickaxe' }, 'hand'); sb.bot.dig({ name: 'stone' });
+    assert.deepStrictEqual(sb.calls, ['equip:stone_pickaxe', 'dig:stone'], JSON.stringify(o.flee));
+  }
 });
 
 // Le balayage de l'épée énervait l'enderman calme d'à côté (mesuré, 5 fois sur 5). Un coup donné en l'air ne balaie pas.
@@ -178,6 +220,17 @@ test('il tient une épée de fer : pris en main plus tôt encore, et le bilan di
   const e = sb.events.find((x) => x.type === 'duel');
   assert.ok(e.from > 7, JSON.stringify(e));
   assert.strictEqual(e.first, 'me');
+});
+
+// Arène (24/12), un zombie au contact et un creeper : le réflexe lance mineflayer-pvp sur le zombie, chaque coup vide la recharge, et le
+// creeper gonfle 1,3 s à 2,8 blocs devant une épée jamais prête (trois morts sur 18).
+test('un creeper arrive : le coup prêt lui est gardé, celui de mineflayer-pvp attend', async () => {
+  const z = foe('zombie', 2.5);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb.bot.pvp.target = z; sb._creeperFlee = {}; sb.creeperDue = () => sb.due2;
+  const swing = async () => { run(sb, 'pvpDuelUpdate()'); await settle(); return sb.calls.filter((c) => c.startsWith('attack:')).length; };
+  sb.due2 = true; assert.strictEqual(await swing(), 0);
+  sb.due2 = false; assert.strictEqual(await swing(), 1);
 });
 
 test('caché derrière la roche, ou planté à 6 blocs : le minage continue', async () => {

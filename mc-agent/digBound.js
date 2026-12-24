@@ -205,5 +205,5 @@ function boundBotDig(bot, { marginMs = DIG_MARGIN_MS, emit = () => {} } = {}) {
   return true;
 }
 
-module.exports = { boundBotDig, isTeleportDigError, DIG_MARGIN_MS, DIG_FAR_DIST, boundedDig, boundedEquip, bounded, classifyForcedMove, DIG_STEP_TIMEOUT_MS, EQUIP_TIMEOUT_MS,
+module.exports = { boundBotDig, digAbortError, isTeleportDigError, DIG_MARGIN_MS, DIG_FAR_DIST, boundedDig, boundedEquip, bounded, classifyForcedMove, DIG_STEP_TIMEOUT_MS, EQUIP_TIMEOUT_MS,
   FORCED_MOVE_DISPLACE_DIST, FORCED_MOVE_TELEPORT_DIST };

@@ -45,8 +45,14 @@ test('attackCooldownMs : épée 625, haches plus lentes, poing 250', () => {
 
 test('cooldownReady : respecte le délai de l arme tenue', () => {
   assert.strictEqual(A.cooldownReady(1000, 1500, 'iron_sword'), false);
-  assert.strictEqual(A.cooldownReady(1000, 1625, 'iron_sword'), true);
+  assert.strictEqual(A.cooldownReady(1000, 1648, 'iron_sword'), true);
   assert.strictEqual(A.cooldownReady(0, 0, 'iron_sword'), true, 'jamais frappé');
+  assert.strictEqual(A.cooldownReady(1000, 2250, 'stone_axe'), true);
+});
+// Arène (24/12) : à douze ticks, quatre coups de 5 laissent 0,000001 PV (6 fois sur 6) ; un creeper a sauté ainsi, 10,9 PV, et deux squelettes sur 20 ont tiré une flèche de plus.
+test('cooldownReady : douze ticks ne suffisent pas à l épée, treize oui', () => {
+  assert.strictEqual(A.cooldownReady(1000, 1625, 'stone_sword'), false);
+  assert.strictEqual(A.cooldownReady(1000, 1648, 'stone_sword'), true, 'treize ticks, l horloge à deux millièmes près');
 });
 
 test('isWeapon : épées et haches', () => {

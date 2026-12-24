@@ -71,6 +71,15 @@ test('createVain : une seconde l arme chargée, à moins de 5 blocs, sans coup p
   assert.strictEqual(run(60, { gap: 6 }).gave, 0, 'il est encore loin : on l attend');
   assert.strictEqual(F.createVain().tick({ now: 1, gap: 6, ready: true, hit: false, idleMs: 3600 }), true, 'mais pas éternellement');
 });
+// Arène (24/12), marche de deux blocs, 6 essais sur 120 : attendu 3,5 s derrière son mur, puis deux critiques ; 0,2 à 0,9 s après le dernier,
+// il lui tournait le dos pour creuser, à 5 PV de la fin (20 → 2,3 PV). Pareil dans carteE17/NethBot3 (20 → 5,7).
+test('createVain : on y avait renoncé, et un coup porte → le combat reprend pour de bon', () => {
+  const v = F.createVain();
+  assert.strictEqual(v.tick({ now: 5000, gap: 6, ready: true, hit: false, idleMs: 3600 }), true);
+  assert.strictEqual(v.tick({ now: 6000, gap: 3.2, ready: true, hit: true }), false);
+  assert.strictEqual(v.on(6050), false);
+  for (let t = 6050; t < 9000; t += 50) assert.strictEqual(v.tick({ now: t, gap: 6.5, ready: t > 7250, hit: false, idleMs: t - 6000 }), false, `à ${t} ms`);
+});
 
 test('strikeStep : il approche → charge à ≤ 4,8, coup à portée, puis à reculons le temps de recharger', () => {
   const at = (gap, o = {}) => F.strikeStep({ gap, reach: gap - 0.3, fusing: false, ready: true, room: true, ...o });
@@ -97,6 +106,92 @@ test('drawFirst : surpris de près, on frappe avec ce qu on tient (changer d obj
   assert.strictEqual(F.drawFirst({ gap: 4, held: 'stone_pickaxe', weapon: 'stone_sword', ready: false }), true, 'elle vient de miner : rien à perdre');
   assert.strictEqual(F.drawFirst({ gap: 4, held: 'stone_sword', weapon: 'stone_sword', ready: false }), false);
   assert.strictEqual(F.drawFirst({ gap: 4, held: null, weapon: null, ready: true }), false);
+});
+
+// 24/12, 114 combats à l épée de pierre : quatre coups, tué 26 fois sans perdre un PV ; trois coups, pas tué 15 fois, dont la mort
+// de carteC30/NethBot3 (1,73). Un creeper a 20 PV, l épée en ôte 5, la hache 9.
+const arm = (o) => F.creeperWeapon({ names: ['stone_pickaxe', 'stone_sword', 'cobblestone', 'stone_axe'], held: 'stone_pickaxe', sinceMs: Infinity, gap: 8, ...o });
+test('creeperWeapon : trois coups au lieu de quatre — la hache si elle sera prête à son arrivée, sinon l épée ouvre et la hache suit', () => {
+  assert.strictEqual(arm(), 'stone_axe', 'à 8 blocs : 1,8 s devant nous');
+  assert.strictEqual(arm({ gap: 5.5 }), 'stone_sword', 'il est là avant 1,25 s : 5 + 9 + 9 font aussi trois coups');
+  for (const gap of [4, 5, 8]) assert.strictEqual(arm({ gap, held: 'stone_sword' }), 'stone_sword', 'déjà en main : elle ouvre, à ' + gap);
+  assert.strictEqual(arm({ gap: 5, held: 'stone_sword', hp: 15, sinceMs: 300, hitMs: 300 }), 'stone_axe', 'il est renvoyé : deux coups de hache au lieu de trois');
+  assert.strictEqual(arm({ gap: 5, held: 'stone_axe', hp: 11, sinceMs: 300, hitMs: 300 }), 'stone_axe');
+});
+test('creeperWeapon : jamais d échange qui ne gagne pas un coup', () => {
+  for (const gap of [3, 5, 8]) for (const hp of [1, 5]) assert.strictEqual(arm({ gap, hp, held: 'stone_sword' }), 'stone_sword', `${hp} PV à ${gap} blocs : un coup d épée suffit`);
+  assert.strictEqual(arm({ gap: 5, held: 'stone_axe', hp: 2, sinceMs: 300, hitMs: 300 }), 'stone_axe', 'elle sera prête avant qu il revienne');
+  assert.strictEqual(arm({ held: 'stone_sword', switched: true }), 'stone_sword', 'un seul échange entre deux coups : deux creepers côte à côte');
+  assert.strictEqual(arm({ held: 'cobblestone', switched: true }), 'stone_axe', 'la main a été reprise par autre chose : on ressort l arme');
+});
+// Arène : dans un escalier, la roche derrière lui, il ne recule pas ; un coup toutes les 0,65 s, et la mèche dure 1,5 s.
+test('creeperWeapon : le coup ne l a pas renvoyé → c est la cadence qui compte', () => {
+  const stuck = (o) => arm({ gap: 3.2, flung: false, sinceMs: 300, hitMs: 300, ...o });
+  assert.strictEqual(stuck({ held: 'stone_sword', hp: 15 }), 'stone_sword', '5 + 5 + 5 en 1,6 s, 9 + 9 en 2,5 s');
+  assert.strictEqual(stuck({ held: 'stone_axe', hp: 11 }), 'stone_axe', '9 puis l épée');
+  assert.strictEqual(stuck({ held: 'stone_axe', hp: 2 }), 'stone_sword', 'le dernier coup : la première prête');
+  assert.strictEqual(arm({ flung: false }), 'stone_sword', 'la roche derrière lui, vue avant le premier coup : pas de hache à 1,25 s le coup');
+});
+// Arène (24/12) : un zombie collé dans le dos, la hache sortie pour le creeper ; 1,25 s sans un coup, 13,6 PV perdus au lieu de 5.
+test('creeperWeapon : un autre monstre au contact → l épée, qui sert contre les deux', () => {
+  assert.strictEqual(arm({ crowd: true }), 'stone_sword');
+  assert.strictEqual(arm({ crowd: true, held: 'stone_sword', gap: 5, hp: 15, sinceMs: 300, hitMs: 300 }), 'stone_sword');
+  assert.strictEqual(F.creeperWeapon({ names: ['stone_axe'], held: null, crowd: true }), 'stone_axe', 'pas d épée');
+});
+// Le coup critique (crit.js) : ×1,5 en retombant d'un saut. 9 puis 13,5 : deux coups de hache.
+test('creeperWeapon : la place de sauter → deux coups de hache ; prête une demi-seconde après son arrivée au plus', () => {
+  const hop = (o) => arm({ crit: true, ...o });
+  for (const held of ['stone_pickaxe', 'stone_sword']) for (const gap of [5.5, 8]) assert.strictEqual(hop({ held, gap }), 'stone_axe', `${held}, à ${gap} blocs : 2 coups au lieu de 3`);
+  for (const gap of [3.2, 4, 5]) assert.strictEqual(hop({ gap }), 'stone_sword', 'à ' + gap + ' : la mèche brûlerait plus d une demi-seconde devant une hache vide');
+  assert.strictEqual(hop({ gap: 5, held: 'stone_sword', hp: 15, sinceMs: 300, hitMs: 300 }), 'stone_axe', 'encore deux coups dans les deux cas : 9 + 6 n a pas besoin du critique');
+  assert.strictEqual(hop({ gap: 6, held: 'stone_sword', hp: 7 }), 'stone_axe', 'un coup simple de hache, plutôt qu un critique d épée à réussir');
+  assert.strictEqual(hop({ gap: 6, held: 'stone_sword', hp: 5 }), 'stone_sword', 'un coup d épée suffit');
+  assert.strictEqual(hop({ names: ['diamond_sword', 'stone_axe'], held: 'diamond_sword' }), 'diamond_sword', '7 puis 13,5 : deux coups aussi');
+});
+test('creeperWeapon : bloqué contre la roche, avec la place de sauter → l épée, chaque coup critique ; la hache si elle est déjà prête', () => {
+  const stuck = (o) => arm({ gap: 3.2, flung: false, crit: true, ...o });
+  assert.strictEqual(stuck({ held: 'stone_sword' }), 'stone_sword', '5 + 7,5 + 7,5 en 1,25 s');
+  assert.strictEqual(stuck({ held: 'stone_pickaxe', sinceMs: 0 }), 'stone_sword');
+  assert.strictEqual(stuck({ held: 'stone_axe' }), 'stone_axe', '9 + 13,5 en 1,25 s');
+  assert.strictEqual(stuck({ held: 'stone_axe', hp: 11, sinceMs: 300, hitMs: 300 }), 'stone_axe', 'le critique le tue');
+});
+test('hopNow : sauter seulement si le critique tue et que le coup simple ne tue pas ; mèche allumée, jamais à la place d un coup prêt', () => {
+  const hop = (o) => F.hopNow({ hp: 11, blow: 9, hit: false, fusing: false, flung: true, ...o });
+  assert.strictEqual(hop(), true);
+  assert.strictEqual(hop({ hit: true }), true, 'à portée, mèche éteinte : 0,35 s de plus, et il est mort');
+  assert.strictEqual(hop({ hit: true, fusing: true }), false, 'ce coup part maintenant');
+  assert.strictEqual(hop({ fusing: true }), true, 'l arme se recharge de toute façon');
+  for (const hp of [20, 9, 2]) assert.strictEqual(hop({ hp }), false, hp > 9 ? 'le coup en sprint le renvoie plus loin' : 'un coup simple suffit');
+  // Arène (24/12, pien0) : devant un creeper qui descend l'escalier, on attendait le critique l'épée prête ; premier coup à 2,8 blocs, mèche allumée, soufflé.
+  assert.strictEqual(hop({ hp: 20, flung: false }), true, 'il ne recule pas : le saut tient dans la recharge');
+  assert.strictEqual(hop({ hp: 20, flung: false, ready: true }), false, 'arme prête : le coup le plus tôt possible');
+  assert.strictEqual(hop({ hp: 11, flung: false, ready: true, hit: true }), false);
+});
+test('spareBlow : un coup au zombie tant que le creeper n est pas à portée ; à la hache, seulement si elle est rechargée à mi-mèche', () => {
+  const at = (gap, held) => F.spareBlow({ gap, held });
+  assert.deepStrictEqual([at(3.4, 'stone_sword'), at(3.7, 'stone_sword'), at(6, 'stone_sword')], [false, true, true]);
+  assert.deepStrictEqual([at(4, 'stone_axe'), at(5, 'stone_axe')], [false, true]);
+});
+test('flings : libre derrière lui, le coup le renvoie ; une marche ou un mur dans le dos, il reste là', () => {
+  const at = (solid) => F.flings({ self: { x: 0.5, y: 64, z: 0.5 }, foe: { x: 3.7, y: 65, z: 0.5 }, blockAt: (x, y, z) => ({ boundingBox: solid(x, y, z) ? 'block' : 'empty' }) });
+  assert.strictEqual(at((x, y) => y < 65), true);
+  assert.strictEqual(at((x, y) => y < 64), true, 'un vide derrière : plus loin encore');
+  assert.strictEqual(at((x, y) => y < 62 + x), false, 'il descend un escalier vers nous');
+  assert.strictEqual(at((x) => x >= 5), false, 'un mur');
+  assert.strictEqual(at((x) => x >= 6), true);
+  assert.strictEqual(F.flings({ self: { x: 0, y: 64, z: 0 }, foe: { x: 0, y: 66, z: 0 }, blockAt: () => null }), true);
+});
+test('creeperWeapon : autres paliers, une seule arme, aucune', () => {
+  const only = (...names) => (o) => F.creeperWeapon({ names, held: null, sinceMs: Infinity, gap: 8, ...o });
+  assert.strictEqual(only('stone_sword', 'wooden_axe')(), 'wooden_axe', '7 + 7 + 7');
+  assert.strictEqual(only('diamond_sword', 'stone_axe')({ held: 'diamond_sword' }), 'diamond_sword', 'trois coups des deux côtés : la plus rapide');
+  assert.strictEqual(only('iron_sword', 'stone_axe')({ held: 'iron_sword', gap: 4 }), 'iron_sword');
+  assert.strictEqual(only('iron_sword', 'stone_axe')({ held: 'iron_sword' }), 'stone_axe', 'le temps de la sortir : 9 + 6 + 6, tué 1,25 s après le premier coup même s il ne recule pas');
+  assert.strictEqual(only('stone_axe', 'iron_axe')(), 'iron_axe', 'autant de dégâts, plus vite prête');
+  assert.strictEqual(only('wooden_sword', 'stone_sword')(), 'stone_sword');
+  assert.strictEqual(only('stone_axe')({ gap: 4 }), 'stone_axe');
+  assert.strictEqual(only('stone_pickaxe', 'cobblestone')(), null, 'une pioche n est pas une arme : creeperTool');
+  assert.ok(F.blowOf('stone_shovel') > F.blowOf('stone_pickaxe') && F.blowOf('cobblestone') === 1);
 });
 
 // carteB12/NethBot3, 9,10-9,38 : cinq murs de suite à 2,2-3,9 blocs, comptés bons, mort derrière le dernier.
