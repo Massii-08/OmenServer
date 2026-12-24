@@ -180,6 +180,17 @@ test('il tient une épée de fer : pris en main plus tôt encore, et le bilan di
   assert.strictEqual(e.first, 'me');
 });
 
+// Arène (24/12), un zombie au contact et un creeper : le réflexe lance mineflayer-pvp sur le zombie, chaque coup vide la recharge, et le
+// creeper gonfle 1,3 s à 2,8 blocs devant une épée jamais prête (trois morts sur 18).
+test('un creeper arrive : le coup prêt lui est gardé, celui de mineflayer-pvp attend', async () => {
+  const z = foe('zombie', 2.5);
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb.bot.pvp.target = z; sb._creeperFlee = {}; sb.creeperDue = () => sb.due2;
+  const swing = async () => { run(sb, 'pvpDuelUpdate()'); await settle(); return sb.calls.filter((c) => c.startsWith('attack:')).length; };
+  sb.due2 = true; assert.strictEqual(await swing(), 0);
+  sb.due2 = false; assert.strictEqual(await swing(), 1);
+});
+
 test('caché derrière la roche, ou planté à 6 blocs : le minage continue', async () => {
   const hid = foe('zombie', 10.5);
   const sb = sandbox({ target: hid });

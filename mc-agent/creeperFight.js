@@ -4,8 +4,10 @@
 // prend le temps qu'il fallait pour partir. carteB12/NethBot3 : cinq murs de suite en 17 s à 2,2-3,9 blocs, comptés
 // bons, mort derrière le cinquième. Ce que fait un joueur : dos au creeper, en sprint (5,6 blocs/s contre 2,7) ; et
 // s'il est seul avec lui, un coup en sprint juste avant les 3 blocs où la mèche s'allume. Le coup le renvoie à 6-7
-// blocs, on recule le temps de recharger, et on recommence : quatre coups d'épée en pierre.
+// blocs, on recule le temps de recharger, et on recommence : quatre coups d'épée en pierre, trois avec une hache.
 // PUR : aucune lecture du monde. Câblage : index.js, creeperFleeStep (le choix) et creeperMoveTick (les touches).
+
+const { attackCooldownMs } = require('./aura');
 
 const REACH = 3;                 // portée d'un joueur : de l'œil à la boîte du creeper (0,6 × 1,7)
 const CHARGE_GAP = 4.8;          // d'ici, deux ou trois foulées amènent le coup à ~3,2 blocs, mèche éteinte
@@ -133,10 +135,64 @@ function braceNow({ shield, fusing, fuseMs = 0, dist, hit = false, clear = () =>
   return clear() > FUSE_MS - fuseMs - 100;
 }
 
-/** PUR — sortir l'arme tout de suite, ou frapper d'abord avec ce qu'on tient ? Changer d'objet coûte 0,6 s de recharge. */
+/** PUR — sortir l'arme tout de suite, ou frapper d'abord avec ce qu'on tient ? Changer d'objet coûte 0,6 s de recharge (hache : 1,25). */
 function drawFirst({ gap, held, weapon, ready }) {
   if (!weapon || held === weapon) return false;
   return !(ready && gap <= CHARGE_GAP);
+}
+
+// L'ARME (24/12). 114 combats à l'épée de pierre : quatre coups, tué 26 fois sans perdre un PV ; trois coups, pas tué 15 fois,
+// dont cinq grosses pertes et la mort de carteC30/NethBot3 (1,73). Renvoyé, il met 1,5 à 2,2 s à revenir (arène, 150 coups) :
+// la recharge de la hache tient dedans, et un coup de moins est un aller-retour de moins. S'il ne recule pas (la roche derrière
+// lui, dans un escalier), c'est la cadence qui compte, et l'épée va plus vite.
+const BLOW = {
+  sword: { wooden: 4, golden: 4, stone: 5, iron: 6, diamond: 7, netherite: 8 },
+  axe: { wooden: 7, golden: 7, stone: 9, iron: 9, diamond: 9, netherite: 10 },
+  pickaxe: { wooden: 2, golden: 2, stone: 3, iron: 4, diamond: 5, netherite: 6 },
+  shovel: { wooden: 2.5, golden: 2.5, stone: 3.5, iron: 4.5, diamond: 5.5, netherite: 6.5 },
+};
+const RETURN_MS = 1500;
+const HIT_GAP = 3.2;             // le coup part d'ici
+const PACE = 2.7;                // blocs/s, quand il vient
+const FLUNG_DIST = 1.1;          // un coup qui le renvoie le déplace d'autant en 0,3 s ; bloqué, jamais de plus d'un bloc
+const SEE_MS = 300;
+const SPARE_LATE_MS = 700;       // la mèche dure 1,5 s : frappé à sa moitié, il repart encore à 6 blocs
+
+/** PUR — PV ôtés par un coup à pleine charge (Java 1.21). La table de survival.js compte exprès les haches comme les épées. */
+function blowOf(name) {
+  const m = /^([a-z]+)_(sword|axe|pickaxe|shovel)$/.exec(name || '');
+  return (m && BLOW[m[2]][m[1]]) || 1;
+}
+
+/** PUR — un coup à un autre (un zombie au contact) pendant le combat ? Pas quand le creeper est à portée, ni si l'arme n'est pas rechargée à mi-mèche. */
+function spareBlow({ gap, held }) { return gap > HIT_GAP + 0.3 && (gap - HIT_GAP) / PACE * 1000 + SPARE_LATE_MS >= attackCooldownMs(held); }
+
+/** PUR — un coup va-t-il le renvoyer ? Rien de plein à sa hauteur, dans la case et demie derrière lui. */
+function flings({ blockAt, self, foe }) {
+  const dx = foe.x - self.x, dz = foe.z - self.z, n = Math.hypot(dx, dz);
+  if (!(n > 0.05)) return true;
+  const y = Math.floor(foe.y + 0.01);
+  return ![0.8, 1.6].some((s) => { const b = blockAt(Math.floor(foe.x + dx / n * s), y, Math.floor(foe.z + dz / n * s)); return b && b.boundingBox === 'block'; });
+}
+
+/**
+ * PUR — épée ou hache contre CE creeper → le nom de l'arme (null : aucune). Celle qui le tue en le moins de coups ; à égalité,
+ * celle qui sera prête à son arrivée, et jamais d'échange qui ne gagne rien. Un autre monstre au contact : l'épée, pour les deux.
+ * @param {{names, held, sinceMs, hp, gap, hitMs, flung, switched, crowd}} o  sinceMs : âge de la recharge ; hitMs : depuis notre
+ *   dernier coup sur lui ; flung : un coup le renvoie ; switched : arme déjà échangée depuis (deux creepers côte à côte : sans fin)
+ */
+function creeperWeapon({ names, held, sinceMs = Infinity, hp = 20, gap = 0, hitMs = Infinity, flung = true, switched = false, crowd = false } = {}) {
+  const best = (re) => names.filter((n) => re.test(n)).sort((a, b) => blowOf(b) - blowOf(a) || attackCooldownMs(a) - attackCooldownMs(b))[0];
+  const kit = [best(/_sword$/), best(/_axe$/)].filter(Boolean);
+  if (kit.length < 2 || crowd) return kit[0] || null;
+  if (kit.includes(held) && (switched || (!flung && hitMs < SEE_MS))) return held;   // trop tôt pour savoir s'il recule
+  const top = Math.max(...kit.map(blowOf));
+  const wait = (n) => Math.max(0, attackCooldownMs(n) - (n === held ? sinceMs : 0));
+  const close = (left) => (left > 0 ? Math.min(...kit.map((n) => attackCooldownMs(n) + close(left - blowOf(n)))) : 0);   // la suite, s'il reste collé
+  const here = Math.max((gap - HIT_GAP) / PACE * 1000, RETURN_MS - hitMs);
+  const cost = (n) => (flung ? Math.max(wait(n), here) + Math.ceil(Math.max(0, hp - blowOf(n)) / top) * RETURN_MS : wait(n) + close(hp - blowOf(n)));
+  return kit.sort((a, b) => cost(a) - cost(b) || close(hp - blowOf(a)) - close(hp - blowOf(b))
+    || (b === held) - (a === held) || (flung ? Math.ceil(hp / blowOf(a)) - Math.ceil(hp / blowOf(b)) : attackCooldownMs(a) - attackCooldownMs(b)))[0];
 }
 
 /** PUR — cet autre monstre EN VUE empêche-t-il de se battre ? */
@@ -161,6 +217,6 @@ function createFoeMemo() {
 }
 
 module.exports = {
-  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, braceNow, drawFirst, crowds, createFoeMemo,
-  BLAST_GAP, REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
+  reachTo, isDead, exposed, wallHolds, wallCells, creeperMove, strikeStep, createVain, braceNow, drawFirst, blowOf, spareBlow, flings, creeperWeapon, crowds, createFoeMemo,
+  FLUNG_DIST, BLAST_GAP, REACH, CHARGE_GAP, KEEP_GAP, LATE_FUSE_MS, IDLE_MS, FIGHT_HP, FIGHT_RADIUS, ALONE_RADIUS, MELEE_RADIUS, WALL_MIN, WALLED_MIN, SAFE_GAP,
 };

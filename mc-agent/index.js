@@ -22601,6 +22601,7 @@ function auraTick() {
       return;
     }
     if (plan.act !== 'hit') return;
+    if (typeof creeperDue === 'function' && creeperDue(bot.heldItem ? bot.heldItem.name : null, now)) return;
     if (typeof arrowDue === 'function' && (arrowDue() || blowDue())) return;
     if (typeof _shieldRaised !== 'undefined' && _shieldRaised) { bot.deactivateItem(); return; }   // le coup part au tick suivant
     _auraLastHitAt = now;
@@ -22637,8 +22638,41 @@ function creeperAtOpenShelter(e, dist, self) {
 /** Un abri ne se creuse pas pendant une fuite de creeper : ils se disputeraient les touches. */
 async function creeperFirst() { for (let i = 0; i < 60 && _creeperFlee; i++) await sleep(250); }
 
-/** Sans arme : l'outil qui frappe un creeper. */
-function creeperTool() { return bot.inventory.items().find((i) => /_(pickaxe|shovel)$/.test(i.name)) || null; }
+/** Sans arme : l'outil qui frappe le plus fort. */
+function creeperTool() {
+  const by = (i) => creeperFight.blowOf(i.name);
+  return bot.inventory.items().filter((i) => /_(pickaxe|shovel)$/.test(i.name)).sort((a, b) => by(b) - by(a))[0] || null;
+}
+
+/** L'arme contre CE creeper, vu ses PV et s'il a reculé au dernier coup (avant : s'il le peut) ; sinon un outil. */
+function creeperArm(f, gap, held, now) {
+  const foe = f.foe, last = f.last && f.last.id === foe.id ? f.last : null;
+  if (last && !last.flung) last.flung = Math.hypot(foe.position.x - last.x, foe.position.z - last.z) >= creeperFight.FLUNG_DIST;
+  const items = bot.inventory.items(), hp = foe.metadata && foe.metadata[9];
+  const name = creeperFight.creeperWeapon({ names: items.map((i) => i.name), held, sinceMs: now - _auraLastHitAt, gap, hp: hp > 0 ? hp : 20,
+    hitMs: last ? now - last.at : Infinity, flung: last ? last.flung : creeperFight.flings({ blockAt: blockReader(), self: bot.entity.position, foe: foe.position }),
+    switched: f.drew === f.hits, crowd: now - f.meleeAt < 2000 });
+  return name ? items.find((i) => i.name === name) : creeperTool();
+}
+
+/** Ce coup est pour le creeper du combat : il est à portée, ou l'arme ne serait pas rechargée à temps. 1,5 s au plus, puis le zombie prend le sien. */
+function creeperDue(held, now) {
+  const f = _creeperFlee, foe = f && f.mode !== 'run' ? f.foe : null;
+  if (!foe || foe.isValid === false || creeperFight.isDead(foe)) return false;
+  const p = bot.entity.position, q = foe.position;
+  const wait = !creeperFight.spareBlow({ gap: Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z), held });
+  if (wait) f.dueAt = f.dueAt || now;
+  if (wait && now - f.dueAt < 1500) return true;
+  f.dueAt = 0;
+  return false;
+}
+
+/** Prend cet objet en main : la recharge repart de zéro. */
+function creeperDraw(w, now) {
+  _auraBusy = true;
+  _auraLastHitAt = now;
+  Promise.resolve().then(() => bot.equip(w, 'hand')).catch((e) => swallow('creeper:equip', e)).then(() => { _auraBusy = false; });
+}
 
 /** A-t-il un chemin court à pied jusqu'à nous ? (lui saute de 3 blocs) */
 function creeperWalksTo(e, self) {
@@ -22703,6 +22737,7 @@ function creeperFleeStep(best, self, now) {
   const blockAt = blockReader();
   const foes = Object.values(bot.entities || {}).filter((e) => e && e !== best && e.position && e.isValid !== false && (e.name === 'creeper' ? !creeperFight.isDead(e) : isThreatHostile(e)));
   if (foes.some((e) => creeperFight.crowds({ name: e.name, ranged: RANGED.has(e.name), dist: near(e) }) && canSeeEntityNow(e))) f.crowdAt = now;
+  if (foes.some((e) => e.name !== 'creeper' && near(e) <= duel.DUEL_REACH && canSeeEntityNow(e))) f.meleeAt = now;
   const hiddenAt = (n) => n.dist >= creeperFight.WALL_MIN && !hasLineOfSight({ x: c.x, y: c.y + 1.45, z: c.z }, { x: n.x + 0.5, y: n.y + 1.62, z: n.z + 0.5 }, (q) => blockAt(q.x, q.y, q.z));
   // Tous les creepers des environs marchent vers nous pendant la course, et chacun sait depuis quand il gonfle.
   const lits = f.lits;
@@ -22786,12 +22821,12 @@ function creeperStrikeKeys(f, self, now) {
   const flat = Math.hypot(p.x - self.x, p.z - self.z), gap = Math.hypot(flat, p.y - self.y);
   const aimed = now - (f.aimedAt || 0) <= 3 * CREEPER_MOVE_TICK_MS;   // le serveur connaît déjà notre regard : le recul part par là
   const held = bot.heldItem ? bot.heldItem.name : null;
-  const w = bestWeapon(bot) || creeperTool();
+  const w = creeperArm(f, gap, held, now);
   const ready = !_auraBusy && cooldownReady(_auraLastHitAt, now, held);
   if (w && !_auraBusy && !(_craftHands > 0) && !bot.currentWindow && creeperFight.drawFirst({ gap, held, weapon: w.name, ready })) {
-    _auraBusy = true;
-    _auraLastHitAt = now;                                  // changer d'objet remet la recharge à zéro
-    Promise.resolve().then(() => bot.equip(w, 'hand')).catch((e) => swallow('creeper:equip', e)).then(() => { _auraBusy = false; });
+    creeperDraw(w, now);
+    f.drew = f.hits;
+    f.took = w.name;
   }
   const seen = canSeeEntityNow(foe), fusing = isCreeperFusing(foe);
   const blockAt = blockReader();
@@ -22817,7 +22852,8 @@ function creeperStrikeKeys(f, self, now) {
   bot.attack(foe);
   _auraLastHitAt = now;
   f.hits++;
-  f.weapon = held;
+  f.last = { id: foe.id, at: now, x: p.x, z: p.z, flung: false };
+  if (!f.weapon || !f.weapon.split('+').includes(held)) f.weapon = f.weapon ? f.weapon + '+' + held : held;
 }
 
 /**
@@ -22880,6 +22916,9 @@ function creeperFleeEnd(why, best, dist, now) {
   if (foe && (why === 'hidden' || why === 'walled')) _creeperMemo.noteHidden(foe.id, now);
   if (foe && (why === 'safe' || why === 'max')) _creeperMemo.noteRun(foe.id, now);
   if (foe && why !== 'killed' && why !== 'dead') _creeperZone = { foe, until: now + CREEPER_ZONE_MS };
+  // La hache n'était que pour lui : l'aura et le duel frappent avec l'arme qu'ils trouvent en main. Celle d'un bûcheron y reste.
+  const sword = f.took && bot.heldItem && bot.heldItem.name === f.took ? bestWeapon(bot) : null;
+  if (sword && sword.name !== f.took && bot.health > 0 && !_auraBusy && !(_craftHands > 0) && !bot.currentWindow) creeperDraw(sword, now);
   const took = now - f.startedAt;
   emit({ type: 'creeper_flee_end', dist, took_ms: took, dropped, why, mode: f.mode, from: f.from });
   if (f.hits) emit({ type: 'creeper_strike', hits: f.hits, killed: f.kills, took_ms: took, weapon: f.weapon, hp0: Math.round(f.hp0 * 10) / 10, hp: Math.round((bot.health || 0) * 10) / 10, min: Math.round(f.min * 10) / 10 });
@@ -22944,7 +22983,7 @@ function creeperTick() {
     // Fuite : la lave bordière devient un DERNIER recours dans l'A* (23/10 : creeper_flee puis la lave 0,5 s
     // après, NethBot2 ×2). Un sprint au bord d'une mare finit dedans au moindre écart.
     lavaGuard.strictFor(CREEPER_FLEE_MAX_MS + 1000, now);
-    _creeperFlee = { startedAt: now, lastSetAt: now, openAt: now, idleAt: now, crowdAt: 0, from: dist, min: bestD, hp0: bot.health, hits: 0, kills: 0, weapon: null, mode: null, keys: false, dest: null, mark: null, way: null, lits: new Map(), vain: creeperFight.createVain() };
+    _creeperFlee = { startedAt: now, lastSetAt: now, openAt: now, idleAt: now, crowdAt: 0, meleeAt: 0, from: dist, min: bestD, hp0: bot.health, hits: 0, kills: 0, weapon: null, mode: null, keys: false, dest: null, mark: null, way: null, lits: new Map(), vain: creeperFight.createVain() };
     creeperFleeStep(best, self, now);
     creeperMoveTick();                                     // la première touche tout de suite
     _auraEmit('creeper_flee', { dist, fusing, mode: _creeperFlee.mode });
@@ -23419,6 +23458,7 @@ function duelSwing(target, inRange, near = true) {
   const shove = act === 'wait' && shoveNow(target, o);
   if (act === 'wait' && !shove) { _duelStats.wait(duel.waitReason(o)); return; }
   if (act === 'hit' && (arrowDue() || blowDue() || now - _shieldLoweredAt < LOWERED_MS)) { _duelStats.wait('shield'); return; }
+  if (act === 'hit' && target.name !== 'creeper' && typeof creeperDue === 'function' && creeperDue(o.held, now)) { _duelStats.wait('creeper'); return; }
   _pvpSwingAt = now;
   if (act === 'equip') { Promise.resolve(bot.equip(w, 'hand')).catch((e) => swallow('duel:equip', e)); return; }
   if (_shieldRaised) { bot.deactivateItem(); _pvpSwingAt = 0; return; }   // bouclier levé : baissé d'abord, le coup au tick suivant
