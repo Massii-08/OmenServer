@@ -11,7 +11,7 @@ const round = (v) => Math.round(v * 10) / 10;
 const names = (entries) => (entries || []).map((e) => String(e && e.key).replace(/^minecraft:/, ''));
 
 /** Un événement `hurt` par blessure du bot : { why, by?, hp0, hp, fell?, n?, x, y, z }. À brancher dès la création du bot. */
-function installHurtLog(bot, { emit = () => {}, now = () => Date.now(), onError = () => {} } = {}) {
+function installHurtLog(bot, { emit = () => {}, now = () => Date.now(), onError = () => {}, onHit = null } = {}) {
   const client = bot && bot._client;
   if (!client || typeof client.on !== 'function') return false;
   let types = null;                  // reçu du serveur ; sinon celui de minecraft-data pour cette version
@@ -30,6 +30,8 @@ function installHurtLog(bot, { emit = () => {}, now = () => Date.now(), onError 
     const r = open.get(k) || { why, by, hp0: was === null ? bot.health : was, hp: null, n: 0, fell: 0, at: t };
     Object.assign(r, { n: r.n + 1, waits: true, fell: Math.max(r.fell, fell), x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
     open.set(k, r);
+    // Chaque coup, pas seulement la ligne groupée : un dégagement ne peut pas attendre une seconde (wallEscape.js).
+    if (onHit) { try { onHit(why, by); } catch (e) { onError(e); } }
     return r;
   }
   function say(k, r) {

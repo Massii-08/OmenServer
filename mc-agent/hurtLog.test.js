@@ -93,3 +93,24 @@ test('index.js le branche dès la création du bot : le registre arrive avant l 
   const src = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
   assert.match(src, /^installHurtLog\(bot, \{ emit/m);
 });
+
+test('le rappel reçoit chaque coup, le journal reste groupé ; un rappel qui lève ne casse rien', () => {
+  const run = (onHit) => {
+    let t = 1000; const out = []; const hits = [];
+    const bot = new EventEmitter(); bot._client = new EventEmitter();
+    Object.assign(bot, { health: 20, entities: {}, registry: {}, entity: { id: 1, onGround: true, position: { x: 0, y: 64, z: 0 } } });
+    installHurtLog(bot, { emit: (e) => out.push(e), now: () => t, onHit: onHit && ((why) => { hits.push(why); onHit(); }) });
+    bot._client.emit('registry_data', { id: 'minecraft:damage_type', entries: [{ key: 'minecraft:in_wall' }] });
+    for (let i = 0; i < 4; i++) {
+      bot._client.emit('damage_event', { entityId: 1, sourceTypeId: 0, sourceCauseId: 0 });
+      bot.health -= 1; bot.emit('health');
+      for (let k = 0; k < 4; k++) { t += 50; bot.emit('physicsTick'); }
+    }
+    return { out, hits };
+  };
+  const plain = run(null);
+  const hooked = run(() => {});
+  assert.deepStrictEqual(hooked.hits, ['in_wall', 'in_wall', 'in_wall', 'in_wall']);
+  assert.deepStrictEqual(hooked.out, plain.out);
+  assert.deepStrictEqual(run(() => { throw new Error('x'); }).out, plain.out);
+});

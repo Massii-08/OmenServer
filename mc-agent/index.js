@@ -22,6 +22,7 @@ const { attackNearest } = require('./skills/attackNearest');
 const { fleeFrom, isFleeHostile } = require('./skills/fleeFrom');
 const { installOxygenGuard } = require('./oxygen');
 const { installHurtLog } = require('./hurtLog');   // chute, stalagmite, feu, noyade : ce qui blesse, avec les PV avant et après
+const { installWallEscape } = require('./wallEscape');   // coincé dans un bloc (siteD1/NethBot3, 2,56 min)
 const { installReflexes, RANGED, DEFENSIVE_HEALTH, isFleeOnlyMob, FOODS, EMERGENCY_FOODS, tryEat, pickFood, eatWanted } = require('./reflexes');
 const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS } = require('./lowhp');
 const { healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, shareConsume, cookFirstWhenHurt, EAT_LOCK_MS, MAX_HEAL_BITES, combatEatBlocked, COMBAT_EAT_REACH } = require('./eatSafe');
@@ -22000,7 +22001,8 @@ installOxygenGuard(bot, { onForeign: () => {
   emit({ type: 'oxygen_foreign_ignored' });
 } });
 bot.once('spawn', () => emit({ type: 'oxygen_guard_on' }));
-installHurtLog(bot, { emit, onError: (e) => swallow('hurt:log', e) });   // dès maintenant : le registre des dégâts arrive avant l'entrée en jeu
+const wallHit = installWallEscape(bot, { emit, lifeGen: () => _lifeGen });
+installHurtLog(bot, { emit, onError: (e) => swallow('hurt:log', e), onHit: (why) => { wallHit(why).catch((e) => swallow('wall:escape', e)); } });   // dès maintenant : le registre des dégâts arrive avant l'entrée en jeu
 bot.on('windowOpen', (w) => { strayWindowGuard(w).catch((e) => { swallow('window:stray', e); }); });
 // SANS-GIVE : filtre dur sur TOUTE commande sortante (défense en profondeur — même un chemin
 // oublié qui tenterait /give //tp //effect est coupé ici, avec un event pour l'observabilité).
