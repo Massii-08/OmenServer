@@ -7368,7 +7368,7 @@ async function gatherStone(goal) {
     await mineDown(bot, { count: 4, land: true }, tok);   // `count` (pas `depth`, ignoré : 1 seul bloc creusé) + atterrissage entre deux coups
     if (tok.cancelled) return { ok: false, reason: 'cancelled' };
   }
-  const r = await gather(bot, { ...goal.args, count: Math.max(1, count - got), explore: true, maxPathFails: 3 }, tok);
+  const r = await gather(bot, { ...goal.args, count: Math.max(1, count - got), explore: true, maxPathFails: 3, lavaClear: 2 }, tok);
   // Trois pierres de suite sans chemin : la place est bouchée, pas les pierres. Un escalier neuf ouvre un passage.
   if (plan && r && r.reason === 'path_stuck' && !tok.cancelled && stoneStairRetry({ reason: r.reason, tries })) {
     await stair();
@@ -21821,7 +21821,7 @@ function huntSawNoPrey(res) {
 }
 
 /** Échecs de descente POSITIONNELS : relancer du même point dans le même cap = même échec garanti. */
-const DESCEND_POSITIONAL_RE = /^(drop_ahead|no_progress|max_depth)$/;
+const DESCEND_POSITIONAL_RE = /^(drop_ahead|lava_ahead|no_progress|max_depth)$/;
 
 /** Un échec positionnel de descente (`drop_ahead`, `no_progress`, `max_depth`) vient d'arriver :
  *  2e au même endroit → +90°, 4e → décalage 30-50 blocs à pied (dropAhead.js). */

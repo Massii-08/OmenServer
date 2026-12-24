@@ -306,7 +306,7 @@ test('onDropAhead : 3e → tourne encore (cumulé), 4e → décalage 30-50 blocs
 test('onDropAhead(no_progress|max_depth) : surplace de descente → même règle de cap + descend_loop_break (21/10)', async () => {
   const sb = sandbox({ yaw: 0 });
   run(sb, constSrc('DESCEND_POSITIONAL_RE'));
-  assert.ok(run(sb, "DESCEND_POSITIONAL_RE.test('no_progress') && DESCEND_POSITIONAL_RE.test('max_depth') && !DESCEND_POSITIONAL_RE.test('water_ahead')"));
+  assert.ok(run(sb, "DESCEND_POSITIONAL_RE.test('no_progress') && DESCEND_POSITIONAL_RE.test('lava_ahead') && DESCEND_POSITIONAL_RE.test('max_depth') && !DESCEND_POSITIONAL_RE.test('water_ahead')"));
   await run(sb, "onDropAhead('max_depth')");
   assert.strictEqual(sb.events.length, 0, '1er : rien');
   await run(sb, "onDropAhead('no_progress')");

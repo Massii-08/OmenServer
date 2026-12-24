@@ -161,7 +161,7 @@ test('sous les pieds : ni vide, ni lave, ni eau, ni sol qui brûle ou qui tombe 
     assert.strictEqual(r.ok, true, say);
     assert.ok(f.under.length >= 15 && f.under.every((u) => u.q.x !== 0 || u.q.z !== 0 || u.q.y > 56), say);
     assert.ok(!f.wet && f.fall < 1.01, say);
-    assert.ok(bot.dug.length <= 24, `${say} ${bot.dug.length} blocs`);
+    assert.ok(bot.dug.length <= (bad === 'lava' ? 26 : 24), `${say} ${bot.dug.length} blocs`);   // la lave : une colonne de plus à l'écart
     w.stop();
   }
   for (const bad of ['lava', 'water']) {
