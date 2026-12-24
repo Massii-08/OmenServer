@@ -172,6 +172,17 @@ test('rejeu carteE6/NethBot1 1,614 : la pelle en fer du zombie, 12,3 → 2,5 PV 
   assert.strictEqual(sb.vus('imminent_escape')[0].solo, 'hit');
 });
 
+test('rejeu carteE15/NethBot3 2,17 : nu, la maison vingt blocs au-dessus de sa grotte, une flèche le met à 7,5 PV → il rentre ; à plat, non', () => {
+  const tir = (home) => {
+    const sb = veille({ hp: 12, at: [66, 46, -8], home, mobs: [{ id: 5, name: 'skeleton', at: [66, 46, -1.6] }] });
+    sb.coup(5, 7.5);
+    return sb.warps.length;
+  };
+  assert.strictEqual(tir([69, 66, -4]), 1, 'aucun archer ne le suit à travers vingt blocs de roche');
+  assert.strictEqual(tir([66, 48, -28]), 0, 'vingt blocs à plat : il l y suivrait');
+  assert.strictEqual(tir([66, 56, -8]), 0, 'dix blocs de hauteur : trop près');
+});
+
 test('rejeu carteE13/NethBot3 4,18 : pendant sa charge sur le squelette le jeton du planner est annulé, les PV se gardent quand même', () => {
   const charge = (o = {}) => {
     const sb = veille({ hp: 14.1, worn: 1, at: [81, 58, 73], home: [70, 65, 6], mobs: [{ id: 7, name: 'skeleton', at: [77, 58, 73] }] });

@@ -14686,9 +14686,13 @@ function noteFoeDead(e) {
   if (e && typeof _chasers !== 'undefined') _chasers.delete(e.id);
 }
 
-/** Blocs jusqu'au home safe ; null s'il n'y en a pas, ou pour un cartographe. */
+/**
+ * Blocs jusqu'au home safe, un bloc de hauteur comptant double : un monstre suit à plat, pas à travers douze blocs de roche. null s'il n'y en a
+ * pas, ou pour un cartographe. (carteE15/NethBot3, 2,17 : nu, 7,5 PV, un archer, la maison vingt blocs au-dessus : garde muette, mort 2 s après.)
+ */
 function _safeHomeDist() {
-  return !IS_MAPPER && _safeHomePos && bot.entity && bot.entity.position ? _distTo(_safeHomePos) : null;
+  if (IS_MAPPER || !_safeHomePos || !bot.entity || !bot.entity.position) return null;
+  return Math.max(_distTo(_safeHomePos), 2 * Math.abs(_safeHomePos.y - bot.entity.position.y));
 }
 
 /** ≤ 6 PV : distance du home, du monstre EN VUE le plus proche, et âge du dernier coup reçu. Muré, rien ne l'atteint. Jamais de throw. */
@@ -15580,7 +15584,7 @@ async function ensureArmor(opts = {}) {
   // → spendable négatif → 0 armure craftée (vécu live, fer haut mais pioche fer consomme les
   //   lingots et il n'en reste jamais 8+).
   // BOUCLIER D'ABORD (24/12), sauf si ces lingots finissent l'armure. 25 parties : trois morts, toutes sans bouclier (172 min sans, 202 avec) ;
-  // un bot sur trois l'avait deux à cinq minutes après sa première pièce : 4 ou 9 lingots, la pièce prenait le dernier.
+  // 22 bots sur 75 l'avaient plus d'une minute après leur première pièce, dont 8 jamais : 4 ou 9 lingots, la pièce prenait le dernier.
   const missing = ARMOR_PIECES.filter((pc) => !worn.has(pc.name) && !leave0.includes(pc.name) && !items().some((i) => i.name === pc.name));
   if (missing.length > 1 && cnt('iron_ingot') < missing.reduce((n, pc) => n + pc.ingots, 0)) await forgeShield(!opts.inPlace);
   // Autant de pièces que les lingots en paient (22/12) : même table, même arrêt.
