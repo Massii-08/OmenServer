@@ -152,11 +152,11 @@ Extrait du CLAUDE.md racine le 2026-11-25. Pièges : #35, #36, #37, #38, #39, #4
 
 121. **MC Agent — tourner la tête en marchant dévie le corps (23/12)**. mineflayer avance dans l'axe du regard, et en l'air le pathfinder ne le remet pas : un regard rendu en plein saut a jeté un bot dans la lave (carteC15/NethBot3). `steadyLegs.js` garde le cap du trajet pendant que la tête tourne.
 
-122. **MC Agent — un zombie qui tient un outil de fer frappe à 9,8 PV (23/12, PAS encore corrigé)**. Deux coups et c'est la mort sans armure. Vécu carteE6/NethBot1 : échappé une première fois, il creuse son escalier de pierre sans le boucher derrière lui, le zombie revient par là. À faire : fermer derrière soi après deux ou trois marches quand un poursuivant est connu (`plugStep`).
+122. **MC Agent — un zombie qui tient un outil de fer frappe à 9,8 PV (23/12, corrigé le 24/12)**. Deux coups et c'est la mort sans armure. Vécu carteE6/NethBot1 : échappé une première fois, il creuse son escalier de pierre sans le boucher derrière lui, le zombie revient par là. Depuis : le passage se referme derrière lui (#129), le bouclier pare le coup (#130), et sans bouclier il pose un bloc à ses pieds et frappe par-dessus (`gate.js`), ou le repousse d'un coup faible s'il est déjà collé (`duel.shoveDue`). Mesuré en arène, pas encore vu en partie pour `gate.js`.
 
 123. **MC Agent — l'épée balaie : frapper à côté d'un enderman calme le met en colère (23/12)**. `sweptEnderman` retient le coup tant qu'il est dans le balayage. Une fois en colère, le bouclier tourné vers lui tient ; se hisser de trois blocs ne suffit pas.
 
-124. **MC Agent — l'aide ne coupe pas une cuisson qui suffit (23/12)**. Le rendez-vous d'un donneur emmenait un receveur dont les dernières pièces cuisaient à côté de lui. Il décline maintenant (`own_iron`).
+124. **MC Agent — l'aide ne coupe pas une cuisson qui suffit (23/12)**. Le rendez-vous d'un donneur emmenait un receveur dont les dernières pièces cuisaient à côté de lui. Il décline maintenant (`own_iron`), sauf si le donneur est déjà sur place avec tout ce qui lui manque.
 
 125. **Essais — vérifier l'ordre, pas une distance en caractères dans `index.js` (23/12)**. Deux suites entières refusées à cause d'essais qui exigeaient « moins de 500 caractères » ou « la première occurrence » : une ligne ajoutée les casse sans aucun vrai défaut.
 
@@ -183,3 +183,15 @@ Extrait du CLAUDE.md racine le 2026-11-25. Pièges : #35, #36, #37, #38, #39, #4
 136. **`index.js` — deux fonctions du même nom, la seconde gagne en silence (24/12)**. `ironInSight` existait deux fois après une réunion de branches : le choix du fer lisait la réponse de l'autre. Un essai interdit maintenant les doublons de noms dans `index.js`.
 
 137. **Banc MC — la suite entière et les essais ciblés ne partagent pas un dossier (24/12)**. Des essais ciblés lancés pendant la suite réécrivaient les fichiers qu'elle testait : deux faux échecs. La suite tourne sur un instantané du commit, dans son propre dossier.
+
+138. **MC Agent — freiner AVANT la lave, pas au bord (24/12)**. La garde ne regardait que la case d'après (un demi-bloc) : au sprint il en faut deux tiers pour s'arrêter, et en l'air rien n'arrête. `edgeGuard.installSneakHold` joue la suite à chaque tick (lave ou chute trop haute) et freine tant qu'il peut encore s'arrêter ; la lave se touche avec toute la boîte du corps, pas avec son centre. 20 départs sur 25 dans la lave avant, 0 après, hors ligne. Reste ouvert : le trajet calculé longe encore les coulées.
+
+139. **MC Agent — une réservation par sorte de don (24/12)**. Un secouriste venu avec à manger posait `iron:<nom>` en passant et ne la rendait pas : le donneur du casque a attendu 45 s à un bloc (`receiver_busy`). Un repas réserve `food:`, une pièce `iron:`, et le donneur prend son tour dès la réponse. Pendant la remise, le receveur ne fuit pas s'il a un équipier en armure complète à six blocs (`mateGuardNow`).
+
+140. **MC Agent — un `/home` de moins de 16 blocs ne se voit pas (24/12)**. `awaitWarp` juge un téléport à la distance : trop près, il attend 9 s et conclut `no_home`. 13 des 18 `/home` « ratés » de toutes les parties partaient à 20 blocs ou moins. À 16 blocs ou moins : à pied.
+
+141. **MC Agent — un secours s'arrête quand l'autre n'en a plus besoin (24/12)**. La poursuite lisait `foodWant` (une demande qui court cinq minutes) au lieu de `sos` (levé dès qu'il a mangé) : 95 s à courir après un bot déjà nourri. Relire à chaque pas le signal qui TOMBE, pas la demande qui expire.
+
+142. **MC Agent — pendant un calcul que le bot attend, aucun autre chemin ne se cherche (24/12)**. `iron_choice` durait 5 à 12 s pour une demi-seconde de calcul : le ramassage au passage cherchait sa route en même temps (40 ms par tick, et mineflayer rejoue les ticks en retard quatre par quatre). `routeAlone` le met en pause ; tranches de 8 ms. Trace : `own_ms` = notre calcul, `worst_ms` = la pire tranche, le reste de `calc_ms` est aux autres.
+
+143. **MC Agent — une pose refusée n'est pas une fin de lot, et un détour se compare en secondes (24/12)**. Un `place_timeout` sur le deuxième four laissait 6 fers dans un seul, deux fours en poche : `placeExtraFurnace` relit la case et en essaie d'autres, `spreadFurnaces` répartit pendant que le premier cuit. Même règle pour le combustible d'un don (`furnaceJob.fuelRoute` : charbon en vue, arbre d'ici ou arbre de la base par `/home`, au plus vite) et pour manger (`caution.mealWaits` : en forme, le filon ou la cuisson se finit d'abord ; 23 min sur 54 de sorties nourriture lâchaient un travail en cours).
