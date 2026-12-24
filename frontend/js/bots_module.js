@@ -1475,7 +1475,7 @@ const BotsModule = {
  async _launchWorker(serverId, botId, mode) {
  const body = { server_id: serverId, bot_id: botId };
  // companion = compagnon LLM (pas d'autonomie) ; sinon objectif planner autonome.
- // no_give : un serveur public refuse /give (et tout le monde voit la commande) → le bot fabrique tout.
+ // no_give : un serveur public refuse /give (et l'écrit dans sa console) → le bot fabrique tout.
  if (mode !== 'companion') { body.autonomous = true; body.objective = mode; body.no_give = true; }
  // Bot ressource : quota mission par défaut (15💎/15 or/64 redstone/64 lapis/64 fer)
  if (mode === 'resource') body.quota = { diamond: 15, gold: 15, redstone: 64, lapis: 64, iron: 64 };
