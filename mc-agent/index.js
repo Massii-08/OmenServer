@@ -7419,18 +7419,18 @@ async function gatherStone(goal) {
   const want = stoneBatchWant({ count, have: have0, tier, isMapper: IS_MAPPER, ironSeen: !!iron });
   const p = bot.entity && bot.entity.position;
   const plan = stoneStairPlan({ y: p ? p.y : undefined, tier });
-  const site = plan && !iron ? await stoneStart(tier, tok) : null;
+  let site = plan && !iron ? await stoneStart(tier, tok) : null;
   if (tok.cancelled) return { ok: false, got: 0, cancelled: true };
   // Le fer en vue, la terre ramassée sert aussi (de quoi grimper) : on s'arrête dès que le but est atteint.
   const done = () => { try { return !!iron && typeof goal.met === 'function' && !!goal.met(goalCtx()); } catch (e) { swallow('stone:met', e); return false; } };
   let got = 0;
   let tries = 0;
   // Un escalier ; à partir du 2e, un quart de tour d'abord (même cap = même échec). Rend la raison de fin.
-  const stair = async () => {
+  const stair = async (fresh = false) => {
     const t0 = Date.now();
     let rs = null;
     try {
-      if (tries++ > 0) await bot.look(turnYaw(bot.entity.yaw), 0, true);
+      if (tries++ > 0 && !fresh) await bot.look(turnYaw(bot.entity.yaw), 0, true);
       else if (iron || site) await bot.look(caveIronPick.yawOf(iron ? caveIronPick.stairDir(bot.entity.position, iron) : site), 0, true);   // l'escalier part devant lui
     } catch (e) { swallow('stone:turn', e); }
     const pn = bot.entity && bot.entity.position;
@@ -7457,6 +7457,12 @@ async function gatherStone(goal) {
   const enough = () => got >= Math.min(want, count) || done();
   if (plan) {
     let why = await stair();
+    // Lave ou eau devant : la pierre d'à côté d'abord, une fois (carteE12/NethBot3, 24/12 : parti explorer à 80 blocs, 2 min 20).
+    if (!tok.cancelled && !enough() && !iron && /^(lava|water)_ahead$/.test(String(why))) {
+      const q = bot.entity && bot.entity.position;
+      site = await stoneStart(tier, tok, [site, q && { x: q.x, y: q.y, z: q.z }].filter(Boolean));
+      if (site && !tok.cancelled) why = await stair(true);
+    }
     if (!tok.cancelled && !enough() && stoneStairRetry({ reason: why, tries })) why = await stair();
     if (tok.cancelled) return { ok: got > 0, got, cancelled: true };
     if (enough()) return { ok: true, got };
@@ -19034,7 +19040,7 @@ function goalCtx() {
   return Object.assign(woodCtx(), { y: p ? p.y : undefined, mountainIron: mountainIronForPlanner(), ironCave: ironCaveForPlanner() });
 }
 /** Où commencer l'escalier des premières pierres (stoneSite.js) ; il y va si c'est ailleurs. → { dx, dz, … }, ou null : ici, dans le sens du regard. */
-async function stoneStart(tier, tok) {
+async function stoneStart(tier, tok, shun = []) {
   const t0 = Date.now();
   let at = null, again = 0;
   try {
@@ -19043,7 +19049,7 @@ async function stoneStart(tier, tok) {
     for (; ; again++) {                                         // arraché à sa marche (équipier à aider, chemin raté) : il rechoisit de là où il est
       const p = bot.entity.position;
       const mates = Object.values(bot.players || {}).filter((q) => q && q.username !== bot.username && q.entity && q.entity.position).map((q) => q.entity.position);
-      at = await sliced(stoneSite(_routeCell(tier === 'stone' ? 4 : 2, kind), { x: p.x, y: p.y, z: p.z }, { avoid: mates, maxWalkS: again < 2 ? undefined : 0 }));
+      at = await sliced(stoneSite(_routeCell(tier === 'stone' ? 4 : 2, kind), { x: p.x, y: p.y, z: p.z }, { avoid: mates.concat(shun), maxWalkS: again < 2 ? undefined : 0 }));
       if (!at || !(at.walk_s > 0) || again >= 2 || tok.cancelled) break;
       await withTimeout(surfaceWalk(bot, Movements, () => bot.pathfinder.goto(new pfGoals.GoalBlock(at.x, at.y, at.z))), 3000 + 1500 * at.walk_s,
         () => { try { stopMotion(); } catch (e) { swallow('stone:stop', e); } });

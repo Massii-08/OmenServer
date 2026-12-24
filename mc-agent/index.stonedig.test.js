@@ -90,6 +90,28 @@ test('escalier partiel mais but atteint (eau après 8 cobble) → ok sans repli'
   assert.strictEqual(sb.calls.length, 1);
 });
 
+// carteE12/NethBot3 (24/12) : écarté de sa base, l'escalier tombe sur la lave ; le repli l'envoyait explorer à 80 blocs, 2 min 20 perdues.
+test('lave ou eau devant : la pierre d à côté d abord, ni au même endroit ni en exploration ; pas d autre place → le repli', async () => {
+  const run = async (sites, stairReason) => {
+    const sb = sandbox({ items: [{ name: 'wooden_pickaxe', count: 1 }], stairStepsBy: [0, 99], stairReason });
+    const asked = [];
+    sb.stoneStart = async (tier, tok, shun) => { asked.push(Array.from(shun || [], (q) => q.x + ',' + q.z).join(' ')); return sites[asked.length - 1] || null; };
+    sb.r = await vm.runInContext('gatherStone(' + JSON.stringify(G(3, 'cobble_pick')) + ')', sb);
+    return { sb, asked, n: (k) => sb.calls.filter((c) => c[0] === k).length };
+  };
+  const a = { x: 5, y: 70, z: 5, dx: 1, dz: 0 };
+  const b = { x: 12, y: 70, z: 5, dx: 0, dz: 1 };
+  for (const why of ['lava_ahead', 'water_ahead']) {
+    const t = await run([a, b], why);
+    assert.strictEqual(t.sb.r.ok, true);
+    assert.deepStrictEqual(t.asked, ['', '5,5 0,0'], 'ni l endroit choisi, ni celui où il se tient');
+    assert.deepStrictEqual([t.n('descend'), t.n('gather')], [2, 0]);
+    assert.strictEqual(t.sb.calls.filter((c) => c[0] === 'look')[1][1], require('./caveIron').yawOf(b), 'l escalier part dans le cap de la nouvelle place');
+  }
+  const seul = await run([a], 'lava_ahead');
+  assert.deepStrictEqual([seul.n('descend'), seul.n('gather')], [1, 1]);
+});
+
 test('sans pioche : chemin historique inchangé (mineDown si pas de pierre à 32, puis gather explore)', async () => {
   const sb = sandbox({ items: [] });
   await vm.runInContext('gatherStone(' + JSON.stringify(G(3)) + ')', sb);
