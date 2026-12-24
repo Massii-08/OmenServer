@@ -110,6 +110,24 @@ test('surfaceWalk : creuser coûte plus cher pendant le trajet, le réglage nomi
   assert.strictEqual(bot._mcaMoves, moves);
 });
 
+// ─── Plafond de recherche levé pendant un trajet calculé (24/12) ──────────────────────────────────
+test('withSearchRadius : le plafond vaut la valeur demandée pendant le trajet, l’ancien revient après succès, rejet et erreur immédiate', async () => {
+  const { withSearchRadius, ROUTE_SEARCH_RADIUS } = require('./movement');
+  assert.strictEqual(ROUTE_SEARCH_RADIUS, 1200);
+  const bot = { pathfinder: { searchRadius: 256 } };
+  const out = await withSearchRadius(bot, 1200, async () => { assert.strictEqual(bot.pathfinder.searchRadius, 1200); return 'arrivé'; });
+  assert.deepStrictEqual([out, bot.pathfinder.searchRadius], ['arrivé', 256]);
+  await assert.rejects(withSearchRadius(bot, 1200, async () => { throw new Error('NoPath'); }), /NoPath/);
+  assert.strictEqual(bot.pathfinder.searchRadius, 256);
+  await assert.rejects(withSearchRadius(bot, 1200, () => { throw new Error('tout de suite'); }), /tout de suite/);
+  assert.strictEqual(bot.pathfinder.searchRadius, 256);
+});
+
+test('withSearchRadius : sans pathfinder, le trajet s’exécute tel quel', async () => {
+  const { withSearchRadius } = require('./movement');
+  for (const bot of [null, {}]) assert.strictEqual(await withSearchRadius(bot, 1200, async () => 'fait'), 'fait');
+});
+
 test('surfaceWalk : devant un talus de terre, il le contourne au lieu de le creuser à la main (vrai pathfinder)', () => {
   const PF = require('mineflayer-pathfinder'); const { Vec3 } = require('vec3');
   const registry = require('prismarine-registry')('1.21.4'); const Block = require('prismarine-block')(registry);

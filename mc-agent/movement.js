@@ -65,6 +65,24 @@ function applyPathfinderBounds(pathfinder) {
   }
 }
 
+// PLAFOND LEVÉ POUR UN TRAJET CALCULÉ (24/12). La zone d'un creeper renchérit tant les pas que le vrai chemin dépasse 256 :
+// « No path » alors qu'il existe. Carte réelle, creeper posé le long du trajet, 56 cas : 27 refus à 256, 2 à 600, 0 à 1200
+// (1,3 s de calcul au pire). La recherche ne s'étale pas : routeGoal fait payer 8 par case d'écart. Ailleurs, 256 protège la mémoire.
+const ROUTE_SEARCH_RADIUS = 1200;
+
+/** Pose `radius` comme plafond de recherche le temps de `fn`, puis remet l'ancien, quoi qu'il arrive. */
+async function withSearchRadius(bot, radius, fn) {
+  const pathfinder = bot && bot.pathfinder;
+  if (!pathfinder) return fn();
+  const prev = pathfinder.searchRadius;
+  pathfinder.searchRadius = radius;
+  try {
+    return await fn();
+  } finally {
+    pathfinder.searchRadius = prev;
+  }
+}
+
 // mineflayer-pathfinder n'expose PAS de getter `movements` (v2.4.5 : seul `setMovements` existe)
 // → lire `bot.pathfinder.movements` rend `undefined`. L'ancien pattern inline (2 sites d'index.js,
 // migration + minage exposé) héritait donc d'undefined (temp aux défauts de la lib : placeCost 1,
@@ -119,4 +137,5 @@ module.exports = {
   shouldSprint, SPRINT_MIN_FOOD, SPRINT_RESUME_FOOD,
   applyPathfinderBounds, PATHFINDER_SEARCH_RADIUS,
   withTempMovements, surfaceWalk, SURFACE_DIG_COST,
+  withSearchRadius, ROUTE_SEARCH_RADIUS,
 };

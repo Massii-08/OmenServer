@@ -81,6 +81,7 @@ function world(o = {}) {
     canSeeEntityNow: (e) => !e.hidden, escapeMaster: () => sb.alert, handBusy: () => sb.alert || sb.busy, _waterLock: { holder: () => null },
     _skelRushBusy: false, _imminentBusy: false, _escaping: false, panicInFlight: false, _ironCaveCache: null,
     stopMotion() { pf.setGoal(null); },
+    withSearchRadius: require('./movement').withSearchRadius, ROUTE_SEARCH_RADIUS: require('./movement').ROUTE_SEARCH_RADIUS, creeperZoneNow: () => sb.zone || null,
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { const c = pf.canDig; pf.canDig = t.canDig; try { return await fn(); } finally { pf.canDig = c; } },
     pfGoals: { GoalNear: function (x, y, z, r) { Object.assign(this, { x, y, z, r }); }, GoalNearXZ: function (x, z, r) { Object.assign(this, { x, z, r }); } },
     MOUNTAIN_ROUTE_MIN: 8, _mountainRoute: async () => {},               // le trajet calculé a ses tests (index.mountainmine.test.js)
@@ -135,7 +136,7 @@ function world(o = {}) {
   vm.runInContext("'use strict';\n" + [line('_tpCount'), line('_caveTripBusy'), line('_caveDown'), ...opt(/^let _caveWay = .+$/m), line('_caveInterrupts'), line('CAVE_INTERRUPT_WINDOW_MS'), line('CAVE_PULLED_AWAY'),
     ...opt(/^const CAVE_(?:WALK_IDLE|DIG_IDLE|LEG_IDLE|CALM|SAME_ALERT)_MS = .+$/mg), ...opt(/^let _caveCutAt = .+$/m), ...opt(/^let _routeBusy = .+$/m), ...opt(/^const ROUTE_STALL_MS = .+$/m),
     ...['withTimeout', 'caveTravelVerdict', 'caveInterruptCause', '_caveLegsTo', '_caveSettle', '_caveGotoOre', 'runCaveIron',
-      'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : []), ...(o.route ? ['_routePlan', '_routeMissed', '_caveRouteTo'] : [])].map(fnSrc),
+      'diamondCaveGoto', '_mountainGo', '_mountainReach', '_mountainGoto', ...(o.stair ? ['_caveStairTo'] : []), ...(o.route ? ['_routePlan', '_routeMissed', '_routeRadius', '_caveRouteTo'] : [])].map(fnSrc),
     ...opt(/^const CAVE_ROUTE_(?:BOX|CELLS) = .+$/mg), 'this.state = () => ({ down: _caveDown && Object.assign({}, _caveDown), routing: _routeBusy });',
     ...['_caveAlert', '_caveGo', '_caveResumable'].filter((n) => new RegExp(`^(?:async )?function ${n}\\(`, 'm').test(SRC)).map(fnSrc),
     'this.go = runCaveIron; this.gotoOre = _caveGotoOre; this.diamond = diamondCaveGoto; this.mountain = _mountainGoto; this.tp = () => { _tpCount++; }; this.way = () => (typeof _caveWay === "undefined" ? null : _caveWay);',
@@ -511,6 +512,19 @@ test('aucun trajet, ou il faudrait plus de blocs qu\'en poche : l\'approche d\'a
     assert.deepStrictEqual(of(sb, 'cave_route').map((e) => [e.ok, e.est_s]), [[null, null]]);
   }
 });
+
+// Zone d'un creeper sur le trajet : le vrai chemin dépasse le plafond général (« No path » alors qu'il existe).
+for (const [zone, radius] of [[[{ x: 9, y: 40, z: 2 }], 1200], [null, 256]]) {
+  test(`trajet calculé, ${zone ? 'un creeper fui il y a peu : le plafond de recherche est levé pendant le trajet, puis revient' : 'aucun creeper : le plafond ne bouge pas'}`, async () => {
+    const seen = [];
+    const sb = world({ route: () => straight({ x: 0 }, { x: 29, z: 0 }), way: (g) => { if (g.route) seen.push(sb.bot.pathfinder.searchRadius); return 4; } });
+    sb.zone = zone;
+    sb.bot.pathfinder.searchRadius = 256;
+    assert.strictEqual(await sb.ck.run(sb.routeTo([{ x: 30, y: 40, z: 0 }], { cancelled: false }, [])), true, JSON.stringify(sb.events));
+    assert.ok(seen.length && seen.every((r) => r === radius), JSON.stringify(seen.slice(0, 3)));
+    assert.strictEqual(sb.bot.pathfinder.searchRadius, 256);
+  });
+}
 
 test('trajet calculé qui cale : 15 s, puis l\'approche d\'avant ; ni vol de but ni grappe mise de côté', async () => {
   const sb = world({ route: () => straight({ x: 0 }, { x: 29, z: 0 }), way: (g) => (g.route ? 0 : 3) });
