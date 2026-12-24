@@ -140,6 +140,25 @@ test('lumberjackTick : phase diamant cliquetée → AUCUNE élection, même avec
   assert.strictEqual(sb._teamClaims.peek('lumberjack'), null);
 });
 
+test('lumberjackTick : un mineur sans ses 4 pièces → un bot 4/4 ne prend PAS le rôle de bûcheron', async () => {
+  const sb = sandbox({ name: 'NethBot2', objective: { type: 'iron_help' },
+    mates: [W('NethBot1', { worn: 2, armor: 2 }), MP('MapBot1', { worn: 0, missing: ['iron_chestplate'] })] });
+  assert.strictEqual(await run(sb, 'lumberjackTick()'), 'follower');
+  assert.strictEqual(sb._teamClaims.peek('lumberjack'), null);
+  assert.strictEqual(sb.world.objective.type, 'iron_help');
+  assert.ok(!sb.calls.some((c) => c.startsWith('lj:') || c.startsWith('switch:')), JSON.stringify(sb.calls));
+});
+
+test('lumberjackTick : mineurs tous 4/4, un cartographe pas servi → l\'élection a bien lieu', async () => {
+  const sb = sandbox({ name: 'NethBot2', objective: { type: 'iron_armor' },
+    mates: [W('NethBot1'), MP('MapBot1', { worn: 2, missing: ['iron_chestplate'] })] });
+  sb.items.push({ name: 'diamond', count: 30 });
+  sb.mates[0].diamonds = 40;   // à armure égale, le moins de diamants est élu : c'est NethBot2
+  assert.strictEqual(await run(sb, 'lumberjackTick()'), 'claim');
+  assert.strictEqual(sb._teamClaims.peek('lumberjack').by, 'NethBot2');
+  assert.ok(sb.calls.includes('lj:true:elected'), JSON.stringify(sb.calls));
+});
+
 test('lumberjackTick : bûcheron élu à tort en phase diamant → retour au diamant immédiat (stock vide compris)', async () => {
   const sb = sandbox({ name: 'NethBot2', objective: { type: 'lumberjack' }, base: { teamLatch: { at: T0, last: 'diamond' } },
     items: [{ name: 'oak_log', count: 5 }], mates: [W('NethBot1', { worn: 2 }), W('NethBot3'), MP('MapBot1')] });

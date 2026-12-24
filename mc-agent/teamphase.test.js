@@ -91,6 +91,11 @@ test('lumberjackRetireForDiamond : phase diamant → rend le rôle tout de suite
   assert.deepStrictEqual(L.lumberjackRetireForDiamond({ phase: 'mappers_armor', amLumberjack: true, logs: 64 }), { retire: false, block: false });
 });
 
+test('lumberjackRetireForDiamond : un mineur sans armure complète → personne ne PREND le rôle ; le bûcheron en poste le garde', () => {
+  assert.deepStrictEqual(L.lumberjackRetireForDiamond({ phase: 'miners_armor', amLumberjack: false }), { retire: false, block: true });
+  assert.deepStrictEqual(L.lumberjackRetireForDiamond({ phase: 'miners_armor', amLumberjack: true }), { retire: false, block: true });
+});
+
 // ─── diamant : 3 piles, cible configurable, durée ────────────────────────────────────────────────
 test('DIAMOND_TARGET = 192 (3 piles) ; cible surchargée par l’objectif', () => {
   assert.strictEqual(G.DIAMOND_TARGET, 192);

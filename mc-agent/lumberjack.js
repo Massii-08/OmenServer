@@ -790,11 +790,14 @@ function ljSwitchBlock({ active, migrating, switching, inProgress } = {}) {
 // portés) + stock de bois plein → il rend le rôle et part au diamant ; tant que le stock n'est pas plein
 // il le termine (lj_stock) : c'est ce stock qui dépannera les coéquipiers (peerWoodSupplier, woodStock).
 // En phase diamant personne ne PREND le rôle (sinon l'élection le redonnerait aussitôt au mieux armé).
-/** PUR — {retire, block} : retire = le bûcheron rend le rôle ; block = personne ne doit le prendre. */
+/** PUR — {retire, block} : retire = le bûcheron rend le rôle ; block = personne ne doit le PRENDRE (diamond, miners_armor). */
 // Fix 24/10 soir : retour IMMÉDIAT (plus de « finir le stock ») — un bûcheron en phase diamant est un
 // bûcheron élu à tort (cliquet de phase, teamwork.latchedTeamPhase) ; ses bûches restent en poche et
 // servent au don entre coéquipiers. `logs`/`stock` gardés pour la signature.
 function lumberjackRetireForDiamond({ phase, amLumberjack } = {}) {
+  // 24/12, lancé comme le site, 3 parties sur 3 : élu, le mineur équipé lâchait le fer qu'il allait chercher
+  // pour un équipier. Tant qu'un mineur n'a pas ses 4 pièces, personne ne prend le rôle (celui en poste le garde).
+  if (phase === 'miners_armor') return { retire: false, block: true };
   if (phase !== 'diamond') return { retire: false, block: false };
   return { retire: !!amLumberjack, block: true };
 }
