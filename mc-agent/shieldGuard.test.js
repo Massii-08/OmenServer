@@ -293,6 +293,33 @@ test('jamais devant une mèche, ni si le creeper est sur nous quand la flèche a
   assert.equal(verdict({ creepers: [creeper(180, 3.6)], shots: [comes(0, 10, 150)], up: true }), 'up', 'à deux ticks de la flèche, on ne se découvre pas');
 });
 
+// Arène, 24/12, flèches encore reçues en fuite : une mèche à 6,5 blocs retardait la parade ; deux fois il se découvrait 0,2 à 0,3 s avant la flèche.
+test('le souffle porte à 6 blocs : une mèche plus loin n empêche pas de parer', () => {
+  assert.equal(verdict({ creepers: [creeper(180, 6.5, true)] }), 'up');
+  assert.equal(verdict({ creepers: [creeper(180, 5.9, true)] }), 'fuse');
+});
+
+test('déjà derrière son bouclier, la flèche à moins d une demi-seconde : un creeper sans mèche ne le découvre plus', () => {
+  const shots = [comes(0, 10, 400)];
+  assert.equal(verdict({ shots, creepers: [creeper(180, 3.6)], up: true }), 'up');
+  assert.equal(verdict({ shots, creepers: [creeper(180, 3.6)] }), 'near', 'mais il ne s arrête pas pour elle');
+  assert.equal(verdict({ shots, creepers: [creeper(180, 3.6, true)], up: true }), 'fuse');
+});
+
+test('il court, l archer passe à 17 blocs : sa flèche déjà partie compte encore ; un autre aussi loin, non', () => {
+  const w = watch();
+  w.scan([bow(1, 15, false)], ME, 0);
+  w.scan([bow(1, 15.5, true)], ME, 50);
+  w.scan([bow(1, 16.5, true)], ME, 900);
+  w.shot(1, 980);
+  const seen = w.scan([bow(1, 17, false), bow(2, 17, true)], ME, 1050);
+  assert.deepEqual(seen.map((t) => [t.id, t.due, Math.round(t.inMs)]), [[1, true, 457]]);
+  assert.equal(shieldStance({ hasShield: true, threats: seen, moving: true }), 'up');
+  w.landed(1, 1500);
+  assert.deepEqual(w.scan([bow(1, 17, false)], ME, 1550), [], 'rien en route : trop loin pour nous');
+  assert.deepEqual(w.scan([bow(1, 21, true)], ME, 1600), []);
+});
+
 test('un archer qui apparaît l arc déjà bandé : il peut lâcher dans une seconde, le creeper doit être assez loin pour ça', () => {
   const s = [comes(0, 8, 250, { drawn: true, maxMs: 1170 })];
   assert.equal(verdict({ shots: s, creepers: [creeper(180, 5)] }), 'near');

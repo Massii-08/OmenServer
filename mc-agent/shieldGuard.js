@@ -39,7 +39,7 @@ function shieldStance({ hasShield, threats, eating, strikeDist, moving = false, 
   if (hasShield && Array.isArray(threats) && threats.some((t) => t && t.blast)) return 'up';
   if (!hasShield || flight) return 'down';
   const seen = (Array.isArray(threats) ? threats : [])
-    .filter((t) => t && (t.los !== false || t.hot) && _num(t.dist) && t.dist <= range);
+    .filter((t) => t && (t.los !== false || t.hot) && _num(t.dist) && t.dist <= range + (t.due ? FAR_SHOT : 0));
   if (seen.some((t) => t.due)) return 'up';
   if (eating) return 'hold';
   // frapper : impossible bouclier levé → baissé le temps du coup (le tick suivant le relève si la cible
@@ -67,6 +67,7 @@ const LOOSE_LAG_MS = 70;       // l'arc se relâche à l'écran ce temps après 
 const AFTER_SHOT_MS = 200;     // marge comprise
 const LOS_MS = 150;            // ligne de vue relue au plus à ce rythme : c'est elle qui coûte
 const HOT_MS = 3000;           // vue coupée, il garde l'arc bandé et tire dès qu'il nous revoit
+const FAR_SHOT = 4;            // il s'éloigne en courant : l'arc déjà bandé tire quand même, et la flèche le rattrape à 17 ou 18 blocs
 
 /** Les tireurs à portée, d'un tick à l'autre. `sees(e)` : ce tireur voit-il le bot ? */
 function createShooterWatch({ sees, range = GUARD_RANGE } = {}) {
@@ -77,8 +78,8 @@ function createShooterWatch({ sees, range = GUARD_RANGE } = {}) {
       const out = [];
       for (const e of list) {
         const dist = Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z);
-        if (!(dist <= range)) continue;
         let k = known.get(e.id);
+        if (!(dist <= range + (k ? FAR_SHOT : 0))) continue;
         const drawn = !!(Number(e.metadata && e.metadata[8]) & 1);
         // Apparu l'arc déjà bandé : depuis quand ? Il peut lâcher tout de suite.
         if (!k) known.set(e.id, k = { drawn, at: -Infinity, from: now, shotAt: -Infinity, loosedAt: -Infinity, landedAt: -Infinity, los: false, losAt: -Infinity, seenAt: -Infinity, blind: false });
@@ -89,7 +90,9 @@ function createShooterWatch({ sees, range = GUARD_RANGE } = {}) {
         k.t = now;
         const fly = dist * ARROW_MS;
         const flying = !k.drawn && now - k.loosedAt <= fly + AFTER_SHOT_MS;
-        const due = k.blind || (missed >= 2 && missed > read) || flying || (k.drawn && !spent && now - k.at >= DRAW_UP_MS);
+        const shot = flying || (k.drawn && !spent && now - k.at >= DRAW_UP_MS);
+        if (dist > range && !shot) continue;
+        const due = k.blind || (missed >= 2 && missed > read) || shot;
         // Dans combien de temps elle touche : comptée de son apparition, sinon de ce que montre l'arc. `maxMs` : au plus tard.
         const gone = Number.isFinite(k.shotAt) && k.shotAt >= (k.drawn ? k.at : k.loosedAt - 300);
         const left = !k.drawn && !flying ? Infinity : gone ? k.shotAt - now : k.drawn ? Math.max(0, k.at + DRAW_MS - now) : k.loosedAt - LOOSE_LAG_MS - now;
@@ -183,7 +186,7 @@ const FLIGHT_LATE_MS = 200;    // il ne couvrirait plus à temps : autant courir
 const CREEPER_PACE = 2.7;      // blocs/s
 const CREEPER_GAP = 3.4;       // il allume à 3 blocs ; la course l'éteint (au-delà de 7) bien avant qu'il saute
 const CREEPER_GAP_FACED = 2.4; // devant, son souffle est sur le bouclier lui aussi
-const CREEPER_OUT = 7;
+const CREEPER_OUT = 6.3;       // en mèche il ne marche plus, et son souffle s'arrête à 6 blocs
 const RESTART_MS = 250;        // le temps de se relancer, un zombie dans le dos
 const HELD_OFF = 75 * Math.PI / 180;
 
@@ -209,7 +212,9 @@ function flightParry({ me, v = null, up = false, shots = [], creepers = [], foes
   const held = (t) => Math.abs(_wrap(Math.atan2(me.x - t.e.position.x, me.z - t.e.position.z) - yaw)) <= HELD_OFF;
   if (up && until <= FLIGHT_LATE_MS && held(s)) return { up: true, why: null, face };
   if (creepers.some((c) => c.fusing && c.dist < CREEPER_OUT)) return no('fuse');
-  if (creepers.some((c) => c.dist - CREEPER_PACE * until / 1000 < (held(c) ? CREEPER_GAP_FACED : CREEPER_GAP))) return no('near');
+  // Déjà levé et la flèche presque là : repartir le découvre pour rien (arène, deux flèches) ; allumé, il laisse encore 1,5 s.
+  if (!(up && until <= FLIGHT_LEAD_MS)
+    && creepers.some((c) => c.dist - CREEPER_PACE * until / 1000 < (held(c) ? CREEPER_GAP_FACED : CREEPER_GAP))) return no('near');
   if (!held(s) || !close.every(held)) return no('melee');
   return { up: true, why: null, face };
 }

@@ -242,6 +242,13 @@ test('mèche allumée, creeper trop près, mur en cours : il court, et la flèch
   }
 });
 
+test('la flèche reçue en fuite dit pourquoi il ne s est pas arrêté quand il en était encore temps', () => {
+  const h = fleeing({ x: -3.5 });
+  h.run(100); h.run(950, true); loose(h, 7); h.run(200, false);
+  h.bot.handlers.entityHurt(h.bot.entity, h.bot.entities[7]);
+  assert.strictEqual(h.events.find((q) => q.type === 'arrow').skip, 'near');
+});
+
 test('la mèche s allume pendant qu il pare : il repart tout de suite', () => {
   const h = fleeing({ x: 5 });
   h.run(100); h.run(850, true);

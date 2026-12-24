@@ -16473,7 +16473,7 @@ function flightParryTick(mobs, me, now, v) {
       .map((f) => Object.assign(f, { hp: crowd.mobHit(f.e.name, foeHeldName(f.e)) }));
     r = flightParry({ me, v, up: _shieldRaised, shots: _shieldThreats, creepers, foes });
   }
-  _flightWhy = r.why;
+  if (r.why !== 'late' || !_flightWhy) _flightWhy = r.why;   // trop tard, mais à cause de quoi : ce qui l'a retenu avant
   const f = _flightParry;
   if (!r.up) {
     if (f) emit({ type: 'flight_parry', flee: f.flee, mode: f.mode, creeper: f.creeper, shooter: f.shooter, ms: now - f.t0, got: f.got || r.why || 'passed' });
