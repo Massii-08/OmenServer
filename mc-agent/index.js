@@ -4345,7 +4345,7 @@ async function foodFirstStep(g, gen) {
       }
       // Rien n'est parti (combat, warp, eau : retour en quelques ms) : ce n'est pas une sortie ratée. On
       // laisse passer le blocage 5 s, un nombre borné de fois — banc 22/12 : 4 sorties brûlées en 30 s.
-      if (Date.now() - runAt < FOOD_FIRST_BLOCKED_MS &&foodPoints(buildCtxInv(bot)) <= before && (_ff.misses || 0) < (herdKnown ? 12 : 3)) {
+      if (Date.now() - runAt < FOOD_FIRST_BLOCKED_MS && foodPoints(buildCtxInv(bot)) <= before && (_ff.misses || 0) < (herdKnown ? 12 : 3)) {
         _ff.runs -= 1;
         _ff.misses = (_ff.misses || 0) + 1;
         await sleep(5000);
