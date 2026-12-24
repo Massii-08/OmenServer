@@ -21,3 +21,15 @@ BENCH_SERVER=<dossier du serveur> BENCH_PORT=25565 node bench/bench.js mur 6
 ```
 
 `BENCH_X` déplace la zone (deux essais en parallèle). Comparer deux versions : une seule chose change à la fois.
+
+## Une partie par le vrai lanceur du site
+
+`essai_site.py` copie la version installée, crée un groupe jetable et lance les bots par `mc_agent_servers` / `start_for_bot`, comme un clic sur le site (`/tpa` permis, tas de 640 Mo). Sans keepInventory, sans LLM, à lancer sur l'Omen avec le Python du venv ; `~/mc-bench-1214/modele` est le serveur Paper de départ.
+
+```sh
+python essai_site.py site9 25869 equipe 25 NethBot3@2.5      # trois mineurs, NethBot3 tué exprès à 2,5 min
+MC_SRC=<dossier qui contient mc-agent/> python essai_site.py …   # des bots pas encore installés
+python aide_site.py site9                                    # que font les bots déjà équipés pendant que les autres ne le sont pas ?
+```
+
+Un comportement derrière un droit (`isAllowed('/tpa …')`) ne se voit QUE par là (piège #172 et #173).
