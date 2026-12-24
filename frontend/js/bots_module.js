@@ -1475,11 +1475,11 @@ const BotsModule = {
  async _launchWorker(serverId, botId, mode) {
  const body = { server_id: serverId, bot_id: botId };
  // companion = compagnon LLM (pas d'autonomie) ; sinon objectif planner autonome.
- if (mode !== 'companion') { body.autonomous = true; body.objective = mode; }
+ // no_give : un serveur public refuse /give (et tout le monde voit la commande) → le bot fabrique tout.
+ if (mode !== 'companion') { body.autonomous = true; body.objective = mode; body.no_give = true; }
  // Bot ressource : quota mission par défaut (15💎/15 or/64 redstone/64 lapis/64 fer)
  if (mode === 'resource') body.quota = { diamond: 15, gold: 15, redstone: 64, lapis: 64, iron: 64 };
- // Armure de fer : les bots s'équipent en équipe, sans /give.
- if (mode === 'iron_armor') { body.no_give = true; body.regroup = true; }
+ if (mode === 'iron_armor') body.regroup = true;   // les bots s'équipent en équipe
  const r = await Auth.apiCall('/api/mc-agent/run', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
  });
@@ -1719,7 +1719,8 @@ const BotsModule = {
  const profile = (document.getElementById('mca-profile') || {}).value || undefined;
  bodyData = { host, port, user, auth, profile, autonomous, objective, world_label: worldLabel };
  }
- if (autonomous && objective === 'iron_armor') { bodyData.no_give = true; bodyData.regroup = true; }
+ if (autonomous) bodyData.no_give = true;   // jamais de /give : refusé sur un serveur public
+ if (autonomous && objective === 'iron_armor') bodyData.regroup = true;
  const r = await Auth.apiCall('/api/mc-agent/run', {
  method: 'POST',
  headers: { 'Content-Type': 'application/json' },
@@ -2276,7 +2277,7 @@ const BotsModule = {
  if (!g) return;
  const r = await Auth.apiCall('/api/mc-agent/run', {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ server_id: g.id, bot_id: botId, objective: 'mapper', autonomous: true }),
+  body: JSON.stringify({ server_id: g.id, bot_id: botId, objective: 'mapper', autonomous: true, no_give: true }),
  });
  const data = await (r ? r.json().catch(() => ({})) : Promise.resolve({}));
  if (!r || !r.ok) { Toast.error((data && data.detail) || Lang.t('mcagent.bot.launch_err')); return; }
@@ -2298,7 +2299,7 @@ const BotsModule = {
  if (!Number.isFinite(count) || count < 1) count = 1;
  if (count > 20) count = 20;
  const r = await Auth.apiCall(`/api/mc-agent/servers/${encodeURIComponent(g.id)}/mappers/start`, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count }),
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count, no_give: true }),
  });
  const data = await (r ? r.json().catch(() => ({})) : Promise.resolve({}));
  if (!r || !r.ok) { Toast.error((data && data.detail) || Lang.t('mcagent.bot.launch_err')); return; }
