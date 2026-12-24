@@ -6535,7 +6535,7 @@ async function craftSmart(args) {
     const t0 = Date.now();
     let deferred = false;
     // Un minerai en train d'être cassé en passant : le laisser finir (le timer, lui, voit déjà `_craftDepth`).
-    while (typeof _oreGrabBusy !== 'undefined' && _oreGrabBusy && Date.now() - t0 < 1500) await sleep(100);
+    if (typeof grabYield === 'function') await grabYield();
     while (craftCombatNow() && !homewarp.isCriticalHealth(bot.health) && Date.now() - t0 < CRAFT_COMBAT_WAIT_MS) {
       deferred = true; await sleep(500);
     }
@@ -6607,6 +6607,7 @@ async function smeltWithFurnace(input, output, count, fuelOverride, opts = {}) {
 async function _smeltWithFurnaceInner(input, output, count, fuelOverride, opts = {}) {
   const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const fdef = bot.registry.blocksByName.furnace;
+  if (typeof grabYield === 'function') await grabYield();
   let near = fdef ? bot.findBlock({ matching: [fdef.id], maxDistance: 4 }) : null;
   // Four PERDU (reclaim raté lors d'une fonte précédente — vécu live Surv1) : avant d'échouer ou
   // de re-crafter, on va RÉCUPÉRER un four posé à ≤24 blocs (le nôtre, abandonné).
@@ -11455,13 +11456,24 @@ function deferFurnaceJob(reason, why, cut) {
   emit({ type: 'smelt_while_mining', phase: 'open_failed', why, reason, cut: cut || undefined, dist: d == null ? null : Math.round(d) });
 }
 
+/** Le ramassage au passage rend la main avant un four ou un craft : son coup de pioche finit, puis sa marche s'arrête (une seconde et demie au plus).
+ *  24/12, site7/NethBot1 : parti pour un charbon, il traversait, donc cassait, le four qu'on venait d'allumer. Un autre but reste. */
+async function grabYield() {
+  const grabbing = () => typeof _oreGrabBusy !== 'undefined' && _oreGrabBusy;
+  const t0 = Date.now(), late = () => Date.now() - t0 >= 1500;
+  while (grabbing() && bot.targetDigBlock && !late()) await sleep(50);
+  if (grabbing() && _oreGrabGoal && bot.pathfinder.goal === _oreGrabGoal) stopMotion();
+  while (grabbing() && !late()) await sleep(50);
+}
+
 /**
  * Un geste au four (poser, charger, vider, reprendre) : comme pendant un craft, la main et les fenêtres sont à lui. Un tri
  * de poche tombé en plein chargement fermait la fenêtre (carteB9/NethBot3, 23/12 : « chargé », et 0 lingot 112 s plus tard).
  */
 async function furnaceHands(fn, { dig = false } = {}) {        // `dig` : le casser n'ouvre rien, un duel peut l'interrompre
   const t0 = Date.now();
-  while (((typeof _fillCapBusy !== 'undefined' && _fillCapBusy) || (typeof _oreGrabBusy !== 'undefined' && _oreGrabBusy)) && Date.now() - t0 < 1500) await sleep(100);
+  if (typeof grabYield === 'function') await grabYield();
+  while (typeof _fillCapBusy !== 'undefined' && _fillCapBusy && Date.now() - t0 < 1500) await sleep(100);
   _craftDepth++;
   try { return await (dig ? fn() : craftHands(fn)); }
   finally { _craftDepth = Math.max(0, _craftDepth - 1); }
@@ -22496,7 +22508,8 @@ setInterval(async () => {
     // planner a pu poser son but, une migration a pu démarrer — on décide sur l'état du moment.
     // CRAFT EN COURS (23/12) = comme une migration : ce timer emmenait le bot loin de la table (20 s d'attente de
     // la fenêtre) et creusait pendant la pose de la table, ce qui annule le creusage du planner (`no_space` ×4).
-    const scopeNow = () => _craftDepth > 0 ? oregrab.grabScope({ migrating: true }) : oregrab.grabScope({
+    // FONTE DEBOUT (`_stillBusy`, 24/12) : pareil. Il reste devant son four, fenêtre ouverte.
+    const scopeNow = () => _craftDepth > 0 || _stillBusy ? oregrab.grabScope({ migrating: true }) : oregrab.grabScope({
       migrating: _migrating,
       goal: bot.pathfinder ? bot.pathfinder.goal : null,
       ownGoal: _oreGrabGoal,

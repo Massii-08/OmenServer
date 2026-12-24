@@ -118,6 +118,8 @@ test('DIAMOND : pioche fer CASSÉE après des diamants → la chaîne fer se rou
   ctx.inv.diamond = 2;
   assert.strictEqual(G.firstUnmet(G.DIAMOND_CHAIN, ctx).name, 'iron_ore');
   ctx.inv.raw_iron = 3;
+  assert.strictEqual(G.firstUnmet(G.DIAMOND_CHAIN, ctx).name, 'ingot_coal', 'rien à brûler');
+  ctx.inv.coal = 1;
   assert.strictEqual(G.firstUnmet(G.DIAMOND_CHAIN, ctx).name, 'iron_ingot');
 });
 
