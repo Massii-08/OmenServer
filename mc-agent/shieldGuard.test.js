@@ -276,6 +276,12 @@ test('fuite, creeper à 6 blocs mèche éteinte : il court jusqu au dernier mome
   assert.equal(verdict({ shots: [], up: true }), null);
 });
 
+// Arène, 24/12 : bouclier levé contre un zombie quand le repli commence, il restait planté 0,85 s pour une flèche lointaine et prenait le coup suivant.
+test('bouclier déjà levé quand la fuite commence : une flèche encore loin ne le retient pas sur place', () => {
+  assert.equal(verdict({ shots: [comes(0, 10, 850)], up: true }), 'wait');
+  assert.equal(verdict({ shots: [comes(0, 10, 550)], up: true }), 'up', 'le baisser pour 0,1 s le laisserait découvert');
+});
+
 test('jamais devant une mèche, ni si le creeper est sur nous quand la flèche arrive', () => {
   assert.equal(verdict({ creepers: [creeper(0, 5, true)] }), 'fuse');
   assert.equal(verdict({ creepers: [creeper(0, 9, true)] }), 'up', 'trop loin : elle s éteint');

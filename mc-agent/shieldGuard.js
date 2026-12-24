@@ -178,6 +178,7 @@ function aimBearing(threats, me) {
 // 26 parties : 14 des 24 flèches reçues bouclier au bras l'ont été en fuyant (12 un creeper à 5-10 blocs, mèche éteinte, 2 un groupe) :
 // le bouclier restait baissé toute la fuite. Un joueur se retourne juste avant la flèche, la prend sur le bouclier, et repart.
 const FLIGHT_LEAD_MS = 450;    // 250 pour couvrir, trois ticks pour se tourner : une demi-seconde au pas, pas plus
+const FLIGHT_KEEP_MS = 600;    // déjà levé quand la fuite commence : plus loin que ça, il court d'abord
 const FLIGHT_LATE_MS = 200;    // il ne couvrirait plus à temps : autant courir. Levé, à deux ticks de la flèche, il le reste
 const CREEPER_PACE = 2.7;      // blocs/s
 const CREEPER_GAP = 3.4;       // il allume à 3 blocs ; la course l'éteint (au-delà de 7) bien avant qu'il saute
@@ -196,8 +197,8 @@ function flightParry({ me, v = null, up = false, shots = [], creepers = [], foes
   const no = (why) => ({ up: false, why, face: [] });
   const s = shots.filter(arrowComing).sort((a, b) => a.inMs - b.inMs)[0];
   if (!s) return no(null);
+  if (s.inMs > (up ? FLIGHT_KEEP_MS : FLIGHT_LEAD_MS)) return no('wait');
   if (!up) {
-    if (s.inMs > FLIGHT_LEAD_MS) return no('wait');
     if (s.maxMs < FLIGHT_LATE_MS) return no('late');
     if (arrowMisses({ me, foe: s.e.position, v })) return no('cross');
   }

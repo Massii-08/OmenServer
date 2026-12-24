@@ -16379,11 +16379,14 @@ function blowDue() {
   return !!_parry && _parry.hold && Date.now() - _shieldReadAt < 400;
 }
 
-/** Avant de poser en `d` (pillarPlace.js) : une flèche arrive, et rien ne presse plus (fuite, chute, sauvetage, lave à boucher). */
+/** Avant de poser en `d` (pillarPlace.js) : une flèche arrive, et rien ne presse plus (fuite, chute, sauvetage, zombie, lave à boucher). */
 function shotComing(d) {
   if (!shieldOnArm() || shieldFlight() || Date.now() - _shieldReadAt >= 400 || !_shieldThreats.some(arrowComing)) return false;
-  const v = bot.entity.velocity;
+  const v = bot.entity.velocity, me = bot.entity.position;
   if (bot.physicsEnabled === false || (!bot.entity.onGround && v && v.y < -0.6)) return false;
+  // Un zombie à moins d'1,2 s de marche : monter ou murer d'abord (arène : 0,5 s au pied du pilier, trois coups).
+  if (Object.values(bot.entities).some((e) => e && e.position && crowd.MELEE.has(e.name) && e.isValid !== false
+    && Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z) <= 4.5)) return false;
   return ![[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([x, y, z]) => {
     const b = bot.blockAt(vec3Lib(d.x + x, d.y + y, d.z + z));
     return !!b && /lava/.test(b.name || '');

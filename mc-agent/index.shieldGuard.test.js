@@ -476,6 +476,11 @@ test('mais tout de suite s il y a plus pressé : fuite, chute, lave, sauvetage ;
   assert.strictEqual(under({}, (h) => { h.bot.physicsEnabled = false; }), false, 'sauvetage au-dessus du vide');
   assert.strictEqual(under({}, (h) => solidBut(h, 2, 'lava')), false, 'lave');
   assert.strictEqual(under({}, (h) => solidBut(h, 2, 'stone')), true, 'la pierre, elle, ne presse pas');
+  // Arène, 24/12 : 0,5 s d'attente au pied du pilier, deux zombies à 2 blocs, trois coups.
+  const near = (d, name = 'zombie') => (h) => { h.bot.entities[60] = { id: 60, name, isValid: true, height: 1.95, position: { x: 0, y: 64, z: -d } }; };
+  assert.strictEqual(under({}, near(4)), false, 'un zombie sera là avant la flèche');
+  assert.strictEqual(under({}, near(9)), true);
+  assert.strictEqual(under({}, near(4, 'cow')), true);
 });
 
 test('un coup reçu dit pourquoi', () => {
