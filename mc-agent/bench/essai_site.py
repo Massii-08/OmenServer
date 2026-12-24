@@ -35,8 +35,11 @@ for d in ('backend', 'mc-agent'):
 
 # 2. serveur jetable : meme modele que le banc
 shutil.copytree('/dev/shm/mc-bench/modele' if os.path.isdir('/dev/shm/mc-bench/modele') else B / 'modele', S)
+# siteB1, siteC1… : memes cartes que le banc ; sinon la carte habituelle du modele
+GRAINE = {'siteB': 20261223, 'siteC': 8675309, 'siteD': 424242, 'siteE': 987654321}.get(A[:5])
 props = S / 'server.properties'
-props.write_text('\n'.join('server-port=%d' % P if l.startswith('server-port=') else l for l in props.read_text().split('\n')))
+props.write_text('\n'.join('server-port=%d' % P if l.startswith('server-port=') else 'level-seed=%d' % GRAINE if GRAINE and l.startswith('level-seed=') else l
+                           for l in props.read_text().split('\n')))
 (S / 'run.sh').write_text('#!/bin/sh\ncd /srv/mc; mkfifo console; chmod 666 console\ntail -f console | java -XX:+UseSerialGC -Xms1200M -Xmx1200M -jar paper-1.21.4-232.jar nogui\n')
 subprocess.run(['docker', 'run', '-d', '--name', C, '--user', '1000:1000', '--network', 'host', '--memory', '4g', '--memory-swap', '4g',
                 '--entrypoint', 'sh', '-v', '%s:/srv/mc' % S, 'itzg/minecraft-server:java21', '/srv/mc/run.sh'], check=True, stdout=subprocess.DEVNULL)
