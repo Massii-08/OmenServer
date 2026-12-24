@@ -225,6 +225,35 @@ test('au diamant alors qu un coéquipier n a pas fini → iron_help ; plus perso
   assert.ok(sb.calls.includes('switch:diamond:iron_aid_done'));
 });
 
+// carteE7/NethBot2 9,75 : rappelé du diamant, chaîne d'aide « finie » en 5 ms (plan effacé, cache gardé), cinq lingots jamais remis.
+test('rappelé du diamant : la chaîne d aide voit son plan tout de suite', async () => {
+  const sb = sandbox({ objective: 'diamond' });
+  assert.strictEqual(sb.G('ironAidNow')().to, 'NethBot2');
+  sb.t += 2000;
+  assert.strictEqual(await sb.G('ironAidPhaseStep')('diamond', sb.mates, sb.t), true);
+  assert.strictEqual((sb.G('ironAidNow')() || {}).to, 'NethBot2');
+});
+
+// dixu1/NethBot1 5,03 : complet, 51 s de moutons (`no_wool`), et son premier geste pour NethBot3 à 5,86.
+test('mon armure est finie et un équipier attend son fer : le lit passe après (goals.BED_GOAL)', () => {
+  const waits = (o) => { const sb = sandbox(o); return [sb.G('mateWaitsNow')(), sb.G('mateWaitsNow')(), sb.events.filter((e) => e.type === 'bed_later').map((e) => e.to).join()]; };
+  assert.deepStrictEqual(waits({ objective: 'iron_armor' }), [true, true, 'NethBot2']);
+  assert.deepStrictEqual(waits({ objective: 'iron_help' }), [true, true, 'NethBot2']);
+  for (const o of [{ objective: 'iron_armor', worn: FULL.slice(1) }, { objective: 'iron_armor', mates: [] }, { objective: 'lumberjack' }, { objective: 'diamond_armor' }]) {
+    assert.deepStrictEqual(waits(o), [false, false, ''], JSON.stringify(o));
+  }
+  assert.match(SRC, /mateWaits: typeof mateWaitsNow === 'function' && mateWaitsNow\(\)/);
+});
+
+test('plus personne à aider, mais un lit en cours : le tour de phase le laisse finir', async () => {
+  const sb = sandbox({ mates: [] });
+  sb._curGoal = { name: 'bed', skill: 'ensureBed' };
+  for (let i = 1; i <= 3; i++) assert.strictEqual(await sb.G('ironAidPhaseStep')('iron_help', [], T0 + i * 60000), true);
+  sb._curGoal = null;
+  for (let i = 4; i <= 5; i++) await sb.G('ironAidPhaseStep')('iron_help', [], T0 + i * 60000);
+  assert.ok(sb.calls.includes('switch:diamond:iron_aid_done'));
+});
+
 test('bot seul, bot pas fini : rien', async () => {
   for (const o of [{ mates: [], objective: 'diamond' }, { worn: FULL.slice(1), objective: 'diamond' }]) {
     const sb = sandbox(o);

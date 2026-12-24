@@ -221,6 +221,15 @@ test('trySleepInBedTonight : de jour, trop loin, ou lit DÉTRUIT → false sans 
   assert.ok(sb.events.some((e) => e.type === 'bed_missing' && e.why === 'block_gone'));
 });
 
+test('ensureBedGoal : un équipier se met à attendre entre deux moutons → il s arrête, sans se croire en échec', async () => {
+  const bot = makeBot({ inv: { oak_planks: 3 } });
+  let kills = 0;
+  const sb = sandbox(bot, { huntPassive: async (b) => { kills++; b._inv.white_wool = (b._inv.white_wool || 0) + 1; return { ok: true, kills: 1 }; }, mateWaitsNow: () => kills > 0 });
+  assert.deepStrictEqual({ ...(await sb.ensureBedGoal()) }, { ok: false, reason: 'mate_waits', wait: true });
+  assert.strictEqual(kills, 1);
+  assert.ok(!sb.events.some((e) => e.type === 'bed_failed') && !sb.bedCtxNow().bedRetryLater);
+});
+
 test('index.js : le lit est BRANCHÉ (abri de nuit, planner, ctxExtra, messages serveur)', () => {
   const shelter = fnSrc('maybeNightShelter');
   const iSleep = shelter.indexOf('trySleepInBedTonight(shTok)');   // le jeton de l'ABRI (22/10 : jamais un jeton déjà mort)

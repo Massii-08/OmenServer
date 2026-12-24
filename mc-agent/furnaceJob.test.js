@@ -171,16 +171,39 @@ test('furnaceStay : four prêt → on ramasse avant tout but ; four de surface �
   assert.strictEqual(F.furnaceStay({ job: surf, now: 200, near: false, skill: 'branchMine' }), true, 'loin : on n y remonte pas en minant');
 });
 
-test('nearWorkPick : fer visible, puis charbon, bois, pierre ; rien d utile → null (attendre devant le four)', () => {
+test('nearWorkPick : fer visible, puis charbon, bois, pierre, autant qu il en manque ; rien d utile → null (attendre devant le four)', () => {
   const seen = { iron: true, coal: true, wood: true, stone: true };
-  const base = { seen, hasPick: true, ironWanted: true, coal: 0, wood: 0, cobble: 0, tried: [] };
+  const need = { coal: 2, wood: 3, stone: 20 };
+  const base = { seen, hasPick: true, ironWanted: true, coal: 0, need, tried: [] };
   assert.strictEqual(F.nearWorkPick(base).kind, 'iron');
-  assert.strictEqual(F.nearWorkPick({ ...base, tried: ['iron'] }).kind, 'coal');
-  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false, coal: 16 }).kind, 'wood');
-  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false, coal: 16, wood: 24 }).kind, 'stone');
-  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false, coal: 16, wood: 24, cobble: 40 }), null);
+  assert.deepStrictEqual(F.nearWorkPick({ ...base, tried: ['iron'] }), { kind: 'coal', count: 2 });
+  assert.deepStrictEqual(F.nearWorkPick({ ...base, ironWanted: false, need: { ...need, coal: 0 } }), { kind: 'wood', count: 3 });
+  assert.deepStrictEqual(F.nearWorkPick({ ...base, ironWanted: false, need: { coal: 0, wood: 0, stone: 20 } }), { kind: 'stone', count: 20 });
+  assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false, need: { coal: 0, wood: 0, stone: 0 } }), null, 'tout est là : prêt à partir');
   assert.strictEqual(F.nearWorkPick({ ...base, hasPick: false }).kind, 'wood', 'sans pioche : le bois seulement');
   assert.strictEqual(F.nearWorkPick({ ...base, outside: false }), null, 'nuit nue en surface : on ne s éloigne pas');
+  // La grappe d à côté n attend pas un charbon dont on n a pas besoin.
+  assert.strictEqual(F.nearWorkPick({ seen: { site: true, coal: true }, hasPick: true, ironWanted: true, coal: 0, need: { coal: 0 } }).kind, 'site');
+});
+
+// 24/12, huit parties : 61 corvées de charbon, de bois et de pierre pendant la cuisson, 17 utiles.
+test('nearNeeds : trois fours et de quoi les chauffer → rien à ramasser ; sinon juste ce qui manque', () => {
+  const kit = { crafting_table: 1, stick: 4, torch: 8 };
+  const need = (bag, o) => F.nearNeeds({ items: Object.entries({ ...kit, ...bag }).map(([name, count]) => ({ name, count })), ovens: 3, iron: 16, keep: 4, ...o });
+  assert.deepStrictEqual(need({ coal: 3, cobblestone: 10 }), { coal: 0, wood: 0, stone: 0 }, '15 corvées de pierre sur 19 : les trois fours étaient là');
+  assert.strictEqual(need({ coal: 3, cobblestone: 2 }, { ovens: 1 }).stone, 18, 'carteE7/NethBot1 3,45 : un four, deux à tailler et la réserve');
+  assert.strictEqual(need({ coal: 3, cobblestone: 2 }, { ovens: 1, keep: 16 }).stone, 30, 'au fond : la réserve anti-lave');
+  assert.strictEqual(need({ coal: 3, furnace: 2 }, { ovens: 1 }).stone, 0, 'deux autres en poche');
+  assert.strictEqual(need({ coal: 3 }, { ovens: 1, iron: 3 }).stone, 0, 'trois fers : un four suffit');
+  assert.strictEqual(need({ oak_planks: 12 }).coal, 0, 'le bois en poche fond la suite');
+  assert.strictEqual(need({ oak_planks: 5 }, { iron: 12 }).coal, 1, 'carteD8/NethBot1 4,90 : 5 planches et pas un charbon à la fin');
+  assert.strictEqual(need({}).coal, 3, 'plus rien à brûler : un par four');
+  assert.strictEqual(need({ oak_planks: 10 }, { iron: 12, planks: 6 }).coal, 2, 'un charbon libère cinq planches, le bouclier les attend');
+  assert.strictEqual(need({ oak_planks: 20, torch: 0 }).coal, 2, 'pas une torche, pas un charbon');
+  assert.strictEqual(need({ oak_planks: 20, torch: 1 }).coal, 0);
+  assert.deepStrictEqual(need({}, { iron: 0 }), { coal: 0, wood: 0, stone: 0 }, 'plus rien à fondre');
+  assert.strictEqual(need({}, { iron: 0, planks: 13 }).wood, 4);
+  assert.strictEqual(need({}, { iron: 0, planks: -5 }).wood, 0);
 });
 
 // 23/12, six parties : 78 fontes de 50 s, où un donneur travaille 6 % du temps ; 16 fois sur 27 il partait ensuite à une grappe voisine.

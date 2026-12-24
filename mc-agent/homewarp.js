@@ -353,6 +353,19 @@ function shooterEscapeEarly(s) {
     && Number.isFinite(s.armorPieces) && s.armorPieces < SWARM_ESCAPE_FULL_ARMOR;
 }
 
+// UN SEUL MONSTRE (24/12) : sur 62 repères de mort posés avec un monstre au contact, 22 morts dans les 6 s, zombies et
+// squelettes à parts égales. Un joueur à trois cœurs, armure incomplète, rentre chez lui.
+const HOME_FAR = 24;               // plus près, le monstre l'y suivrait
+const LONE_FOE_DIST = 6;
+const STRUCK_MS = 3000;            // un coup reçu, un tireur vu : comptent encore 3 s, même caché derrière un bloc
+
+/** ≤ IMMINENT_HP : un monstre en vue au contact, ou un coup tout frais, armure incomplète, maison assez loin → partir (pur). */
+function loneFoeEscape(s) {
+  if (!s || !(Number.isFinite(s.homeDist) && s.homeDist >= HOME_FAR)) return false;
+  if (!(Number.isFinite(s.armorPieces) && s.armorPieces < SWARM_ESCAPE_FULL_ARMOR)) return false;
+  return (Number.isFinite(s.foeDist) && s.foeDist <= LONE_FOE_DIST) || (Number.isFinite(s.struckMs) && s.struckMs < STRUCK_MS);
+}
+
 function classifyImminent(s) {
   const h = s && s.health;
   if (typeof h === 'number' && h > IMMINENT_HP) return (swarmEscapeEarly(s) || shooterEscapeEarly(s)) ? 'escape' : null;
@@ -364,6 +377,7 @@ function classifyImminent(s) {
   if (s.lavaNear) return 'escape';                      // lave à ≤2 blocs
   if ((s.nearbyHostiles || 0) >= 2) return 'escape';    // essaim (≥2 hostiles collés)
   if (s.shooterSees === true) return 'escape';          // un arc qui voit : la prochaine flèche tue
+  if (loneFoeEscape(s)) return 'escape';                // un seul monstre, et une maison où le semer
   return 'bookmark';                                    // chute / générique → marquer et revenir
 }
 
@@ -396,7 +410,7 @@ function dropsWithin(entities, center, radius) {
 module.exports = {
   refusedSethome, bookmark, groundVerdict, blockReader, goHome, goSpawn, goSafe: goSpawn, goWork, delhome,
   sanitizeName, RESERVED, classifyImminent, dropsWithin,
-  IMMINENT_HP, SWARM_ESCAPE_HP, swarmEscapeEarly, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
+  IMMINENT_HP, SWARM_ESCAPE_HP, HOME_FAR, STRUCK_MS, swarmEscapeEarly, loneFoeEscape, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
   isNoHomeSet, missingHome,
   isTpWarmup, isTpCancelled, isTpAlreadyPending, secureTactic,
 };
