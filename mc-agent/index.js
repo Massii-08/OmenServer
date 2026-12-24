@@ -3657,8 +3657,11 @@ let _sos = null;                       // { at, level } : MA détresse
 /** Ma détresse, publiée à la seconde, dans les deux sens. Devant ses fours, le repas cuit : personne n'a à lâcher son travail. */
 function sosTick() {
   const cooking = typeof _healCooking !== 'undefined' && _healCooking;
+  // L'appel part toujours sous 12 PV : la grotte s'ouvre dès 10, mais il ne guérit pas seul et un repas porté par un équipier complet reste bon.
+  const worn = _wornArmor().size;
+  const fit = worn >= 4 ? caveIronPick.caveHpOk(bot.health, worn) : bot.health >= 12;
   const level = REGROUP && !IS_MAPPER && !_deathDebtBusy && !cooking && bot.health > 0 ? feedPure.distress({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)),
-    dying: dyingNow(), caveOk: caveIronPick.caveHpOk(bot.health, _wornArmor().size), night: foodDark() }) : null;
+    dying: dyingNow(), caveOk: fit, night: foodDark() }) : null;
   if (level === (_sos ? _sos.level : null)) return;
   const now = Date.now();
   emit({ type: 'food_sos', level, hp: bot.health, food: bot.food, y: Math.round(bot.entity.position.y), since_ms: _sos ? now - _sos.at : undefined });
