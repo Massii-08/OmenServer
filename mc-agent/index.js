@@ -97,7 +97,7 @@ const meleePillar = require('./meleePillar');
 const respawnCamp = require('./respawnCamp');
 const respawnEscape = require('./respawnEscape');   // sortir d'un point de réapparition campé (23/10)
 const respawnDash = require('./respawnDash');       // réapparu contre un monstre : courir d'abord (23/12)
-const { boundedDig, boundedEquip, boundBotDig } = require('./digBound');
+const { boundedDig, boundedEquip, boundBotDig, digAbortError } = require('./digBound');
 const { guardFloorDig, guardFloorMoves } = require('./floorGuard');   // jamais le bloc qui nous porte au-dessus d'un gouffre (23/12)
 const { fixDigSpeed } = require('./digSpeed');               // 4,55 s par minerai de fer au lieu de 1,15 (23/12)
 const { watchPickLoss } = require('./pickWatch');
@@ -22743,6 +22743,14 @@ async function creeperWall(creeper) {
   } catch (e) { swallow('creeper:wall', e); } finally { f.walling = false; }
 }
 
+/** Ni issue ni mur, et un souffle tue à ces PV : la maison si elle est assez loin (homewarp.corneredEscape) ; il frappe en attendant (carteE23/NethBot2, 2,41 : 8,7 PV). */
+function creeperCornered(now) {
+  if (now - _corneredAt < 1500) return;
+  _corneredAt = now;
+  imminentTick();
+  emit({ type: 'cornered', mob: 'creeper', hp: Math.round(bot.health * 10) / 10, home: _imminentBusy });
+}
+
 /**
  * Le geste du moment (creeperFight.creeperMove) : courir, frapper, l'attendre s'il est caché, ou deux blocs si on est coincé
  * à 5 blocs et plus. Course et combat se tiennent aux touches (creeperMoveTick) : on part tout de suite, sans attendre
@@ -22786,7 +22794,7 @@ function creeperFleeStep(best, self, now) {
   const hits = (q, m) => creeperFight.reachTo(q, c) <= creeperFight.REACH - m;
   const can = () => {
     if (f.vain.on(now) && !(seen && hits(self, 0))) return false;   // on y avait renoncé, mais le voilà à portée de bras : un coup le renvoie
-    f.way =creeperEscape.approachPath({ blockAt, self, hits: (n) => hits({ x: n.x + 0.5, y: n.y, z: n.z + 0.5 }, 0.3) });
+    f.way = creeperEscape.approachPath({ blockAt, self, hits: (n) => hits({ x: n.x + 0.5, y: n.y, z: n.z + 0.5 }, 0.3) });
     return !!f.way || hits(self, 0);
   };
   const mode = creeperFight.creeperMove({
@@ -22816,6 +22824,7 @@ function creeperFleeStep(best, self, now) {
   }
   if (mode === 'run' && moved < 0.8) f.stuck = true;       // les touches calent (rebord, bloc partiel) : le pathfinder finit
   if (mode === 'strike' && f.mode !== mode) f.idleAt = now;   // l'attente d'avant ne compte plus : « vain » retombait au 1er tick (carteE11, 232,1 s)
+  if (mode === 'strike' && bot.health < creeperFight.FIGHT_HP) creeperCornered(now);   // creeperMove n'a trouvé ni issue, ni mur
   f.mode = mode;
   f.keys = !(mode === 'run' && f.stuck);
   const at = [f.dest && f.dest.x, f.dest && f.dest.y, f.dest && f.dest.z].join();
@@ -23432,9 +23441,25 @@ function duelBusy() {
 }
 function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
 
-/** Un `dig` ou un outil demandé en plein duel attend sa fin (verrou borné : DUEL_MAX_MS). */
+/**
+ * Une fuite ou un combat de creeper tient les mains : l'outil et le coup de pioche d'une autre compétence attendent. Chaque outil sorti
+ * vide la recharge (carteE23/NethBot2, 2,41 : sa table reprise pendant la mèche, deux coups perdus, mort ; 13 combats sur 155). Pas quand
+ * le pathfinder creuse pour partir, ni pour le mur, ni sous l'eau.
+ */
+function creeperHands() {
+  const f = _creeperFlee;
+  return !!f && !!f.keys && !f.walling && !_waterEscape && !_lavaExit;
+}
+
+/** Un `dig` ou un outil demandé en plein combat attend sa fin (verrous bornés : DUEL_MAX_MS, CREEPER_LEAVE_MAX_MS). */
 async function duelGate() {
-  while (duelActive()) await sleep(100);
+  while (duelActive() || creeperHands()) await sleep(100);
+}
+
+/** Ce bloc est-il hors de portée ? Le serveur refuserait le coup, et il resterait un trou qui n'existe pas. */
+function digTooFar(block) {
+  const b = block && block.position, p = bot.entity && bot.entity.position;
+  return !!b && !!p && Math.hypot(b.x + 0.5 - p.x, b.y + 0.5 - p.y - 1.62, b.z + 0.5 - p.z) > 6;
 }
 
 /** Un monstre que plus rien ne poursuit n'est plus un combat : la cible est lâchée (duel.createChaseWatch). → true si lâchée. */
@@ -23566,12 +23591,15 @@ function wireDuel() {
   bot.on('physicsTick', () => { try { hopStrikeTick(); } catch (e) { swallow('duel:hop', e); } });
   // Un critique part juste après notre position. Plus tard, le serveur a déjà joué le tick suivant : il nous croit posés et le coup est simple (arène, 6 sur 33).
   bot.on('physicsTick', () => { if (_creeperFlee && _creeperFlee.hop) queueMicrotask(() => creeperMoveTick(true)); });
-  bot.dig = function duelGatedDig() {
-    if (!duelActive()) return dig.apply(this, arguments);
-    return duelGate().then(() => dig.apply(this, arguments));
+  bot.dig = function duelGatedDig(block) {
+    if (!duelActive() && !creeperHands()) return dig.apply(this, arguments);
+    return duelGate().then(() => {
+      if (digTooFar(block)) throw digAbortError('moved');      // on a couru entre-temps
+      return dig.apply(this, arguments);
+    });
   };
   bot.equip = function duelGatedEquip(item, dest) {
-    const w = duelActive() && (dest || 'hand') === 'hand' ? bestWeapon(bot) : null;
+    const w = (dest || 'hand') !== 'hand' ? null : duelActive() ? bestWeapon(bot) : creeperHands() ? { name: _creeperFlee.took } : null;
     if (!w || !duel.isDuelTool(item && item.name, w.name)) return equip.apply(this, arguments);
     return duelGate().then(() => equip.apply(this, arguments));
   };

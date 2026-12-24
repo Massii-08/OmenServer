@@ -71,6 +71,15 @@ test('createVain : une seconde l arme chargée, à moins de 5 blocs, sans coup p
   assert.strictEqual(run(60, { gap: 6 }).gave, 0, 'il est encore loin : on l attend');
   assert.strictEqual(F.createVain().tick({ now: 1, gap: 6, ready: true, hit: false, idleMs: 3600 }), true, 'mais pas éternellement');
 });
+// Arène (24/12), marche de deux blocs, 6 essais sur 120 : attendu 3,5 s derrière son mur, puis deux critiques ; 0,2 à 0,9 s après le dernier,
+// il lui tournait le dos pour creuser, à 5 PV de la fin (20 → 2,3 PV). Pareil dans carteE17/NethBot3 (20 → 5,7).
+test('createVain : on y avait renoncé, et un coup porte → le combat reprend pour de bon', () => {
+  const v = F.createVain();
+  assert.strictEqual(v.tick({ now: 5000, gap: 6, ready: true, hit: false, idleMs: 3600 }), true);
+  assert.strictEqual(v.tick({ now: 6000, gap: 3.2, ready: true, hit: true }), false);
+  assert.strictEqual(v.on(6050), false);
+  for (let t = 6050; t < 9000; t += 50) assert.strictEqual(v.tick({ now: t, gap: 6.5, ready: t > 7250, hit: false, idleMs: t - 6000 }), false, `à ${t} ms`);
+});
 
 test('strikeStep : il approche → charge à ≤ 4,8, coup à portée, puis à reculons le temps de recharger', () => {
   const at = (gap, o = {}) => F.strikeStep({ gap, reach: gap - 0.3, fusing: false, ready: true, room: true, ...o });

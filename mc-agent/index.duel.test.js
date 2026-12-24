@@ -58,7 +58,7 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     auraTarget: A.auraTarget, attackCooldownMs: A.attackCooldownMs, canSeeEntityNow: () => true, eatLockActive: () => false,
     _shelterInFlight: shelter, _meleePillar: null, panicInFlight: false, _imminentBusy: false, _respawnFlee: null, _creeperFlee: null, _craftDepth: 0, _craftHands: 0, _auraLastHitAt: 0,
     duel: D, _creeperHold: G.createHoldState(), goalHeld: G.isHeld, holdGoal: G.hold, holdSetGoal: G.holdSetGoal, releaseGoalHold: G.release, resumeGoalHold: G.resume,
-    creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null,
+    creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null, digAbortError: require('./digBound').digAbortError,
     crowd: C, _fightBreaker: { grant: (o) => calls.push('grant:' + o.ms) }, armorPieces: () => sb.pieces || 0, armorPoints: () => 0, lavaGuard: { strictFor() {} },
     createApproach: P.createApproach,
     pfGoals: { GoalFollow: class { constructor(entity, r) { Object.assign(this, { name: 'follow', entity, rangeSq: r * r }); } }, GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
@@ -73,7 +73,7 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
   for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_gate', '_gateNextAt', '_gateSeekAt', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS', 'LOWERED_MS', '_duelHop', '_duelTrack', 'LEAPT'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'shoveNow', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'gateFor', 'gateClose', 'gateShut', 'gateTick', 'crowdCornered', 'hopStrike', 'hopStrikeTick', 'critLeap', 'duelLeap', 'duelHopTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'creeperHands', 'duelGate', 'digTooFar', 'chaseLost', 'pvpDuelUpdate', 'shoveNow', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'gateFor', 'gateClose', 'gateShut', 'gateTick', 'crowdCornered', 'hopStrike', 'hopStrikeTick', 'critLeap', 'duelLeap', 'duelHopTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -107,6 +107,34 @@ test('un outil demandé pendant le duel attend ; l arme et la nourriture passent
   sb.bot.equip({ name: 'stone_sword' }, 'hand');
   sb.bot.equip({ name: 'cooked_beef' }, 'hand');
   assert.deepStrictEqual(sb.calls, ['equip:stone_sword', 'equip:cooked_beef']);
+});
+
+// carteE23/NethBot2 (2,41) : le creeper gonflait, et la reprise de sa table ressortait la hache entre deux coups : recharge à zéro deux
+// fois, trois coups au lieu de quatre, mort. Sur 399 journaux, 13 combats sur 155 avec un minage par-dessus.
+test('pendant une fuite ou un combat de creeper, l outil et le minage des autres attendent ; l arme du combat et une bouchée, non', async () => {
+  const sb = sandbox({ digging: false, held: 'stone_sword' });
+  const wake = []; sb.sleep = () => new Promise((r) => { wake.push(r); });
+  sb._creeperFlee = { keys: true, mode: 'strike', took: 'stone_sword' };
+  const at = (x) => ({ name: 'crafting_table', position: vec(x, 64, 0) });
+  let far = null;
+  const all = [sb.bot.equip({ name: 'wooden_axe' }, 'hand'), sb.bot.dig(at(2)), sb.bot.dig(at(14)).catch((e) => { far = e; })];
+  await settle();
+  assert.deepStrictEqual(sb.calls, []);
+  sb.bot.equip({ name: 'stone_sword' }, 'hand'); sb.bot.equip({ name: 'bread' }); sb.bot.equip({ name: 'stone_axe' }, 'off-hand');
+  assert.deepStrictEqual(sb.calls.splice(0), ['equip:stone_sword', 'equip:bread', 'equip:stone_axe']);
+  sb._creeperFlee.took = 'stone_axe'; sb.bot.equip({ name: 'stone_axe' }, 'hand');
+  assert.deepStrictEqual(sb.calls.splice(0), ['equip:stone_axe'], 'l arme de ce combat-là');
+  sb._creeperFlee = null; wake.forEach((r) => r()); await Promise.all(all);
+  assert.deepStrictEqual(sb.calls, ['equip:wooden_axe', 'dig:crafting_table']);
+  assert.match(String(far), /Digging aborted/, 'loin de sa table, le coup de pioche ne ferait qu un trou fantôme');
+});
+test('creeper : le pathfinder qui creuse pour partir, le mur qu on pose, la noyade → les mains sont libres', () => {
+  for (const o of [{ flee: { keys: false, mode: 'away' } }, { flee: { keys: true, mode: 'wall', walling: true } }, { flee: { keys: true, mode: 'run' }, water: {} }]) {
+    const sb = sandbox({ digging: false, held: 'stone_sword' });
+    sb._creeperFlee = o.flee; sb._waterEscape = o.water || null;
+    sb.bot.equip({ name: 'stone_pickaxe' }, 'hand'); sb.bot.dig({ name: 'stone' });
+    assert.deepStrictEqual(sb.calls, ['equip:stone_pickaxe', 'dig:stone'], JSON.stringify(o.flee));
+  }
 });
 
 // Le balayage de l'épée énervait l'enderman calme d'à côté (mesuré, 5 fois sur 5). Un coup donné en l'air ne balaie pas.

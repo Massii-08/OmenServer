@@ -62,7 +62,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
     withTimeout: (p) => p, pickCoverBlock: () => sb.block || null, takeCover: async () => { sb.calls.push('wall'); if (sb.onWall) sb.onWall(); return { ok: true, placed: 2 }; },
     vec3Lib: (x, y, z) => ({ x, y, z }),
     pfGoals: { GoalNearXZ: function (x, z, r) { this.x = x; this.z = z; this.r = r; }, GoalBlock: function (x, y, z) { this.x = x; this.y = y; this.z = z; this.who = 'case ' + [x, y, z]; } },
-    _shelterInFlight: shelter, _stillBusy: false,
+    _shelterInFlight: shelter, _stillBusy: false, _corneredAt: 0, _imminentBusy: false, imminentTick: () => { sb.calls.push('maison'); },
     shelterInPit: require('./skills/shelter').inPit,
     lavaGuard: require('./lavaGuard'),   // fuite creeper : fenêtre stricte anti-lave (23/10)
     attackCooldownMs: A.attackCooldownMs, edgeGuard: { leapHazard: () => sb.hazard || null },
@@ -74,7 +74,7 @@ function sandbox({ entities = [], held = null, items = [], digging = false, usin
   // Le VRAI verrou, comme posé dans onSpawn (horloge du bac à sable).
   run(sb, 'this.__hold = _creeperHold;');
   GH.installGoalHold(sb.bot.pathfinder, sb.__hold, () => clock.t);
-  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'critLeap', 'creeperArm', 'creeperHop', 'creeperDraw', 'creeperDue', 'creeperWalksTo', 'creeperCanCome', 'creeperTraps', 'creeperZoneNow', 'creeperWall', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'shieldOnArm', 'creeperBrace', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
+  for (const f of ['_auraEmit', 'canSeeEntityNow', 'eatLockActive', 'auraTick', 'blockReader', 'creeperOpenLine', 'creeperAtOpenShelter', 'creeperFirst', 'creeperTool', 'critLeap', 'creeperArm', 'creeperHop', 'creeperDraw', 'creeperDue', 'creeperWalksTo', 'creeperCanCome', 'creeperTraps', 'creeperZoneNow', 'creeperWall', 'creeperCornered', 'creeperFleeStep', 'creeperKeys', 'creeperRunKeys', 'creeperStrikeKeys', 'shieldOnArm', 'creeperBrace', 'creeperMoveTick', 'creeperFleeEnd', 'creeperTick']) run(sb, fnSrc(f));
   return sb;
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -598,6 +598,18 @@ test('creeperTick : coincé, le creeper à moins de 5 blocs → jamais de mur : 
     assert.ok(!sb.calls.includes('wall'), 'à ' + dx);
     if (dx < 3) { move(sb); assert.ok(sb.calls.includes('attack:creeper'), 'à ' + dx); }
   }
+});
+// carteE23/NethBot2 (2,41) : 8,7 PV, sans armure, au fond d'un boyau. Il a fait face, le souffle l'a tué.
+test('creeperTick : coincé sous 14 PV, un souffle tue → il appelle le retour à la maison, et frappe en attendant ; en forme, ou s il peut courir, non', () => {
+  const go = (hp, cave) => {
+    const sb = sandbox({ entities: [mob('creeper', 3.9, { position: { x: 3.9, y: 70, z: 0.5 } })], held: 'stone_sword', items: ['stone_sword'] });
+    sb._wornArmor = () => new Set(); sb.bot.health = hp; sb.bot.blockAt = cave; near(sb, 0.5, 70);
+    for (let i = 0; i < 4; i++) { run(sb, 'creeperTick()'); sb.clock.t += 250; }
+    return [run(sb, '_creeperFlee.mode'), sb.calls.filter((c) => c === 'maison').length, sb.events.filter((e) => e.type === 'cornered').map((e) => e.mob + ' ' + e.hp).join()];
+  };
+  assert.deepStrictEqual(go(8.7, tunnel(-1, 20)), ['strike', 1, 'creeper 8.7'], 'une demande, pas une par tick');
+  assert.deepStrictEqual(go(20, tunnel(-1, 20)), ['strike', 0, '']);
+  assert.deepStrictEqual(go(8.7, tunnel(-20, 20)), ['run', 0, '']);
 });
 test('creeperTick : coincé sans arme, le creeper à 6 blocs → un mur, compté s il masque tout ; reprise 4 s après, puis ignoré tant qu il est caché', async () => {
   const setup = (depth) => {

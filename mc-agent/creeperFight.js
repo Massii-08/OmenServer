@@ -115,11 +115,12 @@ function createVain() {
   let since = null, until = 0, mark = null;
   return {
     tick({ now, gap, ready, hit, idleMs = 0 }) {
+      if (hit) { since = null; mark = null; until = 0; return false; }   // un coup porte : ce combat mène quelque part, on n'y renonce plus
       if (now < until) return false;
-      if (hit || !ready || gap >= CHARGE_GAP) since = null; else if (since == null) since = now;
-      // Il approche, ou un coup vient de le renvoyer : l'attendre n'est pas perdre son temps, les 3,5 s repartent.
+      if (!ready || gap >= CHARGE_GAP) since = null; else if (since == null) since = now;
+      // Il approche : l'attendre n'est pas perdre son temps, les 3,5 s repartent.
       if (!mark) mark = { gap, at: now - idleMs }; else if (gap <= mark.gap - 0.8 || gap > mark.gap + 2) mark = { gap, at: now };
-      if ((since == null || now - since < VAIN_MS) && (hit || Math.min(idleMs, now - mark.at) < VAIN_FAR_MS)) return false;
+      if ((since == null || now - since < VAIN_MS) && Math.min(idleMs, now - mark.at) < VAIN_FAR_MS) return false;
       since = null; mark = null; until = now + VAIN_HOLD_MS;
       return true;
     },
