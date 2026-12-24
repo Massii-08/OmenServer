@@ -22,9 +22,10 @@ function world(solid, { pos = [0.5, 10, 0.5], yaw = 0 } = {}) {
     const liquid = name === 'water' || name === 'lava';
     const full = !!name && !liquid && name !== 'torch';
     const def = (name && mcData.blocksByName[name]) || null;
+    const tip = name === 'pointed_dripstone';                                        // la pointe d'une stalagmite, comme dans le jeu
     return { name: name || 'air', type: def ? def.id : 0, position: new Vec3(x, y, z), boundingBox: full ? 'block' : 'empty',
-      shapes: full ? [[0, 0, 0, 1, 1, 1]] : [], harvestTools: def ? def.harvestTools : undefined, diggable: !!def && def.diggable,
-      canHarvest: () => true, metadata: 0, getProperties: () => ({}), _properties: {} };
+      shapes: tip ? [[0.1875, 0, 0.1875, 0.5625, 0.6875, 0.5625]] : full ? [[0, 0, 0, 1, 1, 1]] : [], harvestTools: def ? def.harvestTools : undefined, diggable: !!def && def.diggable,
+      canHarvest: () => true, metadata: 0, getProperties: () => (tip ? { thickness: 'tip', vertical_direction: 'up', waterlogged: false } : {}), _properties: {} };
   };
   const bot = new EventEmitter();
   const keys = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };

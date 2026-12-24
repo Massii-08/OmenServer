@@ -54,6 +54,26 @@ test('tunnelTo : corridor horizontal vers une cible au même niveau', async () =
   assert.ok(calls.dig.some((k) => k.endsWith(',30,1') || k.endsWith(',31,1')), 'corridor creusé');
 });
 
+test('tunnelTo : une stalagmite sous le vide devant → un bloc posé, jamais dessus (24/12, carteE21/NethBot3 : 12 PV)', async () => {
+  for (const depth of [1, 2]) {                                // blocs d'air entre la case et la pointe
+    const world = {}; for (let y = 29; y > 29 - depth; y--) world[`0,${y},2`] = 'air';
+    const { bot } = makeBot({ start: [0, 30, 0], world }); const at = bot.blockAt; const put = [];
+    bot.inventory.items = () => [{ name: 'diamond_pickaxe', count: 1 }, { name: 'cobblestone', count: 9 }];
+    bot.blockAt = (p) => (p.x === 0 && p.y === 29 - depth && p.z === 2
+      ? { name: 'pointed_dripstone', position: p, boundingBox: 'block', getProperties: () => ({ thickness: 'tip', vertical_direction: 'up' }) } : at(p));
+    bot.placeBlock = async (ref, f) => { const k = `${ref.position.x + f.x},${ref.position.y + f.y},${ref.position.z + f.z}`; put.push(k); world[k] = 'cobblestone'; };
+    const r = await tunnelTo(bot, { x: 0, y: 30, z: 12 });
+    assert.deepEqual([r.ok, put], [true, ['0,29,2']], `${depth} ${JSON.stringify(r)}`);
+  }
+  // Juste sous la marche, sa case est prise : il descend de l'autre côté.
+  const { bot, calls } = makeBot({ start: [0, 60, 0] }); const at = bot.blockAt;
+  bot.blockAt = (p) => (p.x === 1 && p.y === 58 && p.z === 0
+    ? { name: 'pointed_dripstone', position: p, boundingBox: 'block', getProperties: () => ({ thickness: 'tip', vertical_direction: 'up' }) } : at(p));
+  bot.placeBlock = async () => { throw new Error('la case est prise'); };
+  const r = await tunnelTo(bot, { x: 8, y: 40, z: 6 });
+  assert.deepEqual([r.ok, calls.goto.filter((g) => g.x === 1 && g.y === 59 && g.z === 0)], [true, []], JSON.stringify(r));
+});
+
 test('tunnelTo : lave devant → abandon propre lava_ahead (jamais creuser dedans)', async () => {
   const world = { '1,59,0': 'lava' };                          // devant-bas du 1er pas
   const { bot, calls } = makeBot({ start: [0, 60, 0], world });

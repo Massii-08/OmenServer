@@ -34,7 +34,7 @@ function _hangs(at, x, y, z) {
 }
 
 /**
- * PUR — casser `block` ferait-il tomber le bot de plus de trois blocs, ou dans la lave, le vide, l'inconnu ?
+ * PUR — casser `block` ferait-il tomber le bot de plus de trois blocs, ou dans la lave, le vide, l'inconnu, ou sur une stalagmite ?
  * null = non ; sinon { depth, surface, ok } : `ok` = chute douloureuse mais permise avec ces PV (skills/fallCheck.js).
  * Un autre appui sous sa boîte suffit, sauf si son centre est sur ce bloc : il ne tiendrait qu'au bord.
  */
@@ -59,7 +59,7 @@ function floorDrop(bot, block) {
   if (others && !on) return null;
   // Son centre n'est sur rien : il pendait au bord de ce bloc, il tombera dans sa propre colonne.
   const a = assessDrop(bot, { x, y: on ? q.y - 1 : q.y, z }, { blockAt: (c) => (_hangs(at, c.x, c.y, c.z) ? { name: 'air', boundingBox: 'empty' } : at(c.x, c.y, c.z)) });
-  if (a.surface === 'water' || (a.surface === 'solid' && a.depth < FREE_FALL)) return null;
+  if (a.surface === 'water' || (a.surface === 'solid' && a.depth < FREE_FALL) || (a.surface === 'spike' && a.depth === 0)) return null;   // pointe juste dessous : 1 PV
   return { depth: a.depth, surface: a.surface, ok: safeToDrop(a, bot.health) };
 }
 

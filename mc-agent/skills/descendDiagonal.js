@@ -4,7 +4,7 @@
 // sur place et le dig du palier suivant tombe hors range (~6 blocs max, mineflayer).
 // Anti-lave codé en dur : scan 5 voisins (devant, devant-bas, devant-haut, devant×2, devant-bas×2)
 // avant CHAQUE dig. Vise Y target (-54 par défaut, juste au-dessus de la nappe de lave Y=-55→-63).
-const { assessDrop, safeToDrop, WATER } = require('./fallCheck');     // saut « joueur réel » vs pont
+const { assessDrop, safeToDrop, isSpike, WATER } = require('./fallCheck');     // saut « joueur réel » vs pont
 const { swallow } = require('../swallow');
 const { createTeleportWatcher } = require('../teleport');
 const { DANGER, VOID } = require('./mineDown');                // mêmes ensembles → 1 source de vérité
@@ -213,9 +213,11 @@ function dryAhead(bot, p, d) {
   }
   return lavaOk(bot, p, ax, p.y - 1, p.y + 1, az);
 }
-/** … et un sol sous la marche (l'eau est déjà écartée). */
+/** … et un sol sous la marche (l'eau est déjà écartée), pas la pointe d'une stalagmite. */
 function sideClear(bot, p, d) {
-  return dryAhead(bot, p, d) && !VOID.has(bot.blockAt(_at({ x: p.x + d.dx, y: p.y - 2, z: p.z + d.dz })).name);
+  if (!dryAhead(bot, p, d)) return false;
+  const under = bot.blockAt(_at({ x: p.x + d.dx, y: p.y - 2, z: p.z + d.dz }));
+  return !VOID.has(under.name) && !isSpike(under);
 }
 // `capOk(p, d)` : l'appelant préfère ce côté (pas de nid de monstres sur sa route) ; sans lui, n'importe quel côté libre.
 function sideTurn(bot, p, dir, fresh, dead = null, capOk = null) {
@@ -239,7 +241,7 @@ function flatClear(bot, p, d) {
   const at = (x, y, z) => bot.blockAt(_at({ x, y, z }));
   const ax = p.x + d.dx, az = p.z + d.dz;
   const floor = at(ax, p.y - 1, az), under = at(ax, p.y - 2, az);
-  if (isBad(floor) || floor.boundingBox !== 'block' || (FALLING.has(floor.name) && (!under || VOID.has(under.name)))) return false;
+  if (isBad(floor) || floor.boundingBox !== 'block' || isSpike(floor) || (FALLING.has(floor.name) && (!under || VOID.has(under.name)))) return false;
   const cells = [[ax, p.y + 2, az]];
   for (const y of [p.y, p.y + 1]) cells.push([ax, y, az], [ax + d.dx, y, az + d.dz], [ax + d.dz, y, az + d.dx], [ax - d.dz, y, az - d.dx]);
   if (!cells.every(([x, y, z]) => !isBad(at(x, y, z)))) return false;
@@ -528,7 +530,9 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       // De l'eau JUSTE sous la marche, ou un seul bloc d'air plus bas : la marche donne dans la mare (23/12, rdvp1/NethBot1,
       // deux fois : 7 blocs de descente, puis sous l'eau jusqu'au réflexe de noyade). Seuls les vides ≥ 2 étaient regardés.
       const wetFloor = !!((under1 && isWater(under1.name)) || (under1 && VOID.has(under1.name) && under2 && isWater(under2.name)));
-      if (wetFloor || (under1 && VOID.has(under1.name) && under2 && VOID.has(under2.name))) {
+      // La pointe d'une stalagmite aux mêmes endroits (24/12, carteE21/NethBot3 3,3) : un sol pour nous, 1 à 3 PV pour lui.
+      const spiky = isSpike(under1) || !!(under1 && VOID.has(under1.name) && isSpike(under2));
+      if (wetFloor || spiky || (under1 && VOID.has(under1.name) && under2 && VOID.has(under2.name))) {
         const a = assessDrop(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z },
           { blockAt: (q) => bot.blockAt(_at(q)) });
         const noOvershoot = (aheadLow.y - 1 - a.depth) >= targetY - 6;
@@ -542,10 +546,11 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
         if (landingWater || tooDeep || !(safeToDrop(a, bot.health) && noOvershoot)) {
           if (!holeAt) { holeAt = Date.now(); holes.n++; }
           if (detour(0, !!steer)) continue;                  // dirigé : poser un bloc ou aller à plat vers la cible avant de s'en éloigner
-          const bridged = !noBridge && await clock('dig', () => bridgeGap(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }, bridgeMs));
+          const taken = isSpike(under1);                     // la case du pont est déjà prise, par la pointe : rien à y poser
+          const bridged = !noBridge && !taken && await clock('dig', () => bridgeGap(bot, { x: aheadLow.x, y: aheadLow.y - 1, z: aheadLow.z }, bridgeMs));
           if (bridged) holes.bridge++;
           else {
-            noBridge = true;                                 // une pose refusée le reste : pas une seconde de plus par pas à plat
+            if (!taken) noBridge = true;                     // une pose refusée le reste : pas une seconde de plus par pas à plat
             if (detour(FLAT_MAX)) continue;
             return { ok: false, reachedY, reason: landingWater ? 'water_ahead' : 'drop_ahead' };
           }

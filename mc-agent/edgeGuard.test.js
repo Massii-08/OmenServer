@@ -395,6 +395,46 @@ test('un saut posé entre deux ticks (déblocage) : retenu au-dessus de 27 blocs
   for (let d = 8; d <= 20; d++) assert.deepStrictEqual(leap(pool(d)), [false, false], `en forme, un bassin à ${d} blocs : l eau amortit, il peut y sauter`);
 });
 
+// ─── UNE STALAGMITE EN BAS (24/12, grotte de la carte E : carteE16/NethBot1 4,81, carteE21/NethBot3 3,3 : 16 et 12 PV d un coup) ───
+const SPIKE = Object.assign(B('pointed_dripstone', true), { getProperties: () => ({ thickness: 'tip', vertical_direction: 'up', waterlogged: false }) });
+/** Le plateau de `cliff`, une pointe au fond du trou, sur sa pierre. */
+const spiked = (depth) => (x, y) => (x >= 3 && y === 63 - depth ? SPIKE : cliff(depth)(x, y));
+
+test('au-dessus d une stalagmite, la garde compte la chute doublée, comme le jeu', () => {
+  assert.deepStrictEqual(E.below((x, y) => spiked(5)(x, y), 3, 64, 0), { depth: 5, on: 'spike' });
+  const at = (world, hp) => E.edgeHazard({ blockAt: world, pos: { x: 2.7, y: 64, z: 0.5 }, vel: { x: 0.2, z: 0 }, hp });
+  assert.deepStrictEqual([at(cliff(5), 20), at(spiked(5), 20), at(spiked(3), 20)], [null, 'fall', 'fall'], 'cinq blocs : 2 PV sur la pierre, 9 sur la pointe');
+  assert.deepStrictEqual([at(spiked(2), 20), at(spiked(2), 6), at(spiked(1), 6), at(cliff(3), 6)], [null, 'fall', 'fall', null], 'blessé : rien qui coûte');
+  assert.strictEqual(at(spiked(0), 6), null, 'de plain-pied, elle ne fait rien');
+});
+
+test('le vrai pathfinder : il ne se pose sur une stalagmite ni en descendant, ni en diagonale, ni en creusant, ni d un saut', () => {
+  for (const depth of [1, 2, 3]) {
+    assert.strictEqual(falls(moves(spiked(depth))).length, falls(moves(cliff(depth), 20)).length, 'd origine, c est un sol comme un autre');
+    assert.deepStrictEqual(falls(moves(spiked(depth), 20)), [], `${depth} blocs plus bas`);
+  }
+  assert.ok(falls(moves(spiked(0), 20)).some((n) => n.y === 64), 'de plain-pied, il passe');
+  const thin = (x, y) => (y === 63 ? STONE : y > 63 ? AIR : y === 60 ? SPIKE : y < 60 ? STONE : AIR);              // une dalle, la pointe dessous
+  const down = (m) => m.getNeighbors(Object.assign({}, node)).filter((n) => n.x === 2 && n.z === 0 && n.y < 64);
+  assert.deepStrictEqual([down(moves(thin)).length, down(moves(thin, 20)).length], [1, 0]);
+  const gap = (x, y) => (x === 3 ? (y < 60 ? STONE : AIR) : x === 4 && y === 63 ? SPIKE : y < 64 ? STONE : AIR);
+  const jump = (m) => falls(m).some((n) => n.x === 4 && n.parkour);
+  assert.deepStrictEqual([jump(moves(gap)), jump(moves(gap, 20))], [true, false], 'un saut retombe toujours de plus haut');
+});
+
+test('vraie physique : en marchant, en courant, en sautant, il ne tombe pas de trois blocs sur une stalagmite', () => {
+  const out = (world, keys, hold) => {
+    const held = []; const b = body(world, { x: 1.5, z: 0.5, hold, onHold: (why) => held.push(why) });
+    b.run(3); return [b.run(60, keys).y < 64, held.length > 0];
+  };
+  for (const keys of [{ forward: true }, { forward: true, sprint: true }, { forward: true, sprint: true, jump: true }]) {
+    const say = JSON.stringify(keys);
+    assert.deepStrictEqual(out(spiked(3), keys, false), [true, false], say);
+    assert.deepStrictEqual(out(spiked(3), keys, true), [false, true], say);
+    assert.deepStrictEqual(out(cliff(3), keys, true), [true, false], 'sur la pierre, trois blocs ne coûtent rien : ' + say);
+  }
+});
+
 // ─── LONGER LA LAVE (24/12, carte C : carteC20/NethBot3 2,87, carteC18/NethBot2 3,63, carteC19/NethBot3 4,14) ───
 const burning = (b) => E.burns((x, y, z) => b.w.getBlock(new Vec3(x, y, z)), b.bot.entity.position);
 /** Il court vers −x depuis (6.5, 64). → { burnt, x, y, t } */
