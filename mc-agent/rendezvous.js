@@ -139,7 +139,14 @@ function coverable({ mob, hp, worn, armed = true, fleeOnly = false } = {}) {
   return !!armed && worn >= COVER_WORN && hp >= COVER_HP && mob !== 'creeper' && !fleeOnly;
 }
 
-/** Donneur sur place : 'meet' | 'wait' | 'no_answer' | 'no_show' | 'gone' | 'pinned' (il ne peut pas venir) | 'not_calm' (pas d'appel : monstres). */
+const GUARD_DIST = 6;                // un équipier en armure à cette distance couvre celui qui reçoit
+
+/** Receveur blessé : tient-il sa place à côté d'un équipier en armure complète ? Pas devant un creeper ni un tireur EN VUE (`foes`). */
+function guardHolds({ dist = null, worn = 0, foes = [] } = {}) {
+  return Number.isFinite(dist) && dist <= GUARD_DIST && worn >= 4 && !(foes || []).some((f) => LONG_REACH.has(f.name) && f.dist <= FOE_FAR);
+}
+
+/** Donneur sur place : 'meet' | 'wait'| 'no_answer' | 'no_show' | 'gone' | 'pinned' (il ne peut pas venir) | 'not_calm' (pas d'appel : monstres). */
 function donorStep({ waitedMs, visibleDist = null, online = true, answeredMs = null, called = true, pinned = false, totalMs = 0, dropped = false } = {}) {
   if (Number.isFinite(visibleDist) && visibleDist <= 24) return 'meet';
   if (!online) return 'gone';
@@ -199,6 +206,6 @@ function receiverStep({ elapsedMs, worn, offers = 0, receiving = false, donorDis
   return 'stay';
 }
 
-module.exports = { ownForgeFirst, donorHere, WARP_S, WARP_WAIT_S, tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, spotFoe, coverable, offerKey, answerKey, CUTTABLE,
+module.exports = { guardHolds, ownForgeFirst, donorHere, WARP_S, WARP_WAIT_S, tripPlan, atBase, walkSeconds, approachWatch, tunnelPlan, donorStep, receiverGate, receiverStep, spotFoe, coverable, offerKey, answerKey, CUTTABLE,
   NEST_FRESH_MS, DANGER_REST_MS, CALL_MAX_MS,
   BASE_WALK_MAX, WALK_NEAR, SURFACE_Y, CALM_MS, ANSWER_MS, ARRIVE_MS, RECEIVER_ALONE_MS, RECEIVER_MAX_MS, RETRY_REST_MS, RECALL_MS, NO_HOME_REST_MS, STALL_MS, TUNNEL_IDLE_MS, STALL_GAIN };

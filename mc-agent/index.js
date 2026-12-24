@@ -2598,8 +2598,11 @@ async function walkToMate(to, tok, gen, maxMs = IRON_AID_WALK_MS) {
       const q = ent && ent.position ? ent.position : m;
       const d = _distTo(q);
       const now = Date.now();
-      // En vue et tout près : ma réservation l'arrête (ironAidReceiveTick). Prise par un autre donneur → je continue.
-      if (ent && d <= IRON_AID_RECEIVE_DIST && _teamClaims && now - claimAt > 2000) { claimAt = now; _teamClaims.tryClaim('iron:' + to); }
+      // En vue et tout près : ma réservation l'arrête (ironAidReceiveTick). Prise par un autre donneur → je continue. À manger : `food:`,
+      // jamais `iron:` (carteD11 : gardée après la poursuite, elle a fait attendre 45 s le casque de NethBot1, à un bloc de lui).
+      const key = (_aidTrip && _aidTrip.feed ? 'food:' : 'iron:') + to;
+      if (ent && d <= IRON_AID_RECEIVE_DIST && _teamClaims && now - claimAt > 2000) { claimAt = now; _teamClaims.tryClaim(key); }
+      else if (claimAt && d > 2 * IRON_AID_RECEIVE_DIST) { claimAt = 0; _teamClaims.release(key); }   // il s'en va : le tour d'un autre
       if (watch.note(d, now)) { stalled = true; return true; }
       if (rdvPure.tunnelPlan({ dist: d, selfY: bot.entity.position.y, mateY: q.y, idleMs: watch.idle(now), tries: digs })) return true;   // on perce
       return !w.seen && !!ent;                                 // il vient d'apparaître : la suite vise l'entité
@@ -2701,14 +2704,17 @@ async function meetAtBase(to, plan, base, tok, gen) {
   const off = rdvPure.offerKey(to, bot.username);
   const t0 = Date.now();
   const dead = () => tok.cancelled || lifeStale(gen);
+  const turn = _aidTrip && _aidTrip.feed ? null : 'iron:' + to;   // mon tour de lui donner, pris dès sa réponse
   const miss = (why) => {
     _teamClaims.release(off);
+    if (turn && answeredAt) _teamClaims.release(turn);
     if (dead()) return false;
     _rdvMiss = why;
     if (why !== 'served') _rdvFailAt.set(to, Date.now() - (/^(no_answer|no_show|pinned|not_calm)$/.test(why) ? rdvPure.RETRY_REST_MS - rdvPure.RECALL_MS : 0));   // pas libre : on rappelle vite
     emit({ type: 'rdv', role: 'donor', phase: 'missed', to, why, took_ms: Date.now() - t0 });
     return false;
   };
+  let answeredAt = null;
   if (plan.viaHome) {
     const w = await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' });
     if (dead() || !w || !w.warped) return miss('no_home');
@@ -2717,7 +2723,6 @@ async function meetAtBase(to, plan, base, tok, gen) {
   if (!(await walkToPoint(base, tok, gen, served))) return miss(served() ? 'served' : 'base_unreachable');
   let offeredAt = 0;
   let refreshAt = 0;
-  let answeredAt = null;
   const pinned = () => { const x = (presence.list() || []).find((q) => q && q.name === to); return !!(x && x.pinned); };
   const arrivedAt = Date.now();
   let since = arrivedAt;                                       // arrivé, ou appel retiré
@@ -2732,7 +2737,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
     const foe = rdvPure.spotFoe(foesInSight(), { nest });
     const c = offeredAt || answeredAt ? _teamClaims.peek(rdvPure.answerKey(to)) : null;
     const coming = !!c && c.by === to;
-    if (coming && !answeredAt) answeredAt = now;
+    if (coming && !answeredAt) { answeredAt = now; if (turn) _teamClaims.tryClaim(turn); }   // il arrive : prêt à recevoir à la seconde où il apparaît
     if (offeredAt && foe && !answeredAt) {                     // pas encore en route : je nettoie d'abord, je rappelle après
       _teamClaims.release(off);
       offeredAt = 0; since = now;
@@ -2750,7 +2755,7 @@ async function meetAtBase(to, plan, base, tok, gen) {
     if (step !== 'wait') return miss(step);
     if (foe && !chased.has(foe.ent) && (await coverMate(foe, to, dead)) != null) { chased.add(foe.ent); continue; }
     if (!foe && _distTo(base) > 6) await walkToPoint(base, tok, gen, served);   // un combat m'en a éloigné
-    await sleep(1000);
+    await sleep(answeredAt ? 250 : 1000);
   }
 }
 
@@ -3341,6 +3346,30 @@ function rdvReceiverTick() {
   if (!_rdvGoalRuns && !(_skillInFlight > 0)) rdvReceiveStep(_lifeGen).catch((e) => { swallow('rdv:receive', e); });
 }
 
+/** Un équipier en armure complète à deux pas et une remise en cours : blessé, je tiens ma place au lieu de fuir (carteD11 8,60 : parti à
+ *  16 blocs juste avant le lancer). Creeper ou tireur en vue : les réflexes décident comme d'habitude. */
+let _fleeHeldAt = 0;
+function mateGuardNow() {
+  if (!(_rdvBusy || _giftRecvBusy) || !presence || !bot.entity || !bot.entity.position) return false;
+  const foes = foesInSight();
+  const by = (presence.list() || []).find((m) => {
+    const e = m && m.name !== bot.username && bot.players[m.name] && bot.players[m.name].entity;
+    return !!e && !!e.position && rdvPure.guardHolds({ dist: _distTo(e.position), worn: Number(m.worn) || 0, foes });
+  });
+  if (by && bot.health <= 8 && Date.now() - _fleeHeldAt > 10000) {   // sans lui, le réflexe de fuite partait
+    _fleeHeldAt = Date.now();
+    emit({ type: 'flee_held', by: by.name, hp: Math.round(bot.health * 10) / 10, foe: foes[0] ? foes[0].name : null });
+  }
+  return !!by;
+}
+
+/** Au rendez-vous, mon donneur a pris son tour : je suis prêt tout de suite, sans attendre le tour de 2 s (ironAidReceiveTick). */
+function rdvTakeNow(donors) {
+  const c = _giftRecvBusy || _wornArmor().size >= 4 ? null : _teamClaims.peek('iron:' + bot.username);
+  const e = c && donors.includes(c.by) && bot.players[c.by] && bot.players[c.by].entity;
+  if (e && e.position && _distTo(e.position) <= IRON_AID_RECEIVE_DIST) receiveGiftFrom(c.by, { aid: true }).catch((err) => { swallow('rdv:take', err); });
+}
+
 /**
  * RECEVEUR, bot libre : /home safe, prendre ce qu'on m'apporte (ironAidReceiveTick → receiveGiftFrom), /home work.
  * Ne fait rien sans appel en cours. Un rendez-vous déjà lancé est attendu. → true si j'ai quitté mon chantier. Jamais de throw.
@@ -3378,17 +3407,27 @@ async function rdvReceiveStep(gen) {
       away = true;
       bot._mcaShelterCell = null; bot._mcaShelterPending = null;   // sorti de mon trou par /home : plus rien à rouvrir
     }
-    const at = Date.now();
+    let at = Date.now();
+    let again = false;
     for (;;) {
       if (lifeStale(gen)) { end = 'died'; break; }
       _lastGoalAt = Date.now();
       const live = rdvOffers();
+      rdvTakeNow(live);
       const near = live.map((n) => bot.players[n] && bot.players[n].entity).filter((e) => e && e.position).map((e) => _distTo(e.position));
       const donorDist = near.length ? Math.min(...near) : null;
       if (donorDist != null && donorDist <= 24) seen = true;
       const foe = rdvPure.spotFoe(foesInSight());
       end = rdvPure.receiverStep({ elapsedMs: Date.now() - at, worn: _wornArmor().size, offers: live.length, receiving: _giftRecvBusy || (typeof _foodRecvBusy !== 'undefined' && _foodRecvBusy),
         donorDist, hp: bot.health, threat: foe ? foe.dist : null, hungry: !!_sos });
+      // Une fuite m'a éloigné, il m'attend toujours : je reviens à la base, une fois (carteD11 8,76 : rentré au chantier, muré, rappelé pour rien).
+      if (end === 'alone' && seen && !again && live.length) {
+        again = true;
+        const tok = taskToken && !taskToken.cancelled ? taskToken : { cancelled: false };
+        const base = rdvSafeNow();
+        if (base) await walkToPoint(base, tok, gen, () => _giftRecvBusy || !rdvOffers().length);   // il m'a rejoint, ou il est reparti
+        if (_giftRecvBusy || atMyBase()) { at = Date.now(); continue; }
+      }
       if (end !== 'stay') break;
       await sleep(500);
     }
@@ -3397,6 +3436,8 @@ async function rdvReceiveStep(gen) {
     _teamClaims.release(ans);
     // Nourri mais à 6 PV ou moins : il se soigne ici (healFirstStep), il ne redescend pas dans cet état.
     if (away && !lifeStale(gen) && typeof healDueNow === 'function' && healDueNow()) emit({ type: 'work_return_held', why: 'hurt', hp: bot.health, food: bot.food });
+    // Mon donneur est là et m'appelle encore : je reste de ce côté, il me reprend au prochain appel.
+    else if (away && !lifeStale(gen) && seen && /^(alone|danger)$/.test(end) && rdvOffers().length) emit({ type: 'work_return_held', why: 'donor', hp: bot.health, food: bot.food });
     // Sans pioche : mon bois, pas mon ancien chantier du fond. Toujours mourant : /back, mon trou est resté fermé derrière moi.
     else if (away && !lifeStale(gen)) await rdvReturn('rdv', from, marked && holdsPick() && !_sos, gen);
     _caveTripBusy = tripBusy0;
@@ -3700,6 +3741,7 @@ async function foodRescueStep(gen) {
     _caveTripBusy = tripBusy0;
     _aidTrip = null;
     _teamClaims.release(key);
+    _teamClaims.release('food:' + to);                         // posée en marchant vers lui (walkToMate)
     if (via === 'rdv') _teamClaims.release(rdvPure.offerKey(to, bot.username));
   }
   if (lifeStale(gen)) return true;
@@ -8267,6 +8309,7 @@ function shelterHoldNow() {
     // Perché sur le pilier anti-mêlée : on TIENT la case comme dans un abri (ni fuite, ni poursuite pvp
     // qui le feraient sauter dans la grappe) — ce qui est à portée est frappé sur place.
     if (_meleePillar) return true;
+    if (typeof mateGuardNow === 'function' && mateGuardNow()) return true;   // un équipier en armure me couvre le temps d'une remise
     if (!_shelterInFlight || !bot || !bot.entity) return false;
     return shelterHold(bot._mcaShelterCell, bot.entity.position);
   } catch (e) { return false; }
@@ -20021,7 +20064,7 @@ async function onSpawn() {
       isDuel: () => !IS_MAPPER && _fightBreakerWired && _fightSituation().duel,
       isLastStand: () => !IS_MAPPER && _fightBreakerWired && _fightSituation().lastStand,
       // PAS DE BOUCHÉE AU CONTACT (26/10, eatSafe.combatEatBlocked) : muré dans l'abri → on mange quand même.
-      eatBlocked: () => _combatEatHeld('reflex', { sealed: shelterHoldNow() }),
+      eatBlocked: () => _combatEatHeld('reflex', { sealed: shelterHoldNow() && !mateGuardNow() }),   // couvert par un équipier n'est pas muré
       // DÉLAI DE RÉACTION humain sur les réflexes (anti aimbot 0 ms / anti-ban) — TOUJOURS actif
       // (sécurité, pas seulement en humanize) : ~300 ms par défaut (les captures ne mesurent pas
       // encore reaction.*). Coût nul sur le minage (ce n'est pas un réflexe). Cf. paquet 1.
