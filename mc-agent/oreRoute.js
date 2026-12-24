@@ -224,7 +224,8 @@ function behind({ at, open, floor, free, stands, swims, noPut }, x, y, z, blocks
 }
 
 /**
- * La recherche. Générateur : rend la main toutes les 128 cases (cf. sliced). → { g, path: cases du bot au minerai, cells } ou null.
+ * La recherche. Générateur : rend la main toutes les 32 cases, mise en place de l'arrivée comprise (cf. sliced ; quinze minerais : 40 à
+ * 90 ms d'un seul bloc avant le 24/12). → { g, path: cases du bot au minerai, cells } ou null.
  * Chaque bout s'étend dans l'ordre du total estimé (ce qui est fait + la course à plat qui reste) ; fini dès que rien ne peut faire mieux.
  * Plusieurs minerais : `late` = les secondes de retard dont chacun part (ironWorth.js), `maxS` les compte ; → `ore`, celui du bout.
  */
@@ -269,12 +270,15 @@ function* searchRoute(cell, from, ore, o = {}) {
   // L'arrivée : contre le minerai (GoalNear 2), ou d'où on le frappe sans rien ouvrir.
   const atOre = (q, x, y, z) => ((x - q.x) ** 2 + (y - q.y) ** 2 + (z - q.z) ** 2 <= 4 ? floor(x, y, z) && open(x, y, z) + open(x, y + 1, z) < Infinity
     : stands(x, y, z) && seesOre(at, x, y, z, q));
-  for (const q of ores) for (let dx = -4; dx <= 4; dx++) for (let dy = -6; dy <= 4; dy++) for (let dz = -4; dz <= 4; dz++) {
-    const x = q.x + dx; const y = q.y + dy; const z = q.z + dz;
-    if (atOre(q, x, y, z)) add(1, x, y, z, q.late || 0, -1);
+  for (const q of ores) for (let dx = -4; dx <= 4; dx++) for (let dy = -6; dy <= 4; dy++) {
+    for (let dz = -4; dz <= 4; dz++) {
+      const x = q.x + dx; const y = q.y + dy; const z = q.z + dz;
+      if (atOre(q, x, y, z)) add(1, x, y, z, q.late || 0, -1);
+    }
+    yield 0;
   }
   for (let n = 1; ; n++) {
-    if (n % 128 === 0) yield n;
+    if (n % 32 === 0) yield n;
     const bot = heaps[0].size > 0 && count[0] < maxCells; const vein = heaps[1].size > 0 && count[1] < maxCells;
     if (!bot && !vein) break;
     if (best >= 0 && Math.max(heaps[0].min, heaps[1].min) * SLACK >= bestS) break;
@@ -330,12 +334,13 @@ function measure({ at, open }, path) {
   return { rest, dug, put, opens: dug.size, places: put.size };
 }
 
-/** Dérouler un générateur par tranches de `sliceMs`, en rendant la main entre deux. */
-async function sliced(gen, { sliceMs = 10, now = Date.now, pause = () => new Promise((r) => setImmediate(r)) } = {}) {
+/** Dérouler un générateur par tranches de `sliceMs`, en rendant la main entre deux. `spent` : reçoit { own, worst }, le temps pris par nos tranches et la pire (ms). */
+async function sliced(gen, { sliceMs = 8, now = Date.now, pause = () => new Promise((r) => setImmediate(r)), spent = null } = {}) {
   for (;;) {
     const t = now();
     let r;
     do { r = gen.next(); } while (!r.done && now() - t < sliceMs);
+    if (spent) { const d = now() - t; spent.own = (spent.own || 0) + d; spent.worst = Math.max(spent.worst || 0, d); }
     if (r.done) return r.value;
     await pause();
   }

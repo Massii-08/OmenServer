@@ -35,7 +35,7 @@ function bench({ hills = [], caves = [], cell = flat, night = false, short = 27,
     swallow: (c, e) => { throw e; }, emit: (e) => ev.push(e), _ironCaveCache: null, _mountainCache: null,
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\nconst _rawIron = () => raw;\n" + BLOCK + '\nthis.step = ironChoiceStep; this.waits = hillWaits; this.short = ironShortlist; this.taken = ironPickTaken; this.side = sideIron; this.watch = watchLooseIron; this.loose = runLooseIron;', sb);
+  vm.runInContext("'use strict';\nconst _rawIron = () => raw;\n" + BLOCK + '\nthis.step = ironChoiceStep; this.waits = hillWaits; this.short = ironShortlist; this.taken = ironPickTaken; this.side = sideIron; this.watch = watchLooseIron; this.loose = runLooseIron; this.waiting = () => _routeWait;', sb);
   sb.mountainIronForPlanner = () => (hills.length ? sb.short('hill', hills[0], hills) : null);
   sb.ironCaveForPlanner = () => (caves.length ? sb.short('cave', caves[0], caves) : null);
   sb.watch();
@@ -49,6 +49,28 @@ function bench({ hills = [], caves = [], cell = flat, night = false, short = 27,
   };
   return { sb, ev, did, eyes, left, calls: () => calls, last: () => last, wait: (ms) => { t += ms; } };
 }
+
+test('pendant le calcul qu il attend, le ramassage au passage lâche son but ; une fuite garde le sien ; ce que le calcul a pris est dans la trace', async () => {
+  for (const [whose, stops] of [['pickup', 1], ['escape', 0]]) {
+    const b = bench({ hills: [pile('petite', 15, 3), pile('grosse', -30, 12)] });
+    const mine = { pickup: true }; const seen = []; let stopped = 0;
+    b.sb._oreGrabBusy = true; b.sb._oreGrabGoal = mine;
+    b.sb.bot.targetDigBlock = { name: 'coal_ore' }; b.sb.bot.pathfinder = { goal: whose === 'pickup' ? mine : { flee: true } };
+    b.sb.stopMotion = () => { stopped++; assert.ok(!b.sb.bot.targetDigBlock, 'il finit d abord son coup de pioche'); b.sb.bot.pathfinder.goal = null; };
+    b.sb.sleep = async (ms) => { b.wait(ms); if (b.sb.Date.now() >= 1e6 + 300) b.sb.bot.targetDigBlock = null; };
+    const route = b.sb.routeToOre; b.sb.routeToOre = (...a) => { seen.push(b.sb.waiting()); return route(...a); };
+    assert.strictEqual(await b.sb.step(HILL), null);
+    assert.deepStrictEqual([stopped, seen, b.sb.waiting()], [stops, [1], 0], whose);
+    assert.ok(Number.isFinite(b.ev[0].own_ms) && Number.isFinite(b.ev[0].worst_ms), JSON.stringify(b.ev[0]));
+  }
+});
+
+test('un calcul qui échoue ne laisse pas le ramassage au passage bloqué', async () => {
+  const b = bench({ hills: [pile('petite', 15, 3), pile('grosse', -30, 12)] });
+  b.sb.swallow = () => {}; b.sb.routeToOre = async () => { throw new Error('monde déchargé'); };
+  await b.sb.step(HILL);
+  assert.strictEqual(b.sb.waiting(), 0);
+});
 
 test('neuf minerais de grotte à la même distance que trois de montagne : le but montagne rend la main, la grotte part', async () => {
   const slope = (x, y) => (y < (x >= -3 ? 80 : Math.max(64, 83 + x)) ? STONE : FREE);          // à l'ouest le terrain descend jusqu'à 64
