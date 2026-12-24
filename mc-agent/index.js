@@ -66,7 +66,7 @@ const { auraTarget, auraPlan, auraReadyPlan, AURA_READY_REACH, cooldownReady } =
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { createApproach } = require('./approach');   // le marcheur qui vient, pris en main avant son premier coup
 const { gather, woodExpeditionCount, woodExploreShape, deadBlockIsLive } = require('./skills/gather');
-const { trunksOf } = require('./skills/fellTree');
+const { trunksOf, treeSeconds } = require('./skills/fellTree');
 const { gotoWithTimeout } = require('./skills/explore');   // trajet borné ET interruptible (abortIf)
 // Kit de secours en coffre (run 10, 20/10) — décisions PURES, glue « KIT DE SECOURS EN COFFRE ».
 const { depositPlan, restorePlan, STASH_NEAR_BASE } = require('./stash');
@@ -105,7 +105,7 @@ const oregrab = require('./oregrab');
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
-  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel,
+  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, coalForIron,
   BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
@@ -7456,6 +7456,8 @@ async function runGoalSkill(goal, gen) {
   // HOME CAMPÉ (19/10) : le bois est en surface, mais pas dans le camp qui vient de nous tuer — campé
   // de nuit ou avec un hostile signalé là-haut, pas de trajet (ni signet de chantier) : on tente le
   // skill sur place, et le besoin de bois reste armé pour la prochaine passe (cooldown 2 min).
+  const _fuel = DONOR_FUEL.has(goal.name) ? await donorFuel(_tok) : null;
+  if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
   if (woodTripWanted(goal)) {
     _lastWoodTripAt = Date.now();
     if (!safeHomeVeto('wood_trip')) {
@@ -7613,7 +7615,7 @@ async function runGoalSkill(goal, gen) {
     // NethBot3 bouclait sur une forêt pelée), borné 120 s ; le repli reste le bois.
     if (FUEL_GOALS.has(goal.name)) {
       const seen = fuelInSight();
-      const pick = nearestFuel(seen);
+      const pick = _fuel ? (_fuel === 'coal' ? 'coal' : 'wood') : nearestFuel(seen);
       if (pick === 'coal' || (pick === null && goal.name === 'armor_fuel' && seen.hasPick)) {
         const rc = await boundedTask((tok) => gather(bot, pick === 'coal'
           ? { name: ['coal_ore', 'deepslate_coal_ore'], count: 3, explore: false, maxDistance: 48 }
@@ -7646,7 +7648,7 @@ async function runGoalSkill(goal, gen) {
     // sous l'herbe PARTOUT → pas de pierre visible ≤32 ? on creuse 4 blocs et on mine sur place.
     if (goal.args.name === 'stone') return gatherStone(goal);
     // But CHARBON pour une fonte alors que le bois est plus proche : quelques bûches font la même chaleur.
-    if (FUEL_GOALS.has(goal.name) && nearestFuel(fuelInSight()) === 'wood') {
+    if (FUEL_GOALS.has(goal.name) && (_fuel ? _fuel !== 'coal' : nearestFuel(fuelInSight()) === 'wood')) {
       const logs = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
       const rw = await gatherWoodSafely({ name: logs, count: 4, explore: false, maxDistance: 48, fell: true });
       if (rw && rw.ok) return rw;
@@ -11475,6 +11477,38 @@ function mineSmeltMin() {
 function furnaceHolds(g) {
   return furnaceStay({ job: _furnaceJob, now: Date.now(), near: furnaceJobNear(), skill: g && g.skill,
     local: !!(g && g.args && g.args.name === 'stone') });
+}
+
+const DONOR_FUEL = new Set(['help_fuel', 'help_coal']);
+/**
+ * À COURT EN PORTANT UN COÉQUIPIER (24/12 : 15 sorties en 69 parties, 55 s pièce ; cinq fois 25 à 62 s de marche vers un arbre « à 4 ou 28 blocs »,
+ * de l'autre côté de la roche, la pioche cassée en route trois fois). Les secondes d'abord : le charbon en vue par la route calculée, l'arbre d'ici
+ * à pied, celui de la base par /home. La base gagne : il y est quand on rend la main. → 'coal' | 'wood' | 'home' | null (furnaceJob.fuelRoute).
+ */
+async function donorFuel(tok) {
+  const t0 = Date.now(), s = { coal: null, wood: null, home: null };
+  try {
+    const here = bot.entity.position.clone(), base = rdvSafeNow(true);
+    const ids = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log')).map((n) => bot.registry.blocksByName[n].id);
+    const trees = (from, maxDistance) => treeSeconds(bot, from, { ids, cell: _routeCell(1), claims: _teamClaims, maxDistance });
+    const wood = await trees(here, 48);
+    s.wood = wood === undefined ? null : wood;
+    if (bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))) {
+      const ores = require('./ores').scanExposedOres(bot, { maxDistance: 24, count: 8, names: ['coal_ore', 'deepslate_coal_ore'] }) || [];
+      const plan = ores.length ? await _routePlan(ores, { maxS: 20 }) : null;
+      if (plan && plan.r) s.coal = plan.r.rest[0];
+    }
+    if (base && _distTo(base) >= 20) { const at = here.clone(); at.x = base.x; at.y = base.y; at.z = base.z; s.home = await trees(at, 32); }
+  } catch (e) { swallow('help:fuel', e); }
+  let pick = fuelRoute(s);
+  const calc_ms = Date.now() - t0;
+  if (pick === 'home' && !tok.cancelled) {
+    const w = await safeWarpHome('safe', { ctx: 'iron_aid' });
+    if (!(w && w.warped)) pick = fuelRoute({ ...s, home: null });
+  }
+  const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : v === undefined ? 'unread' : null);
+  emit({ type: 'fuel_route', pick, coal_s: r1(s.coal), wood_s: r1(s.wood), home_s: r1(s.home), calc_ms, took_ms: Date.now() - t0 });
+  return pick;
 }
 
 /** Combustible visible : distance du charbon EXPOSÉ et du bois le plus proche (null = pas en vue), pioche ? */

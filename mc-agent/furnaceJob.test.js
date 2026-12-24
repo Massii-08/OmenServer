@@ -260,6 +260,17 @@ test('nearWorkPick : fer visible, puis la grappe d à côté ; à court de charb
   assert.strictEqual(F.nearWorkPick({ ...base, ironWanted: false }).kind, 'coal');
 });
 
+// 24/12, carteB21/NethBot1 : 61 s de percée vers un arbre à 28 blocs, la base et ses arbres à une commande de là.
+test('fuelRoute : le combustible le plus vite en main, trajet compris', () => {
+  assert.strictEqual(F.fuelRoute({ coal: null, wood: null, home: 3 }), 'home', 'aucun arbre à pied d ici');
+  assert.strictEqual(F.fuelRoute({ coal: null, wood: null, home: undefined }), 'home', 'base trop loin pour être lue : elle a des arbres');
+  assert.strictEqual(F.fuelRoute({ coal: null, wood: 6, home: 3 }), 'wood', '/home coûte cinq secondes');
+  assert.strictEqual(F.fuelRoute({ coal: null, wood: 12, home: 3 }), 'home');
+  assert.strictEqual(F.fuelRoute({ coal: 4, wood: 6, home: 3 }), 'coal');
+  assert.strictEqual(F.fuelRoute({ coal: 9, wood: null, home: null }), 'coal', 'maison campée');
+  assert.strictEqual(F.fuelRoute({ coal: null, wood: null, home: null }), null, 'rien de mesuré : comme avant');
+});
+
 test('nearestFuel : le plus proche des deux ; le charbon exige une pioche', () => {
   assert.strictEqual(F.nearestFuel({ coal: 8, wood: 20, hasPick: true }), 'coal');
   assert.strictEqual(F.nearestFuel({ coal: 30, wood: 10, hasPick: true }), 'wood');
