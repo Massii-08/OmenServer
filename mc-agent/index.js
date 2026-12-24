@@ -3717,7 +3717,7 @@ async function ironAidPhaseStep(objT, mates, now) {
     return switchObjective('diamond', 'iron_aid_done');
   }
   _ironAidIdle = 0;
-  _ironAid = null;
+  _ironAid = null; _ironAidAt = 0;                             // plan effacé, cache aussi : sinon la chaîne d'aide lit « personne » et finit à vide
   const others = (mates || []).filter((m) => m && m.name !== bot.username);
   noteIronMates(others, now);
   if (objT !== 'diamond' || now - _teamSwitchAt < TEAM_SWITCH_COOLDOWN_MS) return false;

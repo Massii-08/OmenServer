@@ -225,6 +225,15 @@ test('au diamant alors qu un coéquipier n a pas fini → iron_help ; plus perso
   assert.ok(sb.calls.includes('switch:diamond:iron_aid_done'));
 });
 
+// carteE7/NethBot2 9,75 : rappelé du diamant, chaîne d'aide « finie » en 5 ms (plan effacé, cache gardé), cinq lingots jamais remis.
+test('rappelé du diamant : la chaîne d aide voit son plan tout de suite', async () => {
+  const sb = sandbox({ objective: 'diamond' });
+  assert.strictEqual(sb.G('ironAidNow')().to, 'NethBot2');
+  sb.t += 2000;
+  assert.strictEqual(await sb.G('ironAidPhaseStep')('diamond', sb.mates, sb.t), true);
+  assert.strictEqual((sb.G('ironAidNow')() || {}).to, 'NethBot2');
+});
+
 test('bot seul, bot pas fini : rien', async () => {
   for (const o of [{ mates: [], objective: 'diamond' }, { worn: FULL.slice(1), objective: 'diamond' }]) {
     const sb = sandbox(o);
