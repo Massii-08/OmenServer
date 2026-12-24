@@ -30,6 +30,7 @@ const PUSH_MOVED = 0.7;
 const BAD_TRIES = 2;
 const BAD_MS = 45000;
 const BAD_COST = 101;           // > 100 : la bibliothèque écarte la case
+const SAFE_FALL = 3.05;         // au-delà une chute blesse, 1 PV par bloc, et chaque PV repris coûte 1,5 de faim
 
 const free = (n) => !!n && n.toBreak.length === 0 && n.toPlace.length === 0;
 const cellKey = (n) => Math.floor(n.x) + ',' + Math.floor(n.y + 0.01) + ',' + Math.floor(n.z);
@@ -53,19 +54,22 @@ function columnSafe(moves, cache, x, y, z) {
 /**
  * En courant (ou en sautant tout de suite) droit vers `node`, y arrive-t-on d'une traite ? Vraie physique, état réel, et l'allure permise :
  * sprint coupé par la faim, le saut jugé en courant n'était jamais tenté par la bibliothèque, qui le juge au pas.
+ * `top` : hauteur du dernier appui. Dans une pente raide il survolait les paliers, 4 à 6 blocs de chute à chaque fois (dixv1/NethBot1,
+ * dixu3/NethBot2 : 6 points de faim partis à reprendre les PV avant même d'arriver à la base).
  */
-function glides(bot, world, moves, cache, node, jump) {
+function glides(bot, world, moves, cache, node, jump, top = bot.entity.position.y) {
   const st = new PlayerState(bot, { forward: true, back: false, left: false, right: false, jump, sprint: moves.allowSprinting !== false, sneak: false });
   const low = Math.min(st.pos.y, node.y) - 0.6;
   for (let i = 0; i < (jump ? JUMP_TICKS : RUN_TICKS); i++) {
     st.yaw = Math.atan2(st.pos.x - node.x, st.pos.z - node.z);
     bot.physics.simulatePlayer(st, world);
-    if (st.isCollidedHorizontally || st.isInWater || st.isInLava || st.isInWeb || st.pos.y < low) return false;
+    if (st.isCollidedHorizontally || st.isInWater || st.isInLava || st.isInWeb || st.pos.y < low || top - st.pos.y > SAFE_FALL) return false;
+    top = st.onGround ? st.pos.y : Math.max(top, st.pos.y);
     const y = Math.floor(st.pos.y + 0.01);
     for (let x = Math.floor(st.pos.x - HALF); x <= Math.floor(st.pos.x + HALF); x++) {
       for (let z = Math.floor(st.pos.z - HALF); z <= Math.floor(st.pos.z + HALF); z++) if (!columnSafe(moves, cache, x, y, z)) return false;
     }
-    if (Math.abs(node.x - st.pos.x) <= REACH && Math.abs(node.z - st.pos.z) <= REACH && Math.abs(node.y - st.pos.y) < 1) return true;
+    if (Math.abs(node.x - st.pos.x) <= REACH && Math.abs(node.z - st.pos.z) <= REACH && Math.abs(node.y - st.pos.y) < 1) return top - node.y <= SAFE_FALL;
   }
   return false;
 }
@@ -94,7 +98,7 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
   let path = null, partial = false, aim = null, skipped = [], restUntil = 0;
   let startAt = null, wanted = null, halt = 0, push = 0, pushFrom = null;
   const zero = () => ({ t: now(), ticks: 0, blocks: 0, cut: 0, jumps: 0, soft: 0, dead: 0 });
-  let sum = zero(), last = null;
+  let sum = zero(), last = null, top = null;     // top : le dernier appui, ou le sommet du saut en cours
   const calm = () => { halt = 0; push = 0; pushFrom = null; };
 
   /** Relance le calcul d'ici sans lâcher les touches (`goal_moved`), sans passer par setGoal ni ses verrous. */
@@ -141,8 +145,9 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     while (path.length > 1 && n < CUTS_PER_TICK && free(path[0]) && free(path[1])) {
       const next = path[1];
       if (Math.hypot(next.x - e.position.x, next.z - e.position.z) > LOOK) break;
-      if (!glides(bot, world, moves, cache, next, false)) {
-        if (!e.onGround || next.y - e.position.y <= 0.6 || !glides(bot, world, moves, cache, next, true)) break;
+      const from = top == null ? e.position.y : top;
+      if (!glides(bot, world, moves, cache, next, false, from)) {
+        if (!e.onGround || next.y - e.position.y <= 0.6 || !glides(bot, world, moves, cache, next, true, from)) break;
         sum.jumps++;
       }
       skipped.push(path.shift()); n++;
@@ -176,6 +181,8 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
 
   // Avant elle : couper court d'ici. `here()` lui fait noter que le bot avance.
   bot.prependListener('physicsTick', () => {
+    const e = bot.entity;
+    top = top == null || e.onGround || e.isInWater ? e.position.y : Math.max(top, e.position.y);
     if (wanted !== null && bot.getControlState('forward') !== wanted) calm();   // un autre tient les touches
     if (path && path.length && !partial && cut()) path.unshift(here());
   });

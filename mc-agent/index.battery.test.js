@@ -19,7 +19,7 @@ const T0 = 1_800_000_000_000;
 const FNS = ['_furnaceDist', 'furnaceJobNear', 'setFurnaceJob', 'deferFurnaceJob', 'placeFurnace', 'emptyFurnace', 'furnaceHands', 'craftHands', 'furnaceCraftable',
   'placeExtraFurnace', 'loadFurnace', 'furnaceLit', 'startFurnaceJob', 'furnaceCalm', 'takeFurnace', 'collectFurnaceJob', 'finishFurnaceJob', 'workNearFurnace', 'cookIron', '_invTotal',
   'setParkedFurnaces', 'parkFurnaceJob', 'adoptFurnace', '_distToJob', 'adoptNearbyFurnace', '_jobHas', 'furnacePocket', 'isMyFurnace', 'noteFurnaceDug', '_workAt', 'furnaceHome', 'furnaceHop',
-  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'stoneByStair', 'digFurnaceStone', 'stoneNearFurnace', 'pocketShows', 'nearNeedsNow'];
+  'furnaceReach', 'furnaceCarve', 'furnaceMakeWay', 'openMyFurnace', 'smashFurnace', 'takeDoneFurnace', 'lastItems', 'batteryHere', 'stoneHere', 'stoneByStair', 'digFurnaceStone', 'stoneNearFurnace', 'pocketShows', 'ironToCookNow', 'nearNeedsNow'];
 
 const key = (p) => `${p.x},${p.y},${p.z}`;
 /** o.near : ce qui est en vue autour du four ({ coal, stone, wood }) ; o.bag : la poche ; o.onOpen(sb, pos, n) : avant chaque ouverture ; o.dead : cases qui ne s'ouvrent pas ; o.mute : chargement perdu. */
@@ -61,7 +61,7 @@ function sandbox(o = {}) {
     pfGoals: { GoalNear: function G(x, y, z) { Object.assign(this, { x, y, z }); } }, vec3Lib: (x, y, z) => ({ x, y, z }),
     _workSet: false, _workPos: null, loadBaseState: () => sb.memo || {}, saveBaseState: (m) => { sb.memo = m; },
     isInWater: () => false, nightLockdownNow: () => false, nightUndergroundNow: () => false, settleSurvivalKit: async () => {},
-    _wornArmor: () => new Set(), stepAsideForTable: async () => false, findLandTarget: () => null, makeRoomForTableReclaim: async () => {}, stopMotion() {},
+    _wornArmor: () => new Set(o.worn || []), ironAidPure: require('./ironAid'), ironAidNow: () => o.aid || null, teamIronNow: () => o.team || 0, stepAsideForTable: async () => false, findLandTarget: () => null, makeRoomForTableReclaim: async () => {}, stopMotion() {},
     waitForBlock: async (p, n) => block(p).name === n, sleep: async (ms) => { clock.t += ms; settle(); if (o.onSleep) o.onSleep(sb); }, cellPlaceOpts: () => ({}),
     withTimeout: (p) => p, openFurnaceSoon: (b, block) => b.openFurnace(block), boundedTask: async (start) => start(sb.taskToken), lavaGuard: { strictFor() {} }, homewarp: { goWork() {}, bookmark: () => false }, awaitWarp: async () => ({}),
     placeBlockNear: async () => { sb.depth.push(sb._craftDepth); clock.t += 200; const p = { x: 1, y: 64, z: 0 }; put(p); return { ok: true, pos: p }; },
@@ -221,6 +221,20 @@ test('pendant la cuisson, il ne ramasse que ce qui manque : le reste du temps il
   assert.deepStrictEqual([...dark.gathers], [['coal_ore', 3]], 'plus rien à brûler ensuite');
   const wood = await run({ near: { stone: true, wood: true }, woodNeed: 13, bag: { furnace: 3, coal: 6, cobblestone: 10 } });
   assert.deepStrictEqual([...wood.gathers], [['oak_log', 4]], 'bâtons, bouclier : le bois qui manque');
+});
+
+// 24/12 (carteC20 et carteD10/NethBot1) : complet, il part miner pour un coéquipier et n'a plus rien à brûler, 63 et 34 s pour un arbre.
+test('sa dernière pièce cuit et un coéquipier attend un plastron : il prend de quoi fondre huit fers de plus', async () => {
+  const coal = async (o) => {
+    const sb = sandbox({ near: { coal: true }, worn: ['iron_boots', 'iron_helmet', 'iron_leggings'], ...o, bag: { ...RICH, torch: 8, furnace: 3, coal: 3, cobblestone: 10, ...o.bag } });
+    assert.strictEqual((await sb.cookIron(8, 'armor', { work: true })).got, 8);
+    clean(sb);
+    return JSON.stringify(sb.gathers);
+  };
+  assert.strictEqual(await coal({ team: 8 }), '[["coal_ore",3]]', 'un charbon par four');
+  assert.strictEqual(await coal({}), '[]', 'personne n attend : il reste devant');
+  assert.strictEqual(await coal({ team: 8, bag: { coal: 6 } }), '[]', 'il a déjà de quoi');
+  assert.strictEqual(await coal({ team: 0, aid: { to: 'NethBot2', need: 8 } }), '[["coal_ore",3]]', 'une pièce d avance se fond aussi');
 });
 
 // 24/12 : collectBlock prend une pierre toutes les deux secondes, 12 en 25 s.

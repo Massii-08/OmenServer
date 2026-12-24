@@ -5,23 +5,24 @@
 // meilleure : la première atteinte est celle qui rapporte le plus, trajet compris. Module PUR.
 //
 // Mesuré sur 249 sorties de 17 parties (23/12) :
-const MINE_S = { hill: 2.0, cave: 3.1 };   // secondes par fer, ramassage compris
+const MINE_S = { hill: 2.0, cave: 3.1, drop: 0.4 };   // secondes par fer, ramassage compris ; `drop` : du fer déjà cassé, resté au sol (looseIron.js)
 const SMELT_S = 45;                        // un retour au four : le même prix pour 6 fers que pour 20
 const SMELT_IRON = 6;                      // en dessous, on n'y retourne pas à chaque fois
 const IRON_S = 11;                         // ce qu'un fer vaut, tout compris : de 9 à 13, 63 vrais départs restent à moins de 13 % du meilleur choix possible
 const NEED = 24;                           // une armure : le minerai de trop ne vaut rien
 // Le trajet deviné, tant qu'il n'est pas calculé : ajusté sur 558 trajets calculés, à 10 s près. En montagne le minerai est dans la roche.
-const TRIP = { hill: { at: 20, flat: 0.55, down: 0, up: 0.45 }, cave: { at: 3.5, flat: 0.57, down: 0.9, up: 0.6 } };
+const TRIP = { hill: { at: 20, flat: 0.55, down: 0, up: 0.45 }, cave: { at: 3.5, flat: 0.57, down: 0.9, up: 0.6 }, drop: { at: 2, flat: 0.4, down: 0.3, up: 0.6 } };   // au sol : par le passage qu'il a ouvert
 const KEEP = 4;                            // grappes suivies par la recherche : au-delà, le choix n'est pas meilleur et le calcul une fois et demie plus long
 const SURE_S = 10;                         // l'écart moyen entre un trajet deviné et le vrai
 
 /** PUR — fer attendu. En montagne tout se voit (pas d'anti-xray au-dessus de 64) ; en grotte la roche cache le reste du filon : 5,9 vus, 8,5 rapportés. */
 function ironOf(kind, seen) { return kind === 'cave' ? 1 + 1.3 * seen : seen; }
 
-/** PUR — ce que la grappe rapporte, en secondes, avant son trajet. Sous 6 fers, presque rien : elle ne vaut que toute proche. */
+/** PUR — ce que la grappe rapporte, en secondes, avant son trajet. Sous 6 fers, presque rien : elle ne vaut que toute proche. Au sol, c'est un
+ *  crochet avant la grappe suivante, pas un retour au four de plus. */
 function gainOf(kind, seen, need = NEED) {
   const iron = Math.min(Math.max(1, need), ironOf(kind, seen));
-  return iron * (IRON_S - MINE_S[kind]) - SMELT_S * Math.min(1, iron / SMELT_IRON);
+  return iron * (IRON_S - MINE_S[kind]) - (kind === 'drop' ? 0 : SMELT_S * Math.min(1, iron / SMELT_IRON));
 }
 
 /** PUR — ce qu'une grappe vue de `from` promet, en secondes : ce qu'elle rapporte moins le trajet deviné. */
