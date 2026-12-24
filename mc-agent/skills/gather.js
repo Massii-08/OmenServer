@@ -168,12 +168,12 @@ async function gather(bot, { name, count = 1, maxDistance = 64, explore: doExplo
     await defendIfNeeded(bot);
     if (fell && fellFails < FELL_MAX_FAILS) {
       const f = await fellNearestTree(bot, { ids, want: count - got, maxDistance, isDead, goto: gotoWithTimeout,
-        claims: bot._teamClaims, danger, defend: () => defendIfNeeded(bot),
+        claims: bot._teamClaims, cell: bot._treeCell, danger, defend: () => defendIfNeeded(bot),
         outfit: typeof afterTree === 'function' ? (n) => afterTree(count - got - n) : null }, token);
       if (f.tree) {
         got += f.got || 0;
         const ev = { x: f.tree.x, y: f.tree.y, z: f.tree.z, n: f.tree.n, got: f.got || 0, dug: f.dug || 0,
-          dist: f.dist, walk_ms: f.walk_ms, took_ms: f.took_ms, left: f.left, dy: f.dy, why: f.why, err: f.err };
+          dist: f.dist, est_s: f.est_s, walk_ms: f.walk_ms, took_ms: f.took_ms, left: f.left, dy: f.dy, why: f.why, err: f.err };
         if (bot._emit) bot._emit(Object.assign({ type: f.ok ? 'tree_felled' : 'tree_failed' }, ev, f.reason ? { reason: f.reason } : {}));
         if (f.got > 0 && bot._emit && bot._worldKey) {
           try {

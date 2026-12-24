@@ -228,6 +228,80 @@ test('claimTree : partis l un après l autre, trois bots prennent trois troncs ;
   assert.deepStrictEqual(F.claimTree(null, [], ctx, 'B1'), { tree: null, key: null });
 });
 
+// 24/12 : 19 arbres sur 239 n'avaient aucun chemin à pied, et prenaient 60 % de la marche. Carte n°1 : l'un d'eux, « à 17 blocs, de plain-pied »,
+// passait devant ceux du bas de la pente (12 à 30 s, dix parties de suite, trois chutes de 19 blocs).
+const { sliced } = require('../oreRoute');
+const AIR = { k: 0, s: 0 }, ROCK = { k: 1, s: 1 }, LEAVES = { k: 2, s: 0.65 };
+/** Relief : `h(x, z)` = hauteur des pieds ; `over` = cases particulières. */
+const relief = (h, over = {}) => (x, y, z) => over[`${x},${y},${z}`] || (y < h(x, z) ? ROCK : AIR);
+const flood = (cell, trunks, ctx) => sliced(F.walkTimes(cell, trunks, { pos: { x: 0.5, y: 70, z: 0.5 }, want: 11, ...ctx }));
+const RAVINE = (x) => (x >= 8 && x <= 10 ? 50 : 70);
+
+test('walkTimes : la marche par le sol, pas la ligne droite ; ravin, falaise ou mur : pas de chemin', async () => {
+  const one = async (cell, t, ctx) => (await flood(cell, [t], ctx)).get(F.treeKey(t));
+  const flat = await one(relief(() => 70), { x: 14, y: 70, z: 0, n: 7 });
+  assert.ok(flat > 2 && flat < 2.8, 'quatorze blocs à plat : ' + flat);
+  const slope = await one(relief((x) => 70 - Math.max(0, Math.min(8, x >> 1))), { x: 18, y: 62, z: 0, n: 7 });
+  assert.ok(slope > 3 && slope < 5, 'huit blocs plus bas par la pente : ' + slope);
+  const up = await one(relief((x) => 70 + Math.max(0, Math.min(8, x >> 1))), { x: 18, y: 78, z: 0, n: 7 });
+  assert.ok(up > slope && up < 7, 'la remontée coûte un peu plus : ' + up);
+  assert.strictEqual(await one(relief(RAVINE), { x: 14, y: 70, z: 0, n: 7 }), undefined, 'ravin sans fin');
+  const bridge = await one(relief((x, z) => (z === 20 ? 70 : RAVINE(x))), { x: 14, y: 70, z: 0, n: 7 });
+  assert.ok(bridge > 7, 'un passage à vingt blocs de là : le détour compte, ' + bridge);
+  assert.strictEqual(await one(relief((x) => (x >= 8 ? 74 : 70)), { x: 14, y: 74, z: 0, n: 7 }), undefined, 'falaise de quatre blocs');
+  assert.strictEqual(await one((x, y, z) => (x === 9 && y >= 70 ? { k: 4, s: Infinity } : relief(() => 70)(x, y, z)), { x: 14, y: 70, z: 0, n: 7 }), undefined, 'lave ou inconnu');
+  const wall = {}; for (let z = -127; z <= 127; z++) for (let y = 70; y < 80; y++) wall[`6,${y},${z}`] = LEAVES;
+  const leaves = await one(relief(() => 70, wall), { x: 14, y: 70, z: 0, n: 7 });
+  assert.ok(leaves > flat + 1.2 && leaves < flat + 1.5, 'deux feuilles à ouvrir : ' + leaves);
+  // Au départ, il est souvent posé sur un arbre : il en descend à travers les feuilles (carteB14/NethBot3, carteB20/NethBot2).
+  const top = {}; for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (let y = 72; y <= 74; y++) top[`${x},${y},${z}`] = LEAVES;
+  const perched = await one(relief(() => 70, top), { x: 14, y: 70, z: 0, n: 7 }, { pos: { x: 0.5, y: 75, z: 0.5 } });
+  assert.ok(perched > flat + 0.6 && perched < flat + 3, 'du haut d un arbre : ' + perched);
+});
+
+test('walkTimes : il s arrête dès que le reste ne peut plus gagner, avec un second choix', async () => {
+  let n = 0;
+  const cell = (x, y, z) => { n++; return relief(() => 70)(x, y, z); };
+  const t = [{ x: 5, y: 70, z: 0, n: 7 }, { x: -7, y: 70, z: 0, n: 7 }, { x: 40, y: 70, z: 0, n: 7 }];
+  const walk = await flood(cell, t);
+  assert.deepStrictEqual([...walk.keys()], [F.treeKey(t[0]), F.treeKey(t[1])]);
+  assert.ok(n < 8000, 'lectures : ' + n);
+});
+
+test('claimTree : l arbre d en face, sans chemin, passe après tous ceux qu on atteint', async () => {
+  const across = { x: 14, y: 70, z: 0, n: 7 }, near = { x: -3, y: 70, z: 0, n: 5 }, far = { x: -20, y: 70, z: 5, n: 6 };
+  const ctx = { pos: { x: 0.5, y: 70, z: 0.5 }, want: 11 };
+  const trunks = [across, near, far];
+  assert.strictEqual(F.pickTrunk([across, far], ctx), across, 'à vol d oiseau');
+  const claims = createClaims({ file: claimsFile(), owner: 'NethBot2' });
+  claims.tryClaim(F.treeKey(near));                             // le sien est pris : c'est là qu'il partait en face
+  const free = trunks.filter((t) => t !== near);
+  const walk = await flood(relief(RAVINE), free, ctx);
+  assert.strictEqual(F.claimTree(createClaims({ file: claimsFile(), owner: 'NethBot3' }), free, { ...ctx, walk }, 'NethBot3').tree, far);
+  assert.strictEqual(F.pickTrunk([across], { ...ctx, walk }), across, 'rien d autre : il essaie quand même');
+});
+
+test('gather fell : il prend l arbre qu il peut rejoindre à pied et le dit ; monde illisible ou aucun chemin → comme avant', async () => {
+  const cut = async (cellOf) => {
+    const blocks = {}; for (let x = 8; x <= 10; x++) for (let z = -90; z <= 90; z++) for (let y = 45; y <= 69; y++) blocks[`${x},${y},${z}`] = 'air';
+    const w = world({ trees: [{ x: 14, z: 0, h: 5 }, { x: -18, z: 0, h: 5 }], blocks });
+    w.bot._treeCell = cellOf(w.bot);
+    const r = await gather(w.bot, { name: ['oak_log'], count: 5, fell: true });
+    assert.strictEqual(r.got, 5);
+    return { tree: w.calls.emits.find((e) => e.type === 'tree_felled'), choice: w.calls.emits.find((e) => e.type === 'tree_choice') };
+  };
+  const real = (bot) => () => (x, y, z) => (bot.blockAt({ x, y, z }).boundingBox === 'block' ? ROCK : AIR);
+  const a = await cut(real);
+  assert.strictEqual(a.tree.x, -18);
+  assert.ok(a.tree.est_s > 2.8 && a.tree.est_s < 3.6, 'temps prévu : ' + a.tree.est_s);
+  assert.deepStrictEqual([a.choice.x, a.choice.est_s, a.choice.was], [-18, a.tree.est_s, { x: 14, y: 70, z: 0, est_s: null }]);
+  for (const other of [() => undefined, () => () => { throw new Error('colonne absente'); }, () => () => () => ({ k: 4, s: Infinity })]) {
+    const b = await cut(other);
+    assert.strictEqual(b.tree.x, 14);
+    assert.strictEqual(b.choice, undefined);
+  }
+});
+
 test('gather fell : l arbre est réservé pendant la coupe, rendu après, et rendu aussi quand la marche échoue ou que le bot est coupé', async () => {
   const file = claimsFile();
   const seen = createClaims(file, { username: 'NethBot2' });
