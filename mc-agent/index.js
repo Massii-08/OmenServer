@@ -11366,6 +11366,7 @@ function fuelInSight() {
 const NEAR_WORK_NAMES = {
   iron: ['iron_ore', 'deepslate_iron_ore'], coal: ['coal_ore', 'deepslate_coal_ore'], stone: ['stone'],
 };
+const NEAR_WORK_DROPS = { iron: /^raw_iron$/, site: /^raw_iron$/, coal: /^coal$/, stone: /^cobblestone$/, wood: /_log$/ };
 /**
  * Corvée de pierre pendant la cuisson, par l'escalier elle aussi (24/12 : collectBlock, une pierre toutes les deux secondes) ; il garde
  * le temps d'en remonter. → { ok, got, reason }
@@ -11449,12 +11450,16 @@ async function workNearFurnace(until, tok) {
     lavaGuard.strictFor(Math.min(left, 30000), t0);
     const ore = w.kind === 'iron' || w.kind === 'coal';
     const skip = (p) => !around(p) || (ore && !ores.isExposed(bot, p));
-    const r = w.kind === 'site'
+    const held = () => _invTotal((i) => NEAR_WORK_DROPS[w.kind].test(i.name));
+    const n0 = held();
+    let r = w.kind === 'site'
       ? await boundedTask((t) => runMountainIron({ target: site, tok: t, deadline: until + SIDE_OVER_MS }), left + SIDE_OVER_MS + 5000, { name: 'near_furnace', parent: tok || undefined })
       : w.kind === 'stone' ? await stoneNearFurnace(w.count, until, tok || taskToken)
       : await boundedTask((t) => gather(bot, { name: names(w.kind), count: w.count, explore: false, maxDistance: range, collectTimeoutMs: 12000, lavaClear: 2, skip }, t),
         Math.max(8000, left - 3000), { name: 'near_furnace', parent: tok || undefined });   // 3 s pour revenir devant
     away = true;
+    // Coupée par l'échéance, la corvée rend `timeout` sans son compte : la poche fait foi.
+    if (!(r && r.ok) && held() > n0) r = Object.assign({}, r, { ok: true, got: held() - n0 });
     // Une sorte qui rend se refait tant que le four cuit ; ratée, ou rendue sans rien faire : plus avant la fin.
     if (!(r && r.ok && r.got !== 0) || Date.now() - t0 < 1000) tried.push(w.kind);
     emit({ type: 'near_furnace_work', kind: w.kind, want: w.count || undefined, ok: !!(r && r.ok), got: (r && (r.iron_got || r.got)) || 0, reason: (r && r.reason) || null, took_ms: Date.now() - t0,

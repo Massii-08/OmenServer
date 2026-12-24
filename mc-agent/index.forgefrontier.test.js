@@ -82,7 +82,7 @@ function sandbox(o = {}) {
   };
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + [letSrc('_forgeWait'), letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('IRON_EXTRA_FUEL'), constSrc('FUEL_GOALS'), letSrc('_forgeFuelAt'), constSrc('FORGE_FUEL_RETRY_MS'), constSrc('FORGE_FUEL_MS'), letSrc('_forgeRetryAt'), constSrc('FORGE_RETRY_MS'), constSrc('FORGE_MAX_MS'),
-    constSrc('FORGE_SKIP_SKILLS'), constSrc('ARMOR_FIRST_GOALS'), constSrc('NEAR_WORK_NAMES'), letSrc('_pickupEquipTimer'), 'const PICKUP_EQUIP_DELAY_MS = 1200;'].concat(FNS.map(fnSrc))
+    constSrc('FORGE_SKIP_SKILLS'), constSrc('ARMOR_FIRST_GOALS'), constSrc('NEAR_WORK_NAMES'), constSrc('NEAR_WORK_DROPS'), letSrc('_pickupEquipTimer'), 'const PICKUP_EQUIP_DELAY_MS = 1200;'].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.G = (n) => eval(n);').join('\n'), sb);
   return sb;
 }

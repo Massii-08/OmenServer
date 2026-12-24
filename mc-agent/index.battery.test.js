@@ -100,7 +100,7 @@ function sandbox(o = {}) {
       return { ok: false, reason: 'max_depth' };
     },
     gathers: [], woodStillNeeded: () => o.woodNeed || 0,
-    gather: async (b, a) => { sb.gathers.push([a.name[0], a.count]); clock.t += 5000; if (o.away) Object.assign(pos, o.away); return { ok: false, reason: 'collect_failed' }; },
+    gather: async (b, a) => { sb.gathers.push([a.name[0], a.count]); clock.t += 5000; if (o.away) Object.assign(pos, o.away); for (const n of Object.keys(o.cut || {})) add(n, o.cut[n]); return { ok: false, reason: o.cut ? 'timeout' : 'collect_failed' }; },
     require: () => ({ scanExposedOres: (b, q) => (near.coal && q.names.includes('coal_ore') ? [{ x: 4, y: 64, z: 0 }] : []) }),
     smeltWithFurnace: async (i, out, n) => { sb.direct = n; return { ok: true, got: n }; },
     bot: {
@@ -130,7 +130,7 @@ function sandbox(o = {}) {
     },
   };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('NEAR_WORK_NAMES'), constSrc('STONE_FOE_DIST'), constSrc('STONE_DIG_MAX_MS')].concat(FNS.map(fnSrc))
+  vm.runInContext("'use strict';\n" + [letSrc('_furnaceJob'), letSrc('_furnaceJobBusy'), letSrc('_furnaceWaitUntil'), letSrc('_parkedFurnaces'), letSrc('_extraWhy'), constSrc('NEAR_WORK_NAMES'), constSrc('NEAR_WORK_DROPS'), constSrc('STONE_FOE_DIST'), constSrc('STONE_DIG_MAX_MS')].concat(FNS.map(fnSrc))
     .concat(FNS.map((n) => `this.${n} = ${n};`), 'this.job = () => _furnaceJob; this.parked = () => _parkedFurnaces;').join('\n'), sb);
   return sb;
 }
@@ -255,6 +255,18 @@ test('la corvée finie, il revient devant le four, il n attend pas là-bas que l
   assert.ok(sb.went[0] - T0 < 12000, `parti à ${(sb.went[0] - T0) / 1000} s, la cuisson en dure 80`);
   assert.strictEqual(sb.went.length, 1);
   clean(sb);
+});
+
+// 24/12, sept parties : 34 charbons ramassés par 15 corvées comptées comme ratées, 69 pierres par 10 autres.
+test('corvée coupée par la fin de la cuisson : ce qui est en poche compte', async () => {
+  const run = async (o) => {
+    const sb = sandbox({ near: { coal: true }, bag: { ...RICH, torch: 8, furnace: 3, coal: 3, cobblestone: 10 }, ...o });
+    assert.strictEqual((await sb.cookIron(8, 'armor', { work: true })).got, 8);
+    clean(sb);
+    return sb.events.filter((e) => e.type === 'near_furnace_work').map((e) => [e.kind, e.ok, e.got, e.reason]);
+  };
+  assert.deepStrictEqual(await run({ cut: { coal: 3 } }), [['coal', true, 3, 'timeout']]);
+  assert.deepStrictEqual(await run({}), [['coal', false, 0, 'collect_failed']]);
 });
 
 test('sans pierre ni four de rechange : un seul four, comme avant', async () => {
