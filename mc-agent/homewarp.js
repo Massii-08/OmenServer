@@ -303,6 +303,9 @@ function isTpAlreadyPending(msg) {
  */
 function secureTactic(s = {}) {
   if (s.inWater) return 'float';
+  // Un mur ne sert qu'à tenir l'attente d'un serveur à délai. Sans délai, /home prend 0,3 s et le mur jusqu'à 6 : devant un
+  // essaim, 21 bots sur 48 sont morts avant même l'envoi (24/12).
+  if (s.warmup === false) return 'none';
   const hostiles = s.hostiles || 0;
   const blocks = s.blocks || 0;
   if (hostiles >= 1 && blocks >= 4) return 'seal';

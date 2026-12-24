@@ -64,11 +64,11 @@ test('watchdog PV : bande 6-10 dégradée (home campé / refusé) → null, jama
   assert.deepStrictEqual({ ...refused.api.imminentVerdictNow(refused.api.imminentState()) }, { verdict: null, early: true, solo: false });
 });
 
-test('watchdog PV : ≤ 6 PV (escape, escape_no_warp si campé, repère à un mob quand la maison est à côté)', () => {
+test('watchdog PV : ≤ 6 PV (escape, repère si campé, repère à un mob quand la maison est à côté)', () => {
   const a = glue({ health: 4, hostiles: 2, worn: 4 });
   assert.deepStrictEqual({ ...a.api.imminentVerdictNow(a.api.imminentState()) }, { verdict: 'escape', early: false, solo: false });
   const b = glue({ health: 4, hostiles: 2, veto: true });
-  assert.strictEqual(b.api.imminentVerdictNow(b.api.imminentState()).verdict, 'escape_no_warp');
+  assert.strictEqual(b.api.imminentVerdictNow(b.api.imminentState()).verdict, 'bookmark', 'plus de maison : il se bat ou se replie, jamais planté');
   const c = glue({ health: 3, hostiles: 1 });
   assert.strictEqual(c.api.imminentVerdictNow(c.api.imminentState()).verdict, 'bookmark');
 });
@@ -97,7 +97,8 @@ test('watchdog PV : un seul ennemi → départ ; /home indisponible → signet, 
   assert.strictEqual(v({ health: 2.5, hostiles: 3, lone }).solo, false, 'un essaim n est pas un seul ennemi');
   assert.strictEqual(v({ health: 8, worn: 2, shooter: true }).verdict, 'escape');
   assert.strictEqual(v({ health: 5, shooter: true, veto: true }).verdict, 'bookmark');
-  assert.strictEqual(v({ health: 5, hostiles: 3, shooter: true, veto: true }).verdict, 'escape_no_warp', 'essaim : règle historique');
+  assert.strictEqual(v({ health: 5, hostiles: 3, shooter: true, veto: true }).verdict, 'bookmark', 'essaim sans maison : pas six secondes planté');
+  assert.strictEqual(v({ health: 5, water: true, veto: true }).verdict, 'escape_no_warp', 'dans l eau, la nage garde sa règle');
   assert.strictEqual(v({ health: 5, hostiles: 3, loot: true }).verdict, null);
   assert.strictEqual(v({ health: 5, water: true, loot: true }).verdict, 'escape', 'la noyade garde la main');
 });
@@ -252,6 +253,35 @@ test('câblage : un tour par seconde, un autre à chaque coup reçu, et qui a fr
   assert.match(spawn, /imminentTick\(\);\s*\n\s*\} catch \(e\) \{ _imminentBusy = false; \}\s*\n\s*\}, 1000\);\s*\n\s*bot\.on\('health', imminentOnHurt\);/);
   assert.match(SRC, /^bot\.on\('entityHurt', [^\n]*noteStruck\(source\)/m);
   assert.match(SRC, /^bot\.on\('entityDead', [^\n]*noteFoeDead\(e\)/m);
+});
+
+// ─── LE MUR AVANT LE /HOME (24/12) : 48 départs devant un essaim, 21 morts avant même l'envoi ; 0 sur 64 sans mur ───
+async function depart({ delai = 0, annule = 0, wet = false } = {}) {
+  const fil = [];
+  const sb = { bot: { inventory: { items: () => [{ name: 'cobblestone', count: 40 }] }, entity: { position: { x: 0, y: 12, z: 0, floored: () => ({ offset: () => ({}) }) } },
+    blockAt: () => null, chat: (c) => fil.push(c), setControlState() {} }, Date, Math,
+    HOME_SAFE: 'safe', SCAFFOLD: ['cobblestone'], _lifeGen: 1, lifeStale: () => false, taskToken: { cancelled: false }, safeHomeVeto: () => null, isInWater: () => wet,
+    nearbyHostiles: () => [1, 2, 3], homewarp, stopMotion() {}, emit() {}, _tpWarmupAt: delai,
+    awaitWarp: async () => (annule-- > 0 ? { warped: false, cancelled: true } : { warped: true }),
+    secureSpot: async (b, t) => { fil.push('mur:' + t); }, withTimeout: async (p) => p,
+    isSilentSafeFailure: () => false, _safeNoopStreak: 0, _waterLock: { holder: () => null }, noteSafeArrival: async () => {}, dashWatchOpen() {} };
+  vm.createContext(sb);
+  run(sb, fnSrc('safeWarpHome'));
+  const r = await sb.safeWarpHome('safe', { ctx: 'imminent' });
+  assert.strictEqual(r.warped, true);
+  return fil;
+}
+
+test('trois monstres collés, serveur sans délai : /home d abord, pas six secondes de mur (carteE6/NethBot2 5,07)', async () => {
+  assert.deepStrictEqual(await depart(), ['/home safe']);
+  assert.deepStrictEqual(await depart({ delai: T0 }), ['mur:seal', '/home safe'], 'serveur à délai : le mur tient l attente');
+  assert.deepStrictEqual(await depart({ annule: 1 }), ['/home safe', 'mur:seal', '/home safe'], 'annulé sous les coups : mur, puis second essai');
+  assert.deepStrictEqual(await depart({ wet: true }), ['mur:float', '/home safe'], 'dans l eau il flotte');
+});
+
+test('le délai du serveur s apprend de ses annonces et de ses annulations', () => {
+  assert.match(SRC, /^let _tpWarmupAt = 0;/m);
+  assert.match(SRC, /if \(homewarp\.isTpWarmup\(msg\) \|\| homewarp\.isTpCancelled\(msg\)\) _tpWarmupAt = Date\.now\(\);/);
 });
 
 test('planner : grotte sautée sous 12 PV (event throttlé 1 / min), visée au-dessus', () => {
