@@ -125,6 +125,8 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     q.n++;
     if (q.n >= BAD_TRIES) {
       q.until = t + BAD_MS;
+      // Pour un saut, la bibliothèque n'interroge que la case de la TÊTE à l'arrivée : sans elle, le même saut reprenait sans fin.
+      if (node.parkour) bad.set(cellKey({ x: node.x, y: node.y + 1, z: node.z }), q);
       const areas = pf().movements && pf().movements.exclusionAreasStep;
       if (areas && !guarded.has(areas)) {
         guarded.add(areas);
@@ -156,6 +158,15 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     return n > 0;
   }
 
+  /** Dans l'eau `jump` reste tenu : monté au-dessus d'une case plus basse, qu'elle ne compte qu'à moins d'un bloc, il tournait là jusqu'au `stuck`. */
+  function sunk() {
+    const p = bot.entity.position, n = path[0];
+    if (!bot.entity.isInWater || partial || path.length < 2 || !free(n) || busy()) return false;
+    if (Math.abs(n.x - p.x) > REACH || Math.abs(n.z - p.z) > REACH || p.y - n.y < 1) return false;
+    path.shift(); aim = path[0]; skipped = [];
+    return true;
+  }
+
   bot.on('path_update', (r) => {
     if (!r || !Array.isArray(r.path)) return;
     const was = partial;
@@ -184,6 +195,7 @@ function installStride(bot, { onEvent = () => {}, now = () => performance.now(),
     const e = bot.entity;
     top = top == null || e.onGround || e.isInWater ? e.position.y : Math.max(top, e.position.y);
     if (wanted !== null && bot.getControlState('forward') !== wanted) calm();   // un autre tient les touches
+    if (path && sunk()) path.unshift(here());
     if (path && path.length && !partial && cut()) path.unshift(here());
   });
   // Après elle : la case visée ne passe plus → on lui rend le chemin, puis on cherche ailleurs.
