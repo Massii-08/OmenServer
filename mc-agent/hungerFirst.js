@@ -8,7 +8,7 @@ const { FOOD_POINTS } = require('./food');
 const { REGEN_FOOD } = require('./reflexes');
 
 const HURT_HP = 10;                   // en dessous, une mauvaise rencontre au fond est une mort
-const CAVE_HURT_HP = 12;              // = caveIron.CAVE_MIN_HP : sous ce seuil la grotte est refusée
+const CAVE_HURT_HP = 12;              // sans grotte connue et sous ce seuil, il chasse avant la galerie
 const STARVING_FOOD = 4;              // famine : les PV vont tomber, blessé ou pas
 const EPISODE_MAX_MS = 6 * 60000;     // un épisode rend la main au bout de 6 min…
 const MAX_RUNS = 4;                   // …ou de 4 sorties (troupeau connu), 2 sinon : pas de boucle à vide

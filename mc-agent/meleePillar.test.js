@@ -79,6 +79,26 @@ test('pillarHoldStatus : mobs encore sous le pilier → on reste ; partis → cl
     'un squelette ne retient pas le bot là-haut');
 });
 
+test('pillarHoldStatus : personne frappé depuis 12 s → idle ; un coup le repousse ; champ absent → inchangé', () => {
+  const top = { x: 0, y: 67, z: 0 };
+  const far = [mob('zombie', 5, 64, 0)];
+  const st = (over) => mp.pillarHoldStatus(Object.assign({ self: top, entities: far, t0: 0 }, over)).why;
+  assert.strictEqual(mp.PILLAR_IDLE_MS, 12000);
+  assert.strictEqual(st({ now: 12000, lastHitAt: 0 }), 'idle');
+  assert.strictEqual(st({ now: 11999, lastHitAt: 0 }), null);
+  assert.strictEqual(st({ now: 20000, lastHitAt: 9000 }), null);
+  assert.strictEqual(st({ now: 20000 }), null);
+});
+
+test('pillarHoldStatus : « clear » seulement après 2 s de suite sans personne (seenAt)', () => {
+  const top = { x: 0, y: 67, z: 0 };
+  const st = (over) => mp.pillarHoldStatus(Object.assign({ self: top, entities: [], t0: 0 }, over)).why;
+  assert.strictEqual(mp.PILLAR_CLEAR_MS, 2000);
+  assert.strictEqual(st({ now: 5000, seenAt: 4000 }), null);
+  assert.strictEqual(st({ now: 6000, seenAt: 4000 }), 'clear');
+  assert.strictEqual(st({ now: 5000 }), 'clear');
+});
+
 test('pillarStrikeTarget : zombie collé au pied du pilier de 3 → à portée ; à 3 blocs de côté → non', () => {
   const top = { x: 0, y: 67, z: 0 };
   const z1 = mob('zombie', 0.7, 64, 0, { height: 1.95 });

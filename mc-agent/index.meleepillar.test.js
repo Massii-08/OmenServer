@@ -12,6 +12,7 @@ const respawnCamp = require('./respawnCamp');
 const { SCAFFOLD } = require('./skills/pillarUp');
 const goalHold = require('./goalHold');
 const bed = require('./bed');
+const { hasLineOfSight } = require('./threatgate');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 const fnSrc = (name) => {
@@ -37,13 +38,20 @@ function sandbox(opts = {}) {
   const ents = {};
   zombies.forEach((z, i) => { ents[i] = z; });
   const blocks = {};   // "x,y,z" → name
+  let clock = Date.now();   // horloge simulée : `sleep(ms)` l'avance (les délais de tenue se testent sans attendre)
+  const FakeDate = { now: () => clock };
+  const solid = (p, name) => ({ name, position: p, boundingBox: 'block' });
   const bot = {
     health: 20, food: 20, time: { timeOfDay: 5000 },
     entity: { position: v3(0.5, 64, 0.5) },
     entities: ents,
     inventory: { items: () => (opts.items || [{ name: 'dirt', count: 32 }]) },
     pathfinder: { setGoal() {} },
-    blockAt(p) { const k = `${p.x},${p.y},${p.z}`; return blocks[k] ? { name: blocks[k], position: p } : { name: 'air', position: p }; },
+    blockAt(p) {
+      const k = `${p.x},${p.y},${p.z}`;
+      if (blocks[k]) return solid(p, blocks[k]);
+      return opts.rock && opts.rock(p) ? solid(p, 'stone') : { name: 'air', position: p, boundingBox: 'empty' };
+    },
     attacks: 0,
   };
   const memo = { value: opts.memo || {} };
@@ -67,9 +75,11 @@ function sandbox(opts = {}) {
     }),
     pillarCalls: 0,
     withTimeout: (p) => p,
-    sleep: async () => { sb.ticks++; if (opts.onSleep) opts.onSleep(sb); },
+    sleep: async (ms) => { clock += ms || 0; sb.ticks++; if (opts.onSleep) opts.onSleep(sb); },
     ticks: 0,
-    strikeInPlace: () => { bot.attacks++; sb._auraLastHitAt = Date.now(); },
+    strikeInPlace: () => { bot.attacks++; sb._auraLastHitAt = clock; },
+    hasLineOfSight, vec3Lib: v3,
+    clock: () => clock,
     _auraLastHitAt: 0,
     holdGoal: goalHold.hold, holdSetGoal: goalHold.holdSetGoal, releaseGoalHold: goalHold.release,
     _creeperHold: goalHold.createHoldState(), _creeperFlee: opts.creeperFlee || null,
@@ -78,11 +88,12 @@ function sandbox(opts = {}) {
     loadBaseState: () => memo.value,
     saveBaseState: (m) => { memo.value = JSON.parse(JSON.stringify(m)); return true; },   // REMPLACE (comme le vrai)
     bedOf: bed.bedOf, bedMemoCleared: bed.bedMemoCleared, bedRetryMemo: bed.bedRetryMemo,
-    Math, Date, Object, Promise, String, Number,
+    Math, Date: FakeDate, Object, Promise, String, Number,
   });
   const code = [
     'let _meleePillar = null;', 'let _meleePillarFailAt = 0;', 'let _respawnCampedLast = null;',
     constSrc('PILLAR_UP_MAX_MS'), constSrc('PILLAR_POLL_MS'), constSrc('PILLAR_HIT_EVERY_MS'),
+    fnSrc('canSeeEntityNow'), /^function pillarFoe\(/m.test(SRC) ? fnSrc('pillarFoe') : '',
     fnSrc('meleePillarPlanNow'), fnSrc('pillarDescend'), fnSrc('meleePillarRun'), fnSrc('meleePillarTick'),
     fnSrc('noteRespawnLife'), fnSrc('noteRespawnDeath'),
     'globalThis.__get = () => ({ _meleePillar, _meleePillarFailAt });',
@@ -193,6 +204,67 @@ test('lit AILLEURS que le point campé : gardé', () => {
   const sb = sandbox({ memo: { bed: { x: 57, y: 67, z: -23, at: 1 } } });
   for (let i = 0; i < 2; i++) { sb.noteRespawnLife({ x: 94, y: 64, z: -49 }); sb.noteRespawnDeath(); }
   assert.ok(bed.bedOf(sb.memo.value));
+});
+
+// carteE28/NethBot1 (24/12) : trois zombies 3 blocs plus bas derrière la roche → quatre tours, 280 s perdues.
+const Z = (x, y, z) => ({ name: 'zombie', position: v3(x, y, z), height: 1.95 });
+const WALLED = () => [Z(3, 61, 0.5), Z(-2, 61, 0.5), Z(0.5, 61, 3)];
+const ROCK = (p) => p.y < 64 && !(p.y >= 61 && (p.x === 3 || p.x === -2 || p.z === 3));
+
+test('trois zombies à 4 blocs derrière la roche : pas de tour ; les mêmes en vue : tour', () => {
+  const walled = sandbox({ zombies: WALLED(), rock: ROCK });
+  assert.strictEqual(walled.meleePillarPlanNow().reason, 'few_mobs');
+  assert.strictEqual(sandbox({ zombies: WALLED() }).meleePillarPlanNow().act, 'pillar');
+});
+
+test('un zombie à 1,5 bloc derrière un coin compte quand même', () => {
+  const corner = (p) => p.x === 1 && p.y >= 64 && p.y <= 66;
+  const r = sandbox({ zombies: [Z(2, 64, 0.5), Z(0.5, 64, -1)], rock: corner }).meleePillarPlanNow();
+  assert.deepStrictEqual([r.act, r.mobs], ['pillar', 2]);
+});
+
+// En haut de la tour : mur opaque en x = 3, les zombies passent derrière (x = 4) puis reviennent (x = 2).
+function hold(move) {
+  const zombies = [Z(2, 64, 0.5), Z(2, 64, 1.5)];
+  const sb = sandbox({
+    zombies, rock: (p) => p.x === 3,
+    onSleep: (s) => { s.t0 = s.t0 || s.clock() - 400; move(zombies, s.clock() - s.t0, s); },
+  });
+  return sb;
+}
+const place = (zs, x) => { for (const z of zs) z.position = v3(x, 64, z.position.z); };
+
+test('tenue : zombies cachés 1 s puis revenus → il reste en haut', async () => {
+  let seenAfter = false;
+  const sb = hold((zs, t, s) => {
+    place(zs, t > 800 && t <= 1800 ? 4 : 2);
+    if (t > 4000) { seenAfter = true; if (s._shelterTok) s._shelterTok.cancelled = true; }
+  });
+  const r = await sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  assert.deepStrictEqual([r.why, seenAfter], ['cancelled', true]);
+});
+
+test('tenue : cachés plus de 2 s → il redescend (clear)', async () => {
+  const sb = hold((zs, t, s) => { if (t > 800) place(zs, 4); if (t > 8000 && s._shelterTok) s._shelterTok.cancelled = true; });
+  const r = await sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  assert.strictEqual(r.why, 'clear');
+  assert.ok(sb.clock() - sb.t0 >= meleePillar.PILLAR_CLEAR_MS, 'pas avant 2 s sans personne');
+});
+
+test('tenue : des zombies en vue mais hors de portée → idle après 12 s, pas de remontée aussitôt', async () => {
+  const sb = hold((zs, t, s) => { place(zs, -4.5); if (t > 30000 && s._shelterTok) s._shelterTok.cancelled = true; });
+  const r = await sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  assert.strictEqual(r.why, 'idle');
+  assert.ok(sb.__get()._meleePillarFailAt > 0);
+});
+
+test('tenue : un zombie collé au pied de la tour (masqué par la tour elle-même) reste compté et frappé', async () => {
+  const zs = [Z(1.3, 64, 0.5), Z(0.5, 64, 1.3)];
+  const sb = sandbox({ zombies: zs, onSleep: (s) => { if (s.ticks >= 10 && s._shelterTok) s._shelterTok.cancelled = true; } });
+  // les blocs posés par la tour sont opaques : la ligne de vue vers le pied est coupée
+  const r = await sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  assert.strictEqual(r.why, 'cancelled');
+  assert.ok(sb.bot.attacks >= 1);
 });
 
 test('hideFromThreat essaie le pilier AVANT la fuite et le puits ; guardSpawn passe par hideFromThreat', () => {

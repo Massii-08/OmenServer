@@ -238,7 +238,7 @@ test('combat engagé (cible pvp hostile et visible) : on repart après lui, pas 
   }
 });
 
-test('téléporté ou blessé (moins de 12 PV) pendant l\'alerte : on ne repart pas', async () => {
+test('téléporté ou blessé (moins de 10 PV) pendant l\'alerte : on ne repart pas', async () => {
   for (const hit of [(s) => s.tp(), (s) => { s.bot.health = 7; }]) {
     const sb = world();
     sb.flee(10);

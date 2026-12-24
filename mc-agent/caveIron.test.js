@@ -276,11 +276,11 @@ test('escalade : 2e déclenchement du disjoncteur en 2 h → grottes désactivé
 // 12 morts de mineurs pendant `iron_cave` (contre 5 en branch-mine pour plus de temps passé) ; 4
 // d'entre elles avaient lancé l'escalier vers la grappe à ≤ 6 PV (NethBot3 13:47 à 4,95, NethBot1
 // 13:25 à 5,8, 14:11 à ~5, 12:29 PENDANT une fuite à 5,8). Blessé, on mine en galerie.
-test('caveHpOk : grotte seulement à ≥ 12 PV ; PV inconnus → on ne bloque pas', () => {
-  assert.strictEqual(C.CAVE_MIN_HP, 12);
+test('caveHpOk : grotte seulement à ≥ 10 PV ; PV inconnus → on ne bloque pas', () => {
+  assert.strictEqual(C.CAVE_MIN_HP, 10);
   assert.strictEqual(C.caveHpOk(20), true);
-  assert.strictEqual(C.caveHpOk(12), true);
-  assert.strictEqual(C.caveHpOk(11.9), false);
+  assert.strictEqual(C.caveHpOk(10), true);
+  assert.strictEqual(C.caveHpOk(9.9), false);
   assert.strictEqual(C.caveHpOk(4.95), false);
   assert.strictEqual(C.caveHpOk(0), false);
   assert.strictEqual(C.caveHpOk(undefined), true);
@@ -289,11 +289,11 @@ test('caveHpOk : grotte seulement à ≥ 12 PV ; PV inconnus → on ne bloque pa
 });
 
 // 23/12 : 25 minutes de galerie de donneurs entre 8 et 12 PV, du fer visible à côté. Quatre pièces de fer arrêtent la moitié d'un coup.
-test('caveHpOk : à 4 pièces portées, 8 PV suffisent ; à 3 pièces, toujours 12', () => {
+test('caveHpOk : à 4 pièces portées, 8 PV suffisent ; à 3 pièces, toujours 10', () => {
   assert.strictEqual(C.caveHpOk(8, 4), true);
   assert.strictEqual(C.caveHpOk(7.9, 4), false);
-  assert.strictEqual(C.caveHpOk(11.9, 3), false);
-  assert.strictEqual(C.caveHpOk(12, 0), true);
+  assert.strictEqual(C.caveHpOk(9.9, 3), false);
+  assert.strictEqual(C.caveHpOk(10, 0), true);
 });
 
 // ── BUDGET DE GROTTES (23/10, chrono NethBot2 : 25 iron_cave, 20 ratés, 1 seul fer en 77 min) ──
