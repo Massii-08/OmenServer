@@ -98,7 +98,7 @@ for (const [nom, world, hp, stays] of [['27 blocs de vide à 5,4 PV', cliff(27),
 
 // ─── Le bord VU et pourtant passé (23/12, carteE3/NethBot2 11,88, carteC11/NethBot1 16,75, escp1/NethBot1 et 2) ───
 /** Un corps dans la vraie physique : `world(x, y, z)` rend le bloc, `press` les touches à chaque tick. */
-function body(world, { x, z, yaw = -Math.PI / 2, y = 64, hold = true, onHold }) {
+function body(world, { x, z, yaw = -Math.PI / 2, y = 64, hold = true, onHold, free }) {
   const data = require('minecraft-data')('1.21.4');
   const Block = require('prismarine-block')('1.21.4');
   const { Physics, PlayerState } = require('prismarine-physics');
@@ -111,7 +111,7 @@ function body(world, { x, z, yaw = -Math.PI / 2, y = 64, hold = true, onHold }) 
     setControlState: (k, v) => { control[k] = v; }, getControlState: (k) => control[k],
     entity: { position: new Vec3(x, y, z), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false, isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw, pitch: 0, attributes: {}, effects: {}, metadata: [] } };
   bot.physics.playerHalfWidth = require('./hitbox').VANILLA_HALF_WIDTH;
-  if (hold) assert.strictEqual(E.installSneakHold(bot, onHold), true);
+  if (hold) assert.strictEqual(E.installSneakHold(bot, onHold, free), true);
   const tick = (press = {}, after = () => {}) => {
     Object.assign(control, press);
     const st = new PlayerState(bot, control);
@@ -146,7 +146,7 @@ test('accroupi, il passe encore une demi-marche, longe le bord et monte sur une 
 
 test('debout, ou en l air, rien n est retenu : seul l accroupi au sol', () => {
   assert.ok(body(cliff(27), { x: 1.5, z: 0.5 }).run(200, { forward: true }).y < 64);
-  assert.ok(body(cliff(27), { x: 1.5, z: 0.5 }).run(200, { forward: true, sneak: true, jump: true, sprint: true }).y < 64, 'un saut voulu part');
+  assert.ok(body(cliff(5), { x: 1.5, z: 0.5 }).run(200, { forward: true, sneak: true, jump: true, sprint: true }).y < 64, 'un saut voulu part, quand la chute est permise');
 });
 
 test('débordant du bord, recentré à la main dans la case du vide (fullStop du pathfinder) : il revient sur son appui', () => {
@@ -206,6 +206,109 @@ test('edgeGuardTick + vraie physique : en sprint dans une galerie qui débouche 
 });
 
 test('index.js pose la règle du jeu avec la garde des chutes, et la mesure', () => {
-  assert.match(SRC, /hold: edgeGuard\.installSneakHold\(bot, edgeHeld\)/);
+  assert.match(SRC, /hold: edgeGuard\.installSneakHold\(bot, edgeHeld, \(\) => !!_lavaExit \|\| bot\.pathfinder\.isBuilding\(\)\)/);
   assert.match(SRC, /_auraEmit\('edge_held'/);
+});
+
+// ─── LE SAUT AU COIN DU VIDE (24/12, carte B, (72, 82, 29) : carteB16/NethBot1 1,00, carteB17/NethBot1 0,81, carteB18/NethBot3 1,09, 20 PV → 4) ───
+const LEAVES = B('oak_leaves', true);
+/**
+ * Le coin : on vient de (0, 64, 0), on va en (1, 64, -1) en diagonale. (1, ·, 0) est un mur de `wall` blocs, (0, ·, -1) un vide de `depth`
+ * blocs : le corps, repoussé par le mur, passe au-dessus. `roof` : des feuilles deux blocs plus haut, un saut n'y prend aucune hauteur.
+ */
+const corner = (depth, { wall = 1, roof = true, fill = STONE } = {}) => (x, y, z) => {
+  if (roof && y === 66) return LEAVES;
+  if (z >= 0) return y < 64 + (x >= 1 ? wall : 0) ? STONE : AIR;
+  return x >= 1 ? (y < 64 ? STONE : AIR) : y < 64 - depth ? fill : AIR;
+};
+
+test('le vrai pathfinder : pas de diagonale qui frôle un mur au-dessus d un vide profond ou de la lave', () => {
+  const cuts = (w, hp) => moves(w, hp).getNeighbors({ x: 0, y: 64, z: 0, remainingBlocks: 0 }).filter((n) => n.x === 1 && n.z === -1 && !n.parkour).length > 0;
+  assert.strictEqual(cuts(corner(19)), true, 'd origine : la bibliothèque ne regarde pas ce qu il y a sous le coin');
+  assert.strictEqual(cuts(corner(19), 20), false);
+  assert.strictEqual(cuts(corner(1, { fill: LAVA }), 20), false);
+  assert.strictEqual(cuts(corner(4), 5), false, 'blessé, quatre blocs suffisent');
+  assert.strictEqual(cuts(corner(4), 20), true, 'en forme, une petite marche ne compte pas');
+  assert.strictEqual(cuts(corner(19, { wall: 0 }), 20), true, 'sans mur, le corps garde toujours un appui');
+  const beam = (x, y, z) => (x === 0 && z === -1 && y === 64 ? STONE : corner(19, { wall: 2 })(x, y, z));
+  assert.strictEqual(cuts(beam, 20), false, 'un coin à creuser au-dessus du vide : une fois creusé, c est le même');
+});
+
+/** Le VRAI pathfinder, la foulée, la garde et la vraie physique, horloge virtuelle. `filter` : la garde des chutes sur ses Movements. */
+async function trek(world, from, goal, { filter = true, ticks = 160, hp = 20 } = {}) {
+  const { EventEmitter } = require('node:events'); const { performance } = require('node:perf_hooks');
+  const { Physics, PlayerState } = require('prismarine-physics');
+  const registry = require('prismarine-registry')('1.21.4'); const Block = require('prismarine-block')(registry);
+  const bot = new EventEmitter(); bot.setMaxListeners(0);
+  const ctl = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false };
+  const block = (p) => { const f = p.floored(); const b = Block.fromStateId(registry.blocksByName[world(f.x, f.y, f.z).name].defaultState, 0); b.position = f; return b; };
+  Object.assign(bot, {
+    registry, version: '1.21.4', game: { minY: -64, height: 384 }, entities: {}, health: hp, food: 20, jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0,
+    inventory: { items: () => [], slots: [] }, controlState: ctl, blockAt: block, stopDigging() {},
+    setControlState: (k, v) => { if (ctl[k] === v) return; ctl[k] = v; if (k === 'jump' && v) bot.jumpQueued = true; },   // comme mineflayer : le saut demandé reste en file
+    getControlState: (k) => ctl[k], clearControlStates: () => { for (const k in ctl) bot.setControlState(k, false); },
+    entity: { position: new Vec3(...from), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false, isInWeb: false, isCollidedHorizontally: false, isCollidedVertically: true, elytraFlying: false, yaw: 0, pitch: 0, attributes: {}, effects: {}, height: 1.8, width: 0.6, eyeHeight: 1.62, metadata: [] },
+    look: async (y) => { bot.entity.yaw = y; }, lookAt: async () => {},
+  });
+  const real = { getBlock: block };
+  bot.physics = Physics(registry, real); bot.physics.playerHalfWidth = require('./hitbox').VANILLA_HALF_WIDTH;
+  const realNow = performance.now; let t = 0; const held = [];
+  Object.defineProperty(performance, 'now', { value: () => (t += 0.002), configurable: true, writable: true });
+  try {
+    PF.pathfinder(bot); require('./stride').installStride(bot, { onEvent: () => {} });
+    const m = new PF.Movements(bot); m.canDig = false; m.allow1by1towers = false; m.scafoldingBlocks = [];
+    if (filter) E.installFallGuard(m, world, () => bot.health);
+    bot.pathfinder.setMovements(m);
+    const sb = { bot, edgeGuard: E, _lavaExit: null, _edgeSneak: false, vec3Lib: (x, y, z) => new Vec3(x, y, z), _auraEmit: () => {}, edgeHeld: (why) => held.push(why), swallow: (c, e) => { throw e; } };
+    vm.createContext(sb); vm.runInContext(SRC.match(/^function edgeGuardTick\(\) \{[\s\S]*?^\}$/m)[0], sb);
+    E.installSneakHold(bot, (why) => held.push(why));
+    bot.on('physicsTick', () => vm.runInContext('edgeGuardTick()', sb));
+    let done = false; bot.on('goal_reached', () => { done = true; });
+    bot.pathfinder.setGoal(goal);
+    let i = 0;
+    for (; i < ticks && !done && bot.entity.position.y > 60; i++) { t = Math.max(t, i * 50); bot.physics.simulatePlayer(new PlayerState(bot, ctl), real).apply(bot); bot.emit('physicsTick'); await null; }
+    return { done, i, y: bot.entity.position.y, held };
+  } finally { Object.defineProperty(performance, 'now', { value: realNow, configurable: true, writable: true }); }
+}
+const near = (x, y, z) => new PF.goals.GoalBlock(x, y, z);
+
+test('accroupi au coin par la garde, le pathfinder essaie de sauter : le saut ne part pas, il reste en haut', async () => {
+  const fell = [];
+  for (const x of [0.3, 0.4, 0.5, 0.6, 0.7]) for (const z of [0.3, 0.5, 0.7]) if ((await trek(corner(19), [x, 64, z], near(2, 64, -2), { filter: false })).y < 64) fell.push([x, z]);
+  assert.deepStrictEqual(fell, []);
+});
+
+test('accroupi, touche saut tenue entre deux sauts (plafond bas) : au sol, la règle du bord vaut toujours', () => {
+  const low = (x, y, z) => (y === 66 ? STONE : walled('+z')(x, y, z));
+  const b = body(low, { x: 2.5, z: 0.5 });
+  b.run(20, { sneak: true, right: true });
+  b.bot.jumpTicks = 1000;                                  // le délai du jeu, étiré : la touche est tenue, aucun saut ne part
+  assert.strictEqual(b.run(200, { forward: true, sneak: true, right: true, jump: true }).y, 64);
+});
+
+test('les sauts qui retombent sur du sûr partent toujours : une marche au bord du vide, un petit trou, sur place', async () => {
+  const ledge = (x, y, z) => (z !== 0 ? AIR : y < (x >= 3 ? 65 : 64) ? STONE : AIR);                    // une crête d'un bloc de large, une marche à monter
+  const up = await trek(ledge, [0.5, 64, 0.5], near(6, 65, 0));
+  assert.deepStrictEqual([up.done, up.y, up.held.filter((w) => w === 'jump')], [true, 65, []]);
+  const gap = (x, y, z) => (z !== 0 ? AIR : (x === 3 || x === 4) && y > 59 ? AIR : y < 64 ? STONE : AIR);   // deux blocs de vide, quatre de profondeur
+  const over = await trek(gap, [0.5, 64, 0.5], near(7, 64, 0));
+  assert.deepStrictEqual([over.done, over.y, over.held.filter((w) => w === 'jump')], [true, 64, []]);
+  const b = body(cliff(27), { x: 2.9, z: 0.5 }); let top = 64;
+  b.run(3); b.run(14, { jump: true }, (bot) => { top = Math.max(top, bot.entity.position.y); });
+  assert.ok(top > 65, 'sauter sur place au bord ne fait tomber personne');
+});
+
+test('un saut posé entre deux ticks (déblocage) : retenu au-dessus de 27 blocs, libre au-dessus de trois ou vers l autre bord', () => {
+  const leap = (world, free) => {
+    const held = []; const b = body(world, { x: 2.2, z: 0.5, onHold: (why) => held.push(why), free });
+    b.run(3); b.run(40, { forward: true, sprint: true, jump: true });
+    return [b.bot.entity.position.y >= 64, held.includes('jump')];
+  };
+  assert.deepStrictEqual(leap(cliff(27)), [true, true]);
+  assert.deepStrictEqual(leap(cliff(1, LAVA)), [true, true], 'la lave aussi');
+  assert.deepStrictEqual(leap(cliff(3)), [false, false]);
+  assert.deepStrictEqual(leap((x, y) => (x >= 3 && x <= 4 ? (y < 40 ? STONE : AIR) : y < 64 ? STONE : AIR)).slice(1), [false], 'il atteint l autre bord');
+  assert.deepStrictEqual(leap(cliff(27), () => true), [false, false], 'une fuite ou une pose en cours : on ne retient pas');
+  const pool = (d) => (x, y) => (x >= 3 && y === 64 - d ? WATER : cliff(d)(x, y));
+  for (let d = 8; d <= 20; d++) assert.deepStrictEqual(leap(pool(d)), [false, false], `en forme, un bassin à ${d} blocs : l eau amortit, il peut y sauter`);
 });
