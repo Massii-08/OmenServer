@@ -13928,7 +13928,7 @@ async function _caveRouteTo(ores, tok, errs, maxS = 90, again = false) {
     const goal = routeGoal(pfGoals.Goal, r);
     _routeBusy = true;
     try {
-      await withSearchRadius(bot, ROUTE_SEARCH_RADIUS, () => withTempMovements(bot, Movements, moves,
+      await withSearchRadius(bot, _routeRadius(), () => withTempMovements(bot, Movements, moves,
         () => _caveGo(goal, 10000 + 2500 * r.rest[0], errs, () => goal.heuristic(bot.entity.position.floored()) / 8, CAVE_DIG_IDLE_MS)));
     } finally { _routeBusy = false; if (dive && _caveDown) _caveDown.start = null; }
     ok = errs.length === n && !tok.cancelled;
@@ -14815,7 +14815,7 @@ async function _mountainRoute(ore, tok, leftMs, errs, again = false) {
     const n = errs.length;
     _routeBusy = true;
     const go = () => _mountainGo(routeGoal(pfGoals.Goal, r), Math.min(leftMs, 8000 + 2000 * r.rest[0]), tok, errs, moves);
-    try { await withSearchRadius(bot, ROUTE_SEARCH_RADIUS, go); } finally { _routeBusy = false; }
+    try { await withSearchRadius(bot, _routeRadius(), go); } finally { _routeBusy = false; }
     ok = errs.length === n;
     if (!ok) why = _routeMissed(errs[errs.length - 1]);
   }
@@ -23403,6 +23403,9 @@ function creeperZoneNow() {
   if (Date.now() >= z.until || !z.foe.position || z.foe.isValid === false || creeperFight.isDead(z.foe)) { _creeperZone = null; return null; }
   return [z.foe.position];
 }
+
+/** Plafond de recherche d'un trajet calculé (movement.ROUTE_SEARCH_RADIUS) : levé seulement quand la zone d'un creeper le renchérit. */
+function _routeRadius() { return creeperZoneNow() ? ROUTE_SEARCH_RADIUS : bot.pathfinder.searchRadius; }
 
 /** Coincé, le creeper à 5 blocs et plus : deux blocs entre lui et nous. Compté seulement s'il protège vraiment. */
 async function creeperWall(creeper) {
