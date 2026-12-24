@@ -108,7 +108,7 @@ const oregrab = require('./oregrab');
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
-  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
+  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron,
   BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, furnaceAtHand, fuelValue, ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
@@ -4323,6 +4323,9 @@ async function foodFirstStep(g, gen) {
       _foodRunBusy = true;                                  // le timer ne lance pas une 2e sortie par-dessus
       const before = foodPoints(buildCtxInv(bot));
       const hpBefore = bot.health;
+      // Une bête en vue et du brut en poche : le four d'abord, il cuit pendant la chasse. Sans bête, /home attendrait la cuisson.
+      if (typeof lightBeforeHunt === 'function' && foodPreyInView()) await lightBeforeHunt('food_first', { forge: false });
+      const runAt = Date.now();                               // « rien n'est parti » se juge sans l'allumage
       try { await boundedTask(() => ensureFood(), FOOD_RUN_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, { name: 'food_first', own: true }); }
       catch (e) { swallow('food_first:run', e); }
       finally { _foodRunBusy = false; _lastFoodRunAt = Date.now(); }
@@ -4335,7 +4338,7 @@ async function foodFirstStep(g, gen) {
       }
       // Rien n'est parti (combat, warp, eau : retour en quelques ms) : ce n'est pas une sortie ratée. On
       // laisse passer le blocage 5 s, un nombre borné de fois — banc 22/12 : 4 sorties brûlées en 30 s.
-      if (Date.now() - now < FOOD_FIRST_BLOCKED_MS && foodPoints(buildCtxInv(bot)) <= before && (_ff.misses || 0) < (herdKnown ? 12 : 3)) {
+      if (Date.now() - runAt < FOOD_FIRST_BLOCKED_MS &&foodPoints(buildCtxInv(bot)) <= before && (_ff.misses || 0) < (herdKnown ? 12 : 3)) {
         _ff.runs -= 1;
         _ff.misses = (_ff.misses || 0) + 1;
         await sleep(5000);
@@ -4537,17 +4540,24 @@ function grazeLook(cut, delivering, iron) {
  * Entre deux buts : une bête à deux pas (≤ 30 s, 3 prises au plus), ou — deux fois par jour au plus, avant la tombée de la nuit
  * et réserve insuffisante — une sortie courte (≤ 55 s) vers le troupeau connu le plus accessible.
  */
-async function grazeStep(g) {
+async function grazeStep(g, { frontier = false } = {}) {
   try {
     if (!NO_GIVE || IS_MAPPER || (g && g.skill === 'huntCook') || _huntCookBusy > 0 || _foodRunBusy) return null;
-    const look = grazeLook(false, !!g && (g.name === 'help_deliver' || g.skill === 'deliverIronAid'), !!g && g.skill === 'mountainIron');
-    const t0 = Date.now();
+    const delivery = !!g && (g.name === 'help_deliver' || g.skill === 'deliverIronAid');
+    const look = grazeLook(false, delivery, !!g && g.skill === 'mountainIron');
+    let t0 = Date.now();
     if (!look.mode) {
       if (look.why !== 'stocked' && t0 - _grazeSaidAt > 60000) {
         _grazeSaidAt = t0;
         emit({ type: 'graze_skip', goal: g && g.name, why: look.why, dusk: look.dusk, pack: look.pack, cost: look.cost != null ? Math.round(look.cost) : null, food: bot.food });
       }
       return null;
+    }
+    // Le four avant la chasse (carteB38/NethBot1). « forge » seulement à la frontière, où forgeFrontier suit : la chasse reviendra, rien n'est compté.
+    if (!delivery && typeof lightBeforeHunt === 'function') {
+      const lit = await lightBeforeHunt('graze', { local: !look.herd, forge: frontier && forgeFollows(g) });
+      if (lit === 'forge' || taskToken.cancelled) return null;
+      t0 = Date.now();                                          // l'allumage n'est pas du temps de chasse
     }
     const pack = look.mode === 'early' || look.mode === 'donor';
     const dusk = pack || look.mode === 'dusk';
@@ -12424,6 +12434,42 @@ function forgeBurns(need) {
   return fuelPrepPlan(items, need).smeltable >= need || spareFuelUnits(items) >= need;
 }
 
+/** `forgeFrontier` va-t-il bien suivre ce repas différé ? Skill refusé, forge au repos, ou attente du bûcheron qui rend la main avant elle : non. */
+function forgeFollows(g) {
+  return !!g && !(FORGE_SKIP_SKILLS.has(g.skill) && !armorFirst(g)) && Date.now() >= _forgeRetryAt && g.skill !== 'gatherLog' && !WOOD_GOALS.has(g.name);
+}
+
+/**
+ * AVANT LA CHASSE, LE FOUR (24/12, 50 parties, 150 bots : 32 chasses ou repas avec le brut à fondre en poche, 1 175 s). Allumer prend 2 à 4 s ;
+ * la cuisson se fait pendant qu'il chasse. `local` : la bête est ici, il reste près du four. `forge: false` : la forge ne suivra pas (ou il a
+ * faim), la dernière fournée s'allume aussi. → 'forge' (ne pas chasser : forgeFrontier suit) | 'lit' | null. Jamais de throw.
+ */
+async function lightBeforeHunt(why, { local = true, forge = true } = {}) {
+  try {
+    if (_furnaceJob || _furnaceJobBusy || _armorBusy || taskToken.cancelled || _rdvPending || craftLowHpBlocked()) return null;
+    const sig = forgeSig();
+    let act = lightFirst(Object.assign({ missing: armorNeed({ inv: buildCtxInv(bot), worn: [..._wornArmor()] }, 3) }, sig));
+    if (!act) return null;
+    if (foesInSight().some((f) => f.dist <= FORGE_FOE_DIST) || isInWater(bot) || !(bot.entity && bot.entity.onGround)
+      || (nightLockdownNow() && !nightUndergroundNow())) return null;
+    const items = bot.inventory.items().map((i) => ({ name: i.name, count: i.count }));
+    if (!furnaceAtHand(items, furnaceCraftable()) || !forgeBurns(forgePlan(sig).need)) return null;
+    if (act === 'forge' && !forge) act = 'light';
+    if (act === 'light' && !local) return null;
+    const t0 = Date.now();
+    let done = 'forge';
+    if (act === 'light') {
+      let ok = false;
+      _furnaceJobBusy = true;
+      try { ok = await startFurnaceJob(Math.min(sig.raw, SMELT_JOB_MAX)); } catch (e) { swallow('light:start', e); }
+      finally { _furnaceJobBusy = false; }
+      done = ok ? 'lit' : 'failed';
+    }
+    emit({ type: 'light_first', act: done, why, raw: sig.raw, ingots: sig.ingots, took_ms: Date.now() - t0 });
+    return done === 'failed' ? null : done;
+  } catch (e) { swallow('light:first', e); return null; }
+}
+
 /**
  * Entre deux buts : pioche manquante, puis la prochaine pièce d'armure si le fer en poche la paie. ELLE BOUCLE (24/12) : une pièce posée, la poche
  * paie déjà la suivante 73 fois sur 201 et tout le reste 37 fois ; le but choisi avant la forge partait quand même en mine avec le brut (35 à 77 s).
@@ -12674,7 +12720,7 @@ async function runSkillWithTelemetry(g) {
   const _heal = typeof healFirstStep === 'function' ? await healFirstStep(g) : null;
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_heal) return _heal;
-  if (typeof grazeStep === 'function') await grazeStep(g);
+  if (typeof grazeStep === 'function') await grazeStep(g, { frontier: true });
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (typeof stashRetryStep === 'function' && await stashRetryStep(g)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'stash' };
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };

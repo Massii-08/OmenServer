@@ -533,3 +533,15 @@ test('index.js : un but de mine en cours est coupé quand le bot tombe sous 6 PV
   assert.strictEqual(C.foodRunNeeded({ food: 12, health: 1, foodItems: 0, now: 1e6 + 61000, lastRunAt: 1e6, cooldownMs: 15 * 60000 }), true);
   assert.strictEqual(C.foodRunNeeded({ food: 12, health: 8, foodItems: 0, now: 1e6 + 61000, lastRunAt: 1e6, cooldownMs: 15 * 60000 }), false);
 });
+
+// AVANT LA CHASSE, LE FOUR (24/12 : dix fois un affamé est parti chasser avec du brut à fondre en poche).
+test('foodFirstStep : bête en vue → four allumé avant la sortie ; aucune bête → pas d allumage', async () => {
+  for (const prey of [true, false]) {
+    const sb = ffSandbox({ onRun: (s) => { s.points = 6; } });
+    sb.prey = prey; sb.lights = [];
+    sb.lightBeforeHunt = async (why, opts) => { sb.lights.push([why, opts.forge, sb.runs]); sb.clock.t += 3000; return 'lit'; };
+    await ff(sb);
+    assert.deepStrictEqual(sb.lights, prey ? [['food_first', false, 0]] : [], `prey=${prey}`);
+    assert.strictEqual(sb.runs, 1);
+  }
+});

@@ -497,3 +497,49 @@ test('une pièce à livrer : une bête à deux pas, oui ; une expédition, jamai
     assert.deepStrictEqual([near.hunts.length, near.hunts[0].count, near.events.at(-1).mode], [1, 3, 'graze'], g);
   }
 });
+
+// AVANT LA CHASSE, LE FOUR (24/12, carteB38/NethBot1 : 35 s derrière deux cochons et un mouton avec tout le fer de son plastron en brut).
+function lightSandbox(answer, o = {}) {
+  const sb = sandbox({ cost: 12, ...o });
+  Object.assign(sb, { lights: [], world: { objective: { type: 'iron_armor' } },
+    lightBeforeHunt: async (why, opts) => { sb.lights.push({ why, forge: opts.forge, local: opts.local, hunts: sb.hunts.length }); return answer; } });
+  vm.runInContext(['let _forgeRetryAt = 0;', line(/^const WOOD_GOALS = .*$/m), line(/^const FORGE_SKIP_SKILLS = [^;]+;/m), line(/^const ARMOR_FIRST_GOALS = .*$/m),
+    line(/^function armorFirst\(.*$/m), fnSrc('forgeFollows')].join('\n'), sb);
+  sb.graze = (g, frontier = true) => sb.G(`grazeStep(${JSON.stringify(g)}${frontier ? ', { frontier: true }' : ''})`);
+  return sb;
+}
+const mine = { name: 'iron_deep', skill: 'branchMine' };
+
+test('grazeStep : « forge » à la frontière → ni chasse ni compteur, la forge suit', async () => {
+  const sb = lightSandbox('forge');
+  assert.strictEqual(await sb.graze(mine), null);
+  assert.deepStrictEqual([sb.hunts.length, sb.G('_grazeAt'), sb.G('_grazeDay.tries'), sb.G('_grazeDay.spent'), sb.G('_pack.tries'), sb.events.length], [0, 0, 0, 0, 0, 0]);
+  assert.deepStrictEqual(sb.lights, [{ why: 'graze', forge: true, local: true, hunts: 0 }]);
+});
+
+test('grazeStep : four allumé d abord, la chasse part ensuite', async () => {
+  const sb = lightSandbox('lit');
+  await sb.graze(mine);
+  assert.deepStrictEqual([sb.lights[0].hunts, sb.hunts.length], [0, 1]);
+});
+
+test('grazeStep : hors frontière, but refusé par la forge, forge au repos ou but de bois → jamais « forge » ; livraison → jamais d allumage', async () => {
+  const forgeArg = async (g, frontier, setup) => { const sb = lightSandbox('lit'); if (setup) sb.G(setup); await sb.graze(g, frontier); return sb.lights[0].forge; };
+  assert.strictEqual(await forgeArg(mine, false), false, 'but de jour coupé : le planner repassera par la frontière');
+  assert.strictEqual(await forgeArg({ name: 'table', skill: 'craft' }, true), false);
+  assert.strictEqual(await forgeArg(mine, true, '_forgeRetryAt = Date.now() + 60000'), false);
+  assert.strictEqual(await forgeArg({ name: 'logs', skill: 'gatherLog' }, true), false, 'l attente du bûcheron peut rendre la main avant la forge');
+  assert.strictEqual(await forgeArg({ name: 'iron_ingot', skill: 'smeltIron' }, true), true, 'le plastron d abord');
+  for (const g of [{ name: 'help_deliver' }, { name: 'x', skill: 'deliverIronAid' }]) {
+    const sb = lightSandbox('forge');
+    await sb.graze(g);
+    assert.deepStrictEqual(sb.lights, []);
+  }
+});
+
+test('grazeStep : bête vers un troupeau lointain → pas « à côté du four » ; sans bête à chasser → pas d allumage', async () => {
+  const far = lightSandbox('lit', { cost: 80 });
+  await far.graze(mine);
+  assert.deepStrictEqual([far.lights, far.hunts.length], [[], 0]);
+  assert.match(fnSrc('runSkillWithTelemetry'), /grazeStep\(g, \{ frontier: true \}\)[\s\S]*forgeFrontier\(g\)/);
+});
