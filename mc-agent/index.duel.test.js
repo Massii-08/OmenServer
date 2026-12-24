@@ -12,6 +12,7 @@ const D = require('./duel');
 const G = require('./goalHold');
 const C = require('./crowd');
 const P = require('./approach');
+const Gate = require('./gate');
 const { PVP } = require('mineflayer-pvp/lib/PVP');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
@@ -53,7 +54,7 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     bot, calls, events, clock, Date: { now: () => clock.t }, emit: (e) => events.push(e), swallow: (c, e) => { throw e; },
     sleep: (ms) => { clock.t += ms; return Promise.resolve(); }, vec3Lib: vec,
     bestWeapon: () => bot.inventory.items().find((i) => i.name.endsWith('_sword')) || null,
-    auraTarget: A.auraTarget, canSeeEntityNow: () => true, eatLockActive: () => false,
+    auraTarget: A.auraTarget, attackCooldownMs: A.attackCooldownMs, canSeeEntityNow: () => true, eatLockActive: () => false,
     _shelterInFlight: shelter, _meleePillar: null, panicInFlight: false, _imminentBusy: false, _respawnFlee: null, _creeperFlee: null, _craftDepth: 0, _craftHands: 0, _auraLastHitAt: 0,
     duel: D, _creeperHold: G.createHoldState(), goalHeld: G.isHeld, holdGoal: G.hold, holdSetGoal: G.holdSetGoal, releaseGoalHold: G.release, resumeGoalHold: G.resume,
     creeperEscape: require('./creeperEscape'), _lavaExit: null, _witchFlee: null,
@@ -62,11 +63,13 @@ function sandbox({ target, digging = true, held = 'stone_pickaxe', items = ['sto
     pfGoals: { GoalFollow: class { constructor(entity, r) { Object.assign(this, { name: 'follow', entity, rangeSq: r * r }); } }, GoalBlock: class { constructor(x, y, z) { Object.assign(this, { name: 'choke', x, y, z }); } }, GoalNearXZ: class { constructor(x, z) { Object.assign(this, { name: 'away', x, z }); } } },
     _waterEscape: null, _skelBusy: false, _skelRushBusy: false, _shieldRaised: false, shieldOnArm: () => !!sb.shield, arrowDue: () => !!sb.due, blowDue: () => !!sb.blow, _shieldLoweredAt: 0, _blowWatch: require('./parry').createBlowWatch(),
     _strikes: require('./skeletonResponse').createStrikeLog(), enderSpare: () => !!sb.spare,
+    gateSpot: Gate.gateSpot, gateFits: Gate.gateFits, pickCoverBlock: () => (sb.stones > 0 ? { name: 'cobblestone', count: sb.stones } : null), takeCover: async () => ({ ok: false }),
+    blockReader: () => (x, y, z) => bot.blockAt(vec(x, y, z)), imminentTick: () => { calls.push('imminent'); }, _struckBy: null, underFire: () => !!sb.shooter, _corneredAt: 0, GATE_CALM_MS: Gate.GATE_CALM_MS, GATE_IDLE_MS: Gate.GATE_IDLE_MS,
   };
   G.installGoalHold(bot.pathfinder, sb._creeperHold, () => clock.t);
   vm.createContext(sb);
-  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS', 'LOWERED_MS'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
-  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'hopStrike', 'hopStrikeTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
+  for (const n of ['_approach', '_duelFoe', 'HEAVY_READY_MS', '_duelLock', '_duelStats', '_chaseWatch', '_chaseAt', '_crowd', '_crowdRestUntil', '_crowdRuns', '_gate', '_gateNextAt', '_gateSeekAt', '_duelBack', '_duelSprint', '_duelWiredBot', '_duelHeld', '_pvpSwingAt', '_hopStrike', 'HOP_TICKS', 'LOWERED_MS'].filter((n) => SRC.includes(`let ${n} =`) || SRC.includes(`const ${n} =`))) vm.runInContext(lineSrc(n), sb);
+  for (const n of ['duelBusy', 'duelActive', 'duelGate', 'chaseLost', 'pvpDuelUpdate', 'shoveNow', 'duelSwing', 'duelLead', 'duelLetGo', 'foeHeldName', 'crowdFoes', 'crowdPursuers', 'crowdGo', 'crowdTick', 'gateFor', 'gateClose', 'gateShut', 'gateTick', 'crowdCornered', 'hopStrike', 'hopStrikeTick', 'wireDuel', 'duelFoe', 'foeHeavy', 'duelRelease', 'duelChase', 'duelTick'].filter((n) => SRC.includes(`function ${n}(`))) vm.runInContext(fnSrc(n), sb);
   vm.runInContext('wireDuel()', sb);
   return sb;
 }
@@ -533,4 +536,127 @@ test('le coup d un zombie va tomber sur le bouclier : le nôtre attend, puis par
   sb.clock.t += 50;
   await step(1);
   assert.strictEqual(hits(), 1);
+});
+
+// ─── UN ZOMBIE QUI TUE EN DEUX COUPS, PAS DE BOUCLIER (24/12, carteE7/NethBot1 6,14, carteE6/NethBot1 1,62) ───
+// Sa galerie : un bloc de large, deux de haut, x de 0 à `end` ; lui au fond, le zombie à la pelle de fer à `dx` blocs.
+function gallery({ dx = 5, hp = 11.6, stones = 32, end = 12, place = true } = {}) {
+  const z = Object.assign(foe('zombie', 0.5 + dx), { equipment: [{ name: 'iron_shovel' }] });
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  const put = new Set(), key = (q) => `${q.x},${q.y},${q.z}`;
+  Object.assign(sb.bot, { health: hp, blockAt: (q) => (put.has(key(q)) || q.z !== 0 || q.x < 0 || q.x > end || q.y < 64 || q.y > 65 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }) });
+  sb.stones = stones; sb.put = put;
+  sb.takeCover = async (b, f, o) => { sb.calls.push('pose:' + o.plan.map(key).join(' ')); if (place) o.plan.forEach((c) => put.add(key(c))); return { ok: place, reason: place ? undefined : 'place_timeout' }; };
+  sb.tick = async (n = 1) => { for (let i = 0; i < n; i++) { run(sb, 'duelTick()'); await settle(); sb.clock.t += 100; } };
+  sb.phases = () => sb.events.filter((e) => e.type === 'crowd_retreat' || e.type === 'gate').map((e) => (e.type === 'gate' ? 'gate:' : '') + (e.why || e.to));
+  return { sb, z };
+}
+
+test('au fond de sa galerie, une pelle de fer arrive : un bloc à ses pieds, puis il frappe par-dessus sans bouger', async () => {
+  const { sb, z } = gallery();
+  sb.bot.pathfinder.goal = { name: 'travail' };
+  await sb.tick(2);
+  assert.ok(sb.calls.includes('pose:1,64,0'), sb.calls.join());
+  assert.deepStrictEqual(sb.phases(), ['gate', 'shut']);
+  z.position = vec(2.3, 64, 0.5); sb.calls.length = 0;
+  await sb.tick(30);
+  const hits = sb.calls.filter((c) => c.startsWith('attack:stone_sword'));
+  assert.ok(hits.length >= 4, 'un coup par recharge : ' + sb.calls.join());
+  assert.ok(!sb.calls.some((c) => /^(back:true|goal:(follow|choke|away))/.test(c)), sb.calls.join());
+  sb.bot.pathfinder.setGoal({ name: 'travail' });
+  assert.notStrictEqual((sb.bot.pathfinder.goal || {}).name, 'travail', 'le travail attend');
+  sb.bot.entities = {};
+  await sb.tick(35);
+  assert.strictEqual(run(sb, '_gate'), null);
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'travail', 'et il reprend');
+  const e = sb.events.find((x) => x.type === 'gate');
+  assert.deepStrictEqual([e.why, e.hits >= 4, e.lost], ['clear', true, 0]);
+});
+
+test('sorti de sa galerie : il y rentre, passe tout entier dans la case, puis ferme', async () => {
+  const { sb, z } = gallery({ dx: 9 });
+  sb.bot.entity.position = vec(5.5, 64, 0.5);
+  sb.bot.blockAt = ((at) => (q) => (q.x >= 5 && q.x <= 14 && Math.abs(q.z) <= 3 && q.y >= 64 && q.y <= 67 && !sb.put.has(`${q.x},${q.y},${q.z}`) ? { name: 'air', boundingBox: 'empty' } : at(q)))(sb.bot.blockAt);
+  await sb.tick();
+  assert.strictEqual(sb.bot.pathfinder.goal.name, 'choke');
+  assert.strictEqual(sb.bot.pathfinder.goal.x, 3, 'pas la première case : là, on le frappe encore en biais');
+  sb.bot.entity.position = vec(3.9, 64, 0.5); z.position = vec(8.5, 64, 0.5); sb.calls.length = 0;
+  await sb.tick(2);
+  assert.ok(sb.calls.includes('back:true') && !sb.calls.some((c) => c.startsWith('pose:')), 'son corps est encore dans la case à remplir : ' + sb.calls.join());
+  sb.bot.entity.position = vec(3.6, 64, 0.5);
+  await sb.tick(2);
+  assert.ok(sb.calls.includes('back:false') && sb.calls.includes('pose:4,64,0'), sb.calls.join());
+});
+
+test('collé, ou rien à poser, ou la pose ratée : adossé, il appelle le retour à la maison et se bat en attendant', async () => {
+  const near = gallery({ dx: 2 }).sb;
+  await near.tick();
+  assert.ok(near._corneredAt > 0 && near.calls.includes('imminent') && near.calls.includes('grant:8000'), near.calls.join());
+  assert.strictEqual(run(near, '_crowd'), null);
+  const none = gallery({ stones: 0 }).sb;
+  await none.tick();
+  assert.ok(none._corneredAt > 0);
+  const missed = gallery({ place: false }).sb;
+  await missed.tick(3);
+  assert.ok(missed.phases().includes('open') && missed._corneredAt > 0, JSON.stringify(missed.events));
+  assert.ok(!missed.phases().includes('shut'));
+});
+
+test('adossé, l épée vide : il le repousse tout de suite, puis toutes les demi-secondes ; dès qu il y a la place, il ferme', async () => {
+  const { sb, z } = gallery({ dx: 1.9, stones: 0 });
+  const hits = () => sb.calls.filter((c) => c.startsWith('attack:')).length;
+  sb._auraLastHitAt = sb.clock.t;                                  // elle vient d'être sortie
+  await sb.tick();
+  assert.strictEqual(hits(), 1, sb.calls.join());
+  await sb.tick(4);
+  assert.strictEqual(hits(), 1, 'avant dix ticks, un coup ne repousse pas');
+  await sb.tick();
+  assert.strictEqual(hits(), 2);
+  const g = gallery({ dx: 1.9 });
+  g.sb._auraLastHitAt = g.sb.clock.t;
+  await g.sb.tick(2);
+  assert.ok(!g.sb.calls.some((c) => c.startsWith('pose:')), 'collé : la case n est pas libre');
+  g.z.position = vec(3.6, 64, 0.5);                                // repoussé
+  await g.sb.tick(3);
+  assert.ok(g.sb.calls.includes('pose:1,64,0'), g.sb.calls.join());
+  assert.strictEqual(g.sb.calls.filter((c) => c === 'imminent').length, 1, 'un seul appel à la maison par seconde et demie');
+});
+
+test('de la place derrière, ou le bouclier au bras : pas de coup à vide', async () => {
+  const z = Object.assign(foe('zombie', 1.9), { equipment: [{ name: 'iron_shovel' }] });
+  const open = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  open._auraLastHitAt = open.clock.t;
+  run(open, 'duelTick()'); await settle();
+  assert.ok(!open.calls.some((c) => c.startsWith('attack:')), 'il recule');
+  const { sb } = gallery({ dx: 1.9 });
+  sb.shield = true; sb._auraLastHitAt = sb.clock.t;
+  await sb.tick(2);
+  assert.ok(!sb.calls.some((c) => c.startsWith('attack:')), 'le bouclier prend le coup');
+});
+
+test('de la place derrière, rien à fermer : le duel continue, en reculant ; bouclier au bras : comme avant', async () => {
+  const z = Object.assign(foe('zombie', 1.9), { equipment: [{ name: 'iron_shovel' }] });
+  const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
+  sb.bot.health = 11.6; sb.stones = 32; sb._auraLastHitAt = sb.clock.t;
+  run(sb, 'duelTick()');
+  assert.ok(sb.calls.includes('back:true') && run(sb, '_crowd') === null && !sb._corneredAt, sb.calls.join());
+  const { sb: s } = gallery();
+  s.shield = true;
+  await s.tick(3);
+  assert.ok(run(s, '_crowd') === null && run(s, '_gate') === null && !s._corneredAt);
+});
+
+test('derrière son bloc : un coup reçu, un tireur qui le voit, le bloc cassé → c est fini, il se défend autrement', async () => {
+  const ends = async (f) => { const { sb, z } = gallery(); await sb.tick(2); assert.ok(run(sb, '!!_gate')); z.position = vec(2.3, 64, 0.5); await sb.tick(4); f(sb); await sb.tick(1); return sb.phases().at(-1); };
+  assert.strictEqual(await ends((sb) => { sb._struckBy = { id: 7, at: sb.clock.t }; sb.bot.health = 5; }), 'gate:hit');
+  assert.strictEqual(await ends((sb) => { sb.shooter = true; }), 'gate:shooter');
+  assert.strictEqual(await ends((sb) => { sb.put.clear(); }), 'gate:open');
+  assert.strictEqual(await ends((sb) => { sb._creeperFlee = {}; }), 'gate:preempted');
+  assert.strictEqual(await ends(() => {}), 'shut', 'sinon il tient');
+});
+
+test('derrière son bloc, ni fuite ni poursuite réflexe, et le chien de garde des PV se tait', () => {
+  assert.match(fnSrc('escapeMaster'), /_gate\) return 'gate';/);
+  assert.match(fnSrc('shelterHoldNow'), /_gate\) return true;/);
+  assert.match(fnSrc('imminentVerdictNow'), /_gate && !\(s && \(s\.inWater \|\| s\.lavaNear\)\)\) verdict = null;/);
 });

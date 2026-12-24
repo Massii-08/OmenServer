@@ -381,6 +381,7 @@ test('createStrikeLog : compte les vrais coups (pas deux au même instant), par 
   assert.strictEqual(L.hits(8, 2000), 1);
   assert.strictEqual(L.hits(7, 60000), 0);
   assert.strictEqual(L.hits(9, 2000), 0);
+  assert.deepStrictEqual([L.since(8, 2000), L.since(7, 2000), L.since(9, 2000)], [200, 300, Infinity]);
 });
 test('rushFinishes : la charge au contact d un tireur entamé n est pas coupée par le mur de panique', () => {
   const { rushFinishes } = require('./skeletonResponse');

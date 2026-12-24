@@ -72,6 +72,16 @@ test('straightOk : course droite sur un tireur seulement si toute la ligne est p
   assert.strictEqual(D.straightOk(flat({ '4,63,1': { name: 'lava', boundingBox: 'empty' } }), me, foe), false, 'lave à côté : le zigzag y mènerait');
 });
 
+test('roomBehind : combien de blocs libres dans le dos, tout droit', () => {
+  const flat = (over = {}) => (x, y, z) => over[`${x},${y},${z}`] || (y < 64 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' });
+  const me = { x: 0.5, y: 64, z: 0.5 }, foe = { x: 3.5, y: 64, z: 0.5 };
+  assert.strictEqual(D.roomBehind(flat(), me, foe), 4);
+  assert.ok(D.roomBehind(flat({ '-3,64,0': { name: 'stone', boundingBox: 'block' } }), me, foe) <= 2.6);
+  assert.strictEqual(D.roomBehind(flat({ '-1,64,0': { name: 'stone', boundingBox: 'block' } }), me, foe), 0);
+  assert.strictEqual(D.roomBehind(flat({ '-1,63,0': { name: 'air', boundingBox: 'empty' } }), me, foe), 0, 'une marche plus bas ne se descend pas à reculons');
+  assert.strictEqual(D.roomBehind(() => null, me, foe), 0);
+});
+
 test('wantBackStep : seulement contre un marcheur collé', () => {
   assert.strictEqual(D.wantBackStep('zombie', 1.2), true);
   assert.strictEqual(D.wantBackStep('zombie', 2.8), false);
@@ -84,6 +94,18 @@ test('wantBackStep : épée vide, on garde trois blocs ; prête, on le laisse ar
   assert.strictEqual(D.wantBackStep('zombie', 2.8, true), false);
   assert.strictEqual(D.wantBackStep('zombie', 3.3, false), false);
   assert.strictEqual(D.wantBackStep('skeleton', 2.8, false), false);
+});
+
+// Paper : la recharge ne règle que les dégâts, un coup faible repousse autant ; mais pas deux fois en dix ticks.
+test('shoveDue : il sera collé avant que l épée soit prête → le repousser tout de suite, au plus toutes les demi-secondes', () => {
+  const o = { name: 'zombie', gap: 2, readyMs: 600, sinceHit: Infinity };
+  assert.strictEqual(D.shoveDue(o), true);
+  assert.strictEqual(D.shoveDue({ ...o, gap: 2.9, readyMs: 300 }), false, 'l épée sera prête avant lui');
+  assert.strictEqual(D.shoveDue({ ...o, gap: 2.9, readyMs: 300, pace: 5.2 }), true, 'un bébé, non');
+  assert.strictEqual(D.shoveDue({ ...o, sinceHit: 400 }), false, 'le coup ne le repousserait pas');
+  assert.strictEqual(D.shoveDue({ ...o, gap: 1.2, sinceHit: 500, readyMs: 125 }), true);
+  assert.strictEqual(D.shoveDue({ ...o, readyMs: 0 }), false, 'prête : un vrai coup');
+  assert.strictEqual(D.shoveDue({ ...o, name: 'spider' }), false);
 });
 
 test('createDuelLock : un combat où l on touche n est jamais abandonné à 15 s', () => {
