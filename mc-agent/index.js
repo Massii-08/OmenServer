@@ -2737,11 +2737,11 @@ async function meetAtBase(to, plan, base, tok, gen) {
   }
 }
 
-/** Ma vie permet-elle de livrer à `to` ? 'any' | 'base' (par /home et le rendez-vous seulement) | 'rest'. */
 /** Ce que coûte un /home ici : une à deux secondes, sauf si ce serveur fait attendre ses téléports. */
 function warpSecondsNow() {
   return typeof _tpWarmupAt !== 'undefined' && _tpWarmupAt > 0 ? rdvPure.WARP_WAIT_S : rdvPure.WARP_S;
 }
+/** Ma vie permet-elle de livrer à `to` ? 'any' | 'base' (par /home et le rendez-vous seulement) | 'rest'. */
 function aidTripNow(to) {
   const m = (presence.list() || []).find((x) => x && x.name === to);
   const safe = rdvSafeNow(true);
