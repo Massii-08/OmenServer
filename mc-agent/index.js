@@ -12165,7 +12165,8 @@ function nearNeedsNow() {
   const b = batteryHere();
   const aid = world.objective && world.objective.type === 'iron_help' ? helpIronLeftNow() : 0;
   const wood = _invTotal((i) => i.name.endsWith('_planks')) + PLANKS_PER_LOG * _invTotal((i) => i.name.endsWith('_log'));
-  const need = nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep: b.keep, planks: woodStillNeeded() - wood,
+  const keep = _furnaceJob && _furnaceJob.pos.y >= STONE_SPARE_Y ? STONE_SPARE_KEEP : b.keep;   // au niveau du four : l'escalier des pierres passe plus bas, et il en redemandait
+  const need = nearNeeds({ items: b.items, ovens: furnaceUnits(_furnaceJob).length, keep, planks: woodStillNeeded() - wood,
     iron: Math.max(ironToCookNow(), _invTotal((i) => i.name === 'raw_iron') + aid) });
   return b.dig ? need : Object.assign(need, { stone: 0 });      // pas d'escalier ici, ou pas maintenant (stoneHere)
 }
