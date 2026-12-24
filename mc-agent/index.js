@@ -9851,7 +9851,7 @@ const _nightDeferReturnAt = {};   // holdForNight : dernière main rendue au pla
 const NIGHT_DEFER_RETURN_MS = 30000;
 const NIGHT_WORK_DESCENT_MS = 90000;   // ~12 paliers ≈ 30 s (≤ 45 s sur 85 descentes) ; `too_slow` rend la main bien avant
 const { cellBlockItem: _nightCellItem, cellBlockCount, placeRoof: _nightPlaceRoof } = require('./skills/shelter');
-const { plugWanted, plugSpot } = require('./plug');
+const { plugWanted, plugSpot, fromBehind, behindCells, BEHIND_MS, BEHIND_SIGHT } = require('./plug');
 
 function _nightId() { return (bot && bot.time && bot.time.day != null) ? bot.time.day : null; }
 
@@ -10091,6 +10091,70 @@ async function plugStep(goal) {
     emit({ type: 'passage_plugged', ok: !open, goal, foes: foes.length, near, moved: spot.steps, placed, open, hp: Math.round(bot.health), y: spot.y, took_ms: Date.now() - t0 });
     return !open;
   } catch (e) { swallow('plug', e); return false; }
+}
+
+// ─── FERMER DERRIÈRE SOI (plug.js, 24/12, carteE6/NethBot1) ──────────────────────────────────────
+// L'escalier, le puits, le tunnel et la galerie demandent à chaque pas (`opts.behind`). Un monstre qui l'a touché, qu'il a combattu,
+// fui ou vu il y a moins de 30 s peut venir par là : deux blocs, une à deux secondes, et il continue. ⚠️ NIVEAU MODULE (piège #56).
+const BEHIND_RETRY_MS = 4000;    // pose ratée
+const BEHIND_REST_MS = 15000;    // fermé : un monstre aperçu par un trou ne le fait pas murer à chaque pas
+const _chasers = new Map();    // id → dernière fois que ce monstre en avait après moi (ms)
+let _behindAt = 0;             // dernière fermeture : seul un monstre revu depuis en demande une autre
+let _behindNextAt = 0;
+
+/** Ce monstre en a après moi, maintenant. */
+function noteChaser(id) {
+  if (id != null) _chasers.set(id, Date.now());
+}
+
+/** Celui qui peut arriver dans le dos d'un bot qui creuse vers `dir`, le plus récent : { name, ago }, ou null. */
+function chaserNow(dir) {
+  const p = bot.entity && bot.entity.position;
+  if (!p || Date.now() < _behindNextAt) return null;
+  for (const f of foesInSight()) if (f.dist <= BEHIND_SIGHT && fromBehind(f.ent.position, p, dir)) noteChaser(f.ent.id);
+  let last = null, n = 0;
+  for (const [id, at] of _chasers) {
+    const ago = _foeAgo({ id, at });
+    if (ago === null || ago > BEHIND_MS) { _chasers.delete(id); continue; }
+    if (at <= _behindAt || !fromBehind(bot.entities[id].position, p, dir)) continue;
+    n++;
+    if (!last || ago < last.ago) last = { name: bot.entities[id].name, ago };
+  }
+  return n >= (nestBrave() ? 2 : 1) ? last : null;      // en armure et en forme, un seul monstre se combat
+}
+
+/** Bouche ce qui est ouvert autour du bot, sauf devant lui. true = fermé, ou déjà. Jamais de throw. */
+async function closeBehind(skill, dir) {
+  try {
+    const foe = chaserNow(dir);
+    const p = bot.entity && bot.entity.position;
+    if (!foe || !p || _shelterInFlight || isInWater(bot) || handBusy() || escapeMaster()) return false;
+    if (typeof giftHoldsStill === 'function' && giftHoldsStill()) return false;   // pas un bloc entre le donneur et moi
+    const feet = { x: Math.floor(p.x), y: Math.floor(p.y + 0.01), z: Math.floor(p.z) };
+    const todo = () => behindCells(nightSealOpen(), { feet, dir, solid: (c) => (bot.blockAt(vec3Lib(c.x, c.y, c.z)) || {}).boundingBox === 'block',
+      busy: (c) => bodyIn(bot, c) });
+    const cells = todo();
+    if (!cells || cells.length > cellBlockCount(bot)) return false;
+    const t0 = Date.now();
+    const tok = taskToken;   // CAPTURÉ
+    let placed = 0;
+    for (const c of cells) {
+      if (tok.cancelled || handBusy()) break;
+      if (await withTimeout(_nightFill(c), 1500, () => {}) === true) placed++;
+    }
+    const left = todo();
+    const ok = !!left && !left.length;
+    if (ok) _behindAt = Date.now();
+    _behindNextAt = Date.now() + (ok ? BEHIND_REST_MS : BEHIND_RETRY_MS);
+    if (cells.length) emit({ type: 'behind_plugged', ok, skill, foe: foe.name, ago_s: Math.round(foe.ago / 1000), placed, open: left ? left.length : null,
+      hp: Math.round(bot.health * 10) / 10, y: feet.y, took_ms: Date.now() - t0 });
+    return ok;
+  } catch (e) { swallow('behind', e); return false; }
+}
+
+/** Ce que reçoit un skill de creusage : `due(dir)` à chaque pas, `close(dir)` une fois posé. */
+function behindHook(skill) {
+  return { due: (dir) => { try { return !!chaserNow(dir); } catch (e) { swallow('behind:due', e); return false; } }, close: (dir) => closeBehind(skill, dir) };
 }
 
 /** Torche au sol, sous les pieds (même geste que _caveTorch, sans son rationnement). */
@@ -14273,12 +14337,14 @@ function noteStruck(source) {
   if (!source || source.type === 'player') return;
   _struckBy = { id: source.id, at: Date.now() };
   if (RANGED.has(source.name)) _shooterSeen = _struckBy;
+  if (typeof noteChaser === 'function') noteChaser(source.id);
 }
 
 /** Il est mort : ni son coup ni son regard ne comptent plus. */
 function noteFoeDead(e) {
   if (e && _struckBy && _struckBy.id === e.id) _struckBy = null;
   if (e && _shooterSeen && _shooterSeen.id === e.id) _shooterSeen = null;
+  if (e && typeof _chasers !== 'undefined') _chasers.delete(e.id);
 }
 
 /** Blocs jusqu'au home safe ; null s'il n'y en a pas, ou pour un cartographe. */
@@ -17959,7 +18025,8 @@ async function descendDiagonal(b, opts, token) {
     }
     const capOk = typeof turnFromNests === 'function' ? await turnFromNests(b, opts) : null;
     const hp0 = b && b.health;
-    const r = await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, shaft: true, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk }, opts), token);   // contourne l'eau et le vide (22/12)
+    const r = await _descendDiagonalRaw(b, Object.assign({ maxTurns: 6, shaft: true, handBusy: typeof handBusy === 'function' ? handBusy : null, capOk,
+      behind: typeof behindHook === 'function' ? behindHook('stair') : null }, opts), token);   // contourne l'eau et le vide (22/12)
     if (r && r.shaft) emit(Object.assign({ type: 'shaft', ok: !!r.ok, reason: r.reason || null, y: Math.round(r.reachedY), hp: Math.round((b.health - hp0) * 10) / 10 }, r.shaft));
     if (r && r.holes) emit(Object.assign({ type: 'stair_holes', ok: !!r.ok, reason: r.reason || null, y: Math.round(r.reachedY) }, r.holes));
     return saySteps('stair', r);
@@ -17970,7 +18037,7 @@ function saySteps(skill, r) {
   if (r && r.legs) emit({ type: 'steps', skill, n: r.legs.n, ok: r.legs.ok, fail: r.legs.fail });
   return r;
 }
-const tunnelTo = async (b, target, opts, token) => saySteps('tunnel', await _tunnelToRaw(b, target, Object.assign({ handBusy }, opts), token));   // un repas ou un duel ne coupe plus le tunnel
+const tunnelTo = async (b, target, opts, token) => saySteps('tunnel', await _tunnelToRaw(b, target, Object.assign({ handBusy, behind: behindHook('tunnel') }, opts), token));   // un repas ou un duel ne coupe plus le tunnel
 
 /** Persiste la marque de position du branch-mine (mémo base, FUSION). `force` ignore le throttle. */
 function _bmPersistMark(phase, force) {
@@ -18039,7 +18106,7 @@ async function _bmCrashGuard(o) {
  * le tunnel, effacée à la sortie normale, et disjoncteur « crash au même endroit » au 1er appel du process.
  */
 async function branchMine(b, opts, token) {
-  const o = Object.assign({}, opts || {});
+  const o = Object.assign({ behind: behindHook('gallery') }, opts || {});
   const userOnPhase = o.onPhase;
   o.onPhase = (name, extra) => {
     _bmPhase = name;
@@ -22333,7 +22400,7 @@ function creeperTick() {
       const took = now - f.startedAt;
       if (f.walling) { if (bestD >= 4) return; f.walling = false; }   // il arrive pendant la pose : on lâche le mur
       if (best) f.min = Math.min(f.min, bestD);
-      if (best && (isCreeperFusing(best) || creeperOpenLine(best, self))) f.openAt = now;
+      if (best && (isCreeperFusing(best) || creeperOpenLine(best, self))) { f.openAt = now; if (typeof noteChaser === 'function') noteChaser(best.id); }
       const why = creeperFleeDone(best, self, { safeDist: creeperFight.SAFE_GAP }) ? (f.kills && !best ? 'killed' : 'safe')
         : now - f.openAt >= CREEPER_WATCH_MS ? (f.walled ? 'walled' : 'hidden')
           : took >= (f.hits || f.mode === 'strike' ? CREEPER_FIGHT_MAX_MS : CREEPER_FLEE_MAX_MS) ? 'max' : null;
@@ -22919,6 +22986,7 @@ function crowdTick(now) {
     const c = _crowd;
     const movedLast = Math.hypot(self.x - c.mark.x, self.z - c.mark.z);
     const near = crowdPursuers(self);
+    if (typeof noteChaser === 'function') for (const f of near) noteChaser(f.id);
     const end = _creeperHold.owner !== 'crowd' ? 'preempted'
       : crowd.retreatDone({ target: c.target, self, foesNear: near.length, elapsedMs: now - c.legAt,
         movedLast: now - c.markAt >= 1200 ? movedLast : Infinity });
@@ -22952,6 +23020,7 @@ function crowdTick(now) {
   if (bot.targetDigBlock) bot.stopDigging();
   _crowdRuns = _crowdRuns.filter((t) => now - t < crowd.RUNS_MS).concat(now);
   _crowd = { target, t0: now, legAt: now, legs: 1, known: new Set(foes.map((f) => f.id)), mark: self, markAt: now };
+  if (typeof noteChaser === 'function') for (const f of foes) noteChaser(f.id);
   emit({ type: 'crowd_retreat', phase: 'start', to: target.kind, n: plan.n, worst_hit: plan.worstHit, hp: Math.round(bot.health * 10) / 10,
     mobs: foes.map((f) => f.name) });
   if (typeof noteNest === 'function' && plan.n >= NEST_MOBS) noteNest(self, 'crowd', foes.map((f) => f.name));
@@ -22981,6 +23050,7 @@ function duelTick() {
   }
   _duelFoe = _duelLock.active(now) ? foe : null;
   if (!_duelFoe) { duelRelease(); return; }
+  if (typeof noteChaser === 'function') noteChaser(foe.id);
   duelLead(foe, now);
   if (bot.targetDigBlock) {
     bot.stopDigging();
