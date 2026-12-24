@@ -30,7 +30,7 @@ function sandbox(o = {}) {
     mountainIronForPlanner: () => ({ key: 'k', x: 4, y: 70, z: 0, count: ores.size, dist: 4, visible: ores.size, ores: [...ores].map((k) => { const [x, y, z] = k.split(',').map(Number); return { x, y, z }; }) }),
     _mountainNoteTried: (k, w) => sb.notes.push(w), descentSurvivalTick: async () => {}, branchSurvivalTick: async () => { throw new Error('de nuit seulement'); },
     tossJunkBehind: async () => {}, isInWater: () => false, escapeWater: async () => {}, stopMotion() {}, _caveSettle: async () => true,
-    ground: 0, picks: [], handBusy: () => null, _oreGrabBusy: false,
+    ground: 0, picks: [], handBusy: () => null, _oreGrabBusy: false, digFits: require('./skills/veinMine').digFits,
     collectDrops: async (b, cells, fam, op) => { sb.picks.push({ cells: cells.length, fam }); while (sb.ground && !op.token.cancelled && !op.stop()) { sb.ground--; add('raw_iron', 1); sb.t += 400; } },
     floodFillVein: async () => 0, _diamondFaceVisible: () => true, bmNeighborsHaveLava: () => null, bestToolFor: () => items[0],
     Movements: function () {}, withTempMovements: async (b, M, t, fn) => { (sb.moves = sb.moves || []).push(t); return fn(); },
@@ -196,6 +196,28 @@ test('chantier d à côté : cible et échéance données, arrêt au compte de l
   assert.deepStrictEqual(await run({ mates: [MATE('NethBot2', { missing: ['iron_leggings', 'iron_boots'] })] }), [3, 'enough', 0]);
   assert.deepStrictEqual(await run({ mates: NAKED }, { deadline: 1e12 + 5000 }), [0, 'timeout', 0]);
   assert.deepStrictEqual(await run({ mates: NAKED }, { tok: { cancelled: true } }), [0, 'cancelled', 0]);
+});
+
+// dixv1/NethBot1 5,52 (24/12) : huit fers cassés, l'heure tombe, /home. Et sur 50 parties, 4,2 fers laissés par terre par partie.
+test('sortie bornée : il casse ce qu il a le temps de ramasser ; tout est en poche à l heure', async () => {
+  const target = { key: 'cote', x: 3, y: 70, z: 0, count: 12, dist: 4, ores: VEIN(12).map(([x, y, z]) => ({ x, y, z })) };
+  for (const s of [10, 14, 20, 30]) {
+    const sb = sandbox({ worn: FULL4, ores: VEIN(12), aid: PLAN(), mates: NAKED, fall: true });
+    const t0 = sb.t;
+    const r = await sb.go({ target, tok: { cancelled: false }, deadline: t0 + 1000 * s });
+    const e = done(sb);
+    assert.deepStrictEqual([e.mined, sb.ground], [r.iron_got, 0], `${s} s : ${e.mined} cassés, ${sb.ground} par terre`);
+    assert.ok(e.mined >= 1 && sb.t <= t0 + 1000 * s, `${s} s : fini ${sb.t - t0} ms après`);
+  }
+});
+
+test('le filon vidé de près connaît l heure lui aussi', async () => {
+  const seen = [];
+  const sb = sandbox({ ores: [[3, 70, 0]], aid: PLAN(), worn: FULL4, mates: NAKED });
+  sb._diamondFaceVisible = () => false;
+  sb.floodFillVein = async (b, ore, tok, max, o) => { seen.push(o.deadline); return 0; };
+  await sb.go({ target: { key: 'cote', x: 3, y: 70, z: 0, count: 1, ores: [{ x: 3, y: 70, z: 0 }] }, tok: { cancelled: false }, deadline: sb.t + 30000 });
+  assert.deepStrictEqual(seen, [1e12 + 30000]);
 });
 
 test('jourp1/NethBot1 15,3 : 3 minerais pris sur 15, l équipe incomplète → il finit la grappe sous sa main, un plastron d avance', async () => {

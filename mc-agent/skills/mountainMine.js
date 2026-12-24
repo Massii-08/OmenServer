@@ -10,6 +10,7 @@ const INTERRUPT_RETRIES = 2;      // un trajet COUPÉ (fuite, combat) n'est pas 
 const MAX_CUTS = 12;              // coupé tant de fois : on rend la main, la grappe reste bonne
 const DEAD_ENDS = 3;              // minerais inatteignables d'affilée avant de quitter la grappe
 const LAST_CALL_MS = 8000;        // il reste moins que ça : on ne repart pas vers un autre minerai
+const GRAB_LATE_MS = 4000;        // l'heure passée, ce qui est tombé se ramasse encore (la tâche qui nous porte tient 5 s de plus)
 
 /** PUR — le minerai restant le plus proche de `from` (null = aucun). */
 function nearestOre(left, from) {
@@ -24,7 +25,7 @@ function nearestOre(left, from) {
 /**
  * d = { ores, tok, deadline, now(), pos(), stateOf(ore) 'ore'|'gone'|'unloaded', stop() → 'enough'|'dusk'|null, moved() (téléporté),
  *       canMine(), repick() (async, optionnel : en refaire une ici), survival(), goto(ore, tok, ms) → {reached, interrupted, why}, settle(tok), wet() (async, true = coincé dans l'eau),
- *       dig(ore, left, tok) → [minerais cassés], vein(ore, tok) → n }   (tok.grab : le jeton du ramassage)
+ *       dig(ore, left, tok) → [minerais cassés], vein(ore, tok) → n }   (tok.grab : le jeton du ramassage ; tok.until : l'heure de repartir)
  * → { outcome, why, reached, gone, mined, cut, left, travel_ms, mine_ms }
  */
 async function mountainMine(d) {
@@ -32,10 +33,11 @@ async function mountainMine(d) {
   const tries = new Map();
   const r = { outcome: 'done', why: null, reached: 0, gone: 0, mined: 0, cut: 0, left: 0, travel_ms: 0, mine_ms: 0 };
   // Pourquoi s'arrêter maintenant ? Relu entre deux gestes ET par chaque geste, à travers le jeton dérivé.
-  const hard = () => (d.tok.cancelled ? 'cancelled' : d.moved() ? 'interrupted' : d.now() >= d.deadline ? 'timeout' : null);
-  const halt = () => hard() || d.stop();
-  // `grab` : le jeton du ramassage. Compte atteint ou soir, on ne casse plus ; ce qui est tombé se ramasse quand même.
-  const step = { get cancelled() { return !!halt(); }, grab: { get cancelled() { return !!hard(); } } };
+  const hard = () => (d.tok.cancelled ? 'cancelled' : d.moved() ? 'interrupted' : null);
+  const halt = () => hard() || (d.now() >= d.deadline ? 'timeout' : d.stop());
+  // `grab` : le jeton du ramassage. Compte atteint, soir ou heure passée, on ne casse plus ; ce qui est tombé se ramasse quand même.
+  const step = { get cancelled() { return !!halt(); }, until: d.deadline,
+    grab: { get cancelled() { return !!hard() || d.now() >= d.deadline + GRAB_LATE_MS; } } };
   const drop = (o) => { const i = left.indexOf(o); if (i >= 0) left.splice(i, 1); };
   let dead = 0;
   while (left.length) {
@@ -84,4 +86,4 @@ async function mountainMine(d) {
   return r;
 }
 
-module.exports = { mountainMine, nearestOre, INTERRUPT_RETRIES, MAX_CUTS, DEAD_ENDS, LAST_CALL_MS };
+module.exports = { mountainMine, nearestOre, INTERRUPT_RETRIES, MAX_CUTS, DEAD_ENDS, LAST_CALL_MS, GRAB_LATE_MS };

@@ -63,6 +63,15 @@ test('compte atteint (ou soir) pendant un geste : le jeton du creusage tombe, ce
   assert.deepStrictEqual(seen, [[false, false], [true, false], [true, true]]);
 });
 
+test('l heure passée : plus un coup de pioche, mais ce qui est tombé se ramasse encore quatre secondes ; l heure est donnée aux gestes', async () => {
+  const seen = [];
+  const { d } = rig({ ores: [O(5)], d: (st) => ({ deadline: 20000, dig: async (q, left, tok) => {
+    for (const t of [19999, 20000, 23999, 24000]) { st.t = t; seen.push([tok.cancelled, tok.grab.cancelled]); }
+    seen.push(tok.until); return [q]; } }) });
+  await mountainMine(d);
+  assert.deepStrictEqual(seen, [[false, false], [true, false], [true, false], [true, true], 20000]);
+});
+
 test('trois impasses d affilée → on quitte la grappe, et la raison est dite', async () => {
   let n = 0;
   const { d } = rig({ ores: [O(5), O(9), O(14), O(18), O(22)], d: () => ({ goto: async () => { n++; return { reached: false, why: 'nopath' }; } }) });

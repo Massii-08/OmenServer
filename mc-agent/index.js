@@ -140,7 +140,7 @@ const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en gr
 const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
-const { collectDrops, standGoal, dropGoal } = require('./skills/veinMine');
+const { collectDrops, standGoal, dropGoal, digFits } = require('./skills/veinMine');
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -13393,7 +13393,7 @@ async function runCaveIron(opts = {}) {
       mineVein: async (o) => {
         if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} if (isInWater(bot)) return 0; }
         const before = rawIron();
-        await withTimeout(floodFillVein(bot, o, mineTok), 120000, stop);
+        await withTimeout(floodFillVein(bot, o, mineTok, 64, { deadline: opts.deadline }), 120000, stop);
         return Math.max(0, rawIron() - before);
       },
       survivalTick: () => (opts.target ? descentSurvivalTick() : branchSurvivalTick()),   // minuté : ni charbon à chercher, ni four
@@ -13947,17 +13947,18 @@ async function _mountainPickup(at, want, tok) {
     lava: (c) => !!bmNeighborsHaveLava(bot, c) });
 }
 
-/** Casser d'ici tous les minerais de la grappe à portée ET en vue, puis ramasser une fois. → les minerais cassés. */
+/** Casser d'ici tous les minerais de la grappe à portée ET en vue, puis ramasser une fois ; ce qu'il n'aurait pas le temps de ramasser avant `tok.until` reste en place. → les minerais cassés. */
 async function _mountainDig(ore, left, tok) {
   const done = [];
+  const late = () => tok.cancelled || !digFits(Date.now(), tok.until, done.length);
   const raw0 = _rawIron();
   const at = (q) => bot.blockAt(vec3Lib(q.x, q.y, q.z));
   const order = [ore, ...left.filter((q) => q !== ore)];
   try { stopMotion(); } catch (e) { swallow('mountain:stop', e); }
-  for (let again = true; again && !tok.cancelled;) {           // un bloc cassé en découvre un autre
+  for (let again = true; again && !late();) {                  // un bloc cassé en découvre un autre
     again = false;
     for (const q of order) {
-      if (tok.cancelled) break;
+      if (late()) break;
       if (done.includes(q) || !_mountainReach(q)) continue;
       const b = at(q);
       if (!b || !caveIronPick.isIronOre(b.name) || !_diamondFaceVisible(q) || bmNeighborsHaveLava(bot, q)) continue;   // lave : floodFillVein sait murer
@@ -14033,7 +14034,7 @@ async function runMountainIron(opts = {}) {
         try { await escapeWater(bot, { emit }); } catch (e) { swallow('mountain:water', e); }
         return isInWater(bot);
       },
-      vein: async (ore, step) => { const n = await withTimeout(floodFillVein(bot, ore, step), 45000, stopMotion); return Number.isFinite(n) ? n : 0; },
+      vein: async (ore, step) => { const n = await withTimeout(floodFillVein(bot, ore, step, 64, { deadline: step.until }), 45000, stopMotion); return Number.isFinite(n) ? n : 0; },
     });
   } finally {
     _caveTripBusy = false;
