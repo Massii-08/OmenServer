@@ -34,7 +34,7 @@ let files = 0;
 /** NethBot3 en bonne santé, de quoi manger, debout en (0, 70, 0) face à l'est. Les gestes joués s'écrivent dans `order`. */
 function world({ y = 70, seen = [] } = {}) {
   const w = { seen, order: [], events: [], sent: [], walks: [], stairs: [], legs: [], galleries: [], dives: [], asked: [], timers: [], settled: 0,
-    t: 1e9, night: false, anchors: [], inv: { cooked_beef: 4 } };
+    t: 1e9, night: false, anchors: [], inv: { cooked_beef: 4 }, digs: [] };
   const bot = w.bot = { username: 'NethBot3', food: 20, health: 20, entity: { position: { x: 0.5, y, z: 0.5 }, yaw: -Math.PI / 2 }, inventory: { items: () => [] },
     blockAt: () => null, chat: (c) => { w.sent.push(c); w.order.push(c); if (c === '/home work') w.landing = w.home; if (c === '/sethome work') w.home = Object.assign({}, bot.entity.position); } };
   w.go = (x, h, z) => { bot.entity.position = { x, y: h, z }; };
@@ -61,7 +61,7 @@ function world({ y = 70, seen = [] } = {}) {
     branchSurvivalTick: async () => { w.order.push('survie'); w.ticks = (w.ticks || 0) + 1; await w.onTick(w.ticks); },
     caveHunt: async () => ({ ok: false, reason: 'no_cave_target' }), caveHuntSkip: createSkipStore(20 * 60000, now), caveHuntStrikes: createStrikeStore({ now }), _diveSkip: createSkipStore(20 * 60000, now),
     branchMine: async (b, o, tok) => { w.order.push('galerie'); w.galleries.push(o); return w.onGallery(o, tok); },
-    Movements: class {}, pfGoals: { GoalNearXZ: class { constructor(x, z, r) { Object.assign(this, { x, z, r }); } } }, withTempMovements: async (b, M, moves, fn) => { w.moves = moves; return fn(); }, CAVE_WALK_IDLE_MS: 10000, CAVE_DIG_IDLE_MS: 15000, tripCut,
+    Movements: class {}, pfGoals: { GoalNearXZ: class { constructor(x, z, r) { Object.assign(this, { x, z, r }); } } }, withTempMovements: async (b, M, moves, fn) => { w.moves = moves; w.digs.push(moves.canDig); return fn(); }, CAVE_WALK_IDLE_MS: 10000, CAVE_DIG_IDLE_MS: 15000, tripCut,
     _caveGo: async (g, ms, errs, d, idle) => { w.order.push('marche'); w.walks.push({ x: g.x, z: g.z, r: g.r, ms: Math.round(ms), left: Math.round(d()), idle, busy: [sb._caveTripBusy, sb._diamondHuntBusy] }); await w.onWalk(g, errs); },
     _caveSettle: async () => { w.settled++; return true; },
     _caveStairTo: async (t, tok) => { w.order.push('escalier'); w.stairs.push({ t, x: bot.entity.position.x, z: bot.entity.position.z, busy: [sb._caveTripBusy, sb._diamondHuntBusy] }); return w.onStair(t, tok); },
@@ -116,7 +116,7 @@ test('rien à viser : la descente d aujourd hui, mêmes arguments', async () => 
 
 test('arrêté en marche : à 24 blocs de la colonne il descend de là, plus loin c est la descente d aujourd hui', async () => {
   for (const [x, stair] of [[20.5, true], [10.5, false]]) {
-    const w = world({ seen: [A] }); w.onWalk = (g, errs) => { w.go(x, 66, 0.5); errs.push({ name: 'NoPath' }); };
+    const w = world({ seen: [A] }); w.onWalk = (g, errs) => { w.t += 8000; w.go(x, 66, 0.5); errs.push({ name: 'NoPath' }); };
     await w.run('descend_y54');
     assert.deepStrictEqual([w.walks.length, w.stairs.length === 1, w.dives.length === 1, w.of('dive_done')[0].why], [1, stair, !stair, stair ? null : 'walk'], `à x ${x}`);
     if (!stair) assert.deepStrictEqual(w.dives, [{ y: 66, args: PLAIN }]);
@@ -132,6 +132,70 @@ test('coupé par un monstre : une reprise une fois calme, pas deux', async () =>
   const v = world({ seen: [A] }); v.onWalk = (g, errs) => { errs.push({ name: 'GoalChanged' }); };
   await v.run('descend_y54');
   assert.deepStrictEqual([v.walks.length, v.stairs.length, v.dives.length], [2, 0, 1]);
+});
+
+// 24 bots relus : 13 plongées visées ratées, 5 en marchant. Deux refusées à 0 s (siteD17/NethBot1 7,33, site9/NethBot2 5,76) : il était dans un trou
+// qu'il venait de creuser, et la marche ne creuse pas. Une sur un délai de calcul après 16 s (siteD18/NethBot2 7,61), puis 1,4 min à l'aveugle.
+const NO_WAY = { name: 'NoPath', message: 'No path to the goal!' }, TOO_LONG = { name: 'Timeout', message: 'Took to long to decide path to goal!' }, STOLEN = { name: 'GoalChanged' };
+
+test('refusé tout de suite, dans son trou : la même marche, à la pioche, une fois', async () => {
+  for (const err of [{ name: 'NoPath' }, { message: NO_WAY.message }]) {
+    const w = world({ seen: [A] });
+    w.onWalk = (g, errs) => { if (w.walks.length === 1) { w.t += 2900; errs.push(err); } else { w.t += 14000; w.go(42.5, 70, 0.5); } };
+    await w.run('descend_y54');
+    assert.deepStrictEqual([w.digs, w.walks.map((m) => [m.x, m.z, m.r, m.idle]), w.settled, w.dives], [[false, true], [[42, 0, 0, 10000], [42, 0, 0, 15000]], 0, []]);
+    assert.deepStrictEqual(w.of('dive_done'), [{ type: 'dive_done', ok: true, why: null, walk_s: 17, took_s: 17, y: -49, dug: true }]);
+    w.clean();
+  }
+  // Ni après trois secondes, ni sur un délai de calcul, ni une fois annulé ou téléporté.
+  for (const [ms, err, stop] of [[3000, NO_WAY], [1000, TOO_LONG], [0, NO_WAY, (w) => { w.sb.taskToken.cancelled = true; }], [0, NO_WAY, (w) => { w.sb._tpCount++; }]]) {
+    const w = world({ seen: [A] }); w.onWalk = (g, errs) => { w.t += ms; errs.push(err); if (stop) stop(w); };
+    await w.run('descend_y54');
+    assert.deepStrictEqual([w.digs, w.of('dive_done')[0].dug], [[false], undefined], `${ms} ms, ${err.name}`);
+    w.clean();
+  }
+});
+
+test('coupé par un combat, même tout de suite : au calme, la marche reprend sans creuser ; coupé en sortant de son trou, pareil', async () => {
+  for (const [first, digs, dug] of [[[STOLEN], [false, false], undefined], [[NO_WAY, STOLEN], [false, true, false], true]]) {
+    const w = world({ seen: [A, B] });
+    w.onWalk = (g, errs) => { const e = first[w.walks.length - 1]; if (e) errs.push(e); else w.go(g.x + 0.5, 70, 0.5); };
+    await w.run('descend_y54');
+    assert.deepStrictEqual([w.digs, w.settled, w.stairs.map((s) => s.t), w.of('dive_done').map((e) => [e.ok, e.dug])], [digs, 1, [A], [[true, dug]]]);
+    w.clean();
+  }
+  const w = world({ seen: [A, B] }); w.onWalk = (g, errs) => { errs.push(w.walks.length === 1 ? STOLEN : NO_WAY); };
+  await w.run('descend_y54');
+  assert.deepStrictEqual([w.digs, w.of('dive_target').length, w.dives.length], [[false, false], 1, 1], 'reprise puis refusée : ni pioche, ni autre grappe');
+});
+
+test('le terrain refuse la première grappe : la suivante, pas sa voisine, avant la descente à l aveugle ; jamais une troisième', async () => {
+  const near = { x: 46, y: -50, z: 3 }, C = { x: -60, y: -50, z: -30 };
+  const w = world({ seen: [A, near, B] }); w.onWalk = (g, errs) => { if (g.x > 12) errs.push(NO_WAY); else w.go(g.x + 0.5, 70, g.z + 0.5); };
+  await w.run('descend_y54');
+  assert.deepStrictEqual(w.order, ['survie', 'cible', 'marche', 'marche', 'survie', 'cible', 'marche', 'escalier', 'survie', '/sethome work']);
+  assert.deepStrictEqual([w.stairs.map((s) => s.t), w.sb._diveSkip.keys(), w.dives], [[B], ['40,-50,0'], []]);
+  assert.deepStrictEqual(w.of('dive_done').map((e) => [e.ok, e.why, e.dug, e.try]), [[false, 'walk', true, undefined], [true, null, undefined, 2]]);
+  w.clean();
+  const v = world({ seen: [A, B, C] }); v.onWalk = (g, errs) => { v.t += 16000; errs.push(TOO_LONG); };
+  await v.run('descend_y54');
+  assert.deepStrictEqual([v.of('dive_target').map((e) => e.x), v.digs, v.stairs.length, v.dives], [[40, 10], [false, false], 0, [{ y: 70, args: PLAIN }]]);
+  v.clean();
+});
+
+test('pas de seconde grappe après plus de 25 s de marche, un combat, ou un coup reçu ; rien d autre en vue se dit', async () => {
+  for (const [what, ms, err, targets] of [['25 s', 25000, NO_WAY, 2], ['26 s', 26000, NO_WAY, 1], ['un combat', 4000, STOLEN, 1]]) {
+    const w = world({ seen: [A, B] }); w.onWalk = (g, errs) => { w.t += ms; errs.push(err); };
+    await w.run('descend_y54');
+    assert.deepStrictEqual([w.of('dive_target').length, w.of('dive_done')[0].why, w.dives.length], [targets, 'walk', 1], what);
+    w.clean();
+  }
+  for (const [seen, hp, why] of [[[A, B], 9, 'low_hp'], [[A], 20, 'no_target']]) {
+    const w = world({ seen }); w.onWalk = (g, errs) => { w.bot.health = hp; errs.push(TOO_LONG); };
+    await w.run('descend_y54');
+    assert.deepStrictEqual([w.of('dive_done').map((e) => [e.why, e.try]), w.walks.length, w.dives.length], [[['walk', undefined], [why, 2]], 1, 1], why);
+    w.clean();
+  }
 });
 
 test('escalier pas arrivé : la survie, puis la descente d aujourd hui part de là où il est', async () => {
