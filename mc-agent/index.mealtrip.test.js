@@ -241,6 +241,28 @@ test('revenu bredouille : une nouvelle sortie quatre minutes après, pas avant, 
   assert.strictEqual(ok.trips().filter((t) => t[0] === 'go').length, 1, 'réussie : une fois par vie, comme avant');
 });
 
+// siteB13/NethBot3 7,54 : un poulet cru en seize secondes, sur cent ; plus rien jusqu'à la minute 38, de nuit, devant quatre squelettes.
+test('un seul morceau : une autre bête tant qu il reste du temps', async () => {
+  const w = world({ cows: [[14, 70, 6, 'chicken'], [50, 70, 10]], sb: { loot: 1 } });
+  await w.dive();
+  assert.deepStrictEqual(w.sb.hunts.map((h) => [h.count, h.maxDistance]), [[1, 64], [5, 16], [1, 64], [5, 16]]);
+  assert.deepStrictEqual([w.of('meal_trip')[1].kills, w.of('meal_trip')[1].cooked], [2, 2]);
+  const full = world({ cows: HERD });
+  await full.dive();
+  assert.strictEqual(full.sb.hunts.length, 2, 'six morceaux : pas une bête de plus');
+});
+
+test('un seul morceau et plus de bête : la sortie compte comme bredouille', async () => {
+  const w = world({ cows: [[14, 70, 6, 'chicken']], sb: { loot: 1 } });
+  Object.defineProperty(w.sb.bot.time, 'timeOfDay', { value: 6000 });
+  await w.dive();
+  assert.deepStrictEqual(w.trips()[1], ['done', 'ok']);
+  for (const e of w.herd) e.isValid = true;
+  w.go(30.5, 18, 10.5); w.step(4 * 60000);
+  await w.dive();
+  assert.strictEqual(w.trips().filter((t) => t[0] === 'go').length, 2);
+});
+
 test('de quoi manger, un équipier qui attend son fer, la nuit : il descend', async () => {
   for (const [why, o] of Object.entries({ stocked: { inv: { cooked_beef: 2 } }, aid_first: { sb: { aidOverMeal: () => true } }, night: { tod: 13000 }, late: { tod: 11600 }, no_home: { sb: { _safeHomeSurface: false } },
     camped: { sb: { safeHomeVeto: () => ({ veto: true, why: 'night' }) } }, armor: { sb: { _wornArmor: () => new Set(IRON.slice(1)) } }, busy: { sb: { _rdvPending: { from: 'NethBot2' } } } })) {
