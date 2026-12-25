@@ -41,6 +41,18 @@ test('but calé puis atteint autrement : la chaîne redevient normale (la fonte 
   assert.strictEqual(h.skip(goal('iron_ingot'), { ...c, inv: { ...c.inv, raw_iron: 64 } }), false);
 });
 
+test('pioche en diamant infaisable : la chasse au diamant continue au lieu d\'attendre', () => {
+  // siteE7/NethBot2 (25/12) : -50, pioche en fer, cinq bâtons, ni table ni bois ; cinq pauses, 3,9 min sur place.
+  const D = G.chainFor('diamond');
+  const g = (name) => { const x = D.find((o) => o.name === name); assert.ok(x, name); return x; };
+  const h = createStallHold({ chain: D, now: () => 0 });
+  h.stalled(g('dia_pick'));
+  const c = (inv) => ({ inv, y: -50, worn: [] });
+  const poche = { diamond: 7, stick: 5, iron_ingot: 5, oak_planks: 2, birch_planks: 2, cobbled_deepslate: 132 };
+  assert.strictEqual(h.skip(g('diamond_caves'), c({ ...poche, iron_pickaxe: 1 })), false);
+  assert.strictEqual(h.skip(g('diamond_caves'), c({ ...poche, stone_pickaxe: 1 })), true, 'rien pour le miner');
+});
+
 test('pause : 30, 60, 90 s pour le même but, oubliée après 10 min', () => {
   let t = 0;
   const h = createStallHold({ chain: CHAIN, now: () => t });

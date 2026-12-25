@@ -8,6 +8,7 @@ const PAUSES_S = [30, 60, 90];
 
 const n = (inv, name) => (inv && inv[name]) || 0;
 const stonePick = (inv) => ['stone', 'iron', 'diamond', 'netherite'].some((t) => n(inv, `${t}_pickaxe`) > 0);
+const orePick = (inv) => ['iron', 'diamond', 'netherite'].some((t) => n(inv, `${t}_pickaxe`) > 0);
 const anyPick = (inv) => Object.keys(inv || {}).some((k) => k.endsWith('_pickaxe') && inv[k] > 0);
 
 /** PUR — ce but a-t-il ses moyens MAINTENANT, sans le but calé ? Les crafts en chaîne : non (ils dépendent de lui). */
@@ -18,6 +19,7 @@ function doable(g, ctx = {}) {
     case 'gather': return anyPick(inv);
     case 'gatherLog': return y !== undefined && y > 40;
     case 'mountainIron': case 'caveIron': case 'descendDiagonal': return stonePick(inv);
+    case 'caveHunt': return orePick(inv);   // au fond, pioche en diamant infaisable : cinq pauses au lieu de chasser (25/12, siteE7/NethBot2)
     case 'branchMine': return stonePick(inv) && y !== undefined && y <= ((g.args && g.args.targetY) || 16) + 2;
     default: return false;
   }
