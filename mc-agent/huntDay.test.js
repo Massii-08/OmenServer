@@ -364,6 +364,21 @@ test('le bois du départ se finit d abord : la chasse attend une minute, sauf s 
   assert.deepStrictEqual([cut(20000, 20), cut(61000, 20), cut(20000, 12), cut(20000, 20, 'mountainIron')], [false, true, true, true]);
 });
 
+// siteE7/NethBot2, 21,24 min : monté pour du bois avec 27 diamants, 64 s de chasse, et redescendu sans une bûche.
+test('phase diamant : le bois passe avant la chasse, faim ou pas ; une minute, et la bête repasse devant', async () => {
+  const diamond = (o) => { const sb = Object.assign(sandbox({ cost: 10, food: 12, ...o }), { world: { objective: { type: o.type || 'diamond' } } }); sb.G(fnSrc('woodBeforeHunt')); return sb; };
+  const step = async (name, skill, type, frontier = true) => { const sb = diamond({ type }); await sb.G(`grazeStep({ name: '${name}', skill: '${skill}' }, { frontier: ${frontier} })`); return sb.hunts.length; };
+  assert.deepStrictEqual([await step('dia_wood', 'gatherLog'), await step('logs', 'gatherLog'), await step('dia_pick', 'craft'), await step('logs', 'gatherLog', 'iron_armor')], [0, 0, 1, 1]);
+  assert.strictEqual(await step('logs', 'gatherLog', 'diamond', false), 1, 'la coupe vient d être lâchée pour elle : la chasse a bien lieu');
+  const cut = (age, type) => {
+    const sb = diamond({ type }); const sk = { cancelled: false, skillParent: { cancelled: false } };
+    Object.assign(sb, { taskToken: sk, _skillInFlight: 1, _curGoal: { name: 'dia_wood', skill: 'gatherLog', at: Date.now() - age } });
+    sb.G('grazeCutTick()');
+    return sk.cancelled;
+  };
+  assert.deepStrictEqual([cut(20000), cut(61000), cut(20000, 'iron_armor')], [false, true, true]);
+});
+
 test('de jour et sans faim, seule une bête qui rembourse le détour ; réserve faite, une vache à deux pas ; affamé ou au crépuscule, comme avant', async () => {
   const asked = []; const look = (o) => { const sb = sandbox(o); const all = sb.cheapestPrey; sb.cheapestPrey = (b, q) => { asked.push(q.worth); return q.worth > 0 && o.poor ? null : all(); }; return sb; };
   const poor = look({ cost: 17, food: 20, poor: true });

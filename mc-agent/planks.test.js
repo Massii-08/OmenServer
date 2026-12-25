@@ -153,3 +153,64 @@ test('plankNeed : delta absent → 0, jamais de crash', () => {
   assert.equal(plankNeed(undefined, {}), 0);
   assert.equal(plankNeed([], undefined), 0);
 });
+
+// ─── bois de la pioche en diamant (25/12) ─────────────────────────────────────────────────────
+
+const { sticksLeftIn, tableAndSticks, spareSticks } = require('./planks');
+const { planIntermediates } = require('./craftPlan');
+
+test('sticksLeftIn : deux planches de la MÊME essence font quatre bâtons, une bûche en vaut quatre', () => {
+  assert.equal(sticksLeftIn({ oak_planks: 1 }, true), 0, 'la planche du fond (carte 2, bot 1)');
+  assert.equal(sticksLeftIn({ oak_planks: 1, birch_planks: 1 }, true), 0);
+  assert.equal(sticksLeftIn({ oak_planks: 2, birch_planks: 3 }, true), 8);
+  assert.equal(sticksLeftIn({ oak_log: 1 }, true), 8);
+  assert.equal(sticksLeftIn({ stripped_oak_log: 3, mushroom_stem: 2, stick: 9 }, true), 0, 'rien de tout ça ne se débite');
+});
+
+test('sticksLeftIn sans table : une fournée, et quatre planches d une essence restent pour elle', () => {
+  assert.deepEqual([{ oak_log: 1 }, { oak_planks: 5 }, { oak_planks: 4, birch_planks: 3 }].map((inv) => sticksLeftIn(inv, false)), [0, 0, 0]);
+  assert.deepEqual([{ oak_log: 2 }, { oak_planks: 6 }, { oak_log: 1, birch_log: 1 }, { oak_log: 9 }].map((inv) => sticksLeftIn(inv, false)), [4, 4, 4, 4]);
+});
+
+// Le prédicat et le craft doivent être d'accord : un but dû que le craft refuse (`no_wood:planks`) arme un trajet au bois.
+test('sticksLeftIn : ce qu il promet, le plan de craft le fait, poche par poche et quelle que soit l essence servie', () => {
+  const craftOnce = (pocket, order) => {
+    const plan = planIntermediates('stick', pocket, { count: 1 });
+    if (!plan.ok) return null;
+    const inv = { ...pocket };
+    for (const s of plan.steps) { inv[s.name.replace('_planks', '_log')] -= s.count; inv[s.name] = (inv[s.name] || 0) + 4 * s.count; }
+    inv[order.find((b) => inv[b + '_planks'] >= 2) + '_planks'] -= 2;                 // bot.craft : la première recette qui passe
+    return inv;
+  };
+  let seen = 0;
+  for (const order of [['oak', 'birch'], ['birch', 'oak']]) {
+    for (let ol = 0; ol <= 2; ol++) for (let op = 0; op <= 7; op++) for (let bl = 0; bl <= 2; bl++) for (let bp = 0; bp <= 7; bp++) {
+      const inv = { oak_log: ol, oak_planks: op, birch_log: bl, birch_planks: bp }, why = JSON.stringify(inv);
+      let made = 0, p = inv;
+      while ((p = craftOnce(p, order))) made += 4;
+      assert.equal(sticksLeftIn(inv, true), made, why);
+      if (sticksLeftIn(inv, false) > 0) {
+        const after = craftOnce(inv, order);
+        assert.ok(after && planIntermediates('crafting_table', after, { count: 1 }).ok, 'la table reste faisable : ' + why);
+        seen++;
+      }
+    }
+  }
+  assert.ok(seen > 500, 'cas sans table : ' + seen);
+});
+
+test('tableAndSticks : une table si aucune, et quatre bâtons', () => {
+  const ok = [[{ stick: 4 }, true], [{ stick: 2, oak_planks: 2 }, true], [{ oak_log: 1 }, true], [{ oak_log: 2 }, false], [{ stick: 4, oak_log: 1 }, false], [{ oak_planks: 6 }, false]];
+  const short = [[{ stick: 3 }, true], [{ stick: 2, oak_planks: 1 }, true], [{ stick: 9 }, false], [{ oak_log: 1 }, false], [{ stick: 3, oak_planks: 4 }, false], [{}, true]];
+  for (const [inv, table] of ok) assert.equal(tableAndSticks(inv, table, 4), true, JSON.stringify(inv));
+  for (const [inv, table] of short) assert.equal(tableAndSticks(inv, table, 4), false, JSON.stringify(inv));
+});
+
+test('spareSticks : deux bâtons gardés pour la pioche en diamant, fabricables compris ; une fois faite, plus de réserve', () => {
+  assert.equal(spareSticks({ stick: 2 }, true), 0);
+  assert.equal(spareSticks({ stick: 1 }, true), -1);
+  assert.equal(spareSticks({ stick: 2, oak_planks: 2 }, true), 4);
+  assert.equal(spareSticks({ stick: 1, oak_log: 1 }, false), -1, 'la bûche est pour la table');
+  assert.equal(spareSticks({ diamond_pickaxe: 1 }, true), Infinity);
+  assert.equal(spareSticks({ netherite_pickaxe: 1, stick: 1 }, false), Infinity);
+});

@@ -30,9 +30,22 @@ test('pioche de rechange en poche : plus de réserve, 2 diamants suffisent', () 
 });
 
 test('épée pierre saine + marge diamant → amélioration en diamant', () => {
-  const p = swordPlan(base({ diamond: 6, stone_sword: 1 }));
+  const p = swordPlan(base({ diamond: 6, stone_sword: 1, stick: 3 }));
   assert.strictEqual(p.name, 'diamond_sword');
   assert.strictEqual(p.upgrade, true);
+});
+
+// 25/12, carte 2, bot 1 : l'épée en diamant a pris le dernier bâton à 13,5 min, la pioche en diamant n'est venue qu'à 27,3.
+test('amélioration : deux bâtons restent pour la pioche en diamant, ceux que le bois donne compris', () => {
+  const up = (inv, extra) => swordPlan(base({ diamond: 14, iron_sword: 1, crafting_table: 1, ...inv }, extra));
+  assert.strictEqual(up({ stick: 2 }), null);
+  assert.strictEqual(up({ stick: 0, oak_planks: 1 }), null);
+  assert.strictEqual(up({ stick: 3 }).name, 'diamond_sword');
+  assert.strictEqual(up({ stick: 0, oak_planks: 2 }).name, 'diamond_sword');
+  assert.strictEqual(up({ stick: 1, oak_log: 1, crafting_table: 0 }), null, 'sans table en poche, la bûche est pour elle');
+  assert.strictEqual(up({ stick: 1, oak_log: 1, crafting_table: 0 }, { tableHeld: true }).name, 'diamond_sword', 'la sienne est debout à côté');
+  assert.strictEqual(up({ stick: 1, diamond_pickaxe: 1 }).name, 'diamond_sword', 'pioche faite : plus de réserve');
+  assert.strictEqual(swordPlan(base({ diamond: 14, stick: 1 })).name, 'diamond_sword', 'aucune épée : elle passe avant');
 });
 
 test('épée pierre saine sans diamant : rien (pas de fer → fer)', () => {

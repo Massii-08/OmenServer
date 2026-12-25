@@ -155,7 +155,7 @@ function pickTierOf(inv) {
  *   claim(pos) : le réserver pour moi → null si un équipier vient de le prendre, sinon de quoi le rendre (appelé à la fin de la cible)
  *   emit       : événements
  *
- * → { ok:true, got } | { ok:false, reason:'no_cave_target'|'no_pick'|'cancelled', got }
+ * → { ok:true, got } | { ok:false, reason:'no_cave_target'|'no_pick'|'cancelled', got } | { ok:true, reason:'no_pick', got } : pioche perdue après une prise
  * `no_cave_target` n'est PAS une erreur : c'est le signal « plus rien de visible ici, il faut
  * creuser vers la grotte suivante » — l'appelant enchaîne un trajet court.
  */
@@ -179,10 +179,15 @@ async function _hunt(bot, opts, token, free, hold) {
   const mineAt = opts.mineAt;
   const pickNext = opts.nextOreTarget || nextOreTarget;
 
-  const inv = {};
-  for (const it of ((bot.inventory && bot.inventory.items()) || [])) inv[it.name] = (inv[it.name] || 0) + it.count;
-  const tier = pickTierOf(inv);
-  if (tier < requiredPickTier(material)) return { ok: false, reason: 'no_pick', got: 0 };
+  // RELUE ENTRE DEUX CIBLES (25/12, siteD15/NethBot1) : pioche en fer perdue après deux diamants, trois cibles de suite avec une pioche en pierre, dont un
+  // escalier de 50 s, quand la pioche en diamant se faisait avec la poche.
+  let tier = 0;
+  const pickless = () => {
+    const inv = {};
+    for (const it of ((bot.inventory && bot.inventory.items()) || [])) inv[it.name] = (inv[it.name] || 0) + it.count;
+    tier = pickTierOf(inv);
+    return tier < requiredPickTier(material);
+  };
 
   const skip = new Set();
   const store = opts.skipStore || null;     // persistant entre appels (index : sharedSkipStore)
@@ -214,6 +219,7 @@ async function _hunt(bot, opts, token, free, hold) {
   while (got < need) {
     free();
     if (token && token.cancelled) return { ok: false, reason: 'cancelled', got };
+    if (pickless()) return { ok: got > 0, reason: 'no_pick', got };
     // Blessé : pas de grotte (caveIron.caveHpOk) — l'appel sortait au plus tôt à la cible suivante, il
     // enchaînait 6 grappes à 5,9 PV (NethBot1, 24/10) pendant que les réflexes lui volaient le pathfinder.
     if (opts.hpOk && !opts.hpOk()) return { ok: got > 0, reason: got > 0 ? undefined : 'low_hp', got };
@@ -280,6 +286,7 @@ async function _hunt(bot, opts, token, free, hold) {
     let tr;
     try { tr = normalizeTravel(await goTo(target)); } catch (e) { tr = { reached: false, interrupted: false, why: 'error' }; }
     if (token && token.cancelled) { result(target, t0, 'cancelled', { why: 'cancelled' }); return { ok: false, reason: 'cancelled', got }; }
+    if (pickless()) { result(target, t0, 'cancelled', { why: 'no_pick' }); return { ok: got > 0, reason: 'no_pick', got }; }   // perdue en route : la grappe reste bonne
     if (!tr.reached && tr.interrupted) {
       const e = interruptCount(target);
       // Coupé, mais trois blocs plus près que jamais : il y arrive, le compte repart. Et à 12 blocs on insiste deux fois plus

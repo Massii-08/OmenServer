@@ -11,9 +11,12 @@
 // Règle (Massii) : en DIAMANT dès qu'il reste ≥ 2 diamants de marge APRÈS la réserve pioche (même
 // réserve que l'armure diamant : 3, sauf pioche de rechange en poche) + 1 bâton ; sinon fer ; sinon
 // pierre. Refaite quand elle casse ou est presque cassée (`swordsGood` = épées SAINES, cf. gear.isNearlyBroken).
-// Une épée pierre/fer saine n'est remplacée QUE par une diamant (pas d'escalier fer → fer).
+// Une épée pierre/fer saine n'est remplacée QUE par une diamant (pas d'escalier fer → fer), et sans prendre les deux bâtons
+// de la pioche en diamant (25/12, planks.spareSticks) : la première épée passe avant elle, l'amélioration après.
 // Jamais bloquant : rien d'abordable → null (le but planner est `optional` et satisfait d'office).
 // PUR : aucun accès bot.
+
+const { spareSticks } = require('./planks');
 
 const DIA_SWORD_COST = 2;
 const IRON_SWORD_COST = 2;
@@ -46,12 +49,13 @@ function _sum(inv, pred) {
 
 /**
  * PUR — l'épée à fabriquer MAINTENANT, ou null.
- * @param {{inv:Object, swordsGood?:string[], pickCount?:number, tableOk?:boolean, reserve?:number}} o
+ * @param {{inv:Object, swordsGood?:string[], pickCount?:number, tableOk?:boolean, tableHeld?:boolean, reserve?:number}} o
  *   inv : comptes par nom ; swordsGood : épées SAINES (absent = toutes les épées de `inv`) ;
- *   pickCount : pioches fer+ en poche (réserve diamant / fer) ; tableOk : table posable.
+ *   pickCount : pioches fer+ en poche (réserve diamant / fer) ; tableOk : table posable ; tableHeld : déjà faite, en poche ou
+ *   laissée debout à côté (absent : en poche seulement).
  * @returns {null|{name:string, tier:string, cost:number, upgrade:boolean}}
  */
-function swordPlan({ inv, swordsGood, pickCount, tableOk, reserve } = {}) {
+function swordPlan({ inv, swordsGood, pickCount, tableOk, tableHeld, reserve } = {}) {
   const i = inv || {};
   if (!tableOk) return null;                                   // épée = recette 3×3
   const good = Array.isArray(swordsGood) ? swordsGood
@@ -62,7 +66,8 @@ function swordPlan({ inv, swordsGood, pickCount, tableOk, reserve } = {}) {
   if (!sticksOk) return null;
   const picks = Number(pickCount) || 0;
   const keep = Number.isFinite(reserve) ? reserve : (picks >= 2 ? 0 : DIA_PICK_RESERVE);
-  if (cur < _RANK.diamond && _n(i, 'diamond') - keep >= DIA_SWORD_COST) {
+  if (cur < _RANK.diamond && _n(i, 'diamond') - keep >= DIA_SWORD_COST
+      && (cur === 0 || spareSticks(i, tableHeld === undefined ? _n(i, 'crafting_table') > 0 : tableHeld) >= 1)) {
     return { name: 'diamond_sword', tier: 'diamond', cost: DIA_SWORD_COST, upgrade: cur > 0 };
   }
   if (cur >= _RANK.stone) return null;                         // une épée saine suffit

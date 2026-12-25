@@ -214,6 +214,16 @@ test('impossible d en refaire une : non pour un minerai ; pour percer la roche, 
   assert.strictEqual(await ask(all(), 'branch', undefined, { craftFails: true }), true);
 });
 
+test('la pioche en diamant est faisable ici (25/12) : ses deux bâtons ne partent pas dans une pioche en pierre', async () => {
+  const sb = sandbox({ items: POCKET(['diamond', 4], ['cobblestone', 9], ['stick', 2], ['crafting_table']) });
+  sb.diaPickHere = () => true;
+  assert.deepStrictEqual([await sb.rebuildPickHere('branch'), await sb.rebuildPickHere('vein', { ore: true }), sb.crafted], [false, false, undefined]);
+  assert.strictEqual(run(sb, '_lastPickRebuildWhy'), 'dia_pick_first');
+  sb.diaPickHere = () => false; sb.clock.t += 31000;
+  assert.strictEqual(await sb.rebuildPickHere('branch'), true);
+  assert.deepStrictEqual(sb.crafted, ['stone_pickaxe']);
+});
+
 test('sans matière, d un filon à l autre : une ligne au journal, aucun craft ; la matière arrive, elle est faite aussitôt', async () => {
   const sb = sandbox({ items: POCKET(['wooden_pickaxe'], ['cobblestone', 9]) });
   for (let k = 0; k < 20; k++) {
@@ -598,7 +608,7 @@ function dashSandbox(o = {}) {
       findBlocks: ({ maxDistance }) => Object.keys(logs).map((k) => k.split(',').map(Number)).filter(([x, y, z]) => Math.hypot(x - 98, y - 63, z - 79) <= maxDistance).map(([x, y, z]) => V(x, y, z)),
       blockAt: (v) => { const k = `${v.x},${v.y},${v.z}`; return logs[k] ? { name: 'oak_log', boundingBox: 'block' } : solid.has(k) ? { name: 'grass_block', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }; } } };
   vm.createContext(sb);
-  run(sb, [constSrc('_nightTree'), fnSrc('_nearestThreatDist'), fnSrc('_shelterFoeDist'), fnSrc('_seenThreatDist'), fnSrc('bareNow'), fnSrc('nightTreeDist'), fnSrc('bareThreatNow'),
+  run(sb, [constSrc('_nightTree'), fnSrc('_nearestThreatDist'), fnSrc('_shelterFoeDist'), fnSrc('_seenThreatDist'), fnSrc('bareNow'), fnSrc('trunksNear'), fnSrc('nightTreeDist'), fnSrc('bareThreatNow'),
     fnSrc('nightDashPlanNow'), fnSrc('nightWoodDashStep'), 'this.f = nightWoodDashStep; this.plan = nightDashPlanNow; this.danger = bareThreatNow;'].join('\n'));
   return sb;
 }

@@ -59,7 +59,7 @@ function anyPlanks(inv) {
 // ESSENCE (bouclier 6, table 4, pioche bois 3, bâtons 2). Pour juger un craft, c'est `plankable`
 // qu'il faut — il demande si UNE essence peut atteindre le compte, bûches convertibles comprises.
 // Même décision que la skill (skills/craft.js) : les deux appellent planksPlan.
-const { planksPlan } = require('./planks');
+const { planksPlan, sticksLeftIn, tableAndSticks } = require('./planks');
 const { logBase } = require('./craftPlan');
 const plankable = (inv, n) => planksPlan(inv || {}, n).action !== 'impossible';
 
@@ -222,8 +222,9 @@ const _TOOL_GOALS = new Set(['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe'])
 //    mémo base) — on ne la rejoue pas à chaque casse tant qu'une pioche fer reste en poche.
 // Les 3 diamants dépensés sont comptés à part (`diamond_progress.spent`) : l'objectif reste 192 EN POCHE.
 const DIA_PICK_COST = 3;
-const tablePlaceable = (c) => tableHeld(c) || !!c.hasTable
-  || anyPlanks(c.inv) >= 4 || anyLog(c.inv) >= 1;
+// Quatre planches d'UNE essence, bûches comprises : le compte de index.withCraftingTable. Additionnées, deux de chêne et deux de bouleau passaient
+// pour une table (25/12, siteE7/NethBot2 : `dia_pick` dû, 29 échecs `no_wood_for_table` en neuf minutes, trois remontées sans une bûche).
+const tablePlaceable = (c) => tableHeld(c) || !!c.hasTable || planksPlan(c.inv, 4, { logReserve: 0 }).action !== 'impossible';
 /** PUR — faut-il fabriquer une pioche en diamant maintenant ? */
 function wantsDiamondPick(c) {
   if (!c || !c.inv) return false;
@@ -232,8 +233,26 @@ function wantsDiamondPick(c) {
   if (invCount(c.inv, 'iron_pickaxe') < 1) return true;
   return !c.diaPickUpgraded;
 }
-const DIA_PICK_GOAL = { name: 'dia_pick', met: (c) => !wantsDiamondPick(c),
+// `here` : fait sur place, avec la poche ou l'arbre d'à côté. Jamais un retour en surface (index.woodTripWanted), jamais l'attente d'un bûcheron (lumberjack.isWoodGoal).
+const DIA_PICK_GOAL = { name: 'dia_pick', here: true, met: (c) => !wantsDiamondPick(c),
   skill: 'craft', args: { name: 'diamond_pickaxe', count: 1 } };
+/**
+ * PUR — ne manque-t-il à la pioche en diamant que ses bâtons, et le bois en poche les donne-t-il ? (25/12) Exact comme le craft
+ * (planks.sticksLeftIn) : dû à tort, il échoue `no_wood` et le but de bois suivant remonte en surface pour rien.
+ */
+function wantsPickSticks(c) {
+  if (!c || !c.inv || invCount(c.inv, 'stick') >= 2 || sticksLeftIn(c.inv, tableHeld(c) || !!c.hasTable) < 1) return false;
+  return wantsDiamondPick(Object.assign({}, c, { inv: Object.assign({}, c.inv, { stick: 2 }) }));
+}
+const DIA_PICK_STICKS_GOAL = { name: 'dia_pick_sticks', optional: true, here: true, met: (c) => !wantsPickSticks(c),
+  skill: 'craft', args: { name: 'stick', count: 1 } };
+// DU BOIS AVANT DE DESCENDRE (25/12). Carte 2, bot 1 : pioche en fer cassée à 23,7 min, 21 diamants, une planche ; deux minutes et demie de chasse
+// au milieu des arbres, /home work, et du fond il est remonté au bois. `c.woodNear` (ctxExtra) : un arbre à quelques secondes de marche. Sans lui
+// il descend : jamais une expédition.
+/** PUR — sans pioche en diamant : pas de quoi faire une table (si aucune) et quatre bâtons, les siens et ceux de la rechange en fer. */
+const pickWoodShort = (c) => invCount(c.inv, 'diamond_pickaxe') + invCount(c.inv, 'netherite_pickaxe') < 1 && !tableAndSticks(c.inv, tableHeld(c), 4);
+const DIA_WOOD_GOAL = { name: 'dia_wood', optional: true, here: true, met: (c) => !c.woodNear || !pickWoodShort(c),
+  skill: 'gatherLog', args: { count: 2 } };
 // ARMURE EN DIAMANT (Massii 24/10 soir : « qu'ils survivent le plus longtemps possible pour récupérer le
 // plus de diamants possible ») — cf. diaArmor.js : plastron → jambières → casque → bottes, ordre strict,
 // 3 diamants gardés pour la pioche, pièce usée refaite en diamant. `optional` : un échec (table, equip
@@ -252,7 +271,7 @@ const DIA_ARMOR_GOAL = { name: 'dia_armor', optional: true, met: (c) => !diamond
 // un stall. Les diamants dépensés vont dans `diamond_progress.spent` (index.js, skill `sword`).
 function swordPlanOf(c) {
   if (!c || !c.inv) return null;
-  return swordPlan({ inv: c.inv, swordsGood: c.swordsGood, pickCount: diamondPickCount(c), tableOk: tablePlaceable(c) });
+  return swordPlan({ inv: c.inv, swordsGood: c.swordsGood, pickCount: diamondPickCount(c), tableOk: tablePlaceable(c), tableHeld: tableHeld(c) });
 }
 const SWORD_GOAL = { name: 'sword', optional: true, met: (c) => !swordPlanOf(c), skill: 'sword', args: {} };
 // BOIS EN PHASE DIAMANT (24/10 : NethBot3 `logs not_found` ×28, coincé en surface). Le bois n'y sert qu'à
@@ -331,9 +350,13 @@ function diamondChain(target) {
   const DT = (c) => invCount(c.inv, 'diamond') >= T;       // vraie fin de l'objectif
   const chain = [
     // Pioche diamant d'abord : avec 3 💎 en poche, le fer n'est plus un détour nécessaire.
+    DIA_PICK_STICKS_GOAL,
     DIA_PICK_GOAL,
     // Puis l'armure diamant (dès qu'une pièce est abordable) : survivre = miner plus longtemps.
     DIA_ARMOR_GOAL,
+    // Sous trois diamants, `logs` passe devant s'il est dû : plus de bûches, et la hache au premier arbre.
+    Object.assign({}, DIA_WOOD_GOAL, { met: (c) => DT(c) || DIA_WOOD_GOAL.met(c)
+      || (invCount(c.inv, 'diamond') < DIA_PICK_COST && !chain.find((g) => g.name === 'logs').met(c)) }),
     // Buts d'OUTIL : satisfaits aussi par une pioche diamant RÉELLEMENT en poche (sinon un bot à pioche
     // diamant seule re-crafterait pioche bois → pierre → fer).
     ...IRON_CHAIN.flatMap(_pickIronFirst).map((g) => (_TOOL_GOALS.has(g.name)
@@ -347,7 +370,7 @@ function diamondChain(target) {
     // (`optional` : un échec les met de côté 10 min, cf. index.js), jamais une remontée.
     { name: 'dia_spare_sticks', optional: true,
       met: (c) => DT(c) || diamondPickCount(c) >= 2 || invCount(c.inv, 'stick') >= 2
-        || (anyPlanks(c.inv) < 2 && anyLog(c.inv) < 1)
+        || sticksLeftIn(c.inv, tableHeld(c) || !!c.hasTable) < 1
         || (invCount(c.inv, 'iron_ingot') + invCount(c.inv, 'raw_iron')) < 3,
       skill: 'craft', args: { name: 'stick', count: 1 } },
     { name: 'dia_spare_smelt', optional: true,
@@ -356,8 +379,7 @@ function diamondChain(target) {
       skill: 'smeltIron', args: { count: 3 } },
     { name: 'dia_spare_pick', optional: true,
       met: (c) => DT(c) || diamondPickCount(c) >= 2 || invCount(c.inv, 'iron_ingot') < 3
-        || invCount(c.inv, 'stick') < 2
-        || (!tableHeld(c) && !c.hasTable && anyPlanks(c.inv) < 4 && anyLog(c.inv) < 1),
+        || invCount(c.inv, 'stick') < 2 || !tablePlaceable(c),
       skill: 'craft', args: { name: 'iron_pickaxe', count: 1 } },
     // 16 cobble = ~stack/2 : assez pour murer 2-3 nappes de lave + bridging. Monotone via DT.
     { name: 'cobble_buffer', met: (c) => wallStones(c) >= 16 || DT(c),
@@ -1217,4 +1239,4 @@ function firstUnmet(chain, ctx, skip) {
 
 module.exports = {
   BED_GOAL, SWORD_GOAL, swordPlanOf, nextObjectiveAfter, chainAfterDone, objectiveForStart, craftableFromPocket, plankable, POST_IRON_ARMOR_OBJECTIVES, CHAIN_EMPTY_WINDOW_MS, CHAIN_BASE_DELAY_MS, CHAIN_BACKOFF_MS, CHAIN_FALLBACK,
-  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, DEEP_ENOUGH_Y, galleryY, diamondTargetOf, diamondPickCount, pickIronShort, PICK_IRON, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, ironWanted, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };
+  IRON_HELP_CHAIN, HELP_STOCK, helpIronLeft, wantsDiamondPick, wantsPickSticks, pickWoodShort, diaWoodEnough, diamondArmorPlanOf, DIA_PICK_COST, MAPPER_ARMOR_CHAIN, LUMBERJACK_CHAIN, GIFT_SET_INGOTS, DIAMOND_TARGET, diamondChain, DEEP_ENOUGH_Y, galleryY, diamondTargetOf, diamondPickCount, pickIronShort, PICK_IRON, hasShield, posableCount, hasSword, hasAxe, buildCtxInv, invCount, anyLog, anyPlanks, MVP_CHAIN, IRON_CHAIN, DIAMOND_CHAIN, IRON_ARMOR_CHAIN, DIAMOND_ARMOR_CHAIN, MAPPER_KIT, chainFor, firstUnmet, armorNeed, ironWanted, woodNeed, nextArmorCost, armorWornOk, wantsOpportunisticArmor, ARMOR_FORGE_OBJECTIVES };

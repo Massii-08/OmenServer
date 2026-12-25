@@ -828,6 +828,25 @@ test('TRAJET BOIS : poche insuffisante, ou but qui coupe un arbre → on remonte
   assert.strictEqual(deep({ inv: { oak_log: 4 } }).woodTripWanted({ name: 'plank_buffer', skill: 'gatherLog', args: { count: 6 } }), true);
 });
 
+// La pioche en diamant se fait sur place, avec la poche (25/12) : le latch d'un vieil échec de bois ne la remonte pas en surface.
+test('TRAJET BOIS : jamais pour un but `here`', () => {
+  for (const name of ['dia_pick_sticks', 'dia_pick', 'dia_wood']) {
+    const g = require('./goals').DIAMOND_CHAIN.find((x) => x.name === name);
+    assert.strictEqual(woodSandbox({ worn: 4, pos: { x: 0, y: -47, z: 0 }, _needsWoodTrip: true, inv: { diamond: 14, oak_log: 1, crafting_table: 1 } }).woodTripWanted(g), false, name);
+  }
+});
+
+// siteE7/NethBot2 : /home safe à 21,24, 26,56 et 29,55 pour `dia_pick`, pas une bûche. En phase diamant, seul un but qui coupe remonte ; les
+// autres se font avec la poche ou attendent. Six trajets de `logs` relevés dans cette phase : la pioche en diamant 24 à 115 s après le départ.
+test('TRAJET BOIS : en phase diamant, un vieil échec de bois ne remonte que pour couper', () => {
+  const G = require('./goals');
+  const up = (name, type = 'diamond') => woodSandbox({ worn: 4, pos: { x: 0, y: -51, z: 0 }, _needsWoodTrip: true, inv: { stick: 5, oak_planks: 2, birch_planks: 2, diamond: 27 }, world: { objective: { type } } })
+    .woodTripWanted(G.DIAMOND_CHAIN.find((g) => g.name === name) || { name, skill: 'ensurePick' });
+  for (const name of ['dia_pick', 'dia_spare_sticks', 'dia_spare_smelt', 'dia_spare_pick', 'dia_armor', 'sword', 'cobble_buffer']) assert.strictEqual(up(name), false, name);
+  assert.strictEqual(up('logs'), true, 'la pioche en fer a cassé : monter et couper, le même but');
+  assert.strictEqual(up('help_pick', 'iron_armor'), true, 'ailleurs, comme avant');
+});
+
 test('index.js : runGoalSkill déclenche le trajet bois via woodTripWanted (et consomme le cooldown juste après)', () => {
   const body = fnSrc('runGoalSkill');
   assert.match(body, /if \(woodTripWanted\(goal\)\) \{\n\s+_lastWoodTripAt = Date\.now\(\);/);
