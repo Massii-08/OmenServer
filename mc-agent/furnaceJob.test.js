@@ -3,6 +3,17 @@ const test = require('node:test');
 const assert = require('node:assert');
 const F = require('./furnaceJob');
 
+// siteD20/NethBot1 2,26 (25/12) : replié à 8 PV à 48 blocs, ramené au four parmi trois zombies 17 s après.
+test('ovenHold : blessé, peu armé, loin d un four fui depuis moins d une minute → il attend', () => {
+  const base = { hp: 8, iron: 0, fledMs: 1000, dist: 48 };
+  const at = (o) => F.ovenHold({ ...base, ...o });
+  assert.strictEqual(at({}), true);
+  assert.deepStrictEqual([at({ hp: 17.9 }), at({ hp: 18 }), at({ hp: 0 })], [true, false, false]);
+  assert.deepStrictEqual([at({ iron: 2 }), at({ iron: 3 })], [true, false]);
+  assert.deepStrictEqual([at({ fledMs: 59000 }), at({ fledMs: 60000 }), at({ fledMs: null })], [true, false, false]);
+  assert.deepStrictEqual([at({ dist: 16 }), at({ dist: 17 })], [false, true]);
+});
+
 // carteE17/NethBot3 6,61 (24/12) : la forge comptait sur deux fers, une bûche débitée, un seul fer cuit. Sur 10 080 poches essayées, 623 promettaient
 // ainsi plus que la fonte debout n'en cuisait : les planches de la table étaient comptées comme du feu.
 test('logsForSmelt : débiter juste assez pour que le four ait tout son feu, la réserve gardée', () => {

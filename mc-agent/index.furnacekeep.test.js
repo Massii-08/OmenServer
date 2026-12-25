@@ -385,6 +385,74 @@ test('coffre de base : les planches de la fonte à venir ne sont pas déposées'
   assert.strictEqual(planks(depositPlan({ ...base, fuelPlanks: 16 })), 0);
 });
 
+// siteD20/NethBot1 (25/12) : /home à 8 PV, à 48 blocs ; ramené au four 17 s après avec 12 PV, un coup, mort.
+/** Le four en (0,16,0), fui à T0 ; le robot à 48 blocs. `o.nest: null` : aucun nid. settleSurvivalKit et le trajet sont notés. */
+function replie(o = {}) {
+  const sb = sandbox({ pos: { x: 48 }, ...o });
+  Object.assign(sb, { _furnaceWaitUntil: 0, _fledAt: o.fled || null, FLED_RADIUS: 16, wornIronCount: require('./lumberjack').wornIronCount,
+    nestAt: () => (o.nest === null ? null : { x: 0, y: 16, z: 0, at: T0, why: o.why || 'crowd' }),
+    settleSurvivalKit: async () => { sb.kit = (sb.kit || 0) + 1; }, left: [] });
+  const go = sb._mountainGo;
+  sb._mountainGo = async (...a) => { sb.left.push([sb.bot.health, sb.clock.t - T0]); return go(...a); };
+  sb.bot.health = o.hp || 8;
+  sb.reach = (tok = { cancelled: false }) => sb.furnaceReach(job(0, 16, 0), 40000, tok);
+  sb.waited = () => sb.events.filter((e) => e.type === 'furnace_wait_heal').map((e) => [e.why, e.hp0, e.hp, e.took_ms]);
+  return sb;
+}
+const remonte = (sb) => { sb.bot.health = Math.min(20, 8 + Math.floor((sb.clock.t - T0) / 1000)); };
+
+test('replié loin d un four fui : il se soigne sur place et ne repart qu à 18 PV', async () => {
+  const sb = replie({ onSleep: remonte });
+  assert.strictEqual(await sb.reach(), null);
+  assert.deepStrictEqual(sb.left, [[18, 10000]]);
+  assert.ok(sb.kit >= 5, 'il mange et riposte pendant ce temps');
+  assert.deepStrictEqual(sb.waited(), [['crowd', 8, 18, 10000]]);
+});
+
+test('PV bloqués à 10 : il part 45 s après la fuite, et l attente ne mange pas le temps du trajet', async () => {
+  const sb = replie({ hp: 10 });
+  assert.strictEqual(await sb.reach(), null);
+  assert.deepStrictEqual(sb.left, [[10, 45000]]);
+  assert.strictEqual(sb.carves, undefined);
+});
+
+test('pendant qu il se soigne : jeton annulé → cancelled, téléporté → interrupted, sans un pas', async () => {
+  for (const [cut, out] of [[(sb, tok) => { tok.cancelled = true; }, 'cancelled'], [(sb) => { sb._tpCount++; }, 'interrupted']]) {
+    const tok = { cancelled: false };
+    const sb = replie({ onSleep: (s) => cut(s, tok) });
+    assert.deepStrictEqual([await sb.reach(tok), sb.left], [out, []]);
+    assert.ok(sb.clock.t - T0 <= 1000);
+  }
+});
+
+test('mort là-bas, ou fuite sans nid (_fledAt) à 16 blocs du four : même attente', async () => {
+  for (const [o, why] of [[{ why: 'death' }, 'death'], [{ nest: null, fled: { x: 16, y: 16, z: 0, at: T0 } }, 'fled']]) {
+    const sb = replie({ ...o, onSleep: remonte });
+    await sb.reach();
+    assert.deepStrictEqual(sb.waited(), [[why, 8, 18, 10000]]);
+  }
+});
+
+test('un monstre à 8 blocs ne le renvoie pas blessé au four : il reste, riposte, et part à 18 PV', async () => {
+  const sb = replie({ hp: 12, onSleep: (s) => { s.bot.health = Math.min(20, 12 + Math.floor((s.clock.t - T0) / 1000)); } });
+  sb.foe = 8;
+  await sb.reach();
+  assert.deepStrictEqual([sb.left, sb.waited()], [[[18, 6000]], [['crowd', 12, 18, 6000]]]);
+  assert.ok(sb.kit >= 1);
+});
+
+test('four jamais fui, fui trop loin ou trop tôt, trois pièces de fer ou four tout près : il part aussitôt', async () => {
+  const iron = () => new Set(['iron_helmet', 'iron_chestplate', 'iron_boots']);
+  for (const [name, o, more] of [['jamais', { nest: null }], ['fuite à 17 blocs', { nest: null, fled: { x: 17, y: 16, z: 0, at: T0 } }],
+    ['fuite de 50 s', { nest: null, fled: { x: 0, y: 16, z: 0, at: T0 - 50000 } }], ['armé', {}, { _wornArmor: iron }], ['près', { pos: { x: 16 } }]]) {
+    const sb = replie(o);
+    Object.assign(sb, more);
+    await sb.reach();
+    assert.strictEqual((sb.left[0] || [])[1], 0, name);
+    assert.deepStrictEqual([sb.waited(), sb.kit], [[], undefined], name);
+  }
+});
+
 test('câblage : trajet entre deux buts, départs, et jamais de sortie nue la nuit pour un four', () => {
   assert.match(fnSrc('runSkillWithTelemetry'), /furnaceTripStep\(g\)/);
   // Appelé pendant le trajet, il y va juste après : pas après tout le but suivant.
