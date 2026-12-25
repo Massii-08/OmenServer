@@ -431,14 +431,19 @@ test('foodHeldBy : une alerte retient trois ticks de suite au plus ; ensuite seu
 });
 
 // dixu3/NethBot2 4,71 et carteC20/NethBot2 7,24 : en forme, 8 ou 9 de faim, coupés au premier bloc d'une grappe et devant douze fers au four.
-test('foodHeldBy : en plein filon ou près de ses fours allumés le repas attend ; à 6 de faim il finit celui-là, pas le suivant', () => {
+function heldSandbox() {
   const sb = { t: 1e6, Date: { now: () => sb.t }, _caveAlert: () => null, _caveWay: null, foodWaits: require('./skills/caveTravel').foodWaits,
-    mealWaits: require('./caution').mealWaits, isMiningGoal: require('./regroup').isMiningGoal, bot: { food: 9, health: 20 },
+    mealWaits: require('./caution').mealWaits, FOOD_RUN_HUNGER: 10, isMiningGoal: require('./regroup').isMiningGoal, bot: { food: 9, health: 20 },
     _skillInFlight: 1, _curGoal: { name: 'mountain_iron', skill: 'mountainIron', at: 1 }, _furnaceJob: null, near: true, furnaceJobNear: () => sb.near,
     prey: null, cheapestPrey: () => sb.prey, foe: null, _seenThreatDist: () => sb.foe, _struckBy: null, _foeAgo: (r) => (r ? sb.t - r.at : null) };
   vm.createContext(sb);
   run(sb, [SRC.match(/^let _foodAlertHolds = .+$/m)[0], SRC.match(/^let _mealHeld = .+$/m)[0], ...['foodWorkNow', 'foodFightNow', 'mealHeldBy', 'foodHeldBy'].map(fnSrc)].join('\n'));
-  const now = (o = {}) => { Object.assign(sb, o); return run(sb, 'foodHeldBy()'); };
+  return sb;
+}
+
+test('foodHeldBy : en plein filon ou près de ses fours allumés le repas attend ; une bête à deux pas, un combat ou une grotte : il part', () => {
+  const sb = heldSandbox();
+  const now = (o = {}) => { Object.assign(sb, o); run(sb, '_mealHeld = null'); return run(sb, 'foodHeldBy()'); };   // un épisode de faim à chaque question
   assert.strictEqual(now(), 'vein');
   assert.strictEqual(now({ prey: { cost: 30 } }), null, 'une bête à deux pas');
   assert.strictEqual(now({ prey: null, _curGoal: { name: 'ingot_coal', skill: 'gather', at: 2 } }), null, 'ni filon ni four');
@@ -449,12 +454,31 @@ test('foodHeldBy : en plein filon ou près de ses fours allumés le repas attend
   assert.strictEqual(now({ foe: 12 }), null, 'blessé, un monstre en vue');
   assert.strictEqual(now({ foe: null, _struckBy: { at: sb.t - 5000 } }), null, 'touché il y a cinq secondes');
   assert.strictEqual(now({ _struckBy: null, _curGoal: { name: 'iron_cave', skill: 'caveIron', at: 4 } }), null, 'blessé, dans une grotte');
-  Object.assign(sb.bot, { health: 18, food: 4 });
-  assert.strictEqual(now({ _curGoal: { name: 'mountain_iron', skill: 'mountainIron', at: 5 } }), 'vein', 'le filon entamé');
-  assert.strictEqual(now({ t: sb.t + 60000 }), 'vein');
-  assert.strictEqual(now({ t: sb.t + 30000 }), null, '90 s au plus');
-  assert.strictEqual(now(), 'vein', 'sortie bredouille : un filon avant de chercher encore');
-  assert.strictEqual(now({ _curGoal: { name: 'mountain_iron', skill: 'mountainIron', at: 6 } }), null, 'le suivant attendra');
+});
+
+// 25/12, site9/NethBot3 : 9 de faim, poche vide, onze `food_wait why=vein` de suite, puis des squelettes, puis la faim.
+test('foodHeldBy : une minute par épisode de faim, quel que soit le nombre de filons ; il en a une autre quand il a mangé', () => {
+  const sb = heldSandbox();
+  const vein = (at) => ({ name: 'mine_diamonds', skill: 'branchMine', at });
+  const now = (o = {}) => { Object.assign(sb, o); return run(sb, 'foodHeldBy()'); };
+  assert.deepStrictEqual([0, 30000, 30000, 30000, 600000].map((ms) => now({ t: sb.t + ms, _curGoal: vein(1) })), ['vein', 'vein', null, null, null], 'le même filon, 9 de faim');
+  assert.strictEqual(now({ _curGoal: vein(2) }), null, 'sorti bredouille, revenu à un autre filon : il ne rattend pas');
+  sb.bot.food = 4;
+  assert.strictEqual(now(), null, 'le même épisode, plus creux');
+  sb.bot.food = 16;
+  now();
+  sb.bot.food = 9;
+  assert.strictEqual(now({ _curGoal: vein(3) }), 'vein', 'il avait mangé');
+  assert.strictEqual(now({ t: sb.t + 30000, _curGoal: vein(4) }), null, 'le filon fini, il part sans attendre la minute');
+});
+
+test('foodRunTick : de quoi manger en poche clôt l épisode ; à jeun il reste ouvert', async () => {
+  for (const [stock, left] of [[2, null], [0, { key: 1, at: 5 }]]) {
+    const sb = foodTickSandbox({ y: 15, food: 8 });
+    Object.assign(sb, { _mealHeld: { key: 1, at: 5 }, foodStock: () => stock });
+    await run(sb, 'foodRunTick()');
+    assert.deepStrictEqual([sb._mealHeld && { ...sb._mealHeld }, sb.log.ensure], [left, stock ? 0 : 1]);
+  }
 });
 
 // carteE3/NethBot3 7,22-7,47 : la sortie nourriture part en pleine fuite, son but est reposé à la fin, il ressort vers le creeper.
@@ -497,4 +521,20 @@ test('foodRunTick : nourri là-haut mais à 6 PV ou moins → soigné d abord ; 
   };
   assert.deepStrictEqual([await go(0.15, 10), await go(0.15, 4), await go(9, 9)], ['1,1,0', '1,0,1', '0,1,0']);
   assert.strictEqual(await go(5, 10, 'foodRunTick({ inGoal: true })'), '0,0,1', 'appelé par la récupération elle-même : c est elle qui soigne');
+});
+
+test('descentFoodGateCheck : troupeau connu, marche refusée `underground` à l instant → on descend (siteB11/NethBot2, y 56) ; refus ancien ou autre → la porte tient', () => {
+  const HR = require('./huntReach'); const FT = require('./foodTrip');
+  const go = (last, y = 56) => {
+    const sb = sandbox({ points: 0, food: 17, health: 10.4, pos: { x: 24.5, y, z: 43.5 } });
+    Object.assign(sb, { herdsLoad: HR.herdsLoad, knownHerdNear: HR.knownHerdNear, triedCellsLoad: FT.triedCellsLoad, HERD_CELL: HR.HERD_CELL, _wornArmor: () => new Set(['a', 'b', 'c', 'd']),
+      _huntLast: last && { at: sb.clock.t - last[1], trip: last[0], reason: 'no_prey:timeout' } });
+    sb.base = { herds: [{ x: 33, z: 107, n: 6, at: sb.clock.t - 60000, species: ['cow'] }] };
+    const ok = run(sb, 'descentFoodGateCheck()'); const e = sb.events.find((x) => x.type === 'food_gate');
+    return `${ok} ${e.reason}`;
+  };
+  assert.strictEqual(go(null), 'false herd_known');
+  assert.strictEqual(go(['underground', 40]), 'true herd_unreachable');
+  assert.strictEqual(go(['underground', 5 * 60000]), 'false herd_known');
+  assert.strictEqual(go(['went', 40]), 'false herd_known');
 });

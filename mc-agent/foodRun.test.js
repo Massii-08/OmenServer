@@ -921,3 +921,53 @@ test('index.js : la porte de descente lit la mémoire des troupeaux (knownHerdNe
   assert.match(body, /herdNear: !!herd/);
   assert.match(body, /herdTried/);
 });
+
+// ─── 25/12 : LA PÊCHE QUI NE RAPPORTE RIEN (dix essais en huit parties, aucun poisson ; siteB11/NethBot2 : 4 × 55 s au même lac) ───
+const herdDeps = (w, o = {}) => Object.assign(w.deps, {
+  tripState: () => ({ isDay: true, y: 56, openSky: true, ...o.state }),
+  grazingCell: () => (o.cell === undefined ? { x: 33, z: 107, biome: 'herd', herd: true, dist: 64 } : o.cell),
+  tripWalk: async () => { w.calls.push(['walk']); w.clock.advance(12000); return { ok: true, arrived: false, legs: 1, moved: 30 }; },
+});
+
+test('pêche : un troupeau connu où la marche est permise → on y va, et on ne pêche pas ensuite', async () => {
+  const w = durableWorld({ craftable: true });
+  herdDeps(w);
+  await runHuntCook(w.deps, 4);
+  assert.deepStrictEqual(names(w), ['walk']);
+  assert.strictEqual(w.events.find((e) => e.type === 'hunt_cook_done').fish, 'herd');
+});
+
+test('pêche : 6 points en poche et le troupeau permis → ni marche, ni ligne, ni araignée ; la nuit ou sans troupeau, on pêche comme avant', async () => {
+  const w = durableWorld({ craftable: true, inv: { beef: 2 } });
+  herdDeps(w);
+  await runHuntCook(w.deps, 4);
+  assert.deepStrictEqual(names(w), []);
+  const s = durableWorld({ spider: true, inv: { beef: 2, string: 1, stick: 6 } });
+  herdDeps(s);
+  await runHuntCook(s.deps, 4);
+  assert.deepStrictEqual(names(s), [], 'la ficelle ne sert qu à la canne');
+  for (const o of [{ state: { isDay: false } }, { state: { openSky: false } }, { cell: null }, { cell: { x: 176, z: 43, biome: 'plains', dist: 150 } }]) {
+    const n = durableWorld({ craftable: true, inv: { beef: 2 } });
+    herdDeps(n, o);
+    await runHuntCook(n.deps, 4);
+    assert.deepStrictEqual(names(n), ['fish'], JSON.stringify(o));
+  }
+});
+
+test('pêche : après une pêche sans poisson, pas d autre avant dix minutes — et le bilan le dit', async () => {
+  const run = async (ago) => {
+    const w = durableWorld({ craftable: true });
+    const at = w.clock.now();
+    w.deps.fishEmptyAt = () => at;
+    w.clock.advance(ago);
+    const r = await runHuntCook(w.deps, 4);
+    return [names(w), w.events.find((e) => e.type === 'hunt_cook_done').fish, r.reason || null];
+  };
+  assert.deepStrictEqual(await run(55000), [[], 'rest', 'no_prey:no_passive']);
+  assert.deepStrictEqual(await run(599000), [[], 'rest', 'no_prey:no_passive']);
+  assert.deepStrictEqual((await run(600000))[0], ['fish']);
+  const never = durableWorld({ craftable: true });
+  never.deps.fishEmptyAt = () => 0;
+  await runHuntCook(never.deps, 4);
+  assert.deepStrictEqual(names(never), ['fish'], 'jamais pêché');
+});

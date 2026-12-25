@@ -170,3 +170,12 @@ test('herd_known 2 fois en moins de 60 s sans proie en vue → on descend ; affa
   assert.strictEqual(gate({ noPrey: false }).reason, 'herd_known', 'gibier vu : on insiste');
   assert.strictEqual(gate({ hunger: 5 }).reason, 'starving');
 });
+
+// 25/12, siteB11/NethBot2 : la marche vers le troupeau refusée `underground`, la porte refusait la descente pour ce même troupeau (4 fois, 3,7 min).
+test('descentFoodGate : le troupeau connu est hors d atteinte d ici → on descend (herd_unreachable) ; affamé à 6, la règle « starving » passe avant', () => {
+  const g = (o) => { const r = G.descentFoodGate({ points: 0, y: 56, refusals: [], now: T, herdNear: true, hunger: 17, hp: 10.4, donor: true, animalsInView: false, ...o }); return r.allow + ':' + r.reason; };
+  assert.strictEqual(g(), 'false:herd_known');
+  assert.strictEqual(g({ tripUnder: true }), 'true:herd_unreachable');
+  assert.strictEqual(g({ tripUnder: true, hunger: 6 }), 'false:starving');
+  assert.strictEqual(g({ tripUnder: true, points: 8 }), 'true:stocked');
+});

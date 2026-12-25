@@ -335,9 +335,57 @@ function meatOvensPlan({ items = [], stand = 0, craft = 0, iron = 0, reserve = 0
   return both && raw - both.pieces < COOK_LOT_MIN ? both : best(0);
 }
 
+// ─── AVANT DE DESCENDRE AU DIAMANT (25/12, mealTrip.js) ──────────────────────────────────────────
+const DIVE_RAW_MIN = 2;
+const DIVE_PIECE_MS = 5000;           // laissée crue, une pièce perd seize points sur vingt, dix PV : deux de plus valent une seconde fournée
+/** PUR — les outils en bois qu'un meilleur remplace : dix secondes de feu chacun, une pièce. */
+function _oldTools(pocket) {
+  return pocket.map((i) => i.name).filter((n) => {
+    const m = /^wooden_(pickaxe|axe|sword|shovel)$/.exec(n);
+    return m && pocket.some((o) => o.name !== n && o.name.endsWith('_' + m[1]));
+  });
+}
+
+/**
+ * PUR — dès deux pièces crues, un four par pièce (cinq au plus), taillés s'il en manque, une fournée. Ils restent là : huit pierres chacun, il en a
+ * soixante-quatre. Le lot le plus rentable qui tient dans `maxMs`. Les vieux outils brûlent d'abord : quatorze poches sur cinquante n'avaient ni bois
+ * ni charbon en trop, douze en portaient. → comme meatOvensPlan, avec `leave` ; null = ni four, ni feu, ni temps.
+ */
+function diveOvensPlan({ items = [], stand = 0, craft = 0, reserve = 0, maxMs = COOK_LOT_MAX_MS, max = BATTERY_MAX } = {}) {
+  const pocket = _pocket(items);
+  const meats = rawMeatStacks(pocket);
+  const raw = meats.reduce((s, m) => s + m.count, 0);
+  const ready = stand + (pocket.find((i) => i.name === 'furnace') || { count: 0 }).count;
+  const tools = _oldTools(pocket);
+  const bag = pocket.filter((i) => !tools.includes(i.name));
+  const fires = (counts) => {                                  // un outil par part d'une pièce, le reste comme d'habitude
+    let t = 0;
+    const loads = counts.map((c) => (c === 1 && t < tools.length ? { name: tools[t++], qty: 1 } : null));
+    const rest = counts.filter((_, i) => !loads[i]);
+    const f = rest.length ? lotFuel(bag, rest, reserve) : { loads: [], convert: [], coal: 0 };
+    return f && { loads: loads.map((l) => l || f.loads.shift()), convert: f.convert, coal: f.coal };
+  };
+  let plan = null;
+  let bar = Infinity;
+  for (let n = 1; n <= Math.min(max, ready + craft); n++) {
+    for (let pieces = Math.min(raw, OVEN_PIECES * n); pieces >= DIVE_RAW_MIN; pieces--) {
+      const shares = lotShares(meats, n, pieces, 0);
+      const fuel = shares && fires(shares.map((s) => s.count));
+      if (!fuel) continue;
+      const made = Math.max(0, n - ready);
+      const ms = ovensMs(shares.map((s) => s.count), { stand: n, craft: made });
+      const score = ms + fuel.coal * OVEN_COAL_MS - pieces * DIVE_PIECE_MS;
+      if (ms > maxMs || score >= bar) continue;
+      bar = score;
+      plan = { n, craft: made, pieces, iron: 0, loads: shares.map((s, i) => Object.assign(s, { fuel: fuel.loads[i] })), convert: fuel.convert, ms, leave: true };
+    }
+  }
+  return plan;
+}
+
 module.exports = {
-  HEAL_LOT_HP, HEAL_LOT_MIN, HEAL_LOT_MAX, HEAL_TARGET, HEAL_ENOUGH, healReach, healLotPlan, ovensMs, meatOvensPlan,
-  RAW2COOKED, COOK_LOT_MIN, COOK_PIECE_MIN, COOK_ITEM_MS, COOK_OVERHEAD_MS, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS,
+  HEAL_LOT_HP, HEAL_LOT_MIN, HEAL_LOT_MAX, HEAL_TARGET, HEAL_ENOUGH, healReach, healLotPlan, ovensMs, meatOvensPlan, OVEN_TAKE_MS, DIVE_RAW_MIN, diveOvensPlan,
+  RAW2COOKED, SATURATION, COOK_LOT_MIN, COOK_PIECE_MIN, COOK_ITEM_MS, COOK_OVERHEAD_MS, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS,
   COOK_FUEL_MARGIN, COOK_FAIL_COOLDOWN_MS, RAW_EAT_HUNGER, RAW_DEFER_MAX_MS,
   isRawMeat, rawMeatStacks, rawMeatCount, ironFuelReserve, cookLotPlan, rawEatAllowed, ateFields,
 };

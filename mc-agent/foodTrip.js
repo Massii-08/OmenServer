@@ -20,6 +20,8 @@ const { legHeading, LEG_DIST } = require('./zone');
 // ─── Seuils ─────────────────────────────────────────────────────────────────────────────────────
 const FOOD_TRIP_POINTS = 6;             // « vraie faim » : moins de 6 points en poche (≈ 3 icônes de faim)
 const FOOD_TRIP_MIN_Y = 58;             // surface : plus bas, pas de gibier (et la marche plongerait en grotte)
+// Au bord d'un lac ou au fond d'une vallée on est dehors aussi : siteB11/NethBot2 à y 56, troupeau connu à 64 blocs, marche refusée quatre fois (25/12).
+const FOOD_TRIP_OPEN_Y = 50;
 const FOOD_TRIP_MS = 75000;             // plafond de la MARCHE (hors chasse sur place, qui garde son budget)
 // Combien de temps le planner cède le pathfinder à une expédition : la marche + TOUT le budget de la sortie
 // qui suit (60 s : chasse sur place, cuisson, pêche) — le pire cas réel d'une expédition.
@@ -174,6 +176,9 @@ function pickGrazingCell({
   return best;
 }
 
+/** PUR — plus bas, aucune marche vers un troupeau. Le même plancher sert à la remontée (caution.surfaceTripNeeded). */
+function tripFloorY(openSky) { return openSky === true ? FOOD_TRIP_OPEN_Y : FOOD_TRIP_MIN_Y; }
+
 // ─── 3) FAUT-IL PARTIR ? ────────────────────────────────────────────────────────────────────────
 /**
  * PUR — faut-il partir en expédition vers le terrain à animaux ?
@@ -182,6 +187,7 @@ function pickGrazingCell({
  *       passiveInView: bool       — un passif à ≤ 32 blocs ? (oui → la chasse normale suffit),
  *       isDay: bool|null          — jour/nuit ; null = heure pas encore livrée → on ne part pas,
  *       y: nombre,                — altitude du bot,
+ *       openSky?: bool,           — rien au-dessus de lui : la marche part dès y 50 au lieu de 58,
  *       migrating: bool,          — migration de zone en cours (elle possède le pathfinder),
  *       ordered: bool,            — tâche d'ORDRE DIRECT en cours (follow, guard, take…),
  *       busy: bool,               — survie / armure / base / noyade / dette de mort / combat,
@@ -212,7 +218,7 @@ function shouldFoodTrip(s) {
   if (s.passiveInView) return no('passive_in_view');
   if (s.isDay === false) return no('night');
   if (s.isDay !== true) return no('time_unknown');
-  if (y < FOOD_TRIP_MIN_Y) return no('underground');
+  if (y < tripFloorY(s.openSky)) return no('underground');
   if (s.leftMs !== null && s.leftMs !== undefined) {
     const left = Number(s.leftMs);
     if (!(Number.isFinite(left) && left >= FOOD_TRIP_MIN_LEFT_MS)) return no('no_time');
@@ -356,7 +362,7 @@ function isOrderOwner(owner) {
 module.exports = {
   isOrderOwner,
   GRAZING_BIOMES,
-  FOOD_TRIP_POINTS, FOOD_TRIP_MIN_Y, FOOD_TRIP_MS, FOOD_TRIP_YIELD_MAX_MS, FOOD_TRIP_MAX_DIST, FOOD_TRIP_MIN_DIST,
+  FOOD_TRIP_POINTS, FOOD_TRIP_MIN_Y, FOOD_TRIP_OPEN_Y, tripFloorY, FOOD_TRIP_MS, FOOD_TRIP_YIELD_MAX_MS, FOOD_TRIP_MAX_DIST, FOOD_TRIP_MIN_DIST,
   FOOD_TRIP_NEAR, FOOD_TRIP_ARRIVED, FOOD_TRIP_MIN_LEFT_MS, FOOD_TRIP_AVOID_MS, FOOD_TRIP_AVOID_CAP,
   FOOD_TRIP_CELL, FOOD_TRIP_INSET, FOOD_TRIP_MEMO_KEY,
   FOOD_TRIP_LEG_MS, FOOD_TRIP_LEG_MIN_MS, FOOD_TRIP_MAX_LEGS, FOOD_TRIP_STUCK_MAX,

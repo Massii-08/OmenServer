@@ -243,6 +243,9 @@ const { pickMapperTp } = require('./mapperTp'); // TP-au-mappeur : à qui demand
 // REGROUPEMENT APRÈS MORT (idée Massii 25/07, flag --regroup, OFF par défaut) : décision pure.
 const { pickRegroupTarget, squadTarget, isMiningGoal, mateNearby } = require('./regroup');
 const joinDeep = require('./joinDeep');   // un coéquipier est déjà au fond : /tpa au lieu de recreuser (25/12)
+// Des provisions avant la première descente au diamant (25/12).
+const { MEAL_PIECES, MEAL_RAW, MEAL_REACH, MEAL_NEXT, MEAL_FOE, MEAL_Y, MEAL_COOK_MS, MEAL_BACK_MS, MEAL_SAY_MS, MEND_HP, MEND_TO_HP, MEND_MS,
+  mealValue, mealPieces, mealCap, mealDayLeftMs, mealHuntMs, mealTripWhy, mealStop, diveMend } = require('./mealTrip');
 // Tracé en LACETS du branch-mine fer + reprise au front (22/10, lawnMine.js).
 const lawnMine = require('./lawnMine');
 // ENTRAIDE D'ÉQUIPE (Massii 25/07 : « qu'ils s'aident entre eux, et quand ils ont l'armure
@@ -308,7 +311,7 @@ const {
   nightLockdown, nightPlannerStep, lockdownShelterNote, NIGHT_SHELTER_GAP_MS, NIGHT_UNDERGROUND_Y,
   // FAMINE (run world_mn15, 18/08 — 5 « starved to death » en 10 min sur des bots BLINDÉS) :
   // le déclencheur PRÉCOCE de la quête de nourriture, et son rationnement adaptatif (v7).
-  foodRunNeeded, foodRunCooldownAfter, FOOD_RUN_COOLDOWN_MS, mealWaits,
+  foodRunNeeded, foodRunCooldownAfter, FOOD_RUN_COOLDOWN_MS, FOOD_RUN_HUNGER, mealWaits,
   // Plancher de surface de la chasse — lu par `fishAtKnownWater` (mode « expédition », non appelé).
   FOOD_SURFACE_Y, FOOD_HOME_HUNGER, FOOD_HOME_NEAR,
 } = require('./caution');
@@ -328,7 +331,7 @@ const { nearestWater, WATER_TRIP_MAX } = require('./waterfind');
 // seulement » n'existe plus : une seule mesure, `foodPoints`.
 const {
   foodPoints, STOCK_POINTS, ENSURE_SKIP_POINTS, HUNT_SIGHT_RADIUS, HUNT_COOK_TIMEOUT_MS, FOOD_RUN_TIMEOUT_MS, HUNT_WAVE_MS,
-  FISH_RADIUS, FISH_TARGET, FISH_MIN_MS, boundedToken, shouldLootAfterCombat,
+  FISH_RADIUS, FISH_TARGET, FISH_MIN_MS, fishedInVain, boundedToken, shouldLootAfterCombat,
   FISH_SESSION_RADIUS, FISH_SESSION_GOTO_MS, FISH_SESSION_CATCH_MS, FISH_SESSION_MISSES, STRING_HUNT_RADIUS,
   COMBAT_LOOT_RADIUS, COMBAT_LOOT_ITEMS, COMBAT_LOOT_MS, COMBAT_LOOT_HOSTILE_RADIUS, COMBAT_LOOT_SETTLE_MS,
   FOOD_DROP_RADIUS, pickFoodDrop,
@@ -336,20 +339,20 @@ const {
 const { runEnsureFood, runHuntCook, foodRunPreempt } = require('./foodRun');
 const { meatJobPlan, meatCollectPlan } = require('./meatJob');
 const { isRawMeat, rawEatAllowed, ateFields, cookLotPlan, ironFuelReserve, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS, COOK_FAIL_COOLDOWN_MS,
-  healLotPlan, meatOvensPlan, HEAL_LOT_HP, HEAL_TARGET, HEAL_ENOUGH } = require('./cookMeat');
+  healLotPlan, meatOvensPlan, diveOvensPlan, OVEN_TAKE_MS, HEAL_LOT_HP, HEAL_TARGET, HEAL_ENOUGH } = require('./cookMeat');
 // L'EXPÉDITION VERS LE GIBIER (19/10) : à vraie faim, de jour, en surface, sans aucun passif à ≤ 32 blocs,
 // UNE marche vers la cellule à animaux la plus proche connue de la carte du groupe. Les décisions pures
 // (où, faut-il partir, quelle jambe, quelles cellules écarter) sont dans foodTrip.js, l'ordre des
 // phases dans foodRun.runHuntCook ; le câblage sur le bot (foodTrip*) est juste avant huntCookGoal.
 const {
   pickGrazingCell, foodTripLeg, triedCellsLoad, triedCellsAdd, FOOD_TRIP_MEMO_KEY, isOrderOwner,
-  FOOD_TRIP_MS, FOOD_TRIP_YIELD_MAX_MS, FOOD_TRIP_NEAR, FOOD_TRIP_ARRIVED, FOOD_TRIP_LEG_MS, FOOD_TRIP_LEG_MIN_MS, FOOD_TRIP_MAX_LEGS, FOOD_TRIP_STUCK_MAX,
+  FOOD_TRIP_MIN_Y, FOOD_TRIP_OPEN_Y, FOOD_TRIP_MS, FOOD_TRIP_YIELD_MAX_MS, FOOD_TRIP_NEAR, FOOD_TRIP_ARRIVED, FOOD_TRIP_LEG_MS, FOOD_TRIP_LEG_MIN_MS, FOOD_TRIP_MAX_LEGS, FOOD_TRIP_STUCK_MAX,
   FOOD_TRIP_LONG_EXTRA_MS, FOOD_TRIP_LONG_MEMO_KEY, longTripLoad, longTripDue, longTripRecord,
   HERD_BARREN_MEMO_KEY, herdBarrenRecord, herdBarrenRecent,
 } = require('./foodTrip');
 // TROUPEAUX VUS (22/10, huntReach.js) : chaque animal de bot.entities (jusqu'à 96 blocs) est noté par
 // cellule de 32 dans le mémo de base ; l'expédition vise le troupeau connu le plus proche AVANT les biomes.
-const { herdSightings, herdsLoad, herdsObserve, herdsForget, herdsChanged, pickHerd, knownHerdNear, herdToMarkAfterFail, HUNT_RUN_RADIUS, HUNT_RUN_COST, HERD_WALK_MIN, HERD_MEMO_KEY, HERD_CELL } = require('./huntReach');
+const { herdSightings, herdsLoad, herdsObserve, herdsForget, herdsChanged, pickHerd, knownHerdNear, herdToMarkAfterFail, PASSIVE_NAMES, HUNT_RUN_RADIUS, HUNT_RUN_COST, HERD_WALK_MIN, HERD_MEMO_KEY, HERD_CELL } = require('./huntReach');
 const { shelterCraftThrottled } = require('./lowhp');
 
 function parseArgs(argv) {
@@ -7285,6 +7288,7 @@ const HEAL_STAY_MS = COOK_LOT_HARD_MS;   // devant ses fours, au plus
 const HEAL_DIGEST_MS = 15000;     // un porc cuit remplit la jauge : douze secondes avant que la faim laisse passer le suivant
 const HEAL_KICK_MS = 4000;        // après la dernière bouchée, le temps de repasser dix PV
 const HEAL_QUEUE_MS = 12000;      // mon fer finit d'ici là : la viande prend la suite
+const DIVE_COOK_SLACK_MS = 3000;  // avant la descente : le lot choisi finit trois secondes avant la limite, ce qui y serait encore serait perdu
 const HEAL_HOOKED = new Set(['branchMine', 'descendDiagonal']);   // leur crochet de survie cuit le lot (healCookMine), le but n'est pas coupé
 const NO_HEAL_LOT = Object.freeze({ go: false, reason: 'off', can: false, held: false, rawFirst: null, pieces: 0, loads: [], convert: [] });
 let _healCooking = false;
@@ -7356,12 +7360,15 @@ function healRawUse(tag = 'net', { sealed = false } = {}) {
   return keep(HEAL_KEEP_MS);
 }
 
+/** Aux provisions (mealTripRun), les fours sont à une minute : en forme, la pièce crue les attend, elle y vaut quatre fois plus. */
+function mealKeepsRaw() { return typeof _mealTrip !== 'undefined' && _mealTrip.busy && bot.food > 6 && bot.health > HEAL_LOT_HP; }
+
 /** Les mangeurs qui ne passent pas par le filet (réflexe, tick de survie) se taisent : healCook mange lui-même, ou le cru attend son four. */
 function healHoldsBite({ sealed = false } = {}) {
   if (_healCooking) return true;
-  if (!(bot.health <= HEAL_LOT_HP)) return false;
+  if (!(bot.health <= HEAL_LOT_HP) && !mealKeepsRaw()) return false;
   const food = pickFood(bot.inventory.items() || []);
-  return !!food && isRawMeat(food.name) && healRawUse('net', { sealed }) !== null;
+  return !!food && isRawMeat(food.name) && (mealKeepsRaw() || healRawUse('net', { sealed }) !== null);
 }
 
 /** Pas d'autre four que ceux de mon fer, qui finit : les lingots sortent, le four revient en poche. */
@@ -7571,20 +7578,35 @@ async function healLeftCollect(why) {
 /**
  * Le partage de la viande (et du fer du but) pour l'instant présent, ou null : un seul four, comme avant. Entre deux buts seulement : muré, en chasse, dans la
  * galerie ou au filet, rien ne change ; ni à 10 PV, dans l'eau, en combat, avec une remise en cours ou un monstre à douze blocs (la garde de meatJobPlan).
+ * 'dive' : avant de descendre au diamant (diveCook), dès deux pièces, dans `maxMs` ; un monstre d'une grotte sous ses pieds n'y change rien.
  */
-function meatOvensNow(tag, { sealed = false, reserve = 0, iron = 0 } = {}) {
-  if (tag !== 'goal' || sealed || IS_MAPPER || !(bot.health > HEAL_LOT_HP)) return null;
+function meatOvensNow(tag, { sealed = false, reserve = 0, iron = 0, maxMs = 0 } = {}) {
+  const dive = tag === 'dive';
+  if ((tag !== 'goal' && !dive) || sealed || IS_MAPPER || !(bot.health > HEAL_LOT_HP)) return null;
   try {
-    const foe = _nearestThreatDist();
+    const foe = dive ? _nearestThreatDist(NIGHT_WALLED_FOE_FLOOR) : _nearestThreatDist();
     if (isInWater(bot) || craftCombatNow() || giftUnderway() || healFoe(HEAL_FOE_SEEN) || (foe != null && foe <= STONE_FOE_DIST)) return null;
     const h = batteryHere(bot.entity.position.y > 30 ? 'surface' : 'mine');
-    return meatOvensPlan({ items: h.items, stand: freeOvens().length, craft: h.canCraft ? furnacesFromStone(h.items, h.keep) : 0, iron, reserve });
+    const s = { items: h.items, stand: freeOvens().length, craft: h.canCraft ? furnacesFromStone(h.items, h.keep) : 0, reserve };
+    return dive ? diveOvensPlan(Object.assign(s, { maxMs })) : meatOvensPlan(Object.assign(s, { iron }));
   } catch (e) { swallow('meat:ovens_plan', e); return null; }
+}
+
+/**
+ * AVANT DE DESCENDRE AU DIAMANT (25/12) : tout ce qui tient dans `leftMs`, un four par pièce, taillés s'il en manque (cookMeat.diveOvensPlan). Le charbon ne
+ * garde que le fer déjà en poche : la fonte d'avance privait de feu douze des cinquante poches relevées au départ. → pièces cuites.
+ */
+async function diveCook(leftMs) {
+  const tok = taskToken;
+  if (_cookBusy || Date.now() < _cookFailUntil) return 0;
+  const lot = meatOvensNow('dive', { reserve: _invTotal((i) => i.name === 'raw_iron'), maxMs: leftMs - DIVE_COOK_SLACK_MS });
+  return (lot && await cookMeatOvens(Object.assign(lot, { hardMs: leftMs }), 'dive', tok)) || 0;
 }
 
 /**
  * Les gestes du lot de soin, pour un bot en forme : poser, charger, puis vider et reprendre chaque four dès qu'il a fini. Un combat passe d'abord, la viande
  * continue de cuire. Jeton tombé, blessé, emmené trop loin : les fours restent en mémoire (_healOvens), le fer laissé redevient un travail de four.
+ * `lot.leave` : il s'en va, un four vidé ne se reprend que si un autre cuit encore.
  * → pièces cuites, ou null si rien n'est entré au four : l'appelant cuit dans un seul, comme avant.
  */
 async function cookMeatOvens(lot, tag, tok) {
@@ -7603,12 +7625,13 @@ async function cookMeatOvens(lot, tag, tok) {
   const out = () => {
     if (tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return 'cancelled';
     if (!(bot.health > HEAL_LOT_HP)) return 'hurt';            // le lot de soin prend la suite devant les mêmes fours
-    return Date.now() - t0 > COOK_LOT_HARD_MS ? 'timeout' : null;
+    return Date.now() - t0 > (lot.hardMs || COOK_LOT_HARD_MS) ? 'timeout' : null;
   };
+  const waste = () => lot.leave && !units.some((u) => u.next - Date.now() > OVEN_TAKE_MS);
   _healCooking = 'lot'; _cookBusy = true; _stillBusy = true;   // immobilité voulue ; 'lot' : un donneur attend la fin (mateGateNow)
   try {
     stopMotion();
-    if (lot.craft > 0) await craftFurnaces(lot.craft, bot.entity.position.y > 30 ? 'surface' : 'mine');
+    if (lot.craft > 0) await craftFurnaces(lot.craft, bot.entity.position.y > 30 && !lot.leave ? 'surface' : 'mine');
     for (const c of lot.convert) {
       const n0 = _invTotal((i) => i.name === c.to);
       const r = await craftSmart({ name: c.to, count: c.logs });
@@ -7652,7 +7675,12 @@ async function cookMeatOvens(lot, tag, tok) {
         continue;
       }
       const empty = units.find((u) => !u.count);
-      if (empty) { units = units.filter((u) => u !== empty); if (empty.mine) await healOvenBack(empty, tok); continue; }
+      if (empty) {
+        units = units.filter((u) => u !== empty);
+        if (waste()) _healOvens = _healOvens.filter((u) => u !== empty);
+        else if (empty.mine) await healOvenBack(empty, tok);
+        continue;
+      }
       await sleep(200);
     }
   } catch (e) { swallow('meat:ovens', e); why = why || 'error'; }
@@ -7723,6 +7751,15 @@ async function smeltCharcoalGoal(count) {
 // (foodRun.runHuntCook) sont purs et testés avec des dépendances fausses ; ici, le câblage sur le bot.
 // `_foodTripBusy` (tête de fichier) couvre la marche ET la chasse sur place : lue par le confine et le squad.
 
+/** Colonne ouverte au-dessus de lui (skills/digOut.isOutside) : au bord d'un lac, à y 56, il est dehors. */
+function foodOpenSky() {
+  try {
+    const p = bot.entity.position;
+    const read = (x, y, z) => { try { return bot.blockAt(vec3Lib(x, y, z)); } catch (e) { return null; } };
+    return digOutIsOutside(read, { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) }, { minY: FOOD_TRIP_OPEN_Y });
+  } catch (e) { return false; }
+}
+
 /** L'état du monde que lit la décision pure `shouldFoodTrip`. */
 function foodTripState() {
   const p = bot.entity && bot.entity.position;
@@ -7734,6 +7771,7 @@ function foodTripState() {
     // plutôt que de conclure « il fait jour » et marcher 75 s au crépuscule.
     isDay: (bot.time && bot.time.timeOfDay != null) ? !cautionNightNow() : null,   // diamant complet : jour permanent (freeRoam)
     y: p ? p.y : NaN,
+    openSky: foodOpenSky(),
     migrating: _migrating,
     ordered: isOrderOwner(owner),   // 'food_run' (sortie qui a préempté le planner) n'est pas un ordre
     // Mêmes gardes que le ramassage après combat (lootAfterCombat) : la survie passe devant, et un
@@ -7774,7 +7812,7 @@ function foodTripCell(o = {}) {
   if (o.long && Number.isFinite(o.maxDist)) herdOpts.maxDist = o.maxDist;
   // Un troupeau VU (herdScanTick) bat une cellule de biome où il y a « probablement » des bêtes.
   const herd = pickHerd(herdsLoad(st, now), { x: p.x, z: p.z }, herdOpts);
-  if (herd) return herd;
+  if (herd || p.y < FOOD_TRIP_MIN_Y) return herd;   // sous 58, on ne part que pour des bêtes vues
   const cellOpts = { from: { x: p.x, z: p.z }, biomes: loadWorldCells().biomes, avoid, now };
   if (o.long && Number.isFinite(o.maxDist)) cellOpts.maxDist = o.maxDist;
   return pickGrazingCell(cellOpts);
@@ -7968,6 +8006,7 @@ async function foodTripWalk({ cell, ms, token, maxLegs = FOOD_TRIP_MAX_LEGS }) {
 // ensureFood) n'a jamais justifié les 3 vagues par un commentaire → tous passent à 1.
 const HUNT_MAX_FAILS = 4;               // une bête ratée coûte ≤ 7 s (skills/hunt.STALL_MS) et non plus 30 à 45 s
 const HUNT_HARD_EXTRA_MS = 30000;      // bête presque rejointe à l'échéance (GRACE_MS 20 s) + ramassage
+let _fishEmptyAt = 0;              // dernière pêche sans poisson (food.FISH_REST_MS)
 async function huntCookGoal(target, opts = {}) {
   // JETON CAPTURÉ à l'entrée (fix 18/08) : `taskToken` est un GLOBAL relu tard. Si une migration prend
   // la main pendant la chasse, le relire donnerait le jeton VIVANT de la migration — et la chasse
@@ -8014,6 +8053,7 @@ async function huntCookGoal(target, opts = {}) {
       // bredouille ouvre une SÉANCE de 75 s jusqu'à 48 blocs de berge.
       canCraftRod: () => { try { return rodPlan(bot.inventory.items()).craft === true; } catch (e) { return false; } },
       fishSession: true,
+      fishEmptyAt: () => _fishEmptyAt,
       spiderInView: () => { try { return !!nearestSpider(bot, STRING_HUNT_RADIUS); } catch (e) { return false; } },
       stringCount: () => _invTotal((i) => i.name === 'string'),
       health: () => bot.health,
@@ -8028,7 +8068,8 @@ async function huntCookGoal(target, opts = {}) {
           ? { token, maxDistance: FISH_SESSION_RADIUS, totalMs: Math.max(FISH_MIN_MS, ms - FISH_SESSION_GOTO_MS),
             perCatchMs: FISH_SESSION_CATCH_MS, gotoMs: FISH_SESSION_GOTO_MS, maxMisses: FISH_SESSION_MISSES }
           : { token, maxDistance: FISH_RADIUS, totalMs: ms, perCatchMs: 20000, gotoMs: 12000 }),
-        ms + 3000, () => { try { cancel(); } catch (e) {} try { stopMotion(); } catch (e) {} }),
+        ms + 3000, () => { try { cancel(); } catch (e) {} try { stopMotion(); } catch (e) {} })
+        .then((r) => { if (typeof fishedInVain === 'function' && fishedInVain(r)) _fishEmptyAt = Date.now(); return r; }),
       // EXPÉDITION VERS LE GIBIER (cf. foodTrip* plus haut) : aucun passif à ≤ 32 blocs + vraie faim +
       // jour + surface → une marche vers la cellule à animaux la plus proche connue, puis la chasse
       // ci-dessus rejoue sur place. Toujours câblée : TOUS les appelants (timer, kit, descente, mappeur) y passent.
@@ -8294,6 +8335,169 @@ function woodAhead() {
   } catch (e) { swallow('wood:ahead', e); return null; }
 }
 
+// ─── DES PROVISIONS AVANT LA PREMIÈRE DESCENTE AU DIAMANT (25/12, mealTrip.js) ────────────────────
+// Une fois par vie, armure complète, de jour : une à cinq bêtes près de la base, cuites sur place, puis /home work. Seize premières descentes sur
+// trente-trois partaient déjà sous terre, où la chasse d'avant descente (y ≥ 45) n'a pas lieu : poche vide au fond, 64 min à chercher à manger.
+// ⚠️ NIVEAU MODULE (piège #56) : `busy` est lu par le filet de faim (minuteur).
+let _mealTrip = { life: -1, done: false, busy: false, saidAt: 0 };
+
+/** Où revenir : le chantier connu s'il est aussi profond, sinon ici. → true si /home work ramènera au travail. */
+function mealWork() {
+  const w = _loadDeepWork() || (_workSet ? workHomePos() : null);
+  if (w && w.y <= bot.entity.position.y + 8 && !workNest('go')) return true;
+  if (isInWater(bot) || !homewarp.bookmark(bot, HOME_WORK)) return false;
+  _workSet = true; _workPos = _botXZ(); _noteWorkDepth();
+  emit({ type: 'work_bookmarked', why: 'meal_trip' });
+  return true;
+}
+
+/** Un troupeau connu à 64 blocs au plus de `from`, ou null. À portée de vue d'ici et sans une bête, il n'y est plus. */
+function mealHerd(from) {
+  const now = Date.now(), st = loadBaseState() || {}, p = bot.entity.position;
+  const h = knownHerdNear(herdsLoad(st, now), from, { maxDist: MEAL_REACH, avoid: triedCellsLoad(st, now), now });
+  if (!h || Math.hypot(h.x - p.x, h.z - p.z) > MEAL_REACH) return h;
+  return Object.values(bot.entities || {}).some((e) => e && e.position && PASSIVE_NAMES.includes(e.name) && Math.hypot(e.position.x - h.x, e.position.z - h.z) <= 32) ? h : null;
+}
+
+/** Ce que mealTripWhy demande ; rien n'est envoyé ni posé. Camp, monstres, bêtes et présence ne se lisent que si tout le reste dit oui. */
+function mealLook() {
+  const p = bot.entity.position, inv = buildCtxInv(bot), tod = bot.time && bot.time.timeOfDay;
+  const home = _safeHomeSurface ? _safeHomePos : null;
+  const from = p.y >= MEAL_Y ? p : home;
+  let prey;
+  return {
+    y: p.y, hp: bot.health, food: bot.food, worn: _wornArmor().size, value: mealValue(inv, { cooked: true }), home, done: _mealTrip.done,
+    pick: Object.keys(inv).some((n) => inv[n] > 0 && /^(iron|diamond|netherite)_pickaxe$/.test(n)),
+    day: tod == null ? null : !isNight(bot) && !hurtDawn({ hp: bot.health, tod }), leftMs: mealDayLeftMs(tod), aid: aidOverMeal(),
+    busy: _foodRunBusy || _huntCookBusy > 0 || _surfaceTripBusy || _cookBusy || _migrating || _rdvBusy || !!_rdvPending || isInWater(bot) || craftCombatNow(),
+    hunted: _pack.life === _lifeGen && Date.now() - _pack.at < 90000,
+    get camped() { return !!safeHomeVeto('meal_trip'); },
+    get foe() { return _nearestThreatDist(NIGHT_WALLED_FOE_FLOOR); },
+    get prey() {
+      if (prey !== undefined) return prey;
+      // Du fond, le serveur montre les bêtes de la surface : comptées depuis la base, pas à travers la roche.
+      const near = cheapestPrey({ entity: { position: from }, entities: bot.entities, food: bot.food, health: bot.health }, { radius: MEAL_REACH });
+      prey = near && near.cost <= MEAL_REACH ? 'prey' : mealHerd(from) ? 'herd' : null;
+      return prey;
+    },
+    get mate() { return !!deepMate(); },
+  };
+}
+
+/**
+ * Avant `descend_y54` : des provisions une fois par vie, puis tout le cru au four, là où il est (dix-huit descentes, une seule viande cuite juste avant).
+ * Un refus se dit une fois par minute. → { mode: 'trip' | 'surface' | null, back : revenu au fond par /home work, kills }
+ */
+async function mealTripStep(tok, gen) {
+  const t0 = Date.now();
+  let r = { mode: null, back: false, kills: 0 };
+  if (!NO_GIVE || IS_MAPPER || tok.cancelled || lifeStale(gen) || !bot.entity || !bot.entity.position) return r;
+  try {
+    if (_mealTrip.life !== gen) _mealTrip = { life: gen, done: false, busy: false, saidAt: _mealTrip.saidAt };
+    const look = mealLook();
+    let why = mealTripWhy(look);
+    if (!why && look.y < MEAL_Y && !mealWork()) why = 'no_work';   // pas de signet : remonter coûterait la descente déjà faite
+    if (!why) r = await mealTripRun(look, tok, gen);
+    else if (why !== 'done' && Date.now() - _mealTrip.saidAt >= MEAL_SAY_MS) {
+      _mealTrip.saidAt = Date.now();
+      emit({ type: 'meal_trip_skip', why, y: Math.round(look.y), value: look.value, food: look.food });
+    }
+    // Du cru encore en poche : au four ici. Après un voyage, dans ce qui reste du plafond.
+    const left = Math.min(MEAL_COOK_MS + 5000, r.mode ? mealCap(look.y) - (Date.now() - t0) : Infinity);
+    if (!look.aid && !tok.cancelled && !lifeStale(gen) && mealPieces(buildCtxInv(bot)).raw >= MEAL_RAW) await diveCook(left);
+  } catch (e) { swallow('meal:trip', e); }
+  return r;
+}
+
+/** Le voyage : /home safe s'il est au fond, la chasse, les fours, /home work. Un monstre à douze blocs, la nuit ou le temps : il repart. Tracé (`meal_trip`). */
+async function mealTripRun(look, tok, gen) {
+  const t0 = Date.now(), deep = look.y < MEAL_Y;
+  const left = () => mealCap(look.y) - (Date.now() - t0);
+  const off = () => tok.cancelled || lifeStale(gen);
+  const bag = () => buildCtxInv(bot);
+  const r = { mode: deep ? 'trip' : 'surface', back: false, kills: 0 };
+  const trace = { from_y: Math.round(look.y), points: foodPoints(bag()) };
+  let why = null, cooked = 0;
+  _mealTrip.done = true; _mealTrip.busy = true; _huntCookBusy++; _foodTripBusy = true;   // ni sortie nourriture, ni rappel de zone, ni /tpa d'équipe en route
+  emit({ type: 'meal_trip', phase: 'go', why: look.prey, ...trace, value: look.value });
+  try {
+    await boundedTask(async (t) => {
+      if (deep) {
+        _surfaceTripBusy = true;
+        try {
+          await furnaceBeforeLeaving('food', { hurry: true, back: true });   // ce qui cuit reste à cuire
+          await withTimeout(safeWarpHome(HOME_SAFE, { ctx: 'meal_trip' }), 20000, () => stopMotion());
+          await sleep(SURFACE_TRIP_SETTLE_MS);
+        } finally { _surfaceTripBusy = false; }
+        if (off()) return;
+        if (bot.entity.position.y < MEAL_Y) { why = 'no_warp'; return; }
+        for (let k = 0; k < 12 && !off() && !cheapestPrey(bot, { radius: MEAL_REACH }); k++) await sleep(250);   // les bêtes arrivent après nous
+      }
+      const end = Date.now() + mealHuntMs({ y: look.y, spentMs: Date.now() - t0 });
+      const go = { get cancelled() {
+        why = why || mealStop({ foe: _nearestThreatDist(NIGHT_WALLED_FOE_FLOOR), tod: bot.time && bot.time.timeOfDay, leftMs: end - Date.now() });
+        return !!why || t.cancelled || off();
+      } };
+      const inReach = (cost) => { const c = cheapestPrey(bot, { radius: MEAL_REACH }); return !!c && c.cost <= cost; };
+      const herd = inReach(MEAL_REACH) ? null : mealHerd(bot.entity.position);
+      if (herd && !go.cancelled) await foodTripWalk({ cell: herd, ms: Math.min(20000, end - Date.now()), token: { get cancelled() { return go.cancelled || inReach(40); } }, maxLegs: 3 });
+      const hunt = async (o) => {
+        if (go.cancelled) return 0;
+        const h = await huntPassive(bot, { ms: end - Date.now(), ...o }, go, { graceMs: 4000, enough: () => mealPieces(bag()).all >= MEAL_PIECES,
+          makeRoom: () => huntMakeRoom(), between: () => huntBite(), onPrey: (p) => noteHuntPrey(p, 'meal') });
+        r.kills += (h && h.kills) || 0;
+        return r.kills;
+      };
+      if (await hunt({ count: 1, maxDistance: MEAL_REACH, maxCost: MEAL_REACH })) await hunt({ count: MEAL_PIECES, maxDistance: MEAL_NEXT, maxCost: 2 * MEAL_NEXT });
+      if (off() || why === 'hostile' || why === 'night') return;
+      cooked = await diveCook(left() - (deep ? MEAL_BACK_MS : 0));
+    }, mealCap(look.y) + 5000, { name: 'meal_trip', own: true, parent: tok });
+    if (deep && !off() && bot.health >= MEND_HP && bot.entity.position.y >= MEAL_Y) r.back = await mealGoBack(gen);   // blessé : la descente le soigne d'abord
+  } finally {
+    _mealTrip.busy = false; _huntCookBusy--; _foodTripBusy = false;
+    emit({ type: 'meal_trip', phase: 'done', why: off() ? 'cancelled' : why || (r.kills ? 'ok' : 'no_prey'), ...trace, after: foodPoints(bag()), value: mealValue(bag()), kills: r.kills, cooked, took_ms: Date.now() - t0 });
+  }
+  return r;
+}
+
+/** Retour au chantier. Sans réponse, il reste en haut : la descente reprend de là, comme après n'importe quelle remontée. → true s'il y est. */
+async function mealGoBack(gen) {
+  _stairDepth++;                                               // comme l'attente du /home work : le ramassage ne l'emmène pas
+  try {
+    if (homewarp.goHome(bot, HOME_WORK)) { await awaitWarp({ maxMs: MEAL_BACK_MS - 2000 }); await sleep(1200); }
+  } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
+  return !lifeStale(gen) && bot.entity.position.y < MEAL_Y;
+}
+
+// PAS DE REDESCENTE BLESSÉ (25/12, siteE8/NethBot3 : /home work à 1,7 PV, un mouton cru en poche, mourant dix-sept secondes plus tard).
+let _diveMend = { life: -1, hp: 0, n: 0, at: 0 };   // refus de suite sans un PV de gagné (NIVEAU MODULE, piège #56)
+
+/**
+ * Avant le /home work de `descend_y54` (mealTrip.diveMend) : sous 10 PV il mange et attend 14 PV, 45 s au plus. Un monstre en vue : la main revient aux
+ * réflexes. Rien à manger : la sortie nourriture, ses gardes décident. L'escalier n'attend pas : il prend une minute, il s'y soigne en creusant.
+ * → null : il descend ; sinon ce que rend le but.
+ */
+async function mendBeforeDive(tok, gen) {
+  const w = _loadDeepWork() || (_workSet ? workHomePos() || { y: -Infinity } : null);
+  if (!w || !(bot.entity.position.y - w.y > 16) || workNest('go')) return null;
+  const fresh = _diveMend.life !== gen || bot.health > _diveMend.hp + 0.5 || Date.now() - _diveMend.at > 3 * 60000;
+  const n = fresh ? 0 : _diveMend.n;
+  const act = diveMend({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), refused: n });
+  if (act === 'go') return null;
+  const t0 = Date.now(), hp0 = bot.health;
+  const say = (why) => emit({ type: 'dive_mend', why, hp0, hp: bot.health, food: bot.food, refused: n, took_ms: Date.now() - t0 });
+  if (act === 'spent') { say(act); return null; }
+  let foe = false;
+  const cut = { get cancelled() { foe = foe || healFoe(MEAL_FOE); return foe || tok.cancelled || lifeStale(gen) || Date.now() - t0 >= MEND_MS; } };
+  const rec = await recoverLowHp('descend_y54', { targetHp: MEND_TO_HP, noRun: act === 'mend', token: cut });
+  if (tok.cancelled || lifeStale(gen)) return { ok: false, reason: 'cancelled' };
+  say(foe ? 'foe' : rec.outcome === 'cancelled' ? 'time' : rec.outcome);
+  if (bot.health >= MEND_HP) return null;
+  _diveMend = { life: gen, hp: bot.health, n: n + 1, at: Date.now() };
+  await sleep(2000);                                           // le même but revient aussitôt
+  return { ok: false, reason: 'recovering', wait: true };
+}
+
 async function runGoalSkill(goal, gen) {
   const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const _gen = gen != null ? gen : _lifeGen;   // vie du lancement (cf. _lifeGen, runSkillWithTelemetry)
@@ -8339,6 +8543,11 @@ async function runGoalSkill(goal, gen) {
       } catch (e) { /* best-effort : à défaut on tente le skill sur place, comportement d'avant */ }
     }
   }
+  // DES PROVISIONS AVANT LE DIAMANT (25/12) : cuites en haut ; remonté du fond, il y est revenu par /home work.
+  const _meal = goal.name === 'descend_y54' && typeof mealTripStep === 'function' ? await mealTripStep(_tok, _gen) : null;
+  if (_meal && lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
+  if (_meal && _tok.cancelled) return { ok: false, reason: 'cancelled' };
+  const _mealHunt = !!(_meal && _meal.mode);
   // ARMURE-AVANT-PROFONDEUR pour le chemin planner (chaîne diamant + kit mappeur, hole A §1.3) :
   // avant une descente/branche, tente armure+bouclier (best-effort, borné, idempotent si déjà armé).
   if (goal.skill === 'descendDiagonal' || goal.skill === 'branchMine' || goal.skill === 'caveIron' || goal.skill === 'mountainIron') {
@@ -8358,7 +8567,7 @@ async function runGoalSkill(goal, gen) {
     // d'où `+ FOOD_TRIP_MS` : sous terre il n'y a plus un seul animal, c'est ICI ou jamais).
     if (NO_GIVE && goal.skill === 'descendDiagonal') {
       const _y = bot.entity && bot.entity.position ? bot.entity.position.y : 0;
-      let _hunt = null;
+      let _hunt = _mealHunt && !_meal.kills ? { ok: false, reason: 'no_prey:no_passive' } : null;   // les provisions viennent de chercher ici
       // LA NUIT, PAS DE CHASSE EN SURFACE (23/12, integ4/NethBot3 : sorti de sa cellule fermée à y 104 pour une
       // poule à 54 blocs, 15 à 20 de faim → 3 morts en 2 min 20). Sans armure et pas affamé : on descend, la porte 2
       // (undergroundFoodTripDue) remonte à faim ≤ 8.
@@ -8367,7 +8576,7 @@ async function runGoalSkill(goal, gen) {
       // Quelle que soit l'armure (carteC7/NethBot1, 17,2 à 18,7 : scellé à y 52, faim 5, ni chasse possible ni descente permise, douze refus).
       const _noNightHunt = isNight(bot) && typeof foodNightBlocked === 'function' && foodNightBlocked()
         || nightLockdownNow() && bot.food > 6 || (typeof nightHuntIdle === 'function' && nightHuntIdle());
-      if (_y >= 45 && !_noNightHunt && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
+      if (_y >= 45 && !_noNightHunt && !_mealHunt && foodPoints(buildCtxInv(bot)) < STOCK_POINTS) {
         try { _hunt = await withTimeout(huntCookGoal(4), HUNT_COOK_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
       }
       if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
@@ -8602,6 +8811,8 @@ async function runGoalSkill(goal, gen) {
     // → on l'oublie et on re-creuse (qui relocalise au sec via _descendWaterFails).
     // Mort pendant les pré-hooks (chasse, armure…) : pas de /home work vers le chantier de l'autre vie.
     if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
+    const _hurt = goal.name === 'descend_y54' && typeof mendBeforeDive === 'function' ? await mendBeforeDive(_tok, _gen) : null;
+    if (_hurt) return lifeStale(_gen) ? dropStaleTask('descendDiagonal', _gen) : _hurt;
     // CHANTIER DE DIAMANT PERSISTÉ (deepWork.js, 24/10) : survit à la mort, contrairement à `_workSet`.
     // Profond, récent, pas un camp de mort → /home work AVANT tout escalier.
     if (NO_GIVE && bot.entity && bot.entity.position) {
@@ -8637,7 +8848,7 @@ async function runGoalSkill(goal, gen) {
     }
     let _viaWork = false;
     if (NO_GIVE && _workSet && !workNest('go') && bot.entity && bot.entity.position && bot.entity.position.y > 30
-      && !(typeof dropSurfaceWork === 'function' && dropSurfaceWork())) {
+      && !(_meal && _meal.back) && !(typeof dropSurfaceWork === 'function' && dropSurfaceWork())) {
       _viaWork = true;
       emit({ type: 'descend_via_home_work' });
       // Pendant l'attente du TP + le settle (jusqu'à ~9 s), l'escalier compte déjà comme en cours : le
@@ -17261,6 +17472,7 @@ async function ensureFood() {
       // simplement vers la chasse avec l'altitude du moment).
       hurt: () => typeof bot.health === 'number' && bot.health <= 10 && !lowHpNightHold(),   // 2 PV de nuit : pas de remontée
       enclosed: () => foodEnclosedNow(),
+      openSky: () => foodOpenSky(),
       homeDist: () => { const d = foodHomeDist(); return d == null ? undefined : d; },
       surfaceTrip: (o) => foodWarpHome(o),
       hunt: ({ budget }) => huntCookGoal(6, { budget, goalPoints: ENSURE_SKIP_POINTS }),   // même seuil que la sortie anticipée
@@ -23610,6 +23822,7 @@ async function hungerNetTick(tag = 'net', { sealed = false } = {}) {
         if (!food) break;
       }
       if (isRawMeat(food.name)) {
+        if (typeof mealKeepsRaw === 'function' && mealKeepsRaw()) break;
         const hurt = healEatWanted({ health: bot.health, food: bot.food });
         const deferredMs = _rawDeferSince ? Date.now() - _rawDeferSince : 0;
         const canCook = bite === 0 && !sealed && netMeatCookable();
@@ -23699,7 +23912,7 @@ let _foodRunCooldownMs = FOOD_RUN_COOLDOWN_MS;
 // combat (wireCombatLoot). Le rationnement n'est PAS consommé : à l'aube la quête part au 1er tick.
 let _foodRunSterile = 0;   // sorties sans aucun gain d'affilée (niveau MODULE, piège #56)
 let _foodAlertHolds = 0;   // ticks de suite retenus par une alerte (trois au plus : un verrou jamais rendu affamerait le bot)
-let _mealHeld = null;      // { key, at } : à 6 de faim ou moins, le filon (ou la cuisson) qu'il finit avant de partir
+let _mealHeld = null;      // { key, at } : cet épisode de faim (10 ou moins, poche vide) et le filon (ou la cuisson) qu'il finit avant de partir
 
 /** Le filon ou la cuisson que le repas couperait, ou null. */
 function foodWorkNow() {
@@ -23713,17 +23926,15 @@ function foodFightNow() {
 }
 /** Le travail en cours passe avant le repas (caution.mealWaits) → 'vein' | 'furnace' ; null : il part. */
 function mealHeldBy() {
+  if (bot.food > FOOD_RUN_HUNGER) _mealHeld = null;
   const work = foodWorkNow();
   if (!work) return null;
   const now = Date.now();
   const key = work === 'furnace' ? work : _curGoal.at;
-  if (bot.food > 6) _mealHeld = null;
-  else if (!_mealHeld || now - _mealHeld.at > 5 * 60000) _mealHeld = { key, at: now };
+  if (!_mealHeld && bot.food <= FOOD_RUN_HUNGER) _mealHeld = { key, at: now };   // fermé quand il a mangé, pas quand il part (foodRunTick)
   const near = cheapestPrey(bot, { radius: 48 });
-  const wait = mealWaits({ food: bot.food, hp: bot.health, work, preyCost: near ? near.cost : null, fight: foodFightNow(),
-    heldMs: !_mealHeld ? 0 : _mealHeld.key === key ? now - _mealHeld.at : Infinity });
-  if (!wait) _mealHeld = null;                                 // bredouille, il finira un autre filon avant de chercher encore
-  return wait ? work : null;
+  const heldMs = !_mealHeld ? 0 : _mealHeld.key === key ? now - _mealHeld.at : Infinity;
+  return mealWaits({ food: bot.food, hp: bot.health, work, preyCost: near ? near.cost : null, fight: foodFightNow(), heldMs }) ? work : null;
 }
 /**
  * Ce qui retient une sortie nourriture due, ou null (23/12). Une alerte : prendre la main arrête la fuite (carteE3/NethBot3 7.37,
@@ -23755,6 +23966,7 @@ async function foodRunTick({ inGoal = false } = {}) {
   try {
     if (!bot.inventory || !bot.entity) return;
     const stock = foodStock();
+    if (stock > 0 && typeof _mealHeld !== 'undefined') _mealHeld = null;   // de quoi manger : l'épisode de faim est clos
     // SOUS TERRE, affamé et à sec (run 20/10, NethBot3 : `food_run_done gained:0 next_min:15` puis
     // famine) : la sourdine de 15 min juge une ZONE vidée de gibier — la remontée /home safe emmène le
     // mineur AILLEURS. Elle part donc malgré la sourdine, avec son propre cooldown persisté (foodGate.js).
@@ -24090,12 +24302,14 @@ function descentFoodGateCheck(opts = {}) {
   let herdBarren = false;
   try { herdBarren = herdBarrenRecent(st[HERD_BARREN_MEMO_KEY], Date.now()); } catch (e) { herdBarren = false; }
   const r = descentFoodGate({ points, y: p ? p.y : NaN, refusals: foodGateLoad(st).refusals, now: Date.now(), noPrey: !!opts.noPrey, herdNear: !!herd, herdTried,
+    // La chasse d'il y a un instant n'a pas pu marcher vers ce troupeau depuis ici.
+    tripUnder: typeof _huntLast !== 'undefined' && !!_huntLast && _huntLast.trip === 'underground' && Date.now() - _huntLast.at < 60000,
     hunger: bot.food, longTripAt, animalsInView, herdBarren, hp: bot.health, donor: typeof _wornArmor === 'function' && _wornArmor().size >= 4 });
   if (!r.allow) {
     saveBaseState(Object.assign({}, st, { foodGate: Object.assign({}, st.foodGate || {}, { refusals: r.refusals }) }));
     emit({ type: 'food_gate', need: r.need, points, allow: false, refusals: r.refusals.length, reason: r.reason, animals: animalsInView, herd_barren: herdBarren,
       herd: herd ? { x: herd.x, z: herd.z, dist: Math.round(herd.dist) } : undefined });
-  } else if ((r.reason === 'gate_spent' || r.reason === 'no_prey' || r.reason === 'some_food' || r.reason === 'gate_long_spent' || r.reason === 'starving_spent' || r.reason === 'barren_surface' || r.reason === 'herd_idle' || r.reason === 'fed') && Date.now() - _foodGateEvAt >= 60000) {
+  } else if ((r.reason === 'gate_spent' || r.reason === 'no_prey' || r.reason === 'some_food' || r.reason === 'gate_long_spent' || r.reason === 'starving_spent' || r.reason === 'barren_surface' || r.reason === 'herd_idle' || r.reason === 'herd_unreachable' || r.reason === 'fed') && Date.now() - _foodGateEvAt >= 60000) {
     _foodGateEvAt = Date.now();
     emit({ type: 'food_gate', need: r.need, points, allow: true, reason: r.reason });
   }

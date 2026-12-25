@@ -23,9 +23,13 @@ test('mealWaits : en forme, un filon ou une cuisson passe avant le repas (rejeu 
   assert.strictEqual(mealWaits({ ...vein, hp: 20, fight: true }), true, 'en forme, il se bat');
 });
 
-test('mealWaits : 6 de faim ou moins, la course est coupée : il finit le filon entamé (90 s au plus), puis il part', () => {
+// 25/12, site9/NethBot3 35,4 à 43,2 min : 9 de faim, poche vide, onze attentes de suite en cinq minutes et demie, mort de faim avec 101 diamants.
+test('mealWaits : 10 de faim ou moins et la poche vide : il finit le filon entamé, une minute au plus, puis il part', () => {
   const s = { food: 4, hp: 18, work: 'vein', preyCost: 150 };       // dixv1/NethBot1 6,08 : coupé en route vers dix fers, rien trouvé
-  assert.deepStrictEqual([0, 60000, 90000, Infinity].map((heldMs) => mealWaits({ ...s, heldMs })), [true, true, false, false]);
+  assert.deepStrictEqual([0, 30000, 60000, Infinity].map((heldMs) => mealWaits({ ...s, heldMs })), [true, true, false, false]);
+  assert.deepStrictEqual([10, 9, 7, 6, 3].map((food) => [mealWaits({ ...s, food, heldMs: 31000 }), mealWaits({ ...s, food, heldMs: 59000 })]), Array(5).fill([true, false]),
+    'relu toutes les trente secondes : la minute compte la marge du minuteur');
+  assert.strictEqual(mealWaits({ ...s, food: 14, hp: 10, heldMs: 600000 }), true, 'la sortie d un blessé qui n a pas faim : inchangée');
   assert.strictEqual(mealWaits({ ...s, food: 2 }), false, 'presque à sec : tout de suite');
   assert.strictEqual(mealWaits({ ...s, food: undefined }), false, 'faim inconnue');
 });

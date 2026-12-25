@@ -274,6 +274,13 @@ const STRING_HUNT_RADIUS = 24;
 const STRING_HUNT_MIN_HP = 12;          // sous 12 PV on ne provoque personne (cf. combat « décrocher dès 10 PV »)
 const ROD_STRING_NEED = 2;
 
+// UNE PÊCHE VIDE NE SE REJOUE PAS (25/12) : dix essais en huit parties, aucun poisson ; siteB11/NethBot2, 4 × 55 s de suite au même lac.
+const FISH_REST_MS = 10 * 60 * 1000;
+/** PUR — a-t-il pêché pour rien ? Sans eau, sans canne ou coupée, la ligne n'est pas partie : ça n'a rien coûté, il peut réessayer plus loin. */
+function fishedInVain(r) {
+  return !!r && !(r.caught > 0) && !/^(no_water|no_rod|no_spot|no_fish_api|cancelled)$/.test(String(r.reason));
+}
+
 /**
  * PUR — combien de prises viser pour combler `deficit` points (cru, 2 points la prise) : 1..10.
  */
@@ -329,5 +336,5 @@ module.exports = {
   isHostileKill, shouldLootAfterCombat, FOOD_DROP_RADIUS, pickFoodDrop,
   FISH_SESSION_MS, FISH_SESSION_RADIUS, FISH_SESSION_GOTO_MS, FISH_SESSION_CATCH_MS, FISH_SESSION_MISSES,
   FISH_CATCH_POINTS, FISH_SESSION_MAX_CATCH, STRING_HUNT_MS, STRING_HUNT_RADIUS, STRING_HUNT_MIN_HP, ROD_STRING_NEED,
-  fishTargetFor, fishWindow, stringHuntPlan,
+  fishTargetFor, fishWindow, stringHuntPlan, FISH_REST_MS, fishedInVain,
 };

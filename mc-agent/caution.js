@@ -18,6 +18,7 @@
 // `rodPlan` en est le SEUL import : une décision pure d'un module pur (skills/fish.js), consommée
 // en LECTURE SEULE pour ne pas recopier ici la recette de la canne à pêche.
 const { rodPlan } = require('./skills/fish');
+const { tripFloorY } = require('./foodTrip');
 
 // ─── 1) Prudence nocturne du cartographe ────────────────────────────────────────────────────────
 
@@ -403,20 +404,21 @@ function foodRunNeeded(sig = {}) {
 
 // LE FILON ET LA CUISSON D'ABORD (24/12). 64 parties : 38 sorties sur 103 lâchaient un filon ou un four allumé avec plus de 8 PV et plus de
 // 6 de faim ; 23 min, 21 fois sans rien rapporter. dixu3/NethBot2 4,71 : 20 PV, 9 de faim, coupé au premier bloc d'une grappe de dix.
-const MEAL_HUNGER = 6;                       // la course est coupée
 const MEAL_HP = 8;
 const MEAL_FIT_HP = 12;                      // au-dessus il se bat ; en dessous, sans régénération, un combat probable l'envoie manger
 const MEAL_PREY_COST = 43;                   // dix secondes de marche, dénivelé compris (hunt.preyCost)
-const MEAL_LAST_VEIN_MS = 90000;
+// Une minute par épisode de faim (25/12) : à 9 de faim il attendait sans fin, filon après filon (site9/NethBot3, onze fois en cinq minutes et demie,
+// mort de faim avec 101 diamants). Relu toutes les trente secondes : cinq de marge pour le minuteur.
+const MEAL_WAIT_MS = 55000;
 
 /**
  * PUR — la sortie nourriture due attend-elle la fin du travail en cours ? `work` = 'vein' | 'furnace' | null, `preyCost` = la bête la plus
- * proche, `fight` = combat probable, `heldMs` = depuis quand il finit son dernier filon à 6 de faim ou moins (Infinity : il est fini).
+ * proche, `fight` = combat probable, `heldMs` = depuis quand il attend, 10 de faim ou moins et la poche vide (Infinity : le filon entamé est fini).
  */
 function mealWaits({ food, hp, work, preyCost = null, fight = false, heldMs = 0 } = {}) {
   if (!work || !(hp > MEAL_HP) || (fight && !(hp > MEAL_FIT_HP))) return false;
   if (preyCost !== null && preyCost <= MEAL_PREY_COST) return false;
-  return food > MEAL_HUNGER || (food > 2 && heldMs < MEAL_LAST_VEIN_MS);
+  return food > FOOD_RUN_HUNGER || (food > 2 && heldMs < MEAL_WAIT_MS);
 }
 
 // ─── 7) v7 : ALLER LÀ OÙ LA NOURRITURE EST (run world_mn15, ~5 h de flotte v6) ──────────────────
@@ -535,7 +537,6 @@ const FOOD_SURFACE_HUNGER = 10;     // sous 10 la régénération est coupée de
 // `no_floor` de 4 à 31 s, mort de faim, un /home à la base jamais utilisé. Enfermé → la base d'abord : trois secondes.
 const FOOD_HOME_HUNGER = 6;
 const FOOD_HOME_NEAR = 12;          // déjà à la base : le /home n'y changerait rien
-const FOOD_TRIP_FLOOR_Y = 58;       // = foodTrip.FOOD_TRIP_MIN_Y : plus bas, aucune marche vers un troupeau
 
 /**
  * PUR — faut-il REMONTER avant de chercher à manger ?
@@ -543,6 +544,7 @@ const FOOD_TRIP_FLOOR_Y = 58;       // = foodTrip.FOOD_TRIP_MIN_Y : plus bas, au
  * → true seulement si les trois tiennent : sous terre, affamé, et le sac vide. Avec de la
  *   nourriture en poche ou une faim confortable, on ne coupe pas un minage pour du confort.
  * `enclosed` : sous un toit, muré, au fond d'un trou, ou une marche vient d'échouer ici sans un pas ; `homeDist` : blocs jusqu'au home.
+ * `openSky` : rien au-dessus de lui ; une marche vers un troupeau peut alors partir de plus bas (foodTrip.tripFloorY).
  * Faim ou altitude inconnues → false (`Number(null) === 0` ferait remonter un bot à chaque spawn).
  * Stock inconnu → traité comme VIDE, même arbitrage que `foodRunNeeded` : un warp de trop coûte une
  * minute, une mort de faim coûte la session.
@@ -557,7 +559,7 @@ function surfaceTripNeeded(sig = {}) {
   }
   if (!(typeof sig.food === 'number' && Number.isFinite(sig.food))) return false;
   // `hurt` (22/12) : blessé, la régénération est coupée dès 17 — à 4 PV et faim 12 il ne remontera jamais au fond.
-  if (sig.food > (sig.hurt === true ? 17 : y < FOOD_TRIP_FLOOR_Y ? FOOD_SURFACE_HUNGER : FOOD_HOME_HUNGER)) return false;
+  if (sig.food > (sig.hurt === true ? 17 : y < tripFloorY(sig.openSky) ? FOOD_SURFACE_HUNGER : FOOD_HOME_HUNGER)) return false;
   const stock = Number(sig.foodItems);
   if (Number.isFinite(stock) && stock > 0) return false;
   return true;

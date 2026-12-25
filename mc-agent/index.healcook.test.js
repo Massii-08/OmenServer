@@ -114,7 +114,7 @@ function world(o = {}) {
   Object.assign(sb, o.flags);
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + ['_healCooking', '_healOvens', '_healOffUntil', '_healKeepAt', 'HEAL_FOE_SEEN', 'HEAL_FOE_NEAR', 'HEAL_REACH', 'HEAL_KEEP_MS', 'HEAL_KEEP_HUNT_MS', 'HEAL_STAY_MS', 'HEAL_DIGEST_MS', 'HEAL_KICK_MS', 'HEAL_QUEUE_MS', 'HEAL_HOOKED', 'NO_HEAL_LOT'].map(letSrc)
-    .concat(['giftUnderway', 'healFoe', 'freeOvens', 'healOvensHere', 'ironOvenSoon', 'healLotNow', 'healRawUse', 'healHoldsBite', 'healOvenQueue', 'healOvenFill', 'healOvenTake', 'healOvenBack', 'healCook', 'healCookStep', 'healOutNow', 'healDueNow',
+    .concat(['giftUnderway', 'healFoe', 'freeOvens', 'healOvensHere', 'ironOvenSoon', 'healLotNow', 'healRawUse', 'mealKeepsRaw', 'healHoldsBite', 'healOvenQueue', 'healOvenFill', 'healOvenTake', 'healOvenBack', 'healCook', 'healCookStep', 'healOutNow', 'healDueNow',
       'healCookMine', 'healLeftCollect', 'huntHealReady', 'hungerNetTick', 'isMyFurnace', '_jobHas', 'furnaceLit', 'furnaceCalm', 'loadFurnace', 'emptyFurnace', 'lastItems', 'takeFurnace', 'meatJobCollect'].map(anyFn),
     ['this.G = { healLotNow, healRawUse, healHoldsBite, healCook, healCookStep, healCookMine, healLeftCollect, huntHealReady, hungerNetTick, freeOvens, ovens: () => _healOvens, cooking: () => _healCooking, off: () => _healOffUntil };']).join('\n')
     .replace(/^let (_healCooking|_healOvens)/gm, 'var $1'), sb);
@@ -306,6 +306,18 @@ test('en chasse : le premier morceau attend, la chasse s’arrête au lot ; sans
   assert.deepStrictEqual([none.G.huntHealReady(), none.G.healHoldsBite()], [false, false]);
   const low = world({ hp: 4, food: 15, inv: { porkchop: 1, furnace: 2, oak_planks: 6 }, flags: { _huntCookBusy: 1 } });
   assert.strictEqual(await low.G.hungerNetTick('hunt'), true, '4 PV et la faim à trois points de 18 : ce morceau-là tout de suite');
+});
+
+// 25/12 : 85 viandes sur 211 avalées crues au fond. Aux provisions, les fours sont à une minute de là : en forme, le cru les attend.
+test('aux provisions avant le diamant : le cru attend les fours, sauf à 6 de faim ou à 10 PV', async () => {
+  const trip = (o) => world({ hp: 13, food: 8, inv: { beef: 2 }, ...o, flags: { _huntCookBusy: 1, _mealTrip: { busy: true } } });
+  const w = trip();
+  assert.deepStrictEqual([await w.G.hungerNetTick('hunt'), w.G.healHoldsBite(), w.ate], [false, true, []]);
+  assert.deepStrictEqual([await trip({ food: 6 }).G.hungerNetTick('hunt'), await trip({ hp: 10 }).G.hungerNetTick('hunt')], [true, true]);
+  const bread = trip({ inv: { beef: 2, bread: 1 } });
+  assert.deepStrictEqual([await bread.G.hungerNetTick('hunt'), bread.ate[0]], [true, 'bread'], 'ce qui se mange tel quel, tout de suite');
+  const after = trip(); after.sb._mealTrip.busy = false;
+  assert.deepStrictEqual([await after.G.hungerNetTick('hunt'), after.G.healHoldsBite()], [true, false]);
 });
 
 test('le filet et le planner : entre deux buts le cru attend vingt secondes ; en plein but, comme avant au-dessus de 6 PV', async () => {
