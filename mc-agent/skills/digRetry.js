@@ -25,6 +25,11 @@ function toolFor(bot, block) {
   const name = cheapestPickFor(_bag(bot), block.name);
   return (name && _bag(bot).find((i) => i.name === name)) || bestToolFor(bot, block);
 }
+/** Même règle pour la roche ; la pelle et la hache gardent la terre et le bois. */
+function rockToolFor(bot, block) {
+  const tool = bestToolFor(bot, block);
+  return tool && /_pickaxe$/.test(tool.name) ? toolFor(bot, block) : tool;
+}
 
 /** Qui tient la main ? `busy()` (survie) ou un autre dig ; null = personne. */
 function handHolder(bot, busy) {
@@ -129,4 +134,4 @@ async function _persist(bot, block, { token, busy, retryMs, reread, prepare, exp
   return reread().done ? { ok: true, waited } : { ok: false, err, waited };   // le bloc a peut-être cédé côté serveur entre-temps
 }
 
-module.exports = { digPersist, waitHandFree, handHolder, isTransientDigError, cutterFromStack, toolFor, hasPick, DIG_ATTEMPTS, DIG_FREE_MS, BUSY_WAIT_MS };
+module.exports = { digPersist, waitHandFree, handHolder, isTransientDigError, cutterFromStack, toolFor, rockToolFor, hasPick, DIG_ATTEMPTS, DIG_FREE_MS, BUSY_WAIT_MS };

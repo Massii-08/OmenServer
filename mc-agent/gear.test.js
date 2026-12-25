@@ -70,6 +70,31 @@ test('cheapestPickFor : durabilité absente → comptée neuve', () => {
   assert.strictEqual(cheapestPickFor(bag('stone', 'iron'), 'deepslate'), 'iron_pickaxe');
 });
 
+// 25/12, huit parties longues : 21 pioches en fer finies dans la roche, la dernière en pierre jamais refaite ; 3,9 min sans diamant à chaque fois.
+const { needsStonePick, ironUsesLeft, installPickRule } = require('./gear');
+
+test('needsStonePick : il ne reste que du fer, et 60 coups ou moins en tout', () => {
+  for (const [left, want] of [[250, false], [61, false], [60, true], [0, true]]) assert.strictEqual(needsStonePick([worn(left)]), want, `${left} coups`);
+  assert.deepStrictEqual([ironUsesLeft([worn(30), worn(31)]), needsStonePick([worn(30), worn(31)])], [61, false], 'deux pioches en fer : leurs coups s additionnent');
+  assert.strictEqual(needsStonePick([worn(30), worn(30)]), true);
+  assert.strictEqual(needsStonePick([worn(20), ...bag('wooden')]), true, 'le bois ne compte pas');
+  for (const k of ['stone', 'golden', 'diamond', 'netherite']) assert.strictEqual(needsStonePick([worn(20), ...bag(k)]), false, k);
+  for (const none of [[], null, undefined, [null]]) assert.strictEqual(needsStonePick(none), true, 'aucune pioche');
+});
+
+test('installPickRule : posée une seule fois, et le sac n est relu que si la bibliothèque répond du fer', () => {
+  const items = [worn(250), ...bag('stone'), { name: 'iron_axe', count: 1 }];
+  let reads = 0, asked = 0, answer = items[0];
+  const bot = { inventory: { items: () => { reads++; return items; } } };
+  assert.strictEqual(installPickRule(bot), false, 'pathfinder pas encore injecté');
+  bot.pathfinder = { bestHarvestTool: () => { asked++; return answer; } };
+  assert.deepStrictEqual([installPickRule(bot), installPickRule(bot)], [true, false]);
+  assert.strictEqual(bot.pathfinder.bestHarvestTool({ name: 'stone' }), items[1]);
+  assert.deepStrictEqual([asked, reads], [1, 1]);
+  for (answer of [items[1], items[2], null]) assert.strictEqual(bot.pathfinder.bestHarvestTool({ name: 'stone' }), answer);
+  assert.deepStrictEqual([asked, reads], [4, 1]);
+});
+
 test('pickaxePlan : tier 3 manquant + lingots → craft iron_pickaxe', () => {
   const items = [{ name: 'stone_pickaxe', count: 1 }, { name: 'iron_ingot', count: 5 }, { name: 'stick', count: 8 }];
   const plan = pickaxePlan(items, ['diamond', 'iron']);

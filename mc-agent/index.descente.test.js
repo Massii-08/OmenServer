@@ -36,7 +36,7 @@ function world() {
     branchMine: async (b, o, tok) => { sb.galleries.push(o.targetY); return branchMine(b, o, tok); } };
   vm.createContext(sb);
   const extra = ['dropSurfaceWork'].filter(find);
-  vm.runInContext("'use strict';\n" + ['_botXZ', '_noteWorkDepth', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'runGoalSkill', ...extra].map(fnSrc).join('\n'), sb);
+  vm.runInContext("'use strict';\n" + ['_botXZ', '_noteWorkDepth', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'caveGearTick', 'runGoalSkill', ...extra].map(fnSrc).join('\n'), sb);
   const w = { sb, sent, bot };
   w.go = (x, y, z) => { bot.entity.position = { x, y, z }; };
   w.pose = (x, y, z) => { w.go(x, y, z); assert.ok(homewarp.bookmark(bot, 'work')); vm.runInContext('_workSet = true; _workPos = _botXZ(); _noteWorkDepth();', sb); };
@@ -116,4 +116,20 @@ test('plus de grotte : la galerie se perce à sa hauteur, et le vrai branchMine 
   high.go(0.5, -40, 0.5);
   assert.strictEqual((await high.run(goal('diamond_caves'))).reason, 'wrong_depth', 'plus haut : refusée comme avant, descend_y54 reprend la main');
   assert.deepStrictEqual(high.sb.galleries, [-54]);
+});
+
+// ── La pioche en pierre refaite quand le fer s'use (25/12) ───────────────────────────────────────────
+test('elle se refait avant la descente et entre deux cibles de la chasse, jamais sur un jeton annulé', async () => {
+  const w = world(), log = [], tok = w.sb.taskToken;
+  const step = (name, r) => async () => { log.push(name); return r; };
+  Object.assign(w.sb, { rebuildPickHere: async (where, o) => { log.push(o && o.calm ? `pioche(${where})` : where); return true; }, applyDescendHeading: step('cap'), descendDiagonal: step('descente', { ok: true, cancelled: true }),
+    furnaceJobTick: step('four'), mineForgeTick: step('forge'), diamondCaveGoto: step('trajet', { reached: true }), caveHunt: async (b, d) => { await d.goTo({ x: 9, y: -50, z: 9 }); return { ok: true }; } });
+  const done = async (name) => { await w.run(goal(name)); return log.splice(0).join(' '); };
+  assert.strictEqual(await done('descend_y54'), 'pioche(descend) cap descente', 'avant le cap : poser la table tourne la tête');
+  assert.strictEqual(await done('diamond_caves'), 'four forge pioche(cave_next) trajet');
+  w.sb.mineForgeTick = async () => { log.push('forge'); tok.cancelled = true; };
+  assert.strictEqual(await done('diamond_caves'), 'four forge trajet');
+  tok.cancelled = false; w.pose(0.5, 30, 0.5); w.go(60, 70, 60);
+  w.sb.sleep = async () => { tok.cancelled = true; };                 // annulé pendant le /home work qui précède la descente
+  assert.strictEqual(await done('descend_y54'), 'cap descente');
 });
