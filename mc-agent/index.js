@@ -200,7 +200,7 @@ const { fleeTarget } = require('./skills/fleeFrom');
 const { shieldStance, shieldAction, createShooterWatch, arrowComing, aimBearing, flightParry, pinnedDown, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
 const spareShield = require('./spareShield');   // un deuxième bouclier : quand le faire, quand remonter pour lui, la casse vue
-const { createBlowWatch, parryPlan, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, sur le bouclier
+const { createBlowWatch, parryPlan, PARRIED, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, la morsure d'une araignée, sur le bouclier
 const { decideSkeletonResponse, isPack, exitWay, PACK_HOLES, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
 const { createFightBreaker, isZombieDuel, isLoneZombieContact, isArmoredLoneZombie, ARMORED_LONE_CREEPER_DIST } = require('./fightBreaker');
 // SYSTÈME À 3 HOMES (Massii 27/07) : safe = LA BASE, work = le chantier courant, death = la dette
@@ -18602,12 +18602,12 @@ function wireShieldGuard() {
       const a = bot.entities[p.entityId], by = bot.entities[p.objectData];
       if (a && /arrow$/.test(a.name || '') && by && by.position && Math.hypot(by.position.x - p.x, by.position.z - p.z) < 2) _shieldWatch.shot(by.id, Date.now(), by);
     });
-    bot.on('entitySwingArm', (e) => { if (e && duel.WALKERS.has(e.name)) _blowWatch.swung(e.id, Date.now()); });
+    bot.on('entitySwingArm', (e) => { if (e && PARRIED.has(e.name)) _blowWatch.swung(e.id, Date.now()); });
     bot.on('entityHurt', (e, by) => {
       if (!by || !e) return;
       if (by === bot.entity) _blowWatch.pushed(e.id, Date.now());
       else if (e === bot.entity && RANGED.has(by.name)) noteArrow('hit', by);
-      else if (e === bot.entity && duel.WALKERS.has(by.name)) noteBlow('hit', by);
+      else if (e === bot.entity && PARRIED.has(by.name)) noteBlow('hit', by);
     });
     bot._client.on('entity_status', (p) => {
       if (!bot.entity || p.entityId !== bot.entity.id || p.entityStatus !== 29) return;
@@ -18704,7 +18704,7 @@ function noteArrow(got, by) {
   emit(ev);
 }
 
-/** Bilan des coups d'un marcheur : reçu (et pourquoi le bouclier n'y était pas) ou paré. */
+/** Bilan des coups d'un marcheur ou d'une araignée : reçu (et pourquoi le bouclier n'y était pas) ou paré. */
 function noteBlow(got, by) {
   const me = bot.entity.position, p = by.position;
   const off = Math.atan2(me.x - p.x, me.z - p.z) - (bot.entity.yaw || 0);
@@ -18721,14 +18721,14 @@ function noteBlow(got, by) {
 }
 
 /**
- * Face aux marcheurs (parry.js) : `_parry` dit au bouclier de monter et au duel d'attendre leur coup. Pas pendant une pose, un
- * abri ou une fuite : les mains et les jambes sont ailleurs. → ceux à qui faire face, comme des tireurs prêts à lâcher.
+ * Face aux marcheurs et aux araignées (parry.js) : `_parry` dit au bouclier de monter et au duel d'attendre leur coup. Pas pendant
+ * une pose, un abri ou une fuite : les mains et les jambes sont ailleurs. → ceux à qui faire face, comme des tireurs prêts à lâcher.
  */
 function parryTick(mobs, me, now, v) {
   const dt = Math.min(200, now - _shieldReadAt);
   _parry = null;
   if (!shieldOnArm() || shieldFlight() || duelBusy()) return [];
-  const foes = _blowWatch.scan(mobs.filter((e) => duel.WALKERS.has(e.name) && e.isValid !== false), me, now, { v, sees: canSeeEntityNow });
+  const foes = _blowWatch.scan(mobs.filter((e) => PARRIED.has(e.name) && e.isValid !== false), me, now, { v, sees: canSeeEntityNow });
   const w = foes.length ? bestWeapon(bot) : null;
   const ready = foes.length > 0 && duel.swingReady({ held: bot.heldItem ? bot.heldItem.name : null, weapon: w ? w.name : null, lastHitAt: _auraLastHitAt, now });
   const reach = foes.some((f) => f.dist <= duel.PVP_ATTACK_RANGE);
@@ -18801,7 +18801,7 @@ function shieldGuardTick(v = null) {
   if (typeof spareShieldTick === 'function') spareShieldTick(now);
   const hasShield = shieldOnArm();
   const walker = !hasShield && ((typeof _creeperFlee !== 'undefined' && !!_creeperFlee)
-    || mobs.some((e) => duel.WALKERS.has(e.name) && Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z) <= duel.DUEL_REACH));
+    || mobs.some((e) => PARRIED.has(e.name) && Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z) <= duel.DUEL_REACH));
   if (!_shieldThreats.length && !_shieldBlows.length && !_shieldRaised && !walker) { _shieldGuardWant = false; _pin = null; return; }
   const nearest = _shieldThreats.find((t) => t.los) || null;
   // usingHeldItem retombe à faux sur n'importe quel entity_status : lever puis baisser le bouclier annulait la bouchée.
