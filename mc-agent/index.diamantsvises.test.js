@@ -191,7 +191,7 @@ test('un équipier y va : la grappe suivante ; toutes prises, ou la carte bloqu�
 });
 
 test('sous 14 PV ou sans rien à manger : aucun trajet visé ; ce que la survie répare avant compte', async () => {
-  for (const [why, change] of [['low_hp', (w) => { w.bot.health = 13.5; }], ['no_food', (w) => { w.inv = { cobblestone: 64 }; }]]) {
+  for (const [why, change] of [['low_hp', (w) => { w.bot.health = 13.5; }], ['no_food', (w) => { w.inv = { cobblestone: 64 }; w.bot.food = 13; }]]) {
     const w = world({ seen: [A] }); change(w);
     await w.run('descend_y54');
     assert.deepStrictEqual([w.order, w.of('dive_done').map((e) => e.why)], [['survie', 'cap', 'descente'], [why]]);
@@ -199,6 +199,9 @@ test('sous 14 PV ou sans rien à manger : aucun trajet visé ; ce que la survie 
     await v.run('diamond_caves');
     assert.deepStrictEqual([v.order, v.of('far_done').map((e) => e.why)], [['survie', 'galerie'], [why]]);
   }
+  const full = world({ seen: [A] }); full.inv = { cobblestone: 64 }; full.bot.food = 14;
+  await full.run('descend_y54');
+  assert.strictEqual(full.stairs.length, 1, 'le ventre plein suffit, comme pour rejoindre un équipier');
   const fed = world({ seen: [A] }); fed.bot.health = 13; fed.onTick = () => { fed.bot.health = 14; };
   await fed.run('descend_y54');
   assert.strictEqual(fed.stairs.length, 1);

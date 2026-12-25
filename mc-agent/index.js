@@ -14552,7 +14552,7 @@ let _galleryCap = null;               // cap de la galerie droite, gardé d'un a
 /** Pourquoi il ne part pas viser : 'low_hp', 'no_food' ; null, il peut. */
 function aimRefused() {
   if (!(bot.health >= AIM_MIN_HP)) return 'low_hp';
-  return foodPoints(buildCtxInv(bot)) > 0 ? null : 'no_food';
+  return bot.food >= 14 || foodPoints(buildCtxInv(bot)) > 0 ? null : 'no_food';   // comme joinDeep.js : le ventre plein suffit
 }
 
 /** Ce qui ne se vise pas, à cet instant : mis de côté, banni, dans un nid de monstres connu, ou à 16 blocs de ce qu'un équipier a réservé. */
