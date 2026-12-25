@@ -330,7 +330,7 @@ async function _hunt(bot, opts, token, free, hold) {
       } else if (m.interrupted) {               // combat, fuite, repas : comme un trajet coupé, pas un échec du bloc (deux l'écartent 10 min)
         const e = interruptCount(target);
         result(target, t0, 'interrupted', { why: m.why || 'interrupted', tries: ++e.n });
-        if (e.n >= MAX_INTERRUPTS) softSkip.add(k);
+        if (e.n >= 2 * MAX_INTERRUPTS) softSkip.add(k);   // au pied du diamant : la même patience qu'à 12 blocs
         if (opts.settle) { try { await opts.settle(); } catch (err) { /* best-effort */ } }
       } else {
         if (m.broken) goneKeys.add(k);          // cassé, drop perdu : plus rien à viser ici

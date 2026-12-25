@@ -1643,13 +1643,14 @@ function diamondTaken(t) {
 }
 
 /**
- * Réserve ce diamant, ou prolonge ma réservation → de quoi la rendre ; null : un équipier vient de le prendre. Posée d'abord, relue
+ * Réserve ce diamant jusqu'à ce qu'on la rende → de quoi la rendre ; null : un équipier vient de le prendre. Posée d'abord, relue
  * ensuite : deux robots à la même seconde se voient. Fichier en panne : comme sans réservations.
  */
 function claimDiamond(t) {
   const key = `dia:${t.x},${t.y},${t.z}`;
-  const free = () => { if (_teamClaims) _teamClaims.release(key); };
   if (_teamClaims) _teamClaims.tryClaim(key);
+  const h = _teamClaims && setInterval(() => _teamClaims.refresh(key), AIM_HOLD_MS);   // l'approche (180 s au plus) puis le minage durent plus qu'elle
+  const free = () => { clearInterval(h); if (_teamClaims) _teamClaims.release(key); };
   _diaTaken.at = 0;
   if (!diamondTaken(t)) return free;
   free();
@@ -8762,8 +8763,7 @@ async function runGoalSkill(goal, gen) {
         // CASSE VÉRIFIÉE (25/10, `empty nothing_mined` ×30 en 30 min avec le diamant TOUJOURS LÀ) : se
         // placer à portée et en vue, murer la lave, équiper la pioche qui récolte, casser, ramasser, puis
         // le filon — chaque refus a sa raison (cf. skills/diamondDig.js). Remplace floodFillVein seul.
-        // Le trajet a pu prendre 90 s : ma réservation repart pour deux minutes.
-        mineTarget: (t) => { if (typeof claimDiamond === 'function') claimDiamond(t); return _digDiamondAt(t, tokCH); },
+        mineTarget: (t) => _digDiamondAt(t, tokCH),
         // Cible relue AVANT le départ : un minerai déjà cassé (la carte ne l'oubliait pas) est sauté.
         oreState: (t) => { try { return diamondOreStateOf(bot.blockAt(vec3Lib(t.x, t.y, t.z))); } catch (e) { return 'unknown'; } },
         // 2 refus sur la même case → écartée 10 min (partagé entre reprises du but).

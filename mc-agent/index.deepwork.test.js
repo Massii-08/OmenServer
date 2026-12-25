@@ -104,7 +104,7 @@ test('_onBookmarked : un /sethome work posé AILLEURS remplace le chantier → o
 test('câblage descend_y54 : /home work vers le chantier persisté AVANT l escalier, oublié si l atterrissage rate', () => {
   const i = SRC.indexOf('// CHANTIER DE DIAMANT PERSISTÉ (deepWork.js, 24/10)');
   assert.ok(i > 0);
-  const body = SRC.slice(i, i + 5000);
+  const body = SRC.slice(i, SRC.indexOf('descendDiagonal(bot, _dArgs', i) + 40);   // jusqu'à l'escalier, sans compter les lettres entre les deux
   const a = body.indexOf('deepWorkWarpPlan(');
   const b = body.indexOf('descendDiagonal(bot, _dArgs');
   assert.ok(a > 0 && a < b, 'le plan /home work passe avant l escalier');

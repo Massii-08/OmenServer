@@ -25,7 +25,7 @@ const fnSrc = (name) => { const s = find(new RegExp(`^(?:async )?function ${name
 const varSrc = (name) => { const s = find(new RegExp(`^(?:let|const) ${name} = [^;]+;`, 'm')); assert.ok(s, `${name} introuvable au niveau module`); return s; };
 const goal = (name) => goals.DIAMOND_CHAIN.concat(goals.IRON_CHAIN).find((g) => g.name === name);
 const IRON = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
-const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_deepBeat', '_diaTaken', '_galleryCap', '_caveDiaNearCache'];
+const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_deepBeat', '_diaTaken', '_galleryCap', '_caveDiaNearCache', 'AIM_HOLD_MS'];
 const FNS = ['_botXZ', '_noteWorkDepth', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'dropSurfaceWork', 'awaitWarp', 'mateArriving', 'runGoalSkill',
   'joinAvoid', 'deepMate', 'joinDeepStep', 'deepMateWatch', 'digOrJoin', 'deepBeatTick', 'diamondTaken', 'claimDiamond', 'awayFromMate', 'caveDiamondNearNow'];
 
@@ -49,6 +49,7 @@ function world(o = {}) {
         const m = /^\/tpa (\w+)$/.exec(c); const b = m && sb.mates.find((x) => x.name === m[1]);
         if (b && sb.tpa !== null) coming = { at: sb.clock + sb.tpa, to: new Vec3(b.x + 0.5, b.y, b.z + 0.5) };
       } },
+    timers: [], setInterval: (fn, ms) => { const h = { fn, ms }; sb.timers.push(h); return h; }, clearInterval: (h) => { if (h) h.off = true; },
     tpa: 3000, presence: { list: () => { sb.reads++; return sb.mates.map((m) => ({ at: sb.clock - 5000, ...m })); } }, _teamClaims: null,
     emit: (e) => events.push(JSON.parse(JSON.stringify(e))), swallow: (c, e) => { throw e; }, stopMotion: () => sent.push('stop'),
     sleep: async (ms) => { sb.clock += ms; if (coming && sb.clock >= coming.at) { const c = coming; coming = null; place(c.to); } if (sb.onSleep) sb.onSleep(); },
@@ -305,14 +306,17 @@ test('entre deux lectures (une par seconde), l autre vient de la prendre : `clai
   assert.strictEqual(b.sb.hunt.taken(D), true);
 });
 
-test('le minage commence : la réservation repart pour deux minutes (le trajet peut en prendre une et demie)', async () => {
+test('une approche de trois minutes puis le minage : la cible reste réservée tout du long, et la minuterie s arrête avec elle', async () => {
   const [a, b] = twoBots();
-  a.sb._digDiamondAt = async () => ({ outcome: 'mined', mined: 1 });
   await a.run('diamond_caves'); await b.run('diamond_caves');
-  a.sb.hunt.claim(D); a.sb.clock += 90_000; b.sb.clock += 90_000;
-  assert.strictEqual((await a.sb.hunt.mineTarget(D)).mined, 1);
-  b.sb.clock += 100_000;
-  assert.strictEqual(b.sb.hunt.taken(D), true);
+  const free = a.sb.hunt.claim(D);
+  for (let k = 0; k < 8; k++) { a.sb.clock += 30_000; b.sb.clock += 30_000; a.sb.timers.forEach((h) => { if (!h.off) h.fn(); }); }
+  assert.deepStrictEqual([b.sb.hunt.taken(D), a.sb.timers.map((h) => h.ms)], [true, [30_000]]);
+  free(); b.sb.clock += 1001;
+  assert.deepStrictEqual([b.sb.hunt.taken(D), a.sb.timers[0].off], [false, true]);
+  b.sb.hunt.claim(D);
+  assert.strictEqual(a.sb.hunt.claim({ x: 6, y: -52, z: 5 }), null);
+  assert.strictEqual(a.sb.timers[1].off, true, 'prise par l autre : rien à renouveler');
 });
 
 test('sans fichier de réservations, ou illisible : la chasse va où elle veut', async () => {

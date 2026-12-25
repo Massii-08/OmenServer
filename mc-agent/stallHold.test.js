@@ -48,9 +48,11 @@ test('pioche en diamant infaisable : la chasse au diamant continue au lieu d\'at
   const h = createStallHold({ chain: D, now: () => 0 });
   h.stalled(g('dia_pick'));
   const c = (inv) => ({ inv, y: -50, worn: [] });
-  const poche = { diamond: 7, stick: 5, iron_ingot: 5, oak_planks: 2, birch_planks: 2, cobbled_deepslate: 132 };
+  const poche = { diamond: 7, stick: 5, iron_ingot: 5, oak_planks: 4, cobbled_deepslate: 132 };
   assert.strictEqual(h.skip(g('diamond_caves'), c({ ...poche, iron_pickaxe: 1 })), false);
   assert.strictEqual(h.skip(g('diamond_caves'), c({ ...poche, stone_pickaxe: 1 })), true, 'rien pour le miner');
+  assert.strictEqual(h.skip(g('dia_pick'), c({ ...poche, iron_pickaxe: 1 })), true, 'le but calé attend');
+  assert.ok(g('dia_pick').met(c({ ...poche, oak_planks: 2, birch_planks: 2, iron_pickaxe: 1 })), 'planches de deux essences, pas de table : il n est plus demandé');
 });
 
 test('pause : 30, 60, 90 s pour le même but, oubliée après 10 min', () => {
