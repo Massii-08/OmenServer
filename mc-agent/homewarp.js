@@ -375,6 +375,9 @@ function corneredEscape(s) {
   return !!s && s.cornered === true && Number.isFinite(s.homeDist) && s.homeDist >= HOME_FAR;
 }
 
+// RENTRÉ (25/12) : le même /home ne le sortirait pas d'affaire. Pendant ce temps il se bat, se couvre ou se ferme là où il est, et rien ne l'emmène ailleurs.
+const FLED_REST_MS = 12000;
+
 function classifyImminent(s) {
   const h = s && s.health;
   if (typeof h === 'number' && h > IMMINENT_HP) return (swarmEscapeEarly(s) || shooterEscapeEarly(s) || corneredEscape(s)) ? 'escape' : null;
@@ -419,7 +422,7 @@ function dropsWithin(entities, center, radius) {
 module.exports = {
   refusedSethome, bookmark, groundVerdict, blockReader, goHome, goSpawn, goSafe: goSpawn, goWork, delhome,
   sanitizeName, RESERVED, classifyImminent, dropsWithin,
-  IMMINENT_HP, SWARM_ESCAPE_HP, HOME_FAR, STRUCK_MS, swarmEscapeEarly, loneFoeEscape, corneredEscape, CORNERED_MS, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
+  IMMINENT_HP, SWARM_ESCAPE_HP, HOME_FAR, STRUCK_MS, swarmEscapeEarly, loneFoeEscape, corneredEscape, CORNERED_MS, FLED_REST_MS, isCriticalHealth, isTpRefusal, refusedHome, effectiveVerdict, REFUSAL_DEGRADE_MS,
   isNoHomeSet, missingHome,
   isTpWarmup, isTpCancelled, isTpAlreadyPending, secureTactic,
 };
