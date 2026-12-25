@@ -238,7 +238,7 @@ test('fer au sol : plus rien en vue, il y va avant de descendre s il vaut le tra
   assert.strictEqual(await bench().sb.step(descend), null);
 });
 
-test('fer au sol : jamais deviné, une montagne prend sa place ; deux passages pour rien et c est oublié ; coupé en route ne compte pas', async () => {
+test('fer au sol : jamais deviné, une montagne prend sa place ; deux passages pour rien et c est oublié ; coupé en route n est pas un passage', async () => {
   const wall = bench({ hills: [pile('a', -20, 3), pile('b', -30, 9)], cell: (x, y, z) => (x === 0 && z === 0 && y >= 80 ? FREE : kindOf(null)) }); wall.left(24, 12);
   assert.strictEqual(await wall.sb.step(HILL), null);
   assert.deepStrictEqual([wall.ev[0].kind, wall.ev[0].est_s], ['hill', null]);
@@ -248,7 +248,7 @@ test('fer au sol : jamais deviné, une montagne prend sa place ; deux passages p
   b.sb._caveRouteTo = async (o, tok, errs) => { errs.push({ name: 'GoalChanged' }); return false; };
   assert.deepStrictEqual([await go(), await go(), await go()], [true, true, true]);
   assert.strictEqual(b.ev[0].why, 'GoalChanged');
-  b.sb._caveRouteTo = route;
+  b.sb._caveRouteTo = route; b.wait(45000);                              // trois coupures de suite : il l'a laissé quarante-cinq secondes
   assert.deepStrictEqual([await go(), await go(), await go()], [true, true, false]);
   const near = bench(); near.left(3, 1); near.sb.collectDrops = async () => 0;
   Object.assign(near.sb.bot.entities, { 300: { id: 300, position: { x: 3.5, y: 80, z: 0.5 }, getDroppedItem: () => ({ name: 'raw_iron', count: 1 }) } });
@@ -256,6 +256,30 @@ test('fer au sol : jamais deviné, une montagne prend sa place ; deux passages p
   const r = await near.sb.step(CHAIN[2]);
   await near.sb.loose({ target: r.loose, tok: { cancelled: false } });
   assert.deepStrictEqual([near.did.length, await near.sb.step(CHAIN[2])], [0, null], 'à ses pieds et raté une fois de plus : il s en va');
+});
+
+// 24/12, siteC11/NethBot3 : dix-sept départs vers les deux mêmes fers, chacun coupé en 1,4 s par la fuite du même creeper, qui le ramène d'où il vient : 99 s.
+test('la même fuite coupe trois fois le trajet vers le tas : il part à la grappe d à côté ; quarante-cinq secondes après, le tas est de nouveau là', async () => {
+  for (const [name, x] of [['GoalChanged', 5.5], ['PathStopped', 5.5], ['GoalChanged', -4.5]]) {                 // il avance, ou il fait d'abord le tour
+    const b = bench({ hills: [pile('h', -30, 10)] }); b.left(24, 8); const me = b.sb.bot.entity.position;
+    b.sb._caveRouteTo = async (o, tok, errs) => { me.x = x; errs.push({ name }); return false; };
+    const go = async () => { const r = await b.sb.step(HILL); b.sb.taken(); if (r) { await b.sb.loose({ target: r.loose, tok: { cancelled: false } }); me.x = 0.5; } return !!r; };
+    assert.deepStrictEqual([await go(), await go(), await go(), await go()], [true, true, true, false], name + ' ' + x);
+    const cut = b.ev.filter((e) => e.type === 'iron_loose').pop();
+    assert.deepStrictEqual([cut.why, cut.dist, cut.end], [name, 24, Math.round(24.5 - x)], 'la trace dit d où il part et où il est coupé');
+    b.wait(44000); assert.strictEqual(await go(), false);
+    b.wait(1000); assert.strictEqual(await go(), true);
+  }
+});
+
+test('un ordre du joueur ou une mort en route ne compte pas contre le tas', async () => {
+  const b = bench(); b.left(24, 8);
+  b.sb._caveRouteTo = async (o, tok, errs) => { tok.cancelled = true; errs.push({ name: 'GoalChanged' }); return false; };
+  for (let i = 0; i < 5; i++) {
+    const r = await b.sb.step(CHAIN[2]);
+    assert.ok(r, 'toujours là, essai ' + i);
+    assert.deepStrictEqual({ ...(await b.sb.loose({ target: r.loose, tok: { cancelled: false } })) }, { ok: false, reason: 'cancelled' });
+  }
 });
 
 test('pendant la cuisson aussi : le tas à dix-sept secondes passe devant la grappe, et c est ce geste-là qui part', async () => {

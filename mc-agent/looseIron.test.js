@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { looseIron, LIVE_MS, NEAR } = require('./looseIron');
+const { looseIron, LIVE_MS, NEAR, LEFT_MS } = require('./looseIron');
 
 const at = (id, x, y = 98, z = 0, n = 1) => ({ id, x: x + 0.5, y, z: z + 0.5, n });
 const FAR = { x: 60, y: 74, z: 0 };
@@ -56,4 +56,58 @@ test('deux passages, pas trois', () => {
   assert.strictEqual(l.spots(FAR, none, 60, 'w').length, 1);
   l.tried([1]);
   assert.strictEqual(l.spots(FAR, none, 70, 'w').length, 0);
+});
+
+// ─── LE MÊME TRAJET COUPÉ EN BOUCLE (24/12, trois parties : 99, 84 et 58 s à repartir vers le même tas, coupé par la même fuite) ───
+/** Il est à `d` blocs du tas, qu'il voit : le lui propose-t-on ? Alors il y va, et le trajet est coupé là. */
+const near = (d) => ({ x: 3.5 + d, y: 98, z: 0.5 });
+const offered = (l, d, now) => l.spots(near(d), (id) => at(id, 3), now, 'w').length === 1;
+const pass = (l, d, now, from) => { const on = offered(l, from || d, now); if (on) l.cut([1], d, now, from); return on; };
+const pile = () => { const l = looseIron(); dug(l, at(1, 3)); return l; };
+
+test('coupé trois fois sans approcher : laissé (siteC11/NethBot3 : dix-sept fois de suite, à dix-neuf blocs)', () => {
+  const l = pile();
+  assert.deepStrictEqual([19, 19, 19, 19, 20, 19].map((d) => pass(l, d, 1000)), [true, true, true, false, false, false]);
+});
+
+test('coupé, mais chaque fois plus près : le compte repart ; laissé à la troisième qui n avance pas (siteD2/NethBot3)', () => {
+  const l = pile();
+  assert.deepStrictEqual([111, 49, 23, 52, 49, 53].map((d) => pass(l, d, 1000)), Array(6).fill(true));
+  assert.strictEqual(offered(l, 53, 1000), false, 'à la sixième');
+});
+
+test('laissé, puis plus près que jamais : repris (siteC4/NethBot3, coupé à trente puis passé à dix)', () => {
+  const l = pile();
+  assert.deepStrictEqual([28, 24, 30, 30, 10].map((d) => pass(l, d, 1000)), Array(5).fill(true));
+  const m = pile();
+  assert.deepStrictEqual([28, 24, 30, 30, 30, 30, 22, 10].map((d) => pass(m, d, 1000)), [true, true, true, true, true, false, false, true], 'vingt-deux : deux blocs de mieux ne suffisent pas');
+  assert.deepStrictEqual([10, 10, 10, 10].map((d) => pass(m, d, 1000)), [true, true, true, false], 'à dix, le compte est reparti');
+});
+
+test('quarante-cinq secondes plus tard : un tas comme un autre, le compte à zéro, et rien ne s est effacé', () => {
+  const l = pile();
+  for (let i = 0; i < 3; i++) l.cut([1], 19, 1000);
+  assert.deepStrictEqual([offered(l, 19, 1000 + LEFT_MS - 1), offered(l, 19, 1000 + LEFT_MS)], [false, true]);
+  assert.deepStrictEqual([40, 30, 30, 30, 30, 30].map((d) => pass(l, d, 50000)), [true, true, true, true, true, false], 'l ancienne distance est oubliée aussi');
+  const m = pile();
+  for (let i = 0; i < 3; i++) m.cut([1], 19, 1000);
+  m.cut([1], 19, 1000 + LEFT_MS);
+  assert.strictEqual(offered(m, 19, 1000 + LEFT_MS), true, 'sans être relu entre-temps : la première d un nouveau compte');
+});
+
+test('parti de plus près qu il n est coupé : le départ compte aussi comme une distance atteinte, sinon la boucle reprend', () => {
+  const l = pile();
+  assert.deepStrictEqual([1, 2, 3, 4].map(() => pass(l, 23, 1000, 19)), [true, true, true, false]);
+  assert.deepStrictEqual([offered(l, 17, 1000), offered(l, 16, 1000)], [false, true]);
+});
+
+test('le tas entier est laissé, même grossi d un objet neuf ; un autre tas, non', () => {
+  const l = looseIron();
+  for (const q of [at(1, 3), at(2, 4), at(9, 30)]) dug(l, q);
+  for (let i = 0; i < 3; i++) l.cut([1, 2], 19, 1000);
+  dug(l, at(3, 5), 1000);
+  const ids = (now) => l.spots({ x: 60, y: 98, z: 0 }, none, now, 'w').map((p) => p.ids);
+  assert.deepStrictEqual(ids(1100), [[9]]);
+  assert.deepStrictEqual(ids(1000 + LEFT_MS), [[1, 2, 3], [9]]);
+  l.cut([77], 19, 1000);                                                 // ramassé entre-temps par un autre : rien à noter
 });

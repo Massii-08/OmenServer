@@ -191,7 +191,7 @@ const { descentFoodGate, undergroundFoodTripDue, foodGateLoad } = require('./foo
 const { noteDropAhead, turnYaw, shiftTarget, tunnelAsideTargets, TUNNEL_ASIDE_Y, TUNNEL_ASIDE_MIN } = require('./dropAhead');
 const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./survival');
 const { fleeTarget } = require('./skills/fleeFrom');
-const { shieldStance, shieldAction, createShooterWatch, arrowComing, aimBearing, flightParry, STRIKE_REACH } = require('./shieldGuard');
+const { shieldStance, shieldAction, createShooterWatch, arrowComing, aimBearing, flightParry, pinnedDown, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
 const { createBlowWatch, parryPlan, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, sur le bouclier
 const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
@@ -533,6 +533,7 @@ let _parryIdleMs = 0;             // prêt à frapper, bouclier baissé, et pers
 let _shieldLoweredAt = 0;
 let _flightParry = null;          // flèche parée en pleine fuite : { flee, mode, t0, … } (flightParryTick)
 let _flightWhy = null;            // pourquoi la dernière ne l'a pas été
+let _pin = null;                  // où et quand il s'est mis derrière son bouclier : { x, y, z, at } (pinnedDown)
 setInterval(() => { try { shieldGuardTick(); } catch (e) { swallow('tick:shield', e); } }, 150);   // filet : shieldSteer l'appelle à chaque tick
 let _skelPlannerPending = false;                // un startAutonomous est arrivé pendant la charge
 // DETTE DE RELANCE (live 24/10, NethBot1 s599 / NethBot2 s583) : la charge en cours a coupé le planner et doit
@@ -4433,10 +4434,22 @@ async function foodFirstStep(g, gen) {
 const HEAL_EXIT_WAIT_MS = 20000;   // soigné, un monstre sur le toit : on lui laisse vingt secondes
 const HEAL_ROUNDS = 3;             // chassé de sa case en plein soin : on se remet à l'abri là où l'on est, trois fois au plus
 let _healing = false;              // soin commencé : tenu jusqu'à 10 PV (rescue.healFirst)
-/** À 6 PV ou moins avec de quoi guérir (ou ça remonte déjà) ? */
-function healDueNow() {
-  try { _healing = rescue.healFirst({ hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), restUntil: _healRestUntil, now: Date.now(), was: _healing }); } catch (e) { _healing = false; }
-  return _healing;
+let _healingOut = false;           // … commencé plus tôt parce qu'il est dehors, de nuit : tenu jusqu'à 14. À part : à couvert ou attendu, il ne retient plus personne
+let _healOutRestUntil = 0;         // et s'il ne donne rien, celui d'un mourant n'attend pas
+/** Dehors, de nuit ? Pas quand un équipier compte sur lui (pièce à livrer, rendez-vous, remise en cours), ni dans l'eau : on n'y creuse pas de trou. */
+function healOutNow(g) {
+  if (_rdvBusy || _rdvPending || _giftRecvBusy || _foodRecvBusy || (g && g.skill === 'deliverIronAid') || isInWater(bot)) return false;
+  return isNight(bot) && !nightUndergroundNow();
+}
+/** À 6 PV ou moins (10 dehors, de nuit) avec de quoi guérir (ou ça remonte déjà) ? `g` = le but qui suit. */
+function healDueNow(g) {
+  try {
+    const s = { hp: bot.health, food: bot.food, points: foodPoints(buildCtxInv(bot)), now: Date.now() };
+    _healing = rescue.healFirst(Object.assign({ restUntil: _healRestUntil, was: _healing }, s));
+    _healingOut = typeof healOutNow === 'function' && healOutNow(g)
+      && rescue.healFirst(Object.assign({ restUntil: Math.max(_healRestUntil, _healOutRestUntil), was: _healingOut, out: true }, s));
+  } catch (e) { _healing = _healingOut = false; }
+  return _healing || _healingOut;
 }
 
 /** Blessé dans une grotte ouverte, du monde autour : /home safe (3 s), le trou se creuse là-haut. Pas de signet : on ne revient pas ici. */
@@ -4455,9 +4468,11 @@ async function healWarpHome() {
 /**
  * À 6 PV ou moins avec de quoi guérir : à l'abri d'un coup (la galerie bouchée, ou un trou couvert), on mange, on attend 10 PV, et
  * le but repart. (rdvp1/NethBot3, 42,05 : 0,99 PV, trois côtelettes en poche, `iron_deep` lancé aussitôt, mort 6 s plus tard.)
+ * Dehors, de nuit : dès 10 PV, et jusqu'à 14.
  */
 async function healFirstStep(g) {
-  if (!healDueNow()) return null;
+  if (!healDueNow(g)) return null;
+  const low = _healing;                                      // 6 PV ou moins ; sinon, seulement dehors de nuit
   const gen = _lifeGen; const tok = taskToken;
   const t0 = Date.now(); const hp0 = bot.health; const food0 = bot.food;
   const open = nightSealOpen().length;
@@ -4465,11 +4480,14 @@ async function healFirstStep(g) {
   const cover = () => rescue.healCover({ open: nightSealOpen().length, under: nightUndergroundNow(), covered: rockAbove(bot.entity.position), wet: isInWater(bot), still: giftHoldsStill(),
     blocks: cellBlockCount(bot), foe: typeof lowHpSignals === 'function' ? lowHpSignals().threatDist : null, home: !home && typeof foodHomeDist === 'function' && foodHomeDist() > 16 });
   let how = null; let rec = null; let began = false; let moved = 0;
-  const heal = async (sealed, token) => {
+  let out = false;                                           // dehors, de nuit : jusqu'à 14 PV
+  const heal = async (sealed, cell) => {
     began = true;
-    for (let i = 0; i < 3 && !tok.cancelled && !(token && token.cancelled) && !lifeStale(gen); i++) {   // ça remonte encore au bout d'une minute : on continue
+    // Au-dessus de 6 PV il n'attend que parce qu'il est dehors : un donneur qui l'appelle passe d'abord.
+    const token = { get cancelled() { return !!(cell && cell.cancelled) || (out && bot.health > rescue.HURT_HP && !!_rdvPending); } };
+    for (let i = 0; i < 3 && !tok.cancelled && !token.cancelled && !lifeStale(gen); i++) {   // ça remonte encore au bout d'une minute : on continue
       const hp = bot.health;
-      rec = await recoverLowHp(g && g.name, { targetHp: rescue.HEAL_TO, sealed, token, noRun: true });
+      rec = await recoverLowHp(g && g.name, { targetHp: rescue.healTo(out), sealed, token, noRun: true });
       if (rec.outcome !== 'timeout' || !(bot.health > hp + 0.5)) break;
     }
   };
@@ -4477,6 +4495,7 @@ async function healFirstStep(g) {
     rec = null; began = false;
     how = cover();
     if (how === 'home') { home = true; await healWarpHome(); if (lifeStale(gen)) break; how = cover(); }
+    out = typeof healOutNow === 'function' && healOutNow(g);   // avant de creuser : au fond de son trou, il pourrait se croire sous terre
     if (how === 'pit') {
       stopMotion();
       const last = lastShelterT;
@@ -4491,8 +4510,11 @@ async function healFirstStep(g) {
   } while (rec && rec.outcome === 'moved' && ++moved < HEAL_ROUNDS && !tok.cancelled && !lifeStale(gen));
   const outcome = rec ? rec.outcome : 'cancelled';
   // Rien ne revient : le but repart, trois minutes. Interrompu (une fuite, un donneur qui appelle) : on y revient vite.
-  if (!(bot.health > hp0 + 0.5)) _healRestUntil = Date.now() + (/^(no_regen|timeout)$/.test(outcome) ? 3 * 60000 : 10000);
-  emit({ type: 'heal_first', goal: g && g.name, how, open, hp0, hp: bot.health, food0, food: bot.food, outcome, took_ms: Date.now() - t0, home: home || undefined, moved: moved || undefined });
+  if (!(bot.health > hp0 + 0.5)) {
+    const until = Date.now() + (/^(no_regen|timeout)$/.test(outcome) ? 3 * 60000 : 10000);
+    if (low) _healRestUntil = until; else _healOutRestUntil = until;
+  }
+  emit({ type: 'heal_first', goal: g && g.name, how, open, hp0, hp: bot.health, food0, food: bot.food, outcome, took_ms: Date.now() - t0, home: home || undefined, moved: moved || undefined, out: out || undefined });
   return { ok: false, reason: 'recovering', wait: true, outcome };
 }
 
@@ -4704,11 +4726,13 @@ function grazeCutTick() {
 /**
  * Tombé à 6 PV ou moins EN PLEIN but de mine ou de montagne (escp1/NethBot2, 48,64 à 49,74 : 1 PV, `help_mountain` continue, puis la
  * chute) → le but est coupé comme pour une bête au passage. Rien pour remonter : foodFirstStep prend la suite ; sinon healFirstStep.
+ * Dehors, de nuit, dès 10 PV : mais un duel se finit d'abord, et personne ne lâche son but à 12 PV pour les deux derniers.
  */
 const DYING_CUT = new Set(['gather', 'gatherLog', 'mountainIron', 'branchMine', 'caveIron', 'caveHunt', 'descendDiagonal', 'surfaceIronTrip']);
 function dyingCutTick() {
   if (!NO_GIVE || IS_MAPPER || !bot || !bot.entity || !(_skillInFlight > 0) || !_curGoal || _grazePreempted) return;
   if (!DYING_CUT.has(_curGoal.skill) || Date.now() - _curGoal.at < 3000 || (!dyingNow() && !healDueNow())) return;
+  if (!_dying && !_healing && (bot.health > rescue.OUT_HURT_HP || duelActive())) return;
   if (_foodRunBusy || _huntCookBusy > 0 || _rdvBusy || _stillBusy || _imminentBusy || (_armorBusy && !_sideTrip) || _migrating || _escaping || _deathDebtBusy
     || _foodTripBusy || _craftDepth > 0 || _nightHold > 0 || _shelterInFlight || bot.currentWindow || (bot.pvp && bot.pvp.target)
     || isInWater(bot) || criticalGesture()) return;
@@ -6991,7 +7015,7 @@ async function cookBetweenGoals(g) {
   const w0 = Date.now();
   while (_cookBusy && Date.now() - w0 < COOK_LOT_HARD_MS) await sleep(500);
   if (typeof _meatJob !== 'undefined' && _meatJob && Date.now() >= _meatJob.readyAt) await meatJobCollect('goal');
-  if (typeof healCookStep === 'function') { await healCookStep(); await healLeftCollect('goal'); }   // blessé : son lot, puis ce qu'un soin interrompu a laissé
+  if (typeof healCookStep === 'function') { await healCookStep(g); await healLeftCollect('goal'); }   // blessé : son lot, puis ce qu'un soin interrompu a laissé
   if (g && g.skill === 'huntCook') return;                   // la chasse cuit son propre lot
   try { await cookMeatLot('goal'); } catch (e) { /* best-effort */ }
 }
@@ -7313,10 +7337,14 @@ async function healCook(via = 'goal', { sealed = false, token = null } = {}) {
   return ev.cooked;
 }
 
-/** Entre deux buts, blessé : sa viande au four d'abord. À 6 PV ou moins, la nuit ou sous terre, healFirstStep le met à couvert, et elle cuit là. */
-async function healCookStep() {
+/**
+ * Entre deux buts, blessé : sa viande au four d'abord. À 6 PV ou moins, la nuit ou sous terre, healFirstStep le met à couvert, et elle cuit là.
+ * Dehors, de nuit, dès 10 PV aussi : debout devant ses fours, il en a pour 12 à 32 s (26 cuissons relevées).
+ */
+async function healCookStep(g) {
   const t0 = Date.now();
   while (_healCooking && Date.now() - t0 < HEAL_STAY_MS) await sleep(500);   // lancée par le filet : elle finit
+  if (typeof healDueNow === 'function' && healDueNow(g) && _healingOut) return 0;
   return bot.health <= HOLD_HP && (nightUndergroundNow() || isNight(bot)) ? 0 : healCook('goal');
 }
 
@@ -12846,7 +12874,7 @@ async function runSkillWithTelemetry(g) {
   const _food = typeof foodFirstStep === 'function' ? await foodFirstStep(g, _gen) : null;
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_food) return _food;
-  if (typeof healCookStep === 'function') await healCookStep();   // 10 PV ou moins et de quoi cuire : la viande au four, avant de repartir
+  if (typeof healCookStep === 'function') await healCookStep(g);   // 10 PV ou moins et de quoi cuire : la viande au four, avant de repartir
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   const _heal = typeof healFirstStep === 'function' ? await healFirstStep(g) : null;
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
@@ -14490,7 +14518,7 @@ function looseSpots() {
     && Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) <= mountainIronPick.MOUNTAIN_NIGHT_MAX_DIST)));
 }
 
-/** Reprendre un de ces tas : le trajet calculé, puis les objets un à un. Trace `iron_loose`. */
+/** Reprendre un de ces tas : le trajet calculé, puis les objets un à un. Trace `iron_loose` : `dist` au départ, `end` à la fin du trajet. */
 async function runLooseIron({ target, tok, deadline = Infinity }) {
   const t0 = Date.now(); const raw0 = _rawIron(); const errs = [];
   const near = () => { const p = bot.entity && bot.entity.position; return p ? Math.min(...target.ores.map((q) => Math.hypot(q.x + 0.5 - p.x, q.y - p.y, q.z + 0.5 - p.z))) : Infinity; };
@@ -14502,9 +14530,11 @@ async function runLooseIron({ target, tok, deadline = Infinity }) {
     await collectDrops(bot, target.ores, 'iron', { token: tok, busy: handBusy, until: Math.min(Date.now() + 10000, deadline + 3000), leave: deadline, lava: (c) => !!bmNeighborsHaveLava(bot, c) });
   }
   const why = tok.cancelled ? 'cancelled' : there ? null : errs.length ? String(errs[errs.length - 1].name || errs[errs.length - 1].message).slice(0, 40) : 'no_route';
-  if (!/^(cancelled|GoalChanged|PathStopped)$/.test(why)) _loose.tried(target.ids);   // coupé en route : le tas n'y est pour rien
+  const end = near();
+  if (/^(GoalChanged|PathStopped)$/.test(why)) _loose.cut(target.ids, end, Date.now(), dist);   // coupé en route : le tas n'y est pour rien, mais trois fois de suite il attend
+  else if (why !== 'cancelled') _loose.tried(target.ids);
   const got = Math.max(0, _rawIron() - raw0);
-  emit({ type: 'iron_loose', x: Math.round(target.x), y: Math.round(target.y), z: Math.round(target.z), n: target.count, got, dist: Math.round(dist), age_s: target.age, took_s: Math.round((Date.now() - t0) / 1000), why });
+  emit({ type: 'iron_loose', x: Math.round(target.x), y: Math.round(target.y), z: Math.round(target.z), n: target.count, got, dist: Math.round(dist), end: Math.round(end), age_s: target.age, took_s: Math.round((Date.now() - t0) / 1000), why });
   return tok.cancelled ? { ok: false, reason: 'cancelled' } : { ok: true, got };
 }
 
@@ -17293,13 +17323,21 @@ function flightParryTick(mobs, me, now, v) {
   return r.face;
 }
 
+/** Immobile exprès (établi, four, fenêtre ouverte, abri, soin, remise), en fuite, en duel, ou déjà en train de répondre : l'archer attendra. */
+function stillOnPurpose(now) {
+  return (typeof _craftHands !== 'undefined' && _craftHands > 0) || (typeof _furnaceWaitUntil !== 'undefined' && now < _furnaceWaitUntil)
+    || !!bot.currentWindow || (typeof _stillBusy !== 'undefined' && !!_stillBusy) || (typeof _shelterInFlight !== 'undefined' && !!_shelterInFlight)
+    || (typeof _lowHpRecoverBusy !== 'undefined' && !!_lowHpRecoverBusy) || (typeof _skelBusy !== 'undefined' && !!_skelBusy)
+    || giftHoldsStill() || duelBusy() || duelActive();
+}
+
 /**
  * Tick du bouclier, AU RYTHME DE L'ARC (shieldGuard.js) : levé et tourné vers le tireur dès qu'une flèche peut arriver, baissé
  * entre deux pour frapper ou courir ; à l'arrêt, tenu tant qu'un tireur voit le bot. Relevé seulement sur transition
  * (le délai vanilla de 5 ticks repartirait à zéro). `v` : notre vitesse (shieldSteer), en blocs/s.
  */
 function shieldGuardTick(v = null) {
-  if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) { _shieldGuardWant = false; _shieldThreats = []; _shieldBlows = []; _parry = null; return; }
+  if (!bot || !bot.entity || !bot.entity.position || !(bot.health > 0)) { _shieldGuardWant = false; _shieldThreats = []; _shieldBlows = []; _parry = null; _pin = null; return; }
   wireShieldGuard();
   const now = Date.now();
   const me = bot.entity.position;
@@ -17314,7 +17352,7 @@ function shieldGuardTick(v = null) {
   const hasShield = shieldOnArm();
   const walker = !hasShield && ((typeof _creeperFlee !== 'undefined' && !!_creeperFlee)
     || mobs.some((e) => duel.WALKERS.has(e.name) && Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z) <= duel.DUEL_REACH));
-  if (!_shieldThreats.length && !_shieldBlows.length && !_shieldRaised && !walker) { _shieldGuardWant = false; return; }
+  if (!_shieldThreats.length && !_shieldBlows.length && !_shieldRaised && !walker) { _shieldGuardWant = false; _pin = null; return; }
   const nearest = _shieldThreats.find((t) => t.los) || null;
   // usingHeldItem retombe à faux sur n'importe quel entity_status : lever puis baisser le bouclier annulait la bouchée.
   const eating = (!!bot.usingHeldItem && !_shieldRaised) || eatLockActive();
@@ -17344,6 +17382,11 @@ function shieldGuardTick(v = null) {
       _shieldRaises = 0;
     }
   } else if (act === 'lower') bot.deactivateItem();
+  // Tant qu'aucune flèche ne blesse, personne d'autre ne s'occupe de l'archer. Le compte repart après une immobilité voulue (sinon il
+  // chargerait dans le creux entre deux fournées) et après chaque réponse : une toutes les 4 s au plus.
+  if (!_shieldRaised || stillOnPurpose(now)) _pin = null;
+  else if (!_pin || act === 'raise') _pin = { x: me.x, y: me.y, z: me.z, at: now };
+  else if (pinnedDown({ me, since: _pin, now, seen: !!nearest })) { _pin = null; skeletonRespond(nearest.e, 'pinned'); }
 }
 async function _skelShieldUp(shooter, ms) {
   const sh = _skelShield();
@@ -17520,7 +17563,7 @@ async function _skelCover(cell, shooter) {
 
 /**
  * Réponse au squelette (fire-and-forget). `from` = qui appelle (flee | riposte | ranged | defensive |
- * survival | fight_refused | fight_abort | death_camp | tunnel_flee). Rend la décision prise (ou null).
+ * survival | fight_refused | fight_abort | death_camp | tunnel_flee | pinned). Rend la décision prise (ou null).
  */
 function skeletonRespond(hint, from) {
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy) return { action: 'busy' };   // butin : on ramasse, on ne charge pas
@@ -22097,8 +22140,8 @@ installPlaceReturnGuard(bot, { onDrop: (why, at) => {   // sinon un retour de po
 bot.loadPlugin((b) => installPillarPlace(b, { onEvent: emit, shot: shotComing }));   // refusée trop bas : 5 s perdues par étage hissé
 bot.loadPlugin((b) => installTrueGoto(b, { onEvent: emit }));   // un chemin vide passait pour une arrivée : 44 filons laissés à deux blocs
 bot.loadPlugin((b) => installStride(b, { onEvent: (type, o) => emit(Object.assign({ type }, o)) }));   // en plugin : ses écouteurs passent APRÈS ceux du pathfinder
-bot.loadPlugin((b) => installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised, eyes: endermanEyes,
-  before: (v) => { try { shieldGuardTick(v); } catch (e) { swallow('tick:shield', e); } } }));
+bot.loadPlugin((b) => { b._mcaSteered = installShieldSteer(b, { aim: shieldAim, raised: () => _shieldRaised, eyes: endermanEyes,
+  before: (v) => { try { shieldGuardTick(v); } catch (e) { swallow('tick:shield', e); } } }).steering; });   // tête tenue vers un tireur : lu par skills/stepTo.js
 bot.loadPlugin(pvp);
 // FIN DE COMBAT (pvpStop.js) : pvp.stop() sans drapeau pathfinder ni attente de 5 s. `_creeperHold` n'est lu
 // qu'à l'appel (déclaré plus bas).

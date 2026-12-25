@@ -8,6 +8,10 @@ const { REGEN_FOOD } = require('./reflexes');
 
 const HURT_HP = 6;                    // = rendezvous.receiverGate : en dessous, il ne bouge plus
 const HEAL_TO = 10;
+// Dehors, de nuit (carte3/NethBot3, 11,88 : 5,1 PV, nourri à 20 dans un trou couvert, ressorti sitôt passé 6 PV ; sept secondes plus
+// tard, deux squelettes, 8,5 → 2,3 PV, un deuxième sauvetage). Un joueur reste dans son trou : le ventre plein, quinze secondes suffisent.
+const OUT_HURT_HP = 10;
+const OUT_HEAL_TO = 14;               // = deathLoot.RETRY_HP : de quoi retourner aussi à son butin
 const DEATH_MS = 3 * 60000;
 const DEATH_RADIUS = 32;
 const SEE_RADIUS = 32;                // plus loin, je ne vois pas ce qui attend là-bas
@@ -46,9 +50,15 @@ function rescueFoodPoints({ points = 0, food = 0, hurt = false } = {}) {
   return Math.max(0, points - (food > REGEN_FOOD ? 0 : hurt ? 6 : 12));   // il est blessé : je ne garde qu'un repas
 }
 
-/** Blessé avec de quoi guérir (nourriture ou régénération en cours) : on guérit AVANT de reprendre. `was` = déjà commencé : jusqu'à 10 PV. */
-function healFirst({ hp, food, points, restUntil = 0, now = 0, was = false } = {}) {
-  const hurt = typeof hp === 'number' && hp > 0 && (hp <= HURT_HP || (was && hp < HEAL_TO));
+/** Jusqu'où se soigner ? `out` = dehors, de nuit. */
+function healTo(out) { return out ? OUT_HEAL_TO : HEAL_TO; }
+
+/**
+ * Blessé avec de quoi guérir (nourriture ou régénération en cours) : on guérit AVANT de reprendre. `was` = déjà commencé : jusqu'à 10 PV.
+ * `out` = dehors, de nuit : dès 10 PV, et jusqu'à 14.
+ */
+function healFirst({ hp, food, points, restUntil = 0, now = 0, was = false, out = false } = {}) {
+  const hurt = typeof hp === 'number' && hp > 0 && (hp <= (out ? OUT_HURT_HP : HURT_HP) || (was && hp < healTo(out)));
   return hurt && now >= restUntil && (points > 0 || food > REGEN_FOOD);
 }
 
@@ -126,4 +136,4 @@ function roomCells(blockAt, from, away, len = 3) {
   return best;
 }
 
-module.exports = { donorTrip, tripHp, MAX_RESTS, pinnedWhy, rescueFoodPoints, healFirst, healCover, deadlySpot, wallCells, roomCells, HURT_HP, HEAL_TO, DEATH_MS, DEATH_RADIUS, SEE_RADIUS };
+module.exports = { donorTrip, tripHp, MAX_RESTS, pinnedWhy, rescueFoodPoints, healTo, healFirst, healCover, deadlySpot, wallCells, roomCells, HURT_HP, HEAL_TO, OUT_HURT_HP, DEATH_MS, DEATH_RADIUS, SEE_RADIUS };

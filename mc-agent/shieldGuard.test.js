@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, aimBearing, covered, flightParry, guardSteer } = require('./shieldGuard');
+const { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowMisses, aimBearing, covered, flightParry, guardSteer, pinnedDown } = require('./shieldGuard');
 
 test('bouclier en MAIN SECONDAIRE trouvé (session 744 : items() ne couvre pas le slot 45)', () => {
   const off = { name: 'shield', slot: 45 };
@@ -390,4 +390,17 @@ test('guardSteer : un cap qui tremble ne fait pas changer de touches à chaque t
     prev = s.k;
   }
   assert.ok(flips <= 1, `${flips} changements`);
+});
+
+// ─── ÉPINGLÉ DERRIÈRE SON BOUCLIER (24/12) ───────────────────────────────────────────────────────────────────────────
+// siteD15/NethBot3, 10,92 à 11,47 min : 33 s sur la même case, bouclier levé, un seul squelette à 10 blocs, seize flèches parées.
+test('épinglé : levé depuis 4 s, un tireur en vue, pas un bloc et demi de fait depuis', () => {
+  const stuck = (o = {}) => pinnedDown(Object.assign({ me: ME, since: { x: 0, y: 64, z: 0, at: 0 }, now: 4000, seen: true }, o));
+  assert.equal(stuck(), true);
+  assert.equal(stuck({ now: 3950 }), false, 'pas encore');
+  assert.equal(stuck({ seen: false }), false, 'personne en vue');
+  assert.equal(stuck({ since: null }), false, 'bouclier baissé');
+  assert.equal(stuck({ me: { x: 1, y: 64, z: 1 } }), true, 'un pas de côté n est pas avancer');
+  assert.equal(stuck({ me: { x: 1.6, y: 64, z: 0 } }), false, 'il avance');
+  assert.equal(stuck({ me: { x: 0, y: 62, z: 0 } }), false, 'il descend');
 });

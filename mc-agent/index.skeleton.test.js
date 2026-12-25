@@ -115,6 +115,18 @@ test('squelette à 12 blocs, 8 PV, terrain plat, cobble → BLOCK (muret), aucun
   assert.strictEqual(h.calls.flee, 0);
 });
 
+// siteD15/NethBot3, 10,92 min (24/12) : épinglé derrière son bouclier ; la garde appelle la même réponse que les autres (index.shieldGuard.test.js).
+test('épinglé à 10 blocs, bouclier au bras, 18,6 PV → il charge, à couvert', async () => {
+  const h = setup({ health: 18.6, skel: { x: 10, y: 64, z: 0 } });
+  h.bot.inventory.slots[45] = { name: 'shield' };
+  assert.strictEqual(h.sb.api.skeletonRespond(h.bot.entities[7], 'pinned').action, 'rush');
+  const ev = h.events.find((e) => e.type === 'skeleton_response');
+  assert.deepStrictEqual([ev.reason, ev.from], ['shielded', 'pinned']);
+  delete h.bot.entities[7];
+  await new Promise((r) => setTimeout(r, 40));
+  assert.strictEqual(h.sb.api.busy, false);
+});
+
 test('zombie collé + squelette → la réponse squelette se retire (repli historique)', () => {
   const h = setup({ health: 9, skel: { x: 10, y: 64, z: 0 }, zombie: { x: 1.5, y: 64, z: 0 } });
   assert.strictEqual(h.sb.api.skeletonAwareFlee(h.bot, 'flee'), false);
