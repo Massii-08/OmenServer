@@ -8453,7 +8453,8 @@ function woodAhead() {
 // Une fois par vie, armure complète, de jour : une à cinq bêtes près de la base, cuites sur place, puis /home work. Seize premières descentes sur
 // trente-trois partaient déjà sous terre, où la chasse d'avant descente (y ≥ 45) n'a pas lieu : poche vide au fond, 64 min à chercher à manger.
 // ⚠️ NIVEAU MODULE (piège #56) : `busy` est lu par le filet de faim (minuteur).
-let _mealTrip = { life: -1, done: false, busy: false, saidAt: 0 };
+let _mealTrip = { life: -1, done: false, busy: false, saidAt: 0 };   // + at, empty : la dernière sortie finie, et combien sont revenues bredouilles
+const MEAL_AGAIN_MS = 4 * 60000;       // le jour en dure dix
 
 /** Où revenir : le chantier connu s'il est aussi profond, sinon ici. → true si /home work ramènera au travail. */
 function mealWork() {
@@ -8480,7 +8481,7 @@ function mealLook() {
   const from = p.y >= MEAL_Y ? p : home;
   let prey;
   return {
-    y: p.y, hp: bot.health, food: bot.food, worn: _wornArmor().size, value: mealValue(inv, { cooked: true }), home, done: _mealTrip.done,
+    y: p.y, hp: bot.health, food: bot.food, worn: _wornArmor().size, value: mealValue(inv, { cooked: true }), home, done: _mealTrip.done && !(_mealTrip.empty === 1 && Date.now() - _mealTrip.at >= MEAL_AGAIN_MS),   // bredouille : une seconde fois, plus tard
     pick: Object.keys(inv).some((n) => inv[n] > 0 && /^(iron|diamond|netherite)_pickaxe$/.test(n)),
     day: tod == null ? null : !isNight(bot) && !hurtDawn({ hp: bot.health, tod }), leftMs: mealDayLeftMs(tod), aid: aidOverMeal(),
     busy: _foodRunBusy || _huntCookBusy > 0 || _surfaceTripBusy || _cookBusy || _migrating || _rdvBusy || !!_rdvPending || isInWater(bot) || craftCombatNow(),
@@ -8562,13 +8563,16 @@ async function mealTripRun(look, tok, gen) {
         r.kills += (h && h.kills) || 0;
         return r.kills;
       };
-      if (await hunt({ count: 1, maxDistance: MEAL_REACH, maxCost: MEAL_REACH })) await hunt({ count: MEAL_PIECES, maxDistance: MEAL_NEXT, maxCost: 2 * MEAL_NEXT });
+      const first = () => hunt({ count: 1, maxDistance: MEAL_REACH, maxCost: MEAL_REACH });
+      // Trente secondes par bête : la même encore, de plus près (siteB13/NethBot1 23,26 : un cochon à 27 blocs, rentré avec 66 s devant lui).
+      if (await first() || (end - Date.now() >= 12000 && await first())) await hunt({ count: MEAL_PIECES, maxDistance: MEAL_NEXT, maxCost: 2 * MEAL_NEXT });
       if (off() || why === 'hostile' || why === 'night') return;
       cooked = await diveCook(left() - (deep ? MEAL_BACK_MS : 0));
     }, mealCap(look.y) + 5000, { name: 'meal_trip', own: true, parent: tok });
     if (deep && !off() && bot.health >= MEND_HP && bot.entity.position.y >= MEAL_Y) r.back = await mealGoBack(gen);   // blessé : la descente le soigne d'abord
   } finally {
     _mealTrip.busy = false; _huntCookBusy--; _foodTripBusy = false;
+    if (_mealTrip.life === gen) { _mealTrip.at = Date.now(); if (!r.kills) _mealTrip.empty = (_mealTrip.empty || 0) + 1; else _mealTrip.empty = 0; }
     emit({ type: 'meal_trip', phase: 'done', why: off() ? 'cancelled' : why || (r.kills ? 'ok' : 'no_prey'), ...trace, after: foodPoints(bag()), value: mealValue(bag()), kills: r.kills, cooked, took_ms: Date.now() - t0 });
   }
   return r;

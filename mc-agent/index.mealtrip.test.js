@@ -29,7 +29,7 @@ const find = (re) => (SRC.match(re) || [])[0];
 const fnSrc = (name) => { const s = find(new RegExp(`^(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm')); assert.ok(s, `function ${name} introuvable au niveau module`); return s; };
 const varSrc = (name) => { const s = find(new RegExp(`^(?:let|const) ${name} = [^;]+;`, 'm')); assert.ok(s, `${name} introuvable au niveau module`); return s; };
 const IRON = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
-const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_galleryCap', '_pack', '_mealTrip',
+const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_galleryCap', '_pack', '_mealTrip', 'MEAL_AGAIN_MS',
   '_diveMend', 'LOWHP_PROCEED_PAUSE_MS', 'LOWHP_MAX_REFUSED', '_lowHpFoodRunAt', '_lowHpRecoverBusy', '_noRegenAt', '_noRegenGoal'];
 const FNS = ['_botXZ', '_noteWorkDepth', 'workHomePos', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'dropSurfaceWork', 'awaitWarp', 'mateArriving', 'runGoalSkill',
   'joinAvoid', 'deepMate', 'joinDeepStep', 'deepMateWatch', 'digOrJoin', 'mealWork', 'mealHerd', 'mealLook', 'mealTripStep', 'mealTripRun', 'mealGoBack', 'huntSawNoPrey',
@@ -209,6 +209,36 @@ test('une fois par vie : pas deux, et de nouveau dans la suivante', async () => 
   assert.deepStrictEqual(w.skips(), [], 'déjà fait : rien à redire');
   w.sb._lifeGen = 2; w.go(30.5, 18, 10.5); await w.dive();
   assert.strictEqual(w.trips().length, 4);
+});
+
+// siteB13/NethBot1 23,26 : trente secondes derrière un cochon, à 27 blocs de lui, puis /home work avec 66 s devant lui ; à la minute 40 il chassait des lapins de nuit.
+test('la bête s est échappée trente secondes : encore une fois s il reste du temps, d où il est arrivé', async () => {
+  const w = world({ cows: HERD });
+  const real = w.sb.huntPassive; let n = 0;
+  w.sb.huntPassive = async (...a) => { if (n++) return real(...a); w.sb.hunts.push({ count: a[1].count, maxDistance: a[1].maxDistance }); w.step(30000); return { ok: false, kills: 0, fails: 1 }; };
+  await w.dive();
+  assert.deepStrictEqual(w.sb.hunts.map((h) => [h.count, h.maxDistance]), [[1, 64], [1, 64], [5, 16]]);
+  assert.deepStrictEqual(w.trips(), [['go', 'prey'], ['done', 'ok']]);
+  assert.ok(w.of('meal_trip')[1].took_ms <= 100000);
+  const late = world({ cows: HERD }); let m = 0;
+  late.sb.huntPassive = async (b, o) => { m++; late.step(o.ms - 5000); return { ok: false, kills: 0, fails: 1 }; };
+  await late.dive();
+  assert.strictEqual(m, 1, 'cinq secondes : il rentre');
+});
+
+test('revenu bredouille : une nouvelle sortie quatre minutes après, pas avant, et deux en tout', async () => {
+  const noon = (w) => { Object.defineProperty(w.sb.bot.time, 'timeOfDay', { value: 6000 }); return w; };
+  const w = noon(world({ cows: HERD, sb: { stuck: true } }));
+  const again = async (ms) => { w.go(30.5, 18, 10.5); w.sb.foe = null; w.step(ms); await w.dive(); return w.trips().filter((t) => t[0] === 'go').length; };
+  assert.strictEqual(await again(0), 1);
+  assert.strictEqual(await again(60000), 1, 'une minute après : non');
+  assert.strictEqual(await again(4 * 60000), 2);
+  assert.strictEqual(await again(4 * 60000), 2, 'deux en tout');
+  const ok = noon(world({ cows: HERD }));
+  await ok.dive();
+  ok.go(30.5, 18, 10.5); Object.keys(ok.inv).filter((k) => /beef/.test(k)).forEach((k) => delete ok.inv[k]); ok.step(4 * 60000);
+  await ok.dive();
+  assert.strictEqual(ok.trips().filter((t) => t[0] === 'go').length, 1, 'réussie : une fois par vie, comme avant');
 });
 
 test('de quoi manger, un équipier qui attend son fer, la nuit : il descend', async () => {
