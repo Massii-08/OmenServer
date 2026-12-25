@@ -330,7 +330,7 @@ const {
 const { runEnsureFood, runHuntCook, foodRunPreempt } = require('./foodRun');
 const { meatJobPlan, meatCollectPlan } = require('./meatJob');
 const { isRawMeat, rawEatAllowed, ateFields, cookLotPlan, ironFuelReserve, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS, COOK_FAIL_COOLDOWN_MS,
-  healLotPlan, HEAL_LOT_HP, HEAL_TARGET, HEAL_ENOUGH } = require('./cookMeat');
+  healLotPlan, meatOvensPlan, HEAL_LOT_HP, HEAL_TARGET, HEAL_ENOUGH } = require('./cookMeat');
 // L'EXPÉDITION VERS LE GIBIER (19/10) : à vraie faim, de jour, en surface, sans aucun passif à ≤ 32 blocs,
 // UNE marche vers la cellule à animaux la plus proche connue de la carte du groupe. Les décisions pures
 // (où, faut-il partir, quelle jambe, quelles cellules écarter) sont dans foodTrip.js, l'ordre des
@@ -3302,9 +3302,9 @@ function mateGateNow(skill, hasSafe, { near = false, guarded = false } = {}) {
   const walled = guarded && !!_shelterInFlight;
   return rdvPure.receiverGate({ hp: near ? 20 : bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill, guarded: guarded && !(walled && atMyBase()),
     fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe,
-    // Devant sa viande qui cuit, il répond comme avant : healCook rend la main, le lot se reprend au retour.
+    // Devant sa viande qui cuit, il répond comme avant : healCook rend la main, le lot se reprend au retour. En forme (cookMeatOvens) : vingt secondes, on attend.
     busy: (_stillBusy && !walled && !(typeof _healCooking !== 'undefined' && _healCooking)) || _imminentBusy || _smeltOppBusy || (_armorBusy && !_forgeWait) || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
-      || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow });
+      || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow || (typeof _healCooking !== 'undefined' && _healCooking === 'lot') });
 }
 
 /** Suis-je à ma base (≤ 16 blocs de mon /home safe) ? */
@@ -6972,11 +6972,12 @@ function meatCookPlanNow({ walk = true, sealed = false } = {}) {
       - _invTotal((i) => i.name === 'iron_ingot'));
   } catch (e) { need = 0; }
   const rawIron = items.reduce((s, i) => s + (i.name === 'raw_iron' ? i.count : 0), 0);
-  return cookLotPlan({
+  const reserve = ironFuelReserve({ rawIron, smeltNeed: need });
+  return Object.assign(cookLotPlan({
     items, furnace: meatCookAccess({ walk }), fuelUnits: fuel,
-    reserveUnits: ironFuelReserve({ rawIron, smeltNeed: need }),
+    reserveUnits: reserve,
     armorFirst: !sealed && (forgeSig().nextCost !== null || (typeof aidOverMeal === 'function' && aidOverMeal())),   // muré, le fer en poche est déjà fait
-  });
+  }), { reserve });
 }
 
 /** Entre deux buts : attendre la fin d'une cuisson lancée par le filet, puis cuire le lot s'il y en a un. */
@@ -6986,7 +6987,31 @@ async function cookBetweenGoals(g) {
   if (typeof _meatJob !== 'undefined' && _meatJob && Date.now() >= _meatJob.readyAt) await meatJobCollect('goal');
   if (typeof healCookStep === 'function') { await healCookStep(); await healLeftCollect('goal'); }   // blessé : son lot, puis ce qu'un soin interrompu a laissé
   if (g && g.skill === 'huntCook') return;                   // la chasse cuit son propre lot
-  try { await cookMeatLot('goal'); } catch (e) { /* best-effort */ }
+  const lotAt = Date.now();
+  try { await cookMeatLot('goal', { iron: ironOfGoal(g) }); } catch (e) { /* best-effort */ }
+  // Blessé pendant ce lot, ou un de ses fours mal repris : tout de suite, devant les mêmes fours, si personne n'approche.
+  if (_healOvens.some((u) => u.at >= lotAt) && !taskToken.cancelled && !healFoe(HEAL_FOE_SEEN)) { await healCookStep(); await healLeftCollect('goal'); }
+}
+
+/**
+ * Les fers à mettre dans les fours de la viande : ceux de ce but ; à un autre but de la chaîne diamant, les trois de la prochaine pioche, s'ils sont déjà en
+ * poche (24/12, site6/NethBot1 : la viande au but `planks`, 36 s, puis les fers de la pioche de rechange, 17 s de plus).
+ * Le surplus pour un équipier a sa règle ; un four de fer déjà en route aussi.
+ */
+function ironOfGoal(g) {
+  try {
+    if (!g || g.name === 'iron_surplus' || _furnaceJob) return 0;
+    const held = (re) => _invTotal((i) => re.test(i.name));
+    const ingots = held(/^iron_ingot$/);
+    const raw = held(/^raw_iron$/);
+    if (g.skill === 'smeltIron') {
+      const want = Math.min((Number(g.args && g.args.count) || 3) - ingots, raw);
+      return want >= 1 && want <= 4 ? want : 0;                // une pioche ; plus, c'est une armure, et sa batterie cuit pendant qu'il travaille
+    }
+    if (!world.objective || world.objective.type !== 'diamond' || _wornArmor().size < 4) return 0;
+    const want = 3 - (ingots % 3);                             // s'il en manque un, ils l'attendent : trois fours les cuiront ensemble
+    return ingots < 3 * (2 - held(/^(iron|diamond|netherite)_pickaxe$/)) && raw >= want ? want : 0;
+  } catch (e) { return 0; }                                    // poche illisible : la viande seule
 }
 
 /** Le filet peut-il cuire (sans marcher) plutôt que d'avaler du cru ? */
@@ -7006,14 +7031,18 @@ function netCookFree() {
 /**
  * Cuit le lot de viande crue (≥ 3 pièces), borné ~45 s (dur : COOK_LOT_HARD_MS). Rend le nombre cuit.
  * Toujours tracé (`meat_cooked`), jamais de throw. Un four OUVERT bloque le reste : on borne tout.
+ * `iron` : les fers du but qui suit, à cuire en même temps si le lot se répartit dans plusieurs fours.
  */
-async function cookMeatLot(tag = 'goal', { walk = true, sealed = false } = {}) {
+async function cookMeatLot(tag = 'goal', { walk = true, sealed = false, iron = 0 } = {}) {
   const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   if (_cookBusy) return 0;
   if (Date.now() < _cookFailUntil) return 0;
   let plan = null;
   try { plan = meatCookPlanNow({ walk, sealed }); } catch (e) { plan = null; }
   if (!plan || !plan.go) return 0;
+  const lot = typeof meatOvensNow === 'function' ? meatOvensNow(tag, { sealed, reserve: plan.reserve, iron }) : null;
+  const done = lot ? await cookMeatOvens(lot, tag, _tok) : null;
+  if (done !== null) return done;
   _cookBusy = true;
   const t0 = Date.now();
   let got = 0;
@@ -7331,6 +7360,109 @@ async function healLeftCollect(why) {
     await meatJobCollect(why);
     if (_meatJob) { _meatJob = null; _healOvens.push(u); }     // pas maintenant : on repassera
   }
+}
+
+// ─── LE LOT D'UN BOT EN FORME, DANS PLUSIEURS FOURS (24/12, cookMeat.meatOvensPlan) ───────────────
+/**
+ * Le partage de la viande (et du fer du but) pour l'instant présent, ou null : un seul four, comme avant. Entre deux buts seulement : muré, en chasse, dans la
+ * galerie ou au filet, rien ne change ; ni à 10 PV, dans l'eau, en combat, avec une remise en cours ou un monstre à douze blocs (la garde de meatJobPlan).
+ */
+function meatOvensNow(tag, { sealed = false, reserve = 0, iron = 0 } = {}) {
+  if (tag !== 'goal' || sealed || IS_MAPPER || !(bot.health > HEAL_LOT_HP)) return null;
+  try {
+    const foe = _nearestThreatDist();
+    if (isInWater(bot) || craftCombatNow() || giftUnderway() || healFoe(HEAL_FOE_SEEN) || (foe != null && foe <= STONE_FOE_DIST)) return null;
+    const h = batteryHere(bot.entity.position.y > 30 ? 'surface' : 'mine');
+    return meatOvensPlan({ items: h.items, stand: freeOvens().length, craft: h.canCraft ? furnacesFromStone(h.items, h.keep) : 0, iron, reserve });
+  } catch (e) { swallow('meat:ovens_plan', e); return null; }
+}
+
+/**
+ * Les gestes du lot de soin, pour un bot en forme : poser, charger, puis vider et reprendre chaque four dès qu'il a fini. Un combat passe d'abord, la viande
+ * continue de cuire. Jeton tombé, blessé, emmené trop loin : les fours restent en mémoire (_healOvens), le fer laissé redevient un travail de four.
+ * → pièces cuites, ou null si rien n'est entré au four : l'appelant cuit dans un seul, comme avant.
+ */
+async function cookMeatOvens(lot, tag, tok) {
+  const gen = _lifeGen;
+  const t0 = Date.now();
+  const all = [];
+  let units = [];
+  let meat = 0;
+  let iron = 0;
+  let lit = 0;                                                 // pièces vraiment entrées
+  let trips = 0;
+  let biteAt = 0;
+  let why = null;
+  const inside = () => all.reduce((n, u) => n + u.count, 0);
+  const fight = () => craftCombatNow() || !!escapeMaster();
+  const out = () => {
+    if (tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return 'cancelled';
+    if (!(bot.health > HEAL_LOT_HP)) return 'hurt';            // le lot de soin prend la suite devant les mêmes fours
+    return Date.now() - t0 > COOK_LOT_HARD_MS ? 'timeout' : null;
+  };
+  _healCooking = 'lot'; _cookBusy = true; _stillBusy = true;   // immobilité voulue ; 'lot' : un donneur attend la fin (mateGateNow)
+  try {
+    stopMotion();
+    if (lot.craft > 0) await craftFurnaces(lot.craft, bot.entity.position.y > 30 ? 'surface' : 'mine');
+    for (const c of lot.convert) {
+      const n0 = _invTotal((i) => i.name === c.to);
+      const r = await craftSmart({ name: c.to, count: c.logs });
+      if (r && r.ok) await pocketShows(c.to, n0 + c.logs * PLANKS_PER_LOG);
+      emit({ type: 'logs_to_planks', from: c.from, logs: c.logs, ok: !!(r && r.ok) });
+    }
+    _extraWhy = null;
+    const p = bot.entity.position;                             // ici, et pas au départ : tailler l'a peut-être mené à une table
+    const home = new pfGoals.GoalNear(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z), 1);
+    const o = { sealed: false, seen: new Map(), full: new Set() };
+    for (const l of lot.loads) {
+      why = out();
+      if (why || fight()) break;                               // le reste attend en poche
+      const n0 = inside();
+      const u = await healOvenFill(l, all.slice().sort((a, b) => a.next - b.next), o);
+      if (!u) continue;
+      const behind = all.includes(u);                          // pas un four ou une case de plus : cette part suit celle qui finit la première
+      if (!behind) all.push(u);
+      const n = inside() - n0;
+      u.next = (behind ? u.next : Date.now()) + n * SMELT_ITEM_MS;   // ouvert une seule fois, quand tout est cuit
+      lit += n;
+    }
+    units = all.slice();
+    while (!why && units.length) {
+      why = out();
+      if (why) break;
+      if (fight()) { await sleep(300); continue; }
+      if (units.some((u) => _distToJob(u) > 5.5)) {            // un combat l'a éloigné
+        if (++trips > 3) why = 'moved'; else await _mountainGo(home, 6000, tok, []);
+        continue;
+      }
+      // Le filet se tait pendant le lot (_healCooking) : aux mêmes seuils que lui, il mange ici ce qui est prêt, jamais le cru.
+      const food = Date.now() >= biteAt && (bot.food <= 8 || eatWanted({ food: bot.food, health: bot.health })) ? pickFood(bot.inventory.items() || []) : null;
+      if (food && FOODS.has(food.name)) { if (!(await eatBite(food, 'meat_cooked'))) biteAt = Date.now() + 2000; continue; }
+      const due = units.find((u) => u.count > 0 && Date.now() >= u.next);
+      if (due) {
+        const n = await healOvenTake(due);
+        if (n != null) { due.fails = 0; if (due.name === 'raw_iron') iron += n; else meat += n; }
+        else if (++due.fails >= 3) { due.retryAt = Date.now() + 60000; units = units.filter((u) => u !== due); }   // il ne s'ouvre pas : on ne l'attend plus
+        due.next = Date.now() + 500;                           // serveur en retard : le dernier morceau sort d'ici peu
+        continue;
+      }
+      const empty = units.find((u) => !u.count);
+      if (empty) { units = units.filter((u) => u !== empty); if (empty.mine) await healOvenBack(empty, tok); continue; }
+      await sleep(200);
+    }
+  } catch (e) { swallow('meat:ovens', e); why = why || 'error'; }
+  finally { _healCooking = false; _cookBusy = false; _stillBusy = !!_shelterInFlight; }
+  if (!lit && !why) { emit({ type: 'meat_ovens_failed', reason: _extraWhy || 'no_oven', planned: lot.pieces, took_ms: Date.now() - t0 }); return null; }
+  if (why === 'hurt' || why === 'moved') for (const u of all) u.fled = Date.now();   // pas d'aller-retour exprès avant une minute (healLeftCollect)
+  const ore = all.filter((u) => u.mine && u.count > 0 && u.name === 'raw_iron');
+  if (ore.length && !_furnaceJob) {
+    _healOvens = _healOvens.filter((u) => !ore.includes(u));
+    setFurnaceJob(furnaceJobOf({ at: t0, readyAt: t0 }, ore.map((u) => ({ pos: u.pos, count: u.count, end: u.next }))));
+  }
+  if (!meat && !/^(cancelled|hurt|moved)$/.test(why || '')) _cookFailUntil = Date.now() + COOK_FAIL_COOLDOWN_MS;
+  emit({ type: 'meat_cooked', count: meat, took_ms: Date.now() - t0, via: tag, planned: lot.pieces, furnaces: all.length, crafted: lot.craft || undefined, iron: iron || undefined,
+    fuel: all.map((u) => u.fuel).filter(Boolean).join('+') || undefined, left: inside() || undefined, reason: why || undefined });
+  return meat;
 }
 
 // Charbon de bois : s'assure d'avoir `count` bûches (gather+explore au besoin) puis les fond.
@@ -12885,8 +13017,14 @@ async function runSkillWithTelemetry(g) {
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // VIANDE CRUE en poche (≥ 3) entre deux buts : on la cuit comme un joueur (23/10, cookMeat.js). Une
   // cuisson lancée par le filet (timer) se termine d'abord : un four ouvert ne survit pas à un départ.
+  const _cook0 = Date.now();
   await cookBetweenGoals(g);
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  // Le fer de la pioche a cuit avec la viande (cookMeatOvens) : rien à rallumer, et la table debout servira à la pioche.
+  if (g.skill === 'smeltIron' && Date.now() - _cook0 > 2000 && typeof goalMetNow === 'function' && goalMetNow(g)) {
+    emit({ type: 'goal_already_met', name: g.name, took_ms: Date.now() - _begin });
+    return { ok: true, why: 'already_met' };
+  }
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(g);   // celle que la forge vient de poser
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   // Partir au bois coûte une à deux minutes : la poche est relue avant (juste après un craft, elle peut être en retard sur le serveur).

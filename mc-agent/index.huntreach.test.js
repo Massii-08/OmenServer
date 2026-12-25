@@ -197,7 +197,7 @@ test('index.js : état de la cuisson au NIVEAU MODULE (lu par le timer du filet,
   }
   assert.match(SRC, /cookLot: \(\) => cookMeatLot\('hunt'\)/, 'la chasse cuit son lot');
   assert.match(SRC, /await cookMeatLot\('mine', \{ walk: false \}\)/, 'le hook du branch-mine cuit sans marcher');
-  assert.match(SRC, /await cookMeatLot\('goal'\)/, 'entre deux buts');
+  assert.match(SRC, /await cookMeatLot\('goal', \{ iron: ironOfGoal\(g\) \}\)/, 'entre deux buts, avec le fer de la pioche s’il attend son four');
   assert.match(SRC, /await cookBetweenGoals\(g\);/, 'runSkillWithTelemetry cuit entre deux buts');
 });
 

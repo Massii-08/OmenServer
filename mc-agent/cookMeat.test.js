@@ -85,3 +85,115 @@ test('rawEatAllowed : BLESSÉ (faim < 18 coupe la régénération) → le cru se
   assert.strictEqual(C.rawEatAllowed({ food: 13, canCook: true, hurt: true }), true);
   assert.strictEqual(C.rawEatAllowed({ food: 13, canCook: true, hurt: false }), false, 'indemne : on diffère comme avant');
 });
+
+// ─── LE LOT D'UN BOT EN FORME, DANS PLUSIEURS FOURS (24/12) ─────────────────────────────────────────
+// Douze bots entre l'armure et la descente : 31 s debout devant UN four ; site7, sept pièces en deux fois, 69 à 77 s, trois à cinq fours en poche.
+const POCKET = { crafting_table: 1, stick: 12, torch: 8 };
+const lot = (bag, o = {}) => C.meatOvensPlan({ items: inv(Object.assign({}, POCKET, bag)), reserve: C.COOK_FUEL_MARGIN, ...o });
+const shares = (p) => p.loads.map((l) => `${l.name} ${l.count}`);
+const fires = (p) => p.loads.map((l) => `${l.fuel.name} ${l.fuel.qty}`);
+
+test('ovensMs : un four seul coûte ce que les journaux mesurent ; les suivants, leurs gestes et rien de plus', () => {
+  assert.ok(C.ovensMs([3]) >= 33000 && C.ovensMs([3]) <= 41000, 'site7, siteC10, site6 : 35 à 41 s');
+  assert.ok(C.ovensMs([4]) >= 40000 && C.ovensMs([4]) <= 47000);
+  assert.ok(C.ovensMs([1, 1]) >= 15000 && C.ovensMs([1, 1]) <= 18000, 'lot de soin, deux morceaux dans deux fours : 17,6 s, une bouchée comprise');
+  assert.ok(C.ovensMs([1, 1, 1, 1]) < 22000);
+  assert.ok(C.ovensMs([1, 1], { stand: 2 }) < C.ovensMs([1, 1]), 'des fours déjà debout ne se reprennent pas');
+  assert.ok(C.ovensMs([1, 1], { craft: 1 }) > C.ovensMs([1, 1]) + 2000, 'tailler se paie');
+});
+
+test('meatOvensPlan : quatre côtelettes, quatre fours en poche → une par four, 45 s deviennent 21', () => {
+  const p = lot({ beef: 4, furnace: 4, oak_planks: 8 });
+  assert.deepStrictEqual([p.n, p.craft, p.pieces, p.iron], [4, 0, 4, 0]);
+  assert.deepStrictEqual(p.loads[0], { name: 'beef', out: 'cooked_beef', count: 1, fuel: { name: 'oak_planks', qty: 1 } });
+  assert.deepStrictEqual(shares(p), ['beef 1', 'beef 1', 'beef 1', 'beef 1']);
+  assert.ok(p.ms < 22000 && p.oneMs - p.ms > 20000, `${p.ms} contre ${p.oneMs}`);
+});
+
+test('meatOvensPlan : sept pièces de deux sortes, cinq fours → une sorte par four, deux pièces au plus, les plus longues d’abord', () => {
+  const p = lot({ chicken: 4, beef: 3, furnace: 5, oak_planks: 12 });
+  assert.deepStrictEqual([p.n, p.pieces], [5, 7]);
+  assert.deepStrictEqual(p.loads.map((l) => l.count), [2, 2, 1, 1, 1]);
+  const of = (n) => p.loads.filter((l) => l.name === n).reduce((s, l) => s + l.count, 0);
+  assert.deepStrictEqual([of('chicken'), of('beef')], [4, 3]);
+  assert.ok(p.ms < 28000);
+});
+
+test('meatOvensPlan : jamais plus de fours qu’il n’en faut, ni plus de cinq', () => {
+  assert.strictEqual(lot({ beef: 3, furnace: 5, oak_planks: 9 }).n, 3, 'trois pièces, trois fours');
+  assert.strictEqual(lot({ beef: 3, furnace: 2, oak_planks: 9 }).ms, C.ovensMs([2, 1]));
+  const many = lot({ beef: 12, furnace: 9, oak_planks: 40 });
+  assert.deepStrictEqual([many.n, many.pieces, many.loads.every((l) => l.count === 2)], [5, 10, true]);
+  assert.strictEqual(lot({ beef: 2, furnace: 4, oak_planks: 9 }), null, 'moins de trois pièces : on ne sort pas les fours');
+});
+
+test('meatOvensPlan : un four en poche et de la pierre → les autres se taillent ; ni pierre ni four de plus → un seul four, comme avant', () => {
+  const p = lot({ beef: 4, furnace: 1, cobblestone: 50, oak_planks: 8 }, { craft: 4 });
+  assert.deepStrictEqual([p.n, p.craft, p.pieces], [4, 3, 4]);
+  assert.ok(p.ms < 27000 && p.ms < p.oneMs - 15000);
+  assert.strictEqual(lot({ beef: 4, furnace: 1, oak_planks: 8 }), null);
+  assert.strictEqual(lot({ beef: 4, oak_planks: 8 }, { stand: 1 }), null);
+  // Quatre fours en poche : en tailler un cinquième pour un seul morceau de plus, ou pour gagner deux secondes, ne paie pas.
+  assert.deepStrictEqual(((q) => [q.n, q.craft, q.pieces])(lot({ mutton: 4, porkchop: 3, beef: 1, furnace: 4, oak_planks: 20 }, { craft: 3 })), [4, 0, 7]);
+  assert.deepStrictEqual(((q) => [q.n, q.craft])(lot({ beef: 5, furnace: 4, oak_planks: 20 }, { craft: 3 })), [4, 0]);
+});
+
+test('meatOvensPlan : les fours debout à portée de main comptent', () => {
+  const p = lot({ beef: 4, furnace: 2, oak_planks: 8 }, { stand: 2 });
+  assert.deepStrictEqual([p.n, p.craft], [4, 0]);
+  assert.strictEqual(p.ms, C.ovensMs([1, 1, 1, 1], { stand: 2 }));
+});
+
+test('meatOvensPlan : le feu — bois en trop d’abord, une bûche se fend, le charbon complète', () => {
+  const log = lot({ beef: 4, furnace: 4, oak_log: 1, coal: 6 });
+  assert.deepStrictEqual([log.convert, fires(log)], [[{ from: 'oak_log', to: 'oak_planks', logs: 1 }], ['oak_planks 1', 'oak_planks 1', 'oak_planks 1', 'oak_planks 1']]);
+  const mix = lot({ beef: 4, furnace: 4, oak_planks: 2, coal: 6 });
+  assert.deepStrictEqual([mix.n, fires(mix).filter((f) => f === 'coal 1').length, fires(mix).filter((f) => f === 'oak_planks 1').length], [4, 2, 2]);
+});
+
+test('meatOvensPlan : ce que le fer, les torches, la table et les bâtons réclament ne brûle jamais', () => {
+  assert.strictEqual(lot({ beef: 4, furnace: 4, coal: 3, raw_iron: 3 }, { reserve: 11 }), null, 'deux charbons partis, il n’en resterait qu’un pour onze fontes');
+  assert.ok(lot({ beef: 4, furnace: 4, coal: 6, raw_iron: 3 }, { reserve: 11 }), 'il en reste deux');
+  assert.strictEqual(lot({ beef: 4, furnace: 4, coal: 3, torch: 0 }), null, 'deux charbons pour les torches');
+  assert.strictEqual(lot({ beef: 4, furnace: 4, crafting_table: 0, oak_planks: 5 }), null, 'quatre planches pour la table');
+  assert.strictEqual(lot({ beef: 4, furnace: 4, stick: 14, coal: 1 }), null, 'les bâtons des deux pioches et des torches');
+});
+
+// Le fer de la pioche : la viande cuisait debout AVANT (site7/NethBot1 : 40,7 s, puis 15 s de fer), dans les mêmes fours.
+test('meatOvensPlan : le fer de la pioche passe dans le même lot, tout entier, et la viande dans les fours qu’il laisse', () => {
+  const p = lot({ beef: 4, raw_iron: 3, furnace: 5, oak_planks: 12 }, { iron: 3, reserve: 11 });
+  assert.deepStrictEqual([p.n, p.iron, p.pieces], [5, 3, 4]);
+  const iron = p.loads.filter((l) => l.name === 'raw_iron');
+  assert.deepStrictEqual([iron.reduce((s, l) => s + l.count, 0), iron[0].out, p.loads.every((l) => l.count <= 2)], [3, 'iron_ingot', true]);
+  assert.ok(p.ms < C.ovensMs([1, 1, 1, 1]) + C.ovensMs([1, 1, 1]) - 10000, `${p.ms} : dix secondes de mieux que l’un après l’autre`);
+  const one = lot({ beef: 3, raw_iron: 1, furnace: 4, oak_planks: 12 }, { iron: 1 });
+  assert.deepStrictEqual([one.n, one.iron, one.pieces, one.ms], [4, 1, 3, C.ovensMs([1, 1, 1, 1])]);
+});
+
+test('meatOvensPlan : s’il fallait un second lot de viande après, le fer attend son tour', () => {
+  const p = lot({ beef: 10, raw_iron: 3, furnace: 5, oak_planks: 30 }, { iron: 3, reserve: 11 });
+  assert.deepStrictEqual([p.iron, p.pieces], [0, 10]);
+  const few = lot({ beef: 3, raw_iron: 3, furnace: 3, oak_planks: 30 }, { iron: 3, reserve: 11 });
+  assert.deepStrictEqual([few.iron, few.pieces], [0, 3], 'trois fours : pas la place des deux');
+  assert.strictEqual(lot({ beef: 2, raw_iron: 3, furnace: 5, oak_planks: 30 }, { iron: 3 }), null);
+});
+
+test('meatOvensPlan : site7 rejoué, un seul lot par bot au lieu de deux', () => {
+  // Poches relevées à la fin de l'armure et au charbon ramassé depuis ; viande d'après les bêtes tuées. `was` : secondes debout mesurées.
+  const cases = [
+    { bot: 'NethBot1', was: 76.7, bag: { chicken: 4, beef: 3, furnace: 5, oak_planks: 3, oak_log: 1, coal: 6, raw_iron: 1, cobblestone: 24 }, craft: 1, want: [5, 7] },
+    { bot: 'NethBot2', was: 68.7, bag: { mutton: 4, porkchop: 3, beef: 1, furnace: 4, oak_log: 2, coal: 2, stick: 13, cobblestone: 25 }, craft: 1, want: [4, 7] },
+    { bot: 'NethBot3', was: 76.1, bag: { beef: 6, chicken: 2, mutton: 2, furnace: 4, spruce_log: 5, coal: 5, stick: 17, cobblestone: 21 }, craft: 0, want: [4, 8] },
+  ];
+  for (const c of cases) {
+    const p = lot(c.bag, { craft: c.craft, reserve: C.COOK_FUEL_MARGIN + (c.bag.raw_iron || 0) });
+    assert.deepStrictEqual([p.n, p.pieces], c.want, c.bot);
+    assert.ok(c.was - p.ms / 1000 > 35, `${c.bot} : ${c.was} s → ${p.ms / 1000}`);
+  }
+});
+
+test('meatOvensPlan : entrées illisibles → null, sans exception', () => {
+  assert.strictEqual(C.meatOvensPlan(), null);
+  assert.strictEqual(C.meatOvensPlan({ items: null, stand: 5 }), null);
+  assert.strictEqual(C.meatOvensPlan({ items: [null, { name: 'beef' }], stand: 5, craft: 3 }), null);
+});

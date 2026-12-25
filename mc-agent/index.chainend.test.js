@@ -15,7 +15,7 @@ const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\
 const constSrc = (n) => grab(new RegExp(`^const ${n} = [^;]+;`, 'm'), n);
 const T0 = 1_800_000_000_000;
 
-/** o.furnace(sb) : ce que la reprise du four donne ; o.forge(sb) : ce que fait la forge ; o.objective. */
+/** o.furnace(sb) : ce que la reprise du four donne ; o.forge(sb) : ce que fait la forge ; o.cook(sb) : ce que cuit le lot de viande ; o.objective. */
 function sandbox(o = {}) {
   const clock = { t: T0 };
   const sb = {
@@ -23,7 +23,7 @@ function sandbox(o = {}) {
     emit(e) { sb.events.push(e); }, swallow(c, e) { sb.errors = (sb.errors || []).concat(c + ':' + (e && e.message)); },
     _lifeGen: 1, lifeStale: () => false, dropStaleTask: () => ({}), migrationOwnsBot: () => false, foodTripYield: async () => {}, settleSurvivalKit: async () => {},
     holdForNight: async () => ({}), maybeNightShelter: async () => false, _preShelterGoal: null, peerWoodGiftStep: async () => {},
-    woodWaitStep: async () => null, woodGoalRequestStep: async () => null, woodMateTpaStep: async () => {}, cookBetweenGoals: async () => {}, sleep: async (ms) => { clock.t += ms; },
+    woodWaitStep: async () => null, woodGoalRequestStep: async () => null, woodMateTpaStep: async () => {}, cookBetweenGoals: async () => { if (o.cook) { clock.t += 27000; o.cook(sb); } }, sleep: async (ms) => { clock.t += ms; },
     taskToken: { cancelled: false }, world: { objective: { type: o.objective || 'iron_armor' } }, bot: {}, buildCtxInv: () => sb.inv, ctxExtra: () => ({ worn: sb.worn }),
     _furnaceJob: o.furnace ? { count: 8 } : null, FURNACE_JOB_KEEP_SKILLS: new Set(), furnaceHolds: () => false,
     finishFurnaceJob: async () => { clock.t += 30000; o.furnace(sb); sb._furnaceJob = null; }, ironAidShareStep: async () => {}, _wornArmor: () => sb.worn,
@@ -61,6 +61,17 @@ test('rien à forger : le but atteint pendant la fonte rend la main ; pas attein
   const quick = sandbox({ inv: { iron_ingot: 9 } });
   await quick.go(INGOT);
   assert.deepStrictEqual(quick.ran, ['iron_ingot']);
+});
+
+// Le fer de la pioche passe dans les fours de la viande (24/12, cookMeatOvens) : sans relire la poche, le but rallumait un four ou échouait `no_input`.
+test('les trois fers ont cuit avec la viande : le but est atteint, le skill ne part pas ; il en manque : il part', async () => {
+  const goal = { name: 'iron_ingot', skill: 'smeltIron', args: { count: 3 }, met: (c) => (c.inv.iron_ingot || 0) >= 3 };
+  const all = sandbox({ objective: 'diamond', cook: (s) => { s.inv.iron_ingot = 3; } });
+  assert.deepStrictEqual({ ...(await all.go(goal)) }, { ok: true, why: 'already_met' });
+  assert.deepStrictEqual([all.ran, all.events.find((e) => e.type === 'goal_already_met').name], [[], 'iron_ingot']);
+  const some = sandbox({ objective: 'diamond', cook: (s) => { s.inv.iron_ingot = 2; } });
+  await some.go(goal);
+  assert.deepStrictEqual(some.ran, ['iron_ingot']);
 });
 
 test('la pioche en fer attend aussi ; hors armure de fer, et pour les autres crafts, rien ne change', async () => {
