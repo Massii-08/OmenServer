@@ -278,7 +278,7 @@ test('repli devant un groupe : la flèche, si personne ne peut frapper dans le d
   const close = fleeing({ by: 'crowd', run: { target: {}, mark: { x: 9, y: 64, z: 9 }, markAt: 0 } }); close.bot.entities[8] = z(-1.6);
   close.run(100); close.run(1000, true);
   assert.deepStrictEqual(close.calls.act, []);
-  const spider = fleeing({ by: 'crowd', run: { target: {}, mark: { x: 9, y: 64, z: 9 }, markAt: 0 } }); spider.bot.entities[8] = Object.assign(z(-3.6), { name: 'spider' });
+  const spider = fleeing({ by: 'crowd', run: { target: {}, mark: { x: 9, y: 64, z: 9 }, markAt: 0 } }); spider.bot.entities[8] = Object.assign(z(-3.6), { name: 'spider', metadata: { 15: 4 } });
   spider.run(100); spider.run(1000, true);
   assert.deepStrictEqual(spider.calls.act, [], 'une araignée arrive plus vite');
 });
@@ -383,6 +383,70 @@ test('épée prête, son coup va tomber : on tient ; il a frappé : baissé, à 
   assert.strictEqual(h.api.raised, false, 'une seconde de libre');
   h.run(250);
   assert.strictEqual(h.api.raised, true);
+});
+
+// ─── LA MORSURE D'UNE ARAIGNÉE (25/12) ───
+// Dix parties : 9 morsures d'araignées des cavernes en 16 duels, 11 PV de poison à chaque fois, bouclier au bras et jamais levé. Parée,
+// une morsure ne pose pas de poison.
+const spider = (x, o = {}) => { const h = melee(x, o); Object.assign(h.z, { name: o.name || 'cave_spider', equipment: null, metadata: { 15: o.calm ? 0 : 4 } }); return h; };
+const blows = (h) => h.events.filter((e) => e.type === 'blow').map((e) => [e.got, e.mob, e.up, e.why || null]);
+
+test('une araignée arrive et l épée se recharge : bouclier levé et tourné vers elle avant la morsure', () => {
+  for (const name of ['cave_spider', 'spider']) {
+    const h = spider(3, { name });
+    h.run(50);
+    assert.deepStrictEqual(h.calls.act, [true], name);
+    assert.ok(offTo(h, 3, 0) < 1e-6);
+    assert.strictEqual(h.api.blow(), false, 'rien à retenir, l épée est vide');
+  }
+});
+
+test('elle va mordre, l épée est prête : on tient ; mordu sur le bouclier : baissé, à nous, et le bilan dit qui', () => {
+  const h = spider(1.3);
+  h.run(700);
+  assert.deepStrictEqual([h.api.raised, h.api.blow()], [true, true]);
+  h.bot.handlers.entitySwingArm(h.z);
+  h.bot.handlers['raw:entity_status']({ entityId: 1, entityStatus: 29 });
+  assert.deepStrictEqual(blows(h), [['blocked', 'cave_spider', true, null]]);
+  assert.ok(!h.events.some((e) => e.type === 'arrow'), 'ce n est pas une flèche');
+  h.run(50);
+  assert.deepStrictEqual([h.api.raised, h.api.blow()], [false, false]);
+  h.sb._auraLastHitAt = h.clock.t;                  // notre coup est parti
+  h.run(600);
+  assert.strictEqual(h.api.raised, true, 'relevé avant la suivante');
+});
+
+test('l épée se recharge encore, sa morsure arrive : la frappe est déjà retenue', () => {
+  const h = spider(1.3);
+  h.run(400);
+  assert.deepStrictEqual([h.api.raised, h.api.blow()], [true, true]);
+  h.bot.handlers.entitySwingArm(h.z);
+  h.run(50);
+  assert.strictEqual(h.api.blow(), false, 'elle vient de mordre');
+  const z = melee(1.3); z.run(400);
+  assert.strictEqual(z.api.blow(), false, 'un zombie : comme avant');
+});
+
+test('une morsure reçue laisse un bilan aussi, et dit pourquoi le bouclier n y était pas', () => {
+  const h = spider(1.3, { name: 'spider', offhand: null });
+  h.run(50);
+  h.bot.handlers.entityHurt(h.bot.entity, h.z);
+  assert.deepStrictEqual(blows(h), [['hit', 'spider', false, 'none']]);
+});
+
+test('le jour, une araignée calme à cinq blocs et nous à l arrêt : pas de bouclier, la bouchée continue ; elle se fâche : il monte', () => {
+  const h = spider(5, { name: 'spider', calm: true, moving: false, using: true });
+  h.run(1000);
+  assert.deepStrictEqual([h.calls.act, h.calls.deact], [[], 0]);
+  h.z.metadata[15] = 4;
+  h.run(50);
+  assert.deepStrictEqual(h.calls.act, [true]);
+});
+
+test('bouclier dans le sac et une araignée qui arrive : au bras', () => {
+  const h = spider(4, { offhand: null, bag: [{ name: 'shield' }, { name: 'stone_sword' }] });
+  h.run(50);
+  assert.deepStrictEqual(h.calls.equip, [['shield', 'off-hand']]);
 });
 
 // ─── DEUX MENACES (24/12) ───

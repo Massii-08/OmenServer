@@ -575,8 +575,9 @@ test('zombie visible au contact, pioche en main : l épée sort toujours', () =>
 });
 
 // carteE7/NethBot1 6,14 (parry.js) : bouclier levé, son coup va tomber dessus ; frapper maintenant, c'est le prendre en plein.
-test('le coup d un zombie va tomber sur le bouclier : le nôtre attend, puis part au tick qui suit', async () => {
-  const z = foe('zombie', 1.8);
+// 25/12 : la morsure d'une araignée aussi.
+for (const name of ['zombie', 'cave_spider', 'spider']) test(`${name} : son coup va tomber sur le bouclier, le nôtre attend, puis part au tick qui suit`, async () => {
+  const z = foe(name, 1.8);
   const sb = sandbox({ target: z, digging: false, held: 'stone_sword' });
   sb.shield = true; sb.blow = true; sb._shieldRaised = true; sb.bot.pvp.target = z;
   const step = async (n) => { for (let i = 0; i < n; i++) { sb.bot.pvp.update(); await new Promise((r) => setImmediate(r)); sb.clock.t += 50; } };
