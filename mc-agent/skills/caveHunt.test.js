@@ -354,3 +354,85 @@ test('coupure : QUI a coupé (by) remonte dans diamond_cave_result', async () =>
   const res = events.filter((e) => e.type === 'diamond_cave_result');
   assert.deepStrictEqual([res[0].outcome, res[0].why, res[0].by], ['interrupted', 'goal_changed', 'fleeFrom@fleeFrom.js:12']);
 });
+
+// ─── DEUX ROBOTS DANS LA MÊME GROTTE (25/12) : `taken` saute ce qu'un équipier a réservé, `claim` réserve la cible et se rend à sa fin ───
+const { createSkipStore } = require('./caveHunt');
+const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 4;
+const D1 = { x: 5, y: -50, z: 5 }, D2 = { x: 30, y: -50, z: 5 };
+/** Une grotte à diamants : le premier de `left` que rien n'écarte ; `mineTarget` le retire. */
+function twoOres(opts) {
+  const left = [D1, D2]; const gone = []; const events = [];
+  const store = createSkipStore(), strikes = createStrikeStore();
+  const run = (more) => caveHunt(botWith([['iron_pickaxe', 1]]), Object.assign({
+    material: 'diamond', count: 2, emit: (e) => events.push(e), skipStore: store, strikeStore: strikes, nextOreTarget: () => null,
+    scanLocal: (b, m, ex) => left.find((t) => !ex.has(`${t.x},${t.y},${t.z}`)) || null, goTo: async () => true,
+    mineTarget: async (t) => { gone.push(t); left.splice(left.indexOf(t), 1); return { outcome: 'mined', mined: 1, broken: true }; },
+  }, opts, more));
+  return { run, left, gone, events, store, strikes };
+}
+const clean = (w) => assert.deepStrictEqual([w.store.keys(), w.strikes.count('5,-50,5')], [[], 0], 'ni pénalité ni mise à l écart');
+
+test('taken : le filon réservé par un équipier est sauté, le suivant est pris ; libéré, il redevient une cible', async () => {
+  let mate = { x: 7, y: -51, z: 5 };                       // sa cible, à deux blocs de D1 : le même filon
+  const w = twoOres({ taken: (t) => !!mate && near(t, mate) });
+  const r = await w.run();
+  assert.deepStrictEqual([r.reason, r.got, w.gone], [undefined, 1, [D2]]);
+  clean(w);
+  assert.ok(!w.events.some((e) => e.type === 'cave_target' && e.x === D1.x), 'jamais visé');
+  mate = null;
+  assert.deepStrictEqual([(await w.run({ count: 1 })).got, w.gone], [1, [D2, D1]]);
+});
+
+test('taken : la carte aussi, et le vrai regard dans la grotte ; aucun trajet vers le filon réservé', async () => {
+  const went = []; const goTo = async (t) => { went.push(t.x); return true; };
+  const r = await caveHunt(botWith([['iron_pickaxe', 1]]), {
+    material: 'diamond', count: 1, scanLocal: () => null, taken: (t) => near(t, D1), goTo,
+    nextOreTarget: (m, w, f, o) => [D1, D2].find((t) => !o.skip.has(`${t.x},${t.y},${t.z}`)) || null,
+    mineTarget: async () => ({ outcome: 'mined', mined: 1, broken: true }),
+  });
+  assert.deepStrictEqual([r.got, went], [1, [30]]);
+  const seen = await caveHunt(caveWorld(), { material: 'diamond', count: 1, nextOreTarget: () => null, taken: (t) => near(t, { x: 25, y: -54, z: 0 }), goTo });
+  assert.deepStrictEqual([seen.reason, went], ['no_cave_target', [30]]);
+});
+
+test('claim : réservée avant le trajet, rendue à la fin de chaque cible', async () => {
+  const log = [];
+  const w = twoOres({ claim: (t) => { log.push('+' + t.x); return () => log.push('-' + t.x); } });
+  const goTo = async (t) => { log.push('>' + t.x); return true; };
+  assert.strictEqual((await w.run({ goTo })).got, 2);
+  assert.deepStrictEqual(log, ['+5', '>5', '-5', '+30', '>30', '-30']);
+});
+
+test('claim : rendue aussi quand la cible rate, quand on annule et quand tout casse', async () => {
+  const cases = {
+    unreachable: { goTo: async () => false },
+    interrupted: { goTo: async () => 'interrupted' },
+    blocked: { mineTarget: async () => ({ outcome: 'blocked', why: 'lava' }) },
+    gone: { mineTarget: async () => ({ outcome: 'gone' }) },
+    cancelled: { mineTarget: async () => ({ outcome: 'cancelled' }) },
+    boom: { emit: (e) => { if (e.type === 'cave_target') throw new Error('boom'); } },
+  };
+  for (const [why, more] of Object.entries(cases)) {
+    let held = 0, taken = 0;
+    const w = twoOres({ claim: () => { held++; taken++; return () => { held--; }; } });
+    await w.run(more).catch((e) => assert.match(String(e), /boom/));
+    assert.ok(taken > 0, why);
+    assert.strictEqual(held, 0, why);
+  }
+});
+
+test('claim null : un équipier vient de la prendre → la suivante, sans pénalité ni trajet', async () => {
+  const went = [];
+  const w = twoOres({ claim: (t) => (t === D1 ? null : () => {}), goTo: async (t) => { went.push(t.x); return true; } });
+  const r = await w.run();
+  assert.deepStrictEqual([r.got, went, w.gone], [1, [30], [D2]]);
+  clean(w);
+});
+
+test('un crochet de réservation en panne n arrête pas la chasse', async () => {
+  const boom = () => { throw new Error('disque plein'); };
+  const w = twoOres({ taken: boom, claim: boom });
+  assert.strictEqual((await w.run()).got, 2);
+  const v = twoOres({ claim: () => boom });
+  assert.strictEqual((await v.run()).got, 2);
+});

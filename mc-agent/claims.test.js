@@ -167,3 +167,20 @@ test('peek : lit la claim fraîche sans la prendre, null une fois expirée', () 
   t = 1600;
   assert.strictEqual(b.peek('lumberjack'), null);
 });
+
+test('list : les réservations fraîches d\'un préfixe, à tout le monde, sans rien prendre', () => {
+  const file = tmpFile();
+  let t = 1000;
+  const clock = () => t;
+  const a = createClaims(file, { username: 'BotA', now: clock, ttl: 500 });
+  const b = createClaims(file, { username: 'BotB', now: clock, ttl: 500 });
+  assert.deepStrictEqual(b.list('dia:'), [], 'pas encore de fichier');
+  a.tryClaim('dia:1,-53,3'); a.tryClaim('iron:BotB');
+  t = 1100;
+  b.tryClaim('dia:9,-50,3');
+  assert.deepStrictEqual(b.list('dia:'), [{ key: 'dia:1,-53,3', by: 'BotA', at: 1000 }, { key: 'dia:9,-50,3', by: 'BotB', at: 1100 }]);
+  t = 1500;
+  assert.deepStrictEqual(a.list('dia:').map((c) => c.by), ['BotB'], 'l\'autre est expirée');
+  fs.writeFileSync(file, 'pas du json');
+  assert.deepStrictEqual(a.list('dia:'), []);
+});
