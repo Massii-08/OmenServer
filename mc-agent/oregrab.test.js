@@ -342,6 +342,9 @@ test('grabScope : descente en cours (stair) = un autre trajet, même sans but po
   assert.strictEqual(s.walk, false);
   assert.strictEqual(s.drops, false);
   assert.strictEqual(s.approach, false);
+  // Ni détour (25/12) : le pathfinder creusait vers le diamant pendant que le puits creusait vers le bas, un coup coupant l'autre
+  // (site8/NethBot3, 70 s). 78 détours en descente, 6 filons pris, tous vers le fond où la chasse les voit.
+  assert.strictEqual(s.detour, false);
 });
 
 const { mayStartDig } = require('./oregrab');

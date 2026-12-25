@@ -230,7 +230,8 @@ function grabScope({ migrating = false, goal = null, ownGoal = null, stair = fal
     // maxDist = PICKUP_REACH (pas ORE_REACH) : aucun `walk` n'est permis ici (trajet en cours), donc
     // un minerai à portée de bras mais hors portée de ramassage ne doit PAS être miné (drop perdu) —
     // oreStepPlan doit rendre null, pas 'reach'. Voir PICKUP_REACH ci-dessus.
-    return { run: true, detour: true, walk: false, drops: false, approach: false, maxDist: PICKUP_REACH, scan: REACH_SCAN };
+    // Pas de détour en descente (25/12) : le puits et le pathfinder creusaient en même temps, un coup coupant l'autre.
+    return { run: true, detour: !stair, walk: false, drops: false, approach: false, maxDist: PICKUP_REACH, scan: REACH_SCAN };
   }
   return { run: true, detour: true, walk: true, drops: true, approach: true, maxDist: ORE_STEP_MAX, scan: ORE_STEP_MAX };
 }
