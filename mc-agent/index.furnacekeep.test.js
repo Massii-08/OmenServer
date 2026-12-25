@@ -453,6 +453,14 @@ test('four jamais fui, fui trop loin ou trop tôt, trois pièces de fer ou four 
   }
 });
 
+// site14/NethBot3 3,28 (25/12) : ni nid ni fuite, une milliseconde passe entre deux lectures de l'heure → `n.why` sur null, la fonte de 13 fers perdue.
+test('jamais fui, et l heure avance pendant qu il le vérifie : il part, sans erreur ni attente racontée', async () => {
+  const sb = replie({ nest: null });
+  sb.Date = { now: () => sb.clock.t++ };
+  assert.strictEqual(await sb.reach(), null);
+  assert.deepStrictEqual([sb.left.length > 0, sb.waited(), sb.kit], [true, [], undefined]);
+});
+
 test('câblage : trajet entre deux buts, départs, et jamais de sortie nue la nuit pour un four', () => {
   assert.match(fnSrc('runSkillWithTelemetry'), /furnaceTripStep\(g\)/);
   // Appelé pendant le trajet, il y va juste après : pas après tout le but suivant.

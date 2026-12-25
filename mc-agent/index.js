@@ -12470,9 +12470,9 @@ async function furnaceReach(j, maxMs, tok, opts = {}) {
     const at = fled ? fled.at : n ? n.at : 0, iron = at ? wornIronCount([..._wornArmor()]) : 0;
     const hold = () => at > 0 && !tok.cancelled && _tpCount === tp0 && Date.now() - at < 45000
       && ovenHold({ hp: bot.health, iron, fledMs: Date.now() - at, dist: dist() });
-    const t0 = Date.now(), hp0 = bot.health;
-    while (hold()) { _furnaceWaitUntil = Date.now() + 2500; await settleSurvivalKit(); await sleep(500); }   // il mange et riposte ; `unjam` le laisse
-    if (Date.now() > t0) { end += Date.now() - t0; emit({ type: 'furnace_wait_heal', why: fled ? 'fled' : n.why, hp0, hp: bot.health, took_ms: Date.now() - t0 }); }
+    const t0 = Date.now(), hp0 = bot.health; let held = false;
+    while (hold()) { held = true; _furnaceWaitUntil = Date.now() + 2500; await settleSurvivalKit(); await sleep(500); }   // il mange et riposte ; `unjam` le laisse
+    if (held) { end += Date.now() - t0; emit({ type: 'furnace_wait_heal', why: fled ? 'fled' : n.why, hp0, hp: bot.health, took_ms: Date.now() - t0 }); }
   }
   let mark = dist();
   while (dist() > 3.5) {
