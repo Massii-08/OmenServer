@@ -69,6 +69,7 @@ function world(o = {}) {
     _cookBusy: false, _furnaceJobBusy: false, _stillBusy: false, _shelterInFlight: null, _huntCookBusy: 0, _skillInFlight: 0, _rdvGoalRuns: 0, _craftDepth: 0,
     _furnaceJob: null, _parkedFurnaces: [], _meatJob: null, _extraWhy: null, _furnaceDist: () => null,
     _ironAidBusy: false, _rdvBusy: false, _rdvPending: null, _giftRecvBusy: false, _foodRecvBusy: false, aidFirstNow: () => false, ironToCookNow: () => 0,
+    rescue: require('./rescue'), _healing: false, _healingOut: false, _healRestUntil: 0, _healOutRestUntil: 0,
     isInWater: () => false, isNight: () => false, nightUndergroundNow: () => false, escapeMaster: () => null, craftCombatNow: () => false, migrationOwnsBot: () => false,
     lifeStale: (g) => g !== sb._lifeGen, netCookFree: () => !(sb._skillInFlight > 0) && !sb._cookBusy, netMeatCookable: () => false, cookMeatLot: async () => 0,
     _seenThreatDist: () => foe(), _nearestThreatDist: () => foe(), foesInSight: () => (foe() == null ? [] : [{ name: o.foeName || 'zombie', dist: foe() }]),
@@ -113,7 +114,7 @@ function world(o = {}) {
   Object.assign(sb, o.flags);
   vm.createContext(sb);
   vm.runInContext("'use strict';\n" + ['_healCooking', '_healOvens', '_healOffUntil', '_healKeepAt', 'HEAL_FOE_SEEN', 'HEAL_FOE_NEAR', 'HEAL_REACH', 'HEAL_KEEP_MS', 'HEAL_KEEP_HUNT_MS', 'HEAL_STAY_MS', 'HEAL_DIGEST_MS', 'HEAL_KICK_MS', 'HEAL_QUEUE_MS', 'HEAL_HOOKED', 'NO_HEAL_LOT'].map(letSrc)
-    .concat(['giftUnderway', 'healFoe', 'freeOvens', 'healOvensHere', 'ironOvenSoon', 'healLotNow', 'healRawUse', 'healHoldsBite', 'healOvenQueue', 'healOvenFill', 'healOvenTake', 'healOvenBack', 'healCook', 'healCookStep',
+    .concat(['giftUnderway', 'healFoe', 'freeOvens', 'healOvensHere', 'ironOvenSoon', 'healLotNow', 'healRawUse', 'healHoldsBite', 'healOvenQueue', 'healOvenFill', 'healOvenTake', 'healOvenBack', 'healCook', 'healCookStep', 'healOutNow', 'healDueNow',
       'healCookMine', 'healLeftCollect', 'huntHealReady', 'hungerNetTick', 'isMyFurnace', '_jobHas', 'furnaceLit', 'furnaceCalm', 'loadFurnace', 'emptyFurnace', 'lastItems', 'takeFurnace', 'meatJobCollect'].map(anyFn),
     ['this.G = { healLotNow, healRawUse, healHoldsBite, healCook, healCookStep, healCookMine, healLeftCollect, huntHealReady, hungerNetTick, freeOvens, ovens: () => _healOvens, cooking: () => _healCooking, off: () => _healOffUntil };']).join('\n')
     .replace(/^let (_healCooking|_healOvens)/gm, 'var $1'), sb);
@@ -359,11 +360,15 @@ test('muré : ce qui rôde dehors ne compte pas, le premier four va dans la paro
   assert.deepStrictEqual([w.where, w.sb._stillBusy], ['shelter', true], 'toujours terré');
 });
 
-test('à 6 PV, sous terre ou la nuit, il se met à couvert avant de cuire', async () => {
+test('à 6 PV, sous terre ou la nuit, il se met à couvert avant de cuire ; dehors la nuit, dès 10 PV', async () => {
   assert.strictEqual(await world({ hp: 6, inv: PIG, flags: { nightUndergroundNow: () => true } }).G.healCookStep(), 0);
   assert.strictEqual(await world({ hp: 6, inv: PIG, flags: { isNight: () => true } }).G.healCookStep(), 0);
   assert.strictEqual(await world({ hp: 6, inv: PIG }).G.healCookStep(), 2);
-  assert.strictEqual(await world({ hp: 7, inv: PIG, flags: { isNight: () => true } }).G.healCookStep() > 0, true);
+  // À 7 PV, dehors la nuit, healFirstStep creuse son trou et la viande y cuit. Sous terre, ou une pièce à livrer : sur place, comme avant.
+  assert.strictEqual(await world({ hp: 7, inv: PIG, flags: { isNight: () => true } }).G.healCookStep({ skill: 'gatherLog' }), 0);
+  assert.strictEqual(await world({ hp: 7, inv: PIG, flags: { isNight: () => true, nightUndergroundNow: () => true } }).G.healCookStep() > 0, true);
+  assert.strictEqual(await world({ hp: 7, inv: PIG, flags: { isNight: () => true } }).G.healCookStep({ skill: 'deliverIronAid' }) > 0, true);
+  assert.strictEqual(await world({ hp: 7, inv: PIG, flags: { isNight: () => true, _healOutRestUntil: 2e6 } }).G.healCookStep() > 0, true, 'le trou n a rien donné : il cuit ici');
 });
 
 test('une seule sorte de four, deux morceaux : le premier se mange pendant que l’autre cuit ; une bûche se fend', async () => {
@@ -385,6 +390,7 @@ test('un four qui ne s’ouvre plus ne le retient pas', async () => {
 test('câblage : le planner, la récupération, la chasse, le réflexe et la garde des fours', () => {
   const run = fnSrc('runSkillWithTelemetry');
   assert.ok(run.indexOf('healCookStep') > run.indexOf('foodFirstStep(g') && run.indexOf('healCookStep') < run.indexOf('healFirstStep(g)'), 'après la faim, avant le trou de soin');
+  for (const src of [run, fnSrc('cookBetweenGoals')]) assert.match(src, /await healCookStep\(g\)/, 'une livraison se reconnaît à son but');
   assert.match(fnSrc('recoverLowHp'), /healCook\('low_hp_recover', \{ sealed, token: opts\.token \}\)/);
   assert.match(fnSrc('huntCookGoal'), /healLot: \(\) => healCook\('hunt'\)/);
   assert.match(fnSrc('grazeStep'), /huntHealReady\(\)[\s\S]*_huntCookBusy--[\s\S]*healCook\('hunt'\)/, 'la chasse en passant cuit aussi, une fois finie');

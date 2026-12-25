@@ -14,6 +14,7 @@ const REACH = 0.22;                 // on est « sur la case » à moins de ça 
 const STOP_AT = -0.1;               // on lâche la touche quand l'élan amène ici (un tick de plus = +0,2)
 const LAND_TICKS = 20;
 const TICKS_PER_CELL = 20;          // un joueur met 5 ticks ; au-delà, quelque chose le retient
+const HELD_TICKS_PER_CELL = 60;     // bouclier levé on marche au cinquième de son pas (0,86 bloc/s) : 23 ticks, plus les arrêts entre deux archers
 const STILL_TICKS = 6;
 const WALL_MS = 3000;
 const JUMP = 1.5;                   // un saut de position pareil n'est pas un pas : recul, /home, correction du serveur
@@ -94,6 +95,8 @@ function createStepper(bot, { token = null, busy = null } = {}) {
   let nudge = null;                  // pas de côté en cours : { cx, cz, y, n, held, done }
 
   const press = (on) => { if (on === ours) return; ours = on; bot.setControlState('forward', on); };
+  /** La tête est tenue vers un archer (shieldSteer.js) : un regard demandé n'est plus qu'un cap, et la touche « avancer » le suit. */
+  const headHeld = () => typeof bot._mcaSteered === 'function' && !!bot._mcaSteered();
   const busyWhy = () => {
     try { const b = typeof busy === 'function' ? busy() : null; if (b) return String(b); } catch (e) { swallow('step:busy', e); }
     try { const h = typeof bot._mcaMoveHeld === 'function' ? bot._mcaMoveHeld() : null; if (h) return String(h); } catch (e) { swallow('step:held', e); }
@@ -119,7 +122,7 @@ function createStepper(bot, { token = null, busy = null } = {}) {
     if (e.isInWater || e.isInLava) return 'liquid';
     if (['back', 'left', 'right', 'jump'].some((k) => bot.getControlState(k))) return 'keys';
     if (ours && !bot.getControlState('forward')) { ours = false; return 'released'; }   // un autre a tout relâché : on ne rappuie pas
-    if (j.ticks > TICKS_PER_CELL * j.cells + 10) return 'slow';
+    if (j.ticks > (j.held ? HELD_TICKS_PER_CELL : TICKS_PER_CELL) * j.cells + 10) return 'slow';
     return null;
   }
 
@@ -143,9 +146,11 @@ function createStepper(bot, { token = null, busy = null } = {}) {
     const e = bot.entity;
     if (!e || !e.position) return;
     if (nudge) sidestep(e);
-    seen += Math.max(-0.15, Math.min(0.15, turnTo(seen, e.yaw)));
+    const held = headHeld();
+    seen = held ? e.yaw : seen + Math.max(-0.15, Math.min(0.15, turnTo(seen, e.yaw)));
     if (landing) landing(e);
     const j = job; if (!j) return;
+    if (held) j.held = true;
     const p = e.position;
     const why = stopWhy(j, e);
     if (why) { finish(false, why); return; }
@@ -157,12 +162,19 @@ function createStepper(bot, { token = null, busy = null } = {}) {
     if (p.y < j.y - 0.05 && s < -0.5) { finish(false, 'fell'); return; }           // le sol a cédé avant la case
     const bad = p.y >= j.y - 0.05 ? unsafe(at, j.x, j.y, j.z, j.down) : null;    // relu à chaque tick : le terrain change
     if (bad) { finish(false, bad); return; }
-    if (ours) {
+    if (ours && !held) {                                  // tête tenue, il peut être arrêté exprès (deux archers écartés)
       if (Math.hypot(p.x - j.px, p.z - j.pz) < 0.02) { if (++j.still >= STILL_TICKS) { finish(false, 'still'); return; } } else j.still = 0;
     }
     j.px = p.x; j.py = p.y; j.pz = p.z;
     j.ticks++;
     const yaw = Math.atan2(-(j.cx - p.x), -(j.cz - p.z));
+    if (held) {
+      // siteD15/NethBot3 (24/12) : il attendait que sa tête regarde la case, et elle restait sur l'archer. 33 s sur place. Le cap est redemandé
+      // à chaque tick (un minage le change), jamais celui du regard : ce serait marcher vers l'archer.
+      Promise.resolve(bot.look(s < -0.3 ? yaw : Math.atan2(-j.dx, -j.dz), 0)).catch((er) => swallow('step:look', er));
+      press(coast(s, v) < STOP_AT);
+      return;
+    }
     if (Math.abs(turnTo(e.yaw, yaw)) > 0.2 && !bot.targetDigBlock && s < -0.3) Promise.resolve(bot.look(yaw, e.pitch || 0)).catch((er) => swallow('step:look', er));
     // Il creuse sa marche en avançant dessus : le regard la suit, comme celui d'un joueur.
     if (bot.targetDigBlock && j.down) {
@@ -208,7 +220,7 @@ function createStepper(bot, { token = null, busy = null } = {}) {
       if (Math.abs((p.x - fx - 0.5) * dz) + Math.abs((p.z - fz - 0.5) * dx) > 0.35) return false;
       for (let i = 1; i <= cells; i++) if (unsafe(at, fx + dx * i, fy, fz + dz * i, i === cells ? down : 0)) return false;
       stats.n++;
-      job = { cell, x: cell.x, y: fy, z: cell.z, cx: cell.x + 0.5, cz: cell.z + 0.5, dx, dz, cells, down, px: p.x, py: p.y, pz: p.z, still: 0, ticks: 0, waiters: [],
+      job = { cell, x: cell.x, y: fy, z: cell.z, cx: cell.x + 0.5, cz: cell.z + 0.5, dx, dz, cells, down, px: p.x, py: p.y, pz: p.z, still: 0, ticks: 0, held: false, waiters: [],
         timer: setTimeout(() => finish(false, 'timeout'), WALL_MS + 1000 * cells) };
       return true;
     },

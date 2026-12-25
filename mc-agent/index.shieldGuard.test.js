@@ -23,7 +23,7 @@ const fnSrc = (n) => grab(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\
 const constSrc = (n) => grab(new RegExp(`^const ${n} = [^;]+;`, 'm'), n);
 
 function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z: 0 }, wall = false, pvpTarget = null, using = false, drawn = false, moving = false, flight = null } = {}) {
-  const calls = { sent: [], act: [], deact: 0, equip: [], look: 0 };
+  const calls = { sent: [], act: [], deact: 0, equip: [], look: 0, resp: [] };
   const slots = []; slots[45] = offhand;
   const ents = {};
   if (skel) ents[7] = { id: 7, name: 'skeleton', type: 'hostile', metadata: { 8: drawn ? 1 : 0 }, position: Object.assign({ offset: (a, b, c) => ({ x: skel.x + a, y: skel.y + b, z: skel.z + c }) }, skel) };
@@ -47,18 +47,19 @@ function setup({ offhand = { name: 'shield' }, bag = [], skel = { x: 8, y: 64, z
   const sb = Object.assign({ bot, RANGED, shooterSees, Date: { now: () => clock.t }, Math, Object, auraTarget, canSeeEntityNow: () => true,
     emit: (e) => events.push(e), vec3Lib: (x, y, z) => ({ x, y, z }), 
     escapeMaster: () => flight, _waterEscape: null, _respawnFlee: null, _creeperFlee: null, _crowd: null, creeperFight, isCreeperFusing, eatLockActive: () => bot._eatLockUntil > clock.t,
+    skeletonRespond: (e, from) => { calls.resp.push([e.id, from]); return { action: 'rush' }; }, giftHoldsStill: () => !!sb.gift, duelActive: () => !!sb.dueling,
     duel, crowd, duelBusy: () => !!sb.busy, bestWeapon: () => bag.find((i) => /_sword$/.test(i.name)) || null, foeHeldName: (e) => (e.equipment ? e.equipment[0].name : null), _auraLastHitAt: 0, BLOW_COVER_MS: parry.COVER_MS, BLOW_STILL_MS: parry.STILL_MS }, G, parry);
   vm.createContext(sb);
   vm.runInContext(`'use strict';
     ${constSrc('SKEL_RANGE')}
     let _shieldRaised = false; let _shieldGuardWant = false; let _shieldWrappedBot = null;
     let _shieldEquipAt = -Infinity; let _shieldEmitAt = -Infinity; let _shieldRaises = 0; let _skelRushBusy = false;
-    let _shieldThreats = []; let _shieldReadAt = 0; let _shieldRaisedAt = 0;
+    let _shieldThreats = []; let _shieldReadAt = 0; let _shieldRaisedAt = 0; let _pin = null;
     ${constSrc('_shieldWatch')}
     let _shieldBlows = []; let _parry = null; let _parryIdleMs = 0; let _shieldLoweredAt = 0; let _flightParry = null; let _flightWhy = null;
     ${constSrc('CREEPER_SCAN_RADIUS')}
     ${/^const _blowWatch = /m.test(SRC) ? constSrc('_blowWatch') : ''}
-    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldOnArm', 'shieldFlight', 'arrowDue', 'underFire', 'shieldAim', 'noteArrow', 'noteBlow', 'blowDue', 'parryTick', 'flightParryTick', 'shotComing', 'shieldGuardTick'].filter((n) => SRC.includes(`function ${n}(`)).map(fnSrc).join('\n')}
+    ${['_skelBlockAt', 'skeletonSees', '_skelShield', 'shieldPulseRelease', 'wireShieldGuard', 'shieldOnArm', 'shieldFlight', 'arrowDue', 'underFire', 'shieldAim', 'noteArrow', 'noteBlow', 'blowDue', 'parryTick', 'flightParryTick', 'shotComing', 'stillOnPurpose', 'shieldGuardTick'].filter((n) => SRC.includes(`function ${n}(`)).map(fnSrc).join('\n')}
     globalThis.api = { tick: shieldGuardTick, shield: _skelShield, release: shieldPulseRelease, aim: shieldAim, due: arrowDue, fire: underFire, blow: typeof blowDue === 'function' ? blowDue : () => false, shot: typeof shotComing === 'function' ? shotComing : () => null,
       get raised() { return _shieldRaised; }, get want() { return _shieldGuardWant; } };`, sb);
   /** Ticks de 50 ms pendant `ms`, l'arc dans l'état `d`. */
@@ -509,4 +510,60 @@ test('un coup reçu dit pourquoi', () => {
   const why = (h) => h.events.filter((e) => e.type === 'blow').map((e) => [e.got, e.up, e.why]);
   assert.deepStrictEqual(why(none), [['hit', false, 'none']]);
   assert.deepStrictEqual(why(late), [['hit', true, 'late']]);
+});
+
+// ─── ÉPINGLÉ DERRIÈRE SON BOUCLIER (24/12) ───
+// siteD15/NethBot3, 10,92 à 11,47 min : 33 s sur la même case, bouclier levé, un seul squelette à 10 blocs, seize flèches parées. Aucune ne
+// blessait : personne ne s'occupait de lui.
+const besieged = () => setup({ skel: { x: 10, y: 64, z: 0 } });
+
+test('levé depuis 4 s sans avancer, le tireur en vue : on s occupe de lui ; pas avant, ni deux fois en 4 s', () => {
+  const h = besieged();
+  h.run(4000);
+  assert.deepStrictEqual(h.calls.resp, []);
+  h.run(100);
+  assert.deepStrictEqual(h.calls.resp, [[7, 'pinned']]);
+  h.run(3900);
+  assert.strictEqual(h.calls.resp.length, 1);
+  h.run(300);
+  assert.strictEqual(h.calls.resp.length, 2);
+});
+
+test('il avance, ou un bloc posé a fait baisser le bouclier : pas épinglé', () => {
+  const go = besieged();
+  go.run(2000); go.bot.entity.position.x = 1.6; go.run(4000);
+  assert.deepStrictEqual(go.calls.resp, []);
+  const sway = besieged();
+  sway.run(2000); sway.bot.entity.position.x = 1; sway.run(2100);
+  assert.strictEqual(sway.calls.resp.length, 1, 'un pas de côté n est pas avancer');
+  const put = besieged();
+  put.run(3000); put.bot._client.write('block_place', {}); put.run(3000);
+  assert.deepStrictEqual(put.calls.resp, [], 'le compte repart de la nouvelle levée');
+  put.run(1200);
+  assert.strictEqual(put.calls.resp.length, 1);
+});
+
+// Carte B, bot 3 : 52 s bouclier levé devant son four, c'est voulu ; et le compte ne doit pas tomber dans le creux entre deux fournées.
+test('immobile exprès : four, établi, fenêtre, abri, soin, remise, fuite, duel, réponse en cours ; ensuite il a 4 s pour repartir', () => {
+  const why = {
+    four: (h, on) => { h.sb._furnaceWaitUntil = on ? Infinity : 0; },
+    'cuisson en cours': (h, on) => { h.sb._stillBusy = on; },
+    établi: (h, on) => { h.sb._craftHands = on ? 1 : 0; },
+    'fenêtre ouverte': (h, on) => { h.bot.currentWindow = on ? {} : null; },
+    abri: (h, on) => { h.sb._shelterInFlight = on; },
+    soin: (h, on) => { h.sb._lowHpRecoverBusy = on; },
+    remise: (h, on) => { h.sb.gift = on; },
+    fuite: (h, on) => { h.sb.busy = on; },
+    duel: (h, on) => { h.sb.dueling = on; },
+    'réponse en cours': (h, on) => { h.sb._skelBusy = on; },
+  };
+  for (const [name, set] of Object.entries(why)) {
+    const h = besieged();
+    set(h, true); h.run(52000);
+    assert.deepStrictEqual(h.calls.resp, [], name);
+    set(h, false); h.run(3900);
+    assert.deepStrictEqual(h.calls.resp, [], `${name}, à peine fini`);
+    h.run(200);
+    assert.deepStrictEqual(h.calls.resp, [[7, 'pinned']], `${name}, puis figé`);
+  }
 });

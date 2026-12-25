@@ -24,6 +24,17 @@ test('healFirst : 0,99 PV et 9 points en poche → guérir ; rien à manger ni r
   assert.deepStrictEqual([h(6), h(6.1), h(9.9, true), h(10, true)], [true, false, true, false]);
 });
 
+test('healFirst, dehors la nuit : dès 10 PV et jusqu à 14 ; ailleurs, 6 et 10 comme avant', () => {
+  // carte3/NethBot3, 11,88 : 5,1 PV, nourri à 20, ressorti sitôt passé 6 PV ; sept secondes plus tard, deux squelettes, 8,5 → 2,3.
+  const h = (hp, out, was) => R.healFirst({ hp, food: 20, points: 0, out, was });
+  assert.deepStrictEqual([h(6.1, true), h(8.5, true), h(10, true), h(10.1, true)], [true, true, true, false]);
+  assert.deepStrictEqual([h(13.9, true, true), h(14, true, true)], [true, false]);
+  assert.deepStrictEqual([h(6, false), h(6.1, false), h(9.9, false, true), h(10, false, true)], [true, false, true, false]);
+  assert.deepStrictEqual([R.healTo(true), R.healTo(false), R.HEAL_TO], [14, 10, 10]);
+  assert.strictEqual(R.healFirst({ hp: 8.5, food: 17, points: 0, out: true }), false, 'rien ne remonterait : il ne s arrête pas');
+  assert.strictEqual(R.healFirst({ hp: 8.5, food: 20, points: 0, out: true, now: T0, restUntil: T0 + 1 }), false);
+});
+
 test('healCover : se mettre à l abri d un coup — deux blocs en galerie, un trou en surface, rien dans l eau ni devant un donneur', () => {
   const c = (o) => R.healCover({ open: 9, blocks: 20, ...o });
   assert.strictEqual(c({}), 'pit', 'à découvert, de jour');
@@ -106,13 +117,14 @@ function healSandbox(o = {}) {
   const sb = { rescue: R, calls: [], events: [], clock, lastShelterT: 0, HEAL_EXIT_WAIT_MS: 20000, HEAL_ROUNDS: 3, _healRestUntil: 0, _healing: false, _lifeGen: 1, lifeStale: () => false, Date: { now: () => clock.t }, Math,
     bot: { health: 0.99, food: 12, entity: { position: { x: 0, y: o.under === false ? 70 : 45, z: 0 } }, time: { timeOfDay: 4000 }, ...o.bot },
     foodPoints: () => (o.points == null ? 9 : o.points), buildCtxInv: () => ({}), taskToken: { cancelled: false }, isInWater: () => !!o.wet, giftHoldsStill: () => false,
+    isNight: () => !!o.night, _rdvBusy: false, _rdvPending: null, _giftRecvBusy: false, _foodRecvBusy: false, _healingOut: false, _healOutRestUntil: 0,
     nightUndergroundNow: () => o.under !== false, rockAbove: () => o.under !== false, cellBlockCount: () => 20, spawnDangerNow: () => null, cellSealedNow: () => sb.closed === true,
     nightSealOpen: () => (sb.closed ? [] : Array.from({ length: o.open || 2 })), stopMotion() {}, withTimeout: (p) => p, nightSeal: async () => { sb.calls.push('seal'); sb.closed = true; },
     hideFromThreat: async (why, d, opt) => { sb.calls.push('trou:' + why); if (o.pitFails) return { ok: false, reason: 'no_fall' }; await opt.inside({ sealed: true, mode: 'pit', depth: 3, token: { cancelled: !!o.called } }); sb.calls.push('dehors'); return { ok: true }; },
-    recoverLowHp: async (n, opt) => { sb.calls.push(n + ':' + opt.targetHp + (opt.sealed ? ':clos' : '')); clock.t += 20000; const g = o.gain == null ? 9.5 : o.gain; sb.bot.health += g; return { outcome: sb.bot.health >= 10 ? 'healed' : 'timeout' }; } };
+    recoverLowHp: async (n, opt) => { sb.calls.push(n + ':' + opt.targetHp + (opt.sealed ? ':clos' : '')); clock.t += 20000; const g = o.gain == null ? 9.5 : o.gain; sb.bot.health += g; return { outcome: sb.bot.health >= opt.targetHp ? 'healed' : 'timeout' }; } };
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext([fnSrc('healDueNow'), fnSrc('healFirstStep')].join('\n'), sb);
+  vm.runInContext(['healOutNow', 'healDueNow', 'healFirstStep'].map(fnSrc).join('\n'), sb);
   return sb;
 }
 
@@ -199,11 +211,90 @@ test('healFirstStep : ça remonte encore quand la minute est passée → il cont
   assert.ok(sb.bot.health >= 10);
 });
 
+// ── carte3/NethBot3, 11,88 : 5,1 PV, le ventre plein, ressorti de son trou en pleine nuit sitôt passé 6 PV ──
+const outside = (o = {}) => healSandbox({ under: false, open: 9, night: true, gain: 5.5, ...o, bot: { health: 8.5, food: 20, ...o.bot } });
+
+test('healFirstStep, dehors la nuit : à 8,5 PV, un trou et jusqu à 14 PV ; de jour ou sous terre, il ne s arrête pas', async () => {
+  const sb = outside();
+  await sb.healFirstStep({ name: 'descend_y54' });
+  assert.strictEqual(sb.calls.join(), 'trou:heal,descend_y54:14:clos,dehors');
+  assert.deepStrictEqual([sb.events.at(-1).outcome, sb.events.at(-1).out], ['healed', true]);
+  assert.strictEqual(await sb.healFirstStep({ name: 'descend_y54' }), null, 'à 14 PV il repart');
+  assert.strictEqual(await outside({ night: false }).healFirstStep({ name: 'logs' }), null);
+  assert.strictEqual(await outside({ under: true }).healFirstStep({ name: 'iron_deep' }), null);
+  const cave = outside({ under: true, open: 2, bot: { health: 5 } });
+  await cave.healFirstStep({ name: 'iron_deep' });
+  assert.strictEqual(cave.calls.join(), 'seal,iron_deep:10:clos', 'sous terre, la nuit : 10 PV, comme avant');
+});
+
+test('healFirstStep, dehors la nuit : la cible est relevée avant de creuser, et après le /home', async () => {
+  const sb = outside();
+  const hide = sb.hideFromThreat;
+  sb.hideFromThreat = (...a) => { sb.nightUndergroundNow = () => true; return hide(...a); };   // au fond de son trou, il se croit sous terre
+  await sb.healFirstStep({ name: 'logs' });
+  assert.strictEqual(sb.calls.join(), 'trou:heal,logs:14:clos,dehors');
+  const up = healSandbox({ open: 9, night: true, gain: 13.5 });
+  Object.assign(up, { lowHpSignals: () => ({ threatDist: 9 }), foodHomeDist: () => 40, healWarpHome: async () => { up.calls.push('home'); up.nightUndergroundNow = () => false; return true; } });
+  await up.healFirstStep({ name: 'furnace' });
+  assert.strictEqual(up.calls.join(), 'home,trou:heal,furnace:14:clos,dehors', 'remonté d une grotte : dehors aussi');
+});
+
+test('healFirstStep, dehors la nuit : une pièce à livrer, un rendez-vous, une remise en cours, ou dans l eau → les seuils du jour', async () => {
+  for (const v of ['_rdvBusy', '_rdvPending', '_giftRecvBusy', '_foodRecvBusy', '_healing', '_healingOut', '_healRestUntil', '_healOutRestUntil']) assert.match(SRC, new RegExp('^let ' + v + '\\b', 'm'), v);
+  const logs = { name: 'logs' };
+  for (const [g, over, wet] of [[{ name: 'help_deliver', skill: 'deliverIronAid' }, {}], [logs, { _rdvBusy: true }], [logs, { _rdvPending: { at: T0 } }], [logs, { _giftRecvBusy: true }], [logs, { _foodRecvBusy: true }], [logs, {}, true]]) {
+    const at = (health) => Object.assign(outside({ wet, bot: { health } }), over);
+    assert.strictEqual(await at(8.5).healFirstStep(g), null, g.name + JSON.stringify(over) + wet);
+    const low = at(5);
+    await low.healFirstStep(g);
+    assert.ok(low.calls.join().includes(g.name + ':10'), low.calls.join());
+  }
+});
+
+test('healFirstStep, dehors la nuit : un donneur appelle → il rend la main au-dessus de 6 PV ; en dessous, le soin d abord, comme avant', async () => {
+  const sb = outside({ open: 2 });
+  sb.rockAbove = () => true;                                   // galerie de montagne bouchée : pas d'abri que l'appel puisse annuler
+  const seen = [];
+  sb.recoverLowHp = async (n, { token }) => {
+    for (const [hp, call] of [[8.5, null], [8.5, { at: T0 }], [6, { at: T0 }]]) { sb.bot.health = hp; sb._rdvPending = call; seen.push(!!(token && token.cancelled)); }
+    return { outcome: 'cancelled' };
+  };
+  await sb.healFirstStep({ name: 'mountain_iron' });
+  assert.deepStrictEqual(seen, [false, true, false]);
+});
+
+test('healDueNow : commencé à 8,5 PV dehors, il ne retient plus personne au rendez-vous, sous terre ou au matin ; commencé à 5, jusqu à 10 comme avant', () => {
+  for (const change of [(s) => { s._rdvBusy = true; }, (s) => { s.nightUndergroundNow = () => true; }, (s) => { s.isNight = () => false; }]) {
+    const sb = outside();
+    assert.strictEqual(sb.healDueNow(), true);
+    change(sb);
+    assert.strictEqual(sb.healDueNow(), false);
+    const low = outside({ bot: { health: 5 } });
+    low.healDueNow();
+    change(low);
+    const at = (hp) => { low.bot.health = hp; return low.healDueNow(); };
+    assert.deepStrictEqual([at(9.5), at(10)], [true, false]);
+  }
+});
+
+test('healFirstStep : sans effet à 8,5 PV, il ne retarde pas le soin d un mourant ; sans effet à 3 PV, il attend dehors aussi', async () => {
+  const sb = outside({ gain: 0 });
+  const at = async (hp) => { sb.bot.health = hp; return !!(await sb.healFirstStep({ name: 'logs' })); };
+  assert.deepStrictEqual([await at(8.5), await at(8.5), await at(3), await at(3), await at(8.5)], [true, false, true, false, false]);
+});
+
+test('le butin d une mort passe avant ce soin, et 14 PV suffisent pour y retourner', () => {
+  const run = fnSrc('runSkillWithTelemetry');
+  assert.ok(run.indexOf('await lootRetryStep()') > 0 && run.indexOf('await lootRetryStep()') < run.indexOf('await healFirstStep(g)'));
+  assert.ok(require('./deathLoot').RETRY_HP <= R.healTo(true));
+});
+
 // ── carteB10/NethBot1 18,9 : 3 PV, sa galerie continue ; pausep1/NethBot1 15,74 : 2,56 PV et de la chair en poche, il descend ──
 const HF = require('./hungerFirst');
 function cutSandbox(o = {}) {
   const skill = { cancelled: false, skillParent: { cancelled: false } };
-  const sb = { events: [], NO_GIVE: true, IS_MAPPER: false, rescue: R, dyingHungry: HF.dyingHungry, _dying: false, _dyingSaidAt: 0, _healing: false, _healRestUntil: 0, Date: { now: () => T0 },
+  const sb = { events: [], NO_GIVE: true, IS_MAPPER: false, rescue: R, dyingHungry: HF.dyingHungry, _dying: false, _dyingSaidAt: 0, _healing: false, _healingOut: false, _healRestUntil: 0, _healOutRestUntil: 0, Date: { now: () => T0 },
+    isNight: () => false, nightUndergroundNow: () => true, duelActive: () => false, _rdvPending: null, _giftRecvBusy: false, _foodRecvBusy: false,
     _skillInFlight: 1, _curGoal: { name: 'iron_deep', skill: 'branchMine', at: T0 - 20000 }, _grazePreempted: null, _foodRunBusy: false, _huntCookBusy: 0, _rdvBusy: false, _stillBusy: false,
     _imminentBusy: false, _armorBusy: false, _sideTrip: false, _migrating: false, _escaping: false, _deathDebtBusy: false, _foodTripBusy: false, _craftDepth: 0, _nightHold: 0, _shelterInFlight: null,
     bot: { health: o.hp, food: o.food, entity: { position: { x: 0, y: 14, z: 0 } }, pvp: {}, currentWindow: null }, foodPoints: () => o.points || 0, buildCtxInv: () => ({}),
@@ -211,7 +302,7 @@ function cutSandbox(o = {}) {
   Object.assign(sb, o.over);
   sb.emit = (e) => sb.events.push(e);
   vm.createContext(sb);
-  vm.runInContext([SRC.match(/^const DYING_CUT = .*$/m)[0], fnSrc('dyingNow'), fnSrc('healDueNow'), fnSrc('dyingCutTick'), 'dyingCutTick();'].join('\n'), sb);
+  vm.runInContext([SRC.match(/^const DYING_CUT = .*$/m)[0], ...['dyingNow', 'healOutNow', 'healDueNow', 'dyingCutTick'].map(fnSrc), 'dyingCutTick();'].join('\n'), sb);
   return sb;
 }
 
@@ -226,4 +317,11 @@ test('dyingCutTick : 3 PV en pleine galerie → le but est coupé, qu il ait de 
   for (const o of [{ hp: 8, food: 11 }, { hp: 3, food: 16, points: 4, over: { _healRestUntil: T0 + 1000 } }, { hp: 3, food: 16, points: 4, over: { bot: { health: 3, food: 16, entity: {}, pvp: { target: {} }, currentWindow: null } } }]) {
     assert.strictEqual(cutSandbox(o).events.length, 0);
   }
+});
+
+test('dyingCutTick, dehors la nuit : à 9 PV le but est coupé ; ni de jour, ni sous terre, ni en plein duel, ni à 12 PV pour les deux derniers', () => {
+  const at = (hp, over) => cutSandbox({ hp, food: 20, over: { isNight: () => true, nightUndergroundNow: () => false, ...over } }).events.map((e) => e.type).join();
+  assert.strictEqual(at(9), 'heal_cut');
+  assert.deepStrictEqual([at(9, { isNight: () => false }), at(9, { nightUndergroundNow: () => true }), at(9, { duelActive: () => true }), at(12, { _healingOut: true })], ['', '', '', '']);
+  assert.deepStrictEqual([at(5, { duelActive: () => true }), at(9, { _healing: true, duelActive: () => true })], ['heal_cut', 'heal_cut'], 'commencé à 6 PV ou moins : comme avant');
 });

@@ -240,4 +240,14 @@ function guardSteer({ heading, bearing, prev = null } = {}) {
   return { forward: c > 0.1, back: c < -0.1, left: s > 0.1, right: s < -0.1, yaw: _wrap(heading - k * STEP), k };
 }
 
-module.exports = { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowComing, arrowMisses, covered, aimBearing, flightParry, guardSteer, GUARD_RANGE, STRIKE_REACH };
+// ─── ÉPINGLÉ DERRIÈRE SON BOUCLIER (24/12) ───────────────────────────────────────────────────────────────────────────
+// siteD15/NethBot3, 10,92 à 11,47 min : 33 s sur la même case, seize flèches parées, un seul squelette à 10 blocs. Aucune ne blessait :
+// personne n'allait le chercher.
+const PIN_MS = 4000;           // au pas du bouclier (0,86 bloc/s) il aurait fait plus de trois blocs
+const PIN_STEP = 1.5;
+/** PUR — bouclier levé et sur place depuis trop longtemps ? `since` : { x, y, z, at } de la levée, null s'il est baissé ; `seen` : un tireur nous voit. */
+function pinnedDown({ me, since, now, seen } = {}) {
+  return !!since && !!seen && now - since.at >= PIN_MS && Math.hypot(me.x - since.x, me.y - since.y, me.z - since.z) < PIN_STEP;
+}
+
+module.exports = { shieldItem, shieldStance, shieldAction, createShooterWatch, arrowComing, arrowMisses, covered, aimBearing, flightParry, guardSteer, pinnedDown, GUARD_RANGE, STRIKE_REACH };
