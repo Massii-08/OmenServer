@@ -1,8 +1,8 @@
 'use strict';
 // FER EN GROTTE — exécution (le choix de la grappe est PUR, cf. ../caveIron.js).
 //
-// Marcher jusqu'à la paroi, miner chaque minerai VISIBLE (jamais à travers la roche : même garde
-// `canSeeBlock` que le ramassage opportuniste), avec tick de survie et torches, borné en temps.
+// Marcher jusqu'à la paroi, miner chaque minerai (`mineVein` ne casse que ce qu'il voit : il se place, et
+// ouvre au plus deux blocs devant), avec tick de survie et torches, borné en temps.
 // Un minerai absent à l'arrivée (mémoire périmée, un coéquipier est passé) est retiré de la carte
 // partagée via `ore_gone` — le même canal que le mode resource (backend `remove_ore`) — et on passe
 // au suivant. Un minerai miné émet `ore_mined` pour la même raison : sinon la grappe resterait
@@ -22,10 +22,9 @@ const TORCH_EVERY_ORES = 3;          // une torche tous les 3 minerais traités 
  *   travel(cave)        → bool   rejoint la grappe (borné par l'appelant)
  *   oreState(ore)       → 'ore' | 'gone' | 'unknown'  (unknown = chunk non lu)
  *   approach(ore)       → bool   se met à portée du minerai (borné)
- *   canSee(ore)         → bool   ligne de vue (garde anti-« à travers la paroi »)
- *   reveal(ore)         → bool   se place d'où une face est visible (borné, facultatif)
+ *   canSee(ore)         → bool   ligne de vue : rien gagné et toujours caché → `hidden`
  *   canMine(), repick() → bool   tient de quoi récolter le fer ; sinon en refaire une ici (facultatifs) — ni l'un ni l'autre → `no_pick`
- *   mineVein(ore)       → number minerais bruts gagnés (filon compris)
+ *   mineVein(ore)       → number minerais bruts gagnés (filon compris) ; se place lui-même devant un minerai caché
  *   survivalTick()      → Promise  combat/fuite/manger (best-effort)
  *   placeTorch()        → Promise  (best-effort)
  *   markWork()          → bool   pose le home work à l'entrée (best-effort)
@@ -94,15 +93,8 @@ async function caveIron(o = {}, token = null) {
     st = await safe(() => o.oreState(ore), 'unknown');
     if (st === 'gone') { goneOre(ore); continue; }
     if (st !== 'ore') { stats.unreached++; continue; }
-    // À portée mais sans ligne de vue (23/12 : 18 échecs `hidden`, minerai à moins de 4,5 blocs) : se placer face à lui.
-    let seen = await safe(() => o.canSee(ore), false);
-    if (!seen && typeof o.reveal === 'function') {
-      await safe(() => o.reveal(ore), false);
-      if (cancelled()) continue;
-      seen = await safe(() => o.canSee(ore), false);
-    }
-    if (!seen) { stats.hidden++; continue; }
     const n = Number(await safe(() => o.mineVein(ore), 0)) || 0;
+    if (!n && !(await safe(() => o.canSee(ore), false))) { stats.hidden++; continue; }
     if (n > 0) {
       taken++;
       stats.mined += n;

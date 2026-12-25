@@ -330,6 +330,25 @@ test('blocked sans strikeStore : pas de seconde tentative dans le même appel', 
   assert.strictEqual(tries, 1);
 });
 
+// 25/12 : deux coups de pioche coupés par un combat écartaient le diamant 10 min.
+test('minage coupé par la survie : pas un échec du bloc ; il attend le calme et y revient, trois fois au plus', async () => {
+  const t = { x: 5, y: -50, z: 5 };
+  const hunt = async (replies) => {
+    const events = [], strikes = createStrikeStore();
+    let calm = 0;
+    const r = await caveHunt(botWith([['iron_pickaxe', 1]]), {
+      material: 'diamond', count: 1, emit: (e) => events.push(e), strikeStore: strikes, nextOreTarget: () => null,
+      scanLocal: (b, m, ex) => (ex.has('5,-50,5') ? null : t), goTo: async () => true, settle: async () => { calm++; },
+      mineTarget: async () => replies.shift() || { outcome: 'blocked', why: 'timeout', mined: 0, interrupted: true },
+    });
+    return [r.got, calm, strikes.count('5,-50,5'), events.filter((e) => e.type === 'diamond_cave_result').map((e) => [e.outcome, e.why, e.tries])];
+  };
+  const cut = { outcome: 'blocked', why: 'displaced', mined: 0, interrupted: true };
+  assert.deepStrictEqual(await hunt([cut, cut, { outcome: 'mined', mined: 2, broken: true }]),
+    [2, 2, 0, [['interrupted', 'displaced', 1], ['interrupted', 'displaced', 2], ['mined', null, undefined]]]);
+  assert.deepStrictEqual((await hunt([])).slice(0, 3), [0, 3, 0], 'laissé pour cet appel, sans être écarté 10 min');
+});
+
 test('mineTarget gone (disparu à l\'arrivée) → ore_gone, sans strike', async () => {
   const events = [];
   const strikes = createStrikeStore();

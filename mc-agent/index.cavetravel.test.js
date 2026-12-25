@@ -76,7 +76,7 @@ function world(o = {}) {
     setInterval: (f, ms) => ck.set(f, ms, ms), clearInterval: (i) => ck.q.delete(i), sleep: (ms) => new Promise((r) => ck.set(r, ms)),
     swallow() {}, vec3Lib: V, caveIronPick, caveIronSkill: (d, tok) => caveIron(Object.assign({ now: () => ck.t }, d), tok),
     caveLegWaypoint: legWaypoint, caveApproachBudgetMs: approachBudgetMs,
-    progressClock: (d) => caveTravel.progressClock(d, () => ck.t), resumeTrip: caveTravel.resumeTrip, tripCut: caveTravel.tripCut, placeHeld: caveTravel.placeHeld,
+    progressClock: (d) => caveTravel.progressClock(d, () => ck.t), approachDeadline: (t0, ms, d) => caveTravel.approachDeadline(t0, ms, d, () => ck.t), APPROACH_MAX_MS: caveTravel.APPROACH_MAX_MS, resumeTrip: caveTravel.resumeTrip, tripCut: caveTravel.tripCut, placeHeld: caveTravel.placeHeld,
     goalHeld: goalHoldLib.isHeld, _creeperHold: goalHoldLib.createHoldState(), _goalTrace: { lastInterrupter: () => 'fuite@test' },
     canSeeEntityNow: (e) => !e.hidden, escapeMaster: () => sb.alert, handBusy: () => sb.alert || sb.busy, _waterLock: { holder: () => null },
     _skelRushBusy: false, _imminentBusy: false, _escaping: false, panicInFlight: false, _ironCaveCache: null,
@@ -606,4 +606,43 @@ test('minerai quatre blocs au-dessus, en vue et à portée de pioche : on y est,
   sb._diamondFaceVisible = () => false;
   await sb.ck.run(sb.gotoOre({ x: 1, y: 44, z: 2 }, { cancelled: false }, [], 30000, { tunnel: true }));
   assert.ok(sb.at() > 0, 'caché : il s\'approche');
+});
+
+// ═════════════════════ 8. l'approche d'un diamant ══════════════════════════════════════════════════
+// 25/12, 6 parties : 21 approches coupées à l'échéance (30 min), 7 sur 8 avançaient encore, à moins de 11 blocs du diamant.
+const approach = async (o, x = 45, y = 40) => {
+  const sb = world(o);
+  const r = await sb.ck.run(sb.diamond({ x, y, z: 0 }, { cancelled: false }));
+  return { sb, at: sb.at(), left: Math.round(Math.hypot(sb.pos.x - x, sb.pos.y - y)), r: [r.reached, r.interrupted, r.why] };
+};
+
+test('45 blocs à 0,4 bloc/s, creusage compris : plus coupée à 90 s, elle arrive', async () => {
+  const { at, left, r } = await approach({ way: (g, dig) => (dig ? 0.4 : 'NoPath') });
+  assert.deepStrictEqual(r, [true, false, 'legs']);
+  assert.ok(left <= 6 && at < 115, `à ${at} s, reste ${left}`);
+});
+
+test('calée à 20 blocs : coupée au budget d’aujourd’hui', async () => {
+  const { at, left, r } = await approach({ way: (g, dig, s) => (s.pos.x < 25 ? 1 : 0) });
+  assert.deepStrictEqual([r.slice(0, 2), left], [[false, false], 20]);
+  assert.ok(at <= 90, `${at} s`);
+});
+
+test('jamais plus de 180 s, même en avançant toujours, escalier et remontée compris', async () => {
+  const slow = await approach({ way: (g, dig) => (dig ? 0.2 : 'NoPath') }, 60);
+  assert.deepStrictEqual([slow.at, slow.r], [180, [false, false, 'timeout']], `reste ${slow.left}`);
+  // Un escalier sans fin, puis un autre qui dépasse le diamant à 170 s : la remontée ne prend que ce qui reste.
+  const stair = (secs) => async (b, q, tk) => {
+    for (let k = 0; k < secs / 2 && !tk.cancelled; k++) await b.sleep(2000);
+    b.entity.position.y = 20;
+    return tk.cancelled ? { ok: false, reason: 'cancelled' } : { ok: true };
+  };
+  for (const secs of [400, 170]) {
+    const o = { from: { y: 80 }, way: () => 0, stair: stair(secs) };
+    const sb = world(o);
+    sb.bot.sleep = sb.sleep;
+    const r = await sb.ck.run(sb.diamond({ x: 8, y: 30, z: 0 }, { cancelled: false }));
+    assert.deepStrictEqual([r.reached, r.interrupted, r.why], [false, false, 'timeout']);
+    assert.ok(sb.at() <= 182, `${secs} s d’escalier : ${sb.at()} s`);
+  }
 });

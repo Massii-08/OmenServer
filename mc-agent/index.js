@@ -132,7 +132,7 @@ const { pickTier, stoneBatchWant, stoneStairPlan, stoneStairRetry, flatStone } =
 const { stoneSite } = require('./stoneSite');           // où commencer l'escalier des premières pierres
 const { pickWornOutToReport } = require('./wornOut');
 const { equipPlan: armorEquipPlan, coolingSlots: armorCoolingSlots, recraftCooling: armorRecraftCooling, ironCraftBlocked } = require('./armorWear');
-const { branchMine: _branchMineRaw, bmBail, floodFillVein, setVeinHooks, veinBusy, currentPhase: bmCurrentPhase, neighborsHaveLava: bmNeighborsHaveLava, wallLava: bmWallLava } = require('./skills/branchMine');   // gardé plus bas (disjoncteur OOM)
+const { branchMine: _branchMineRaw, bmBail, mineVeinAt, floodFillVein, setVeinHooks, veinBusy, currentPhase: bmCurrentPhase, neighborsHaveLava: bmNeighborsHaveLava } = require('./skills/branchMine');   // gardé plus bas (disjoncteur OOM)
 const heapGuard = require('./heapGuard');   // OOM « au même endroit » du branch-mine (23/10)
 const { installToolGuard } = require('./toolGuard');
 const { diaWornCount, armorTier, isIronDonor } = require('./diaArmor');   // armure diamant des mineurs (24/10 soir)   // OOM 23/10 : récursion sans fin de mineflayer-tool
@@ -141,10 +141,10 @@ const loopGuard = require('./loopGuard');   // sync_loop_capped + loop_lag (gels
 const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStrikes, nearSkipped: caveNearSkipped, approachBudgetMs: caveApproachBudgetMs, legWaypoint: caveLegWaypoint } = require('./skills/caveHunt');   // cave-first diamant (Massii 26/07)
 const { digVisibleOre, oreStateOf: diamondOreStateOf, DIAMOND_ORES } = require('./skills/diamondDig');   // casse VÉRIFIÉE d'un diamant visible (25/10)
 const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en grotte (Massii 20/10)
-const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
+const { progressClock, approachDeadline, APPROACH_MAX_MS, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
 const caveIronPick = require('./caveIron');
 const { mountainMine } = require('./skills/mountainMine');   // l'ordre et l'arrêt du chantier de montagne (23/12)
-const { collectDrops, standGoal, dropGoal, digFits } = require('./skills/veinMine');
+const { collectDrops, dropGoal, digFits } = require('./skills/veinMine');
 const mountainIronPick = require('./mountainIron');   // fer visible au-dessus de y 64 (anti-xray, 25/10)
 const nightDeep = require('./nightDeep');             // la nuit sous terre plutôt qu'en surface (25/10)
 const oresScan = require('./ores');                          // scan ciblé du fer VU (ironCaveCtx, 24/10)
@@ -13776,7 +13776,7 @@ async function _caveTorch() {
  * APPROCHE D'UN DIAMANT VISIBLE (24/10, session-601/602 : 70 cibles en 50 min pour +7 diamants, verdicts
  * `cave_unreachable` en 0,5-8 s). Ce que fait un joueur pour un diamant vu à 25 blocs : y aller par
  * l'ouverture, sinon CREUSER jusqu'à lui — en montant comme en descendant. Budget caveApproachBudgetMs
- * (45-90 s selon la distance) :
+ * (45-90 s selon la distance), repoussé tant qu'il avance, 180 s au plus (approachDeadline) :
  *   1. plus bas de > 4 blocs → escalier dirigé (_caveStairTo) ;
  *   2. _caveGotoOre : ouverture (canDig:false) puis en creusant (canDig:true), chacune ≤ la moitié du reste ;
  *   3. toujours pas là et pas coupé → JAMBES de 8 blocs en creusant (_caveLegsTo) : un but unique lointain
@@ -13791,8 +13791,9 @@ async function diamondCaveGoto(t, tok) {
   const dist = () => { const p = pos(); return p ? Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) : null; };
   const near = () => { const d = dist(); return d != null && d <= 6; };
   const d0 = dist();
-  const deadline = t0 + caveApproachBudgetMs(d0);
-  const left = () => deadline - Date.now();
+  const deadline = approachDeadline(t0, caveApproachBudgetMs(d0), dist);
+  const left = () => deadline() - Date.now();
+  const lim = { until: t0 + APPROACH_MAX_MS, get cancelled() { return tok.cancelled || Date.now() >= lim.until; } };   // l'escalier n'a pas d'échéance à lui
   const errs = [];
   const tp0 = _tpCount;
   const ok = (why) => ({ reached: true, interrupted: false, why });
@@ -13812,7 +13813,7 @@ async function diamondCaveGoto(t, tok) {
   try {
     const p0 = pos();
     if (p0 && p0.y - t.y > 4) {
-      const st = await _caveStairTo(t, tok);
+      const st = await _caveStairTo(t, lim);
       if (st && st.teleported) return { reached: false, interrupted: true, why: 'teleported' };
       if (near()) return ok('stair');
     }
@@ -13832,22 +13833,24 @@ async function diamondCaveGoto(t, tok) {
  * Jambes de 8 blocs vers le minerai, EN CREUSANT (canDig:true, lavaGuard/bridgeGuard de la nominale
  * hérités par withTempMovements). y RÉEL interpolé (caveLegWaypoint) → GoalNear 3D. Arrêt : arrivé,
  * coupé (TP / but volé), deux jambes sans progrès (< 1,5 bloc), ou échéance. → true si à ≤ `stop` blocs.
+ * `deadline` : une heure, ou une fonction relue à chaque jambe (elle recule tant qu'on avance).
  * `idle` (fer) : une jambe qui ne gagne plus un bloc est coupée à `idle` ms, et la pioche cassée est refaite.
  */
 async function _caveLegsTo(t, tok, errs, deadline, stop = 6, idle = 0) {
   const pos = () => bot.entity && bot.entity.position;
   const dist = () => { const p = pos(); return p ? Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) : Infinity; };
+  const left = () => (typeof deadline === 'function' ? deadline() : deadline) - Date.now();
   const tp0 = _tpCount;
   let stalls = 0;
   emit({ type: 'cave_legs', x: t.x, y: t.y, z: t.z, d: Math.round(dist()) });
-  while (!tok.cancelled && _tpCount === tp0 && Date.now() < deadline - 1000) {
+  while (!tok.cancelled && _tpCount === tp0 && left() > 1000) {
     const before = dist();
     if (before <= stop) return true;
     if (idle && !(await rebuildPickHere('cave_legs'))) { errs.push({ name: 'NoPick' }); return false; }
     const wp = caveLegWaypoint(pos(), t, 8);
     if (!wp) break;
     const n0 = errs.length;
-    const ms = Math.max(1000, Math.min(20000, deadline - Date.now()));
+    const ms = Math.max(1000, Math.min(20000, left()));
     await withTempMovements(bot, Movements, { canDig: true }, () => _caveGo(new pfGoals.GoalNear(wp.x, wp.y, wp.z, wp.last ? 2 : 1), ms, errs, t, idle));
     const fresh = errs.slice(n0);
     if (fresh.some((e) => e && (e.name === 'GoalChanged' || /goal was changed/i.test(String(e.message || ''))))) return false;
@@ -13980,15 +13983,8 @@ async function _caveGotoOre(t, tok, errs = null, ms = 60000, opts = {}) {
   return near();
 }
 
-/**
- * CASSE VÉRIFIÉE D'UN DIAMANT DE GROTTE (25/10). Câblage des effets de skills/diamondDig.digVisibleOre :
- * diamondCaveGoto rend « arrivé » à ≤ 6 blocs, mais on ne casse qu'à ≤ 4,5 de l'œil ET en ligne de vue
- * — l'ancien chemin (floodFillVein → collectBlock.collect) refaisait un trajet GoalLookAtBlock avec les
- * Movements du plugin sous un catch muet de 30 s : 30 `empty nothing_mined` en 30 min, diamant intact.
- * NIVEAU MODULE (lit _goalTrace, taskToken capturé par l'appelant).
- * @returns {Promise<{outcome:string, why:string|null, mined:number, broken:boolean}>}
- */
 const _DIA_FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+/** Une face de ce minerai se voit-elle d'ici ? */
 function _diamondFaceVisible(t) {
   try {
     const b = bot.blockAt(vec3Lib(t.x, t.y, t.z));
@@ -14010,76 +14006,17 @@ function _diamondFaceVisible(t) {
   } catch (e) { /* inconnu = non visible */ }
   return false;
 }
-/** Se placer d'où ce minerai se voit et se touche, creuser permis. (GoalLookAtBlock compte la hauteur des yeux à l'envers.) */
-async function _standAt(o, ms, stop) {
-  await withTempMovements(bot, Movements, { canDig: true }, async () => {
-    try { await withTimeout(bot.pathfinder.goto(standGoal(bot, [o])), ms, stop); } catch (e) { swallow('cave:stand', e); }   // on relit l'état
-  });
-}
+/**
+ * Le diamant où diamondCaveGoto vient d'arriver (à ≤ 6 blocs) et son filon, par le même minage que le fer : se placer, ouvrir le bloc qui cache, attendre
+ * la fin d'un combat, ramasser. 60 s au plus. Le verdict est celui de skills/diamondDig.js.
+ */
 async function _digDiamondAt(t, tok) {
-  const at = vec3Lib(t.x, t.y, t.z);
-  const stop = () => { try { stopMotion(); } catch (e) {} };
-  const diamonds = () => ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i.name === 'diamond' ? i.count : 0), 0);
   return digVisibleOre(t, {
     cancelled: () => !!(tok && tok.cancelled),
-    blockAt: () => bot.blockAt(at),
-    eye: () => { const p = bot.entity && bot.entity.position; return p ? { x: p.x, y: p.y + 1.62, z: p.z } : null; },
-    canSee: () => _diamondFaceVisible(t),
-    // Se placer d'où la face est à portée ET en vue — NOS Movements (lavaGuard/bridgeGuard), creuser permis.
-    approachLook: () => _standAt(t, 20000, stop),
-    clearLava: async () => {
-      let left = bmNeighborsHaveLava(bot, t);
-      for (let pass = 0; left && pass < 6; pass++) {
-        if (!(await bmWallLava(bot, left.ahead))) break;
-        left = bmNeighborsHaveLava(bot, t);
-      }
-      if (left) { try { emit({ type: 'lava_avoided', where: 'diamond_cave', x: t.x, y: t.y, z: t.z }); } catch (e) {} }
-      return !left;
-    },
-    equipPick: async (block) => {
-      const tool = bestToolFor(bot, block);
-      if (tool && !(bot.heldItem && bot.heldItem.name === tool.name)) { try { await bot.equip(tool, 'hand'); } catch (e) { /* le verdict lit la main */ } }
-      return (bot.heldItem && bot.heldItem.name) || null;
-    },
-    dig: async (block) => {
-      let err = null;
-      try { stopMotion(); } catch (e) {}
-      await withTimeout(Promise.resolve(bot.dig(block, true, 'raycast')).catch((e) => { err = e; }), 15000,
-        () => { err = { name: 'DigTimeout' }; try { bot.stopDigging(); } catch (e) {} });
-      if (err) throw err;
-    },
-    // Le drop tombe parfois d'un ou deux blocs (plancher de grotte) : on va le chercher, borné.
-    pickup: async () => {
-      const n0 = diamonds();
-      await sleep(400);
-      if (diamonds() > n0) return;
-      let drop = null, best = Infinity;
-      try {
-        for (const e of Object.values(bot.entities || {})) {
-          if (!e || !e.position || (e.name !== 'item' && e.objectType !== 'Item')) continue;
-          const d = e.position.distanceTo(at.offset(0.5, 0.5, 0.5));
-          if (d < 4 && d < best) { best = d; drop = e; }
-        }
-      } catch (e) { drop = null; }
-      const goal = drop ? new pfGoals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 1)
-        : new pfGoals.GoalNear(t.x, t.y, t.z, 1);
-      await withTempMovements(bot, Movements, { canDig: false }, async () => {
-        try { await withTimeout(bot.pathfinder.goto(goal), 6000, stop); } catch (e) { /* le compte tranche */ }
-      });
-      for (let i = 0; i < 6 && diamonds() <= n0; i++) await sleep(250);
-    },
-    // Le reste du filon (voisins par les FACES, anti x-ray), floodFillVein garde lave + outil récoltant.
-    vein: async () => {
-      for (const [dx, dy, dz] of _DIA_FACES) {
-        if (tok && tok.cancelled) return;
-        const q = { x: t.x + dx, y: t.y + dy, z: t.z + dz };
-        let b = null;
-        try { b = bot.blockAt(vec3Lib(q.x, q.y, q.z)); } catch (e) { b = null; }
-        if (!b || !DIAMOND_ORES.has(b.name)) continue;
-        await withTimeout(floodFillVein(bot, q, tok), 60000, stop);
-      }
-    },
-    count: diamonds,
+    blockAt: () => bot.blockAt(vec3Lib(t.x, t.y, t.z)),
+    count: () => bot.inventory.items().reduce((s, i) => s + (i.name === 'diamond' ? i.count : 0), 0),
+    mine: () => withTimeout(mineVeinAt(bot, t, tok, 64, { standMs: 20000 }), 60000, () => { try { stopMotion(); } catch (e) {} }),
+    sleep,
   });
 }
 
@@ -14192,7 +14129,7 @@ async function _caveStairTo(t, tok) {
   let overshot = !tpd && !tok.cancelled && caveIronPick.stairOvershot(pos(), t);
   if (overshot) {
     // Descendu sous la grappe : on REMONTE vers elle en creusant (pas d'échec sec en 1 s).
-    await withTempMovements(bot, Movements, { canDig: true }, () => _caveGo(new pfGoals.GoalNear(t.x, t.y, t.z, 2), 60000, [], t, CAVE_DIG_IDLE_MS));   // refusée : l'approche fine prend le relais
+    await withTempMovements(bot, Movements, { canDig: true }, () => _caveGo(new pfGoals.GoalNear(t.x, t.y, t.z, 2), Math.min(60000, (tok.until || Infinity) - Date.now()), [], t, CAVE_DIG_IDLE_MS));   // refusée : l'approche fine prend le relais
   }
   const yEnd = pos() ? pos().y : yStart;
   const reached = !tpd && !!arrived();
@@ -14375,14 +14312,12 @@ async function runCaveIron(opts = {}) {
         }
         return _caveGotoOre(o, mineTok, errs, 30000, { tunnel: true, walkMs: 15000 });
       },
-      // Même garde que le ramassage opportuniste : jamais à travers la paroi (anti « x-ray »).
+      // Rien pris et toujours caché : le minerai est derrière la paroi (`hidden`).
       canSee: (o) => {
         const b = bot.blockAt(vec3Lib(o.x, o.y, o.z));
         if (!b) return false;
         return typeof bot.canSeeBlock === 'function' ? _diamondFaceVisible(o) : true;
       },
-      // Même geste que devant un diamant : se placer d'où une face est à portée et en vue, creuser permis.
-      reveal: (o) => _standAt(o, 12000, stop),
       canMine: () => _caveInvTier() >= 2,       // comme à la montagne
       repick: () => rebuildPickHere('cave', { ore: true }),
       mineVein: async (o) => {

@@ -68,15 +68,16 @@ test('filon : les voisins déjà emportés par mineVein sont signalés gone, pas
   assert.strictEqual(d.events.filter((e) => e.type === 'ore_gone').length, 2);
 });
 
-test('minerai non visible : jamais miné (pas à travers la paroi)', async () => {
-  const d = deps({ hidden: [20, 22, 24] });
+test('minerai caché : mineVein se place et ouvre lui-même ; rien gagné et toujours caché → hidden', async () => {
+  const d = deps({ hidden: [20, 22, 24], over: { mineVein: async () => 0 } });
   const r = await caveIron(Object.assign({ cave: cave(3) }, d));
   assert.strictEqual(r.ok, false);
   assert.strictEqual(r.reason, 'hidden');
   assert.strictEqual(r.hidden, 3);
-  assert.ok(!d.calls.some((c) => c.startsWith('mine:')));
   assert.strictEqual(d.events.at(-1).type, 'cave_failed');
   assert.strictEqual(d.events.at(-1).why, 'hidden');
+  const found = await caveIron(Object.assign({ cave: cave(3) }, deps({ hidden: [20, 22, 24] })));
+  assert.deepStrictEqual([found.ok, found.mined, found.hidden], [true, 3, 0], 'caché en arrivant, pris quand même');
 });
 
 test('grappe inatteignable → cave_failed unreachable, rien miné', async () => {
@@ -244,16 +245,4 @@ test('cave_target porte la source (live = fer vu par le bot, map = carte) — me
   const d2 = deps();
   await caveIron(Object.assign({ cave: cave(1) }, d2));
   assert.strictEqual(d2.events[0].src, 'map');
-});
-
-test('à portée mais caché : se placer face au minerai, puis miner ; toujours caché → hidden', async () => {
-  const hidden = [20];
-  const d = deps({ hidden, over: { reveal: async () => { hidden.length = 0; } } });
-  const r = await caveIron(Object.assign({ cave: cave(1) }, d));
-  assert.strictEqual(r.ok, true);
-  assert.strictEqual(r.mined, 1);
-  let tries = 0;
-  const d2 = deps({ hidden: [20], over: { reveal: async () => { tries++; } } });
-  assert.strictEqual((await caveIron(Object.assign({ cave: cave(1) }, d2))).reason, 'hidden');
-  assert.strictEqual(tries, 1);
 });

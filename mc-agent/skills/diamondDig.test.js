@@ -4,115 +4,67 @@ const assert = require('node:assert');
 const D = require('./diamondDig');
 
 const T = { x: 10, y: -14, z: 20 };
-const eyeAt = (dx = 0) => ({ x: 10.5 + dx, y: -13.5, z: 20.5 });
 
-/** Monde jouet : un bloc à T, une poche de diamants, une pioche. */
-function world(o = {}) {
-  const s = Object.assign({ name: 'deepslate_diamond_ore', eye: eyeAt(2), visible: true, held: 'iron_pickaxe',
-    diamonds: 0, lavaClear: true, digThrows: null, digNoEffect: false, dropLost: false, approachTo: null }, o);
-  const calls = [];
-  const deps = {
+/** Un bloc à T, un sac, et un minage de filon joué par `o.mine(s)` ; le geste lui-même a ses essais dans veinMine.test.js. → [verdict, raison, gagnés, cassé, coupé] */
+async function verdict(o = {}) {
+  const s = Object.assign({ name: 'deepslate_diamond_ore', gems: 2, cancelled: false, slept: 0, lateMs: Infinity }, o);
+  const r = await D.digVisibleOre(T, {
     blockAt: () => (s.name ? { name: s.name } : null),
-    eye: () => s.eye,
-    canSee: () => s.visible,
-    approachLook: async () => { calls.push('approach'); if (s.approachTo) Object.assign(s, s.approachTo); },
-    clearLava: async () => s.lavaClear,
-    equipPick: async () => { calls.push('equip'); return s.held; },
-    dig: async () => {
-      calls.push('dig');
-      if (s.digThrows) throw new Error(s.digThrows);
-      if (!s.digNoEffect) s.name = 'air';
-    },
-    pickup: async () => { calls.push('pickup'); if (!s.dropLost) s.diamonds += 1; },
-    vein: async () => { calls.push('vein'); },
-    count: () => s.diamonds,
-    cancelled: () => false,
-  };
-  return { s, deps, calls };
+    count: () => s.gems + (s.slept >= s.lateMs ? 1 : 0),
+    mine: async (t) => { assert.strictEqual(t, T); return o.mine ? o.mine(s) : assert.fail('rien à miner'); },
+    cancelled: () => s.cancelled,
+    sleep: async (ms) => { s.slept += ms; },
+  });
+  assert.ok(s.slept <= 300, `${s.slept} ms d’attente`);
+  return [r.outcome, r.why, r.mined, r.broken, !!r.interrupted];
 }
+/** Le bloc visé n'est plus là, `gems` diamants sont en poche, `dug` minerais ont été cassés par nous. */
+const broke = (gems, dug = 1) => (s) => { s.name = 'air'; s.gems += gems; return { dug, why: 'done' }; };
+const left = (r) => ({ mine: () => r });
 
-test('oreStateOf / eyeDist / digRefusal : états et raisons', () => {
-  assert.strictEqual(D.oreStateOf(null), 'unknown');
-  assert.strictEqual(D.oreStateOf({ name: 'air' }), 'gone');
-  assert.strictEqual(D.oreStateOf({ name: 'diamond_ore' }), 'ore');
-  assert.ok(Math.abs(D.eyeDist(eyeAt(3), T) - 3) < 1e-9);
-  const ok = { state: 'ore', dist: 3, visible: true, lavaLeft: false, blockName: 'deepslate_diamond_ore', held: 'iron_pickaxe' };
-  assert.strictEqual(D.digRefusal(ok), null);
-  assert.strictEqual(D.digRefusal(Object.assign({}, ok, { held: 'stone_pickaxe' })), 'no_tool');
-  assert.strictEqual(D.digRefusal(Object.assign({}, ok, { held: 'shield' })), 'no_tool');
-  assert.strictEqual(D.digRefusal(Object.assign({}, ok, { dist: 5 })), 'out_of_reach');
-  assert.strictEqual(D.digRefusal(Object.assign({}, ok, { visible: false })), 'not_visible');
-  assert.strictEqual(D.digRefusal(Object.assign({}, ok, { lavaLeft: true })), 'lava');
-  assert.strictEqual(D.digRefusal(Object.assign({}, ok, { state: 'gone' })), 'gone');
+test('oreStateOf : diamant, autre chose, chunk non chargé', () => {
+  assert.deepStrictEqual([null, { name: 'air' }, { name: 'diamond_ore' }].map((b) => D.oreStateOf(b)), ['unknown', 'gone', 'ore']);
 });
 
-test('diamant à portée et visible : équipe, casse, ramasse, suit le filon → mined', async () => {
-  const w = world();
-  const r = await D.digVisibleOre(T, w.deps);
-  assert.deepStrictEqual([r.outcome, r.mined, r.broken], ['mined', 1, true]);
-  assert.deepStrictEqual(w.calls, ['equip', 'dig', 'pickup', 'vein']);
+test('filon miné : tout ce qui est entré en poche ; la case du sac peut se remplir un instant après', async () => {
+  assert.deepStrictEqual(await verdict({ mine: broke(3, 3) }), ['mined', null, 3, true, false]);
+  assert.deepStrictEqual(await verdict({ mine: broke(0), lateMs: 100 }), ['mined', null, 1, true, false]);
+  // Un voisin pris, le bloc visé toujours là : des diamants, mais lui n'est pas cassé.
+  assert.deepStrictEqual(await verdict({ mine: (s) => { s.gems++; return { dug: 1, why: 'lava' }; } }), ['mined', null, 1, false, false]);
 });
 
-test('REJEU 25/10 : « arrivé » à 6 blocs (hors portée) → se place d\'abord, puis casse (plus de nothing_mined)', async () => {
-  const w = world({ eye: eyeAt(5.8), visible: false, approachTo: { eye: eyeAt(3), visible: true } });
-  const r = await D.digVisibleOre(T, w.deps);
-  assert.strictEqual(r.outcome, 'mined');
-  assert.strictEqual(w.calls[0], 'approach');
+test('cible périmée ou chunk non chargé : dit sans un geste', async () => {
+  assert.deepStrictEqual(await verdict({ name: 'air' }), ['gone', 'gone', 0, false, false]);
+  assert.deepStrictEqual(await verdict({ name: null }), ['blocked', 'unloaded', 0, false, false]);
 });
 
-test('placement raté : la raison est dite (out_of_reach / not_visible), jamais de dig', async () => {
-  const a = world({ eye: eyeAt(5.8) });
-  const ra = await D.digVisibleOre(T, a.deps);
-  assert.deepStrictEqual([ra.outcome, ra.why], ['blocked', 'out_of_reach']);
-  assert.ok(!a.calls.includes('dig'));
-  const b = world({ visible: false });
-  const rb = await D.digVisibleOre(T, b.deps);
-  assert.deepStrictEqual([rb.outcome, rb.why], ['blocked', 'not_visible']);
-  assert.ok(!b.calls.includes('dig'));
+test('disparu pendant la mise en place (un coéquipier) → gone ; cassé mais objet perdu → drop_lost, la carte l’oublie', async () => {
+  assert.deepStrictEqual(await verdict({ mine: broke(0, 0) }), ['gone', 'gone', 0, false, false]);
+  assert.deepStrictEqual(await verdict({ mine: broke(0) }), ['blocked', 'drop_lost', 0, true, false]);
 });
 
-test('cible périmée (air) : gone sans trajet ni dig', async () => {
-  const w = world({ name: 'air' });
-  const r = await D.digVisibleOre(T, w.deps);
-  assert.strictEqual(r.outcome, 'gone');
-  assert.deepStrictEqual(w.calls, []);
+test('jeton annulé : `cancelled`, sauf si des diamants sont déjà en poche', async () => {
+  const stop = (then) => (s) => { s.cancelled = true; return then(s); };
+  assert.deepStrictEqual(await verdict({ mine: stop(() => ({ dug: 0, why: 'cancelled' })) }), ['cancelled', 'cancelled', 0, false, false]);
+  assert.deepStrictEqual(await verdict({ mine: stop(broke(1)) }), ['mined', null, 1, true, false]);
 });
 
-test('le diamant disparaît pendant la mise en place (un coéquipier) → gone', async () => {
-  const w = world({ eye: eyeAt(6), approachTo: { name: 'air' } });
-  assert.strictEqual((await D.digVisibleOre(T, w.deps)).outcome, 'gone');
+test('laissé : la raison du minage, telle quelle', async () => {
+  for (const why of ['hidden', 'no_path', 'unreachable', 'no_tool', 'lava', 'Block not in view', 'Digging aborted: no_answer', 'dig_timeout']) {
+    assert.deepStrictEqual(await verdict(left({ dug: 0, why })), ['blocked', why, 0, false, false]);
+  }
+  assert.deepStrictEqual(await verdict(left({ dug: 0, why: 'done' })), ['blocked', 'dig_no_effect', 0, false, false]);
+  // Ce que rend withTimeout (index.js) à l'échéance, puis sur une erreur.
+  assert.deepStrictEqual(await verdict(left({ ok: false, reason: 'timeout' })), ['blocked', 'timeout', 0, false, false]);
+  assert.deepStrictEqual(await verdict(left({ ok: false, reason: 'error', err: 'bot.dig is not a function' })), ['blocked', 'bot.dig is not a function', 0, false, false]);
 });
 
-test('chunk non chargé → blocked unloaded', async () => {
-  const w = world({ name: null });
-  assert.deepStrictEqual(((r) => [r.outcome, r.why])(await D.digVisibleOre(T, w.deps)), ['blocked', 'unloaded']);
-});
-
-test('pioche de pierre seulement → blocked no_tool, jamais de dig', async () => {
-  const w = world({ held: 'stone_pickaxe' });
-  const r = await D.digVisibleOre(T, w.deps);
-  assert.deepStrictEqual([r.outcome, r.why], ['blocked', 'no_tool']);
-  assert.ok(!w.calls.includes('dig'));
-});
-
-test('lave non murable → blocked lava, ni équipement ni dig', async () => {
-  const w = world({ lavaClear: false });
-  const r = await D.digVisibleOre(T, w.deps);
-  assert.deepStrictEqual([r.outcome, r.why], ['blocked', 'lava']);
-  assert.ok(!w.calls.includes('dig'));
-});
-
-test('dig qui rejette → la raison remonte ; dig sans effet → dig_no_effect', async () => {
-  const a = world({ digThrows: 'Digging aborted' });
-  assert.match((await D.digVisibleOre(T, a.deps)).why, /^dig_error:/);
-  const b = world({ digNoEffect: true });
-  assert.strictEqual((await D.digVisibleOre(T, b.deps)).why, 'dig_no_effect');
-});
-
-test('bloc cassé mais drop perdu → blocked drop_lost, broken=true (la carte l\'oublie)', async () => {
-  const w = world({ dropLost: true });
-  const r = await D.digVisibleOre(T, w.deps);
-  assert.deepStrictEqual([r.outcome, r.why, r.broken], ['blocked', 'drop_lost', true]);
+test('coupé par la survie : `interrupted`, ce bloc n’y est pour rien', async () => {
+  for (const why of ['interrupted', 'displaced', 'dead', 'superseded', 'Digging aborted', 'Digging aborted: teleported', 'Digging aborted: tool', 'dig_displaced', 'dig_teleported']) {
+    assert.deepStrictEqual(await verdict(left({ dug: 0, why })), ['blocked', why, 0, false, true]);
+  }
+  assert.deepStrictEqual(await verdict(left({ dug: 0, why: 'timeout', wait_ms: 36000 })), ['blocked', 'timeout', 0, false, true], 'main prise tout du long');
+  assert.deepStrictEqual(await verdict(left({ dug: 0, why: 'timeout', wait_ms: 200 })), ['blocked', 'timeout', 0, false, false]);
 });
 
 test('createStrikeStore : banni au 2e échec du même bloc, levé après 10 min', () => {
