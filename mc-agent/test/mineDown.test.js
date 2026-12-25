@@ -101,3 +101,14 @@ test('mineDown: AVEC land, les gardes lave/vide d origine tiennent toujours', as
   const empty = columnBot({ layers: { 62: 'dirt' } });
   assert.deepStrictEqual(await mineDown(empty.bot, { count: 3, land: { sleep: empty.sleep } }), { ok: false, reason: 'void_below' });
 });
+
+test('mineDown : 25/12, la roche à la pioche en pierre et la terre à la pelle ; le puits de l abri garde l outil le plus rapide', async () => {
+  for (const [shelter, rock] of [[{}, 'stone_pickaxe'], [{ digTimeoutMs: 500 }, 'iron_pickaxe']]) {
+    const { bot, sleep } = columnBot({ layers: { 63: 'dirt', 62: 'stone', 61: 'andesite', 60: 'stone' } });
+    const used = [];
+    bot.inventory.items = () => ['iron_pickaxe', 'stone_pickaxe', 'iron_shovel'].map((name) => ({ name, count: 1 }));
+    bot.equip = async (i) => { used.push(i.name); };
+    assert.strictEqual((await mineDown(bot, Object.assign({ count: 3, land: { sleep } }, shelter))).dug, 3);
+    assert.deepStrictEqual(used, ['iron_shovel', rock, rock]);
+  }
+});

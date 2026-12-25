@@ -229,7 +229,7 @@ const { planSmeltRaw } = require('./bank');   // fonte périodique du brut or/fe
 const { tunnelTo: _tunnelToRaw } = require('./skills/tunnelTo');   // enveloppé plus bas (bilan des pas)
 const { carveTo } = require('./skills/carveTo');
 const { junkItems, ITEMS_FOR } = require('./quota');
-const { Y_OPT, pickaxePlan, pickaxeRecraftPlan, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, smeltPlan, smeltReady, isNearlyBroken } = require('./gear');
+const { Y_OPT, pickaxePlan, pickaxeRecraftPlan, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, smeltPlan, smeltReady, isNearlyBroken, needsStonePick, ironUsesLeft, installPickRule } = require('./gear');
 // Torche tous les N paliers de branch-mine (mob-aware phase B) — best-effort : sans torche
 // en poche le minage continue sans (zéro coût en peaceful, sécurité en non-pacifique).
 const TORCH_EVERY = 12;   // 24/10 (Massii « moins de torches ») : + espacement ≥ 11 blocs (torches.js)
@@ -8305,6 +8305,7 @@ async function runGoalSkill(goal, gen) {
     // Blessé avec de quoi cuire, il s'arrête entre deux paliers le temps du repas (lot de soin) ; en forme, ce crochet ne fait rien.
     const _dCook = { onSurvivalTick: typeof healCookMine === 'function' ? healCookMine : null };
     const _dArgs = Object.assign(_dCook, goal.args, goal.name === 'descend_y16' ? { stopWhen: ironCaveWatch(goal.name) } : null);
+    if (!_tok.cancelled && typeof rebuildPickHere === 'function') await rebuildPickHere('descend', { calm: true });   // avant le cap : poser la table tourne la tête
     await applyDescendHeading();
     let r = await descendDiagonal(bot, _dArgs, _tok);
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
@@ -11125,33 +11126,44 @@ let _noPickStuckAt = 0;
 /**
  * Refait une pioche en pierre ICI (table portable). Celle en bois ou en or n'en dispense pas : elle ne récolte pas le fer (24/12,
  * carteD14/NethBot3 : 13 minerais visités en 69 s, aucun cassé, pierres et bâtons en poche).
- * → a-t-il de quoi travailler ? `ore` : pierre ou mieux ; sinon (percer la roche), n'importe quelle pioche.
+ * FER PRESQUE USÉ (25/12, siteE7/NethBot1 : 250 coups de fer en 5 min dans l'ardoise, neuf bâtons en poche, puis quatre filons de diamant
+ * refusés) : elle se refait aussi à 60 coups de fer ou moins, sans marcher, si rien ne presse ; deux bâtons restent pour celle en diamant.
+ * → a-t-il de quoi travailler ? `ore` : pierre ou mieux ; sinon (percer la roche), n'importe quelle pioche. `calm` : jamais sous la menace.
  */
-async function rebuildPickHere(where, { ore = false } = {}) {
+async function rebuildPickHere(where, { ore = false, calm = false } = {}) {
   _lastPickRebuildWhy = null;
-  const n = (re) => ((bot.inventory && bot.inventory.items()) || []).reduce((s, i) => s + (i && re.test(i.name) ? i.count : 0), 0);
-  const good = () => n(/^(stone|iron|diamond|netherite)_pickaxe$/) > 0;
+  const items = () => (bot.inventory && bot.inventory.items()) || [];
+  const n = (re) => items().reduce((s, i) => s + (i && re.test(i.name) ? i.count : 0), 0);
+  const has = () => n(/^(stone|iron|diamond|netherite)_pickaxe$/) > 0;
+  const good = () => has() && (ore || typeof needsStonePick !== 'function' || !needsStonePick(items()));
   if (good()) return true;
+  const low = has();
+  const tag = low ? { why: 'iron_low', left: ironUsesLeft(items()) } : null;
+  const sticks = low ? 4 : 2;
+  const yaw = bot.entity && bot.entity.yaw;
   const stone = () => n(/^(cobblestone|cobbled_deepslate)$/);
   const left = () => !ore && n(/_pickaxe$/) > 0;
-  const pocket = () => [stone() >= 3, n(/^stick$/), n(/_planks$/), n(/_log$/)].join();
-  const lacks = stone() < 3 || (n(/^stick$/) < 2 && n(/_planks$/) < 2 && n(/_log$/) < 1);
+  if ((low || calm) && (_caveAlert() || craftCombatNow() || craftLowHpBlocked() || isInWater(bot))) return left();
+  const pocket = () => [low, stone() >= 3, n(/^stick$/), n(/_planks$/), n(/_log$/)].join();
+  const lacks = stone() < 3 || (n(/^stick$/) < sticks && !items().some((i) => i && (/_log$/.test(i.name) || (/_planks$/.test(i.name) && i.count >= 2))));
   // Même poche qu'au dernier échec (le filon ou la jambe d'après) : sans matière c'est encore non, un craft raté attend 30 s. Ni essai ni ligne.
   if (_pickMiss && _pickMiss.pocket === pocket() && (lacks || Date.now() - _pickMiss.at < 30000)) { _lastPickRebuildWhy = _pickMiss.why; return left(); }
   const miss = (why, more) => {
     _lastPickRebuildWhy = why;
     _pickMiss = { why, pocket: pocket(), at: Date.now() };
-    emit({ type: 'pick_rebuild_failed', where, reason: why, ...more });
+    emit({ type: 'pick_rebuild_failed', where, reason: why, ...tag, ...more });
     return left();
   };
   try {
-    if (!lacks && n(/^stick$/) < 2) await withTimeout(craftSmart({ name: 'stick', count: 1 }), 30000, () => {});
-    if (lacks || n(/^stick$/) < 2) return miss('no_matter', { cobble: stone(), sticks: n(/^stick$/) });
-    const r = await withTimeout(craftSmart({ name: 'stone_pickaxe', count: 1 }), 45000, () => {});
+    if (!lacks && n(/^stick$/) < sticks) await withTimeout(craftSmart({ name: 'stick', count: 1 }), 30000, () => {});
+    if (lacks || n(/^stick$/) < sticks) return miss('no_matter', { cobble: stone(), sticks: n(/^stick$/) });
+    const r = await withTimeout(craftSmart({ name: 'stone_pickaxe', count: 1, _inPlace: low }), 45000, () => {});
     if (!good()) return miss((r && r.reason) || 'craft_failed');
-    emit({ type: 'pick_rebuilt', where });
+    emit({ type: 'pick_rebuilt', where, ...tag });
     return true;
   } catch (e) { return miss('error'); }
+  // La table posée a tourné la tête : l'escalier et la galerie partent devant lui. Un duel ou une fuite commencé depuis garde la sienne.
+  finally { if (calm && Number.isFinite(yaw) && !_caveAlert()) { try { await bot.look(yaw, 0, true); } catch (e) { /* le cap reste celui du regard */ } } }
 }
 
 // ─── FONDRE EN MINANT (21/10, furnaceJob.js) ─────────────────────────────────────────────────────
@@ -12700,13 +12712,14 @@ async function _forgeRun(where, plan, armorOpts, ms, goalName) {
   return gained || some;
 }
 
-/** Chasse aux diamants (skill de 15 min sans hook) : four du fond et forge ENTRE deux cibles. Jamais de throw. */
+/** Chasse aux diamants (skill de 15 min sans hook) : four du fond, forge et pioche en pierre ENTRE deux cibles. Jamais de throw. */
 async function caveGearTick(tok) {
   try {
     if (tok && tok.cancelled) return;
     await furnaceJobTick();
     if (tok && tok.cancelled) return;
     await mineForgeTick();
+    if (!(tok && tok.cancelled) && typeof rebuildPickHere === 'function') await rebuildPickHere('cave_next', { calm: true });
   } catch (e) { swallow('forge:cave', e); }
 }
 
@@ -19438,6 +19451,7 @@ async function branchMine(b, opts, token) {
     }
   } catch (e) { emit({ type: 'bm_crash_guard_error', err: String((e && e.message) || e).slice(0, 160) }); }
   try {
+    if (!(token && token.cancelled) && typeof rebuildPickHere === 'function') await rebuildPickHere('gallery', { calm: true });
     const r = saySteps('gallery', await _branchMineRaw(b, o, token));
     // RETOUR VIDE (24/10) : aucun coup de pioche, aucun minerai → `bm_bail {reason}` et, hors jeton
     // annulé, un ÉCHEC pour le planner (goal_failed + failStreak) au lieu d'un ok:true silencieux qui
@@ -22086,6 +22100,7 @@ if (NO_GIVE) {
 }
 bot.loadPlugin((b) => installFindCorners(b, { emit, onError: (e) => swallow('find:corners', e) }));   // arbres et tables aux coins de sections, invisibles pour mineflayer
 bot.loadPlugin(pathfinder);
+bot.loadPlugin((b) => installPickRule(b));   // la roche se creuse à la pierre, le fer reste pour les minerais
 keepPathCells();   // passer sur un coffre, ou s'arrêter pile au but : « No path » dès que le calcul était coupé au mauvais moment
 let _placeDropAt = 0;
 installPlaceReturnGuard(bot, { onDrop: (why, at) => {   // sinon un retour de pose impossible paralyse le pathfinder pour de bon (piège #82)

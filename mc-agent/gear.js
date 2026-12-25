@@ -81,6 +81,30 @@ function cheapestPickFor(items, blockName) {
   return (free || best).name;
 }
 
+/** Il ne reste que du fer pour creuser, et IRON_KEEP coups ou moins : il faut une pioche en pierre. Vrai aussi sans aucune pioche. */
+function needsStonePick(items) {
+  return !listPicks(items).some((p) => p.tier > 0 && p.name !== 'iron_pickaxe') && _ironUsesLeft(items || []) <= IRON_KEEP;
+}
+
+/**
+ * Le pathfinder suit cheapestPickFor (25/12 : il prend l'outil le plus RAPIDE du sac, donc le fer pour toute la roche ; 21 pioches en fer
+ * cassées en huit parties, 3,9 min sans diamant après chacune). L'A* l'appelle pour chaque bloc étudié : le sac n'est relu que si la réponse est du fer.
+ */
+function installPickRule(bot) {
+  const pf = bot && bot.pathfinder;
+  if (!pf || typeof pf.bestHarvestTool !== 'function' || pf._mcaPickRule) return false;
+  pf._mcaPickRule = true;
+  const fastest = pf.bestHarvestTool;
+  pf.bestHarvestTool = (block) => {
+    const tool = fastest(block);
+    if (!tool || tool.name !== 'iron_pickaxe') return tool;
+    const items = bot.inventory.items();
+    const name = cheapestPickFor(items, block.name);
+    return (name !== tool.name && items.find((i) => i.name === name)) || tool;
+  };
+  return true;
+}
+
 /**
  * Plan de maintenance d'outillage : que crafter MAINTENANT ?
  *  → {craft: 'stone_pickaxe'|'iron_pickaxe', why} | {ok:true} | {ok:false, needs}
@@ -343,5 +367,5 @@ function isMinimallyArmored(worn, hasShield) {
 }
 
 module.exports = {
-  wearRatio, isNearlyBroken, WEAR_REPLACE, Y_OPT, TIER_FOR, listPicks, bestTier, cheapestPickFor, pickaxePlan,
+  wearRatio, isNearlyBroken, WEAR_REPLACE, Y_OPT, TIER_FOR, listPicks, bestTier, cheapestPickFor, needsStonePick, ironUsesLeft: _ironUsesLeft, installPickRule, pickaxePlan,
   pickaxeRecraftPlan, STONE_TOOL_MATERIALS, mostLackingType, armorPlan, ARMOR_PIECES, bestArmorToEquip, armorUpgradePlan, isMinimallyArmored, smeltPlan, smeltReady };

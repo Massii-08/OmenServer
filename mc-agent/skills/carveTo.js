@@ -8,7 +8,7 @@
 const { tunnelTo } = require('./tunnelTo');
 const { pillarUp, SCAFFOLD } = require('./pillarUp');
 const { stairStep, defaultStepUp, isFluid, DIRS } = require('./digOut');
-const { bestToolFor } = require('../tools');
+const { rockToolFor } = require('./digRetry');
 const { boundedDig, boundedEquip } = require('../digBound');
 
 let vec3; try { vec3 = require('vec3'); } catch (e) { vec3 = null; }
@@ -79,7 +79,7 @@ async function carveTo(bot, t, opts = {}, token = null) {
     const blocks = noPillar ? 0 : items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
     const plan = carvePlan({ pos, t, blocks, clear: (h) => pillarClear(read, pos, h) });
     if (plan.act === 'pillar') {
-      const r = await pillar(bot, { height: Math.min(4, plan.height) }, token, { bestToolFor });   // par 4 : le danger se relit entre deux
+      const r = await pillar(bot, { height: Math.min(4, plan.height) }, token, { bestToolFor: rockToolFor });   // par 4 : le danger se relit entre deux
       if (!(r && r.placed > 0)) { noPillar = true; why = (r && r.reason) || why; }
     } else if (plan.act === 'tunnel') {
       const r = await tunnel(bot, t, { maxSteps: 6, handBusy: opts.handBusy }, token);
@@ -93,7 +93,7 @@ async function carveTo(bot, t, opts = {}, token = null) {
         for (const c of s.dig) {
           const b = read(c.x, c.y, c.z);
           if (!b || b.boundingBox !== 'block') continue;
-          const tool = bestToolFor(bot, b);
+          const tool = rockToolFor(bot, b);
           if (tool) await boundedEquip(bot, tool, 'hand');
           await boundedDig(bot, b, { token });
           if (token && token.cancelled) return done(false, 'cancelled');

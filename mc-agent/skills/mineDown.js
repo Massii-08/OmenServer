@@ -1,6 +1,7 @@
 'use strict';
 // `mine down <n>` : creuse le bloc sous les pieds n fois, outil auto, garde-fou lave/vide.
 const { bestToolFor } = require('../tools');
+const { rockToolFor } = require('./digRetry');
 const { boundedDig, boundedEquip } = require('../digBound');
 const DANGER = new Set(['lava', 'flowing_lava', 'water', 'flowing_water']);
 const VOID = new Set(['air', 'cave_air', 'void_air']);
@@ -46,7 +47,7 @@ async function mineDown(bot, { count = 1, land = null, digTimeoutMs = null } = {
     if (below2 && DANGER.has(below2.name)) return dug > 0 ? { ok: false, dug, reason: 'danger_below' } : { ok: false, reason: 'danger_below' };
     // Avec `land` le bot va RÉELLEMENT tomber dans la case creusée : il faut un fond plein sous elle.
     if (land && (!below2 || VOID.has(below2.name))) return dug > 0 ? { ok: false, dug, reason: 'cave_below' } : { ok: false, reason: 'cave_below' };
-    const tool = bestToolFor(bot, below);
+    const tool = (digTimeoutMs ? bestToolFor : rockToolFor)(bot, below);   // l'abri de nuit se creuse au plus vite
     if (digTimeoutMs) { if (tool) await boundedEquip(bot, tool, 'hand'); }
     else if (tool) { try { await bot.equip(tool, 'hand'); } catch (e) {} }
     const y0 = pos.y;                                  // un NOMBRE (copie) : la position est mutée en place

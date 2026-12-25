@@ -120,3 +120,19 @@ test('carvePlan : pilier seulement presque dessous, avec les blocs qu il faut', 
   assert.strictEqual(P({ t: { x: 8, y: 51, z: 0 } }).act, 'tunnel');
   assert.strictEqual(P({ t: { x: 2, y: 40, z: 0 } }).act, 'tunnel');
 });
+
+test('25/12 : la roche à la pioche en pierre, au pilier comme aux marches ; le fer pour le minerai, la pelle pour la terre', async () => {
+  const f = { x: 1, y: 58, z: 0 };
+  for (const cobble of [0, 32]) {
+    const m = make({ cobble, world: { '1,58,0': 'furnace' } });
+    for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) Object.assign(m.world, { [`${x},53,${z}`]: 'dirt', [`${x},54,${z}`]: 'iron_ore' });
+    const pocket = m.bot.inventory.items, used = {}, { pillar } = m.opts, dig = m.bot.dig;
+    m.bot.inventory.items = () => ['iron_pickaxe', 'stone_pickaxe', 'iron_shovel'].map((name) => ({ name, count: 1 })).concat(pocket().slice(1));
+    m.bot.equip = async (i) => { m.bot.heldItem = i; };
+    m.bot.dig = async (b) => { (used[b.name] = used[b.name] || new Set()).add(m.bot.heldItem.name); return dig(b); };
+    m.opts.pillar = (b, a, tok, deps) => { for (const name of ['stone', 'dirt', 'iron_ore']) (used[name] = used[name] || new Set()).add(deps.bestToolFor(b, { name }).name); return pillar(b, a); };
+    assert.strictEqual((await carveTo(m.bot, f, m.opts)).ok, true);
+    assert.strictEqual(m.calls.pillar > 0, cobble > 0);
+    assert.deepStrictEqual(['stone', 'dirt', 'iron_ore'].map((k) => [...used[k]].join()), ['stone_pickaxe', 'iron_shovel', 'iron_pickaxe']);
+  }
+});
