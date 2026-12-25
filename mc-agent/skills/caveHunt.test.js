@@ -354,3 +354,26 @@ test('coupure : QUI a coupé (by) remonte dans diamond_cave_result', async () =>
   const res = events.filter((e) => e.type === 'diamond_cave_result');
   assert.deepStrictEqual([res[0].outcome, res[0].why, res[0].by], ['interrupted', 'goal_changed', 'fleeFrom@fleeFrom.js:12']);
 });
+
+test('caveHunt : une coupure qui rapproche ne compte pas, et à deux pas du diamant on insiste (25/12)', async () => {
+  const { MAX_INTERRUPTS } = require('./caveHunt');
+  const D = { x: 0, y: -50, z: 0 };
+  // Coupé à 46, 36, 26 puis 16 blocs : il y arrive, on ne le laisse pas là (siteC10/NethBot2 : 60, 30, 17, abandonné).
+  const bot = botWith([['iron_pickaxe', 1]], { x: 56, y: -50, z: 0 });
+  let trips = 0;
+  const near = await caveHunt(bot, {
+    material: 'diamond', count: 1, nextOreTarget: () => null, scanLocal: (b, m, ex) => (ex.has('0,-50,0') ? null : D),
+    goTo: async () => { trips++; bot.entity.position.x -= 10; return bot.entity.position.x <= 6 ? true : 'interrupted'; }, mineAt: async () => 2,
+  });
+  assert.deepStrictEqual([near.ok, near.got, trips], [true, 2, 5]);
+  // Coupé sans avancer : trois fois de loin, six fois à huit blocs (siteD14/NethBot1 : 39, 8, 7 blocs, puis reparti ailleurs).
+  const tries = async (x) => {
+    let n = 0;
+    await caveHunt(botWith([['iron_pickaxe', 1]], { x, y: -50, z: 0 }), {
+      material: 'diamond', count: 1, nextOreTarget: () => null, scanLocal: (b, m, ex) => (ex.has('0,-50,0') ? null : D),
+      goTo: async () => { n++; return 'interrupted'; }, mineAt: async () => 0,
+    });
+    return n;
+  };
+  assert.deepStrictEqual([await tries(30), await tries(8)], [MAX_INTERRUPTS, 2 * MAX_INTERRUPTS]);
+});

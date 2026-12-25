@@ -185,11 +185,11 @@ async function caveHunt(bot, opts = {}, token = null) {
   const exactOut = (k) => goneKeys.has(k) || !!(strikes && strikes.banned(k));
   // Coupures (réflexe de combat, fuite, détour d'un timer, TP) : pas un verdict sur la grappe — on la
   // retente après que le pathfinder s'est libéré, au plus MAX_INTERRUPTS fois PAR GRAPPE et par appel.
-  const interrupts = [];                     // [{ k, n }]
+  const interrupts = [];                     // [{ k, n, best }] ; best : la plus courte distance atteinte
   const softSkip = new Set();                // grappes laissées pour CET appel (non persistées)
   const interruptCount = (t) => {
     for (const e of interrupts) { const q = parseKey(e.k); if (q && Math.hypot(q.x - t.x, q.y - t.y, q.z - t.z) <= CLUSTER_R) return e; }
-    const e = { k: keyOf(t), n: 0 }; interrupts.push(e); return e;
+    const e = { k: keyOf(t), n: 0, best: Infinity }; interrupts.push(e); return e;
   };
   const isDiamond = oreBase(material) === 'diamond';
   const nowFn = opts.now || Date.now;
@@ -265,9 +265,14 @@ async function caveHunt(bot, opts = {}, token = null) {
     if (token && token.cancelled) { result(target, t0, 'cancelled', { why: 'cancelled' }); return { ok: false, reason: 'cancelled', got }; }
     if (!tr.reached && tr.interrupted) {
       const e = interruptCount(target);
-      e.n++;
+      // Coupé, mais trois blocs plus près que jamais : il y arrive, le compte repart. Et à 12 blocs on insiste deux fois plus
+      // (25/12 : 39, 8 puis 7 blocs, et reparti ailleurs ; 10 filons laissés ainsi en six parties).
+      const p = bot.entity && bot.entity.position;
+      const d = p ? Math.hypot(target.x - p.x, target.y - p.y, target.z - p.z) : Infinity;
+      e.n = d <= e.best - 3 ? 1 : e.n + 1;
+      e.best = Math.min(e.best, d);
       result(target, t0, 'interrupted', Object.assign({ why: tr.why || 'interrupted', tries: e.n }, tr.by ? { by: tr.by } : {}));
-      if (e.n >= MAX_INTERRUPTS) softSkip.add(keyOf(target));
+      if (e.n >= (d <= 12 ? 2 : 1) * MAX_INTERRUPTS) softSkip.add(keyOf(target));
       // Laisser le réflexe finir (fuite, couvert, détour) AVANT de reposer notre but : sinon on lui vole
       // le pathfinder à notre tour.
       if (opts.settle) { try { await opts.settle(); } catch (err) { /* best-effort */ } }
