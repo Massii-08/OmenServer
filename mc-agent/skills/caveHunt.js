@@ -51,13 +51,13 @@ function _defaultScanLocal(bot, material, skip, maxDistance, out = null) {
 /**
  * Cibles inatteignables mises de côté ENTRE deux appels (24/10 : 203 `cave_unreachable` pour 91 cibles
  * distinctes en 106 min — le Set local à chaque appel faisait retenter les mêmes à chaque reprise du but).
- * TTL : une grotte peut devenir atteignable (un coéquipier l'a ouverte, le bot est ailleurs).
+ * TTL : une grotte peut devenir atteignable (un coéquipier l'a ouverte, le bot est ailleurs). Une clé peut avoir le sien.
  */
 function createSkipStore(ttlMs = 20 * 60 * 1000, nowFn = Date.now) {
-  const m = new Map();
-  const live = (k) => { const t = m.get(k); if (t == null) return false; if (nowFn() - t >= ttlMs) { m.delete(k); return false; } return true; };
+  const m = new Map();                       // clé → fin de la mise de côté
+  const live = (k) => { const t = m.get(k); if (t == null) return false; if (nowFn() >= t) { m.delete(k); return false; } return true; };
   return {
-    add(k) { m.set(k, nowFn()); },
+    add(k, ttl = ttlMs) { m.set(k, nowFn() + ttl); },
     has(k) { return live(k); },
     keys() { return [...m.keys()].filter(live); },
     size() { return this.keys().length; },
@@ -65,6 +65,7 @@ function createSkipStore(ttlMs = 20 * 60 * 1000, nowFn = Date.now) {
   };
 }
 const sharedSkipStore = createSkipStore();
+const sharedLateStore = createSkipStore(2 * 60 * 1000);   // entourés de tireurs (opts.crowded)
 // Échecs « arrivé mais pas cassé » PAR BLOC (25/10) : 2 sur la même case → écartée 10 min. Partagé
 // entre reprises du but (même raison que sharedSkipStore). Cf. diamondDig.createStrikeStore.
 const sharedStrikeStore = createStrikeStore();
@@ -151,6 +152,7 @@ function pickTierOf(inv) {
  *              'cancelled', why, mined, broken } ; prioritaire sur mineAt
  *   oreState(pos): 'ore'|'gone'|'unknown' — relu AVANT le départ (cible périmée = sautée sans échec)
  *   strikeStore: échecs par bloc (défaut : aucun) — 2 `blocked` sur la même case → écartée 10 min
+ *   crowded(pos): entourée de tireurs ? Elle passe derrière les autres pendant 2 min (lateStore) ; s'il n'y a qu'elle, on y va
  *   emit       : événements
  *
  * → { ok:true, got } | { ok:false, reason:'no_cave_target'|'no_pick'|'cancelled', got }
@@ -177,7 +179,8 @@ async function caveHunt(bot, opts = {}, token = null) {
 
   const skip = new Set();
   const store = opts.skipStore || null;     // persistant entre appels (index : sharedSkipStore)
-  if (store) { for (const k of store.keys()) skip.add(k); }
+  const late = opts.lateStore || sharedLateStore;
+  const crowded = (t) => { try { return !!(opts.crowded && opts.crowded(t)); } catch (e) { return false; } };
   const markSkip = (t) => { const k = keyOf(t); skip.add(k); if (store) store.add(k); };
   // Clés EXACTES écartées (pas la grappe) : cibles disparues (`gone`) et blocs à 2 échecs (strikes).
   const strikes = opts.strikeStore || null;
@@ -198,6 +201,37 @@ async function caveHunt(bot, opts = {}, token = null) {
     emit(Object.assign({ type: 'diamond_cave_result', outcome, took_s: Math.round((nowFn() - t0) / 100) / 10,
       mined: 0, why: null, x: target.x, y: target.y, z: target.z }, extra));
   };
+  /** La prochaine cible, sans celles de `aside` : { target, src, ores } ou null. */
+  const choose = (from, aside) => {
+    const out = new Set([...skip, ...softSkip, ...aside]);
+    const excluded = { has: (k) => out.has(k) || exactOut(k), [Symbol.iterator]: () => out.values() };
+    // ORDRE : ce que le bot VOIT d'abord, la carte ensuite. Mesure live 26/07 : avec la carte en
+    // premier, 95 cibles sur 98 étaient `cave_unreachable` et pas un seul diamant miné — on visait
+    // des minerais cartographiés à des centaines de blocs, derrière de la roche pleine que le
+    // pathfinder ne sait pas traverser. Un minerai VISIBLE est dans les chunks chargés, donc
+    // atteignable ; un minerai cartographié n'est qu'une rumeur.
+    const scanLocal = opts.scanLocal || _defaultScanLocal;
+    const seen = { count: 0 };
+    let target = scanLocal(bot, material, excluded, opts.localRange || 48, seen);
+    if (target && !nearSkipped(excluded, target)) return { target, src: 'local', ores: seen.count || 1 };   // scanLocal injecté : il peut ignorer la grappe
+    // La carte ne connaît que les clés exactes : une cible voisine d'une grappe mise de côté est
+    // ajoutée au filtre exact et on redemande (borné).
+    const exact = new Set([...out, ...goneKeys, ...(strikes ? strikes.bannedKeys() : [])]);
+    for (let i = 0; i < 32; i++) {
+      target = pickNext(memory, world, from, {
+        allowTypes: [oreBase(material)],
+        exposedOnly: true,      // JAMAIS un minerai enterré : on n'exploite que le visible
+        excludeWet: true,       // JAMAIS une grotte inondée (exigence explicite, non négociable)
+        pickTier: tier,
+        maxDist,
+        skip: exact,
+      });
+      if (!target) return null;
+      if (!nearSkipped(excluded, target)) return { target, src: 'memory', ores: seen.count || 1 };
+      exact.add(keyOf(target));
+    }
+    return null;
+  };
   const maxAttempts = opts.maxAttempts || 40;  // garde anti-boucle chaude (goTo qui rend tout de suite)
   let attempts = 0;
   let got = 0;
@@ -207,39 +241,18 @@ async function caveHunt(bot, opts = {}, token = null) {
     // enchaînait 6 grappes à 5,9 PV (NethBot1, 24/10) pendant que les réflexes lui volaient le pathfinder.
     if (opts.hpOk && !opts.hpOk()) return { ok: got > 0, reason: got > 0 ? undefined : 'low_hp', got };
     if (++attempts > maxAttempts) return { ok: got > 0, reason: got > 0 ? undefined : 'attempts', got };
-    const excluded = { has: (k) => skip.has(k) || softSkip.has(k) || exactOut(k), [Symbol.iterator]: function* () { yield* skip; yield* softSkip; } };
+    if (store) { for (const k of store.keys()) skip.add(k); }   // relu à chaque cible : la coquille y écrit pendant le trajet (index.js, packShell)
     const from = bot.entity && bot.entity.position ? bot.entity.position : null;
-    // ORDRE : ce que le bot VOIT d'abord, la carte ensuite. Mesure live 26/07 : avec la carte en
-    // premier, 95 cibles sur 98 étaient `cave_unreachable` et pas un seul diamant miné — on visait
-    // des minerais cartographiés à des centaines de blocs, derrière de la roche pleine que le
-    // pathfinder ne sait pas traverser. Un minerai VISIBLE est dans les chunks chargés, donc
-    // atteignable ; un minerai cartographié n'est qu'une rumeur.
-    const scanLocal = opts.scanLocal || _defaultScanLocal;
-    const seen = { count: 0 };
-    let target = scanLocal(bot, material, excluded, opts.localRange || 48, seen);
-    if (target && nearSkipped(excluded, target)) target = null;   // scanLocal injecté qui ignore la grappe
-    let src = target ? 'local' : null;
-    if (target) emit({ type: 'cave_local', material, x: target.x, y: target.y, z: target.z });
-    if (!target) {
-      // La carte ne connaît que les clés exactes : une cible voisine d'une grappe mise de côté est
-      // ajoutée au filtre exact et on redemande (borné).
-      const exact = new Set([...skip, ...softSkip, ...goneKeys, ...(strikes ? strikes.bannedKeys() : [])]);
-      for (let i = 0; i < 32; i++) {
-        target = pickNext(memory, world, from, {
-          allowTypes: [oreBase(material)],
-          exposedOnly: true,      // JAMAIS un minerai enterré : on n'exploite que le visible
-          excludeWet: true,       // JAMAIS une grotte inondée (exigence explicite, non négociable)
-          pickTier: tier,
-          maxDist,
-          skip: exact,
-        });
-        if (!target || !nearSkipped(excluded, target)) break;
-        exact.add(keyOf(target));
-        target = null;
-      }
-      if (target) src = 'memory';
+    let next = choose(from, late.keys());
+    for (let i = 0; i < 8 && next && crowded(next.target); i++) {
+      late.add(keyOf(next.target));
+      emit({ type: 'cave_crowded', x: next.target.x, y: next.target.y, z: next.target.z });
+      next = choose(from, late.keys());
     }
-    if (!target) return { ok: got > 0, reason: got > 0 ? undefined : 'no_cave_target', got };
+    if (!next && late.size()) next = choose(from, []);         // il n'y a qu'elle : on y va quand même
+    if (!next) return { ok: got > 0, reason: got > 0 ? undefined : 'no_cave_target', got };
+    const { target, src } = next;
+    if (src === 'local') emit({ type: 'cave_local', material, x: target.x, y: target.y, z: target.z });
 
     // CIBLE PÉRIMÉE (25/10 : `empty took_s 0` sur de l'air) : la carte garde les minerais déjà cassés
     // (caveHunt ne lui disait jamais rien). On relit la case AVANT de partir ; plus un diamant → on
@@ -257,7 +270,7 @@ async function caveHunt(bot, opts = {}, token = null) {
     emit({ type: 'cave_target', material, x: target.x, y: target.y, z: target.z, d: got });
     if (oreBase(material) === 'diamond') {
       const dist = from ? Math.round(Math.hypot(target.x - from.x, target.y - from.y, target.z - from.z)) : null;
-      emit({ type: 'diamond_cave_target', x: target.x, y: target.y, z: target.z, dist, ores: seen.count || 1, src });
+      emit({ type: 'diamond_cave_target', x: target.x, y: target.y, z: target.z, dist, ores: next.ores, src });
     }
     const t0 = nowFn();
     let tr;
@@ -315,6 +328,6 @@ async function caveHunt(bot, opts = {}, token = null) {
 }
 
 module.exports = {
-  caveHunt, pickTierOf, createSkipStore, sharedSkipStore, sharedStrikeStore, oreNamesOf,
+  caveHunt, pickTierOf, createSkipStore, sharedSkipStore, sharedLateStore, sharedStrikeStore, oreNamesOf,
   CLUSTER_R, nearSkipped, approachBudgetMs, legWaypoint, normalizeTravel, MAX_INTERRUPTS,
 };

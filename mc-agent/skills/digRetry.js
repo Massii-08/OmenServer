@@ -14,6 +14,7 @@ const DIG_BUSY_MS = 90000;          // survie comprise : au-delà, l'appelant d�
 const CUT_PAUSE_MS = 100;
 const FOREIGN_DIG_WAIT_MS = 3000;   // dig d'un autre en cours : on le laisse finir (minerai = ~1-2 s)
 const BUSY_WAIT_MS = 15000;         // repas, duel, fuite : tous bornés plus court que ça
+const SHELL_WAIT_MS = 60000;        // fermé dans sa coquille (index.js, packShell, 50 s au plus) : un coup de pioche l'ouvrirait
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function isTransientDigError(msg) { return /aborted/i.test(String(msg || '')); }
@@ -40,7 +41,7 @@ async function waitHandFree(bot, { token = null, busy = null, stepMs = 100, digM
     const h = handHolder(bot, busy);
     if (!h) return true;
     if (token && token.cancelled) return false;
-    if (Date.now() - t0 >= (h === 'dig' ? digMs : busyMs)) return false;
+    if (Date.now() - t0 >= (h === 'dig' ? digMs : h === 'shell' ? SHELL_WAIT_MS : busyMs)) return false;
     await _sleep(Math.max(1, stepMs));
   }
 }

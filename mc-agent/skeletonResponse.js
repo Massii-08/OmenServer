@@ -27,6 +27,9 @@ const RUSH_FLOOR_HP = 4;
 const FINISH_MIN_HP = 8;       // un seul coup porté : il en reste trois à donner
 const MIN_WEAPON_DMG = 4;     // épée/hache de bois et mieux (attackDamage AltoClef) ; poing = 1
 const COVER_RADIUS = 3;       // cases cherchées autour du bot pour tourner un coin
+// LA MEUTE (25/12, 6 parties, 18 robots en fer) : plusieurs tireurs, le muret de deux blocs coûtait 9,2 PV en 20 s, la charge 6,2, le coin 4,1.
+const PACK_HOLES = 6;         // ouvertures à fermer au plus : au-delà, trop long sous les flèches
+const EXIT_ROCK = 3;          // pas de roche au moins pour sortir par là : en dessous, c'est déjà la grotte
 const SHOOTER_EYE = 1.5;
 const BOT_EYE = 1.62;
 const BOT_CHEST = 1.0;
@@ -42,10 +45,18 @@ function rushMinHp({ dist, hasShield, armorPoints } = {}) {
 }
 
 /**
+ * PUR — sous le feu de plusieurs archers ? Deux me voient (`seen`), ou deux flèches (`arrows`) en 4 s et deux tireurs à portée.
+ * Au contact d'un seul que personne n'aide : non, on le frappe.
+ */
+function isPack({ seen, arrows, shooters, dist, los } = {}) {
+  return (seen >= 2 || (arrows >= 2 && shooters >= 2)) && !(dist <= CONTACT_DIST && seen - (los ? 1 : 0) <= 0);
+}
+
+/**
  * PUR — que faire face à un squelette ? Rend { action, reason } avec action ∈ rush | cover | block | flee.
  * @param {{dist:number, los:boolean, health:number, armorPoints:number, attackDamage:number,
  *          hasShield:boolean, hasBlock:boolean, meleeOthers:number, shooters:number,
- *          inWater:boolean, coverCell:boolean}} s
+ *          inWater:boolean, coverCell:boolean}} s ; sous une meute, en plus : seen, arrows, coverAll, holes, blocks (index.js, packPlan)
  */
 function decideSkeletonResponse(s = {}) {
   if (s.inWater) return { action: 'flee', reason: 'water' };
@@ -58,6 +69,11 @@ function decideSkeletonResponse(s = {}) {
   const lone = !_num(s.shooters) || s.shooters <= 1;
   if (lone && armed && dist <= RUSH_HOLD_DIST && ((s.struck >= 2 && hp >= RUSH_FLOOR_HP) || (s.struck === 1 && hp >= FINISH_MIN_HP))) {
     return { action: 'rush', reason: 'finish' };
+  }
+  // PLUSIEURS ARCHERS : derrière un coin où aucun ne voit, sinon on se ferme. Un muret ne couvre qu'un angle.
+  if (isPack(s)) {
+    if (s.coverAll) return { action: 'cover', reason: 'corner_all' };
+    if (_num(s.holes) && s.holes <= PACK_HOLES && s.blocks >= s.holes) return { action: 'shell', reason: 'pack' };
   }
   // AU CONTACT (live 23/10 : `cover no_los` à 2 blocs pendant 6 s, puis mort) : un squelette à portée
   // de coup fait le tour d'un muret d'un pas ; rester planté = attendre la flèche. On frappe — à l'épée,
@@ -103,14 +119,15 @@ function decideSkeletonResponse(s = {}) {
  * poitrine masqués par un bloc plein. Case debout = pieds et tête libres, sol plein dessous (jamais
  * au-dessus du vide). La case actuelle du bot est exclue. `isSolid(x,y,z)` injecté. Rend
  * {x,y,z,dist} (coordonnées entières de la case) ou null.
+ * `shooters` : une liste. À plusieurs, la case est cachée de TOUS, et on y va en marchant (≤ radius pas) : creuser sous leurs flèches, non.
  */
-function findCoverCell({ from, shooter, isSolid, blockAt: preciseBlockAt, radius = COVER_RADIUS } = {}) {
-  if (!from || !shooter || typeof isSolid !== 'function') return null;
-  if (![from.x, from.y, from.z, shooter.x, shooter.y, shooter.z].every(Number.isFinite)) return null;
+function findCoverCell({ from, shooter, shooters, isSolid, blockAt: preciseBlockAt, radius = COVER_RADIUS } = {}) {
+  const all = shooters || (shooter ? [shooter] : []);
+  if (!from || !all.length || typeof isSolid !== 'function') return null;
+  if (![from, ...all].every((p) => [p.x, p.y, p.z].every(Number.isFinite))) return null;
   const solid = (x, y, z) => { try { return !!isSolid(x, y, z); } catch (e) { return false; } };
   const blockAt = (q) => (solid(q.x, q.y, q.z) ? { boundingBox: 'block' } : null);
   const bx = Math.floor(from.x), by = Math.floor(from.y), bz = Math.floor(from.z);
-  const eyeS = { x: shooter.x, y: shooter.y + SHOOTER_EYE, z: shooter.z };
   const cands = [];
   for (let dx = -radius; dx <= radius; dx++) {
     for (let dz = -radius; dz <= radius; dz++) {
@@ -121,27 +138,48 @@ function findCoverCell({ from, shooter, isSolid, blockAt: preciseBlockAt, radius
         const x = bx + dx, y = by + dy, z = bz + dz;
         if (solid(x, y, z) || solid(x, y + 1, z) || !solid(x, y - 1, z)) continue;
         cands.push({ x, y, z, dist: Math.hypot(dx, dy, dz),
-          away: Math.hypot(x + 0.5 - shooter.x, z + 0.5 - shooter.z) });
+          away: Math.min(...all.map((s) => Math.hypot(x + 0.5 - s.x, z + 0.5 - s.z))) });
       }
     }
   }
   cands.sort((a, b) => (a.dist - b.dist) || (b.away - a.away));
+  const near = all.length > 1 ? _walkable({ x: bx, y: by, z: bz }, cands, radius, solid) : null;
+  // `blockAt` précis fourni (index.js) : même modèle que shooterSees (collider réel, yeux/poitrine/
+  // jambes) — une case « cachée » par une dalle n'en est pas une. Sinon : modèle cases pleines.
+  const sees = typeof preciseBlockAt === 'function'
+    ? (s, t) => shooterSees({ shooter: s, target: t, blockAt: preciseBlockAt })
+    : (s, t) => [BOT_EYE, BOT_CHEST].some((h) => hasLineOfSight({ x: s.x, y: s.y + SHOOTER_EYE, z: s.z }, { x: t.x, y: t.y + h, z: t.z }, blockAt));
   for (const c of cands) {
-    // `blockAt` précis fourni (index.js) : même modèle que shooterSees (collider réel, yeux/poitrine/
-    // jambes) — une case « cachée » par une dalle n'en est pas une. Sinon : modèle cases pleines.
-    if (typeof preciseBlockAt === 'function') {
-      if (!shooterSees({ shooter, target: { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, blockAt: preciseBlockAt })) {
-        return { x: c.x, y: c.y, z: c.z, dist: c.dist };
-      }
-      continue;
-    }
-    const eye = { x: c.x + 0.5, y: c.y + BOT_EYE, z: c.z + 0.5 };
-    const chest = { x: c.x + 0.5, y: c.y + BOT_CHEST, z: c.z + 0.5 };
-    if (!hasLineOfSight(eyeS, eye, blockAt) && !hasLineOfSight(eyeS, chest, blockAt)) {
-      return { x: c.x, y: c.y, z: c.z, dist: c.dist };
-    }
+    if (near && !near.has(c)) continue;
+    if (!all.some((s) => sees(s, { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }))) return { x: c.x, y: c.y, z: c.z, dist: c.dist };
   }
   return null;
+}
+
+/** Les cases de `cands` où l'on arrive en `steps` pas au plus, sans rien casser : une marche monte ou descend d'un bloc. */
+function _walkable(from, cands, steps, solid) {
+  const near = new Set();
+  let edge = [from];
+  for (let n = 0; n < steps && edge.length; n++) {
+    edge = edge.flatMap((c) => cands.filter((t) => !near.has(t) && Math.abs(t.x - c.x) + Math.abs(t.z - c.z) === 1 && Math.abs(t.y - c.y) <= 1
+      && !(t.y > c.y && solid(c.x, c.y + 2, c.z)) && !(t.y < c.y && solid(t.x, t.y + 2, t.z)) && near.add(t)));
+  }
+  return near;
+}
+
+/**
+ * PUR — par où sortir de la coquille en creusant : vers `target` si elle n'est pas du côté des tireurs, sinon dos à eux, jamais vers eux.
+ * `rock(dx, dz)` : pas de roche d'affilée de ce côté. → { dx, dz } ou null.
+ */
+function exitWay({ self, shooters = [], target = null, rock } = {}) {
+  const n = shooters.length;
+  const off = n ? { x: self.x - shooters.reduce((a, s) => a + s.x, 0) / n, z: self.z - shooters.reduce((a, s) => a + s.z, 0) / n } : { x: 0, z: 0 };
+  const dot = (a, b) => a.x * b.x + a.z * b.z;
+  const to = target && { x: target.x + 0.5 - self.x, z: target.z + 0.5 - self.z };
+  const want = to && Math.hypot(to.x, to.z) > 1 && dot(to, off) >= 0 ? to : off;
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => ({ x, z }))
+    .filter((d) => dot(d, off) >= -0.3 * Math.hypot(off.x, off.z) && rock(d.x, d.z) >= EXIT_ROCK)
+    .sort((a, b) => dot(b, want) - dot(a, want)).map((d) => ({ dx: d.x, dz: d.z }))[0] || null;
 }
 
 // Points visés sur le bot (hauteur au-dessus des pieds) : yeux, poitrine, jambes — un squelette vanilla
@@ -300,7 +338,7 @@ function zigzagSide(elapsedMs, periodMs = 400) {
 
 module.exports = {
   RUSH_DIST_SHIELD, createStrikeLog, rushFinishes,
-  decideSkeletonResponse, rushMinHp, findCoverCell, zigzagSide, shooterSees,
+  decideSkeletonResponse, isPack, exitWay, PACK_HOLES, rushMinHp, findCoverCell, zigzagSide, shooterSees,
   rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, REARM_MIN_GAP_MS, RUSH_ABORT_HP, RUSH_EAT_FOOD,
   RUSH_DIST, CONTACT_DIST, RUSH_MIN_HP_CONTACT, RUSH_MIN_HP_CLOSE, RUSH_DESPERATE_HP, MIN_WEAPON_DMG, COVER_RADIUS,
 };

@@ -122,6 +122,7 @@ const { fillOverflow, fillCapDue, tossTarget } = require('./fillCap');   // plaf
 const { noPickWhy } = require('./noPick');                   // pioche irremplaçable (23/10)
 const { recycleWorthIt, createNoSpaceMemo, stepAsideCells, pickShores } = require('./tableSpot');
 const { placeBlockNear, placeAt, bodyIn } = require('./skills/placeBlockNear');
+const { createStepper } = require('./skills/stepTo');
 const { reclaimPlaced } = require('./skills/reclaim');
 const { openFurnaceSoon } = require('./skills/openTable');
 const { smelt, logsToConvert, fuelUnits } = require('./skills/smelt');
@@ -194,7 +195,7 @@ const { fleeTarget } = require('./skills/fleeFrom');
 const { shieldStance, shieldAction, createShooterWatch, arrowComing, aimBearing, flightParry, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
 const { createBlowWatch, parryPlan, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, sur le bouclier
-const { decideSkeletonResponse, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
+const { decideSkeletonResponse, isPack, exitWay, PACK_HOLES, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
 const { createFightBreaker, isZombieDuel, isLoneZombieContact, isArmoredLoneZombie, ARMORED_LONE_CREEPER_DIST } = require('./fightBreaker');
 // SYSTÈME À 3 HOMES (Massii 27/07) : safe = LA BASE, work = le chantier courant, death = la dette
 // de mort. Le serveur n'autorise que 3 homes et le code en posait 4 → un /sethome échouait EN
@@ -8393,6 +8394,8 @@ async function runGoalSkill(goal, gen) {
         oreState: (t) => { try { return diamondOreStateOf(bot.blockAt(vec3Lib(t.x, t.y, t.z))); } catch (e) { return 'unknown'; } },
         // 2 refus sur la même case → écartée 10 min (partagé entre reprises du but).
         strikeStore: caveHuntStrikes,
+        // Trois tireurs à 12 blocs d'elle : les autres d'abord, pendant 2 min (25/12).
+        crowded: (t) => shootersNear(t, 12).length >= 3,
       }, goal.args || {}), tokCH);
     } finally { _diamondHuntBusy = false; }
     if (rCH && rCH.reason === 'no_cave_target') {
@@ -8790,6 +8793,7 @@ function shelterHoldNow() {
     // qui le feraient sauter dans la grappe) — ce qui est à portée est frappé sur place.
     if (_meleePillar) return true;
     if (typeof _gate !== 'undefined' && _gate) return true;   // pareil derrière le bloc posé devant eux
+    if (typeof _shell !== 'undefined' && _shell && _shell.closedAt && !_shell.out) return true;   // et dans sa coquille
     if (typeof mateGuardNow === 'function' && mateGuardNow()) return true;   // un équipier en armure me couvre le temps d'une remise
     if (!_shelterInFlight || !bot || !bot.entity) return false;
     return shelterHold(bot._mcaShelterCell, bot.entity.position);
@@ -10537,8 +10541,8 @@ function _seenThreatDist() {
   return d.length ? Math.min(...d) : null;
 }
 
-/** Pose un bloc de remblai dans `cell` contre une face pleine voisine. true si posé. Jamais de throw. */
-async function _nightFill(cell) {
+/** Pose un bloc de remblai dans `cell` contre une face pleine voisine. true si posé. `snap` : la tête d'un coup sur la face. Jamais de throw. */
+async function _nightFill(cell, snap = false) {
   try {
     const it = _nightCellItem(bot);
     if (!it) return false;
@@ -10547,6 +10551,7 @@ async function _nightFill(cell) {
       if (!ref || ref.boundingBox !== 'block' || /furnace$|^crafting_table$|chest$/.test(ref.name)) continue;   // un clic l'ouvrirait
       try {
         await bot.equip(it, 'hand');
+        if (snap) await bot.lookAt(ref.position.offset(0.5 - dx / 2, 0.5 - dy / 2, 0.5 - dz / 2), true);   // sinon une seconde à tourner (3 rad/s)
         await bot.placeBlock(ref, vec3Lib(-dx, -dy, -dz));
         return true;
       } catch (e) { /* autre face */ }
@@ -13786,6 +13791,8 @@ async function _caveTorch() {
  * @returns {Promise<{reached:boolean, interrupted?:boolean, why:string|null}>}
  */
 async function diamondCaveGoto(t, tok) {
+  if (typeof _huntTarget !== 'undefined') _huntTarget = t;
+  if (typeof _shell !== 'undefined' && _shell) return { reached: false, interrupted: true, why: 'shell' };   // on rechoisit en sortant
   const t0 = Date.now();
   const pos = () => bot.entity && bot.entity.position;
   const dist = () => { const p = pos(); return p ? Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) : null; };
@@ -13867,6 +13874,7 @@ function _caveAlert() {
   const who = escapeMaster() || handBusy();
   if (who) return who;
   if (_skelRushBusy) return 'skeleton';
+  if (typeof _packUntil !== 'undefined' && Date.now() < _packUntil) return 'pack';   // caché derrière un coin
   if (_imminentBusy) return 'imminent';
   if (_escaping) return 'escaping';
   if (goalHeld(_creeperHold, Date.now())) return _creeperHold.owner || 'hold';
@@ -13908,12 +13916,14 @@ async function _caveGo(goal, lim, errs, t, idle = 0) {
  * passait pour libre, le trajet repartait aussitôt et échouait de nouveau.
  */
 async function _caveSettle(tok, maxMs = 12000) {
-  const t0 = Date.now();
+  let t0 = Date.now();
   await sleep(500);
   while (!tok.cancelled && Date.now() - t0 < maxMs) {
     let moving = false;
     try { moving = !!(bot.pathfinder && typeof bot.pathfinder.isMoving === 'function' && bot.pathfinder.isMoving()); } catch (e) { moving = false; }
-    if (!moving && !_caveAlert()) return true;
+    const who = _caveAlert();
+    if (!moving && !who) return true;
+    if (who === 'shell') t0 = Date.now();                    // la coquille se borne elle-même (50 s) : on l'attend en entier
     await sleep(250);
   }
   return false;
@@ -15472,6 +15482,7 @@ function noteStruck(source) {
   if (!source || source.type === 'player') return;
   _struckBy = { id: source.id, at: Date.now() };
   if (RANGED.has(source.name)) _shooterSeen = _struckBy;
+  if (typeof _arrowAt !== 'undefined' && RANGED.has(source.name)) _arrowAt = [_arrowAt[1], Date.now()];
   if (typeof noteChaser === 'function') noteChaser(source.id);
 }
 
@@ -15536,6 +15547,7 @@ function imminentVerdictNow(s) {
   if (typeof _deathDebtBusy !== 'undefined' && _deathDebtBusy && !(s && (s.inWater || s.lavaNear))) verdict = null;
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !(s && s.inWater)) verdict = null;   // il court : ni mur, ni /home vers les mêmes monstres
   if (typeof _gate !== 'undefined' && _gate && !(s && (s.inWater || s.lavaNear))) verdict = null;   // rien ne l'atteint derrière son bloc
+  if (typeof shellSafe === 'function' && shellSafe()) verdict = null;   // pareil dans sa coquille, fermée partout
   return { verdict, early, solo };
 }
 
@@ -16869,6 +16881,29 @@ let _skelHpDropAt = -Infinity;    // dernière baisse de PV, quelle qu'en soit l
 let _skelEatDeferredAt = -Infinity;
 const SKEL_HURT_MS = 2500;
 
+// LA MEUTE (25/12 ; 6 parties, 18 robots en fer : 305 des 626 PV perdus aux squelettes, le pire sous 2 à 5 archers). Un muret ne couvre
+// qu'un angle (9,2 PV perdus en 20 s) et la chasse repartait aussitôt dans la même grotte. Comme un joueur : un coin où aucun ne voit,
+// sinon une coquille de deux à six blocs ; il s'y soigne, puis repart par la roche (packCorner, packShell). NIVEAU MODULE (piège #56).
+const PACK_STEPS = 4;             // pas jusqu'au coin
+const PACK_ARROWS_MS = 4000;      // deux flèches en moins de ça, deux tireurs à portée : une meute, même si un seul le voit
+const PACK_SKIP_MS = 180000;      // une cible au milieu d'eux : laissée de côté
+const SHELL_SHUT_MS = 3000;       // se fermer (visé : 1,5 s)
+const SHELL_REST_MS = 25000;
+const SHELL_HP = 16;
+const SHELL_CALM_MS = 4000;       // plus personne ne le verrait depuis ce temps-là
+const SHELL_OUT_MS = 20000;
+const SHELL_STEPS = 7;            // galerie de sortie, en blocs
+const SHELL_MAX_MS = 70000;       // verrou de but : plus long que tout ce qui précède
+const SHELL_AGAIN_MS = 90000;     // deux coquilles en 90 s à 16 blocs : la troisième fois, l'ancienne logique
+const SHELL_AGAIN_DIST = 16;
+// Autour d'un pas de galerie [devant, hauteur, côté] : tout doit être plein, sinon elle s'ouvre sur la grotte.
+const SHELL_ROCK = [[0, -1, 0], [0, 0, 0], [0, 1, 0], [0, 2, 0], [0, 0, 1], [0, 1, 1], [0, 0, -1], [0, 1, -1], [1, -1, 0], [1, 0, 0], [1, 1, 0]];
+let _shell = null;                // la coquille en cours { closedAt, mine: ses blocs, out: sortie commencée à }
+let _shellLog = [];               // les dernières { x, y, z, at }
+let _arrowAt = [-Infinity, -Infinity];   // les deux dernières flèches reçues
+let _packUntil = 0;               // caché derrière un coin : la chasse attend
+let _huntTarget = null;           // le minerai que vise la chasse (diamondCaveGoto)
+
 /** Un item est-il de la nourriture ? (le verrou de repas ne touche jamais une arme, un bloc, un bouclier) */
 function _skelIsFood(item) {
   const n = item && item.name;
@@ -17071,7 +17106,8 @@ function skeletonSituation(hint) {
   if (!me) return null;
   const self = { x: me.x, y: me.y, z: me.z };   // position MUTÉE en place : copie
   const d = (e) => Math.hypot(e.position.x - self.x, e.position.y - self.y, e.position.z - self.z);
-  let shooter = null, shooters = 0, meleeOthers = 0, creeper = false;
+  let shooter = null, shooters = 0, seen = 0, meleeOthers = 0, creeper = false;
+  const arcs = [];                // les tireurs à portée : position copiée, et me voit-il ?
   for (const e of Object.values(bot.entities || {})) {
     if (!e || !e.position || e === bot.entity) continue;
     if (e.type !== 'mob' && e.type !== 'hostile') continue;
@@ -17080,6 +17116,9 @@ function skeletonSituation(hint) {
     if (RANGED.has(e.name)) {
       if (dist > SKEL_RANGE) continue;
       shooters++;
+      const sees = skeletonSees(e);
+      if (sees) seen++;
+      arcs.push({ x: e.position.x, y: e.position.y, z: e.position.z, sees });
       if (!shooter || dist < d(shooter)) shooter = e;
     } else if (e.name === 'creeper') {
       if (dist <= 7) creeper = true;
@@ -17089,7 +17128,7 @@ function skeletonSituation(hint) {
   }
   if (hint && hint.position && RANGED.has(hint.name) && d(hint) <= SKEL_RANGE) shooter = hint;
   if (!shooter || creeper) return null;
-  return { shooter, dist: d(shooter), los: skeletonSees(shooter), shooters, meleeOthers, self };
+  return { shooter, dist: d(shooter), los: skeletonSees(shooter), shooters, seen, arcs, meleeOthers, self };
 }
 
 function _skelWeapon() {
@@ -17518,6 +17557,190 @@ async function _skelCover(cell, shooter) {
   return !skeletonSees(shooter);
 }
 
+/** Les tireurs (connus du client) à `r` blocs de `c`. */
+function shootersNear(c, r) {
+  return Object.values(bot.entities || {}).filter((e) => e && e.position && e !== bot.entity && e.isValid !== false && RANGED.has(e.name)
+    && Math.hypot(e.position.x - c.x, e.position.y - c.y, e.position.z - c.z) <= r);
+}
+
+/** Combien de tireurs me voient ; avec `mine` (mes blocs), combien me verraient sans eux. */
+function packEyes(mine = null) {
+  const p = bot.entity.position;
+  const blockAt = mine ? (q) => (mine.has(`${q.x},${q.y},${q.z}`) ? null : _skelBlockAt(q)) : _skelBlockAt;
+  return shootersNear(p, SKEL_RANGE).filter((e) => shooterSees({ shooter: e.position, target: p, blockAt })).length;
+}
+
+/** Où se fermer, à trois pas au plus : { x, y, z, steps, holes }. null si c'est trop ouvert, ou déjà deux coquilles ici en 90 s. */
+function shellSpot() {
+  const p = bot.entity.position, now = Date.now();
+  _shellLog = _shellLog.filter((s) => now - s.at < SHELL_AGAIN_MS);
+  if (_shellLog.filter((s) => Math.hypot(s.x - p.x, s.y - p.y, s.z - p.z) <= SHELL_AGAIN_DIST).length >= 2) return null;
+  const at = (c, dy = 0) => bot.blockAt(vec3Lib(c.x, c.y + dy, c.z));
+  const free = (b) => !!b && b.boundingBox === 'empty' && !/water|lava/.test(b.name || '');
+  return plugSpot({ from: p, foes: shootersNear(p, SKEL_RANGE).map((e) => e.position), blocks: cellBlockCount(bot), maxSteps: 3, maxHoles: PACK_HOLES,
+    standAt: (c) => free(at(c)) && free(at(c, 1)) && (at(c, -1) || {}).boundingBox === 'block',
+    holesAt: (c) => {
+      const around = nightSealCells({ x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, () => true).map((q) => at(q));
+      return around.some((b) => !b || /water|lava/.test(b.name || '')) ? Infinity : around.filter(free).length;
+    } });
+}
+
+/** Sous le feu d'une meute : ce que decideSkeletonResponse doit savoir en plus, et où aller. null = pas une meute, ou un autre a la main. */
+function packPlan(sit) {
+  const now = Date.now(), arrows = _arrowAt.filter((t) => now - t < PACK_ARROWS_MS).length;
+  if (!isPack({ seen: sit.seen, arrows, shooters: sit.shooters, dist: sit.dist, los: sit.los })) return null;
+  if (escapeMaster() || _imminentBusy || panicInFlight || _shelterInFlight || _meleePillar || giftHoldsStill()
+    || (goalHeld(_creeperHold, now) && _creeperHold.owner !== 'duel')) return null;
+  const eyes = sit.arcs.filter((a) => a.sees);               // un seul le voit : se cacher aussi de ceux qui viennent
+  const cell = findCoverCell({ from: sit.self, shooters: eyes.length > 1 ? eyes : sit.arcs, radius: PACK_STEPS,
+    isSolid: (x, y, z) => (_skelBlockAt({ x, y, z }) || {}).boundingBox === 'block', blockAt: _skelBlockAt });
+  const spot = cell ? null : shellSpot();
+  return { seen: sit.seen, arrows, coverAll: !!cell, cell, spot, holes: spot ? spot.holes : undefined, blocks: cellBlockCount(bot) };
+}
+
+/** La main et les jambes passent à la réponse : chasse, creusage et duel lâchent. */
+function packLead() {
+  stopMotion({ arm: true });
+  duelRelease();
+  if (_creeperHold.owner === 'duel') releaseGoalHold(_creeperHold);
+  _arrowAt = [-Infinity, -Infinity];                         // une vieille flèche ne fait pas quitter un coin qui cache bien
+}
+
+/** Rend le minerai visé ; au milieu d'eux (deux tireurs à 8 blocs), il est laissé 3 min, sans pénalité, et la chasse en prend un autre. */
+function packAside() {
+  const t = _diamondHuntBusy ? _huntTarget : null;
+  if (!t || shootersNear(t, 8).length < 2) return t;
+  caveHuntSkip.add(`${t.x},${t.y},${t.z}`, PACK_SKIP_MS);
+  return null;
+}
+
+/** Fermé et rien ne l'entame : pas besoin de /home. Ses PV baissent encore dedans : l'issue reste. */
+function shellSafe() {
+  return !!(_shell && _shell.closedAt) && cellSealedNow() && !(_skelHpDropAt > _shell.closedAt + 500 && Date.now() - _skelHpDropAt < 3000);
+}
+
+/** Derrière un coin où aucun ne le voit ; raté (ils bougent), la coquille. true = caché, ou il s'est fermé. */
+async function packCorner(cell, shooter) {
+  const gen = _lifeGen, tp0 = _tpCount;
+  packLead();
+  _packUntil = Date.now() + SKEL_COVER_GOTO_MS + SKEL_HOLD_MS;   // dès le départ : la chasse ne lui reprend pas les jambes
+  await _skelCover(cell, shooter);
+  if (lifeStale(gen) || _tpCount !== tp0) { _packUntil = 0; return true; }
+  if (!packEyes()) { _packUntil = Date.now() + SKEL_HOLD_MS; packAside(); return true; }
+  _packUntil = 0;
+  const spot = shellSpot();
+  return !!spot && packShell(spot);
+}
+
+/** Pas de roche d'affilée (≤ SHELL_STEPS) de ce côté : ni grotte, ni liquide, ni gravier, ni ses propres blocs. */
+function shellRock(p, dx, dz, mine) {
+  for (let n = 1; n <= SHELL_STEPS; n++) {
+    const full = SHELL_ROCK.every(([f, h, s]) => {
+      const q = vec3Lib(Math.floor(p.x) + dx * (n + f) + dz * s, Math.floor(p.y + 0.01) + h, Math.floor(p.z) + dz * (n + f) + dx * s);
+      const b = bot.blockAt(q);
+      return !!b && b.boundingBox === 'block' && !/gravel|sand$/.test(b.name) && !mine.has(`${q.x},${q.y},${q.z}`) && (h < 0 || s || !/bedrock|obsidian/.test(b.name));
+    });
+    if (!full) return n - 1;
+  }
+  return SHELL_STEPS;
+}
+
+/**
+ * SE FERMER, SE SOIGNER, REPARTIR PAR LA ROCHE. true = il s'est fermé. Chaque étape est bornée ; mort, téléportation, tâche annulée ou
+ * fuite plus urgente rendent la main aussitôt.
+ */
+async function packShell(spot) {
+  const t0 = Date.now(), gen = _lifeGen, tp0 = _tpCount;
+  const tok = taskToken.cancelled ? { cancelled: false } : taskToken;   // CAPTURÉ ; un bot sans tâche se ferme aussi
+  const me = { closedAt: 0, mine: new Set(), out: 0 };
+  const at = (c) => bot.blockAt(vec3Lib(c.x, c.y, c.z));
+  let placed = 0;
+  const free = () => { if (_shell === me) _shell = null; if (_creeperHold.owner === 'shell') releaseGoalHold(_creeperHold); };
+  const why = () => {
+    if (lifeStale(gen) || !(bot.health > 0)) return 'dead';
+    if (_tpCount !== tp0) return 'teleported';
+    if (tok.cancelled) return 'cancelled';
+    const other = escapeMaster() || (_imminentBusy && 'imminent') || (panicInFlight && 'panic') || (_shelterInFlight && 'shelter');
+    if (other) return other;
+    if (bot.entity.isInLava || ((bot.entity.metadata || [])[0] & 1)) return 'fire';
+    if (isInWater(bot)) return 'water';
+    if (goalHeld(_creeperHold, Date.now()) && _creeperHold.owner !== 'shell') return _creeperHold.owner;
+    if (me.out) return _skelHpDropAt > me.out ? 'hurt' : null;
+    return me.closedAt && !cellSealedNow() ? 'open' : null;
+  };
+  const cut = async () => { while (_shell === me && !why()) await sleep(250); };   // il faut partir : on n'attend pas la fin d'une bouchée
+  const say = (phase, how) => emit({ type: 'pack_shell', phase, n: shootersNear(bot.entity.position, SKEL_RANGE).length, seen: packEyes(me.mine),
+    open: nightSealOpen().length, placed, hp: Math.round((bot.health || 0) * 10) / 10, took_ms: Date.now() - t0, how });
+  packLead();
+  _shell = me;
+  _onLifeEnd.add(free);
+  _shellLog.push({ x: spot.x, y: spot.y, z: spot.z, at: t0 });
+  const legs = createStepper(bot, { token: tok, busy: () => handBusy('shell'), mine: 'shell' });
+  try {
+    if (spot.steps) await withTimeout(bot.pathfinder.goto(new pfGoals.GoalBlock(spot.x, spot.y, spot.z)), 1200, () => stopMotion());
+    if (!why()) { holdGoal(_creeperHold, Date.now() + SHELL_MAX_MS, 'shell'); holdSetGoal(bot.pathfinder, _creeperHold, null); }
+    // FERMER : le côté le plus exposé d'abord, des pieds à la tête, le toit en dernier.
+    const p0 = bot.entity.position.clone(), foes = shootersNear(p0, SKEL_RANGE).map((e) => [e.position.x - p0.x, e.position.z - p0.z]);
+    const [fx, fz] = [Math.floor(p0.x), Math.floor(p0.z)];
+    const roof = (c) => +(c.x === fx && c.z === fz);
+    const toward = (c) => foes.reduce((n, [x, z]) => n + Math.max(0, ((c.x - fx) * x + (c.z - fz) * z) / (Math.hypot(x, z) || 1)), 0);
+    const late = Date.now() + SHELL_SHUT_MS;
+    for (let pass = 0; pass < 3; pass++) {
+      for (const c of nightSealOpen().sort((a, b) => roof(a) - roof(b) || toward(b) - toward(a) || a.y - b.y)) {
+        if (why() || Date.now() > late) break;
+        if (bodyIn(bot, c)) await withTimeout(legs.center(), 800, () => {});       // à cheval sur la case : le serveur refuserait le bloc
+        if (!roof(c)) await withTimeout(takeCover(bot, null, { plan: [c], placeTimeoutMs: 600, budgetMs: 600, snap: true }), 2500, () => {});
+        else {
+          if (bot._mcaPlaceReady) await bot._mcaPlaceReady(c);
+          await withTimeout(_nightFill(c, true), 900, () => {});
+        }
+        if ((at(c) || {}).boundingBox === 'block') { placed++; me.mine.add(`${c.x},${c.y},${c.z}`); }
+      }
+    }
+    if (why() || !cellSealedNow()) { say('open', why() || 'leak'); return false; }
+    me.closedAt = Date.now();
+    say('closed', spot.steps ? 'moved' : 'here');
+
+    // SE SOIGNER jusqu'à 16 PV, 25 s au plus. Soigné, ou rien pour se soigner : le calme revient (4 s) et il l'attend, sinon la roche tout de suite.
+    const rock = (dx, dz) => shellRock(bot.entity.position, dx, dz, me.mine);
+    const eyes = () => shootersNear(bot.entity.position, SKEL_RANGE).map((e) => e.position);
+    let calm = false;
+    for (let loudAt = me.closedAt; ;) {
+      await sleep(250);
+      const stop = why(), now = Date.now();
+      if (stop) { say('open', stop); return true; }
+      const quiet = !packEyes(me.mine) && shootersNear(bot.entity.position, 12).length <= 1;
+      if (!quiet) loudAt = now;
+      calm = now - loudAt >= SHELL_CALM_MS;
+      const hurt = bot.health < SHELL_HP;
+      let food = hurt && bot.food < 20 ? pickFood(bot.inventory.items()) : null;
+      if (food && bot.food >= 18 && !FOODS.has(food.name)) food = null;           // déjà de quoi guérir : pas de chair pourrie
+      if (now - me.closedAt >= SHELL_REST_MS) break;
+      if (!(hurt && (food || bot.food >= 18)) && (calm || (!quiet && exitWay({ self: bot.entity.position, shooters: eyes(), rock })))) break;
+      if (food && !eatLockActive() && now >= _eatBackoffUntil) await Promise.race([cut(), eatBite(food, 'pack_shell', { sealed: true })]);
+    }
+
+    // REPARTIR : le calme, ou une galerie 1×2 dans la roche pleine, la coquille fermée derrière lui.
+    const target = packAside();
+    const way = calm ? null : exitWay({ self: bot.entity.position, shooters: eyes(), target, rock });
+    if (!way) { say('out', calm ? 'calm' : 'no_rock'); return true; }
+    me.out = Date.now();
+    const n = rock(way.dx, way.dz);
+    const end = { x: fx + 0.5 + way.dx * (n + 2.5), y: Math.floor(p0.y + 0.01), z: fz + 0.5 + way.dz * (n + 2.5) };   // tunnelTo s'arrête à 3 blocs
+    const r = await boundedTask(async (tk) => {
+      const watch = setInterval(() => { try { if (why()) tk.cancelled = true; } catch (e) { tk.cancelled = true; } }, 250);   // un throw ici tuerait le bot
+      try { return await tunnelTo(bot, end, { maxSteps: n + 4, handBusy: () => handBusy('shell'), mine: 'shell', behind: null }, tk); } finally { clearInterval(watch); }
+    }, SHELL_OUT_MS, { name: 'pack_shell', parent: tok });
+    say('out', r.ok && !r.cancelled ? 'rock' : why() || r.reason || 'cut');
+    return true;
+  } finally {
+    legs.end();
+    _onLifeEnd.delete(free);
+    try { if (_creeperHold.owner === 'shell' && !lifeStale(gen)) resumeGoalHold(bot.pathfinder, _creeperHold); } catch (e) { swallow('shell:resume', e); }
+    free();
+  }
+}
+
 /**
  * Réponse au squelette (fire-and-forget). `from` = qui appelle (flee | riposte | ranged | defensive |
  * survival | fight_refused | fight_abort | death_camp | tunnel_flee). Rend la décision prise (ou null).
@@ -17534,24 +17757,25 @@ function skeletonRespond(hint, from) {
   }
   if (_skelBusy) return { action: 'busy' };
   const hurt = skeletonHurtRecently();
-  // déjà caché : on ne bouge pas — sauf si une flèche vient de prouver le contraire, ou s'il est collé
-  if (Date.now() < _skelHoldUntil && !sit.los && !hurt && sit.dist > 3.5) return { action: 'hold' };
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) {}
+  const pack = typeof packPlan === 'function' && !inWater ? packPlan(sit) : null;
+  // déjà caché : on ne bouge pas — sauf si une flèche vient de prouver le contraire, ou s'il est collé
+  if (!pack && Date.now() < _skelHoldUntil && !sit.los && !hurt && sit.dist > 3.5) return { action: 'hold' };
   const cell = (!inWater && (sit.los || hurt)) ? findCoverCell({
     from: sit.self, shooter: sit.shooter.position,
     isSolid: (x, y, z) => { const b = bot.blockAt(vec3Lib(x, y, z)); return !!(b && b.boundingBox === 'block'); },
     blockAt: _skelBlockAt,
   }) : null;
-  const dec = decideSkeletonResponse({
+  const dec = decideSkeletonResponse(Object.assign({
     dist: sit.dist, los: sit.los, health: bot.health,
     armorPoints: armorPoints(bot), attackDamage: attackDamage(bot), hasShield: !!_skelShield(),
     hasBlock: !!pickCoverBlock(bot), meleeOthers: sit.meleeOthers, shooters: sit.shooters,
     inWater, coverCell: !!cell, hurt, struck: _strikes.hits(sit.shooter.id, Date.now()),
-  });
+  }, pack));
   emit({ type: 'skeleton_response', action: dec.action, reason: dec.reason, from, mob: sit.shooter.name,
     hp: Math.round((bot.health || 0) * 10) / 10, dist: Math.round(sit.dist * 10) / 10, los: !!sit.los,
-    hurt, shooters: sit.shooters });
+    hurt, shooters: sit.shooters, seen: sit.seen });
   if (dec.action === 'flee') {
     try { fleeFrom(bot); } catch (e) { emit({ type: 'skeleton_flee_failed', err: String((e && e.message) || e).slice(0, 120) }); }
     return dec;
@@ -17561,13 +17785,15 @@ function skeletonRespond(hint, from) {
     const shooter = sit.shooter;
     if (dec.action === 'rush') {
       await _skelRush(shooter);
+    } else if (dec.action === 'shell') {
+      await packShell(pack.spot);
     } else if (dec.action === 'cover') {
       if (dec.reason === 'no_los') {
         // déjà hors de vue : s'arrêter là (la fuite nous ferait ressortir dans son champ)
         try { stopMotion(); } catch (e) {}
         _skelHoldUntil = Date.now() + SKEL_HOLD_MS;
       } else {
-        const hidden = await _skelCover(cell, shooter);
+        const hidden = await (dec.reason === 'corner_all' ? packCorner(pack.cell, shooter) : _skelCover(cell, shooter));
         if (!hidden) {
           // la case n'a pas suffi (il a bougé, chemin raté) → muret sur place
           const r = await withTimeout(takeCover(bot, shooter), 3000, () => { try { stopMotion(); } catch (e) {} });
@@ -19285,8 +19511,9 @@ async function moveOffAnchorsBeforeDescent(ctx) {
   } catch (e) { return true; }
 }
 
-/** Qui tient le bot (repas, duel, fuite, panique) ? Le creusage attend au lieu d'échouer (skills/digRetry.js, 23/12). */
-function handBusy() {
+/** Qui tient le bot (repas, duel, fuite, panique) ? Le creusage attend au lieu d'échouer (skills/digRetry.js, 23/12). `mine` : sauf la coquille. */
+function handBusy(mine) {
+  if (typeof _shell !== 'undefined' && _shell && mine !== 'shell') return 'shell';
   if (eatLockActive()) return 'eat';
   if (_lavaExit) return 'lava';
   if (_creeperFlee) return 'creeper';
@@ -21187,6 +21414,7 @@ async function onSpawn() {
         // + withTimeout sur chaque étape : un placeBlock peut throw après 5 s en grotte ouverte.
         if (panicInFlight || skeletonRushFinishing()) return;
         if (_creeperFlee) return;   // un mur à deux blocs d'un creeper : immobile sous le souffle
+        if (typeof _shell !== 'undefined' && _shell) return;   // il se ferme déjà, et mange dedans
         // Sur le pilier anti-mêlée ou derrière son bloc : pas de mur autour d'un perchoir (et pas de stopMotion) — manger seulement.
         if (_meleePillar || _gate) { Promise.resolve().then(() => eat(bot)).catch(() => {}); return; }
         panicInFlight = true;
@@ -22526,7 +22754,9 @@ setInterval(async () => {
       rareHunt: _diamondHuntBusy || _mountainBusy,     // caveHunt vise déjà le diamant : pas de détour par-dessus son approche
       // Un filon se vide sur place (skills/veinMine.js) : il mine et ramasse lui-même. Et la main est à celui qui POSE (23/12, carteD4) :
       // la pioche ressortie toutes les 2 s pendant que le pathfinder se hissait, 9 coups lâchés en 18 s, trajet perdu.
-      ...((veinBusy() || _routeBusy || (typeof _routeWait !== 'undefined' && _routeWait > 0) || (bot._mcaPlacing && bot._mcaPlacing())) && { migrating: true }),
+      // Dans sa coquille (25/12) : il en percerait la paroi pour un bloc de fer.
+      ...((veinBusy() || _routeBusy || (typeof _routeWait !== 'undefined' && _routeWait > 0) || (bot._mcaPlacing && bot._mcaPlacing())
+        || (typeof _shell !== 'undefined' && _shell)) && { migrating: true }),
     });
     let scope = scopeNow();
     if (!scope.run) return;   // migration EXCLUSIVE : ni but posé, ni dig lancé sous ses jambes
@@ -23470,6 +23700,7 @@ function auraTick() {
   if (_respawnFlee && !_respawnFlee.stuck) return;   // fuite d'avant-abri : un coup casse le sprint (sauf coincé)
   if (typeof _crowd !== 'undefined' && _crowd) return;   // repli devant un groupe : pareil
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !_respawnDash.stalled) return;   // course de réapparition : pareil
+  if (typeof _shell !== 'undefined' && _shell) return;   // il se ferme : l'épée ressortie entre l'equip et la pose annulerait le bloc
   try {
     const p = bot.entity && bot.entity.position;
     if (!p || bot.health == null || bot.health <= 0) return;
@@ -23921,6 +24152,7 @@ function creeperTick() {
       return;
     }
     if (!best || (_shelterInFlight && !creeperAtOpenShelter(best, bestD, self))) return;   // terré dans l'abri : on ne sort pas du trou
+    if (typeof _shell !== 'undefined' && _shell && cellSealedNow()) return;   // ni de sa coquille : sans le voir, il ne gonfle pas
     // Nu (< 2 pièces) : une explosion tue — on réagit dès 8 blocs (creeper.NAKED_CLOSE_FLEE_RADIUS).
     let _cWorn = 4; try { _cWorn = _wornArmor().size; } catch (e) { /* inconnu → seuil d'origine */ }
     const fusing = isCreeperFusing(best);
@@ -24355,7 +24587,7 @@ const LOWERED_MS = 40;                 // bouclier baissé : le coup part au tic
 /** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
 function duelBusy() {
   return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftHands > 0 || !!_crowd || !!_lavaExit || !!_witchFlee
-    || !!(_respawnFlee && !_respawnFlee.stuck) || (typeof _respawnDash !== 'undefined' && !!_respawnDash);
+    || !!(_respawnFlee && !_respawnFlee.stuck) || (typeof _respawnDash !== 'undefined' && !!_respawnDash) || (typeof _shell !== 'undefined' && !!_shell);
 }
 function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
 
