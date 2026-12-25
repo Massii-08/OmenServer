@@ -7,6 +7,7 @@ const path = require('path');
 const vm = require('vm');
 const { Vec3 } = require('vec3');
 const deathLoot = require('./deathLoot');
+const deepDark = require('./deepDark');
 const homewarp = require('./homewarp');
 const hold = require('./goalHold');
 const { canBookmarkDeath } = require('./homes');
@@ -40,7 +41,7 @@ function world(o = {}) {
   class ClockDate extends Date { static now() { return w.t; } }
   const sb = {
     bot, deathLoot, homewarp, canBookmarkDeath, Date: ClockDate, Math, Object, Set, Infinity, console,
-    HOME_DEATH: 'death', HOME_SAFE: 'safe', DEATH_INV_SETTLE_MS: 3000,
+    HOME_DEATH: 'death', HOME_SAFE: 'safe', DEATH_INV_SETTLE_MS: 3000, _tpCount: 0,
     _deathDebtBusy: false, _aliveLoot: null, _deathHomePos: o.home || null, _lifeGen: 1, _creeperHold: hold.createHoldState(),
     lifeStale: (g) => g !== sb._lifeGen, _lootLater: null, _lootFrozen: { at: 0, ms: 0, seen: 0 }, stopMotion() {},
     emit: (e) => w.events.push(e), swallow: (c, e) => { throw e; },
@@ -67,7 +68,7 @@ function world(o = {}) {
   hold.installGoalHold(bot.pathfinder, sb._creeperHold, () => w.t);
   bot._mcaWarpHold = (n, x) => sb._deathDebtBusy && !(x && (x.ctx === 'death_loot' || x.ctx === 'imminent'));
   vm.createContext(sb);
-  vm.runInContext(['_lootItemsNow', '_groundItems', 'noteDeathLoot', '_deathInvKept', '_reachDeathLoot', '_sweepDeathLoot', '_mobsInSight', 'recoverDeathLoot', '_agedDebt', 'ageDeathLoot', 'lootRetryStep'].map(fnSrc).join('\n'), sb);
+  vm.runInContext(['_lootItemsNow', '_groundItems', 'noteDeathLoot', '_deathInvKept', '_reachDeathLoot', '_sweepDeathLoot', '_mobsInSight', 'recoverDeathLoot', '_agedDebt', 'ageDeathLoot', 'lootRetryStep', 'lootBackGood'].map(fnSrc).join('\n'), sb);
   w.die = (items = KIT) => { sb._aliveLoot = items.map((name) => ({ name, count: 1 })); return sb.noteDeathLoot(DEATH); };
   w.phase = (p) => w.events.find((e) => e.type === 'death_loot' && e.phase === p);
   return { w, sb, bot };
@@ -154,10 +155,16 @@ test('mort pendant la reprise : la dette garde sa tentative, la vie suivante n y
   assert.strictEqual(w.cmds.filter((c) => c === '/back').length, 1, 'un seul voyage');
 });
 
-test('warden au moment de la mort, ou lave → on renonce avec la raison', async () => {
+test('warden au moment de la mort → ni tout de suite, ni jamais : le butin reste dû (24/12) ; un autre tueur imbattable, ou la lave → on renonce avec la raison', async () => {
   const a = world({ mobs: [{ name: 'warden', position: new Vec3(DEATH.x + 5, DEATH.y, DEATH.z) }] });
+  Object.assign(a.sb, { deepDark, _wardenSign: null, WARDEN_NEAR: deepDark.ZONE_R, deferDeathLoot: (why) => { a.w.waits = why; } });
   a.w.die();
-  assert.strictEqual((await a.sb.recoverDeathLoot()).reason, 'deadly_mob');
+  assert.strictEqual((await a.sb.recoverDeathLoot()).reason, 'warden_wait');
+  assert.deepStrictEqual([a.w.waits, a.w.cmds, a.w.settled], ['warden', [], undefined], 'pas un téléport, pas d abandon');
+  assert.ok(a.w.debt.value >= 27);
+  const d = world({ mobs: [{ name: 'wither', position: new Vec3(DEATH.x + 5, DEATH.y, DEATH.z) }] });
+  d.w.die();
+  assert.strictEqual((await d.sb.recoverDeathLoot()).reason, 'deadly_mob');
   const b = world({ feet: 'lava' });
   b.w.die();
   assert.strictEqual((await b.sb.recoverDeathLoot()).reason, 'lava');

@@ -305,6 +305,7 @@ const FLEE_RECALL_MS = 5000;
 let _lastFleeAt = -Infinity;
 const CONTACT_DIST = 2.5;        // collé : on frappe même si un coin de bloc cache sa tête
 const HOLD_STRIKE_REACH = 3.5;   // frappe sur place : portée de coup d'un joueur (≈ 3)
+const NEVER_HIT = new Set(['creeper', 'warden']);   // même si la décision est « combattre » : la cible est un autre, ou personne
 
 async function survivalTick(bot, deps = {}) {
   // Une fuite tient déjà les jambes et les mains (creeper) : ici on ne ferait que les lui disputer.
@@ -338,7 +339,7 @@ async function survivalTick(bot, deps = {}) {
   const nearestDist = (hostiles.length && self) ? Math.min(...hostiles.map((h) => _d3(h.position, self))) : null;
   const fleeOnly = hasFleeOnly(hostiles, bot.health);   // wither_skeleton / hoglin bas-PV → jamais de mêlée
   const capability = combatCapability(armorPoints(bot), weaponDamage(bot));   // canDealWith (cautious-only)
-  const fighters = hostiles.filter((h) => h.name !== 'creeper' && self && _d3(h.position, self) <= FIGHT_COUNT_RADIUS && inSight(h));
+  const fighters = hostiles.filter((h) => !NEVER_HIT.has(h.name) && self && _d3(h.position, self) <= FIGHT_COUNT_RADIUS && inSight(h));
   const cdw = canDealWith(armorPoints(bot), attackDamage(bot));
   const night = _isNightTod(bot.time && bot.time.timeOfDay);
   // Duel : TOUS les hostiles proches (creeper calme compris — un creeper dans les parages n'est pas un duel).
@@ -355,7 +356,7 @@ async function survivalTick(bot, deps = {}) {
   let hold = false;
   try { hold = typeof deps.holdPosition === 'function' && !!deps.holdPosition(); } catch (e) { hold = false; }
   if (hold && (decision === 'flee' || decision === 'fight')) {
-    const reach = self ? hostiles.filter((h) => h.name !== 'creeper' && _d3(h.position, self) <= HOLD_STRIKE_REACH)
+    const reach = self ? hostiles.filter((h) => !NEVER_HIT.has(h.name) && _d3(h.position, self) <= HOLD_STRIKE_REACH)
       .sort((a, b) => _d3(a.position, self) - _d3(b.position, self)) : [];
     if (reach.length && typeof deps.strikeInPlace === 'function') {
       try { await deps.strikeInPlace(reach[0]); } catch (e) { swallow('combat:strike', e); }
@@ -396,7 +397,7 @@ async function survivalTick(bot, deps = {}) {
   const blind = !!deps.seenOnly && !fighters.length && !(nearestDist <= CONTACT_DIST);
   if (decided === 'fight' && !blind) {
     // Jamais le creeper (il n'arrive ici que si `hasCreeper` est faux, mais on ne frappe pas un creeper).
-    const target = fighters[0] || hostiles.find((h) => h.name !== 'creeper');
+    const target = fighters[0] || hostiles.find((h) => !NEVER_HIT.has(h.name));
     if (!target) return null;
     if (!deps.preferFlee && boldFightAdvised({ health: bot.health, fightCount: fighters.length, canDealWith: cdw, food: bot.food, night })) {
       const t = now();

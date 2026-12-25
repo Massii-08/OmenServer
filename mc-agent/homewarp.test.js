@@ -506,6 +506,15 @@ test('/home work refusé quand il mène dans un nid ; safe et death ne sont pas 
   assert.deepStrictEqual(bot.asked, ['go', 'go']);
 });
 
+// 24/12 : le butin d'une mort par warden est dans la zone fermée au travail, et `work`, posé à côté, est parfois le seul signet qui y mène encore.
+test('/home work pour aller chercher un butin : le nid ferme le travail, pas ce retour-là', () => {
+  const bot = nestBot({ x: 51, y: -3, z: 69 });
+  assert.strictEqual(goHome(bot, 'work', { ctx: 'death_loot' }), 'work');
+  assert.deepStrictEqual(bot.sent, ['/home work']);
+  assert.strictEqual(goHome(bot, 'work', { ctx: 'autre' }), false);
+  assert.deepStrictEqual(bot.sent, ['/home work']);
+});
+
 test('pas de nid, pas de crochet, ou un crochet qui lève : comme avant ; la vraie position du chantier est retenue', () => {
   const ok = nestBot(null);
   assert.strictEqual(bookmark(ok, 'work'), 'work');

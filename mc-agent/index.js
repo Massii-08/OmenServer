@@ -27,7 +27,8 @@ const { installReflexes, RANGED, DEFENSIVE_HEALTH, isFleeOnlyMob, FOODS, EMERGEN
 const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS, LOWHP_CONTACT_DIST } = require('./lowhp');
 const { healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, shareConsume, cookFirstWhenHurt, EAT_LOCK_MS, MAX_HEAL_BITES, combatEatBlocked, COMBAT_EAT_REACH } = require('./eatSafe');
 const { decideReaction } = require('./triggers');
-const { loadCommands, isAllowed, buildCommandDocs } = require('./commands');
+const { loadCommands, isAllowed: commandAllowed, buildCommandDocs } = require('./commands');
+const deepDark = require('./deepDark');   // deep dark et warden : ce qu'on en sait, quand partir (24/12)
 const { loadPolicy, isTrusted, parseTpRequest, parseTradeRequest, gateDecision, buildTrustDocs } = require('./trust');
 const { parseOrder } = require('./orders');
 const { createTaskController } = require('./tasks');
@@ -226,7 +227,7 @@ const { keepPathCells } = require('./pathCells');   // le chemin provisoire ne d
 const { installPillarPlace, avoidRefused } = require('./pillarPlace');   // se hisser : la pose part quand les pieds ont dépassé la case
 const { shortlist, settle, lateOres } = require('./ironWorth');                      // montagne ou grotte : laquelle rapporte le plus, en secondes
 const { looseIron } = require('./looseIron');                                          // le fer qu'il a cassé et laissé par terre
-const { routeToOre, routeGoal, routeMoves, routeSnags, refusedSteps, kindOf: routeKind, sliced } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
+const { routeToOre, routeGoal, routeMoves, routeSnags, refusedSteps, kindOf: routeKind, sliced, LEAF } = require('./oreRoute');   // vers un filon : sortir, courir, puis creuser
 const { installPvpStop } = require('./pvpStop');   // fin de combat qui n'annule plus le but suivant
 const { recordJam, jamLoopMemoWith, jamLoopAtStart, jamLoopCleared } = require('./jamEscalate'); // JAM persistant au MÊME endroit → relocate forcé (live 22/06 SOIR ResBot2) ; jam_loop répété → escalier (20/10)
 const { digOut: digOutSkill, isOutside: digOutIsOutside, DIG_OUT_MAX_MS } = require('./skills/digOut'); // escalier vers la surface quand aucun home ne sort le bot (20/10)
@@ -782,11 +783,14 @@ function nestBrave() {
   } catch (e) { return false; }
 }
 
-/** Le nid qui couvre ce point ({x,y,z}), ou null. */
-function nestAt(p) {
+/** Le nid qui couvre ce point ({x,y,z}), ou null. La zone d'un warden en est un, qui rétrécit sans expirer (24/12) ; `dark: false` : les nids seuls. */
+function nestAt(p, { dark = true } = {}) {
   if (!p) return null;
   loadNests();
-  return deathSpots.nestAt(p.x, p.y, p.z, { brave: nestBrave() });
+  const n = deathSpots.nestAt(p.x, p.y, p.z, { brave: nestBrave() });
+  if (!dark || typeof darkZoneAt !== 'function' || (n && n.why === 'death')) return n;
+  const z = darkZoneAt(p);
+  return z ? { x: z.x, y: z.y, z: z.z, why: 'deep_dark' } : n;
 }
 
 /** Où /home work mène vraiment : la dernière pose de ce process, sinon le mémo. */
@@ -799,10 +803,11 @@ function workHomePos() {
 function dropWorkInNest() {
   const w = workHomePos();
   const n = w && nestAt(w);
-  if (!n || n.why !== 'death') return false;
+  if (!n || (n.why !== 'death' && n.why !== 'deep_dark')) return false;
+  const why = n.why === 'death' ? 'nest' : 'deep_dark';
   const had = _workSet;
-  _workSet = false; _forgetDeepWork('nest');
-  if (had) emit({ type: 'work_abandoned_death_spot', why: 'nest', x: Math.round(w.x), y: Math.round(w.y), z: Math.round(w.z) });
+  _workSet = false; _forgetDeepWork(why);
+  if (had) emit({ type: 'work_abandoned_death_spot', why, x: Math.round(w.x), y: Math.round(w.y), z: Math.round(w.z) });
   return had;
 }
 
@@ -834,8 +839,16 @@ function fledWork() {
 
 /** Veto de homewarp pour `work` : 'set' = le poser ici, 'go' = y retourner. → le nid, ou null. */
 function workNest(op) {
-  const n = nestAt(op === 'set' ? bot.entity && bot.entity.position : workHomePos()) || (op === 'go' ? fledWork() : null);
-  if (n && op === 'go' && !(Date.now() - (_nestEvAt.go || 0) < 30000)) {
+  const go = op === 'go';
+  if (go && typeof mateZonesNow === 'function') mateZonesNow();   // la zone qu'un équipier vient de noter vaut pour moi
+  const at = go ? workHomePos() : bot.entity && bot.entity.position;
+  let n = nestAt(at) || (go ? fledWork() : null);
+  // siteD15/NethBot2, 32,56 : `work` posé en plein deep dark, une demi-minute avant sa mort.
+  if (!n && at && typeof deepDarkAvoid === 'function' && deepDarkAvoid(at, go ? 'home_work' : 'sethome')) n = { x: at.x, y: Math.round(at.y), z: at.z, why: 'deep_dark' };
+  if (n && go && n.why === 'deep_dark') { _workSet = false; _forgetDeepWork('deep_dark'); }
+  // Un butin attend que le warden parte : /back ne connaît que le dernier téléport.
+  if (!n && go && typeof lootKeepsBack === 'function' && lootKeepsBack()) { const p = at || bot.entity.position; n = { x: p.x, y: Math.round(p.y), z: p.z, why: 'loot_wait' }; }
+  if (n && go && !(Date.now() - (_nestEvAt.go || 0) < 30000)) {
     _nestEvAt.go = Date.now();
     emit({ type: 'home_refused_nest', x: Math.round(n.x), y: n.y, z: Math.round(n.z), why: n.why });
   }
@@ -855,6 +868,211 @@ function shareNests(mates) {
   if (!fresh) return;
   saveBaseState(Object.assign({}, loadBaseState() || {}, { nests: deathSpots.nests() }));
   dropWorkInNest();
+}
+
+// ── DEEP DARK (deepDark.js, 24/12) : douze morts par warden en quatre parties, dans une cité ancienne ou à son bord. Le savoir est dans
+// le module ; ici, ce qui le relie au mémo de base, aux équipiers, aux cibles et aux trajets. « Le deep dark », ici, c'est un lieu interdit : à moins de 16 blocs
+// d'un crieur, ou la zone d'un warden. Le biome seul ne l'est pas (25/12).
+
+/** Les zones du mémo, avec l'heure du dernier signe : elles rétrécissent sans expirer, la cité ne bouge pas. */
+function loadDark() {
+  if (_darkLoaded) return;
+  _darkLoaded = true;
+  try { deepDark.shared.addZones((loadBaseState() || {}).darkZones); } catch (e) { swallow('dark:load', e); }
+}
+function darkZoneAt(p) { loadDark(); return deepDark.shared.zoneAt(p, deepDark.worldOf(bot)); }
+
+/** Interdit d'aller là ? (zone d'un warden, crieur à moins de 16 blocs) `where` = qui demande, tracé une fois par demi-minute. */
+function deepDarkAvoid(p, where) {
+  try {
+    loadDark();
+    const why = p && deepDark.shared.why(bot, p);
+    if (!why) return false;
+    if (where && !(Date.now() - (_darkEvAt[where] || 0) < 30000)) {
+      _darkEvAt[where] = Date.now();
+      emit({ type: 'deep_dark_skip', where, why, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) });
+    }
+    return true;
+  } catch (e) { swallow('dark:avoid', e); return false; }
+}
+
+/** Retient ce lieu (`at`, sinon le mien), à ma hauteur s'il est au même étage. `stay` : je continue ici, il garde la sienne. → true si la zone est nouvelle, ou de nouveau chaude. */
+function noteDarkZone(why, at, stay = false) {
+  const p = bot.entity && bot.entity.position;
+  const c = at || p;
+  if (!c) return false;
+  loadDark();
+  const now = Date.now();
+  const q = { x: Math.round(c.x), y: Math.round(!stay && p && Math.abs(p.y - c.y) <= deepDark.ZONE_DY ? p.y : c.y), z: Math.round(c.z), at: now };
+  // Le départ se juge à la distance réelle, la zone est un cylindre : un warden à 31 blocs de côté et 10 plus bas (32,6) me laisse travailler, mais sa zone chaude
+  // m'enfermerait. Elle naît froide, et froide elle ne me contient jamais (25/12).
+  if (stay && deepDark.inZone(q, p, now)) q.at = 0;
+  if (!deepDark.shared.note(q, deepDark.worldOf(bot), q.at)) return false;
+  emit({ type: 'dark_zone_noted', why, x: q.x, y: q.y, z: q.z });
+  saveDark();
+  return true;
+}
+function saveDark() {
+  saveBaseState(Object.assign({}, loadBaseState() || {}, { darkZones: deepDark.shared.zones() }));
+  _ironCaveCache = { at: 0, cave: null };
+  _caveDiaNearCache = { at: 0, val: false };
+  dropWorkInNest();
+}
+
+/** Les zones publiées par les équipiers. Rien n'est republié : chacun dit les siennes. */
+function shareDark(mates) {
+  loadDark();
+  let fresh = 0;
+  for (const m of mates || []) {
+    if (!m || m.name === bot.username || !Array.isArray(m.dark)) continue;
+    const got = deepDark.shared.addZones(m.dark);
+    fresh += got.length;
+    if (got.length) emit({ type: 'dark_shared', from: m.name, n: got.length });
+  }
+  if (fresh) saveDark();
+}
+/** Les lire maintenant (`presence.list` prend un verrou : au plus une fois toutes les deux secondes). */
+function mateZonesNow() {
+  if (!presence || Date.now() - _darkReadAt < 2000) return;
+  _darkReadAt = Date.now();
+  try { shareDark(presence.list()); } catch (e) { swallow('dark:mates', e); }
+}
+/** Ce que mon battement en dit : mes zones, et mon dernier signe de warden tant qu'il a moins de 90 s. */
+function darkBeat() {
+  loadDark();
+  const zones = deepDark.shared.zones();
+  return Object.assign({}, zones.length ? { dark: zones } : null, _wardenSign && Date.now() - _wardenSign.at < deepDark.ALERT_MS ? { warden: _wardenSign } : null);
+}
+
+/** Coût d'une case pour le pathfinder pendant une chasse. Déjà dedans, il en sort par le plus court ; hors chasse, rien ne change. */
+function darkStepCost(p) {
+  if (!_darkGuard || !deepDark.shared.why(bot, p)) return 0;
+  const me = bot.entity && bot.entity.position;
+  return me && deepDark.shared.why(bot, me) ? 5 : 1000;
+}
+async function darkGuarded(fn) {
+  _darkGuard++;
+  try { return await fn(); } finally { _darkGuard = Math.max(0, _darkGuard - 1); }
+}
+/** Même règle pour le trajet calculé (oreRoute.js), qui lit le monde case par case. */
+function darkCell(read) {
+  const me = bot.entity && bot.entity.position;
+  if (!me || deepDark.shared.why(bot, me)) return read;
+  const q = { x: 0, y: 0, z: 0 }, shut = { k: LEAF, s: Infinity };
+  return (x, y, z) => { q.x = x; q.y = y; q.z = z; return deepDark.shared.why(bot, q) ? shut : read(x, y, z); };
+}
+
+/** Le travail l'a mené dans le deep dark : chantier oublié, la maison, et la prochaine descente part d'ailleurs. Ni échec ni succès. */
+async function leaveDeepDark(why) {
+  _workSet = false; _forgetDeepWork('deep_dark');
+  _descendWaterFails++;
+  const p = bot.entity.position;
+  emit({ type: 'deep_dark_left', why, x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z) });
+  if (!atMyBase()) { try { await safeWarpHome(HOME_SAFE, { ctx: 'deep_dark', tactic: 'none' }); } catch (e) { swallow('dark:leave', e); } }
+  return { ok: false, reason: 'deep_dark', wait: true };
+}
+
+/**
+ * Avant de creuser vers `targetY` : la colonne sous ses pieds, et huit blocs autour au fond, évitent-ils le deep dark ? Sinon il marche jusqu'à la plus proche qui
+ * l'évite (à cent blocs des bases de la carte habituelle, 22 à 39 % du niveau -54 est à moins de 16 blocs d'un crieur, 25/12). → null : creuser ici ; sinon le résultat du but.
+ */
+async function clearOfDeepDark(targetY, tok) {
+  loadDark();
+  const p = bot.entity && bot.entity.position;
+  if (!p) return null;
+  const toY = Number.isFinite(targetY) ? targetY : -54;
+  const at = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+  const bad = (i, y, j) => !!deepDark.shared.why(bot, { x: at.x + i, y, z: at.z + j });
+  let dark = bad(0, at.y, 0) || [[8, 0], [-8, 0], [0, 8], [0, -8]].some(([i, j]) => bad(i, toY, j));
+  for (let y = toY; !dark && y < at.y; y += 4) dark = bad(0, y, 0);
+  if (!dark) return null;
+  const to = deepDark.shared.nearestClear(bot, at, { toY });
+  const under = at.y < DEEP_HOME_Y;
+  if (!to || (under && to.dist > 24)) {
+    if (under) return leaveDeepDark('no_clear');
+    _descendWaterFails++;                                    // la suivante se reloge plus loin
+    return { ok: false, reason: 'deep_dark' };
+  }
+  try { await darkGuarded(() => withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(to.x, to.z, 2)), 60000, () => stopMotion())); }
+  catch (e) { /* jugé sur la distance, ci-dessous */ }
+  const q = bot.entity.position;
+  const ok = Math.hypot(q.x - to.x, q.z - to.z) <= 6;
+  emit({ type: 'deep_dark_relocate', x: to.x, z: to.z, dist: Math.round(to.dist), ok });
+  if (tok && tok.cancelled) return { ok: false, reason: 'cancelled' };
+  if (ok) return null;
+  _descendWaterFails++;
+  return { ok: false, reason: 'deep_dark' };
+}
+
+/** Une galerie qui n'a pas pu donner un coup de pioche à cause de lui : on s'en va, comme d'un nid. */
+async function darkGallery(r) { return r && r.ok === false && r.reason === 'deep_dark' ? leaveDeepDark('gallery') : r; }
+
+/** La galerie part-elle d'ici ? Cap repris s'il mène au deep dark en moins de 16 blocs (en lacets, elle tourne d'elle-même). → false : non, on est dedans ou cerné. */
+function darkGalleryStart(b, o) {
+  const p = b && b.entity && b.entity.position;
+  if (!p) return true;
+  const at = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+  if (deepDarkAvoid(at, 'gallery_start')) return false;
+  if (o.lawn || o.lawnState) return true;
+  const d = o.heading && (o.heading.dx || o.heading.dz) ? { dx: Math.sign(o.heading.dx || 0), dz: Math.sign(o.heading.dz || 0) } : cardinalFromYaw(b.entity.yaw || 0);
+  const run = (c) => ({ d: c, n: deepDark.shared.clearRun(b, at, c, 16) });
+  const here = run(d);
+  if (here.n >= 16) return true;
+  const sides = [{ dx: -d.dz, dz: d.dx }, { dx: d.dz, dz: -d.dx }, { dx: -d.dx, dz: -d.dz }].map(run);
+  const best = sides.find((s) => s.n >= 8 && s.n > here.n) || sides.reduce((a, s) => (s.n > a.n ? s : a), here);
+  if (best !== here) { o.heading = best.d; emit({ type: 'gallery_dark_turn', y: at.y, dx: best.d.dx, dz: best.d.dz, clear: best.n, was: here.n }); }
+  return best.n > 0;
+}
+
+/** Cet équipier fuit-il un warden en ce moment ? Personne ne le rejoint : c'est à lui de partir (site8, 35,05 et 35,25 : deux morts de plus). */
+function mateInWarden(name) {
+  try { return !!presence && deepDark.inAlert((presence.list() || []).find((m) => m && m.name === name), Date.now()); }
+  catch (e) { swallow('warden:mate', e); return false; }
+}
+function matesToJoin(mates) { const now = Date.now(); return (mates || []).filter((m) => !deepDark.inAlert(m, now)); }
+/** Pourquoi pas de /tpa vers lui : 'me' (je fuis) | 'mate' (il fuit) | 'loot' (mon /back attend) | null. */
+function tpaHeldBy(name) {
+  if (_wardenRun) return 'me';
+  if (mateInWarden(name)) return 'mate';
+  return lootKeepsBack() ? 'loot' : null;
+}
+/**
+ * Une commande est permise par la liste du serveur, et un /tpa nommé par le warden : tous les /tpa du code le demandent ici. « /tpa x » (ai-je la commande ?) n'est
+ * pas concerné. `urgent` (camp de réapparition, ordre d'un joueur) : le butin en attente ne le retient pas.
+ */
+function isAllowed(cmd, list, urgent = false) {
+  const m = /^\/tpa\s+(\S+)/.exec(String(cmd || ''));
+  const why = m && m[1] !== 'x' ? tpaHeldBy(m[1]) : null;
+  if (!why || (urgent && why === 'loot')) return commandAllowed(cmd, list);
+  if (Date.now() - _tpaHeldAt >= 30000) { _tpaHeldAt = Date.now(); emit({ type: 'tpa_refused_warden', to: m[1], why }); }
+  return false;
+}
+/** Un équipier demande à venir : pas pendant la sortie, ni tant qu'on est encore là-bas. */
+function tpAcceptHeld() { return !!_wardenRun || (!!_wardenSign && Date.now() - _wardenSign.at < deepDark.ALERT_MS && !atMyBase()); }
+
+// ── LE BUTIN D'UNE MORT PAR WARDEN (deathLoot.js) : le voyage attend 78 s, et /back ne connaît que le dernier téléport.
+/** /back y mène-t-il encore ? Aucun téléport depuis la mort, sauf celui de la réapparition : compté 83 fois sur 101, parfois après la mise en attente (25/12). */
+function lootBackGood(d) { const n = Number.isFinite(d.tp0) ? _tpCount - d.tp0 : -1; return n >= 0 && n <= 1; }
+/** L'heure du dernier signe de warden autour de ce butin, le mien ou celui d'un équipier. */
+function lootQuietAt(debt) {
+  try { return deepDark.lastAlertNear([{ warden: _wardenSign }].concat((presence && presence.list()) || []), debt); }
+  catch (e) { swallow('warden:quiet', e); return 0; }
+}
+/** Faut-il garder ce /back ? Tant que l'heure n'est pas passée, si aucun signet n'est posé près du butin. */
+function lootKeepsBack() {
+  const d = _lootLater;
+  if (!d || !d.warden || _deathDebtBusy || (d.tries || 0) >= deathLoot.WARDEN_TRIES || !lootBackGood(d)) return false;
+  const h = _deathHomePos;
+  if (h && Math.hypot(h.x - d.x, h.y - d.y, h.z - d.z) <= deathLoot.HOME_OK) return false;
+  return Date.now() - Math.max(d.warden, lootQuietAt(d)) < (d.tries > 0 ? deathLoot.WARDEN_AGAIN_MS : deathLoot.WARDEN_GAP_MS) + 40000;
+}
+/** L'heure d'y retourner est-elle venue ? (la même règle que lootRetryStep) */
+function lootDueNow() {
+  if (!_lootLater || !_lootLater.warden || _deathDebtBusy) return false;
+  const debt = _agedDebt(_lootLater);
+  const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : null;
+  const ask = (quietAt) => deathLoot.planRetry({ debt, now: Date.now(), night, hp: bot.health, quietAt });
+  return ask(0).go && ask(lootQuietAt(debt)).go;
 }
 
 /** Les grappes d'où des monstres ont chassé un équipier : de côté pour moi aussi (carteC13 : la même, trois essais, deux bots, 172 s et une mort). */
@@ -917,6 +1135,27 @@ const _wornOutAt = {};               // dernier gear_worn_out émis par pièce (
 let _offhandWornReported = new Set();  // idem pour la MAIN SECONDAIRE (bouclier usé)
 let _deathMark = null;        // dernière position marquée death {x,y,z,at} → dédup anti-spam du watchdog
 let _imminentBusy = false;    // anti-rafale : un seul warp de sauvetage PV à la fois
+// WARDEN ET DEEP DARK (24/12, deepDark.js). NIVEAU MODULE (piège #56) : lu par l'écouteur des coups, les minuteries, les skills et la mort.
+let _wardenRun = null;           // sortie en cours { by, act, t0, gen, hits, hp0, from, … }
+let _wardenSeq = 0;              // une de plus par sortie : un voyage parti avant sait qu'il a été coupé
+let _wardenQuietUntil = 0;       // l'épisode vient de finir : ni l'entité ni l'obscurité n'en rouvrent un, un coup si
+let _wardenPreempted = null;     // le but qu'elle a coupé : ni échec ni succès
+let _wardenSign = null;          // mon dernier signe sûr { at, x, y, z }, publié aux équipiers 90 s
+let _wardenLast = null;          // fin de la dernière sortie { at, why }
+const _wardenLeft = new Map();   // warden (id) → quand je l'ai dit : déjà fui, ou vu de loin. Redit toutes les quatre minutes, sa zone reste chaude
+let _darkUntil = 0;              // l'effet Darkness tient jusque-là
+let _darkGuard = 0;              // > 0 : le pathfinder ne traverse pas le deep dark
+let _darkLoaded = false;         // zones relues du mémo de base
+let _darkReadAt = 0;             // dernière lecture des zones des équipiers
+const _darkEvAt = {};            // rythme de `deep_dark_skip`, par endroit du code
+let _lootCutAt = 0;              // dernier travail coupé pour un butin laissé à un warden
+let _tpaHeldAt = 0;              // rythme de `tpa_refused_warden`
+const WARDEN_RUN_MS = 60000;     // il s'en va après une minute sans rien percevoir
+const WARDEN_WALK_MS = 8000;     // entre deux /home : à pied
+const WARDEN_QUIET_MS = 20000;   // après une sortie réussie (l'obscurité dure 13 s)
+const WARDEN_NEAR = deepDark.ZONE_R;   // 32 blocs : plus loin, il n'entend ni ne touche personne, on travaille (25/12)
+const WARDEN_AWAY = 48;          // à pied, on s'arrête plus loin qu'on n'est parti : sinon on repart à son premier pas
+const DEEP_HOME_Y = 45;          // plus bas, il est sous terre : une colonne libre à plus de 24 blocs se rejoint par la maison
 // true = un vrai sauvetage (fuite/warp) est en vol. Un simple « signet » ne prend plus la main du tout (24/12) : réarmé
 // 4 s sur 5, il coupait le duel, le repli et la fuite d'un bot à 6 PV (carteE8/NethBot2, mort 4,5 s après).
 let _imminentRescue = false;
@@ -1106,6 +1345,7 @@ async function awaitWarp(opts = {}) {
       if (from && p && Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z) > 16) return { warped: true };
       const mate = placed && p && bot.players && bot.players[opts.to] && bot.players[opts.to].entity;
       if (mate && mate.position && Math.hypot(p.x - mate.position.x, p.y - mate.position.y, p.z - mate.position.z) <= 2) return { warped: true };
+      if (opts.giveUp && opts.giveUp()) return { warped: false, refused: true };   // refusé, ou l'appelant n'attend plus
     }
     return { warped: false };
   } finally {
@@ -1540,7 +1780,7 @@ let _joinSkip = { why: null, at: 0 };
 
 /** Où je ne me fais pas téléporter : un nid connu, ou le lieu que je viens de fuir (comme fledWork ; mes PV sont déjà exigés). */
 function joinAvoid(p) {
-  if (nestAt(p)) return true;
+  if (nestAt(p) || (typeof deepDarkAvoid === 'function' && deepDarkAvoid(p, 'join'))) return true;
   return !!_fledAt && Date.now() - _fledAt.at < FLED_CALM_MS && Math.hypot(p.x - _fledAt.x, p.y - _fledAt.y, p.z - _fledAt.z) <= FLED_RADIUS;
 }
 
@@ -1779,7 +2019,7 @@ async function safeWarpHome(name, opts = {}) {
   const tactic = opts.tactic || homewarp.secureTactic(state);
   // Son propre jeton : au bout de 6 s le murage S'ARRÊTE (il continuait à poser après le /home, et disait `ok`).
   const wall = async (t) => {
-    const tok = { get cancelled() { return this.late || !!(taskToken && taskToken.cancelled); }, late: false };
+    const tok = { get cancelled() { return this.late || !!(taskToken && taskToken.cancelled) || (typeof _wardenRun !== 'undefined' && !!_wardenRun); }, late: false };
     try { await withTimeout(secureSpot(bot, t, { token: tok, emit }), 6000, () => { tok.late = true; }); } catch (e) { /* best-effort : le /home part quand même */ }
   };
   if (tactic !== 'none') {
@@ -1796,7 +2036,7 @@ async function safeWarpHome(name, opts = {}) {
   const NOT_SENT = { warped: false, cancelled: false, notSent: true };
   let r = homewarp.goHome(bot, name, goOpts) ? await awaitWarp(opts) : NOT_SENT;
   if (dead()) return drop();
-  if (!r.warped && r.cancelled && goOpts.ctx !== 'burn') {   // annulé (coup reçu/mouvement) → re-sécuriser + 1 retry ; en feu, il le serait encore
+  if (!r.warped && r.cancelled && goOpts.ctx !== 'burn' && goOpts.ctx !== 'warden') {   // annulé (coup reçu/mouvement) → re-sécuriser + 1 retry ; en feu, il le serait encore
     emit({ type: 'safe_warp_retry', name, tactic });
     await wall(tactic === 'none' ? 'seal' : tactic);
     if (dead()) return drop();
@@ -1815,7 +2055,7 @@ async function safeWarpHome(name, opts = {}) {
   // sain à la prochaine surface sèche, et la survie cesse de compter sur ce warp mort.
   try {
     const py = bot.entity && bot.entity.position ? bot.entity.position.y : null;
-    if (!r.notSent && isSilentSafeFailure({ name, warped: !!r.warped, cancelled: !!r.cancelled, y: py })) {
+    if (!r.notSent && !r.refused && isSilentSafeFailure({ name, warped: !!r.warped, cancelled: !!r.cancelled, y: py })) {
       _safeNoopStreak++;
       if (_safeNoopStreak >= SAFE_NOOP_MAX && !_homeRefusedAt.safe) {
         _homeRefusedAt.safe = Date.now();
@@ -1886,12 +2126,14 @@ function caveDiamondNearNow() {
       for (const o of (ores.scanExposedOres(bot, { maxDistance: 48, count: 16, names: ['diamond_ore', 'deepslate_diamond_ore'] }) || [])) {
         if (caveNearSkipped(skip, o)) continue;     // grappe mise de côté (rayon 4), pas seulement le bloc
         if (diamondTaken(o)) continue;              // réservé par un équipier : la chasse le sautera, la descente continue
+        if (typeof deepDarkAvoid === 'function' && deepDarkAvoid(o, 'diamond_near')) continue;
         try { if (ores.isWaterAdjacent(bot, o)) continue; } catch (e) { /* inconnu → gardé */ }
         if (Math.hypot(o.x - from.x, o.y - from.y, o.z - from.z) <= 64) { val = true; break; }
       }
       if (!val && bot._worldMemory) {
         const t = ores.nextOreTarget(bot._worldMemory, String(bot._worldKey || 'overworld'), from, {
           allowTypes: ['diamond'], exposedOnly: true, excludeWet: true, pickTier: 3, maxDist: 64, skip,
+          avoid: typeof deepDarkAvoid === 'function' ? (q) => deepDarkAvoid(q, 'diamond_near') : undefined,
         });
         val = !!t && !diamondTaken(t);
       }
@@ -2661,6 +2903,7 @@ function noteIronMates(mates, now) {
 
 /** Calcule un plan SANS rien réserver ni publier. `inHand` = un plan dont les pièces sont déjà prêtes : que faire APRÈS elles ? */
 function computeIronAid(mates, now, inHand = null) {
+  if (typeof matesToJoin === 'function') mates = matesToJoin(mates);   // un équipier en alerte warden part par lui-même
   const p = bot && bot.entity && bot.entity.position;
   if (!REGROUP || IS_MAPPER || !presence || !p) return null;
   const worn = wornIronCount([..._wornArmor()]);
@@ -2810,6 +3053,7 @@ function aidMoot(to) {
   const now = Date.now();
   if (a.moot || now - a.at < AID_MOOT_CHECK_MS) return a.moot;
   a.at = now;
+  if (typeof mateInWarden === 'function' && mateInWarden(to)) { a.moot = true; return true; }   // il fuit un warden : personne ne le rejoint
   if (a.feed) {                                                // à manger : il a mangé sans moi, il est mort, ou c'est trop long
     if (now - a.held >= 30000) { a.held = now; _teamClaims.refresh('feed:' + to); }
     // Il ne se meurt plus : il a mangé. Sa demande de vivres, elle, court encore cinq minutes (carteD11 : poursuivi 48 s de plus).
@@ -3900,7 +4144,7 @@ function kitJobNow() {
   if (!kitPure.donorFit({ hp: bot.health, food: bot.food, worn, night, threat: _seenThreatDist() })) return null;
   const free = (m) => { const c = m && m.noPick > 0 ? _teamClaims.peek('kit:' + m.name) : null; return !c || c.by === bot.username; };
   const fresh = (m) => { const n = nestAt(m); return !!n && n.why === 'death' && Date.now() - n.at < rdvPure.NEST_FRESH_MS; };
-  const job = kitPure.pickKitMate({ mates: (presence.list() || []).filter(free), selfName: bot.username, now: Date.now(), self: bot.entity.position,
+  const job = kitPure.pickKitMate({ mates: (typeof matesToJoin === 'function' ? matesToJoin(presence.list()) : presence.list() || []).filter(free), selfName: bot.username, now: Date.now(), self: bot.entity.position,
     safe: rdvSafeNow(true), canTp: (n) => isAllowed('/tpa ' + n, whitelist), rest: _kitRest, nest: fresh, worn, hp: bot.health, poor: !kit.deep });
   if (!job) return null;
   const aid = world.objective && world.objective.type === 'iron_help' ? ironAidNow() : null;
@@ -3946,7 +4190,7 @@ async function kitGiftStep(gen) {
     emit({ type: 'kit_gift', phase: 'go', to, via, trip_s: Math.round(job.s), y: Math.round(from.y), worn: _wornArmor().size });
     marked = from.y < rdvPure.SURFACE_Y && rdvBookmarkWork();
     if (via === 'home') away = !!(await safeWarpHome(HOME_SAFE, { ctx: 'iron_aid' })).warped;
-    else if (via === 'tpa') { bot.chat('/tpa ' + to); away = !!(await awaitWarp({ maxMs: 20000, to })).warped; }
+    else if (via === 'tpa' && isAllowed('/tpa ' + to, whitelist)) { bot.chat('/tpa ' + to); away = !!(await awaitWarp({ maxMs: 20000, to })).warped; }
     if (via !== 'walk' && !away) ho.reason = 'no_warp';
     else if (!dead() && await walkToMate(to, _tok, gen, KIT_WALK_MS)) {
       _teamClaims.refresh('kit:' + to);
@@ -4047,7 +4291,7 @@ function feedJobNow() {
   const dark = feedPure.darkness({ night: foodDark(), tod: bot.time ? bot.time.timeOfDay : null });
   const free = (m) => { const c = _teamClaims.peek('feed:' + m.name); return !c || c.by === bot.username; };
   const have = feedHave();
-  const job = feedPure.pickDistress({ mates: presence.list() || [], selfName: bot.username, now: Date.now(), worn, have, dark, rest: _feedRest, free });
+  const job = feedPure.pickDistress({ mates: typeof matesToJoin === 'function' ? matesToJoin(presence.list()) : presence.list() || [], selfName: bot.username, now: Date.now(), worn, have, dark, rest: _feedRest, free });
   if (!job) return null;
   const hunt = have < job.min;
   let why = feedPure.fitWhy({ hp: bot.health, worn, armed: !!bestWeapon(bot), dark, threat: _seenThreatDist(), hunt }) || (feedReach(job.mate) ? null : 'far');
@@ -4742,6 +4986,7 @@ async function healWarpHome() {
  * Dehors, de nuit : dès 10 PV, et jusqu'à 14.
  */
 async function healFirstStep(g) {
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) return null;   // il s'en va (warden) : se soigner sur place l'a tué (siteD15, 32,99 min)
   if (!healDueNow(g)) return null;
   const low = _healing;                                      // 6 PV ou moins ; sinon, seulement dehors de nuit
   const gen = _lifeGen; const tok = taskToken;
@@ -6768,6 +7013,7 @@ function caveHpAllowed() {
   return _noRegenAt > 0 && Date.now() - _noRegenAt < NO_REGEN_MINE_MS && Number(hp) >= NO_REGEN_MINE_MIN_HP;
 }   // garde de skill sans issue : pause avant la relance du but
 async function recoverLowHp(goalName, opts = {}) {
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) return { outcome: 'cancelled' };
   const _tok = opts.tok || taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   if (_lowHpRecoverBusy) { await sleep(2000); return { outcome: 'busy' }; }
   // `targetHp` (24/10) : garde PV d'un skill (caveHunt `low_hp` < 12) → récupérer jusqu'à elle.
@@ -6787,7 +7033,7 @@ async function recoverLowHp(goalName, opts = {}) {
   emit({ type: 'low_hp_recover', goal: goalName, hp: bot.health, food: bot.food, target: targetHp });
   try {
     while (Date.now() - t0 < LOWHP_RECOVERY_BUDGET_MS) {
-      if (_tok.cancelled || (opts.token && opts.token.cancelled) || migrationOwnsBot()) { outcome = 'cancelled'; break; }
+      if (_tok.cancelled || (opts.token && opts.token.cancelled) || migrationOwnsBot() || (typeof _wardenRun !== 'undefined' && _wardenRun)) { outcome = 'cancelled'; break; }
       if (!bot.entity || bot.health === 0) { outcome = 'dead'; break; }
       if (gone(sealed ? 1.5 : 6)) {
         sealed = false; at = here();
@@ -9044,6 +9290,7 @@ async function runGoalSkill(goal, gen) {
         const landed = _pl ? { x: _pl.x, y: _pl.y, z: _pl.z } : null;
         let _wet = false;
         try { _wet = isInWater(bot); } catch (e) { _wet = false; }
+        if (landed && typeof deepDarkAvoid === 'function' && deepDarkAvoid(landed, 'landed')) return leaveDeepDark('landed');
         if (landed && deepWorkLanded(_dw, landed) && !_wet) {
           _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth();
           emit({ type: 'deep_work_landed', y: Math.round(landed.y) });
@@ -9070,6 +9317,7 @@ async function runGoalSkill(goal, gen) {
         await sleep(1200);                // settle chunks post-tp
       } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
       const _py = (bot.entity && bot.entity.position) ? bot.entity.position.y : 99;
+      if (typeof deepDarkAvoid === 'function' && bot.entity && deepDarkAvoid(bot.entity.position, 'landed')) return leaveDeepDark('landed');
       if (isInWater(bot)) { _workSet = false; _forgetDeepWork('landed_wet'); try { await escapeWater(bot, { emit }); } catch (e) {} }
       else if (_py <= 20) return { ok: true, viaHome: true };  // arrivé profond & sec → pas de re-creusage
       // Chantier posé en SURFACE (trajet bois, grotte) : ce n'est pas un puits. Y revenir à chaque échec ramenait le bot
@@ -9095,12 +9343,17 @@ async function runGoalSkill(goal, gen) {
     // Des diamants déjà en vue : la bonne colonne d'abord (25/12). Sans cible, pas arrivé ou en erreur, la descente d'avant, d'où il est.
     const _dive = NO_GIVE && !_viaWork && goal.name === 'descend_y54' && typeof aimedDive === 'function'
       ? await aimedDive(_tok).catch((e) => { swallow('aim:dive', e); return null; }) : null;
+    let _dark = null;
     const _plain = async () => {
+      // Sous ses pieds, une cité ancienne : il va d'abord au-dessus d'une colonne libre (deepDark.js, 24/12).
+      _dark = typeof clearOfDeepDark === 'function' ? await clearOfDeepDark(goal.args && goal.args.targetY, _tok) : null;
+      if (_dark) return _dark;
       await applyDescendHeading();
       const r = await descendDiagonal(bot, _dArgs, _tok);
       return r;
     };
     let r = _dive || await _plain();
+    if (_dark) return lifeStale(_gen) ? dropStaleTask('descendDiagonal', _gen) : _dark;
     if (_join) r = await digOrJoin(_dArgs, _tok, _joinY, r);
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
     if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
@@ -9109,6 +9362,12 @@ async function runGoalSkill(goal, gen) {
     if (r && r.reason === 'teleported') {
       emit({ type: 'descend_teleported', y: Math.round(bot.entity.position.y), work: !!_workSet });
       return { ok: false, reason: 'teleported', wait: true };
+    }
+    // Arrêté au bord du deep dark : dedans, il rentre ; à côté, la descente suivante se reloge (pré-hook `_descendWaterFails`).
+    if (r && r.ok === false && r.reason === 'deep_dark' && !_tok.cancelled) {
+      if (typeof deepDarkAvoid === 'function' && bot.entity && deepDarkAvoid(bot.entity.position, 'stair_end')) return leaveDeepDark('descent');
+      _descendWaterFails++;
+      return { ok: false, reason: 'deep_dark', wait: r.steps >= 4 || undefined };
     }
     // Pioche cassée dans l'escalier : la refaire SUR PLACE et reprendre la descente (21/10).
     if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled && await rebuildPickHere('descend')) {
@@ -9179,7 +9438,7 @@ async function runGoalSkill(goal, gen) {
         // pour 91 cibles distinctes, les mêmes retentées à chaque reprise) — par GRAPPE (rayon 4).
         skipStore: caveHuntSkip,
         // Approche « joueur » bornée (diamondCaveGoto) : coupure (réflexe, TP) ≠ inatteignable.
-        goTo: async (t) => { await caveGearTick(tokCH); return diamondCaveGoto(t, tokCH); },
+        goTo: async (t) => { await caveGearTick(tokCH); return typeof darkGuarded === 'function' ? darkGuarded(() => diamondCaveGoto(t, tokCH)) : diamondCaveGoto(t, tokCH); },
         settle: () => _caveSettle(tokCH),
         hpOk: () => caveHpAllowed(),
         // CASSE VÉRIFIÉE (25/10, `empty nothing_mined` ×30 en 30 min avec le diamant TOUJOURS LÀ) : se
@@ -9215,7 +9474,7 @@ async function runGoalSkill(goal, gen) {
         _line ? _line.opts : null, lifeGuardOpts('branchMine', _gen)),
       _tok);
       if (_line) _line.done(_tok);
-      return rG;
+      return typeof darkGallery === 'function' ? darkGallery(rG) : rG;
     }
     return rCH;
   }
@@ -9300,7 +9559,7 @@ async function runGoalSkill(goal, gen) {
       if (isInWater(bot)) { _workSet = false; _forgetDeepWork('landed_wet'); try { await escapeWater(bot, { emit }); } catch (e) {} }
       else { try { if (homewarp.bookmark(bot, HOME_WORK)) { _workSet = true; _workPos = _botXZ(); if (typeof _noteWorkDepth === 'function') _noteWorkDepth(); emit({ type: 'work_bookmarked', ctx: 'waterlocked_relocate' }); } } catch (e) {} }
     }
-    return rBM;
+    return typeof darkGallery === 'function' ? darkGallery(rBM) : rBM;
   }
   // Chaîne iron_armor : ensureArmor fond le brut nécessaire + craft la pièce fer la moins chère +
   // équipe (1 pièce/appel — le planner re-boucle). Progrès = besoin d'armure qui BAISSE ou pièce
@@ -9708,6 +9967,7 @@ async function _duskDeepStep(sig) {
 
 async function maybeNightShelter(proactive = false, opts = {}) {
   const _life = typeof _lifeGen === 'undefined' ? null : _lifeGen;
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) return false;   // il s'en va : un trou ne le protège pas d'un warden
   if (typeof giftHoldsStill === 'function') for (let i = 0; i < 70 && giftHoldsStill(); i++) await sleep(500);   // une remise d'abord (≤ 35 s)
   if (typeof creeperFirst === 'function') await creeperFirst();
   if (_shelterInFlight) {
@@ -11427,6 +11687,7 @@ function pluggedHere() {
 
 /** Des monstres rôdent, même cachés, et le travail se fait sur place : fermer d'abord. true = fermé. Jamais de throw. */
 async function plugStep(goal) {
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) return false;   // un mur ne l'arrête pas, son cri non plus
   try {
     const p = bot.entity && bot.entity.position;
     if (!p || Date.now() < _plugRetryAt || _shelterInFlight || isInWater(bot) || !rockAbove(p)) return false;
@@ -11458,7 +11719,7 @@ async function plugStep(goal) {
     // Le côté du monstre le plus proche d'abord.
     const side = (c) => (c.x + 0.5 - p.x) * (foes[0].x - p.x) + (c.z + 0.5 - p.z) * (foes[0].z - p.z);
     for (const c of nightSealOpen().sort((a, b) => side(b) - side(a))) {
-      if (tok.cancelled || Date.now() - t0 > PLUG_MAX_MS) break;
+      if (tok.cancelled || (typeof _wardenRun !== 'undefined' && _wardenRun) || Date.now() - t0 > PLUG_MAX_MS) break;
       if (bot._mcaPlaceReady) await bot._mcaPlaceReady(c);
       if (await withTimeout(_nightFill(c), 1500, () => {}) === true) placed++;
     }
@@ -13570,6 +13831,8 @@ async function holdForNight(g) {
   try {
     for (;;) {
       if (taskToken.cancelled || migrationOwnsBot()) { reason = 'cancelled'; return { held, cancelled: true }; }
+      if (typeof wardenHold === 'function' && await wardenHold(_lifeGen)) continue;
+      if (typeof lootDueNow === 'function' && lootDueNow()) { reason = 'loot'; break; }   // l'heure du butin (lootRetryStep, au tour suivant)
       if (typeof _rdvPending !== 'undefined' && _rdvPending && !_shelterInFlight) { await rdvReceiveStep(_lifeGen); continue; }   // un donneur en armure m'attend à ma base
       if (!nightLockdownNow() && !(typeof nightTuckedNow === 'function' && nightTuckedNow())) {
         reason = (bot.time && bot.time.timeOfDay != null && isNight(bot)) ? 'armored' : 'dawn';
@@ -13644,6 +13907,10 @@ async function runSkillWithTelemetry(g) {
   const _gen = _lifeGen;
   const _begin = Date.now();
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  // WARDEN (24/12) : il s'en va, rien d'autre ne commence. Ni échec ni succès, le planner re-décide à la maison.
+  const _wseq = typeof _wardenSeq === 'undefined' ? null : _wardenSeq;
+  if (_wseq !== null) _wardenPreempted = null;
+  if (typeof wardenHold === 'function' && await wardenHold(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'warden' };
   const _back = typeof arrivalHolds === 'function' ? await arrivalHolds(_gen) : null;   // rentré blessé : l'abri et le repas d'abord
   if (_back) return _back;
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(typeof nightLockdownNow === 'function' && nightLockdownNow() ? null : g);   // avant que l'abri ou la faim n'emmène le bot
@@ -13760,6 +14027,7 @@ async function runSkillWithTelemetry(g) {
   if (_iron && !_iron.loose) return _iron;
   const _back2 = typeof arrivalHolds === 'function' ? await arrivalHolds(_gen) : null;   // … pendant ces préparatifs
   if (_back2) return _back2;
+  if (_wseq !== null && _wardenSeq !== _wseq) { await wardenHold(_gen); return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'warden' }; }   // une sortie pendant les préparatifs : le but choisi avant ne vaut plus
   const _t0 = Date.now();
   const _wood0 = g.skill === 'gatherLog' && typeof woodHeld === 'function' ? woodHeld() : 0;
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
@@ -13777,6 +14045,8 @@ async function runSkillWithTelemetry(g) {
   let r;
   try { r = await boundedTask(run, timeoutFor(g.skill), { name: g.skill, own: true }); } finally { land(); }
   if (typeof skillExpiredGain === 'function') r = skillExpiredGain(g, r);
+  // Coupé par un warden, ou pour un butin dont l'heure est venue : pareil.
+  if (typeof _wardenPreempted !== 'undefined' && _wardenPreempted === g.name) { _wardenPreempted = null; if (!lifeStale(_gen) && !taskToken.cancelled) { await wardenHold(_gen); return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'warden' }; } }
   // Skill coupé par la nuit (nightHandToPlanner) : ni échec ni succès, le planner re-décide.
   if (typeof _nightPreempted !== 'undefined' && _nightPreempted === g.name) { _nightPreempted = null; if (!lifeStale(_gen) && !taskToken.cancelled) return { held: 'night' }; }
   // Coupé parce qu'un donneur attend à ma base : j'y vais, puis le planner re-décide au chantier.
@@ -14567,7 +14837,7 @@ function ironCaveCtx(opts = {}) {
         const from = { x: p.x, y: p.y, z: p.z };   // COPIE : bot.entity.position est muté en place
         const maxY = typeof caveNightMaxY === 'function' ? caveNightMaxY(from.y) : null;
         let inNest = 0;
-        const isNest = (c) => { const n = typeof nestAt === 'function' && nestAt(c); if (n) inNest++; return !!n; };
+        const isNest = (c) => { const n = (typeof nestAt === 'function' && nestAt(c)) || (typeof deepDarkAvoid === 'function' && deepDarkAvoid(c, 'iron_cave')); if (n) inNest++; return !!n; };
         const ranked = caveIronPick.rankIronCaves((!tight && w && Array.isArray(w.ores)) ? w.ores : [], from, {
           now,
           fails,
@@ -14978,9 +15248,9 @@ async function _caveStairTo(t, tok) {
     // Pioche cassée en route : refaite SUR PLACE, puis la même marche (23/12 : 4 descentes sur 5 perdues avec cobble, bois et
     // table en poche — seul le but `descend_y16` le faisait).
     if (last && last.reason === 'no_pickaxe' && picks < 3 && !tok.cancelled && !teleported() && await rebuildPickHere('cave_stair')) { picks++; i--; continue; }
-    if (alert && Date.now() - alertAt < 15000 && !/water|lava|drop|air_at/.test(String(last && last.reason))) break;   // coupé, pas raté
+    if (alert && Date.now() - alertAt < 15000 && !/water|lava|drop|air_at|deep_dark/.test(String(last && last.reason))) break;   // coupé, pas raté
     alert = null;
-    if (!(last && /water|lava|drop|no_progress|air_at|dig_failed|timeout/.test(String(last.reason || 'timeout')))) break;
+    if (!(last && /water|lava|drop|no_progress|air_at|dig_failed|timeout|deep_dark/.test(String(last.reason || 'timeout')))) break;
     side = side ? { dx: -side.dx, dz: -side.dz } : { dx: cap.dz, dz: cap.dx };
   }
   if (down && _caveDown) _caveDown.dig = false;
@@ -15015,11 +15285,11 @@ function aimRefused() {
   return bot.food >= 14 || foodPoints(buildCtxInv(bot)) > 0 ? null : 'no_food';   // comme joinDeep.js : le ventre plein suffit
 }
 
-/** Ce qui ne se vise pas, à cet instant : mis de côté, banni, dans un nid de monstres connu, ou à 16 blocs de ce qu'un équipier a réservé. */
+/** Ce qui ne se vise pas, à cet instant : mis de côté, banni, dans un nid de monstres connu, chez un warden, ou à 16 blocs de ce qu'un équipier a réservé. */
 function aimNot() {
   const mates = (_teamClaims ? _teamClaims.list('dia:') : []).filter((c) => c.by !== bot.username).map((c) => c.key.slice(4).split(',').map(Number));
   return { from: Object.assign({}, bot.entity.position), skip: caveHuntSkip.keys(), banned: (k) => caveHuntStrikes.banned(k),
-    taken: (t) => !!nestAt(t) || mates.some(([x, y, z]) => Math.hypot(x - t.x, y - t.y, z - t.z) <= 16) };
+    taken: (t) => !!nestAt(t) || (typeof deepDarkAvoid === 'function' && deepDarkAvoid(t, 'aim')) || mates.some(([x, y, z]) => Math.hypot(x - t.x, y - t.y, z - t.z) <= 16) };
 }
 
 /** Réserve la grappe pour l'équipe, le temps du trajet → de quoi arrêter la minuterie ; null : prise. Jamais rendue, elle s'éteint seule. */
@@ -15042,11 +15312,12 @@ function aimHeld(pick) {
   return { why: 'claimed' };
 }
 
-/** Où le puits ne passe pas : près de la base ou du point de réapparition (descendDiagonal s'en écarterait), le long d'un nid connu. */
+/** Où le puits ne passe pas : près de la base ou du point de réapparition (descendDiagonal s'en écarterait), le long d'un nid connu, chez un warden. */
 function diveColumnOk() {
   loadNests();
   const nests = deathSpots.nests({ brave: nestBrave() }).filter((n) => !n.surface); const anchors = _voidAnchors();
-  return (x, z, top, toY) => !voidGuard.anchorAbove({ x, y: top + 1, z }, anchors, 4)
+  const dark = (x, z, top, toY) => { for (let y = toY; y <= top; y += 4) if (deepDarkAvoid({ x, y, z }, 'dive')) return true; return false; };
+  return (x, z, top, toY) => !voidGuard.anchorAbove({ x, y: top + 1, z }, anchors, 4) && !(typeof deepDarkAvoid === 'function' && dark(x, z, top, toY))
     && !stairInNests({ from: { x, y: top + 1, z }, toY, dir: { dx: 0, dz: 0 }, nests });
 }
 
@@ -15124,7 +15395,8 @@ async function farTunnel(tok, mem) {
     const { t, n, dist } = h.aim; const t0 = Date.now(); const errs = []; let ok = false;
     emit({ type: 'far_target', x: t.x, y: t.y, z: t.z, n, dist: Math.round(dist), src: t.src });
     _diamondHuntBusy = true;
-    try { ok = await _caveLegsTo(t, tok, errs, t0 + Math.min(150000, 30000 + 2000 * (dist - FAR_STOP)), FAR_STOP, CAVE_DIG_IDLE_MS); } finally { h.free(); _diamondHuntBusy = false; }
+    const legs = () => _caveLegsTo(t, tok, errs, t0 + Math.min(150000, 30000 + 2000 * (dist - FAR_STOP)), FAR_STOP, CAVE_DIG_IDLE_MS);
+    try { ok = await (typeof darkGuarded === 'function' ? darkGuarded(legs) : legs()); } finally { h.free(); _diamondHuntBusy = false; }
     const p = bot.entity.position; const cut = errs.some(tripCut);
     emit({ type: 'far_done', ok: ok && !out(), why: out() ? out().reason || 'cancelled' : ok ? null : cut ? 'cut' : 'no_way',
       took_s: Math.round((Date.now() - t0) / 1000), dist: Math.round(Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z)) });
@@ -15285,6 +15557,7 @@ async function runCaveIron(opts = {}) {
   _caveTripBusy = true;
   _caveDown = null;
   const gave = { why: null };
+  if (typeof _darkGuard !== 'undefined') _darkGuard++;          // ni la marche ni l'approche ne passent par le deep dark
   try {
     r = await caveIronSkill(_caveResumable({
       cave, world: wkey, emit, deadline: opts.deadline, stop: opts.target ? () => ironShortNow() <= 0 : () => caveIronEnough(cave.ores),
@@ -15371,6 +15644,7 @@ async function runCaveIron(opts = {}) {
     _caveTripBusy = false;
     _caveDown = null;
     _caveWay = null;
+    if (typeof _darkGuard !== 'undefined') _darkGuard = Math.max(0, _darkGuard - 1);
     // Grappe ratée pour de bon : la réservation n'est pas rendue, elle s'éteint seule (claims TTL) — un coéquipier
     // ne va pas perdre la même minute au même endroit.
     const dud = !!r && !r.ok && (['hidden', 'unreachable', 'stair_missed', 'nothing_mined'].includes(r.reason) || (r.reason === 'interrupted' && placeHeld(gave)));
@@ -15446,7 +15720,7 @@ function looseSpots() {
   const all = p ? _loose.spots(p, _looseSeen, Date.now(), _looseWorld()) : [];
   if (!all.length || !(bot.health >= mountainIronPick.MOUNTAIN_MIN_HP) || isInWater(bot)) return [];
   const bare = isNight(bot) && _wornArmor().size < 2;
-  return all.filter((c) => !nestAt(c) && (!bare || (nightUndergroundNow() && c.y <= p.y + mountainIronPick.MOUNTAIN_NIGHT_MAX_CLIMB
+  return all.filter((c) => !nestAt(c) && !(typeof deepDarkAvoid === 'function' && deepDarkAvoid(c, 'loose')) && (!bare || (nightUndergroundNow() && c.y <= p.y + mountainIronPick.MOUNTAIN_NIGHT_MAX_CLIMB
     && Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) <= mountainIronPick.MOUNTAIN_NIGHT_MAX_DIST)));
 }
 
@@ -15530,7 +15804,7 @@ async function ironBest(list, from, need) {
   const t0 = Date.now();
   const blocks = bot.inventory.items().reduce((n, i) => n + (SCAFFOLD.includes(i.name) ? i.count : 0), 0);
   const top = shortlist(list, from, need); const spent = {};
-  const r = await routeAlone(() => routeToOre(_routeSnags.past(_routeCell(), t0), from, lateOres(top, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120, noPut: _routeSnags.noPut(bot._mcaNoPlace, t0), spent }));
+  const r = await routeAlone(() => routeToOre(_routeSnags.past(typeof darkCell === 'function' ? darkCell(_routeCell()) : _routeCell(), t0), from, lateOres(top, need), { blocks, box: CAVE_ROUTE_BOX, maxCells: IRON_PICK_CELLS, maxS: 120, noPut: _routeSnags.noPut(bot._mcaNoPlace, t0), spent }));
   const found = r && r.ore && !(r.places > blocks) ? top[r.ore.of] : null;
   const hit = settle(top, from, need, found ? { hit: found, est: r.rest[0], full: r.cells >= 1.95 * IRON_PICK_CELLS } : {});
   if (hit && hit.kind === 'drop' && hit !== found) return ironBest(list.filter((c) => c.kind !== 'drop'), from, need);   // sans trajet calculé, on n'y va pas
@@ -15931,7 +16205,7 @@ async function _routePlan(ores, o = {}, check = false) {
   const out = { r: null }; const t0 = Date.now();
   for (let k = 0; k < 3 && Date.now() - t0 < 3000; k++) {
     const now = Date.now();
-    const calc = () => routeToOre(_routeSnags.past(_routeCell(), now), bot.entity.position, ores, { ...o, blocks, noPut: _routeSnags.noPut(bot._mcaNoPlace, now) });
+    const calc = () => routeToOre(_routeSnags.past(typeof darkCell === 'function' ? darkCell(_routeCell()) : _routeCell(), now), bot.entity.position, ores, { ...o, blocks, noPut: _routeSnags.noPut(bot._mcaNoPlace, now) });
     const r = await (typeof routeAlone === 'function' ? routeAlone(calc) : calc());
     if (!r || r.places > blocks) return out;
     const moves = { canDig: true, placeCost: 4, ...routeMoves(r, bot._mcaMoves) };
@@ -16743,7 +17017,7 @@ async function arrivalTrace(at) {
  * Un /home safe tapé sur ORDRE (commande LLM/joueur) ne passe pas par ici : il n'est jamais bloqué.
  */
 function safeHomeVeto(ctx) {
-  if (ctx === 'burn') return null;   // en feu : déjà pesé (burnHome), et une maison dans l'eau l'éteint
+  if (ctx === 'burn' || ctx === 'warden') return null;   // en feu : déjà pesé (burnHome), et une maison dans l'eau l'éteint ; un warden : tout vaut mieux
   if (_safeWet) return { veto: true, why: 'wet' };   // il dépose dans l'eau : personne n'y retourne avant re-pose
   if (ctx === 'rdv') return null;   // un donneur en armure est SUR PLACE et n'appelle que si le coin est calme (meetAtBase)
   if (ctx === 'iron_aid' && _wornArmor().size >= 4 && bot.health >= 12) return null;   // et lui, complet et en forme, y va
@@ -16921,17 +17195,22 @@ function noteDeathLoot(p) {
   const items = _aliveLoot || [];
   _aliveLoot = null;
   const mobs = [];
+  // Un warden n'est pas un risque de plus, c'est un délai (24/12, site8/NethBot1 : `mobs: []` alors que son cri venait de le tuer).
+  let byWarden = typeof deepDark !== 'undefined' && deepDark.lastAlertNear([{ warden: _wardenSign }], p) > Date.now() - 60000;
   for (const e of Object.values(bot.entities || {})) {
-    if (!e || !e.position || e === bot.entity || !deathLoot.isThreat(e.name)) continue;
+    if (!e || !e.position || e === bot.entity) continue;
+    if (e.name === 'warden' && typeof deepDark !== 'undefined') { if (e.position.distanceTo(p) <= WARDEN_NEAR) byWarden = true; continue; }
+    if (!deathLoot.isThreat(e.name)) continue;
     if (e.position.distanceTo(p) <= 16) mobs.push(e.name);
   }
   let underground = false;
   try { underground = !!nightUndergroundNow(); } catch (e) { underground = p.y < 45; }
   const lava = !canBookmarkDeath({ feet: _blockNameAt(0, 0, 0), below: _blockNameAt(0, -1, 0) });
-  const old = _agedDebt(loadDeathDebt());
-  const nest = typeof nestAt === 'function' && nestAt(p) ? true : undefined;   // déjà un nid avant cette mort
-  const debt = deathLoot.mergeDebt(old, { x: p.x, y: p.y, z: p.z, at: Date.now(), exact: true,
-    value: deathLoot.lootValue(items), mobs, underground, lava, tries: 0, nest }, Date.now());
+  const last = _agedDebt(loadDeathDebt());
+  const old = last && Object.assign({}, last, { tp0: undefined });   // /back mène maintenant à cette mort-ci
+  const nest = typeof nestAt === 'function' && nestAt(p, { dark: false }) ? true : undefined;   // déjà un nid avant cette mort
+  const debt = deathLoot.mergeDebt(old, Object.assign({ x: p.x, y: p.y, z: p.z, at: Date.now(), exact: true,
+    value: deathLoot.lootValue(items), mobs, underground, lava, tries: 0, nest, tp0: typeof _tpCount === 'undefined' ? undefined : _tpCount }, byWarden ? { warden: Date.now() } : null), Date.now());
   persistDeathDebt(debt);
   emit({ type: 'death_loot_dropped', x: Math.round(debt.x), y: Math.round(debt.y), z: Math.round(debt.z),
     value: debt.value, mobs: debt.mobs, tries: debt.tries, kept_older: debt === old });
@@ -16951,13 +17230,15 @@ async function _deathInvKept(value) {
 }
 
 /** Rejoint le butin par le premier chemin qui y mène VRAIMENT (distance mesurée à l'arrivée). → { ok, via, dist } */
-async function _reachDeathLoot(debt, gen, retry = false) {
+async function _reachDeathLoot(debt, gen, retry = false, seq = null) {
   const distNow = () => { const p = bot.entity && bot.entity.position; return p ? Math.hypot(p.x - debt.x, p.y - debt.y, p.z - debt.z) : Infinity; };
   const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : false;
   const h = _deathHomePos;
-  const back = !!debt.held && !(debt.tries > 1) && typeof _tpCount !== 'undefined' && debt.tp === _tpCount;   // gardé sans voyage, aucun téléport depuis
+  const back = typeof lootBackGood === 'function' && lootBackGood(debt);
+  const w = retry && debt.warden && bot._mcaWorkHome;           // le chantier laissé à côté : le seul signet qui y mène encore
+  const calm = () => { if (seq === null) return true; wardenTick(); return _wardenSeq === seq; };   // un warden s'est montré : il est déjà reparti
   const routes = deathLoot.lootRoutes({ dist: distNow(), night, retry: retry && !back,
-    homeDist: h ? Math.hypot(h.x - debt.x, h.y - debt.y, h.z - debt.z) : null });
+    homeDist: h ? Math.hypot(h.x - debt.x, h.y - debt.y, h.z - debt.z) : null, workDist: w ? Math.hypot(w.x - debt.x, w.y - debt.y, w.z - debt.z) : null });
   const tried = [];
   for (const via of routes) {
     if (lifeStale(gen)) return { ok: false, reason: 'died', tried };
@@ -16967,19 +17248,25 @@ async function _reachDeathLoot(debt, gen, retry = false) {
       catch (e) { swallow('death_loot:walk', e); }
     } else {
       if (via === 'back') bot.chat('/back');
-      else homewarp.goHome(bot, HOME_DEATH, { ctx: 'death_loot' });
+      else homewarp.goHome(bot, via === 'work' ? HOME_WORK : HOME_DEATH, { ctx: 'death_loot' });
       await awaitWarp({ maxMs: 4000 });
+    }
+    let quiet = calm();
+    if (quiet && via === 'work' && distNow() > deathLoot.LAND_OK && distNow() <= deathLoot.HOME_OK && !lifeStale(gen)) {   // posé à côté : il finit à pied
+      try { await gotoWithTimeout(bot, new pfGoals.GoalNear(debt.x, debt.y, debt.z, 2), 15000); } catch (e) { swallow('death_loot:walk', e); }
+      quiet = calm();
     }
     const d = distNow();
     tried.push(via + ':' + Math.round(d));
     if (lifeStale(gen)) return { ok: false, reason: 'died', tried };
+    if (!quiet) return { ok: false, reason: 'warden', tried };
     if (d <= deathLoot.LAND_OK) return { ok: true, via, tried };
   }
   return { ok: false, reason: 'unreachable', tried };
 }
 
 /** Ramasse, le plus précieux d'abord, et décampe si ça tourne mal. Le but est verrouillé : personne ne détourne le bot. */
-async function _sweepDeathLoot(debt, gen) {
+async function _sweepDeathLoot(debt, gen, seq = null) {
   const OWNER = 'death_loot';
   const t0 = Date.now();
   const skip = new Set();
@@ -16991,6 +17278,7 @@ async function _sweepDeathLoot(debt, gen) {
   try {
     for (;;) {
       if (lifeStale(gen)) { end = 'died'; break; }
+      if (seq !== null && _wardenSeq !== seq) { end = 'warden'; break; }
       const me = bot.entity.position;
       let hostiles = 0;
       let shooters = 0;
@@ -17049,12 +17337,17 @@ async function recoverDeathLoot({ retry = false } = {}) {
   const gen = _lifeGen;
   const t0 = Date.now();
   const age = () => Math.round((Date.now() - debt.at) / 1000);
+  const seq = typeof _wardenSeq === 'undefined' ? null : _wardenSeq;   // une sortie de warden d'ici la fin coupe le voyage
   _deathDebtBusy = true;
   try {
     const kept = retry ? false : await _deathInvKept(debt.value || 0);
     if (lifeStale(gen)) return { ok: false, arrived: false, reason: 'died' };
     const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : null;
-    const plan = deathLoot.planLootTrip({ debt: retry ? Object.assign({}, debt, { tries: 0 }) : debt, now: Date.now(), night, kept });
+    const plan = deathLoot.planLootTrip({ debt: retry ? Object.assign({}, debt, { tries: 0 }) : debt, now: Date.now(), night, kept, waited: retry });
+    if (plan.reason === 'warden_wait') {              // tué par un warden : ni tout de suite, ni jamais (lootRetryStep)
+      deferDeathLoot('warden');
+      return { ok: false, arrived: false, reason: plan.reason };
+    }
     if (!plan.go) {
       if (plan.reason === 'later') persistDeathDebt(debt); else settleDeathDebt(plan.reason);
       emit({ type: 'death_loot', phase: 'skipped', reason: plan.reason, value: plan.value, risk: plan.risk, age_s: age() });
@@ -17070,7 +17363,22 @@ async function recoverDeathLoot({ retry = false } = {}) {
       if (rest) persistDeathDebt(rest); else settleDeathDebt(reason);
       return rest;
     };
-    let reach = await _reachDeathLoot(debt, gen, retry);
+    // Un warden vu, entendu, ou l'Obscurité : il est déjà reparti (wardenAlert). Le reste attend un second et dernier essai.
+    const fled = async (had, tried, via) => {
+      const got = had === null ? 0 : Math.round((deathLoot.lootValue(_lootItemsNow()) - had) * 10) / 10;
+      await wardenHold(gen);
+      if (lifeStale(gen)) {
+        emit({ type: 'death_loot', phase: 'aborted', reason: 'died', via, took_ms: Date.now() - t0 });
+        return { ok: false, arrived: false, reason: 'died' };
+      }
+      const rest = close('warden', { got, warden: true });
+      // Rentré par /home safe : /back ramène au butin, et ce saut-là est le dernier compté.
+      if (rest) persistDeathDebt(Object.assign({}, rest, { held: true, tp0: _wardenLast && _wardenLast.why === 'home' ? _tpCount - 1 : undefined }));
+      emit({ type: 'death_loot', phase: 'aborted', reason: 'warden', got, later: !!rest, tried, via, took_ms: Date.now() - t0 });
+      return { ok: false, arrived: false, reason: 'warden' };
+    };
+    let reach = await _reachDeathLoot(debt, gen, retry, seq);
+    if (reach.reason === 'warden') return await fled(null, reach.tried);
     if (!reach.ok) {
       if (reach.reason !== 'died') close(reach.reason, {});   // mort en route : la dette (tentée) suit la mort
       emit({ type: 'death_loot', phase: 'aborted', reason: reach.reason, tried: reach.tried, took_ms: Date.now() - t0 });
@@ -17082,13 +17390,14 @@ async function recoverDeathLoot({ retry = false } = {}) {
       _deathHomePos = { x: p.x, y: p.y, z: p.z };
     }
     const before = deathLoot.lootValue(_lootItemsNow());
-    let end = await _sweepDeathLoot(debt, gen);
+    let end = await _sweepDeathLoot(debt, gen, seq);
     if (end === 'moved') {   // un téléport l'a pris : /back ramène là d'où il vient d'être arraché
       emit({ type: 'death_loot', phase: 'pulled_away', via: reach.via });
-      const again = await _reachDeathLoot(debt, gen);
-      if (again.ok) { reach = Object.assign(again, { tried: reach.tried.concat(again.tried) }); end = await _sweepDeathLoot(debt, gen); }
-      else if (again.reason === 'died') end = 'died';
+      const again = await _reachDeathLoot(debt, gen, false, seq);
+      if (again.ok) { reach = Object.assign(again, { tried: reach.tried.concat(again.tried) }); end = await _sweepDeathLoot(debt, gen, seq); }
+      else if (again.reason === 'died' || again.reason === 'warden') end = again.reason;
     }
+    if (end === 'warden') return await fled(before, reach.tried, reach.via);
     if (end === 'died') {
       emit({ type: 'death_loot', phase: 'aborted', reason: 'died', via: reach.via, took_ms: Date.now() - t0 });
       return { ok: false, arrived: true, reason: 'died' };
@@ -17099,14 +17408,14 @@ async function recoverDeathLoot({ retry = false } = {}) {
     // Mort près de chez lui : /home safe le ramènerait dans le même nid.
     const home = typeof _safeHomePos !== 'undefined' && _safeHomePos;
     const homeHere = !!home && Math.hypot(home.x - debt.x, home.y - debt.y, home.z - debt.z) <= deathLoot.SAME_SPOT;
-    const why = end !== 'escape' && end !== 'moved' && got > 0 ? deathLoot.leaveAfterLoot({ camp, mobs: debt.mobs, nest: debt.nest }) : null;
-    const leaving = why === 'camp' || (!!why && !homeHere);
+    const why = end !== 'escape' && end !== 'moved' && (got > 0 || debt.warden) ? deathLoot.leaveAfterLoot({ camp, mobs: debt.mobs, nest: debt.nest, warden: debt.warden }) : null;
+    const leaving = why === 'camp' || why === 'warden' || (!!why && !homeHere);
     if (end === 'escape') {
       homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' });
       if (typeof dashWatchOpen === 'function') dashWatchOpen('warp');   // blessé : il court déjà, et regarde autour en arrivant
     }
     // Le travail reprend à la base, pas au milieu d'eux (attendu ICI : plus bas, le téléport serait déjà passé).
-    if (leaving && homewarp.goHome(bot, HOME_SAFE, { ctx: 'death_loot' })) await awaitWarp({ maxMs: 6000 });
+    if (leaving && homewarp.goHome(bot, HOME_SAFE, { ctx: why === 'warden' ? 'warden' : 'death_loot' })) await awaitWarp({ maxMs: 6000 });
     try { await withTimeout(ensureArmor({ ironKeep: 0, equipOnly: true }), 5000, () => {}); } catch (e) { swallow('death_loot:equip', e); }
     const reason = end === 'escape' ? 'fled' : (end === 'moved' ? 'pulled_away' : got > 0 ? 'recovered' : 'nothing_found');
     const kept2 = close(reason, { got, left: left || 0, seen: end === 'done' || end === 'timeout' });
@@ -17125,9 +17434,9 @@ async function recoverDeathLoot({ retry = false } = {}) {
  */
 async function lootRetryStep() {
   const debt = _agedDebt(_lootLater);
-  if (!debt || _deathDebtBusy) return false;
+  if (!debt || _deathDebtBusy || (typeof _wardenRun !== 'undefined' && _wardenRun)) return false;
   const night = (bot.time && bot.time.timeOfDay != null) ? isNight(bot) : null;
-  const plan = deathLoot.planRetry({ debt, now: Date.now(), night, hp: bot.health });
+  const plan = deathLoot.planRetry({ debt, now: Date.now(), night, hp: bot.health, quietAt: debt.warden && typeof lootQuietAt === 'function' ? lootQuietAt(debt) : 0 });
   if (plan.drop) { settleDeathDebt(plan.reason); return false; }
   if (!plan.go) return false;
   emit({ type: 'death_loot', phase: 'retry', why: plan.reason, value: debt.value, tries: debt.tries, age_s: Math.round(deathLoot.lootAge(debt, Date.now()) / 1000) });
@@ -17945,6 +18254,7 @@ async function provisionStartKit() {
 // de survie (combat/fuite) + manger + re-stocker des torches. Borné par nature (1 action/appel).
 /** La fuite dédiée qui tient déjà le bot, ou null. */
 function escapeMaster() {
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) return 'warden';
   if (_lavaExit) return 'lava';
   if (_creeperFlee) return 'creeper';
   if (_witchFlee) return 'witch';
@@ -20349,7 +20659,8 @@ function deferDeathLoot(why) {
   if (!debt || !debt.exact) return false;
   if (debt.value > 0 && deathLoot.lootValue(_lootItemsNow()) >= debt.value * 0.7) { settleDeathDebt('kept_inventory'); return false; }
   const now = Date.now();
-  persistDeathDebt(Object.assign({}, debt, { held: true, triedAt: now, tp: _tpCount }));
+  // Noté par le programme d'avant (relancé à la mort) : son compte de téléports ne vaut plus, celui-ci part de zéro.
+  persistDeathDebt(Object.assign({}, debt, { held: true, triedAt: now }, debt.tp0 > _tpCount ? { tp0: _tpCount } : null));
   emit({ type: 'death_loot', phase: 'held', reason: why, value: debt.value, tries: debt.tries, age_s: Math.round((now - debt.at) / 1000) });
   return true;
 }
@@ -20689,6 +21000,7 @@ function handBusy(mine) {
   if (eatLockActive()) return 'eat';
   if (_lavaExit) return 'lava';
   if (_creeperFlee) return 'creeper';
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) return 'warden';
   if (_witchFlee) return 'witch';
   if (panicInFlight) return 'panic';
   if (_meleePillar) return 'pillar';
@@ -20837,8 +21149,10 @@ async function branchMine(b, opts, token) {
     }
   } catch (e) { emit({ type: 'bm_crash_guard_error', err: String((e && e.message) || e).slice(0, 160) }); }
   try {
-    if (!(token && token.cancelled) && typeof rebuildPickHere === 'function') await rebuildPickHere('gallery', { calm: true });
-    const r = saySteps('gallery', await _branchMineRaw(b, o, token));
+    // DEEP DARK (24/12) : dedans, pas un coup de pioche ; droit devant, le couloir part du côté dégagé.
+    if (!(token && token.cancelled) && typeof rebuildPickHere === 'function' && !(typeof deepDarkAvoid === 'function' && b && b.entity && deepDarkAvoid(b.entity.position))) await rebuildPickHere('gallery', { calm: true });
+    const inDark = typeof darkGalleryStart === 'function' && !darkGalleryStart(b, o);
+    const r = inDark ? { ok: false, reason: 'deep_dark', empty: true } : saySteps('gallery', await _branchMineRaw(b, o, token));
     // RETOUR VIDE (24/10) : aucun coup de pioche, aucun minerai → `bm_bail {reason}` et, hors jeton
     // annulé, un ÉCHEC pour le planner (goal_failed + failStreak) au lieu d'un ok:true silencieux qui
     // relançait le même but ×4 en 300 ms puis retry 90 s, à vie (NethBot2/NethBot3 en iron_help).
@@ -21118,13 +21432,13 @@ async function respawnCampRescue() {
     const gen = _lifeGen;
     let mate = null;
     try {
-      mate = presence ? respawnEscape.pickRescueMate({ camp, self: pos, selfName: bot.username, mates: presence.list(), now }) : null;
+      mate = presence ? respawnEscape.pickRescueMate({ camp, self: pos, selfName: bot.username, mates: matesToJoin(presence.list()), now }) : null;
       // keepInventory OFF (25/10) : toute l'équipe est souvent NUE — aucun coéquipier « armé », donc fuite à
       // pied, qui échoue au milieu des zombies (NethBot1 : 5 morts en 80 s, `escaped:false dist:1`). Un
       // coéquipier nu mais LOIN du camp vaut toujours mieux que mourir sur place.
-      if (!mate && presence) mate = respawnEscape.pickRescueMate({ camp, self: pos, selfName: bot.username, mates: presence.list(), now, minWorn: 0, allowLumberjack: true });
+      if (!mate && presence) mate = respawnEscape.pickRescueMate({ camp, self: pos, selfName: bot.username, mates: matesToJoin(presence.list()), now, minWorn: 0, allowLumberjack: true });
     } catch (e) { mate = null; }
-    if (mate && !isAllowed('/tpa ' + mate.name, whitelist)) { emit({ type: 'respawn_camp_tpa_blocked', to: mate.name }); mate = null; }
+    if (mate && !isAllowed('/tpa ' + mate.name, whitelist, true)) { emit({ type: 'respawn_camp_tpa_blocked', to: mate.name }); mate = null; }
     if (mate) {
       emit({ type: 'respawn_camp_tpa', to: mate.name, dist: mate.dist, worn: mate.worn, deaths: verdict.deaths, why: verdict.why });
       try { taskCtl.cancel(); } catch (e) {}
@@ -22077,8 +22391,9 @@ async function onSpawn() {
         try { _dia = buildCtxInv(bot).diamond || 0; } catch (e) { _dia = 0; }
         presence.beat(Math.round(pB.x), Math.round(pB.z), role,
           Object.assign({}, st || {}, { y: Math.round(pB.y), ironZone: _zoneIronMined, diamonds: _dia,
-            phaseLatched: _teamLatchActive(), cuts: caveIronPick.caveCuts(loadCaveFails(Date.now()), Date.now()) }, deathSpots.nests().length ? { nests: deathSpots.nests() } : null));
+            phaseLatched: _teamLatchActive(), cuts: caveIronPick.caveCuts(loadCaveFails(Date.now()), Date.now()) }, deathSpots.nests().length ? { nests: deathSpots.nests() } : null, darkBeat()));
         shareNests(presence.list());
+        shareDark(presence.list());
         shareCaveCuts(presence.list());
       } catch (e) { /* best-effort */ }
     };
@@ -22365,6 +22680,8 @@ async function onSpawn() {
       installSteadyLegs(bot, legsKept);   // après elle : tourner la tête en marchant ne dévie plus le pas
       // APRÈS UNE FUITE : le trajet suivant contourne le creeper encore vivant.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) creeperEscape.installFoeZone(m, creeperZoneNow);
+      // DEEP DARK (24/12) : pendant une chasse, jamais à travers une cité ancienne (site7, 16,9 min : la cible était dehors, le chemin dedans).
+      for (const m of [moves, bot.collectBlock && bot.collectBlock.movements]) deepDark.installStepGuard(m, darkStepCost);
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) avoidRefused(m, bot);   // deux poses refusées : pas de troisième
       // MES FOURS PLEINS (23/12) : la lib n'interdit de casser que les coffres.
       for (const m of [moves, bot.collectBlock && bot.collectBlock.movements, bot.pvp && bot.pvp.movements]) { guardFurnaces(m, isMyFurnace); guardFloorMoves(m, bot); }
@@ -22832,7 +23149,7 @@ async function onSpawn() {
     // COURSE DE RÉAPPARITION (23/12) : aucun réflexe ne s'arrête pour frapper, se couvrir ou se murer.
     for (const k of ['attack', 'strikeInPlace', 'onPanic', 'onCover', 'onSkeleton', 'onDefensive', 'onRanged']) {
       const f = _reflexHooks[k];
-      if (typeof f === 'function') _reflexHooks[k] = (...a) => (_respawnDash ? undefined : f(...a));
+      if (typeof f === 'function') _reflexHooks[k] = (...a) => (_respawnDash || _wardenRun ? undefined : f(...a));
     }
     installReflexes(bot, _reflexHooks);
     installFillCap();   // plafond de remblai : jamais 10 piles de cobble en poche (23/10)
@@ -22845,7 +23162,7 @@ async function onSpawn() {
     tpWatch.anchor(bot.entity && bot.entity.position);
     wireTeleportDetection(bot, tpWatch, {
       emit,
-      onTeleport: () => { try { stopMotion(); } catch (e) {} noteSafeArrival(); _tpAt = Date.now(); _floatSettleUntil = Date.now() + 15000; _tpCount++; },
+      onTeleport: () => { if (_wardenRun) wardenEnd('home'); try { stopMotion(); } catch (e) {} noteSafeArrival(); _tpAt = Date.now(); _floatSettleUntil = Date.now() + 15000; _tpCount++; },
     });
     await tryAuth();
     // ─── WATCHDOG PV « à une seconde de mourir » (warp légitime, NO_GIVE only) ──────────────────
@@ -23268,7 +23585,7 @@ function fightGateDeps() {
     // Pas seulement l'escalier (23/12, carteB9/NethBot1 23,9 : dix « fight spider » à travers la roche, 15 s, pendant que
     // cinq squelettes arrivaient) : un monstre caché n'est ni une cible ni une raison de rester planté.
     seenOnly: true, canSee: (e) => canSeeEntityNow(e),
-    held: () => typeof _creeperFlee !== 'undefined' && !!_creeperFlee,
+    held: () => (typeof _creeperFlee !== 'undefined' && !!_creeperFlee) || (typeof _wardenRun !== 'undefined' && !!_wardenRun),
     canEngage: () => { try { return _fightCanEngage(); } catch (e) { return { ok: true }; } },
     onFlee: (r) => { try { _fightNoteFlee(r && r.ok); } catch (e) {} },
     eatHeld: () => typeof healHoldsBite === 'function' && healHoldsBite(),   // le cru attend son four
@@ -23324,6 +23641,8 @@ function wireFightBreaker() {
   _pvpAttackRaw = origAttack;   // la charge sur un squelette (skeletonRespond) a déjà pesé l'engagement
   bot.pvp.attack = function gatedAttack(target, ...rest) {
     if (typeof _respawnDash !== 'undefined' && _respawnDash) return undefined;   // course de réapparition : personne n'engage
+    if (typeof _wardenRun !== 'undefined' && _wardenRun) return undefined;   // il s'en va : pareil
+    if (typeof deepDark !== 'undefined' && deepDark.isWarden(target)) { wardenAlert('mob'); return undefined; }   // jamais lui (site7, 34,15 : spider, puis warden)
     let g = null;
     if (target && isFleeHostile(target)) {
       try { g = _fightCanEngage(); } catch (e) { g = null; }
@@ -23467,7 +23786,7 @@ installOxygenGuard(bot, { onForeign: () => {
 } });
 bot.once('spawn', () => emit({ type: 'oxygen_guard_on' }));
 const wallHit = installWallEscape(bot, { emit, lifeGen: () => _lifeGen });
-installHurtLog(bot, { emit, onError: (e) => swallow('hurt:log', e), onHit: (why) => { wallHit(why).catch((e) => swallow('wall:escape', e)); } });   // dès maintenant : le registre des dégâts arrive avant l'entrée en jeu
+installHurtLog(bot, { emit, onError: (e) => swallow('hurt:log', e), onHit: (why, by) => { if (deepDark.isBoom(why, by)) wardenAlert('hit'); wallHit(why).catch((e) => swallow('wall:escape', e)); } });   // dès maintenant : le registre des dégâts arrive avant l'entrée en jeu
 bot.on('windowOpen', (w) => { strayWindowGuard(w).catch((e) => { swallow('window:stray', e); }); });
 // SANS-GIVE : filtre dur sur TOUTE commande sortante (défense en profondeur — même un chemin
 // oublié qui tenterait /give //tp //effect est coupé ici, avec un event pour l'observabilité).
@@ -23516,9 +23835,10 @@ bot._mcaSafeVeto = (ctx) => !!safeHomeVeto(ctx);
 // Qui tient les jambes ou la main ? Lu à chaque tick par le pas direct (skills/stepTo.js) : il lâche tout aussitôt.
 bot._mcaMoveHeld = () => escapeMaster() || handBusy() || (_waterLock.holder() ? 'swim' : null) || (goalHeld(_creeperHold, Date.now()) ? _creeperHold.owner || 'hold' : null);
 // ANTI-VIDE (22/10) : homewarp.bookmark refuse un home au-dessus du vide — on le DIT (jamais en silence).
-bot._mcaWarpHold = (n, o) => _deathDebtBusy && !(o && (o.ctx === 'death_loot' || o.ctx === 'imminent' || o.ctx === 'burn'));   // cf. recoverDeathLoot
+bot._mcaWarpHold = (n, o) => (_deathDebtBusy && !(o && /^(death_loot|imminent|burn|warden)$/.test(o.ctx || ''))) || (lootKeepsBack() && (n === HOME_WORK || /^(iron_aid|rdv|wood_trip|surface_iron|confine_enforce|relocate_confine|base_return)$/.test((o && o.ctx) || '')));   // cf. recoverDeathLoot ; un butin de warden attend là où /back mène : pas de téléport de confort
 bot._mcaOnBookmarked = (i) => _onBookmarked(i);   // mémo deepWork (un /sethome work ailleurs remplace le chantier)
 bot._mcaWorkVeto = (op) => workNest(op);          // ni /sethome work ni /home work dans un nid de monstres
+bot._mcaDarkAvoid = (p, where) => deepDarkAvoid(p, where);   // lu par la galerie, l'escalier, le tunnel et le scan des minerais
 bot._mcaOnBookmarkRefused = (i) => { try {
   if (i.nest) {
     if (i.at - (_nestEvAt.set || 0) >= 30000) { _nestEvAt.set = i.at; emit({ type: 'sethome_refused_nest', name: i.name, x: i.x, y: i.y, z: i.z }); }
@@ -23665,7 +23985,7 @@ async function executeOrder(order, sender) {
     case 'tpa': {
       const target = a.target === 'me' ? sender : a.target;
       const cmd = '/tpa ' + target;
-      if (isAllowed(cmd, whitelist)) { bot.chat(cmd); emit({ type: 'command', command: cmd }); }
+      if (isAllowed(cmd, whitelist, true)) { bot.chat(cmd); emit({ type: 'command', command: cmd }); }
       else { emit({ type: 'blocked_command', command: cmd }); }
       break;
     }
@@ -23784,7 +24104,7 @@ bot.on('messagestr', (msg) => {
   // Bots du MÊME groupe : confiance mutuelle pour le TP (TP-au-mappeur) — n'élargit PAS le
   // gating des ordres (trusted seul) ni le comportement humain (trusted vide = tous, inchangé).
   const tpTrusted = tpWho && (isTrusted(tpWho, policy.trusted) || (policy.group_bots || []).includes(tpWho));
-  if (tpTrusted && isAllowed('/tpaccept', whitelist)) {
+  if (tpTrusted && isAllowed('/tpaccept', whitelist) && !(typeof tpAcceptHeld === 'function' && tpAcceptHeld())) {
     bot.chat('/tpaccept'); emit({ type: 'command', command: '/tpaccept', reason: 'tp:' + tpWho });
     if (typeof _mateIn !== 'undefined') _mateIn = { who: tpWho, at: Date.now() };
     // LIVRAISON qui me vise (le demandeur tient `marmor:<moi>`) : je m'arrête et je ramasse (24/10).
@@ -23812,12 +24132,18 @@ bot.on('death', () => {
   emit({ type: 'status', state: 'dead' });
   abortShelterOnDeath();
   if (typeof _respawnDash !== 'undefined' && _respawnDash) dashEnd('died', Date.now());
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) wardenEnd('died');
   try { endLifeTasks('death'); } catch (e) { /* ce handler persiste l'historique : jamais de throw */ }
   const p = bot.entity && bot.entity.position;
   if (p) lastDeath = { x: p.x, y: p.y, z: p.z, t: Date.now() };
   if (p) _aidDeath = { x: p.x, y: p.y, z: p.z, at: Date.now() };
   // Butin au sol : position exacte, valeur et danger, PERSISTÉS avant tout process.exit(2) (deathLoot.js).
   try { noteDeathLoot(p); } catch (e) { swallow('death_loot:note', e); }
+  // Tué par un warden, ou juste après l'avoir entendu : la zone est fermée pour toute l'équipe, en plus du nid ordinaire.
+  if (typeof deepDark !== 'undefined') {
+    try { if (p && deepDark.lastAlertNear([{ warden: _wardenSign }], p) > Date.now() - 60000 && noteDarkZone('death', _wardenSign) && typeof _beatNow === 'function') _beatNow(); } catch (e) { swallow('warden:death', e); }
+    _darkUntil = 0;
+  }
   // LIEUX DE MORT RÉPÉTÉE (deathspots.js, toute cause confondue — chutes/ravins compris, ≠
   // deathzones.js qui ne voit que les alertes PRÉ-mortem mobs). 2 morts au même endroit en
   // <15 min → le spot est banni ; si le chantier courant est dedans, on cesse d'y retourner.
@@ -23977,7 +24303,7 @@ setInterval(async () => {
         // roche pleine, NoPath, 2e essai, puis le suivant (et c'est un tell X-ray). Un joueur ne se
         // détourne que pour ce qu'il voit : face à l'air.
         const rare = bot.findBlocks({ matching: _oreDetourIds, maxDistance: 20, count: 6 }) || [];
-        const rp = rare.find((q) => { try { return require('./ores').isExposed(bot, q); } catch (e) { return false; } });
+        const rp = rare.find((q) => { try { return require('./ores').isExposed(bot, q) && !(typeof deepDarkAvoid === 'function' && deepDarkAvoid(q, 'ore_detour')); } catch (e) { return false; } });
         if (rp) {
           const rb = bot.blockAt(rp);
           const d = rb && rb.position.distanceTo(bot.entity.position);
@@ -24006,7 +24332,7 @@ setInterval(async () => {
       drops: _groundItems(), self: bot.entity.position, tried: _dropTried,
       others: Object.values(bot.entities || {}).filter((e) => e && e.type === 'player' && e !== bot.entity && e.position).map((e) => e.position),
       room: (n) => bot.inventory.emptySlotCount() > 0 || bot.inventory.items().some((i) => i.name === n && i.count < 64),
-      seen: (d) => canSeeEntityNow(bot.entities[d.id]) && !(_furnaceJobBusy && (_furnaceDist() || 0) <= 24 && !furnaceAround(_furnaceJob, d)),
+      seen: (d) => canSeeEntityNow(bot.entities[d.id]) && !(typeof deepDarkAvoid === 'function' && deepDarkAvoid(d, 'drop')) && !(_furnaceJobBusy && (_furnaceDist() || 0) <= 24 && !furnaceAround(_furnaceJob, d)),
     }) : null;
     if (drop) {
       _oreGrabBusy = true;
@@ -24034,6 +24360,7 @@ setInterval(async () => {
       if (!scope.run) break;
       const blk = bot.blockAt(pos);
       if (!blk || !oregrab.isWantedOre(blk.name)) continue;
+      if (typeof deepDarkAvoid === 'function' && deepDarkAvoid(pos, 'ore_grab')) continue;   // un bloc cassé là s'entend à huit blocs
       if (bot._mcaFloor && bot._mcaFloor.left(blk)) continue;   // il nous porte au-dessus du vide et rien à côté : au suivant
       if (_furnaceJobBusy && (_furnaceDist() || 0) <= 24 && !furnaceAround(_furnaceJob, pos)) continue;   // de filon en filon, il quittait son four
       // QUELQUES PAS pour du minerai visible (Massii 27/07, photo de 3 veines de fer intactes
@@ -24881,6 +25208,7 @@ function auraTick() {
   if (typeof _crowd !== 'undefined' && _crowd) return;   // repli devant un groupe : pareil
   if (typeof _respawnDash !== 'undefined' && _respawnDash && !_respawnDash.stalled) return;   // course de réapparition : pareil
   if (typeof _shell !== 'undefined' && _shell) return;   // il se ferme : l'épée ressortie entre l'equip et la pose annulerait le bloc
+  if (typeof _wardenRun !== 'undefined' && _wardenRun) return;   // sortie devant un warden : pareil
   try {
     const p = bot.entity && bot.entity.position;
     if (!p || bot.health == null || bot.health <= 0) return;
@@ -25708,7 +26036,7 @@ function witchTick() {
       if (dist == null || d < dist) { w = e; dist = d; }
     }
     if (!w) _witchFightUntil = 0;                          // morte ou partie
-    const blocked = !(bot.health > 0) || !!_lavaExit || !!_creeperFlee || !!_shelterInFlight || !!_meleePillar || !!_waterEscape || !!_crowd || (typeof _respawnDash !== 'undefined' && !!_respawnDash);
+    const blocked = !(bot.health > 0) || !!_lavaExit || !!_creeperFlee || !!_shelterInFlight || !!_meleePillar || !!_waterEscape || !!_crowd || (typeof _respawnDash !== 'undefined' && !!_respawnDash) || (typeof _wardenRun !== 'undefined' && !!_wardenRun);
     if (_witchFlee) {
       const f = _witchFlee;
       if (blocked || _creeperHold.owner !== 'witch') { witchFleeEnd('preempted', now, dist); return; }
@@ -25740,6 +26068,184 @@ function witchTick() {
   }
 }
 
+// ── WARDEN (deepDark.js, 24/12) ──────────────────────────────────────────────────────────────────
+// Trois signes, une seule sortie : l'entité à 32 blocs ou moins (entitySpawn, puis chaque seconde : siteD15, né à 13 blocs une demi-minute avant le premier coup), l'effet Obscurité
+// (dès le premier crieur, trois cris avant qu'il sorte), un coup de lui (hurtLog, au paquet de dégâts : avant la garde des PV, le bouchon et le soin).
+// Repas, minage, combat : rien n'attend. /home safe part dans le même tick ; refusé, il s'éloigne à pied, sans creuser ni poser.
+
+/** Coupe le but en cours, pas le planner. → true s'il y en avait un. */
+function cutSkillForWarden() {
+  let t = taskToken;
+  while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
+  if (!t || !t.skillParent) return false;
+  _wardenPreempted = _curGoal ? _curGoal.name : null;
+  t.cancelled = true;
+  return true;
+}
+
+/** Un signe : 'mob' | 'darkness' | 'hit'. Synchrone, ne lève jamais. → true si une sortie est en cours. */
+function wardenAlert(by) {
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p) return false;
+    const now = Date.now();
+    const self = { x: p.x, y: p.y, z: p.z };                    // COPIE (Vec3 muté en place)
+    const near = deepDark.nearestWarden(bot.entities, self);
+    const close = !!near && near.dist <= WARDEN_NEAR;
+    const w = near ? { x: near.e.position.x, y: near.e.position.y, z: near.e.position.z } : null;
+    const at = near && (by === 'mob' || close) ? w : null;
+    const sign = () => { const q = at || self; _wardenSign = { at: now, x: Math.round(q.x), y: Math.round(q.y), z: Math.round(q.z) }; };
+    if (_wardenRun) {
+      if (by === 'hit' || close) sign();
+      if (by === 'hit') _wardenRun.hits++;
+      return true;
+    }
+    if (by === 'hit') sign();                                   // même mortel : le butin et les équipiers doivent le savoir
+    if (!(bot.health > 0)) return false;
+    if (by !== 'hit' && now < _wardenQuietUntil) return false;
+    if (by === 'mob' && !near) return false;
+    let atHome = false;
+    try { atHome = atMyBase(); } catch (e) { swallow('warden:base', e); }
+    const act = deepDark.wardenAct({ by, dist: near ? near.dist : null, atHome });
+    const say = (a) => emit({ type: 'warden_alert', by, dist: near ? Math.round(near.dist * 10) / 10 : null, x: Math.floor(self.x), y: Math.floor(self.y), z: Math.floor(self.z), act: a });
+    if (act === 'stay') {                                       // trop loin, ou déjà à la maison : le lieu est noté, on ne bouge pas
+      if (by === 'mob' && !(now - _wardenLeft.get(near.e.id) < deepDark.ZONE_HOT_MS)) {
+        _wardenLeft.set(near.e.id, now);
+        say('stay');
+        if (noteDarkZone('warden', w, true) && typeof _beatNow === 'function') _beatNow();
+      }
+      return false;
+    }
+    sign();
+    _wardenSeq++;
+    const run = _wardenRun = { gen: _lifeGen, t0: now, by, act, say, hits: by === 'hit' ? 1 : 0, hp0: bot.health, walked: act === 'walk', from: at, release: holdImminent(WARDEN_RUN_MS + 2000) };
+    cutSkillForWarden();
+    if (_shelterInFlight && _shelterTok) { _shelterTok.cancelled = true; lastShelterT = 0; }
+    skeletonRushYield('warden');
+    if (!_lavaExit && !_creeperFlee) {                          // leur sortie garde les jambes ; le /home part quand même
+      releaseGoalHold(_creeperHold);
+      stopMotion({ force: true, vital: 'warden_escape', arm: true });
+      holdGoal(_creeperHold, now + WARDEN_RUN_MS + 2000, 'warden');
+    }
+    say(act);
+    run.done = wardenLeave(run);                                // le /home est parti quand cette ligne rend la main
+    const cry = at ? null : deepDark.shared.nearestShrieker(bot, self);
+    run.from = at || cry;
+    noteDarkZone(by, at || cry);
+    if (typeof _beatNow === 'function') _beatNow();             // les équipiers le savent tout de suite
+    return true;
+  } catch (e) {
+    if (_wardenRun && !_wardenRun.done) wardenEnd('error');     // jamais une sortie sans personne pour la finir
+    swallow('warden:alert', e);
+    return !!_wardenRun;
+  }
+}
+
+/** /home safe, puis à pied s'il est refusé, un /home toutes les huit secondes au plus. */
+async function wardenLeave(run) {
+  const mine = () => _wardenRun === run && !lifeStale(run.gen) && bot.health > 0;
+  let why = 'timeout', sent = 0;
+  try {
+    while (mine() && Date.now() - run.t0 < WARDEN_RUN_MS) {
+      const near = deepDark.nearestWarden(bot.entities, bot.entity.position);
+      const rooted = _tpWarmupAt > 0 && !!near && near.dist <= 24 && !run.walked;      // serveur à délai, warden dessus : les jambes d'abord
+      if (run.act === 'home' && !_homeMissingAt[HOME_SAFE] && !rooted) {
+        sent = Date.now();
+        const r = await safeWarpHome(HOME_SAFE, { ctx: 'warden', tactic: 'none', maxMs: _tpWarmupAt > 0 ? 9000 : 3000,
+          giveUp: () => !mine() || _homeRefusedAt.safe >= sent || _homeMissingAt[HOME_SAFE] >= sent });
+        if (!mine()) return;
+        if (r && r.warped) { why = 'home'; return; }
+      }
+      if (!run.walked) { run.walked = true; run.say('walk'); }
+      if (await wardenWalk(run, Math.max(1000, (sent || Date.now()) + WARDEN_WALK_MS - Date.now())) === 'away') { why = 'away'; return; }
+    }
+  } catch (e) { swallow('warden:leave', e); } finally { if (_wardenRun === run) wardenEnd(why); }
+}
+
+/** S'éloigner à pied, sans creuser ni poser (chaque bloc s'entend), `ms` au plus. → 'away' ou null. */
+async function wardenWalk(run, ms) {
+  const mine = () => _wardenRun === run && !lifeStale(run.gen) && bot.health > 0;
+  const until = Date.now() + ms;
+  const held = () => goalHeld(_creeperHold, Date.now()) && _creeperHold.owner === 'warden';
+  while (mine() && Date.now() < until) {
+    const now = Date.now();
+    const p = bot.entity.position;
+    const self = { x: p.x, y: p.y, z: p.z };
+    const near = deepDark.nearestWarden(bot.entities, self);
+    const q = near ? near.e.position : run.from || _wardenSign;
+    const from = { x: q.x, y: q.y, z: q.z };
+    const d = Math.hypot(from.x - self.x, from.y - self.y, from.z - self.z);
+    if (d > WARDEN_AWAY || (!near && now >= _darkUntil && now - _wardenSign.at >= 10000)) return 'away';
+    if (!goalHeld(_creeperHold, now)) holdGoal(_creeperHold, run.t0 + WARDEN_RUN_MS + 2000, 'warden');
+    if (!held() || _waterLock.holder()) { await sleep(250); continue; }   // l'eau ou la lave tient ses jambes
+    const r = creeperEscape.escapeRoute({ blockAt: (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), self, creeper: from, keep: 24 });
+    const a = r ? null : creeperAwayPoint(self, from, 24);
+    const goal = r ? new pfGoals.GoalBlock(r.x, r.y, r.z) : a && Number.isFinite(a.x) && Number.isFinite(a.z) ? new pfGoals.GoalNearXZ(a.x, a.z, 2) : null;
+    if (!goal) { await sleep(500); continue; }
+    await withTempMovements(bot, Movements, { canDig: false, allow1by1towers: false, scafoldingBlocks: [] }, async () => {
+      const t0 = Date.now();
+      try {
+        lavaGuard.strictFor(4000, t0);
+        holdSetGoal(bot.pathfinder, _creeperHold, goal);
+        do { await sleep(250); } while (mine() && held() && bot.pathfinder.goal && Date.now() - t0 < 4000 && Date.now() < until);
+      } finally { if (held()) holdSetGoal(bot.pathfinder, _creeperHold, null); }
+    });
+  }
+  return null;
+}
+
+/** Fin de la sortie : 'home' | 'away' | 'timeout' | 'died' | 'error'. */
+function wardenEnd(why) {
+  const run = _wardenRun;
+  if (!run) return;
+  const now = Date.now();
+  _wardenRun = null;
+  _wardenLast = { at: now, why };
+  _wardenQuietUntil = why === 'died' ? 0 : now + (why === 'home' || why === 'away' ? WARDEN_QUIET_MS : WARDEN_WALK_MS);
+  if (why !== 'died') for (const e of Object.values(bot.entities || {})) if (deepDark.isWarden(e)) _wardenLeft.set(e.id, now);
+  if (_creeperHold.owner === 'warden') { holdSetGoal(bot.pathfinder, _creeperHold, null); releaseGoalHold(_creeperHold); }
+  run.release();
+  emit({ type: 'warden_escape_end', why, by: run.by, act: run.act, hits: run.hits, took_ms: now - run.t0, hp0: run.hp0, hp: bot.health });
+}
+
+/** Attend la fin de la sortie en cours. → true s'il y en avait une. */
+async function wardenHold(gen) {
+  if (!_wardenRun) return false;
+  const t0 = Date.now();
+  while (_wardenRun && !lifeStale(gen) && Date.now() - t0 < WARDEN_RUN_MS + 5000) await sleep(250);
+  return true;
+}
+
+/** Chaque seconde : les entités déjà là, l'Obscurité qui tient, les zones des équipiers, et l'heure du butin laissé chez un warden. */
+function wardenTick() {
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p || !(bot.health > 0)) return;
+    const now = Date.now();
+    loadDark();
+    if (_wardenRun && now - _wardenRun.t0 > WARDEN_RUN_MS + 5000) wardenEnd('timeout');
+    if (deepDark.nearestWarden(bot.entities, p)) wardenAlert('mob');
+    if (!_wardenRun && now < _darkUntil) wardenAlert('darkness');
+    if (now - _darkReadAt >= 10000) mateZonesNow();
+    if (!_wardenRun && now - _lootCutAt >= 30000 && lootDueNow()) {
+      _lootCutAt = now;
+      if (_shelterInFlight && _shelterTok) { _shelterTok.cancelled = true; lastShelterT = 0; }
+      cutSkillForWarden();
+      if (!(typeof criticalGesture === 'function' && criticalGesture())) stopMotion();
+    }
+  } catch (e) { swallow('warden:tick', e); }
+}
+function wardenSpawned(e) { if (deepDark.isWarden(e)) wardenAlert('mob'); }
+function wardenEffect(entity, effect) {
+  if (entity !== bot.entity || !deepDark.isDarkness(bot.registry, effect)) return;
+  const n = Number(effect.duration);                            // en ticks ; ≤ 0 : durée inconnue
+  _darkUntil = Date.now() + (n > 0 ? Math.min(n, 300) : 300) * 50;
+  wardenAlert('darkness');
+}
+bot.on('entitySpawn', wardenSpawned);
+bot.on('entityEffect', wardenEffect);
+bot._client.on('login', (packet) => { try { bot._mcaSeed = String((packet.worldState || packet).hashedSeed); } catch (e) { swallow('warden:seed', e); } });   // les zones d'un monde remis à zéro ne valent plus
+
 // ── DUEL AU CONTACT (duel.js, 22/12) ─────────────────────────────────────────────────────────────
 // Un ennemi visible à ≤ 4,5 blocs et une arme : on LÂCHE LE MINAGE (chaque balancement du bras remet la
 // recharge d'attaque à zéro côté serveur : 14 à 18 coups d'épée pour un zombie au lieu de 5), les outils et
@@ -25768,7 +26274,8 @@ const LOWERED_MS = 40;                 // bouclier baissé : le coup part au tic
 /** Un système vital tient la main ou le déplacement : le duel ne s'en mêle pas. */
 function duelBusy() {
   return !!_shelterInFlight || !!_meleePillar || panicInFlight || _imminentBusy || !!_creeperFlee || _craftHands > 0 || !!_crowd || !!_lavaExit || !!_witchFlee
-    || !!(_respawnFlee && !_respawnFlee.stuck) || (typeof _respawnDash !== 'undefined' && !!_respawnDash) || (typeof _shell !== 'undefined' && !!_shell);
+    || !!(_respawnFlee && !_respawnFlee.stuck) || (typeof _respawnDash !== 'undefined' && !!_respawnDash) || (typeof _shell !== 'undefined' && !!_shell)
+    || (typeof _wardenRun !== 'undefined' && !!_wardenRun);
 }
 function duelActive() { return _duelLock.active(Date.now()) && !duelBusy(); }
 
@@ -25912,6 +26419,7 @@ function wireDuel() {
   _duelWiredBot = bot;
   const attack = bot.attack, dig = bot.dig, equip = bot.equip;
   bot.attack = function duelTimedAttack(target) {
+    if (typeof deepDark !== 'undefined' && deepDark.isWarden(target)) { wardenAlert('mob'); return undefined; }   // le dernier filet : aucun coup ne part vers lui
     const now = Date.now();
     if (target) { _strikes.note(target.id, now); _blowWatch.pushed(target.id, now); }
     if (typeof _gate !== 'undefined' && _gate) { _gate.hits++; _gate.hitAt = now; }
@@ -26210,6 +26718,7 @@ setInterval(() => { try { duelTick(); } catch (e) { swallow('tick:duel', e); } a
 setInterval(() => { creeperTick(); }, AURA_TICK_MS);
 setInterval(() => { creeperMoveTick(); }, CREEPER_MOVE_TICK_MS);
 setInterval(witchTick, AURA_TICK_MS);
+setInterval(wardenTick, 1000);
 setInterval(lavaExitTick, LAVA_EXIT_TICK_MS);
 setInterval(respawnDashTick, DASH_TICK_MS);
 bot.on('physicsTick', dashSteerTick);

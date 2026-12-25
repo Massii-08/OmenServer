@@ -869,3 +869,36 @@ test('steer : le vide partout du bon côté → n importe quel côté plutôt qu
   const r = await descendDiagonal(m.bot, { targetY: t.y, maxDepth: 40, maxTurns: 6, steer: steerTo(t), capOk: gains(t) });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
 });
+
+// ─── DEEP DARK (24/12) : ni marche, ni pas à plat, ni puits là-dedans ──────────────────────────────────────────────
+test('deep dark devant : l escalier tourne et finit sa descente à côté', async () => {
+  const { bot, calls } = makeBot({ startY: 30, yaw: 0 });     // nord : z décroît
+  bot._mcaDarkAvoid = (q) => q.z <= -4;
+  const r = await descendDiagonal(bot, { targetY: 10, maxDepth: 60, maxTurns: 8 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(calls.dig.every((q) => q.z > -4), 'pas un bloc du deep dark');
+});
+
+test('deep dark partout dessous : il s arrête au bord et le dit, avec ou sans virages', async () => {
+  for (const maxTurns of [0, 8]) {
+    const { bot, calls } = makeBot({ startY: 30, yaw: EAST });
+    const r = await descendDiagonal(bot, { targetY: -54, maxDepth: 200, maxTurns, avoid: (q) => q.y < 12 });
+    assert.deepStrictEqual([r.ok, r.reason], [false, 'deep_dark'], JSON.stringify(r));
+    assert.ok(r.reachedY >= 12 && r.reachedY < 15, `y ${r.reachedY}`);
+    assert.ok(calls.dig.every((q) => q.y >= 12));
+  }
+});
+
+test('deep dark sous le bord d une nappe : il la longe à plat jusqu où l on peut descendre, comme un trou', async () => {
+  const { bot, calls } = makeBot({ startY: 30, yaw: EAST });
+  bot._mcaDarkAvoid = (q) => q.y < 24 && q.x < 11;
+  const r = await descendDiagonal(bot, { targetY: 10, maxDepth: 60, maxTurns: 8 });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(calls.dig.every((q) => !(q.y < 24 && q.x < 11)));
+});
+
+test('deep dark : un contrôle qui lève n arrête rien', async () => {
+  const { bot } = makeBot({ startY: 12 });
+  bot._mcaDarkAvoid = () => { throw new Error('x'); };
+  assert.strictEqual((await descendDiagonal(bot, { targetY: 5, maxDepth: 20 })).ok, true);
+});

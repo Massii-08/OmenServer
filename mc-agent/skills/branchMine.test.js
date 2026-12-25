@@ -1150,3 +1150,33 @@ test('canMine absent, vrai ou en erreur : la galerie se creuse comme avant', asy
     assert.ok(calls.dig.length >= 12);
   }
 });
+
+// ─── DEEP DARK (24/12) ─────────────────────────────────────────────────────────────────────────
+// site7/NethBot3, 34,23 min : galerie de repli en (148,-50,27), en plein deep dark, un crieur à douze blocs ; tué d'un coup par le warden.
+test('deep dark devant le serpentin : il tourne, sans y ouvrir une case', async () => {
+  const { bot, calls } = makeBot({ y: -54 });                  // cap : est
+  bot._mcaDarkAvoid = (q) => q.x >= 3;
+  const r = await branchMine(bot, { targetY: -54, mainLength: 24, serpentine: true, rng: seededRng(7) });
+  assert.ok(calls.dig.length >= 20, `il continue ailleurs (${calls.dig.length} blocs)`);
+  assert.ok(calls.dig.every((b) => b.position.x < 3), 'pas un bloc du deep dark');
+  assert.strictEqual(r.ok, true);
+});
+
+test('deep dark de tous les côtés : pas un coup de pioche, et la raison est dite', async () => {
+  for (const o of [{ serpentine: true, rng: seededRng(5) }, { branchSpacing: 4, branchLength: 4 }]) {
+    const { bot, calls } = makeBot({ y: -54 });
+    const r = await branchMine(bot, Object.assign({ targetY: -54, mainLength: 24, avoid: (q) => Math.floor(q.x) !== 0 || Math.floor(q.z) !== 0 }, o));
+    assert.deepStrictEqual([r.ok, r.reason, r.empty], [false, 'deep_dark', true]);
+    assert.strictEqual(calls.dig.length, 0);
+  }
+});
+
+test('deep dark au bout du couloir : arrêt propre, comme devant un trou ; une branche s\'arrête à son bord', async () => {
+  const { bot, calls } = makeBot({ y: -54 });
+  bot._mcaDarkAvoid = (q) => q.x >= 6 || q.z >= 2;
+  const r = await branchMine(bot, { targetY: -54, mainLength: 16, branchSpacing: 4, branchLength: 4 });
+  assert.deepStrictEqual([r.ok, r.reason], [true, 'deep_dark']);
+  assert.ok(calls.dig.some((b) => b.position.x === 5));
+  assert.ok(calls.dig.every((b) => b.position.x < 6 && b.position.z < 2), JSON.stringify(calls.dig.map((b) => [b.position.x, b.position.z])));
+  assert.ok(calls.dig.some((b) => b.position.z === -4), 'l\'autre branche va au bout');
+});

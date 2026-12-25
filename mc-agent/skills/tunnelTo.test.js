@@ -208,3 +208,17 @@ test('tunnelTo : creusage coupé par un repas → repris avec `handBusy` ; sans 
   assert.strictEqual((await go(true)).ok, true);
   assert.strictEqual((await go(undefined)).reason, 'dig_failed');
 });
+
+// ─── DEEP DARK (24/12) ─────────────────────────────────────────────────────────────────────────
+test('tunnelTo : le deep dark devant → `deep_dark` avant d\'y ouvrir une case ; déjà dedans, il en sort', async () => {
+  const run = async (avoid) => {
+    const { bot, calls } = makeBot({ start: [0, 30, 0] });
+    bot._mcaDarkAvoid = avoid;
+    return { r: await tunnelTo(bot, { x: 0, y: 30, z: 12 }), calls };
+  };
+  const a = await run((q) => q.z >= 6);
+  assert.deepStrictEqual([a.r.ok, a.r.reason], [false, 'deep_dark']);
+  assert.ok(a.calls.dig.length > 0 && a.calls.dig.every((k) => Number(k.split(',')[2]) < 6), a.calls.dig.join(' '));
+  assert.strictEqual((await run((q) => q.z < 6)).r.ok, true);
+  assert.strictEqual((await run(() => { throw new Error('x'); })).r.ok, true, 'un contrôle qui lève n\'arrête rien');
+});

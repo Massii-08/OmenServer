@@ -240,6 +240,7 @@ async function _hunt(bot, opts, token, free, hold) {
         pickTier: tier,
         maxDist,
         skip: exact,
+        avoid: opts.avoid || (typeof bot._mcaDarkAvoid === 'function' ? (q) => bot._mcaDarkAvoid(q, 'diamond') : undefined),   // deep dark, 24/12
       });
       if (!target) return null;
       if (!nearSkipped(excluded, target)) return { target, src: 'memory', ores: seen.count || 1 };

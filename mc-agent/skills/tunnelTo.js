@@ -72,7 +72,7 @@ function climbStep(bot, pos, dxT, dzT) {
  * S'arrête à ≤3 blocs de la cible (le collect — portée dig ~6 — prend le relais).
  * opts.climb : marches montantes permises (0 par défaut).
  * opts.mine : l'appelant tient la marche sous ce nom (coquille, index.js) : pas directs seulement, pathfinder reste muet.
- * reasons : lava_ahead | water_ahead | dig_failed (err) | target_above | max_steps | no_pos
+ * reasons : lava_ahead | water_ahead | deep_dark | dig_failed (err) | target_above | max_steps | no_pos
  */
 async function tunnelTo(bot, target, opts = {}, token = null) {
   const legs = createStepper(bot, { token, busy: opts.handBusy, mine: opts.mine });
@@ -91,6 +91,8 @@ async function _tunnel(bot, target, opts, token, legs) {
     if (!p) return Infinity;
     return Math.sqrt((p.x - target.x) ** 2 + (p.y - target.y) ** 2 + (p.z - target.z) ** 2);
   };
+
+  const dark = (q) => { try { return typeof bot._mcaDarkAvoid === 'function' && !!bot._mcaDarkAvoid(q, 'tunnel'); } catch (e) { return false; } };
 
   for (let steps = 0; steps < maxSteps; steps++) {
     if (token && token.cancelled) return { ok: true, cancelled: true };
@@ -145,6 +147,8 @@ async function _tunnel(bot, target, opts, token, legs) {
     // La tête d'abord : le bloc du bas est caché derrière elle, et la troisième case d'une marche revenait à pathfinder.
     const digTargets = up ? up.dig : descending ? [aheadHigh, ahead, aheadLow] : [aheadHigh, ahead];
     const stepCell = up ? up.to : descending ? aheadLow : ahead;
+    // Crieur ou warden à côté (24/12, deepDark.js) : pas de tunnel là-dedans. Déjà dedans, il continue : c'est peut-être pour en sortir.
+    if (dark(stepCell) && !dark({ x: fx, y: fy, z: fz })) return { ok: false, reachedDist: dist(), reason: 'deep_dark' };
     const digBlocks = digTargets.map((q) => bot.blockAt(_at(q)));
     const liquid = probes.find((b) => b && isLava(b.name))
       || digBlocks.find((b) => b && DANGER.has(b.name));

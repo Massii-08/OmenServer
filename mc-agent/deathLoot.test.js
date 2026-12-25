@@ -88,6 +88,7 @@ test('debtAfterTrip : arraché du lieu ou en fuite → la dette reste ; lieu fou
   assert.strictEqual(D.debtAfterTrip(d, { got: 0, seen: false, now: NOW }).value, 54.6, 'secp1 NethBot3 36.7');
   assert.strictEqual(D.debtAfterTrip(d, { got: 0, left: 0, seen: true, now: NOW }), null);
   assert.strictEqual(D.debtAfterTrip(d, { got: 3, left: 36, seen: true, now: NOW }).value, 36);
+  assert.strictEqual(D.debtAfterTrip({ ...d, tp0: 3 }, { got: 0, seen: false, now: NOW }).tp0, undefined, 'ce voyage a déplacé /back');
   assert.strictEqual(D.debtAfterTrip(d, { got: 50, seen: false, now: NOW }), null, 'le reste ne vaut pas un voyage');
   assert.strictEqual(D.debtAfterTrip(debt({ value: 54.6, tries: 3 }), { now: NOW }), null);
   assert.strictEqual(D.debtAfterTrip(debt({ value: 54.6, tries: 1, at: NOW - 400000 }), { now: NOW }), null);
@@ -104,6 +105,66 @@ test('planRetry : souffler, être remis, attendre le jour en surface, ou le dern
   assert.strictEqual(r({ at: NOW - 400000 }).drop, true);
   assert.strictEqual(r({ tries: 3 }).drop, true);
   assert.strictEqual(r({ tries: 0 }).reason, 'none', 'un butin jamais tenté se décide à la réapparition');
+});
+
+// 24/12, site8 : NethBot1, quatre morts en 48 s (34,69 → 35,03) : deux /back immédiats au pied du Warden, `mobs: []`, « risk 0 ». NethBot2 et
+// NethBot3 : 325 et 247 lingots abandonnés d'office. Un Warden s'enfonce après 60 s sans rien entendre : on attend, on prend, on s'en va.
+test('mort par un warden : ni tout de suite, ni jamais', () => {
+  const w = { warden: NOW - 5000, value: 265.8 };
+  assert.deepStrictEqual([plan(w).go, plan(w).reason], [false, 'warden_wait']);
+  assert.strictEqual(plan(w, { waited: true }).go, true);
+  assert.strictEqual(plan({ ...w, lava: true }).reason, 'lava');
+  assert.strictEqual(plan({ ...w, value: 1 }).reason, 'worthless');
+  assert.strictEqual(plan({ ...w, tries: 2 }, { waited: true }).reason, 'already_tried', 'deux voyages, quelle que soit la valeur');
+  assert.strictEqual(plan({ ...w, mobs: ['warden'] }).reason, 'deadly_mob', 'un warden vu là maintenant reste mortel');
+});
+
+test('planRetry après un warden : 78 s après la mort ou la dernière alerte de l équipe, puis 90 s, et c est fini', () => {
+  const r = (o, c) => D.planRetry(Object.assign({ debt: debt(Object.assign({ value: 265.8, held: true, triedAt: NOW - 1000, warden: NOW - 60000, at: NOW - 60000 }, o)), now: NOW, night: true, hp: 20 }, c));
+  assert.deepStrictEqual([r({}).go, r({}).reason, r({}).drop], [false, 'warden', false], 'à 60 s');
+  assert.strictEqual(r({ warden: NOW - 79000, at: NOW - 79000 }).go, true, 'à 79 s, la nuit, au fond');
+  assert.strictEqual(r({ warden: NOW - 79000, at: NOW - 79000 }, { quietAt: NOW - 20000 }).reason, 'warden', 'un équipier l a réveillé il y a 20 s');
+  assert.strictEqual(r({ warden: NOW - 100000, at: NOW - 100000 }, { quietAt: NOW - 79000 }).go, true);
+  assert.strictEqual(r({ warden: NOW - 79000, at: NOW - 79000, triedAt: NOW - 1000 }).go, true, 'mort nu ailleurs entre-temps : l attente ne repart pas de zéro');
+  // Le voyage coupé : une seule reprise, 90 s plus tard.
+  const cut = { tries: 1, triedAt: NOW - 80000, warden: NOW - 80000, at: NOW - 170000 };
+  assert.strictEqual(r(cut).reason, 'warden');
+  assert.strictEqual(r({ ...cut, triedAt: NOW - 91000, warden: NOW - 91000 }).go, true);
+  assert.strictEqual(r({ ...cut, triedAt: NOW - 20000, warden: NOW - 200000, at: NOW - 210000 }).reason, 'cooling', 'chassé par un creeper : l attente ordinaire');
+  assert.deepStrictEqual([r({ ...cut, tries: 2 }).drop, r({ ...cut, tries: 2 }).reason], [true, 'already_tried']);
+  assert.strictEqual(r({ warden: NOW - 79000, at: NOW - 79000 }, { hp: 9 }).reason, 'low_hp');
+  assert.strictEqual(r({ warden: NOW - 79000, at: NOW - 290000 }).drop, true, 'disparu');
+});
+
+test('voyage coupé par un warden : ce qui reste est dû, même un petit butin, une seule fois', () => {
+  const d = debt({ value: 12, tries: 1, warden: NOW - 90000, at: NOW - 90000 });
+  const k = D.debtAfterTrip(d, { got: 2, seen: false, now: NOW, warden: true });
+  assert.deepStrictEqual([k.value, k.warden, k.triedAt, k.tries], [10, NOW, NOW, 1], 'l attente repart du dernier signe');
+  assert.strictEqual(D.debtAfterTrip(d, { got: 11, seen: false, now: NOW, warden: true }), null, 'le reste ne vaut rien');
+  assert.strictEqual(D.debtAfterTrip({ ...d, tries: 2 }, { got: 0, seen: false, now: NOW, warden: true }), null);
+  assert.strictEqual(D.debtAfterTrip(d, { got: 2, seen: false, now: NOW }), null, 'chassé par autre chose : la règle ordinaire');
+});
+
+test('mergeDebt : re-mort sous le warden → la valeur, l âge et la tentative restent, l attente repart', () => {
+  const old = debt({ value: 265.8, tries: 1, warden: NOW - 85000, at: NOW - 85000 });
+  const m = D.mergeDebt(old, debt({ x: 3, value: 0, at: NOW, warden: NOW }), NOW);
+  assert.deepStrictEqual([m.value, m.tries, m.at, m.warden], [265.8, 1, NOW - 85000, NOW]);
+  const z = D.mergeDebt(old, debt({ x: 3, value: 0, at: NOW, mobs: ['zombie'] }), NOW);
+  assert.strictEqual(z.warden, NOW - 85000, 'tué par un zombie au même endroit : c est toujours chez le warden');
+  assert.strictEqual(D.mergeDebt({ ...old, tries: 2 }, debt({ x: 3, value: 0, at: NOW, warden: NOW }), NOW).value, 0, 'deux voyages : on n y retourne plus');
+});
+
+test('butin repris chez un warden : on part, toujours', () => {
+  assert.strictEqual(D.leaveAfterLoot({ camp: [], mobs: [], nest: false, warden: true }), 'warden');
+  assert.strictEqual(D.leaveAfterLoot({ camp: ['witch'], mobs: [], nest: true, warden: true }), 'warden');
+});
+
+test('un butin gardé, aucun téléport depuis : /back, sinon le signet proche', () => {
+  assert.deepStrictEqual(D.lootRoutes({ dist: 160, retry: true, night: true }), []);
+  assert.deepStrictEqual(D.lootRoutes({ dist: 160, retry: true, night: true, workDist: 18 }), ['work'], 'site8 : le chantier était à 18 blocs du butin');
+  assert.deepStrictEqual(D.lootRoutes({ dist: 160, homeDist: 4, retry: true, workDist: 18 }), ['home']);
+  assert.deepStrictEqual(D.lootRoutes({ dist: 160, retry: true, workDist: 60 }), []);
+  assert.deepStrictEqual(D.lootRoutes({ dist: 160, workDist: 5 }), ['back'], 'à la réapparition, /back suffit');
 });
 
 test('mergeDebt : re-mort nu sur son armure → sa valeur, son âge et ses tentatives restent', () => {

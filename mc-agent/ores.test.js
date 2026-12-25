@@ -546,3 +546,29 @@ test('driestCell : material sans cellule éligible → null', () => {
   const c = ores.driestCell(o, { base: { x: 0, z: 0 }, range: 800, cellSize: 96, minOres: 8, material: 'iron' });
   assert.strictEqual(c, null, 'aucun fer mappé → null (l\'appelant descend sur place comme avant)');
 });
+
+// ─── DEEP DARK (24/12) : ni cible connue, ni minerai vu là-dedans ─────────────────────────────
+test('nextOreTarget : `avoid` écarte une cible, la suivante prend sa place', () => {
+  const mem = { worlds: { w: { ores: [
+    { material: 'deepslate_diamond_ore', x: -100, y: -24, z: 3, exposed: true, wet: false },
+    { material: 'deepslate_diamond_ore', x: -160, y: -24, z: 3, exposed: true, wet: false },
+  ] } } };
+  const ask = (avoid) => ores.nextOreTarget(mem, 'w', { x: -80, y: -24, z: 3 }, { allowTypes: ['diamond'], exposedOnly: true, avoid });
+  assert.strictEqual(ask(undefined).x, -100);
+  assert.strictEqual(ask((o) => o.x > -150).x, -160);
+  assert.strictEqual(ask(() => true), null);
+});
+
+test('scanExposedOres : un minerai exposé en deep dark n est pas rendu', () => {
+  const ids = { iron_ore: { id: 7 } };
+  const cells = [{ x: 1, y: 10, z: 0 }, { x: 5, y: 10, z: 0 }];
+  const bot = {
+    registry: { blocksByName: ids }, findBlocks: () => cells,
+    blockAt: (p) => ({ name: cells.some((c) => c.x === p.x && c.y === p.y && c.z === p.z) ? 'iron_ore' : 'air', boundingBox: 'empty' }),
+  };
+  assert.deepStrictEqual(scanExposedOres(bot).map((o) => o.x), [1, 5]);
+  const asked = [];
+  bot._mcaDarkAvoid = (p, where) => { asked.push(where); return p.x === 5; };
+  assert.deepStrictEqual(scanExposedOres(bot).map((o) => o.x), [1]);
+  assert.deepStrictEqual([...new Set(asked)], ['ore_seen']);
+});

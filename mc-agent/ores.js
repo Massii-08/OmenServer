@@ -101,6 +101,7 @@ function nextOreTarget(memory, world, from, opts = {}) {
       const dx = o.x - from.x, dy = o.y - from.y, dz = o.z - from.z;
       if (dx * dx + dy * dy + dz * dz > maxDist2) continue;
     }
+    if (opts.avoid && opts.avoid(o)) continue;          // trop près d'un crieur, ou zone d'un warden (24/12) : en dernier, il lit le terrain
     cands.push(o);
   }
   if (!cands.length) return null;
@@ -240,6 +241,7 @@ function scanExposedOres(bot, opts = {}) {
       const block = bot.blockAt(_at(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)));
       if (!block) continue;                               // chunk non chargé → skip
       if (!isExposed(bot, p)) continue;
+      if (typeof bot._mcaDarkAvoid === 'function' && bot._mcaDarkAvoid(p, 'ore_seen')) continue;   // vu, mais trop près d'un crieur ou d'un warden (24/12)
       out.push({ material: block.name, x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) });
     }
     return out;

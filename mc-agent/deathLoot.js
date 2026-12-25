@@ -43,6 +43,12 @@ const RETRY_HP = 14;
 const LAST_CALL_MS = 80 * 1000;      // de nuit, on n'attend plus l'aube quand il reste moins que ça
 const LOADED_DIST = 176;             // blocs : au-delà (simulation 10 chunks), le chunk dort et les objets ne vieillissent plus
 const OFF_SITE = 32;                 // plus loin que ça du butin : ce n'est pas « rien trouvé », c'est « pas là »
+// ─── TUÉ PAR UN WARDEN : NI TOUT DE SUITE, NI JAMAIS (24/12) ─────────────────────────────────────
+// site8/NethBot1 : /back immédiat au pied du Warden, deux fois (`mobs: []`, risque 0) : mort à 34,69, 34,86 et 35,03. NethBot2 et NethBot3 : 325 et
+// 247 lingots abandonnés d'office (`deadly_mob`). Il s'enfonce après 60 s sans rien percevoir, et le butin ne vieillit pas tant que personne ne charge le lieu.
+const WARDEN_GAP_MS = 78 * 1000;     // depuis la mort, ou le dernier signe connu de l'équipe à cet endroit
+const WARDEN_AGAIN_MS = 90 * 1000;   // il était encore là : une seule reprise
+const WARDEN_TRIES = 2;
 const isPos = (p) => !!p && [p.x, p.y, p.z].every((v) => typeof v === 'number' && Number.isFinite(v));
 const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
@@ -86,33 +92,36 @@ function lootValue(items) {
 
 /** PUR — combien de voyages ce butin mérite. */
 function maxTries(value) { return num(value) >= BIG_VALUE ? BIG_TRIES : 1; }
+const triesOf = (debt) => (debt && debt.warden ? WARDEN_TRIES : maxTries(debt && debt.value));
 
 /** PUR — âge RÉEL des objets : le temps passé chunk endormi (`frozen`, ms) ne les fait pas vieillir. */
 function lootAge(debt, now) { return debt ? now - num(debt.at) - num(debt.frozen) : Infinity; }
 
 /**
  * PUR — après un voyage : que reste-t-il à reprendre ? → la dette à garder, ou null (soldée).
- * `seen` = le lieu a été fouillé jusqu'au bout (rien d'autre au sol) ; `left` = valeur vue au sol en partant.
+ * `seen` = le lieu a été fouillé jusqu'au bout (rien d'autre au sol) ; `left` = valeur vue au sol en partant ; `warden` = c'est lui qui a coupé le voyage.
+ * `tp0` (compte des téléports à la mort, index.js) tombe : ce voyage a déplacé /back.
  */
-function debtAfterTrip(debt, { got = 0, left = 0, seen = false, now } = {}) {
+function debtAfterTrip(debt, { got = 0, left = 0, seen = false, now, warden = false } = {}) {
   if (!debt) return null;
   const rest = Math.round((seen ? num(left) : Math.max(num(left), num(debt.value) - num(got))) * 10) / 10;
-  if (rest < BIG_VALUE || num(debt.tries) >= BIG_TRIES) return null;
+  if (rest < (warden ? MIN_VALUE : BIG_VALUE) || num(debt.tries) >= (warden || debt.warden ? WARDEN_TRIES : BIG_TRIES)) return null;
   if (lootAge(debt, now) > TTL_MS - TTL_MARGIN_MS) return null;
-  return Object.assign({}, debt, { value: rest, triedAt: now });
+  return Object.assign({}, debt, { value: rest, triedAt: now, tp0: undefined }, warden ? { warden: now } : null);
 }
 
 /**
  * PUR — un butin gardé pour plus tard : y retourner MAINTENANT ? → { go, reason, drop }.
- * De jour ou sous terre dès qu'on est remis ; de nuit en surface, seulement au dernier moment.
+ * De jour ou sous terre dès qu'on est remis ; de nuit en surface, seulement au dernier moment. `quietAt` = dernier signe d'un warden à cet endroit, vu par l'équipe.
  */
-function planRetry({ debt, now, night = null, hp = 20 } = {}) {
+function planRetry({ debt, now, night = null, hp = 20, quietAt = 0 } = {}) {
   // `held` : gardé sans voyage (point de réapparition campé, respawnDash) — même attente qu'un butin déjà visité.
   if (!debt || !(num(debt.tries) > 0 || debt.held) || !debt.exact || !isPos(debt)) return { go: false, reason: 'none', drop: false };
-  if (num(debt.tries) >= maxTries(debt.value)) return { go: false, reason: 'already_tried', drop: true };
+  if (num(debt.tries) >= triesOf(debt)) return { go: false, reason: 'already_tried', drop: true };
   const left = TTL_MS - TTL_MARGIN_MS - lootAge(debt, now);
   if (left <= 0) return { go: false, reason: 'despawned', drop: true };
-  if (now - num(debt.triedAt) < RETRY_GAP_MS) return { go: false, reason: 'cooling', drop: false };
+  if (debt.warden && now - Math.max(num(debt.warden), num(quietAt)) < (num(debt.tries) > 0 ? WARDEN_AGAIN_MS : WARDEN_GAP_MS)) return { go: false, reason: 'warden', drop: false };
+  if ((num(debt.tries) > 0 || !debt.warden) && now - num(debt.triedAt) < RETRY_GAP_MS) return { go: false, reason: 'cooling', drop: false };
   if (hp < RETRY_HP) return { go: false, reason: 'low_hp', drop: false };
   if (night === true && !debt.underground && left > LAST_CALL_MS) return { go: false, reason: 'night', drop: false };
   return { go: true, reason: night === true && !debt.underground ? 'last_call' : 'ready', drop: false };
@@ -128,12 +137,13 @@ function mergeDebt(old, next, now) {
   const live = !!(old && old.exact && num(old.at) > 0 && lootAge(old, now) < TTL_MS - TTL_MARGIN_MS && isPos(old));
   if (!live) return next;
   if (num(old.tries) > 0) {
-    const again = num(old.tries) < maxTries(old.value);
+    const again = num(old.tries) < triesOf(old);
     if (dist3(old, next) > SAME_SPOT) return again && num(old.value) > num(next.value) ? old : next;
     // Re-mort sur son butin : ce qu'on n'a pas ramassé y est encore, avec son âge à lui.
     const rest = again ? num(old.value) : 0;
     const base = rest > num(next.value) ? { at: old.at, frozen: num(old.frozen), x: old.x, y: old.y, z: old.z } : {};
-    return Object.assign({}, next, base, { value: Math.round((rest + num(next.value)) * 10) / 10, tries: num(old.tries), triedAt: now });
+    const warden = next.warden || old.warden;
+    return Object.assign({}, next, base, { value: Math.round((rest + num(next.value)) * 10) / 10, tries: num(old.tries), triedAt: now }, warden ? { warden } : null);
   }
   return num(old.value) > num(next.value) ? old : next;
 }
@@ -151,9 +161,9 @@ function lootRisk({ mobs, night, underground } = {}) {
 
 /**
  * PUR — y retourner ? Rend { go, reason, value, risk }.
- * `debt` = { x,y,z,at,exact,value,mobs,underground,lava,tries } ; `kept` = inventaire gardé.
+ * `debt` = { x,y,z,at,exact,value,mobs,underground,lava,tries,warden } ; `kept` = inventaire gardé ; `waited` = planRetry a laissé passer le délai du warden.
  */
-function planLootTrip({ debt, now, night = null, kept = false } = {}) {
+function planLootTrip({ debt, now, night = null, kept = false, waited = false } = {}) {
   const value = num(debt && debt.value);
   const out = (go, reason, risk = 0) => ({ go, reason, value, risk });
   if (!debt) return out(false, 'none');
@@ -165,19 +175,21 @@ function planLootTrip({ debt, now, night = null, kept = false } = {}) {
   if (value < MIN_VALUE) return out(false, 'worthless');
   const risk = lootRisk({ mobs: debt.mobs, night, underground: !!debt.underground });
   if (risk === Infinity) return out(false, 'deadly_mob', 99);
-  if (num(debt.tries) > 0) return out(false, num(debt.tries) < maxTries(value) ? 'later' : 'already_tried', risk);
+  if (debt.warden && num(debt.tries) < WARDEN_TRIES) return waited ? out(true, 'worth_it', risk) : out(false, 'warden_wait', risk);
+  if (num(debt.tries) > 0) return out(false, num(debt.tries) < triesOf(debt) ? 'later' : 'already_tried', risk);
   if (risk > 0 && value <= risk) return out(false, 'not_worth_it', risk);
   return out(true, 'worth_it', risk);
 }
 
-/** PUR — les chemins à essayer, dans l'ordre : 'walk' | 'back' | 'home'. Toujours vérifiés à l'arrivée. */
-function lootRoutes({ dist, homeDist = null, night = false, retry = false } = {}) {
+/** PUR — les chemins à essayer, dans l'ordre : 'walk' | 'back' | 'home' | 'work' (chantier laissé à côté, `workDist`). Toujours vérifiés à l'arrivée. */
+function lootRoutes({ dist, homeDist = null, night = false, retry = false, workDist = null } = {}) {
   if (Number.isFinite(dist) && dist <= DIRECT_WALK) return ['walk'];
   const home = Number.isFinite(homeDist) && homeDist <= HOME_OK;
   // Plus tard, /back ne connaît que le dernier téléport : le signet posé sur le butin passe devant.
   if (retry && home) return ['home'];
   const r = retry ? [] : ['back'];
   if (home) r.push('home');
+  if (retry && Number.isFinite(workDist) && workDist <= HOME_OK) r.push('work');
   if (Number.isFinite(dist) && dist <= (night ? WALK_MAX_NIGHT : WALK_MAX_DAY)) r.push('walk');
   return r;
 }
@@ -216,11 +228,12 @@ function leaveCamp(mobs) {
 
 const LEAVE_RISK = 3;                // un creeper, un tireur, ou deux zombies l'ont tué là : ils y sont encore
 /**
- * PUR — butin repris : pourquoi ne pas se remettre au travail ici ? → 'camp' (en vue) | 'mobs' (là à sa mort) | 'nest'
+ * PUR — butin repris : pourquoi ne pas se remettre au travail ici ? → 'warden' (chez lui, toujours) | 'camp' (en vue) | 'mobs' (là à sa mort) | 'nest'
  * (déjà un nid avant cette mort) | null. 23/12, 42 butins repris : 11 re-morts sur place en moins de 6 min, et `camp` seul
  * n'en voyait presque aucune (une fois le butin ramassé, les tueurs sont derrière un mur).
  */
-function leaveAfterLoot({ camp, mobs, nest } = {}) {
+function leaveAfterLoot({ camp, mobs, nest, warden } = {}) {
+  if (warden) return 'warden';
   if (leaveCamp(camp)) return 'camp';
   if (lootRisk({ mobs }) >= LEAVE_RISK) return 'mobs';
   return nest ? 'nest' : null;
@@ -230,6 +243,6 @@ module.exports = {
   leaveCamp, CAMP_RISK, leaveAfterLoot, LEAVE_RISK,
   itemValue, isThreat, lootValue, mergeDebt, maxTries, lootAge, debtAfterTrip, planRetry, lootRisk, planLootTrip, lootRoutes, pickDrop, sweepStep, SHOOTERS,
   TTL_MS, TTL_MARGIN_MS, SAME_SPOT, LAND_OK, HOME_OK, DIRECT_WALK, SWEEP_RADIUS, SWEEP_MAX_MS, SWEEP_SETTLE_MS,
-  BIG_VALUE, BIG_TRIES, RETRY_GAP_MS, RETRY_HP, LAST_CALL_MS, LOADED_DIST, OFF_SITE,
+  BIG_VALUE, BIG_TRIES, RETRY_GAP_MS, RETRY_HP, LAST_CALL_MS, LOADED_DIST, OFF_SITE, WARDEN_GAP_MS, WARDEN_AGAIN_MS, WARDEN_TRIES,
   TARGET_MAX_MS, ESCAPE_HP, ESCAPE_HP_SHOOTER, MIN_VALUE,
 };
