@@ -209,6 +209,28 @@ test('tunnelTo : creusage coupé par un repas → repris avec `handBusy` ; sans 
   assert.strictEqual((await go(undefined)).reason, 'dig_failed');
 });
 
+// ─── SOUS SON PROPRE VERROU (`mine`, la coquille) : vraie physique, pathfinder muet ──────────────
+const underShell = async (pos) => {
+  const { world, miner, SOUTH } = require('../bench/monde');
+  const w = world((x, y) => (y <= 39 ? 'stone' : null), { pos, yaw: SOUTH });
+  const bot = miner(w);
+  bot._mcaMoveHeld = () => 'shell';
+  try { return { bot, r: await tunnelTo(bot, { x: 10, y: 40, z: 0 }, { mine: 'shell', maxSteps: 30 }) }; } finally { w.stop(); }
+};
+
+test('tunnelTo : il tient lui-même la marche (`mine`) → il avance par pas directs jusqu\'à la cible', async () => {
+  const { bot, r } = await underShell([0.5, 40, 0.5]);
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(r.legs.ok >= 7, JSON.stringify(r.legs));
+  assert.strictEqual(bot.gotos, 0);
+});
+
+test('tunnelTo : décalé dans sa case sous `mine`, il se recale et réessaie sans appeler pathfinder', async () => {
+  const { bot, r } = await underShell([0.5, 40, 0.9]);        // à 0,4 de l\'axe : le pas direct est refusé
+  assert.deepStrictEqual([r.ok, bot.gotos], [true, 0], JSON.stringify(r));
+  assert.ok(Math.abs(bot.entity.position.z - 0.5) <= 0.35, String(bot.entity.position));
+});
+
 // ─── DEEP DARK (24/12) ─────────────────────────────────────────────────────────────────────────
 test('tunnelTo : le deep dark devant → `deep_dark` avant d\'y ouvrir une case ; déjà dedans, il en sort', async () => {
   const run = async (avoid) => {
