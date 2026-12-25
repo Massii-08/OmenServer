@@ -27,7 +27,8 @@ const LUMBERJACK_STOCK = 48;              // stock visé en poche
 const LUMBERJACK_RESERVE = 8;             // gardé pour soi (table, bâtons, combustible)
 const WOOD_MIN_GIFT = 4;                  // en dessous, le /tpa ne vaut pas le déplacement
 
-function isWoodGoal(goal) { return !!(goal && goal.skill === 'gatherLog'); }
+/** PUR — un but qui coupe du bois ; `here` (goals.DIA_WOOD_GOAL) : l'arbre d'à côté, il ne se demande à personne et n'attend personne. */
+function isWoodGoal(goal) { return !!(goal && goal.skill === 'gatherLog' && !goal.here); }
 
 function woodWantFor(goal) {
   const c = Number(goal && goal.args && goal.args.count) || 0;

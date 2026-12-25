@@ -598,7 +598,7 @@ function dashSandbox(o = {}) {
       findBlocks: ({ maxDistance }) => Object.keys(logs).map((k) => k.split(',').map(Number)).filter(([x, y, z]) => Math.hypot(x - 98, y - 63, z - 79) <= maxDistance).map(([x, y, z]) => V(x, y, z)),
       blockAt: (v) => { const k = `${v.x},${v.y},${v.z}`; return logs[k] ? { name: 'oak_log', boundingBox: 'block' } : solid.has(k) ? { name: 'grass_block', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }; } } };
   vm.createContext(sb);
-  run(sb, [constSrc('_nightTree'), fnSrc('_nearestThreatDist'), fnSrc('_shelterFoeDist'), fnSrc('_seenThreatDist'), fnSrc('bareNow'), fnSrc('nightTreeDist'), fnSrc('bareThreatNow'),
+  run(sb, [constSrc('_nightTree'), fnSrc('_nearestThreatDist'), fnSrc('_shelterFoeDist'), fnSrc('_seenThreatDist'), fnSrc('bareNow'), fnSrc('trunksNear'), fnSrc('nightTreeDist'), fnSrc('bareThreatNow'),
     fnSrc('nightDashPlanNow'), fnSrc('nightWoodDashStep'), 'this.f = nightWoodDashStep; this.plan = nightDashPlanNow; this.danger = bareThreatNow;'].join('\n'));
   return sb;
 }

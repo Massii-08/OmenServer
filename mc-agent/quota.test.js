@@ -130,6 +130,12 @@ test('junkItems : phase 3 — garde sticks/coal/planks (impasse pioche) + 1 stac
   assert.deepStrictEqual(names, ['cobbled_deepslate:30', 'tuff:40']);
 });
 
+// 25/12 : 11 bots sur 21 trient leur poche au fond après la 15e minute ; le deuxième bouclier et les bûches prises en haut pour lui partaient avec le tuf.
+test('junkItems : le bouclier du sac et les bûches restent', () => {
+  const junk = junkItems([{ name: 'shield', count: 1 }, { name: 'oak_log', count: 2 }, { name: 'tuff', count: 40 }]);
+  assert.deepStrictEqual(junk.map((i) => i.name), ['tuff']);
+});
+
 // ─── invariants ───
 
 test('QUOTA_TYPES et DEFAULT_QUOTA couvrent les 5 types mission', () => {

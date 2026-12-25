@@ -115,7 +115,8 @@ test('DIAMOND_CHAIN contient les 12 buts IRON, le fer en vue avant iron_ore, + 3
     names,
     ['dia_pick', 'dia_armor', 'logs', 'planks', 'crafting_table', 'sticks', 'wood_sword', 'wooden_pickaxe',
      'cobble_pick', 'stone_pickaxe', 'cobble_furnace', 'furnace',
-     'mountain_iron', 'iron_cave', 'iron_ore', 'ingot_coal', 'ingot_fuel', 'iron_ingot', 'iron_pickaxe', 'sword',
+     'mountain_iron', 'iron_cave', 'iron_ore', 'ingot_coal', 'ingot_fuel', 'iron_ingot',
+     'dia_shield_wood', 'dia_shield_trip', 'iron_pickaxe', 'dia_shield_smelt', 'dia_spare_shield', 'sword',
      'dia_spare_sticks', 'dia_spare_smelt', 'dia_spare_pick',
      'cobble_buffer', 'descend_y54', 'diamond_caves'],
   );

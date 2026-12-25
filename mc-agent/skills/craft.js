@@ -174,7 +174,7 @@ async function _resetPlayerGrid(bot, sleep) {
 // n'est jamais jeté, par construction (pas une liste d'exclusion qu'un nouvel item contournerait).
 //   ⚠️ `quota.junkItems` n'est PAS réutilisable ici. C'est l'inverse : une liste d'EXCLUSION (« tout
 //   ce qui n'est pas gardé est du déchet »), écrite pour le mode quota sous terre — elle jetterait les
-//   bûches, les seaux, les cannes, le bouclier… ; elle ne garde que la PREMIÈRE pile de cobble (pas
+//   seaux, les cannes… ; elle ne garde que la PREMIÈRE pile de cobble (pas
 //   32 pièces) ; et elle rend TOUT le déchet d'un coup, sans ordre, alors qu'ici il en faut UNE, la
 //   plus anodine d'abord.
 //   ℹ️ Recouvrement connu avec `dirt.POSABLE` (le tampon de blocs d'abri) : la terre part en premier.
