@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const caveHuntLib = require('./skills/caveHunt');
+const caveTravel = require('./skills/caveTravel');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 function grab(re, label) {
@@ -38,6 +39,7 @@ function sandbox({ bot0 = { x: 121, y: -39, z: 105 }, reach = 10, script = null 
     emit(e) { sb.events.push(e); },
     caveApproachBudgetMs: caveHuntLib.approachBudgetMs,
     caveLegWaypoint: caveHuntLib.legWaypoint,
+    approachDeadline: (t0, ms, dist) => caveTravel.approachDeadline(t0, ms, dist, () => clock.t), APPROACH_MAX_MS: caveTravel.APPROACH_MAX_MS,
     openNeighborOf: () => null,
     stopMotion() {},
     Movements: function () {},
@@ -130,6 +132,7 @@ test('câblage : la chasse diamant passe par diamondCaveGoto / _caveSettle / cav
   assert.match(body, /goTo: async \(t\) => \{ await caveGearTick\(tokCH\); return diamondCaveGoto\(t, tokCH\); \}/);
   assert.match(body, /settle: \(\) => _caveSettle\(tokCH\)/);
   assert.match(body, /hpOk: \(\) => caveHpAllowed\(\)/);
+  assert.match(body, /mineTarget: \(t\) => .*_digDiamondAt\(t, tokCH\)/);
   assert.match(body, /_diamondHuntBusy = true;[\s\S]*finally \{ _diamondHuntBusy = false; \}/);
   assert.match(SRC, /^let _diamondHuntBusy = false;/m, '_diamondHuntBusy au NIVEAU MODULE (lu par le timer du ramassage)');
   assert.match(SRC, /rareHunt: _diamondHuntBusy/);
@@ -143,68 +146,44 @@ test('coupure : la CAUSE (goal_changed) et QUI a coupé (goalTrace) sont rendues
   assert.deepStrictEqual({ interrupted: r.interrupted, why: r.why, by: r.by }, { interrupted: true, why: 'goal_changed', by: 'fleeFrom@fleeFrom.js:42' });
 });
 
-// ─── 25/10 : _digDiamondAt — le VRAI texte d'index.js (piège #56 : tout identifiant hors module casse ici) ──
-test('_digDiamondAt : arrivé à 6 blocs → se place (standGoal), équipe la pioche fer, casse, ramasse → mined', async () => {
-  const vec3 = require('vec3');
-  const dd = require('./skills/diamondDig');
-  const T = { x: -386, y: -14, z: 322 };
-  const state = { ore: 'deepslate_diamond_ore', inv: [{ name: 'iron_pickaxe', count: 1 }, { name: 'shield', count: 1 }], held: { name: 'shield' } };
-  const calls = [];
-  const bot = {
-    entity: { position: vec3(-380.5, -14, 322.5) },
-    get heldItem() { return state.held; },
-    inventory: { items: () => state.inv },
-    blockAt: (p) => (p.x === T.x && p.y === T.y && p.z === T.z ? { name: state.ore, position: p } : { name: 'cave_air', position: p }),
-    canSeeBlock: () => true,
-    entities: {},
-    world: { raycast: () => null },
-    equip: async (item) => { calls.push('equip:' + item.name); state.held = item; },
-    dig: async (b, force, face) => { calls.push('dig:' + face); state.ore = 'air'; state.inv.push({ name: 'diamond', count: 1 }); },
-    stopDigging() {},
-    pathfinder: { goto: async (g) => { calls.push('goto:' + (g.kind || 'look')); if (!g.kind) bot.entity.position = vec3(-383.5, -14, 322.5); } },
+// ─── _digDiamondAt : le VRAI texte d'index.js (piège #56 : tout identifiant hors module casse ici) ; le geste a ses essais dans skills/veinMine.test.js ──
+test('_digDiamondAt : le premier bloc passe par le minage de filon, coupé à 60 s s’il ne rend pas la main', async () => {
+  const T = { x: -386, y: -14, z: 322 }, tok = { cancelled: false };
+  const dig = async (mine) => {
+    const s = { ore: 'deepslate_diamond_ore', gems: 2, args: null, waits: [], stops: 0 };
+    const sb = {
+      setTimeout: (f, ms) => { s.waits.push(ms); return setTimeout(f, 0); }, clearTimeout, sleep: async () => {}, stopMotion() { s.stops++; },
+      vec3Lib: require('vec3'), digVisibleOre: require('./skills/diamondDig').digVisibleOre,
+      mineVeinAt: (b, t, k, max, o) => { s.args = [t, k, max, { ...o }]; return mine(s); },
+      bot: {
+        blockAt: (p) => ({ name: p.x === T.x && p.y === T.y && p.z === T.z ? s.ore : 'cave_air' }),
+        inventory: { items: () => [{ name: 'shield', count: 1 }, { name: 'diamond', count: s.gems }] },
+      },
+    };
+    vm.createContext(sb);
+    run(sb, [fnSrc('withTimeout'), fnSrc('_digDiamondAt'), 'this.dig = _digDiamondAt;'].join('\n'));
+    const r = await sb.dig(T, tok);
+    return { s, r: [r.outcome, r.why, r.mined, r.broken] };
   };
-  const sb = {
-    Math, Promise, Number, Array, String, Object, JSON, Infinity,
-    setTimeout: (f) => setTimeout(f, 0), clearTimeout, Date,
-    bot, vec3Lib: vec3, events: [], emit(e) { sb.events.push(e); }, stopMotion() {},
-    sleep: async () => {}, Movements: function () {},
-    withTempMovements: async (b, M, t, fn) => fn(),
-    pfGoals: { GoalNear: function () { this.kind = 'near'; } }, standGoal: require('./skills/veinMine').standGoal,
-    bmNeighborsHaveLava: () => null, bmWallLava: async () => false,
-    bestToolFor: () => state.inv[0],
-    floodFillVein: async () => 0,
-    digVisibleOre: dd.digVisibleOre, DIAMOND_ORES: dd.DIAMOND_ORES,
-  };
-  sb.swallow = sb.swallow || (() => {}); sb.boundedTask = sb.boundedTask || (async (start) => start(sb.taskToken));   // audit 22/12
-  vm.createContext(sb);
-  run(sb, [fnSrc('withTimeout'), constSrc('_DIA_FACES'), fnSrc('_diamondFaceVisible'), fnSrc('_standAt'), fnSrc('_digDiamondAt'),
-    'this.dig = _digDiamondAt;'].join('\n'));
-  const r = await sb.dig(T, { cancelled: false });
-  assert.deepStrictEqual([r.outcome, r.mined, r.broken], ['mined', 1, true]);
-  assert.deepStrictEqual(calls.slice(0, 3), ['goto:look', 'equip:iron_pickaxe', 'dig:raycast']);
+  const ok = await dig(async (s) => { s.ore = 'air'; s.gems += 3; return { dug: 3, why: 'done' }; });
+  assert.deepStrictEqual([ok.r, ok.s.args], [['mined', null, 3, true], [T, tok, 64, { standMs: 20000 }]]);
+  const hung = await dig(() => new Promise(() => {}));
+  assert.deepStrictEqual([hung.r, hung.s.waits, hung.s.stops], [['blocked', 'timeout', 0, false], [60000], 1]);
 });
 
 // GoalLookAtBlock mesure des pieds au bloc + 1,6 : la hauteur des yeux à l'envers. Au plafond, jamais « à portée ».
-test('_standAt : minerai 4 blocs au-dessus des pieds → sa place est ici, sans creuser ; grotte et diamant s en servent', async () => {
+test('minerai 4 blocs au-dessus des pieds : sa place est ici, sans creuser (standGoal, jamais GoalLookAtBlock)', () => {
   const vec3 = require('vec3');
   const { RaycastIterator } = require('prismarine-world').iterators;
   const { GoalLookAtBlock } = require('mineflayer-pathfinder').goals;
-  const ore = { x: 10, y: 14, z: 0 };
   const world = { raycast(from, dir, range) {                // une salle de 4 de haut, le minerai au plafond
     const it = new RaycastIterator(from, dir, range);
     for (let q = from.floored(); q; q = it.next()) if (q.y >= 14 || q.y < 10) return { position: vec3(q.x, q.y, q.z), face: 0 };
     return null;
   } };
-  const here = vec3(10, 10, 1);
-  assert.strictEqual(new GoalLookAtBlock(vec3(10, 14, 0), world, { reach: 4.3 }).isEnd(here), false, 'le but d avant');
-  let goal = null;
-  const sb = { bot: { world, blockAt: () => ({ name: 'cave_air' }), pathfinder: { goto: async (g) => { goal = g; } } }, Movements: function () {}, Promise,
-    withTempMovements: async (b, M, t, fn) => { assert.strictEqual(t.canDig, true); return fn(); }, withTimeout: (q, ms) => { sb.ms = ms; return q; },
-    swallow: (c, e) => { throw e; }, standGoal: require('./skills/veinMine').standGoal };
-  vm.createContext(sb);
-  await run(sb, fnSrc('_standAt') + '; _standAt(' + JSON.stringify(ore) + ', 12000, () => {});');
-  assert.deepStrictEqual([sb.ms, goal.isEnd(here)], [12000, true]);
-  assert.match(SRC, /reveal: \(o\) => _standAt\(o, 12000, stop\)/);
-  assert.match(SRC, /approachLook: \(\) => _standAt\(t, 20000, stop\)/);
+  const here = vec3(10, 10, 1), ore = vec3(10, 14, 0);
+  assert.strictEqual(new GoalLookAtBlock(ore, world, { reach: 4.3 }).isEnd(here), false, 'le but d avant');
+  const goal = require('./skills/veinMine').standGoal({ world, blockAt: () => ({ name: 'cave_air' }) }, [ore], () => false);
+  assert.strictEqual(goal.isEnd(here), true);
   assert.ok(!/new pfGoals\.GoalLookAtBlock/.test(SRC));
 });

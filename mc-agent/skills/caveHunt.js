@@ -148,7 +148,7 @@ function pickTierOf(inv) {
  *   goTo(pos)  : déplacement borné, injecté (défaut : pathfinder de l'appelant)
  *   mineAt(pos): minage + filon, injecté (historique : rend un nombre ; 0 → outcome 'empty')
  *   mineTarget(pos): minage VÉRIFIÉ (diamondDig.digVisibleOre) → { outcome:'mined'|'gone'|'blocked'|
- *              'cancelled', why, mined, broken } ; prioritaire sur mineAt
+ *              'cancelled', why, mined, broken, interrupted } ; prioritaire sur mineAt
  *   oreState(pos): 'ore'|'gone'|'unknown' — relu AVANT le départ (cible périmée = sautée sans échec)
  *   strikeStore: échecs par bloc (défaut : aucun) — 2 `blocked` sur la même case → écartée 10 min
  *   taken(pos) : un équipier a réservé ce diamant (ou son filon) → sauté, sans pénalité ni mise à l'écart
@@ -309,8 +309,8 @@ async function _hunt(bot, opts, token, free, hold) {
       continue;
     }
     if (opts.mineTarget) {
-      // Minage VÉRIFIÉ (25/10) : chaque refus a sa raison (out_of_reach, not_visible, no_tool, lava,
-      // dig_error:…, drop_lost…) au lieu d'un `empty nothing_mined` muet suivi de 20 min de mise de côté.
+      // Minage VÉRIFIÉ (25/10) : chaque refus a sa raison (hidden, no_path, unreachable, no_tool, lava,
+      // drop_lost…) au lieu d'un `empty nothing_mined` muet suivi de 20 min de mise de côté.
       let m;
       try { m = (await opts.mineTarget(target)) || {}; } catch (e) { m = { outcome: 'blocked', why: 'error' }; }
       const k = keyOf(target);
@@ -327,6 +327,11 @@ async function _hunt(bot, opts, token, free, hold) {
       } else if (m.outcome === 'cancelled' || (token && token.cancelled)) {
         result(target, t0, 'cancelled', { why: 'cancelled' });
         return { ok: false, reason: 'cancelled', got };
+      } else if (m.interrupted) {               // combat, fuite, repas : comme un trajet coupé, pas un échec du bloc (deux l'écartent 10 min)
+        const e = interruptCount(target);
+        result(target, t0, 'interrupted', { why: m.why || 'interrupted', tries: ++e.n });
+        if (e.n >= MAX_INTERRUPTS) softSkip.add(k);
+        if (opts.settle) { try { await opts.settle(); } catch (err) { /* best-effort */ } }
       } else {
         if (m.broken) goneKeys.add(k);          // cassé, drop perdu : plus rien à viser ici
         const n = strikes ? strikes.fail(k) : 1;

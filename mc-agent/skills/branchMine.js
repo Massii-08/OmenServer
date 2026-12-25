@@ -428,16 +428,16 @@ function veinNoTool(name, at) {
   try { if (_veinNoToolOk(name)) _emit({ type: 'vein_no_tool', ore: name, x: at.x, y: at.y, z: at.z }); } catch (e) { /* télémétrie */ }
 }
 
-/** Vide le filon qui commence en `start` : d'une même place tout ce qui est à portée (veinMine.js). → minerais cassés */
-async function floodFillVein(bot, start, token, maxVein = 64, opts = {}) {
+/** Vide le filon qui commence en `start` : d'une même place tout ce qui est à portée. → le compte rendu de veinMine.mineVein */
+async function mineVeinAt(bot, start, token, maxVein = 64, opts = {}) {
   try { _phase = { name: 'vein', at: Date.now(), target: { x: start.x, y: start.y, z: start.z } }; } catch (e) {}
   const b0 = bot.blockAt(p(start.x, start.y, start.z));
-  if (!b0 || !ORE_NAMES.has(b0.name)) return 0;
+  if (!b0 || !ORE_NAMES.has(b0.name)) return { dug: 0, why: 'gone' };
   const fam = oreFamily(b0.name);
   if (veinMine.canMineInPlace(bot)) {
     const until = _veinUntil = Date.now() + (opts.maxMs || veinMine.VEIN_MS) + 5000;
     try {
-      const r = await veinMine.mineVein(bot, start, token, Object.assign({
+      return await veinMine.mineVein(bot, start, token, Object.assign({
         family: fam, maxVein, emit: _emit, busy: _veinHooks.busy, guard: _veinHooks.guard, repick: _veinHooks.repick,
         sameVein: (n) => ORE_NAMES.has(n) && oreFamily(n) === fam,
         lava: (c) => !!neighborsHaveLava(bot, c),
@@ -447,7 +447,6 @@ async function floodFillVein(bot, start, token, maxVein = 64, opts = {}) {
         noTool: (b) => veinNoTool(b.name, b.position),
         capped: require('../loopGuard').loopCap(maxVein * 8, 'floodFillVein', _capRep),
       }, opts));
-      return r.dug;
     } finally { if (_veinUntil === until) _veinUntil = 0; }
   }
   // Bot sans lancer de rayon (vieux bouchons) : l'ancien geste, un minerai à la fois.
@@ -485,8 +484,10 @@ async function floodFillVein(bot, start, token, maxVein = 64, opts = {}) {
     catch (e) { continue; }
     for (const [dx, dy, dz] of NEIGH_FACES) queue.push([x + dx, y + dy, z + dz]);  // faces seulement (anti X-ray)
   }
-  return mined;
+  return { dug: mined, why: 'done' };
 }
+/** Le même, pour qui ne lit que le nombre de minerais cassés. */
+async function floodFillVein(...a) { return (await mineVeinAt(...a)).dug; }
 
 // Positions (pas noms) des ores dans le voisinage 6-faces — pour lancer un flood-fill sur chacun.
 function oreNeighborPositions(bot, target) {
@@ -1151,4 +1152,4 @@ function deltaOres(a, b) {
   return { diamond: Math.max(0, b.diamond - a.diamond), iron: Math.max(0, b.iron - a.iron), coal: Math.max(0, b.coal - a.coal) };
 }
 
-module.exports = { galleryTorchDecision, safeDigAndOpportunism, branchMine, bmBail, currentPhase, approach, cardinalFromYaw, leftOf, ORE_NAMES, WALL_BLOCKS, floodFillVein, setVeinHooks, veinBusy, oreFamily, neighborsHaveLava, wallLava, sealCaveOpenings, placeTorchAt, CAVE_MIN_AIR, TORCH_JITTER, TORCH_CORNER_MIN };
+module.exports = { galleryTorchDecision, safeDigAndOpportunism, branchMine, bmBail, currentPhase, approach, cardinalFromYaw, leftOf, ORE_NAMES, WALL_BLOCKS, mineVeinAt, floodFillVein, setVeinHooks, veinBusy, oreFamily, neighborsHaveLava, wallLava, sealCaveOpenings, placeTorchAt, CAVE_MIN_AIR, TORCH_JITTER, TORCH_CORNER_MIN };

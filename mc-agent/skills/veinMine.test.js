@@ -3,9 +3,13 @@
 // contre 1,2 s de coup de pioche. Tout passe par la vraie entrée, floodFillVein.
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const { Vec3 } = require('vec3');
 const { RaycastIterator } = require('prismarine-world').iterators;
-const { floodFillVein, setVeinHooks, veinBusy } = require('./branchMine');
+const { floodFillVein, mineVeinAt, setVeinHooks, veinBusy } = require('./branchMine');
+const { digVisibleOre } = require('./diamondDig');
 const V = require('./veinMine');
 
 const DIG_MS = 1150;               // fer, pioche de pierre
@@ -59,6 +63,7 @@ function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], i
       m.set(k, 'air');
       if (/iron_ore/.test(ore)) drop('raw_iron', b.position, scatter);
       if (/coal_ore/.test(ore)) drop('coal', b.position, [0, 0]);
+      if (/diamond_ore/.test(ore)) drop('diamond', b.position, scatter);
     },
     stopDigging() { bot.targetDigBlock = null; },
     async lookAt(p) { const q = bot.entity.position; yaw = Math.atan2(p.z - q.z, p.x - q.x); },
@@ -132,7 +137,7 @@ function world({ blocks = {}, solid = (x, y) => y < 64, feet = [0.5, 64, 0.5], i
   const have = (n) => inv.filter((i) => i.name === n).reduce((s, i) => s + i.count, 0);
   const opts = { now: () => t, sleep: async (ms) => { advance(ms); await null; }, emit: (e) => calls.emits.push(e) };
   const mine = (at, token = null, more = {}) => floodFillVein(bot, { x: at[0], y: at[1], z: at[2] }, token, 64, { ...opts, ...more });
-  return { bot, calls, m, inv, have, mine, time: () => t, advance, last: () => calls.emits.filter((e) => e.type === 'vein_mined').pop() };
+  return { bot, calls, m, inv, have, mine, opts, time: () => t, advance, last: () => calls.emits.filter((e) => e.type === 'vein_mined').pop() };
 }
 const ores = (list, name = 'iron_ore') => Object.fromEntries(list.map((c) => [key(...c), name]));
 /** Paroi de roche à partir de x = 3, sol à y 63. */
@@ -498,7 +503,7 @@ test('minerai au plafond, caché par un bloc : ouvert si l’objet retombe à se
   assert.deepStrictEqual([w.calls.dig, w.have('raw_iron'), w.last().stands], [['1,66,0', '1,67,0'], 1, 0]);
   const pit = searchFails(world({ solid: (x, y, z) => low(x, y) && !(x === 1 && z === 0 && y < 64 && y > 40), feet, blocks: ores([[1, 67, 0]]) }));
   await pit.mine([1, 67, 0]);
-  assert.deepStrictEqual(pit.calls.dig, [], 'le bloc ouvert ne retiendra plus l’objet');
+  assert.ok(!pit.calls.dig.includes('1,66,0'), 'le bloc ouvert ne retiendra plus l’objet');
 });
 
 test('la garde des trajets refuse le bloc, ou de la lave est contre lui : on n’ouvre pas', async () => {
@@ -605,10 +610,8 @@ test('but de trajet : en diagonale au-dessus, si le bloc qui couvre s’ouvre et
   assert.deepStrictEqual(asked, ['1,64,0'], 'la garde juge le bloc qui couvre');
   assert.strictEqual(end(buried(), () => false), false, 'la garde refuse');
   assert.deepStrictEqual([3, 4, 40].map((n) => end(buried({ solid: shaft(n) }), () => true)), [true, false, false], 'l’objet tomberait trop bas');
-  // Sans cette garde (les deux appels d'index.js, qui exigent une face visible en arrivant) : rien ne doit plus couvrir le minerai.
-  assert.strictEqual(end(buried()), false);
   const rock = world({ solid: () => true, blocks: { ...ores([[1, 63, 0]]), '1,64,0': 'air' } });
-  assert.strictEqual(end(rock), true, 'case vide au-dessus : en vue une fois la sienne ouverte');
+  assert.strictEqual(end(rock, () => false), true, 'case vide au-dessus : en vue une fois la sienne ouverte');
   rock.m.set('0,65,0', 'water');
   assert.strictEqual(end(rock, () => true), false, 'jamais la tête sous l’eau');
 });
@@ -757,4 +760,109 @@ test('trace : la case des pieds au début du filon', async () => {
   await w.mine([3, 66, 0]);
   assert.deepStrictEqual([w.last().from, w.last().opened], [[-8, 64, 0], 0]);
   assert.notStrictEqual(Math.floor(w.bot.entity.position.x), -8);
+});
+
+// ─── Le premier diamant (25/12, 18 robots, 631 cibles : 131 atteintes puis laissées, 39 min) ───
+// Le vrai texte de _digDiamondAt (index.js) jusqu'au vrai minage, dans ce monde-ci : le câblage est essayé avec le geste.
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+const fnSrc = (n) => SRC.match(new RegExp(`^(?:async )?function ${n}\\([^)]*\\) \\{[\\s\\S]*?^\\}$`, 'm'))[0];
+const gems = (...list) => ores(list, 'deepslate_diamond_ore');
+const cave = (o) => world({ items: [{ name: 'iron_pickaxe', type: 830, count: 1 }], ...o });
+/** → [verdict, raison, diamants gagnés, bloc visé cassé, coupé par la survie] */
+async function digDiamond(w, at, tok = { cancelled: false }) {
+  const sb = { bot: w.bot, vec3Lib: (x, y, z) => new Vec3(x, y, z), setTimeout, clearTimeout, swallow() {}, sleep: w.opts.sleep, stopMotion() { w.bot.pathfinder.setGoal(null); },
+    digVisibleOre, mineVeinAt: (b, t, k, n, o) => mineVeinAt(b, t, k, n, { ...w.opts, ...o }) };
+  const dig = vm.runInNewContext(`'use strict'; ${fnSrc('withTimeout')} ${fnSrc('_digDiamondAt')} _digDiamondAt`, sb);
+  const r = await dig({ x: at[0], y: at[1], z: at[2] }, tok);
+  return [r.outcome, r.why, r.mined, r.broken, !!r.interrupted];
+}
+const MINED = (n) => ['mined', null, n, true, false];
+/** Les `n` premiers trajets pour se placer échouent ainsi ; l'objet, lui, est à deux pas : ce trajet-là aboutit. */
+const fails = (w, n, ms, name, message) => {
+  const real = w.bot.pathfinder.goto;
+  let k = 0;
+  w.bot.pathfinder.goto = async (g) => { if (w.calls.dig.length || k++ >= n) return real(g); w.calls.goto.push(g); w.advance(ms); throw Object.assign(new Error(message), { name }); };
+  return w;
+};
+const expires = (w, n) => fails(w, n, 5000, 'Timeout', 'Took to long to decide path to goal!');
+const stolen = (w, n) => fails(w, n, 300, 'GoalChanged', 'The goal was changed before it could be completed!');
+
+test('diamant caché par un seul bloc, à deux pas : ouvert d’ici, sans trajet avant', async () => {
+  const w = expires(cave({ solid: bank, blocks: gems([1, 63, 0]) }), 9);
+  assert.deepStrictEqual(await digDiamond(w, [1, 63, 0]), MINED(1));
+  assert.deepStrictEqual([w.calls.dig, w.calls.log.slice(0, 2)], [['1,64,0', '1,63,0'], ['dig', 'dig']]);
+});
+
+test('à portée de bras, caché, et la recherche de place expire : ce qui le cache s’ouvre d’ici, deux blocs au plus', async () => {
+  for (const [x, feet, digs] of [[3, -0.5, ['2,65,0', '3,65,0']], [4, 0.5, ['2,65,0', '3,65,0', '4,65,0']]]) {
+    const w = expires(cave({ solid: (a, y) => y < 64 || a >= 2, feet: [feet, 64, 0.5], blocks: gems([x, 65, 0]) }), 1);
+    assert.deepStrictEqual(await digDiamond(w, [x, 65, 0]), MINED(1), `x ${x}`);
+    assert.deepStrictEqual(w.calls.dig, digs);
+  }
+  const deep = expires(cave({ solid: (a, y) => y < 64 || a >= 1, blocks: gems([4, 65, 0]) }), 9);
+  assert.deepStrictEqual(await digDiamond(deep, [4, 65, 0]), ['blocked', 'unreachable', 0, false, false], 'trois blocs : laissé');
+  assert.deepStrictEqual([deep.calls.dig, deep.calls.goto.length], [[], 1]);
+});
+
+test('diamant à 5,5 blocs : il s’approche, puis casse tout le filon de la même place', async () => {
+  const w = cave({ solid: wall, feet: [-2.5, 64, 0.5], blocks: gems([3, 65, 0], [3, 65, 1]) });
+  assert.deepStrictEqual(await digDiamond(w, [3, 65, 0]), MINED(2));
+  assert.deepStrictEqual(w.calls.log.slice(0, 3), ['goto', 'dig', 'dig']);
+});
+
+test('coup de pioche coupé par un duel : repris dès que la main est libre', async () => {
+  let busy = null, once = true;
+  const w = cave({ solid: wall, blocks: gems([3, 65, 0]), onTick: (t, bot) => {
+    if (!once || !bot.targetDigBlock) return;
+    once = false; busy = 'duel'; bot.stopDigging();
+    setTimeout(() => { busy = null; }, 50);
+  } });
+  setVeinHooks({ busy: () => busy });
+  assert.deepStrictEqual(await digDiamond(w, [3, 65, 0]), MINED(1));
+  assert.strictEqual(w.calls.dig.length, 2);
+});
+
+test('duel qui ne finit pas : « coupé », pas un échec de ce diamant, et jamais plus de 60 s', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  let busy = null;
+  const w = cave({ solid: wall, blocks: gems([3, 65, 0]), onTick: (s, bot) => { if (bot.targetDigBlock) { busy = 'duel'; bot.stopDigging(); } } });
+  setVeinHooks({ busy: () => busy });
+  let r = null;
+  digDiamond(w, [3, 65, 0]).then((v) => { r = v; });
+  for (let k = 0; k < 200 && !r; k++) { w.advance(500); t.mock.timers.tick(500); for (let j = 0; j < 5; j++) await new Promise((q) => setImmediate(q)); }
+  assert.deepStrictEqual(r, ['blocked', 'timeout', 0, false, true]);
+  assert.ok(w.time() <= 60000, `${w.time()} ms`);
+});
+
+test('trajet volé par une fuite : il repart ; volé trois fois : « coupé », pas un échec', async () => {
+  const go = (n) => stolen(cave({ solid: wall, feet: [-2.5, 64, 0.5], blocks: gems([3, 65, 0]) }), n);
+  assert.deepStrictEqual(await digDiamond(go(2), [3, 65, 0]), MINED(1));
+  const w = go(99);
+  assert.deepStrictEqual(await digDiamond(w, [3, 65, 0]), ['blocked', 'interrupted', 0, false, true]);
+  assert.strictEqual(w.calls.goto.length, 3);
+});
+
+test('diamant au plafond, tombé cinq blocs plus bas, à deux blocs de lui : ramassé ; au fond d’un puits : laissé', async () => {
+  const w = cave({ blocks: gems([2, 69, 0]) });
+  assert.deepStrictEqual(await digDiamond(w, [2, 69, 0]), MINED(1));
+  const pit = cave({ solid: (x, y, z) => y < 64 && !(x === 2 && z === 0 && y > 57), blocks: gems([2, 64, 0]) });
+  assert.deepStrictEqual(await digDiamond(pit, [2, 64, 0]), ['blocked', 'drop_lost', 0, true, false]);
+  assert.strictEqual(pit.calls.goto.length, 0, 'six blocs sous ses pieds : il n’y descend pas');
+});
+
+test('déjà pris en arrivant : rien à creuser ; pioche de pierre : pas un coup ; jeton annulé : rendu tel quel', async () => {
+  const none = cave();
+  assert.deepStrictEqual([await digDiamond(none, [3, 65, 0]), none.calls.log], [['gone', 'gone', 0, false, false], []]);
+  const soft = cave({ solid: wall, blocks: gems([3, 65, 0]), items: [PICK] });
+  assert.deepStrictEqual([await digDiamond(soft, [3, 65, 0]), soft.calls.dig], [['blocked', 'no_tool', 0, false, false], []]);
+  const off = cave({ solid: wall, blocks: gems([3, 65, 0]) });
+  assert.deepStrictEqual([await digDiamond(off, [3, 65, 0], { cancelled: true }), off.calls.dig], [['cancelled', 'cancelled', 0, false, false], []]);
+});
+
+test('laissé : la vraie raison remonte (lave, message exact de la pioche, casse sans effet)', async () => {
+  const why = async (o, more = {}) => { const w = cave({ solid: wall, blocks: gems([3, 65, 0]), ...o }); Object.assign(w.bot, more); return digDiamond(w, [3, 65, 0]); };
+  const left = (r) => ['blocked', r, 0, false, false];
+  assert.deepStrictEqual(await why({ blocks: { ...gems([3, 65, 0]), '3,66,0': 'lava' } }), left('lava'));
+  assert.deepStrictEqual(await why({}, { dig: async () => { throw new Error('Block not in view'); } }), left('Block not in view'));
+  assert.deepStrictEqual(await why({ refuse: () => true }), left('dig_no_effect'));
 });

@@ -42,6 +42,21 @@ function progressClock(d0, now = Date.now, step = 1) {
   };
 }
 
+const APPROACH_GAIN = 3;                 // blocs gagnés…
+const APPROACH_GAIN_MS = 20000;          // … dans ces 20 s : elle avance encore
+const APPROACH_MAX_MS = 180000;
+/**
+ * L'heure limite d'une approche, relue à chaque étape : le budget de départ, repoussé tant qu'elle AVANCE, 180 s au plus. (25/12, 6 parties : 21
+ * approches coupées à l'échéance, 30 min ; sept des huit relevées avançaient encore, à moins de 11 blocs du diamant.) `dist()` : distance actuelle.
+ */
+function approachDeadline(t0, budgetMs, dist, now = Date.now) {
+  const clock = progressClock(dist(), now, APPROACH_GAIN);
+  return () => {
+    clock.tick(dist());
+    return Math.min(t0 + APPROACH_MAX_MS, Math.max(t0 + budgetMs, now() - clock.idleMs() + APPROACH_GAIN_MS));
+  };
+}
+
 /**
  * Refaire le trajet vers la même cible après chaque alerte, depuis l'endroit où l'on est — jamais pendant.
  * attempt() → 'interrupted' (coupé) ou un verdict définitif, rendu tel quel.
@@ -85,4 +100,4 @@ function foodWaits({ food, hp, d0, d, mining = false } = {}) {
   return mining || d <= d0 / 2;
 }
 
-module.exports = { progressClock, resumeTrip, tripCut, foodWaits, placeHeld, RESUME_TRIES, RESUME_GAIN, TRIP_MAX_MS };
+module.exports = { progressClock, approachDeadline, resumeTrip, tripCut, foodWaits, placeHeld, RESUME_TRIES, RESUME_GAIN, TRIP_MAX_MS, APPROACH_MAX_MS };

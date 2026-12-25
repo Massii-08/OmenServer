@@ -2,7 +2,7 @@
 // Reprise d'un trajet de grotte (23/12) : les décisions, avec une horloge simulée.
 const test = require('node:test');
 const assert = require('node:assert');
-const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld, RESUME_TRIES, TRIP_MAX_MS } = require('./caveTravel');
+const { progressClock, approachDeadline, resumeTrip, tripCut, foodWaits, placeHeld, RESUME_TRIES, TRIP_MAX_MS, APPROACH_MAX_MS } = require('./caveTravel');
 
 const err = (name, message = name) => Object.assign(new Error(message), { name });
 
@@ -91,4 +91,22 @@ test('foodWaits : passé la moitié du trajet, ou au minage, manger attend ; jam
   assert.deepStrictEqual([6, 5.9].map((hp) => at({ hp })), [true, false]);
   assert.strictEqual(foodWaits({ food: 16, hp: 20 }), false, 'pas de trajet');
   assert.strictEqual(at({ food: undefined }), false);
+});
+
+test('approachDeadline : le budget de départ, repoussé tant que 3 blocs se gagnent en 20 s, 180 s au plus', () => {
+  /** L'échéance (en s) lue à `at` s, la distance suivant `d(s)` et relue toutes les `every` s. */
+  const read = (d, at, every = 5) => {
+    let t = 0;
+    const end = approachDeadline(0, 90000, () => d(t / 1000), () => t);
+    let last = end();
+    while (t < at * 1000) { t += every * 1000; last = end(); }
+    return last / 1000;
+  };
+  assert.strictEqual(read(() => 45, 60), 90, 'rien gagné : le budget');
+  assert.strictEqual(read((s) => 45 - 0.4 * s, 60), 90, 'il avance, mais le budget est plus loin');
+  assert.strictEqual(read((s) => 45 - 0.4 * s, 88), 110, '0,4 bloc/s : 20 s de plus depuis le dernier gain');
+  assert.strictEqual(read((s) => Math.max(20, 45 - s), 88), 90, 'calé à 20 blocs depuis 25 s');
+  assert.strictEqual(read((s) => 45 - 0.1 * s, 108), 110, '3 blocs en 30 s : coupée 20 s après le dernier gain');
+  assert.strictEqual(read((s) => 90 - 0.4 * s, 178), APPROACH_MAX_MS / 1000);
+  assert.strictEqual(APPROACH_MAX_MS, 180000);
 });
