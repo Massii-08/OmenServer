@@ -138,7 +138,8 @@ const { installToolGuard } = require('./toolGuard');
 const { diaWornCount, armorTier, isIronDonor } = require('./diaArmor');   // armure diamant des mineurs (24/10 soir)   // OOM 23/10 : récursion sans fin de mineflayer-tool
 const { diamondFree, cautionNight, diamondNightPlan } = require('./freeRoam');   // diamant complet = libre la nuit (24/10)
 const loopGuard = require('./loopGuard');   // sync_loop_capped + loop_lag (gels de l'event loop)
-const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStrikes, nearSkipped: caveNearSkipped, approachBudgetMs: caveApproachBudgetMs, legWaypoint: caveLegWaypoint } = require('./skills/caveHunt');   // cave-first diamant (Massii 26/07)
+const { caveHunt, sharedSkipStore: caveHuntSkip, sharedStrikeStore: caveHuntStrikes, nearSkipped: caveNearSkipped, approachBudgetMs: caveApproachBudgetMs, legWaypoint: caveLegWaypoint, createSkipStore } = require('./skills/caveHunt');   // cave-first diamant (Massii 26/07)
+const { listDiamonds, mapDiamonds, usable: diaUsable, pickDive, pickFar, keyOf: diaKey } = require('./farDiamonds');   // les diamants déjà en vue, plus loin que la chasse (25/12)
 const { digVisibleOre, oreStateOf: diamondOreStateOf, DIAMOND_ORES } = require('./skills/diamondDig');   // casse VÉRIFIÉE d'un diamant visible (25/10)
 const { caveIron: caveIronSkill } = require('./skills/caveIron');   // fer en grotte (Massii 20/10)
 const { progressClock, resumeTrip, tripCut, foodWaits, placeHeld } = require('./skills/caveTravel');   // son trajet : avance-t-il, reprise après une alerte (23/12)
@@ -233,7 +234,7 @@ const { Y_OPT, pickaxePlan, pickaxeRecraftPlan, armorPlan, ARMOR_PIECES, bestArm
 // Torche tous les N paliers de branch-mine (mob-aware phase B) — best-effort : sans torche
 // en poche le minage continue sans (zéro coût en peaceful, sécurité en non-pacifique).
 const TORCH_EVERY = 12;   // 24/10 (Massii « moins de torches ») : + espacement ≥ 11 blocs (torches.js)
-const { createClaims, createPresence } = require('./claims');
+const { createClaims, createPresence, pruneExpired } = require('./claims');
 const { pickMapperTp } = require('./mapperTp'); // TP-au-mappeur : à qui demander le /tpa (décision pure)
 // REGROUPEMENT APRÈS MORT (idée Massii 25/07, flag --regroup, OFF par défaut) : décision pure.
 const { pickRegroupTarget, squadTarget, isMiningGoal, mateNearby } = require('./regroup');
@@ -8297,8 +8298,15 @@ async function runGoalSkill(goal, gen) {
     // Blessé avec de quoi cuire, il s'arrête entre deux paliers le temps du repas (lot de soin) ; en forme, ce crochet ne fait rien.
     const _dCook = { onSurvivalTick: typeof healCookMine === 'function' ? healCookMine : null };
     const _dArgs = Object.assign(_dCook, goal.args, goal.name === 'descend_y16' ? { stopWhen: ironCaveWatch(goal.name) } : null);
-    await applyDescendHeading();
-    let r = await descendDiagonal(bot, _dArgs, _tok);
+    // Des diamants déjà en vue : la bonne colonne d'abord (25/12). Sans cible, pas arrivé ou en erreur, la descente d'avant, d'où il est.
+    const _dive = NO_GIVE && !_viaWork && goal.name === 'descend_y54' && typeof aimedDive === 'function'
+      ? await aimedDive(_tok).catch((e) => { swallow('aim:dive', e); return null; }) : null;
+    const _plain = async () => {
+      await applyDescendHeading();
+      const r = await descendDiagonal(bot, _dArgs, _tok);
+      return r;
+    };
+    let r = _dive || await _plain();
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
     if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
     // Téléporté en pleine descente (23/12) : ni le terrain ni la zone n'ont échoué. `wait` : le planner re-dérive, et la
@@ -8352,8 +8360,8 @@ async function runGoalSkill(goal, gen) {
   }
   // CAVE-FIRST (Massii, live 26/07). On chasse le diamant DANS LES GROTTES : uniquement des
   // minerais mappés, EXPOSÉS et SECS (`caveHunt` impose exposedOnly + excludeWet). Le creusement
-  // n'est plus la stratégie mais le TRAJET : quand plus aucune cible n'est visible, on enchaîne un
-  // tunnel COURT (16 blocs, 4 galeries) vers la zone suivante — pas le strip de 48 × 16 d'avant.
+  // n'est plus la stratégie mais le TRAJET : quand plus aucune cible n'est visible, un tunnel vers la
+  // grappe suivante, sinon une galerie droite (25/12) — pas le strip de 48 × 16 d'avant.
   // FER EN GROTTE (Massii 20/10) : cf. runCaveIron (niveau module) et caveIron.js.
   if (goal.skill === 'caveIron') return await runCaveIron();
   // FER DES MONTAGNES (25/10) : cf. runMountainIron et mountainIron.js.
@@ -8370,6 +8378,8 @@ async function runGoalSkill(goal, gen) {
         emit,
         memory: memCH,
         world: String(bot._worldKey || 'overworld'),
+        // La carte plus loin qu'elle ne voit : à farTunnel, qui a le temps qu'il faut (25/12, six parties : 38 trajets, 28 min, 7 diamants).
+        maxDist: NO_GIVE && typeof farTunnel === 'function' ? 48 : undefined,
         // Inatteignables mémorisées ENTRE deux reprises du but (TTL 20 min, 24/10 : 203 cave_unreachable
         // pour 91 cibles distinctes, les mêmes retentées à chaque reprise) — par GRAPPE (rayon 4).
         skipStore: caveHuntSkip,
@@ -8389,14 +8399,21 @@ async function runGoalSkill(goal, gen) {
     } finally { _diamondHuntBusy = false; }
     if (rCH && rCH.reason === 'no_cave_target') {
       emit({ type: 'cave_travel', reason: 'no_cave_target' });
+      // La grappe suivante est souvent déjà en vue, entre 48 et 96 blocs. Sinon tout droit : 32 blocs chargent deux rangs de tronçons
+      // neufs (25/12, 42 galeries de 16 blocs à quatre branches : 53 min de chasse sur 142, 0,66 diamant par minute).
+      const _far = typeof farTunnel === 'function' ? await farTunnel(_tok, memCH).catch((e) => { swallow('aim:far', e); return null; }) : null;
+      if (_far) return _far;
+      const _line = typeof galleryLine === 'function' ? galleryLine(memCH) : null;
       const _gy = (goal.args && goal.args.targetY) || -54;
-      return await branchMine(bot, Object.assign(
+      const rG = await branchMine(bot, Object.assign(
         { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
           onNoPickaxe: () => rebuildPickHere('branch') },
         { targetY: typeof galleryY === 'function' && bot.entity && bot.entity.position ? galleryY(bot.entity.position.y, _gy) : _gy,
-          mainLength: 16, branchSpacing: 4, branchLength: 4 },
-        lifeGuardOpts('branchMine', _gen)),
+          mainLength: 32, branchLength: 0 },
+        _line ? _line.opts : null, lifeGuardOpts('branchMine', _gen)),
       _tok);
+      if (_line) _line.done(_tok);
+      return rG;
     }
     return rCH;
   }
@@ -14181,6 +14198,164 @@ async function _caveStairTo(t, tok) {
   emit({ type: 'cave_stair_done', reached, overshot, teleported: tpd, y: Math.round(yEnd),
     dropped: Math.round(yStart - yEnd), reason: (last && last.reason) || null, err: (last && last.err) || undefined, spent_s: spentS, picks: picks || undefined, alert: (!reached && alert) || undefined });
   return Object.assign({ tried: true, reached, overshot, teleported: tpd }, !reached && alert ? { alert } : {});
+}
+
+// ── TRAJETS VISÉS (25/12, farDiamonds.js) ── La première descente et le tunnel d'après la chasse vont à des diamants déjà en vue.
+// La survie passe devant : branchSurvivalTick avant et après chaque trajet, aucun départ blessé ou sans rien à manger (site7, 45 min :
+// 74 et 97 diamants pour deux bots, 10 pour le troisième, mort deux fois en cherchant vers -30 et -50).
+const AIM_MIN_HP = 14;
+const AIM_HOLD_MS = 30000;            // une réservation s'éteint en 120 s
+const DIVE_SLACK = 24;                // blocs : aussi près de la colonne, l'escalier fait le reste
+const FAR_STOP = 40;                  // blocs : la chasse voit à 48
+const GALLERY_LOOK_MS = 3000;
+const _diveSkip = createSkipStore();  // grappes où la descente visée a échoué, 20 min : à part, car du fond la chasse peut encore les prendre
+let _galleryCap = null;               // cap de la galerie droite, gardé d'un appel à l'autre
+
+/** Pourquoi il ne part pas viser : 'low_hp', 'no_food' ; null, il peut. */
+function aimRefused() {
+  if (!(bot.health >= AIM_MIN_HP)) return 'low_hp';
+  return foodPoints(buildCtxInv(bot)) > 0 ? null : 'no_food';
+}
+
+/** Ce qui ne se vise pas, à cet instant : mis de côté, banni, dans un nid de monstres connu, ou à 16 blocs de ce qu'un équipier a réservé
+ *  (la carte des réservations se lit sans verrou). */
+function aimNot() {
+  let mates = [];
+  try {
+    const { claims } = pruneExpired(JSON.parse(fs.readFileSync(_teamClaims.file, 'utf8')), Date.now());
+    mates = Object.keys(claims).filter((k) => k.startsWith('dia:') && claims[k].by !== bot.username).map((k) => k.slice(4).split(',').map(Number));
+  } catch (e) { /* seul, ou personne n'a encore rien réservé */ }
+  return { from: Object.assign({}, bot.entity.position), skip: caveHuntSkip.keys(), banned: (k) => caveHuntStrikes.banned(k),
+    taken: (t) => !!nestAt(t) || mates.some(([x, y, z]) => Math.hypot(x - t.x, y - t.y, z - t.z) <= 16) };
+}
+
+/** Réserve la grappe pour l'équipe, le temps du trajet → de quoi arrêter la minuterie ; null : prise. Jamais rendue, elle s'éteint seule. */
+function holdDiamond(t) {
+  if (!_teamClaims) return () => {};
+  const key = 'dia:' + diaKey(t);
+  if (!_teamClaims.tryClaim(key)) return null;
+  const h = setInterval(() => _teamClaims.refresh(key), AIM_HOLD_MS);
+  return () => clearInterval(h);
+}
+
+/** Choisir (`pick(exclus)` → { t, … }), puis réserver ; soufflée entre les deux, la suivante. → { aim, free } ou { why }. */
+function aimHeld(pick) {
+  for (let i = 0; i < 3; i++) {
+    const aim = pick(aimNot());
+    if (!aim) return { why: i ? 'claimed' : 'no_target' };
+    const free = holdDiamond(aim.t);
+    if (free) return { aim, free };
+  }
+  return { why: 'claimed' };
+}
+
+/** Où le puits ne passe pas : près de la base ou du point de réapparition (descendDiagonal s'en écarterait), le long d'un nid connu. */
+function diveColumnOk() {
+  loadNests();
+  const nests = deathSpots.nests({ brave: nestBrave() }).filter((n) => !n.surface); const anchors = _voidAnchors();
+  return (x, z, top, toY) => !voidGuard.anchorAbove({ x, y: top + 1, z }, anchors, 4)
+    && !stairInNests({ from: { x, y: top + 1, z }, toY, dir: { dx: 0, dz: 0 }, nests });
+}
+
+/**
+ * La première descente, sur une grappe en vue : marcher jusqu'à la bonne colonne, puis le puits. Rend ce que rendrait descendDiagonal ;
+ * null : rien à viser ou pas arrivé, la descente d'avant part d'où il est.
+ */
+async function aimedDive(tok) {
+  if (!world.objective || world.objective.type !== 'diamond' || !(bot.entity.position.y >= 45)) return null;
+  const tp0 = _tpCount;
+  const out = () => (tok.cancelled ? { ok: true, cancelled: true } : _tpCount !== tp0 ? { ok: false, reason: 'teleported' } : null);
+  await branchSurvivalTick();
+  if (out()) return out();
+  const t0 = Date.now(); let walked = 0;
+  const done = (why) => emit({ type: 'dive_done', ok: !why, why, walk_s: walked, took_s: Math.round((Date.now() - t0) / 1000), y: Math.round(bot.entity.position.y) });
+  const no = aimRefused(); const seen = no ? [] : listDiamonds(bot);
+  const h = no ? { why: no } : aimHeld((not) => pickDive(bot, seen,
+    Object.assign(not, { skip: [...not.skip, ..._diveSkip.keys()], night: cautionNightNow(), ok: diveColumnOk() })));
+  if (h.why) { done(h.why); return null; }
+  const { t, col, n, flat, holes, cost } = h.aim;
+  emit({ type: 'dive_target', x: t.x, y: t.y, z: t.z, n, flat: Math.round(flat), holes, cost_s: Math.round(cost), seen: seen.length });
+  const left = () => Math.hypot(col.x + 0.5 - bot.entity.position.x, col.z + 0.5 - bot.entity.position.z);
+  let why = null;
+  _caveTripBusy = true; _diamondHuntBusy = true; _caveDown = null;   // ni /tpa d'équipe ni détour de ramassage en route
+  try {
+    // Sur la colonne même (rayon 0) : sa voisine traverse 0,4 à 0,5 trou de plus, mesuré sur 157 colonnes de cinq cartes.
+    // Une fuite ou un combat coupe la marche, pas la descente : il repart une fois, au calme et encore d'attaque.
+    for (let i = 0; i < 2 && !why && !out() && left() > 2; i++) {
+      const errs = [];
+      await withTempMovements(bot, Movements, { canDig: false }, () => _caveGo(new pfGoals.GoalNearXZ(col.x, col.z, 0), Math.min(60000, 10000 + 500 * flat), errs, left, CAVE_WALK_IDLE_MS));
+      if (!errs.some(tripCut)) break;
+      why = await _caveSettle(tok) ? aimRefused() : 'alert';
+    }
+    walked = Math.round((Date.now() - t0) / 1000);
+    if (!why) why = left() > DIVE_SLACK ? 'walk' : aimRefused();      // blessé en route : pas de puits vers une grotte
+    if (!why && !out()) { const st = await _caveStairTo(t, tok); if (!st.reached) why = st.alert || 'stair'; }
+  } finally { h.free(); _caveTripBusy = false; _diamondHuntBusy = false; _caveDown = null; }
+  done(out() ? out().reason || 'cancelled' : why);
+  if (out()) return out();
+  if (why === 'walk' || why === 'stair') _diveSkip.add(diaKey(t));   // le terrain l'arrête : pas la même au prochain essai
+  await branchSurvivalTick();
+  if (out() || why) return out();
+  _caveDiaNearCache = { at: 0, val: false };                         // 20 s de mémoire : le planner relancerait un escalier
+  return { ok: true, reachedY: Math.round(bot.entity.position.y) };
+}
+
+/** Ce que vise le tunnel : les diamants en vue, et ce que la carte de l'équipe (`mem`) sait de plus. */
+function farSeen(mem) {
+  const seen = listDiamonds(bot);
+  return [...seen, ...mapDiamonds(bot, mem, String(bot._worldKey || 'overworld'), seen)];
+}
+
+/** La chasse ne voit plus rien : un tunnel jusqu'à 40 blocs d'une grappe plus lointaine, deux essais. null : la galerie. */
+async function farTunnel(tok, mem) {
+  const tp0 = _tpCount;
+  const out = () => (tok.cancelled ? { ok: true, cancelled: true } : _tpCount !== tp0 ? { ok: false, reason: 'teleported', wait: true } : null);
+  await branchSurvivalTick();
+  for (let i = 0; i < 2 && !out(); i++) {
+    const no = aimRefused();
+    const seen = no ? [] : farSeen(mem); const h = no ? { why: no } : aimHeld((not) => pickFar(bot, seen, not));
+    if (h.why) { emit({ type: 'far_done', ok: false, why: h.why, took_s: 0, dist: null }); break; }
+    const { t, n, dist } = h.aim; const t0 = Date.now(); const errs = []; let ok = false;
+    emit({ type: 'far_target', x: t.x, y: t.y, z: t.z, n, dist: Math.round(dist), src: t.src });
+    _diamondHuntBusy = true;
+    try { ok = await _caveLegsTo(t, tok, errs, t0 + Math.min(150000, 30000 + 2000 * (dist - FAR_STOP)), FAR_STOP, CAVE_DIG_IDLE_MS); } finally { h.free(); _diamondHuntBusy = false; }
+    const p = bot.entity.position; const cut = errs.some(tripCut);
+    emit({ type: 'far_done', ok: ok && !out(), why: out() ? out().reason || 'cancelled' : ok ? null : cut ? 'cut' : 'no_way',
+      took_s: Math.round((Date.now() - t0) / 1000), dist: Math.round(Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z)) });
+    if (out()) break;
+    if (!ok && !cut) caveHuntSkip.add(diaKey(t));                    // coupé, ce n'est pas un verdict : la même, une fois calme
+    else if (!ok) await _caveSettle(tok);
+    await branchSurvivalTick();
+    if (ok && !out()) { _caveDiaNearCache = { at: 0, val: false }; return { ok: true }; }
+  }
+  return out();
+}
+
+/**
+ * La galerie droite, quand plus rien n'est en vue : elle sert à charger des tronçons neufs. Son cap, et ce qui l'arrête : un diamant gagné,
+ * ou une cible de plus. Ce qui était déjà là au départ vient d'être refusé : s'arrêter pour lui tournerait à vide.
+ */
+function galleryLine(mem) {
+  const h = _galleryCap = _galleryCap || cardinalFromYaw(bot.entity.yaw || 0);
+  const p0 = Object.assign({}, bot.entity.position); const tp0 = _tpCount;
+  const dia = () => buildCtxInv(bot).diamond || 0; const had = dia();
+  const near = (t) => Math.hypot(bot.entity.position.x - t.x, bot.entity.position.y - t.y, bot.entity.position.z - t.z) <= FAR_STOP;
+  const see = () => { try { return diaUsable(farSeen(mem), aimNot()); } catch (e) { swallow('aim:gallery', e); return []; } };
+  const was = new Map(see().map((t) => [diaKey(t), near(t)]));
+  let at = Date.now(), hit = false;
+  const stopWhen = () => {
+    if (dia() > had) hit = true;
+    if (hit || Date.now() - at < GALLERY_LOOK_MS) return hit;
+    at = Date.now();
+    hit = see().some((t) => (near(t) ? !was.get(diaKey(t)) : !was.has(diaKey(t)) && !aimRefused()));
+    return hit;
+  };
+  const done = (tok) => {
+    if (hit || dia() > had || tok.cancelled || _tpCount !== tp0) return;
+    const p = bot.entity.position;
+    if ((p.x - p0.x) * h.dx + (p.z - p0.z) * h.dz < 8) _galleryCap = { dx: h.dz, dz: -h.dx };   // bouchée par là : un quart de tour
+  };
+  return { opts: { heading: h, stopWhen }, done };
 }
 
 /**

@@ -674,7 +674,7 @@ async function safeDigAndOpportunism(bot, target, token, debug, loopOpts) {
  * Boucle de branch mining déterministe à Y target.
  *  - tunnel principal 1×2 dans le cap initial du bot (ou opts.heading {dx,dz} si fourni)
  *  - tous les `branchSpacing` blocs (>0), creuse 2 branches symétriques (gauche puis droite) de
- *    `branchLength` blocs
+ *    `branchLength` blocs (0 : aucune, une galerie droite)
  *  - 6-voisins lava check avant chaque dig (mure si possible)
  *  - opportuniste sur tous les ores quota voisins (gather)
  *  - stop : opts.stopOre {items:[names], count:n} = DELTA récolté depuis le début du call
@@ -744,7 +744,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
   const targetY = opts.targetY !== undefined ? opts.targetY : -54;
   const mainLength = opts.mainLength || 32;
   const branchSpacing = opts.branchSpacing || 3;
-  const branchLength = opts.branchLength || 8;
+  const branchLength = opts.branchLength != null ? opts.branchLength : 8;   // 0 = aucune branche
   const stopOre = opts.stopOre || null;                  // {items:[...], count:n} — delta depuis le départ
   const torchEvery = opts.torchEvery || 0;
   const rng = opts.rng || Math.random;
@@ -1071,7 +1071,8 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     else wetSteps = 0;
     // Grotte percée sur le côté du couloir principal : bouchée (pas aux croisements, où la branche
     // va de toute façon creuser ce côté-là).
-    if (sealCaves && !(i > 0 && i % branchSpacing === 0)) {
+    const crossing = branchLength > 0 && i > 0 && i % branchSpacing === 0;
+    if (sealCaves && !crossing) {
       try { await sealCaveOpenings(bot, footTarget, dir); } catch (e) { /* best-effort */ }
     }
     // Torches « joueur réel » (affinage Massii 07/06) : basées sur la LUMIÈRE + jitter — pose
@@ -1088,7 +1089,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     }
 
     // Branches latérales alternées à intervalles de branchSpacing — gauche puis droite (i et i+1 décalés).
-    if (i > 0 && i % branchSpacing === 0) {
+    if (crossing) {
       for (const side of [left, { dx: -left.dx, dz: -left.dz }]) {
         for (let j = 1; j <= branchLength; j++) {
           if (stale()) return staleOut();
