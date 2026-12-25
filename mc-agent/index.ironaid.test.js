@@ -55,6 +55,7 @@ function sandbox(o = {}) {
     bestWeapon: () => it('iron_sword'), isFleeOnlyMob: (n) => n === 'witch', DEFENSIVE_HEALTH: 10, duelActive: () => false, canSeeEntityNow: () => false, handBusy: () => null, _teamSwitchAt: 0, TEAM_SWITCH_COOLDOWN_MS: 180000,
     switchObjective: async (to, why) => { sb.calls.push('switch:' + to + ':' + why); sb.world.objective.type = to; return true; },
     claim: null, alert: null, _caveAlert: () => sb.alert, CAVE_CALM_MS: 30000,
+    holdsDeepPick: () => sb.items.some((i) => /^(iron|diamond|netherite)_pickaxe$/.test(i.name)),
   };
   sb.bot = { username: 'NethBot3', health: 20, entity: { position: V(159, 20, 20) }, players: o.players || {}, chat: (m) => sb.calls.push(m), blockAt: () => null, inventory: { items: () => sb.items } };
   sb.presence = { list: () => sb.mates };
@@ -1602,6 +1603,258 @@ test('la trousse est là : il lâche le bois qu il cherchait ; un craft, lui, se
 
 test('la trousse passe avant le but suivant, juste avant l entraide bois', () => {
   assert.match(SRC.match(/^async function runSkillWithTelemetry\(g\) \{[\s\S]*?^\}$/m)[0], /await kitGiftStep\(_gen\)[\s\S]*?await peerWoodGiftStep\(_gen\)/);
+});
+
+// ─── TROUSSE DE FOND (25/12, rescueKit.js) ──────────────────────────────────────────────────────
+const DEEP_SPARE = () => [it('diamond_pickaxe'), it('iron_pickaxe'), it('diamond_sword'), it('stone_sword'), it('cobbled_deepslate', 64), it('cobbled_deepslate', 40),
+  it('torch', 40), it('stick', 8), it('crafting_table'), it('oak_log', 3)];
+const BENCH = () => [it('cobblestone', 64), it('stick', 6), it('crafting_table')];
+const STILL_KIT = (sb) => sb.table['kit:NethBot2'] === 'NethBot3';
+const inOrder = (sb, names) => { const at = names.map((c) => sb.calls.indexOf(c)); return at.every((n, i) => n >= 0 && (!i || n > at[i - 1])); };
+/** Des crafts qui consomment leurs matières, comme en jeu. `fail` : ceux qui ratent ; `ms` : leur durée. */
+function forge(sb, { fail = [], ms = 3000 } = {}) {
+  const cost = { diamond_pickaxe: { diamond: 3, stick: 2 }, iron_pickaxe: { iron_ingot: 3, stick: 2 }, stone_pickaxe: { cobblestone: 3, stick: 2 }, stick: {} };
+  const make = async (name) => {
+    sb.calls.push('craft:' + name);
+    sb.t += ms;
+    if (fail.includes(name)) return { ok: false, reason: 'no_table:no_space' };
+    for (const [n, c] of Object.entries(cost[name])) sb.items.find((i) => i.name === n).count -= c;
+    sb.items = sb.items.filter((i) => i.count > 0).concat(it(name, name === 'stick' ? 4 : 1));
+    return { ok: true };
+  };
+  sb.craftSmart = (a) => make(a.name);
+  sb.craftDiamondPick = (g) => make(g.args.name);
+  return sb;
+}
+const crafts = (sb) => sb.calls.filter((c) => c.startsWith('craft:')).map((c) => c.slice(6));
+
+test('trousse de fond : ma pioche en fer en trop, une pile de pierre des abysses, l épée, des torches, d un seul lancer ; la trace dit laquelle', async () => {
+  const sb = kitDonor({ items: DEEP_SPARE() });
+  assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+  assert.deepStrictEqual(sb.given, { to: 'NethBot2', p: ['iron_pickaxe'], c: { iron_pickaxe: 1 }, x: { cobbled_deepslate: 64, stone_sword: 1, torch: 16, stick: 4 } });
+  const done = kits(sb, 'done')[0];
+  assert.deepStrictEqual([done.ok, done.pick, done.items.cobbled_deepslate, JSON.stringify(done).includes('crafted')], [true, 'iron_pickaxe', 64, false]);
+  assert.deepStrictEqual([crafts(sb).length, STILL_KIT(sb)], [0, false]);
+});
+
+test('trousse de fond : la mienne en diamant, ou la sienne, taillée avant de partir ; la trace dit ce que j ai taillé', async () => {
+  const run = async (items, o = {}) => {
+    const sb = forge(kitDonor(Object.assign({ items: [...items, ...(o.bench || BENCH())] }, o)));
+    assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+    assert.ok(sb.calls.lastIndexOf('craft:' + crafts(sb).pop()) < sb.calls.indexOf('safe'), sb.calls.join());
+    return [crafts(sb).join(), sb.given.p[0], kits(sb, 'done')[0].crafted];
+  };
+  assert.deepStrictEqual(await run([it('iron_pickaxe'), it('diamond', 5)]), ['diamond_pickaxe', 'iron_pickaxe', 'diamond_pickaxe']);
+  assert.deepStrictEqual(await run([it('diamond_pickaxe'), it('iron_ingot', 3), it('diamond', 5)]), ['iron_pickaxe', 'iron_pickaxe', 'iron_pickaxe']);
+  assert.deepStrictEqual(await run([it('diamond_pickaxe'), it('diamond', 3)]), ['diamond_pickaxe', 'diamond_pickaxe', 'diamond_pickaxe']);
+  assert.deepStrictEqual(await run([it('iron_pickaxe'), it('diamond', 3)], { bench: [it('oak_log', 2), it('crafting_table')] }),
+    ['stick,diamond_pickaxe', 'iron_pickaxe', 'diamond_pickaxe'], 'les bâtons d abord');
+  // Trois lingots pour mon casque ne sont pas à lui.
+  assert.deepStrictEqual(await run([it('diamond_pickaxe'), it('iron_ingot', 3), it('diamond', 3)], { worn: FULL.slice(1) }), ['diamond_pickaxe', 'diamond_pickaxe', 'diamond_pickaxe']);
+});
+
+test('trousse de fond : une taille ratée → la suivante, puis la pierre, jamais rien ; vingt secondes en tout ; la réservation est rendue', async () => {
+  const run = async (items, o) => {
+    const sb = forge(kitDonor({ items }), o);
+    sb.limits = [];
+    sb.withTimeout = (p, ms) => { sb.limits.push(ms); return p; };
+    const went = await sb.G('kitGiftStep')(1);
+    assert.ok(!STILL_KIT(sb));
+    return [went, crafts(sb).join(), sb.given ? sb.given.p[0] : null, (kits(sb, 'done')[0] || {}).crafted, sb.limits.join()];
+  };
+  const both = () => [it('diamond_pickaxe'), it('iron_ingot', 3), it('diamond', 3), ...BENCH()];
+  assert.deepStrictEqual(await run(both(), { fail: ['iron_pickaxe'] }), [true, 'iron_pickaxe,diamond_pickaxe', 'diamond_pickaxe', 'diamond_pickaxe', '20000,17000']);
+  const noDia = { fail: ['diamond_pickaxe'] };
+  assert.deepStrictEqual(await run([it('iron_pickaxe'), it('stone_pickaxe'), it('diamond', 3), ...BENCH()], noDia), [true, 'diamond_pickaxe', 'stone_pickaxe', undefined, '20000']);
+  assert.deepStrictEqual(await run([it('iron_pickaxe'), it('diamond', 3), it('stick', 2), it('crafting_table')], noDia),
+    [false, 'diamond_pickaxe', null, undefined, '20000'], 'sa seule pioche');
+  // Trop lent : la troisième taille ne commence pas.
+  const all = { fail: ['iron_pickaxe', 'diamond_pickaxe', 'stone_pickaxe'], ms: 15000 };
+  assert.deepStrictEqual(await run(both(), all), [false, 'iron_pickaxe,diamond_pickaxe', null, undefined, '20000,5000']);
+});
+
+test('trousse de fond : tâche annulée, ou mort, pendant une taille → ni la suivante, ni le voyage ; la réservation est rendue', async () => {
+  for (const stop of [(sb) => { sb.taskToken.cancelled = true; }, (sb) => { sb.lifeStale = () => true; }]) {
+    const sb = forge(kitDonor({ items: [it('diamond_pickaxe'), it('iron_ingot', 3), it('diamond', 3), ...BENCH()] }), { fail: ['iron_pickaxe'] });
+    const make = sb.craftSmart;
+    sb.craftSmart = async (a) => { stop(sb); return make(a); };
+    assert.deepStrictEqual([await sb.G('kitGiftStep')(1), crafts(sb).join(), sb.calls.includes('safe'), STILL_KIT(sb)], [false, 'iron_pickaxe', false, false]);
+  }
+});
+
+test('une panne en préparant la trousse : pas de voyage, rien ne reste réservé, et la partie continue', async () => {
+  const sb = kitDonor({ items: DEEP_SPARE() });
+  const claim = sb._teamClaims.tryClaim;
+  const said = [];
+  sb.swallow = (c) => said.push(c);
+  sb._teamClaims.tryClaim = (k) => { if (k === 'kit:NethBot2') sb.bot.inventory.items = () => { throw new Error('poche illisible'); }; return claim(k); };
+  await sb.G('kitGiftStep')(1);
+  assert.deepStrictEqual([said, sb.calls.includes('safe'), sb.G('_ironAidBusy'), STILL_KIT(sb)], [['kit:gift'], false, false, false]);
+});
+
+test('trousse de fond : les lingots que je vais lui remettre ne paient pas sa pioche', async () => {
+  const kit = async (promised) => {
+    const sb = forge(kitDonor({ items: [it('diamond_pickaxe'), it('iron_ingot', 6), it('diamond', 3), ...BENCH()] }));
+    return (await sb.G('kitReady')('NethBot2', promised)).pick;
+  };
+  assert.deepStrictEqual([await kit(3), await kit(4)], ['iron_pickaxe', 'diamond_pickaxe']);
+  // Il lui en manque trois pour sa dernière pièce, j'en ai cinq : son compte y est, et la pioche est en pierre.
+  const sb = forge(kitDonor({ items: [it('diamond_pickaxe'), it('stone_pickaxe'), it('iron_ingot', 5), ...BENCH()],
+    mates: [NEEDY({ ingots: 5, iron: 5, noPick: T0 - 9000 })] }));
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.deepStrictEqual([sb.given.p, sb.given.c, sb.given.x.stone_pickaxe, crafts(sb)], [['iron_ingot'], { iron_ingot: 3 }, 1, []]);
+});
+
+/** Je lui porte un plastron ; son battement « plus de pioche » n'arrive qu'en route, à pied ou par /tpa. */
+async function lateBeat(items, o = {}, set = () => {}) {
+  const sb = forge(kitDonor(Object.assign({}, o, { items: [it('iron_chestplate'), ...items] })), o);
+  delete sb.mates[0].noPick;
+  const late = (f) => async (...a) => { sb.t += 20000; Object.assign(sb.mates[0], { at: sb.t, noPick: sb.t - 9000 }); return f(...a); };
+  sb.gotoWithTimeout = late(sb.gotoWithTimeout);
+  sb.awaitWarp = late(sb.awaitWarp);
+  set(sb);
+  sb.out = await sb.G('deliverIronAidSkill')();
+  return sb;
+}
+
+// site10 : NethBot3 mort à 18,57 min, NethBot1 parti à 18,76, armure remise à 18,87. Le battement n'était pas là au départ : pas de trousse, 4,6 min d'outils.
+test('site10 : plus de pioche, mais je ne l apprends qu en route → la trousse se prépare près de lui et part avec la pièce', async () => {
+  const a = await lateBeat(DEEP_SPARE());
+  assert.ok(a.out.ok);
+  assert.deepStrictEqual([a.given.p, a.given.x.iron_pickaxe, a.given.x.cobbled_deepslate], [['iron_chestplate'], 1, 64]);
+  assert.ok(inOrder(a, ['walk', 'claim:kit:NethBot2', 'hand', 'release:kit:NethBot2']), a.calls.join());
+  assert.deepStrictEqual([kits(a, 'done')[0].via, kits(a, 'done')[0].pick], ['iron_aid', 'iron_pickaxe']);
+  // À tailler : il s'arrête d'abord, je taille à côté de lui.
+  const b = await lateBeat([it('iron_pickaxe'), it('diamond', 3), ...BENCH()]);
+  assert.ok(inOrder(b, ['walk', 'claim:iron:NethBot2', 'craft:diamond_pickaxe', 'hand']), b.calls.join());
+  assert.deepStrictEqual([b.given.x.iron_pickaxe, kits(b, 'done')[0].crafted], [1, 'diamond_pickaxe']);
+  // Arrivé par /tpa, rien ne l'a encore arrêté.
+  const c = await lateBeat([it('iron_pickaxe'), it('diamond', 3), ...BENCH()], { canTp: true, warp: true });
+  assert.ok(!c.calls.includes('walk') && inOrder(c, ['/tpa NethBot2', 'claim:iron:NethBot2', 'craft:diamond_pickaxe', 'hand']), c.calls.join());
+});
+
+test('trousse préparée près de lui : la réservation est rendue dans tous les cas, celle d un autre n est pas touchée', async () => {
+  const alone = () => [it('iron_pickaxe'), it('diamond', 3), it('stick', 2), it('crafting_table')];
+  const lost = await lateBeat(DEEP_SPARE(), {}, (sb) => { sb.handOffPieces = async () => ({ given: 0, reason: 'unconfirmed' }); });
+  assert.deepStrictEqual([lost.out.ok, STILL_KIT(lost)], [false, false]);
+  const dry = await lateBeat(alone(), { fail: ['diamond_pickaxe'] });
+  assert.deepStrictEqual([dry.out.ok, dry.given.p, dry.given.x, STILL_KIT(dry)], [true, ['iron_chestplate'], null, false], 'taille ratée : la pièce seule');
+  const busy = await lateBeat(DEEP_SPARE(), {}, (sb) => { sb.handOffPieces = async () => { throw new Error('x'); }; sb.swallow = () => {}; });
+  assert.strictEqual(STILL_KIT(busy), false);
+  const dead = await lateBeat(alone(), {}, (sb) => { const c = sb.craftDiamondPick; sb.craftDiamondPick = async (g) => { sb.lifeStale = () => true; return c(g); }; });
+  assert.deepStrictEqual([dead.out.ok, dead.calls.includes('hand'), STILL_KIT(dead)], [false, false, false], 'mort en taillant');
+  const other = await lateBeat(DEEP_SPARE(), { table: { 'kit:NethBot2': 'NethBot1' } });
+  assert.deepStrictEqual([other.out.ok, other.given.x, other.table['kit:NethBot2']], [true, null, 'NethBot1']);
+  const alone1 = await lateBeat(DEEP_SPARE(), {}, (sb) => { sb._teamClaims = null; });
+  assert.deepStrictEqual([alone1.out.ok, alone1.given.x], [true, null], 'sans réservations : la pièce seule, comme avant');
+});
+
+test('trois bûches ramassées pendant mon trajet : la pioche en fer part quand même avec la pièce', async () => {
+  const sb = kitDonor({ items: [it('iron_chestplate'), ...DEEP_SPARE()] });
+  const goto = sb.gotoWithTimeout;
+  sb.gotoWithTimeout = async (...a) => { delete sb.mates[0].noPick; return goto(...a); };
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.deepStrictEqual([sb.given.p, sb.given.x.iron_pickaxe, STILL_KIT(sb)], [['iron_chestplate'], 1, false]);
+});
+
+test('la pièce est passée mais pas la pioche : la trousse n est pas donnée, il en reste une à lui porter', async () => {
+  const sb = kitDonor({ items: [it('iron_chestplate'), ...DEEP_SPARE()] });
+  const hand = sb.handOffPieces;
+  sb.handOffPieces = async (...a) => { await hand(...a); return { given: 1, by: 'collected', extra: { cobbled_deepslate: 64 } }; };
+  assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+  assert.deepStrictEqual([kits(sb, 'done')[0].ok, kits(sb, 'done')[0].pick], [false, 'iron_pickaxe']);
+  sb.items.shift(); sb.mates[0].at = sb.t; sb.handOffPieces = hand;
+  assert.strictEqual(await sb.G('kitGiftStep')(1), true);
+});
+
+test('je n ai que de la pierre et un équipier a des diamants : seize secondes pour lui ; avec ma pioche en fer, j y vais tout de suite', async () => {
+  const RICH = () => ({ name: 'NethBot1', role: 'worker', x: 300, y: -50, z: 300, at: T0 - 5000, worn: 4, armor: 4, missing: [], need: 0, iron: 0, ingots: 0, diamonds: 20 });
+  const donor = (items) => { const sb = kitDonor({ items }); sb.mates.push(RICH()); return sb; };
+  const poor = donor(SPARE());
+  assert.strictEqual(await poor.G('kitGiftStep')(1), false);
+  poor.t += 8000; for (const m of poor.mates) m.at = poor.t;
+  assert.strictEqual(await poor.G('kitGiftStep')(1), true, 'personne n est venu');
+  assert.strictEqual(await donor(DEEP_SPARE()).G('kitGiftStep')(1), true);
+  // Avec une pièce d'armure : la mienne au départ, sinon la question se repose près de lui.
+  const aid = async (tripMs, items = [it('iron_chestplate'), ...SPARE()], him = {}) => {
+    const sb = donor(items);
+    Object.assign(sb.mates[0], him);
+    const goto = sb.gotoWithTimeout;
+    sb.gotoWithTimeout = async (...a) => { sb.t += tripMs; for (const m of sb.mates) m.at = sb.t; return goto(...a); };
+    assert.ok((await sb.G('deliverIronAidSkill')()).ok);
+    return [sb.given.p[0], !!(sb.given.x && sb.given.x.stone_pickaxe), STILL_KIT(sb)];
+  };
+  assert.deepStrictEqual([await aid(2000), await aid(10000)], [['iron_chestplate', false, false], ['iron_chestplate', true, false]]);
+  // Mes lingots lui sont promis : ils ne font pas de moi celui qui a mieux.
+  const lent = [it('diamond_pickaxe'), it('stone_pickaxe'), it('iron_ingot', 5), ...BENCH()];
+  assert.deepStrictEqual(await aid(2000, lent, { missing: ['iron_chestplate'], armor: 3, worn: 3, need: 8, ingots: 5, iron: 5 }), ['iron_ingot', false, false]);
+});
+
+test('celui qui a une pioche en fer de trop chasse le diamant : il lâche sa grotte pour lui ; pas pour une pioche de pierre, ni devant un monstre', () => {
+  const hunting = (items, set = () => {}) => {
+    const sb = kitDonor({ items });
+    set(sb);
+    sb.work('diamond_caves', 'caveHunt');
+    sb.G('ironAidReceiveTick')();
+    return [sb.skill.cancelled, STILL_KIT(sb)];
+  };
+  assert.deepStrictEqual(hunting(DEEP_SPARE()), [true, true]);
+  assert.deepStrictEqual(hunting(SPARE()), [false, false]);
+  assert.deepStrictEqual(hunting(DEEP_SPARE(), (sb) => { sb.duelActive = () => true; }), [false, false]);
+});
+
+test('en 4/4, trois bûches ou une pioche de bois : il s arrête pour l équipier qui vient avec une trousse ; pas s il a déjà du fer', () => {
+  const stops = (items, kit) => {
+    const sb = receiver({ items, players: { NethBot1: { entity: { position: V(161, 20, 20) } } } });
+    sb.worn = FULL;
+    sb.table['iron:NethBot3'] = 'NethBot1';
+    if (kit) sb.table['kit:NethBot3'] = kit;
+    sb.G('ironAidReceiveTick')();
+    return sb.calls.includes('receive:NethBot1');
+  };
+  assert.deepStrictEqual([stops([it('oak_log', 3)], 'NethBot1'), stops([it('wooden_pickaxe')], 'NethBot1')], [true, true]);
+  assert.deepStrictEqual([stops([it('iron_pickaxe')], 'NethBot1'), stops([it('wooden_pickaxe')])], [false, false]);
+});
+
+test('je lâche ma galerie pour lui, puis je ne peux plus partir : ma réservation est rendue, un autre y va', async () => {
+  const sb = kitDonor();
+  sb.work('iron_deep', 'branchMine');
+  sb.G('ironAidReceiveTick')();
+  assert.ok(sb.skill.cancelled && STILL_KIT(sb));
+  sb.idle(); sb.bot.health = 8;
+  assert.deepStrictEqual([await sb.G('kitGiftStep')(1), STILL_KIT(sb)], [false, false]);
+});
+
+test('pioche en fer reçue en phase diamant : le fer et la fonte pour la pioche ne servent plus ; pour une armure ou un équipier, si', async () => {
+  const run = async (skill, o = {}) => {
+    const sb = kitDonor(Object.assign({ objective: 'diamond', items: [it('iron_pickaxe')] }, o));
+    sb.work('but', skill);
+    await sb.G('kitLanded')('NethBot1');
+    assert.deepStrictEqual([sb.planner.cancelled, sb.events.filter((e) => e.type === 'kit_received').length], [false, 1], skill);
+    return sb.skill.cancelled;
+  };
+  for (const s of ['gatherLog', 'gather', 'ensurePick', 'smeltIron', 'mountainIron', 'caveIron']) assert.strictEqual(await run(s), true, s);
+  for (const s of ['craft', 'huntCook', 'ensureArmor', 'descendDiagonal', 'caveHunt']) assert.strictEqual(await run(s), false, s);
+  assert.strictEqual(await run('smeltIron', { items: [it('stone_pickaxe')] }), false, 'avec celle de pierre, il en a encore besoin');
+  for (const objective of ['iron_armor', 'iron_help']) for (const s of ['smeltIron', 'mountainIron', 'caveIron']) assert.strictEqual(await run(s, { objective }), false, objective + ' ' + s);
+});
+
+test('la trousse arrive en pleine fuite, combat ou repas : il finit, puis lâche son bois ; trente secondes au plus, jamais un autre but', async () => {
+  const run = async (at) => {
+    const sb = kitDonor({ objective: 'diamond', items: [it('iron_pickaxe')] });
+    sb.work('logs', 'gatherLog');
+    sb.alert = 'creeper';
+    schedule(sb, at(sb));
+    await sb.G('kitLanded')('NethBot1');
+    assert.strictEqual(sb.events.filter((e) => e.type === 'kit_received').length, 1);
+    return { cut: sb.skill.cancelled, ms: sb.t - T0 };
+  };
+  const calm = await run((sb) => [[5900, () => { assert.strictEqual(sb.skill.cancelled, false); sb.alert = null; }]]);
+  assert.ok(calm.cut && calm.ms >= 5900 && calm.ms < 7000, JSON.stringify(calm));
+  const long = await run(() => []);
+  assert.ok(!long.cut && long.ms <= 31000, JSON.stringify(long));
+  assert.strictEqual((await run((sb) => [[2000, () => { sb.alert = null; sb.work('descend_y54', 'descendDiagonal'); }]])).cut, false);
+  assert.strictEqual((await run((sb) => [[2000, () => { sb.alert = null; sb.lifeStale = () => true; }]])).cut, false);
 });
 
 // ─── CHASSER POUR UN ÉQUIPIER QUI SE MEURT (23/12, foodRescue.js) ───────────────────────────────

@@ -2306,9 +2306,12 @@ async function handOffPieces(to, pieces, counts = null, extra = null) {
     const all = ((bot.inventory && bot.inventory.items()) || []).filter((i) => i && i.name === name);
     if (!all.length) return false;
     try {
-      // Un outil : le moins usé. Une pile qui tient dans le compte part d'un geste, au lieu d'un objet à la fois.
-      if (!(n > 0) || /_(pickaxe|sword|axe)$/.test(name)) await bot.tossStack(all.sort((a, b) => (a.durabilityUsed || 0) - (b.durabilityUsed || 0))[0]);
-      else {
+      // Un outil : le moins usé, mais jamais ma dernière bonne pioche (rescueKit.giftPick). Une pile qui tient dans le compte part d'un geste.
+      if (!(n > 0) || /_(pickaxe|sword|axe)$/.test(name)) {
+        const tool = typeof kitPure !== 'undefined' ? kitPure.giftPick(bot.inventory.items(), name) : all.sort((a, b) => (a.durabilityUsed || 0) - (b.durabilityUsed || 0))[0];
+        if (!tool) return false;
+        await bot.tossStack(tool);
+      } else {
         let left = Math.min(n, _pocketCount([name]));
         for (const i of all.sort((a, b) => b.count - a.count)) if (i.count <= left) { left -= i.count; await bot.tossStack(i); }
         if (left > 0) await bot.toss(all[0].type, null, left);
@@ -2430,8 +2433,14 @@ async function receiveGiftFrom(donor, opts = {}) {
   let outcome = 'timeout';
   // AIDE D'UN MINEUR (22/12) : un don d'UNE pièce ou de lingots — on repart dès qu'il est en poche, sans
   // attendre les 30 s « plus aucune pièce ne manque » faites pour le set complet d'un cartographe.
-  const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot', 'raw_iron', 'stone_pickaxe', 'wooden_pickaxe'] : null;
-  const bare = !!opts.aid && typeof holdsPick === 'function' && !holdsPick();   // dépouillé : il m'apporte peut-être une trousse (rescueKit.js)
+  const PICKS = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe'];
+  const aidNames = opts.aid ? [...GIFT_PIECES, 'iron_ingot', 'raw_iron', ...PICKS] : null;
+  // Dépouillé, ou il vient avec une trousse (rescueKit.js) : elle vaut l'attente, même en 4/4 et une pioche de bois refaite entre-temps.
+  const bare = !!opts.aid && ((typeof holdsPick === 'function' && !holdsPick()) || (typeof kitComing === 'function' && kitComing()));
+  const deep = () => !!opts.aid && typeof holdsDeepPick === 'function' && holdsDeepPick();
+  const deep0 = deep();
+  const kitHere = () => bare || (!deep0 && deep());
+  const picks0 = _pocketCount(PICKS);
   if (typeof closeStrayWindow === 'function') { try { await closeStrayWindow('gift_receive'); } catch (e) { swallow('gift:window', e); } }   // sinon il ne voit pas ce qu'il ramasse
   const had = aidNames ? _pocketCount(aidNames) + wornBefore : 0;
   const readyKey = 'recv:' + bot.username;
@@ -2452,7 +2461,7 @@ async function receiveGiftFrom(donor, opts = {}) {
     }
     // Place : une case par pièce attendue (l'armure ne s'empile pas). Poche pleine = rien ne se ramasse.
     try {
-      const expected = Math.max(missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length || 1, bare ? 6 : 0);
+      const expected = Math.max(missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length || 1, bare ? 8 : 0);
       let toFree = slotsToFree({ emptySlots: bot.inventory.emptySlotCount(), expected });
       const tossed = [];
       while (toFree > 0) {
@@ -2483,7 +2492,8 @@ async function receiveGiftFrom(donor, opts = {}) {
       const seen = me ? _groundItems().filter((g) => !skip.has(g.id)) : [];
       const ground = me ? pickupTargets({ self: me, items: seen, also: aidNames || [] }) : [];
       // Ce qu'il vient de lancer (pièce, fer, pioche, vivres…) se cherche jusqu'à 8 blocs : il a pu rouler ou dériver.
-      const fresh = seen.filter((g) => !old.has(g.id) && !mine.includes(g.name) && !ground.some((q) => q.id === g.id) && (g.name == null || isKitItemName(g.name) || (bare && g.name === 'cobblestone')));
+      const fresh = seen.filter((g) => !old.has(g.id) && !mine.includes(g.name) && !ground.some((q) => q.id === g.id)
+        && (g.name == null || isKitItemName(g.name) || (kitHere() && /^cobble(stone|d_deepslate)$/.test(g.name))));
       if (me) ground.push(...pickupTargets({ self: me, items: fresh, radius: HANDOFF_FETCH_RADIUS, also: fresh.map((g) => g.name) }));
       const gotAll = (!bare && missingIronPieces(buildCtxInv(bot), [..._wornArmor()]).length === 0)
         || !!(aidNames && _pocketCount(aidNames) + _wornArmor().size > had);
@@ -2516,7 +2526,7 @@ async function receiveGiftFrom(donor, opts = {}) {
     emit({ type: 'gift_received', from: donor, outcome, worn, gained: worn - wornBefore, took_ms: Date.now() - t0 });
     try { if (_beatNow) _beatNow(); } catch (e) {}   // le donneur attend ce heartbeat comme preuve
     _giftRecvBusy = false;
-    if (bare && holdsPick() && !lifeStale(gen)) kitLanded(donor);
+    if (kitHere() && _pocketCount(PICKS) > picks0 && !lifeStale(gen)) Promise.resolve(kitLanded(donor)).catch((e) => { swallow('kit:landed', e); });
   }
 }
 
@@ -3262,6 +3272,8 @@ async function deliverIronAidSkill() {
   let ho = { given: 0, reason: 'unreachable' };
   const deadly = aidDeadlyNow(to);
   const load = { to, pieces: aid.pieces.slice(), ingots: aid.ingots, kit: false, at: Date.now(), moot: false };
+  const promised = aid.pieces.length ? 0 : aid.ingots;         // ces lingots-là sont à lui : ils ne paient pas sa pioche
+  const kitDue = () => !!_teamClaims && !kit && !_tok.cancelled && !lifeStale(gen) && kitMyTurn(to, promised);
   _ironAidBusy = true;
   _caveTripBusy = true;                                        // trySquad / tryRegroup ne nous arrachent pas au trajet
   try {
@@ -3272,18 +3284,24 @@ async function deliverIronAidSkill() {
     const gone = aidMissing(aid);
     if (gone.length) emit({ type: 'aid_piece_missing', to, pieces: gone, worn: [..._wornArmor()], since_ms: Date.now() - t0 });
     if (gone.length === names.length && !_tok.cancelled && !lifeStale(gen)) { _ironAidAt = 0; return { ok: false, reason: 'iron_aid:piece_missing' }; }   // rien à porter : le plan se refait
-    if (mateNoPick(to) && !_tok.cancelled && !lifeStale(gen)) kit = await kitReady(to);
+    if (kitDue()) kit = await kitReady(to, promised);
     load.kit = !!kit;
     _aidTrip = load;
     via = _tok.cancelled || lifeStale(gen) ? null : await (deadly ? aidAwayFromDeath(to, deadly, _tok, gen) : reachMate(to, _tok, gen, trip === 'base'));
-    if (kit && !mateNoPick(to)) { _teamClaims.release('kit:' + to); kit = null; }   // il s'est débrouillé en route
+    if (kit && !kit.deep && !mateNoPick(to)) { _teamClaims.release('kit:' + to); kit = null; }   // il s'est débrouillé en route ; du fer, il lui en faut encore
+    // Je ne le savais pas en partant (site10 : NethBot3 mort à 18,57, NethBot1 parti à 18,76, son battement en route : 4,6 min à refaire ses outils).
+    if (via && kitDue()) {
+      _teamClaims.tryClaim(key);                               // il s'arrête et m'attend : je taille à côté de lui
+      kit = await kitReady(to, promised);
+      load.kit = !!kit;
+    }
     if (via && !kit && !_tok.cancelled && !lifeStale(gen)) await giveRescueFood(to, gen);   // la trousse en contient déjà
     if (via && !_tok.cancelled && !lifeStale(gen) && !aidMoot(to)) {
       if (_teamClaims && !(await claimHandOff(key, _tok, gen))) ho = { given: 0, reason: 'receiver_busy' };
       else {
         await closeStrayWindow('gift_deliver');
-        ho = await handOffPieces(to, names, aid.pieces.length ? null : { iron_ingot: aid.ingots }, kit);
-        if (ho.given > 0 && kit) kitGiven(to, 'iron_aid', ho.extra, t0);
+        ho = await handOffPieces(to, names, aid.pieces.length ? null : { iron_ingot: aid.ingots }, kit && { [kit.pick]: 1, ...kit.items });
+        if (ho.given > 0 && kit) kitDone(to, 'iron_aid', kit, t0, { ok: !!(ho.extra && ho.extra[kit.pick]), items: ho.extra, reason: 'pick_not_tossed' });
         if (ho.given > 0 && aid.pieces.length && !lifeStale(gen) && !_tok.cancelled) extra = await giveSpareIron(to, aid.pieces);
       }
     }
@@ -3770,11 +3788,14 @@ async function ironAidShareStep(gen) {
 // ─── TROUSSE DE SECOURS (23/12, rescueKit.js) ───────────────────────────────────────────────────
 // Le dépouillé le dit dans son battement (`noPick`) et continue à chercher du bois. L'équipier le mieux placé lâche son minage,
 // lui apporte de quoi repartir et rentre : une minute. S'il a déjà une pièce pour lui, la trousse part avec (deliverIronAidSkill).
+// 25/12 : ma pioche en fer de trop d'abord (rescueKit.deepPick) ; avec elle et seize pierres il redescend tout de suite.
 const KIT_CHECK_MS = 8000;
 const KIT_WALK_MS = 45000;
+const KIT_CRAFT_MS = 20000;            // toutes les tailles d'une trousse
 const _kitRest = new Map();            // nom → pas de nouvelle trousse avant
 let _kitCheckAt = 0;
 let _kitStepAt = 0;
+let _kitCutFor = null;                 // réservé en lâchant ma galerie : à rendre si je ne peux plus partir
 let _hadPick = false;                  // au départ personne n'en a : ce n'est pas une perte
 let _noPickAt = 0;
 let _noPickSaid = false;
@@ -3787,54 +3808,94 @@ function noPickSince() {
   return Date.now() - _noPickAt >= kitPure.SURE_MS ? _noPickAt : 0;
 }
 function mateNoPick(to) { const m = (presence.list() || []).find((x) => x && x.name === to); return !!(m && m.noPick > 0); }
-function kitNow() {
+/** Ce que je peux lui donner. `no` : les tailles déjà ratées ; `promised` : des lingots promis. Ceux de mon armure ne sont pas à donner non plus. */
+function kitNow(no = [], promised = 0) {
   const off = bot.inventory.slots && bot.inventory.slots[45];
-  return kitPure.kitPlan(bot.inventory.items(), { worn: _wornArmor().size, shieldOn: !!off && off.name === 'shield' });
+  const worn = _wornArmor();
+  return kitPure.kitPlan(bot.inventory.items(), { worn: worn.size, shieldOn: !!off && off.name === 'shield', no,
+    reserve: promised + ironWantedNow(buildCtxInv(bot), [...worn]) });
 }
-/** La trousse pour lui, réservée à mon nom et pioche taillée si besoin → { nom: nombre }, la pioche d'abord ; null = rien, ou un autre s'en charge. */
-async function kitReady(to) {
+/** Il n'a plus de pioche, et c'est à moi de lui en donner une : si je n'ai que de la pierre, celui qui a mieux passe d'abord. */
+function kitMyTurn(to, promised) {
+  const mates = presence.list() || [];
+  const m = mates.find((x) => x && x.name === to);
+  const k = m && m.noPick > 0 ? kitNow([], promised) : null;
+  return !!k && Date.now() - m.noPick >= kitPure.yieldMs({ mates, selfName: bot.username, to, now: Date.now(), poor: !k.deep });
+}
+/** Une taille, sur place : ma table de poche posée puis reprise, jamais un pas (la pierre, comme avant). Celle en diamant : ses bâtons d'abord. */
+async function kitCraft(name) {
+  if (name === 'stone_pickaxe') return craftSmart({ name, count: 1 });
+  if (name !== 'diamond_pickaxe') return craftSmart({ name, count: 1, _inPlace: true });
+  if (_pocketCount(['stick']) < 2) await craftSmart({ name: 'stick', count: 1, _inPlace: true });
+  return craftDiamondPick({ args: { name, count: 1, _inPlace: true } });
+}
+/**
+ * La trousse pour lui, réservée à mon nom ; ce qu'il faut tailler l'est d'abord. Une taille ratée → la meilleure trousse suivante, pas rien.
+ * → { pick, deep, crafted, items } (`items` : ce qui part avec la pioche) | null = rien, ou un autre s'en charge : réservation rendue.
+ */
+async function kitReady(to, promised = 0) {
   if (!_teamClaims || !_teamClaims.tryClaim('kit:' + to)) return null;
-  let k = kitNow();
-  if (k && k.craft) {
-    try { await withTimeout(craftSmart({ name: 'stone_pickaxe', count: 1 }), 20000, () => {}); } catch (e) { swallow('kit:craft', e); }
-    k = kitNow();
-  }
-  if (!k || k.craft) { _teamClaims.release('kit:' + to); return null; }
-  return Object.assign({ [k.pick]: 1 }, k.items, foodFor(to));
+  const tok = taskToken;                                       // CAPTURÉ
+  const gen = _lifeGen;
+  const t0 = Date.now();
+  const no = [];
+  let crafted;
+  let kit = null;
+  try {
+    for (let k = kitNow(no, promised); k && !tok.cancelled && !lifeStale(gen); k = kitNow(no, promised)) {
+      if (!k.craft) { kit = { pick: k.pick, deep: !!k.deep, crafted, items: Object.assign({}, k.items, foodFor(to)) }; break; }
+      const left = KIT_CRAFT_MS - (Date.now() - t0);
+      if (left <= 0) { no.push('diamond_pickaxe', 'iron_pickaxe', 'stone_pickaxe'); continue; }   // trop long : ce que j'ai déjà en poche
+      no.push(k.craft);
+      const had = _pocketCount([k.craft]);
+      try { await withTimeout(kitCraft(k.craft), left, () => {}); } catch (e) { swallow('kit:craft', e); }
+      if (_pocketCount([k.craft]) > had) crafted = k.craft;
+    }
+  } finally { if (!kit) _teamClaims.release('kit:' + to); }
+  return kit;
 }
-function kitGiven(to, via, items, t0) {
-  _kitRest.set(to, Date.now() + kitPure.DONE_REST_MS);
+/** La trace d'une trousse, et son repos. `items` = ce qui est vraiment parti ; sans la pioche (`ok` faux), il lui en faut encore une. */
+function kitDone(to, via, kit, t0, { ok, items, reason }) {
+  if (ok) _kitRest.set(to, Date.now() + kitPure.DONE_REST_MS);
   if (foodPoints(items || {}) > 0) _foodGiven.set(to, Date.now());
-  emit({ type: 'kit_gift', phase: 'done', to, ok: true, via, items: items || null, took_ms: Date.now() - t0 });
+  emit({ type: 'kit_gift', phase: 'done', to, ok, via, pick: kit.pick, crafted: kit.crafted, items: items || (ok ? null : undefined),
+    reason: ok ? undefined : reason, took_ms: Date.now() - t0 });
 }
 /** Qui servir, et par où ? null = personne, ou pas moi. */
 function kitJobNow() {
-  if (!REGROUP || IS_MAPPER || !presence || !_teamClaims || _migrating || _deathDebtBusy || _rdvBusy || _rdvPending || isLumberjackObjective() || !kitNow()) return null;
+  if (!REGROUP || IS_MAPPER || !presence || !_teamClaims || _migrating || _deathDebtBusy || _rdvBusy || _rdvPending || isLumberjackObjective()) return null;
+  const kit = kitNow();
+  if (!kit) return null;
   const worn = _wornArmor().size;
   const night = !!(bot.time && bot.time.timeOfDay != null) && isNight(bot);
   if (!kitPure.donorFit({ hp: bot.health, food: bot.food, worn, night, threat: _seenThreatDist() })) return null;
   const free = (m) => { const c = m && m.noPick > 0 ? _teamClaims.peek('kit:' + m.name) : null; return !c || c.by === bot.username; };
   const fresh = (m) => { const n = nestAt(m); return !!n && n.why === 'death' && Date.now() - n.at < rdvPure.NEST_FRESH_MS; };
   const job = kitPure.pickKitMate({ mates: (presence.list() || []).filter(free), selfName: bot.username, now: Date.now(), self: bot.entity.position,
-    safe: rdvSafeNow(true), canTp: (n) => isAllowed('/tpa ' + n, whitelist), rest: _kitRest, nest: fresh, worn, hp: bot.health });
+    safe: rdvSafeNow(true), canTp: (n) => isAllowed('/tpa ' + n, whitelist), rest: _kitRest, nest: fresh, worn, hp: bot.health, poor: !kit.deep });
   if (!job) return null;
   const aid = world.objective && world.objective.type === 'iron_help' ? ironAidNow() : null;
-  return aid && aid.ready && aid.to === job.to ? null : job;   // j'ai sa pièce : la trousse part avec
+  return aid && aid.ready && aid.to === job.to ? null : Object.assign(job, { deep: !!kit.deep });   // j'ai sa pièce : la trousse part avec
 }
 /** Je mine (ou je coupe du bois) et il n'a plus rien : je lâche, la suite se fait à la frontière de but (kitGiftStep). */
 function kitDonorTick() {
   const now = Date.now();
-  if (now - _kitCheckAt < KIT_CHECK_MS || !(_skillInFlight > 0) || !_curGoal || !rdvPure.CUTTABLE.has(_curGoal.skill)) return;
+  if (now - _kitCheckAt < KIT_CHECK_MS || !(_skillInFlight > 0) || !_curGoal) return;
+  // Celui qui a une pioche en fer de trop chasse le diamant : il lâche sa grotte pour elle (comme dyingCutTick), pas pour une de pierre.
+  const hunt = _curGoal.skill === 'caveHunt';
+  if (!hunt && !rdvPure.CUTTABLE.has(_curGoal.skill)) return;
   _kitCheckAt = now;
   const job = kitJobNow();
-  if (!job || mateGateNow(_curGoal.skill, true) || !_teamClaims.tryClaim('kit:' + job.to)) return;
-  if (cutSkillForMate({ type: 'kit_gift', to: job.to })) _kitStepAt = 0; else _teamClaims.release('kit:' + job.to);
+  if (!job || (hunt && !job.deep) || mateGateNow(hunt ? null : _curGoal.skill, true) || !_teamClaims.tryClaim('kit:' + job.to)) return;
+  if (cutSkillForMate({ type: 'kit_gift', to: job.to })) { _kitStepAt = 0; _kitCutFor = job.to; } else _teamClaims.release('kit:' + job.to);
 }
 async function kitGiftStep(gen) {
   const t0 = Date.now();
   if (t0 < _kitStepAt) return false;
   _kitStepAt = t0 + KIT_CHECK_MS;
   const job = kitJobNow();
+  if (_kitCutFor && !(job && job.to === _kitCutFor)) _teamClaims.release('kit:' + _kitCutFor);   // blessé entre-temps, un monstre : un autre y va
+  _kitCutFor = null;
   if (!job) return false;
   const { to, via } = job;
   const _tok = taskToken;
@@ -3863,8 +3924,7 @@ async function kitGiftStep(gen) {
       if (!(await claimHandOff('iron:' + to, _tok, gen))) ho.reason = 'receiver_busy';   // cette réservation l'arrête (ironAidReceiveTick)
       else {
         await closeStrayWindow('gift_deliver');
-        const [[pick, n], ...rest] = Object.entries(kit);
-        ho = await handOffPieces(to, [pick], { [pick]: n }, Object.fromEntries(rest));
+        ho = await handOffPieces(to, [kit.pick], { [kit.pick]: 1 }, kit.items);
       }
     }
   } catch (e) { swallow('kit:gift', e); } finally {
@@ -3873,18 +3933,34 @@ async function kitGiftStep(gen) {
     _teamClaims.release('iron:' + to);
     _teamClaims.release('kit:' + to);
   }
-  if (lifeStale(gen)) return true;
-  if (ho.given > 0) kitGiven(to, via, ho.extra, t0);
-  else emit({ type: 'kit_gift', phase: 'done', to, ok: false, via, reason: ho.reason || 'unconfirmed', took_ms: Date.now() - t0 });
+  if (!kit || lifeStale(gen)) return true;                     // !kit : une panne en la préparant, déjà tracée
+  kitDone(to, via, kit, t0, { ok: ho.given > 0, items: ho.extra, reason: ho.reason || 'unconfirmed' });
   // Parti de la surface : /back me rend ma place exacte ; du fond, mon signet.
   if (away && !dead()) { if (marked && _wornArmor().size >= 4) await aidBackToWork('kit_gift'); else await rdvReturn('kit_gift', from, marked, gen); }
   return true;
 }
-/** Elle est là : je lâche le bois que je cherchais, le planner re-décide avec la pioche. */
-function kitLanded(from) {
+/** Un équipier arrive avec une trousse pour moi (`kit:<moi>`) et je n'ai toujours rien pour le fond : trois bûches ne valent pas la sienne. */
+function kitComing() {
+  const c = _teamClaims ? _teamClaims.peek('kit:' + bot.username) : null;
+  return !!c && c.by !== bot.username && !holdsDeepPick();
+}
+/**
+ * Elle est là : je lâche ce qui ne servait qu'à refaire mes outils, le planner re-décide avec la pioche. En fer ou mieux, la fonte et le fer
+ * aussi (phase diamant seulement : pour une armure ou un équipier, ils servent encore). Un craft se finit seul, en quelques secondes. Une fuite,
+ * un combat, un repas ou un échange passent d'abord ; et un but choisi depuis l'a été avec la pioche.
+ */
+async function kitLanded(from) {
   _noPickAt = 0;
   const say = { type: 'kit_received', from, hp: bot.health };
-  if (!(_skillInFlight > 0 && _curGoal && /^(gatherLog|gather|ensurePick)$/.test(_curGoal.skill) && cutSkillForMate(say))) emit(say);
+  const g = _skillInFlight > 0 ? _curGoal : null;
+  const gen = _lifeGen;
+  const iron = holdsDeepPick() && !!world.objective && world.objective.type === 'diamond';
+  if (g && (iron ? /^(gatherLog|gather|ensurePick|smeltIron|mountainIron|caveIron)$/ : /^(gatherLog|gather|ensurePick)$/).test(g.skill)) {
+    const mine = () => _curGoal === g && !lifeStale(gen);
+    for (const t0 = Date.now(); mine() && _caveAlert() && Date.now() - t0 < CAVE_CALM_MS;) await sleep(250);
+    if (mine() && !_caveAlert() && cutSkillForMate(say)) return;
+  }
+  emit(say);
 }
 
 // ─── CHASSER POUR UN ÉQUIPIER QUI SE MEURT (23/12, foodRescue.js) ───────────────────────────────
@@ -4086,7 +4162,7 @@ function ironAidReceiveTick() {
       receiveFoodFrom(near).catch((e) => { swallow('food_gift:receive', e); });
       return;
     }
-    if (near && wanting) {
+    if (near && (wanting || kitComing())) {
       const claim = _teamClaims.peek('iron:' + bot.username);
       if (isGiftForMe({ claim, me: bot.username, requester: near })) {
         receiveGiftFrom(near, { aid: true }).catch((e) => { swallow('iron_aid:receive', e); });
@@ -4451,6 +4527,7 @@ const FOOD_FIRST_BLOCKED_MS = 5000;
 const FOOD_FIRST_BUSY_MAX_MS = 60000;
 let _nightMineAt = 0;              // dernier event `night_mine` (blessé à jeun, il mine quand même)
 function holdsPick() { return ((bot.inventory && bot.inventory.items()) || []).some((i) => i && /_pickaxe$/.test(i.name)); }
+function holdsDeepPick() { return ((bot.inventory && bot.inventory.items()) || []).some((i) => i && /^(iron|diamond|netherite)_pickaxe$/.test(i.name)); }
 async function foodFirstStep(g, gen) {
   if (!NO_GIVE || IS_MAPPER || !g) return null;
   // PV critiques : même un craft passe APRÈS la nourriture. Refaire une pioche = remonter en surface, et les

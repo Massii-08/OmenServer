@@ -577,6 +577,57 @@ test('receveur 4/4 sans pioche : il attend la trousse au lieu de repartir, et lu
   assert.ok(sb.tossed.length >= 5, sb.tossed.join());
 });
 
+// TROUSSE DE FOND (25/12, rescueKit.js)
+test('la trousse de fond : de mes pioches en fer, la moins bonne part et je garde l autre ; avec une en diamant, la meilleure ; jamais ma dernière', async () => {
+  const pick = (name, max, left) => ({ type: 1, name, count: 1, maxDurability: max, durabilityUsed: max - left });
+  const iron = (left) => pick('iron_pickaxe', 250, left);
+  const run = async (inv) => {
+    const sb = sandbox({ inv, players: { NethBot2: { x: 1, y: 64, z: 0 } } });
+    sb.kitPure = require('./rescueKit');
+    const out = [];
+    sb.bot.tossStack = async (i) => { out.push(i.maxDurability - i.durabilityUsed); i.count = 0; };
+    sb.onTick = (s) => { if (out.length && s.clock > 3500 && !s._done) { s._done = true; s.collect('NethBot2', 'iron_pickaxe'); } };
+    const r = await sb.handOffPieces('NethBot2', ['iron_pickaxe'], { iron_pickaxe: 1 });
+    return [r.given, out.join(), r.reason];
+  };
+  assert.deepStrictEqual(await run([iron(240), iron(100)]), [1, '100', undefined]);
+  assert.deepStrictEqual(await run([iron(100), iron(240), pick('diamond_pickaxe', 1561, 900)]), [1, '240', undefined]);
+  assert.deepStrictEqual(await run([iron(240)]), [0, '', 'nothing_to_toss']);
+});
+
+/** `inv` en poche, un équipier devant lui ; à 3 s il lance une pioche en fer et sa pierre (`o.none` : rien, il repart à 4 s). */
+async function getsDeepKit(inv, o = {}) {
+  const sb = sandbox(Object.assign({ me: 'NethBot2', inv, players: { NethBot1: { x: 2, y: 64, z: 0 } } }, o));
+  const has = (re) => sb.inv.some((i) => re.test(i.name) && i.count > 0);
+  sb.landed = [];
+  sb.kitLanded = (d) => { sb.landed.push(d); };
+  sb.holdsPick = () => has(/_pickaxe$/);
+  sb.holdsDeepPick = () => has(/^(iron|diamond|netherite)_pickaxe$/);
+  if (o.coming) sb.kitComing = () => !sb.holdsDeepPick();
+  const step = (s, at, k, f) => { if (s.clock >= at && !s[k]) { s[k] = true; f(); s.syncEntities(); } };
+  sb.onTick = (s) => {
+    if (o.none) { step(s, 4000, '_g', () => { delete s.bot.players.NethBot1; }); return; }
+    step(s, 3000, '_t', () => s.ground.push({ name: 'iron_pickaxe', x: 1, y: 64, z: 0 }, { name: 'cobbled_deepslate', x: 1, y: 64, z: 1 }));
+    step(s, 5000, '_p', () => { s.ground[0].gone = true; s.inv.push({ name: 'iron_pickaxe', count: 1 }); });
+    step(s, 7000, '_c', () => { s.ground[1].gone = true; s.inv.push({ name: 'cobbled_deepslate', count: 64 }); });
+  };
+  await sb.receiveGiftFrom('NethBot1', { aid: true });
+  const e = sb.events.find((x) => x.type === 'gift_received');
+  return [e.outcome, sb.landed.join(), has(/^cobbled_deepslate$/), e.took_ms < 9000];
+}
+
+test('receveur, une pioche de bois en poche : la pioche en fer compte comme un don, la pierre des abysses se ramasse, puis il lâche ce qui ne sert plus', async () => {
+  assert.deepStrictEqual(await getsDeepKit([{ name: 'wooden_pickaxe', count: 1 }]), ['done', 'NethBot1', true, true]);
+  assert.deepStrictEqual(await getsDeepKit([]), ['done', 'NethBot1', true, true]);
+  assert.strictEqual((await getsDeepKit([{ name: 'iron_pickaxe', count: 1 }]))[1], '', 'il en avait déjà une : son travail continue');
+});
+
+test('receveur 4/4, une pioche de bois refaite entre-temps : il attend la trousse qui vient ; rien de lancé → il ne lâche pas son travail', async () => {
+  const wood = () => [{ name: 'wooden_pickaxe', count: 1 }];
+  assert.deepStrictEqual(await getsDeepKit(wood(), { worn: PIECES, coming: true }), ['done', 'NethBot1', true, true]);
+  assert.deepStrictEqual((await getsDeepKit(wood(), { worn: PIECES, coming: true, none: true })).slice(0, 3), ['donor_left', '', false]);
+});
+
 // siteC2 9,06 min (24/12) : NethBot1 recevait à manger (verrou de but) pendant qu'il devait reculer de son plastron.
 const busyNow = (sb) => vm.runInContext('_handOffBusy', sb);
 function foodRecv() {
