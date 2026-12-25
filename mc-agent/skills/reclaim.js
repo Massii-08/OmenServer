@@ -13,6 +13,7 @@ const PICKUP_MS = 1200;      // l'objet arrive souvent tout seul
 const FETCH_MS = 3500;       // sinon, aller le chercher
 const REACH = 4.5;
 const WALK_MAX = 12;         // au-delà, une neuve coûte moins
+const SLOW_MS = 8000;        // une casse plus longue aussi : sous l'eau et sans appui, une table demande 47 s
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -70,7 +71,7 @@ function dropNear(bot, at, name) {
  * @param opts À LA CHAÎNE (plusieurs fours) : `noWait` casse et rend la main ; le dernier attend tout, `had` = la poche avant le
  *             premier, `due` = combien d'objets en tout. Attendre chaque objet coûtait une demi-seconde par four.
  * @returns {ok:true, got:boolean} — got=false : le bloc n'est plus là, rien à reprendre
- *        | {ok:false, reason:'far'|'unreachable'|'dig_failed'|'not_picked'|'cancelled', err?}
+ *        | {ok:false, reason:'far'|'unreachable'|'slow'|'dig_failed'|'not_picked'|'cancelled', err?}
  */
 async function reclaimPlaced(bot, pos, name, opts = {}) {
   const stop = () => !!(opts.token && opts.token.cancelled);
@@ -95,6 +96,10 @@ async function reclaimPlaced(bot, pos, name, opts = {}) {
     try {
       const tool = bestToolFor(bot, read());       // relu à chaque essai : un four cassé sans pioche ne rend rien
       if (tool) await bot.equip(tool, 'hand');
+      // En plein saut la casse est cinq fois plus lente : on touche terre d'abord. Dans l'eau elle le reste, et le bot coule pendant
+      // qu'il tape (site8/NethBot2, 25/12 : 21 s sous l'eau pour sa table, 12 → 4 PV).
+      const quick = () => !read() || typeof bot.digTime !== 'function' || bot.digTime(read()) <= SLOW_MS;
+      if (!await until(quick, 1000, stop)) return { ok: false, reason: stop() ? 'cancelled' : 'slow' };
       await breakBlock(bot, read());
     } catch (e) { err = e; swallow('reclaim:dig', e); await wait(150); }
   }
