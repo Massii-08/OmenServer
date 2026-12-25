@@ -896,6 +896,14 @@ function smeltBatch({ need = 0, raw = 0, total = 0, furnaces = 1 } = {}) {
 }
 
 /**
+ * PUR — replié d'un four fui : attendre encore de s'être soigné avant d'y retourner ? (siteD20/NethBot1, 25/12 : /home à 8 PV, renvoyé
+ * au four parmi trois zombies, mort.) fledMs = âge de la fuite, dist = d'ici au four. Un monstre sur lui ne le renvoie pas : il riposte sur place.
+ */
+function ovenHold({ hp, iron = 0, fledMs = null, dist } = {}) {
+  return hp > 0 && hp < 18 && iron < 3 && fledMs != null && fledMs < 60000 && dist > 16;
+}
+
+/**
  * PUR — un but peut-il démarrer en laissant le four tel quel ? (sinon : attendre en travaillant à côté,
  * puis ramasser). `local` = la ressource du but est visible à côté du four.
  */
@@ -969,7 +977,7 @@ module.exports = {
   EMPTY_FURNACE_DIST, batteryShares, batteryFuel, batteryPlan, teamLoad, furnacesFromStone, furnaceAtHand, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron, LEAVE_NEAR,
   woodReserve, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, SMELT_BATCH, NEAR_WORK_DIST, furnaceAround, PLANKS_PER_LOG, homeHelps, sideTrip, sideLate, SIDE_FAR,
-  FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute,
+  FURNACE_RETRY_MS, FURNACE_WORK_NEAR, furnaceJobRestore, furnaceCollectRoute, ovenHold,
   SMELT_JOB_MIN_RAW, SMELT_JOB_MAX, SMELT_ITEM_MS, SMELT_JOB_COLLECT_DIST, SMELT_JOB_ABANDON_DIST, SMELT_JOB_ABANDON_MS,
   fuelValue, fuelLoadPlan, fuelAtLoad, furnaceJobPlan, jobReadyAt,
 };

@@ -113,7 +113,7 @@ const oregrab = require('./oregrab');
 const { nightWorkPlan, nightUnderground, nightDeferGoal, NIGHT_POCKET_CLIMB, nightSealCells, shelterCraftNext, shelterSmeltCount, shelterLeaks, NIGHT_WALLED_CLEAR_DIST, NIGHT_WALLED_FOE_FLOOR, SHELTER_LEAK_TRIES, nightImpossibleGoal, nightWoodDash,
   nightTryNote, nightTried, nightRetryable, NIGHT_DESCENT_TURNS, shelterWaitWhy, cellSealed, nightOpenCraft, OPEN_CRAFT_STEPS, OPEN_CRAFT_MS, NIGHT_DASH_THREAT_DIST, NIGHT_BARE_MELEE_DIST } = require('./nightWork');
 const { furnaceJobPlan, fuelAtLoad, jobReadyAt, SMELT_JOB_ABANDON_DIST, SMELT_JOB_COLLECT_DIST, SMELT_JOB_MAX, furnaceJobRestore, furnaceCollectRoute, FURNACE_RETRY_MS,
-  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute,
+  SMELT_JOB_MIN_RAW, NEAR_WORK_DIST, furnaceAround, homeHelps, sideTrip, sideLate, SIDE_FAR, fuelPrepPlan, forgePlan, lightFirst, smeltBatch, furnaceStay, nearNeeds, nearWorkPick, nearestFuel, fuelRoute, ovenHold,
   furnaceTripPlan, furnaceParkAdd, furnaceParkRestore, furnaceLeavePlan, guardFurnaces, guardFurnaceDig, fuelKeep, spareFuelUnits, logsForSmelt, coalForIron,
   BATTERY_MAX, EMPTY_FURNACE_DIST, BATTERY_STONE_KEEP, STONE_SPARE_Y, STONE_SPARE_KEEP, DIG_STONE_MAX, DIG_STONE_MS, PLANKS_PER_LOG, furnacesFromStone, batteryWhy, batteryPlan, teamLoad, furnaceAtHand, fuelValue, ovenAt, ovenNeeds, spreadShare, latePlan, SPREAD_LEFT_MS, pocketPlan, furnaceUnits, furnaceJobOf, furnaceSpots, takeFrom, doneEarly, TAKE_MS, SMELT_ITEM_MS } = require('./furnaceJob');                  // « ils passent à côté du fer sans le prendre »
 const { createStallHold } = require('./stallHold');
@@ -12463,6 +12463,17 @@ async function furnaceReach(j, maxMs, tok, opts = {}) {
   let cuts = 0;
   // Trajet déjà payé qui avance : on le finit (carteC9/NethBot2 : 91 blocs sur 109 en 73 s, puis demi-tour, 7 fers laissés).
   let more = opts.trip ? 2 : 0;
+  // siteD20/NethBot1 2,26 : replié à 8 PV à 48 blocs, renvoyé au four parmi trois zombies, mort. Il se soigne d'abord, 45 s après la fuite au plus.
+  if (typeof ovenHold === 'function' && typeof nestAt === 'function') {
+    const n = nestAt(j.pos, { dark: false }), f = typeof _fledAt !== 'undefined' && _fledAt;
+    const fled = f && Math.hypot(f.x - j.pos.x, f.y - j.pos.y, f.z - j.pos.z) <= FLED_RADIUS && (!n || f.at > n.at) ? f : null;
+    const at = fled ? fled.at : n ? n.at : 0, iron = at ? wornIronCount([..._wornArmor()]) : 0;
+    const hold = () => at > 0 && !tok.cancelled && _tpCount === tp0 && Date.now() - at < 45000
+      && ovenHold({ hp: bot.health, iron, fledMs: Date.now() - at, dist: dist() });
+    const t0 = Date.now(), hp0 = bot.health;
+    while (hold()) { _furnaceWaitUntil = Date.now() + 2500; await settleSurvivalKit(); await sleep(500); }   // il mange et riposte ; `unjam` le laisse
+    if (Date.now() > t0) { end += Date.now() - t0; emit({ type: 'furnace_wait_heal', why: fled ? 'fled' : n.why, hp0, hp: bot.health, took_ms: Date.now() - t0 }); }
+  }
   let mark = dist();
   while (dist() > 3.5) {
     if (tok.cancelled) return 'cancelled';
