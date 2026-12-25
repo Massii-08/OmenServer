@@ -237,6 +237,7 @@ const { createClaims, createPresence } = require('./claims');
 const { pickMapperTp } = require('./mapperTp'); // TP-au-mappeur : à qui demander le /tpa (décision pure)
 // REGROUPEMENT APRÈS MORT (idée Massii 25/07, flag --regroup, OFF par défaut) : décision pure.
 const { pickRegroupTarget, squadTarget, isMiningGoal, mateNearby } = require('./regroup');
+const joinDeep = require('./joinDeep');   // un coéquipier est déjà au fond : /tpa au lieu de recreuser (25/12)
 // Tracé en LACETS du branch-mine fer + reprise au front (22/10, lawnMine.js).
 const lawnMine = require('./lawnMine');
 // ENTRAIDE D'ÉQUIPE (Massii 25/07 : « qu'ils s'aident entre eux, et quand ils ont l'armure
@@ -1517,6 +1518,143 @@ async function trySquad() {
   return { ok: !!r.warped };
 }
 
+// ── REJOINDRE UN COÉQUIPIER AU FOND (25/12, joinDeep.js) ────────────────────────────────────────────
+// Le premier descend en creusant ; les autres lui demandent le /tpa, avant leur propre descente (joinDeepStep) ou pendant, dès qu'il
+// est en bas (deepMateWatch arrête l'escalier à la marche suivante, digOrJoin enchaîne). NIVEAU MODULE (piège #56).
+const _joinRest = new Map();               // nom → heure du dernier /tpa sans suite
+let _joinSkip = { why: null, at: 0 };
+
+/** Où je ne me fais pas téléporter : un nid connu, ou le lieu que je viens de fuir (comme fledWork ; mes PV sont déjà exigés). */
+function joinAvoid(p) {
+  if (nestAt(p)) return true;
+  return !!_fledAt && Date.now() - _fledAt.at < FLED_CALM_MS && Math.hypot(p.x - _fledAt.x, p.y - _fledAt.y, p.z - _fledAt.z) <= FLED_RADIUS;
+}
+
+/** Le coéquipier du fond à qui demander, ou null (raison tracée). Lire la présence prend un verrou de fichier : pas à chaque marche. */
+function deepMate() {
+  const p = bot.entity && bot.entity.position;
+  if (!p || !presence || IS_MAPPER) return null;
+  const now = Date.now();
+  const pick = joinDeep.pickDeepMate({ selfName: bot.username, mates: presence.list(), now, avoid: joinAvoid, rest: _joinRest,
+    self: { y: p.y, hp: bot.health, food: bot.food, worn: wornIronCount([..._wornArmor()]), inv: buildCtxInv(bot) } });
+  // `mate_in` : un équipier dont j'ai accepté le /tpa arrive ici, je l'attends (comme trySquad).
+  const why = pick.why || (mateArriving() ? 'mate_in' : isAllowed('/tpa ' + pick.mate.name, whitelist) ? null : 'no_tpa');
+  if (!why) return pick.mate;
+  if (why !== _joinSkip.why && now - _joinSkip.at >= 30000) { _joinSkip = { why, at: now }; emit({ type: 'deep_join_skip', why }); }
+  return null;
+}
+
+/**
+ * Demande le /tpa au coéquipier du fond : un seul essai, 15 s au plus ; raté, l'appelant creuse. `fromY` : la descente est commencée,
+ * elle était partie de là. → { ok:true, reachedY } | { ok:false, why }
+ */
+async function joinDeepStep(tok, fromY = null) {
+  let mate = null;
+  try { mate = tok.cancelled ? null : deepMate(); } catch (e) { swallow('join:pick', e); }
+  if (!mate) return { ok: false, why: 'no_mate' };
+  const to = mate.name, gen = _lifeGen, t0 = Date.now(), y0 = Math.round(bot.entity.position.y);
+  emit({ type: 'deep_join', to, y: y0, from_y: fromY == null ? y0 : fromY, when: fromY == null ? 'before' : 'during', mate_y: mate.y });
+  _joinSkip.why = null;
+  _lastSquadAt = _lastRegroupAt = t0;        // l'équipe n'envoie pas un second /tpa pendant celui-ci
+  let r = null;
+  _stairDepth++;                             // comme l'attente du /home work : le ramassage ne l'emmène pas
+  try {
+    stopMotion();
+    bot.chat('/tpa ' + to);
+    r = await awaitWarp({ maxMs: 15000, to });
+    if (r.warped) await sleep(1200);         // les tronçons arrivent
+  } catch (e) { swallow('join:tpa', e); } finally { _stairDepth = Math.max(0, _stairDepth - 1); }
+  const y = bot.entity && bot.entity.position ? Math.round(bot.entity.position.y) : y0;
+  const why = gen !== _lifeGen ? 'died' : tok.cancelled ? 'cancelled' : !r || !r.warped ? (r && r.cancelled ? 'refused' : 'no_answer')
+    : y > y0 - 16 ? 'not_deep' : null;       // il était remonté entre-temps
+  if (why && why !== 'died' && why !== 'cancelled') _joinRest.set(to, Date.now());
+  emit({ type: 'deep_join_done', ok: !why, why, took_ms: Date.now() - t0, y });
+  if (why) return { ok: false, why };
+  if (fromY == null) {                       // en route, la fin de la descente le fait (runGoalSkill)
+    _descendHeading = null; _descendWaterFails = 0; _workStuckTimes = [];   // un autre lieu : les ratés du précédent ne comptent plus
+    // Refusé au-dessus du vide ou dans l'eau : on continue sans, deepWorkTick le posera plus loin.
+    if (NO_GIVE && !isInWater(bot) && homewarp.bookmark(bot, HOME_WORK)) {
+      _workSet = true; _workPos = _botXZ(); _noteWorkDepth(); _workDrownTimes = [];
+      emit({ type: 'work_bookmarked', why: 'deep_join' });
+    }
+  }
+  return { ok: true, reachedY: y };
+}
+
+/** `stopWhen` de l'escalier : un coéquipier est au fond et il me reste plus de 40 blocs. Un regard par 5 s, deux coupures au plus. */
+function deepMateWatch(targetY) {
+  let at = Date.now(), cuts = 2;
+  return () => {
+    if (!cuts || Date.now() - at < 5000 || !(bot.entity.position.y - targetY > joinDeep.MIN_LOWER)) return false;
+    at = Date.now();
+    if (!deepMate()) return false;
+    cuts--;
+    return true;
+  };
+}
+
+/** L'escalier (`r` : déjà fait) ; arrêté par deepMateWatch, le /tpa prend la suite, et sans réponse il repart d'où il est. `fromY` null : l'escalier seul. */
+async function digOrJoin(args, tok, fromY, r = null) {
+  const gen = _lifeGen;
+  if (!r) r = await descendDiagonal(bot, args, tok);
+  while (fromY != null && r && r.stopped) {
+    const j = await joinDeepStep(tok, fromY);
+    if (j.ok || gen !== _lifeGen) return j;
+    r = await descendDiagonal(bot, args, tok);
+  }
+  return r;
+}
+
+// La présence bat toutes les 60 s : le premier arrivé en bas l'annonçait jusqu'à une minute trop tard, et remonté, il y restait aussi
+// longtemps pour les autres. Au passage de y -20, dans un sens ou dans l'autre, elle part tout de suite ; dix secondes entre deux.
+let _deepBeat = { deep: false, at: 0 };
+function deepBeatTick() {
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p || !_beatNow || Date.now() - _deepBeat.at < 10000) return;
+    const deep = Math.round(p.y) <= joinDeep.DEEP_Y;
+    if (deep === _deepBeat.deep) return;
+    _deepBeat = { deep, at: Date.now() };
+    _beatNow();
+  } catch (e) { swallow('tick:deep_beat', e); }
+}
+setInterval(deepBeatTick, 1000);
+
+let _awayOff = 0;   // lave ou trou de ce côté-là : jusqu'à cette heure, le cap du regard (le même échouerait encore)
+/** Galerie de repli : tourner le dos au coéquipier à moins de 24 blocs → { heading } ; personne : null, le cap du regard. */
+function awayFromMate() {
+  if (Date.now() < _awayOff) return null;
+  const seen = (presence ? presence.list() : []).filter((m) => m.name !== bot.username).map((m) => (bot.players[m.name] || {}).entity).filter((e) => e && e.position);
+  const heading = joinDeep.headingAway(bot.entity.position, seen.map((e) => ({ x: e.position.x, y: e.position.y, z: e.position.z, yaw: e.yaw })));
+  return heading && { heading };
+}
+
+// DEUX ROBOTS DANS LA MÊME GROTTE : le diamant qu'un équipier a réservé, et son filon (moins de 4 blocs), n'est pas pour moi. Fichier
+// partagé claims.js, clé `dia:x,y,z`, éteinte seule au bout de 120 s ; relu une fois par seconde (la chasse juge des dizaines de blocs).
+let _diaTaken = { at: 0, list: [] };
+function diamondTaken(t) {
+  if (!_teamClaims) return false;
+  if (Date.now() - _diaTaken.at > 1000) {
+    const others = _teamClaims.list('dia:').filter((c) => c.by !== bot.username);
+    _diaTaken = { at: Date.now(), list: others.map((c) => c.key.slice(4).split(',').map(Number)) };
+  }
+  return _diaTaken.list.some(([x, y, z]) => Math.hypot(x - t.x, y - t.y, z - t.z) < 4);
+}
+
+/**
+ * Réserve ce diamant, ou prolonge ma réservation → de quoi la rendre ; null : un équipier vient de le prendre. Posée d'abord, relue
+ * ensuite : deux robots à la même seconde se voient. Fichier en panne : comme sans réservations.
+ */
+function claimDiamond(t) {
+  const key = `dia:${t.x},${t.y},${t.z}`;
+  const free = () => { if (_teamClaims) _teamClaims.release(key); };
+  if (_teamClaims) _teamClaims.tryClaim(key);
+  _diaTaken.at = 0;
+  if (!diamondTaken(t)) return free;
+  free();
+  return null;
+}
+
 // ── DÉFENSE MUTUELLE : voler au secours d'un coéquipier attaqué ─────────────────────────────────
 // Massii 25/07 : « il faut aussi qu'ils s'aident contre les mobs ». La présence partagée
 // (heartbeat 60 s) est inutilisable ici — un combat dure quelques secondes. On lit donc la
@@ -1718,6 +1856,7 @@ function caveDiamondNearNow() {
       const ores = require('./ores');
       for (const o of (ores.scanExposedOres(bot, { maxDistance: 48, count: 16, names: ['diamond_ore', 'deepslate_diamond_ore'] }) || [])) {
         if (caveNearSkipped(skip, o)) continue;     // grappe mise de côté (rayon 4), pas seulement le bloc
+        if (diamondTaken(o)) continue;              // réservé par un équipier : la chasse le sautera, la descente continue
         try { if (ores.isWaterAdjacent(bot, o)) continue; } catch (e) { /* inconnu → gardé */ }
         if (Math.hypot(o.x - from.x, o.y - from.y, o.z - from.z) <= 64) { val = true; break; }
       }
@@ -1725,7 +1864,7 @@ function caveDiamondNearNow() {
         const t = ores.nextOreTarget(bot._worldMemory, String(bot._worldKey || 'overworld'), from, {
           allowTypes: ['diamond'], exposedOnly: true, excludeWet: true, pickTier: 3, maxDist: 64, skip,
         });
-        val = !!t;
+        val = !!t && !diamondTaken(t);
       }
     }
     _caveDiaNearCache = { at: now, val };
@@ -8465,8 +8604,18 @@ async function runGoalSkill(goal, gen) {
     // Blessé avec de quoi cuire, il s'arrête entre deux paliers le temps du repas (lot de soin) ; en forme, ce crochet ne fait rien.
     const _dCook = { onSurvivalTick: typeof healCookMine === 'function' ? healCookMine : null };
     const _dArgs = Object.assign(_dCook, goal.args, goal.name === 'descend_y16' ? { stopWhen: ironCaveWatch(goal.name) } : null);
+    // Un coéquipier est déjà au fond : /tpa (3 à 8 s) au lieu de 120 blocs ; s'il y arrive en route, l'escalier s'arrête pour lui (25/12).
+    const _join = goal.name === 'descend_y54' && typeof joinDeepStep === 'function';
+    const _joinY = _join ? Math.round(bot.entity.position.y) : null;
+    if (_join) {
+      _dArgs.stopWhen = deepMateWatch(goal.args.targetY);
+      const j = await joinDeepStep(_tok);
+      if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
+      if (j.ok) return j;
+    }
     await applyDescendHeading();
     let r = await descendDiagonal(bot, _dArgs, _tok);
+    if (_join) r = await digOrJoin(_dArgs, _tok, _joinY, r);
     // Mort pendant la descente : rien de ce qui suit (bookmark `work` AU POINT DE RÉAPPARITION, cap, échecs).
     if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
     // Téléporté en pleine descente (23/12) : ni le terrain ni la zone n'ont échoué. `wait` : le planner re-dérive, et la
@@ -8477,7 +8626,7 @@ async function runGoalSkill(goal, gen) {
     }
     // Pioche cassée dans l'escalier : la refaire SUR PLACE et reprendre la descente (21/10).
     if (r && r.ok === false && r.reason === 'no_pickaxe' && !_tok.cancelled && await rebuildPickHere('descend')) {
-      r = await descendDiagonal(bot, _dArgs, _tok);
+      r = await digOrJoin(_dArgs, _tok, _joinY);
       if (lifeStale(_gen)) return dropStaleTask('descendDiagonal', _gen);
     }
     // Du fer en vue en chemin : ce n'est pas un chantier profond, rien à mémoriser, `iron_cave` enchaîne.
@@ -8548,23 +8697,32 @@ async function runGoalSkill(goal, gen) {
         // CASSE VÉRIFIÉE (25/10, `empty nothing_mined` ×30 en 30 min avec le diamant TOUJOURS LÀ) : se
         // placer à portée et en vue, murer la lave, équiper la pioche qui récolte, casser, ramasser, puis
         // le filon — chaque refus a sa raison (cf. skills/diamondDig.js). Remplace floodFillVein seul.
-        mineTarget: (t) => _digDiamondAt(t, tokCH),
+        // Le trajet a pu prendre 90 s : ma réservation repart pour deux minutes.
+        mineTarget: (t) => { if (typeof claimDiamond === 'function') claimDiamond(t); return _digDiamondAt(t, tokCH); },
         // Cible relue AVANT le départ : un minerai déjà cassé (la carte ne l'oubliait pas) est sauté.
         oreState: (t) => { try { return diamondOreStateOf(bot.blockAt(vec3Lib(t.x, t.y, t.z))); } catch (e) { return 'unknown'; } },
         // 2 refus sur la même case → écartée 10 min (partagé entre reprises du but).
         strikeStore: caveHuntStrikes,
+        // Un équipier dans la même grotte (25/12) : chacun son filon.
+        taken: typeof diamondTaken === 'function' ? diamondTaken : null,
+        claim: typeof claimDiamond === 'function' ? claimDiamond : null,
       }, goal.args || {}), tokCH);
     } finally { _diamondHuntBusy = false; }
     if (rCH && rCH.reason === 'no_cave_target') {
       emit({ type: 'cave_travel', reason: 'no_cave_target' });
+      // La chasse vient de regarder. Le « diamant proche » gardé 20 s pouvait être celui d'un autre : la galerie se refusait au-dessus de y -45.
+      if (typeof _caveDiaNearCache !== 'undefined') _caveDiaNearCache = { at: Date.now(), val: false };
+      const _away = typeof awayFromMate === 'function' ? awayFromMate() : null;
       const _gy = (goal.args && goal.args.targetY) || -54;
-      return await branchMine(bot, Object.assign(
+      const rG = await branchMine(bot, Object.assign(
         { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
           onNoPickaxe: () => rebuildPickHere('branch') },
         { targetY: typeof galleryY === 'function' && bot.entity && bot.entity.position ? galleryY(bot.entity.position.y, _gy) : _gy,
           mainLength: 16, branchSpacing: 4, branchLength: 4 },
-        lifeGuardOpts('branchMine', _gen)),
+        _away, lifeGuardOpts('branchMine', _gen)),
       _tok);
+      if (_away && rG && rG.reason) _awayOff = Date.now() + 60000;
+      return rG;
     }
     return rCH;
   }

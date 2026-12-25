@@ -151,6 +151,8 @@ function pickTierOf(inv) {
  *              'cancelled', why, mined, broken } ; prioritaire sur mineAt
  *   oreState(pos): 'ore'|'gone'|'unknown' — relu AVANT le départ (cible périmée = sautée sans échec)
  *   strikeStore: échecs par bloc (défaut : aucun) — 2 `blocked` sur la même case → écartée 10 min
+ *   taken(pos) : un équipier a réservé ce diamant (ou son filon) → sauté, sans pénalité ni mise à l'écart
+ *   claim(pos) : le réserver pour moi → null si un équipier vient de le prendre, sinon de quoi le rendre (appelé à la fin de la cible)
  *   emit       : événements
  *
  * → { ok:true, got } | { ok:false, reason:'no_cave_target'|'no_pick'|'cancelled', got }
@@ -158,6 +160,13 @@ function pickTierOf(inv) {
  * creuser vers la grotte suivante » — l'appelant enchaîne un trajet court.
  */
 async function caveHunt(bot, opts = {}, token = null) {
+  // La réservation de la cible en cours : rendue à la cible suivante et à la sortie, quelle qu'elle soit (oubliée, elle s'éteint seule).
+  let give = null;
+  const free = () => { const f = give; give = null; try { if (f) f(); } catch (e) { /* fichier illisible */ } };
+  try { return await _hunt(bot, opts, token, free, (f) => { give = f; }); } finally { free(); }
+}
+
+async function _hunt(bot, opts, token, free, hold) {
   const material = opts.material || 'diamond';
   const need = opts.count || 1;
   // 64 blocs en 3D (24/10) : ce qu'un joueur va chercher avant de creuser à l'aveugle ; au-delà la
@@ -191,6 +200,7 @@ async function caveHunt(bot, opts = {}, token = null) {
     for (const e of interrupts) { const q = parseKey(e.k); if (q && Math.hypot(q.x - t.x, q.y - t.y, q.z - t.z) <= CLUSTER_R) return e; }
     const e = { k: keyOf(t), n: 0, best: Infinity }; interrupts.push(e); return e;
   };
+  const taken = (k) => { try { return !!(opts.taken && opts.taken(parseKey(k))); } catch (e) { return false; } };
   const isDiamond = oreBase(material) === 'diamond';
   const nowFn = opts.now || Date.now;
   const result = (target, t0, outcome, extra = {}) => {
@@ -202,12 +212,13 @@ async function caveHunt(bot, opts = {}, token = null) {
   let attempts = 0;
   let got = 0;
   while (got < need) {
+    free();
     if (token && token.cancelled) return { ok: false, reason: 'cancelled', got };
     // Blessé : pas de grotte (caveIron.caveHpOk) — l'appel sortait au plus tôt à la cible suivante, il
     // enchaînait 6 grappes à 5,9 PV (NethBot1, 24/10) pendant que les réflexes lui volaient le pathfinder.
     if (opts.hpOk && !opts.hpOk()) return { ok: got > 0, reason: got > 0 ? undefined : 'low_hp', got };
     if (++attempts > maxAttempts) return { ok: got > 0, reason: got > 0 ? undefined : 'attempts', got };
-    const excluded = { has: (k) => skip.has(k) || softSkip.has(k) || exactOut(k), [Symbol.iterator]: function* () { yield* skip; yield* softSkip; } };
+    const excluded = { has: (k) => skip.has(k) || softSkip.has(k) || exactOut(k) || taken(k), [Symbol.iterator]: function* () { yield* skip; yield* softSkip; } };
     const from = bot.entity && bot.entity.position ? bot.entity.position : null;
     // ORDRE : ce que le bot VOIT d'abord, la carte ensuite. Mesure live 26/07 : avec la carte en
     // premier, 95 cibles sur 98 étaient `cave_unreachable` et pas un seul diamant miné — on visait
@@ -253,6 +264,12 @@ async function caveHunt(bot, opts = {}, token = null) {
         result(target, nowFn(), 'gone', { why: 'stale_target', src });
         continue;
       }
+    }
+    if (opts.claim) {
+      let mine = () => {};
+      try { mine = opts.claim(target); } catch (e) { /* réservations en panne : on y va quand même */ }
+      if (!mine) { softSkip.add(keyOf(target)); continue; }   // un équipier vient de le prendre : pas dans cet appel, rien de plus
+      hold(mine);
     }
     emit({ type: 'cave_target', material, x: target.x, y: target.y, z: target.z, d: got });
     if (oreBase(material) === 'diamond') {

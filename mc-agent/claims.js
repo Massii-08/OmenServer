@@ -113,6 +113,13 @@ function createClaims(file, opts) {
         return c ? { by: c.by, at: c.at } : null;
       } catch (e) { return null; }
     },
+    /** Comme `peek`, pour toutes les claims FRAÎCHES d'un préfixe, d'où qu'elles viennent : [{ key, by, at }]. */
+    list(prefix) {
+      try {
+        const m = pruneExpired(_read(file), clock(), ttl);
+        return Object.keys(m.claims).filter((k) => k.startsWith(prefix)).map((key) => ({ key, by: m.claims[key].by, at: m.claims[key].at }));
+      } catch (e) { return []; }
+    },
     /** Relâche NOTRE claim (ore minée/abandonnée). */
     release(key) {
       return safe((m) => {

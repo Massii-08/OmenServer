@@ -112,10 +112,10 @@ test('source : /tpaccept d\'un demandeur de confiance pose `_mateIn`', () => {
   assert.match(SRC, /bot\.chat\('\/tpaccept'\);[^\n]*\n(?:[^\n]*\n){0,2}[^\n]*_mateIn = \{ who: tpWho, at: Date\.now\(\) \}/);
 });
 
-test('source : les six envois de dons passent `to` à awaitWarp, et eux seuls', () => {
+test('source : les six envois de dons et la descente rejointe (joinDeepStep) passent `to` à awaitWarp, et eux seuls', () => {
   const calls = SRC.match(/awaitWarp\(\{ maxMs: \d+, to[^}]*\}\)/g) || [];
   assert.deepStrictEqual(calls.map((c) => c.replace(/.*, (to[^}]*?) \}\)/, '$1')).sort(),
-    ['to', 'to', 'to', 'to', 'to: pick.to', 'to: pick.to'].sort());
+    ['to', 'to', 'to', 'to', 'to', 'to: pick.to', 'to: pick.to'].sort());
 });
 
 // Entre le choix d'un but et son lancement (faim, four, forge, remises), `_curGoal` est encore vide (24/12).
