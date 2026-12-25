@@ -216,3 +216,25 @@ test('but optionnel coupé ou en attente : pas mis de côté dix minutes (carte 
   assert.strictEqual(held({ ok: false, reason: 'no_wood:planks' }), true);
   assert.strictEqual(sb.events.length, 1);
 });
+
+test('du fer sous un lac : au premier sauvetage il le laisse et creuse au sec (siteC15/NethBot3, 25/12 : quatre plongeons, 8 min)', async () => {
+  const P = require('./diamondPhase');
+  const iron = (drowns) => {
+    const sb = dispatch({ y: 63 });
+    return Object.assign(sb, { isIronOreGather: P.isIronOreGather, ironGatherPlan: P.ironGatherPlan, noteIronGatherFail: P.noteIronGatherFail, _ironGatherFails: [], _exploreBusy: false, _lastDrownWarpAt: 5,
+      ironCaveBeforeGather: async () => null, ironGatherBranch: async (g, plan) => { sb.calls.push([plan.action, sb._exploreBusy]); return { ok: true, got: 3 }; },
+      gather: async (b, o, tok) => { sb.calls.push(['gather', tok.cancelled]); if (drowns) sb._lastDrownWarpAt = sb.t; return tok.cancelled ? { ok: true, got: 0, cancelled: true } : { ok: true, got: 3 }; } });
+  };
+  const dry = iron(false);
+  assert.deepStrictEqual(await dry.go('iron_ore'), { ok: true, got: 3 });
+  assert.deepStrictEqual([dry.calls, dry._ironGatherFails.length], [[['gather', false]], 0], 'au sec, rien ne change');
+  const wet = iron(true);
+  assert.deepStrictEqual(await wet.go('iron_ore'), { ok: true, got: 3 });
+  assert.deepStrictEqual(wet.calls, [['gather', false], ['descend_then_branch', false]]);
+  await wet.go('iron_ore');
+  assert.deepStrictEqual(wet.calls[2], ['descend_then_branch', false], 'et il n y retourne pas');
+  const cut = iron(true);
+  cut.gather = async (b, o, tok) => { cut._lastDrownWarpAt = cut.t; cut.taskToken.cancelled = true; return { ok: true, got: 0, cancelled: tok.cancelled }; };
+  assert.deepStrictEqual(await cut.go('iron_ore'), { ok: true, got: 0, cancelled: true });
+  assert.deepStrictEqual(cut.calls, [], 'but coupé entre-temps : plus rien ne part');
+});

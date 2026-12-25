@@ -8843,9 +8843,16 @@ async function runGoalSkill(goal, gen) {
     }
     _exploreBusy = true;
     let _gr;
-    try { _gr = await gather(bot, { ...goal.args, explore: true }, _tok); }
+    // Du fer sous un lac : quatre plongeons et quatre sauvetages vers le même, 8 min (siteC15/NethBot3, 25/12). Le premier l'arrête, il creuse au sec.
+    const _iron = isIronOreGather(goal), _dw = _iron ? _lastDrownWarpAt : 0;
+    const _drowned = () => _iron && _lastDrownWarpAt !== _dw;
+    try { _gr = await gather(bot, { ...goal.args, explore: true }, { get cancelled() { return _tok.cancelled || _drowned(); } }); }
     finally { _exploreBusy = false; }
-    if (isIronOreGather(goal) && _gr && _gr.ok === false && _gr.reason === 'not_found') {
+    if (_drowned() && !_tok.cancelled && !lifeStale(_gen)) {
+      _ironGatherFails = [1, 2, 3].map(() => Date.now());         // et les dix minutes suivantes : la galerie, pas ce lac
+      return ironGatherBranch(goal, ironGatherPlan({ times: _ironGatherFails, now: Date.now(), y: bot.entity.position.y }), _gen);
+    }
+    if (_iron && _gr && _gr.ok === false && _gr.reason === 'not_found') {
       _ironGatherFails = noteIronGatherFail(_ironGatherFails, Date.now());
     }
     return _gr;
