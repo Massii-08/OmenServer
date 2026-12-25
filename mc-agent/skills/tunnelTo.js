@@ -71,10 +71,11 @@ function climbStep(bot, pos, dxT, dzT) {
  * tunnelTo(bot, target, opts, token) → {ok:true[, cancelled]} | {ok:false, reachedDist, reason}, plus `legs` (bilan des pas directs).
  * S'arrête à ≤3 blocs de la cible (le collect — portée dig ~6 — prend le relais).
  * opts.climb : marches montantes permises (0 par défaut).
+ * opts.mine : l'appelant tient la marche sous ce nom (coquille, index.js) : pas directs seulement, pathfinder reste muet.
  * reasons : lava_ahead | water_ahead | dig_failed (err) | target_above | max_steps | no_pos
  */
 async function tunnelTo(bot, target, opts = {}, token = null) {
-  const legs = createStepper(bot, { token, busy: opts.handBusy });
+  const legs = createStepper(bot, { token, busy: opts.handBusy, mine: opts.mine });
   let r;
   try { r = await _tunnel(bot, target, opts, token, legs); } finally { legs.end(); }
   return Object.assign(r, legs.stats.n ? { legs: legs.stats } : null);
@@ -226,6 +227,10 @@ async function _tunnel(bot, target, opts, token, legs) {
     if (!up) {                                                 // une marche montante se saute : pathfinder s'en charge
       if (!legs.cell) legs.start(ahead, { down });
       if (await legs.arrive()) continue;
+    }
+    if (opts.mine) {                                           // pathfinder est sous notre verrou : on se recale et on réessaie
+      if (!(await legs.center())) await new Promise((r) => setTimeout(r, 250));
+      continue;
     }
     if (bot.pathfinder && bot.pathfinder.goto) {
       try { await bot.pathfinder.goto(buildGoal(stepCell.x, stepCell.y, stepCell.z)); }

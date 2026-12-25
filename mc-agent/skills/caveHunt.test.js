@@ -504,3 +504,78 @@ test('pioche perdue pendant l approche : on n y mine pas, et la grappe reste bon
     assert.deepStrictEqual([skipStore.keys().length, strikeStore.count('9,-50,0')], [0, 0]);
   }
 });
+
+// ─── 25/12 : diamants entourés de tireurs ─────────────────────────────────────────────────────────────────────────────────────
+test('createSkipStore : une durée par clé (3 min pour un diamant entouré de tireurs, 20 min pour un inatteignable)', () => {
+  const { createSkipStore } = require('./caveHunt');
+  let t = 1000;
+  const s = createSkipStore(20 * 60000, () => t);
+  s.add('1,2,3'); s.add('4,5,6', 180000);
+  t += 179000;
+  assert.deepStrictEqual(s.keys(), ['1,2,3', '4,5,6']);
+  t += 2000;
+  assert.deepStrictEqual([s.has('4,5,6'), s.has('1,2,3'), s.size()], [false, true, 1]);
+});
+
+test('une grappe mise de côté PENDANT le trajet (coquille, index.js) n est pas reprise, et rien ne la pénalise', async () => {
+  const { createSkipStore } = require('./caveHunt');
+  const store = createSkipStore();
+  const tried = [], events = [];
+  const r = await caveHunt(botWith([['iron_pickaxe', 1]], { x: 121, y: -39, z: 105 }), {
+    material: 'diamond', count: 1, emit: (e) => events.push(e), nextOreTarget: () => null, skipStore: store, scanLocal: nb1Scan(),
+    goTo: async (t) => { tried.push([t.x, t.y, t.z]); if (tried.length > 1) return true; store.add(`${t.x},${t.y},${t.z}`, 180000); return 'interrupted'; }, mineAt: async () => 1,
+  });
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(tried, [[120, -9, 108], [129, -32, 137]]);
+  assert.deepStrictEqual(events.filter((e) => e.type === 'cave_unreachable'), []);
+});
+
+test('la même mise de côté vaut pour la CARTE', async () => {
+  const { createSkipStore } = require('./caveHunt');
+  const store = createSkipStore();
+  const all = [{ x: 5, y: -50, z: 0 }, { x: 30, y: -50, z: 0 }];
+  const tried = [];
+  await caveHunt(botWith([['iron_pickaxe', 1]]), {
+    material: 'diamond', count: 1, skipStore: store, scanLocal: () => null,
+    nextOreTarget: (m, w, f, o) => all.find((t) => !o.skip.has(`${t.x},${t.y},${t.z}`)) || null,
+    goTo: async (t) => { tried.push(t.x); if (tried.length > 1) return true; store.add('5,-50,0', 180000); return 'interrupted'; }, mineAt: async () => 1,
+  });
+  assert.deepStrictEqual(tried, [5, 30]);
+});
+
+test('crowded : un diamant entouré de tireurs passe derrière les autres ; s il n y a que lui, on y va', async () => {
+  const { createSkipStore } = require('./caveHunt');
+  const tried = [], asked = [];
+  const left = NB1_ORES.slice();
+  const run = (o) => caveHunt(botWith([['iron_pickaxe', 1]], { x: 121, y: -39, z: 105 }), Object.assign({
+    material: 'diamond', count: 2, nextOreTarget: () => null, lateStore: createSkipStore(120000),
+    scanLocal: (b, m, skip) => nb1Scan(left)(b, m, skip),
+    crowded: (t) => { asked.push(t.y); return t.y > -10; },
+    goTo: async (t) => { tried.push([t.x, t.y, t.z]); return true; },
+    mineAt: async (t) => { for (let i = left.length - 1; i >= 0; i--) if (Math.abs(left[i].y - t.y) <= 1) left.splice(i, 1); return 1; },
+  }, o));
+  const r = await run();
+  assert.deepStrictEqual({ ok: r.ok, got: r.got }, { ok: true, got: 2 });
+  assert.deepStrictEqual(tried, [[129, -32, 137], [120, -9, 108]]);
+  assert.ok(asked.length >= 2);
+});
+
+test('crowded : derrière les autres pendant 2 min, même quand on ne voit plus les tireurs ; un crochet qui lève ne casse rien', async () => {
+  const { createSkipStore } = require('./caveHunt');
+  let t = 0, crowd = true;
+  const late = createSkipStore(120000, () => t);
+  const go = async (crowded) => {
+    const tried = [];
+    await caveHunt(botWith([['iron_pickaxe', 1]], { x: 121, y: -39, z: 105 }), {
+      material: 'diamond', count: 1, nextOreTarget: () => null, lateStore: late, scanLocal: nb1Scan(), crowded,
+      goTo: async (q) => { tried.push(q.y); return true; }, mineAt: async () => 1,
+    });
+    return tried;
+  };
+  assert.deepStrictEqual(await go((q) => crowd && q.y > -10), [-32]);
+  crowd = false; t = 60000;
+  assert.deepStrictEqual(await go((q) => crowd && q.y > -10), [-32], 'une minute après');
+  t = 121000;
+  assert.deepStrictEqual(await go((q) => crowd && q.y > -10), [-9], 'deux minutes : oublié');
+  assert.deepStrictEqual(await go(() => { throw new Error('entité partie'); }), [-9]);
+});

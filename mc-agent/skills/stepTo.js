@@ -79,9 +79,10 @@ function unsafe(at, x, y, z, down = 0) {
  *  start(cell, {down})    : part vers une case du même niveau, dans l'axe, déjà ouverte. Ne bloque pas. false = refusé.
  *  arrive()               : attend la fin du pas (et du muret qui l'a coupé). true = sur la case.
  *  stop(why), end()       : lâche la touche ; end() rend le bilan { n, ok, fail }.
+ * `mine` : le nom sous lequel l'appelant tient lui-même la marche (`_mcaMoveHeld`) : son propre verrou ne l'arrête pas.
  * Faux bot sans physique : tout est refusé, l'appelant garde pathfinder.
  */
-function createStepper(bot, { token = null, busy = null } = {}) {
+function createStepper(bot, { token = null, busy = null, mine = null } = {}) {
   const able = !!(bot && typeof bot.on === 'function' && typeof bot.removeListener === 'function' && typeof bot.setControlState === 'function'
     && typeof bot.getControlState === 'function' && bot.entity && bot.entity.velocity && typeof bot.entity.onGround === 'boolean');
   const stats = { n: 0, ok: 0, fail: {} };
@@ -99,7 +100,7 @@ function createStepper(bot, { token = null, busy = null } = {}) {
   const headHeld = () => typeof bot._mcaSteered === 'function' && !!bot._mcaSteered();
   const busyWhy = () => {
     try { const b = typeof busy === 'function' ? busy() : null; if (b) return String(b); } catch (e) { swallow('step:busy', e); }
-    try { const h = typeof bot._mcaMoveHeld === 'function' ? bot._mcaMoveHeld() : null; if (h) return String(h); } catch (e) { swallow('step:held', e); }
+    try { const h = typeof bot._mcaMoveHeld === 'function' ? bot._mcaMoveHeld() : null; if (h && h !== mine) return String(h); } catch (e) { swallow('step:held', e); }
     return null;
   };
   const finish = (ok, why) => {

@@ -390,3 +390,93 @@ test('rushFinishes : la charge au contact d un tireur entamé n est pas coupée 
   assert.strictEqual(rushFinishes({ rushing: true, dist: 1.3, struck: 0 }), false);
   assert.strictEqual(rushFinishes({ rushing: false, dist: 1.3, struck: 3 }), false);
 });
+
+// ─── MEUTE (25/12, 6 parties, 18 robots) : plusieurs tireurs, le muret de deux blocs a coûté 9,2 PV en 20 s, la charge 6,2. ─────
+// Épisode type, siteD14/NethBot1 17,00 : 5 tireurs, 20 → 3,1 PV en 8 s, 7 flèches.
+const PACK = { dist: 9, health: 20, armorPoints: 15, attackDamage: 6, hasShield: true, shooters: 5, seen: 3, holes: 5, blocks: 40 };
+
+test('meute : un coin caché de tous d abord, sinon la coquille', () => {
+  assert.deepStrictEqual(decideSkeletonResponse(base({ ...PACK, coverAll: true })), { action: 'cover', reason: 'corner_all' });
+  assert.deepStrictEqual(decideSkeletonResponse(base(PACK)), { action: 'shell', reason: 'pack' });
+  assert.strictEqual(decideSkeletonResponse(base({ ...PACK, holes: 6, blocks: 6 })).action, 'shell');
+});
+
+test('meute : plus de 6 ouvertures, pas assez de blocs, ou rien de mesuré → la logique d avant', () => {
+  for (const o of [{ holes: 7 }, { holes: 5, blocks: 4 }, { holes: undefined }]) {
+    assert.deepStrictEqual(decideSkeletonResponse(base({ ...PACK, ...o })), { action: 'block', reason: 'wall' }, JSON.stringify(o));
+  }
+});
+
+test('meute : deux flèches en moins de 4 s et deux tireurs à portée suffisent, même si un seul me voit', () => {
+  const s = { ...PACK, seen: 1, shooters: 2 };
+  assert.strictEqual(decideSkeletonResponse(base(s)).action, 'block');
+  assert.strictEqual(decideSkeletonResponse(base({ ...s, arrows: 2 })).action, 'shell');
+  assert.strictEqual(decideSkeletonResponse(base({ ...s, arrows: 2, seen: 0, los: false })).action, 'shell');
+  assert.strictEqual(decideSkeletonResponse(base({ ...s, arrows: 2, shooters: 1 })).action, 'rush', 'un seul tireur : inchangé');
+});
+
+test('meute : un tireur au contact et personne d autre ne me voit → on le frappe ; un deuxième me voit → on se ferme', () => {
+  assert.deepStrictEqual(decideSkeletonResponse(base({ ...PACK, dist: 3, seen: 1, shooters: 2, arrows: 2 })), { action: 'rush', reason: 'contact' });
+  assert.strictEqual(decideSkeletonResponse(base({ ...PACK, dist: 3, seen: 2 })).action, 'shell');
+  assert.strictEqual(decideSkeletonResponse(base({ ...PACK, dist: 3, los: false, seen: 1, shooters: 2, arrows: 2 })).action, 'shell');
+});
+
+test('meute : rien de neuf dans l eau ni avec une mêlée collée', () => {
+  assert.strictEqual(decideSkeletonResponse(base({ ...PACK, coverAll: true, inWater: true })).reason, 'water');
+  assert.strictEqual(decideSkeletonResponse(base({ ...PACK, coverAll: true, meleeOthers: 1 })).reason, 'melee_mix');
+});
+
+test('un seul tireur : aucune décision ne change, quels que soient les champs de la meute', () => {
+  let n = 0;
+  for (const dist of [2, 3.5, 4.4, 6, 9, 13]) for (const health of [3, 7, 12, 20]) for (const hasShield of [true, false]) for (const coverCell of [true, false])
+    for (const struck of [0, 1, 2]) for (const armorPoints of [0, 15]) for (const los of [true, false]) {
+      const s = base({ dist, health, hasShield, coverCell, struck, armorPoints, los });
+      assert.deepStrictEqual(decideSkeletonResponse({ ...s, seen: los ? 1 : 0, arrows: 2, coverAll: true, holes: 2, blocks: 64 }), decideSkeletonResponse(s), JSON.stringify(s));
+      n++;
+    }
+  assert.strictEqual(n, 1152);
+});
+
+test('findCoverCell, plusieurs tireurs : la case cachée de TOUS, pas du seul premier', () => {
+  // Un pilier au sud masque (1,64,0) au tireur du sud ; celui de l est la voit. Un mur en L plus loin cache (-2,64,0) des deux.
+  const S = { x: 1.5, y: 64, z: 10.5 }, E = { x: 10.5, y: 64, z: 0.5 };
+  const L = [[-2, 64, 1], [-2, 65, 1], [-1, 64, 1], [-1, 65, 1], [-1, 64, 0], [-1, 65, 0]];
+  const isSolid = world([[1, 64, 1], [1, 65, 1]].concat(L));
+  const from = { x: 0.5, y: 64, z: 0.5 };
+  const one = findCoverCell({ from, shooter: S, isSolid, radius: 4 });
+  assert.deepStrictEqual([one.x, one.y, one.z], [1, 64, 0]);
+  assert.deepStrictEqual(findCoverCell({ from, shooters: [S], isSolid, radius: 4 }), one, 'une liste d un seul : le même résultat');
+  const both = findCoverCell({ from, shooters: [S, E], isSolid, radius: 4 });
+  assert.ok(both, 'une case cachée des deux existe');
+  for (const sh of [S, E]) {
+    assert.strictEqual(shooterSees({ shooter: sh, target: { x: both.x + 0.5, y: both.y, z: both.z + 0.5 }, blockAt: (q) => ({ boundingBox: isSolid(q.x, q.y, q.z) ? 'block' : 'empty' }) }), false);
+  }
+  assert.strictEqual(findCoverCell({ from, shooters: [S, E, { x: -10.5, y: 64, z: -0.5 }], isSolid, radius: 4 }), null, 'vu de partout');
+});
+
+test('findCoverCell, plusieurs tireurs : une case derrière une cloison ne compte pas (4 pas, en marchant)', () => {
+  // Couloir est-ouest ; la case (0,64,-2) est dans la galerie d à côté, fermée : cachée de tous, mais il faudrait creuser.
+  const air = new Set();
+  for (let x = -12; x <= 12; x++) for (const y of [64, 65]) { air.add([x, y, 0].join()); air.add([x, y, -2].join()); }
+  const isSolid = (x, y, z) => !air.has([x, y, z].join());
+  const at = { from: { x: 0.5, y: 64, z: 0.5 }, isSolid, radius: 4 };
+  const S = { x: 9.5, y: 64, z: 0.5 }, W = { x: -9.5, y: 64, z: 0.5 };
+  assert.strictEqual(findCoverCell({ ...at, shooters: [S, W] }), null);
+  air.add('0,64,-1'); air.add('0,65,-1');                     // le passage existe
+  const c = findCoverCell({ ...at, shooters: [S, W] });
+  assert.deepStrictEqual([c.x, c.y, c.z], [0, 64, -1]);
+});
+
+test('exitWay : vers le diamant s il n est pas du côté des tireurs, sinon dos à eux, et seulement par la roche', () => {
+  const { exitWay } = require('./skeletonResponse');
+  const self = { x: 0.5, y: 64, z: 0.5 };
+  const shooters = [{ x: 9, y: 64, z: 1 }, { x: 8, y: 64, z: -2 }];             // à l est
+  const rock = (free) => (dx, dz) => (free.includes(`${dx},${dz}`) ? 0 : 8);
+  const way = (o) => { const w = exitWay({ self, shooters, rock: rock([]), ...o }); return w && [w.dx, w.dz]; };
+  assert.deepStrictEqual(way({}), [-1, 0], 'dos à eux');
+  assert.deepStrictEqual(way({ target: { x: -2, y: 60, z: 12 } }), [0, 1], 'le diamant au sud');
+  assert.deepStrictEqual(way({ target: { x: 12, y: 60, z: 2 } }), [-1, 0], 'le diamant est derrière eux');
+  assert.deepStrictEqual(way({ target: { x: -2, y: 60, z: 12 }, rock: rock(['0,1']) }), [-1, 0], 'le sud donne dans la grotte');
+  assert.strictEqual(way({ rock: rock(['-1,0', '0,1', '0,-1']) }), null, 'jamais vers eux');
+  assert.strictEqual(way({ rock: () => 2 }), null, 'deux blocs de roche, puis la grotte d à côté');
+});

@@ -81,6 +81,8 @@ async function _takeCover(bot, shooter, opts) {
   let error = null;
   async function _placeOn(ref, face, target) {
     if (bot._mcaPlaceReady) await bot._mcaPlaceReady(target);   // la flèche d'un autre d'abord, hors du délai de la pose (pillarPlace.js)
+    // `opts.snap` : la tête d'un coup sur la face ; sinon placeBlock la tourne à 3 rad/s, jusqu'à une seconde par bloc.
+    if (opts.snap) await bot.lookAt(ref.position.offset(0.5 + face.x / 2, 0.5 + face.y / 2, 0.5 + face.z / 2), true);
     let timer = null;
     const outcome = await Promise.race([
       Promise.resolve().then(() => bot.placeBlock(ref, face)).then(() => 'placed', (e) => { error = String((e && e.message) || e); return 'place_rejected'; }),
