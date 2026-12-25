@@ -47,6 +47,8 @@ async function waitForApex(bot, opts = {}) {
  */
 async function pillarUp(bot, { height = 1 } = {}, token = null, opts = {}) {
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  // `token.gone` : téléporté ou mort en pleine pose (25/12). Les touches sont à celui qui a pris la suite, on ne les lâche pas à sa place.
+  const drop = () => { if (!(token && token.gone)) { try { bot.setControlState('jump', false); } catch (e) {} } };
   let placed = 0;
   for (let i = 0; i < height; i++) {
     if (token && token.cancelled) return { ok: placed > 0, placed, cancelled: true };
@@ -87,11 +89,13 @@ async function pillarUp(bot, { height = 1 } = {}, token = null, opts = {}) {
 
     let success = false;
     for (let attempt = 0; attempt < 2 && !success; attempt++) {
+      if (token && token.cancelled) return { ok: placed > 0, placed, cancelled: true };   // une pose qui n'aboutit pas dure 5 s : pas une seconde
       if (bot._mcaPlaceReady) await bot._mcaPlaceReady(feet);   // sous un arc bandé : la flèche au sol, le saut après (pillarPlace.js)
       const startY = bot.entity && bot.entity.position ? bot.entity.position.y : null;
       try { bot.setControlState('jump', true); } catch (e) {}
       const apex = await waitForApex(bot, { sleep, timeoutMs: apexTimeoutMs, pollMs: opts.pollMs, startY, minDy: apexMinDy });
-      if (!apex) { try { bot.setControlState('jump', false); } catch (e) {} continue; } // saut raté → retente
+      if (token && token.cancelled) { drop(); return { ok: placed > 0, placed, cancelled: true }; }
+      if (!apex) { drop(); continue; } // saut raté → retente
       try {
         // ⚠️ Le JUMP reste TENU pendant la pose (retour live Massii 2026-07-15) : le couper avant
         // fait retomber le bot pendant le roundtrip placeBlock → pose sous le niveau max → échec.
@@ -99,7 +103,7 @@ async function pillarUp(bot, { height = 1 } = {}, token = null, opts = {}) {
         const b = bot.blockAt(feet);                         // le bloc posé occupe l'ancienne case des pieds
         success = !!(b && b.boundingBox === 'block');        // #6 : pose confirmée, pas de ghost
       } catch (e) { /* pose ratée (timing) → retry */ }
-      try { bot.setControlState('jump', false); } catch (e) {}
+      drop();
       if (!success) await sleep(250);                        // retomber avant de retenter
     }
     if (!success) return { ok: placed > 0, placed, reason: 'place_failed' };

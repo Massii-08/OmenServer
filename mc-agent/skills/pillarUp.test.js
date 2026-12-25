@@ -86,3 +86,22 @@ test('pillarUp : le JUMP reste TENU pendant la pose (coupé après) — sinon le
   assert.strictEqual(jumpAtPlace, true, 'jump doit être TENU au moment du placeBlock');
   assert.strictEqual(ctl.jump, false, 'jump coupé après la pose');
 });
+
+test('pillarUp : arrêté pendant une pose qui n aboutit pas → pas de second essai (5 s de trop par essai) ; téléporté, il ne touche plus au saut', async () => {
+  const essai = async (gone) => {
+    let poses = 0; let y = 64; const ctl = {};
+    const tok = { cancelled: false };
+    const bot = {
+      entity: { get position() { return { x: 0.5, y, z: 0.5, floored: () => ({ x: 0, y: 64, z: 0, offset: (a, b, c) => ({ x: a, y: 64 + b, z: c }) }) }; }, velocity: { y: 0 } },
+      inventory: { items: () => [{ name: 'dirt', count: 5 }] },
+      blockAt: (p) => (p.y === 63 ? { boundingBox: 'block', name: 'stone', position: p } : { boundingBox: 'empty', name: 'air', position: p }),
+      equip: async () => {}, lookAt: async () => {},
+      setControlState: (k, v) => { ctl[k] = v; },
+      placeBlock: async () => { poses++; tok.cancelled = true; tok.gone = gone; if (gone) ctl.jump = 'la course'; throw new Error('blockUpdate did not fire'); },
+    };
+    const r = await pillarUp(bot, { height: 3 }, tok, { sleep: async () => { y = y > 64 ? 64 : 65; }, apexTimeoutMs: 200, pollMs: 1 });
+    return [poses, r.placed, r.cancelled, ctl.jump];
+  };
+  assert.deepStrictEqual(await essai(null), [1, 0, true, false]);
+  assert.deepStrictEqual(await essai('teleported'), [1, 0, true, 'la course'], 'la touche est à celui qui a pris la suite');
+});

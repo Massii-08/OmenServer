@@ -24,7 +24,7 @@ const { installOxygenGuard } = require('./oxygen');
 const { installHurtLog } = require('./hurtLog');   // chute, stalagmite, feu, noyade : ce qui blesse, avec les PV avant et après
 const { installWallEscape } = require('./wallEscape');   // coincé dans un bloc (siteD1/NethBot3, 2,56 min)
 const { installReflexes, RANGED, DEFENSIVE_HEALTH, isFleeOnlyMob, FOODS, EMERGENCY_FOODS, tryEat, pickFood, eatWanted } = require('./reflexes');
-const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS } = require('./lowhp');
+const { lowHpStep, craftBlockedAtLowHp, isLowHpSkip, lowHpTargetFor, LOWHP_RECOVERY_BUDGET_MS, LOWHP_FOOD_RUN_TTL_MS, LOWHP_HIDDEN_DIST, LOWHP_THREAT_RADIUS, LOWHP_CONTACT_DIST } = require('./lowhp');
 const { healEatWanted, eatEffective, itemCount, noEffectBackoffMs, eatLockWaitMs, shareConsume, cookFirstWhenHurt, EAT_LOCK_MS, MAX_HEAL_BITES, combatEatBlocked, COMBAT_EAT_REACH } = require('./eatSafe');
 const { decideReaction } = require('./triggers');
 const { loadCommands, isAllowed, buildCommandDocs } = require('./commands');
@@ -921,7 +921,8 @@ let _imminentBusy = false;    // anti-rafale : un seul warp de sauvetage PV à l
 // 4 s sur 5, il coupait le duel, le repli et la fuite d'un bot à 6 PV (carteE8/NethBot2, mort 4,5 s après).
 let _imminentRescue = false;
 let _imminentSeq = 0;         // numéro du départ qui tient la main : la minuterie d'un autre ne la lui prend pas
-let _imminentRetryAt = 0;     // le dernier départ n'a pas abouti : pas de nouvel essai avant
+let _imminentRetryAt = 0;     // le dernier départ n'a pas abouti, ou il vient de rentrer : pas de nouvel essai avant
+let _homeRest = { at: 0, life: 0 };   // dernière fuite aboutie, et la vie qui l'a faite (justFled)
 let _imminentHp = 20;         // PV du dernier paquet : une baisse réveille le chien de garde sans attendre sa seconde
 let _markNextAt = 0;          // rythme propre du signet
 let _corneredAt = 0;          // adossé à un zombie qui tue en deux coups, rien à fermer ni où courir (crowdTick)
@@ -1311,7 +1312,7 @@ setInterval(() => {
     // `_nightHold` idem (discipline de nuit, 19/10 soir) : un /home de rappel arracherait le bot nu à
     // l'abri qu'il est en train de reprendre — la nuit, c'est la discipline qui possède le bot.
     // `_caveTripBusy` idem (23/12) : un trajet vers le fer n'est pas une dérive. Ni le mineur à son chantier, sous terre (atWorkSite).
-    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0 || _caveTripBusy || _furnaceJobBusy || atWorkSite({ pos: p, work: _workSet ? _workPos : null });
+    const busy = !!bot.targetDigBlock || _stillBusy || _imminentBusy || (typeof justFled === 'function' && justFled()) || _smeltOppBusy || _armorBusy || _nightHold || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _skelRushBusy || _huntCookBusy > 0 || _caveTripBusy || _furnaceJobBusy || atWorkSite({ pos: p, work: _workSet ? _workPos : null });
     // `_confineGraceUntil` (fix run10) : un trek lointain arrivé noyé/sous terre n'a pas posé sa base ;
     // le rappeler à l'ancre le renverrait dans la zone morte qu'il vient de quitter (18 cas mesurés).
     const graceHold = Date.now() < _confineGraceUntil;
@@ -1438,7 +1439,7 @@ async function tryRegroup(opts = {}) {
   if (_caveTripBusy || _skelRushBusy) return { ok: false, reason: 'busy' };
   if (typeof mateArriving === 'function' && mateArriving()) return { ok: false, reason: 'busy' };
   if (opts && opts.periodic) {
-    const longTask = _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || !!bot.targetDigBlock
+    const longTask = _stillBusy || _imminentBusy || (typeof justFled === 'function' && justFled()) || _smeltOppBusy || _armorBusy || _migrating || !!bot.targetDigBlock
       || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _huntCookBusy > 0 || (typeof goalPrepNow === 'function' && goalPrepNow());
     if (longTask || isMiningGoal(_curGoal)) return { ok: false, reason: 'busy' };
   }
@@ -1506,7 +1507,7 @@ async function trySquad() {
   // ramènerait au chef au milieu de la marche (ou de la chasse sur place) sans qu'il ait mangé.
   // `_craftDepth` (fix 20/10) : un /tpa tiré pendant un craft à la table laissait la table à 100 blocs
   // (`squad_join` → `table_abandoned` → `t1_sword craft_failed`, NethBot2 session 278).
-  const busy = !!bot.targetDigBlock || (typeof mateArriving === 'function' && !!mateArriving()) || (typeof goalPrepNow === 'function' && goalPrepNow()) || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
+  const busy = !!bot.targetDigBlock || (typeof justFled === 'function' && justFled()) || (typeof mateArriving === 'function' && !!mateArriving()) || (typeof goalPrepNow === 'function' && goalPrepNow()) || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping || _deathDebtBusy || _foodTripBusy || _exploreBusy || _caveTripBusy || _craftDepth > 0 || _skelRushBusy || _huntCookBusy > 0;
   const pick = squadTarget({
     // `y`/`ironZone` de SOI : sans eux un mineur productif se croirait « rien du tout » et
     // remonterait rejoindre un flâneur resté en surface — l'inverse exact du but.
@@ -1694,7 +1695,7 @@ function claimDiamond(t) {
 let _assistBusy = false;
 let _lastAssistAt = 0;
 function teamAssistTick() {
-  if (_assistBusy || _stillBusy || _imminentBusy) return null;
+  if (_assistBusy || _stillBusy || _imminentBusy || (typeof justFled === 'function' && justFled())) return null;
   if (!bot.entity || !presence) return null;
   // Mes propres réflexes gèrent MES agresseurs : ici on ne parle que de secourir l'autre.
   if (bot.health != null && bot.health <= DEFENSIVE_HEALTH) return null;
@@ -3503,7 +3504,7 @@ function mateGateNow(skill, hasSafe, { near = false, guarded = false } = {}) {
   return rdvPure.receiverGate({ hp: near ? 20 : bot.health, inWater: isInWater(bot), threat: _seenThreatDist(), skill, guarded: guarded && !(walled && atMyBase()),
     fighting: _skelRushBusy || duelActive() || !!(bot.pvp && bot.pvp.target && canSeeEntityNow(bot.pvp.target)), sheltered: !!_shelterInFlight || _nightHold > 0, hasSafe,
     // Devant sa viande qui cuit, il répond comme avant : healCook rend la main, le lot se reprend au retour. En forme (cookMeatOvens) : vingt secondes, on attend.
-    busy: (_stillBusy && !walled && !(typeof _healCooking !== 'undefined' && _healCooking)) || _imminentBusy || _smeltOppBusy || (_armorBusy && !_forgeWait) || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
+    busy: (_stillBusy && !walled && !(typeof _healCooking !== 'undefined' && _healCooking)) || _imminentBusy || (typeof justFled === 'function' && justFled()) || _smeltOppBusy || (_armorBusy && !_forgeWait) || _migrating || _escaping || _deathDebtBusy || _foodTripBusy
       || _craftDepth > 0 || _huntCookBusy > 0 || !!bot.currentWindow || (typeof _healCooking !== 'undefined' && _healCooking === 'lot') });
 }
 
@@ -4493,6 +4494,7 @@ async function foodFirstStep(g, gen) {
   let acted = false;
   for (;;) {
     if (_tok.cancelled || lifeStale(gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+    if (typeof arrivalHolds === 'function' && await arrivalHolds(gen)) continue;   // la chasse l'a renvoyé chez lui blessé
     if (typeof _rdvPending !== 'undefined' && _rdvPending && !_shelterInFlight) { await rdvReceiveStep(gen); continue; }   // un équipier m'appelle à ma base : il a à manger
     const now = Date.now();
     const dying = canDie && dyingNow();
@@ -4916,7 +4918,7 @@ function grazeCutTick() {
   if (!GRAZE_CUT.has(_curGoal.skill) || _grazeDay.cuts >= 4) return;
   const woodFirst = typeof woodBeforeHunt === 'function' && woodBeforeHunt(_curGoal);
   if (Date.now() - _curGoal.at < (woodFirst || (_curGoal.skill !== 'mountainIron' && bot.food > GRAZE_HUNGER) ? WOOD_FIRST_MS : 8000)) return;
-  if (_foodRunBusy || _huntCookBusy > 0 || _rdvBusy || _rdvPending || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping
+  if (_foodRunBusy || _huntCookBusy > 0 || _rdvBusy || _rdvPending || _stillBusy || _imminentBusy || (typeof justFled === 'function' && justFled()) || _smeltOppBusy || _armorBusy || _migrating || _escaping
     || _deathDebtBusy || _foodTripBusy || _craftDepth > 0 || _nightHold > 0 || _shelterInFlight || bot.currentWindow || (bot.pvp && bot.pvp.target)
     || isInWater(bot) || criticalGesture()) return;
   const look = grazeLook(true);
@@ -6689,7 +6691,7 @@ function caveHpAllowed() {
   return _noRegenAt > 0 && Date.now() - _noRegenAt < NO_REGEN_MINE_MS && Number(hp) >= NO_REGEN_MINE_MIN_HP;
 }   // garde de skill sans issue : pause avant la relance du but
 async function recoverLowHp(goalName, opts = {}) {
-  const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
+  const _tok = opts.tok || taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   if (_lowHpRecoverBusy) { await sleep(2000); return { outcome: 'busy' }; }
   // `targetHp` (24/10) : garde PV d'un skill (caveHunt `low_hp` < 12) → récupérer jusqu'à elle.
   const targetHp = Number.isFinite(opts.targetHp) ? opts.targetHp : undefined;
@@ -6744,7 +6746,7 @@ async function recoverLowHp(goalName, opts = {}) {
         const n = await withTimeout(nightSeal(), 10000, () => {});
         at = here();
         emit({ type: 'low_hp_seal', placed: typeof n === 'number' ? n : 0, hp: bot.health });
-      } else if (step === 'food_run') {
+      } else if (step === 'food_run' && !(typeof justFled === 'function' && justFled())) {   // à peine rentré, elle serait refusée et comptée cinq minutes
         _lowHpFoodRunAt = Date.now();
         try { await foodRunTick({ inGoal: true }); } catch (e) { swallow('survival:food_run', e); /* best-effort : ses propres portes décident */ }
       } else {
@@ -7398,6 +7400,7 @@ function mealKeepsRaw() { return typeof _mealTrip !== 'undefined' && _mealTrip.b
 
 /** Les mangeurs qui ne passent pas par le filet (réflexe, tick de survie) se taisent : healCook mange lui-même, ou le cru attend son four. */
 function healHoldsBite({ sealed = false } = {}) {
+  if (!sealed && typeof arrivalHoldsBite === 'function' && arrivalHoldsBite()) return true;
   if (_healCooking) return true;
   if (!(bot.health <= HEAL_LOT_HP) && !mealKeepsRaw()) return false;
   const food = pickFood(bot.inventory.items() || []);
@@ -7799,6 +7802,7 @@ function foodTripState() {
   let inWater = false;
   try { inWater = isInWater(bot); } catch (e) { inWater = false; }
   const owner = taskCtl.active;      // 'autonomous' (planner ET mappeur) ou rien ; tout autre nom = un ORDRE direct (follow, guard, take…) ou la migration
+  const fled = (_imminentBusy && _imminentRescue) || (typeof justFled === 'function' && justFled());   // en fuite, ou rentré il y a moins de douze secondes
   return {
     // `bot.time` peut manquer juste après un spawn : null = heure inconnue → la décision ne part PAS,
     // plutôt que de conclure « il fait jour » et marcher 75 s au crépuscule.
@@ -7810,11 +7814,11 @@ function foodTripState() {
     // Mêmes gardes que le ramassage après combat (lootAfterCombat) : la survie passe devant, et un
     // combat en cours (bot.pvp.target) n'est pas le moment de partir marcher.
     busyWhy: (() => {
-      const w = { imminent: _imminentBusy && _imminentRescue, panic: panicInFlight, armor: _armorBusy, base: _baseBusy, escaping: _escaping,
+      const w = { imminent: fled, panic: panicInFlight, armor: _armorBusy, base: _baseBusy, escaping: _escaping,
         death_debt: _deathDebtBusy, water: inWater, fight: !!(bot.pvp && bot.pvp.target) };
       return Object.keys(w).filter((k) => w[k]).join('+') || null;
     })(),
-    busy: !!((_imminentBusy && _imminentRescue) || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
+    busy: !!(fled || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
       || (bot.pvp && bot.pvp.target)),
     tripBusy: _foodTripBusy,
     // SORTIE LONGUE due (24/10, foodTrip.longTripDue) : poche à 0 et une sortie courte ratée il y a < 30 min
@@ -9483,7 +9487,7 @@ const FORCED_SHELTER_MIN_GAP_MS = 60 * 1000;
  * REJOIGNAIENT). Annule son jeton (le creusage borné s'arrête au prochain relevé), libère le verrou
  * `_shelterInFlight`/`_shelterTok`, et oublie la case tenue et la sortie différée. Jamais de throw.
  */
-function abortShelterOnDeath() {
+function abortShelterOnDeath(action = 'death_abort') {
   try {
     const had = !!_shelterInFlight;
     if (_shelterTok) { try { _shelterTok.cancelled = true; } catch (e) {} }
@@ -9491,7 +9495,7 @@ function abortShelterOnDeath() {
     _shelterTok = null;
     _stillBusy = false;
     if (bot) { bot._mcaShelterCell = null; bot._mcaShelterPending = null; }
-    if (had) emit({ type: 'shelter', action: 'death_abort' });
+    if (had) emit({ type: 'shelter', action });
   } catch (e) { /* best-effort */ }
 }
 
@@ -9837,7 +9841,7 @@ async function maybeNightShelter(proactive = false, opts = {}) {
           if (!ok && wentHome && reason !== 'cancelled') _mapperHomeShelterFailedAt = Date.now();   // ce home ne vaut rien cette nuit
           emit({ type: 'mapper_night', phase: ok ? 'dawn' : 'shelter_failed', where: wentHome ? 'home' : 'here', reason });
         }
-      } finally { _stillBusy = false; }
+      } finally { if (!_shelterTok || _shelterTok === shTok) _stillBusy = false; }   // comme hideFromThreat
     })();
     // Posé SANS await intermédiaire depuis la décision : un appelant concurrent voit l'abri en cours.
     _shelterInFlight = run;
@@ -11018,7 +11022,7 @@ let _nightWorkTriedNight = null;  // { night, n, at } : essais de surface de cet
 let _nightWorkShelterTriedNight = null;
 const _nightDash = { night: null, tries: 0, busy: false };   // courte coupe de nuit (nightWork.nightWoodDash)
 const NIGHT_HAND_WAIT_MS = 12000;
-let _nightPreempted = null;            // nom du but coupé par nightHandToPlanner (lu par runSkillWithTelemetry)
+let _nightPreempted = null;            // nom du but coupé par nightHandToPlanner, ou par un retour blessé (arrivalShelter) ; lu par runSkillWithTelemetry
 
 /**
  * Un minuteur veut abriter le bot : le planner s'en charge-t-il ? true = oui (il tient déjà la nuit, ou son skill
@@ -13544,6 +13548,8 @@ async function runSkillWithTelemetry(g) {
   const _gen = _lifeGen;
   const _begin = Date.now();
   if (migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
+  const _back = typeof arrivalHolds === 'function' ? await arrivalHolds(_gen) : null;   // rentré blessé : l'abri et le repas d'abord
+  if (_back) return _back;
   if (typeof reclaimStandingTable === 'function') await reclaimStandingTable(typeof nightLockdownNow === 'function' && nightLockdownNow() ? null : g);   // avant que l'abri ou la faim n'emmène le bot
   // Un donneur m'attend à ma base (rendezvous.js). Au retour, le but choisi avant n'est plus forcément le bon.
   if (typeof rdvReceiveStep === 'function' && await rdvReceiveStep(_gen)) return lifeStale(_gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'rdv' };
@@ -13656,6 +13662,8 @@ async function runSkillWithTelemetry(g) {
   const _iron = typeof ironChoiceStep === 'function' ? await ironChoiceStep(g) : null;   // quelle grappe, montagne ou grotte : au prix du trajet, d'ici
   if (taskToken.cancelled || lifeStale(_gen) || migrationOwnsBot()) return { ok: false, reason: 'cancelled' };
   if (_iron && !_iron.loose) return _iron;
+  const _back2 = typeof arrivalHolds === 'function' ? await arrivalHolds(_gen) : null;   // … pendant ces préparatifs
+  if (_back2) return _back2;
   const _t0 = Date.now();
   const _wood0 = g.skill === 'gatherLog' && typeof woodHeld === 'function' ? woodHeld() : 0;
   // `_skillInFlight` encadre l'exécution RÉELLE du skill : boundedTask annule le jeton d'un skill expiré et
@@ -14335,6 +14343,7 @@ function _caveBudgetRecord(r) {
 // de lui. Un trajet coupé rend `interrupted` : ce n'est pas un verdict sur la grotte (pas de disjoncteur),
 // et la grappe n'est mise de côté qu'à la 2e coupure en 10 min (sinon le planner la reprendrait en boucle).
 let _tpCount = 0;                    // téléportations vues (onTeleport) — lu pendant le trajet (niveau module, piège #56)
+let _tpAt = 0;                       // et l'instant de la dernière : une arrivée se compte de là (fledHome)
 let _mountainBusy = false;           // chantier de fer de montagne en cours — lu par le même timer (23/12 : 1108 buts posés par-dessus les nôtres)
 let _routeBusy = false;              // trajet calculé en cours (_mountainRoute) : la main et le sol sont à lui — lu par le ramassage au passage et `unjam`
 const _routeSnags = routeSnags();     // où les trajets calculés se sont arrêtés : deux fois au même endroit, le suivant passe ailleurs
@@ -16411,11 +16420,19 @@ function holdImminent(ms) {
   return release;
 }
 
+/** Rentré par une fuite il y a moins de 12 s : ni équipe, ni chasse, ni ramassage. Le verrou d'urgence, lui, est rendu (duel, bouclier, soins, grotte). */
+function justFled() {
+  return Date.now() - _homeRest.at < homewarp.FLED_REST_MS && _homeRest.life === _lifeGen;
+}
+
 /** Chien de garde des PV : 1 / s (onSpawn) et à chaque coup reçu (imminentOnHurt). */
 function imminentTick() {
   // La charge sur un squelette prend le jeton, celui du planner est annulé : la garde des PV continue quand même (carteE13/NethBot3, 24/12 :
   // 20 PV à 0 en quatre flèches ; 133 charges, aucune alerte, 44 finies à 7 PV ou moins, 11 morts). Un bot arrêté n'a plus de tâche.
   if (_imminentBusy || (taskToken.cancelled && taskCtl.active !== 'skeleton_rush')) return;
+  // À peine rentré : ni /home, ni signet de mort par-dessus celui d'une vraie mort, ni alerte contre sa propre maison. Il se bat ou se ferme.
+  if (typeof justFled === 'function' && justFled()) return;
+  if (typeof _arrival !== 'undefined' && _arrival && _arrival.step === 'shut' && cellSealedNow()) return;   // fermé, il se soigne : les monstres comptés à travers la terre l'en feraient sortir
   const now = Date.now();
   const s = imminentState();
   // Verdict DÉGRADÉ si le /home safe vient d'être refusé ou si le home est campé : cf. imminentVerdictNow.
@@ -16450,7 +16467,14 @@ function imminentTick() {
     skeletonRushYield('imminent');
     try { stopMotion({ force: true, vital: s.lavaNear ? 'lava_escape' : (s.inWater ? 'drown_escape' : 'imminent_escape') }); } catch (e) {}
     // Face à un seul ennemi, le mur préalable (jusqu'à 6 s) coûte plus que le départ : /home tout de suite.
-    const late = (r) => { if (r && r.warped) return; _imminentRetryAt = Date.now() + IMMINENT_RETRY_MS; release(); };   // pas parti : il se bat
+    // Pas parti : il se bat. Rentré : la main est rendue tout de suite (25/12, le verrou restait douze secondes : 19 fuites sur 120 frappées là-bas sans
+    // un bouclier levé, 4 morts), et il se met à l'abri (fledHome).
+    const late = (r) => {
+      const home = !!(r && r.warped);
+      _imminentRetryAt = Date.now() + (home ? homewarp.FLED_REST_MS : IMMINENT_RETRY_MS);
+      release();
+      if (home && typeof fledHome === 'function') fledHome(now);
+    };
     safeWarpHome('safe', solo || (typeof _lavaExit !== 'undefined' && _lavaExit) ? { ctx: 'imminent', tactic: 'none' } : { ctx: 'imminent' }).then(late, late);
     if (s.nearbyHostiles >= NEST_MOBS) noteNest(bot.entity.position, 'imminent', s.nearbyHostiles);
     else if (!s.inWater && !s.lavaNear) { const f = bot.entity.position; _fledAt = { x: f.x, y: f.y, z: f.z, at: now }; }
@@ -16482,6 +16506,138 @@ function imminentOnHurt() {
   _imminentHp = hp;
   if (!(hp > 0 && hp < was && hp <= homewarp.SWARM_ESCAPE_HP)) return;
   try { imminentTick(); } catch (e) { swallow('imminent:hurt', e); }
+}
+
+// ─── RENTRÉ BLESSÉ PAR /home : SE FERMER, PUIS MANGER (25/12) ─────────────────────────────────────
+// 18 parties, 120 fuites réussies : 19 frappées dans les 12 s (80 PV), 4 morts dans les 36 s, et 7,7 s avant la première action utile (28 s pour un quart).
+// siteD18/NethBot1, 15,93 : 1,5 PV, la nuit, dix secondes debout, mort. S'enterrer prend 3,4 s (siteC13/NethBot3, 14,22) : le trou d'abord, le repas dedans.
+// ⚠️ NIVEAU MODULE (piège #56) : lu par le chien de garde des PV, les mangeurs et le planner.
+const ARRIVAL_HURT_HP = 12;
+const ARRIVAL_FOE_DIST = 24;
+const ARRIVAL_WINDOW_MS = 15000;      // toujours dehors (un monstre collé, pas de sol à creuser) : la suite est au planner
+const ARRIVAL_HEAL_MS = 3 * 60000;    // = les trois tours de healFirstStep
+let _arrival = null;                  // arrivée en cours { at, until, step: null | 'dig' | 'shut', here(), run }
+
+/** Monstres connus à 24 blocs ou moins, vus ou non. */
+function arrivalFoes() {
+  const p = bot.entity && bot.entity.position;
+  return p ? dashThreatsNow({ x: p.x, y: p.y, z: p.z }).filter((t) => t.d <= ARRIVAL_FOE_DIST) : [];
+}
+
+/** Blessé et à ciel ouvert, la nuit ou un monstre pas loin. */
+function arrivalExposed() {
+  if (!(bot.health > 0 && bot.health < ARRIVAL_HURT_HP) || isInWater(bot) || nightUndergroundNow() || cellSealedNow()) return false;
+  return isNight(bot) || arrivalFoes().length > 0;
+}
+
+/** Une bouchée prend les mains 1,6 s, donc la pelle : pas avant que le trou soit fermé, ni pendant que le sol de l'arrivée se juge (0,6 s). */
+function arrivalHoldsBite() {
+  if (_arrival) return _arrival.step === 'dig' && !_meleePillar && _arrival.here() && Date.now() < _arrival.until && !cellSealedNow();
+  return _imminentBusy && _imminentRescue && Date.now() - _tpAt < 1500 && arrivalExposed();
+}
+
+/** Un /home de secours, parti à `since`, vient d'aboutir (imminentTick) : il reste ici (justFled), se ferme s'il est exposé, et l'arrivée est tracée. */
+function fledHome(since) {
+  if (!(bot.health > 0) || _bornAt > since) return;          // mort en gagnant la rive
+  try {
+    const now = Date.now();
+    _homeRest = { at: now, life: _lifeGen };
+    const at = _tpAt >= since ? _tpAt : now;                 // depuis le téléport, le verdict du sol (0,6 s) ou la rive ont pris du temps
+    arrivalTrace(at).catch((e) => swallow('arrival:trace', e));
+    arrivalCare(at);
+  } catch (e) { swallow('arrival', e); }
+}
+
+/** Un autre conduit : charge sur un squelette, fuite à pied, migration, ordre d'un joueur. */
+function arrivalYields() {
+  return _skelRushBusy || _escaping || _migrating || (taskCtl.active !== 'skeleton_rush' && isOrderOwner(taskCtl.active));   // finie, la charge garde ce nom jusqu'à la relance du planner
+}
+
+/** L'arrivée prend la main si elle le doit. Elle vaut pour cette vie et cet endroit : un autre téléport ou la mort la finissent. */
+function arrivalCare(at) {
+  if ((_arrival && _arrival.here()) || IS_MAPPER || !arrivalExposed()) return;
+  if (_rdvPending && bot.health > rescue.HURT_HP) return;    // un donneur l'appelle, et il tient debout
+  const life = _lifeGen;
+  const tp = _tpCount;
+  const a = { at, until: Date.now() + ARRIVAL_WINDOW_MS, step: 'dig', here: () => !lifeStale(life) && _tpCount === tp, run: null };
+  _arrival = a;
+  a.run = arrivalShelter(a).catch((e) => swallow('arrival:shelter', e)).finally(() => { if (_arrival === a) _arrival = null; });
+}
+
+async function arrivalShelter(a) {
+  const old = _shelterStartedAt < a.at ? _shelterInFlight : null;   // un trou resté là-bas
+  if (old && _shelterTok) _shelterTok.cancelled = true;
+  // Le skill que ce /home a coupé repartirait d'ici aussitôt : son jeton, jamais celui du planner (comme nightHandToPlanner).
+  let t = taskToken;
+  while (t && t.skillParent && t.skillParent.skillParent) t = t.skillParent;
+  const g = t && t.skillParent ? _curGoal : null;
+  if (t && t.skillParent) {
+    if (g) _nightPreempted = g.name;
+    t.cancelled = true;
+    if (!criticalGesture()) stopMotion();
+  }
+  for (let i = 0; i < 5 && ((g && _curGoal === g) || (old && _shelterInFlight === old)); i++) await sleep(100);
+  // Fermé jusqu'à l'aube, il ne relit son jeton que toutes les cinq secondes. Et sa case n'est plus à rouvrir : il en est sorti par /home.
+  if (old && a.here() && (!_shelterInFlight || _shelterInFlight === old)) abortShelterOnDeath('warp_abort');
+  let shut = false;
+  while (!shut && a.here() && Date.now() < a.until && arrivalExposed()) {
+    const foes = foesInSight();
+    // Au contact, le duel, le bouclier, le pilier ou la course décident ; une remise en cours finit d'abord.
+    if (arrivalYields() || (foes.length && foes[0].dist <= LOWHP_CONTACT_DIST) || escapeMaster() || _meleePillar || giftHoldsStill()) { a.step = null; await sleep(250); continue; }
+    const p = bot.entity.position;
+    // Courir avant de creuser seulement devant un monstre EN VUE : la nuit, il y en a toujours un sous la maison.
+    const chased = respawnFleePlan({ self: { x: p.x, y: p.y, z: p.z },
+      threats: foes.map((f) => ({ x: f.ent.position.x, y: f.ent.position.y, z: f.ent.position.z, ranged: RANGED.has(f.name) })) });
+    const last = lastShelterT;
+    a.step = 'dig';
+    const r = await hideFromThreat('arrival', spawnDangerNow(), { maxWaitMs: HEAL_EXIT_WAIT_MS, noFlee: !chased,
+      inside: async ({ sealed, token }) => { shut = true; a.step = 'shut'; await arrivalHeal(a, !!sealed, token); } });
+    lastShelterT = last;                                     // un soin n'est pas l'abri de la nuit : il n'en arme pas le délai (healFirstStep)
+    if (!shut) await sleep(r && r.ok ? 250 : 1000);          // refusé par le sol : pas quatre essais par seconde
+  }
+}
+
+/** Dans sa case : jusqu'à 12 PV, 14 la nuit. Rien ne remonte, ou un donneur l'appelle : il ressort sans attendre. */
+async function arrivalHeal(a, sealed, cell) {
+  const end = Date.now() + ARRIVAL_HEAL_MS;
+  const tok = { get cancelled() { return !!(cell && cell.cancelled) || !a.here() || arrivalYields() || (!!_rdvPending && bot.health > rescue.HURT_HP); } };
+  while (!tok.cancelled && Date.now() < end) {
+    const hp = bot.health;
+    const r = await recoverLowHp('arrival', { targetHp: isNight(bot) ? rescue.healTo(true) : ARRIVAL_HURT_HP, sealed, token: tok, tok, noRun: true });
+    if (r.outcome !== 'busy' && !(r.outcome === 'timeout' && bot.health > hp + 0.5)) break;   // une minute passée et ça remonte encore : on continue
+  }
+  // 6 PV ou moins, la nuit, rien à manger : dehors, le planner le ferait se terrer aussitôt (foodFirstStep). Il est déjà dedans.
+  while (!tok.cancelled && !_rdvPending && lowHpNightHold()) await sleep(1000);
+}
+
+/** Le planner attend la fin de l'arrivée, puis re-décide. null = rien à attendre. */
+async function arrivalHolds(gen) {
+  if (!_arrival || !_arrival.here()) return null;
+  await _arrival.run;
+  return lifeStale(gen) || taskToken.cancelled ? { ok: false, reason: 'cancelled' } : { held: 'arrival' };
+}
+
+/** Ce qu'il est en train de faire : se battre (ou courir), s'enterrer, manger ; null = rien. */
+function arrivalAct(at, hitAt) {
+  if (_meleePillar || escapeMaster() || duelActive() || (bot.pvp && bot.pvp.target) || _auraLastHitAt > hitAt) return 'fight';
+  if (_shelterInFlight && _shelterStartedAt >= at) return 'seal';
+  return eatLockActive() ? 'eat' : null;
+}
+
+/** Une trace par fuite réussie : fermé, ou au bout de 15 s (mort ou reparti : tout de suite). `closed_ms` se compte du téléport. */
+async function arrivalTrace(at) {
+  const life = _lifeGen;
+  const tp = _tpCount;
+  const hitAt = _auraLastHitAt;
+  const end = Date.now() + ARRIVAL_WINDOW_MS;
+  const e = { type: 'safe_arrival', hp: Math.round(bot.health * 10) / 10, night: isNight(bot), foes: arrivalFoes().length, first: null, closed_ms: null };
+  while (!lifeStale(life) && _tpCount === tp && Date.now() < end) {
+    e.first = e.first || arrivalAct(at, hitAt);
+    if (cellSealedNow()) { e.first = e.first || 'seal'; e.closed_ms = Date.now() - at; break; }
+    await sleep(200);
+  }
+  e.first = e.first || 'none';
+  emit(e);
 }
 
 /**
@@ -19789,6 +19945,7 @@ async function hideFromThreat(why, danger, opts = {}) {
       const r = await meleePillarRun(why, pp);
       if (r.ok) return { ok: true, pillar: true };
       if (dead()) return DIED;
+      if (r.why === 'teleported') return { ok: false, reason: 'teleported' };   // ce danger est resté là-bas : pas de trou pour lui ici
       danger = spawnDangerNow() || danger;
     }
   }
@@ -19827,7 +19984,7 @@ async function hideFromThreat(why, danger, opts = {}) {
         dawnWaitMaxMs: maxWaitMs, dawnHardMaxMs: maxWaitMs + HIDE_CLOSE_EXTRA_MS, endWhenDisplaced: () => nightLockdownNow(), inside: opts.inside,
       }), (night || opts.inside ? 13 * 60 * 1000 : 0) + maxWaitMs + 20000,
       () => { tok.cancelled = true; try { stopMotion(); } catch (e) {} });
-    } finally { _stillBusy = false; }
+    } finally { if (!_shelterTok || _shelterTok === tok) _stillBusy = false; }   // rendu (mort, /home), un autre abri l'a peut-être repris
   })();
   _shelterInFlight = run;
   try { await run; } finally {
@@ -20182,7 +20339,16 @@ async function pillarDescend(placed, tok) {
  */
 async function meleePillarRun(why, plan) {
   if (_meleePillar || _shelterInFlight) return { ok: false, placed: 0, why: 'busy' };
-  const tok = { cancelled: false };
+  // PARTI EN PLEIN PILIER (25/12) : sur 18 parties, onze ont continué après le /home, de 0,3 à 14,9 s ; à la maison, ni abri ni but possibles, deux
+  // morts (siteD17/NethBot2 33,21, siteD18/NethBot1 15,93). `gone` : la tour est restée derrière lui.
+  const life = typeof _lifeGen === 'undefined' ? null : _lifeGen;
+  const tp = typeof _tpCount === 'undefined' ? null : _tpCount;
+  const tok = {
+    off: false,
+    get gone() { return life !== null && lifeStale(life) ? 'died' : tp !== null && _tpCount !== tp ? 'teleported' : null; },
+    get cancelled() { return this.off || this.gone !== null; },
+    set cancelled(v) { this.off = v; },
+  };
   const t0 = Date.now();
   const st = { t0, why, placed: 0 };
   _meleePillar = st;
@@ -20201,7 +20367,8 @@ async function meleePillarRun(why, plan) {
         () => { tok.cancelled = true; });
       placed = (up && up.placed) || 0;
       st.placed = placed;
-      if (placed < meleePillar.PILLAR_MIN_HEIGHT || tok.cancelled) {
+      if (tok.gone) endWhy = 'cancelled';
+      else if (placed < meleePillar.PILLAR_MIN_HEIGHT || tok.cancelled) {
         _meleePillarFailAt = Date.now();
         endWhy = tok.cancelled ? 'cancelled' : 'failed';
         emit({ type: 'melee_pillar', phase: 'failed', why, mobs: plan.mobs, h: placed, reason: (up && up.reason) || endWhy });
@@ -20235,19 +20402,36 @@ async function meleePillarRun(why, plan) {
       }
     } catch (e) { endWhy = endWhy || 'error'; }
     finally {
-      _stillBusy = false;
-      if (_creeperHold.owner === 'melee_pillar') releaseGoalHold(_creeperHold);
-      emit({ type: 'melee_pillar', phase: 'down', why: endWhy, mobs: melee, h: placed, took_s: Math.round((Date.now() - t0) / 1000) });
+      if (!tok.gone) {                                         // sinon tout est déjà rendu (plus bas), et ce qu'il voit ici est à un autre
+        _stillBusy = false;
+        if (_creeperHold.owner === 'melee_pillar') releaseGoalHold(_creeperHold);
+        emit({ type: 'melee_pillar', phase: 'down', why: endWhy, mobs: melee, h: placed, took_s: Math.round((Date.now() - t0) / 1000) });
+      }
     }
-    res = { ok: placed >= meleePillar.PILLAR_MIN_HEIGHT && endWhy !== 'failed', placed, why: endWhy };
+    if (!tok.gone) res = { ok: placed >= meleePillar.PILLAR_MIN_HEIGHT && endWhy !== 'failed', placed, why: endWhy };
   })();
-  _shelterInFlight = run;
+  let watch = null;
+  const left = new Promise((resolve) => {
+    watch = setInterval(() => { try { if (tok.gone) resolve(); } catch (e) { swallow('pillar:watch', e); } }, 200);   // la pose en cours, elle, peut durer 5 s
+  });
+  const held = Promise.race([run, left]);                      // ce que rejoignent ceux qui attendent l'abri
+  _shelterInFlight = held;
   _shelterTok = tok;
   _shelterStartedAt = t0;
-  try { await run; } finally {
-    if (_shelterInFlight === run) _shelterInFlight = null;
+  try { await held; } finally {
+    clearInterval(watch);
+    const mine = _shelterInFlight === held;                    // la mort a déjà pu le rendre, et un autre abri le prendre
+    if (mine) _shelterInFlight = null;
     if (_shelterTok === tok) _shelterTok = null;
     if (_meleePillar === st) _meleePillar = null;
+    const gone = tok.gone;
+    if (gone) {
+      if (mine) _stillBusy = false;
+      try { bot.setControlState('jump', false); } catch (e) { swallow('pillar:jump', e); }   // la pose qu'on n'attend plus la tenait
+      if (_creeperHold.owner === 'melee_pillar') releaseGoalHold(_creeperHold);
+      emit({ type: 'melee_pillar', phase: 'down', why: gone, mobs: plan.mobs, h: st.placed, took_s: Math.round((Date.now() - t0) / 1000) });
+      res = { ok: false, placed: st.placed, why: gone };
+    }
   }
   return res;
 }
@@ -22565,7 +22749,7 @@ async function onSpawn() {
     tpWatch.anchor(bot.entity && bot.entity.position);
     wireTeleportDetection(bot, tpWatch, {
       emit,
-      onTeleport: () => { try { stopMotion(); } catch (e) {} noteSafeArrival(); _floatSettleUntil = Date.now() + 15000; _tpCount++; },
+      onTeleport: () => { try { stopMotion(); } catch (e) {} noteSafeArrival(); _tpAt = Date.now(); _floatSettleUntil = Date.now() + 15000; _tpCount++; },
     });
     await tryAuth();
     // ─── WATCHDOG PV « à une seconde de mourir » (warp légitime, NO_GIVE only) ──────────────────
@@ -22901,7 +23085,7 @@ async function sweepFoodDrop() {
     target: { kind: 'Hostile mobs' },
     hostilesNear,
     migrating: _migrating,
-    busy: !!(_imminentBusy || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
+    busy: !!(_imminentBusy || (typeof justFled === 'function' && justFled()) || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
       || (bot.pvp && bot.pvp.target) || (owner && owner !== 'autonomous')),
     goalActive: !!(bot.pathfinder && bot.pathfinder.goal),
     dropDist: pick.dist,
@@ -23088,7 +23272,7 @@ async function lootAfterCombat(target) {
       target,
       hostilesNear,
       migrating: _migrating,
-      busy: !!(_imminentBusy || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
+      busy: !!(_imminentBusy || (typeof justFled === 'function' && justFled()) || panicInFlight || _armorBusy || _baseBusy || _escaping || _deathDebtBusy || inWater
         || (bot.pvp && bot.pvp.target)                   // un NOUVEAU combat a déjà commencé (attack() enchaîne stop puis start)
         || (owner && owner !== 'autonomous')),
       goalActive: !!(bot.pathfinder && bot.pathfinder.goal),
@@ -23663,6 +23847,7 @@ setInterval(async () => {
         return !!e;
       } catch (e) { return false; }
     })();
+    if (typeof justFled === 'function' && justFled()) return;   // blessé, à peine rentré
     const ok = oregrab.shouldGrab({
       // `_shelterInFlight` (discipline de nuit, 19/10 soir) : terré, on ne marche pas vers un minerai et
       // on ne creuse pas la paroi de son propre abri pour un bloc de fer.
@@ -23859,6 +24044,7 @@ let _eatBackoffUntil = 0;
 // bouchée : un hostile à ≤ 3,5 blocs et un coup possible (ou PV > 4). Trace `eat_held_combat` au plus / 5 s.
 let _combatEatHeldEmitAt = -Infinity;
 function _combatEatHeld(tag, { sealed = false } = {}) {
+  if (!sealed && typeof arrivalHoldsBite === 'function' && arrivalHoldsBite()) return true;
   const still = typeof _lavaExit !== 'undefined' && !!_lavaExit && _lavaExit.idle === true;   // il finit de brûler sans bouger : il mange
   if (typeof escapeMaster === 'function' && escapeMaster() && !sealed && !still) return true;   // on court ou on mure : les mains sont prises
   if (!sealed && typeof underFire === 'function' && underFire()) return true;          // un tireur nous voit : d'abord sortir de sa vue
@@ -24101,6 +24287,7 @@ function foodHeldBy() {
 async function foodRunTick({ inGoal = false } = {}) {
   if (_foodRunBusy) return;
   if ((_imminentBusy && _imminentRescue) || panicInFlight || _armorBusy || _baseBusy) return;   // la survie passe devant
+  if (typeof justFled === 'function' && justFled()) return;
   if (typeof lowHpNightHold === 'function' && lowHpNightHold()) return;   // PV critiques, nuit : le planner se terre (foodFirstStep)
   // Blessé et terré : l'abri décide de sa sortie (soleil levé, personne en vue ; trois minutes au plus).
   if (typeof _shelterInFlight !== 'undefined' && _shelterInFlight && bot.health <= 10 && bot.food > 1) return;
@@ -25994,6 +26181,7 @@ setInterval(async () => {
     // `_shelterInFlight` (discipline de nuit, 19/10 soir) : le craft va chercher une table jusqu'à 48 blocs
     // (withCraftingTable) — pas question de sortir du trou pour ça, la pioche attendra l'aube.
     if (_imminentBusy || panicInFlight || _armorBusy || _baseBusy || _migrating || _shelterInFlight) return;
+    if (typeof justFled === 'function' && justFled()) return;
     const plan = pickaxeRecraftPlan(bot.inventory.items());
     const now = Date.now();
     if (now - _lastPickMissingAt >= PICK_MISSING_EMIT_MS) {
@@ -26018,7 +26206,7 @@ if (REGROUP) {
   let _squadBusy = false;
   setInterval(async () => {
     if (_squadBusy) return;
-    if (_imminentBusy || panicInFlight || _baseBusy) return;   // survie et installation d'abord
+    if (_imminentBusy || (typeof justFled === 'function' && justFled()) || panicInFlight || _baseBusy) return;   // survie et installation d'abord
     _squadBusy = true;
     try { await trySquad(); } catch (e) { /* best-effort */ }
     finally { _squadBusy = false; }
@@ -26370,7 +26558,7 @@ const _SMELT_TIMER_OBJ = new Set(['resource', 'diamond', 'iron_armor', 'diamond_
 setInterval(async () => {
   if (_smeltOppBusy) return;   // HORS du try : même piège que le timer d'armure (fonte ≤200 s, tick 60 s)
   try {
-    if (_smeltOppBusy || _armorBusy || _stillBusy || _imminentBusy) return;   // jamais pendant un sauvetage PV
+    if (_smeltOppBusy || _armorBusy || _stillBusy || _imminentBusy || (typeof justFled === 'function' && justFled())) return;   // jamais pendant un sauvetage PV
     if (plannerBusy()) return;                              // fondre = contexte du planner (forgeFrontier, 22/12)
     if (_furnaceJob || _furnaceJobBusy) return;              // le four de mine cuit déjà (fondre en minant)
     if (_migrating) return;   // fix 18/08 : poser/reprendre le four volerait le pathfinder à la jambe de migration

@@ -52,7 +52,7 @@ function sandbox(opts = {}) {
       if (blocks[k]) return solid(p, blocks[k]);
       return opts.rock && opts.rock(p) ? solid(p, 'stone') : { name: 'air', position: p, boundingBox: 'empty' };
     },
-    attacks: 0,
+    attacks: 0, touches: {}, setControlState(k, v) { this.touches[k] = v; },
   };
   const memo = { value: opts.memo || {} };
   const sb = vm.createContext({
@@ -75,8 +75,9 @@ function sandbox(opts = {}) {
     }),
     pillarCalls: 0,
     withTimeout: (p) => p,
-    sleep: async (ms) => { clock += ms || 0; sb.ticks++; if (opts.onSleep) opts.onSleep(sb); },
+    sleep: async (ms) => { clock += ms || 0; sb.ticks++; if (opts.onSleep) opts.onSleep(sb); if (opts.reel) await new Promise((r) => { setTimeout(r, 20); }); },
     ticks: 0,
+    _tpCount: 0, _lifeGen: 1, lifeStale: (g) => g !== sb._lifeGen, setInterval, clearInterval, swallow: (c, e) => { throw e; },
     strikeInPlace: () => { bot.attacks++; sb._auraLastHitAt = clock; },
     hasLineOfSight, vec3Lib: v3,
     clock: () => clock,
@@ -265,6 +266,77 @@ test('tenue : un zombie collé au pied de la tour (masqué par la tour elle-mêm
   const r = await sb.meleePillarRun('tick', sb.meleePillarPlanNow());
   assert.strictEqual(r.why, 'cancelled');
   assert.ok(sb.bot.attacks >= 1);
+});
+
+// ─── TÉLÉPORTÉ OU MORT EN PLEIN PILIER (25/12) : sur 18 parties, onze piliers ont continué après le /home, de 0,3 à 14,9 s ; deux morts
+// (siteD17/NethBot2 33,21 et siteD18/NethBot1 15,93). Minuteries réelles ici : la coupure se mesure en temps réel.
+const avant = (p, ms) => Promise.race([p, new Promise((r) => { setTimeout(() => r('toujours là'), ms); })]);
+const verrous = (sb) => ({ abri: sb._shelterInFlight, jeton: sb._shelterTok, pilier: sb.__get()._meleePillar, immobile: sb._stillBusy, but: sb._creeperHold.owner });
+const RENDU = { abri: null, jeton: null, pilier: null, immobile: false, but: null };
+const etapes = (sb) => sb.events.filter((e) => e.type === 'melee_pillar').map((e) => (e.phase === 'down' ? 'down:' + e.why : e.phase));
+/** Un autre abri, commencé juste après : rien de l'ancien pilier ne doit y toucher. */
+function nouvelAbri(sb) {
+  const abri = new Promise(() => {}); const jeton = { cancelled: false };
+  Object.assign(sb, { _shelterInFlight: abri, _shelterTok: jeton, _stillBusy: true });
+  goalHold.hold(sb._creeperHold, sb.clock() + 8000, 'respawn_flee');
+  return () => assert.deepStrictEqual([sb._shelterInFlight === abri, sb._shelterTok === jeton, jeton.cancelled, sb._stillBusy, sb._creeperHold.owner], [true, true, false, true, 'respawn_flee']);
+}
+
+test('téléporté pendant une pose qui n aboutit jamais : tout est rendu dans la demi-seconde, et qui attendait cet abri repart', async () => {
+  const sb = sandbox({ pillarUp: () => new Promise(() => {}) });
+  const p = sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  const rejoint = sb._shelterInFlight.then(() => 'libre');
+  sb.bot.touches.jump = true;                                 // pillarUp tient le saut pendant la pose
+  sb._tpCount++;
+  const r = await avant(p, 500);
+  assert.deepStrictEqual([r.ok, r.why], [false, 'teleported']);
+  assert.deepStrictEqual(verrous(sb), RENDU);
+  assert.strictEqual(await avant(rejoint, 50), 'libre');
+  assert.strictEqual(sb.bot.touches.jump, false, 'il ne saute pas sur place à la maison');
+  assert.strictEqual(sb.__get()._meleePillarFailAt, 0, 'pas une pose ratée : il est parti');
+  assert.deepStrictEqual(etapes(sb), ['up', 'down:teleported']);
+});
+
+test('la vieille exécution qui finit après un nouvel abri ne lui défait rien', async () => {
+  let finit = null;
+  const sb = sandbox({ pillarUp: () => new Promise((r) => { finit = r; }) });
+  const p = sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  sb._tpCount++;
+  assert.notStrictEqual(await avant(p, 500), 'toujours là');
+  const intact = nouvelAbri(sb);
+  finit({ ok: false, placed: 0, reason: 'place_failed' });
+  await new Promise((r) => setImmediate(r));
+  intact();
+  assert.strictEqual(sb.__get()._meleePillarFailAt, 0);
+  assert.deepStrictEqual(etapes(sb), ['up', 'down:teleported'], 'une seule fin');
+});
+
+test('mort en plein pilier : la vie suivante a déjà son abri, l ancien pilier se retire sans y toucher', async () => {
+  const sb = sandbox({ pillarUp: () => new Promise(() => {}) });
+  const p = sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  sb.bot.touches.jump = true;
+  sb._lifeGen++;
+  const intact = nouvelAbri(sb);                              // abortShelterOnDeath a rendu les verrous, un autre les a repris
+  const r = await avant(p, 500);
+  assert.strictEqual(r.why, 'died');
+  assert.strictEqual(sb.__get()._meleePillar, null);
+  assert.strictEqual(sb.bot.touches.jump, false, 'la vie suivante ne commence pas en sautant');
+  intact();
+});
+
+test('téléporté en haut de sa tour : ni descente ni bloc cassé, le sol de la maison n est pas sa tour', async () => {
+  const sb = sandbox({ reel: true });
+  const p = sb.meleePillarRun('tick', sb.meleePillarPlanNow());
+  setTimeout(() => { sb._tpCount++; for (const k of Object.keys(sb.bot.entities)) delete sb.bot.entities[k]; }, 60);
+  const r = await avant(p, 600);
+  assert.deepStrictEqual([r.why, sb.dug.length], ['teleported', 0]);
+  await new Promise((f) => { setTimeout(f, 60); });
+  assert.deepStrictEqual([sb.dug.length, etapes(sb)], [0, ['up', 'hold', 'down:teleported']]);
+  assert.deepStrictEqual(verrous(sb), RENDU);
+});
+
+test('hideFromThreat : le pilier coupé par une téléportation ne se finit pas en trou, l arrivée décide', () => {
+  assert.match(fnSrc('hideFromThreat'), /if \(r\.why === 'teleported'\) return \{ ok: false, reason: 'teleported' \};/);
 });
 
 test('hideFromThreat essaie le pilier AVANT la fuite et le puits ; guardSpawn passe par hideFromThreat', () => {

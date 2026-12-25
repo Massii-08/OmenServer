@@ -279,6 +279,29 @@ test('un départ refusé sur-le-champ ne recommence pas chaque seconde : il pose
   assert.strictEqual(sb._imminentBusy, false);
 });
 
+test('rentré chez lui : la main est rendue dès l arrivée ; pas de second /home pendant 12 s, puis il peut repartir', async () => {
+  const sb = veille({ hp: 2, mobs: [{ id: 3, name: 'zombie', at: [51, 49, 27] }, { id: 4, name: 'zombie', at: [50, 49, 28] }] });
+  const suite = () => new Promise((r) => setImmediate(r));
+  sb.tour();
+  assert.strictEqual(sb._imminentBusy, true, 'en route');
+  await suite();
+  assert.strictEqual(sb._imminentBusy, false, 'arrivé : il se bat, lève son bouclier ou se ferme (siteD18/NethBot1 15,93 : dix secondes debout, mort)');
+  for (let i = 0; i < 11; i++) { sb.avance(1000); sb.tour(); await suite(); }
+  assert.deepStrictEqual([sb.warps.length, sb._imminentBusy], [1, false], 'le même /home pour les mêmes monstres : non');
+  sb.avance(1000); sb.tour();
+  assert.strictEqual(sb.warps.length, 2, 'douze secondes plus tard, si');
+});
+
+test('rentré et fermé, il se soigne : deux zombies collés à sa case ne le renvoient pas au /home', () => {
+  const chez = (arrivee) => {
+    const sb = veille({ hp: 3, mure: true, mobs: [{ id: 3, name: 'zombie', at: [51, 49, 27] }, { id: 4, name: 'zombie', at: [50, 49, 28] }] });
+    sb._arrival = arrivee;
+    sb.tour();
+    return sb.warps.length;
+  };
+  assert.deepStrictEqual([chez({ step: 'shut' }), chez({ step: 'dig' }), chez(null)], [0, 1, 1]);
+});
+
 test('un tireur vu il y a moins de 3 s compte encore ; mort, parti, ou lui muré : non', () => {
   const tireur = () => veille({ hp: 7, mobs: [{ id: 7, name: 'skeleton', at: [60, 49, 27] }] });
   const rejoue = (f, ms) => { const sb = tireur(); sb.bot.health = 9; sb.tour(); sb.bot.entities[7].vu = false; f(sb); sb.avance(ms); sb.bot.health = 7; sb.tour(); return sb.warps.length; };

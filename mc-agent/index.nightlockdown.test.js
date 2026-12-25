@@ -234,6 +234,28 @@ test('SQUAD : trajet de grotte en cours → aucun /tpa (même garde que les autr
   assert.deepStrictEqual(sb.chat, []);
 });
 
+// 25/12 : le verrou d'urgence est rendu dès l'arrivée au /home ; ce qui emmènerait le blessé ailleurs garde ses douze secondes.
+test('SQUAD / REGROUPEMENT / ENTRAIDE : rentré par une fuite il y a moins de 12 s → il reste chez lui ; ensuite, ou dans une autre vie, il repart', async () => {
+  const rentre = () => {
+    const sb = squadSandbox({ worn: 2, timeOfDay: DAY, homewarp: require('./homewarp'), _homeRest: { at: T0, life: 0 } });
+    run(sb, fnSrc('justFled'));
+    return sb;
+  };
+  const sb = rentre();
+  sb.clock.t = T0 + 11999;
+  assert.deepStrictEqual(plain(await sb.trySquad()), { ok: false, reason: 'no_need' });
+  assert.deepStrictEqual(plain(await sb.tryRegroup({ periodic: true })), { ok: false, reason: 'busy' });
+  assert.deepStrictEqual(sb.chat, []);
+  sb.clock.t = T0 + 12000;
+  await sb.trySquad();
+  assert.deepStrictEqual(sb.chat, ['/tpa NethBot1']);
+  const mort = rentre();
+  mort._lifeGen = 1;
+  await mort.trySquad();
+  assert.deepStrictEqual(mort.chat, ['/tpa NethBot1'], 'cette fuite était celle d une autre vie');
+  assert.match(fnSrc('teamAssistTick'), /justFled\(\)/, 'ni au secours d un autre');
+});
+
 test('timer d\'équipe : appelle tryRegroup en mode périodique', () => {
   assert.match(SRC, /await tryRegroup\(\{ periodic: true \}\);/);
 });
