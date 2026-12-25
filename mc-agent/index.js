@@ -198,6 +198,7 @@ const { canDealWith, attackDamage, armorPieces, boldFightAdvised } = require('./
 const { fleeTarget } = require('./skills/fleeFrom');
 const { shieldStance, shieldAction, createShooterWatch, arrowComing, aimBearing, flightParry, pinnedDown, STRIKE_REACH } = require('./shieldGuard');
 const { installShieldSteer } = require('./shieldSteer');   // bouclier tourné vers le tireur pendant la marche
+const spareShield = require('./spareShield');   // un deuxième bouclier : quand le faire, quand remonter pour lui, la casse vue
 const { createBlowWatch, parryPlan, COVER_MS: BLOW_COVER_MS, STILL_MS: BLOW_STILL_MS } = require('./parry');   // le coup d'un zombie, sur le bouclier
 const { decideSkeletonResponse, isPack, exitWay, PACK_HOLES, findCoverCell, zigzagSide, shooterSees, rushStopReason, eatDuringRush, callerFromStack, rushRearmWanted, rushEquipBlocked, createStrikeLog, rushFinishes } = require('./skeletonResponse');
 const { createFightBreaker, isZombieDuel, isLoneZombieContact, isArmoredLoneZombie, ARMORED_LONE_CREEPER_DIST } = require('./fightBreaker');
@@ -534,6 +535,10 @@ let _shieldRaises = 0;
 let _shieldRaisedAt = 0;
 let _shieldThreats = [];          // tireurs à portée au dernier relevé : lus par le garde, le duel, l'aura et les repas
 let _shieldReadAt = 0;
+const _armWatch = spareShield.createArmWatch();
+let _shieldBroken = null;         // { at, life } : cassé dans cette vie, et rien au bras depuis
+let _shieldTripAt = -Infinity;    // dernière remontée pour en refaire un
+let _shieldCraftAt = 0;           // refait raté : pas avant cette heure
 const _shieldWatch = createShooterWatch({ sees: (e) => skeletonSees(e) });
 const _blowWatch = createBlowWatch();
 let _shieldBlows = [];            // marcheurs dont le coup peut tomber : on leur fait face
@@ -1886,7 +1891,8 @@ function woodNearNow() {
   try {
     const p = bot.entity && bot.entity.position;
     if (!p || p.y < 50 || !world || !world.objective || world.objective.type !== 'diamond') return false;
-    if (!pickWoodShort({ inv: buildCtxInv(bot), tableStanding: !!standingTableBlock() })) return false;
+    const w = { inv: buildCtxInv(bot), tableStanding: !!standingTableBlock(), offhand: typeof shieldOnArm === 'function' && shieldOnArm() ? 'shield' : null };
+    if (!pickWoodShort(w) && !(typeof spareShield !== 'undefined' && spareShield.logsShort(w) > 0)) return false;   // rien ne manque de bois
     const q = p.floored(), late = isNight(bot), key = [q.x >> 2, q.y >> 2, q.z >> 2, late].join();
     if (_woodNear.key === key && Date.now() - _woodNear.at < 10000) return _woodNear.val;
     _woodNear = { key, at: Date.now(), val: false };
@@ -1988,6 +1994,8 @@ function ctxExtra() {
     // Entraide fer (goals.IRON_HELP_CHAIN) : le plan, null si personne n'a besoin de moi ; absent hors de cette chaîne.
     ironAid: (typeof ironAidNow === 'function' && world.objective && world.objective.type === 'iron_help') ? ironAidNow() : undefined,
     mateWaits: typeof mateWaitsNow === 'function' && mateWaitsNow(),
+    // Bouclier cassé au fond, sans bois : la remontée est-elle due (goals.diamondChain, dia_shield_trip) ?
+    shieldTrip: typeof shieldTripNow === 'function' && shieldTripNow(),
     furnaceNear: !!(_furnaceJob && furnaceJobNear()),
     furnaceIron: (_furnaceJob && furnaceJobNear()) ? Number(_furnaceJob.count) || 0 : 0,
   };
@@ -8193,6 +8201,8 @@ async function huntSpidersGoal(opts = {}) {
 // trajet part au premier but de bois.
 function woodTripWanted(goal) {
   if (!NO_GIVE || !goal) return false;
+  if (goal.name === 'dia_shield_trip') return shieldTripNow();   // ses propres conditions, plus sévères
+  if (goal.here) return false;                                   // un but « ici » ne remonte jamais, besoin de bois prouvé ou pas
   if (!(WOOD_GOALS.has(goal.name) || _needsWoodTrip)) return false;
   // LATCH ≠ BUT DE MINAGE (world_oct23 24/10, NethBot2/NethBot3) : un échec bois ancien laissait le latch
   // armé et le trajet partait pour `iron_deep` → /home safe en surface → branchMine `wrong_depth` (startY
@@ -8209,6 +8219,69 @@ function woodTripWanted(goal) {
   if ((Date.now() - _lastWoodTripAt) <= 120000) return false;
   if (nightLockdownNow()) { nightGateNote('wood_trip', { goal: goal.name }); return false; }
   return true;
+}
+
+// ─── LE BOUCLIER DE RECHANGE (25/12, spareShield.js) ─────────────────────────────────────────────
+/** Ce que ses règles regardent. Au bout de sa vie, un bouclier est encore au bras : seul le planificateur le compte pour perdu (ctxExtra). */
+function shieldCtx() {
+  const p = bot.entity && bot.entity.position;
+  return Object.assign(woodCtx(), { offhand: shieldOnArm() ? 'shield' : null, y: p ? p.y : undefined });
+}
+/**
+ * Remonter exprès pour le bois d'un bouclier (goals.dia_shield_trip) : cassé dans cette vie, de jour, un signet pour revenir, la base sûre, aucun
+ * équipier qui appelle ou n'a plus de pioche. La liste des équipiers prend un verrou : lue en dernier. Jamais de throw.
+ */
+function shieldTripNow() {
+  try {
+    const p = bot.entity && bot.entity.position, now = Date.now(), tod = bot.time && bot.time.timeOfDay;
+    if (!p || !NO_GIVE || !_shieldBroken || _shieldBroken.life !== _lifeGen || !world.objective || world.objective.type !== 'diamond') return false;
+    if (!spareShield.tripDue({ c: shieldCtx(), y: p.y, brokenMs: now - _shieldBroken.at, sinceTripMs: now - _shieldTripAt,
+      day: tod != null && !isNight(bot) && !isDuskTime(tod), work: !!_workSet })) return false;
+    const calls = (m) => !!m && m.name !== bot.username && m.role !== 'mapper' && now - m.at < 60000 && !!(m.sos || m.noPick > 0);
+    return !safeHomeVeto('wood_trip') && !(presence ? presence.list() : []).some(calls);
+  } catch (e) { swallow('shield:trip', e); return false; }
+}
+/** Ses bûches : l'arbre d'à côté (woodNearNow), ou celui de la base après la remontée. Une minute au plus, ni recherche au loin, ni lot d'expédition. */
+async function shieldWood(goal) {
+  const p = bot.entity && bot.entity.position;
+  if (!p || p.y < 50) return { ok: false, reason: 'not_up' };    // la remontée a raté : pas d'arbre à chercher sous terre
+  const count = logsWanted(goal), name = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
+  emit({ type: 'wood_batch', goal: goal.name, logs: count, held: woodHeld() });
+  return boundedTask(() => gatherWoodSafely({ name, count, maxDistance: goal.name === 'dia_shield_trip' ? 48 : WOOD_NEAR.scan, explore: false, fell: true }), 60000, { name: goal.name, own: true });
+}
+/** Le pas suivant quand il n'en reste AUCUN, ou null. Une simple rechange attend le planificateur. */
+function shieldStepNow() {
+  const c = shieldCtx();
+  if (spareShield.missing(c) < spareShield.WANT) return null;
+  if (spareShield.craftDue(c)) return { name: 'dia_spare_shield', skill: 'craft', here: true, args: { name: 'shield', count: 1, _inPlace: true } };
+  return spareShield.smeltDue(c) ? { name: 'dia_shield_smelt', skill: 'smeltIron', here: true, args: { count: 1 } } : null;
+}
+/**
+ * Cassé au fond et tout est en poche : refait SUR PLACE, entre deux diamants ou deux pas de galerie. La chasse dure 76 s en médiane, dix minutes au plus
+ * long (siteC10/NethBot2, 15,9 min : quatre bûches et un fer brut en poche, jamais refait). Raté : trois minutes avant de recommencer.
+ */
+async function shieldCraftTick(tok) {
+  if (Date.now() < _shieldCraftAt || !world.objective || world.objective.type !== 'diamond' || shieldOnArm()) return;
+  const held = () => (tok && tok.cancelled) || !!handBusy() || !!bot.currentWindow || craftLowHpBlocked() || isInWater(bot) || !(bot.entity && bot.entity.onGround)
+    || foesInSight().some((f) => f.dist <= FORGE_FOE_DIST);
+  let step = held() ? null : shieldStepNow();
+  if (!step) return;
+  const t0 = Date.now(), y = Math.round(bot.entity.position.y), wasBusy = _armorBusy;
+  let steps = 0, r = null;
+  _armorBusy = true; _skillInFlight++;                           // comme la forge : ni /tpa d'équipe ni autre forge pendant ce temps
+  try {
+    await plugStep('shield');
+    for (; step && steps < 2 && !held(); step = shieldStepNow()) {
+      const goal = step;
+      steps++;
+      r = await boundedTask(() => runGoalSkill(goal, _lifeGen), 60000, { name: 'shield', own: true });
+      if (!r || !r.ok) break;
+    }
+  } finally { _skillInFlight--; _armorBusy = wasBusy; }
+  if (!steps) return;
+  const ok = shieldOnArm(), reason = ok ? undefined : (r && r.reason) || 'interrupted';
+  if (r && r.ok === false && reason !== 'cancelled') _shieldCraftAt = Date.now() + 180000;
+  emit({ type: 'shield_remade', ok, y, steps, reason, took_ms: Date.now() - t0 });
 }
 
 // Dispatch d'un but de la chaîne vers le skill réel (0 token).
@@ -8526,6 +8599,7 @@ async function runGoalSkill(goal, gen) {
   if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
   if (woodTripWanted(goal)) {
     _lastWoodTripAt = Date.now();
+    if (goal.name === 'dia_shield_trip') _shieldTripAt = _lastWoodTripAt;
     if (!safeHomeVeto('wood_trip')) {
       try {
         if (!_workSet && !isInWater(bot)) {
@@ -8682,6 +8756,7 @@ async function runGoalSkill(goal, gen) {
       }
     }
   }
+  if (goal.name === 'dia_shield_wood' || goal.name === 'dia_shield_trip') return shieldWood(goal);
   if (goal.skill === 'gatherLog') {
     // COMBUSTIBLE = LE PLUS PROCHE des deux, charbon visible ou bois visible (22/12). Rien en vue et une pioche
     // en poche : armor_fuel cherche d'abord du charbon (1 charbon = 8 fontes, et il ne dépend pas des forêts :
@@ -8700,7 +8775,7 @@ async function runGoalSkill(goal, gen) {
     // arbre le plus proche de N'IMPORTE quelle essence (pas oak hardcodé) — robustesse terrain
     const logNames = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
     // L'arbre d'à côté (woodNearNow), une minute au plus : ni recherche au loin, ni lot d'expédition.
-    if (goal.name === 'dia_wood') return boundedTask(() => gatherWoodSafely({ name: logNames, count: goal.args.count, maxDistance: WOOD_NEAR.scan, explore: false, fell: true }), 60000, { name: 'dia_wood', own: true });
+    if (goal.name === 'dia_wood') return boundedTask(() => gatherWoodSafely({ name: logNames, count: logsWanted(goal), maxDistance: WOOD_NEAR.scan, explore: false, fell: true }), 60000, { name: 'dia_wood', own: true });
     // EXPÉDITION BOIS (Massii 15/07) : si aucun arbre LOCAL (≤48), le bot doit VOYAGER (spawn
     // déboisé) → autant faire le plein en un trajet (≥12 = tout le bootstrap) plutôt que revenir
     // grappiller 3 bûches. Un lot partiel est rendu ok par gather (got>0) → jamais de sur-boucle.
@@ -8796,8 +8871,11 @@ async function runGoalSkill(goal, gen) {
   if (goal.skill === 'craftIronAid') return craftIronAidSkill();
   if (goal.skill === 'deliverIronAid') return deliverIronAidSkill();
   if (goal.skill === 'smeltIron') {
-    const left = Math.max(1, (goal.args.count || 3) - (buildCtxInv(bot).iron_ingot || 0));   // ce qui MANQUE au but, pas un lot de plus
-    return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || left, 'smelt_goal', { work: true, need: 3 });
+    const more = typeof goal.need === 'function' ? goalCount(goal) - goal.args.count : 0;   // le fer du bouclier, cuit avec ceux de la pioche (goals.js)
+    const left = Math.max(1, (goal.args.count || 3) - (buildCtxInv(bot).iron_ingot || 0) + more);   // ce qui MANQUE au but, pas un lot de plus
+    // Cuit seul : au charbon s'il en reste un, les planches du bouclier ne partent pas au feu.
+    const fuel = goal.name === 'dia_shield_smelt' && _invTotal((i) => i.name === 'coal' || i.name === 'charcoal') > 0 ? { fuel: ['coal', 'charcoal'] } : null;
+    return cookIron((goal.name === 'iron_surplus' && ironAidSmeltCount()) || left, 'smelt_goal', Object.assign({ work: true, need: 3 }, fuel));
   }
   if (goal.skill === 'smeltCharcoal') return smeltCharcoalGoal(goal.args.count || 2);
   if (goal.skill === 'huntCook') return huntCookGoal(goal.args.target || 4);
@@ -11080,6 +11158,7 @@ function caveNightMaxY(y) {
 }
 
 function nightSkipGoal(g, ctx) {
+  if (g && (g.name === 'dia_shield_wood' || g.name === 'dia_wood') && isNight(bot) && foesInSight().length) return true;   // la nuit, l'arbre d'à côté seulement si rien n'est en vue
   let lockdown = false;
   try { lockdown = nightLockdownNow() || (typeof nightTuckedNow === 'function' && nightTuckedNow()); } catch (e) { lockdown = false; }
   if (!lockdown) return false;
@@ -13144,7 +13223,7 @@ async function cookIron(count, why, opts = {}) {
     if (tok && tok.cancelled) return { ok: false, reason: 'cancelled', got: fromJob };
   }
   // Debout devant UN four : rien que de quoi payer la prochaine pièce (`stand`) ; forgeFrontier refait un tour et retente la batterie.
-  return smeltWithFurnace('raw_iron', 'iron_ingot', Math.min(want, opts.stand || want));
+  return smeltWithFurnace('raw_iron', 'iron_ingot', Math.min(want, opts.stand || want), opts.fuel);
 }
 
 /** Refaire la pioche dans le contexte du planner (le timer de 20 s s'abstient pendant un skill). */
@@ -13336,6 +13415,7 @@ async function caveGearTick(tok) {
     if (tok && tok.cancelled) return;
     await furnaceJobTick();
     if (tok && tok.cancelled) return;
+    if (typeof shieldCraftTick === 'function') await shieldCraftTick(tok);
     await mineForgeTick();
     if (!(tok && tok.cancelled) && typeof rebuildPickHere === 'function') await rebuildPickHere('cave_next', { calm: true });
   } catch (e) { swallow('forge:cave', e); }
@@ -17935,6 +18015,25 @@ function shieldOnArm() {
   return !!(off && off.name === 'shield');
 }
 
+/**
+ * Le bouclier vient-il de casser ? La trace, et celui du sac au bras tout de suite : pas besoin d'un tireur en vue, ni d'attendre trois secondes
+ * (25/12 : 249 minutes de jeu à découvert sur huit parties). Même en charge : l'arme reste en main. Hors bouchée, fenêtre et clics d'établi.
+ */
+function spareShieldTick(now) {
+  const items = (bot.inventory && bot.inventory.items()) || [], held = bot.inventory && bot.inventory.selectedItem;
+  const arm = shieldOnArm(), bag = items.filter((i) => i.name === 'shield');
+  if (_armWatch.see({ arm, bag: bag.length, life: _lifeGen, alive: items.length > 0, cursor: !!held && held.name === 'shield' })) {
+    const inv = buildCtxInv(bot);
+    _shieldBroken = { at: now, life: _lifeGen };
+    emit({ type: 'shield_broken', y: Math.round(bot.entity.position.y), spare: bag.length, planks: spareShield.planksOfOne(inv), iron: inv.iron_ingot || 0, raw: inv.raw_iron || 0 });
+  }
+  if (arm) _shieldBroken = null;
+  if (!_shieldBroken || _shieldBroken.life !== _lifeGen || !bag.length || now - _shieldEquipAt < 1000) return;
+  if ((bot.usingHeldItem && !_shieldRaised) || eatLockActive() || bot.currentWindow || held || (typeof _craftHands !== 'undefined' && _craftHands > 0)) return;
+  _shieldEquipAt = now;
+  bot.equip(bag[0], 'off-hand').catch((e) => swallow('shield:swap', e));
+}
+
 /** Une fuite dédiée ou une nage de survie tient les jambes : derrière un bouclier on marche, on ne fuit pas. */
 function shieldFlight() {
   return !!(escapeMaster() || _waterEscape || (_respawnFlee && !_respawnFlee.stuck));
@@ -18090,6 +18189,7 @@ function shieldGuardTick(v = null) {
   const blast = typeof _creeperBlast !== 'undefined' && _creeperBlast && now - _creeperBlast.seenAt < 400 ? _creeperBlast.e : null;
   if (blast) _shieldBlows = [{ id: blast.id, e: blast, dist: Math.hypot(blast.position.x - me.x, blast.position.y - me.y, blast.position.z - me.z), los: true, due: true, blast: true, inMs: 0, hp: 20 }];
   _shieldReadAt = now;
+  if (typeof spareShieldTick === 'function') spareShieldTick(now);
   const hasShield = shieldOnArm();
   const walker = !hasShield && ((typeof _creeperFlee !== 'undefined' && !!_creeperFlee)
     || mobs.some((e) => duel.WALKERS.has(e.name) && Math.hypot(e.position.x - me.x, e.position.y - me.y, e.position.z - me.z) <= duel.DUEL_REACH));
@@ -18657,6 +18757,8 @@ async function branchSurvivalTick() {
   try { await withTimeout(ensureTorches(), 30000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { swallow('gear:torches', e); }
   // FONDRE EN MINANT (21/10) : poser le four, le charger, continuer de creuser, repasser au retour.
   try { await withTimeout(furnaceJobTick(), 60000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) { swallow('furnace:tick', e); }
+  // Plus un bouclier et de quoi le refaire : ici, tout de suite (25/12).
+  if (typeof shieldCraftTick === 'function') { try { await shieldCraftTick(taskToken); } catch (e) { swallow('shield:mine', e); } }
   // Lingots repris du four → la pièce est forgée et portée au fond, sans attendre la fin de la galerie (22/12).
   if (typeof mineForgeTick === 'function') { try { await mineForgeTick(); } catch (e) { swallow('forge:mine', e); } }
   // CUIRE LA VIANDE au fond de la mine (23/10) — APRÈS le four de fer : s'il vient de partir avec le four,

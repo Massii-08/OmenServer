@@ -122,11 +122,12 @@ const _KEEP_EXACT = new Set([
   // Consommables d'autonomie sous terre (phase 3 — leur toss créait des impasses, type V2Res1) :
   'stick',            // re-craft des pioches (pas de bois en sous-sol → sticks jetés = impasse)
   'coal', 'charcoal', // torches (phase B) + combustible four
+  'shield',           // celui de rechange (25/12, spareShield.js)
 ]);
 // Blocs gardés à 1 STACK chacun (le surplus est du junk de creusage) :
 const _KEEP_ONE_STACK = new Set(['cobblestone', 'cobbled_deepslate']); // remblai + murage anti-lave
 const _KEEP_SUFFIX = ['_pickaxe', '_axe', '_shovel', '_sword', '_helmet', '_chestplate', '_leggings', '_boots',
-  '_planks']; // planks : re-craft table/sticks en sous-sol
+  '_planks', '_log']; // bois : re-craft table/sticks/bouclier en sous-sol
 const _KEEP_FOOD = new Set(['bread', 'cooked_beef', 'cooked_porkchop', 'cooked_chicken', 'cooked_mutton',
   'baked_potato', 'carrot', 'apple', 'golden_apple', 'cooked_cod', 'cooked_salmon']);
 

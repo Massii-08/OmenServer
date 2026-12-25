@@ -92,11 +92,11 @@ function dispatch({ inv = NO_PICK, near = false, hunt = null, y = 64 } = {}) {
     chainFor: goals.chainFor, diamondTargetOf: goals.diamondTargetOf, firstUnmet: goals.firstUnmet, buildCtxInv: goals.buildCtxInv, galleryY: goals.galleryY,
     ctxExtra: () => ({ y: sb.bot.entity.position.y, worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'], swordsGood: ['iron_sword'], woodNear: sb.near }),
     HOLD_HP: 6, healDueNow: () => false, returnToWork: async (why) => { sb.sent.push(why); return true; },
-    rebuildPickHere: async () => false, branchSurvivalTick: async () => {}, caveHunt: async () => ({ ok: false, reason: 'no_cave_target' }), branchMine: async (b, o) => { sb.gallery = o; return { ok: true }; },
+    woodCtx: () => ({ inv: goals.buildCtxInv(sb.bot) }), rebuildPickHere: async () => false, branchSurvivalTick: async () => {}, caveHunt: async () => ({ ok: false, reason: 'no_cave_target' }), branchMine: async (b, o) => { sb.gallery = o; return { ok: true }; },
     bot: { health: 20, food: 20, registry: { blocksByName: { oak_log: { id: 17 }, birch_log: { id: 18 }, dirt: { id: 3 } } }, findBlock: () => { throw new Error('pas de recherche d arbres au loin'); },
       entity: { position: V(0.5, y, 0.5) }, inventory: { items: () => Object.entries(sb.inv).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count })) } } };
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + [lineSrc('WOOD_NEAR'), lineSrc('_woodAheadAt'), ...['woodAhead', 'returnFed', 'optionalGoalHeld', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', '_botXZ', '_caveInvTier', 'runGoalSkill'].map(fnSrc)].join('\n'), sb);
+  vm.runInContext("'use strict';\n" + [lineSrc('WOOD_NEAR'), lineSrc('_woodAheadAt'), ...['woodAhead', 'logsWanted', 'returnFed', 'optionalGoalHeld', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', '_botXZ', '_caveInvTier', 'runGoalSkill'].map(fnSrc)].join('\n'), sb);
   sb.go = async (name) => { sb.g = goal(name); const r = await vm.runInContext('runGoalSkill(g, 1)', sb); return JSON.parse(JSON.stringify(r)); };
   return sb;
 }

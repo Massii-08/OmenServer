@@ -40,12 +40,12 @@ test('diaWoodEnough : planches de deux essences ne font pas des bâtons', () => 
 const WORN = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
 const after = (inv, o) => Object.assign({ inv, worn: WORN }, o);
 
-test('armure portée : un arbre, pas trois — ce qui manque à la table, aux bâtons, au bouclier et au feu', () => {
+test('armure portée : un arbre, pas trois — ce qui manque à la table, aux bâtons, aux deux boucliers et au feu', () => {
   const { need } = logsGoal();
-  assert.strictEqual(need(after({ stone_pickaxe: 1 })), 6, 'poche vide, sans bouclier');
-  assert.strictEqual(need(after({ stone_pickaxe: 1, oak_planks: 2, stick: 17, cobblestone: 21 }, { offhand: 'shield' })), 3, 'site7/NethBot3 : la table et un peu de feu');
-  assert.strictEqual(need(after({ stone_pickaxe: 1, stick: 17, coal: 5 }, { offhand: 'shield' })), 2, 'du charbon en poche : il ne manque que la table');
-  assert.ok(need(after({}, {})) <= 7);
+  assert.deepStrictEqual([need(after({ stone_pickaxe: 1 }, { offhand: 'shield' })), need(after({ stone_pickaxe: 1 }, { offhand: null }))], [6, 8], 'poche vide : la rechange ; plus un bouclier : les deux');
+  assert.strictEqual(need(after({ stone_pickaxe: 1, oak_planks: 2, stick: 17, cobblestone: 21, shield: 1 }, { offhand: 'shield' })), 3, 'site7/NethBot3 : la table et un peu de feu');
+  assert.strictEqual(need(after({ stone_pickaxe: 1, stick: 17, coal: 5, shield: 1 }, { offhand: 'shield' })), 2, 'du charbon en poche : il ne manque que la table');
+  assert.ok(need(after({}, { offhand: 'shield' })) <= 7);
   assert.strictEqual(need(after({ stone_pickaxe: 1, oak_log: 9 }, { offhand: 'shield' })), 1, 'jamais zéro ni moins');
 });
 

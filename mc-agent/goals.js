@@ -25,6 +25,7 @@ function anyLog(inv) {
 const { POSABLE } = require('./dirt');
 const { diamondArmorNext, diaWornCount } = require('./diaArmor');
 const { swordPlan } = require('./sword');
+const spare = require('./spareShield');
 function posableCount(inv) {
   const o = inv || {};
   return Object.keys(o).reduce(
@@ -252,6 +253,7 @@ const DIA_PICK_STICKS_GOAL = { name: 'dia_pick_sticks', optional: true, here: tr
 /** PUR — sans pioche en diamant : pas de quoi faire une table (si aucune) et quatre bâtons, les siens et ceux de la rechange en fer. */
 const pickWoodShort = (c) => invCount(c.inv, 'diamond_pickaxe') + invCount(c.inv, 'netherite_pickaxe') < 1 && !tableAndSticks(c.inv, tableHeld(c), 4);
 const DIA_WOOD_GOAL = { name: 'dia_wood', optional: true, here: true, met: (c) => !c.woodNear || !pickWoodShort(c),
+  need: (c) => Math.max(2, spare.logsShort(c)),             // le bouclier de rechange au même arbre : son compte met déjà la table et les bâtons de côté
   skill: 'gatherLog', args: { count: 2 } };
 // ARMURE EN DIAMANT (Massii 24/10 soir : « qu'ils survivent le plus longtemps possible pour récupérer le
 // plus de diamants possible ») — cf. diaArmor.js : plastron → jambières → casque → bottes, ordre strict,
@@ -301,7 +303,7 @@ const DIA_FUEL_PLANKS = 6;           // neuf fontes : les fers de la pioche et u
 function diaLogs(c) {
   const coal = invCount(c.inv, 'coal') + invCount(c.inv, 'charcoal');
   const need = (tableHeld(c) ? 0 : 4) + Math.ceil(Math.max(0, DIA_STICKS - invCount(c.inv, 'stick')) / 4) * 2
-    + (hasShield(c) ? 0 : 6) + (coal > 0 ? 0 : DIA_FUEL_PLANKS) + (pickCount(c) ? 0 : 3);
+    + 6 * spare.missing(c) + (coal > 0 ? 0 : DIA_FUEL_PLANKS) + (pickCount(c) ? 0 : 3);
   return Math.max(1, Math.ceil((need - woodPlanks(c)) / 4) + 1, pickCount(c) ? 0 : 5 - anyLog(c.inv));
 }
 function diaWoodGoal(g) {
@@ -374,8 +376,9 @@ function diamondChain(target) {
         || (invCount(c.inv, 'iron_ingot') + invCount(c.inv, 'raw_iron')) < 3,
       skill: 'craft', args: { name: 'stick', count: 1 } },
     { name: 'dia_spare_smelt', optional: true,
-      met: (c) => DT(c) || diamondPickCount(c) >= 2 || invCount(c.inv, 'iron_ingot') >= 3
-        || invCount(c.inv, 'raw_iron') < 3 || !F(c) || fuelUnits(c) < 3,
+      // Au fond, ce qui manque aux trois lingots suffit (25/12) : le bouclier refait en a pris un, la pioche n'attend pas trois fers bruts de plus.
+      met: (c) => { const left = 3 - invCount(c.inv, 'iron_ingot'), lot = c.y < 50 ? left : 3;
+        return DT(c) || diamondPickCount(c) >= 2 || left <= 0 || invCount(c.inv, 'raw_iron') < lot || !F(c) || fuelUnits(c) < lot; },
       skill: 'smeltIron', args: { count: 3 } },
     { name: 'dia_spare_pick', optional: true,
       met: (c) => DT(c) || diamondPickCount(c) >= 2 || invCount(c.inv, 'iron_ingot') < 3
@@ -401,6 +404,23 @@ function diamondChain(target) {
     { name: 'diamond_caves', met: (c) => DT(c),
       skill: 'caveHunt',     args: { material: 'diamond', count: 8, targetY: -54 } },
   ];
+  // LE BOUCLIER DE RECHANGE (25/12, spareShield.js). Cette chaîne n'avait aucun but pour lui : cassé, il ne se refaisait jamais. Autour de la pioche en
+  // fer, pour une seule pose de table. `optional` : jamais un blocage ; `here` : ni bûcheron, ni remontée, sauf dia_shield_trip (index.shieldTripNow).
+  const shieldGoal = (name, met, skill, args, need) => Object.assign({ name, optional: true, here: true, met: (c) => DT(c) || met(c), skill, args }, need && { need });
+  const shieldLogs = (c) => Math.max(1, spare.logsShort(c));
+  const named = (name) => chain.find((g) => g.name === name);
+  const pick = named('iron_pickaxe'), lot = named('dia_spare_smelt');
+  chain.splice(chain.indexOf(pick), 1,
+    shieldGoal('dia_shield_wood', (c) => !c.woodNear || spare.logsShort(c) < 1, 'gatherLog', { count: 2 }, shieldLogs),
+    shieldGoal('dia_shield_trip', (c) => !c.shieldTrip, 'gatherLog', { count: 2 }, shieldLogs),
+    pick,
+    // Un four pour un seul fer : pas quand la pioche de rechange va en cuire un lot, sauf s'il n'a plus un bouclier.
+    shieldGoal('dia_shield_smelt', (c) => !spare.smeltDue(c) || (spare.missing(c) < spare.WANT && !lot.met(c)), 'smeltIron', { count: 1 }),
+    shieldGoal('dia_spare_shield', (c) => !spare.craftDue(c), 'craft', { name: 'shield', count: 1, _stay: true }));
+  // Son fer cuit avec les trois d'une pioche : la première fois, si un quatrième four le prend sans une seconde de plus ; au fond, si son bois est là.
+  const lotOf = (extra) => (c) => (spare.missing(c) > 0 && invCount(c.inv, 'iron_ingot') + invCount(c.inv, 'raw_iron') >= 4 && extra(c) ? 4 : 3);
+  named('iron_ingot').need = lotOf((c) => invCount(c.inv, 'furnace') >= 4);
+  lot.need = lotOf((c) => spare.woodFor(c, 1, true));
   _diamondChains.set(T, chain);
   return chain;
 }
