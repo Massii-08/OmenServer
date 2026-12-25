@@ -32,7 +32,7 @@ const IRON = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
 const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_galleryCap', '_pack', '_mealTrip', 'MEAL_AGAIN_MS',
   '_diveMend', 'LOWHP_PROCEED_PAUSE_MS', 'LOWHP_MAX_REFUSED', '_lowHpFoodRunAt', '_lowHpRecoverBusy', '_noRegenAt', '_noRegenGoal'];
 const FNS = ['_botXZ', '_noteWorkDepth', 'workHomePos', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'dropSurfaceWork', 'awaitWarp', 'mateArriving', 'runGoalSkill',
-  'joinAvoid', 'deepMate', 'joinDeepStep', 'deepMateWatch', 'digOrJoin', 'mealWork', 'mealHerd', 'mealLook', 'mealTripStep', 'mealTripRun', 'mealGoBack', 'huntSawNoPrey',
+  'joinAvoid', 'deepMate', 'joinDeepStep', 'deepMateWatch', 'digOrJoin', 'mealWork', 'herdGone', 'mealHerd', 'mealLook', 'mealTripStep', 'mealTripRun', 'mealGoBack', 'huntSawNoPrey',
   'mendBeforeDive', 'recoverLowHp', 'lowHpSignals'];
 const BASE = [0.5, 70, 0.5];
 const T0 = 1_000_000;
@@ -197,6 +197,9 @@ test('un troupeau connu dont on devrait voir les bêtes d ici : il n y est plus,
   const w = world({ sb: { memo: { herds: [{ x: 40, z: 31, n: 2, species: ['cow'], at: T0 - 60000 }] } } });
   await w.dive();
   assert.deepStrictEqual([w.skips(), w.sent.includes('/home safe')], [['no_prey'], false]);
+  // Lui ne juge qu'à 64 blocs : à 70 du bot (et 40 de la base), sans une bête en vue, il le garde.
+  const far = world({ sb: { memo: { herds: [{ x: -39, z: 0, n: 2, species: ['cow'], at: T0 - 60000 }] } } });
+  assert.strictEqual(vm.runInContext('mealHerd(_safeHomePos)', far.sb).x, -39);
 });
 
 test('une fois par vie : pas deux, et de nouveau dans la suivante', async () => {

@@ -917,7 +917,7 @@ test('index.js : foodRunTick passe par foodRunTakeover AVANT ensureFood et rend 
 
 test('index.js : la porte de descente lit la mémoire des troupeaux (knownHerdNear) et passe herdNear', () => {
   const body = slice('function descentFoodGateCheck(opts = {}) {', 'function huntSawNoPrey(res)');
-  assert.match(body, /knownHerdNear\(herdsLoad\(st, now\)/);
+  assert.match(body, /knownHerdNear\(\(typeof herdsLeft === 'function' \? herdsLeft : herdsLoad\)\(st, now\)/);
   assert.match(body, /herdNear: !!herd/);
   assert.match(body, /herdTried/);
 });

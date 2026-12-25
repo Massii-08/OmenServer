@@ -4790,7 +4790,7 @@ function foodHerdKnown() {
     const p = bot.entity && bot.entity.position;
     if (!p) return false;
     const now = Date.now(); const st = loadBaseState() || {};
-    return !!knownHerdNear(herdsLoad(st, now), { x: p.x, z: p.z }, { avoid: triedCellsLoad(st, now), now });
+    return !!knownHerdNear((typeof herdsLeft === 'function' ? herdsLeft : herdsLoad)(st, now), { x: p.x, z: p.z }, { avoid: triedCellsLoad(st, now), now });
   } catch (e) { return false; }
 }
 
@@ -4835,7 +4835,7 @@ async function foodFirstStep(g, gen) {
     }
     const aid = dying && typeof dyingAidStep === 'function' ? dyingAidStep(g) : null;
     if (aid) return aid === 'go' ? null : { ok: false, reason: 'recovering', wait: true, outcome: 'aid_ready' };
-    const blocked = typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow();
+    const blocked = (typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow()) || (typeof nightTripVain === 'function' && nightTripVain());
     const mine = need && !dying && typeof nightMine === 'function' && nightMine({ need, barred: hold || blocked,
       underground: nightUndergroundNow(), hasPick: holdsPick(), threatDist: _nearestThreatDist(), heldMs: _ff.heldMs });
     if (dying && now - _dyingSaidAt >= 10 * 60000) {
@@ -5095,6 +5095,20 @@ function foodNightBlocked() {
     return true;
   }
   return !ok;
+}
+
+/**
+ * Au fond, la nuit : remonter ne nourrit que si une bête se voit près de la base (comptée depuis elle, pas à travers la roche), car là-haut la marche de
+ * nuit est refusée. site11/NethBot3, 12,44 : monté à 6 de faim, personne, deux noyés à trident, 20 → 2,4 PV. En diamant complet il marche la nuit : comme avant.
+ */
+function nightTripVain() {
+  const p = bot.entity && bot.entity.position;
+  const home = _safeHomeSurface ? _safeHomePos : null;
+  if (!p || !(p.y < FOOD_SURFACE_Y) || !home || !(bot.food > 1) || !foodDark() || diamondFreeNow()) return false;
+  try {
+    const near = cheapestPrey({ entity: { position: home }, entities: bot.entities, food: bot.food, health: bot.health }, { radius: HUNT_RUN_RADIUS });
+    return !near || near.cost > HUNT_RUN_COST;
+  } catch (e) { swallow('food:night_prey', e); return false; }
 }
 
 /**
@@ -8161,6 +8175,23 @@ function foodTripState() {
   };
 }
 
+/** À `reach` blocs au plus de nous, et pas une bête à 32 blocs de son point : ce troupeau n'y est plus (le serveur montre les bêtes à 96 blocs à plat). */
+function herdGone(h, reach) {
+  const p = bot.entity.position;
+  if (Math.hypot(h.x - p.x, h.z - p.z) > reach) return false;
+  return !Object.values(bot.entities || {}).some((e) => e && e.position && PASSIVE_NAMES.includes(e.name) && Math.hypot(e.position.x - h.x, e.position.z - h.z) <= 32);
+}
+
+/**
+ * Les troupeaux mémorisés, sans ceux qu'on verrait d'ici et qui n'y sont plus (site11/NethBot3, 20,18 et 20,48 : deux marches à 2,4 PV vers des prés vides à
+ * 58 et 56 blocs). La mémoire partagée n'est pas touchée. Après un /home ou un /tpa les bêtes arrivent une à trois secondes après nous : on ne juge pas encore.
+ */
+function herdsLeft(st, now) {
+  const all = herdsLoad(st, now);
+  if (!bot.entities || (typeof _tpAt !== 'undefined' && now - _tpAt < 4000)) return all;
+  return all.filter((h) => !herdGone(h, 80));
+}
+
 /** La cellule à gibier la plus proche CONNUE (carte du groupe), hors cellules ratées depuis < 20 min. */
 function foodTripCell(o = {}) {
   const p = bot.entity && bot.entity.position;
@@ -8173,7 +8204,7 @@ function foodTripCell(o = {}) {
   const herdOpts = { avoid, now, minDist: HERD_WALK_MIN };
   if (o.long && Number.isFinite(o.maxDist)) herdOpts.maxDist = o.maxDist;
   // Un troupeau VU (herdScanTick) bat une cellule de biome où il y a « probablement » des bêtes.
-  const herd = pickHerd(herdsLoad(st, now), { x: p.x, z: p.z }, herdOpts);
+  const herd = pickHerd((typeof herdsLeft === 'function' ? herdsLeft : herdsLoad)(st, now), { x: p.x, z: p.z }, herdOpts);
   if (herd || p.y < FOOD_TRIP_MIN_Y) return herd;   // sous 58, on ne part que pour des bêtes vues
   const cellOpts = { from: { x: p.x, z: p.z }, biomes: loadWorldCells().biomes, avoid, now };
   if (o.long && Number.isFinite(o.maxDist)) cellOpts.maxDist = o.maxDist;
@@ -8793,10 +8824,9 @@ function mealWork() {
 
 /** Un troupeau connu à 64 blocs au plus de `from`, ou null. À portée de vue d'ici et sans une bête, il n'y est plus. */
 function mealHerd(from) {
-  const now = Date.now(), st = loadBaseState() || {}, p = bot.entity.position;
+  const now = Date.now(), st = loadBaseState() || {};
   const h = knownHerdNear(herdsLoad(st, now), from, { maxDist: MEAL_REACH, avoid: triedCellsLoad(st, now), now });
-  if (!h || Math.hypot(h.x - p.x, h.z - p.z) > MEAL_REACH) return h;
-  return Object.values(bot.entities || {}).some((e) => e && e.position && PASSIVE_NAMES.includes(e.name) && Math.hypot(e.position.x - h.x, e.position.z - h.z) <= 32) ? h : null;
+  return h && !(typeof herdGone === 'function' && herdGone(h, MEAL_REACH)) ? h : null;
 }
 
 /** Ce que mealTripWhy demande ; rien n'est envoyé ni posé. Camp, monstres, bêtes et présence ne se lisent que si tout le reste dit oui. */
@@ -24739,6 +24769,7 @@ async function foodRunTick({ inGoal = false } = {}) {
       cooldownMs: _foodRunCooldownMs,
     })) return;
     if (typeof foodNightBlocked === 'function' ? foodNightBlocked() : nightLockdownNow()) { nightGateNote('food_run', { food: bot.food }); return; }
+    if (typeof nightTripVain === 'function' && nightTripVain()) { nightGateNote('food_run', { food: bot.food, why: 'no_prey_up' }); return; }   // il continue de miner
     // Bredouille ICI il y a peu : les mêmes bêtes sont toujours hors d'atteinte (dep1 : 5 sorties vides de suite).
     if (!underDue && typeof _foodSterileAt !== 'undefined' && _foodSterileAt
       && sterileHere({ at: _foodSterileAt.at, from: _foodSterileAt, pos: bot.entity.position, now: Date.now(), food: bot.food })) return;
@@ -25044,7 +25075,7 @@ function descentFoodGateCheck(opts = {}) {
   try {
     if (p) {
       const now = Date.now();
-      herd = knownHerdNear(herdsLoad(st, now), { x: p.x, z: p.z }, { now });
+      herd = knownHerdNear((typeof herdsLeft === 'function' ? herdsLeft : herdsLoad)(st, now), { x: p.x, z: p.z }, { now });   // l'expédition n'ira plus vers un pré vide : ne pas l'attendre
       if (herd) herdTried = triedCellsLoad(st, now).some((a) => Math.hypot(a.x - herd.x, a.z - herd.z) <= HERD_CELL);   // même règle que pickHerd({avoid})
     }
   } catch (e) { herd = null; herdTried = false; }
