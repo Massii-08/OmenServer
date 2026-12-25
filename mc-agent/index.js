@@ -8332,8 +8332,11 @@ async function gatherStone(goal) {
   const plan = stoneStairPlan({ y: p ? p.y : undefined, tier });
   let site = plan && !iron ? await stoneStart(tier, tok) : null;
   if (tok.cancelled) return { ok: false, got: 0, cancelled: true };
+  // AU FOND, la roche profonde fait la réserve aussi bien (goals.wallStones). 21 parties, 26 fois, 33 min : il remontait 20 à 40 blocs chercher de la
+  // pierre en jetant des piles de deepslate (siteC11/NethBot2 39,64 : 272 s). Un couloir là où il est, et tout s'arrête dès que la réserve est faite.
+  const deep = goal.name === 'cobble_buffer' && !plan && tier === 'stone';
   // Le fer en vue, la terre ramassée sert aussi (de quoi grimper) : on s'arrête dès que le but est atteint.
-  const done = () => { try { return !!iron && typeof goal.met === 'function' && !!goal.met(goalCtx()); } catch (e) { swallow('stone:met', e); return false; } };
+  const done = () => { try { return (!!iron || deep) && typeof goal.met === 'function' && !!goal.met(goalCtx()); } catch (e) { swallow('stone:met', e); return false; } };
   let got = 0;
   let tries = 0;
   // Un escalier ; à partir du 2e, un quart de tour d'abord (même cap = même échec). Rend la raison de fin.
@@ -8378,18 +8381,27 @@ async function gatherStone(goal) {
     if (tok.cancelled) return { ok: got > 0, got, cancelled: true };
     if (enough()) return { ok: true, got };
   }
+  const lim = deep ? { get cancelled() { return tok.cancelled || done(); } } : tok;
+  if (deep) {
+    const t0 = Date.now();
+    const why = typeof stoneFlat === 'function' ? await stoneFlat({ count, stop: done, end: t0 + 30000, name: 'cobble_buffer', tok }) : 'no_rock';
+    emit({ type: 'stone_flat', ok: done(), reason: why, y: p ? Math.round(p.y) : null, took_ms: Date.now() - t0 });
+    if (tok.cancelled) return { ok: false, got: 0, cancelled: true };
+    if (done()) return { ok: true, got: count };
+  }
   // Repli historique : pas de pierre visible ≤ 32 → creuser 4 blocs puis miner sur place.
   const def = bot.registry.blocksByName.stone;
   if (def && !bot.findBlock({ matching: [def.id], maxDistance: 32 })) {
-    await mineDown(bot, { count: 4, land: true }, tok);   // `count` (pas `depth`, ignoré : 1 seul bloc creusé) + atterrissage entre deux coups
+    await mineDown(bot, { count: 4, land: true }, lim);   // `count` (pas `depth`, ignoré : 1 seul bloc creusé) + atterrissage entre deux coups
     if (tok.cancelled) return { ok: false, reason: 'cancelled' };
   }
   const opts = { ...goal.args, count: Math.max(1, count - got), explore: true, maxPathFails: 3, lavaClear: 2 };
   // Jamais la pierre du fond de l'eau : 5 à 25 fois plus lent et il se noie (carteE30/NethBot1, carteE12/NethBot3 : 80 et 45 s).
   const wet = typeof dryGround !== 'undefined' && ((p) => [[0, 0, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
     .some(([x, y, z]) => dryGround.isWet(bot.blockAt(vec3Lib(p.x + x, p.y + y, p.z + z)))));
-  let r = await gather(bot, wet ? { ...opts, skip: wet } : opts, tok);
-  if (wet && !tok.cancelled && r && r.reason === 'not_found' && !r.got) r = await gather(bot, opts, tok);   // rien de sec : une fois sans le filtre
+  let r = await gather(bot, wet ? { ...opts, skip: wet } : opts, lim);
+  if (wet && !lim.cancelled && r && r.reason === 'not_found' && !r.got) r = await gather(bot, opts, lim);   // rien de sec : une fois sans le filtre
+  if (deep && !tok.cancelled && done()) return { ok: true, got: count };
   // Trois pierres de suite sans chemin : la place est bouchée, pas les pierres. Un escalier neuf ouvre un passage.
   if (plan && r && r.reason === 'path_stuck' && !tok.cancelled && stoneStairRetry({ reason: r.reason, tries })) {
     await stair();

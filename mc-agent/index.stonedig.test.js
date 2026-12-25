@@ -212,6 +212,50 @@ test('fer en vue : la terre compte aussi pour grimper, on s arrête dès que le 
   assert.strictEqual(sb.calls.filter((c) => c[0] === 'gather').length, 0, 'pas de repli');
 });
 
+// 21 parties : 26 réserves de pierre au fond, 33 min. siteC11/NethBot2 39,64 : 272 s à remonter de y -21 à y 3 en jetant des piles de deepslate.
+const RESERVE = { ...G(16, 'cobble_buffer'), need: () => 16, met: (c) => (c.inv.cobblestone || 0) + (c.inv.cobbled_deepslate || 0) >= 16 };
+const deepRock = (sb, n) => { const c = sb.items.find((i) => i.name === 'cobbled_deepslate'); if (c) c.count += n; else sb.items.push({ name: 'cobbled_deepslate', count: n }); };
+
+test('réserve de pierre au fond : un couloir à plat, la roche profonde compte', async () => {
+  const sb = sandbox({ items: [{ name: 'iron_pickaxe', count: 1 }], y: -22 });
+  sb.goal = RESERVE;
+  sb.stoneFlat = async (a) => {
+    sb.calls.push(['flat', a.count]);
+    for (let k = 0; k < 40; k++) { if (a.stop()) return null; deepRock(sb, 2); }
+    return 'max_steps';
+  };
+  const r = await vm.runInContext('gatherStone(goal)', sb);
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(sb.calls, [['flat', 16]], 'ni remontée, ni exploration');
+  assert.strictEqual(sb.items.find((i) => i.name === 'cobbled_deepslate').count, 16);
+});
+
+test('réserve de pierre au fond, pas de paroi : la récolte s arrête dès que la réserve est faite', async () => {
+  const sb = sandbox({ items: [{ name: 'iron_pickaxe', count: 1 }], y: -22 });
+  sb.goal = RESERVE;
+  sb.stoneFlat = async () => 'no_rock';
+  sb.gather = async (bot, a, tok) => {
+    for (let k = 0; k < 200; k++) { if (tok.cancelled) return { ok: false, got: 0, reason: 'cancelled' }; deepRock(sb, 1); }
+    return { ok: true, got: 16 };
+  };
+  const r = await vm.runInContext('gatherStone(goal)', sb);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(sb.items.find((i) => i.name === 'cobbled_deepslate').count, 16);
+});
+
+test('réserve de pierre : à mains nues au fond, ou en surface, rien ne change', async () => {
+  const bare = sandbox({ y: -22 });
+  bare.goal = RESERVE;
+  bare.stoneFlat = async () => { bare.calls.push(['flat']); return null; };
+  await vm.runInContext('gatherStone(goal)', bare);
+  assert.ok(!bare.calls.some((c) => c[0] === 'flat'));
+  const top = sandbox({ items: [{ name: 'stone_pickaxe', count: 1 }] });
+  top.goal = RESERVE;
+  top.stoneFlat = async () => { top.calls.push(['flat']); return null; };
+  await vm.runInContext('gatherStone(goal)', top);
+  assert.deepStrictEqual(top.calls.map((c) => c[0]), ['descend']);
+});
+
 test('stoneStart : y aller s il le faut, borné, et le dire', async () => {
   const run = async (at, boom, cut) => {
     const sb = { events: [], gone: [], Date, Object, taskToken: { cancelled: false }, tok: { cancelled: false }, emit(e) { sb.events.push(e); }, swallow(w) { sb.events.push({ swallowed: w }); },
