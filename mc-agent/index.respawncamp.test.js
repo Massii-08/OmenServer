@@ -55,7 +55,7 @@ function rescueSb({ mates = [armedMate()], deaths = campDeaths(), warp = true, a
     loadBaseState: () => ({}),
     _recentDeathPositions: () => deaths,
     presence: presence ? { list: () => mates } : null,
-    isAllowed: () => allowed, whitelist: [],
+    isAllowed: () => allowed, whitelist: [], matesToJoin: (m) => m,
     taskCtl: { cancel: () => sb.calls.push('cancel') }, stopMotion: () => sb.calls.push('stop'),
     awaitWarp: async () => { if (dieDuringWait) sb._lifeGen++; return { warped: warp }; },
     _lifeGen: 1, _campReanchor: null, _lastRegroupAt: 0, _lastSquadAt: 0, _confineGraceUntil: 0,

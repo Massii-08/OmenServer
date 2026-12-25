@@ -681,6 +681,7 @@ async function safeDigAndOpportunism(bot, target, token, debug, loopOpts) {
  *    (mode quota) ; défaut legacy = diamant en inventaire (DIAMOND_CHAIN) ;
  *    mainLength atteint, ou réserve de murage <8.
  *  - opts.torchEvery (déf 0=off) : torche au sol tous les N paliers du tunnel principal.
+ *  - opts.avoid(case) (24/12, déf `bot._mcaDarkAvoid`) : case où ne pas creuser (deep dark : crieur à moins de 16 blocs, zone d'un warden). Le serpentin tourne, le couloir et ses branches s'arrêtent là.
  */
 async function branchMine(bot, opts = {}, token = null) {
   const legs = createStepper(bot, { token, busy: opts && opts.handBusy });   // le bot suit son front d'un pas direct (stepTo.js)
@@ -858,6 +859,11 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     return ahead ? approach(bot, target, 3, opts) : approach(bot, from, 0, opts);
   };
 
+  const barred = opts.avoid || (typeof bot._mcaDarkAvoid === 'function' ? (q) => bot._mcaDarkAvoid(q, 'gallery') : null);
+  const dark = (q) => { try { return !!barred && !!barred(q); } catch (e) { return false; } };
+  // Arrêté par le deep dark après avoir creusé : arrêt propre, comme devant un trou. Sans un coup de pioche : raté, l'appelant s'en va.
+  const cleanStop = (why) => !why || why === 'lava' || why === 'drop' || (why === 'deep_dark' && !!opts._stats && opts._stats.digs > 0);
+
   let i = 1;
   let stopReason = null;
   let nextTorchAt = torchEvery > 0 ? torchEvery : Infinity;   // 1re torche après ~torchEvery paliers
@@ -934,6 +940,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     let stopReasonS = null;
     let digMiss = 0;                                        // case non ouverte, plusieurs fois de suite
     let wetTurns = 0;                                       // demi-tours eau CONSÉCUTIFS (sans avancer) → waterlocked
+    let darkTurns = 0;                                      // idem devant le deep dark
     let nextTorchAtS = torchEvery > 0 ? torchEvery : Infinity;
     let lastTorchS = 0;                                     // pas de la dernière pose (torche au coude)
     for (let n = 1; n <= mainLength; n++) {
@@ -945,6 +952,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       if (onSurvivalTick && n % survivalEvery === 0) { setPhase('survival', null, opts); await survive(n); }
       const footTarget = p(cx + heading.dx, oy, cz + heading.dz);
       const headTarget = p(footTarget.x, footTarget.y + 1, footTarget.z);
+      if (dark(footTarget)) { if (++darkTurns >= 6) { stopReasonS = 'deep_dark'; break; } turnAway(); continue; }
       try { await stepUp(footTarget, heading); } catch (e) { /* dig direct prendra le relais */ }
       if (stale()) return staleOut();
       await guardBack(heading);
@@ -983,7 +991,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       // perd 20 s d'approche. On la reprend une fois, puis on tourne.
       if (missed) { if (++digMiss >= 2) { digMiss = 0; turnAway(); } continue; }
       digMiss = 0;
-      wetTurns = 0;                                        // le front a avancé → l'eau n'enferme pas
+      wetTurns = 0; darkTurns = 0;                         // le front a avancé → l'eau n'enferme pas
       cx += heading.dx; cz += heading.dz;                  // le front a avancé (case minée)
       // Grotte percée sur le côté ou devant : on la BOUCHE ; devant → on tourne au lieu de la traverser.
       let caveAhead = false;
@@ -1019,7 +1027,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     }
     const oresAfterS = snapshotOres(bot);
     return {
-      ok: !stopReasonS || stopReasonS === 'lava' || stopReasonS === 'drop',
+      ok: cleanStop(stopReasonS),
       gotDiamond: oresAfterS.diamond >= 1,
       ores: deltaOres(oresBefore, oresAfterS),
       reason: stopReasonS || undefined,
@@ -1048,6 +1056,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     const footTarget = p(ox + dir.dx * i, oy, oz + dir.dz * i);
     const headTarget = p(footTarget.x, footTarget.y + 1, footTarget.z);
     if (debug) dbg('iter', { phase: 'branchMine:iter', i, footTarget: { x: footTarget.x, y: footTarget.y, z: footTarget.z } });
+    if (dark(footTarget)) { stopReason = 'deep_dark'; break; }
     // Approche AVANT le dig : sinon hors range à i>=6 (cf. risque #5). GoalNear 3 = arrive à ≤3 blocs.
     try { await stepUp(footTarget, dir); } catch (e) { if (debug) dbg('iter', { phase: 'branchMine:approachThrew', err: String(e).slice(0,150) }); }
     if (stale()) return staleOut();
@@ -1103,6 +1112,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
           }
           const ft = p(footTarget.x + side.dx * j, footTarget.y, footTarget.z + side.dz * j);
           const ht = p(ft.x, ft.y + 1, ft.z);
+          if (dark(ft)) break;
           // Approche aussi avant la branche — j peut monter à 8, donc range hors limite sans goto.
           await stepUp(ft, side);
           if (stale()) return staleOut();
@@ -1132,7 +1142,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
   const gotDiamond = oresAfter.diamond >= 1;
   return {
     // lava/drop = arrêts PROPRES (progrès partiel, l'appelant tourne le cap) — pas des échecs.
-    ok: !stopReason || stopReason === 'lava' || stopReason === 'drop',
+    ok: cleanStop(stopReason),
     gotDiamond,
     ores: deltaOres(oresBefore, oresAfter),
     reason: stopReason || undefined,

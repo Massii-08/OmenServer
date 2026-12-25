@@ -354,3 +354,14 @@ test('coupure : QUI a coupé (by) remonte dans diamond_cave_result', async () =>
   const res = events.filter((e) => e.type === 'diamond_cave_result');
   assert.deepStrictEqual([res[0].outcome, res[0].why, res[0].by], ['interrupted', 'goal_changed', 'fleeFrom@fleeFrom.js:12']);
 });
+
+// DEEP DARK (24/12) : site7/NethBot3 est parti vers un diamant de sa mémoire, à 59 blocs, de l'autre côté d'une cité ancienne.
+test('caveHunt : la carte est lue avec le veto du deep dark', async () => {
+  let ask = null;
+  const bot = botWith([['iron_pickaxe', 1]]);
+  bot._mcaDarkAvoid = (q, where) => where === 'diamond' && q.x < -50;
+  await caveHunt(bot, { material: 'diamond', count: 1, nextOreTarget: (mem, w, from, o) => { ask = o; return null; } });
+  assert.deepStrictEqual([ask.avoid({ x: -100, y: -24, z: 3 }), ask.avoid({ x: 20, y: -24, z: 3 })], [true, false]);
+  await caveHunt(botWith([['iron_pickaxe', 1]]), { material: 'diamond', count: 1, nextOreTarget: (mem, w, from, o) => { ask = o; return null; } });
+  assert.strictEqual(ask.avoid, undefined);
+});

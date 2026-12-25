@@ -301,16 +301,19 @@ test('/home de secours à 1,9 PV avec un zombie à la maison : il court ; à 15 
 });
 
 test('butin gardé : ni voyage compté, ni oubli ; il attend 45 s, et la nuit le dernier moment', () => {
-  const debt = { x: 1, y: Y, z: 1, at: T0 - 5000, exact: true, value: 20.5, mobs: ['zombie'], tries: 0 };
+  const debt = { x: 1, y: Y, z: 1, at: T0 - 5000, exact: true, value: 20.5, mobs: ['zombie'], tries: 0, tp0: 3 };
   const { w, sb } = world({ debt });
   assert.strictEqual(sb.deferDeathLoot('camped'), true);
-  assert.deepStrictEqual([w.debt.held, w.debt.tries, w.debt.tp], [true, 0, 4]);
+  assert.deepStrictEqual([w.debt.held, w.debt.tries, w.debt.tp0], [true, 0, 3], 'le compte des téléports reste celui de la mort');
   assert.strictEqual(w.ev('death_loot').phase, 'held');
   const plan = (s, night) => deathLoot.planRetry({ debt: w.debt, now: T0 + s * 1000, night, hp: 20 });
   assert.strictEqual(plan(10, false).reason, 'cooling');
   assert.strictEqual(plan(50, false).go, true);
   assert.strictEqual(plan(50, true).reason, 'night');
   assert.strictEqual(plan(210, true).reason, 'last_call');
+  const other = world({ debt: Object.assign({}, debt, { tp0: 9 }) });
+  other.sb.deferDeathLoot('camped');
+  assert.strictEqual(other.w.debt.tp0, 4, 'noté par le programme d avant : le compte est reparti de zéro');
   const kept = world({ debt });
   kept.sb._lootItemsNow = () => [{ name: 'iron_ingot', count: 30 }];
   assert.strictEqual(kept.sb.deferDeathLoot('camped'), false);

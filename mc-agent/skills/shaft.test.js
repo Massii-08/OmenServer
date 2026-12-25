@@ -323,3 +323,16 @@ test('index.js : le puits par défaut, sauf l escalier à pierre (il remonte à 
   assert.match(src, /stopWhen: \(\) => cobble\(\) - have0 >= want \|\| done\(\), shaft: false,/);
   assert.match(src, /emit\(Object\.assign\(\{ type: 'shaft',/);
 });
+
+// DEEP DARK (24/12) : un crieur ou un warden dessous ; à cent blocs des bases de la carte habituelle, 22 à 39 % du niveau -54 est à moins de 16 blocs d'un crieur.
+test('puits : le deep dark sous ses pieds l arrête, il reprend à côté dès qu il peut', async () => {
+  const w = world(rock, { pos: [0.5, 60, 0.5], yaw: EAST });
+  miner(w); const bot = builder(w), f = follow(w);
+  const dark = (q) => q.y < 52 && q.x < 4;
+  bot._mcaDarkAvoid = dark;
+  const r = await descendDiagonal(bot, { targetY: 40, maxDepth: 60, maxTurns: 6, shaft: true });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(r.shaft.why.dark > 0, JSON.stringify(r.shaft));
+  assert.ok(f.stands.every(([x, y, z]) => !dark({ x, y, z })), JSON.stringify(f.stands));
+  w.stop();
+});

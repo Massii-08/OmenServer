@@ -221,11 +221,12 @@ function sideClear(bot, p, d) {
   return !VOID.has(under.name) && !isSpike(under);
 }
 // `capOk(p, d)` : l'appelant préfère ce côté (pas de nid de monstres sur sa route) ; sans lui, n'importe quel côté libre.
-function sideTurn(bot, p, dir, fresh, dead = null, capOk = null) {
+// `bar(x, y, z)` : case interdite (deep dark, 24/12), et là pas de repli.
+function sideTurn(bot, p, dir, fresh, dead = null, capOk = null, bar = () => false) {
   const sides = [{ dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }];
   if (fresh) sides.push({ dx: -dir.dx, dz: -dir.dz });   // demi-tour : seulement avant la 1re marche
   if (dead) dead.add(dir.dx + ',' + dir.dz);
-  const free = sides.filter((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && sideClear(bot, p, d));
+  const free = sides.filter((d) => !(dead && dead.has(d.dx + ',' + d.dz)) && !bar(p.x + d.dx, p.y - 1, p.z + d.dz) && sideClear(bot, p, d));
   const liked = (d) => { try { return !capOk || !!capOk(p, d); } catch (e) { return true; } };
   return free.find(liked) || free[0] || null;
 }
@@ -250,15 +251,15 @@ function flatClear(bot, p, d) {
 }
 
 /** Par où reprendre la descente : le cap qui demande le moins de pas à plat avant une marche au sol ferme. `strict` : jamais hors de capOk. → { dir, left } | null */
-function findWay(bot, p, dir, max, capOk = null, strict = false) {
+function findWay(bot, p, dir, max, capOk = null, strict = false, bar = () => false) {
   const caps = [dir, { dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }, { dx: -dir.dx, dz: -dir.dz }];
   const scan = (dirs) => {
     let best = null;
     for (const d of dirs) {
       for (let k = 0; k <= max && (!best || k < best.left); k++) {
         const c = { x: p.x + k * d.dx, y: p.y, z: p.z + k * d.dz };
-        if (sideClear(bot, c, d)) { best = { dir: d, left: k }; break; }
-        if (!flatClear(bot, c, d)) break;
+        if (sideClear(bot, c, d) && !bar(c.x + d.dx, c.y - 1, c.z + d.dz)) { best = { dir: d, left: k }; break; }
+        if (!flatClear(bot, c, d) || bar(c.x + d.dx, c.y, c.z + d.dz)) break;
       }
     }
     return best;
@@ -278,6 +279,8 @@ function findWay(bot, p, dir, max, capOk = null, strict = false) {
 // `shaft` (23/12) : droit sous ses pieds partout où c'est sûr (shaft.js), la marche sinon. `capOk(pieds, PLUMB)` dit non près d'un
 // nid, ou quand il faut encore avancer vers la cible. Bilan `shaft` { levels, ms, lids, why } : niveaux, temps, têtes couvertes, refus.
 const TP_JUMP = 8;
+// `avoid(case)` (24/12, défaut `bot._mcaDarkAvoid`) : à moins de 16 blocs d'un crieur, ou dans la zone d'un warden (deepDark.js), on ne creuse pas. Il tourne,
+// longe à plat, puis rend `deep_dark`. Déjà dedans, il rend la main aussi : c'est à l'appelant de partir.
 // `spent` (23/12) : où est passé le temps (ms) — survie, attente de la main, creusage (outil compris), marche — et
 // `forced`, les positions imposées par le serveur (piège #82 : 5 par seconde = chaque pas refusé).
 async function descendDiagonal(bot, opts = {}, token = null) {
@@ -302,7 +305,7 @@ async function descendDiagonal(bot, opts = {}, token = null) {
   finally { bot.removeListener('move', see); bot.removeListener('forcedMove', seeForced); }
 }
 
-async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null, steer = null, shaft = false, behind = null } = {}, outer, teleported, spent, holes, legs, sunk) {
+async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = null, survivalEvery = 4, stopWhen = null, digRetryMs = 400, maxTurns = 0, slowStepMs = SLOW_STEP_MS, gotoMs = GOTO_MS, handBusy = null, stallWorkMs = STALL_WORK_MS, stallMs = STALL_MS, bridgeMs = BRIDGE_MS, capOk = null, steer = null, shaft = false, behind = null, avoid = null } = {}, outer, teleported, spent, holes, legs, sunk) {
   const token = { get cancelled() { return !!(outer && outer.cancelled) || teleported(); } };
   const out = () => (outer && outer.cancelled) || !teleported() ? { ok: true, reachedY, cancelled: true }
     : { ok: false, reachedY: bot.entity.position.y, reason: 'teleported' };
@@ -365,6 +368,8 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     if (d.moved && ++moved <= MOVED_MAX) return 'carried';
     return d.ok ? null : { ok: false, reachedY, reason: 'dig_failed', err: d.err || 'unknown' };
   };
+  const barred = avoid || (typeof bot._mcaDarkAvoid === 'function' ? (q) => bot._mcaDarkAvoid(q, 'stair') : null);
+  const dark = (x, y, z) => { try { return !!barred && !!barred({ x, y, z }); } catch (e) { return false; } };
   const at = (x, y, z) => bot.blockAt(_at({ x, y, z }));
   const liked = (p, d) => { try { return !capOk || !!capOk(p, d); } catch (e) { return true; } };
   /** Un niveau droit sous ses pieds. 'sunk' = le bloc est parti, null = pas ici (une marche), sinon ce que rend `cut`. */
@@ -377,6 +382,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     if (!liked(p, PLUMB) && (steer || CAPS.some((d) => liked(p, d)))) return no('way');
     if (typeof bot.canDigBlock === 'function' && !bot.canDigBlock(s.block)) return no('reach');
     if (!lavaOk(bot, p, x, y - 1, y - 1, z)) return no('lava');
+    if (dark(x, y - 1, z)) return no('dark');
     if (col.top - y >= OPEN_MAX && !col.lid) {
       if (col.tried) return no('open');
       col.tried = true;
@@ -441,13 +447,13 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     if (stagnant >= STUCK_TURN_STEPS && inWater(bot, fx, fy, fz)) return { ok: false, reachedY, reason: 'water_ahead', err: 'in_water', steps };
 
     // PAS À PLAT en cours (contourner un trou) : relu à chaque pas, le terrain a pu changer.
-    if (way && way.left > 0 && !flatClear(bot, { x: fx, y: fy, z: fz }, way.dir)) way = null;
+    if (way && way.left > 0 && (!flatClear(bot, { x: fx, y: fy, z: fz }, way.dir) || dark(fx + way.dir.dx, fy, fz + way.dir.dz))) way = null;
     const flat = !!(way && way.left > 0);
     if (flat) dir = way.dir;
     else if (!way && typeof steer === 'function') {
       let d = null;
       try { d = steer({ x: fx, y: fy, z: fz }, dir); } catch (e) { swallow('descend:steer', e); }
-      if (d && (d.dx !== dir.dx || d.dz !== dir.dz) && !deadCaps.has(d.dx + ',' + d.dz) && dryAhead(bot, { x: fx, y: fy, z: fz }, d)) dir = d;
+      if (d && (d.dx !== dir.dx || d.dz !== dir.dz) && !deadCaps.has(d.dx + ',' + d.dz) && dryAhead(bot, { x: fx, y: fy, z: fz }, d) && !dark(fx + d.dx, fy - 1, fz + d.dz)) dir = d;
     }
 
     // TOUT DROIT D'ABORD : un bloc au lieu de trois.
@@ -468,7 +474,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
       // Pas ici : la marche part, sans cible à rejoindre, du côté où il pourra reprendre tout droit.
       const p0 = { x: fx, y: fy, z: fz };
       const d = steer || way ? null : [dir, { dx: -dir.dz, dz: dir.dx }, { dx: dir.dz, dz: -dir.dx }].find((c) => !deadCaps.has(c.dx + ',' + c.dz)
-        && liked(p0, c) && sideClear(bot, p0, c) && !sinkCheck(at, fx + c.dx, fy - 1, fz + c.dz).why);
+        && liked(p0, c) && !dark(fx + c.dx, fy - 1, fz + c.dz) && sideClear(bot, p0, c) && !sinkCheck(at, fx + c.dx, fy - 1, fz + c.dz).why);
       if (d) dir = d;
     }
 
@@ -482,7 +488,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     const turn = (stuck = false) => {
       if (levelTurns >= maxTurns || fy <= -45) return false;
-      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null, capOk);
+      const d = sideTurn(bot, { x: fx, y: fy, z: fz }, dir, steps === 0 || stuck, stuck ? deadCaps : null, capOk, dark);
       if (!d) return false;
       dir = d; turns++; levelTurns++; way = null;
       return true;
@@ -490,7 +496,7 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
     /** Une autre voie que la marche d'avant : un virage (max = 0), ou des pas à plat puis une marche. */
     const detour = (max, strict = false) => {
       if (maxTurns <= 0 || levelTurns >= maxTurns || levelFlats >= FLAT_MAX * 2 || fy <= -45) return false;
-      const w = findWay(bot, { x: fx, y: fy, z: fz }, dir, max, capOk, strict);
+      const w = findWay(bot, { x: fx, y: fy, z: fz }, dir, max, capOk, strict, dark);
       if (!w) return false;
       if (!holeAt) { holeAt = Date.now(); holes.n++; }
       if (w.dir.dx !== dir.dx || w.dir.dz !== dir.dz) { turns++; levelTurns++; holes.turn++; }
@@ -500,6 +506,10 @@ async function _descend(bot, { targetY = -54, maxDepth = 200, onSurvivalTick = n
 
     if (stagnant >= STUCK_TURN_STEPS && stagnant % STUCK_TURN_STEPS === 0 && lastTurnAt !== steps && turn(true)) { lastTurnAt = steps; continue; }
 
+    if (!flat && dark(aheadLow.x, aheadLow.y, aheadLow.z)) {
+      if (turn() || detour(FLAT_MAX)) continue;
+      return { ok: false, reachedY, reason: 'deep_dark', steps };
+    }
     // La lave d'abord : un autre côté s'il y en a un, sinon il rend la main avant d'ouvrir. À plat, `flatClear` a déjà tout regardé.
     if (!flat && !lavaOk(bot, { x: fx, y: fy, z: fz }, ahead.x, fy - 1, fy + 1, ahead.z)) {
       if (turn() || detour(FLAT_MAX)) continue;

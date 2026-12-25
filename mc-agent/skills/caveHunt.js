@@ -232,6 +232,7 @@ async function caveHunt(bot, opts = {}, token = null) {
           pickTier: tier,
           maxDist,
           skip: exact,
+          avoid: opts.avoid || (typeof bot._mcaDarkAvoid === 'function' ? (q) => bot._mcaDarkAvoid(q, 'diamond') : undefined),   // deep dark, 24/12
         });
         if (!target || !nearSkipped(excluded, target)) break;
         exact.add(keyOf(target));

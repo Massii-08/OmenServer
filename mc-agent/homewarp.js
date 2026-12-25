@@ -160,7 +160,8 @@ function goHome(bot, name, opts) {
     try { held = !!bot._mcaWarpHold(n, opts); } catch (e) { held = false; }
     if (held) return false;
   }
-  if (_workNest(bot, n, 'go')) return false;
+  // Le butin d'une mort est souvent DANS le nid : c'est le travail qu'on y refuse, pas ce retour-là (24/12).
+  if (!(opts && opts.ctx === 'death_loot') && _workNest(bot, n, 'go')) return false;
   if (!_send(bot, '/home ' + n)) return false;
   try { bot._mcaLastHome = { name: n, at: Date.now() }; bot._mcaLastSethome = null; } catch (e) {}
   return n;

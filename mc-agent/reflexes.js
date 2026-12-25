@@ -42,7 +42,9 @@ const MELEE_RADIUS = 5;       // blocs — un assaillant au contact
 // mobs pendant le branch-mine = cause documentée des morts Nether (T1 jamais bouclé). Source canonique
 // (survival.js l'importe pour combatDecision) pour éviter la duplication / l'import circulaire.
 // Sorcière (23/12) : elle garde ses distances, boit pour se soigner et chaque potion ignore l'armure.
-const FLEE_ONLY_ALWAYS = new Set(['wither_skeleton', 'witch']);
+// Warden (24/12) : 500 PV, 45 au contact, un cri qui traverse armure et bouclier. `survival fight warden` ×2 sur site7, ×16 sur site8, jamais un survivant.
+// Cette liste-ci décide pour tous : le tick de survie, la riposte, le secours d'un équipier et sa couverture (index.js, isFleeOnlyMob).
+const FLEE_ONLY_ALWAYS = new Set(['wither_skeleton', 'witch', 'warden']);
 const FLEE_ONLY_LOWHP = new Set(['hoglin', 'zoglin']);
 const FLEE_ONLY_LOWHP_THRESHOLD = 10;   // PV en dessous desquels hoglin/zoglin deviennent flee-only
 /** Ce mob doit-il être fui plutôt que combattu au contact ? (pur, testable) */
@@ -167,7 +169,7 @@ function contactFoe(bot, radius = HOLD_STRIKE_RADIUS) {
   const self = (bot.entity && bot.entity.position) || null;
   if (!self || typeof bot.nearestEntity !== 'function') return null;
   return bot.nearestEntity((e) => {
-    if (!e || (e.type !== 'mob' && e.type !== 'hostile') || e.name === 'creeper' || !e.position) return false;
+    if (!e || (e.type !== 'mob' && e.type !== 'hostile') || e.name === 'creeper' || e.name === 'warden' || !e.position) return false;
     if (typeof e.position.distanceTo === 'function') return e.position.distanceTo(self) <= radius;
     return Math.hypot(e.position.x - self.x, e.position.y - self.y, e.position.z - self.z) <= radius;
   });

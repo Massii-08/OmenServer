@@ -127,7 +127,8 @@ test('diamondCaveGoto : déjà à portée → aucun trajet', async () => {
 test('câblage : la chasse diamant passe par diamondCaveGoto / _caveSettle / caveHpOk et lève _diamondHuntBusy', () => {
   const i = SRC.indexOf("if (goal.skill === 'caveHunt')");
   const body = SRC.slice(i, i + 2500);
-  assert.match(body, /goTo: async \(t\) => \{ await caveGearTick\(tokCH\); return diamondCaveGoto\(t, tokCH\); \}/);
+  // Sous la garde du deep dark (24/12), quand elle est là : le chemin non plus n'y passe pas.
+  assert.match(body, /goTo: async \(t\) => \{ await caveGearTick\(tokCH\); return typeof darkGuarded === 'function' \? darkGuarded\(\(\) => diamondCaveGoto\(t, tokCH\)\) : diamondCaveGoto\(t, tokCH\); \}/);
   assert.match(body, /settle: \(\) => _caveSettle\(tokCH\)/);
   assert.match(body, /hpOk: \(\) => caveHpAllowed\(\)/);
   assert.match(body, /_diamondHuntBusy = true;[\s\S]*finally \{ _diamondHuntBusy = false; \}/);
