@@ -225,6 +225,38 @@ test('plusieurs menaces → on prend la plus proche de MOI', () => {
   assert.strictEqual(r.mob.name, 'spider');
 });
 
+// 8 parties : 39 des 122 secours visaient un monstre à plus de 8 blocs de HAUTEUR de l'équipier, « à 1-7 blocs » sur la carte à plat.
+test('les distances comptent la hauteur : un monstre 30 blocs sous l équipier, ou sous moi, n est pas un secours', () => {
+  const run = (me, mate, mob) => pickMobAssist({ self: { ...SELF, y: me }, mates: [{ ...COPAIN[0], y: mate }], hostiles: [{ name: 'spider', x: 10, y: mob, z: 0 }] });
+  assert.strictEqual(run(34, 64, 34), null, 'mêmes x/z que l équipier, 30 blocs plus bas');
+  assert.strictEqual(run(64, 34, 34), null, 'collé à lui, mais 30 blocs sous moi');
+  assert.deepStrictEqual([run(64, 64, 64)].map((r) => [r.mate, r.dist, r.mateDist]), [['NethBot3', 10, 0]], 'même niveau : comme avant');
+  assert.deepStrictEqual([run(64, 73, 70)].map((r) => [r.dist, r.mateDist]), [[12, 3]]);
+});
+
+test('une hauteur inconnue (moi, l équipier ou le monstre) : à plat, comme avant', () => {
+  for (const [me, mate, mob] of [[undefined, 64, 64], [64, undefined, 64], [64, 64, undefined], [NaN, 64, 64], [undefined, undefined, undefined]]) {
+    const r = pickMobAssist({ self: { ...SELF, y: me }, mates: [{ ...COPAIN[0], y: mate }], hostiles: [{ name: 'zombie', x: 12, y: mob, z: 0 }] });
+    assert.deepStrictEqual([r.mate, r.dist, r.mateDist], ['NethBot3', 12, 2], `${me} ${mate} ${mob}`);
+  }
+});
+
+test('canSee : le plus proche est caché, un autre est en vue → celui en vue ; aucun en vue, ou elle lève → personne', () => {
+  const run = (canSee) => { const r = pickMobAssist({ self: SELF, mates: COPAIN, hostiles: [{ name: 'zombie', x: 9, z: 0 }, { name: 'spider', x: 12, z: 0 }], opts: { canSee } }); return r && r.mob.name; };
+  const boom = () => { throw new Error('tronçon absent'); };
+  assert.deepStrictEqual([run(() => true), run((m) => m.name === 'spider'), run(() => false)], ['zombie', 'spider', null]);
+  assert.deepStrictEqual([run(boom), run((m) => m.name === 'spider' || boom())], [null, 'spider'], 'une erreur vaut un refus, les autres restent jugés');
+});
+
+test('canSee : un lancer de rayon coûte, demandé seulement pour un monstre qui serait choisi', () => {
+  const asked = [];
+  const r = pickMobAssist({ self: { ...SELF, y: 64 }, mates: [{ ...COPAIN[0], y: 64 }], isFleeOnly: (n) => n === 'wither_skeleton',
+    hostiles: [{ name: 'loin', x: 25, y: 64, z: 0 }, { name: 'dessous', x: 10, y: 34, z: 0 }, { name: 'tranquille', x: 2, y: 64, z: 0 }, { name: 'wither_skeleton', x: 9, y: 64, z: 0 },
+      { name: 'spider', x: 11, y: 64, z: 0 }, { name: 'derriere', x: 14, y: 64, z: 0 }],
+    opts: { canSee: (m) => { asked.push(m.name); return true; } } });
+  assert.deepStrictEqual([r.mob.name, asked], ['spider', ['spider']]);
+});
+
 test('aucun coéquipier / entrées vides → null, jamais de crash', () => {
   assert.strictEqual(pickMobAssist({ self: SELF, mates: [], hostiles: [{ name: 'zombie', x: 1, z: 0 }] }), null);
   assert.strictEqual(pickMobAssist({ self: SELF, mates: COPAIN, hostiles: [] }), null);

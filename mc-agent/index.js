@@ -1606,6 +1606,21 @@ function deepMateWatch(targetY) {
   };
 }
 
+/**
+ * Une marche en surface va partir (dry_steer, descend_relocate) : un coéquipier du fond peut-il me prendre ? Alors elle ne sert à rien,
+ * joinDeepStep suit (site9/NethBot1 : 75 puis 147 s à pied, siteC13/NethBot3 et siteD18/NethBot3 : 55 et 57 s, pour un /tpa de 1,5 s).
+ */
+function mateBelow(goal) {
+  try { return goal.name === 'descend_y54' && !!deepMate(); } catch (e) { swallow('join:pick', e); return false; }   // présence illisible : on marche
+}
+
+/** Pendant cette marche, un coéquipier arrive au fond : elle s'arrête. → de quoi rendre la minuterie, pour le `finally` de la marche. */
+function walkMateWatch(goal) {
+  const due = goal.name === 'descend_y54' ? deepMateWatch(goal.args.targetY) : null;
+  const h = due && setInterval(() => { try { if (due()) stopMotion(); } catch (e) { swallow('join:walk', e); } }, 1000);   // un throw ici tuerait le bot
+  return () => clearInterval(h);
+}
+
 /** L'escalier (`r` : déjà fait) ; arrêté par deepMateWatch, le /tpa prend la suite, et sans réponse il repart d'où il est. `fromY` null : l'escalier seul. */
 async function digOrJoin(args, tok, fromY, r = null) {
   const gen = _lifeGen;
@@ -1691,25 +1706,27 @@ function teamAssistTick() {
     const mates = [];
     for (const m of roster) {
       const e = bot.players[m.name] && bot.players[m.name].entity;
-      if (e && e.position) mates.push({ name: m.name, x: e.position.x, z: e.position.z });
+      if (e && e.position) mates.push({ name: m.name, x: e.position.x, y: e.position.y, z: e.position.z });
     }
     if (!mates.length) return null;
     // Jamais un creeper : l'assister = le frapper au corps-à-corps (explosion). AltoClef 20/10.
     const hostiles = nearbyHostiles(bot, 32).filter((h) => h && h.name !== 'creeper').map((h) => ({
-      name: h.name, x: h.position.x, z: h.position.z, _e: h,
+      name: h.name, x: h.position.x, y: h.position.y, z: h.position.z, _e: h,
       ranged: typeof _ironAidBusy !== 'undefined' && _ironAidBusy && RANGED.has(h.name) && canSeeEntityNow(h),
     }));
     const pick = pickMobAssist({
-      self: { x: p.x, z: p.z, health: bot.health },
+      self: { x: p.x, y: p.y, z: p.z, health: bot.health },
       mates, hostiles, isFleeOnly: (n) => isFleeOnlyMob(n, bot.health),
-      opts: { shooterRadius: 14 },                             // pendant une remise : un tireur en vue touche de loin (carteB3 36.46)
+      // `shooterRadius`, pendant une remise : un tireur en vue touche de loin (carteB3 36.46). `canSee` : pour un monstre caché, _caveAlert n'attend
+      // pas la fin du combat, les deux se volent le trajet (siteB12/NethBot2, 11,53 à 13,07 : 11 secours, 10 trajets coupés, aucun coup).
+      opts: { shooterRadius: 14, canSee: (m) => canSeeEntityNow(m._e) },
     });
     if (!pick) return null;
     // Sous terre la nuit ne change rien (Massii 24/10) : on secourt le coéquipier comme de jour.
     if (nightLockdownNow() && !nightUndergroundNow()) { nightGateNote('team_assist', { mob: pick.mob.name, mate: pick.mate }); return null; }
     _lastAssistAt = Date.now();
     _assistBusy = true;
-    emit({ type: 'team_assist', mob: pick.mob.name, mate: pick.mate, dist: pick.dist });
+    emit({ type: 'team_assist', mob: pick.mob.name, mate: pick.mate, dist: pick.dist, mate_d: pick.mateDist });
     (async () => {
       try {
         const w = bestWeapon(bot);
@@ -8683,12 +8700,13 @@ async function runGoalSkill(goal, gen) {
             ? driestCell(wDS.ores, { base: { x: pDS.x, z: pDS.z }, range: 224, cellSize: 128, minOres: 12, material: matDS })
             : null;
           // > 20 % wet = pas mieux qu'ici → pas de marche pour rien (on descend sur place).
-          if (cellDS && cellDS.wetFraction <= 0.2) {
+          if (!cellDS || cellDS.wetFraction > 0.2) _drySteerTries = 3;   // pas de cellule sèche mappée → comportement historique
+          else if (!mateBelow(goal)) {
             _drySteerTries++;
             emit({ type: 'dry_steer', x: cellDS.x, z: cellDS.z, wet: Math.round(cellDS.wetFraction * 1000) / 1000, material: matDS, try: _drySteerTries });
             try {
               await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(cellDS.x, cellDS.z, 12)), 300000,
-                () => { try { stopMotion(); } catch (e) {} });
+                () => { try { stopMotion(); } catch (e) {} }).finally(walkMateWatch(goal));
             } catch (e) { /* jugé sur la DISTANCE réelle ci-dessous, pas sur la promesse */ }
             if (isInWater(bot)) { try { await escapeWater(bot, { emit }); } catch (e) {} }
             // Arrivée VÉRIFIÉE (un réflexe/watchdog peut résoudre le goto à mi-chemin) : à >24 blocs
@@ -8700,7 +8718,8 @@ async function runGoalSkill(goal, gen) {
               _drySteerTries = 3;                       // arrivé → plus de steering ce run
               emit({ type: 'dry_steer_arrived', x: Math.round(pArr.x), z: Math.round(pArr.z) });
             } else {
-              emit({ type: 'dry_steer_failed', reason: 'short', dist: Math.round(dArr), try: _drySteerTries });
+              const mate = mateBelow(goal);             // arrêtée pour lui : pas un échec, elle repartira si son /tpa ne vient pas
+              emit({ type: 'dry_steer_failed', reason: mate ? 'mate' : 'short', dist: Math.round(dArr), try: _drySteerTries });
               // NE PLUS renvoyer d'échec (Massii 27/07 : « il faut qu'il arrête de se bloquer
               // sur ça »). Le steering n'est qu'une OPTIMISATION — aller creuser dans une cellule
               // plus sèche. En cas d'échec on renvoyait {ok:false} : le planner re-dérivait sur
@@ -8712,17 +8731,15 @@ async function runGoalSkill(goal, gen) {
               // mémoire la carte est vide, la cible est donc mauvaise par construction.
               // On arrête de steerer et on CREUSE ICI : descendre quelque part vaut mieux que
               // tourner en rond en surface.
-              _drySteerTries = 3;
+              if (!mate) _drySteerTries = 3;
             }
-          } else {
-            _drySteerTries = 3;                         // pas de cellule sèche mappée → comportement historique
           }
         } catch (e) { /* best-effort : sans carte/cellule, descente sur place comme avant */ }
       }
       // Aquifère re-percé en boucle (vécu NethBot2 : ocean_stuck, descend_y16→water_ahead au même
       // bord de lac) : après un échec EAU, se DÉCALER à pied 30-50 blocs (direction aléatoire)
       // avant de re-creuser — marcher, pas de warp (sans-give).
-      if (_descendWaterFails > 0 && bot.entity && bot.entity.position) {
+      if (_descendWaterFails > 0 && bot.entity && bot.entity.position && !mateBelow(goal)) {
         const _p = bot.entity.position;
         // 3a : quand un chantier a été PROUVÉ noyé, le décalage n'est plus aléatoire — il part du
         // site banni sur un cap qui TOURNE à chaque essai (une nappe s'étend rarement dans toutes
@@ -8750,7 +8767,7 @@ async function runGoalSkill(goal, gen) {
         // puis `unjam` au MÊME point (298,63,334), et le puits suivant re-percé au même endroit).
         // Sous terre : une galerie courte d'abord (tunnelAside) ; la marche ne reste que si aucun côté ne s'ouvre.
         if (!(await tunnelAside({ x: _tx, z: _tz }, _tok))) {
-          try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(_tx, _tz, 3)), 60000, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
+          try { await withTimeout(bot.pathfinder.goto(new pfGoals.GoalNearXZ(_tx, _tz, 3)), 60000, () => { try { stopMotion(); } catch (e) {} }).finally(walkMateWatch(goal)); } catch (e) {}
         }
         if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
       }
@@ -14915,17 +14932,20 @@ function diveColumnOk() {
 
 /**
  * La première descente, sur une grappe en vue : marcher jusqu'à la bonne colonne, puis le puits. Rend ce que rendrait descendDiagonal ;
- * null : rien à viser ou pas arrivé, la descente d'avant part d'où il est.
+ * null : rien à viser ou pas arrivé, la descente d'avant part d'où il est. `past` : la grappe que le terrain vient de refuser, au second essai.
  */
-async function aimedDive(tok) {
+async function aimedDive(tok, past = null) {
   if (!world.objective || world.objective.type !== 'diamond' || !(bot.entity.position.y >= 45)) return null;
   const tp0 = _tpCount;
   const out = () => (tok.cancelled ? { ok: true, cancelled: true } : _tpCount !== tp0 ? { ok: false, reason: 'teleported' } : null);
   await branchSurvivalTick();
   if (out()) return out();
-  const t0 = Date.now(); let walked = 0;
-  const done = (why) => emit({ type: 'dive_done', ok: !why, why, walk_s: walked, took_s: Math.round((Date.now() - t0) / 1000), y: Math.round(bot.entity.position.y) });
-  const no = aimRefused(); const seen = no ? [] : listDiamonds(bot);
+  const t0 = Date.now(); let walked = 0, cut = false, dug;
+  const done = (why) => emit({ type: 'dive_done', ok: !why, why, walk_s: walked, took_s: Math.round((Date.now() - t0) / 1000), y: Math.round(bot.entity.position.y),
+    dug, try: past ? 2 : undefined });
+  // Jusqu'à 16 blocs, c'est la même grappe pour pickDive, donc la même marche ; `_diveSkip` n'en écarte que 4 (siteD18/NethBot2, rejouée : la
+  // suivante était à 7 blocs de la première, l'autre grappe à 33).
+  const no = aimRefused(); const seen = no ? [] : listDiamonds(bot).filter((c) => !past || Math.hypot(c.x - past.x, c.y - past.y, c.z - past.z) > 16);
   const h = no ? { why: no } : aimHeld((not) => pickDive(bot, seen,
     Object.assign(not, { skip: [...not.skip, ..._diveSkip.keys()], night: cautionNightNow(), ok: diveColumnOk() })));
   if (h.why) { done(h.why); return null; }
@@ -14936,11 +14956,19 @@ async function aimedDive(tok) {
   _caveTripBusy = true; _diamondHuntBusy = true; _caveDown = null;   // ni /tpa d'équipe ni détour de ramassage en route
   try {
     // Sur la colonne même (rayon 0) : sa voisine traverse 0,4 à 0,5 trou de plus, mesuré sur 157 colonnes de cinq cartes.
+    const walk = async (canDig) => {
+      const errs = [];
+      await withTempMovements(bot, Movements, { canDig }, () => _caveGo(new pfGoals.GoalNearXZ(col.x, col.z, 0), Math.min(60000, 10000 + 500 * flat), errs, left, canDig ? CAVE_DIG_IDLE_MS : CAVE_WALK_IDLE_MS));
+      return errs;
+    };
     // Une fuite ou un combat coupe la marche, pas la descente : il repart une fois, au calme et encore d'attaque.
     for (let i = 0; i < 2 && !why && !out() && left() > 2; i++) {
-      const errs = [];
-      await withTempMovements(bot, Movements, { canDig: false }, () => _caveGo(new pfGoals.GoalNearXZ(col.x, col.z, 0), Math.min(60000, 10000 + 500 * flat), errs, left, CAVE_WALK_IDLE_MS));
+      let errs = await walk(false);
+      // « Pas de chemin » en moins de 3 s : il est dans un trou qu'il vient de creuser (four, viande, marche d'escalier : siteD17/NethBot1 7,33,
+      // site9/NethBot2 5,76). Un joueur en sort à la pioche.
+      if (!i && Date.now() - t0 < 3000 && errs.some((e) => /NoPath|no path/i.test(`${e.name} ${e.message}`)) && !out()) { dug = true; errs = await walk(true); }
       if (!errs.some(tripCut)) break;
+      cut = true;
       why = await _caveSettle(tok) ? aimRefused() : 'alert';
     }
     walked = Math.round((Date.now() - t0) / 1000);
@@ -14950,6 +14978,8 @@ async function aimedDive(tok) {
   done(out() ? out().reason || 'cancelled' : why);
   if (out()) return out();
   if (why === 'walk' || why === 'stair') _diveSkip.add(diaKey(t));   // le terrain l'arrête : pas la même au prochain essai
+  // Une autre grappe, une fois, avant l'escalier à l'aveugle (siteD18/NethBot2 7,61 : 1,4 min perdue) ; pas si la marche a déjà pris 25 s.
+  if (why === 'walk' && !past && !cut && walked <= 25) return aimedDive(tok, t);
   await branchSurvivalTick();
   if (out() || why) return out();
   _caveDiaNearCache = { at: 0, val: false };                         // 20 s de mémoire : le planner relancerait un escalier
@@ -25475,6 +25505,9 @@ function chaseLost(t, dist, near) {
     held: _skelRushBusy || goalHeld(_creeperHold, now) });                    // charge ou fuite en cours : elle décide
   if (!why) return false;
   emit({ type: 'pvp_dropped', mob: t.name, why, dist: Math.round(dist * 10) / 10 });
+  // Il est vivant, il n'a rien laissé : sans cible, stop() ne lance pas lootAfterCombat (18 parties : 27 des 79 ramassages le suivaient ;
+  // le bot reprenait ses propres cailloux et coupait sa cible de diamant).
+  _combatTarget = null;
   bot.pvp.stop();
   return true;
 }

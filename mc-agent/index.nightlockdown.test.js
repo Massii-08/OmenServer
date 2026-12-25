@@ -275,7 +275,7 @@ function assistSandbox(opts = {}) {
     _assistBusy: false, _lastAssistAt: 0, _stillBusy: false, _imminentBusy: false,
     presence: { list: () => [{ name: 'NethBot2', role: 'worker' }] },
     DEFENSIVE_HEALTH, isFleeOnlyMob, pickMobAssist: TW.pickMobAssist,
-    nearbyHostiles: () => [zombie],
+    nearbyHostiles: () => [zombie], canSeeEntityNow: () => true,
     bestWeapon: () => null,
     attacks,
   }, opts));
@@ -310,6 +310,46 @@ test('ENTRAIDE pendant une remise : le squelette en vue à 12 blocs du receveur,
     await tick();
     assert.strictEqual(sb.attacks.length, n, JSON.stringify(Object.keys(o)));
   }
+});
+
+// siteB12/NethBot2, de 11,53 à 13,07 : 11 secours, 10 trajets coupés, aucun coup porté ; l'araignée était à 20-29 blocs, derrière la roche.
+test('ENTRAIDE : un monstre caché par la roche, ou vingt blocs sous l équipier, ne coupe pas le travail ; en vue à côté de lui, si', async () => {
+  const cases = {
+    'en vue': [{}, 70, 1],
+    'caché': [{ canSeeEntityNow: () => false }, 70, 0],
+    'équipier vingt blocs plus haut': [{}, 90, 0],
+  };
+  for (const [why, [o, mateY, n]] of Object.entries(cases)) {
+    const sb = assistSandbox({ worn: 4, timeOfDay: DAY, ...o });
+    sb.bot.players.NethBot2.entity.position.y = mateY;
+    sb.teamAssistTick();
+    await tick();
+    assert.deepStrictEqual([sb.attacks.length, ofType(sb, 'team_assist').length, sb._lastAssistAt > 0], [n, n, n > 0], why);
+  }
+});
+
+// siteB12, NethBot1 et NethBot2 côte à côte à y -49, de 11,4 à 13,1 min : onze secours pour la même araignée, 19 à 30 blocs plus haut.
+test('ENTRAIDE : côte à côte au fond, une araignée 26 blocs plus haut, cachée : aucun secours, la cible de diamant reste', async () => {
+  let looks = 0;
+  const spider = { name: 'spider', kind: 'Hostile mobs', position: { x: 1, y: -23, z: 1 } };
+  const sb = assistSandbox({ worn: 4, timeOfDay: DAY, pos: { x: 0, y: -49, z: 0 }, nearbyHostiles: () => [spider], canSeeEntityNow: () => { looks++; return false; } });
+  const diamond = {}; sb.bot.pathfinder = { goal: diamond };
+  sb.bot.pvp.attack = (e) => { sb.bot.pathfinder.goal = { follow: e.name }; };          // comme mineflayer-pvp : son but remplace celui du trajet
+  for (const mate of [{ x: 1, y: -49, z: 0 }, { x: 2, y: -49, z: 1 }, { x: 0, y: -49, z: 3 }]) for (const up of [19, 26, 30]) {
+    sb.bot.players.NethBot2.entity.position = mate; spider.position.y = -49 + up;
+    sb.teamAssistTick(); await tick(); sb._assistBusy = false; sb.clock.t += 8000;
+  }
+  assert.deepStrictEqual([sb.bot.pathfinder.goal === diamond, ofType(sb, 'team_assist').length, looks], [true, 0, 0]);
+});
+
+test('ENTRAIDE : le monstre caché est passé pour celui qu on voit ; la trace dit la distance à l équipier', async () => {
+  const seen = { name: 'spider', kind: 'Hostile mobs', position: { x: 5, y: 73, z: 4 } };
+  const near = { name: 'zombie', kind: 'Hostile mobs', position: { x: 4, y: 70, z: 0 } };
+  const sb = assistSandbox({ worn: 4, timeOfDay: DAY, nearbyHostiles: () => [near, seen], canSeeEntityNow: (e) => e === seen });
+  sb.teamAssistTick();
+  await tick();
+  assert.deepStrictEqual(sb.attacks, ['spider']);
+  assert.deepStrictEqual(plain(ofType(sb, 'team_assist')), [{ type: 'team_assist', mob: 'spider', mate: 'NethBot2', dist: 7, mate_d: 5 }]);
 });
 
 test('ENTRAIDE : rien à secourir → aucun `night_gate` (le gate ne parle que s il a retenu quelque chose)', () => {

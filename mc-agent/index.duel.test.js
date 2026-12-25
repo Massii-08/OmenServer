@@ -557,6 +557,27 @@ test('zombie derrière la roche : la pioche n est jamais remplacée par l épée
   assert.deepStrictEqual(sb.events.filter((e) => e.type === 'pvp_dropped').map((e) => [e.mob, e.why]), [['zombie', 'goal_taken']]);
 });
 
+// 18 parties : 27 des 79 `combat_loot` suivaient un `pvp_dropped`, le monstre vivant à 24,5 blocs. Il ramassait ses propres cailloux, et la cible
+// de diamant qu il reprenait était coupée. Ici le vrai pvpStop, le vrai câblage du butin et sa vraie décision.
+test('lâché vivant : rien à ramasser ; le suivant est tué : son butin, comme avant', async () => {
+  const sb = behindRock();
+  Object.assign(sb, { _combatTarget: null, _combatLootWired: false, _combatLootBusy: false, _migrating: false, _armorBusy: false, _baseBusy: false, _escaping: false, _deathDebtBusy: false,
+    ...require('./food'), homewarp: require('./homewarp'), taskCtl: { active: 'autonomous' }, nearbyHostiles: () => [], isInWater: () => false, giftAround: () => false, lootNearby: async () => 1 });
+  sb.bot.entities[1] = { type: 'item', position: vec(2, 64, 0.5) };          // un caillou qu il vient de miner
+  delete sb.bot.pvp.stop; require('./pvpStop').installPvpStop(sb.bot);
+  for (const n of ['wireCombatLoot', 'lootAfterCombat']) vm.runInContext(fnSrc(n), sb);
+  run(sb, 'wireCombatLoot()');
+  const loot = () => sb.events.filter((e) => e.type === 'combat_loot').map((e) => [e.items, e.target]);
+  sb.bot.emit('startedAttacking');
+  for (let t = 0; t < 4000; t += 50) { sb.bot.pvp.update(); sb.clock.t += 50; }
+  await settle();
+  assert.deepStrictEqual([sb.events.filter((e) => e.type === 'pvp_dropped').length, sb.bot.pvp.target, loot()], [1, undefined, []]);
+  sb.bot.pvp.target = foe('spider', 2); sb.bot.emit('startedAttacking');
+  sb.bot.pvp.stop();                                                          // ce que fait mineflayer-pvp quand la cible meurt
+  await settle();
+  assert.deepStrictEqual(loot(), [[1, 'spider']]);
+});
+
 test('charge sur un squelette, fuite en cours, gibier : la poursuite n est pas lâchée', () => {
   for (const set of [(s) => { s._skelRushBusy = true; }, (s) => { s._creeperHold.until = s.clock.t + 60000; s._creeperHold.owner = 'creeper'; }, (s) => { s.bot.pvp.target.kind = 'Passive mobs'; }]) {
     const sb = behindRock();

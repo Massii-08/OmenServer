@@ -27,7 +27,7 @@ const goal = (name) => goals.DIAMOND_CHAIN.concat(goals.IRON_CHAIN).find((g) => 
 const IRON = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
 const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_deepBeat', '_diaTaken', '_galleryCap', '_caveDiaNearCache', 'AIM_HOLD_MS'];
 const FNS = ['_botXZ', '_noteWorkDepth', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'dropSurfaceWork', 'awaitWarp', 'mateArriving', 'runGoalSkill',
-  'joinAvoid', 'deepMate', 'joinDeepStep', 'deepMateWatch', 'digOrJoin', 'deepBeatTick', 'diamondTaken', 'claimDiamond', 'awayFromMate', 'caveDiamondNearNow'];
+  'joinAvoid', 'deepMate', 'joinDeepStep', 'deepMateWatch', 'mateBelow', 'walkMateWatch', 'digOrJoin', 'deepBeatTick', 'diamondTaken', 'claimDiamond', 'awayFromMate', 'caveDiamondNearNow'];
 
 /** NethBot1 en surface, équipé ; ses coéquipiers dans la présence ; un serveur qui répond au /tpa `tpa` ms après (null : jamais). */
 function world(o = {}) {
@@ -197,6 +197,103 @@ test('un équipier que j ai accepté arrive chez moi : je ne pars pas sous son n
   await w.run('descend_y54');
   const [j] = w.of('deep_join');
   assert.deepStrictEqual([w.of('deep_join_skip'), j.when, j.y], [[{ why: 'mate_in' }], 'during', 64], 'au premier regard après ses dix secondes');
+});
+
+// ── La marche en surface d'avant l'escalier ──────────────────────────────────────────────────────────
+// Après une descente ratée à cause de l'eau, un équipier déjà au fond : 75 et 147 s de marche (site9/NethBot1), 55 s (siteC13/NethBot3),
+// 57 s (siteD18/NethBot3), quand son /tpa prend 1,5 s.
+const MATE = { name: 'NethBot2', role: 'worker', x: 90, y: -53, z: 40 };
+
+/** Un puits noyé juste avant, une cellule sèche à 200 blocs ; un bloc par seconde, les minuteries tournent, un arrêt rejette le trajet (trueGoto.js). */
+function surface({ wet = false, ...o } = {}) {
+  const w = world({ mates: [], _descendWaterFails: 2, _drownedRelocate: { x: 40, z: 0 }, _drownedSites: [], isDrownedNear: () => false, deathSpots: { isBanned: () => false },
+    tunnelAside: async () => { w.tunnels++; return false; }, driestCell: require('./ores').driestCell, pfGoals: { GoalNearXZ: class { constructor(x, z, r) { Object.assign(this, { x, z, r }); } } }, ...o });
+  Object.assign(w, { walks: [], tunnels: 0 });
+  w.bot._worldKey = 'w';
+  w.bot._worldMemory = { worlds: { w: { ores: Array.from({ length: 12 }, (_, i) => ({ material: 'diamond_ore', x: 130 + i, y: -50, z: 10, wet })) } } };
+  let halted; const stop = w.sb.stopMotion;
+  w.sb.stopMotion = () => { halted = true; stop(); };
+  w.bot.pathfinder = { goto: async (g) => {
+    const walk = { x: g.x, z: g.z, s: 0 }; w.walks.push(walk);
+    for (halted = false; !halted;) {
+      await null;                                                  // comme le vrai : l'appelant a déjà sa promesse, donc sa minuterie
+      const p = w.bot.entity.position, d = Math.hypot(g.x - p.x, g.z - p.z);
+      if (d <= g.r) return;
+      w.go(p.x + (g.x - p.x) / d, p.y, p.z + (g.z - p.z) / d); w.sb.clock += 1000; walk.s++;
+      if (w.sb.onWalk) w.sb.onWalk(walk.s);
+      w.sb.timers.forEach((h) => { if (!h.off) h.fn(); });
+    }
+    throw new Error('GoalChanged');
+  } };
+  return w;
+}
+
+test('eau ratée, un équipier déjà au fond : ni marche, ni galerie, ni essai compté ; son /tpa part tout de suite', async () => {
+  const w = surface({ mates: [MATE], _drySteerTries: 0 });
+  const r = await w.run('descend_y54');
+  assert.deepStrictEqual([r.ok, r.reachedY, w.walks, w.tunnels, w.of('dry_steer'), w.of('descend_relocate'), w.of('deep_join').length], [true, -53, [], 0, [], [], 1]);
+  assert.deepStrictEqual([w.sb._drySteerTries, w.sb._drownedRelocate, w.sb.timers], [0, { x: 40, z: 0 }, []]);
+});
+
+test('il ne répond pas : l escalier, d où il est ; à la descente d après, la marche', async () => {
+  const w = surface({ mates: [MATE], tpa: null, descendDiagonal: async () => ({ ok: false, reason: 'water_ahead', reachedY: 70 }) });
+  await w.run('descend_y54');
+  assert.deepStrictEqual([w.walks, w.asked().length, w.sb._descendWaterFails], [[], 1, 3], 'deux ratés, plus celui-ci');
+  await w.run('descend_y54');
+  assert.deepStrictEqual([w.asked().length, w.of('descend_relocate'), w.walks.length], [1, [{ x: 40, z: 0, fails: 3 }], 1], 'pas redemandé avant une minute');
+});
+
+test('personne au fond : les marches d avant, jusqu au bout ; rien à marcher, pas une lecture de plus', async () => {
+  const dryOnly = { _drySteerTries: 0, _descendWaterFails: 0 };
+  const [far, dry, wet] = [surface(), surface(dryOnly), surface({ ...dryOnly, wet: true })];
+  for (const w of [far, dry, wet]) {
+    const dig = w.sb.descendDiagonal;
+    w.sb.descendDiagonal = (...a) => { w.looked = w.sb.reads; return dig(...a); };
+    assert.strictEqual((await w.run('descend_y54')).reachedY, -54);
+    assert.deepStrictEqual([w.asked(), w.of('deep_join_skip'), w.sb.timers.every((h) => h.off)], [[], [{ why: 'no_mate' }], true]);
+  }
+  assert.deepStrictEqual([far.of('descend_relocate'), far.sb._drownedRelocate, far.walks.length], [[{ x: 40, z: 0, fails: 2 }], null, 1]);
+  assert.ok(far.walks[0].s > 30 && far.looked <= far.walks[0].s / 5 + 2, `${far.looked} lectures en ${far.walks[0].s} s`);
+  assert.deepStrictEqual([dry.of('dry_steer').map((e) => [e.x, e.z, e.try]), dry.of('dry_steer_arrived').length, dry.sb._drySteerTries], [[[192, 64, 1]], 1, 3]);
+  assert.deepStrictEqual([wet.walks, wet.sb._drySteerTries, wet.looked], [[], 3, 1], 'cellule mouillée : le seul regard est celui de la jonction');
+});
+
+test('un équipier arrive au fond pendant la marche : elle s arrête, et son /tpa suit', async () => {
+  for (const [kind, o] of [['descend_relocate', {}], ['dry_steer', { _drySteerTries: 0 }]]) {
+    const w = surface(o);
+    w.sb.onWalk = (s) => { if (s === 10) w.sb.mates = [MATE]; };
+    const r = await w.run('descend_y54');
+    assert.deepStrictEqual([w.of(kind).length, r.ok, r.reachedY, w.sb.dives, w.of('deep_join').map((e) => e.when)], [1, true, -53, [], ['before']], kind);
+    assert.ok(w.walks.length === 1 && w.walks[0].s >= 10 && w.walks[0].s <= 15, `${kind} : ${JSON.stringify(w.walks)}`);
+    assert.deepStrictEqual(w.sb.timers.map((h) => [h.ms, h.off]), [[1000, true]], kind);
+    if (kind === 'dry_steer') assert.deepStrictEqual([w.of('dry_steer_failed').map((e) => e.reason), w.sb._drySteerTries], [['mate'], 1], 'arrêtée pour lui, pas ratée');
+  }
+});
+
+test('la minuterie de la marche est rendue quoi qu il arrive, et ne lève jamais', async () => {
+  const noPath = surface(), cut = surface(), late = surface({ withTimeout: async (p, ms, stop) => { stop(); return { ok: false, reason: 'timeout' }; } }), gone = surface({ swallow: () => {} });
+  noPath.sb.onWalk = () => { throw new Error('NoPath'); };
+  cut.sb.onWalk = (s) => { if (s === 7) { cut.sb.taskToken.cancelled = true; cut.sb.stopMotion(); } };
+  late.bot.pathfinder.goto = () => new Promise(() => {});          // le but est tenu par une fuite : le délai passe, le trajet reste en attente
+  gone.sb.onWalk = () => {                                         // mort, pas encore réapparu
+    const e = gone.bot.entity; gone.bot.entity = null;
+    gone.sb.timers.forEach((h) => { gone.sb.clock += 5000; h.fn(); });
+    gone.bot.entity = e;
+  };
+  for (const [why, w] of Object.entries({ noPath, cut, late, gone })) {
+    await w.run('descend_y54');
+    assert.deepStrictEqual([w.of('descend_relocate').length, w.sb.timers.map((h) => h.off)], [1, [true]], why);
+  }
+});
+
+test('vers le fer, ou présence illisible : la marche d avant, sans une question', async () => {
+  const iron = surface({ mates: [MATE] });
+  iron.sb.g = { name: 'descend_y16', skill: 'descendDiagonal', args: { targetY: 16 } };
+  await iron.eval('runGoalSkill(g, 1)');
+  assert.deepStrictEqual([iron.walks.length, iron.sb.reads, iron.sb.timers, iron.asked()], [1, 0, [], []]);
+  const blind = surface({ swallow: () => {}, presence: { list: () => { throw new Error('verrou'); } } });
+  await blind.run('descend_y54');
+  assert.deepStrictEqual([blind.walks.length, blind.walks[0].s > 30, blind.sb.dives, blind.asked()], [1, true, [70], []]);
 });
 
 // ── Pendant la descente ──────────────────────────────────────────────────────────────────────────────
