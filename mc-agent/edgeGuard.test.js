@@ -474,6 +474,40 @@ test('vraie physique : en marchant, en courant, en sautant, il ne tombe pas de t
   }
 });
 
+// ─── SAUTER D'UN REBORD DE TROIS BLOCS, C'EST TOMBER DE 4,25 (25/12) ───
+// siteB14/NethBot3 40,38 : 1 PV, en route vers un troupeau, un rebord de trois blocs et la touche saut tenue : mort, 306 points de butin par terre.
+// site11/NethBot3 20,67 : 2,4 PV, il lui en reste 0,4, et il meurt douze secondes plus tard.
+/** Il va vers le vide, touches tenues. → [le plus bas qu'il touche, la pire chute : un PV par bloc au-delà de trois, depuis le sommet du saut]. */
+const dropOff = (hp, keys, depth) => {
+  const b = body(cliff(depth), { x: 1.5, z: 0.5 }); b.bot.health = hp; let low = 64, top = 64, hurt = 0;
+  b.run(3); b.run(60, keys, (bot) => {
+    const { position: { y }, onGround } = bot.entity;
+    top = Math.max(top, y);
+    if (onGround) { low = Math.min(low, y); hurt = Math.max(hurt, Math.ceil(top - y - 3 - 1e-6)); top = y; }   // en bas, la touche saut tenue, il rebondit
+  });
+  return [low, hurt];
+};
+test('presque mort, il descend d un rebord en marchant : en sautant, la chute fait mal', () => {
+  const hop = { forward: true, sprint: true, jump: true };
+  for (const hp of [1, 2.4, 4]) assert.deepStrictEqual(dropOff(hp, hop, 3), [61, 0], hp + ' PV');
+  assert.deepStrictEqual(dropOff(2, hop, 2), [62, 0], 'deux blocs aussi : 3,25 de chute');
+  assert.deepStrictEqual(dropOff(2, { forward: true, sprint: true }, 3), [61, 0], 'en courant, comme avant');
+  assert.deepStrictEqual(dropOff(8, hop, 3), [61, 2], 'à 8 PV, il lui en reste 6 : comme avant');
+  const up = body((x, y) => (y < (x >= 3 ? 65 : 64) ? STONE : AIR), { x: 1.5, z: 0.5 }); up.bot.health = 1; let high = 64;
+  up.run(3); up.run(40, hop, (bot) => { if (bot.entity.onGround) high = Math.max(high, bot.entity.position.y); });
+  assert.strictEqual(high, 65, 'une marche se monte toujours');
+});
+
+test('edgeGuardTick : ce saut-là est lâché, sans s accroupir au bord', () => {
+  const b = body(cliff(3), { x: 2.6, z: 0.5 }); b.bot.health = 1; b.run(3);
+  Object.assign(b.control, { forward: true, sprint: true, jump: true });
+  const held = [];
+  const sb = { bot: b.bot, edgeGuard: E, _lavaExit: null, _edgeSneak: false, vec3Lib: (x, y, z) => new Vec3(x, y, z), _auraEmit: (t, o) => held.push(o.hazard), edgeHeld: (why) => held.push(why), swallow: (c, e) => { throw e; } };
+  vm.createContext(sb); vm.runInContext(SRC.match(/^function edgeGuardTick\(\) \{[\s\S]*?^\}$/m)[0], sb);
+  vm.runInContext('edgeGuardTick()', sb);
+  assert.deepStrictEqual([b.control.jump, b.control.sneak, b.control.forward, held], [false, false, true, ['jump']]);
+});
+
 // ─── LONGER LA LAVE (24/12, carte C : carteC20/NethBot3 2,87, carteC18/NethBot2 3,63, carteC19/NethBot3 4,14) ───
 const burning = (b) => E.burns((x, y, z) => b.w.getBlock(new Vec3(x, y, z)), b.bot.entity.position);
 /** Il court vers −x depuis (6.5, 64). → { burnt, x, y, t } */

@@ -117,9 +117,10 @@ const copy = (st) => Object.assign(Object.create(Object.getPrototypeOf(st)), st,
 
 /**
  * LA SUITE, JOUÉE D'AVANCE dans la vraie physique depuis l'état `from` : les touches `keys` tenues jusqu'à ce qu'il soit posé (null : lâchées
- * tout de suite), puis il freine, accroupi, jusqu'à l'arrêt. `y0` : la hauteur d'où il part. → null | 'lava' | 'fall'.
+ * tout de suite), puis il freine, accroupi, jusqu'à l'arrêt. `y0` : la hauteur d'où il part. → null | 'lava' | 'fall' | 'high' (`leap` : le creux
+ * ne coûte rien à un marcheur, mais la chute se compte du sommet du saut, et il lui resterait moins de quatre PV).
  */
-function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y }) {
+function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y, leap = false }) {
   const st = copy(from); st.control = keys || BRAKE;
   const deepest = hp <= CAREFUL_HP ? safeDrop(hp) : WALK_DROP;
   let peak = y0;
@@ -133,6 +134,8 @@ function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y }) {
       if (b.on === 'lava') return 'lava';
       // Sur une pointe, la hauteur du saut compte double aussi : depuis son sommet, au quart de bloc près.
       if (tooDeep({ depth: on === 'spike' ? peak - st.pos.y - 1 + SPIKE_TOP : Math.round(fell) + b.depth, on: b.on }, hp)) return 'fall';
+      const hurt = leap && on === 'floor' ? Math.ceil(peak - st.pos.y - 3 - 0.001) : 0;
+      if (hurt > 0 && hp - hurt < HP_MARGIN) return 'high';
       if (on !== 'floor' || (Math.abs(st.vel.x) < STILL && Math.abs(st.vel.z) < STILL)) return null;
       st.control = BRAKE;
     }
@@ -145,7 +148,7 @@ function playOut(from, keys, { run, blockAt, hp, y0 = from.pos.y }) {
  * UN SAUT AU BORD (24/12, carteB16/NethBot1 1,00, carteB17/NethBot1 0,81, carteB18/NethBot3 1,09 : 19 blocs, 20 PV → 4). La garde se
  * taisait dès la touche saut enfoncée. Accroupi par elle au coin du vide, le pathfinder n'avançait plus et essayait de sauter ; elle le
  * relevait, et il partait sans élan. On joue donc ce saut d'avance dans la vraie physique, touches et cap tenus : où retombe-t-il ?
- * → null (sur du sûr, ou rien de chargé) | 'lava' | 'fall'. `keys` : les touches à changer.
+ * → null (sur du sûr, ou rien de chargé) | 'lava' | 'fall' | 'high' (ne pas sauter, on peut descendre en marchant). `keys` : les touches à changer.
  */
 function leapHazard(bot, keys = {}, { yaw = bot.entity.yaw, run = (st, w) => bot.physics.simulatePlayer(st, w) } = {}) {
   const control = {}; for (const k of KEYS) control[k] = k in keys ? !!keys[k] : bot.getControlState(k);
@@ -154,7 +157,7 @@ function leapHazard(bot, keys = {}, { yaw = bot.entity.yaw, run = (st, w) => bot
   const st = new PlayerState(bot, control); st.yaw = yaw;
   const y0 = st.pos.y;
   run(st, world);
-  return playOut(st, Object.assign(control, { jump: false }), { run: (q) => run(q, world), blockAt: (x, y, z) => world.getBlock(vec3(x, y, z)), hp: bot.health, y0 });
+  return playOut(st, Object.assign(control, { jump: false }), { run: (q) => run(q, world), blockAt: (x, y, z) => world.getBlock(vec3(x, y, z)), hp: bot.health, y0, leap: true });
 }
 
 /**
@@ -280,10 +283,11 @@ function installSneakHold(bot, onHold = () => {}, free = () => false) {
   };
   const sneakHeld = function sneakHeld(st, world) {
     const c = st.control; keys = c;
-    if (c && c === mine && st.onGround && !st.isInWater && !st.isInLava && leaves(st, c.jump) && !free()
-      && leapHazard(bot, c, { yaw: st.yaw, run: (s, w) => base.call(this, s, w) })) {
+    const hz = c && c === mine && st.onGround && !st.isInWater && !st.isInLava && leaves(st, c.jump) && !free()
+      ? leapHazard(bot, c, { yaw: st.yaw, run: (s, w) => base.call(this, s, w) }) : null;
+    if (hz) {
       onHold('jump', st.pos);
-      st.jumpQueued = false; st.control = but(c, { jump: false, sprint: false, sneak: true });
+      st.jumpQueued = false; st.control = but(c, hz === 'high' ? { jump: false } : { jump: false, sprint: false, sneak: true });
       try { return sneakHeld.call(this, st, world); } finally { st.control = c; keys = c; }
     }
     if (!c || !c.sneak || leaves(st, c.jump) || !st.onGround || st.isInWater || st.isInLava) return base.call(this, st, world);

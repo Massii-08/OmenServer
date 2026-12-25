@@ -113,7 +113,7 @@ function maison({ hp = 2, heure = NUIT, mobs = [], poche = 3, warped = true } = 
     IS_MAPPER: false, _migrating: false, migrationOwnsBot: () => false, _rdvPending: null, giftHoldsStill: () => false, handBusy: () => null, goalHeld: () => false,
     isOrderOwner: require('./foodTrip').isOrderOwner, _waterLock: { holder: () => null }, _creeperHold: { owner: null, until: 0 }, _skelRushBusy: false, _escaping: false, panicInFlight: false, _creeperFlee: null, _craftHands: 0,
     _crowd: null, _lavaExit: null, _witchFlee: null, _gate: null, _respawnFlee: null, _respawnDash: null, _witchFightUntil: 0, _duelLock: { active: () => false }, _auraLastHitAt: 0,
-    _homeRest: { at: 0, life: 0 }, _arrival: null, _ff: { releasedAt: 0 }, nightHold: require('./hungerFirst').nightHold, foodDark: () => sb.isNight(sb.bot),
+    _wardenRun: null, _homeRest: { at: 0, life: 0 }, _arrival: null, _ff: { releasedAt: 0 }, nightHold: require('./hungerFirst').nightHold, foodDark: () => sb.isNight(sb.bot),
   };
   for (const m of mobs) sb.bot.entities[m.id] = { id: m.id, name: m.name || 'zombie', isValid: true, vu: m.vu !== false, position: { x: m.at[0], y: m.at[1], z: m.at[2] } };
   vm.createContext(sb);

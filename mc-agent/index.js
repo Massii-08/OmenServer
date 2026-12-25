@@ -25943,6 +25943,7 @@ function edgeGuardTick() {
       hz = leap ? edgeGuard.leapHazard(bot, { sneak: !_edgeSneak && bot.getControlState('sneak') })
         : edgeGuard.edgeHazard({ blockAt: (x, y, z) => bot.blockAt(vec3Lib(x, y, z), false), pos: ent.position, vel: ent.velocity, hp: bot.health });
       if (hz && leap) { bot.setControlState('jump', false); bot.jumpQueued = false; edgeHeld('jump', ent.position); }   // demandé, un saut reste en file
+      if (hz === 'high') hz = null;   // sans le saut, ce creux ne fait pas mal : il y descend en marchant
     }
   } catch (e) { swallow('edge:guard', e); hz = null; }
   if (hz) {
