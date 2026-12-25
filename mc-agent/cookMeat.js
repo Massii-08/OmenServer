@@ -11,7 +11,7 @@
 //   3. le filet anti-faim (timer 5 s) avalait le cru aussitôt (blessé + faim < 18), avant toute cuisson.
 // Cru = 2-3 points, cuit = 6-8 + bien plus de saturation : on jetait les deux tiers de chaque bête.
 const { FOOD_POINTS } = require('./food');
-const { batteryShares, batteryFuel, coalForIron } = require('./furnaceJob');
+const { batteryShares, batteryFuel, coalForIron, spareFuelUnits, SMELT_ITEM_MS, PLANKS_PER_LOG, BATTERY_MAX } = require('./furnaceJob');
 
 const RAW2COOKED = Object.freeze({
   beef: 'cooked_beef', porkchop: 'cooked_porkchop', chicken: 'cooked_chicken',
@@ -124,6 +124,8 @@ const _cooked = (n) => RAW2COOKED[n] || n;                       // une viande c
 const _points = (n) => FOOD_POINTS[_cooked(n)] || 0;
 const _sat = (n) => SATURATION[_cooked(n)] || 1.2 * _points(n);  // pain, pomme de terre, soupe
 const _isMeal = (n) => n !== 'rotten_flesh' && !isRawMeat(n) && FOOD_POINTS[n] >= 4;
+/** Une poche [{name,count}] : un seul tas par nom, sans les entrées vides. */
+const _pocket = (items) => Object.entries((items || []).reduce((t, i) => { if (i && i.name) t[i.name] = (t[i.name] || 0) + (Number(i.count) || 0); return t; }, {})).map(([name, count]) => ({ name, count }));
 
 /** PUR — PV atteints en mangeant tout cela dès que la faim le permet : 1,5 point le PV, la saturation d'abord, et 18 de faim au moins. */
 function healReach({ hp = 0, food = 0, sat = 0 } = {}, pieces = []) {
@@ -184,7 +186,7 @@ function healLotPlan({ hp = 0, food = 0, sat = 0, items = [], ovens = 0, clear =
   if (!(hp > 0 && hp <= HEAL_LOT_HP)) return out('fine');
   if (gift) return out('gift');
   if (!(ovens > 0)) return out('no_furnace');
-  const pocket = Object.entries((items || []).reduce((t, i) => { if (i && i.name) t[i.name] = (t[i.name] || 0) + (Number(i.count) || 0); return t; }, {})).map(([name, count]) => ({ name, count }));
+  const pocket = _pocket(items);
   const value = (n) => _points(n) + _sat(n);
   const each = (list) => list.sort((a, b) => value(b.name) - value(a.name)).flatMap((st) => Array(Math.min(st.count, HEAL_LOT_MAX)).fill(st.name)).slice(0, HEAL_LOT_MAX);
   const meals = each(pocket.filter((i) => _isMeal(i.name)));     // ce qui est prêt se mange d'abord (reflexes.pickFood)
@@ -213,8 +215,128 @@ function healLotPlan({ hp = 0, food = 0, sat = 0, items = [], ovens = 0, clear =
   return out('no_fuel');
 }
 
+// ─── LE LOT D'UN BOT EN FORME, DANS PLUSIEURS FOURS (24/12) ──────────────────────────────────────
+// Douze bots entre l'armure et la descente : 31 s debout devant UN four ; site7, 69 à 77 s en deux lots, trois à cinq fours en poche. Un joueur
+// pose ses fours autour de lui, une ou deux pièces dans chacun. Gestes relevés sur les lots de fer (1 à 5 fours) et de soin (40 lots) :
+const OVEN_BASE_MS = 2400;            // s'arrêter, choisir la place
+const OVEN_LOAD_MS = 650;             // poser et charger, l'un après l'autre
+const OVEN_TAKE_MS = 1850;            // vider, casser, ramasser
+const OVEN_EMPTY_MS = 450;            // un four qui était déjà là : le vider suffit
+const OVEN_CRAFT_MS = 3000;           // sortir la table, tailler, la reprendre : le même prix pour un four ou trois
+const OVEN_PIECES = 2;                // pièces par four : au-delà, on attend de nouveau debout
+const OVEN_GAIN_MS = 1500;            // un four de plus doit rapporter ça
+const OVEN_PIECE_MS = 4000;           // une pièce laissée crue coûtera ça au lot suivant
+const OVEN_COAL_MS = 2000;            // un charbon brûlé pour une ou deux pièces, à retrouver (même filon : 1,9 s)
+const OVEN_STICKS = 8;                // bâtons de deux pioches et des torches : ils ne brûlent pas
+const TORCH_COALS = 2;                // comme pour le fer (furnaceJob) : deux charbons restent à qui a moins de huit torches
+const TORCHES = 8;
+
+/** PUR — temps debout (ms) pour ces parts, un four chacune : `stand` étaient déjà là, `craft` se taillent d'abord. Vidés dans l'ordre où ils finissent. */
+function ovensMs(counts, { stand = 0, craft = 0 } = {}) {
+  let t = OVEN_BASE_MS + (craft > 0 ? OVEN_CRAFT_MS : 0);
+  const done = counts.map((c, i) => { t += OVEN_LOAD_MS; return { at: t + c * SMELT_ITEM_MS, cost: i < stand ? OVEN_EMPTY_MS : OVEN_TAKE_MS }; });
+  for (const d of done.sort((a, b) => a.at - b.at)) t = Math.max(t, d.at) + d.cost;
+  return t;
+}
+
+/** PUR — `pieces` viandes et tout le fer dans `n` fours : une sorte et deux pièces au plus par four, les plus longues d'abord. null = un four resterait vide, ou une pièce dehors. */
+function lotShares(meats, n, pieces, iron) {
+  const shares = iron > 0 ? batteryShares(iron, Math.ceil(iron / OVEN_PIECES)).map((count) => ({ name: 'raw_iron', out: 'iron_ingot', count })) : [];
+  const left = meats.map((m) => Object.assign({}, m));
+  const fits = (m) => Math.min(m.count, OVEN_PIECES);
+  for (let k = pieces; k > 0;) {
+    // Deux d'un coup plutôt qu'une ; à égalité, la plus nourrissante.
+    const m = left.filter((x) => x.count > 0).sort((a, b) => fits(b) - fits(a) || _points(b.name) + _sat(b.name) - _points(a.name) - _sat(a.name))[0];
+    if (!m || shares.length >= n) return null;
+    const count = Math.min(fits(m), k);
+    shares.push({ name: m.name, out: m.out, count });
+    m.count -= count;
+    k -= count;
+  }
+  for (let i = 0; shares.length < n; i++) {                    // des fours de reste : une part de deux se dédouble
+    if (i >= shares.length) return null;
+    if (shares[i].count < 2) continue;
+    shares.push(Object.assign({}, shares[i], { count: shares[i].count - 1 }));
+    shares[i].count = 1;
+  }
+  return shares.sort((a, b) => b.count - a.count);
+}
+
+/**
+ * PUR — le feu de ces parts : le bois en trop aux plus petites, le charbon au reste ; la table, les bâtons, les charbons des torches et `reserve` fontes
+ * (le fer) restent en poche. → { loads: [{ name, qty }], convert, coal } | null
+ */
+function lotFuel(pocket, counts, reserve) {
+  const has = (n) => (pocket.find((i) => i.name === n) || { count: 0 }).count;
+  let keep = has('torch') < TORCHES ? TORCH_COALS : 0;
+  let bag = pocket.map((i) => {
+    if (i.name === 'stick') return { name: 'stick', count: Math.min(i.count, 2) };   // furnaceJob en garde deux : les autres sont mis de côté
+    const k = _isCoal(i.name) ? Math.min(keep, i.count) : 0;
+    keep -= k;
+    return { name: i.name, count: i.count - k };
+  });
+  const loads = [];
+  const convert = [];
+  let coal = 0;
+  for (const i of counts.map((_, k) => k).sort((a, b) => counts[a] - counts[b])) {
+    const f = batteryFuel(bag.filter((x) => !_isCoal(x.name)), [counts[i]]) || batteryFuel(bag, [counts[i]]);
+    if (!f) return null;
+    const { name, qty } = f.loads[0];
+    loads[i] = { name, qty };
+    if (_isCoal(name)) coal += qty;
+    bag.push({ name, count: -qty });
+    for (const c of f.convert) {
+      bag.push({ name: c.from, count: -c.logs }, { name: c.to, count: c.logs * PLANKS_PER_LOG });
+      const same = convert.find((x) => x.from === c.from);
+      if (same) same.logs += c.logs; else convert.push(Object.assign({}, c));
+    }
+    bag = _pocket(bag);
+  }
+  const rest = bag.filter((i) => i.name !== 'stick').concat({ name: 'stick', count: Math.max(Math.min(has('stick'), 2), has('stick') - OVEN_STICKS + 2) });
+  return spareFuelUnits(rest) >= reserve ? { loads, convert, coal } : null;
+}
+
+/**
+ * PUR — la viande dans plusieurs fours à la fois, ou null (un seul four, comme avant). `stand` : fours debout, libres, à portée de main ; `craft` : ceux
+ * que la pierre en trop paie ; `iron` : les fers du but qui suit, à cuire dans le même lot ; `reserve` : fontes à garder (ironFuelReserve).
+ * Le nombre de fours est celui qui rend le total le plus court, gestes compris ; un four de plus ne se pose que s'il rapporte.
+ * → { n, craft (à tailler), pieces, iron, loads: [{ name, out, count, fuel: {name, qty} }], convert, ms, oneMs (un seul four, quatre pièces au plus) }
+ */
+function meatOvensPlan({ items = [], stand = 0, craft = 0, iron = 0, reserve = 0, max = BATTERY_MAX } = {}) {
+  const pocket = _pocket(items);
+  const meats = rawMeatStacks(pocket);
+  const raw = meats.reduce((s, m) => s + m.count, 0);
+  if (raw < COOK_LOT_MIN) return null;
+  const ready = stand + (pocket.find((i) => i.name === 'furnace') || { count: 0 }).count;
+  const alone = Math.min(raw, Math.floor((COOK_LOT_MAX_MS - COOK_OVERHEAD_MS) / COOK_ITEM_MS));
+  const oneMs = ovensMs([alone]);
+  const best = (fe) => {
+    let plan = null;
+    let bar = oneMs - alone * OVEN_PIECE_MS;
+    for (let n = 2; n <= Math.min(max, ready + craft); n++) {
+      for (let pieces = Math.min(raw, OVEN_PIECES * (n - Math.ceil(fe / OVEN_PIECES))); pieces >= COOK_LOT_MIN; pieces--) {
+        const shares = lotShares(meats, n, pieces, fe);
+        const fuel = shares && lotFuel(pocket, shares.map((s) => s.count), reserve - fe);
+        if (!fuel) continue;                                   // pas de feu pour tout, ou trop de sortes : une pièce de moins
+        const made = Math.max(0, n - ready);
+        const ms = ovensMs(shares.map((s) => s.count), { stand, craft: made });
+        const score = ms + fuel.coal * OVEN_COAL_MS - pieces * OVEN_PIECE_MS;
+        if (score <= bar - OVEN_GAIN_MS) {
+          bar = score;
+          plan = { n, craft: made, pieces, iron: fe, loads: shares.map((s, i) => Object.assign(s, { fuel: fuel.loads[i] })), convert: fuel.convert, ms, oneMs };
+        }
+        break;
+      }
+    }
+    return plan;
+  };
+  const both = iron > 0 ? best(iron) : null;
+  // Trois fers prennent deux fours : s'ils laissaient de quoi refaire un lot de viande, ils attendent leur tour et cuisent après, comme avant.
+  return both && raw - both.pieces < COOK_LOT_MIN ? both : best(0);
+}
+
 module.exports = {
-  HEAL_LOT_HP, HEAL_LOT_MIN, HEAL_LOT_MAX, HEAL_TARGET, HEAL_ENOUGH, healReach, healLotPlan,
+  HEAL_LOT_HP, HEAL_LOT_MIN, HEAL_LOT_MAX, HEAL_TARGET, HEAL_ENOUGH, healReach, healLotPlan, ovensMs, meatOvensPlan,
   RAW2COOKED, COOK_LOT_MIN, COOK_PIECE_MIN, COOK_ITEM_MS, COOK_OVERHEAD_MS, COOK_LOT_MAX_MS, COOK_LOT_HARD_MS,
   COOK_FUEL_MARGIN, COOK_FAIL_COOLDOWN_MS, RAW_EAT_HUNGER, RAW_DEFER_MAX_MS,
   isRawMeat, rawMeatStacks, rawMeatCount, ironFuelReserve, cookLotPlan, rawEatAllowed, ateFields,

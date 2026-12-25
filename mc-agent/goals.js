@@ -274,9 +274,22 @@ function diaWoodEnough(c) {
   const planksForTable = tableHeld(c) ? 0 : 4;
   return planks >= planksForSticks + planksForTable;
 }
+// LE BOIS D'APRÈS L'ARMURE (24/12) : `logs` redemandait seize bûches, la mesure du début de partie. site7/NethBot3, trois arbres et 68 s pour une table à
+// refaire ; site6/NethBot1, quatre et 66 s. Table, bâtons de deux pioches et des torches, bouclier, un peu de feu s'il n'a pas de charbon : un arbre.
+const DIA_STICKS = 8;
+const DIA_FUEL_PLANKS = 6;           // neuf fontes : les fers de la pioche et un lot de viande
+/** PUR — bûches à couper, l'armure de fer portée : ce qui manque, et une de marge. Sans pioche en pierre, `met` en veut cinq. */
+function diaLogs(c) {
+  const coal = invCount(c.inv, 'coal') + invCount(c.inv, 'charcoal');
+  const need = (tableHeld(c) ? 0 : 4) + Math.ceil(Math.max(0, DIA_STICKS - invCount(c.inv, 'stick')) / 4) * 2
+    + (hasShield(c) ? 0 : 6) + (coal > 0 ? 0 : DIA_FUEL_PLANKS) + (pickCount(c) ? 0 : 3);
+  return Math.max(1, Math.ceil((need - woodPlanks(c)) / 4) + 1, pickCount(c) ? 0 : 5 - anyLog(c.inv));
+}
 function diaWoodGoal(g) {
   // gaté par `_diaProof` : en début de partie (aucun diamant) la chaîne fer garde ses besoins de bois.
-  return Object.assign({}, g, { met: (c) => g.met(c) || DI(c) || (_diaProof(c) && diaWoodEnough(c)) });
+  const goal = Object.assign({}, g, { met: (c) => g.met(c) || DI(c) || (_diaProof(c) && diaWoodEnough(c)) });
+  // Sans l'armure, le lot de la chaîne fer (16), sauf but déjà atteint : une bête qui l'a coupé ne le renvoie pas au bois (index.js, woodToFinish).
+  return g.name === 'logs' ? Object.assign(goal, { need: (c) => (IA_WORN(c) ? diaLogs(c) : goal.met(c) ? 1 : g.args.count) }) : goal;
 }
 // LA PIOCHE EN FER, LÀ OÙ LE FER SE VOIT (24/12, siteD14) : armure finie à 5,1 / 5,5 / 5,7 min, pioche à 9,8 / 9,5 / 8,3. `iron_ore` cherchait
 // ses trois fers au hasard (3,2 / 2,1 / 1,3 min), 41 minerais de montagne en vue ; pendant l'armure, les mêmes trois coûtent 25 s.

@@ -34,3 +34,35 @@ test('diaWoodEnough : planches de deux essences ne font pas des bâtons', () => 
   assert.strictEqual(diaWoodEnough({ inv: { oak_planks: 1, birch_planks: 1, crafting_table: 1 } }), false);
   assert.strictEqual(diaWoodEnough({ inv: { oak_planks: 2, crafting_table: 1 } }), true);
 });
+
+// ─── LE BOIS D'APRÈS L'ARMURE (24/12) ───────────────────────────────────────────────────────────────
+// site7/NethBot3 : une table à refaire, deux planches en poche ; seize bûches demandées, trois arbres, 68 s. site6/NethBot1 : quatre, 66 s.
+const WORN = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
+const after = (inv, o) => Object.assign({ inv, worn: WORN }, o);
+
+test('armure portée : un arbre, pas trois — ce qui manque à la table, aux bâtons, au bouclier et au feu', () => {
+  const { need } = logsGoal();
+  assert.strictEqual(need(after({ stone_pickaxe: 1 })), 6, 'poche vide, sans bouclier');
+  assert.strictEqual(need(after({ stone_pickaxe: 1, oak_planks: 2, stick: 17, cobblestone: 21 }, { offhand: 'shield' })), 3, 'site7/NethBot3 : la table et un peu de feu');
+  assert.strictEqual(need(after({ stone_pickaxe: 1, stick: 17, coal: 5 }, { offhand: 'shield' })), 2, 'du charbon en poche : il ne manque que la table');
+  assert.ok(need(after({}, {})) <= 7);
+  assert.strictEqual(need(after({ stone_pickaxe: 1, oak_log: 9 }, { offhand: 'shield' })), 1, 'jamais zéro ni moins');
+});
+
+test('armure portée : couper ce qui est demandé suffit, le but ne redemande pas un second arbre', () => {
+  const g = logsGoal();
+  const pockets = [{}, { oak_log: 3 }, { wooden_pickaxe: 1 }, { stone_pickaxe: 1 }, { stone_pickaxe: 1, oak_planks: 2, stick: 17 }, { stone_pickaxe: 1, birch_planks: 3, stick: 1 },
+    { stone_pickaxe: 1, raw_iron: 3, coal: 4 }, { crafting_table: 1 }, { wooden_pickaxe: 1, oak_planks: 7 }];
+  for (const inv of pockets) {
+    const c = after(inv);
+    assert.strictEqual(g.met(c), false, JSON.stringify(inv));
+    assert.strictEqual(g.met(after(Object.assign({}, inv, { spruce_log: g.need(c) }))), true, `${g.need(c)} bûches pour ${JSON.stringify(inv)}`);
+  }
+});
+
+test('début de partie, sans armure : seize bûches, comme avant ; IRON_CHAIN n’a pas changé', () => {
+  const { need, args } = logsGoal();
+  assert.deepStrictEqual([need({ inv: {}, worn: [] }), need({ inv: { oak_log: 4 }, worn: ['iron_boots'] }), args.count], [16, 16, 16]);
+  assert.strictEqual(need({ inv: { oak_log: 6 }, worn: [] }), 1, 'assez pour le but : une bête qui le coupe ne le renvoie pas au bois (woodToFinish)');
+  assert.strictEqual(G.IRON_CHAIN.find((g) => g.name === 'logs').need, undefined);
+});
