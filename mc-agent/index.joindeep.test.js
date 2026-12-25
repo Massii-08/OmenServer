@@ -25,7 +25,7 @@ const fnSrc = (name) => { const s = find(new RegExp(`^(?:async )?function ${name
 const varSrc = (name) => { const s = find(new RegExp(`^(?:let|const) ${name} = [^;]+;`, 'm')); assert.ok(s, `${name} introuvable au niveau module`); return s; };
 const goal = (name) => goals.DIAMOND_CHAIN.concat(goals.IRON_CHAIN).find((g) => g.name === name);
 const IRON = ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'];
-const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_deepBeat', '_diaTaken', '_awayOff', '_caveDiaNearCache'];
+const VARS = ['MATE_IN_MS', '_mateIn', '_joinRest', '_joinSkip', '_deepBeat', '_diaTaken', '_galleryCap', '_caveDiaNearCache'];
 const FNS = ['_botXZ', '_noteWorkDepth', 'lifeStale', 'dropStaleTask', 'lifeGuardOpts', 'dropSurfaceWork', 'awaitWarp', 'mateArriving', 'runGoalSkill',
   'joinAvoid', 'deepMate', 'joinDeepStep', 'deepMateWatch', 'digOrJoin', 'deepBeatTick', 'diamondTaken', 'claimDiamond', 'awayFromMate', 'caveDiamondNearNow'];
 
@@ -342,24 +342,17 @@ test('le seul diamant en vue est celui de l autre : la descente reprend, la chas
 });
 
 // ── La galerie de repli ──────────────────────────────────────────────────────────────────────────────
-test('rien en vue à côté d un coéquipier : la galerie lui tourne le dos ; seul ou loin, le cap du regard', async () => {
-  const w = world(); w.go(0.5, -53, 0.5);
+test('à côté d un coéquipier, une galerie neuve lui tourne le dos ; seul ou loin, le cap du regard', () => {
+  const w = world(); w.go(0.5, -53, 0.5); const cap = () => JSON.stringify(w.eval('awayFromMate()'));
   w.bot.players = { NethBot1: { entity: w.bot.entity }, NethBot2: { entity: { position: new Vec3(8, -53, 2), yaw: 0 } }, Passant: { entity: { position: new Vec3(0, -53, -3), yaw: 0 } } };
-  await w.run('diamond_caves');
-  assert.deepStrictEqual(w.sb.gallery.heading, { dx: -1, dz: 0 });
-  assert.deepStrictEqual([w.sb.gallery.targetY, w.sb.gallery.mainLength], [-54, 16]);
-  for (const change of [() => { w.bot.players.NethBot2.entity.position = new Vec3(30, -53, 2); }, () => { w.bot.players = {}; }, () => { w.sb.presence = null; }]) {
-    change(); await w.run('diamond_caves');
-    assert.strictEqual(w.sb.gallery.heading, undefined);
-  }
+  assert.strictEqual(cap(), '{"dx":-1,"dz":0}');
+  for (const change of [() => { w.bot.players.NethBot2.entity.position = new Vec3(30, -53, 2); }, () => { w.bot.players = {}; }, () => { w.sb.presence = null; }]) { change(); assert.strictEqual(cap(), 'null'); }
 });
 
-test('lave ou trou de ce côté-là : une minute au cap du regard, pas la même galerie en boucle', async () => {
-  const w = world(); w.go(0.5, -53, 0.5);
-  w.bot.players = { NethBot2: { entity: { position: new Vec3(8, -53, 2), yaw: 0 } } };
-  const dig = w.sb.branchMine; w.sb.branchMine = async (b, opts) => ({ ...await dig(b, opts), reason: 'lava' });
-  const cap = async (ms) => { w.sb.clock += ms; await w.run('diamond_caves'); return w.sb.gallery.heading; };
-  assert.deepStrictEqual([await cap(0), await cap(1000), await cap(59_000)], [{ dx: -1, dz: 0 }, undefined, { dx: -1, dz: 0 }]);
+test('arrivé chez lui par /tpa : le cap de la galerie d avant est oublié', async () => {
+  const w = world(); w.eval('_galleryCap = { dx: 1, dz: 0 }');
+  await w.run('descend_y54');
+  assert.strictEqual(w.eval('_galleryCap'), null);
 });
 
 // ── Rien ne le rappelle, et celui qui l'accueille continue ───────────────────────────────────────────

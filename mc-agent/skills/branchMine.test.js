@@ -1108,3 +1108,23 @@ test('stopWhen remplace le compte et arrête la galerie', async () => {
   assert.strictEqual(r.ok, true);
   assert.ok(calls.dig.length >= 2 && calls.dig.length <= 12, String(calls.dig.length));
 });
+
+// ─── branchLength 0 : UNE GALERIE DROITE (25/12, 42 galeries aveugles à quatre branches : 0,66 diamant/min) ──────────────
+test('branchLength 0 : aucune branche, 32 blocs droit devant', async () => {
+  const { bot, calls } = makeBot({ y: -54 });
+  const r = await branchMine(bot, { targetY: -54, mainLength: 32, branchLength: 0, heading: { dx: 1, dz: 0 } });
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual([...new Set(calls.dig.map((b) => b.position.z))], [0], 'rien de creusé sur les côtés');
+  assert.deepStrictEqual([...new Set(calls.dig.map((b) => b.position.x))].sort((a, b) => a - b), Array.from({ length: 32 }, (_, i) => i + 1));
+  const def = makeBot({ y: -54 });
+  await branchMine(def.bot, { targetY: -54, mainLength: 3, heading: { dx: 1, dz: 0 } });
+  assert.strictEqual(Math.max(...def.calls.dig.map((b) => b.position.z)), 8, 'sans le dire : huit, comme avant');
+});
+
+test('branchLength 0 : une grotte là où serait partie une branche est bouchée comme les autres', async () => {
+  const world = {};
+  caveBox(world, [3], [1, 2, 3], [-55, -54, -53, -52]);
+  const { bot } = makeBot({ y: -54, world });
+  await branchMine(bot, { targetY: -54, mainLength: 6, branchSpacing: 3, branchLength: 0, heading: { dx: 1, dz: 0 } });
+  assert.deepStrictEqual([world['3,-54,1'], world['3,-53,1']], ['cobblestone', 'cobblestone']);
+});
