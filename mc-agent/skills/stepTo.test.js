@@ -139,6 +139,31 @@ test('coupé par un muret qui se pose : arrive() attend qu il soit fini, puis le
   legs.end(); w.stop();
 });
 
+// `mine` : la coquille tient elle-même la marche (`_mcaMoveHeld`).
+test('il tient lui-même la marche (`mine`) : son propre verrou ne l empêche pas de faire son pas', async () => {
+  const w = world(flatWorld, { yaw: EAST });
+  w.bot._mcaMoveHeld = () => 'shell';
+  const legs = createStepper(w.bot, { mine: 'shell' });
+  assert.strictEqual(legs.start({ x: 1, y: 10, z: 0 }), true);
+  assert.strictEqual(await legs.arrive(), true);
+  assert.deepStrictEqual(legs.end(), { n: 1, ok: 1, fail: {} });
+  w.stop();
+});
+
+test('un autre prend la marche au milieu du pas : `mine` ne le couvre pas, il lâche la touche', async () => {
+  const w = world(flatWorld, { yaw: EAST });
+  let holder = 'shell';
+  w.bot._mcaMoveHeld = () => holder;
+  const legs = createStepper(w.bot, { mine: 'shell' });
+  assert.strictEqual(legs.start({ x: 1, y: 10, z: 0 }), true);
+  await waitTicks(w.bot, 2);
+  holder = 'creeper';
+  assert.strictEqual(await legs.arrive(), false);
+  assert.strictEqual(w.bot.keys.forward, false);
+  assert.deepStrictEqual(legs.end().fail, { creeper: 1 });
+  w.stop();
+});
+
 test('retenu par quelque chose d invisible → `still`, l appelant reprend pathfinder', async () => {
   const w = world(flatWorld, { yaw: EAST });
   const legs = createStepper(w.bot);

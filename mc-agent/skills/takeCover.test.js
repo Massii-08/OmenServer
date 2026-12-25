@@ -225,6 +225,19 @@ describe('takeCover', () => {
     assert.deepEqual([r.ok, r.placed], [true, 2]);
   });
 
+  it('`snap` : la tête d un coup sur la face avant chaque pose ; sans lui, il ne force aucun regard', async () => {
+    const run = async (opts) => {
+      const bot = makeBot({ position: [0.5, 64, 0.5], blocks: GROUND, inventory: ['cobblestone'] });
+      const order = [], put = bot.placeBlock;
+      bot.lookAt = async (p, force) => { order.push(`regard ${p.x},${p.y},${p.z} ${force}`); };
+      bot.placeBlock = (ref, face) => { order.push('pose'); return put(ref, face); };
+      await takeCover(bot, { position: new Vec3(14, 64, 0) }, opts);
+      return order;
+    };
+    assert.deepEqual(await run({ snap: true }), ['regard 1.5,64,0.5 true', 'pose', 'regard 1.5,65,0.5 true', 'pose']);
+    assert.deepEqual(await run(), ['pose', 'pose']);
+  });
+
   it('pickCoverBlock : prend un bloc sacrifiable, jamais un item précieux', () => {
     assert.equal(pickCoverBlock({ inventory: { items: () => [{ name: 'diamond' }, { name: 'dirt' }] } }).name, 'dirt');
     assert.equal(pickCoverBlock({ inventory: { items: () => [{ name: 'oak_planks' }] } }).name, 'oak_planks');

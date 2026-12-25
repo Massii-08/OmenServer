@@ -4,7 +4,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('node:events');
-const { digPersist, cutterFromStack } = require('./digRetry');
+const { digPersist, waitHandFree, cutterFromStack } = require('./digRetry');
 
 /** Un bot dont `dig` et `stopDigging` se comportent comme ceux de mineflayer (événement, puis rejet). */
 function rig({ digMs = 20 } = {}) {
@@ -103,6 +103,13 @@ test('jeton annulé au milieu d une reprise → rendu tout de suite', async () =
   bot.on('digStart', () => setTimeout(() => { token.cancelled = true; bot.stopDigging(); }, 2));
   const r = await digPersist(bot, block, { reread, retryMs: 5, token });
   assert.deepStrictEqual([r.ok, r.cancelled], [false, true]);
+});
+
+test('fermé dans sa coquille il attend la main jusqu à 60 s ; pour toute autre cause, 15 s', async (t) => {
+  const { bot } = rig();
+  const attente = async (cause) => { const t0 = Date.now(); const libre = await waitHandFree(bot, { busy: () => cause }); return [libre, Math.round((Date.now() - t0) / 1000)]; };
+  const r = await virtual(t, async () => [await attente('shell'), await attente('eat')]);
+  assert.deepStrictEqual(r, [[false, 60], [false, 15]]);
 });
 
 test('cutterFromStack : le vrai appelant, pathfinder nommé, plomberie et stopMotion sautés', () => {
