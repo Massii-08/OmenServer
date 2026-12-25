@@ -103,6 +103,7 @@ const { boundedDig, boundedEquip, boundBotDig, digAbortError } = require('./digB
 const { guardFloorDig, guardFloorMoves } = require('./floorGuard');   // jamais le bloc qui nous porte au-dessus d'un gouffre (23/12)
 const { fixDigSpeed } = require('./digSpeed');               // 4,55 s par minerai de fer au lieu de 1,15 (23/12)
 const { watchPickLoss } = require('./pickWatch');
+const { followRiders } = require('./riders');                // bébé zombie sur une poule : sa position suit la monture (25/12)
 const basecamp = require('./basecamp');                // base personnelle : s'éloigner du spawn du monde puis /sethome
 const oregrab = require('./oregrab');
 // NUIT AU TRAVAIL + FONDRE EN MINANT (Massii 21/10 : « fais qu'ils fassent comme les joueurs normaux »).
@@ -17713,6 +17714,7 @@ function noteArrow(got, by) {
   else ev.why = !shieldOnArm() ? 'none' : shieldFlight() ? 'flight' : !t ? 'unknown' : !(t.los || t.hot) ? 'unseen' : t.due ? 'late' : 'rhythm';
   if (ev.why === 'flight') ev.skip = _flightWhy;            // et pourquoi il ne s'est pas arrêté pour elle
   if (_flightParry) _flightParry.got = got;
+  if (by && by.vehicle) ev.riding = by.vehicle.name;
   emit(ev);
 }
 
@@ -17728,6 +17730,7 @@ function noteBlow(got, by) {
     ev.why = !shieldOnArm() ? 'none' : shieldFlight() ? 'flight' : duelBusy() ? 'busy' : !_shieldRaised ? 'down'
       : ev.up_ms < BLOW_COVER_MS ? 'late' : ang > 90 ? 'turned' : 'up';
   }
+  if (by.vehicle) ev.riding = by.vehicle.name;
   emit(ev);
 }
 
@@ -21090,6 +21093,7 @@ async function onSpawn() {
   guardFurnaceDig(bot, isMyFurnace);
   guardFloorDig(bot, { emit });
   watchPickLoss(bot, { emit });
+  followRiders(bot);
   bot._worldMemory = worldMemoryBootstrap;
   bot._teamClaims = _teamClaims;       // lu par skills/fellTree.js (chacun son arbre) ; au 1er spawn, reposé à sa création
   bot._treeCell = () => _routeCell(1); // idem : le chemin à pied jusqu'à chaque arbre

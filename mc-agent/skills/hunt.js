@@ -51,6 +51,8 @@ function _dist(bot, e) {
 // Bêtes ratées récemment (toutes sorties confondues) : la sortie suivante préfère une AUTRE bête, sans
 // jamais exclure celle-là (elle a pu descendre de sa butte). WeakMap : rien à purger.
 const _missedAt = new WeakMap();
+// Une bête qui porte quelqu'un n'est pas une proie : c'est la monture d'un bébé zombie (25/12).
+const _mounted = (e) => !!(e.passengers && e.passengers.length);
 const MISSED_TTL_MS = 3 * 60000;
 const MISSED_COST = 40;
 const MISSED_NEAR = 12;
@@ -73,7 +75,7 @@ function preyRate(name, effort) { return (MEAT[name] || 2) / (3 + Math.max(0, ef
 /** Bêtes autour de celle-ci (elle comprise, ≤ 12 blocs) : un troupeau vaut le détour, pas une bête seule. */
 function preyGroup(bot, prey) {
   const at = prey && prey.position;
-  return at ? Object.values(bot.entities || {}).filter((e) => e && e.position && e.isValid !== false && PASSIVE_NAMES.includes(e.name) && worthIt(bot, e)
+  return at ? Object.values(bot.entities || {}).filter((e) => e && e.position && e.isValid !== false && !_mounted(e) && PASSIVE_NAMES.includes(e.name) && worthIt(bot, e)
     && Math.hypot(e.position.x - at.x, e.position.z - at.z) <= 12 && Math.abs(e.position.y - at.y) <= 6).length : 0;
 }
 
@@ -85,7 +87,7 @@ function preyCost(self, pos, { missed = false } = {}) {
 function _herdBonus(bot, e) {
   let n = 0;
   for (const o of Object.values(bot.entities)) {
-    if (o !== e && o && o.position && o.isValid !== false && o.name === e.name
+    if (o !== e && o && o.position && o.isValid !== false && !_mounted(o) && o.name === e.name
       && Math.hypot(o.position.x - e.position.x, o.position.z - e.position.z) <= 10) n++;
     if (n >= 3) break;
   }
@@ -115,7 +117,7 @@ function stuckWhy(bot, st = {}) {
 function _pickPrey(bot, { radius, names, avoid, maxCost = Infinity, worth = 0, at = Date.now() }) {
   const self = bot.entity && bot.entity.position;
   if (!self) return null;
-  const ok = (x) => !!x && !avoid.has(x) && (!!names || worthIt(bot, x))
+  const ok = (x) => !!x && !_mounted(x) && !avoid.has(x) && (!!names || worthIt(bot, x))
     && isReachablePrey(x, self, { radius: Infinity, names: Array.isArray(names) && names.length ? names : null });
   if (bot.entities && Object.keys(bot.entities).length) {
     let best = null; let bestCost = Infinity;

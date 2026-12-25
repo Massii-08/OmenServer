@@ -214,3 +214,12 @@ test('worth relu à chaque prise : la réserve faite, le poulet à quatre blocs 
   const r = await huntPassive(bot, { count: 6, maxDistance: 96, worth: () => (bot.attacked.length >= 2 ? 0.6 : 0.35) }, null, { sleep: async () => {}, goto: async () => {}, pickupMs: 0, approach: async () => true });
   assert.deepStrictEqual([bot.attacked, r.kills, r.fails], [['pig', 'pig'], 2, 0]);
 });
+
+test('une bête montée n’est pas une proie : la poule sous le bébé zombie reste là (25/12)', () => {
+  const hen = { name: 'chicken', position: pos(3), isValid: true, passengers: [{ name: 'zombie' }] };
+  const cow = { name: 'cow', position: pos(10), isValid: true, passengers: [] };
+  assert.strictEqual(cheapestPrey(meadow([hen, cow]), { radius: 64, names: ['chicken', 'cow'] }).prey.name, 'cow');
+  const alone = meadow([hen]);
+  assert.strictEqual(cheapestPrey(alone, { radius: 64, names: ['chicken'] }), null);
+  assert.strictEqual(preyGroup(alone, hen), 0);
+});
