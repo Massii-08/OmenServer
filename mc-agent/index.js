@@ -4838,8 +4838,16 @@ function grazeLook(cut, delivering, iron) {
 /**
  * En phase diamant, deux bûches passent avant la chasse, faim ou pas : elles prennent vingt secondes, la bête attend (25/12, siteE7/NethBot2 : monté
  * pour du bois, 64 s de chasse, redescendu sans une bûche). Mourant de faim, foodFirstStep est déjà passé.
+ * Une fabrication aussi (siteB13/NethBot2 : la viande a brûlé les planches du bouclier), sauf si la même vient déjà de passer : elle a échoué.
  */
-function woodBeforeHunt(g) { return !!g && g.skill === 'gatherLog' && !!world && !!world.objective && world.objective.type === 'diamond'; }
+let _craftFirst = null;
+function woodBeforeHunt(g) {
+  if (!g || !world || !world.objective || world.objective.type !== 'diamond') return false;
+  if (g.skill !== 'craft') return g.skill === 'gatherLog';
+  if (_craftFirst && _craftFirst.name === g.name && Date.now() - _craftFirst.at < 60000) return false;
+  _craftFirst = { name: g.name, at: Date.now() };
+  return true;
+}
 
 /**
  * Entre deux buts : une bête à deux pas (≤ 30 s, 3 prises au plus), ou — deux fois par jour au plus, avant la tombée de la nuit

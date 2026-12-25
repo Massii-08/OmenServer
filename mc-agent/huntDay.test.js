@@ -366,9 +366,9 @@ test('le bois du départ se finit d abord : la chasse attend une minute, sauf s 
 
 // siteE7/NethBot2, 21,24 min : monté pour du bois avec 27 diamants, 64 s de chasse, et redescendu sans une bûche.
 test('phase diamant : le bois passe avant la chasse, faim ou pas ; une minute, et la bête repasse devant', async () => {
-  const diamond = (o) => { const sb = Object.assign(sandbox({ cost: 10, food: 12, ...o }), { world: { objective: { type: o.type || 'diamond' } } }); sb.G(fnSrc('woodBeforeHunt')); return sb; };
+  const diamond = (o) => { const sb = Object.assign(sandbox({ cost: 10, food: 12, ...o }), { world: { objective: { type: o.type || 'diamond' } } }); sb.G('let _craftFirst = null;' + fnSrc('woodBeforeHunt')); return sb; };
   const step = async (name, skill, type, frontier = true) => { const sb = diamond({ type }); await sb.G(`grazeStep({ name: '${name}', skill: '${skill}' }, { frontier: ${frontier} })`); return sb.hunts.length; };
-  assert.deepStrictEqual([await step('dia_wood', 'gatherLog'), await step('logs', 'gatherLog'), await step('dia_pick', 'craft'), await step('logs', 'gatherLog', 'iron_armor')], [0, 0, 1, 1]);
+  assert.deepStrictEqual([await step('dia_wood', 'gatherLog'), await step('logs', 'gatherLog'), await step('diamond_caves', 'mineDiamonds'), await step('logs', 'gatherLog', 'iron_armor')], [0, 0, 1, 1]);
   assert.strictEqual(await step('logs', 'gatherLog', 'diamond', false), 1, 'la coupe vient d être lâchée pour elle : la chasse a bien lieu');
   const cut = (age, type) => {
     const sb = diamond({ type }); const sk = { cancelled: false, skillParent: { cancelled: false } };
@@ -377,6 +377,17 @@ test('phase diamant : le bois passe avant la chasse, faim ou pas ; une minute, e
     return sk.cancelled;
   };
   assert.deepStrictEqual([cut(20000), cut(61000), cut(20000, 'iron_armor')], [false, true, true]);
+});
+
+// siteB13/NethBot2, 7,57 min : le bois du bouclier en poche, 40 s de chasse d'abord, la viande a brûlé ses planches, et le bouclier a été mis de côté dix minutes.
+test('phase diamant : une fabrication passe avant la chasse ; refusée, elle ne la retient pas deux fois de suite', async () => {
+  const sb = Object.assign(sandbox({ cost: 10, food: 12 }), { world: { objective: { type: 'diamond' } } }); sb.G('let _craftFirst = null;' + fnSrc('woodBeforeHunt'));
+  const step = async (g) => { const n = sb.hunts.length; await sb.G(`grazeStep(${g}, { frontier: true })`); return sb.hunts.length - n; };
+  const shield = "{ name: 'dia_spare_shield', skill: 'craft' }";
+  assert.deepStrictEqual([await step(shield), await step(shield)], [0, 1], 'trois secondes de table, puis la bête');
+  const armor = Object.assign(sandbox({ cost: 10, food: 12 }), { world: { objective: { type: 'iron_armor' } } }); armor.G('let _craftFirst = null;' + fnSrc('woodBeforeHunt'));
+  await armor.G(`grazeStep(${shield}, { frontier: true })`);
+  assert.strictEqual(armor.hunts.length, 1, 'avant l\'armure, rien ne change');
 });
 
 test('de jour et sans faim, seule une bête qui rembourse le détour ; réserve faite, une vache à deux pas ; affamé ou au crépuscule, comme avant', async () => {
