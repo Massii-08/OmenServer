@@ -10,6 +10,7 @@ test('isWoodGoal : seuls les buts gatherLog', () => {
   assert.strictEqual(L.isWoodGoal({ name: 'logs', skill: 'gatherLog' }), true);
   assert.strictEqual(L.isWoodGoal({ name: 'gift_planks', skill: 'gatherLog' }), true);
   assert.strictEqual(L.isWoodGoal({ name: 'planks', skill: 'craftPlanks' }), false);
+  assert.strictEqual(L.isWoodGoal({ name: 'dia_wood', skill: 'gatherLog', here: true }), false, 'l arbre d à côté ne se demande à personne');
   assert.strictEqual(L.isWoodGoal(null), false);
 });
 

@@ -1108,3 +1108,25 @@ test('stopWhen remplace le compte et arrête la galerie', async () => {
   assert.strictEqual(r.ok, true);
   assert.ok(calls.dig.length >= 2 && calls.dig.length <= 12, String(calls.dig.length));
 });
+
+// SANS PIOCHE DE FER, PAS DE GALERIE À DIAMANTS (25/12, carte 2, bot 2) : cassée à 15,5 min, il a creusé 2 min 30 de plus avec une pioche en pierre.
+test('canMine : la galerie s arrête au pas suivant quand plus aucune pioche ne récolte le diamant', async () => {
+  for (const shape of [{ serpentine: true, rng: () => 0 }, { branchSpacing: 999, branchLength: 0 }, { branchSpacing: 1, branchLength: 30 }]) {
+    const inv = [{ name: 'iron_pickaxe', count: 1, type: 'pickaxe' }, { name: 'stone_pickaxe', count: 1, type: 'pickaxe' }, { name: 'cobblestone', count: 32, type: 'block' }];
+    const { bot, calls } = makeBot({ y: -54, inv });
+    const dig = bot.dig;
+    bot.dig = async (b) => { await dig(b); if (calls.dig.length === 5) inv.shift(); };   // la pioche en fer casse au cinquième bloc
+    const r = await branchMine(bot, { targetY: -54, mainLength: 30, ...shape, canMine: () => inv.some((i) => i.name === 'iron_pickaxe') });
+    assert.deepStrictEqual([r.ok, r.reason], [false, 'no_iron_pick'], JSON.stringify(shape));
+    assert.ok(calls.dig.length <= 7, 'au pas suivant : ' + calls.dig.length);
+  }
+});
+
+test('canMine absent, vrai ou en erreur : la galerie se creuse comme avant', async () => {
+  for (const canMine of [undefined, () => true, () => { throw new Error('poche illisible'); }]) {
+    const { bot, calls } = makeBot({ y: -54, inv: [{ name: 'stone_pickaxe', count: 1, type: 'pickaxe' }, { name: 'cobblestone', count: 32, type: 'block' }] });
+    const r = await branchMine(bot, { targetY: -54, mainLength: 6, branchSpacing: 999, branchLength: 0, canMine });
+    assert.deepStrictEqual([r.ok, r.reason], [true, undefined]);
+    assert.ok(calls.dig.length >= 12);
+  }
+});

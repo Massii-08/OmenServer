@@ -354,3 +354,29 @@ test('coupure : QUI a coupé (by) remonte dans diamond_cave_result', async () =>
   const res = events.filter((e) => e.type === 'diamond_cave_result');
   assert.deepStrictEqual([res[0].outcome, res[0].why, res[0].by], ['interrupted', 'goal_changed', 'fleeFrom@fleeFrom.js:12']);
 });
+
+// ═══ LA PIOCHE RELUE ENTRE DEUX CIBLES (25/12, siteD15/NethBot1) ═══ perdue à 22,13 min, juste après deux diamants : il a pris trois cibles de suite
+// avec une pioche en pierre, dont un escalier de 50 s ; ses quatre diamants, son bois et sa table n'ont fait la pioche en diamant qu'à 24,02.
+test('pioche en fer perdue après la première cible : pas de deuxième, no_pick, le diamant déjà pris compte', async () => {
+  const items = [['iron_pickaxe', 1], ['stone_pickaxe', 1]], events = [];
+  let n = 0;
+  const r = await caveHunt(botWith(items), {
+    material: 'diamond', count: 8, emit: (e) => events.push(e), scanLocal: () => null, nextOreTarget: () => ({ x: ++n * 9, y: -50, z: 0 }), goTo: async () => true,
+    mineTarget: async () => { items.shift(); return { outcome: 'mined', mined: 2, broken: true }; },
+  });
+  assert.deepStrictEqual(r, { ok: true, reason: 'no_pick', got: 2 });
+  assert.strictEqual(events.filter((e) => e.type === 'diamond_cave_target').length, 1);
+});
+
+test('pioche perdue pendant l approche : on n y mine pas, et la grappe reste bonne pour la pioche suivante', async () => {
+  for (const arrive of [true, { reached: false, interrupted: true, why: 'goal_changed' }, false]) {
+    const items = [['iron_pickaxe', 1], ['stone_pickaxe', 1]], events = [], skipStore = require('./caveHunt').createSkipStore(), strikeStore = createStrikeStore();
+    const r = await caveHunt(botWith(items), {
+      material: 'diamond', count: 8, emit: (e) => events.push(e), skipStore, strikeStore, scanLocal: () => null, nextOreTarget: () => ({ x: 9, y: -50, z: 0 }),
+      goTo: async () => { items.shift(); return arrive; }, mineTarget: async () => { throw new Error('rien à miner'); },
+    });
+    assert.deepStrictEqual(r, { ok: false, reason: 'no_pick', got: 0 });
+    assert.deepStrictEqual(events.filter((e) => e.type === 'diamond_cave_result').map((e) => [e.outcome, e.why]), [['cancelled', 'no_pick']]);
+    assert.deepStrictEqual([skipStore.keys().length, strikeStore.count('9,-50,0')], [0, 0]);
+  }
+});

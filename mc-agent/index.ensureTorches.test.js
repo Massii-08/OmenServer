@@ -143,3 +143,45 @@ test('charbon pour les torches : raté → pas de nouvel essai pendant 3 min', a
   sb.now += 90000; await sb.go();
   assert.strictEqual(sb.asked.length, 2);
 });
+
+// ═══ LES DEUX BÂTONS DE LA PIOCHE EN DIAMANT (25/12) ═══ 18 bots : 6 sans pioche en diamant à temps, faute de bois au fond. Une torche
+// prend un bâton pour quatre ; à la descente, il en faisait huit fournées d'un coup.
+const { buildCtxInv } = require('./goals');
+const { spareSticks } = require('./planks');
+const { logBase } = require('./craftPlan');
+
+function deepWorld(inv, objective = 'diamond') {
+  const sb = sandbox({ coal: 0 });
+  Object.assign(sb, { inv: { coal: 8, ...inv }, world: { objective: { type: objective } }, buildCtxInv, spareSticks, logBase, torchCoal: async () => {}, smelted: [] });
+  sb.bot.inventory.items = () => Object.entries(sb.inv).filter(([, n]) => n > 0).map(([name, count]) => ({ name, count }));
+  sb.craftSmart = async (a) => {
+    sb.craftCalls.push([a.name, a.count]);
+    if (a.name === 'stick') { const p = Object.keys(sb.inv).find((n) => n.endsWith('_planks')); sb.inv[p] -= 2 * a.count; sb.inv.stick = (sb.inv.stick || 0) + 4 * a.count; }
+    return { ok: true };
+  };
+  sb.smeltWithFurnace = async (log) => { sb.smelted.push(log); return { ok: false }; };
+  sb.go = async (opts) => { await run(sb, `ensureTorches(${opts || ''})`); return sb.craftCalls; };
+  return sb;
+}
+
+test('phase diamant sans pioche en diamant : les torches laissent deux bâtons, fabricables compris', async () => {
+  assert.deepStrictEqual(await deepWorld({ stick: 2, crafting_table: 1 }).go(), []);
+  assert.deepStrictEqual(await deepWorld({ stick: 5, crafting_table: 1 }).go(), [['torch', 3]]);
+  assert.deepStrictEqual(await deepWorld({ stick: 2, oak_planks: 4, crafting_table: 1 }).go(), [['torch', 8]], 'huit autres viennent des planches');
+  assert.deepStrictEqual(await deepWorld({ oak_planks: 2, crafting_table: 1 }).go(), [['stick', 1], ['torch', 2]], 'quatre bâtons, deux gardés');
+  assert.deepStrictEqual(await deepWorld({ oak_planks: 4 }).go(), [], 'ni table ni bâton : ces planches-là sont la table');
+});
+
+test('pioche en diamant en poche, ou autre objectif : rien ne change', async () => {
+  assert.deepStrictEqual(await deepWorld({ stick: 2, diamond_pickaxe: 1 }).go(), [['torch', 8]]);
+  assert.deepStrictEqual(await deepWorld({ stick: 2, crafting_table: 1 }, 'iron_armor').go(), [['torch', 8]]);
+  assert.deepStrictEqual(await deepWorld({ oak_planks: 8 }, 'iron_armor').go(), [['stick', 4], ['torch', 8]]);
+});
+
+test('charbon de bois avant la descente : pas avec les bûches de la pioche', async () => {
+  const burnt = async (inv, objective) => { const sb = deepWorld({ coal: 0, furnace: 1, crafting_table: 1, ...inv }, objective); await sb.go('{ charcoal: true }'); return sb.smelted; };
+  assert.deepStrictEqual(await burnt({ oak_log: 2 }), [], 'une à fondre, une à brûler : plus un bâton');
+  assert.deepStrictEqual(await burnt({ oak_log: 3 }), ['oak_log']);
+  assert.deepStrictEqual(await burnt({ oak_log: 2, stick: 3 }), ['oak_log']);
+  assert.deepStrictEqual(await burnt({ oak_log: 2 }, 'iron_armor'), ['oak_log']);
+});

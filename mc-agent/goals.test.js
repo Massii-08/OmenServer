@@ -113,7 +113,7 @@ test('DIAMOND_CHAIN contient les 12 buts IRON, le fer en vue avant iron_ore, + 3
   const names = DIAMOND_CHAIN.map((g) => g.name);
   assert.deepStrictEqual(
     names,
-    ['dia_pick', 'dia_armor', 'logs', 'planks', 'crafting_table', 'sticks', 'wood_sword', 'wooden_pickaxe',
+    ['dia_pick_sticks', 'dia_pick', 'dia_armor', 'dia_wood', 'logs', 'planks', 'crafting_table', 'sticks', 'wood_sword', 'wooden_pickaxe',
      'cobble_pick', 'stone_pickaxe', 'cobble_furnace', 'furnace',
      'mountain_iron', 'iron_cave', 'iron_ore', 'ingot_coal', 'ingot_fuel', 'iron_ingot', 'iron_pickaxe', 'sword',
      'dia_spare_sticks', 'dia_spare_smelt', 'dia_spare_pick',

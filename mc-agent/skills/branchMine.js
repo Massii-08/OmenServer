@@ -814,6 +814,9 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     lastWall = w;
     return ++lowStreak >= COBBLE_LOW_STREAK;
   };
+  // `opts.canMine` (25/12) : la poche récolte-t-elle encore ce qu'on cherche ? Carte 2, bot 2 : pioche en fer cassée, 2 min 30 de galerie à diamants
+  // avec une pioche en pierre.
+  const cantMine = () => { if (typeof opts.canMine !== 'function') return false; try { return !opts.canMine(); } catch (e) { return false; } };
 
   const dir = (opts.heading && (opts.heading.dx || opts.heading.dz))
     ? { dx: Math.sign(opts.heading.dx || 0), dz: Math.sign(opts.heading.dz || 0) }
@@ -941,6 +944,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
       if (token && token.cancelled) return Object.assign({ ok: true, cancelled: true, ores: deltaOres(oresBefore, snapshotOres(bot)), gotDiamond: countItem(bot, 'diamond') > 0, heading }, lawnOut());
       if (checkStall()) { stopReasonS = 'stalled'; break; }
       if (cobbleLow()) { stopReasonS = 'cobble_low'; break; }
+      if (cantMine()) { stopReasonS = 'no_iron_pick'; break; }
       if (stopReached()) break;                             // quota du type rempli
       if (onSurvivalTick && n % survivalEvery === 0) { setPhase('survival', null, opts); await survive(n); }
       const footTarget = p(cx + heading.dx, oy, cz + heading.dz);
@@ -1037,6 +1041,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
     // (l'appelant relocate). On échantillonne EN TÊTE de boucle.
     if (checkStall()) { stopReason = 'stalled'; break; }
     if (cobbleLow()) { stopReason = 'cobble_low'; break; }
+    if (cantMine()) { stopReason = 'no_iron_pick'; break; }
     if (stopReached()) break;                                          // objectif rempli
 
     // Survie/lumière PENDANT le tunnel (hole E) : tous les survivalEvery paliers, hook opt-in.
@@ -1095,6 +1100,7 @@ async function _branchMine(bot, opts0 = {}, token = null) {
           if (token && token.cancelled) break;
           if (stopReached()) break outer;
           if (cobbleLow()) { stopReason = 'cobble_low'; break outer; }
+          if (cantMine()) { stopReason = 'no_iron_pick'; break outer; }
           // Survie + détection de stall DANS la branche (bug review #4) : sans ça, une branche de
           // plusieurs minutes laissait le bot sans défense (mobs) et un blocage stallait 900s.
           if (checkStall()) { stopReason = 'stalled'; break outer; }

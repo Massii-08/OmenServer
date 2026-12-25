@@ -11,11 +11,10 @@ const miner = (inv, extra) => Object.assign({
   y: -54, worn: ['iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'], diaPickUpgraded: true,
 }, extra || {});
 
-test('chaîne diamant : dia_pick puis dia_armor en tête', () => {
-  assert.strictEqual(chain[0].name, 'dia_pick');
-  assert.strictEqual(chain[1].name, 'dia_armor');
-  assert.strictEqual(chain[1].skill, 'diaArmor');
-  assert.strictEqual(chain[1].optional, true);
+test('chaîne diamant : dia_pick puis dia_armor en tête, les bâtons de la pioche devant', () => {
+  assert.deepStrictEqual(chain.slice(0, 3).map((g) => g.name), ['dia_pick_sticks', 'dia_pick', 'dia_armor']);
+  assert.strictEqual(chain[2].skill, 'diaArmor');
+  assert.strictEqual(chain[2].optional, true);
 });
 
 test('dia_armor : 11 diamants → plastron diamant avant de continuer à miner', () => {

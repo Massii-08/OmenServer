@@ -70,7 +70,7 @@ const { gateSpot, gateFits, GATE_CALM_MS, GATE_IDLE_MS } = require('./gate');   
 const duel = require('./duel');   // duel au contact : minage lâché, recharge respectée, pas de recul
 const { createApproach } = require('./approach');   // le marcheur qui vient, pris en main avant son premier coup
 const { gather, woodExpeditionCount, woodExploreShape, deadBlockIsLive } = require('./skills/gather');
-const { trunksOf, treeSeconds } = require('./skills/fellTree');
+const { trunksOf, treeSeconds, trunkCost, pickTrunk } = require('./skills/fellTree');
 const { gotoWithTimeout } = require('./skills/explore');   // trajet borné ET interruptible (abortIf)
 // Kit de secours en coffre (run 10, 20/10) — décisions PURES, glue « KIT DE SECOURS EN COFFRE ».
 const { depositPlan, restorePlan, STASH_NEAR_BASE } = require('./stash');
@@ -86,6 +86,8 @@ const { loiter } = require('./skills/loiter');
 const fs = require('fs');
 const { runPlanner } = require('./planner');
 const { chainFor, buildCtxInv, firstUnmet, armorNeed, ironWanted, woodNeed, chainAfterDone, wantsOpportunisticArmor, nextArmorCost, GIFT_SET_INGOTS, objectiveForStart, diamondTargetOf, galleryY, HELP_STOCK, helpIronLeft, diamondArmorPlanOf, swordPlanOf, craftableFromPocket, plankable, diamondPickCount, pickIronShort, PICK_IRON } = require('./goals');
+const { wantsDiamondPick, wantsPickSticks, pickWoodShort } = require('./goals');   // le bois de la pioche en diamant (25/12)
+const { spareSticks, planksPlan } = require('./planks');
 const { isForbiddenCheat } = require('./nogive');
 const homewarp = require('./homewarp');
 const dryGround = require('./dryGround');   // sol sec pour un signet, surface à portée de nage
@@ -1732,6 +1734,26 @@ function caveDiamondNearNow() {
   } catch (e) { return false; }
 }
 
+// UN ARBRE À DEUX PAS (25/12), lu par goals.DIA_WOOD_GOAL : 6 bots sur 18 sans pioche en diamant faute de bois au fond, après des minutes passées au
+// milieu des arbres. Relevé seulement s'il peut servir, gardé dix secondes sur place. NIVEAU MODULE.
+const WOOD_NEAR = { scan: 28, day: 18, night: 11 };   // trunkCost, en secondes : la marche (12 le jour, 5 la nuit), 3 pour se placer, 3 pour la première bûche
+let _woodNear = { key: null, at: 0, val: false };
+function woodNearNow() {
+  try {
+    const p = bot.entity && bot.entity.position;
+    if (!p || p.y < 50 || !world || !world.objective || world.objective.type !== 'diamond') return false;
+    if (!pickWoodShort({ inv: buildCtxInv(bot), tableStanding: !!standingTableBlock() })) return false;
+    const q = p.floored(), late = isNight(bot), key = [q.x >> 2, q.y >> 2, q.z >> 2, late].join();
+    if (_woodNear.key === key && Date.now() - _woodNear.at < 10000) return _woodNear.val;
+    _woodNear = { key, at: Date.now(), val: false };
+    const head = bot.blockAt(vec3Lib(q.x, q.y + 1, q.z));
+    if (!isSurfaceSample({ y: p.y, skyLight: head ? head.skyLight : null })) return false;   // un tunnel de montagne : il faudrait percer
+    const ctx = { pos: p, want: 1 }, tree = pickTrunk(trunksNear(WOOD_NEAR.scan), ctx);
+    _woodNear.val = !!tree && trunkCost(tree, ctx) <= (late ? WOOD_NEAR.night : WOOD_NEAR.day);
+    return _woodNear.val;
+  } catch (e) { swallow('wood:near', e); return false; }
+}
+
 function ctxExtra() {
   const pos = bot && bot.entity && bot.entity.position;
   // worn : pièces d'armure PORTÉES (slots 5-8, absentes de inventory.items()) — les chaînes armure
@@ -1815,6 +1837,8 @@ function ctxExtra() {
     ljOwnArmor: ljArmor ? ljArmor.own : null,
     ljForestTrip: isLumberjackObjective() ? _ljForestNeeded() : false,
     caveDiamondNear: caveDiamondNearNow(),
+    // Du bois avant de descendre (goals.DIA_WOOD_GOAL) : un arbre à quelques secondes de marche.
+    woodNear: typeof woodNearNow === 'function' && woodNearNow(),
     // FOUR LAISSÉ À CUIRE à portée (22/12) : son fer est à nous (on ne le re-mine pas) et il compte comme un
     // four (on n'en refait pas un). Ramassé avant tout but qui s'éloigne (furnaceHolds).
     // Entraide fer (goals.IRON_HELP_CHAIN) : le plan, null si personne n'a besoin de moi ; absent hors de cette chaîne.
@@ -4515,6 +4539,8 @@ function huntHealReady() {
 async function returnFed(inGoal) {
   if (!inGoal && healDueNow()) await healFirstStep({ name: 'food_run' });
   if (bot.health <= HOLD_HP) { emit({ type: 'work_return_held', why: 'hurt', hp: bot.health, food: bot.food }); return false; }
+  // Le bois d'abord : le planner descend ensuite (25/12, siteE7/NethBot2 : rentré à 21,23 sans une bûche, remonté à 21,24).
+  if (typeof woodAhead === 'function' && woodAhead()) return false;
   return returnToWork('food');
 }
 
@@ -4620,12 +4646,19 @@ function grazeLook(cut, delivering, iron) {
 }
 
 /**
+ * En phase diamant, deux bûches passent avant la chasse, faim ou pas : elles prennent vingt secondes, la bête attend (25/12, siteE7/NethBot2 : monté
+ * pour du bois, 64 s de chasse, redescendu sans une bûche). Mourant de faim, foodFirstStep est déjà passé.
+ */
+function woodBeforeHunt(g) { return !!g && g.skill === 'gatherLog' && !!world && !!world.objective && world.objective.type === 'diamond'; }
+
+/**
  * Entre deux buts : une bête à deux pas (≤ 30 s, 3 prises au plus), ou — deux fois par jour au plus, avant la tombée de la nuit
  * et réserve insuffisante — une sortie courte (≤ 55 s) vers le troupeau connu le plus accessible.
  */
 async function grazeStep(g, { frontier = false } = {}) {
   try {
     if (!NO_GIVE || IS_MAPPER || (g && g.skill === 'huntCook') || _huntCookBusy > 0 || _foodRunBusy) return null;
+    if (frontier && typeof woodBeforeHunt === 'function' && woodBeforeHunt(g)) return null;   // hors frontière, la coupe vient d'être lâchée pour elle (grazeCutTick)
     const delivery = !!g && (g.name === 'help_deliver' || g.skill === 'deliverIronAid');
     const look = grazeLook(false, delivery, !!g && g.skill === 'mountainIron');
     let t0 = Date.now();
@@ -4683,7 +4716,8 @@ const WOOD_FIRST_MS = 60000;   // le bois du départ prend 40 s : armé dès la 
 function grazeCutTick() {
   if (!NO_GIVE || IS_MAPPER || !bot || !bot.entity || !(_skillInFlight > 0) || !_curGoal || _grazePreempted) return;
   if (!GRAZE_CUT.has(_curGoal.skill) || _grazeDay.cuts >= 4) return;
-  if (Date.now() - _curGoal.at < (_curGoal.skill !== 'mountainIron' && bot.food > GRAZE_HUNGER ? WOOD_FIRST_MS : 8000)) return;
+  const woodFirst = typeof woodBeforeHunt === 'function' && woodBeforeHunt(_curGoal);
+  if (Date.now() - _curGoal.at < (woodFirst || (_curGoal.skill !== 'mountainIron' && bot.food > GRAZE_HUNGER) ? WOOD_FIRST_MS : 8000)) return;
   if (_foodRunBusy || _huntCookBusy > 0 || _rdvBusy || _rdvPending || _stillBusy || _imminentBusy || _smeltOppBusy || _armorBusy || _migrating || _escaping
     || _deathDebtBusy || _foodTripBusy || _craftDepth > 0 || _nightHold > 0 || _shelterInFlight || bot.currentWindow || (bot.pvp && bot.pvp.target)
     || isInWater(bot) || criticalGesture()) return;
@@ -6143,14 +6177,10 @@ async function withCraftingTable(fn, opts = {}) {
     if (got !== null) hasTableItem = got;
   }
   if (!hasTableItem) {
-    // Re-craft 2×2 (4 planks). Planks manquantes mais BÛCHES en poche → planches d'abord
-    // (essence du log en main — phase 3, complète le fix V2Res1).
-    const items = (bot.inventory && bot.inventory.items()) || [];
-    const planks = items.filter((i) => i.name.endsWith('_planks')).reduce((a, i) => a + i.count, 0);
-    if (planks < 4) {
-      const log = items.find((i) => i.name.endsWith('_log'));
-      if (log) { try { await craftItem(bot, { name: log.name.replace('_log', '_planks'), count: 1 }); } catch (e) { /* best-effort */ } }
-    }
+    // Re-craft 2×2 : quatre planches d'UNE essence, celles qui manquent tirées des bûches, la dernière comprise. Le même compte que
+    // goals.tablePlaceable (25/12) : additionnées, 2 chêne + 2 bouleau n'en demandaient plus, et la réserve de bûches de craftItem refusait ensuite.
+    const wood = planksPlan(buildCtxInv(bot), 4, { logReserve: 0 });
+    if (wood.action === 'craft_planks') { try { await craftItem(bot, { name: wood.plankName, count: wood.logs }); } catch (e) { /* best-effort */ } }
     try { await craftItem(bot, { name: 'crafting_table', count: 1 }); } catch (e) { /* best-effort */ }
     // Toujours pas de table en poche : placeBlockNear rendrait `unknown_item` (« objet absent de la
     // poche »), lu pendant des semaines comme « objet inconnu ». On dit la vraie cause.
@@ -7828,6 +7858,9 @@ function woodTripWanted(goal) {
   // 67/80, targetY 16) → latch effacé sans bûche → /home work. Le minage ne consomme pas de bois : on reste
   // au fond, le latch reste armé pour le prochain but qui en exige (craft, pioche…).
   if (!WOOD_GOALS.has(goal.name) && goal.skill && WOOD_TRIP_NEVER_SKILLS.has(goal.skill)) return false;
+  // EN PHASE DIAMANT, seul un but qui coupe remonte (25/12, siteE7/NethBot2 : trois /home safe en huit minutes pour `dia_pick`, pas une bûche). Tant que
+  // la pioche en fer tient, un voyage (40 à 70 s) coûte plus qu'il ne rapporte ; quand elle casse, `logs` est dû : il monte et coupe.
+  if (goal.here || (!WOOD_GOALS.has(goal.name) && typeof world !== 'undefined' && world && world.objective && world.objective.type === 'diamond')) return false;
   const p = bot.entity && bot.entity.position;
   if (!p || !(p.y < 62)) return false;
   // Planches, bâtons, table ou pioche en bois faisables avec la poche : on fabrique ici, le chantier n'est pas quitté.
@@ -7943,6 +7976,24 @@ async function ironGatherBranch(goal, plan, gen) {
   return runGoalSkill({ name: goal.name, skill: 'branchMine', args }, _gen);
 }
 
+let _woodAheadAt = 0;
+/**
+ * Avant de quitter la surface pour le chantier : un but de bois est-il dû MAINTENANT ? → son nom, ou null. La chasse vient de changer la poche ou de
+ * l'amener au milieu des arbres (25/12 ; carte 2, bot 1 : pioche en fer cassée, 21 diamants, deux minutes et demie de chasse, /home work, et du fond
+ * il est remonté au bois). Une fois par deux minutes : un but que le planner ne peut pas prendre ne le retient pas en haut.
+ */
+function woodAhead() {
+  if (!world || !world.objective || world.objective.type !== 'diamond' || Date.now() - _woodAheadAt < 120000) return null;
+  try {
+    const ctx = Object.assign({ inv: buildCtxInv(bot) }, ctxExtra());
+    const g = firstUnmet(chainFor('diamond', { diamondTarget: diamondTargetOf(world.objective) }), ctx, (x, c) => optionalGoalHeld(x) || nightSkipGoal(x, c));
+    if (!g || g.skill !== 'gatherLog') return null;            // le reste se fait aussi bien au fond
+    _woodAheadAt = Date.now();
+    emit({ type: 'wood_ahead', goal: g.name });
+    return g.name;
+  } catch (e) { swallow('wood:ahead', e); return null; }
+}
+
 async function runGoalSkill(goal, gen) {
   const _tok = taskToken;   // CAPTURÉ : relu tard, le global rendrait un jeton VIVANT à un skill expiré
   const _gen = gen != null ? gen : _lifeGen;   // vie du lancement (cf. _lifeGen, runSkillWithTelemetry)
@@ -8020,6 +8071,8 @@ async function runGoalSkill(goal, gen) {
         try { _hunt = await withTimeout(huntCookGoal(4), HUNT_COOK_TIMEOUT_MS + FOOD_TRIP_MS + FOOD_TRIP_LONG_EXTRA_MS + COOK_LOT_HARD_MS, () => { try { stopMotion(); } catch (e) {} }); } catch (e) {}
       }
       if (_tok.cancelled) return { ok: false, reason: 'cancelled' };
+      const _wood = goal.name === 'descend_y54' && typeof woodAhead === 'function' ? woodAhead() : null;
+      if (_wood) return { held: _wood };               // la main au planner : il descendra après
       // PORTE NOURRITURE (run 20/10 : 4 « starved to death », toujours `hunt_cook_done before:0`) :
       // la chasse ci-dessus a eu sa chance ; sans DESCENT_MIN_POINTS en poche on ne descend pas
       // encore — au plus 2 refus / 10 min (persistés), ensuite on descend quand même (cf. foodGate.js).
@@ -8137,6 +8190,8 @@ async function runGoalSkill(goal, gen) {
     }
     // arbre le plus proche de N'IMPORTE quelle essence (pas oak hardcodé) — robustesse terrain
     const logNames = Object.keys(bot.registry.blocksByName).filter((n) => n.endsWith('_log'));
+    // L'arbre d'à côté (woodNearNow), une minute au plus : ni recherche au loin, ni lot d'expédition.
+    if (goal.name === 'dia_wood') return boundedTask(() => gatherWoodSafely({ name: logNames, count: goal.args.count, maxDistance: WOOD_NEAR.scan, explore: false, fell: true }), 60000, { name: 'dia_wood', own: true });
     // EXPÉDITION BOIS (Massii 15/07) : si aucun arbre LOCAL (≤48), le bot doit VOYAGER (spawn
     // déboisé) → autant faire le plein en un trajet (≥12 = tout le bootstrap) plutôt que revenir
     // grappiller 3 bûches. Un lot partiel est rendu ok par gather (got>0) → jamais de sur-boucle.
@@ -8400,7 +8455,7 @@ async function runGoalSkill(goal, gen) {
       const _gy = (goal.args && goal.args.targetY) || -54;
       return await branchMine(bot, Object.assign(
         { torchEvery: TORCH_EVERY, onSurvivalTick: branchSurvivalTick, survivalEvery: 4,
-          onNoPickaxe: () => rebuildPickHere('branch') },
+          onNoPickaxe: () => rebuildPickHere('branch'), canMine: () => _caveInvTier() >= 3 },   // en pierre, le diamant casse sans rien donner
         { targetY: typeof galleryY === 'function' && bot.entity && bot.entity.position ? galleryY(bot.entity.position.y, _gy) : _gy,
           mainLength: 16, branchSpacing: 4, branchLength: 4 },
         lifeGuardOpts('branchMine', _gen)),
@@ -10338,17 +10393,20 @@ async function nightHandToPlanner() {
 function bareNow() {
   return _wornArmor().size === 0 && deathLoot.lootValue(bot.inventory.items()) < deathLoot.MIN_VALUE;
 }
+/** Les troncs à `reach` blocs, posés au sol et pas ratés à l'instant (skills/gather). */
+function trunksNear(reach) {
+  const ids = Object.values(bot.registry.blocksByName).filter((b) => b.name.endsWith('_log')).map((b) => b.id);
+  const at = (x, y, z) => { const b = bot.blockAt(vec3Lib(x, y, z)); return b ? { name: b.name, solid: b.boundingBox === 'block' } : null; };
+  const dead = bot._mcaDeadBlocks || new Map();
+  return trunksOf(bot.findBlocks({ matching: ids, maxDistance: reach, count: 256 }), at).filter((t) => !deadBlockIsLive(dead, `${t.x},${t.y},${t.z}`, Date.now()));
+}
 const _nightTree = { key: null, at: 0, dist: null };
 /** Distance à plat du tronc le plus proche, posé au sol et pas raté à l'instant (null : aucun). Relevé gardé 30 s sur place. */
 function nightTreeDist(reach) {
   const p = bot.entity.position.floored();
   const key = [p.x >> 2, p.y >> 2, p.z >> 2, reach].join();
   if (_nightTree.key === key && Date.now() - _nightTree.at < 30000) return _nightTree.dist;
-  const ids = Object.values(bot.registry.blocksByName).filter((b) => b.name.endsWith('_log')).map((b) => b.id);
-  const at = (x, y, z) => { const b = bot.blockAt(vec3Lib(x, y, z)); return b ? { name: b.name, solid: b.boundingBox === 'block' } : null; };
-  const dead = bot._mcaDeadBlocks || new Map();
-  const d = trunksOf(bot.findBlocks({ matching: ids, maxDistance: reach + 4, count: 256 }), at)
-    .filter((t) => !deadBlockIsLive(dead, `${t.x},${t.y},${t.z}`, Date.now())).map((t) => Math.hypot(t.x - p.x, t.z - p.z));
+  const d = trunksNear(reach + 4).map((t) => Math.hypot(t.x - p.x, t.z - p.z));
   Object.assign(_nightTree, { key, at: Date.now(), dist: d.length ? Math.min(...d) : null });
   return _nightTree.dist;
 }
@@ -10456,6 +10514,7 @@ function optionalGoalHeld(g) {
 }
 function noteOptionalGoalResult(g, r) {
   if (!g || !g.optional) return;
+  if (r && (r.wait || r.reason === 'cancelled')) return;   // coupé (un squelette, une bête au passage) ou en attente : pas un échec
   if (r && r.ok === false) {
     _optionalFailAt.set(g.name, Date.now());
     emit({ type: 'optional_goal_held', goal: g.name, reason: (r && r.reason) || null, for_s: OPTIONAL_GOAL_HOLD_MS / 1000 });
@@ -11122,6 +11181,14 @@ async function shelterWhileSealed(info) {
 // Raison du dernier échec de rebuildPickHere (lue par la branche descendDiagonal → no_pick_stuck), et la poche qu'il avait. Niveau MODULE.
 let _lastPickRebuildWhy = null, _pickMiss = null;
 let _noPickStuckAt = 0;
+/** La pioche en diamant se fait-elle avec cette poche, au but suivant ? Ses deux bâtons ne partent pas dans une pioche en pierre (25/12). */
+function diaPickHere() {
+  try {
+    if (!world || !world.objective || world.objective.type !== 'diamond') return false;
+    const c = Object.assign({ inv: buildCtxInv(bot) }, ctxExtra());
+    return wantsDiamondPick(c) || (wantsPickSticks(c) && !(typeof optionalGoalHeld === 'function' && optionalGoalHeld({ name: 'dia_pick_sticks', optional: true })));
+  } catch (e) { swallow('pick:dia_here', e); return false; }
+}
 /**
  * Refait une pioche en pierre ICI (table portable). Celle en bois ou en or n'en dispense pas : elle ne récolte pas le fer (24/12,
  * carteD14/NethBot3 : 13 minerais visités en 69 s, aucun cassé, pierres et bâtons en poche).
@@ -11144,6 +11211,7 @@ async function rebuildPickHere(where, { ore = false } = {}) {
     emit({ type: 'pick_rebuild_failed', where, reason: why, ...more });
     return left();
   };
+  if (typeof diaPickHere === 'function' && diaPickHere()) return miss('dia_pick_first');
   try {
     if (!lacks && n(/^stick$/) < 2) await withTimeout(craftSmart({ name: 'stick', count: 1 }), 30000, () => {});
     if (lacks || n(/^stick$/) < 2) return miss('no_matter', { cobble: stone(), sticks: n(/^stick$/) });
@@ -16442,6 +16510,13 @@ async function ensureTorches(opts = {}) {
   const inv = () => (bot.inventory && bot.inventory.items()) || [];
   const count = (n) => inv().filter((i) => i.name === n).reduce((a, i) => a + i.count, 0);
   if (count('torch') >= 8) return;
+  // En phase diamant, les deux derniers bâtons, ou le bois pour les faire, sont pour la pioche en diamant (25/12, planks.spareSticks).
+  const spare = (less = {}) => {
+    if (typeof world === 'undefined' || !world || !world.objective || world.objective.type !== 'diamond') return Infinity;
+    const have = buildCtxInv(bot);
+    for (const [k, v] of Object.entries(less)) have[k] = (have[k] || 0) - v;
+    return spareSticks(have, have.crafting_table > 0);
+  };
   if (count('torch') < 1 && (count('coal') + count('charcoal')) < 1) await torchCoal();
   // CHARBON DE BOIS (run 21/10 soir : 36 poses de torche ratées sur 82 dans le branch-mine, et des tunnels
   // à `light: 0`). Un joueur sans charbon fond UNE bûche avant de descendre : 1 bûche = 1 charbon de bois
@@ -16452,16 +16527,16 @@ async function ensureTorches(opts = {}) {
     const logs = {};
     for (const i of inv()) if (i && logBase(i.name)) logs[i.name] = (logs[i.name] || 0) + i.count;
     const top = Object.entries(logs).sort((a, b) => b[1] - a[1])[0];
-    if (top && top[1] >= 2) {
+    if (top && top[1] >= 2 && spare({ [top[0]]: 2 }) >= 1) {   // une bûche à fondre, une à brûler
       try {
         const r = await smeltWithFurnace(top[0], 'charcoal', 1, undefined, { maxMs: 30000 });
         emit({ type: 'torch_charcoal', log: top[0], ok: !!(r && r.ok), reason: (r && r.reason) || null });
       } catch (e) { /* best-effort */ }
     }
   }
-  if (count('stick') < 1) {
+  if (count('stick') < 1 && spare() >= 1) {
     const planks = inv().find((i) => i.name.endsWith('_planks'));
-    if (planks) { try { await craftSmart({ name: 'stick', count: 4 }); } catch (e) {} }
+    if (planks) { try { await craftSmart({ name: 'stick', count: spare() === Infinity ? 4 : 1 }); } catch (e) {} }   // une fournée : le reste du bois est réservé
   }
   const coalAvail = count('coal') + count('charcoal');
   if (coalAvail < 1 || count('stick') < 1) return; // toujours rien → on mine sans
@@ -16474,7 +16549,7 @@ async function ensureTorches(opts = {}) {
   // 25 et 36 s pour retrouver de quoi fondre). Plus une torche au fond, ou avant de descendre : un charbon y passe quand même.
   const kept = coalForIron(inv(), ironToCookNow());
   const dark = count('torch') < 1 && (!!opts.charcoal || bot.entity.position.y < TORCH_DARK_Y);
-  const n = Math.min(8, Math.max(coalAvail - kept, dark ? 1 : 0));
+  const n = Math.min(8, spare(), Math.max(coalAvail - kept, dark ? 1 : 0));
   if (n < 1) return;
   try {
     const r = await craftSmart({ name: 'torch', count: n });

@@ -124,4 +124,39 @@ function plankNeed(delta, inventory) {
   return plankIngredients === 1 ? need : 0;
 }
 
-module.exports = { planksPlan, plankNeed, PLANKS_PER_LOG, LOG_RESERVE };
+// LE BOIS DE LA PIOCHE EN DIAMANT (25/12). 18 bots, parties de 45 min : 6 n'ont pas eu la leur à temps, faute de bois au fond (carte 2, bot 1 :
+// 14 diamants à 13,5 min, l'épée en diamant prend le dernier bâton, la pioche à 27,3). Tant qu'elle n'est pas faite, deux bâtons restent.
+const PICK_STICKS = 2;
+
+/** Planches en poche par essence, bûches comprises, de l'essence la plus fournie à la moins fournie. */
+function _woodPiles(inv) {
+  const by = {};
+  for (const [name, n] of Object.entries(inv || {})) {
+    const p = _plankBase(name), l = _logBase(name);
+    if (n > 0 && (p || l)) by[p || l] = (by[p || l] || 0) + (p ? n : n * PLANKS_PER_LOG);
+  }
+  return Object.values(by).sort((a, b) => b - a);
+}
+
+/**
+ * PUR — bâtons que le bois en poche donne encore : deux planches de la même essence en font quatre. Sans table (`table` faux), une fournée
+ * au plus, et seulement si quatre planches d'une essence restent pour elle, quelle que soit celle que le craft prend.
+ */
+function sticksLeftIn(inv, table) {
+  const piles = _woodPiles(inv);
+  if (table) return 4 * piles.reduce((s, n) => s + Math.floor(n / 2), 0);
+  return piles[0] >= 6 || piles[1] >= 4 ? 4 : 0;
+}
+
+/** PUR — de quoi faire une table (si `table` est faux) et `sticks` bâtons ? */
+function tableAndSticks(inv, table, sticks) {
+  return (!!table || _woodPiles(inv)[0] >= 4) && ((inv && inv.stick) || 0) + sticksLeftIn(inv, table) >= sticks;
+}
+
+/** PUR — bâtons à dépenser sans prendre ceux de la pioche en diamant, fabricables compris (négatif : il en manque). Elle est faite : sans limite. */
+function spareSticks(inv, table) {
+  const i = inv || {};
+  return (i.diamond_pickaxe || 0) + (i.netherite_pickaxe || 0) > 0 ? Infinity : (i.stick || 0) + sticksLeftIn(i, table) - PICK_STICKS;
+}
+
+module.exports = { planksPlan, plankNeed, sticksLeftIn, tableAndSticks, spareSticks, PLANKS_PER_LOG, LOG_RESERVE };
