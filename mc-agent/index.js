@@ -24625,6 +24625,7 @@ function auraTick() {
       return;
     }
     if (plan.act !== 'hit') return;
+    if (typeof _pvpSwingAt !== 'undefined' && now - _pvpSwingAt < 100) return;   // le duel vient de lancer le sien, dans ce tick : 157 duels sur 214 avaient deux coups à 0 ms
     if (typeof creeperDue === 'function' && creeperDue(bot.heldItem ? bot.heldItem.name : null, now)) return;
     if (typeof arrowDue === 'function' && (arrowDue() || blowDue())) return;
     if (typeof _shieldRaised !== 'undefined' && _shieldRaised) { bot.deactivateItem(); return; }   // le coup part au tick suivant

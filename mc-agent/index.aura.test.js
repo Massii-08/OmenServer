@@ -94,6 +94,16 @@ test('auraTick : zombie à 2 blocs, épée en main → frappe + aura_hit ; re-ti
   assert.strictEqual(sb.events.filter((e) => e.type === 'aura_hit').length, 1, 'event throttlé (1 / 10 s)');
 });
 
+test('auraTick : le duel vient de lancer son coup dans le même tick → un seul coup part ; 100 ms plus tard, elle frappe', () => {
+  const sb = sandbox({ entities: [mob('zombie', 2)], held: 'stone_sword', items: ['stone_sword'] });
+  sb._pvpSwingAt = sb.clock.t;
+  run(sb, 'auraTick()');
+  assert.deepStrictEqual(sb.calls, []);
+  sb.clock.t += 120;
+  run(sb, 'auraTick()');
+  assert.deepStrictEqual(sb.calls, ['attack:zombie'], 'son coup n\'est pas parti : l\'aura prend le relais');
+});
+
 test('auraTick : arme en poche, bûche en main → équipe (pas de coup ce tick, le cooldown repart)', async () => {
   const sb = sandbox({ entities: [mob('zombie', 2)], held: 'oak_log', items: ['oak_log', 'stone_sword'] });
   run(sb, 'auraTick()');
