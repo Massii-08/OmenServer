@@ -7021,7 +7021,7 @@ async function cookBetweenGoals(g) {
   const lotAt = Date.now();
   try { await cookMeatLot('goal', { iron: ironOfGoal(g) }); } catch (e) { /* best-effort */ }
   // Blessé pendant ce lot, ou un de ses fours mal repris : tout de suite, devant les mêmes fours, si personne n'approche.
-  if (_healOvens.some((u) => u.at >= lotAt) && !taskToken.cancelled && !healFoe(HEAL_FOE_SEEN)) { await healCookStep(); await healLeftCollect('goal'); }
+  if (_healOvens.some((u) => u.at >= lotAt) && !taskToken.cancelled && !healFoe(HEAL_FOE_SEEN)) { await healCookStep(g); await healLeftCollect('goal'); }
 }
 
 /**
