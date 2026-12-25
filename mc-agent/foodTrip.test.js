@@ -822,6 +822,7 @@ function tripGlue(over = {}) {
     return Promise.resolve();
   };
   w.bot.inventory = { items: () => [] };
+  w.bot.blockAt = (p) => (w.sky ? w.sky(p.x, p.y, p.z) : null);
   class Movements {}
   const env = {
     bot: w.bot,
@@ -876,7 +877,8 @@ function tripGlue(over = {}) {
     fuelUnits: () => 0,
     fuelNames: () => [],
     smeltWithFurnace: async () => ({ ok: false }),
-    fishGoal: async () => ({ ok: false }),
+    fishGoal: async () => w.fishGives || { ok: false }, fishedInVain: F.fishedInVain,
+    FOOD_TRIP_MIN_Y: T.FOOD_TRIP_MIN_Y, FOOD_TRIP_OPEN_Y: T.FOOD_TRIP_OPEN_Y, digOutIsOutside: require('./skills/digOut').isOutside, vec3Lib: (x, y, z) => ({ x, y, z }),
     FISH_TARGET: F.FISH_TARGET,
     FISH_RADIUS: F.FISH_RADIUS,
     emit: () => {},
@@ -1612,4 +1614,45 @@ test('expédition APRÈS chasse ratée : budget épuisé → la marche part QUAN
   assert.strictEqual(names.filter((x) => x === 'hunt').length, 2, 'une vague après la marche');
   assert.notStrictEqual(w.events.find((e) => e.type === 'hunt_cook_done').trip, 'no_time');
   assert.ok(r.ok || (r.got || 0) >= 0);
+});
+
+// ── AU BORD DU LAC, y 56 (25/12, siteB11/NethBot2, 22,9 à 26,7 min) : troupeau connu à 64 blocs, marche refusée `underground` quatre fois ──
+test('shouldFoodTrip : sous ciel ouvert la marche part dès y 50 ; sous un toit, 58 comme avant', () => {
+  const go = (y, openSky) => T.shouldFoodTrip(with_({ y, openSky })).reason;
+  assert.deepStrictEqual([go(56, true), go(50, true), go(49.9, true)], ['ok', 'ok', 'underground']);
+  assert.deepStrictEqual([go(56, false), go(56, undefined), go(56, 'oui'), go(58, false)], ['underground', 'underground', 'underground', 'ok']);
+});
+
+const LAKE = { x: 24.5, y: 56, z: 43.5 };
+const lakeGlue = (roof, memo = { herds: [{ x: 33, z: 107, n: 6, at: 4_990_000, species: ['cow'] }] }) => {
+  const w = tripGlue({ memo, cells: [{ x: 176, z: 43, name: 'plains' }], sky: (x, y) => (roof && y === 60 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }) });
+  Object.assign(w.bot.entity.position, LAKE);
+  return w;
+};
+
+test('foodTripState + décision : y 56 au bord du lac, colonne ouverte → la marche part vers le troupeau à 64 blocs', () => {
+  const w = lakeGlue(false);
+  assert.deepStrictEqual(T.shouldFoodTrip({ points: 0, passiveInView: false, ...w.foodTripState() }), { go: true, reason: 'ok' });
+  const c = w.foodTripCell();
+  assert.deepStrictEqual([c.x, c.z, c.herd, Math.round(c.dist)], [33, 107, true, 64]);
+  const roofed = lakeGlue(true);
+  assert.strictEqual(T.shouldFoodTrip({ points: 0, passiveInView: false, ...roofed.foodTripState() }).reason, 'underground', 'une dalle quatre blocs plus haut');
+});
+
+test('foodTripCell : sous y 58, seulement un troupeau VU — pas une plaine au hasard', () => {
+  const w = lakeGlue(false, {});
+  assert.strictEqual(w.foodTripCell(), null);
+  w.bot.entity.position.y = 64;
+  assert.strictEqual(w.foodTripCell().biome, 'plains');
+});
+
+test('huntCookGoal : une pêche sans poisson est retenue ; sans eau, sans canne ou coupée, la ligne n a pas été lancée', async () => {
+  for (const [fr, empty] of [[{ ok: false, caught: 0, reason: 'timeout' }, true], [{ ok: false, caught: 0, reason: 'unreachable' }, true], [{ ok: true, caught: 1, reason: 'timeout' }, false],
+    [{ ok: false, caught: 0, reason: 'no_water' }, false], [{ ok: false, caught: 0, reason: 'no_rod' }, false], [{ ok: false, caught: 0, reason: 'cancelled' }, false]]) {
+    const w = tripGlue({ fishGives: fr });
+    await w.huntCookGoal(4);
+    assert.strictEqual(w.runCaptured.fishEmptyAt(), 0);
+    await w.runCaptured.fish({ ms: 40000, token: { cancelled: false }, cancel: () => {} });
+    assert.strictEqual(w.runCaptured.fishEmptyAt() > 0, empty, fr.reason);
+  }
 });

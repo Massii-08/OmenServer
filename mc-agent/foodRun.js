@@ -60,7 +60,7 @@ async function runEnsureFood(d) {
   let y = d.y();
   if (points() < F.SURFACE_TRIP_POINTS && budget.left() >= F.MIN_PHASE_MS
       && surfaceTripNeeded({ y, food: d.hunger(), foodItems: d.foodItems(), hurt: safe(d.hurt, false),
-        enclosed: safe(d.enclosed, false), homeDist: typeof d.homeDist === 'function' ? d.homeDist() : undefined })) {
+        enclosed: safe(d.enclosed, false), openSky: safe(d.openSky, false), homeDist: typeof d.homeDist === 'function' ? d.homeDist() : undefined })) {
     try {
       await d.surfaceTrip({ ms: budget.take(F.SURFACE_TRIP_MS), y, food: d.hunger() });
       out.steps.push('trip');
@@ -134,6 +134,7 @@ async function runHuntCook(d, target, opts = {}) {
   let why = 'no_passive';             // la raison d'échec la plus précise connue, affinée au fil des phases
   let tripWhy = null;                 // QUI occupait le bot (`trip:'busy'`)
   let tripReason = null;              // l'expédition : pourquoi on est parti / pourquoi pas (tracé dans le bilan)
+  let noFish = null;                  // pourquoi il n'a pas pêché : 'herd' | 'rest'
   let trip = null;                    // l'expédition EN COURS : { cell, t0, pts0, kills0, locked, closed, arrived, legs }
 
   // FIN d'expédition — UNE seule fois (idempotente), sur TOUS les chemins de sortie. Relâche le verrou
@@ -182,6 +183,7 @@ async function runHuntCook(d, target, opts = {}) {
     if (tripReason) ev.trip = tripReason;   // « pourquoi il n'est pas parti » : sans ça `no_prey:no_passive` reste muet
     if (Object.keys(causes).length) ev.causes = causes;
     if (tripReason === 'busy' && tripWhy) ev.trip_why = tripWhy;
+    if (noFish) ev.fish = noFish;
     emit(ev);
     return res;
   };
@@ -333,6 +335,23 @@ async function runHuntCook(d, target, opts = {}) {
       }
     }
 
+    // PAS DE LIGNE (25/12) : un troupeau connu où la marche est permise vaut mieux, et une pêche vide se repose dix minutes.
+    const fishOff = () => {
+      const empty = _num(d.fishEmptyAt);
+      if (empty > 0 && now() - empty < F.FISH_REST_MS) noFish = 'rest';
+      else {
+        let cell = trip && trip.cell;
+        if (!cell && _tripWired(d)) {
+          try {
+            const ok = TRIP.shouldFoodTrip(Object.assign({}, d.tripState(), { points: 0, passiveInView: false, leftMs: null })).go;
+            cell = ok ? d.grazingCell({}) : null;
+          } catch (e) { cell = null; }                             // monde illisible : la pêche garde ses règles
+        }
+        noFish = cell && cell.herd === true ? 'herd' : null;
+      }
+      return !!noFish;
+    };
+
     // 2bis) FICELLE (22/10) — la canne ne manque que de ficelle et une araignée est EN VUE : on la prend
     //    (≤ 30 s, dans le budget). Sans les deps (appelants anciens) : rien ne change. Cf. food.stringHuntPlan.
     const rodReady = () => safe(d.hasRod, false) || safe(d.canCraftRod, false);
@@ -341,7 +360,7 @@ async function runHuntCook(d, target, opts = {}) {
         rodReady: rodReady(), string: _num(d.stringCount), spiderInView: safe(d.spiderInView, false),
         hp: _num(d.health), leftMs: budget.left(),
       });
-      if (sp.go) {
+      if (sp.go && !fishOff()) {
         const s0 = _num(d.stringCount);
         const ctl = F.boundedToken(parent);
         try { await d.huntString({ ms: budget.take(sp.ms), token: ctl.token, cancel: ctl.cancel }); } catch (e) { /* best-effort */ }
@@ -359,7 +378,7 @@ async function runHuntCook(d, target, opts = {}) {
       const fw = F.fishWindow({
         rod: rodReady(), leftMs: budget.left(), kills: stats.kills, trip: !!trip, session: d.fishSession === true,
       });
-      if (fw.fish) {
+      if (fw.fish && !fishOff()) {
         const ctl = F.boundedToken(parent, () => points() >= goal);
         let fr = null;
         const o = { ms: fw.ms, token: ctl.token, cancel: ctl.cancel, session: fw.session };

@@ -618,3 +618,11 @@ test('foodFirstStep : bête en vue → four allumé avant la sortie ; aucune bê
     assert.strictEqual(sb.runs, 1);
   }
 });
+
+test('surfaceTripNeeded : le même plancher que la marche — sous ciel ouvert elle part dès 50, la base attend 6 de faim', () => {
+  const T = require('./foodTrip');
+  for (const y of [49, 50, 52, 57, 58, 64]) for (const openSky of [true, false]) {
+    const walk = T.shouldFoodTrip({ points: 0, passiveInView: false, isDay: true, y, openSky }).go;
+    assert.strictEqual(C.surfaceTripNeeded({ y, food: 9, foodItems: 0, enclosed: true, homeDist: 90, openSky }), !walk, `y ${y}, ciel ${openSky}`);
+  }
+});

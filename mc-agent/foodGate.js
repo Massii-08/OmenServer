@@ -55,8 +55,9 @@ function _times(arr, now, windowMs) {
  *       hunger: number (bot.food), longTripAt: ms (dernière sortie longue tentée, mémo de base),
  *       herdNear: bool (un troupeau connu à ≤ 200 blocs),
  *       herdTried: bool (ce troupeau est déjà marqué raté),
+ *       tripUnder: bool (la marche vers lui vient d'être refusée d'ici : trop bas, ou un toit),
  *       hp: number (bot.health), donor: bool (armure complète : jamais en bas sans trois repas) }
- * → { allow, reason: 'stocked'|'underground'|'fed'|'herd_known'|'herd_idle'|'herd_gate_spent'|'no_prey'|'gate'|'gate_spent', refusals: number[] (à persister), need }
+ * → { allow, reason: 'stocked'|'underground'|'fed'|'herd_known'|'herd_unreachable'|'herd_idle'|'herd_gate_spent'|'no_prey'|'gate'|'gate_spent', refusals: number[] (à persister), need }
  * Sous la surface on ne bloque jamais (il n'y a plus rien à chasser : c'est la porte 2 qui s'en occupe).
  */
 // SURFACE STÉRILE (25/10, monde de 8 h) : 10 refus en 10 min (`herd_known` / `starving`) alors qu'il ne
@@ -111,6 +112,8 @@ function descentFoodGate(s = {}) {
   // BORNÉE : 6 refus en 10 min, ou troupeau visé déjà marqué raté (une chasse ne l'a pas atteint) → on
   // descend avec ce qu'on a (sinon un bot devant une bête injoignable restait jusqu'à 1 h en surface).
   if (points <= 0 && s.herdNear === true) {
+    // D'ici, la marche vers ce troupeau est refusée : attendre n'y changera rien (25/12, siteB11/NethBot2 : 4 refus et 4 pêches vides en 3,7 min).
+    if (s.tripUnder === true) return { allow: true, reason: 'herd_unreachable', refusals, need };
     if (s.herdTried === true || refusals.length >= HERD_GATE_MAX_REFUSALS) return { allow: true, reason: 'herd_gate_spent', refusals, need };
     // RAFALE (22/12) : 4 refus dans la même seconde (chasse finie en 1 ms : nuit, ou expédition déjà en cours),
     // planner calé 90 s, puis la même porte. Un 2e refus rapproché ne rapporte rien : on descend (faim > 6,

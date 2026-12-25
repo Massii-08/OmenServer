@@ -22,7 +22,7 @@ const lineFn = (name) => grab(new RegExp(`^(?:async )?function ${name}\\([^)]*\\
 const anyFn = (name) => { try { return lineFn(name); } catch (e) { return fnSrc(name); } };
 const letSrc = (name) => grab(new RegExp(`^(?:let|const) ${name} = [^;]+;`, 'm'), name);
 
-const BURN = (n) => (/^(coal|charcoal)$/.test(n) ? 80000 : n === 'stick' ? 5000 : 15000);
+const BURN = (n) => (/^(coal|charcoal)$/.test(n) ? 80000 : n === 'stick' ? 5000 : /^wooden_/.test(n) ? 10000 : 15000);
 const key = (p) => `${p.x},${p.y},${p.z}`;
 const POCKET = { crafting_table: 1, stick: 12, torch: 8 };
 const PICK_IRON = { name: 'iron_ingot', skill: 'smeltIron', args: { count: 3 } };
@@ -61,7 +61,7 @@ function world(o = {}) {
     ...C, ...J, meatCollectPlan: M.meatCollectPlan, healEatWanted: E.healEatWanted, eatWanted, pickFood, FOODS, EMERGENCY_FOODS, RANGED, foodPoints,
     fuelUnits, fuelNames: () => ['coal', 'charcoal', 'oak_planks', 'oak_log', 'spruce_planks', 'spruce_log'], buildCtxInv: () => w.inv, armorNeed: () => 0, _wornArmor: () => new Set([1, 2, 3, 4]),
     world: { objective: { type: o.objective || 'iron_armor' } }, forgeSig: () => ({ nextCost: null }), furnaceJobNear: () => true, setFurnaceJob: (j) => { sb._furnaceJob = j; }, STONE_FOE_DIST: 12, LATE_COOK_MS: 12000, CRAFT_COMBAT_WAIT_MS: 8000,
-    HOLD_HP: 6, FLED_HP: 12, FLED_CALM_MS: 60000, IS_MAPPER: false, NO_GIVE: true, _eatBackoffUntil: 0, _lifeGen: 1, taskToken: { cancelled: false }, _curGoal: null,
+    NIGHT_WALLED_FOE_FLOOR: -5, HOLD_HP: 6, FLED_HP: 12, FLED_CALM_MS: 60000, IS_MAPPER: false, NO_GIVE: true, _eatBackoffUntil: 0, _lifeGen: 1, taskToken: { cancelled: false }, _curGoal: null,
     _cookBusy: false, _cookFailUntil: 0, _furnaceJobBusy: false, _stillBusy: false, _shelterInFlight: null, _huntCookBusy: 0, _skillInFlight: 0, _rdvGoalRuns: 0, _craftDepth: 0,
     _furnaceJob: null, _parkedFurnaces: [], _meatJob: null, _extraWhy: null, _furnaceDist: () => null, _ironAidBusy: false, _rdvBusy: false, _rdvPending: null, _giftRecvBusy: false, _foodRecvBusy: false,
     _skelRushBusy: false, _nightHold: 0, _imminentBusy: false, _smeltOppBusy: false, _armorBusy: false, _forgeWait: false, _migrating: false, _escaping: false, _deathDebtBusy: false, _foodTripBusy: false,
@@ -117,11 +117,11 @@ function world(o = {}) {
   };
   Object.assign(sb, o.flags);
   vm.createContext(sb);
-  vm.runInContext("'use strict';\n" + ['_healCooking', '_healOvens', '_healOffUntil', '_healKeepAt', 'HEAL_FOE_SEEN', 'HEAL_FOE_NEAR', 'HEAL_REACH', 'HEAL_KEEP_MS', 'HEAL_KEEP_HUNT_MS', 'HEAL_STAY_MS', 'HEAL_DIGEST_MS', 'HEAL_KICK_MS', 'HEAL_QUEUE_MS', 'HEAL_HOOKED', 'NO_HEAL_LOT'].map(letSrc)
+  vm.runInContext("'use strict';\n" + ['_healCooking', '_healOvens', '_healOffUntil', '_healKeepAt', 'HEAL_FOE_SEEN', 'HEAL_FOE_NEAR', 'HEAL_REACH', 'HEAL_KEEP_MS', 'HEAL_KEEP_HUNT_MS', 'HEAL_STAY_MS', 'HEAL_DIGEST_MS', 'HEAL_KICK_MS', 'HEAL_QUEUE_MS', 'DIVE_COOK_SLACK_MS', 'HEAL_HOOKED', 'NO_HEAL_LOT'].map(letSrc)
     .concat(['giftUnderway', 'healFoe', 'freeOvens', 'healOvensHere', 'ironOvenSoon', 'healLotNow', 'healOvenQueue', 'healOvenFill', 'healOvenTake', 'healOvenBack', 'healCook', 'healCookStep', 'healLeftCollect',
       'isMyFurnace', '_jobHas', 'furnaceLit', 'furnaceCalm', 'loadFurnace', 'emptyFurnace', 'lastItems', 'takeFurnace', 'meatJobCollect', 'craftFurnaces', 'mateGateNow',
-      'meatCookAccess', 'meatCookPlanNow', 'furnaceCraftable', 'batteryHere', 'cookBetweenGoals', 'ironOfGoal', 'meatOvensNow', 'cookMeatOvens', 'cookMeatLot'].map(anyFn),
-    ['this.G = { cookMeatLot, cookBetweenGoals, meatOvensNow, ironOfGoal, healCookStep, healLeftCollect, mateGateNow, ovens: () => _healOvens, cooking: () => _healCooking };']).join('\n')
+      'meatCookAccess', 'meatCookPlanNow', 'furnaceCraftable', 'batteryHere', 'cookBetweenGoals', 'ironOfGoal', 'meatOvensNow', 'cookMeatOvens', 'cookMeatLot', 'diveCook'].map(anyFn),
+    ['this.G = { cookMeatLot, diveCook, cookBetweenGoals, meatOvensNow, ironOfGoal, healCookStep, healLeftCollect, mateGateNow, ovens: () => _healOvens, cooking: () => _healCooking };']).join('\n')
     .replace(/^let (_healCooking|_healOvens)/gm, 'var $1'), sb);
   return Object.assign(w, { sb, G: sb.G, at, step, add, last: (type) => w.ev.filter((e) => e.type === type).pop(), since: () => since() / 1000 });
 }
@@ -345,4 +345,68 @@ test('un donneur attend la fin du lot d’un bot en forme, comme devant un seul 
   assert.strictEqual(w.G.mateGateNow(null, true), null);
   w.sb._healCooking = true; w.sb._stillBusy = true;
   assert.strictEqual(w.G.mateGateNow(null, true), null);
+});
+
+// ─── AVANT DE DESCENDRE AU DIAMANT (25/12) : dès deux pièces, un four par pièce, taillés sur place et laissés là ─────────────────────────
+test('deux bœufs crus et aucun four : ils se taillent, cuisent ensemble et restent là ; la table revient en poche', async () => {
+  const w = world({ objective: 'diamond', inv: { beef: 2, cobblestone: 64, oak_planks: 6 } });
+  assert.strictEqual(await w.G.diveCook(30000), 2);
+  assert.deepStrictEqual([w.inv.cooked_beef, w.inv.beef, w.inv.cobblestone, w.ovens.size, w.G.ovens().length], [2, undefined, 48, 2, 0]);
+  assert.deepStrictEqual(w.crafts.map((c) => [c.name, c.count, !!c._inPlace, !!c._stay]), [['furnace', 2, true, false]], 'reprise tout de suite : il s’en va');
+  assert.ok(w.since() < 19, `${w.since()} s`);
+  const ev = w.last('meat_cooked');
+  assert.deepStrictEqual([ev.via, ev.count, ev.furnaces, ev.crafted, ev.reason], ['dive', 2, 2, 2, undefined]);
+  free(w);
+});
+
+test('cinq pièces de la chasse, trois fours en poche : une fournée, et il ne perd pas de temps à les reprendre', async () => {
+  const w = world({ objective: 'diamond', inv: { beef: 3, mutton: 2, furnace: 3, cobblestone: 40, oak_planks: 12 } });
+  assert.strictEqual(await w.G.diveCook(30000), 5);
+  assert.deepStrictEqual([w.inv.cooked_beef, w.inv.cooked_mutton, w.ovens.size + (w.inv.furnace || 0), w.G.ovens().length], [3, 2, 5, 0]);
+  assert.ok(w.ovens.size >= 4 && w.since() < 21, `${w.ovens.size} fours, ${w.since()} s`);
+});
+
+test('un four se reprend seulement pendant que l’autre cuit encore', async () => {
+  const w = world({ inv: { beef: 5, furnace: 3, oak_planks: 10 } });
+  assert.strictEqual(await w.G.diveCook(40000), 5, 'deux pièces de plus valent une seconde fournée');
+  assert.deepStrictEqual([w.inv.furnace, w.ovens.size, w.G.ovens().length], [1, 2, 0]);
+  assert.ok(w.since() < 27, `${w.since()} s`);
+});
+
+test('avant la descente, le charbon ne garde que le fer déjà en poche', async () => {
+  // Cinquante poches relevées au premier départ : la fonte d’avance gardée d’habitude en privait douze de feu.
+  const w = world({ objective: 'diamond', inv: { beef: 2, coal: 2, furnace: 2 } });
+  assert.strictEqual(await w.G.diveCook(30000), 2);
+  assert.strictEqual(w.inv.coal, undefined);
+  const iron = world({ objective: 'diamond', inv: { beef: 2, coal: 2, furnace: 2, raw_iron: 3 } });
+  assert.deepStrictEqual([await iron.G.diveCook(30000), iron.inv.coal, iron.most], [2, 1, 1], 'dans un seul four : l’autre charbon cuira les trois fers');
+  const last = world({ objective: 'diamond', inv: { beef: 2, coal: 1, furnace: 2, raw_iron: 3 } });
+  assert.deepStrictEqual([await last.G.diveCook(30000), last.inv.coal, last.ev.length], [0, 1, 0]);
+});
+
+test('avant la descente, ni bois ni charbon : la pioche et la hache en bois déjà remplacées font cuire deux pièces', async () => {
+  const w = world({ objective: 'diamond', inv: { beef: 3, furnace: 3, wooden_pickaxe: 1, wooden_axe: 1, stone_pickaxe: 2, stone_axe: 1 } });
+  assert.strictEqual(await w.G.diveCook(30000), 2);
+  assert.deepStrictEqual([w.inv.cooked_beef, w.inv.beef, w.inv.wooden_pickaxe, w.inv.wooden_axe, w.last('meat_cooked').fuel], [2, 1, undefined, undefined, 'wooden_pickaxex1+wooden_axex1']);
+});
+
+test('avant la descente : ni le temps, ni le feu, ni le calme → il ne sort rien', async () => {
+  const bag = { beef: 4, furnace: 4, oak_planks: 8 };
+  for (const o of [{ inv: { beef: 1, furnace: 4, oak_planks: 8 } }, { inv: { beef: 4, furnace: 4 } }, { inv: bag, foe: () => 12 }, { inv: bag, hp: 10 }, { inv: bag, flags: { isInWater: () => true } }, { inv: bag, flags: { _cookFailUntil: 2e6 } }]) {
+    const w = world(o);
+    assert.deepStrictEqual([await w.G.diveCook(30000), w.ev.length, w.since()], [0, 0, 0], JSON.stringify(o));
+  }
+  const late = world({ inv: bag });
+  assert.deepStrictEqual([await late.G.diveCook(14000), late.since()], [0, 0]);
+  // Un monstre dans une grotte sous ses pieds ne l’empêche pas de cuire dehors.
+  const cave = world({ inv: bag, flags: { _nearestThreatDist: (floor) => (floor === -5 ? null : 9) } });
+  assert.strictEqual(await cave.G.diveCook(30000), 4);
+});
+
+test('avant la descente, le temps compté ne se dépasse pas : ce qui cuit encore reste en mémoire', async () => {
+  const w = world({ itemMs: 40000, inv: { beef: 4, furnace: 4, coal: 4 } });
+  await w.G.diveCook(25000);
+  assert.ok(w.since() < 27, `${w.since()} s`);
+  assert.deepStrictEqual([w.last('meat_cooked').reason, w.G.ovens().length], ['timeout', 4]);
+  free(w);
 });

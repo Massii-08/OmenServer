@@ -197,3 +197,54 @@ test('meatOvensPlan : entrées illisibles → null, sans exception', () => {
   assert.strictEqual(C.meatOvensPlan({ items: null, stand: 5 }), null);
   assert.strictEqual(C.meatOvensPlan({ items: [null, { name: 'beef' }], stand: 5, craft: 3 }), null);
 });
+
+// ── AVANT DE DESCENDRE AU DIAMANT (25/12) ────────────────────────────────────────────────────────
+// 18 premières descentes, une seule viande cuite juste avant (dix refus `no_furnace`) : 85 chairs putréfiées et 100 crues mangées au fond pour 25
+// cuites. Une pièce crue mangée perd les trois quarts de ce qu'elle soigne. Dès deux pièces, une par four, dix secondes ; les fours restent là.
+const dive = (inv, o = {}) => C.diveOvensPlan(Object.assign({ items: Object.entries(Object.assign({ crafting_table: 1, stick: 8, torch: 8 }, inv)).map(([name, count]) => ({ name, count })), maxMs: 25000 }, o));
+
+test('diveOvensPlan : deux pièces suffisent, aucun four sous la main : ils se taillent, un par pièce', () => {
+  const p = dive({ beef: 2, oak_planks: 12 }, { craft: 6 });
+  assert.deepStrictEqual([p.n, p.craft, p.pieces, p.leave], [2, 2, 2, true]);
+  assert.deepStrictEqual(p.loads.map((l) => [l.name, l.out, l.count, l.fuel.qty]), [['beef', 'cooked_beef', 1, 1], ['beef', 'cooked_beef', 1, 1]]);
+  assert.strictEqual(p.ms, C.ovensMs([1, 1], { stand: 2, craft: 2 }), 'les fours restent là : les vider suffit');
+  assert.ok(p.ms < 18000, `${p.ms}`);
+  assert.strictEqual(dive({ beef: 1, oak_planks: 12 }, { craft: 6 }), null, 'une seule pièce : elle se mange crue');
+});
+
+test('diveOvensPlan : cinq pièces, cinq fours, une fournée de dix secondes', () => {
+  const p = dive({ beef: 3, mutton: 2, oak_planks: 20 }, { craft: 7 });
+  assert.deepStrictEqual([p.n, p.pieces, p.loads.every((l) => l.count === 1)], [5, 5, true]);
+  assert.ok(p.ms < 22000, `${p.ms}`);
+});
+
+test('diveOvensPlan : trop de viande pour une fournée → ce qui tient dans le temps, les plus nourrissantes d’abord', () => {
+  const p = dive({ beef: 4, chicken: 4, oak_planks: 20 }, { craft: 7 });
+  assert.deepStrictEqual([p.n, p.pieces, p.loads.filter((l) => l.name === 'beef').length], [5, 5, 4]);
+  assert.strictEqual(dive({ beef: 4, chicken: 4, oak_planks: 20 }, { craft: 7, maxMs: 12000 }), null, 'plus le temps d’une fournée');
+});
+
+test('diveOvensPlan : un seul four et pas de pierre → deux pièces l’une derrière l’autre ; debout à portée de main, sans tailler', () => {
+  const one = dive({ beef: 3, furnace: 1, oak_planks: 12 });
+  assert.deepStrictEqual([one.n, one.craft, one.pieces], [1, 0, 2]);
+  assert.ok(one.ms < 25000, `${one.ms}`);
+  assert.deepStrictEqual([dive({ beef: 3, oak_planks: 12 }, { stand: 3, craft: 5 }).craft, dive({ beef: 3, oak_planks: 12 })], [0, null]);
+});
+
+test('diveOvensPlan : le feu du fer et des torches reste en poche ; pas de quoi tout cuire → une pièce de moins', () => {
+  assert.strictEqual(dive({ beef: 3, coal: 2 }, { craft: 5, reserve: 16 }), null);
+  const p = dive({ beef: 4, oak_planks: 3 }, { craft: 6 });
+  assert.deepStrictEqual([p.pieces, p.loads.every((l) => l.fuel.name === 'oak_planks')], [3, true]);
+  assert.strictEqual(C.diveOvensPlan(), null);
+});
+
+test('diveOvensPlan : ni bois ni charbon → les outils en bois déjà remplacés brûlent, un par pièce ; le seul de sa sorte reste', () => {
+  // Quatorze des cinquante poches n’avaient rien d’autre ; douze portaient encore la pioche et la hache du premier matin.
+  const old = { wooden_pickaxe: 1, wooden_axe: 1, stone_pickaxe: 1, stone_axe: 1, stone_sword: 1 };
+  const p = dive({ beef: 3, ...old }, { craft: 5 });
+  assert.deepStrictEqual([p.n, p.pieces, p.loads.map((l) => [l.count, l.fuel.name, l.fuel.qty])], [2, 2, [[1, 'wooden_pickaxe', 1], [1, 'wooden_axe', 1]]]);
+  assert.strictEqual(dive({ beef: 3, wooden_pickaxe: 1, wooden_axe: 1 }, { craft: 5 }), null);
+  const mix = dive({ beef: 4, ...old, oak_planks: 2 }, { craft: 5 });
+  assert.deepStrictEqual([mix.pieces, mix.loads.map((l) => l.fuel.name).sort()], [4, ['oak_planks', 'oak_planks', 'wooden_axe', 'wooden_pickaxe']], 'le bois en trop ne va qu’aux autres');
+  assert.deepStrictEqual(dive({ beef: 2, ...old, coal: 5 }, { craft: 5, reserve: 40 }).loads.map((l) => l.fuel.name), ['wooden_pickaxe', 'wooden_axe'], 'le charbon du fer ne bouge pas');
+});
