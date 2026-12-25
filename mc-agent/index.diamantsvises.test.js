@@ -387,6 +387,62 @@ test('une galerie neuve tourne le dos au coéquipier ; commencée, elle garde so
   assert.deepStrictEqual([w.galleries[2].heading.dx, w.galleries[2].heading.dz + 0], [1, 0], 'personne : le regard');
 });
 
+// ── Le deep dark ─────────────────────────────────────────────────────────────────────────────────────
+/** La galerie jouée passe par le vrai darkGalleryStart : droit devant (l est), la cité à 4 blocs. `dug` : blocs avancés sur le cap retenu. */
+function turning(dug) {
+  const w = world({ y: -54 }); w.caps = []; const said = (d) => `${d.dx + 0},${d.dz + 0}`;
+  Object.assign(w.sb, { deepDarkAvoid: () => false, deepDark: { shared: { clearRun: (b, at, c) => (c.dx === 1 ? 4 : 16) } } });
+  vm.runInContext(fnSrc('darkGalleryStart'), w.sb);
+  w.onGallery = (o) => {
+    w.sb.darkGalleryStart(w.bot, o); w.caps.push(said(o.heading));
+    const p = w.bot.entity.position; w.go(p.x + o.heading.dx * dug, p.y, p.z + o.heading.dz * dug); return { ok: true };
+  };
+  return w;
+}
+
+test('la galerie tournée par le deep dark garde son nouveau cap, et l avance se juge le long de lui', async () => {
+  const w = turning(32); await w.run('diamond_caves'); await w.run('diamond_caves');
+  assert.deepStrictEqual(w.caps, ['0,1', '0,1'], 'au sud, puis encore au sud : pas de retour dans son tunnel');
+  const short = turning(7); await short.run('diamond_caves');
+  assert.deepStrictEqual(plain(short.sb._galleryCap), { dx: 1, dz: 0 }, 'bouchée : un quart de tour depuis le nouveau cap');
+  // Un cap qui n est pas celui de la galerie droite (lacets, fer) ne la touche pas, même pareil.
+  w.sb._galleryCap = { dx: 1, dz: 0 }; w.sb.darkGalleryStart(w.bot, { heading: { dx: 1, dz: 0 } });
+  assert.deepStrictEqual(plain(w.sb._galleryCap), { dx: 1, dz: 0 });
+  w.sb._galleryCap = null; w.sb.darkGalleryStart(w.bot, {});
+  assert.strictEqual(w.sb._galleryCap, null);
+});
+
+test('les jambes du tunnel tournent sous darkGuarded, rendu même sur une erreur', async () => {
+  const run = async (src) => {
+    const w = world({ y: -54, seen: FAR.slice(0, 1) }); const during = [];
+    w.sb._darkGuard = 0; vm.runInContext(fnSrc('darkGuarded'), w.sb); if (src) vm.runInContext(src, w.sb);
+    w.onLegs = () => { during.push(w.sb._darkGuard); return true; };
+    await vm.runInContext('farTunnel(taskToken, null)', w.sb);
+    w.onLegs = () => { during.push(w.sb._darkGuard); throw new Error('chemin'); };
+    w.go(0.5, -54, 0.5); w.t += 180000; await assert.rejects(vm.runInContext('farTunnel(taskToken, null)', w.sb), /chemin/);
+    return [...during, w.sb._darkGuard];
+  };
+  assert.deepStrictEqual(await run(), [1, 1, 0]);
+  const bare = fnSrc('farTunnel').replace("await (typeof darkGuarded === 'function' ? darkGuarded(legs) : legs())", 'await legs()');
+  assert.deepStrictEqual(await run(bare), [0, 0, 0], 'sans la ligne, l essai le voit');
+});
+
+test('sous ses pieds, la cité : sans grappe à viser, la descente rend le verdict tel quel ; une descente visée ne le demande pas', async () => {
+  const run = async (seen, src) => {
+    const w = world({ seen }); const verdict = { ok: false, reason: 'deep_dark' }; let asked = 0;
+    w.sb.clearOfDeepDark = async () => { asked++; return verdict; };
+    if (src) vm.runInContext(src, w.sb);
+    const r = await w.run('descend_y54');
+    return [r === verdict, asked, w.dives.length];
+  };
+  assert.deepStrictEqual(await run([]), [true, 1, 0]);
+  assert.deepStrictEqual(await run([A]), [false, 0, 0]);
+  const without = (bit, by) => { const src = fnSrc('runGoalSkill'); assert.ok(src.includes(bit), bit); return src.replace(bit, by); };
+  assert.deepStrictEqual(await run([], without('if (_dark) return _dark;', '')), [true, 1, 1], 'sans le retour, il creuse quand même');
+  assert.deepStrictEqual(await run([], without("_dark = typeof clearOfDeepDark === 'function' ? await clearOfDeepDark(goal.args && goal.args.targetY, _tok) : null;", '_dark = null;')), [false, 0, 1], 'sans l appel');
+  assert.deepStrictEqual(await run([A], without('let r = _dive || await _plain();', 'let r = await _plain(); r = _dive || r;')), [true, 1, 0], 'sans le court-circuit, la cité sous ses pieds efface sa descente visée');
+});
+
 test('la galerie s arrête dès qu une cible paraît, relue toutes les 3 s, ou au premier diamant', async () => {
   const w = world({ y: -54 }); const log = [];
   const on = (fn) => { w.onGallery = (o) => { fn(o.stopWhen); return { ok: true }; }; return w.run('diamond_caves'); };

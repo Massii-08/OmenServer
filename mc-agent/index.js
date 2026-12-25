@@ -1020,7 +1020,9 @@ function darkGalleryStart(b, o) {
   if (here.n >= 16) return true;
   const sides = [{ dx: -d.dz, dz: d.dx }, { dx: d.dz, dz: -d.dx }, { dx: -d.dx, dz: -d.dz }].map(run);
   const best = sides.find((s) => s.n >= 8 && s.n > here.n) || sides.reduce((a, s) => (s.n > a.n ? s : a), here);
-  if (best !== here) { o.heading = best.d; emit({ type: 'gallery_dark_turn', y: at.y, dx: best.d.dx, dz: best.d.dz, clear: best.n, was: here.n }); }
+  if (best !== here) {
+    if (typeof _galleryCap !== 'undefined' && o.heading && o.heading === _galleryCap) _galleryCap = best.d;   // la galerie droite garde ce cap (galleryLine)
+    o.heading = best.d; emit({ type: 'gallery_dark_turn', y: at.y, dx: best.d.dx, dz: best.d.dz, clear: best.n, was: here.n }); }
   return best.n > 0;
 }
 
@@ -15430,8 +15432,8 @@ function galleryLine(mem) {
   };
   const done = (tok) => {
     if (hit || dia() > had || tok.cancelled || _tpCount !== tp0) return;
-    const p = bot.entity.position;
-    if ((p.x - p0.x) * h.dx + (p.z - p0.z) * h.dz < 8) _galleryCap = { dx: h.dz, dz: -h.dx };   // bouchée par là : un quart de tour
+    const p = bot.entity.position; const c = _galleryCap || h;   // le deep dark a pu la tourner au départ (darkGalleryStart)
+    if ((p.x - p0.x) * c.dx + (p.z - p0.z) * c.dz < 8) _galleryCap = { dx: c.dz, dz: -c.dx };   // bouchée par là : un quart de tour
   };
   return { opts: { heading: h, stopWhen }, done };
 }
@@ -26153,6 +26155,7 @@ async function wardenLeave(run) {
         sent = Date.now();
         const r = await safeWarpHome(HOME_SAFE, { ctx: 'warden', tactic: 'none', maxMs: _tpWarmupAt > 0 ? 9000 : 3000,
           giveUp: () => !mine() || _homeRefusedAt.safe >= sent || _homeMissingAt[HOME_SAFE] >= sent });
+        if (r && r.warped && !lifeStale(run.gen) && typeof fledHome === 'function') fledHome(run.t0);   // rentré blessé, comme imminentTick ; avant mine() : onTeleport a déjà clos la sortie
         if (!mine()) return;
         if (r && r.warped) { why = 'home'; return; }
       }

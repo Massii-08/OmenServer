@@ -342,6 +342,24 @@ test('pas de signet du tout : une seule commande, puis à pied ; maison campée 
   }
 });
 
+test('parti devant un warden, il arrive chez lui comme un blessé (fledHome, depuis le début de la sortie) ; /home refusé ou mort en route : non', async () => {
+  const s = scene({ lagMs: 1500 }); const fled = [];
+  s.sb.fledHome = (since) => fled.push(since);
+  s.run('wardenAlert("hit")');
+  await s.w.pass(3000);
+  assert.deepStrictEqual([fled, s.w.ev('warden_escape_end').map((e) => e.why)], [[T0], ['home']]);
+  const no = scene({ home: 'refused' });
+  no.sb.fledHome = (since) => fled.push(since);
+  no.run('wardenAlert("hit")');
+  await no.w.pass(5000);
+  const dead = scene();
+  dead.sb.fledHome = (since) => fled.push(since);
+  dead.sb.safeWarpHome = async () => { dead.sb._lifeGen++; return { warped: true }; };
+  dead.run('wardenAlert("hit")');
+  await dead.w.pass(1000);
+  assert.deepStrictEqual(fled, [T0]);
+});
+
 test('le warden d\'un mineur, 150 blocs sous la base : on ne bouge pas, on retient le lieu à SA hauteur, une fois', () => {
   const s = scene({ at: [80, 108, 30] });
   s.w.mob(77, 'warden', 60, -45, 20);
@@ -596,6 +614,47 @@ test('une galerie ne part pas dans la cité : cap repris vers le côté dégagé
   assert.strictEqual(start(() => true).ok, false, 'dedans');
   assert.strictEqual(start((p) => Math.abs(p.x) > 5, { heading: { dx: -1, dz: 0 } }).h.join(), '0,-1');
   assert.match(SRC, /const inDark = typeof darkGalleryStart === 'function' && !darkGalleryStart\(b, o\);\n\s+const r = inDark \? \{ ok: false, reason: 'deep_dark', empty: true \}/);
+});
+
+// Les trajets visés demandent aussi : chaque essai rejoue la fonction sans sa ligne, pour vérifier qu'il mord.
+const without = (src, bit) => { assert.ok(src.includes(bit), `ligne visée introuvable : ${bit}`); return src.replace(bit, ''); };
+
+test('un équipier au fond, chez un warden ou près d\'un crieur, n\'est pas rejoint', () => {
+  const s = scene();
+  s.sb._fledAt = null;
+  vm.runInContext(['nestAt', 'joinAvoid'].map(fnSrc).join('\n'), s.sb);
+  const pick = () => require('./joinDeep').pickDeepMate({ selfName: 'NethBot1', now: s.w.t, avoid: s.sb.joinAvoid,
+    mates: [{ name: 'NethBot2', x: 200, y: -50, z: 0, at: s.w.t }], self: { y: 108, hp: 20, worn: 4, food: 20, inv: { diamond_pickaxe: 1 } } });
+  assert.strictEqual(pick().mate.name, 'NethBot2');
+  s.sb.deepDark.shared.note({ x: 200, y: -50, z: 0 }, D.worldOf(s.bot), s.w.t);
+  assert.strictEqual(pick().why, 'avoid', 'zone de warden');
+  s.sb.deepDark.shared = D.createDeepDark({ now: () => s.w.t });
+  s.sb.deepDark.shared.why = () => 'shrieker';                        // un crieur n'est pas un nid : seule la ligne du deep dark le voit
+  assert.strictEqual(pick().why, 'avoid');
+  vm.runInContext(without(fnSrc('joinAvoid'), " || (typeof deepDarkAvoid === 'function' && deepDarkAvoid(p, 'join'))"), s.sb);
+  assert.strictEqual(pick().mate.name, 'NethBot2');
+});
+
+test('une grappe près d\'un crieur n\'est pas visée', () => {
+  const s = scene();
+  Object.assign(s.sb, { _teamClaims: null, caveHuntSkip: { keys: () => [] }, caveHuntStrikes: { banned: () => false } });
+  s.sb.deepDark.shared.why = (b, p) => (p.x > 200 ? 'shrieker' : null);
+  vm.runInContext(['nestAt', 'aimNot'].map(fnSrc).join('\n'), s.sb);
+  const taken = () => [s.run('aimNot().taken({ x: 231, y: -50, z: 0 })'), s.run('aimNot().taken({ x: 100, y: -50, z: 0 })')].map(Boolean);
+  assert.deepStrictEqual(taken(), [true, false]);
+  vm.runInContext(without(fnSrc('aimNot'), " || (typeof deepDarkAvoid === 'function' && deepDarkAvoid(t, 'aim'))"), s.sb);
+  assert.deepStrictEqual(taken(), [false, false]);
+});
+
+test('une colonne qui traverse un lieu interdit à mi-hauteur n\'est pas creusée ; une colonne libre, si', () => {
+  const s = scene();
+  Object.assign(s.sb, { _voidAnchors: () => [], voidGuard: require('./voidGuard'), stairInNests: require('./deathspots').stairInNests });
+  s.sb.deepDark.shared.why = (b, p) => (p.x === 200 && p.y > -10 && p.y < 10 ? 'shrieker' : null);
+  const ok = () => [s.run('diveColumnOk()(200, 0, 64, -54)'), s.run('diveColumnOk()(100, 0, 64, -54)')];
+  vm.runInContext(fnSrc('diveColumnOk'), s.sb);
+  assert.deepStrictEqual(ok(), [false, true]);
+  vm.runInContext(without(fnSrc('diveColumnOk'), " && !(typeof deepDarkAvoid === 'function' && dark(x, z, top, toY))"), s.sb);
+  assert.deepStrictEqual(ok(), [true, true]);
 });
 
 test('un /home work qui atterrit dans le deep dark : le chantier est oublié, retour à la maison', async () => {
