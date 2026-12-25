@@ -840,7 +840,7 @@ function tripGlue(over = {}) {
     triedCellsLoad: T.triedCellsLoad,
     triedCellsAdd: T.triedCellsAdd,
     pickHerd: HR.pickHerd, herdsLoad: HR.herdsLoad, herdsForget: HR.herdsForget, herdsObserve: HR.herdsObserve,
-    herdSightings: HR.herdSightings, herdsChanged: HR.herdsChanged, HERD_MEMO_KEY: HR.HERD_MEMO_KEY,
+    herdSightings: HR.herdSightings, herdsChanged: HR.herdsChanged, HERD_MEMO_KEY: HR.HERD_MEMO_KEY, PASSIVE_NAMES: HR.PASSIVE_NAMES, _tpAt: w.tpAt || 0,
     FOOD_TRIP_MEMO_KEY: T.FOOD_TRIP_MEMO_KEY,
     foodTripLeg: T.foodTripLeg,
     FOOD_TRIP_NEAR: T.FOOD_TRIP_NEAR,
@@ -1192,6 +1192,23 @@ test('foodTripCell : un troupeau VU bat une plaine de la carte (la plus proche c
   assert.deepStrictEqual([r.x, r.z], [-150, 0], 'même plus loin que la plaine : des bêtes VUES valent mieux qu un biome probable');
   w.memo.foodTrips = [{ x: -150, z: 0, at: w.clock.t }];
   assert.strictEqual(w.foodTripCell().biome, 'plains', 'troupeau raté il y a < 20 min : on retombe sur la carte');
+});
+
+// site11/NethBot3, 20,18 et 20,48 : à l'aube, 2,4 PV, deux marches vers des troupeaux mémorisés à 58 et 56 blocs, donc à portée de vue ; personne, mort à 20,9.
+test('foodTripCell : un troupeau mémorisé qu on verrait d ici, et pas une bête autour → le suivant ; trop loin ou à peine arrivé, on ne sait pas', () => {
+  const at = (x, o = {}) => {
+    const w = tripGlue({ tpAt: o.tpAt || 0 });
+    w.memo = { herds: [{ x, z: 0, n: 4, at: w.clock.t - MIN }, { x: -150, z: 0, n: 2, at: w.clock.t - MIN }] };
+    w.bot.entities = Object.fromEntries((o.see || []).map((e) => [e.id, e]));
+    const c = w.foodTripCell();
+    assert.strictEqual(w.saved.length + w.memo.herds.length, 2, 'la mémoire partagée n est pas touchée');
+    return c && c.x;
+  };
+  assert.strictEqual(at(58), -150, 'personne : le suivant, plus loin');
+  assert.strictEqual(at(58, { see: [cow(85, 10, 1)] }), 58, 'une vache à 29 blocs du point');
+  assert.strictEqual(at(58, { see: [cow(92, 0, 1), { id: 2, name: 'zombie', position: { x: 58, y: 70, z: 0 } }] }), -150, 'à 34 blocs du point ; un zombie n est pas une bête');
+  assert.deepStrictEqual([at(80), at(81)], [-150, 81], 'au-delà de 80 blocs on ne sait pas');
+  assert.deepStrictEqual([at(58, { tpAt: 5_000_000 - 3999 }), at(58, { tpAt: 5_000_000 - 4000 })], [58, -150], 'les bêtes arrivent une à trois secondes après nous');
 });
 
 test('foodTripMark : troupeau visé, ARRIVÉ, rien tué → oublié ; pas arrivé → gardé', () => {

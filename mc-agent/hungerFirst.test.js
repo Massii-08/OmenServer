@@ -511,6 +511,31 @@ test('sous terre, un donneur connu → on demande et on attend 45 s, puis on min
   assert.strictEqual(sb.events[0].type, 'food_ask');
   assert.ok(sb.clock.t - T0 >= H.WAIT_GIFT_MS && sb.clock.t - T0 < H.WAIT_GIFT_MS + 5000);
 });
+// Retenu par `foodRunTick` à 6 de faim (site11/NethBot3), il descend à 4 : cette porte-ci chasse sans passer par le minuteur.
+test('au fond, la nuit, complet, 20 PV, personne à chasser là-haut → il mine, à 6 comme à 4 de faim ; une bête près de la base → il y va', async () => {
+  const go = async (food, vain) => {
+    const sb = miner({ worn: ['a', 'b', 'c', 'd'], onRun: (s) => { s.points = 6; } });
+    Object.assign(sb, { foodNightBlocked: () => false, nightTripVain: () => vain });
+    Object.assign(sb.bot, { health: 20, food });
+    const r = await ff(sb);
+    return [r ? r.outcome : 'le but part', sb.runs, sb.seals, sb.events.length ? sb.events[0].type : '-'].join(' ');
+  };
+  assert.strictEqual(await go(6, true), 'le but part 0 0 -');
+  assert.strictEqual(await go(4, true), 'le but part 0 0 night_mine');
+  assert.strictEqual(await go(4, false), 'fed 1 0 food_first');
+});
+
+test('foodHerdKnown : un troupeau mémorisé qu on verrait d ici, sans une bête, n est plus connu (site11/NethBot3) ; plus loin, avec une bête ou à peine arrivé, si', () => {
+  const HR = require('./huntReach'); const FT = require('./foodTrip');
+  const known = (x, o = {}) => {
+    const sb = { bot: { entity: { position: { x: 0, y: 66, z: 0 } }, entities: o.see || {} }, Date: { now: () => T0 }, nearestPassive: () => null, HUNT_SIGHT_RADIUS: 96, PASSIVE_NAMES: HR.PASSIVE_NAMES, _tpAt: o.tpAt || 0,
+      knownHerdNear: HR.knownHerdNear, herdsLoad: HR.herdsLoad, triedCellsLoad: FT.triedCellsLoad, loadBaseState: () => ({ herds: [{ x, z: 0, n: 3, at: T0 - 60000 }] }) };
+    vm.createContext(sb);
+    vm.runInContext(['herdGone', 'herdsLeft', 'foodHerdKnown'].map(fnSrc).join('\n'), sb);
+    return sb.foodHerdKnown();
+  };
+  assert.deepStrictEqual([known(58), known(120), known(58, { see: { 1: { name: 'pig', position: { x: 70, y: 66, z: 0 } } } }), known(58, { tpAt: T0 - 2000 })], [false, true, true, true]);
+});
 
 test('trois expéditions de suite sans un pas → relâché, pas seize essais (carteC2/NethBot3)', async () => {
   const sb = ffSandbox({ runMs: () => 100, onRun: (s) => { s._tripStillAt = s.clock.t; } });

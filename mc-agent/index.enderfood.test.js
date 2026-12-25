@@ -538,3 +538,20 @@ test('descentFoodGateCheck : troupeau connu, marche refusée `underground` à l 
   assert.strictEqual(go(['underground', 5 * 60000]), 'false herd_known');
   assert.strictEqual(go(['went', 40]), 'false herd_known');
 });
+
+// L'expédition ne va plus vers un troupeau qu'on verrait d'ici et qui n'y est plus : l'attendre à la porte retiendrait le bot en haut pour rien.
+test('descentFoodGateCheck : le seul troupeau connu n est plus là → on descend ; s il est là, ou trop loin pour le savoir, la porte tient', () => {
+  const HR = require('./huntReach'); const FT = require('./foodTrip');
+  const go = (z, see = []) => {
+    const sb = sandbox({ points: 0, food: 6, entities: see });
+    Object.assign(sb, { herdsLoad: HR.herdsLoad, knownHerdNear: HR.knownHerdNear, triedCellsLoad: FT.triedCellsLoad, HERD_CELL: HR.HERD_CELL, PASSIVE_NAMES: HR.PASSIVE_NAMES, _tpAt: 0, _wornArmor: () => new Set() });
+    run(sb, fnSrc('herdGone') + '\n' + fnSrc('herdsLeft'));
+    sb.bot.nearestEntity = () => null;                          // aucun animal à 64 blocs
+    sb.base = { herds: [{ x: 0, z, n: 6, at: sb.clock.t - 60000, species: ['cow'] }] };
+    const ok = run(sb, 'descentFoodGateCheck({ noPrey: true })');
+    return `${ok} ${sb.events.find((x) => x.type === 'food_gate').reason}`;
+  };
+  assert.strictEqual(go(58), 'true barren_surface');
+  assert.strictEqual(go(76, [{ name: 'cow', position: { x: 0, y: 70, z: 80 } }]), 'false starving');
+  assert.strictEqual(go(120), 'false starving');
+});

@@ -775,6 +775,30 @@ test('NOURRITURE : complet et un équipier attend ses pièces → la nuit, il ne
   assert.deepStrictEqual([await go(false, 6, 20), await go(true, 10, 5)], ['1:', '0:food_run'], 'personne à servir ; repu, c était déjà non');
 });
 
+// site11/NethBot3 12,44 : complet, 6 de faim, monté de nuit du fond ; pas une bête là-haut, la marche de nuit refusée, deux noyés à trident, 20 → 2,4 PV.
+test('NOURRITURE : du fond, la nuit, il ne remonte que si une bête se voit près de la base, comptée depuis la base et pas à travers la roche', async () => {
+  const HR = require('./huntReach');
+  const cow = (x, z, y = 66) => ({ 7: { id: 7, name: 'cow', position: { x, y, z } } });
+  const go = async (o = {}) => {
+    let saved = 0;
+    const sb = foodSandbox({ worn: 4, timeOfDay: o.tod, pos: { x: 34, y: o.y || -38, z: -14 }, bot: { entities: o.see || {} }, nightHuntOk: HF.nightHuntOk, hurtDawn: HF.hurtDawn,
+      cheapestPrey: require('./skills/hunt').cheapestPrey, FOOD_SURFACE_Y: C.FOOD_SURFACE_Y, HUNT_RUN_RADIUS: HR.HUNT_RUN_RADIUS, HUNT_RUN_COST: HR.HUNT_RUN_COST,
+      _safeHomeSurface: o.base !== false, _safeHomePos: { x: 68, y: 65, z: -7 }, saveBaseState: () => { saved++; return true; } });
+    if (o.dia) sb._wornArmor = () => new Set(['diamond_helmet', 'diamond_chestplate', 'diamond_leggings', 'diamond_boots']);
+    run(sb, ['foodDark', 'foodNightBlocked', 'nightTripVain'].map(fnSrc).join('\n'));
+    sb.bot.food = o.food || 6;
+    await sb.foodRunTick();
+    return `${sb.log.ensure} ${saved}${sb._lastFoodRunAt ? ' consommé' : ''} ${ofType(sb, 'night_gate').map((e) => e.what + ':' + e.why + ':' + e.food)}`;
+  };
+  const held = '0 0 food_run:no_prey_up:6', gone = '1 1 consommé ';
+  assert.strictEqual(await go(), held, 'rien en vue : retenu, l essai n est pas consommé');
+  assert.strictEqual(await go({ see: cow(90, -7) }), gone, 'une vache à 22 blocs de la base');
+  assert.strictEqual(await go({ see: cow(-20, -14) }), held, 'à 54 blocs de lui, mais à 88 de la base');
+  assert.strictEqual(await go({ see: cow(128, -7, 75) }), held, 'sur une butte : plus chère que ce que la chasse accepte');
+  // Comme avant : pas de base en surface, vraie famine, de jour, diamant complet (il marche la nuit), déjà en haut.
+  assert.deepStrictEqual([await go({ base: false }), await go({ food: 1 }), await go({ tod: DAY }), await go({ dia: true }), await go({ y: 64 })], [gone, gone, gone, gone, '1 0 consommé ']);
+});
+
 test('NOURRITURE : petit matin, blessé → la sortie attend le soleil levé ; indemne, ou à 1 de faim, elle part', async () => {
   const go = async (hp, food, tod) => {
     const sb = foodSandbox({ worn: 2, timeOfDay: tod, cheapestPrey: () => null, nightHuntOk: HF.nightHuntOk, hurtDawn: HF.hurtDawn });
