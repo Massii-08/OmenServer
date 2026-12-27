@@ -14,9 +14,11 @@ import pytest
 import backend.database
 from backend.game_server import autostart, backup_manager
 from backend.game_server import router as routes
+from backend.game_server.models import GameServer
 from backend.game_server.tests.conftest import ADMIN_ID, build_client
 from backend.game_server.tests.faux_docker import FauxConteneur, brancher
 from backend.scheduler import engine, power_manager, power_router
+from backend.scheduler.models import ScheduledTask
 
 
 @pytest.fixture
@@ -167,3 +169,33 @@ def test_redemarrage_et_extinction_depuis_le_site(omen, monkeypatch, route, comm
     assert omen.conteneur.status == ("running" if refusee else "exited")
     omen.demarrer_le_site()
     assert omen.conteneur.status == "running"
+
+
+# --- Tâche « Redémarrer » -----------------------------------------------------
+
+def redemarrage_planifie(omen):
+    db = omen.session()
+    db.add(ScheduledTask(id=7, server_id=1, task_type="restart", interval_hours=6))
+    db.commit()
+    engine._execute_task(7)
+    db.expire_all()
+    return db.get(ScheduledTask, 7)
+
+
+def test_la_tache_redemarrer_ne_rallume_pas_un_serveur_eteint_expres(omen):
+    omen.appeler("post", "/1/start")
+    omen.appeler("post", "/1/stop")
+
+    assert redemarrage_planifie(omen).last_run is None
+    assert omen.conteneur.status == "exited"
+
+
+def test_la_tache_redemarrer_relance_un_serveur_plante(omen):
+    omen.appeler("post", "/1/start")
+    omen.conteneur.status = "exited"
+    assert omen.appeler("get", "/1")["status"] == "stopped"
+
+    assert redemarrage_planifie(omen).last_run is not None
+    assert omen.conteneur.status == "running"
+    db = omen.session()
+    assert db.get(GameServer, 1).status == "running"

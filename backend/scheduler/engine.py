@@ -86,6 +86,8 @@ def _execute_task(task_id: int):
                 refusal = backup_manager.restore_refusal(server.id)
                 if refusal:
                     logger.warning(f"⏰ Restart auto de '{server.name}' reporté : {refusal}")
+                elif not server.wanted_on:
+                    logger.info(f"⏰ Restart auto de '{server.name}' ignoré : éteint volontairement")
                 elif server.docker_id:
                     try:
                         docker_manager.stop_container(server.docker_id)

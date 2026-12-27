@@ -84,7 +84,7 @@ def test_redemarrage_planifie_reporte_pendant_une_restauration(base, monkeypatch
     monkeypatch.setattr(engine.backup_manager, "restore_refusal",
                         lambda sid: "Restauration en cours" if sid == 1 else None)
     db = base()
-    db.query(engine.GameServer).update({"status": "running"})
+    db.query(engine.GameServer).update({"status": "running", "desired_status": "running"})
     db.add(ScheduledTask(id=7, server_id=1, task_type="restart", interval_hours=6))
     db.commit()
     engine._execute_task(7)
@@ -96,7 +96,7 @@ def test_redemarrage_planifie_reporte_pendant_une_restauration(base, monkeypatch
 def executer(base, **tache):
     """Lance la tâche et la rend telle que le site la lira."""
     db = base()
-    db.query(engine.GameServer).update({"status": "running"})
+    db.query(engine.GameServer).update({"status": "running", "desired_status": "running"})
     db.add(Bot(id=1, name="B", script_path="b.py"))
     db.add(ScheduledTask(id=7, interval_hours=6, **tache))
     db.commit()
