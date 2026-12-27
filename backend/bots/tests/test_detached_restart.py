@@ -80,7 +80,7 @@ elif bot == "harvester":
     from backend.bots import harvester_router as r
     r.HARVESTER_RUNS_DIR, r._project_root = base / "runs", fake
     r.rehydrate_jobs()
-    recipe = {"item_selector": "div", "fields": {}}
+    recipe = {"item_selector": {"tag": "div"}, "fields": {"nom": {"extract": "text"}}}
     start = lambda: call(r.run_harvester, r.RunRequest(url="https://example.com", recipe=recipe))["job_id"]
     status, active, stop = r.harvester_status, r.harvester_active, r.harvester_stop
 elif bot == "scanner":
