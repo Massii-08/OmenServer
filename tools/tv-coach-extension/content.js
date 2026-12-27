@@ -312,9 +312,9 @@
     /* Machine à états « Omen injoignable » (lib/outage.js) : un blip isolé
        reste invisible, seule une vraie coupure (2 échecs) lève le bandeau. */
     outage: { status: 'ok', failures: 0, next_probe_at: null },
-    /* Vrai pendant qu'un GET /brief est en vol : évite d'empiler deux sondes
-       (le minuteur périodique ET la sonde de reprise). */
-    brief_inflight: false,
+    /* Le GET /brief en vol ({symbol}, ou null) : évite d'empiler deux sondes
+       (le minuteur périodique ET la sonde de reprise) du même titre. */
+    brief_inflight: null,
     degraded: [],
     /* Alt+clic sur le graphique : la confirmation avant de poser l'alerte. */
     alert_draft: null,
@@ -665,13 +665,21 @@
     /* La fiche sert aussi de SONDE de reprise (la boucle 1 s de ``boot()``
        la rappelle quand ``lib/outage.js`` dit qu'un essai est dû) : sans ce
        garde-fou, le minuteur périodique (5 min) ET la sonde pourraient
-       empiler deux ``GET /brief`` en vol en même temps. */
-    if (state.brief_inflight) { return Promise.resolve(state.brief); }
-    state.brief_inflight = true;
+       empiler deux ``GET /brief`` en vol en même temps. Il ne vaut que pour
+       le MÊME titre : changer de graphique demande sa fiche sans attendre. */
+    if (state.brief_inflight && state.brief_inflight.symbol === state.symbol) {
+      return Promise.resolve(state.brief);
+    }
+    var wanted = { symbol: state.symbol };
+    state.brief_inflight = wanted;
     return client.get('/brief', briefQuery())
       .then(function (data) {
-        state.brief_inflight = false;
+        /* Une réponse arrivée trop tard est jetée, jamais rangée sous le titre
+           qui a pris la place entre-temps. */
+        if (state.brief_inflight !== wanted) { return null; }
+        state.brief_inflight = null;
         markServer(true);
+        if (state.symbol !== wanted.symbol) { return null; }
         setBanner('token_expired', false);
         state.brief = data || null;
         state.brief_at = Date.now();
@@ -686,7 +694,11 @@
         return data;
       })
       .catch(function (error) {
-        state.brief_inflight = false;
+        if (state.brief_inflight !== wanted) {
+          debug('fiche abandonnée', wanted.symbol, error && error.message);
+          return null;
+        }
+        state.brief_inflight = null;
         noteError(error);
         if (error && error.status === 401) { setBanner('token_expired', true); }
         render();
@@ -2915,6 +2927,7 @@
       if (Object.prototype.hasOwnProperty.call(changes, 'token') && changes.token.newValue) {
         setBanner('token_expired', false);
         state.brief_at = 0;
+        state.brief_inflight = null;       /* partie avec l'ancien jeton */
         refreshBrief(true);
         sendFocus();
       }

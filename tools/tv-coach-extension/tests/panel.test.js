@@ -277,3 +277,65 @@ test('les alertes d’un titre que le serveur renomme restent affichées', async
   await repos();
   assert.deepStrictEqual(state.alerts.map(function (a) { return a.id; }), ['a-ro']);
 });
+
+test('changer de titre pendant une fiche en route demande bien celle du nouveau', async () => {
+  await remise();
+  titre('NASDAQ:AAPL');
+  await repos();
+  const premiere = faits(/GET \/brief/)[0];
+  assert.strictEqual(premiere.query.symbol, 'AAPL');
+
+  titre('NYSE:KO');                         /* la fiche d'Apple est encore en route */
+  await repos();
+  const demandes = faits(/GET \/brief/).map(function (a) { return a.query.symbol; });
+  assert.deepStrictEqual(demandes, ['AAPL', 'KO'], 'la fiche de KO n’a pas été demandée');
+
+  /* Les réponses arrivent dans le désordre : celle d'Apple en dernier. */
+  faits(/GET \/brief/)[1].rend(fiche('KO'));
+  await repos();
+  premiere.rend(fiche('AAPL'));
+  await repos();
+  assert.strictEqual(state.brief && state.brief.symbol, 'KO');
+  assert.strictEqual(state.brief_symbol, 'KO');
+});
+
+test('la fiche d’un titre quitté n’est jamais rangée sous le nouveau', async () => {
+  await remise();
+  titre('NASDAQ:AAPL');
+  await repos();
+  const premiere = faits(/GET \/brief/)[0];
+  titre('NYSE:KO');
+  premiere.rend(fiche('AAPL'));
+  await repos();
+  assert.strictEqual(state.brief, null, 'le panneau de KO affiche la fiche d’Apple');
+});
+
+test('une seule fiche en route par titre, même si la sonde et la minuterie se croisent', async () => {
+  await remise();
+  titre('NASDAQ:AAPL');
+  coach.refreshBrief(true);
+  coach.refreshBrief(true);
+  await repos();
+  assert.strictEqual(faits(/GET \/brief/).length, 1);
+  faits(/GET \/brief/)[0].rend(fiche('AAPL'));
+  await repos();
+  coach.refreshBrief(true);
+  await repos();
+  assert.strictEqual(faits(/GET \/brief/).length, 2);
+});
+
+test('un jeton neuf redemande la fiche sans attendre le refus de l’ancien', async () => {
+  await remise();
+  titre('NASDAQ:AAPL');
+  await repos();
+  const ancienne = faits(/GET \/brief/)[0];
+  global.chrome.storage.local.set({ token: 'jeton-' + Date.now() });
+  await repos();
+  assert.strictEqual(faits(/GET \/brief/).length, 2, 'la fiche n’est pas redemandée');
+  faits(/GET \/brief/)[1].rend(fiche('AAPL'));
+  await repos();
+  ancienne.refuse(401, 'Token expiré');
+  await repos();
+  assert.strictEqual(state.brief && state.brief.symbol, 'AAPL');
+  assert.ok(!('token_expired' in state.banners), 'le bandeau « session expirée » est revenu');
+});
