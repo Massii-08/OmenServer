@@ -12,9 +12,8 @@ const { Document, Element, Evenement, Cible } = require('./document.js');
 const RACINE = path.join(__dirname, '..', '..');
 const lire = f => fs.readFileSync(path.join(RACINE, f), 'utf8');
 
-const VARIABLES_CSS = Object.fromEntries(
-    [...(/:root\s*\{([\s\S]*?)\n\}/.exec(lire('css/style.css')) || ['', ''])[1].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)]
-        .map(m => [m[1], m[2].trim()]));
+const VARIABLES_CSS = Object.fromEntries([...lire('css/style.css').matchAll(/^:root\s*\{([\s\S]*?)\n\}/gm)]
+    .flatMap(bloc => [...bloc[1].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(m => [m[1], m[2].trim()])));
 
 /** Horloge manuelle : rien ne se déclenche tant que le test n'avance pas. */
 class Horloge {

@@ -38,9 +38,9 @@ const GameServer = {
  */
  async loadGames() {
  const response = await Auth.apiCall('/api/servers/games');
- if (response) {
+ if (response && response.ok) {
  const data = await response.json();
- this._games = data.games;
+ this._games = data.games || [];
  }
  },
 
@@ -49,7 +49,7 @@ const GameServer = {
  */
  async loadConnectionInfo() {
  const response = await Auth.apiCall('/api/servers/connection-info');
- if (response) {
+ if (response && response.ok) {
  const data = await response.json();
  this._serverIP = data.ip;
  }

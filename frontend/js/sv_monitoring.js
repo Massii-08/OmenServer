@@ -13,10 +13,10 @@ const SvMonitoring = {
         this._serverId = serverId;
         this._history = {cpu: [], ram: [], net_rx: [], net_tx: []};
         this._timestamps = [];
-        if (this._interval) clearInterval(this._interval);
-        setTimeout(() => {
+        this.stop();
+        this._depart = setTimeout(() => {
             ['sv-mon-cpu-chart','sv-mon-ram-chart','sv-mon-rx-chart','sv-mon-tx-chart'].forEach(id => {
-                this._drawChart(id, [], '#555', 100, '%');
+                this._drawChart(id, [], '--info', 100, '%');
             });
             this._poll();
             this._interval = setInterval(() => this._poll(), 3000);
@@ -81,13 +81,16 @@ const SvMonitoring = {
     },
 
     stop() {
+        clearTimeout(this._depart);   // onglet quitté avant le premier tracé
         if (this._interval) { clearInterval(this._interval); this._interval = null; }
     },
 
     async _poll() {
-        const r = await Auth.apiCall(`/api/servers/${this._serverId}/stats`);
+        const id = this._serverId;
+        const r = await Auth.apiCall(`/api/servers/${id}/stats`);
         if (!r || !r.ok) return;
         const d = await r.json();
+        if (id !== this._serverId) return;   // mesure d'un autre serveur
         if (d.error || d.status === 'stopped') {
             const cpuEl = document.getElementById('sv-mon-cpu');
             if (cpuEl) cpuEl.textContent = d.status === 'stopped' ? Lang.t('sv.mon.stopped') : '—';
@@ -125,14 +128,14 @@ const SvMonitoring = {
         setVal('sv-mon-rx-total', `total: ${d.net_rx_mb} Mo`);
         setVal('sv-mon-tx-total', `total: ${d.net_tx_mb} Mo`);
 
-        this._drawChart('sv-mon-cpu-chart', this._history.cpu, 'var(--info)', 100, '%');
-        this._drawChart('sv-mon-ram-chart', this._history.ram, 'var(--accent)', 100, '%');
+        this._drawChart('sv-mon-cpu-chart', this._history.cpu, '--info', 100, '%');
+        this._drawChart('sv-mon-ram-chart', this._history.ram, '--accent', 100, '%');
 
         const rxDeltas = this._calcDeltas(this._history.net_rx);
         const txDeltas = this._calcDeltas(this._history.net_tx);
         const maxNet = Math.max(0.01, Math.max(...rxDeltas, ...txDeltas));
-        this._drawChart('sv-mon-rx-chart', rxDeltas, 'var(--warning)', maxNet, ' Mo');
-        this._drawChart('sv-mon-tx-chart', txDeltas, 'var(--violet)', maxNet, ' Mo');
+        this._drawChart('sv-mon-rx-chart', rxDeltas, '--warning', maxNet, ' Mo');
+        this._drawChart('sv-mon-tx-chart', txDeltas, '--violet', maxNet, ' Mo');
     },
 
     _calcDeltas(arr) {
@@ -144,9 +147,12 @@ const SvMonitoring = {
         return deltas;
     },
 
-    _drawChart(canvasId, data, color, maxVal, unit) {
+    _drawChart(canvasId, data, variable, maxVal, unit) {
         const canvas = document.getElementById(canvasId);
         if (!canvas) return;
+        // Un canvas ne comprend pas « var(--x) » : il lui faut la couleur elle-même
+        const teinte = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+        const color = teinte(variable);
         const ctx = canvas.getContext('2d');
         const dpr = window.devicePixelRatio || 1;
         const w = canvas.offsetWidth;
@@ -156,11 +162,11 @@ const SvMonitoring = {
         canvas.height = h * dpr;
         ctx.scale(dpr, dpr);
 
-        ctx.fillStyle = '#1a1a2e';
+        ctx.fillStyle = teinte('--bg-elev-3');
         ctx.fillRect(0, 0, w, h);
 
         if (data.length < 2) {
-            ctx.fillStyle = 'rgba(255,255,255,0.15)';
+            ctx.fillStyle = teinte('--text-dim');
             ctx.font = '12px Inter, sans-serif';
             ctx.textAlign = 'center';
             ctx.fillText(Lang.t('sv.mon.waiting'), w / 2, h / 2);
@@ -175,17 +181,17 @@ const SvMonitoring = {
         ctx.textAlign = 'right';
         for (let i = 0; i <= 4; i++) {
             const y = pad.top + (ch * i / 4);
-            ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+            ctx.strokeStyle = teinte('--border');
             ctx.lineWidth = 1;
             ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke();
-            ctx.fillStyle = 'rgba(255,255,255,0.25)';
+            ctx.fillStyle = teinte('--text-dim');
             const label = maxVal <= 1 ? (maxVal - (maxVal * i / 4)).toFixed(2) : Math.round(maxVal - (maxVal * i / 4));
             ctx.fillText(label + unit, pad.left - 4, y + 3);
         }
 
         const locale = Lang.t('common.locale') || 'fr-FR';
         ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.fillStyle = teinte('--text-dim');
         const timeLabels = [0, Math.floor(data.length / 2), data.length - 1];
         for (const i of timeLabels) {
             if (i < this._timestamps.length) {
@@ -246,7 +252,7 @@ const SvMonitoring = {
             ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
             ctx.fillStyle = color;
             ctx.fill();
-            ctx.strokeStyle = '#0A101E';
+            ctx.strokeStyle = teinte('--bg-elev-1');
             ctx.lineWidth = 2;
             ctx.stroke();
 

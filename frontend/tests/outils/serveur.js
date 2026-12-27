@@ -16,8 +16,15 @@ function differee() {
     return { reponse: () => attente, rendre };
 }
 
+/** Adresses qu'attrape aussi « /api/servers/{} » : à écrire après lui. */
+const COMMUN = {
+    'GET /api/servers/connection-info': { ip: '192.168.1.20' },
+    'GET /api/servers/games': { games: [{ id: 'minecraft', name: 'Minecraft', icon: '', default_port: 25565, default_memory_mb: 2048 }] },
+    'GET /api/servers/docker-status': { available: true },
+};
+
 async function ouvrirServeur(onglet, api = {}, options = {}) {
-    const site = ouvrir({ api: { 'GET /api/servers/{}': appel => fiche({ id: Number(appel.url.split('/')[3]), ...options.fiche }), ...api }, ...options });
+    const site = ouvrir({ api: { 'GET /api/servers/{}': appel => fiche({ id: Number(appel.url.split('/')[3]), ...options.fiche }), ...COMMUN, ...api }, ...options });
     await site.lire('App').navigateTo('server_view', 3);
     await site.horloge.avancer(50);
     if (onglet) { site.lire('ServerView').switchTab(onglet); await site.horloge.avancer(300); }

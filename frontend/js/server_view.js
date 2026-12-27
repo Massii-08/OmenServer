@@ -14,39 +14,55 @@ const ServerView = {
  },
 
  async open(id) {
+ this.close(); // rien du serveur précédent ne doit rester à l'écran, ni partir avec celui-ci
  this.serverId = id;
- this.currentTab = 'dashboard';
  const content = document.getElementById('module-content');
  content.innerHTML = `<div style="text-align:center;padding:60px;color:var(--text-muted)">${Lang.t('common.loading')}</div>`;
- await this.refreshServer();
+ const [r] = await Promise.all([
+ this.refreshServer(),
+ GameServer._serverIP || GameServer.loadConnectionInfo(), // pas encore lues si on vient du tableau de bord
+ GameServer._games.length || GameServer.loadGames(),
+ ]);
+ const echec = this.serverData ? '' : await Auth.echec(r, `ServerView.open(${Number(id)})`);
+ if (this.serverId !== id) return; // une autre page a été ouverte entre-temps
+ if (echec) { content.innerHTML = echec; return; }
  this.render();
  },
 
+ /** Relit la fiche du serveur affiché. Rend la réponse, pour dire pourquoi elle manque. */
  async refreshServer() {
- const r = await Auth.apiCall(`/api/servers/${this.serverId}`);
- if (r && r.ok) this.serverData = await r.json();
+ const id = this.serverId;
+ const r = await Auth.apiCall(`/api/servers/${id}`);
+ const data = r && r.ok ? await r.json() : null;
+ if (data && id === this.serverId) this.serverData = data;
+ return r;
  },
 
  render() {
- const s = this.serverData;
- if (!s) return;
  const content = document.getElementById('module-content');
- const isPending = !!this._pendingAction;
- const isRunning = !isPending && s.status === 'running';
- const isStopped = !isPending && s.status !== 'running';
+ content.innerHTML = `
+ <div class="sv-layout"><div id="sv-sidebar" class="sv-sidebar">${this._carte()}
+ ${this._sidebarItems()}
+ </div><div id="sv-content" class="sv-main">
+ ${this._tabContent()}
+ </div></div>`;
+ this._bindEvents();
+ },
 
- const u = Auth.getUser();
+ /** Haut de la colonne : nom, état et boutons du serveur. */
+ _carte() {
+ const s = this.serverData;
  const al = s.access_level || 'view_only';
  const canManage = al === 'owner' || al === 'manage';
  const canStart = canManage || al === 'start';
 
  let statusColor, statusText, actionBtns;
- if (isPending) {
+ if (this._pendingAction) {
  const labels = { start: Lang.t('sv.starting'), stop: Lang.t('sv.stopping'), restart: Lang.t('sv.restarting') };
  statusColor = 'var(--warning)';
  statusText = ` ${labels[this._pendingAction] || '…'}`;
  actionBtns = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.5;width:100%;">${Lang.t('sv.wait')}</button>`;
- } else if (isRunning) {
+ } else if (s.status === 'running') {
  statusColor = 'var(--accent)';
  statusText = ' ' + Lang.t('sv.running');
  actionBtns = canManage ? `
@@ -56,14 +72,7 @@ const ServerView = {
  statusText = ' ' + Lang.t('sv.stopped');
  actionBtns = canStart ? `<button class="btn btn-sm btn-primary" onclick="ServerView.action('start')">${Lang.t('common.start')}</button>` : '';
  }
-
- content.innerHTML = `
- <div class="sv-layout"><div id="sv-sidebar" class="sv-sidebar"><div class="sv-server-card"><div class="sv-server-name">${esc(s.name || 'Serveur')}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>
- ${this._sidebarItems()}
- </div><div id="sv-content" class="sv-main">
- ${this._tabContent()}
- </div></div>`;
- this._bindEvents();
+ return `<div class="sv-server-card"><div class="sv-server-name">${esc(s.name || 'Serveur')}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>`;
  },
 
  _sidebarItems() {
@@ -154,31 +163,7 @@ const ServerView = {
  const _prevPos = _prevTab ? { top: _prevTab.offsetTop, h: _prevTab.offsetHeight } : null;
  this.currentTab = tab;
 
- const isPending = !!this._pendingAction;
- const isRunning = !isPending && this.serverData?.status === 'running';
- const u = Auth.getUser();
- const al = this.serverData?.access_level || 'view_only';
- const canManage = al === 'owner' || al === 'manage';
- const canStart = canManage || al === 'start';
- let statusColor, statusText, actionBtns;
- if (isPending) {
- const labels = { start: Lang.t('sv.starting'), stop: Lang.t('sv.stopping'), restart: Lang.t('sv.restarting') };
- statusColor = 'var(--warning)';
- statusText = ` ${labels[this._pendingAction] || '…'}`;
- actionBtns = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.5;width:100%;">${Lang.t('sv.wait')}</button>`;
- } else if (isRunning) {
- statusColor = 'var(--accent)';
- statusText = ' ' + Lang.t('sv.running');
- actionBtns = canManage ? `
- <button class="btn btn-sm btn-secondary" onclick="ServerView.action('stop')">Stop</button><button class="btn btn-sm btn-secondary" onclick="ServerView.action('restart')">Restart</button>` : '';
- } else {
- statusColor = 'var(--text-muted)';
- statusText = ' ' + Lang.t('sv.stopped');
- actionBtns = canStart ? `<button class="btn btn-sm btn-primary" onclick="ServerView.action('start')">${Lang.t('common.start')}</button>` : '';
- }
-
- document.getElementById('sv-sidebar').innerHTML = `
- <div class="sv-server-card"><div class="sv-server-name">${esc(this.serverData?.name||'Serveur')}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>
+ document.getElementById('sv-sidebar').innerHTML = `${this._carte()}
  ${this._sidebarItems()}`;
  document.getElementById('sv-content').innerHTML = this._tabContent();
  this._bindEvents();
@@ -333,6 +318,7 @@ const ServerView = {
  },
 
  _startConsoleWS() {
+ if (!document.getElementById('sv-console-logs')) return; // onglet déjà quitté
  if (this._ws) this._ws.close();
  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
  const token = Auth.getToken();
@@ -351,6 +337,7 @@ const ServerView = {
  this._ws.onmessage = (e) => {
  try {
  const msg = JSON.parse(e.data);
+ if (msg.type === 'ping') return; // signal de présence, toutes les 30 s
  if (msg.type === 'log') {
  this._appendLog(msg.data);
  } else if (msg.type === 'info') {
@@ -413,8 +400,8 @@ const ServerView = {
  },
 
  async _loadBackups() {
+ const el = document.getElementById('sv-backups-list'); // avant l'attente : celle de CE serveur
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups`);
- const el = document.getElementById('sv-backups-list');
  if (!el) return;
  if (!r || !r.ok) { el.innerHTML=`<p style="color:var(--danger)">${Lang.t('common.error')}</p>`; return; }
  const data = await r.json();
@@ -558,9 +545,9 @@ const ServerView = {
  },
 
  async _loadTasks() {
- const r = await Auth.apiCall(`/api/scheduler/server/${this.serverId}`);
- const el = document.getElementById('sv-tasks-list');
+ const el = document.getElementById('sv-tasks-list'); // avant l'attente : celle de CE serveur
  if (!el) return;
+ const r = await Auth.apiCall(`/api/scheduler/server/${this.serverId}`);
  if (!r||!r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadTasks()'); return; }
  const tasks = await r.json();
  if (tasks.length===0) { el.innerHTML=`<p style="color:var(--text-muted)">${Lang.t('sv.sched.none')}</p>`; return; }
@@ -1048,36 +1035,36 @@ const ServerView = {
  _pendingAction: null,
 
  async action(act) {
+ const suivi = this._suivi = {}; // remplacé dès qu'on quitte ce serveur : le suivi s'arrête
  this._pendingAction = act;
  this._updateHeaderStatus();
 
- if (act === 'start') await Auth.apiCall(`/api/servers/${this.serverId}/start`, { method: 'POST' });
- else if (act === 'stop') await Auth.apiCall(`/api/servers/${this.serverId}/stop`, { method: 'POST' });
- else if (act === 'restart') await Auth.apiCall(`/api/servers/${this.serverId}/restart`, { method: 'POST' });
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/${act}`, { method: 'POST' });
+ const refus = r && !r.ok;
+ if (refus) Toast.error(await Auth.motif(r));
+ if (suivi !== this._suivi) return;
+ if (refus) {
+ await this.refreshServer();
+ if (suivi === this._suivi) this._finAction();
+ return;
+ }
 
  // Poll jusqu'au vrai statut (ready=true pour start/restart)
- const targetState = (act === 'stop') ? 'exited' : 'running';
  const initialDelay = (act === 'start' || act === 'restart') ? 5000 : 2000;
  let attempts = 0;
  setTimeout(() => {
  const poll = setInterval(async () => {
- attempts++;
- await this.refreshServer();
+ if (suivi === this._suivi) { attempts++; await this.refreshServer(); }
+ if (suivi !== this._suivi) { clearInterval(poll); return; }
  const s = this.serverData;
- let isReady;
- if (targetState === 'exited') {
- isReady = s?.status !== 'running';
- } else {
- isReady = s?.status === 'running' && s?.ready === true;
- }
+ const isReady = act === 'stop' ? s?.status !== 'running' : s?.status === 'running' && s?.ready === true;
  if (isReady || attempts >= 40) {
  clearInterval(poll);
- this._pendingAction = null;
- this.render();
- if (isReady && typeof Toast !== 'undefined') {
+ this._finAction();
+ if (isReady) {
  const labels = { start: Lang.t('sv.dash.started'), stop: Lang.t('sv.dash.stopped'), restart: Lang.t('sv.dash.restarted') };
  Toast.success(labels[act] || 'OK');
- } else if (attempts >= 40 && typeof Toast !== 'undefined') {
+ } else {
  Toast.error(Lang.t('sv.dash.timeout'));
  }
  } else {
@@ -1087,25 +1074,20 @@ const ServerView = {
  }, initialDelay);
  },
 
+ _finAction() {
+ this._pendingAction = null;
+ this._suivi = null;
+ // Le flux de la console s'arrête avec le conteneur : on la rouvre
+ if (this.currentTab === 'console') this.switchTab('console');
+ else this._updateHeaderStatus();
+ },
+
+ /** Redessine l'état : la carte, et le tableau de bord s'il est ouvert. Jamais les autres onglets : une saisie peut y être en cours. */
  _updateHeaderStatus() {
- // Mise à jour sidebar
- const statusEl = document.querySelector('#sv-sidebar .sv-status-text');
- const btnContainer = document.querySelector('#sv-sidebar .sv-action-btns');
- if (statusEl) {
- const labels = { start: Lang.t('sv.starting'), stop: Lang.t('sv.stopping'), restart: Lang.t('sv.restarting') };
- statusEl.innerHTML = ` ${labels[this._pendingAction] || '…'}`;
- statusEl.style.color = 'var(--warning)';
- }
- if (btnContainer) {
- btnContainer.innerHTML = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.5;width:100%;">${Lang.t('sv.wait')}</button>`;
- }
- // Mise à jour du dashboard si visible
- if (this.currentTab === 'dashboard') {
- const dashContent = document.getElementById('sv-content');
- if (dashContent) {
- dashContent.innerHTML = this._dashboardTab();
- }
- }
+ const carte = document.querySelector('#sv-sidebar .sv-server-card');
+ if (carte) carte.outerHTML = this._carte();
+ const dashContent = this.currentTab === 'dashboard' && document.getElementById('sv-content');
+ if (dashContent) dashContent.innerHTML = this._dashboardTab();
  },
 
  _deleteServerPrompt() {
@@ -1113,6 +1095,7 @@ const ServerView = {
  if (!s) return;
  const content = document.getElementById('sv-content');
  if (!content) return;
+ this.currentTab = 'delete'; // la fin d'une action ne redessine que le tableau de bord
 
  content.innerHTML = `
  <div style="max-width:500px;margin:40px auto;"><div style="text-align:center;margin-bottom:24px;"><div style="font-size:48px;margin-bottom:12px;"></div><h2 style="color:var(--danger);margin:0;">${Lang.t('sv.delete_title')}</h2><p style="color:var(--text-muted);margin-top:8px;font-size:13px;">
@@ -1156,8 +1139,13 @@ const ServerView = {
 
  close() {
  if (this._ws) { this._ws.close(); this._ws = null; }
+ SvMonitoring.stop();
  this.serverId = null;
  this.serverData = null;
+ this.currentTab = 'dashboard';
+ this._pendingAction = this._suivi = this._resolvedVersion = null;
+ this._modMode = this._workshopMode = this._dpMode = null;
+ this._backupTab = 'manual';
  },
 
  // --- Base de données MySQL ---
@@ -1312,6 +1300,8 @@ const ServerView = {
  <h2>${Lang.t('sv.ver.version')}</h2><p style="color:var(--text-muted);font-size:13px;">${Lang.t('sv.ver.only_mc')}</p><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="font-size:14px;">${Lang.t('sv.ver.game')} : <strong>${esc(s.game_type)}</strong></div><div style="font-size:14px;margin-top:4px;">${Lang.t('sv.ver.version')} : <strong>${esc(s.version || 'LATEST')}</strong></div></div>`;
  }
 
+ // L'onglet s'ouvre sur « Vierge » : un modpack choisi plus tôt ne doit pas partir avec la demande
+ this._verPageUrl = this._verFileId = this._verModpack = this._changeVersionPending = null;
  const current = types.find(t => t.id === currentType) || types[0];
 
  const versionOptions = [
@@ -1416,19 +1406,18 @@ const ServerView = {
  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;"><img src="${esc(ServerView._safeHttpUrl(iconUrl))}" style="width:36px;height:36px;border-radius:8px;" onerror="this.style.display='none'" /><div style="flex:1;"><div style="font-size:14px;font-weight:700;">${esc(name)}</div><div style="font-size:10px;color:var(--text-muted);">${Lang.t('common.loading')}</div></div><button class="btn btn-secondary btn-sm" onclick="ServerView._clearVerModpack()" style="font-size:10px;">${Lang.t('nodes.remove')}</button></div><div id="sv-ver-mp-versions"><div style="color:var(--text-muted);font-size:12px;">${Lang.t('common.loading')}</div></div>`;
 
  // Charger les fichiers du modpack
+ const versEl = document.getElementById('sv-ver-mp-versions');
  const r = await Auth.apiCall(`/api/mods/${id}/files`);
  if (!r || !r.ok) {
- document.getElementById('sv-ver-mp-versions').innerHTML = `<div style="color:var(--danger);">${Lang.t('common.error')}</div>`;
+ versEl.innerHTML = `<div style="color:var(--danger);">${esc(await Auth.motif(r))}</div>`;
  return;
  }
  const files = (await r.json()).files || [];
  if (files.length === 0) {
- document.getElementById('sv-ver-mp-versions').innerHTML = `<div style="color:var(--text-muted);">${Lang.t('sv.ver.no_versions')}</div>`;
+ versEl.innerHTML = `<div style="color:var(--text-muted);">${Lang.t('sv.ver.no_versions')}</div>`;
  return;
  }
 
- const versEl = document.getElementById('sv-ver-mp-versions');
- if (!versEl) return;
  versEl.innerHTML = `<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">${files.length} ${Lang.t('sv.ver.versions_available')}</div>` +
  files.map(f => {
  const mcVers = (f.game_versions||[]).filter(v => /^\d/.test(v)).join(', ') || '?';
@@ -1506,10 +1495,15 @@ const ServerView = {
  if (this._verPageUrl) body.cf_page_url = this._verPageUrl;
  if (this._verFileId) body.cf_file_id = this._verFileId;
 
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/version`, {
+ // Recréer le serveur peut prendre des minutes : pas de seconde demande pendant ce temps
+ const btn = document.getElementById('sv-ver-apply-btn');
+ if (btn) btn.disabled = true;
+ const id = this.serverId;
+ const r = await Auth.apiCall(`/api/servers/${id}/version`, {
  method: 'PUT',
  body: JSON.stringify(body)
  });
+ if (btn) btn.disabled = false;
 
  if (r && r.ok) {
  const data = await r.json();
@@ -1518,10 +1512,11 @@ const ServerView = {
  msg.style.color = 'var(--accent)';
  msg.textContent = data.message + (kept.length ? ` — ${Lang.t('sv.ver.kept_volumes')} ${kept.join(', ')}` : '');
  }
+ if (id !== this.serverId) return;
  this._verPageUrl = null;
  this._verFileId = null;
  await this.refreshServer();
- setTimeout(() => this.switchTab('version'), 1000);
+ setTimeout(() => { if (id === this.serverId && this.currentTab === 'version') this.switchTab('version'); }, 1000);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
@@ -1544,11 +1539,11 @@ const ServerView = {
  }
  
  try {
- const r = await Auth.apiCall(`/api/containers/${this.serverData?.docker_id}/stats`);
- if (r && r.ok) {
- const stats = await r.json();
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/stats`);
+ const stats = r && r.ok ? await r.json() : {};
+ if (stats.status === 'running') {
  el.innerHTML = `
- <div style="font-size:13px;font-weight:600;margin-bottom:10px;">${Lang.t('sv.dash.docker')}</div><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;"><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.cpu_used')}</div><div style="font-size:18px;font-weight:700;color:var(--info);">${(stats.cpu_percent||0).toFixed(1)}%</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--info);height:100%;border-radius:2px;width:${Math.min(stats.cpu_percent||0,100)}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.ram_used')}</div><div style="font-size:18px;font-weight:700;color:var(--accent);">${stats.memory_mb ? stats.memory_mb.toFixed(0) : '?'} Mo</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--accent);height:100%;border-radius:2px;width:${stats.memory_percent ? Math.min(stats.memory_percent,100) : 0}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.network')}</div><div style="font-size:14px;font-weight:600;">↑ ${stats.net_tx_mb ? stats.net_tx_mb.toFixed(1) : '0'} Mo</div><div style="font-size:14px;font-weight:600;">↓ ${stats.net_rx_mb ? stats.net_rx_mb.toFixed(1) : '0'} Mo</div></div></div>`;
+ <div style="font-size:13px;font-weight:600;margin-bottom:10px;">${Lang.t('sv.dash.docker')}</div><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;"><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.cpu_used')}</div><div style="font-size:18px;font-weight:700;color:var(--info);">${(stats.cpu_percent||0).toFixed(1)}%</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--info);height:100%;border-radius:2px;width:${Math.min(stats.cpu_percent||0,100)}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.ram_used')}</div><div style="font-size:18px;font-weight:700;color:var(--accent);">${stats.ram_used_mb ? stats.ram_used_mb.toFixed(0) : '?'} Mo</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--accent);height:100%;border-radius:2px;width:${stats.ram_percent ? Math.min(stats.ram_percent,100) : 0}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.network')}</div><div style="font-size:14px;font-weight:600;">↑ ${stats.net_tx_mb ? stats.net_tx_mb.toFixed(1) : '0'} Mo</div><div style="font-size:14px;font-weight:600;">↓ ${stats.net_rx_mb ? stats.net_rx_mb.toFixed(1) : '0'} Mo</div></div></div>`;
  } else {
  el.innerHTML = `
  <div style="font-size:13px;font-weight:600;margin-bottom:8px;"> Docker</div><div style="color:var(--text-muted);font-size:12px;">${Lang.t('sv.dash.docker_offline')}</div>`;
@@ -1560,11 +1555,13 @@ const ServerView = {
  },
 
  async _resolveLatestVersion() {
+ const id = this.serverId;
  try {
  // Try to get version from server logs or properties
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/logs?tail=50`);
+ const r = await Auth.apiCall(`/api/servers/${id}/logs?tail=50`);
  if (r && r.ok) {
  const data = await r.json();
+ if (id !== this.serverId) return; // journal d'un autre serveur
  const logs = data.logs || '';
  // Look for version pattern in Minecraft logs: "Starting minecraft server version X.Y.Z"
  const match = logs.match(/version\s+(\d+\.\d+(?:\.\d+)?)/i);
