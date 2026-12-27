@@ -208,12 +208,12 @@ if __name__ == "__main__":
                 if consecutive_errors > 0:
                     print(f"✅ Reconnecté au serveur !")
                 consecutive_errors = 0
+                temp = f" | 🌡️{stats['temperature']}°C" if stats['temperature'] else ""
                 print(
                     f"📡 [{datetime.now().strftime('%H:%M:%S')}] "
                     f"CPU {stats['cpu_percent']}% | "
                     f"RAM {stats['ram_used_gb']}/{stats['ram_total_gb']}Go ({stats['ram_percent']}%) | "
-                    f"Disk {stats['disk_percent']}%"
-                    f"{f' | 🌡️{stats[\"temperature\"]}°C' if stats['temperature'] else ''}"
+                    f"Disk {stats['disk_percent']}%{temp}"
                 )
 
                 # Exécuter les commandes reçues du serveur
