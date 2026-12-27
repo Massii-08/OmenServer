@@ -61,6 +61,11 @@ _RESTORE_MARKER = "_restauration-inachevee"
 # Nom de la copie de l'état d'avant une restauration
 _PREVIOUS_STATE = "avant-restauration"
 
+# Attente d'une réponse de la console, en secondes
+TOGGLE_PATIENCE = 30    # save-off et save-on
+FLUSH_PATIENCE = 300    # un gros monde s'écrit lentement
+STARTUP_PATIENCE = 10   # le site attend pour démarrer
+
 # backup_id : alphanum + . _ - uniquement (pas de `/`, `..`, NUL → anti path-traversal)
 _BACKUP_ID_RE = re.compile(r'^[A-Za-z0-9._-]+\Z')
 
@@ -284,11 +289,22 @@ def _unwrap_archive(archive: Path, dest: Path, folders, missing=()) -> list:
     return found
 
 
-def _rcon(container, command: str) -> bool:
-    try:
-        return container.exec_run(["rcon-cli", command])[0] == 0
-    except Exception:
-        return False
+def _rcon(container, command: str, patience: float) -> Optional[bool]:
+    """True : acceptée ; False : refusée, ou pas de RCON ; None : pas de réponse à temps."""
+    answer = []
+
+    def ask():
+        try:
+            answer.append(container.exec_run(["rcon-cli", command])[0] == 0)
+        except Exception:
+            answer.append(False)
+
+    # La réponse d'exec_run est lue sans aucun délai, quel que soit celui du
+    # client : seul un fil à part borne l'attente d'un jeu figé
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(patience)
+    return answer[0] if answer else None
 
 
 @contextmanager
@@ -301,16 +317,22 @@ def _world_on_disk(container, server_id: int):
     # Marque posée AVANT la commande : un panel tué ici la retrouve au démarrage
     marker = BACKUPS_DIR / str(server_id) / _AUTOSAVE_MARKER
     marker.touch()
-    if not _rcon(container, "save-off"):
+    cut = _rcon(container, "save-off", TOGGLE_PATIENCE)
+    if cut is False:
         marker.unlink(missing_ok=True)
         yield
         return
     try:
-        if not _rcon(container, "save-all flush"):
-            logger.warning(f"Sauvegarde serveur #{server_id} : écriture complète du monde refusée")
+        if cut is None:
+            # Le jeu peut encore l'appliquer à son réveil : la marque reste, et
+            # le save-on d'après, exécuté à sa suite, l'annulera
+            logger.warning(f"Sauvegarde serveur #{server_id} : console sans réponse, "
+                           "monde copié tel qu'il est sur le disque")
+        elif not _rcon(container, "save-all flush", FLUSH_PATIENCE):
+            logger.warning(f"Sauvegarde serveur #{server_id} : écriture complète du monde non confirmée")
         yield
     finally:
-        if _rcon(container, "save-on"):
+        if _rcon(container, "save-on", TOGGLE_PATIENCE):
             marker.unlink(missing_ok=True)
         else:
             logger.error(f"Serveur #{server_id} : enregistrement automatique NON rétabli")
@@ -325,13 +347,14 @@ def resume_autosaves(docker_ids: Dict[int, str]) -> None:
             continue
         try:
             import docker
-            # Délai court : le site attend cette ligne pour démarrer
-            container = docker.from_env(timeout=10).containers.get(docker_id)
+            # Délai court : le site attend cette ligne pour démarrer. Il ne vaut
+            # que pour l'API ; la commande, elle, est bornée par _rcon
+            container = docker.from_env(timeout=STARTUP_PATIENCE).containers.get(docker_id)
         except Exception as e:
             logger.warning(f"Serveur #{server_id} : enregistrement automatique à vérifier ({e})")
             continue
         # Arrêté : Minecraft le réactive de lui-même au prochain démarrage
-        if container.status != "running" or _rcon(container, "save-on"):
+        if container.status != "running" or _rcon(container, "save-on", STARTUP_PATIENCE):
             marker.unlink(missing_ok=True)
         else:
             logger.error(f"Serveur #{server_id} : enregistrement automatique NON rétabli")
