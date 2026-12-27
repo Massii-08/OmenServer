@@ -661,9 +661,9 @@ const PaperModule = {
 
     // --------------------------------------------------------------- outillage
 
-    _toast(kind, msg) {
+    _toast(kind, msg, ms) {
         if (typeof Toast === 'undefined' || !Toast[kind]) return;
-        Toast[kind](msg);
+        Toast[kind](msg, ms);
     },
 
     // Nombre → null quand ce n'est pas un nombre exploitable (le backend peut
@@ -2663,7 +2663,7 @@ const PaperModule = {
         const warnings = (d && Array.isArray(d.warnings)) ? d.warnings : [];
         warnings.forEach((w) => {
             const txt = w ? this._confirmMessage(w) : '';
-            if (txt) this._toast('warn', txt);
+            if (txt) this._toast('warn', txt, 8000);   // une phrase : 3,5 s ne suffisent pas
         });
         this._toast('success', Lang.t('paper.order_ok'));
         // L'ordre est PASSÉ : le brouillon a fait son travail, il disparaît.
