@@ -24,7 +24,7 @@ from calculator.yield_calculator import (
     extract_maturity_from_name,
     has_unreadable_maturity,
 )
-from excel.processor import STALE_PRICE, BondExcelProcessor, save_workbook
+from excel.processor import ISIN_RE, STALE_PRICE, BondExcelProcessor, save_workbook
 from scraper.boerse_scraper import BoerseScraper
 from scraper.models import BondData
 from bot.rate_limiter import check_rate_limit, record_run, get_usage_info
@@ -282,7 +282,7 @@ class YieldBot:
         target = None
         
         for bond_info in all_bonds:
-            if bond_info['isin'].strip() == isin.strip():
+            if bond_info['isin'] == isin.strip().upper():
                 target = bond_info
                 break
         
@@ -328,7 +328,10 @@ class YieldBot:
         try:
             # 1. Recupera prezzo dal mercato
             if update_price:
-                market_data = await scraper.get_bond_data(isin)
+                if ISIN_RE.fullmatch(isin):
+                    market_data = await scraper.get_bond_data(isin)
+                else:
+                    market_data = BondData(isin=isin, error=f"ISIN non valido ({isin}), da correggere")
                 
                 if market_data.error:
                     logger.warning(f"   ⚠️ Scraping fallito: {market_data.error}")

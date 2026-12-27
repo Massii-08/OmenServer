@@ -84,6 +84,18 @@ def _format_date_italian(d) -> str:
     return str(d)
 
 
+ISIN_RE = re.compile(r'[A-Z]{2}[A-Z0-9]{9}[0-9]')
+# Un ISIN mal tapé (un caractère en trop ou en moins) : à signaler, pas à ignorer.
+_ALMOST_ISIN_RE = re.compile(r'[A-Z]{2}(?=(?:[A-Z]*[0-9]){3})[A-Z0-9]{8,12}')
+
+
+def _set_text(cell, value) -> None:
+    """Texte venu du web : jamais une formule, même s'il commence par « = »."""
+    cell.value = value
+    if isinstance(value, str):
+        cell.data_type = 's'
+
+
 def _format_as_k(value) -> str:
     """Formate un nombre en notation 'Xk': 2000→'2k', 500000000→'500,000k'."""
     try:
@@ -91,6 +103,8 @@ def _format_as_k(value) -> str:
         k_value = int(num / 1000)
         if k_value == 0:
             return str(int(num))  # Nombres < 1000 : afficher tel quel
+        if num < 1_000_000 and num % 1000:
+            return f"{num:,.0f}"  # Une coupure de 1500 n'est pas « 1k »
         # Formater avec séparateur de milliers + 'k'
         return f"{k_value:,}k"
     except (ValueError, TypeError):
@@ -169,8 +183,8 @@ class BondExcelProcessor:
         """
         all_bonds = []
         
-        for sheet_name in self.wb.sheetnames:
-            ws = self.wb[sheet_name]
+        for ws in self.wb.worksheets:  # senza i fogli grafico, che non hanno righe
+            sheet_name = ws.title
             cols = self._get_columns(sheet_name)
             
             for row in range(cols['data_start'], ws.max_row + 1):
@@ -181,10 +195,10 @@ class BondExcelProcessor:
                 if not isin_cell.value:
                     continue
                 
-                isin = str(isin_cell.value).strip()
-                
-                # Verifica che sia un ISIN valido (inizia con 2 lettere + 10 caratteri)
-                if len(isin) < 12:
+                # Un ISIN, o quasi : quello sbagliato sarà segnalato. Il resto è un
+                # titolo di sezione o una nota.
+                isin = re.sub(r'\s+', '', str(isin_cell.value)).upper()
+                if not ISIN_RE.fullmatch(isin) and not _ALMOST_ISIN_RE.fullmatch(isin):
                     continue
                 
                 bond_info = {
@@ -267,7 +281,7 @@ class BondExcelProcessor:
         
         cell = ws[f"{cols['rating']}{row}"]
         if cell.value in (None, '?', '? '):
-            cell.value = rating
+            _set_text(cell, rating)
             cell.alignment = CENTER_ALIGN
             logger.info(f"  Rating aggiornato: {sheet_name} riga {row}: {rating}")
     
@@ -325,7 +339,7 @@ class BondExcelProcessor:
         volume_cell = ws[f"{cols['volume']}{row}"]
         if volume_cell.value is None and bond_data.volume is not None:
             formatted_vol = _format_as_k(bond_data.volume)
-            volume_cell.value = formatted_vol
+            _set_text(volume_cell, formatted_vol)
             volume_cell.alignment = CENTER_ALIGN
             logger.info(f"  📝 Volume rempli: {sheet_name}:{row} → {formatted_vol}")
         
@@ -333,7 +347,7 @@ class BondExcelProcessor:
         min_piece_cell = ws[f"{cols['min_piece']}{row}"]
         if min_piece_cell.value is None and bond_data.min_piece is not None:
             formatted_mp = _format_as_k(bond_data.min_piece)
-            min_piece_cell.value = formatted_mp
+            _set_text(min_piece_cell, formatted_mp)
             min_piece_cell.alignment = CENTER_ALIGN
             logger.info(f"  📝 Min piece rempli: {sheet_name}:{row} → {formatted_mp}")
         
@@ -341,7 +355,7 @@ class BondExcelProcessor:
         if sheet_name == 'Vale' and 'currency' in cols:
             currency_cell = ws[f"{cols['currency']}{row}"]
             if currency_cell.value is None and bond_data.currency:
-                currency_cell.value = bond_data.currency
+                _set_text(currency_cell, bond_data.currency)
                 currency_cell.alignment = CENTER_ALIGN
                 logger.info(f"  📝 Valuta remplie: {sheet_name}:{row} → {bond_data.currency}")
     
@@ -375,7 +389,7 @@ class BondExcelProcessor:
         # Comparer : corriger si le nom actuel est vide ou significativement différent
         if not current_name or self._name_needs_correction(current_name, formatted_name):
             old_name = current_name or '(vide)'
-            name_cell.value = formatted_name
+            _set_text(name_cell, formatted_name)
             logger.info(f"  ✏️  Nom corrigé: {sheet_name}:{row}")
             logger.info(f"     Ancien: {old_name}")
             logger.info(f"     Nouveau: {formatted_name}")
