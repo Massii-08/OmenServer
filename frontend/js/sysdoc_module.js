@@ -1135,7 +1135,7 @@ python3 -m venv venv
                 // Toast immédiat — sinon l'utilisateur ne voit rien si le journal est hors viewport
                 if (typeof Toast !== 'undefined') {
                     const toastMsg = r.message || `Action ${aid} ${success ? 'OK' : 'KO'}`;
-                    (success ? Toast.success : Toast.error)(toastMsg);
+                    if (success) Toast.success(toastMsg); else Toast.error(toastMsg);
                 }
                 // Mémoriser le résultat pour affichage inline sous le bouton
                 this._lastResults[aid] = {
