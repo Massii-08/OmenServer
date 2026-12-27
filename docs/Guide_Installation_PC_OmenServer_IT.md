@@ -157,7 +157,7 @@ ssh-copy-id massii08@192.168.68.XX
 Di default : sospensione alle **1h**, sveglia alle **6h**. Per modificare :
 
 ```bash
-crontab -e
+sudo crontab -e
 ```
 
 Modifica la riga `rtcwake` (ora della sospensione) e il `06:00` (ora della sveglia).
@@ -169,7 +169,7 @@ Modifica la riga `rtcwake` (ora della sospensione) e il `06:00` (ora della svegl
 Se vuoi che il PC resti acceso 24/7 :
 
 ```bash
-crontab -e
+sudo crontab -e
 # Cancellare la riga contenente "rtcwake"
 ```
 

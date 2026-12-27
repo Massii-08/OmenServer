@@ -79,7 +79,7 @@ echo "⏰ Configuration du fuseau horaire et des horaires..."
 timedatectl set-timezone Europe/Zurich
 crontab -l 2>/dev/null | grep -v 'rtcwake' > /tmp/current_cron
 # Réveil au prochain 06:00 (celui d'aujourd'hui s'il n'est pas passé). Les \% sont pour cron.
-echo '0 1 * * * /usr/sbin/rtcwake -m no -l -t $(t=$(date -d "06:00" +\%s); [ "$t" -gt "$(date +\%s)" ] || t=$(date -d "tomorrow 06:00" +\%s); echo "$t") && sleep 5 && /usr/bin/systemctl suspend' >> /tmp/current_cron
+echo '0 1 * * * /usr/sbin/rtcwake -m no -l -t $(h=06:00; t=$(date -d "$h" +\%s); [ "$t" -gt "$(date +\%s)" ] || t=$(date -d "tomorrow $h" +\%s); echo "$t") && sleep 5 && /usr/bin/systemctl suspend' >> /tmp/current_cron
 crontab /tmp/current_cron
 rm /tmp/current_cron
 

@@ -157,7 +157,7 @@ ssh-copy-id massii08@192.168.68.XX
 Par défaut : veille à **1h**, réveil à **6h**. Pour modifier :
 
 ```bash
-crontab -e
+sudo crontab -e
 ```
 
 Modifie la ligne `rtcwake` (l'heure de mise en veille) et le `06:00` (l'heure de réveil).
@@ -169,7 +169,7 @@ Modifie la ligne `rtcwake` (l'heure de mise en veille) et le `06:00` (l'heure de
 Si tu veux que le PC reste allumé 24/7 :
 
 ```bash
-crontab -e
+sudo crontab -e
 # Supprimer la ligne contenant "rtcwake"
 ```
 
