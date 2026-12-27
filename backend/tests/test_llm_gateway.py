@@ -618,7 +618,27 @@ def test_budget_saut_direct_a_100_une_seule_alerte(env):
     r = _call(Factory(FakeClient()), notify=alerts.append)
     assert r.fallback_reason == "budget_reached"
     assert len(alerts) == 1 and "atteint" in alerts[0]
-    assert set(env.state()["alerts"]) == {"budget80:" + MONTH, "budget100:" + MONTH}
+    assert set(env.state()["alerts"]) == {"budget80:%s:1" % MONTH, "budget100:%s:1" % MONTH}
+
+
+def test_plafond_releve_les_alertes_repartent(env):
+    """Les messages conseillent de relever le plafond : le nouveau a ses propres alertes."""
+    env.set(gw.KEY_VAR, KEY)
+    env.set("LLM_MONTHLY_BUDGET_USD", "1")
+    env.seed_spend(1.0)
+    alerts = []
+
+    def call():
+        return _call(Factory(FakeClient()), notify=alerts.append, max_tokens=1000).backend
+    assert call() == "cli" and len(alerts) == 1
+    env.set("LLM_MONTHLY_BUDGET_USD", "2")
+    assert call() == "api" and len(alerts) == 1
+    env.seed_spend(0.7)
+    call()
+    assert len(alerts) == 2 and "80 %" in alerts[1] and "2.00 $" in alerts[1]
+    env.seed_spend(0.5)
+    assert [call(), call()] == ["cli", "cli"]
+    assert len(alerts) == 3 and "budget API mensuel atteint" in alerts[2]
 
 
 def test_journal_corrompu_ou_lignes_cli_ne_faussent_pas_la_depense(env):
