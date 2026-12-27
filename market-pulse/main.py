@@ -16,15 +16,17 @@ Codes de sortie :
         snapshot["errors"], ce n'est PAS un échec de run — un marché en panne
         ne doit pas priver le lecteur des dix-neuf autres.
     2 → échec total : aucun marché récupéré (réseau coupé, Yahoo qui bloque).
+    3 → temps maximal dépassé : ce qui était déjà écrit reste lisible.
 """
 import argparse
 import datetime
 import json
 import os
 import sys
+import threading
 import time
 
-from pulse.config import DEFAULT_WATCHLIST
+from pulse.config import DEFAULT_WATCHLIST, MAX_RUN_S
 from pulse.fetcher import YahooChartClient
 from pulse.snapshot import build_history_stats, build_snapshot
 
@@ -461,5 +463,17 @@ def main(argv=None) -> int:
     return 0
 
 
+def _limit_run(seconds):
+    """Termine le process au bout de `seconds`, où qu'il soit bloqué."""
+    def stop():
+        print("!! tempo massimo superato (%d min) — run interrotto" % (seconds // 60),
+              flush=True)
+        os._exit(3)
+    timer = threading.Timer(seconds, stop)
+    timer.daemon = True         # ne retient pas un run qui finit à l'heure
+    timer.start()
+
+
 if __name__ == "__main__":
+    _limit_run(MAX_RUN_S)
     sys.exit(main())
