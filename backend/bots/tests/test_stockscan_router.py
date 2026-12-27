@@ -49,6 +49,15 @@ class FakeUser(object):
         self.username = "tester"
 
 
+def _noted_pid(run_dir):
+    """Le pid du fichier, tel quel. Le vrai ``_engine_pid`` exige que ce soit
+    le moteur ; ici c'est le nôtre, ou un pid inventé."""
+    try:
+        return int(sr._pid_path(run_dir).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
 def make_client(tmp_path, monkeypatch, role="admin"):
     """Client isolé : runs + défauts en tmp, lancement neutralisé, signaux enregistrés."""
     monkeypatch.setattr(sr, "RUNS_DIR", tmp_path / "runs")
@@ -66,6 +75,7 @@ def make_client(tmp_path, monkeypatch, role="admin"):
         sr._pid_path(run_dir).write_text(str(os.getpid()), encoding="utf-8")
 
     monkeypatch.setattr(sr, "_launch_subprocess", fake_launch)
+    monkeypatch.setattr(sr, "_engine_pid", _noted_pid)
     # JAMAIS de vrai signal depuis la suite : le pidfile factice est NOTRE pid.
     monkeypatch.setattr(sr.os, "killpg",
                         lambda pid, sig: harness["signals"].append((pid, sig)))
@@ -415,7 +425,8 @@ def test_unknown_but_well_formed_job_is_404(tmp_path, monkeypatch):
     (("stop.flag",), False, "stopped"),         # sorti en code 3 : JAMAIS « error »
     (("stop.flag", "results.json"), False, "stopped"),
 ])
-def test_status_from_disk_mapping(tmp_path, files, alive, expected):
+def test_status_from_disk_mapping(tmp_path, monkeypatch, files, alive, expected):
+    monkeypatch.setattr(sr, "_engine_pid", _noted_pid)
     rd = tmp_path / ("a" * 32)
     rd.mkdir()
     (rd / "pid").write_text("4242", encoding="utf-8")
@@ -579,6 +590,60 @@ def test_stop_without_a_pidfile_still_stops(tmp_path, monkeypatch):
     assert c.post(API + "/stop/" + job_id).json()["status"] == "stopped"
     assert h["signals"] == []
     assert c.get(API + "/status/" + job_id).json()["status"] == "stopped"
+
+
+def _stop(rd):
+    return sr.stocks_stop(rd.name, current_user=FakeUser())
+
+
+def test_a_recycled_pid_is_never_taken_for_the_engine(tmp_path, monkeypatch):
+    """Après un redémarrage de la MACHINE, le pid noté par un scan interrompu
+    peut être celui d'un tout autre programme : il ne fait pas passer le scan
+    pour « en cours », et l'arrêter ne tue pas ce programme."""
+    monkeypatch.setattr(sr, "RUNS_DIR", tmp_path / "runs")
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                start_new_session=True)
+    try:
+        rd = _seed_run(tmp_path, VALID_ID, age_days=0, pid=stranger.pid, results=False)
+        assert sr._status_from_disk(rd) == "error"
+        assert sr._live_job_id() is None          # ne bloque pas le scan suivant
+        _stop(rd)
+        with pytest.raises(subprocess.TimeoutExpired):
+            stranger.wait(timeout=1)              # toujours là
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+def test_stop_really_ends_a_real_engine_found_on_disk(tmp_path, monkeypatch):
+    # Sans double ni registre : le moteur est reconnu à son dossier et s'arrête.
+    rd = _real_launch(tmp_path, monkeypatch, "import time; time.sleep(60)")
+    sr._stock_jobs.clear()
+    pid = int((rd / "pid").read_text(encoding="utf-8"))
+    try:
+        assert sr._status_from_disk(rd) == "running" and sr._live_job_id() == rd.name
+        assert _stop(rd)["status"] == "stopped"
+        deadline = time.time() + 15
+        while sr._pid_alive(pid) and time.time() < deadline:
+            time.sleep(0.05)
+        assert not sr._pid_alive(pid)
+        assert sr._status_from_disk(rd) == "stopped"
+    finally:
+        if sr._pid_alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_stopping_a_scan_that_just_finished_keeps_it_finished(tmp_path, monkeypatch):
+    # Le moteur a rendu ses résultats entre le dernier sondage et le clic : le
+    # scan est complet, il ne doit pas s'afficher « arrêté » pour toujours.
+    c, h = make_client(tmp_path, monkeypatch)
+    job_id = _start(c)
+    _finish(tmp_path, job_id)
+    r = c.post(API + "/stop/" + job_id)
+    assert r.status_code == 200
+    assert r.json() == {"status": "completed", "job_id": job_id}
+    assert c.get(API + "/latest").json()["status"] == "completed"
+    assert h["signals"] == []
 
 
 class FakeProc(object):
