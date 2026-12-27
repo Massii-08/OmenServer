@@ -52,7 +52,7 @@ const Monitoring = {
      */
     async fetchStats() {
         const response = await Auth.apiCall('/api/monitoring/stats');
-        if (!response) return;
+        if (!response || !response.ok) return;   // une erreur ne passe pas pour une mesure
 
         const data = await response.json();
         this._lastServerData = data; // Cache pour la carte Omen
@@ -110,7 +110,8 @@ const Monitoring = {
             if (h == null) return '';
             if (h < 1) return `${Math.round(h * 60)}m`;
             if (h < 24) return `${Math.round(h)}h`;
-            return `${Math.round(h / 24)}j ${Math.round(h % 24)}h`;
+            const heures = Math.round(h);            // arrondi une seule fois : 36 h = 1 jour et 12 h
+            return `${Math.floor(heures / 24)}${Lang.t('nodes.day_short')} ${heures % 24}h`;
         };
         const fmtOfflineSince = (secs) => {
             if (secs < 60) return `${Math.round(secs)}s`;
@@ -232,7 +233,7 @@ const Monitoring = {
 
         const r = await Auth.apiCall(`/api/nodes/${encodeURIComponent(hostname)}`, { method: 'DELETE' });
         if (r && r.ok) {
-            if (typeof Toast !== 'undefined') Toast.success(`${hostname} retiré`);
+            if (typeof Toast !== 'undefined') Toast.success(`${hostname} — ${Lang.t('nodes.removed')}`);
             this.fetchNodes(); // Refresh
         } else {
             const err = r ? await r.json().catch(() => ({})) : {};
@@ -495,22 +496,22 @@ const Monitoring = {
         // CPU > 95% pendant 3 mesures consécutives
         const cpuHist = this._history.cpu.slice(-3);
         if (cpuHist.length >= 3 && cpuHist.every(v => v > 95)) {
-            fire('cpu_critical', `CPU critique : ${Math.round(data.cpu.percent)}% — Le processeur est surchargé`);
+            fire('cpu_critical', `${Lang.t('alert.cpu')} : ${Math.round(data.cpu.percent)}%`);
         }
 
         // RAM > 90%
         if (data.memory.percent > 90) {
-            fire('ram_high', `RAM élevée : ${Math.round(data.memory.percent)}% — ${data.memory.used_gb}/${data.memory.total_gb} Go`);
+            fire('ram_high', `${Lang.t('alert.ram')} : ${Math.round(data.memory.percent)}% — ${data.memory.used_gb}/${data.memory.total_gb} Go`);
         }
 
         // Disque > 95%
         if (data.disk.percent > 95) {
-            fire('disk_full', `Disque quasi plein : ${Math.round(data.disk.percent)}% — Libère de l'espace !`);
+            fire('disk_full', `${Lang.t('alert.disk')} : ${Math.round(data.disk.percent)}%`);
         }
 
         // Température CPU > 85°C
         if (data.temperature?.available && data.temperature.cpu_temp > 85) {
-            fire('temp_high', `Température CPU élevée : ${data.temperature.cpu_temp}°C`);
+            fire('temp_high', `${Lang.t('alert.temp')} : ${data.temperature.cpu_temp}°C`);
         }
     },
 };

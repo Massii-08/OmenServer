@@ -5,13 +5,17 @@
 const SvSettings = {
     _serverId: null,
     _serverData: null,
-    _props: {},
+    _props: null,       // null = réglages pas lus : aucun formulaire
+    _attente: '',       // ce qu'on affiche à la place du formulaire (chargement ou erreur)
+    _lecture: null,     // dernière lecture demandée : une réponse plus ancienne est ignorée
     _currentSub: 'server',
 
     render(serverData, serverId) {
         this._serverId = serverId;
         this._serverData = serverData;
         this._currentSub = 'server';
+        this._props = null;
+        this._attente = `<div style="color:var(--text-muted)">${Lang.t('sv.set_loading')}</div>`;
         setTimeout(() => this._loadProperties(), 50);
         return `
         <h2>${Lang.t('sv.set_title')}</h2>
@@ -48,8 +52,12 @@ const SvSettings = {
         document.getElementById('sv-set-content').innerHTML = this._subContent();
     },
 
+    /** « JVM » et « Hébergement » ne viennent pas de server.properties. */
+    _sansProps() { return ['jvm', 'hosting'].includes(this._currentSub); },
+
     _subContent() {
         const p = this._props;
+        if (!p && !this._sansProps()) return this._attente;
         switch(this._currentSub) {
             case 'server': return this._serverSub(p);
             case 'map': return this._mapSub(p);
@@ -62,25 +70,31 @@ const SvSettings = {
     },
 
     async _loadProperties() {
+        const lecture = this._lecture = {};
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/properties`);
-        if (r && r.ok) {
-            const data = await r.json();
-            this._props = data.properties || {};
-        }
+        const data = r && r.ok ? await r.json() : null;
+        const echec = data ? '' : await Auth.echec(r, 'SvSettings._loadProperties()');
+        if (lecture !== this._lecture) return;   // un autre serveur a été ouvert entre-temps
+        if (data) this._props = data.properties || {};
+        else this._attente = echec;
         const el = document.getElementById('sv-set-content');
-        if (el) el.innerHTML = this._subContent();
+        if (el && !this._sansProps()) el.innerHTML = this._subContent();
     },
 
     _field(label, key, type='text', opts={}) {
-        const val = this._props[key] || opts.default || '';
+        // Absent du fichier : on montre la valeur que le jeu applique. data-depart = valeur affichée au départ.
+        const val = this._props[key] ?? opts.default ?? '';
         if (type === 'select' && opts.options) {
-            const options = opts.options.map(o => {
-                const selected = String(val) === String(o.value) ? 'selected' : '';
+            const actuel = String(val).replace(/\\:/g, ':');   // Minecraft écrit « minecraft\:normal »
+            // Valeur hors liste (type de monde d'un mod…) : l'ajouter, sinon l'écran en montre une autre
+            const connue = opts.options.some(o => String(o.value) === actuel);
+            const options = (connue ? [] : [{value: actuel, label: actuel}]).concat(opts.options).map(o => {
+                const selected = String(o.value) === actuel ? 'selected' : '';
                 return `<option value="${esc(o.value)}" ${selected}>${esc(o.label)}</option>`;
             }).join('');
             return `<div style="margin-bottom:16px;">
                 <label class="form-label">${label}</label>
-                <select class="form-input" data-prop="${key}">${options}</select>
+                <select class="form-input" data-prop="${key}" data-depart="${esc(actuel)}">${options}</select>
             </div>`;
         }
         if (type === 'toggle') {
@@ -88,7 +102,7 @@ const SvSettings = {
             return `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);">
                 <span style="font-size:13px;">${label}</span>
                 <label style="position:relative;width:44px;height:24px;cursor:pointer;">
-                    <input type="checkbox" data-prop="${key}" ${checked} style="opacity:0;width:0;height:0;" onchange="this.parentElement.querySelector('span').style.transform=this.checked?'translateX(20px)':'translateX(0)'">
+                    <input type="checkbox" data-prop="${key}" data-depart="${val === 'true'}" ${checked} style="opacity:0;width:0;height:0;" onchange="SvSettings._bascule(this)">
                     <span style="position:absolute;top:0;left:0;right:0;bottom:0;background:${checked?'var(--info)':'var(--border)'};border-radius:12px;transition:.2s;"></span>
                     <span style="position:absolute;top:2px;left:2px;width:20px;height:20px;background:white;border-radius:50%;transition:.2s;transform:${checked?'translateX(20px)':'translateX(0)'}"></span>
                 </label>
@@ -96,36 +110,42 @@ const SvSettings = {
         }
         return `<div style="margin-bottom:16px;">
             <label class="form-label">${label}</label>
-            <input type="${type}" class="form-input" data-prop="${key}" value="${val}" placeholder="${opts.placeholder||''}" />
+            <input type="${type}" class="form-input" data-prop="${key}" data-depart="${esc(val)}" value="${esc(val)}" placeholder="${opts.placeholder||''}" />
         </div>`;
+    },
+
+    /** Interrupteur : la piste (1er span) prend la couleur, le bouton (2e) glisse. */
+    _bascule(coche) {
+        const [piste, bouton] = coche.parentElement.querySelectorAll('span');
+        piste.style.background = coche.checked ? 'var(--info)' : 'var(--border)';
+        bouton.style.transform = coche.checked ? 'translateX(20px)' : 'translateX(0)';
     },
 
     _saveBtn() {
         return `<div style="margin-top:20px;display:flex;align-items:center;gap:12px;">
             <button class="btn btn-primary" onclick="SvSettings._save()">${Lang.t('sv.set_save')}</button>
             <span id="sv-set-msg" style="font-size:13px;"></span>
-            <span style="font-size:12px;color:var(--text-muted);">Un redémarrage peut être nécessaire</span>
+            <span style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.cfg.restart_maybe')}</span>
         </div>`;
     },
 
     async _save() {
-        const inputs = document.querySelectorAll('[data-prop]');
-        const props = {};
-        inputs.forEach(el => {
-            const key = el.dataset.prop;
-            if (el.type === 'checkbox') props[key] = el.checked ? 'true' : 'false';
-            else props[key] = el.value;
-        });
+        if (!this._props) return;
+        // Seulement ce qui a changé : le reste du fichier appartient au serveur de jeu
+        const valeur = el => (el.type === 'checkbox' ? String(el.checked) : el.value);
+        const changes = [...document.querySelectorAll('[data-prop]')].filter(el => valeur(el) !== el.dataset.depart);
+        const props = Object.fromEntries(changes.map(el => [el.dataset.prop, valeur(el)]));
         const msg = document.getElementById('sv-set-msg');
-        if (msg) { msg.style.color = 'var(--info)'; msg.textContent = '⏳ Sauvegarde...'; }
+        if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.set_saving'); }
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/properties`, {
             method: 'PUT', body: JSON.stringify({properties: props})
         });
         if (r && r.ok) {
             if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.set_saved'); }
             this._props = {...this._props, ...props};
+            changes.forEach(el => { el.dataset.depart = props[el.dataset.prop]; });
         } else {
-            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = 'Erreur'; }
+            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
         }
     },
 
@@ -139,19 +159,19 @@ const SvSettings = {
         ${this._field(Lang.t('sv.cfg.difficulty'), 'difficulty', 'select', {options:[
             {value:'peaceful',label:'Peaceful'},{value:'easy',label:'Easy'},
             {value:'normal',label:'Normal'},{value:'hard',label:'Hard'}
-        ]})}
+        ], default:'easy'})}
         ${this._field(Lang.t('sv.cfg.gamemode'), 'gamemode', 'select', {options:[
             {value:'survival',label:Lang.t('sv.cfg.survival')},{value:'creative',label:Lang.t('sv.cfg.creative')},
             {value:'adventure',label:Lang.t('sv.cfg.adventure')},{value:'spectator',label:Lang.t('sv.cfg.spectator')}
-        ]})}
-        ${this._field(Lang.t('sv.cfg.pvp'), 'pvp', 'toggle')}
+        ], default:'survival'})}
+        ${this._field(Lang.t('sv.cfg.pvp'), 'pvp', 'toggle', {default:'true'})}
         ${this._field(Lang.t('sv.cfg.hardcore'), 'hardcore', 'toggle')}
-        ${this._field(Lang.t('sv.cfg.online_mode'), 'online-mode', 'toggle')}
-        ${this._field(Lang.t('sv.cfg.spawn_animals'), 'spawn-animals', 'toggle')}
-        ${this._field(Lang.t('sv.cfg.spawn_monsters'), 'spawn-monsters', 'toggle')}
-        ${this._field(Lang.t('sv.cfg.spawn_npcs'), 'spawn-npcs', 'toggle')}
+        ${this._field(Lang.t('sv.cfg.online_mode'), 'online-mode', 'toggle', {default:'true'})}
+        ${this._field(Lang.t('sv.cfg.spawn_animals'), 'spawn-animals', 'toggle', {default:'true'})}
+        ${this._field(Lang.t('sv.cfg.spawn_monsters'), 'spawn-monsters', 'toggle', {default:'true'})}
+        ${this._field(Lang.t('sv.cfg.spawn_npcs'), 'spawn-npcs', 'toggle', {default:'true'})}
         ${this._field(Lang.t('sv.cfg.allow_flight'), 'allow-flight', 'toggle')}
-        ${this._field(Lang.t('sv.cfg.allow_nether'), 'allow-nether', 'toggle')}
+        ${this._field(Lang.t('sv.cfg.allow_nether'), 'allow-nether', 'toggle', {default:'true'})}
         ${this._field(Lang.t('sv.cfg.command_blocks'), 'enable-command-block', 'toggle')}
         ${this._saveBtn()}`;
     },
@@ -164,12 +184,12 @@ const SvSettings = {
         ${this._field(Lang.t('sv.cfg.world_type'), 'level-type', 'select', {options:[
             {value:'minecraft:normal',label:'Normal'},{value:'minecraft:flat',label:Lang.t('sv.cfg.flat')},
             {value:'minecraft:large_biomes',label:Lang.t('sv.cfg.large_biomes')},{value:'minecraft:amplified',label:Lang.t('sv.cfg.amplified')}
-        ]})}
+        ], default:'minecraft:normal'})}
         ${this._field(Lang.t('sv.cfg.spawn_protection'), 'spawn-protection', 'number', {default:'16'})}
         ${this._field(Lang.t('sv.cfg.view_distance'), 'view-distance', 'number', {default:'10'})}
         ${this._field(Lang.t('sv.cfg.sim_distance'), 'simulation-distance', 'number', {default:'10'})}
         ${this._field(Lang.t('sv.cfg.max_world'), 'max-world-size', 'number', {default:'29999984'})}
-        ${this._field(Lang.t('sv.cfg.gen_structures'), 'generate-structures', 'toggle')}
+        ${this._field(Lang.t('sv.cfg.gen_structures'), 'generate-structures', 'toggle', {default:'true'})}
         ${this._saveBtn()}`;
     },
 
@@ -214,11 +234,11 @@ const SvSettings = {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px;">
             <div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;">
                 <div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.cfg.server_type')}</div>
-                <div style="font-size:15px;margin-top:4px;font-weight:600;">${s.game_type || 'minecraft'}</div>
+                <div style="font-size:15px;margin-top:4px;font-weight:600;">${esc(s.game_type || 'minecraft')}</div>
             </div>
             <div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;">
                 <div style="font-size:12px;color:var(--text-muted);">Version</div>
-                <div style="font-size:15px;margin-top:4px;font-weight:600;">${s.version || 'LATEST'}</div>
+                <div style="font-size:15px;margin-top:4px;font-weight:600;">${esc(s.version || 'LATEST')}</div>
             </div>
         </div>
         <h3 style="font-size:15px;margin-bottom:12px;">${Lang.t('sv.cfg.resources')}</h3>
@@ -259,12 +279,12 @@ const SvSettings = {
             </p>
             <div id="sv-del-zone">
                 <button class="btn" style="background:var(--danger);color:white;" onclick="SvSettings._showDeleteConfirm()">
-                    Supprimer ce serveur
+                    ${Lang.t('sv.delete')}
                 </button>
             </div>
             <div id="sv-del-confirm" style="display:none;margin-top:12px;padding:14px;background:rgba(248,113,113,0.1);border-radius:8px;border:1px solid var(--danger);">
                 <p style="font-size:13px;color:var(--danger);margin-bottom:10px;">
-                    Tape <strong>${esc(s.name)}</strong> pour confirmer la suppression :
+                    ${Lang.t('sv.delete_confirm_text')} <strong>${esc(s.name)}</strong>
                 </p>
                 <div style="display:flex;gap:8px;align-items:center;">
                     <input id="sv-del-input" class="form-input" placeholder="${esc(s.name)}" style="flex:1;border-color:var(--danger);" />
@@ -291,8 +311,9 @@ const SvSettings = {
         });
         if (r && r.ok) {
             if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.cfg.res_applied'); }
+            Object.assign(this._serverData, {memory_mb: ram, cpu_percent: cpu});
         } else {
-            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = 'Erreur'; }
+            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
         }
     },
 
@@ -391,10 +412,10 @@ const SvSettings = {
 
         if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.cfg.deleting'); }
 
-        const r = await Auth.apiCall(`/api/servers/${this._serverId}`, { method: 'DELETE' });
+        const id = this._serverId;
+        const r = await Auth.apiCall(`/api/servers/${id}`, { method: 'DELETE' });
         if (r && r.ok) {
-            if (typeof Toast !== 'undefined') Toast.success(`Serveur '${serverName}' supprimé`);
-            App.navigateTo('game_server');
+            await ServerView._serveurSupprime(r, id);
         } else {
             const err = r ? await r.json().catch(() => ({})) : {};
             if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
