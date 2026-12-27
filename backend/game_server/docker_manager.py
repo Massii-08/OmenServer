@@ -529,7 +529,8 @@ def stop_container(docker_id: str) -> bool:
 
 
 def get_container_status(docker_id: str) -> dict:
-    """Retourne le statut détaillé d'un conteneur."""
+    """Retourne le statut détaillé d'un conteneur : "not_found" seulement si Docker
+    affirme qu'il n'existe pas, "unknown" si Docker n'a pas pu répondre."""
     client = _get_docker_client()
     if not client:
         return {"status": "unknown", "docker_available": False}
@@ -550,6 +551,9 @@ def get_container_status(docker_id: str) -> dict:
                 pass
         return status_info
     except Exception as e:
+        if getattr(e, "status_code", None) != 404:
+            logger.warning(f"État du conteneur illisible: {e}")
+            return {"status": "unknown", "docker_available": False}
         logger.warning(f"Conteneur introuvable: {e}")
         return {"status": "not_found", "docker_available": True}
 

@@ -790,7 +790,11 @@ def reset_world(
 
     _refuse_during_restore(server_id)
     # Allumé, Minecraft réécrirait les morceaux chargés dans le dossier effacé
-    if docker_manager.get_container_status(server.docker_id)["status"] in ("running", "paused", "restarting"):
+    state = docker_manager.get_container_status(server.docker_id)["status"]
+    if state == "unknown":
+        raise HTTPException(status_code=503, detail="Docker ne répond pas, impossible de savoir si le serveur "
+                            "est éteint : réessaie dans un instant")
+    if state in ("running", "paused", "restarting"):
         raise HTTPException(status_code=409, detail="Arrête le serveur avant de réinitialiser un monde")
 
     from backend.game_server import container_files
