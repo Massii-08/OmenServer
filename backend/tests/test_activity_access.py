@@ -10,9 +10,7 @@ URL = "/api/servers/1/activity"
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setattr(activity, "_activity_store", {})
-    activity.log_activity(1, "owner", "start", "détail privé")
+def client():
     qui = {"id": OWNER_ID}
     c, sessions = build_client(activity.router, lambda: qui["id"])
     c.qui, c.sessions = qui, sessions
