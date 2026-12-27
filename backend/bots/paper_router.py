@@ -7675,7 +7675,8 @@ def paper_create_alert(data: AlertPayload,
     """Pose une alerte de prix. Refuse une condition DÉJÀ vraie au moment de
     la création (une alerte qui tire à la seconde où on la pose ne sert à
     rien) — mais un cours introuvable n'empêche PAS d'armer : mieux vaut une
-    alerte posée que pas d'alerte du tout parce que Yahoo hoquette."""
+    alerte posée que pas d'alerte du tout parce que Yahoo hoquette. Un titre
+    que Yahoo ne connaît pas, lui, est refusé en 404."""
     symbol = quotes.canonical(data.symbol)
     if not symbol:
         raise HTTPException(status_code=400, detail="Symbole manquant.")
@@ -7694,6 +7695,8 @@ def paper_create_alert(data: AlertPayload,
     current_price = None
     try:
         current_price = quotes.get_quote(symbol).get("price")
+    except quotes.UnknownSymbol as e:     # sous-classe de QuoteError : d'abord
+        raise HTTPException(status_code=404, detail=str(e))
     except quotes.QuoteError:
         current_price = None      # cours indisponible -> on arme quand même
     if current_price is not None and price_alerts.condition_met(

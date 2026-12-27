@@ -1570,7 +1570,7 @@ const PaperModule = {
         // puis on décide comment on veut être prévenu la prochaine fois.
         return this._statCards() + this._equityCard() + this._positionsCard() +
             this._reviewCard() + this._watchlistCard() + this._ordersCard() +
-            this._newsCard() + this._alertsCard() + this._resetCard();
+            this._newsCard() + this._alertsModeCard() + this._resetCard();
     },
 
     // --- Revue des positions : l'avis du coach sur ce que je DÉTIENS ---------
@@ -1641,7 +1641,7 @@ const PaperModule = {
 
     _isAlertMode(v) { return this._ALERT_MODES.indexOf(String(v == null ? '' : v)) >= 0; },
 
-    _alertsCard() {
+    _alertsModeCard() {
         const mode = this._isAlertMode(this._alertsMode) ? this._alertsMode : 'calme';
         const pills = this._ALERT_MODES.map((m) =>
             '<button class="paper-tab' + (m === mode ? ' active' : '') + '" ' +
