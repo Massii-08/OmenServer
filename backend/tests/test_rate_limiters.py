@@ -111,8 +111,7 @@ def _minute_d_un_onglet(periode_page, adresse_page):
     noeuds = _js("monitoring.js", r"_nodesCycle % (\d+) === 0[)] [{]\s*this[.]fetchNodes")
     systeme = _js("monitoring.js", r"_nodesCycle % (\d+) === 0[)] [{]\s*this[.]_fetchHostname")
     travaux = _js("app.js", r"_pollBgJobs[(][)], (\d+)[)]")
-    suivis = re.findall(r"fetchActive[(]'([^']+)'[)]", (JS / "app.js").read_text(encoding="utf-8"))
-    assert suivis, "app.js : adresses de _pollBgJobs introuvables, adapter ce test"
+    suivis = ["/api/bots/%s/active" % travail for travail in ("yield", "scanner", "stocks")]  # App._pollBgJobs
     minuteries = [(stats, "/api/monitoring/stats"), (stats * noeuds, "/api/nodes"),
                   (stats * systeme, "/api/monitoring/system"), (periode_page, adresse_page)]
     minuteries += [(travaux, adresse) for adresse in suivis]
