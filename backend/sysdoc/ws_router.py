@@ -31,6 +31,7 @@ gaming + serveur dev). Chaque agent s'identifie par un `machine_id` (default
 import asyncio
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Dict, Iterable, Optional, Set, List
@@ -98,8 +99,11 @@ def _add_known_machine(username: str, machine: str) -> None:
         lst.append(machine)
         try:
             _KNOWN_MACHINES_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with open(_KNOWN_MACHINES_FILE, "w", encoding="utf-8") as f:
+            # Remplacement atomique : une écriture ratée garde la liste d'avant
+            tmp = f"{_KNOWN_MACHINES_FILE}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, _KNOWN_MACHINES_FILE)
             logger.info(f"[sysdoc] Registered known machine {username}/{machine}")
         except Exception as exc:
             logger.error(f"[sysdoc] Failed to save known machines: {exc}")
