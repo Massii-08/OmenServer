@@ -34,7 +34,7 @@ from backend.auth.access_control import (
     require_resource_access,
 )
 from backend.game_server.models import GameServer
-from backend.game_server import docker_manager
+from backend.game_server import backup_manager, docker_manager
 from backend.game_server.games_config import get_all_games, get_game_config
 
 logger = logging.getLogger("omenserver")
@@ -51,6 +51,16 @@ def _clean_jvm_flags(game_type: str, raw: Optional[str]) -> str:
     if flags and game_type != "minecraft":
         raise HTTPException(status_code=400, detail="Les flags JVM ne concernent que Minecraft Java.")
     return " ".join(flags)
+
+
+def _refuse_during_restore(server_id: int):
+    """Démarré au milieu d'une restauration, le serveur réécrirait un monde à
+    moitié remplacé."""
+    if backup_manager.is_restoring(server_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Restauration en cours : attends qu'elle soit finie pour démarrer le serveur.",
+        )
 
 
 # --- Schémas ---
@@ -348,6 +358,8 @@ def start_server(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Conteneur Docker non trouvé")
 
+    _refuse_during_restore(server_id)
+
     try:
         docker_manager.start_container(server.docker_id)
         server.status = "running"
@@ -401,6 +413,8 @@ def restart_server(
 
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Conteneur Docker non trouvé")
+
+    _refuse_during_restore(server_id)
 
     try:
         docker_manager.stop_container(server.docker_id)

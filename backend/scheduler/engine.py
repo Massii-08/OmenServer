@@ -63,7 +63,9 @@ def _execute_task(task_id: int):
                         logger.error(f"❌ Backup auto échoué: {e}")
 
             elif task.task_type == "restart":
-                if server.docker_id:
+                if backup_manager.is_restoring(server.id):
+                    logger.warning(f"⏰ Restart auto de '{server.name}' reporté : restauration en cours")
+                elif server.docker_id:
                     try:
                         docker_manager.stop_container(server.docker_id)
                         docker_manager.start_container(server.docker_id)
@@ -232,6 +234,13 @@ def start_scheduler():
         for task in tasks:
             _add_job(task)
         logger.info(f"⏰ Scheduler démarré: {len(tasks)} tâche(s) active(s)")
+
+        # Panel coupé pendant une sauvegarde : Minecraft n'enregistre plus tout seul
+        try:
+            backup_manager.resume_autosaves(
+                {s.id: s.docker_id for s in db.query(GameServer) if s.docker_id})
+        except Exception:
+            logger.error("Enregistrement automatique des serveurs non vérifié", exc_info=True)
     finally:
         db.close()
 
