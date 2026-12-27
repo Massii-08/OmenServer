@@ -303,6 +303,9 @@ async def startup_event():
     db = SessionLocal()
     try:
         adopt_orphans(db)
+    except Exception as e:  # noqa: BLE001 — base tenue : le site démarre quand même
+        db.rollback()
+        logger.error(f"🔧 Ressources sans propriétaire non rattachées, à refaire au prochain démarrage : {e}")
     finally:
         db.close()
 
@@ -320,6 +323,9 @@ async def startup_event():
             logger.info(f"🔧 Migration: {admin.username} → role=admin")
         if admins_without_role:
             db.commit()
+    except Exception as e:  # noqa: BLE001 — même raison
+        db.rollback()
+        logger.error(f"🔧 Rôle des admins non corrigé, à refaire au prochain démarrage : {e}")
     finally:
         db.close()
 

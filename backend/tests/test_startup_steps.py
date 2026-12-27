@@ -4,6 +4,7 @@
 qu'il lance (Docker, planificateur, bots, moissons, Market Pulse) sont factices.
 """
 import asyncio
+import sqlite3
 import types
 
 import pytest
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import backend.auth.accounts as comptes
 import backend.database as database
 import backend.main as main
 from backend.auth.models import User
@@ -30,7 +32,8 @@ def demarrage(monkeypatch, tmp_path):
     from backend.scheduler import engine as planificateur
 
     moteur = create_engine("sqlite:///%s" % (tmp_path / "omen.db"),
-                           connect_args={"check_same_thread": False})
+                           # attente courte d'une base tenue : le test reste rapide
+                           connect_args={"check_same_thread": False, "timeout": 0.2})
     fabrique = sessionmaker(autocommit=False, autoflush=False, bind=moteur)
     monkeypatch.setattr(database, "engine", moteur)
     monkeypatch.setattr(database, "SessionLocal", fabrique)
@@ -68,7 +71,7 @@ def demarrage(monkeypatch, tmp_path):
     db.commit()
     db.close()
     return types.SimpleNamespace(
-        appels=appels, pannes=pannes, session=fabrique, conteneurs=conteneurs, vrai_sftp=vrai_sftp,
+        base=tmp_path / "omen.db", appels=appels, pannes=pannes, session=fabrique, conteneurs=conteneurs, vrai_sftp=vrai_sftp,
         lancer=lambda: asyncio.run(main.startup_event()))
 
 
@@ -116,6 +119,52 @@ def test_une_etape_en_panne_n_empeche_pas_le_site_de_demarrer(demarrage, etape):
 
     attendues = set(ETAPES) - ({"sftp"} if etape == "docker" else set())
     assert attendues <= set(demarrage.appels)
+
+
+def _tenir_la_base(demarrage):
+    """Un autre programme en train d'écrire : lecture possible, écriture non."""
+    autre = sqlite3.connect(demarrage.base)
+    autre.execute("BEGIN IMMEDIATE")
+    return autre
+
+
+def test_base_tenue_le_rattachement_est_remis_au_demarrage_suivant(demarrage):
+    db = demarrage.session()
+    db.add(GameServer(id=1, name="monde", owner_id=7, docker_id="abc", status="running"))
+    db.commit()
+    db.close()
+    demarrage.conteneurs["abc"] = types.SimpleNamespace(status="running")
+    autre = _tenir_la_base(demarrage)
+
+    demarrage.lancer()                                  # ne lève pas
+
+    autre.close()
+    assert set(ETAPES) <= set(demarrage.appels)
+    demarrage.lancer()
+    db = demarrage.session()
+    assert db.get(GameServer, 1).owner_id == 1
+    db.close()
+
+
+def test_base_tenue_le_role_admin_est_remis_au_demarrage_suivant(demarrage, monkeypatch):
+    # Le bloc d'avant écarté : il écrit aussi, et masquerait celui-ci
+    monkeypatch.setattr(comptes, "adopt_orphans", lambda db: None)
+    db = demarrage.session()
+    db.get(User, 1).role = "player"
+    db.commit()
+    db.close()
+    _un_serveur(demarrage)
+    demarrage.conteneurs["abc"] = types.SimpleNamespace(status="running")
+    autre = _tenir_la_base(demarrage)
+
+    demarrage.lancer()                                  # ne lève pas
+
+    autre.close()
+    assert set(ETAPES) <= set(demarrage.appels)
+    demarrage.lancer()
+    db = demarrage.session()
+    assert db.get(User, 1).role == "admin"
+    db.close()
 
 
 @pytest.mark.parametrize("en_panne, etat", [([], "healthy"), (["planificateur"], "degraded")])
