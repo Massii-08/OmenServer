@@ -644,9 +644,15 @@ def _append_ledger(state_dir: str, record: Dict[str, Any], t: float) -> bool:
     path = _ledger_path(state_dir, _month_of(t))
     try:
         _ensure_dir(state_dir)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | _O_CLOEXEC, 0o600)
         try:
             _fchmod_600(fd)
+            # Ligne précédente coupée (disque plein, coupure de courant) : sans ce saut,
+            # la nôtre s'y collerait et sa dépense ne compterait plus.
+            if os.fstat(fd).st_size:
+                os.lseek(fd, -1, os.SEEK_END)
+                if os.read(fd, 1) != b"\n":
+                    data = b"\n" + data
             written = os.write(fd, data)
             if written != len(data):   # disque plein… : on termine la ligne
                 logger.warning("llm_gateway : écriture partielle du journal (%d/%d octets)",
