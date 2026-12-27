@@ -9312,17 +9312,17 @@ def test_lot15_a_legacy_line_never_gets_an_invented_contract(tmp_path, monkeypat
 
 # --- T3 — l'échéance ferme la position ------------------------------------ #
 
-def _nesn_last_at(market, price):
+def _nesn_last_at(market, price, when="2026-08-24T11:00:00"):
     market.candles["NESN.SW"] = [
-        {"ts": _ts(11), "open": price, "high": price, "low": price,
-         "close": price}]
+        {"ts": datetime.fromisoformat(when).timestamp(), "open": price,
+         "high": price, "low": price, "close": price}]
 
 
 def test_lot15_a_past_deadline_closes_the_position_at_market(tmp_path, monkeypatch):
     c, market = make_client(tmp_path, monkeypatch)
     pr.execute_coach_actions([coach_action()], source="daily")   # échéance 27/08 10:00
     assert len(coach_portfolio()["open_orders"]) == 1            # l'objectif limite
-    _nesn_last_at(market, 104.0)
+    _nesn_last_at(market, 104.0, "2026-08-27T09:45:00")          # séance du jour (81c, d)
     result = pr.tick_coach_account("2026-08-27T10:05:00")        # jeudi, SIX ouverte
     book = coach_portfolio()
     assert book["positions"] == []
@@ -9342,6 +9342,7 @@ def test_lot15_a_deadline_waits_for_the_market_to_open(tmp_path, monkeypatch):
     _nesn_last_at(market, 104.0)
     pr.tick_coach_account("2026-08-29T11:00:00")                  # samedi
     assert len(coach_portfolio()["positions"]) == 1
+    _nesn_last_at(market, 104.0, "2026-08-31T09:15:00")           # séance du jour (81c, d)
     pr.tick_coach_account("2026-08-31T09:30:00")                  # lundi, ouverture
     assert coach_portfolio()["positions"] == []
     assert coach_portfolio()["trades"][0]["exit_reason"] == "deadline"

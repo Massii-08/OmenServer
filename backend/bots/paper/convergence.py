@@ -2298,8 +2298,17 @@ def maybe_fire(now: Any = None,
         # ``coach_trader.gate_decision``) : sans elle, un digest tiré un
         # dimanche pouvait faire acheter une action que personne ne peut coter
         # avant lundi.
-        _execute_coach(execute_actions, coach_actions, now_iso, coach_error,
-                       coach_note)
+        #
+        # Piège 81c (b) — le moteur d'ordres parle en ISO naïf À L'HEURE DE
+        # ROME, cette couche en UTC naïf : on convertit ici, au seul point de
+        # passage. ``now_iso`` reste en UTC pour l'état, l'historique, le
+        # carnet et le push. Le ``replace`` est indispensable : ``astimezone``
+        # lirait sinon ce naïf dans le fuseau de la MACHINE.
+        from backend.bots.paper import coach_trader
+        _execute_coach(execute_actions, coach_actions,
+                       coach_trader._naive_local_iso(
+                           now_dt.replace(tzinfo=timezone.utc)),
+                       coach_error, coach_note)
 
     return {"fired": True, "reason": "ok", "factors": flags,
             "sent": sent, "llm": used_llm,

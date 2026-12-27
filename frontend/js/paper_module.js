@@ -661,9 +661,9 @@ const PaperModule = {
 
     // --------------------------------------------------------------- outillage
 
-    _toast(kind, msg) {
+    _toast(kind, msg, ms) {
         if (typeof Toast === 'undefined' || !Toast[kind]) return;
-        Toast[kind](msg);
+        Toast[kind](msg, ms);
     },
 
     // Nombre → null quand ce n'est pas un nombre exploitable (le backend peut
@@ -1574,7 +1574,7 @@ const PaperModule = {
         // puis on décide comment on veut être prévenu la prochaine fois.
         return this._statCards() + this._equityCard() + this._positionsCard() +
             this._reviewCard() + this._watchlistCard() + this._ordersCard() +
-            this._newsCard() + this._alertsCard() + this._resetCard();
+            this._newsCard() + this._alertsModeCard() + this._resetCard();
     },
 
     // --- Revue des positions : l'avis du coach sur ce que je DÉTIENS ---------
@@ -1645,7 +1645,7 @@ const PaperModule = {
 
     _isAlertMode(v) { return this._ALERT_MODES.indexOf(String(v == null ? '' : v)) >= 0; },
 
-    _alertsCard() {
+    _alertsModeCard() {
         const mode = this._isAlertMode(this._alertsMode) ? this._alertsMode : 'calme';
         const pills = this._ALERT_MODES.map((m) =>
             '<button class="paper-tab' + (m === mode ? ' active' : '') + '" ' +
@@ -2359,7 +2359,15 @@ const PaperModule = {
         const label = Lang.t(key);
         // Un code que le frontend ne connaît pas encore reste lisible : la
         // clé elle-même vaut mieux qu'un texte vide (piège i18n #12).
-        return label.indexOf('paper.confirm_') === 0 ? String(code || '') : label;
+        if (label.indexOf('paper.confirm_') === 0) return String(code || '');
+        if (code !== 'stop_kept') return label;
+        // Deux stops très proches (devises à 4 décimales) ne doivent pas
+        // s'afficher identiques.
+        const stop = this._n(item.stop);
+        const asked = this._n(item.asked);
+        const dec = this._num(stop, 2) === this._num(asked, 2) ? 4 : 2;
+        return label.replace('{stop}', () => this._num(stop, dec))
+            .replace('{asked}', () => this._num(asked, dec));
     },
 
     _orderConfirmPanel(state) {
@@ -2664,12 +2672,12 @@ const PaperModule = {
         }
         this._orderConfirm = null;
 
-        // Les avertissements du backend (thèse vide, pas de stop, risque > 2 %)
-        // sont affichés — on AVERTIT, on ne bloque JAMAIS.
+        // Les avertissements du backend (thèse vide, pas de stop, risque > 2 %,
+        // stop plus large écarté) sont affichés — on AVERTIT, on ne bloque JAMAIS.
         const warnings = (d && Array.isArray(d.warnings)) ? d.warnings : [];
         warnings.forEach((w) => {
-            const txt = (w && typeof w === 'object') ? (w.message || w.detail || w.code || '') : w;
-            if (txt) this._toast('warn', String(txt));
+            const txt = w ? this._confirmMessage(w) : '';
+            if (txt) this._toast('warn', txt, 8000);   // une phrase : 3,5 s ne suffisent pas
         });
         this._toast('success', Lang.t('paper.order_ok'));
         // L'ordre est PASSÉ : le brouillon a fait son travail, il disparaît.

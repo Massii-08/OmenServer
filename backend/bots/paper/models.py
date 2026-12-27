@@ -184,6 +184,19 @@ class Position:
     # sur lui que se calcule le multiple R du ``Trade``. ``None`` = ligne
     # ouverte avant ce lot (on retombe alors sur ``stop_loss``, comme avant).
     initial_stop: Optional[float] = None
+    # Piège 81c (a) — l'instant (ISO naïf, heure de Rome) où ``stop_loss`` a été
+    # DÉPLACÉ pour la dernière fois, par un ``adjust_stop`` ou par un renfort :
+    # le tick ne compare le stop qu'aux bougies ouvertes après. ``""`` = jamais
+    # déplacé depuis l'ouverture (et toute ligne d'avant ce champ) : c'est
+    # ``opened_at`` qui borne, comme avant.
+    stop_set_at: str = ""
+    # ... et le stop d'AVANT ce déplacement, avec l'instant où il avait lui-même
+    # été posé (``""`` = à l'ouverture). Yahoo est différé : une bougie qui a
+    # touché l'ancien stop peut n'être lue qu'après le déplacement. ``None`` =
+    # la ligne n'en avait pas. Les quatre champs ne s'écrivent qu'ensemble
+    # (cf. ``paper_router._set_stop``).
+    stop_before: Optional[float] = None
+    stop_before_at: str = ""
     # LOT 19 — ``"stop_in_noise"`` quand la porte du coach a CORRIGÉ le stop
     # de l'ordre d'ouverture (cf. ``coach_trader.gate_entry``) ; ``""`` = passé
     # tel que demandé (et tout ce qui précède ce lot). Posé sur l'ordre, porté
@@ -222,6 +235,9 @@ class Position:
             invalidation=_as_str(data.get("invalidation")),
             thesis_deadline=_as_opt_text(data.get("thesis_deadline")),
             initial_stop=_as_opt_float(data.get("initial_stop")),
+            stop_set_at=_as_str(data.get("stop_set_at")),
+            stop_before=_as_opt_float(data.get("stop_before")),
+            stop_before_at=_as_str(data.get("stop_before_at")),
             repair=_as_str(data.get("repair")),
             macro_theme=_as_str(data.get("macro_theme")),
         )

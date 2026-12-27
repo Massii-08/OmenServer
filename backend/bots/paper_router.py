@@ -34,7 +34,7 @@ import random
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -111,6 +111,9 @@ CANDLE_INTERVALS = ("15m", "1h", "1d", "1wk")
 # Assez fin pour voir un stop sauter, assez court pour ne pas relire l'histoire.
 TICK_RANGE = "1d"
 TICK_INTERVAL = "15m"
+# Piège 81c (d) — une échéance passée depuis plus de jours que ça se solde au
+# dernier cours connu même s'il est vieux : un titre radié ne cotera plus jamais.
+DEADLINE_GIVE_UP_D = 10
 
 # Fenêtre de l'analyse technique du coach (LOT 5) : une ANNÉE de bougies
 # quotidiennes. C'est le minimum pour que la moyenne 200 existe — en dessous,
@@ -628,7 +631,7 @@ def _open_long(portfolio, order, price, fx_rate, notional, fee, now_iso) -> None
             # weekly_improvement — même geste que setup/emotion.
             macro_theme=order.macro_theme))
     else:
-        _average_into(position, order, price, fx_rate)
+        _average_into(position, order, price, fx_rate, now_iso)
     portfolio.cash_chf = round(portfolio.cash_chf - cost, 2)
 
 
@@ -673,13 +676,36 @@ def _open_short(portfolio, order, price, fx_rate, notional, fee, now_iso) -> Non
             # weekly_improvement — même geste que setup/emotion.
             macro_theme=order.macro_theme))
     else:
-        _average_into(position, order, price, fx_rate)
+        _average_into(position, order, price, fx_rate, now_iso)
     portfolio.cash_chf = round(portfolio.cash_chf + notional - fee["total_chf"], 2)
 
 
+def _set_stop(position: models.Position, stop: float, now_iso: str) -> None:
+    """Déplace le stop d'une ligne DÉJÀ ouverte — le seul endroit qui le fait.
+
+    L'ancien stop et son instant sont gardés (piège 81c, a) : le tick juge chaque
+    bougie contre le stop qui valait quand elle s'est ouverte. Un stop inchangé
+    n'est pas un déplacement. Deux déplacements au même instant (renfort puis
+    ``adjust_stop`` d'une même passe) n'en font qu'un : l'intermédiaire n'a
+    jamais vécu.
+    """
+    if stop == position.stop_loss:
+        return
+    if position.stop_set_at != now_iso:
+        position.stop_before = position.stop_loss
+        position.stop_before_at = position.stop_set_at
+        position.stop_set_at = now_iso
+    position.stop_loss = stop
+
+
 def _average_into(position: models.Position, order: models.Order,
-                  price: float, fx_rate: float) -> None:
+                  price: float, fx_rate: float, now_iso: str) -> None:
     """Renforce une ligne existante : prix de revient pondéré, plan mis à jour.
+
+    Le stop retenu est le PLUS PROTECTEUR des deux (piège 81c, e) : la porte du
+    coach refuse déjà un renfort qui desserre, mais une embuscade armée avant un
+    resserrement, ou le compte d'un humain, n'y repassent pas. ``now_iso``
+    horodate le stop quand il change vraiment.
 
     La devise doit être la MÊME : deux cotations d'un même titre dans deux
     devises ne se moyennent pas (le prix de revient n'aurait plus d'unité).
@@ -697,14 +723,27 @@ def _average_into(position: models.Position, order: models.Order,
     if order.thesis:
         position.thesis = order.thesis
     if order.stop_loss is not None:
-        position.stop_loss = order.stop_loss
+        current = position.stop_loss
+        if (current is None
+                or (order.stop_loss > current if position.side == "long"
+                    else order.stop_loss < current)):
+            _set_stop(position, order.stop_loss, now_iso)
         # LOT 18 — un renfort ne réécrit pas le stop INITIAL ; il ne le pose
         # que si la ligne n'en avait aucun.
         if position.initial_stop is None:
-            position.initial_stop = order.stop_loss
+            position.initial_stop = position.stop_loss
     if order.target is not None:
         position.target = order.target
-    if order.risk_chf is not None:
+    if position.stop_loss is not None:
+        # Piège 81c (f) — le risque de TOUTE la ligne, pas celui du seul
+        # renfort : la limite par sens du coach (LOT 20) lit ce chiffre. Un
+        # stop au-delà du prix moyen verrouille un gain : plus rien à perdre.
+        distance = (position.avg_price - position.stop_loss
+                    if position.side == "long"
+                    else position.stop_loss - position.avg_price)
+        position.risk_chf = round(max(0.0, distance) * total
+                                  * float(fx_rate), 2)
+    elif order.risk_chf is not None:
         position.risk_chf = order.risk_chf
     if order.setup:
         position.setup = order.setup
@@ -1014,6 +1053,87 @@ def _window(candles: List[Dict[str, Any]], since: Optional[float]) -> List[Dict[
     return [c for c in rows if (c.get("ts") or 0) > since]
 
 
+def _first_stop_hit(position: models.Position, candles: List[Dict[str, Any]]
+                    ) -> Optional[Tuple[Dict[str, Any], float, float]]:
+    """La PREMIÈRE bougie qui touche le stop de protection, le prix de sortie et
+    le stop touché, ou ``None``. Partagée par les deux boucles de :func:`run_tick`, pour qu'elles
+    ne puissent pas juger le même stop différemment.
+
+    Piège 81c (a) — chaque bougie ouverte après l'entrée est jugée contre le stop
+    qui valait à SON ouverture : un stop remonté à 14:00 n'a rien à dire du creux
+    de 10:00, mais l'ancien, si, même quand cette bougie (différée) n'est lue
+    qu'après. Avant l'avant-dernier déplacement, on ne sait plus : ignorée. Lève
+    ``ValueError`` sur une ligne au sens illisible.
+    """
+    moved = _epoch(position.stop_set_at)
+    before = _epoch(position.stop_before_at)
+    for candle in _window(candles, _epoch(position.opened_at)):
+        at = candle.get("ts") or 0
+        if moved is None or at > moved:
+            stop = position.stop_loss
+        elif before is None or at > before:
+            stop = position.stop_before
+        else:
+            continue
+        price = fills.check_protective_stops(position.to_dict(), stop, candle)
+        if price is not None:
+            return candle, price, stop
+    return None
+
+
+def _stop_comes_first(order: models.Order, candle: Dict[str, Any],
+                      stop_candle: Dict[str, Any]) -> bool:
+    """Le stop de la ligne est-il réputé touché AVANT que cet ordre limite de
+    sortie ne s'exécute sur ``candle`` ? (piège 81c, c)
+
+    Une bougie ne dit pas dans quel ordre elle a vu ses extrêmes : à égalité, on
+    retient le stop. Sauf si elle OUVRE déjà au-delà de l'objectif — celui-là
+    est alors certainement parti en premier.
+    """
+    at, stop_at = candle.get("ts") or 0, stop_candle.get("ts") or 0
+    if at != stop_at:
+        return at > stop_at
+    opening, limit = _num(candle.get("open")), _num(order.limit_price)
+    if opening is None or limit is None:
+        return True
+    return opening < limit if order.side == "sell" else opening > limit
+
+
+def _deadline_price(symbol: str, candles: List[Dict[str, Any]], now_iso: str,
+                    left: float) -> Optional[float]:
+    """Le cours auquel solder une ligne à l'échéance (dernière clôture lisible),
+    ou ``None`` s'il faut attendre le tick suivant.
+
+    Piège 81c (d) : à l'ouverture, Yahoo (différé) rend encore la séance d'avant.
+    La bougie doit donc être du jour civil de ``now_iso``, dans le fuseau de la
+    place (:func:`radar._session`) ; pour une crypto, dater de moins de 24 h.
+    Au-delà de :data:`DEADLINE_GIVE_UP_D` jours de retard, le dernier cours connu
+    suffit. ``left`` : cf. :func:`coach_trader.days_left` (négatif, ici).
+    """
+    last = None
+    for candle in _window(candles, None):
+        if _num(candle.get("close")) is not None:
+            last = candle
+    if last is None:
+        return None
+    price = _num(last.get("close"))
+    if price <= 0:
+        return None
+    if left < -DEADLINE_GIVE_UP_D:
+        return price
+    try:
+        at, now = float(last.get("ts")), float(_local_epoch(now_iso))
+        if coach_trader.market_of(symbol) == "crypto":
+            return price if now - at < 86400 else None
+        radar = _radar()
+        days = [radar._session(symbol, datetime.fromtimestamp(
+            value, tz=timezone.utc).replace(tzinfo=None))[0]
+            for value in (at, now)]
+    except Exception:            # noqa: BLE001 — le tick ne lève jamais
+        return None              # bougie sans date, fuseau introuvable : on attend
+    return price if days[0] == days[1] else None
+
+
 def _holding_days(entry_at: Any, exit_at: Any) -> Optional[float]:
     """Durée de détention en jours (flottant), ou ``None`` si l'une des deux
     dates est illisible — sert à choisir la fenêtre de bougies de
@@ -1295,6 +1415,16 @@ def run_tick(portfolio: models.Portfolio, now_iso: str,
         candles = candles_for(order.symbol)
         if not candles:
             continue
+        # Piège 81c (c) — un OBJECTIF ne passe plus devant un stop touché avant
+        # lui : l'ordre reste ouvert, la boucle des stops ci-dessous solde la
+        # ligne et l'annule comme orphelin. Même si le taux de change manque à
+        # ce moment-là : mieux vaut attendre que vendre au mauvais prix.
+        stop_hit = None
+        if order.kind == "limit" and order.side in ("sell", "cover"):
+            line = _find_position(portfolio, order.symbol,
+                                  "long" if order.side == "sell" else "short")
+            if line is not None:
+                stop_hit = _first_stop_hit(line, candles)
         for candle in _window(candles, _epoch(order.created_at)):
             try:
                 price = fills.try_fill(order.to_dict(), candle)
@@ -1303,6 +1433,9 @@ def run_tick(portfolio: models.Portfolio, now_iso: str,
                 break
             if price is None:
                 continue
+            if stop_hit is not None \
+                    and _stop_comes_first(order, candle, stop_hit[0]):
+                break
             try:
                 fx_rate = fetch_fx(order.currency)
             except Exception as e:
@@ -1342,34 +1475,34 @@ def run_tick(portfolio: models.Portfolio, now_iso: str,
         candles = candles_for(position.symbol)
         if not candles:
             continue
-        for candle in _window(candles, _epoch(position.opened_at)):
-            try:
-                exit_price = fills.check_protective_stops(position.to_dict(),
-                                                          position.stop_loss, candle)
-            except ValueError as e:
-                errors.append({"symbol": position.symbol, "error": str(e)[:200]})
-                break
-            if exit_price is None:
-                continue
-            try:
-                fx_rate = fetch_fx(position.currency)
-            except Exception as e:
-                errors.append({"symbol": position.symbol, "error": str(e)[:200]})
-                break
-            try:
-                fill = close_position(portfolio, position, position.qty,
-                                      exit_price, fx_rate, now_iso, "stop")
-            except OrderError as e:
-                errors.append({"symbol": position.symbol, "error": str(e)})
-            else:
-                _attach_trade_extras(portfolio, fill, username)
-                stopped.append(fill)
-                # Bug des ordres de sortie ORPHELINS — même geste que la
-                # boucle des ordres ci-dessus : le stop protecteur qui vient
-                # de solder la ligne a pu annuler des ordres de sortie
-                # siblings (un objectif jamais atteint, par exemple).
-                cancelled.extend(fill.get("orphans_cancelled") or [])
-            break
+        try:
+            hit = _first_stop_hit(position, candles)
+        except ValueError as e:
+            errors.append({"symbol": position.symbol, "error": str(e)[:200]})
+            continue
+        if hit is None:
+            continue
+        try:
+            fx_rate = fetch_fx(position.currency)
+        except Exception as e:
+            errors.append({"symbol": position.symbol, "error": str(e)[:200]})
+            continue
+        try:
+            fill = close_position(portfolio, position, position.qty,
+                                  hit[1], fx_rate, now_iso, "stop")
+        except OrderError as e:
+            errors.append({"symbol": position.symbol, "error": str(e)})
+            continue
+        # Le stop qui a VRAIMENT vendu : l'ancien, si la bougie précède son
+        # déplacement (le trade réel et sa copie rendue, comme les extras).
+        portfolio.trades[-1].final_stop = fill["trade"]["final_stop"] = hit[2]
+        _attach_trade_extras(portfolio, fill, username)
+        stopped.append(fill)
+        # Bug des ordres de sortie ORPHELINS — même geste que la boucle des
+        # ordres ci-dessus : le stop protecteur qui vient de solder la ligne a
+        # pu annuler des ordres de sortie siblings (un objectif jamais
+        # atteint, par exemple).
+        cancelled.extend(fill.get("orphans_cancelled") or [])
 
     # LOT 15 — l'ÉCHÉANCE de la thèse ferme la position, sans attendre le LLM,
     # exactement comme un stop ou un objectif. Le radar juge ses idées à leur
@@ -1379,8 +1512,9 @@ def run_tick(portfolio: models.Portfolio, now_iso: str,
     # APRÈS les stops : une ligne stoppée dans la même fenêtre sort en
     # « stop », la vraie raison. Uniquement MARCHÉ OUVERT pour CE titre
     # (``coach_trader.tradable_now``) : pas d'exécution un samedi sous un prix
-    # que personne n'a vu — la clôture attend la prochaine ouverture. Au
-    # dernier cours connu (la dernière bougie de ``TICK_INTERVAL``), par le
+    # que personne n'a vu — la clôture attend la prochaine ouverture, et une
+    # bougie de CETTE séance-là (:func:`_deadline_price`). Au dernier cours
+    # connu (la dernière bougie de ``TICK_INTERVAL``), par le
     # chemin normal de clôture (``close_position`` -> ``_close_leg``) : l'objectif
     # limite devenu orphelin est annulé par le mécanisme du LOT 13.
     #
@@ -1398,11 +1532,8 @@ def run_tick(portfolio: models.Portfolio, now_iso: str,
         candles = candles_for(position.symbol)
         if not candles:
             continue
-        last = None
-        for candle in _window(candles, None):
-            if _num(candle.get("close")) is not None:
-                last = _num(candle.get("close"))
-        if last is None or last <= 0:
+        last = _deadline_price(position.symbol, candles, now_iso, left)
+        if last is None:
             continue
         try:
             fx_rate = fetch_fx(position.currency)
@@ -2143,9 +2274,13 @@ def _coach_reject_detail(code: str, decision: Dict[str, Any],
         if code == "stop_widen":
             stop = _num(decision.get("stop"))
             actuel = held.stop_loss if held is not None else None
-            return ("stop %.2f plus loin que le %.2f en place — un stop ne se "
-                    "desserre pas"
-                    % (stop or 0.0, actuel if actuel is not None else 0.0))
+            renfort = (str(decision.get("action") or "").strip().lower()
+                       in coach_trader.ENTRY_ACTIONS)
+            return ("stop %.2f plus loin que le %.2f en place — %s"
+                    % (stop or 0.0, actuel if actuel is not None else 0.0,
+                       "le stop d'un renfort vaut pour toute la ligne, il ne "
+                       "la desserre pas" if renfort
+                       else "un stop ne se desserre pas"))
         if code == "risk_high":
             stop = _num(decision.get("stop"))
             risk_chf = (abs(level - stop * float(quote["fx_rate"])) * qty
@@ -3018,7 +3153,7 @@ def _coach_move_stop(portfolio: models.Portfolio, symbol: str,
             detail="aucune position sur %s" % symbol)
 
     ancien = position.stop_loss
-    position.stop_loss = stop
+    _set_stop(position, stop, now_iso)
     detail = ("stop %.2f -> %.2f" % (ancien, stop) if ancien is not None
               else "stop posé à %.2f (la ligne n'en avait aucun)" % stop)
     return coach_trader.ledger_entry(now_iso, source, "adjust_stop", symbol,
@@ -4946,14 +5081,22 @@ def paper_place_order(data: OrderPayload,
     # Avertissements calculés sur la PROJECTION (avant exécution) : une position
     # en attente doit être avertie comme une position exécutée.
     projected = None
+    line_side = "long" if side == "buy" else "short"
+    existing = (_find_position(portfolio, symbol, line_side)
+                if side in ("buy", "short") else None)
     if side in ("buy", "short") and entry_estimate is not None:
-        existing = _find_position(portfolio, symbol,
-                                  "long" if side == "buy" else "short")
         held = existing.qty if existing is not None else 0
         projected = (held + qty) * entry_estimate * fx_rate
     equity = _coach_equity_chf(portfolio)
     warnings = compute_warnings(side, order.thesis, data.stop_loss, risk_chf,
                                 portfolio.initial_capital, projected, equity)
+    # Un renfort au stop plus large : ``_average_into`` garde celui de la ligne,
+    # il faut le dire. Lu AVANT ``execute_order``, qui modifie la ligne.
+    if existing is not None and data.stop_loss is not None \
+            and coach_trader._widens_stop(line_side, data.stop_loss,
+                                          existing.stop_loss):
+        warnings.append({"code": "stop_kept", "stop": existing.stop_loss,
+                         "asked": data.stop_loss, "currency": currency})
 
     # Porte de confirmation (LOT 3, C3) — AVANT toute exécution ou mise en
     # attente. ``level`` = le même prix de référence que ``risk_chf``/
@@ -7541,7 +7684,8 @@ def paper_create_alert(data: AlertPayload,
     """Pose une alerte de prix. Refuse une condition DÉJÀ vraie au moment de
     la création (une alerte qui tire à la seconde où on la pose ne sert à
     rien) — mais un cours introuvable n'empêche PAS d'armer : mieux vaut une
-    alerte posée que pas d'alerte du tout parce que Yahoo hoquette."""
+    alerte posée que pas d'alerte du tout parce que Yahoo hoquette. Un titre
+    que Yahoo ne connaît pas, lui, est refusé en 404."""
     symbol = quotes.canonical(data.symbol)
     if not symbol:
         raise HTTPException(status_code=400, detail="Symbole manquant.")
@@ -7560,6 +7704,8 @@ def paper_create_alert(data: AlertPayload,
     current_price = None
     try:
         current_price = quotes.get_quote(symbol).get("price")
+    except quotes.UnknownSymbol as e:     # sous-classe de QuoteError : d'abord
+        raise HTTPException(status_code=404, detail=str(e))
     except quotes.QuoteError:
         current_price = None      # cours indisponible -> on arme quand même
     if current_price is not None and price_alerts.condition_met(
