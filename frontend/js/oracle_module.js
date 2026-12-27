@@ -47,11 +47,12 @@ const OracleModule = {
                 </div>
             </div>`;
         this._syncVenuePills();
+        // Armé avant l'attente : page quittée pendant le chargement, unload() l'arrête.
+        this._pollInterval = setInterval(() => this._load(), 30000);
         await this._load();
         // Retire la classe d'entrée après l'animation (comme anim.js pour
         // .view-enter) → les refresh du poll ne ré-animent pas.
         setTimeout(() => { const w = document.getElementById('oracle-wrap'); if (w) w.classList.remove('oracle-enter'); }, 1400);
-        this._pollInterval = setInterval(() => this._load(), 30000);
     },
 
     _reducedMotion() {

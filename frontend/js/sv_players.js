@@ -47,12 +47,12 @@ const SvPlayers = {
         if (!el) return;
         el.innerHTML = `<div style="color:var(--text-muted)">⏳ ${Lang.t('common.loading')}</div>`;
         
-        const endpoint = this._currentSub === 'ops' ? 'ops' : this._currentSub === 'whitelist' ? 'whitelist' : 'banned';
-        const r = await Auth.apiCall(`/api/servers/${this._serverId}/players/${endpoint}`);
-        if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger)">${Lang.t('common.error')}</div>`; return; }
-        
-        const data = await r.json();
-        const players = data.players || [];
+        const sub = this._currentSub;
+        const r = await Auth.apiCall(`/api/servers/${this._serverId}/players/${sub}`);
+        const players = r && r.ok ? (await r.json()).players || [] : null;
+        const echec = players ? '' : await Auth.echec(r, 'SvPlayers._load()');
+        if (sub !== this._currentSub) return;   // une autre liste a été demandée entre-temps
+        if (echec) { el.innerHTML = echec; return; }
         
         const labels = {
             ops: {title:Lang.t('sv.pl.ops'), emoji:'', addLabel:Lang.t('sv.pl.add_op')}, 
@@ -121,12 +121,10 @@ const SvPlayers = {
         });
         
         if (r && r.ok) {
-            if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = `${name} ${Lang.t('sv.pl.added')}`; }
-            if (nameEl) nameEl.value = '';
+            Toast.success(`${name} ${Lang.t('sv.pl.added')}`);   // la liste relue efface le formulaire
             this._load();
         } else {
-            const err = r ? await r.json() : {};
-            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
+            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
         }
     },
 
@@ -134,5 +132,6 @@ const SvPlayers = {
         const endpoint = this._currentSub === 'ops' ? 'ops' : this._currentSub === 'whitelist' ? 'whitelist' : 'banned';
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/players/${endpoint}/${encodeURIComponent(name)}`, {method:'DELETE'});
         if (r && r.ok) this._load();
+        else Toast.error(await Auth.motif(r));
     },
 };

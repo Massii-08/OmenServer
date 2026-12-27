@@ -9,9 +9,12 @@ const BotsModule = {
  _bots: [],
  _selectedBot: null,
  _refreshInterval: null,
+ _ecran: null, // sous-écran ouvert (Yield, Scanner) : une réponse qui arrive après son départ ne dessine plus rien
+ _panneau: null, // dernière demande du panneau sous la liste (journal, tâches, code)
 
  async render(container) {
  console.log('[BotsModule] render() called');
+ this.unload(); // retour depuis un sous-écran : ses suivis s'arrêtent aussi
  this._container = container;
  container.innerHTML = `
  <div id="bots-module-container"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;"><div><h1 style="margin:0;">${Lang.t('bots.title')}</h1><p style="color:var(--text-muted);font-size:13px;margin-top:4px;">${Lang.t('bots.subtitle')}</p></div><div style="display:flex;gap:8px;align-items:center;">
@@ -24,14 +27,13 @@ const BotsModule = {
  <button class="btn btn-secondary" onclick="App.navigateTo('hub')">← Hub</button></div></div><div id="bot-create-form" style="display:none;margin-bottom:20px;"></div><div id="bots-grid"><div style="text-align:center;padding:20px;color:var(--text-muted);">${Lang.t('bots.loading')}</div></div><div id="bot-detail" style="display:none;margin-top:20px;"></div></div>
  `;
 
+ // Refresh auto toutes les 5s, armé avant l'attente : page quittée pendant la lecture, unload() l'arrête
+ this._refreshInterval = setInterval(() => this.loadBots(), 5000);
  try {
  await this.loadBots();
  } catch (e) {
  console.error('[BotsModule] loadBots error:', e);
  }
-
- // Refresh auto toutes les 5s
- this._refreshInterval = setInterval(() => this.loadBots(), 5000);
  },
 
  unload() {
@@ -41,11 +43,12 @@ const BotsModule = {
  }
  this._mcaMapStop();
  this._mcaWorkersStop();
- // Ne PAS arrêter le polling yield ici — le backend continue de tourner
- // On nettoie seulement l'interval, le jobId reste en mémoire pour reconnexion
- if (this._yieldState.pollInterval) {
- clearInterval(this._yieldState.pollInterval);
- this._yieldState.pollInterval = null;
+ this._ecran = null;
+ // Les travaux Yield et Scanner continuent côté serveur : on arrête seulement le suivi,
+ // le jobId reste en mémoire pour la reconnexion
+ for (const etat of [this._yieldState, this._scannerState]) {
+ clearInterval(etat.pollInterval);
+ etat.pollInterval = null;
  }
  // Coupe le poll du dashboard Oracle si on quitte l'onglet en étant dessus
  if (typeof OracleModule !== 'undefined' && OracleModule.unload) {
@@ -59,11 +62,19 @@ const BotsModule = {
  if (typeof StockScanModule !== 'undefined' && StockScanModule.unload) {
  StockScanModule.unload();
  }
+ // Idem pour AI Harvester (suivi + vue distante) et les extraits de lives (écouteurs)
+ if (typeof HarvesterModule !== 'undefined') HarvesterModule.unload();
+ if (typeof ClippingModule !== 'undefined') ClippingModule.unload();
  },
 
  async loadBots() {
+ const grid = document.getElementById('bots-grid');
  const r = await Auth.apiCall('/api/bots');
- if (!r || !r.ok) return;
+ if (!r || !r.ok) {
+ // Une liste déjà affichée reste ; sinon le motif, plutôt qu'un « Chargement… » sans fin
+ if (grid && !grid.querySelector('.bots-grid-bento')) grid.innerHTML = await Auth.echec(r, 'BotsModule.loadBots()');
+ return;
+ }
  this._bots = await r.json();
  this._renderGrid();
  },
@@ -239,8 +250,8 @@ const BotsModule = {
 
  const actions = [
  b.status === 'running'
- ? `<button class="btn btn-ghost btn-sm danger-action" onclick="event.stopPropagation();BotsModule.stopBot(${b.id})">Stop</button>`
- : `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.startBot(${b.id})">Start</button>`,
+ ? `<button class="btn btn-ghost btn-sm danger-action" onclick="event.stopPropagation();BotsModule.stopBot(${b.id})">${Lang.t('common.stop')}</button>`
+ : `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.startBot(${b.id})">${Lang.t('common.start')}</button>`,
  canManage ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.openEditor(${b.id})">Code</button>` : '',
  canManage ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.showScheduler(${b.id})">${Lang.t('bots.schedule')}</button>` : '',
  isOwner ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();SharingModal.open(${b.id},'bot')" title="${Lang.t('sharing.title')}">${(Lang.t('sharing.share_btn')||'').startsWith('sharing.') ? 'Share' : Lang.t('sharing.share_btn')}</button>` : '',
@@ -249,11 +260,11 @@ const BotsModule = {
 
  return buildBotCard({
  icon: typeTickers[b.bot_type] || 'BOT',
- name: b.name,
- type: b.bot_type,
- desc: b.description || Lang.t('bots.no_desc'),
+ name: esc(b.name),
+ type: esc(b.bot_type),
+ desc: esc(b.description || Lang.t('bots.no_desc')),
  status: statusKey,
- statusLabel: statusLabels[b.status] || b.status,
+ statusLabel: esc(statusLabels[b.status] || b.status),
  onClick: `BotsModule.selectBot(${b.id})`,
  actions,
  selected: this._selectedBot?.id === b.id,
@@ -281,7 +292,7 @@ const BotsModule = {
  if (!form) return;
  form.style.display = 'block';
  form.innerHTML = `
- <div class="card"><h3 style="margin:0 0 16px;">${Lang.t('bots.create')}</h3><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;"><div><label class="form-label">${Lang.t('bots.name')}</label><input id="bot-name" class="form-input" placeholder="Mon bot trading" /></div><div><label class="form-label">Type</label><select id="bot-type" class="form-input"><option value="custom">Custom</option><option value="trading">Trading</option><option value="gaming">Gaming</option><option value="scraper">Scraper</option><option value="analysis">${Lang.t('bots.analysis')}</option></select></div><div><label class="form-label">Description</label><input id="bot-desc" class="form-input" placeholder="Ce bot fait..." /></div></div><div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" onclick="BotsModule.createBot()">${Lang.t('common.save')}</button><button class="btn btn-secondary" onclick="document.getElementById('bot-create-form').style.display='none'">${Lang.t('common.cancel')}</button><span id="bot-create-msg" style="font-size:13px;"></span></div></div>`;
+ <div class="card"><h3 style="margin:0 0 16px;">${Lang.t('bots.create')}</h3><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;"><div><label class="form-label">${Lang.t('bots.name')}</label><input id="bot-name" class="form-input" placeholder="${Lang.t('bots.name_hint')}" /></div><div><label class="form-label">Type</label><select id="bot-type" class="form-input"><option value="custom">Custom</option><option value="trading">Trading</option><option value="gaming">Gaming</option><option value="scraper">Scraper</option><option value="analysis">${Lang.t('bots.analysis')}</option></select></div><div><label class="form-label">Description</label><input id="bot-desc" class="form-input" placeholder="Ce bot fait..." /></div></div><div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" onclick="BotsModule.createBot()">${Lang.t('common.save')}</button><button class="btn btn-secondary" onclick="document.getElementById('bot-create-form').style.display='none'">${Lang.t('common.cancel')}</button><span id="bot-create-msg" style="font-size:13px;"></span></div></div>`;
  },
 
  async createBot() {
@@ -301,7 +312,7 @@ const BotsModule = {
  document.getElementById('bot-create-form').style.display = 'none';
  await this.loadBots();
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 
@@ -319,6 +330,7 @@ const BotsModule = {
  async stopBot(id) {
  const r = await Auth.apiCall(`/api/bots/${id}/stop`, { method: 'POST' });
  if (r && r.ok) await this.loadBots();
+ else Toast.error(await Auth.motif(r));
  },
 
  async deleteBot(id) {
@@ -326,8 +338,11 @@ const BotsModule = {
  const r = await Auth.apiCall(`/api/bots/${id}`, { method: 'DELETE' });
  if (r && r.ok) {
  this._selectedBot = null;
- document.getElementById('bot-detail').style.display = 'none';
+ const detail = document.getElementById('bot-detail');
+ if (detail) detail.style.display = 'none';
  await this.loadBots();
+ } else {
+ Toast.error(await Auth.motif(r));
  }
  },
 
@@ -343,12 +358,16 @@ const BotsModule = {
  detail.style.display = 'block';
 
  // Charger les logs
+ const demande = this._panneau = {};
  const lr = await Auth.apiCall(`/api/bots/${id}/logs`);
- const logs = lr && lr.ok ? await lr.json() : { logs: [] };
+ const logs = lr && lr.ok ? await lr.json() : null;
+ const echec = logs ? '' : await Auth.echec(lr, `BotsModule.showBotDetail(${Number(id)})`);
+ if (demande !== this._panneau) return; // un autre bot ou un autre bouton entre-temps
+ if (!logs) { detail.innerHTML = echec; return; }
  const bot = this._bots.find(b => b.id === id);
 
  detail.innerHTML = `
- <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><h3 style="margin:0;">${Lang.t('bots.logs')} — ${bot?.name || 'Bot'}</h3><div style="display:flex;gap:8px;align-items:center;"><span style="font-size:11px;color:var(--text-muted);">${logs.logs.length} ${Lang.t('bots.lines')}</span><button class="btn btn-secondary btn-sm" onclick="BotsModule.showBotDetail(${id})">${Lang.t('common.refresh')}</button></div></div><div id="bot-logs-terminal" style="background:#0d1117;border-radius:8px;padding:12px;max-height:350px;overflow-y:auto;font-family:'Fira Code',monospace;font-size:12px;line-height:1.6;color:#c9d1d9;">
+ <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><h3 style="margin:0;">${Lang.t('bots.logs')} — ${esc(bot?.name || 'Bot')}</h3><div style="display:flex;gap:8px;align-items:center;"><span style="font-size:11px;color:var(--text-muted);">${logs.logs.length} ${Lang.t('bots.lines')}</span><button class="btn btn-secondary btn-sm" onclick="BotsModule.showBotDetail(${id})">${Lang.t('common.refresh')}</button></div></div><div id="bot-logs-terminal" style="background:#0d1117;border-radius:8px;padding:12px;max-height:350px;overflow-y:auto;font-family:'Fira Code',monospace;font-size:12px;line-height:1.6;color:#c9d1d9;">
  ${logs.logs.length > 0 
  ? logs.logs.map((l, i) => `<div style="display:flex;gap:8px;"><span style="color:#6b7280;min-width:28px;text-align:right;user-select:none;">${i+1}</span><span>${l.replace(/</g,'&lt;')}</span></div>`).join('')
  : `<div style="color:#6b7280;text-align:center;padding:20px;">${Lang.t('bots.no_logs')}</div>`
@@ -370,8 +389,12 @@ const BotsModule = {
  const botName = bot?.name || 'Bot';
 
  // Charger les tâches planifiées du bot
+ const demande = this._panneau = {};
  const tr = await Auth.apiCall(`/api/scheduler/bot/${botId}`);
- const tasks = (tr && tr.ok) ? await tr.json() : [];
+ const tasks = (tr && tr.ok) ? await tr.json() : null;
+ const echec = tasks ? '' : await Auth.echec(tr, `BotsModule.showScheduler(${Number(botId)})`);
+ if (demande !== this._panneau) return;
+ if (!tasks) { detail.innerHTML = echec; return; }
  const taskList = Array.isArray(tasks) ? tasks : (tasks.tasks || []);
 
  const taskLabels = {
@@ -381,7 +404,7 @@ const BotsModule = {
  };
 
  detail.innerHTML = `
- <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;"><h3 style="margin:0;">${Lang.t('bots.schedule')} — ${botName}</h3><button class="btn btn-secondary btn-sm" onclick="document.getElementById('bot-detail').style.display='none'">${Lang.t('common.close')}</button></div><!-- Formulaire nouvelle tâche --><div style="background:var(--bg-elev-3);border-radius:8px;padding:14px;margin-bottom:16px;border:1px solid var(--border);"><div style="font-size:13px;font-weight:600;margin-bottom:10px;">${Lang.t('bots.new_sched_task')}</div><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.type')}</label><select id="bot-sched-type" class="form-input" style="margin-top:4px;"><option value="bot_start">${Lang.t('scheduler.bot_start')}</option><option value="bot_stop">${Lang.t('scheduler.bot_stop')}</option><option value="bot_restart">${Lang.t('scheduler.bot_restart')}</option></select></div><div style="flex:1;min-width:110px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.mode')}</label><select id="bot-sched-mode" class="form-input" style="margin-top:4px;" onchange="BotsModule._onBotSchedModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="bot-sched-interval-row" style="display:flex;gap:8px;align-items:flex-end;margin-top:8px;"><div style="flex:1;min-width:100px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.interval')}</label><select id="bot-sched-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="3">3h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option><option value="48">48h</option><option value="168">${Lang.t('scheduler.week')}</option></select></div><button class="btn btn-primary" onclick="BotsModule.createBotTask(${botId})">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="bot-sched-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;"><div><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.time')}</label><input type="time" id="bot-sched-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="BotsModule.createBotTask(${botId})">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="bot-day-daily" checked onchange="BotsModule._onBotDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div><div id="bot-sched-msg" style="font-size:12px;margin-top:8px;"></div></div><!-- Liste des tâches -->
+ <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;"><h3 style="margin:0;">${Lang.t('bots.schedule')} — ${esc(botName)}</h3><button class="btn btn-secondary btn-sm" onclick="document.getElementById('bot-detail').style.display='none'">${Lang.t('common.close')}</button></div><!-- Formulaire nouvelle tâche --><div style="background:var(--bg-elev-3);border-radius:8px;padding:14px;margin-bottom:16px;border:1px solid var(--border);"><div style="font-size:13px;font-weight:600;margin-bottom:10px;">${Lang.t('bots.new_sched_task')}</div><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.type')}</label><select id="bot-sched-type" class="form-input" style="margin-top:4px;"><option value="bot_start">${Lang.t('scheduler.bot_start')}</option><option value="bot_stop">${Lang.t('scheduler.bot_stop')}</option><option value="bot_restart">${Lang.t('scheduler.bot_restart')}</option></select></div><div style="flex:1;min-width:110px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.mode')}</label><select id="bot-sched-mode" class="form-input" style="margin-top:4px;" onchange="BotsModule._onBotSchedModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="bot-sched-interval-row" style="display:flex;gap:8px;align-items:flex-end;margin-top:8px;"><div style="flex:1;min-width:100px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.interval')}</label><select id="bot-sched-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="3">3h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option><option value="48">48h</option><option value="168">${Lang.t('scheduler.week')}</option></select></div><button class="btn btn-primary" onclick="BotsModule.createBotTask(${botId})">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="bot-sched-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;"><div><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.time')}</label><input type="time" id="bot-sched-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="BotsModule.createBotTask(${botId})">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="bot-day-daily" checked onchange="BotsModule._onBotDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="bot-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div><div id="bot-sched-msg" style="font-size:12px;margin-top:8px;"></div></div><!-- Liste des tâches -->
  ${taskList.length === 0 ? `
  <div style="text-align:center;padding:24px;color:var(--text-muted);font-size:13px;">
  
@@ -392,13 +415,13 @@ const BotsModule = {
  ${taskList.map(t => {
  const locale = Lang.t('common.locale') || 'fr-FR';
  return `
- <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskLabels[t.task_type] || 'Task'}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${taskLabels[t.task_type] || t.task_type}</div><div style="font-size:11px;color:var(--text-muted);">
- ${t.schedule_time ? ('' + Lang.t('scheduler.at') + ' ' + t.schedule_time + ' (' + (t.schedule_days || 'daily') + ')') : ('' + Lang.t('scheduler.every') + ' ' + t.interval_hours + 'h')}
+ <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskLabels[t.task_type] || 'Task'}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${esc(taskLabels[t.task_type] || t.task_type)}</div><div style="font-size:11px;color:var(--text-muted);">
+ ${esc(Lang.horaire(t))}
  ${t.next_run ? ` · ${Lang.t('bots.next_run')}: ${new Date(t.next_run).toLocaleString(locale)}` : ''}
  ${t.last_run ? ` · ${Lang.t('bots.last_run')}: ${new Date(t.last_run).toLocaleString(locale)}` : ''}
  </div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled ? 'rgba(74,222,128,0.15)' : 'rgba(255,255,255,0.05)'};color:${t.enabled ? 'var(--accent)' : 'var(--text-muted)'};">
  ${t.enabled ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}
- </span><button class="btn btn-sm btn-secondary" onclick="BotsModule.toggleBotTask(${t.id}, ${botId})" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled ? 'Pause' : 'Resume'}</button><button class="btn btn-sm btn-secondary" onclick="BotsModule.deleteBotTask(${t.id}, ${botId})" style="color:var(--danger);" title="Delete">Del</button></div></div>`;
+ </span><button class="btn btn-sm btn-secondary" onclick="BotsModule.toggleBotTask(${t.id}, ${botId})">${Lang.t(t.enabled ? 'common.pause' : 'common.resume')}</button><button class="btn btn-sm btn-secondary" onclick="BotsModule.deleteBotTask(${t.id}, ${botId})" style="color:var(--danger);">${Lang.t('common.delete')}</button></div></div>`;
  }).join('')}
  </div>
  `}
@@ -444,7 +467,8 @@ const BotsModule = {
 
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('scheduler.created'); }
- setTimeout(() => this.showScheduler(botId), 500);
+ const demande = this._panneau;
+ setTimeout(() => { if (demande === this._panneau) this.showScheduler(botId); }, 500);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
@@ -452,13 +476,15 @@ const BotsModule = {
  },
 
  async toggleBotTask(taskId, botId) {
- await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
+ if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
  await this.showScheduler(botId);
  },
 
  async deleteBotTask(taskId, botId) {
  if (!confirm(Lang.t('bots.delete_task_confirm'))) return;
- await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
+ if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
  await this.showScheduler(botId);
  },
 
@@ -469,21 +495,28 @@ const BotsModule = {
  if (!detail) return;
  detail.style.display = 'block';
 
+ const demande = this._panneau = {};
  const cr = await Auth.apiCall(`/api/bots/${id}/code`);
- const data = cr && cr.ok ? await cr.json() : { code: '' };
+ const data = cr && cr.ok ? await cr.json() : null;
+ const echec = data ? '' : await Auth.echec(cr, `BotsModule.openEditor(${Number(id)})`);
+ if (demande !== this._panneau) return;
+ // Code illisible : pas d'éditeur, « Enregistrer » y remplacerait le script par du vide
+ if (!data) { detail.innerHTML = echec; return; }
  const bot = this._bots.find(b => b.id === id);
 
  detail.innerHTML = `
- <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><h3 style="margin:0;">${Lang.t('bots.editor')} — ${bot?.name || 'Bot'}</h3><div style="display:flex;gap:8px;align-items:center;"><span style="font-size:11px;color:var(--text-muted);">${Lang.t('bots.save_hint')}</span><span id="code-save-msg" style="font-size:12px;"></span><button class="btn btn-primary btn-sm" onclick="BotsModule.saveCode(${id})">${Lang.t('common.save')}</button></div></div><textarea id="bot-code-editor" spellcheck="false" style="width:100%;min-height:400px;background:#0d1117;color:#c9d1d9;border:1px solid var(--border);border-radius:8px;padding:16px;font-family:'Fira Code',monospace;font-size:13px;line-height:1.6;resize:vertical;tab-size:4;outline:none;">${data.code.replace(/</g,'&lt;')}</textarea></div>`;
+ <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><h3 style="margin:0;">${Lang.t('bots.editor')} — ${esc(bot?.name || 'Bot')}</h3><div style="display:flex;gap:8px;align-items:center;"><span style="font-size:11px;color:var(--text-muted);">${Lang.t('bots.save_hint')}</span><span id="code-save-msg" style="font-size:12px;"></span><button class="btn btn-primary btn-sm" onclick="BotsModule.saveCode(${id})">${Lang.t('common.save')}</button></div></div><textarea id="bot-code-editor" spellcheck="false" style="width:100%;min-height:400px;background:#0d1117;color:#c9d1d9;border:1px solid var(--border);border-radius:8px;padding:16px;font-family:'Fira Code',monospace;font-size:13px;line-height:1.6;resize:vertical;tab-size:4;outline:none;"></textarea></div>`;
  // Support Tab dans l'éditeur
  const editor = document.getElementById('bot-code-editor');
  if (editor) {
+ // .value garde le code à l'identique (dans le HTML, un « &lt; » du code devenait « < »)
+ editor.value = data.code || '';
  editor.addEventListener('keydown', (e) => {
  if (e.key === 'Tab') {
  e.preventDefault();
  const start = editor.selectionStart;
  const end = editor.selectionEnd;
- editor.value = editor.value.substring(0, start) + ' ' + editor.value.substring(end);
+ editor.value = editor.value.substring(0, start) + '    ' + editor.value.substring(end);
  editor.selectionStart = editor.selectionEnd = start + 4;
  }
  if (e.key === 's' && (e.ctrlKey || e.metaKey)) {
@@ -496,7 +529,9 @@ const BotsModule = {
  },
 
  async saveCode(id) {
- const code = document.getElementById('bot-code-editor')?.value || '';
+ const editor = document.getElementById('bot-code-editor');
+ if (!editor) return;
+ const code = editor.value;
  const msg = document.getElementById('code-save-msg');
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = '⏳...'; }
 
@@ -508,7 +543,7 @@ const BotsModule = {
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('bots.saved'); }
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 
@@ -533,12 +568,14 @@ const BotsModule = {
 
  const content = this._container || document.getElementById('bots-module-container')?.parentElement;
  if (!content) return;
+ const ecran = this._ecran = {};
 
  // Vérifier s'il y a un job actif avant de réinitialiser
  try {
  const r = await Auth.apiCall('/api/bots/yield/active');
  if (r && r.ok) {
  const data = await r.json();
+ if (ecran !== this._ecran) return; // page quittée entre-temps
  if (data.found) {
  // Reconnexion automatique au job existant
  this._yieldState.jobId = data.job_id;
@@ -572,6 +609,7 @@ const BotsModule = {
 
  // Charger l'usage
  await this._loadYieldUsage();
+ if (ecran !== this._ecran) return;
 
  this._renderYieldUpload(content);
  },
@@ -718,6 +756,7 @@ const BotsModule = {
  async _launchYieldBot() {
  const file = this._yieldState.file;
  if (!file) return;
+ const ecran = this._ecran;
 
  const btn = document.getElementById('yield-launch-btn');
  if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
@@ -761,7 +800,7 @@ const BotsModule = {
 
  // 3. Passer à l'écran de suivi
  this._yieldState.status = 'running';
- this._renderYieldRunning();
+ if (ecran === this._ecran) this._renderYieldRunning();
 
  } catch (e) {
  if (btn) { btn.disabled = false; btn.textContent = Lang.t('yield.launch'); }
@@ -780,7 +819,7 @@ const BotsModule = {
  const modeLabel = mode === 'all' ? Lang.t('yield.mode_all') : Lang.t('yield.mode_recalculate');
 
  container.innerHTML = `
- <div class="yield-header"><div class="yield-header-left"><span class="b-ticker">YLD</span><div><h1 style="margin:0;font-size:22px;">${Lang.t('yield.title')} — <span class="yield-pulse"></span>${Lang.t('yield.running')}</h1><p style="color:var(--text-muted);font-size:13px;margin-top:2px;">${this._yieldState.file?.name || ''} · ${modeLabel}</p></div></div></div><div class="card" style="margin-bottom:16px;"><!-- Progress --><div class="yield-progress-container"><div class="yield-progress-bar"><div id="yield-progress-fill" class="yield-progress-fill" style="width:0%"></div></div><div class="yield-progress-text"><span id="yield-progress-label">${Lang.t('yield.processing')} 0/0</span><span id="yield-progress-percent" class="yield-progress-percent">0%</span></div></div><!-- Stats (mis à jour en live) --><div class="yield-stats"><div class="yield-stat-card success"><div id="yield-stat-updated" class="yield-stat-value">0</div><div class="yield-stat-label">${Lang.t('yield.updated')}</div></div><div class="yield-stat-card warning"><div id="yield-stat-skipped" class="yield-stat-value">0</div><div class="yield-stat-label">${Lang.t('yield.skipped')}</div></div><div class="yield-stat-card error"><div id="yield-stat-errors" class="yield-stat-value">0</div><div class="yield-stat-label">${Lang.t('yield.errors')}</div></div></div></div><!-- Logs terminal --><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><h3 style="margin:0;">${Lang.t('yield.logs')}</h3>
+ <div class="yield-header"><div class="yield-header-left"><span class="b-ticker">YLD</span><div><h1 style="margin:0;font-size:22px;">${Lang.t('yield.title')} — <span class="yield-pulse"></span>${Lang.t('yield.running')}</h1><p style="color:var(--text-muted);font-size:13px;margin-top:2px;">${esc(this._yieldState.file?.name || '')} · ${modeLabel}</p></div></div></div><div class="card" style="margin-bottom:16px;"><!-- Progress --><div class="yield-progress-container"><div class="yield-progress-bar"><div id="yield-progress-fill" class="yield-progress-fill" style="width:0%"></div></div><div class="yield-progress-text"><span id="yield-progress-label">${Lang.t('yield.processing')} 0/0</span><span id="yield-progress-percent" class="yield-progress-percent">0%</span></div></div><!-- Stats (mis à jour en live) --><div class="yield-stats"><div class="yield-stat-card success"><div id="yield-stat-updated" class="yield-stat-value">0</div><div class="yield-stat-label">${Lang.t('yield.updated')}</div></div><div class="yield-stat-card warning"><div id="yield-stat-skipped" class="yield-stat-value">0</div><div class="yield-stat-label">${Lang.t('yield.skipped')}</div></div><div class="yield-stat-card error"><div id="yield-stat-errors" class="yield-stat-value">0</div><div class="yield-stat-label">${Lang.t('yield.errors')}</div></div></div></div><!-- Logs terminal --><div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><h3 style="margin:0;">${Lang.t('yield.logs')}</h3>
  ${mode === 'all' ? `<button class="btn btn-danger btn-sm" onclick="BotsModule._stopYieldBot()">${Lang.t('yield.stop')}</button>` : ''}
  </div><div id="yield-logs" class="yield-terminal"><div style="color:#6b7280;text-align:center;padding:20px;">⏳ ${Lang.t('yield.running')}</div></div></div>
  `;
@@ -803,12 +842,14 @@ const BotsModule = {
  async _pollYieldStatus() {
  const jobId = this._yieldState.jobId;
  if (!jobId) return;
+ const ecran = this._ecran;
 
  try {
  const r = await Auth.apiCall(`/api/bots/yield/status/${jobId}`);
  if (!r || !r.ok) return;
 
  const data = await r.json();
+ if (ecran !== this._ecran) return;
 
  // Mettre à jour la progression
  const fill = document.getElementById('yield-progress-fill');
@@ -846,7 +887,7 @@ const BotsModule = {
  this._yieldState.pollInterval = null;
 
  // Attendre un petit moment pour que les derniers logs arrivent
- setTimeout(() => this._renderYieldCompleted(data), 1000);
+ setTimeout(() => { if (ecran === this._ecran) this._renderYieldCompleted(data); }, 1000);
  }
 
  } catch (e) {
@@ -881,7 +922,7 @@ const BotsModule = {
  ? data.logs.map((l, i) => `
  <div class="yield-log-line"><span class="yield-log-num">${i + 1}</span><span class="yield-log-content">${l.replace(/</g, '&lt;')}</span></div>
  `).join('')
- : '<div style="color:#6b7280;text-align:center;padding:20px;">No logs</div>'
+ : '<div style="color:#6b7280;text-align:center;padding:20px;">—</div>'
  }
  </div></div>
  `;
@@ -923,7 +964,8 @@ const BotsModule = {
  if (!jobId) return;
 
  try {
- await Auth.apiCall(`/api/bots/yield/stop/${jobId}`, { method: 'POST' });
+ const r = await Auth.apiCall(`/api/bots/yield/stop/${jobId}`, { method: 'POST' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
  } catch (e) {
  console.error('[YieldBot] Stop error:', e);
  }
@@ -933,6 +975,7 @@ const BotsModule = {
  const jobId = this._yieldState.jobId;
  const skip = this._yieldState.processedCount || 0;
  if (!jobId || skip === 0) return;
+ const ecran = this._ecran;
 
  try {
  const runR = await Auth.apiCall(`/api/bots/yield/run/${jobId}`, {
@@ -950,7 +993,7 @@ const BotsModule = {
  }
 
  this._yieldState.status = 'running';
- this._renderYieldRunning();
+ if (ecran === this._ecran) this._renderYieldRunning();
  } catch (e) {
  console.error('[YieldBot] Resume error:', e);
  Toast.error(`Resume failed: ${e.message}`);
@@ -962,6 +1005,7 @@ const BotsModule = {
  * Utilisé quand l'utilisateur veut explicitement relancer avec un autre fichier.
  */
  async _startNewYieldJob() {
+ const ecran = this._ecran = {};
  this._yieldState.jobId = null;
  this._yieldState.file = null;
  this._yieldState.status = null;
@@ -974,7 +1018,7 @@ const BotsModule = {
  }
 
  await this._loadYieldUsage();
- this._renderYieldUpload();
+ if (ecran === this._ecran) this._renderYieldUpload();
  },
 
  // ============ BOND SCANNER ============
@@ -998,12 +1042,14 @@ const BotsModule = {
  clearInterval(this._refreshInterval);
  this._refreshInterval = null;
  }
+ const ecran = this._ecran = {};
 
  // Check for active job
  try {
  const r = await Auth.apiCall('/api/bots/scanner/active');
  if (r && r.ok) {
  const data = await r.json();
+ if (ecran !== this._ecran) return;
  if (data.found) {
  this._scannerState.jobId = data.job_id;
  this._scannerState.status = data.status;
@@ -1022,7 +1068,7 @@ const BotsModule = {
  this._scannerState.jobId = null;
  this._scannerState.status = null;
  await this._loadScannerUsage();
- this._renderScannerConfig();
+ if (ecran === this._ecran) this._renderScannerConfig();
  },
 
  async openMCAgent() {
@@ -3282,14 +3328,14 @@ const BotsModule = {
  oninput="BotsModule._scannerState.minYield=parseFloat(this.value);document.getElementById('scanner-yield-value').textContent=this.value+'%'"><span style="font-size:11px;color:var(--text-muted);">10%</span></div></div><!-- Task 15 — Target count (renamed from "max results") --><div class="yield-threshold-container" style="margin-bottom:14px;padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><label style="font-size:13px;font-weight:600;"> ${Lang.t('scanner.target_count')}</label><span id="scanner-targetcount-value" style="font-size:14px;font-weight:700;color:var(--accent);">${s.targetCount}</span></div><div style="display:flex;align-items:center;gap:10px;"><span style="font-size:11px;color:var(--text-muted);">1</span><input type="range" id="scanner-targetcount-slider" min="1" max="100" step="1" value="${s.targetCount}"
  style="flex:1;accent-color:var(--accent);cursor:pointer;"
  oninput="BotsModule._scannerState.targetCount=parseInt(this.value);document.getElementById('scanner-targetcount-value').textContent=this.value"><span style="font-size:11px;color:var(--text-muted);">100</span></div><div style="font-size:11px;color:var(--text-muted);margin-top:4px;">${Lang.t('scanner.target_count_hint')}</div></div><!-- Scadenza + Rating + Valute --><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;"><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><label style="font-size:13px;font-weight:600;">${Lang.t('scanner.maturity')}</label><select id="scanner-maturity" class="form-input" style="margin-top:8px;"
- onchange="BotsModule._scannerState.maxMaturity=parseInt(this.value)"><option value="5" ${s.maxMaturity===5?'selected':''}>5 anni</option><option value="7" ${s.maxMaturity===7?'selected':''}>7 anni</option><option value="9" ${s.maxMaturity===9?'selected':''}>9 anni</option><option value="12" ${s.maxMaturity===12?'selected':''}>12 anni</option><option value="15" ${s.maxMaturity===15?'selected':''}>15 anni</option></select></div><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><label style="font-size:13px;font-weight:600;">⭐ ${Lang.t('scanner.rating')}</label><select id="scanner-rating" class="form-input" style="margin-top:8px;"
+ onchange="BotsModule._scannerState.maxMaturity=parseInt(this.value)"><option value="5" ${s.maxMaturity===5?'selected':''}>5 ${Lang.t('scanner.years')}</option><option value="7" ${s.maxMaturity===7?'selected':''}>7 ${Lang.t('scanner.years')}</option><option value="9" ${s.maxMaturity===9?'selected':''}>9 ${Lang.t('scanner.years')}</option><option value="12" ${s.maxMaturity===12?'selected':''}>12 ${Lang.t('scanner.years')}</option><option value="15" ${s.maxMaturity===15?'selected':''}>15 ${Lang.t('scanner.years')}</option></select></div><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><label style="font-size:13px;font-weight:600;">⭐ ${Lang.t('scanner.rating')}</label><select id="scanner-rating" class="form-input" style="margin-top:8px;"
  onchange="BotsModule._scannerState.minRating=this.value"><option value="BBB-" ${s.minRating==='BBB-'?'selected':''}>BBB- (IG floor)</option><option value="BBB" ${s.minRating==='BBB'?'selected':''}>BBB</option><option value="BBB+" ${s.minRating==='BBB+'?'selected':''}>BBB+</option><option value="A-" ${s.minRating==='A-'?'selected':''}>A-</option><option value="A" ${s.minRating==='A'?'selected':''}>A</option><option value="A+" ${s.minRating==='A+'?'selected':''}>A+</option><option value="AA-" ${s.minRating==='AA-'?'selected':''}>AA-</option><option value="AA" ${s.minRating==='AA'?'selected':''}>AA</option><option value="AA+" ${s.minRating==='AA+'?'selected':''}>AA+</option><option value="AAA" ${s.minRating==='AAA'?'selected':''}>AAA</option></select></div></div><!-- Valute --><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);margin-bottom:20px;"><label style="font-size:13px;font-weight:600;margin-bottom:8px;display:block;"> ${Lang.t('scanner.currencies')}</label><div style="display:flex;gap:12px;"><label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="scanner-eur" ${s.currencies.EUR?'checked':''}
  onchange="BotsModule._scannerState.currencies.EUR=this.checked"> EUR
  </label><label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="scanner-usd" ${s.currencies.USD?'checked':''}
  onchange="BotsModule._scannerState.currencies.USD=this.checked"> USD
  </label><label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="scanner-gbp" ${s.currencies.GBP?'checked':''}
  onchange="BotsModule._scannerState.currencies.GBP=this.checked"> GBP
- </label></div></div><!-- Bouton admin : oublier les bonds REJETÉS (seen only ; found préservé) --><div id="scanner-reset-seen" data-admin-only="true" style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);margin-bottom:20px;display:none;"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;"><div style="font-size:12px;color:var(--text-muted);line-height:1.45;">Réévalue au prochain scan les bonds précédemment écartés (rating/yield/∅). Auto-reset 60j de toute façon.</div><button class="btn btn-secondary btn-sm" style="white-space:nowrap;" onclick="BotsModule._scannerResetSeen()">Oublier les rejetés</button></div></div><!-- Launch button --><button id="scanner-launch-btn" class="yield-launch-btn" style="background:var(--accent);"
+ </label></div></div><!-- Bouton admin : oublier les bonds REJETÉS (seen only ; found préservé) --><div id="scanner-reset-seen" data-admin-only="true" style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);margin-bottom:20px;display:none;"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;"><div style="font-size:12px;color:var(--text-muted);line-height:1.45;">${Lang.t('scanner.reset_seen_hint')}</div><button class="btn btn-secondary btn-sm" style="white-space:nowrap;" onclick="BotsModule._scannerResetSeen()">${Lang.t('scanner.reset_seen')}</button></div></div><!-- Launch button --><button id="scanner-launch-btn" class="yield-launch-btn" style="background:var(--accent);"
  onclick="BotsModule._launchScanner()" ${usage.remaining===0?'disabled':''}>
  ${usage.remaining === 0 ? Lang.t('scanner.rate_limit') : Lang.t('scanner.launch')}
  </button><div id="scanner-error-msg" style="display:none;margin-top:12px;color:var(--danger);font-size:13px;text-align:center;"></div></div>
@@ -3305,19 +3351,14 @@ const BotsModule = {
  },
 
  async _scannerResetSeen() {
-   const ok = confirm('Oublier les bonds rejetés ? Ils reconcourront au prochain scan (sinon auto-reset 60j).');
-   if (!ok) return;
-   try {
-     const resp = await Auth.apiCall('/api/bots/scanner/reset-seen', { method: 'POST' });
-     const data = await resp.json();
-     if (!resp.ok) { (typeof Toast !== 'undefined' && Toast.error) ? Toast.error(data.detail || ('HTTP ' + resp.status)) : alert(data.detail); return; }
-     (typeof Toast !== 'undefined' && Toast.success) ? Toast.success(data.message || 'Rejetés oubliés') : null;
-   } catch (e) {
-     (typeof Toast !== 'undefined' && Toast.error) ? Toast.error('reset error: ' + e.message) : alert('reset error: ' + e.message);
-   }
+   if (!confirm(Lang.t('scanner.reset_seen_confirm'))) return;
+   const r = await Auth.apiCall('/api/bots/scanner/reset-seen', { method: 'POST' });
+   if (r && r.ok) Toast.success((await r.json()).message || Lang.t('common.success'));
+   else Toast.error(await Auth.motif(r));
  },
 
  async _launchScanner() {
+ const ecran = this._ecran;
  const btn = document.getElementById('scanner-launch-btn');
  if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
  const errMsg = document.getElementById('scanner-error-msg');
@@ -3326,7 +3367,7 @@ const BotsModule = {
  const s = this._scannerState;
  const currencies = Object.entries(s.currencies).filter(([,v]) => v).map(([k]) => k).join(',');
  if (!currencies) {
- if (errMsg) { errMsg.style.display = 'block'; errMsg.textContent = 'Seleziona almeno una valuta'; }
+ if (errMsg) { errMsg.style.display = 'block'; errMsg.textContent = Lang.t('scanner.pick_currency'); }
  if (btn) { btn.disabled = false; btn.textContent = Lang.t('scanner.launch'); }
  return;
  }
@@ -3351,7 +3392,7 @@ const BotsModule = {
  const data = await r.json();
  this._scannerState.jobId = data.job_id;
  this._scannerState.status = 'running';
- this._renderScannerRunning();
+ if (ecran === this._ecran) this._renderScannerRunning();
  } catch (e) {
  if (btn) { btn.disabled = false; btn.textContent = Lang.t('scanner.launch'); }
  if (errMsg) { errMsg.style.display = 'block'; errMsg.textContent = `${e.message}`; }
@@ -3378,11 +3419,13 @@ const BotsModule = {
  async _pollScannerStatus() {
  const jobId = this._scannerState.jobId;
  if (!jobId) return;
+ const ecran = this._ecran;
 
  try {
  const r = await Auth.apiCall(`/api/bots/scanner/status/${jobId}`);
  if (!r || !r.ok) return;
  const data = await r.json();
+ if (ecran !== this._ecran) return;
 
  const fill = document.getElementById('scanner-progress-fill');
  const pct = document.getElementById('scanner-progress-percent');
@@ -3412,7 +3455,7 @@ const BotsModule = {
  this._scannerState.status = data.status;
  clearInterval(this._scannerState.pollInterval);
  this._scannerState.pollInterval = null;
- setTimeout(() => this._renderScannerCompleted(data), 1000);
+ setTimeout(() => { if (ecran === this._ecran) this._renderScannerCompleted(data); }, 1000);
  }
  } catch (e) { console.error('[Scanner] Poll error:', e); }
  },
@@ -3440,7 +3483,7 @@ const BotsModule = {
  ? data.logs.map((l, i) => `
  <div class="yield-log-line"><span class="yield-log-num">${i + 1}</span><span class="yield-log-content">${l.replace(/</g, '&lt;')}</span></div>
  `).join('')
- : '<div style="color:#6b7280;text-align:center;padding:20px;">No logs</div>'
+ : '<div style="color:#6b7280;text-align:center;padding:20px;">—</div>'
  }
  </div></div>
  `;
@@ -3456,11 +3499,14 @@ const BotsModule = {
  async _stopScanner() {
  const jobId = this._scannerState.jobId;
  if (!jobId) return;
- try { await Auth.apiCall(`/api/bots/scanner/stop/${jobId}`, { method: 'POST' }); }
- catch (e) { console.error('[Scanner] Stop error:', e); }
+ try {
+ const r = await Auth.apiCall(`/api/bots/scanner/stop/${jobId}`, { method: 'POST' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
+ } catch (e) { console.error('[Scanner] Stop error:', e); }
  },
 
  async _startNewScan() {
+ const ecran = this._ecran = {};
  this._scannerState.jobId = null;
  this._scannerState.status = null;
  if (this._scannerState.pollInterval) {
@@ -3468,7 +3514,7 @@ const BotsModule = {
  this._scannerState.pollInterval = null;
  }
  await this._loadScannerUsage();
- this._renderScannerConfig();
+ if (ecran === this._ecran) this._renderScannerConfig();
  },
 };
 
