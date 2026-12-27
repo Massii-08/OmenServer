@@ -9,9 +9,12 @@ const BotsModule = {
  _bots: [],
  _selectedBot: null,
  _refreshInterval: null,
+ _ecran: null, // sous-écran ouvert (Yield, Scanner) : une réponse qui arrive après son départ ne dessine plus rien
+ _panneau: null, // dernière demande du panneau sous la liste (journal, tâches, code)
 
  async render(container) {
  console.log('[BotsModule] render() called');
+ this.unload(); // retour depuis un sous-écran : ses suivis s'arrêtent aussi
  this._container = container;
  container.innerHTML = `
  <div id="bots-module-container"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;"><div><h1 style="margin:0;">${Lang.t('bots.title')}</h1><p style="color:var(--text-muted);font-size:13px;margin-top:4px;">${Lang.t('bots.subtitle')}</p></div><div style="display:flex;gap:8px;align-items:center;">
@@ -24,14 +27,13 @@ const BotsModule = {
  <button class="btn btn-secondary" onclick="App.navigateTo('hub')">← Hub</button></div></div><div id="bot-create-form" style="display:none;margin-bottom:20px;"></div><div id="bots-grid"><div style="text-align:center;padding:20px;color:var(--text-muted);">${Lang.t('bots.loading')}</div></div><div id="bot-detail" style="display:none;margin-top:20px;"></div></div>
  `;
 
+ // Refresh auto toutes les 5s, armé avant l'attente : page quittée pendant la lecture, unload() l'arrête
+ this._refreshInterval = setInterval(() => this.loadBots(), 5000);
  try {
  await this.loadBots();
  } catch (e) {
  console.error('[BotsModule] loadBots error:', e);
  }
-
- // Refresh auto toutes les 5s
- this._refreshInterval = setInterval(() => this.loadBots(), 5000);
  },
 
  unload() {
@@ -41,11 +43,12 @@ const BotsModule = {
  }
  this._mcaMapStop();
  this._mcaWorkersStop();
- // Ne PAS arrêter le polling yield ici — le backend continue de tourner
- // On nettoie seulement l'interval, le jobId reste en mémoire pour reconnexion
- if (this._yieldState.pollInterval) {
- clearInterval(this._yieldState.pollInterval);
- this._yieldState.pollInterval = null;
+ this._ecran = null;
+ // Les travaux Yield et Scanner continuent côté serveur : on arrête seulement le suivi,
+ // le jobId reste en mémoire pour la reconnexion
+ for (const etat of [this._yieldState, this._scannerState]) {
+ clearInterval(etat.pollInterval);
+ etat.pollInterval = null;
  }
  // Coupe le poll du dashboard Oracle si on quitte l'onglet en étant dessus
  if (typeof OracleModule !== 'undefined' && OracleModule.unload) {
@@ -59,11 +62,19 @@ const BotsModule = {
  if (typeof StockScanModule !== 'undefined' && StockScanModule.unload) {
  StockScanModule.unload();
  }
+ // Idem pour AI Harvester (suivi + vue distante) et les extraits de lives (écouteurs)
+ if (typeof HarvesterModule !== 'undefined') HarvesterModule.unload();
+ if (typeof ClippingModule !== 'undefined') ClippingModule.unload();
  },
 
  async loadBots() {
+ const grid = document.getElementById('bots-grid');
  const r = await Auth.apiCall('/api/bots');
- if (!r || !r.ok) return;
+ if (!r || !r.ok) {
+ // Une liste déjà affichée reste ; sinon le motif, plutôt qu'un « Chargement… » sans fin
+ if (grid && !grid.querySelector('.bots-grid-bento')) grid.innerHTML = await Auth.echec(r, 'BotsModule.loadBots()');
+ return;
+ }
  this._bots = await r.json();
  this._renderGrid();
  },
@@ -301,7 +312,7 @@ const BotsModule = {
  document.getElementById('bot-create-form').style.display = 'none';
  await this.loadBots();
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 
@@ -319,6 +330,7 @@ const BotsModule = {
  async stopBot(id) {
  const r = await Auth.apiCall(`/api/bots/${id}/stop`, { method: 'POST' });
  if (r && r.ok) await this.loadBots();
+ else Toast.error(await Auth.motif(r));
  },
 
  async deleteBot(id) {
@@ -326,8 +338,11 @@ const BotsModule = {
  const r = await Auth.apiCall(`/api/bots/${id}`, { method: 'DELETE' });
  if (r && r.ok) {
  this._selectedBot = null;
- document.getElementById('bot-detail').style.display = 'none';
+ const detail = document.getElementById('bot-detail');
+ if (detail) detail.style.display = 'none';
  await this.loadBots();
+ } else {
+ Toast.error(await Auth.motif(r));
  }
  },
 
@@ -343,8 +358,12 @@ const BotsModule = {
  detail.style.display = 'block';
 
  // Charger les logs
+ const demande = this._panneau = {};
  const lr = await Auth.apiCall(`/api/bots/${id}/logs`);
- const logs = lr && lr.ok ? await lr.json() : { logs: [] };
+ const logs = lr && lr.ok ? await lr.json() : null;
+ const echec = logs ? '' : await Auth.echec(lr, `BotsModule.showBotDetail(${Number(id)})`);
+ if (demande !== this._panneau) return; // un autre bot ou un autre bouton entre-temps
+ if (!logs) { detail.innerHTML = echec; return; }
  const bot = this._bots.find(b => b.id === id);
 
  detail.innerHTML = `
@@ -370,8 +389,12 @@ const BotsModule = {
  const botName = bot?.name || 'Bot';
 
  // Charger les tâches planifiées du bot
+ const demande = this._panneau = {};
  const tr = await Auth.apiCall(`/api/scheduler/bot/${botId}`);
- const tasks = (tr && tr.ok) ? await tr.json() : [];
+ const tasks = (tr && tr.ok) ? await tr.json() : null;
+ const echec = tasks ? '' : await Auth.echec(tr, `BotsModule.showScheduler(${Number(botId)})`);
+ if (demande !== this._panneau) return;
+ if (!tasks) { detail.innerHTML = echec; return; }
  const taskList = Array.isArray(tasks) ? tasks : (tasks.tasks || []);
 
  const taskLabels = {
@@ -444,7 +467,8 @@ const BotsModule = {
 
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('scheduler.created'); }
- setTimeout(() => this.showScheduler(botId), 500);
+ const demande = this._panneau;
+ setTimeout(() => { if (demande === this._panneau) this.showScheduler(botId); }, 500);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
@@ -452,13 +476,15 @@ const BotsModule = {
  },
 
  async toggleBotTask(taskId, botId) {
- await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
+ if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
  await this.showScheduler(botId);
  },
 
  async deleteBotTask(taskId, botId) {
  if (!confirm(Lang.t('bots.delete_task_confirm'))) return;
- await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
+ if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
  await this.showScheduler(botId);
  },
 
@@ -469,8 +495,13 @@ const BotsModule = {
  if (!detail) return;
  detail.style.display = 'block';
 
+ const demande = this._panneau = {};
  const cr = await Auth.apiCall(`/api/bots/${id}/code`);
- const data = cr && cr.ok ? await cr.json() : { code: '' };
+ const data = cr && cr.ok ? await cr.json() : null;
+ const echec = data ? '' : await Auth.echec(cr, `BotsModule.openEditor(${Number(id)})`);
+ if (demande !== this._panneau) return;
+ // Code illisible : pas d'éditeur, « Enregistrer » y remplacerait le script par du vide
+ if (!data) { detail.innerHTML = echec; return; }
  const bot = this._bots.find(b => b.id === id);
 
  detail.innerHTML = `
@@ -485,7 +516,7 @@ const BotsModule = {
  e.preventDefault();
  const start = editor.selectionStart;
  const end = editor.selectionEnd;
- editor.value = editor.value.substring(0, start) + ' ' + editor.value.substring(end);
+ editor.value = editor.value.substring(0, start) + '    ' + editor.value.substring(end);
  editor.selectionStart = editor.selectionEnd = start + 4;
  }
  if (e.key === 's' && (e.ctrlKey || e.metaKey)) {
@@ -498,7 +529,9 @@ const BotsModule = {
  },
 
  async saveCode(id) {
- const code = document.getElementById('bot-code-editor')?.value || '';
+ const editor = document.getElementById('bot-code-editor');
+ if (!editor) return;
+ const code = editor.value;
  const msg = document.getElementById('code-save-msg');
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = '⏳...'; }
 
@@ -510,7 +543,7 @@ const BotsModule = {
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('bots.saved'); }
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 
@@ -535,12 +568,14 @@ const BotsModule = {
 
  const content = this._container || document.getElementById('bots-module-container')?.parentElement;
  if (!content) return;
+ const ecran = this._ecran = {};
 
  // Vérifier s'il y a un job actif avant de réinitialiser
  try {
  const r = await Auth.apiCall('/api/bots/yield/active');
  if (r && r.ok) {
  const data = await r.json();
+ if (ecran !== this._ecran) return; // page quittée entre-temps
  if (data.found) {
  // Reconnexion automatique au job existant
  this._yieldState.jobId = data.job_id;
@@ -574,6 +609,7 @@ const BotsModule = {
 
  // Charger l'usage
  await this._loadYieldUsage();
+ if (ecran !== this._ecran) return;
 
  this._renderYieldUpload(content);
  },
@@ -720,6 +756,7 @@ const BotsModule = {
  async _launchYieldBot() {
  const file = this._yieldState.file;
  if (!file) return;
+ const ecran = this._ecran;
 
  const btn = document.getElementById('yield-launch-btn');
  if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
@@ -763,7 +800,7 @@ const BotsModule = {
 
  // 3. Passer à l'écran de suivi
  this._yieldState.status = 'running';
- this._renderYieldRunning();
+ if (ecran === this._ecran) this._renderYieldRunning();
 
  } catch (e) {
  if (btn) { btn.disabled = false; btn.textContent = Lang.t('yield.launch'); }
@@ -805,12 +842,14 @@ const BotsModule = {
  async _pollYieldStatus() {
  const jobId = this._yieldState.jobId;
  if (!jobId) return;
+ const ecran = this._ecran;
 
  try {
  const r = await Auth.apiCall(`/api/bots/yield/status/${jobId}`);
  if (!r || !r.ok) return;
 
  const data = await r.json();
+ if (ecran !== this._ecran) return;
 
  // Mettre à jour la progression
  const fill = document.getElementById('yield-progress-fill');
@@ -848,7 +887,7 @@ const BotsModule = {
  this._yieldState.pollInterval = null;
 
  // Attendre un petit moment pour que les derniers logs arrivent
- setTimeout(() => this._renderYieldCompleted(data), 1000);
+ setTimeout(() => { if (ecran === this._ecran) this._renderYieldCompleted(data); }, 1000);
  }
 
  } catch (e) {
@@ -925,7 +964,8 @@ const BotsModule = {
  if (!jobId) return;
 
  try {
- await Auth.apiCall(`/api/bots/yield/stop/${jobId}`, { method: 'POST' });
+ const r = await Auth.apiCall(`/api/bots/yield/stop/${jobId}`, { method: 'POST' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
  } catch (e) {
  console.error('[YieldBot] Stop error:', e);
  }
@@ -935,6 +975,7 @@ const BotsModule = {
  const jobId = this._yieldState.jobId;
  const skip = this._yieldState.processedCount || 0;
  if (!jobId || skip === 0) return;
+ const ecran = this._ecran;
 
  try {
  const runR = await Auth.apiCall(`/api/bots/yield/run/${jobId}`, {
@@ -952,7 +993,7 @@ const BotsModule = {
  }
 
  this._yieldState.status = 'running';
- this._renderYieldRunning();
+ if (ecran === this._ecran) this._renderYieldRunning();
  } catch (e) {
  console.error('[YieldBot] Resume error:', e);
  Toast.error(`Resume failed: ${e.message}`);
@@ -964,6 +1005,7 @@ const BotsModule = {
  * Utilisé quand l'utilisateur veut explicitement relancer avec un autre fichier.
  */
  async _startNewYieldJob() {
+ const ecran = this._ecran = {};
  this._yieldState.jobId = null;
  this._yieldState.file = null;
  this._yieldState.status = null;
@@ -976,7 +1018,7 @@ const BotsModule = {
  }
 
  await this._loadYieldUsage();
- this._renderYieldUpload();
+ if (ecran === this._ecran) this._renderYieldUpload();
  },
 
  // ============ BOND SCANNER ============
@@ -1000,12 +1042,14 @@ const BotsModule = {
  clearInterval(this._refreshInterval);
  this._refreshInterval = null;
  }
+ const ecran = this._ecran = {};
 
  // Check for active job
  try {
  const r = await Auth.apiCall('/api/bots/scanner/active');
  if (r && r.ok) {
  const data = await r.json();
+ if (ecran !== this._ecran) return;
  if (data.found) {
  this._scannerState.jobId = data.job_id;
  this._scannerState.status = data.status;
@@ -1024,7 +1068,7 @@ const BotsModule = {
  this._scannerState.jobId = null;
  this._scannerState.status = null;
  await this._loadScannerUsage();
- this._renderScannerConfig();
+ if (ecran === this._ecran) this._renderScannerConfig();
  },
 
  async openMCAgent() {
@@ -3320,6 +3364,7 @@ const BotsModule = {
  },
 
  async _launchScanner() {
+ const ecran = this._ecran;
  const btn = document.getElementById('scanner-launch-btn');
  if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
  const errMsg = document.getElementById('scanner-error-msg');
@@ -3353,7 +3398,7 @@ const BotsModule = {
  const data = await r.json();
  this._scannerState.jobId = data.job_id;
  this._scannerState.status = 'running';
- this._renderScannerRunning();
+ if (ecran === this._ecran) this._renderScannerRunning();
  } catch (e) {
  if (btn) { btn.disabled = false; btn.textContent = Lang.t('scanner.launch'); }
  if (errMsg) { errMsg.style.display = 'block'; errMsg.textContent = `${e.message}`; }
@@ -3380,11 +3425,13 @@ const BotsModule = {
  async _pollScannerStatus() {
  const jobId = this._scannerState.jobId;
  if (!jobId) return;
+ const ecran = this._ecran;
 
  try {
  const r = await Auth.apiCall(`/api/bots/scanner/status/${jobId}`);
  if (!r || !r.ok) return;
  const data = await r.json();
+ if (ecran !== this._ecran) return;
 
  const fill = document.getElementById('scanner-progress-fill');
  const pct = document.getElementById('scanner-progress-percent');
@@ -3414,7 +3461,7 @@ const BotsModule = {
  this._scannerState.status = data.status;
  clearInterval(this._scannerState.pollInterval);
  this._scannerState.pollInterval = null;
- setTimeout(() => this._renderScannerCompleted(data), 1000);
+ setTimeout(() => { if (ecran === this._ecran) this._renderScannerCompleted(data); }, 1000);
  }
  } catch (e) { console.error('[Scanner] Poll error:', e); }
  },
@@ -3458,11 +3505,14 @@ const BotsModule = {
  async _stopScanner() {
  const jobId = this._scannerState.jobId;
  if (!jobId) return;
- try { await Auth.apiCall(`/api/bots/scanner/stop/${jobId}`, { method: 'POST' }); }
- catch (e) { console.error('[Scanner] Stop error:', e); }
+ try {
+ const r = await Auth.apiCall(`/api/bots/scanner/stop/${jobId}`, { method: 'POST' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
+ } catch (e) { console.error('[Scanner] Stop error:', e); }
  },
 
  async _startNewScan() {
+ const ecran = this._ecran = {};
  this._scannerState.jobId = null;
  this._scannerState.status = null;
  if (this._scannerState.pollInterval) {
@@ -3470,7 +3520,7 @@ const BotsModule = {
  this._scannerState.pollInterval = null;
  }
  await this._loadScannerUsage();
- this._renderScannerConfig();
+ if (ecran === this._ecran) this._renderScannerConfig();
  },
 };
 
