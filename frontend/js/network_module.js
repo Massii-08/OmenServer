@@ -126,7 +126,7 @@ const NetworkModule = {
             <div class="bento-overview" style="grid-template-columns:1fr 1fr 1fr 1fr;grid-template-rows:1fr;">
                 <div class="stat-card">
                     <div class="label">${Lang.t('net.status')}</div>
-                    <div class="value"><span class="delta ${qualityClass}">${s.quality_label}</span></div>
+                    <div class="value"><span class="delta ${qualityClass}">${esc(s.quality_label)}</span></div>
                 </div>
                 <div class="stat-card">
                     <div class="label">${Lang.t('net.latency')}</div>
@@ -134,11 +134,11 @@ const NetworkModule = {
                 </div>
                 <div class="stat-card">
                     <div class="label">${Lang.t('net.public_ip')}</div>
-                    <div class="value" style="font-size:18px;letter-spacing:0;">${s.public_ip || '--'}</div>
+                    <div class="value" style="font-size:18px;letter-spacing:0;">${esc(s.public_ip || '--')}</div>
                 </div>
                 <div class="stat-card">
                     <div class="label">${Lang.t('net.local_ip')}</div>
-                    <div class="value" style="font-size:18px;letter-spacing:0;">${s.local_ip || '--'}</div>
+                    <div class="value" style="font-size:18px;letter-spacing:0;">${esc(s.local_ip || '--')}</div>
                 </div>
             </div>`;
         if (typeof Anim !== 'undefined' && Anim.countUpIn) Anim.countUpIn(el);

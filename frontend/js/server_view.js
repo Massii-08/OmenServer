@@ -178,7 +178,7 @@ const ServerView = {
  }
 
  document.getElementById('sv-sidebar').innerHTML = `
- <div class="sv-server-card"><div class="sv-server-name">${this.serverData?.name||'Serveur'}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>
+ <div class="sv-server-card"><div class="sv-server-name">${esc(this.serverData?.name||'Serveur')}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>
  ${this._sidebarItems()}`;
  document.getElementById('sv-content').innerHTML = this._tabContent();
  this._bindEvents();
@@ -253,14 +253,14 @@ const ServerView = {
  return `
  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;"><h2 style="margin:0;">${Lang.t('sv.dashboard')}</h2><button class="btn btn-secondary btn-sm" onclick="App.navigateTo('game_server')">${Lang.t('sv.back')}</button></div><!-- Boutons de contrôle --><div style="display:flex;gap:8px;margin-bottom:20px;">
  ${controlBtns}
- </div><!-- Stats principales --><div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;">${gameIcon}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.game')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;">${gameName}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.status')}</div><div style="font-size:14px;margin-top:2px;">${uptimeHtml}</div></div><div style="background:${isRunning ? 'rgba(96,165,250,0.1)' : 'var(--bg-elev-1)'};padding:16px;border-radius:10px;text-align:center;border:${isRunning ? '1px solid rgba(96,165,250,0.2)' : 'none'};"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.players')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;color:${isRunning ? 'var(--info)' : 'var(--text-muted)'};" id="sv-dash-players">${isRunning ? `${s.player_count || 0}/${s.player_max || 20}` : '—'}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">RAM</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-ram">${((s.memory_mb||1024) / 1024).toFixed(1).replace(/\.0$/, '')} Go</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">CPU</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-cpu">${s.cpu_percent||100}%</div></div></div><!-- Infos connexion (style Minestrator) --><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;display:flex;align-items:center;gap:14px;"><div style="width:44px;height:44px;border-radius:50%;background:rgba(74,222,128,0.1);display:flex;align-items:center;justify-content:center;flex-shrink:0;"></div><div style="flex:1;min-width:0;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${addr}');this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:15px;font-weight:700;color:var(--accent);">${addr}</span></div><div style="display:flex;align-items:center;gap:8px;">
+ </div><!-- Stats principales --><div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;">${gameIcon}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.game')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;">${esc(gameName)}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.status')}</div><div style="font-size:14px;margin-top:2px;">${uptimeHtml}</div></div><div style="background:${isRunning ? 'rgba(96,165,250,0.1)' : 'var(--bg-elev-1)'};padding:16px;border-radius:10px;text-align:center;border:${isRunning ? '1px solid rgba(96,165,250,0.2)' : 'none'};"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.players')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;color:${isRunning ? 'var(--info)' : 'var(--text-muted)'};" id="sv-dash-players">${isRunning ? `${s.player_count || 0}/${s.player_max || 20}` : '—'}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">RAM</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-ram">${((s.memory_mb||1024) / 1024).toFixed(1).replace(/\.0$/, '')} Go</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">CPU</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-cpu">${s.cpu_percent||100}%</div></div></div><!-- Infos connexion (style Minestrator) --><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;display:flex;align-items:center;gap:14px;"><div style="width:44px;height:44px;border-radius:50%;background:rgba(74,222,128,0.1);display:flex;align-items:center;justify-content:center;flex-shrink:0;"></div><div style="flex:1;min-width:0;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${addr}');this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:15px;font-weight:700;color:var(--accent);">${addr}</span></div><div style="display:flex;align-items:center;gap:8px;">
  ${displayAlias ? `
- <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${displayAlias}');this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:14px;color:var(--text);">${displayAlias}</span>
+ <button class="btn btn-secondary btn-sm" data-alias="${esc(displayAlias)}" onclick="navigator.clipboard.writeText(this.dataset.alias);this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:14px;color:var(--text);">${esc(displayAlias)}</span>
  ` : `
  <span style="font-size:12px;color:var(--text-muted);font-style:italic;">${Lang.t('sv.no_alias')}</span>
  `}
  ${isOwnerOrAdmin ? `<button class="btn btn-secondary btn-sm" onclick="ServerView._editAlias()" style="padding:3px 10px;font-size:11px;color:var(--accent);border-color:var(--accent);">${Lang.t('sv.edit_alias')}</button>` : ''}
- </div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">Version</div><div style="font-size:16px;font-weight:600;" data-version-display>${(s.server_type||'VANILLA')} · v${s.version === 'LATEST' ? (this._resolvedVersion || 'latest') : (s.version||'?')}</div></div></div><!-- Raccourcis rapides -->
+ </div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">Version</div><div style="font-size:16px;font-weight:600;" data-version-display>${esc(s.server_type||'VANILLA')} · v${esc(s.version === 'LATEST' ? (this._resolvedVersion || 'latest') : (s.version||'?'))}</div></div></div><!-- Raccourcis rapides -->
  ${canManage ? `
  <div style="margin-bottom:20px;"><div style="font-size:13px;font-weight:600;margin-bottom:10px;color:var(--text-muted);">${Lang.t('sv.quick_actions')}</div><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;"><button class="btn btn-secondary" onclick="ServerView.switchTab('console')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.console')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('files')" style="padding:12px 8px;font-size:12px;"> ${Lang.t('sv.files')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('backups')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.backups')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('players')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.players')}</button></div></div>` : ''}
 
@@ -454,9 +454,9 @@ const ServerView = {
  const safeId = esc(String(b.id == null ? '' : b.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
  const safeDisplay = esc(String(displayName == null ? '' : displayName).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
  return `
- <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;" id="sv-bk-${safeId}"><div style="flex:1;min-width:0;"><div style="font-weight:600;font-size:14px;">${isAuto ? '' : ''} ${esc(displayName)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(b.size_mb||'?')} Mo · ${esc(b.created_at||'')}</div></div><div style="display:flex;gap:6px;flex-shrink:0;">
- ${!isAuto ? `<button class="btn btn-sm btn-secondary" onclick="ServerView._renameBackup('${safeId}','${safeDisplay}','${btype}')" >${Lang.t('sv.files.rename')}</button>` : ''}
- <button class="btn btn-sm btn-secondary" onclick="ServerView._restoreBackup('${safeId}','${btype}')" >${Lang.t('common.restore')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._confirmDeleteBackup('${safeId}','${btype}')" >${Lang.t('common.delete')}</button></div></div>`;
+ <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;" id="sv-bk-${esc(b.id)}"><div style="flex:1;min-width:0;"><div style="font-weight:600;font-size:14px;">${isAuto ? '' : ''} ${esc(displayName)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(b.size_mb||'?')} Mo · ${esc(b.created_at||'')}</div></div><div style="display:flex;gap:6px;flex-shrink:0;">
+ ${!isAuto ? `<button class="btn btn-sm btn-secondary" onclick="ServerView._renameBackup('${safeId}','${safeDisplay}','${esc(btype)}')" >${Lang.t('sv.files.rename')}</button>` : ''}
+ <button class="btn btn-sm btn-secondary" onclick="ServerView._restoreBackup('${safeId}','${esc(btype)}')" >${Lang.t('common.restore')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._confirmDeleteBackup('${safeId}','${esc(btype)}')" >${Lang.t('common.delete')}</button></div></div>`;
  }).join('');
  },
 
@@ -490,7 +490,7 @@ const ServerView = {
  if (!newName || newName.trim() === '' || newName.trim() === currentName) return;
  
  const msg = document.getElementById('sv-backup-msg');
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${id}?backup_type=${backupType || 'manual'}`, {
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${encodeURIComponent(id)}?backup_type=${backupType || 'manual'}`, {
  method: 'PUT',
  body: JSON.stringify({new_name: newName.trim()})
  });
@@ -508,7 +508,7 @@ const ServerView = {
  if (!confirm(Lang.t('sv.bk.restore_confirm'))) return;
  const msg = document.getElementById('sv-backup-msg');
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.bk.restoring'); }
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/restore/${id}?backup_type=${backupType || 'manual'}`,{method:'POST'});
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/restore/${encodeURIComponent(id)}?backup_type=${backupType || 'manual'}`,{method:'POST'});
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.bk.restored'); }
  } else {
@@ -524,13 +524,13 @@ const ServerView = {
  row.style.background = 'rgba(248,113,113,0.15)';
  row.style.border = '1px solid rgba(248,113,113,0.3)';
  row.innerHTML = `
- <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('gs.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('gs.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" onclick="ServerView._deleteBackup('${id}','${backupType}')">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
+ <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('gs.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('gs.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" data-id="${esc(id)}" data-type="${esc(backupType)}" onclick="ServerView._deleteBackup(this.dataset.id,this.dataset.type)">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
  },
 
  async _deleteBackup(id, backupType) {
  const msg = document.getElementById('sv-backup-msg');
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.bk.deleting'); }
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${id}?backup_type=${backupType || 'manual'}`,{method:'DELETE'});
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${encodeURIComponent(id)}?backup_type=${backupType || 'manual'}`,{method:'DELETE'});
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.bk.deleted'); }
  } else {
@@ -565,7 +565,7 @@ const ServerView = {
  if (tasks.length===0) { el.innerHTML=`<p style="color:var(--text-muted)">${Lang.t('sv.sched.none')}</p>`; return; }
  el.innerHTML = tasks.map(t => {
  const schedInfo = t.schedule_time
- ? `${Lang.t('scheduler.at')} ${t.schedule_time} (${t.schedule_days || 'daily'})`
+ ? `${Lang.t('scheduler.at')} ${esc(t.schedule_time)} (${esc(t.schedule_days || 'daily')})`
  : `${Lang.t('sv.sched.every')} ${t.interval_hours}h`;
  return `
  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${t.task_type==='backup'?'Backup':'Restart'}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="ServerView._toggleTask(${t.id})">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._deleteTask(${t.id})">${Lang.t('common.delete')}</button></div></div>`;
@@ -613,7 +613,7 @@ const ServerView = {
 
  return `
  <h2>${Lang.t('sv.workshop.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">
- ${Lang.t('sv.workshop.desc')} — <strong>${gameName}</strong><span style="font-size:11px;padding:2px 8px;background:rgba(96,165,250,0.15);color:#60a5fa;border-radius:20px;margin-left:8px;">App ID ${appId}</span></p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;"><button class="${btnSearch}" onclick="ServerView._workshopMode='search';ServerView.switchTab('workshop')">
+ ${Lang.t('sv.workshop.desc')} — <strong>${esc(gameName)}</strong><span style="font-size:11px;padding:2px 8px;background:rgba(96,165,250,0.15);color:#60a5fa;border-radius:20px;margin-left:8px;">App ID ${appId}</span></p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;"><button class="${btnSearch}" onclick="ServerView._workshopMode='search';ServerView.switchTab('workshop')">
  ${Lang.t('sv.mod.search')}
  </button><button class="${btnInstalled}" onclick="ServerView._workshopMode='installed';ServerView.switchTab('workshop')">
  ${Lang.t('sv.workshop.installed_tab')}
@@ -656,7 +656,7 @@ const ServerView = {
  const r = await Auth.apiCall(`/api/mods/steam/item/${encoded}`);
  if (!r || !r.ok) {
  const err = r ? await r.json().catch(()=>({})) : {};
- el.innerHTML = `<div style="color:var(--danger)">${err.detail || Lang.t('sv.workshop.invalid_id')}</div>`;
+ el.innerHTML = `<div style="color:var(--danger)">${esc(err.detail || Lang.t('sv.workshop.invalid_id'))}</div>`;
  return;
  }
 
@@ -728,9 +728,9 @@ const ServerView = {
 
  el.innerHTML = `<p style="color:var(--text-muted);font-size:12px;margin-bottom:10px;">${mods.length} ${Lang.t('sv.workshop.installed_list')}</p>` +
  mods.map(m => `
- <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div style="display:flex;align-items:center;gap:10px;"><div><div style="font-weight:600;font-size:13px;">Workshop ID: ${m.workshop_id}</div><div style="font-size:11px;color:var(--text-muted);">${m.size_mb} Mo</div></div></div><div style="display:flex;gap:6px;"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${m.workshop_id}" target="_blank"
+ <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div style="display:flex;align-items:center;gap:10px;"><div><div style="font-weight:600;font-size:13px;">Workshop ID: ${esc(m.workshop_id)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(m.size_mb)} Mo</div></div></div><div style="display:flex;gap:6px;"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${encodeURIComponent(m.workshop_id)}" target="_blank"
  class="btn btn-sm btn-secondary" title="Voir sur Steam"></a><button class="btn btn-sm btn-danger"
- onclick="ServerView._removeWorkshopMod('${m.workshop_id}')">
+ data-id="${esc(m.workshop_id)}" onclick="ServerView._removeWorkshopMod(this.dataset.id)">
  ${Lang.t('sv.mod.remove')}
  </button></div></div>`).join('');
  },
@@ -774,7 +774,7 @@ const ServerView = {
  <button class="btn btn-sm ${this._modMode==='mods'?'btn-primary':'btn-secondary'}" onclick="ServerView._modMode='mods';ServerView.switchTab('mods')"> ${Lang.t('sv.mod.search')}</button><button class="btn btn-sm ${this._modMode==='installed'?'btn-primary':'btn-secondary'}" onclick="ServerView._modMode='installed';ServerView.switchTab('mods')">${Lang.t('sv.mod.installed')}</button>`;
  }
 
- return `<h2>${title}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${desc}</p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;">
+ return `<h2>${title}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${esc(desc)}</p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;">
  ${buttons}
  </div><div id="sv-mods-content">${this._modModeContent()}</div>`;
  },
@@ -828,7 +828,7 @@ const ServerView = {
  const versions = data.versions || [];
 
  el.innerHTML = `
- <button class="btn btn-secondary btn-sm" onclick="ServerView._searchPlugins()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;font-size:15px;">${name}</span><div style="margin-top:12px;">
+ <button class="btn btn-secondary btn-sm" onclick="ServerView._searchPlugins()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;font-size:15px;">${esc(name)}</span><div style="margin-top:12px;">
  ${versions.map(v => {
  const loaders = (v.loaders||[]).map(l => `<span style="font-size:10px;padding:1px 5px;background:var(--info);color:#fff;border-radius:3px;margin-right:3px;">${esc(l)}</span>`).join('');
  const gameVers = (v.game_versions||[]).slice(-3).join(', ');
@@ -887,7 +887,7 @@ const ServerView = {
  const ver = this.serverData?.version || '';
  const verHint = ver && ver !== 'LATEST' ? ` MC ${ver}` : '';
  return `
- <div style="display:flex;gap:8px;margin-bottom:12px;"><input id="sv-mods-q" class="form-input" placeholder="${Lang.t('sv.mod.search_mod_hint')}${verHint}" style="flex:1;" onkeydown="if(event.key==='Enter')ServerView._searchMods()" /><button class="btn btn-primary" onclick="ServerView._searchMods()">${Lang.t('sv.mod.search')}</button></div><div id="sv-mods-results"><div style="color:var(--text-muted)">${Lang.t('sv.mod.search_mod_desc')}</div></div>`;
+ <div style="display:flex;gap:8px;margin-bottom:12px;"><input id="sv-mods-q" class="form-input" placeholder="${Lang.t('sv.mod.search_mod_hint')}${esc(verHint)}" style="flex:1;" onkeydown="if(event.key==='Enter')ServerView._searchMods()" /><button class="btn btn-primary" onclick="ServerView._searchMods()">${Lang.t('sv.mod.search')}</button></div><div id="sv-mods-results"><div style="color:var(--text-muted)">${Lang.t('sv.mod.search_mod_desc')}</div></div>`;
  },
 
  async _searchMods() {
@@ -1176,9 +1176,9 @@ const ServerView = {
  // Affichage statut
  const isRunning = data.status === 'running';
  el.innerHTML = `
- <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;"><div><div style="font-size:16px;font-weight:700;">MariaDB</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${data.container_name}</div></div><span class="status-badge ${isRunning ? 'online' : 'offline'}">
+ <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;"><div><div style="font-size:16px;font-weight:700;">MariaDB</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${esc(data.container_name)}</div></div><span class="status-badge ${isRunning ? 'online' : 'offline'}">
  ${isRunning ? Lang.t('gs.online') : Lang.t('gs.offline')}
- </span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.host')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${data.host}</div></div><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.port')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${data.port}</div></div></div><div style="margin-top:16px;display:flex;gap:8px;align-items:center;"><button class="btn btn-danger btn-sm" onclick="ServerView._confirmDeleteDB()">${Lang.t('sv.db.delete')}</button></div><div id="sv-db-del-confirm" style="display:none;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:8px;padding:12px;margin-top:8px;"><div style="font-size:13px;color:var(--danger);font-weight:600;margin-bottom:8px;">${Lang.t('sv.db.delete_confirm')}</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${Lang.t('sv.db.delete_warn')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-db-del-confirm').style.display='none'">${Lang.t('common.cancel')}</button><button class="btn btn-sm" style="background:var(--danger);color:white;" onclick="ServerView._deleteDB()">${Lang.t('sv.db.delete_yes')}</button></div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;color:var(--text-muted);"><strong>${Lang.t('sv.db.plugin_hint')}</strong><br><code style="font-size:12px;color:var(--info);">address: ${data.host}:${data.port}</code></div></div>`;
+ </span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.host')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${esc(data.host)}</div></div><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.port')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${esc(data.port)}</div></div></div><div style="margin-top:16px;display:flex;gap:8px;align-items:center;"><button class="btn btn-danger btn-sm" onclick="ServerView._confirmDeleteDB()">${Lang.t('sv.db.delete')}</button></div><div id="sv-db-del-confirm" style="display:none;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:8px;padding:12px;margin-top:8px;"><div style="font-size:13px;color:var(--danger);font-weight:600;margin-bottom:8px;">${Lang.t('sv.db.delete_confirm')}</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${Lang.t('sv.db.delete_warn')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-db-del-confirm').style.display='none'">${Lang.t('common.cancel')}</button><button class="btn btn-sm" style="background:var(--danger);color:white;" onclick="ServerView._deleteDB()">${Lang.t('sv.db.delete_yes')}</button></div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;color:var(--text-muted);"><strong>${Lang.t('sv.db.plugin_hint')}</strong><br><code style="font-size:12px;color:var(--info);">address: ${esc(data.host)}:${esc(data.port)}</code></div></div>`;
  }
  },
 
@@ -1246,7 +1246,7 @@ const ServerView = {
  };
 
  el.innerHTML = `
- <!-- Seed --><div style="background:var(--accent-dim);padding:16px;border-radius:10px;margin-bottom:16px;border:1px solid rgba(74,222,128,0.2);"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.worlds.seed')}</div><div style="font-family:monospace;font-size:16px;font-weight:600;color:var(--accent);">${seed || Lang.t('sv.worlds.random')}</div></div><!-- Liste des mondes --><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.worlds.count')} (${worlds.length})</div>
+ <!-- Seed --><div style="background:var(--accent-dim);padding:16px;border-radius:10px;margin-bottom:16px;border:1px solid rgba(74,222,128,0.2);"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.worlds.seed')}</div><div style="font-family:monospace;font-size:16px;font-weight:600;color:var(--accent);">${esc(seed || Lang.t('sv.worlds.random'))}</div></div><!-- Liste des mondes --><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.worlds.count')} (${worlds.length})</div>
  ${worlds.length === 0 ? `
  <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;color:var(--text-muted);text-align:center;">
  ${Lang.t('sv.worlds.none')}
@@ -1302,7 +1302,7 @@ const ServerView = {
 
  if (!isMinecraft) {
  return `
- <h2>${Lang.t('sv.ver.version')}</h2><p style="color:var(--text-muted);font-size:13px;">${Lang.t('sv.ver.only_mc')}</p><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="font-size:14px;">${Lang.t('sv.ver.game')} : <strong>${s.game_type}</strong></div><div style="font-size:14px;margin-top:4px;">${Lang.t('sv.ver.version')} : <strong>${s.version || 'LATEST'}</strong></div></div>`;
+ <h2>${Lang.t('sv.ver.version')}</h2><p style="color:var(--text-muted);font-size:13px;">${Lang.t('sv.ver.only_mc')}</p><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="font-size:14px;">${Lang.t('sv.ver.game')} : <strong>${esc(s.game_type)}</strong></div><div style="font-size:14px;margin-top:4px;">${Lang.t('sv.ver.version')} : <strong>${esc(s.version || 'LATEST')}</strong></div></div>`;
  }
 
  const current = types.find(t => t.id === currentType) || types[0];
@@ -1323,7 +1323,7 @@ const ServerView = {
  ${types.map(t => `<option value="${esc(t.id)}" ${t.id === currentType ? 'selected' : ''}>${esc(t.name)} — ${esc(t.desc)}</option>`).join('')}
  </select></div><!-- Version Minecraft --><div id="sv-ver-version-group" style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.mc_version')}</div><select id="sv-ver-version" class="form-input" style="font-size:14px;" onchange="document.getElementById('sv-ver-version-custom').style.display=this.value==='CUSTOM'?'block':'none'"><option value="LATEST" ${currentVer === 'LATEST' ? 'selected' : ''}>${Lang.t('sv.ver.latest')}</option>
  ${versionOptions.filter(v => v !== 'LATEST').map(v => `<option value="${v}" ${v === currentVer ? 'selected' : ''}>${v}</option>`).join('')}
- <option value="CUSTOM" ${!isKnownVersion && currentVer !== 'LATEST' ? 'selected' : ''}>${Lang.t('sv.ver.custom')}</option></select><input id="sv-ver-version-custom" class="form-input" value="${!isKnownVersion && currentVer !== 'LATEST' ? currentVer : ''}" placeholder="Ex: 1.12.2, 23w13a (snapshot)..." style="display:${!isKnownVersion && currentVer !== 'LATEST' ? 'block' : 'none'};margin-top:8px;" /></div><!-- Modpack CurseForge (affiché pour Forge/Fabric/NeoForge/Quilt) --><div id="sv-ver-modpack-group" style="display:${['FORGE','NEOFORGE','FABRIC','QUILT'].includes(currentType) ? 'block' : 'none'};"><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.content_mode')}</div><div style="display:flex;gap:8px;margin-bottom:12px;"><button type="button" id="sv-ver-mp-blank" class="btn btn-primary btn-sm" onclick="ServerView._setVerModpackMode('blank')" style="flex:1;padding:10px;">
+ <option value="CUSTOM" ${!isKnownVersion && currentVer !== 'LATEST' ? 'selected' : ''}>${Lang.t('sv.ver.custom')}</option></select><input id="sv-ver-version-custom" class="form-input" value="${!isKnownVersion && currentVer !== 'LATEST' ? esc(currentVer) : ''}" placeholder="Ex: 1.12.2, 23w13a (snapshot)..." style="display:${!isKnownVersion && currentVer !== 'LATEST' ? 'block' : 'none'};margin-top:8px;" /></div><!-- Modpack CurseForge (affiché pour Forge/Fabric/NeoForge/Quilt) --><div id="sv-ver-modpack-group" style="display:${['FORGE','NEOFORGE','FABRIC','QUILT'].includes(currentType) ? 'block' : 'none'};"><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.content_mode')}</div><div style="display:flex;gap:8px;margin-bottom:12px;"><button type="button" id="sv-ver-mp-blank" class="btn btn-primary btn-sm" onclick="ServerView._setVerModpackMode('blank')" style="flex:1;padding:10px;">
  ${Lang.t('sv.ver.blank')}<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('sv.ver.blank_desc')}</span></button><button type="button" id="sv-ver-mp-modpack" class="btn btn-secondary btn-sm" onclick="ServerView._setVerModpackMode('modpack')" style="flex:1;padding:10px;">
  Modpack CurseForge<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('sv.ver.modpack_desc')}</span></button></div><div id="sv-ver-mp-search" style="display:none;"><div style="display:flex;gap:6px;margin-bottom:8px;"><input id="sv-ver-mp-q" class="form-input" placeholder="${Lang.t('sv.ver.search_modpack')}" style="flex:1;" onkeydown="if(event.key==='Enter')ServerView._searchVerModpacks()" /><button class="btn btn-primary btn-sm" onclick="ServerView._searchVerModpacks()">${Lang.t('sv.mod.search')}</button></div><div id="sv-ver-mp-results" style="max-height:180px;overflow-y:auto;"></div><div id="sv-ver-mp-selected" style="display:none;background:var(--accent-dim);border:1px solid rgba(74,222,128,0.3);border-radius:8px;padding:10px;margin-top:8px;"></div></div></div></div><!-- Option réinstallation --><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.install_mode')}</div><label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px;border-radius:8px;border:2px solid var(--accent);background:rgba(74,222,128,0.08);margin-bottom:8px;"><input type="radio" name="sv-ver-mode" value="keep" checked /><div><div style="font-size:13px;font-weight:600;">${Lang.t('sv.ver.keep_files')}</div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.ver.keep_desc')}</div></div></label><label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px;border-radius:8px;border:2px solid var(--border);"><input type="radio" name="sv-ver-mode" value="reset" /><div><div style="font-size:13px;font-weight:600;color:var(--danger);">${Lang.t('sv.ver.reset_all')}</div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.ver.reset_desc')}</div></div></label></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button id="sv-ver-apply-btn" class="btn btn-primary" onclick="ServerView._changeVersion()" style="padding:10px 24px;font-size:14px;">${Lang.t('sv.ver.apply')}</button></div><div id="sv-ver-confirm" style="display:none;margin-top:12px;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:10px;padding:16px;"><div style="font-weight:600;color:var(--danger);margin-bottom:8px;">${Lang.t('sv.ver.confirm_reset')}</div><div style="font-size:13px;color:var(--text-muted);margin-bottom:12px;">${Lang.t('sv.ver.confirm_reset_desc')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="document.getElementById('sv-ver-confirm').style.display='none';document.getElementById('sv-ver-apply-btn').style.display='';">${Lang.t('common.cancel')}</button><button class="btn" style="background:var(--danger);color:white;" onclick="ServerView._changeVersionConfirmed()">${Lang.t('sv.ver.confirm_reset_yes')}</button></div></div>`;
  },
@@ -1331,6 +1331,7 @@ const ServerView = {
  _changeVersionPending: null,
  _verPageUrl: null,
  _verFileId: null,
+ _verModpack: null,
 
  _initVersionListeners() {
  const typeSelect = document.getElementById('sv-ver-type');
@@ -1391,6 +1392,7 @@ const ServerView = {
  },
 
  async _selectVerModpack(id, name, iconUrl, pageUrl) {
+ this._verModpack = [id, name, iconUrl, pageUrl];
  this._verPageUrl = pageUrl;
  this._verFileId = null;
  const el = document.getElementById('sv-ver-mp-selected');
@@ -1439,7 +1441,7 @@ const ServerView = {
  const versEl = document.getElementById('sv-ver-mp-versions');
  if (versEl) {
  versEl.innerHTML = `
- <div style="background:rgba(74,222,128,0.1);border:1px solid rgba(74,222,128,0.3);border-radius:6px;padding:10px;display:flex;align-items:center;gap:8px;"><div><div style="font-size:13px;font-weight:600;color:var(--accent);">${fileName}</div><div style="font-size:10px;color:var(--text-muted);">Minecraft ${mcVersion} — ${Lang.t('sv.ver.will_install')}</div></div><button class="btn btn-secondary btn-sm" onclick="ServerView._selectVerModpack(0,'','','${this._verPageUrl}')" style="font-size:9px;margin-left:auto;">${Lang.t('sv.ver.change')}</button></div>`;
+ <div style="background:rgba(74,222,128,0.1);border:1px solid rgba(74,222,128,0.3);border-radius:6px;padding:10px;display:flex;align-items:center;gap:8px;"><div><div style="font-size:13px;font-weight:600;color:var(--accent);">${esc(fileName)}</div><div style="font-size:10px;color:var(--text-muted);">Minecraft ${esc(mcVersion)} — ${Lang.t('sv.ver.will_install')}</div></div><button class="btn btn-secondary btn-sm" onclick="ServerView._selectVerModpack(...ServerView._verModpack)" style="font-size:9px;margin-left:auto;">${Lang.t('sv.ver.change')}</button></div>`;
  }
  },
 

@@ -37,8 +37,8 @@ const SvFiles = {
         let path = '';
         for (const part of parts) {
             path += '/' + part;
-            const p = path;
-            html += ` <span style="color:var(--text-muted);">/</span> <span style="cursor:pointer;color:var(--info);" onclick="SvFiles._navigate('${p}')">${part}</span>`;
+            // un nom de dossier est libre : il voyage dans data-chemin, jamais dans le code du onclick
+            html += ` <span style="color:var(--text-muted);">/</span> <span style="cursor:pointer;color:var(--info);" data-chemin="${esc(path)}" onclick="SvFiles._navigate(this.dataset.chemin)">${esc(part)}</span>`;
         }
         return html;
     },
@@ -70,7 +70,7 @@ const SvFiles = {
 
         if (this._currentPath !== '/') {
             const parent = this._currentPath.split('/').slice(0, -1).join('/') || '/';
-            html += `<tr style="cursor:pointer;border-bottom:1px solid var(--border);" onclick="SvFiles._navigate('${parent}')">
+            html += `<tr style="cursor:pointer;border-bottom:1px solid var(--border);" data-chemin="${esc(parent)}" onclick="SvFiles._navigate(this.dataset.chemin)">
                 <td style="padding:8px;">⬆<strong>..</strong></td><td></td><td></td><td></td></tr>`;
         }
 
@@ -137,19 +137,18 @@ const SvFiles = {
         }
         const data = await r.json();
         const lineCount = (data.content || '').split('\n').length;
-        const safePath = path.replace(/'/g, "\\'");
 
         el.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
             <div style="display:flex;align-items:center;gap:8px;">
-                <button class="btn btn-secondary btn-sm" onclick="SvFiles._navigate('${this._currentPath}')">${Lang.t('sv.files.back')}</button>
+                <button class="btn btn-secondary btn-sm" onclick="SvFiles._navigate(SvFiles._currentPath)">${Lang.t('sv.files.back')}</button>
                 <span style="font-weight:600;font-size:14px;">${this._fileIcon(fileName)} ${esc(data.filename)}</span>
                 <span style="font-size:11px;color:var(--text-muted);">${lineCount} ${Lang.t('sv.files.lines')}</span>
             </div>
             <div style="display:flex;gap:8px;align-items:center;">
                 <span id="sv-file-msg" style="font-size:12px;"></span>
                 <span style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.files.save_hint')}</span>
-                <button class="btn btn-primary btn-sm" onclick="SvFiles._saveFile('${safePath}')">${Lang.t('sv.files.save')}</button>
+                <button class="btn btn-primary btn-sm" data-chemin="${esc(path)}" onclick="SvFiles._saveFile(this.dataset.chemin)">${Lang.t('sv.files.save')}</button>
             </div>
         </div>
         <div style="position:relative;border:1px solid var(--border);border-radius:8px;overflow:hidden;">
@@ -157,12 +156,14 @@ const SvFiles = {
                 <div id="sv-file-lines" style="width:45px;background:rgba(0,0,0,0.2);padding:12px 8px;text-align:right;font-family:'Fira Code',monospace;font-size:12px;line-height:1.6;color:var(--text-muted);user-select:none;overflow:hidden;">
                     ${Array.from({length: lineCount}, (_, i) => i + 1).join('<br>')}
                 </div>
-                <textarea id="sv-file-editor" spellcheck="false" style="flex:1;height:calc(100vh - 320px);min-height:400px;font-family:'Fira Code','Courier New',monospace;font-size:12px;background:var(--bg-elev-1);color:var(--text);border:none;padding:12px;resize:none;line-height:1.6;tab-size:4;outline:none;white-space:pre;overflow-wrap:normal;overflow-x:auto;">${this._escapeHtml(data.content)}</textarea>
+                <textarea id="sv-file-editor" spellcheck="false" style="flex:1;height:calc(100vh - 320px);min-height:400px;font-family:'Fira Code','Courier New',monospace;font-size:12px;background:var(--bg-elev-1);color:var(--text);border:none;padding:12px;resize:none;line-height:1.6;tab-size:4;outline:none;white-space:pre;overflow-wrap:normal;overflow-x:auto;"></textarea>
             </div>
         </div>`;
 
         const editor = document.getElementById('sv-file-editor');
         if (editor) {
+            // .value garde le fichier à l'identique (dans le HTML, une 1re ligne vide se perd)
+            editor.value = data.content || '';
             editor.addEventListener('keydown', (e) => {
                 if (e.key === 'Tab') {
                     e.preventDefault();
@@ -251,10 +252,6 @@ const SvFiles = {
         const ext = name.split('.').pop().toLowerCase();
         const icons = {yml:'',yaml:'',properties:'',json:'',txt:'',log:'',jar:'',zip:'',gz:'',tar:'',sh:'',bat:'',xml:'',toml:'',cfg:'',conf:'',ini:'',md:'',csv:'',png:'',jpg:'',gif:''};
         return icons[ext] || '';
-    },
-
-    _escapeHtml(str) {
-        return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     },
 
     async _uploadFiles(fileList) {

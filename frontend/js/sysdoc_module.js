@@ -60,7 +60,7 @@ const SysDocModule = {
                     <h1 style="margin:0;">${t('sysdoc.title') || 'Diagnostic système'}</h1>
                     <p style="color:var(--text-muted);font-size:13px;margin-top:4px;">
                         ${t('sysdoc.subtitle') || "RAM, processus, indice de souffrance — agent local"}
-                        · <span class="mono" id="sysdoc-username">${this._username}</span>
+                        · <span class="mono" id="sysdoc-username">${this._escape(this._username)}</span>
                     </p>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center;">
@@ -1458,7 +1458,7 @@ python3 -m venv venv
                 block.className = 'kit-action-setup';
                 const labelHtml = sc.label ? `<div class="kit-action-setup-label">${this._escape(sc.label)}</div>` : '';
                 const noteHtml = sc.note ? `<div class="kit-action-setup-note">${this._escape(sc.note)}</div>` : '';
-                const cmdId = `cmd-${action.id}-${Math.random().toString(36).slice(2, 8)}`;
+                const cmdId = `cmd-${this._escape(action.id)}-${Math.random().toString(36).slice(2, 8)}`;
                 block.innerHTML = `
                     ${labelHtml}
                     <div class="install-code-block kit-action-setup-block">

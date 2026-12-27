@@ -265,7 +265,7 @@ const GameServer = {
  const versEl = document.getElementById('modpack-versions');
  if (versEl) {
  versEl.innerHTML = `
- <div style="background:rgba(74,222,128,0.1);border:1px solid rgba(74,222,128,0.3);border-radius:6px;padding:10px;display:flex;align-items:center;gap:8px;"><div><div style="font-size:13px;font-weight:600;color:var(--accent);">${fileName}</div><div style="font-size:10px;color:var(--text-muted);">Minecraft ${mcVersion}</div></div></div>`;
+ <div style="background:rgba(74,222,128,0.1);border:1px solid rgba(74,222,128,0.3);border-radius:6px;padding:10px;display:flex;align-items:center;gap:8px;"><div><div style="font-size:13px;font-weight:600;color:var(--accent);">${esc(fileName)}</div><div style="font-size:10px;color:var(--text-muted);">Minecraft ${esc(mcVersion)}</div></div></div>`;
  }
  },
 
@@ -343,7 +343,7 @@ const GameServer = {
 
  return `
  <div class="server-item fade-in" onclick="App.navigateTo('server_view', ${server.id})" style="cursor:pointer;"><div class="server-info"><span class="server-icon">${icon}</span><div><div class="server-name">${esc(server.name)}</div><div class="server-meta">
- ${gameName} · v${server.version === 'LATEST' ? 'latest' : server.version} · ${(server.memory_mb / 1024).toFixed(1).replace(/\.0$/, '')} Go RAM · ${server.cpu_percent || 100}% CPU
+ ${esc(gameName)} · v${esc(server.version === 'LATEST' ? 'latest' : server.version)} · ${(server.memory_mb / 1024).toFixed(1).replace(/\.0$/, '')} Go RAM · ${server.cpu_percent || 100}% CPU
  </div></div></div><div class="flex items-center gap-4"><span class="status-badge ${statusClass}"${isPending ? ' style="animation:pulse-badge 1.5s ease-in-out infinite;"' : ''}>
  ${isPending ? '' : ``}
  ${statusText}

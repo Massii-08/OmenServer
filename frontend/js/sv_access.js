@@ -69,6 +69,23 @@ const SvAccess = {
         </div>`;
     },
 
+    /** Valeur à copier d'un clic : elle voyage dans data-valeur, jamais dans le code du onclick. */
+    _champ(label, valeur) {
+        return `<div>
+                        <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${label}</div>
+                        <div class="form-input" style="font-family:monospace;font-size:13px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" data-valeur="${esc(valeur)}" onclick="SvAccess._copier(this.dataset.valeur, this.querySelector('.cp'))">
+                            ${esc(valeur)} <span class="cp" style="font-size:11px;color:var(--text-muted);">${Lang.t('common.copy')}</span>
+                        </div>
+                    </div>`;
+    },
+
+    _copier(texte, temoin) {
+        navigator.clipboard.writeText(texte);
+        if (!temoin) return;
+        temoin.textContent = Lang.t('common.copied');
+        setTimeout(() => { temoin.textContent = Lang.t('common.copy'); }, 1500);
+    },
+
     async _loadSftpInfo() {
         const el = document.getElementById('sv-sftp-section');
         if (!el) return;
@@ -85,7 +102,7 @@ const SvAccess = {
                             ${Lang.t('sv.acc.sftp_not_ready_desc') || 'Le conteneur SFTP sera disponible après le prochain redémarrage du serveur.'}
                         </div>
                         <div style="font-size:12px;color:var(--text-muted);">
-                            <strong>${Lang.t('sv.acc.host')}</strong>: ${ip} · <strong>Port</strong>: 2222 · <strong>User</strong>: ${username}
+                            <strong>${Lang.t('sv.acc.host')}</strong>: ${esc(ip)} · <strong>Port</strong>: 2222 · <strong>User</strong>: ${username}
                         </div>
                         <button class="btn btn-secondary btn-sm" onclick="SvAccess._loadSftpInfo()" style="margin-top:10px;">${Lang.t('common.retry') || 'Réessayer'}</button>
                     </div>
@@ -101,30 +118,15 @@ const SvAccess = {
                     <span id="sv-sftp-status" style="font-size:11px;padding:2px 8px;border-radius:4px;background:rgba(74,222,128,0.15);color:var(--accent);">SFTP</span>
                 </div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-                    <div>
-                        <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.acc.host')}</div>
-                        <div class="form-input" style="font-family:monospace;font-size:13px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" onclick="navigator.clipboard.writeText('${host}');this.querySelector('.cp').textContent='';setTimeout(()=>this.querySelector('.cp').textContent='',1500)">
-                            ${host} <span class="cp" style="font-size:11px;color:var(--text-muted);"></span>
-                        </div>
-                    </div>
-                    <div>
-                        <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.acc.server_port')}</div>
-                        <div class="form-input" style="font-family:monospace;font-size:13px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" onclick="navigator.clipboard.writeText('${port}');this.querySelector('.cp').textContent='';setTimeout(()=>this.querySelector('.cp').textContent='',1500)">
-                            ${port} <span class="cp" style="font-size:11px;color:var(--text-muted);"></span>
-                        </div>
-                    </div>
+                    ${this._champ(Lang.t('sv.acc.host'), host)}
+                    ${this._champ(Lang.t('sv.acc.server_port'), port)}
                 </div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;">
-                    <div>
-                        <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.acc.username')}</div>
-                        <div class="form-input" style="font-family:monospace;font-size:13px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" onclick="navigator.clipboard.writeText('${username}');this.querySelector('.cp').textContent='';setTimeout(()=>this.querySelector('.cp').textContent='',1500)">
-                            ${username} <span class="cp" style="font-size:11px;color:var(--text-muted);"></span>
-                        </div>
-                    </div>
+                    ${this._champ(Lang.t('sv.acc.username'), username)}
                     <div>
                         <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.acc.password')}</div>
                         <div class="form-input" style="font-family:monospace;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
-                            <span id="sv-sftp-pw" data-pw="${password}">••••••••</span>
+                            <span id="sv-sftp-pw" data-pw="${esc(password)}">••••••••</span>
                             <div style="display:flex;gap:6px;">
                                 <span style="font-size:11px;color:var(--text-muted);cursor:pointer;" onclick="const el=document.getElementById('sv-sftp-pw');el.textContent=el.textContent==='••••••••'?el.dataset.pw:'••••••••'"></span>
                                 <span style="font-size:11px;color:var(--text-muted);cursor:pointer;" onclick="navigator.clipboard.writeText(document.getElementById('sv-sftp-pw').dataset.pw);this.textContent='';setTimeout(()=>this.textContent='',1500)"></span>
@@ -135,7 +137,7 @@ const SvAccess = {
 
                 <!-- Boutons d'action -->
                 <div style="display:flex;gap:8px;margin-top:16px;">
-                    <a href="${winscp_url}" class="btn btn-primary btn-sm" style="text-decoration:none;display:flex;align-items:center;gap:6px;">
+                    <a href="${esc(winscp_url)}" class="btn btn-primary btn-sm" style="text-decoration:none;display:flex;align-items:center;gap:6px;">
                         <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white' width='16' height='16'%3E%3Cpath d='M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z'/%3E%3C/svg%3E" width="14" height="14" />
                         ${Lang.t('sv.acc.connect_winscp')}
                     </a>
@@ -236,9 +238,9 @@ const SvAccess = {
             return `
             <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;${isMain ? 'border-left:3px solid var(--accent);' : 'border-left:3px solid var(--info);'}">
                 <div style="display:flex;align-items:center;gap:8px;">
-                    <span style="font-family:monospace;font-weight:600;font-size:14px;">${displayAddr}</span>
+                    <span style="font-family:monospace;font-weight:600;font-size:14px;">${esc(displayAddr)}</span>
                     ${isMain ? `<span style="font-size:10px;padding:2px 6px;background:var(--accent);color:#000;border-radius:4px;">${Lang.t('sv.acc.main')}</span>` : `<span style="font-size:10px;padding:2px 6px;background:var(--info);color:#fff;border-radius:4px;">${Lang.t('sv.acc.public')}</span>`}
-                    <span style="font-size:11px;color:var(--text-muted);">${p.protocol.toUpperCase()}</span>
+                    <span style="font-size:11px;color:var(--text-muted);">${esc(String(p.protocol || '').toUpperCase())}</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;">
                     <span style="font-size:12px;color:var(--text-muted);">${esc(p.description || '')}</span>

@@ -199,7 +199,7 @@ const WebModule = {
         detail.innerHTML = `
             <div class="card">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-                    <h3 style="margin:0;">${Lang.t('web.logs_title')} — ${site?.name || 'Site'}</h3>
+                    <h3 style="margin:0;">${Lang.t('web.logs_title')} — ${esc(site?.name || 'Site')}</h3>
                     <div style="display:flex;gap:8px;align-items:center;">
                         <span style="font-size:11px;color:var(--text-muted);">${data.logs.length} ${Lang.t('web.lines')}</span>
                         <button class="btn btn-secondary btn-sm" onclick="WebModule.showLogs(${id})">${Lang.t('web.refresh')}</button>

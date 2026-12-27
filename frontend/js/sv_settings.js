@@ -96,7 +96,7 @@ const SvSettings = {
         }
         return `<div style="margin-bottom:16px;">
             <label class="form-label">${label}</label>
-            <input type="${type}" class="form-input" data-prop="${key}" value="${val}" placeholder="${opts.placeholder||''}" />
+            <input type="${type}" class="form-input" data-prop="${key}" value="${esc(val)}" placeholder="${opts.placeholder||''}" />
         </div>`;
     },
 
@@ -214,11 +214,11 @@ const SvSettings = {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px;">
             <div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;">
                 <div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.cfg.server_type')}</div>
-                <div style="font-size:15px;margin-top:4px;font-weight:600;">${s.game_type || 'minecraft'}</div>
+                <div style="font-size:15px;margin-top:4px;font-weight:600;">${esc(s.game_type || 'minecraft')}</div>
             </div>
             <div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;">
                 <div style="font-size:12px;color:var(--text-muted);">Version</div>
-                <div style="font-size:15px;margin-top:4px;font-weight:600;">${s.version || 'LATEST'}</div>
+                <div style="font-size:15px;margin-top:4px;font-weight:600;">${esc(s.version || 'LATEST')}</div>
             </div>
         </div>
         <h3 style="font-size:15px;margin-bottom:12px;">${Lang.t('sv.cfg.resources')}</h3>
