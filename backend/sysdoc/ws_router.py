@@ -28,6 +28,7 @@ gaming + serveur dev). Chaque agent s'identifie par un `machine_id` (default
                       (liste des machines disponibles pour cet user)
 """
 
+import asyncio
 import json
 import logging
 import threading
@@ -124,19 +125,28 @@ class ConnectionManager:
     def __init__(self):
         self.agents: Dict[str, Dict[str, WebSocket]] = {}
         self.viewers: Dict[str, Set[WebSocket]] = {}
+        self._closing: Set[asyncio.Task] = set()
 
     # ---- Agents ----------------------------------------------------------
 
     async def register_agent(self, username: str, machine: str, ws: WebSocket):
         bucket = self.agents.setdefault(username, {})
         existing = bucket.get(machine)
-        if existing is not None:
-            try:
-                await existing.close(code=1000, reason="Replaced by new agent connection")
-            except Exception:
-                pass
         bucket[machine] = ws
+        if existing is not None:
+            # En arrière-plan : si le PC a changé de réseau, l'ancienne connexion ne
+            # répond plus et sa fermeture attend 20 s.
+            task = asyncio.create_task(self._close_replaced(existing))
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
         logger.info(f"[sysdoc] Agent {username}/{machine} connected (total: {len(bucket)} machines).")
+
+    @staticmethod
+    async def _close_replaced(ws: WebSocket) -> None:
+        try:
+            await ws.close(code=1000, reason="Replaced by new agent connection")
+        except Exception:
+            pass
 
     def unregister_agent(self, username: str, machine: str, ws: WebSocket):
         bucket = self.agents.get(username)
