@@ -34,6 +34,7 @@ def test_un_seul_marche_suffit(tmp_path, monkeypatch):
     assert engine.main(["--out", str(tmp_path)]) == 0
     snap = json.loads((tmp_path / "snapshot.json").read_text(encoding="utf-8"))
     assert [m["symbol"] for m in snap["markets"]] == ["^GSPC"] and snap["errors"]
+    assert not (tmp_path / engine.UNFINISHED_FLAG).exists()     # allé au bout
 
 
 def test_une_source_qui_ne_finit_jamais_ne_retient_pas_le_releve(tmp_path):
@@ -55,3 +56,4 @@ def test_une_source_qui_ne_finit_jamais_ne_retient_pas_le_releve(tmp_path):
         cwd=os.path.dirname(engine.__file__), capture_output=True, text=True, timeout=20)
     assert r.returncode == 3 and "tempo massimo" in r.stdout, r.stderr
     assert (tmp_path / "snapshot.json").is_file()       # ce qui était prêt reste
+    assert (tmp_path / engine.UNFINISHED_FLAG).is_file()        # mais le rapport est coupé

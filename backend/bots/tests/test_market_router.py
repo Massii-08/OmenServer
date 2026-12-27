@@ -935,6 +935,23 @@ def test_un_releve_en_echec_laisse_le_creneau_a_refaire(tmp_path, monkeypatch, h
     assert mr.catch_up_if_needed()
 
 
+def test_un_rapport_coupe_est_un_echec_et_se_refait(tmp_path, monkeypatch, horloge):
+    """Limite de temps, plantage, courant : le relevé est là, pas les briefings ni
+    l'Excel. Il passait pour terminé, et le rapport du jour ne venait jamais."""
+    _au_demarrage(tmp_path, monkeypatch, ["jpx"])
+    _run_du_jour(tmp_path, "a", "2026-07-30")
+    coupe = tmp_path / "runs" / ("a" * 32)
+    (coupe / mr.UNFINISHED_FLAG).touch()
+    assert mr._status_from_disk(coupe) == "error"
+    horloge(2026, 7, 30, 8, 0)
+    assert mr.catch_up_if_needed()
+
+
+def test_la_marque_du_rapport_coupe_est_celle_du_moteur():
+    moteur = (mr.MARKET_PULSE_DIR / "main.py").read_text(encoding="utf-8")
+    assert 'UNFINISHED_FLAG = "%s"' % mr.UNFINISHED_FLAG in moteur
+
+
 # --- deux gestes au même moment ----------------------------------------------
 
 def test_deux_clics_ne_lancent_qu_un_releve(tmp_path, monkeypatch):

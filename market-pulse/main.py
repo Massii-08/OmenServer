@@ -17,6 +17,8 @@ Codes de sortie :
         ne doit pas priver le lecteur des dix-neuf autres.
     2 → échec total : aucun marché récupéré (réseau coupé, Yahoo qui bloque).
     3 → temps maximal dépassé : ce qui était déjà écrit reste lisible.
+
+`unfinished.flag` reste dans le dossier d'un run qui n'est pas allé au bout.
 """
 import argparse
 import datetime
@@ -31,6 +33,10 @@ from pulse.fetcher import YahooChartClient
 from pulse.snapshot import build_history_stats, build_snapshot
 
 STATUS_IT = {"open": "APERTO", "closed": "chiuso", "unknown": "?"}
+
+# Posée au départ, retirée à la fin : elle reste quelle que soit la coupure (temps
+# maximal, plantage, courant). Le panneau y voit un rapport à refaire.
+UNFINISHED_FLAG = "unfinished.flag"
 
 
 def _fmt_market(m: dict) -> str:
@@ -387,6 +393,14 @@ def main(argv=None) -> int:
     args = _parser().parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
+    flag = os.path.join(args.out, UNFINISHED_FLAG)
+    open(flag, "w").close()
+    code = _run(args)
+    os.remove(flag)
+    return code
+
+
+def _run(args) -> int:
     client = YahooChartClient()
     now = int(time.time())
 

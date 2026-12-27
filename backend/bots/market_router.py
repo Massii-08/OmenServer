@@ -47,6 +47,9 @@ PREFS_PATH = str(_project_root / "data" / "market_pulse" / "prefs.json")
 
 RUN_RETENTION_DAYS = 30
 
+# Laissée par le moteur dans le dossier d'un run coupé (même nom dans market-pulse/main.py)
+UNFINISHED_FLAG = "unfinished.flag"
+
 _JOB_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 
 
@@ -72,10 +75,11 @@ def _status_from_disk(run_dir) -> str:
         return "running"
     if (run_dir / "stop.flag").is_file():
         return "stopped"
-    # Process mort : le snapshot fait foi. Pas de snapshot = le moteur n'a
-    # rien pu produire, c'est un échec — le dire plutôt que d'afficher
-    # « terminé » sur un run vide.
-    return "completed" if (run_dir / "snapshot.json").is_file() else "error"
+    # Process mort : sans snapshot, le moteur n'a rien pu produire ; avec la
+    # marque, il a été coupé avant les briefings ou l'Excel. Un échec dans les
+    # deux cas : le dire, et laisser le rattrapage le refaire.
+    done = (run_dir / "snapshot.json").is_file() and not (run_dir / UNFINISHED_FLAG).is_file()
+    return "completed" if done else "error"
 
 
 def _excel_name(run_dir) -> Optional[str]:
