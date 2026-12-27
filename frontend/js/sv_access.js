@@ -71,7 +71,7 @@ const SvAccess = {
     _champ(label, valeur) {
         return `<div>
                         <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${label}</div>
-                        <div class="form-input" style="font-family:monospace;font-size:13px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" data-valeur="${esc(valeur)}" onclick="SvAccess._copier(this.dataset.valeur, this.querySelector('.cp'))">
+                        <div class="form-input" style="font-family:monospace;font-size:13px;cursor:pointer;display:flex;gap:8px;justify-content:space-between;align-items:center;" data-valeur="${esc(valeur)}" onclick="SvAccess._copier(this.dataset.valeur, this.querySelector('.cp'))">
                             ${esc(valeur)} <span class="cp" style="font-size:11px;color:var(--text-muted);">${Lang.t('common.copy')}</span>
                         </div>
                     </div>`;
@@ -116,7 +116,7 @@ const SvAccess = {
                     ${this._champ(Lang.t('sv.acc.username'), username)}
                     <div>
                         <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.acc.password')}</div>
-                        <div class="form-input" style="font-family:monospace;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
+                        <div class="form-input" style="font-family:monospace;font-size:13px;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;">
                             <span id="sv-sftp-pw">••••••••</span>
                             <div style="display:flex;gap:6px;">
                                 <button class="btn btn-secondary btn-sm" onclick="SvAccess._voirMotDePasse(this)">${Lang.t('nodes.show')}</button>
