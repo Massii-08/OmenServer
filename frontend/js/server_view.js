@@ -552,9 +552,7 @@ const ServerView = {
  const tasks = await r.json();
  if (tasks.length===0) { el.innerHTML=`<p style="color:var(--text-muted)">${Lang.t('sv.sched.none')}</p>`; return; }
  el.innerHTML = tasks.map(t => {
- const schedInfo = t.schedule_time
- ? `${Lang.t('scheduler.at')} ${esc(t.schedule_time)} (${esc(t.schedule_days || 'daily')})`
- : `${Lang.t('sv.sched.every')} ${t.interval_hours}h`;
+ const schedInfo = esc(Lang.horaire(t));
  return `
  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${t.task_type==='backup'?'Backup':'Restart'}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="ServerView._toggleTask(${t.id})">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._deleteTask(${t.id})">${Lang.t('common.delete')}</button></div></div>`;
  }).join('');

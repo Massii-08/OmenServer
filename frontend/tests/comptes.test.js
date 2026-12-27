@@ -92,10 +92,12 @@ test('créer une invitation : un refus se voit', async () => {
     assert.ok(site.id('invite-result').textContent.includes('motif du refus'));
 });
 
-test('invitations illisibles : une erreur, pas « aucune invitation »', async () => {
-    const { site } = await pageComptes({}, { 'GET /api/auth/invitations': refus(500) });
-    const texte = site.id('invitations-list').textContent.trim();
-    assert.equal(texte, site.lire('Lang').t('common.error'));
+test('invitations ou comptes illisibles : le motif et « Réessayer », pas « aucune invitation »', async () => {
+    const { site } = await pageComptes({}, { 'GET /api/auth/invitations': refus(500, 'liste fermée'), 'GET /api/auth/admin/users': refus(500, 'comptes fermés') });
+    for (const [zone, motif] of [['invitations-list', 'liste fermée'], ['users-admin-list', 'comptes fermés']]) {
+        assert.ok(site.id(zone).textContent.includes(motif), site.id(zone).textContent);
+        assert.ok(site.id(zone).querySelector('button'), 'bouton « Réessayer »');
+    }
 });
 
 // --- Mot de passe ---

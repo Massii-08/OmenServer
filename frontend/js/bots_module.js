@@ -416,7 +416,7 @@ const BotsModule = {
  const locale = Lang.t('common.locale') || 'fr-FR';
  return `
  <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskLabels[t.task_type] || 'Task'}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${esc(taskLabels[t.task_type] || t.task_type)}</div><div style="font-size:11px;color:var(--text-muted);">
- ${t.schedule_time ? ('' + Lang.t('scheduler.at') + ' ' + esc(t.schedule_time) + ' (' + esc(t.schedule_days || 'daily') + ')') : ('' + Lang.t('scheduler.every') + ' ' + t.interval_hours + 'h')}
+ ${esc(Lang.horaire(t))}
  ${t.next_run ? ` · ${Lang.t('bots.next_run')}: ${new Date(t.next_run).toLocaleString(locale)}` : ''}
  ${t.last_run ? ` · ${Lang.t('bots.last_run')}: ${new Date(t.last_run).toLocaleString(locale)}` : ''}
  </div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled ? 'rgba(74,222,128,0.15)' : 'rgba(255,255,255,0.05)'};color:${t.enabled ? 'var(--accent)' : 'var(--text-muted)'};">

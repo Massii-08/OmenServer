@@ -66,53 +66,39 @@ const App = {
  // ============ PR32 — Background jobs tracker (cross-page) ============
  _activeJobs: {},
  _bgJobsInterval: null,
+ _sondage: false,
  _startBgJobsPoller() {
  if (this._bgJobsInterval) return;
  this._bgJobsInterval = setInterval(() => this._pollBgJobs(), 5000);
  this._pollBgJobs();
  },
  async _pollBgJobs() {
+ if (this._sondage) return; // le précédent n'a pas fini : sa réponse, plus ancienne, arriverait après
+ this._sondage = true;
  try {
- const fetchActive = (endpoint) => Auth.apiCall(endpoint)
- .then(r => r && r.ok ? r.json() : { found: false })
- .catch(() => ({ found: false }));
- const [yieldJob, scannerJob, stocksJob] = await Promise.all([
- fetchActive('/api/bots/yield/active'),
- fetchActive('/api/bots/scanner/active'),
- fetchActive('/api/bots/stocks/active'),
- ]);
- const newActive = {};
- if (yieldJob.found) newActive.yield = yieldJob;
- if (scannerJob.found) newActive.scanner = scannerJob;
- // Scanner d'actions : /active rend le run le plus RÉCENT quel que soit son
- // statut — seul un run en cours compte dans le badge (spec §8).
- if (stocksJob && stocksJob.found && stocksJob.status === 'running') newActive.stocks = stocksJob;
- // Détection transition running → completed
- const prev = this._activeJobs || {};
- for (const [type, prevJob] of Object.entries(prev)) {
- const cur = newActive[type];
- if (prevJob.status === 'running' && (!cur || cur.status !== 'running')) {
- if (typeof Toast === 'undefined') continue;
- if (type === 'stocks') {
- // Un arrêt reste un arrêt, une erreur reste une erreur (jamais « terminé »).
- // /active rend toujours le run le plus récent : sans statut final, c'est
- // le sondage qui a échoué (403/réseau) — pas de faux « terminé ».
- const label = Lang.t('stocks.title');
- const final = (stocksJob && stocksJob.found) ? stocksJob.status : null;
- if (!final) continue;
- if (final === 'error') Toast.error(`${label} — ${Lang.t('bots.error')}`);
- else if (final === 'stopped') Toast.info(`${label} — ${Lang.t('bots.stopped')}`);
- else Toast.success(`${label} — ${Lang.t('bots.completed')}`);
- continue;
- }
- const label = type === 'yield' ? Lang.t('yield.title') : Lang.t('scanner.title');
- Toast.success(`${label} — ${Lang.t('bots.completed') || 'terminé'}`);
- }
- }
- this._activeJobs = newActive;
+ const titres = { yield: 'yield.title', scanner: 'scanner.title', stocks: 'stocks.title' };
+ // null = l'API n'a pas répondu, on ne sait rien ; un refus (droit retiré) = plus rien à suivre
+ const lire = (type) => Auth.apiCall(`/api/bots/${type}/active`)
+ .then(r => !r || r.status >= 500 ? null : r.ok ? r.json() : { found: false })
+ .catch(() => null);
+ const lus = await Promise.all(Object.keys(titres).map(lire));
+ const actifs = {};
+ Object.entries(titres).forEach(([type, titre], i) => {
+ const avant = this._activeJobs[type], job = lus[i];
+ if (!job) { if (avant) actifs[type] = avant; return; }
+ // /active rend aussi le dernier travail FINI : seul un travail en cours compte dans la pastille
+ if (job.found && job.status === 'running') { actifs[type] = job; return; }
+ if (!avant || !job.found || job.job_id !== avant.job_id) return;
+ // Un arrêt reste un arrêt, une erreur reste une erreur (jamais « terminé »)
+ const [genre, cle] = { error: ['error', 'bots.error'], stopped: ['info', 'bots.stopped'] }[job.status] || ['success', 'bots.completed'];
+ Toast.show(`${Lang.t(titre)} — ${Lang.t(cle)}`, genre);
+ });
+ this._activeJobs = actifs;
  this._updateJobsBadge();
  } catch (e) {
  // Silent fail — pas envie de spam la console pour un poll qui foire
+ } finally {
+ this._sondage = false;
  }
  },
  _updateJobsBadge() {
@@ -585,7 +571,7 @@ const App = {
  renderHub(content) {
  const t = (k) => Lang.t(k);
  content.innerHTML = `
- <div class="page-header"><h1 class="page-title">${t('dashboard.title')}</h1><p class="page-subtitle">${t('dashboard.overview')}</p></div><!-- Diagnostic strip (PR 4) — system health checks via /api/diagnostic --><div class="diag-strip" id="diag-strip"><div class="d-head"><div class="d-title">System diagnostic</div><div class="d-summary" id="diag-summary">${t('dashboard.analyzing')}</div></div><div class="diag-grid" id="diag-grid"><!-- populated by App._loadDiagnostic() --></div></div><!-- Stats monitoring — Bento overview (4-col single row).
+ <div class="page-header"><h1 class="page-title">${t('dashboard.title')}</h1><p class="page-subtitle">${t('dashboard.overview')}</p></div><!-- Diagnostic strip (PR 4) — system health checks via /api/diagnostic --><div class="diag-strip" id="diag-strip"><div class="d-head"><div class="d-title">${t('dashboard.diagnostic')}</div><div class="d-summary" id="diag-summary">${t('dashboard.analyzing')}</div></div><div class="diag-grid" id="diag-grid"><!-- populated by App._loadDiagnostic() --></div></div><!-- Stats monitoring — Bento overview (4-col single row).
  IDs preserved so monitoring.js continues to write here unchanged. --><div class="bento-overview" style="grid-template-columns:1.6fr 1fr 1fr 1fr;grid-template-rows:1fr;"><div class="stat-card main"><div class="label">CPU <span style="color:var(--text-dim);font-size:11px;">${t('dashboard.disk_combined')}</span><span class="blive"><span class="bdot"></span>LIVE</span></div><div class="value"><span id="stat-cpu-value">--</span><span class="unit">%</span></div><div id="stat-cpu-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-cpu-bar"></div><svg class="spark" id="hub-cpu-spark" viewBox="0 0 300 48" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="omen-agrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-opacity=".16"/><stop offset="100%" stop-opacity="0"/></linearGradient></defs><polygon class="area" points="" fill="url(#omen-agrad)"></polygon><polyline points=""></polyline><circle class="tip" r="2.5"></circle></svg></div><div class="stat-card"><div class="label">${t('dashboard.memory')} <span style="color:var(--text-dim);font-size:11px;">${t('dashboard.disk_combined')}</span></div><div class="value"><span id="stat-memory-value">--</span><span class="unit">%</span></div><div id="stat-memory-detail" class="footer">-- / -- Go</div><div id="stat-memory-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-memory-bar"></div></div><div class="stat-card"><div class="label">${t('dashboard.disk')} <span style="color:var(--text-dim);font-size:11px;">${t('dashboard.disk_combined')}</span></div><div class="value"><span id="stat-disk-value">--</span><span class="unit">%</span></div><div id="stat-disk-detail" class="footer">-- / -- Go</div><div id="stat-disk-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-disk-bar"></div></div><div class="stat-card"><div class="label">${t('dashboard.temp')} <span style="color:var(--text-dim);font-size:11px;">max</span></div><div class="value"><span id="stat-temp-value">--</span><span class="unit">°C</span></div><div id="stat-temp-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-temp-bar"></div></div></div><!-- Network of machines (PR24 — was modules-grid emoji cards before) --><div class="page-header" style="margin-top:24px;margin-bottom:12px;"><h2 style="font-size: 18px; font-weight: 700;">${t('nodes.title')} <span id="nodes-count" style="font-size:13px;font-weight:400;color:var(--text-dim);font-family:var(--font-mono);font-feature-settings:'tnum';"></span></h2></div><div id="nodes-grid" class="machines-grid"><div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--text-dim);font-size:13px;">
  ${t('common.loading')}
  </div></div><!-- Game servers row-list (PR24 — Bento compact rows like MASTER §5) --><div class="page-header" style="margin-top:28px;margin-bottom:12px;"><h2 style="font-size: 18px; font-weight: 700;">${t('gs.title')}</h2></div><div id="hub-servers-list" class="row-list">${typeof Anim!=='undefined'?Anim.skeleton('row',3):`<div style="text-align:center;padding:16px;color:var(--text-dim);font-size:13px;">${t('common.loading')}</div>`}</div><!-- Planification globale --><div class="page-header" style="margin-top:28px;"><h2 style="font-size: 18px; font-weight: 700;">${t('scheduler.title')}</h2><p class="page-subtitle">${t('scheduler.subtitle')}</p></div><div id="hub-scheduler" style="background:var(--bg-elev-1);border-radius:var(--r-lg);padding:20px;border:1px solid var(--border);"><div style="text-align:center;padding:20px;color:var(--text-muted);font-size:13px;">${t('scheduler.loading')}</div></div>
@@ -616,7 +602,7 @@ const App = {
  const r = await Auth.apiCall('/api/monitoring/stats');
  if (r && r.ok) Monitoring._lastServerData = await r.json();
  }
- const r = await Auth.apiCall('/api/nodes/');
+ const r = await Auth.apiCall('/api/nodes');
  const nodes = (r && r.ok) ? await r.json() : [];
  Monitoring.renderNodes(Array.isArray(nodes) ? nodes : []);
  } catch (e) {
@@ -631,10 +617,11 @@ const App = {
  const listEl = document.getElementById('hub-servers-list');
  if (!listEl) return;
  try {
- const r = await Auth.apiCall('/api/servers');
- const servers = (r && r.ok) ? await r.json() : [];
+ const r = await Auth.apiCall('/api/servers/');
+ if (!r || !r.ok) { listEl.innerHTML = await Auth.echec(r, 'App._loadHubServers()'); return; }
+ const servers = await r.json();
  if (!servers.length) {
- listEl.innerHTML = `<div style="text-align:center;padding:16px;color:var(--text-dim);font-size:13px;">${Lang.t('gs.no_servers') || 'Aucun serveur'}</div>`;
+ listEl.innerHTML = `<div style="text-align:center;padding:16px;color:var(--text-dim);font-size:13px;">${Lang.t('gs.no_servers')}</div>`;
  return;
  }
  // Type → 3-letter ticker for the .game-ico (text, not emoji)
@@ -645,7 +632,7 @@ const App = {
  listEl.innerHTML = servers.map(s => {
  const isRunning = (s.status || '').toLowerCase() === 'running';
  const badgeClass = isRunning ? 'badge online' : 'badge';
- const statusText = isRunning ? Lang.t('gs.status_running') || 'online' : Lang.t('gs.status_stopped') || 'offline';
+ const statusText = Lang.t(isRunning ? 'gs.online' : 'gs.offline');
  return `
  <div class="row" onclick="App.navigateTo('server_view', ${s.id})" style="cursor:pointer;"><div class="row-ico game-ico" style="background:var(--bg-elev-3);color:var(--text);font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:0.05em;width:42px;height:42px;display:flex;align-items:center;justify-content:center;border-radius:var(--r-sm);border:1px solid var(--border);">${esc(ticker(s.game_type || s.type))}</div><div class="row-info" style="flex:1;min-width:0;"><div class="name" style="font-weight:600;font-size:14px;">${esc(s.name)}</div><div class="meta" style="font-size:12px;color:var(--text-dim);">${esc(s.game_type || s.type || '')} ${s.version ? '· ' + esc(s.version) : ''}</div></div><span class="${badgeClass}">${statusText}</span></div>
  `;
@@ -701,10 +688,13 @@ const App = {
 
  // Charger serveurs + bots en parallèle
  const [sr, br] = await Promise.all([
- Auth.apiCall('/api/servers'),
+ Auth.apiCall('/api/servers/'),
  Auth.apiCall('/api/bots'),
  ]);
- const servers = (sr && sr.ok) ? await sr.json() : [];
+ // Un compte sans droit sur les bots (403) voit quand même les tâches de ses serveurs
+ const panne = r => !r || (!r.ok && r.status !== 403);
+ if (panne(sr) || panne(br)) { schedEl.innerHTML = await Auth.echec(panne(sr) ? sr : br, 'App._loadGlobalSchedule()'); return; }
+ const servers = sr.ok ? await sr.json() : [];
  const bots = (br && br.ok) ? await br.json() : [];
 
  if (servers.length === 0 && bots.length === 0) {
@@ -764,7 +754,7 @@ const App = {
  ${formHTML}
  <div style="display:flex;flex-direction:column;gap:6px;">
  ${allTasks.map(t => `
- <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskIcons[t.task_type] || ''}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${esc(taskLabels[t.task_type] || t.task_type)}</div><div style="font-size:11px;color:var(--text-muted);">${t.targetIcon} ${esc(t.targetName)} · ${t.schedule_time ? ('' + Lang.t('scheduler.at') + ' ' + esc(t.schedule_time) + ' (' + esc(t.schedule_days || 'daily') + ')') : ('' + Lang.t('scheduler.every') + ' ' + esc(t.interval_hours) + 'h')}</div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled !== false ? 'var(--accent-dim)' : 'rgba(255,255,255,0.05)'};color:${t.enabled !== false ? 'var(--accent)' : 'var(--text-muted)'};">${t.enabled !== false ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}</span><button class="btn btn-sm btn-secondary" onclick="App._toggleHubTask(${t.id})" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled !== false ? Lang.t('common.pause') : Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="App._deleteHubTask(${t.id})" title="Delete">${Lang.t('common.delete')}</button></div></div>
+ <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskIcons[t.task_type] || ''}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${esc(taskLabels[t.task_type] || t.task_type)}</div><div style="font-size:11px;color:var(--text-muted);">${t.targetIcon} ${esc(t.targetName)} · ${esc(Lang.horaire(t))}</div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled !== false ? 'var(--accent-dim)' : 'rgba(255,255,255,0.05)'};color:${t.enabled !== false ? 'var(--accent)' : 'var(--text-muted)'};">${t.enabled !== false ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}</span><button class="btn btn-sm btn-secondary" onclick="App._toggleHubTask(${t.id})" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled !== false ? Lang.t('common.pause') : Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="App._deleteHubTask(${t.id})" title="Delete">${Lang.t('common.delete')}</button></div></div>
  `).join('')}
  </div>`;
  // Initialiser les options du type en fonction de la cible
@@ -851,18 +841,20 @@ const App = {
  setTimeout(() => this._loadGlobalSchedule(), 500);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
  async _toggleHubTask(taskId) {
- await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
  this._loadGlobalSchedule();
  },
 
  async _deleteHubTask(taskId) {
- if (!confirm(Lang.t('gs.delete_warn'))) return;
- await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
+ if (!confirm(Lang.t('bots.delete_task_confirm'))) return;
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
  this._loadGlobalSchedule();
  },
 
@@ -902,10 +894,10 @@ const App = {
  * Kill All — arrête tous les services d'urgence.
  */
  async killAllServers() {
- if (!confirm('ARRÊT D\'URGENCE\n\nCela va arrêter TOUS les serveurs de jeux en cours.\n\nContinuer ?')) return;
+ if (!confirm(Lang.t('dashboard.kill_confirm'))) return;
 
- const r = await Auth.apiCall('/api/servers');
- if (!r || !r.ok) { if (typeof Toast !== 'undefined') Toast.error('Erreur'); return; }
+ const r = await Auth.apiCall('/api/servers/');
+ if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
  const servers = await r.json();
 
  let stopped = 0;
@@ -913,11 +905,11 @@ const App = {
  if (s.status === 'running') {
  const sr = await Auth.apiCall(`/api/servers/${s.id}/stop`, { method: 'POST' });
  if (sr && sr.ok) stopped++;
+ else Toast.error(`${s.name} — ${await Auth.motif(sr)}`, 10000); // il tourne encore : le dire
  }
  }
 
- if (typeof Toast !== 'undefined') Toast.success(`${stopped} serveur(s) arrêté(s)`);
- else alert(`${stopped} serveur(s) arrêté(s)`);
+ Toast.show(Lang.t('dashboard.kill_done').replace('{n}', stopped), stopped ? 'success' : 'info');
  if (this.currentView === 'hub') {
  this.navigateTo('hub');
  }
@@ -940,7 +932,7 @@ const App = {
 
  ${isAdmin ? `
  <div class="card" id="power-schedule-card"><div style="display:flex;justify-content:space-between;align-items:center;"><div><h3 class="card-title" style="margin:0;">${t('power.title')}</h3><p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${t('power.desc')}</p></div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><span id="power-status-label" style="font-size:12px;color:var(--text-muted);">--</span><input type="checkbox" id="power-enabled" onchange="App._onPowerToggle()" style="width:18px;height:18px;cursor:pointer;" /></label></div><div id="power-config" style="margin-top:16px;"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><label class="form-label">⏻ ${t('power.shutdown_time')}</label><input type="time" id="power-shutdown-hour" class="form-input" value="01:00" /></div><div><label class="form-label">${t('power.wake_time')}</label><input type="time" id="power-wake-hour" class="form-input" value="05:00" /></div></div><div style="margin-top:12px;padding:10px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="font-size:12px;color:var(--text-muted);">${t('power.graceful_info')}</div></div><div id="power-rtcwake-warn" style="display:none;margin-top:8px;padding:8px 12px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);border-radius:8px;font-size:12px;color:var(--warning);">
- rtcwake non détecté — le réveil automatique ne fonctionnera pas. Installez util-linux.
+ rtcwake : ${t('power.not_supported')}
  </div><div id="power-last-info" style="margin-top:12px;font-size:12px;color:var(--text-muted);"></div><div style="display:flex;gap:8px;margin-top:16px;align-items:center;"><button class="btn btn-primary" onclick="App._savePowerSchedule()">${t('power.save')}</button><button class="btn btn-secondary" onclick="App._testPower()" title="${t('power.test_desc')}">${t('power.test')}</button><button class="btn btn-secondary" onclick="App._cancelPowerWake()" style="font-size:12px;">${t('power.cancel')}</button><span id="power-msg" style="font-size:12px;margin-left:8px;"></span></div></div></div>
  ` : ''}
 
@@ -1000,10 +992,9 @@ const App = {
  document.getElementById('current-password').value = '';
  document.getElementById('new-password').value = '';
  document.getElementById('confirm-password').value = '';
- } else if (response) {
- const err = await response.json();
+ } else {
  msgEl.style.color = 'var(--danger)';
- msgEl.textContent = `${err.detail || Lang.t('common.error')}`;
+ msgEl.textContent = await Auth.motif(response);
  }
  },
 
@@ -1059,7 +1050,7 @@ const App = {
  if (!listEl) return;
 
  const response = await Auth.apiCall('/api/auth/invitations');
- if (!response || !response.ok) { listEl.textContent = Lang.t('common.error'); return; }
+ if (!response || !response.ok) { listEl.innerHTML = await Auth.echec(response, 'App.loadInvitations()'); return; }
  const data = await response.json();
  const invites = data.invitations || [];
 
@@ -1087,10 +1078,18 @@ const App = {
 
  // --- Power Schedule (extinction/réveil automatique) ---
 
+ _powerLu: false,
+
  async _loadPowerSchedule() {
+ this._powerLu = false;
  const r = await Auth.apiCall('/api/power/schedule');
- if (!r || !r.ok) return;
+ if (!r || !r.ok) {
+ const msg = document.getElementById('power-msg');
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
+ return;
+ }
  const config = await r.json();
+ this._powerLu = true;
 
  const enabledCb = document.getElementById('power-enabled');
  const shutdownInput = document.getElementById('power-shutdown-hour');
@@ -1116,11 +1115,11 @@ const App = {
  if (lastInfo) {
  let html = '';
  if (config.enabled) {
- html += `<span style="color:var(--accent);"> ${Lang.t('power.next_shutdown')}: ${Lang.t('power.tonight')} ${config.shutdown_hour}</span>`;
+ html += `<span style="color:var(--accent);"> ${Lang.t('power.next_shutdown')}: ${Lang.t('power.tonight')} ${esc(config.shutdown_hour)}</span>`;
  }
  if (config.last_shutdown) {
- const d = new Date(config.last_shutdown);
- html += ` · ${Lang.t('power.last_shutdown')}: ${d.toLocaleDateString()} ${d.toLocaleTimeString().slice(0,5)} `;
+ const d = new Date(config.last_shutdown), locale = Lang.t('common.locale');
+ html += ` · ${Lang.t('power.last_shutdown')}: ${d.toLocaleDateString(locale)} ${d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })} `;
  } else {
  html += ` · ${Lang.t('power.last_shutdown')}: ${Lang.t('power.never')}`;
  }
@@ -1149,6 +1148,8 @@ const App = {
  },
 
  async _savePowerSchedule() {
+ // Pas encore lus : l'écran montre des heures par défaut, les enregistrer écraserait les vraies
+ if (!this._powerLu) return this._loadPowerSchedule();
  const msg = document.getElementById('power-msg');
  const body = {
  enabled: document.getElementById('power-enabled')?.checked || false,
@@ -1168,12 +1169,12 @@ const App = {
  setTimeout(() => this._loadPowerSchedule(), 500);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
  async _testPower() {
- if (!confirm(Lang.t('power.test_desc') + '\n\nContinuer ?')) return;
+ if (!confirm(Lang.t('power.test_desc'))) return;
 
  const msg = document.getElementById('power-msg');
  const r = await Auth.apiCall('/api/power/test', { method: 'POST' });
@@ -1183,7 +1184,7 @@ const App = {
  if (typeof Toast !== 'undefined') Toast.info(Lang.t('power.test_launched'));
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
@@ -1196,7 +1197,7 @@ const App = {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = data.message; }
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
@@ -1207,12 +1208,16 @@ const App = {
 
  async _loadNodesKey() {
  const r = await Auth.apiCall('/api/nodes/key');
- if (!r || !r.ok) return;
- const data = await r.json();
- this._nodesKeyReal = data.key;
- this._nodesKeyVisible = false;
  const el = document.getElementById('nodes-api-key');
- if (el) el.textContent = '•'.repeat(40);
+ if (!r || !r.ok) { if (el) el.textContent = await Auth.motif(r); return; }
+ this._nouvelleCle((await r.json()).key);
+ },
+
+ /** Garde la clé et l'affiche masquée, bouton « Afficher » compris. */
+ _nouvelleCle(cle) {
+ this._nodesKeyReal = cle;
+ this._nodesKeyVisible = true;
+ this._toggleNodesKeyVisibility();
  },
 
  _toggleNodesKeyVisibility() {
@@ -1240,7 +1245,7 @@ const App = {
  window.getSelection().removeAllRanges();
  window.getSelection().addRange(range);
  document.execCommand('copy');
- if (!wasVisible) el.textContent = '';
+ if (!wasVisible) el.textContent = '•'.repeat(40);
  if (typeof Toast !== 'undefined') Toast.success(Lang.t('nodes.copied'));
  }
  }
@@ -1251,11 +1256,10 @@ const App = {
  const r = await Auth.apiCall('/api/nodes/key/reset', { method: 'POST' });
  if (r && r.ok) {
  const data = await r.json();
- this._nodesKeyReal = data.key;
- this._nodesKeyVisible = false;
- const el = document.getElementById('nodes-api-key');
- if (el) el.textContent = '';
- if (typeof Toast !== 'undefined') Toast.warn(data.message);
+ this._nouvelleCle(data.key);
+ Toast.warn(data.message);
+ } else {
+ Toast.error(await Auth.motif(r));
  }
  },
 
@@ -1313,7 +1317,7 @@ const App = {
  if (!listEl) return;
 
  const response = await Auth.apiCall('/api/auth/admin/users');
- if (!response || !response.ok) { listEl.innerHTML = '<div style="color:var(--danger);">' + Lang.t('common.error') + '</div>'; return; }
+ if (!response || !response.ok) { listEl.innerHTML = await Auth.echec(response, 'App._loadUsersAdmin()'); return; }
  const users = await response.json();
  const currentUser = Auth.getUser();
 
@@ -1328,14 +1332,18 @@ const App = {
  logs: Lang.t('users.perm_logs'), create_server: Lang.t('users.perm_create_server'), create_bot: Lang.t('users.perm_create_bot'),
  delete: Lang.t('users.perm_delete'), settings: Lang.t('users.perm_settings'), invite: Lang.t('users.perm_invite'),
  manage_users: Lang.t('users.perm_manage_users'), yield_bot: Lang.t('users.perm_yield_bot'),
+ create_website: Lang.t('users.perm_create_website'), paper_trading: Lang.t('users.perm_paper_trading'),
+ mc_capture: Lang.t('users.perm_mc_capture'), clipping: Lang.t('users.perm_clipping'),
  };
+ // Copie de ROLE_PERMISSIONS (backend/auth/permissions.py) : un test compare les deux
  const rolePerms = {
  spectator: ['view'],
+ rectester: ['view','mc_capture'],
  player: ['view','start'],
- money: ['view','start','yield_bot'],
- trader: ['view'],
+ money: ['view','start','yield_bot','paper_trading'],
+ trader: ['view','paper_trading'],
  moderator: ['view','start','stop','restart','console','backup','logs','create_server','delete','invite'],
- developer: ['view','start','stop','restart','console','backup','logs','create_server','create_bot','delete','invite'],
+ developer: ['view','start','stop','restart','console','backup','logs','create_server','create_bot','create_website','delete','invite','clipping'],
  admin: Object.keys(permLabels)
  };
 

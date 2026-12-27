@@ -93,6 +93,8 @@ const Lang = {
             'dashboard.kill_all': 'Kill All',
             'dashboard.diagnostic': 'Diagnostic',
             'dashboard.quick_actions': 'Actions rapides',
+            'dashboard.kill_confirm': 'ARRÊT D\'URGENCE : tous les serveurs de jeux allumés vont être arrêtés. Continuer ?',
+            'dashboard.kill_done': 'Serveurs arrêtés : {n}',
             'dashboard.analyzing': 'Analyse en cours...',
             'dashboard.diag_error': 'Erreur de diagnostic',
             'dashboard.all_good': 'Tout va bien',
@@ -226,6 +228,7 @@ const Lang = {
             'users.perm_restart': 'Restart', 'users.perm_console': 'Console', 'users.perm_backup': 'Backup',
             'users.perm_logs': 'Logs', 'users.perm_create': 'Créer', 'users.perm_delete': 'Supprimer',
             'users.perm_settings': 'Config', 'users.perm_invite': 'Inviter', 'users.perm_manage_users': 'Users',
+            'users.perm_create_website': 'Créer site', 'users.perm_paper_trading': 'Trading simulé', 'users.perm_mc_capture': 'Capture Minecraft', 'users.perm_clipping': 'Extraits',
             'users.perm_yield_bot': 'Yield Bot', 'users.perm_create_server': 'Créer serveur', 'users.perm_create_bot': 'Créer bot',
             'users.mod_games': 'Jeux', 'users.mod_bots': 'Bots',
             'users.mod_web': 'Web', 'users.mod_network': 'Réseau',
@@ -2664,6 +2667,8 @@ const Lang = {
             'dashboard.kill_all': 'Kill All',
             'dashboard.diagnostic': 'Diagnostic',
             'dashboard.quick_actions': 'Quick actions',
+            'dashboard.kill_confirm': 'EMERGENCY STOP: every running game server will be stopped. Continue?',
+            'dashboard.kill_done': 'Servers stopped: {n}',
             'dashboard.analyzing': 'Analyzing...',
             'dashboard.diag_error': 'Diagnostic error',
             'dashboard.all_good': 'All systems go',
@@ -2797,6 +2802,7 @@ const Lang = {
             'users.perm_restart': 'Restart', 'users.perm_console': 'Console', 'users.perm_backup': 'Backup',
             'users.perm_logs': 'Logs', 'users.perm_create': 'Create', 'users.perm_delete': 'Delete',
             'users.perm_settings': 'Settings', 'users.perm_invite': 'Invite', 'users.perm_manage_users': 'Users',
+            'users.perm_create_website': 'Create website', 'users.perm_paper_trading': 'Paper trading', 'users.perm_mc_capture': 'Minecraft capture', 'users.perm_clipping': 'Clips',
             'users.perm_yield_bot': 'Yield Bot', 'users.perm_create_server': 'Create server', 'users.perm_create_bot': 'Create bot',
             'users.mod_games': 'Games', 'users.mod_bots': 'Bots',
             'users.mod_web': 'Web', 'users.mod_network': 'Network',
@@ -5235,6 +5241,8 @@ const Lang = {
             'dashboard.kill_all': 'Ferma tutto',
             'dashboard.diagnostic': 'Diagnostica',
             'dashboard.quick_actions': 'Azioni rapide',
+            'dashboard.kill_confirm': 'ARRESTO DI EMERGENZA: tutti i server di gioco accesi verranno fermati. Continuare?',
+            'dashboard.kill_done': 'Server fermati: {n}',
             'dashboard.analyzing': 'Analisi in corso...',
             'dashboard.diag_error': 'Errore diagnostica',
             'dashboard.all_good': 'Tutto ok',
@@ -5368,6 +5376,7 @@ const Lang = {
             'users.perm_restart': 'Riavvia', 'users.perm_console': 'Console', 'users.perm_backup': 'Backup',
             'users.perm_logs': 'Log', 'users.perm_create': 'Crea', 'users.perm_delete': 'Elimina',
             'users.perm_settings': 'Config', 'users.perm_invite': 'Invita', 'users.perm_manage_users': 'Utenti',
+            'users.perm_create_website': 'Crea sito', 'users.perm_paper_trading': 'Trading simulato', 'users.perm_mc_capture': 'Cattura Minecraft', 'users.perm_clipping': 'Clip',
             'users.perm_yield_bot': 'Yield Bot', 'users.perm_create_server': 'Crea server', 'users.perm_create_bot': 'Crea bot',
             'users.mod_games': 'Giochi', 'users.mod_bots': 'Bot',
             'users.mod_web': 'Web', 'users.mod_network': 'Rete',
@@ -7746,6 +7755,14 @@ const Lang = {
      * @param {string} key - Clé de traduction (ex: 'sidebar.dashboard')
      * @returns {string} Texte traduit ou la clé si non trouvée
      */
+    /** « à 08:00 (Lun, Ven) » ou « toutes les 6h » : horaire d'une tâche planifiée (texte à échapper). */
+    horaire(tache) {
+        if (!tache.schedule_time) return `${this.t('scheduler.every')} ${tache.interval_hours}h`;
+        const jours = String(tache.schedule_days || 'daily').split(',')
+            .map(j => this.t(j === 'daily' ? 'scheduler.daily' : `scheduler.day_${j}`)).join(', ');
+        return `${this.t('scheduler.at')} ${tache.schedule_time} (${jours})`;
+    },
+
     t(key) {
         return this.translations[this.current]?.[key] || this.translations['fr']?.[key] || key;
     },
