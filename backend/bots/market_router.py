@@ -19,7 +19,7 @@ import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -214,12 +214,33 @@ def _start_run(username: str, opts: Optional[Dict[str, Any]] = None,
 #  PLANIFICATION — rattrapage
 # ================================================================
 
+def _now() -> datetime:
+    """L'heure de la machine AVEC son fuseau. Sans lui, « 06:00 » serait lu comme
+    06:00 à Tokyo ou à New York par le rattrapage de ces places."""
+    return datetime.now().astimezone()
+
+
 def last_run_date() -> Optional[str]:
-    """Date locale du run le plus récent (pour décider d'un rattrapage)."""
+    """Date locale du run le plus récent (affichée avec la planification)."""
     for d in _run_dirs():
         day = _meta(d).get("date")
         if day:
             return str(day)
+    return None
+
+
+def _done_metas() -> Iterator[Dict[str, Any]]:
+    """Les runs qui comptent pour un rattrapage, du plus récent au plus ancien :
+    un échec total laisse son créneau à refaire."""
+    return (_meta(d) for d in _run_dirs() if _status_from_disk(d) != "error")
+
+
+def _last_report_date() -> Optional[str]:
+    """Date du dernier rapport COMPLET : l'ouverture d'une place (Tokyo sonne la
+    nuit) ne tient pas lieu de rapport du matin."""
+    for meta in _done_metas():
+        if meta.get("date") and not meta.get("exchanges"):
+            return str(meta["date"])
     return None
 
 
@@ -239,7 +260,7 @@ def catch_up_if_needed(now: Optional[datetime] = None) -> Optional[str]:
     seulement ici, que le rapport du matin est récupéré.
     """
     cfg = ms.load(ms.DEFAULT_PATH)
-    if not ms.should_catch_up(cfg, last_run_date(), now or datetime.now()):
+    if not ms.should_catch_up(cfg, _last_report_date(), now or _now()):
         return None
     logger.info("[Market Pulse] créneau du matin manqué → rattrapage")
     return run_scheduled()
@@ -312,8 +333,7 @@ def last_run_dates() -> Dict[str, str]:
     de la machine ne serait jamais récupérée.
     """
     out = {}   # type: Dict[str, str]
-    for d in _run_dirs():                      # du plus récent au plus ancien
-        meta = _meta(d)
+    for meta in _done_metas():
         day = meta.get("date")
         if not day:
             continue
@@ -336,7 +356,7 @@ def catch_up_exchange_groups(now: Optional[datetime] = None) -> List[str]:
         cfg = ms.load(ms.DEFAULT_PATH)
         groups = _selected_groups()
         todo = ms.groups_to_catch_up(cfg, groups, last_run_dates(),
-                                     now or datetime.now())
+                                     now or _now())
     except Exception as e:
         logger.warning("[Market Pulse] rattrapage des ouvertures impossible: %r", e)
         return []

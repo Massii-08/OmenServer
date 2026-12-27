@@ -808,8 +808,9 @@ def test_nothing_is_caught_up_when_the_group_already_ran_today(tmp_path, monkeyp
     _enable(tmp_path)
     me.save_prefs({"borse": ["jpx"]}, str(tmp_path / "prefs.json"))
     now = datetime(2026, 7, 30, 6, 0, tzinfo=ZoneInfo("Europe/Rome"))
-    mr.run_exchange_group(["jpx"], today=now)
-    _kill_pid(tmp_path, mr._run_dirs()[0].name)
+    fini = mr.run_exchange_group(["jpx"], today=now)
+    _kill_pid(tmp_path, fini)
+    (tmp_path / "runs" / fini / "snapshot.json").write_text(json.dumps(SNAP), encoding="utf-8")
     assert mr.catch_up_exchange_groups(now=now) == []
 
 
@@ -850,3 +851,84 @@ def test_startup_installs_the_opening_jobs_too(tmp_path, monkeypatch):
     monkeypatch.setattr(mr, "catch_up_exchange_groups", lambda *a, **k: [])
     mr.register_startup_job()
     assert "groups" in seen, "les réveils d'ouverture n'ont pas été installés au boot"
+
+
+# --- au démarrage du service, personne ne donne l'heure ----------------------
+# Les tests ci-dessus passent un `now` avec son fuseau ; le service, lui, appelle
+# les rattrapages SANS argument.
+
+@pytest.fixture
+def horloge(monkeypatch):
+    """Règle l'heure de la machine (l'Omen vit à l'heure de Rome)."""
+    from datetime import datetime
+    avant = os.environ.get("TZ")
+    os.environ["TZ"] = "Europe/Rome"
+    time.tzset()
+
+    def regler(*moment):
+        class Horloge(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                ici = datetime(*moment)
+                return ici.astimezone(tz) if tz else ici
+        monkeypatch.setattr(mr, "datetime", Horloge)
+
+    yield regler
+    if avant is None:
+        del os.environ["TZ"]
+    else:
+        os.environ["TZ"] = avant
+    time.tzset()
+
+
+def _au_demarrage(tmp_path, monkeypatch, borse):
+    from backend.bots import market_engine as me
+    _c, launched = _prefs_client(tmp_path, monkeypatch)
+    _enable(tmp_path)
+    me.save_prefs({"borse": borse}, str(tmp_path / "prefs.json"))
+    return launched
+
+
+def test_au_reveil_l_ouverture_de_tokyo_est_rattrapee(tmp_path, monkeypatch, horloge):
+    """06:00 à Rome = 13:00 à Tokyo : la place a ouvert pendant la veille."""
+    launched = _au_demarrage(tmp_path, monkeypatch, ["euronext", "nyse", "jpx"])
+    horloge(2026, 7, 30, 6, 0)
+    mr.catch_up_exchange_groups()
+    assert launched.get("opts") == {"borse": ["jpx"]}
+
+
+def test_un_redemarrage_du_matin_ne_lance_pas_new_york(tmp_path, monkeypatch, horloge):
+    """10:00 à Rome = 04:00 à New York : cinq heures avant l'ouverture."""
+    launched = _au_demarrage(tmp_path, monkeypatch, ["nyse"])
+    horloge(2026, 7, 30, 10, 0)
+    assert mr.catch_up_exchange_groups() == [] and not launched
+
+
+def _run_du_jour(tmp_path, nom, date, groups=(), exchanges=(), snapshot=True):
+    d = tmp_path / "runs" / (nom * 32)
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "date": date, "groups": list(groups), "exchanges": list(exchanges)}), encoding="utf-8")
+    if snapshot:
+        (d / "snapshot.json").write_text(json.dumps(SNAP), encoding="utf-8")
+
+
+def test_une_ouverture_de_la_nuit_ne_remplace_pas_le_rapport_du_matin(tmp_path, monkeypatch, horloge):
+    """L'hiver, Tokyo sonne à 00:45 : ce run porte déjà la date du jour."""
+    launched = _au_demarrage(tmp_path, monkeypatch, ["euronext", "jpx"])
+    _run_du_jour(tmp_path, "a", "2026-12-28", ["0000"], ["jpx"])
+    horloge(2026, 12, 28, 8, 0)             # panel relancé après 07:30
+    assert mr.catch_up_if_needed()
+    assert launched["opts"] is None         # le rapport complet, pas une seule place
+    assert mr.last_run_date() == "2026-12-28"
+
+
+def test_un_releve_en_echec_laisse_le_creneau_a_refaire(tmp_path, monkeypatch, horloge):
+    launched = _au_demarrage(tmp_path, monkeypatch, ["jpx"])
+    _run_du_jour(tmp_path, "a", "2026-07-30", snapshot=False)
+    _run_du_jour(tmp_path, "b", "2026-07-30", ["0000"], ["jpx"], snapshot=False)
+    horloge(2026, 7, 30, 6, 5)
+    assert mr.catch_up_exchange_groups() == ["0000"]
+    _kill_pid(tmp_path, Path(launched["run_dir"]).name)
+    horloge(2026, 7, 30, 8, 0)
+    assert mr.catch_up_if_needed()
