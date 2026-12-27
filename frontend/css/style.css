@@ -3460,6 +3460,7 @@ table tr:hover td {
     min-width: 0;
 }
 .bot-card-bento .b-name {
+    overflow-wrap: anywhere;   /* un long nom sans espace passait sous l'état du bot */
     font-weight: 600;
     font-size: 14px;
     color: var(--text);
