@@ -118,6 +118,11 @@ def wait_idle(timeout: float) -> Dict[int, str]:
         return dict(_running)
 
 
+def running_operation(server_id: int) -> Optional[str]:
+    """Ce qui tourne en ce moment sur les données de ce serveur, ou None."""
+    return _running.get(server_id)
+
+
 def _exclusive(operation: str):
     def decorate(func):
         @wraps(func)
