@@ -1,8 +1,11 @@
 """Horloge des marchés : ouvert/fermé, calculé depuis les métadonnées Yahoo.
 
 La source des horaires est `currentTradingPeriod.regular` (start/end epoch) de la
-réponse chart : Yahoo y intègre déjà week-ends et jours fériés → aucune table de
-calendrier à maintenir côté bot. `now_ts` est injectable (tests déterministes).
+réponse chart : pour les bourses, elle tient compte des week-ends et jours fériés.
+Pas pour les marchés à terme ni les cryptos : Yahoo leur annonce une séance de
+00:00 à 23:59 tous les jours, c'est alors l'âge de la dernière cotation qui
+tranche. Aucune table de calendrier à maintenir côté bot. `now_ts` est injectable
+(tests déterministes).
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -10,6 +13,12 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from .quotes import MarketData
+
+# À partir de cette durée, la séance annoncée ne dit rien de l'ouverture réelle.
+FULL_DAY_SESSION_S = 23 * 3600
+# Yahoo publie avec une dizaine de minutes de retard, et ces marchés cotent sans
+# arrêt quand ils sont ouverts : au-delà, ils sont fermés.
+STALE_QUOTE_S = 30 * 60
 
 
 @dataclass
@@ -44,6 +53,11 @@ def market_state(md: MarketData, now_ts: int) -> ClockState:
     s_open, s_close = _hhmm(start, md.tz_name), _hhmm(end, md.tz_name)
     if not start or not end:
         return ClockState("unknown", None, None, local_time, md.tz_name)
+    if end - start >= FULL_DAY_SESSION_S and md.market_time:
+        if now_ts - md.market_time > STALE_QUOTE_S:
+            # Ni heure ni date de réouverture : 00:00 / 23:59 seraient inventées.
+            return ClockState("closed", None, None, local_time, md.tz_name)
+        return ClockState("open", None, end, local_time, md.tz_name, s_open, s_close)
     if start <= now_ts < end:
         return ClockState("open", None, end, local_time, md.tz_name, s_open, s_close)
     if now_ts < start:

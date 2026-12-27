@@ -62,3 +62,61 @@ def test_session_hours_are_exposed_in_local_time():
 def test_session_hours_absent_when_period_unknown():
     st = market_state(_md(start=None, end=None), START)
     assert st.session_open is None and st.session_close is None
+
+
+# Séances « journée entière » (00:00 → 23:59) que Yahoo annonce tous les jours
+# pour les marchés à terme et les cryptos, week-ends compris.
+NY_SUN = (1798347600, 1798433940)      # dimanche 2026-12-27, New York
+NY_TUE = (1797915600, 1798001940)      # mardi 2026-12-22, New York
+UTC_SUN = (1798329600, 1798415940)     # dimanche 2026-12-27, UTC
+GOLD_LAST_THU = 1798137840             # jeudi 24/12 13:44, New York
+
+
+def _day_md(session, market_time, tz_name="America/New_York"):
+    md = _md(start=session[0], end=session[1])
+    md.tz_name, md.market_time = tz_name, market_time
+    return md
+
+
+def test_full_day_session_on_sunday_with_old_quote_is_closed():
+    now = 1798352400                   # dimanche 01:20, New York
+    st = market_state(_day_md(NY_SUN, GOLD_LAST_THU), now)
+    assert st.status == "closed"
+    assert st.opens_at is None
+    assert st.closes_at is None
+    assert st.session_open is None and st.session_close is None
+    assert st.local_time == "01:20"
+
+
+def test_full_day_session_with_recent_quote_is_open():
+    now = 1797955200                   # mardi 11:00, New York
+    st = market_state(_day_md(NY_TUE, now - 10 * 60), now)
+    assert st.status == "open"
+
+
+def test_full_day_session_during_daily_break_is_closed():
+    now = 1797979500                   # mardi 17:45, New York
+    st = market_state(_day_md(NY_TUE, now - 45 * 60), now)
+    assert st.status == "closed"
+    assert st.opens_at is None
+
+
+def test_crypto_on_sunday_with_recent_quote_is_open():
+    now = 1798352400                   # dimanche 06:20 UTC
+    st = market_state(_day_md(UTC_SUN, now - 60, "UTC"), now)
+    assert st.status == "open"
+
+
+def test_normal_session_ignores_old_quote():
+    md = _md()
+    md.market_time = START - 3 * 86400
+    st = market_state(md, START + 3600)
+    assert st.status == "open"
+    assert st.session_open == "09:00" and st.session_close == "17:30"
+
+
+def test_full_day_session_without_market_time_is_unchanged():
+    st = market_state(_day_md(NY_SUN, None), 1798352400)
+    assert st.status == "open"
+    assert st.closes_at == NY_SUN[1]
+    assert st.session_open == "00:00" and st.session_close == "23:59"
