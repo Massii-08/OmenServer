@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 from backend.bots.harvester.config import HarvestConfig
 from backend.bots.harvester.engine import Engine
 from backend.bots.harvester.fetch import (
-    HttpxFetcher, RateLimiter, _default_url_guard, get_once)
+    HttpxFetcher, RateLimiter, TransientError, _default_url_guard, get_once)
 from backend.bots.harvester.pacing import AdaptivePacer
 from backend.bots.harvester.policy import FieldPolicy
 from backend.bots.harvester.robots import resolve_base_interval
@@ -144,6 +144,9 @@ def run_harvest(run_dir: str, fetcher: Optional[Any] = None,
     # subprocess mort en silence.
     try:
         counts = _harvest(run_dir, fetcher, robots_get)
+    except TransientError as e:  # le site ne répond plus : à reprendre, pas en échec
+        _emit({"type": "interrupted", "message": str(e)})
+        return 1
     except Exception as e:  # noqa: BLE001 — toute erreur (config/proxy/run) -> log
         _emit({"type": "error", "message": repr(e)})
         return 1

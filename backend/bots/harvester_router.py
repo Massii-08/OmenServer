@@ -201,14 +201,29 @@ def _is_running(run_dir, is_alive=None) -> bool:
 
 def _status_from_disk(run_dir, is_alive=None) -> str:
     """Statut reconstruit depuis le disque. Process vivant -> running, même arrêt
-    demandé (il n'est « stopped » qu'une fois mort) ; stop.flag -> stopped ; pid mort -> interrupted s'il reste du todo (tué par
+    demandé (il n'est « stopped » qu'une fois mort) ; stop.flag -> stopped ; dernier
+    événement du log = erreur -> error ; pid mort -> interrupted s'il reste du todo (tué par
     un restart ; repris au prochain boot s'il est récent, cf. RESUME_MAX_AGE_S),
     sinon completed (a fini de lui-même)."""
     if _is_running(run_dir, is_alive):
         return "running"
     if (Path(run_dir) / "stop.flag").is_file():
         return "stopped"
+    if _failed(run_dir):
+        return "error"
     return "interrupted" if _has_pending(run_dir) else "completed"
+
+
+def _failed(run_dir) -> bool:
+    """La moisson a-t-elle fini sur une erreur ? (dernier événement de run.log)"""
+    for line in reversed(detached_run.log_tail(run_dir, 20)):
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and msg.get("type"):
+            return msg["type"] == "error"
+    return False
 
 
 # run.log n'est PAS borné (1 ligne/page) -> on ne lit que la fin pour la reco.
@@ -380,16 +395,16 @@ def resume_interrupted_runs(launch=None, is_alive=None, now=None):
         return []
     resumed = []
     for d in sorted(base.iterdir()):
-        if not d.is_dir() or not _should_resume(str(d), is_alive, now):
-            continue
-        job = _job_from_disk(str(d), d.name, is_alive) or {"job_id": d.name, "logs": []}
-        job["status"] = "running"
-        _harvester_jobs[d.name] = job
-        try:
+        try:                 # un dossier illisible ou qui refuse de relancer ne bloque pas les autres
+            if not d.is_dir() or not _should_resume(str(d), is_alive, now):
+                continue
+            job = _job_from_disk(str(d), d.name, is_alive) or {"job_id": d.name, "logs": []}
+            job["status"] = "running"
+            _harvester_jobs[d.name] = job
             launch(str(d), job)           # reprend depuis la frontière
             resumed.append(d.name)
-        except Exception:  # noqa: BLE001 — un run qui refuse de relancer ne bloque pas les autres
-            pass
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[Harvester] moisson %s non reprise : %r", d.name, e)
     return resumed
 
 
