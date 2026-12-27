@@ -521,21 +521,20 @@ class MarketScraper:
 
         Returns:
             ScannedBond avec bond.ratings/rating/rating_display/rating_url MAJ.
+
+        Raises:
+            FitchNoAnswer: Fitch n'a pas répondu — aucun verdict sur ce titre.
         """
         # Lazy init du client, réutilisé entre les bonds (session curl_cffi +
         # cache + flag `unreachable` persistants).
         if not hasattr(self, '_fitch_client') or self._fitch_client is None:
             self._fitch_client = FitchIsinClient()
 
-        try:
-            # curl_cffi est synchrone → on l'exécute dans un thread pour ne pas
-            # bloquer la boucle asyncio (Playwright).
-            rating_info = await asyncio.to_thread(
-                self._fitch_client.fetch, bond.isin, bond.name,
-            )
-        except Exception as e:
-            logger.debug(f"    ⚠️  Errore FitchIsinClient: {e}")
-            rating_info = None
+        # curl_cffi est synchrone → on l'exécute dans un thread pour ne pas
+        # bloquer la boucle asyncio (Playwright).
+        rating_info = await asyncio.to_thread(
+            self._fitch_client.fetch, bond.isin, bond.name,
+        )
 
         if rating_info:
             bond.ratings = [rating_info]

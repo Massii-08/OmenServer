@@ -165,36 +165,34 @@ class ReportGenerator:
             timed_out: Se True, prepende un banner ai criteri segnalando
                        che la scansione è stata interrotta dal timeout
                        45 min (Task 18) e che i risultati sono parziali.
-            quota_exhausted: Se True, prepende un banner sull'esaurimento
-                       della quota Brave Search API (1000 req/mese free
-                       dépassées). Lo scan è stato interrotto perché
-                       impossibile recuperare altri rating Fitch.
+            quota_exhausted: Se True, prepende un banner : Fitch non risponde
+                       più, lo scan è stato interrotto perché impossibile
+                       recuperare altri rating.
 
         Returns:
             Percorso del file generato
         """
+        avviso = ""     # riga 1 di ogni foglio : dichiara i risultati parziali
         if quota_exhausted:
-            # Banner prioritario : se la quota è esaurita c'est probablement
-            # la cause principale de l'interruption, à signaler en premier.
-            criteria_info = (
-                "🚫 BRAVE SEARCH API QUOTA ESAURITA — IMPOSSIBILE RECUPERARE "
-                "ALTRI RATING FITCH. RISULTATI PARZIALI (solo i bond rated "
-                "prima dell'esaurimento + quelli già in cache). Pose une "
-                "nouvelle clé via le panel admin OR upgrade le plan Brave. "
-                + criteria_info
+            # Banner prioritario : è la causa dell'interruzione.
+            avviso = (
+                "🚫 FITCH NON RISPONDE — SCANSIONE INTERROTTA, RISULTATI "
+                "PARZIALI (solo i bond con un rating già ottenuto). Rilancia "
+                "la scansione più tardi. "
+                + avviso
             )
         if quota_low:
             # Réserve Brave ≤ 50 → arrêt préventif (garde-fou Massii).
-            criteria_info = (
+            avviso = (
                 "🛑 RÉSERVE BRAVE ≤ 50 REQUÊTES — SCAN ARRÊTÉ POUR PRÉSERVER "
                 "LA QUOTA. RÉSULTATS PARTIELS. Attends le reset mensuel ou "
                 "augmente le plan Brave pour scanner plus. "
-                + criteria_info
+                + avviso
             )
         if timed_out:
-            criteria_info = (
+            avviso = (
                 "⏱ SCANSIONE INTERROTTA A 45 MIN — RISULTATI PARZIALI. "
-                + criteria_info
+                + avviso
             )
 
         # Raggruppa per valuta
@@ -224,7 +222,7 @@ class ReportGenerator:
                     key=lambda b: b.calculated_yield or 0,
                     reverse=True,
                 )
-            self._create_standard_sheet(sheet_name, currency, sheet_bonds, criteria_info)
+            self._create_standard_sheet(sheet_name, currency, sheet_bonds, avviso)
 
         # Salva
         self.wb.properties.creator = 'Bond Scanner — OmenServer'
@@ -241,7 +239,7 @@ class ReportGenerator:
 
     def _create_standard_sheet(
         self, sheet_name: str, currency: str,
-        bonds: List[ScannedBond], criteria_info: str
+        bonds: List[ScannedBond], avviso: str
     ):
         """Crea un foglio standard (Euro, USD, GBP)."""
         ws = self.wb.create_sheet(title=sheet_name)
@@ -252,7 +250,10 @@ class ReportGenerator:
         for col, width in col_widths.items():
             ws.column_dimensions[col].width = width
 
-        # Riga 1: vuota
+        # Riga 1: vuota, salvo l'avviso di risultati parziali
+        if avviso:
+            ws['A1'] = avviso.strip()
+            ws['A1'].font = RED_FONT
         # Riga 2: titolo valuta
         ws.merge_cells('E2:F2')
         ws['E2'] = currency

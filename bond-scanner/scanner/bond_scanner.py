@@ -97,7 +97,7 @@ class BondScanner:
             'total_errors': 0,
             'by_currency': {},
             'timed_out': False,        # True se _scan_timed_out() ha sparato
-            'quota_exhausted': False,  # True se Brave Search ha sparato 429 quota
+            'quota_exhausted': False,  # True se Fitch non risponde più (nome storico)
             'elapsed_seconds': 0,      # tempo totale della fase scan
         }
         self._stopped = False
@@ -340,16 +340,23 @@ class BondScanner:
                             # Respect Brave 1 req/sec (évite les 429 transitoires).
                             self._rating_calls += 1
                             await asyncio.sleep(self._brave_min_interval)
-                            await scraper.fetch_ratings(bond)
+                            try:
+                                await scraper.fetch_ratings(bond)
+                            except Exception as e:
+                                # Nessuna risposta ≠ nessun rating : è un errore,
+                                # non uno scarto (niente 60 giorni nel seen_store).
+                                logger.warning(f"    ❌ Errore: {e}")
+                                currency_stats['errors'] += 1
+                                self.stats['total_errors'] += 1
+                                if not scraper.quota_exhausted:
+                                    continue
 
-                            # Task post-15:30 (2026-05-28) — Brave quota check.
-                            # Se Brave ha sparato un 429 "quota exhausted"
-                            # (1000 req/mese free dépassées), interrompi tutto
-                            # subito e genera l'Excel con i bond raccolti fin
-                            # qui + banner d'avvertimento.
+                            # Fitch non risponde più (5 richieste fallite di fila) :
+                            # interrompi tutto subito e genera l'Excel con i bond
+                            # raccolti fin qui + banner d'avvertimento.
                             if scraper.quota_exhausted:
                                 logger.error(
-                                    "\n🚫 BRAVE QUOTA ÉPUISÉE — interrompo lo "
+                                    "\n🚫 FITCH NON RISPONDE — interrompo lo "
                                     "scan, genero l'Excel parziale."
                                 )
                                 self._stopped = True
