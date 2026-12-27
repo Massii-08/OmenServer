@@ -1,10 +1,10 @@
 """
 Test injection shell-in-container sur reset_world (issue #2).
 
-`world_name` (segment d'URL) est passé à `_docker_exec(..., f"rm -rf /data/{world_name}")`
-qui fait `sh -c`. Sans validation stricte, des métacaractères (`;`, espace, `$()`)
-seraient interprétés. On vérifie que les payloads malveillants sont rejetés AVANT
-tout appel Docker (400), et qu'un nom légitime passe le gate.
+`world_name` (segment d'URL) désigne le dossier supprimé. Plus aucun shell ne le lit
+(container_files), mais seul un vrai nom de monde doit arriver jusque-là : on vérifie
+que les payloads malveillants sont rejetés AVANT tout appel Docker (400), et qu'un
+nom légitime passe le gate.
 """
 
 import pytest

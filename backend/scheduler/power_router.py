@@ -85,7 +85,7 @@ def update_schedule(
 
     # Validation des heures
     for field_name, value in [("shutdown_hour", request.shutdown_hour), ("wake_hour", request.wake_hour)]:
-        if value:
+        if value is not None:  # vide = refusé : l'heure serait enregistrée, puis illisible
             parts = value.split(":")
             if len(parts) != 2:
                 raise HTTPException(status_code=400, detail=f"Format invalide pour {field_name} (HH:MM)")

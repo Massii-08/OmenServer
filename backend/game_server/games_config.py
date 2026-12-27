@@ -5,6 +5,10 @@ Chaque jeu a sa propre image Docker, ses ports par défaut,
 et ses variables d'environnement spécifiques.
 
 Pour ajouter un nouveau jeu, il suffit d'ajouter une entrée dans GAMES.
+
+Une sauvegarde copie les volumes que l'image déclare (/data pour Minecraft). Quand
+ils manquent, ou contiennent aussi le jeu lui-même, `data_paths` donne les dossiers
+du joueur ; une liste vide = rien de sûr à copier, la sauvegarde est refusée.
 """
 
 GAMES = {
@@ -54,6 +58,7 @@ GAMES = {
         "version_env": None,
         "memory_env": None,
         "extra_ports": {"7777/udp": 7777, "7778/udp": 7778},
+        "data_paths": ["/app/server/ShooterGame/Saved"],  # le volume /app, c'est 20 Go de jeu
         "steam_app_id": 376030,   # App ID Steam d'ARK: Survival Evolved
         "mod_source": "steam",
         "description": "Serveur ARK avec dinosaures — demande beaucoup de RAM (4 Go+)",
@@ -73,6 +78,7 @@ GAMES = {
         "version_env": None,
         "memory_env": None,
         "extra_ports": {"2457/udp": 2457, "2458/udp": 2458},
+        "data_paths": ["/config"],
         "steam_app_id": 892970,   # App ID Steam de Valheim
         "mod_source": "steam",
         "description": "Serveur Valheim — exploration viking coopérative",
@@ -107,6 +113,7 @@ GAMES = {
         },
         "version_env": None,
         "memory_env": None,
+        "data_paths": [],         # réglages mêlés aux 60 Go du jeu
         "steam_app_id": 730,      # App ID Steam de CS2
         "mod_source": "steam",
         "description": "Serveur Counter-Strike 2 compétitif",
@@ -124,6 +131,7 @@ GAMES = {
         },
         "version_env": None,
         "memory_env": None,
+        "data_paths": ["/palworld/Pal/Saved"],
         "steam_app_id": 1623730,  # App ID Steam de Palworld
         "mod_source": "steam",
         "description": "Serveur Palworld — Pokémon meets survival",
@@ -141,6 +149,7 @@ GAMES = {
         },
         "version_env": None,
         "memory_env": None,
+        "data_paths": [],         # tout est mêlé au jeu dans /serverdata/serverfiles
         "steam_app_id": 4000,     # App ID Steam de Garry's Mod (client)
         "mod_source": "steam",
         "description": "Serveur Garry's Mod — sandbox physique multijoueur",
@@ -196,6 +205,6 @@ def get_game_config(game_type: str) -> dict:
 def get_all_games() -> list:
     """Retourne la liste de tous les jeux supportés."""
     return [
-        {"id": game_id, **{k: v for k, v in config.items() if k != "env"}}
+        {"id": game_id, **{k: v for k, v in config.items() if k not in ("env", "data_paths")}}
         for game_id, config in GAMES.items()
     ]

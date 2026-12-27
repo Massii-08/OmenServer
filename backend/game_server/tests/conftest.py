@@ -23,6 +23,8 @@ import backend.auth.models  # noqa: F401
 import backend.auth.shared_access  # noqa: F401
 import backend.game_server.models  # noqa: F401
 import backend.bots.models  # noqa: F401
+import backend.scheduler.models  # noqa: F401
+import backend.activity.models  # noqa: F401
 
 from backend.auth.models import User
 from backend.auth.shared_access import SharedAccess

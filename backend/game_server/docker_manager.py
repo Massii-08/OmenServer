@@ -11,6 +11,8 @@ import os
 import re
 import secrets
 import socket
+from datetime import datetime
+from typing import Optional
 
 from backend.config import settings
 from backend.game_server.games_config import get_game_config
@@ -18,6 +20,10 @@ from backend.game_server.games_config import get_game_config
 logger = logging.getLogger(__name__)
 
 _docker_client = None
+
+# Secondes laissées au jeu pour enregistrer avant que Docker le tue : l'image itzg en
+# demande jusqu'à 60 pour un gros monde. Rester sous les 100 s de Cloudflare.
+_STOP_TIMEOUT = 90
 
 
 def _get_docker_client():
@@ -154,6 +160,12 @@ def parse_jvm_flags(raw) -> list:
                 "-X ou -D sont acceptées, sans guillemet ni caractère spécial."
             )
     return flags
+
+
+def _memory_limit(memory_mb: int) -> int:
+    """Limite du conteneur, en octets : la RAM choisie va au jeu (à Java), qui a besoin
+    de 512 Mo de plus autour. Sans cette marge, Linux tue le serveur."""
+    return (memory_mb + 512) * 1024 * 1024
 
 
 def _unique_container_name(game_type: str, name: str) -> str:
@@ -465,7 +477,7 @@ def create_game_server(
             ports=ports_config,
             environment=env,
             volumes=volumes or [],
-            mem_limit=f"{memory_mb + 512}m",
+            mem_limit=_memory_limit(memory_mb),
             detach=True,
             restart_policy={"Name": "unless-stopped"},
         )
@@ -508,7 +520,7 @@ def stop_container(docker_id: str) -> bool:
         raise RuntimeError("Docker non disponible")
     try:
         container = client.containers.get(docker_id)
-        container.stop(timeout=30)
+        container.stop(timeout=_STOP_TIMEOUT)
         logger.info(f"Conteneur arrêté: {container.short_id}")
         return True
     except Exception as e:
@@ -517,7 +529,8 @@ def stop_container(docker_id: str) -> bool:
 
 
 def get_container_status(docker_id: str) -> dict:
-    """Retourne le statut détaillé d'un conteneur."""
+    """Retourne le statut détaillé d'un conteneur : "not_found" seulement si Docker
+    affirme qu'il n'existe pas, "unknown" si Docker n'a pas pu répondre."""
     client = _get_docker_client()
     if not client:
         return {"status": "unknown", "docker_available": False}
@@ -538,6 +551,9 @@ def get_container_status(docker_id: str) -> dict:
                 pass
         return status_info
     except Exception as e:
+        if getattr(e, "status_code", None) != 404:
+            logger.warning(f"État du conteneur illisible: {e}")
+            return {"status": "unknown", "docker_available": False}
         logger.warning(f"Conteneur introuvable: {e}")
         return {"status": "not_found", "docker_available": True}
 
@@ -556,18 +572,42 @@ def get_container_logs(docker_id: str, tail: int = 100) -> str:
 
 
 def delete_container(docker_id: str) -> bool:
-    """Supprime un conteneur Docker (l'arrête d'abord si nécessaire)."""
+    """Supprime un conteneur Docker (l'arrête d'abord si nécessaire). Déjà absent =
+    déjà fait. Ses volumes restent : le journal garde leur nom, seul moyen de les
+    retrouver ensuite."""
     client = _get_docker_client()
     if not client:
         raise RuntimeError("Docker non disponible")
     try:
         container = client.containers.get(docker_id)
+        volumes = [m.get("Name") or m.get("Source") or "?" for m in container.attrs.get("Mounts") or []]
         container.remove(force=True)
-        logger.info(f"Conteneur supprimé: {container.short_id}")
+        logger.info(f"Conteneur supprimé: {container.short_id} (volumes gardés: {', '.join(volumes) or 'aucun'})")
         return True
     except Exception as e:
+        if getattr(e, "status_code", None) == 404:
+            return True
         logger.error(f"Erreur suppression: {e}")
         raise RuntimeError(f"Impossible de supprimer: {e}")
+
+
+def set_aside_database(server_id: int) -> Optional[str]:
+    """Met de côté la base MySQL d'un serveur supprimé : arrêtée, données gardées,
+    sous un nom que le prochain serveur de même numéro ne trouvera pas."""
+    client = _get_docker_client()
+    if not client:
+        raise RuntimeError("Docker non disponible")
+    try:
+        database = client.containers.get(f"omen-mysql-{server_id}")
+        name = f"omen-mysql-supprime-{server_id}-{datetime.now():%Y%m%d-%H%M%S}"
+        database.rename(name)
+        database.stop(timeout=30)
+        logger.info(f"Base MySQL du serveur #{server_id} mise de côté: {name}")
+        return name
+    except Exception as e:
+        if getattr(e, "status_code", None) == 404:
+            return None
+        raise RuntimeError(f"Impossible de mettre de côté la base de données: {e}")
 
 
 def update_container_resources(docker_id: str, memory_mb: int, cpu_percent: int) -> dict:
@@ -590,7 +630,7 @@ def update_container_resources(docker_id: str, memory_mb: int, cpu_percent: int)
         container = client.containers.get(docker_id)
 
         # Convertir en unités Docker
-        mem_bytes = memory_mb * 1024 * 1024
+        mem_bytes = _memory_limit(memory_mb)
         # cpu_period = 100000 µs (par défaut), cpu_quota = période * (percent / 100)
         cpu_period = 100000
         cpu_quota = int(cpu_period * cpu_percent / 100)

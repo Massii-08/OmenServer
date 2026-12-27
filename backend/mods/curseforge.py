@@ -13,10 +13,8 @@ Game ID Minecraft Java = 432
 import os
 import logging
 import requests
-from typing import Optional
-from pathlib import Path
 
-from backend.config import settings
+from backend.mods import server_files
 
 logger = logging.getLogger("omenserver")
 
@@ -160,72 +158,16 @@ def get_mod_files(mod_id: int, game_version: str = None) -> list:
         raise RuntimeError(f"Erreur API CurseForge: {e}")
 
 
-def download_mod(download_url: str, dest_dir: str, filename: str) -> str:
-    """
-    Télécharge un fichier de mod dans le dossier spécifié.
-
-    Args:
-        download_url:  URL de téléchargement
-        dest_dir:      Dossier de destination (ex: /data/servers/1/mods/)
-        filename:      Nom du fichier
-
-    Returns:
-        Chemin complet du fichier téléchargé
-
-    Raises:
-        ValueError: nom de fichier invalide (il vient du client et le fichier
-        est écrit sur l'hôte : il ne doit pas pouvoir sortir de dest_dir)
-    """
-    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename or "\0" in filename:
-        raise ValueError("Nom de fichier invalide")
-
-    dest_path = Path(dest_dir)
-    dest_path.mkdir(parents=True, exist_ok=True)
-    filepath = dest_path / filename
-
-    try:
-        # allow_redirects=False (anti-SSRF) : un CDN allowlisté ne doit pas
-        # pouvoir rediriger vers localhost/LAN et contourner l'allowlist d'hôtes.
-        r = requests.get(download_url, stream=True, timeout=30, allow_redirects=False)
-        r.raise_for_status()
-
-        with open(filepath, "wb") as f:
-            for chunk in r.iter_content(chunk_size=8192):
-                f.write(chunk)
-
-        logger.info(f"Mod téléchargé: {filename} → {dest_dir}")
-        return str(filepath)
-    except Exception as e:
-        logger.error(f"❌ Erreur téléchargement mod: {e}")
-        raise RuntimeError(f"Impossible de télécharger: {e}")
+def install_mod(docker_id: str, download_url: str, filename: str):
+    """Télécharge un mod dans le dossier mods/ du serveur (dans son conteneur)."""
+    server_files.install(docker_id, server_files.MODS_DIR, download_url, filename)
 
 
-def list_installed_mods(server_data_dir: str) -> list:
-    """
-    Liste les mods installés dans le dossier mods/ d'un serveur.
-
-    Returns:
-        Liste de fichiers .jar avec taille
-    """
-    mods_dir = Path(server_data_dir) / "mods"
-    if not mods_dir.exists():
-        return []
-
-    mods = []
-    for f in sorted(mods_dir.iterdir()):
-        if f.is_file() and f.suffix == ".jar":
-            mods.append({
-                "filename": f.name,
-                "size_mb": round(f.stat().st_size / (1024 * 1024), 2),
-            })
-    return mods
+def list_installed_mods(docker_id: str) -> list:
+    """Liste les .jar du dossier mods/ du serveur."""
+    return server_files.installed(docker_id, server_files.MODS_DIR, ".jar")
 
 
-def remove_mod(server_data_dir: str, filename: str) -> bool:
-    """Supprime un mod du dossier mods/ d'un serveur."""
-    filepath = Path(server_data_dir) / "mods" / filename
-    if filepath.exists() and filepath.is_file():
-        filepath.unlink()
-        logger.info(f"🗑️ Mod supprimé: {filename}")
-        return True
-    raise FileNotFoundError(f"Mod introuvable: {filename}")
+def remove_mod(docker_id: str, filename: str):
+    """Supprime un mod du dossier mods/ du serveur."""
+    server_files.remove(docker_id, server_files.MODS_DIR, filename)

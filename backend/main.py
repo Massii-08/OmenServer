@@ -292,6 +292,8 @@ async def startup_event():
                 logger.info(f"🔧 Migration: ajouté {table}.{column}")
             except Exception:
                 db.rollback()  # La colonne existe déjà
+        from backend.scheduler.migration import allow_bot_tasks
+        allow_bot_tasks(db.get_bind())
     finally:
         db.close()
 
@@ -406,11 +408,13 @@ async def startup_event():
                                 srv.status = "stopped"
                                 logger.info(f"💤 {srv.name} laissé éteint (arrêt volontaire respecté)")
                         else:
-                            # État inconnu (restarting, dead, etc.)
-                            srv.status = container.status
+                            # État passager (restarting, dead, etc.) : l'état voulu reste en base
                             logger.warning(f"⚠️ {srv.name} en état: {container.status}")
                     except Exception as e:
-                        srv.status = "error"
+                        # Panne passagère : l'état voulu reste en base, sinon le serveur ne
+                        # serait plus rallumé au démarrage suivant. Seul un 404 dit « disparu »
+                        if getattr(e, "status_code", None) == 404:
+                            srv.status = "error"
                         logger.warning(f"❌ Auto-restart échoué: {srv.name} → {e}")
 
                 db.commit()
