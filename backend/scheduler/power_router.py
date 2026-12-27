@@ -28,6 +28,7 @@ from backend.scheduler.power_manager import (
     get_power_schedule,
     set_power_schedule,
     graceful_shutdown,
+    resume_after_failed_shutdown,
     shutdown_with_rtcwake,
 )
 
@@ -85,7 +86,7 @@ def update_schedule(
 
     # Validation des heures
     for field_name, value in [("shutdown_hour", request.shutdown_hour), ("wake_hour", request.wake_hour)]:
-        if value:
+        if value is not None:  # vide = refusé : l'heure serait enregistrée, puis illisible
             parts = value.split(":")
             if len(parts) != 2:
                 raise HTTPException(status_code=400, detail=f"Format invalide pour {field_name} (HH:MM)")
@@ -205,12 +206,14 @@ def reboot_server(current_user: User = Depends(get_current_user)):
             )
             if result.returncode != 0:
                 logger.error(f"❌ Reboot échoué (code {result.returncode}): {result.stderr}")
+                resume_after_failed_shutdown()
             else:
                 logger.info(f"Commande reboot envoyée: {result.stdout}")
         except subprocess.TimeoutExpired:
             logger.error("❌ Reboot timeout — la commande a pris trop de temps")
         except Exception as e:
             logger.error(f"❌ Erreur reboot: {e}")
+            resume_after_failed_shutdown()
 
     thread = threading.Thread(target=_delayed_reboot, daemon=True)
     thread.start()
@@ -262,12 +265,14 @@ def shutdown_server(current_user: User = Depends(get_current_user)):
             )
             if result.returncode != 0:
                 logger.error(f"❌ Shutdown échoué (code {result.returncode}): {result.stderr}")
+                resume_after_failed_shutdown()
             else:
                 logger.info(f"Commande shutdown envoyée: {result.stdout}")
         except subprocess.TimeoutExpired:
             logger.error("❌ Shutdown timeout — la commande a pris trop de temps")
         except Exception as e:
             logger.error(f"❌ Erreur shutdown: {e}")
+            resume_after_failed_shutdown()
 
     thread = threading.Thread(target=_delayed_shutdown, daemon=True)
     thread.start()

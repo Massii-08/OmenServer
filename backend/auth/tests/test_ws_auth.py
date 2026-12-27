@@ -5,6 +5,7 @@ Piège TestClient : ``websocket_connect`` lève ``WebSocketDisconnect`` pour
 n'importe quel chemin, même inexistant. Chaque cas ACCEPTÉ doit donc recevoir
 un vrai message applicatif, et chaque refus vérifie le CODE de fermeture.
 """
+import asyncio
 import json
 
 import pytest
@@ -120,6 +121,52 @@ def test_user_from_token_valide_et_refus(monkeypatch):
     assert ws_auth.user_from_token("n'importe.quoi.jwt") is None
     assert ws_auth.user_from_token("") is None
     assert ws_auth.user_from_token(None) is None
+
+
+def test_une_base_muette_n_est_pas_un_refus(monkeypatch):
+    import backend.database as database
+    from backend.auth.utils import create_access_token
+    _memory_db(monkeypatch)
+    jeton = create_access_token({"sub": "alice"})
+
+    def en_panne():
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(database, "SessionLocal", en_panne)
+    assert ws_auth.user_from_token(jeton) is None       # ouverture : dans le doute, non
+    with pytest.raises(RuntimeError):
+        ws_auth.read_user_from_token(jeton)             # en cours de route : pas pu lire
+
+
+# --------------------------------------------------------------------------- #
+# close_when_revoked : « non » ferme tout de suite, « pas pu lire » attend
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("reponses, fermee_a", [
+    ([True, True, False], 3),
+    (["panne", "panne", True, True, False], 5),
+    (["panne", "panne", True, "panne", "panne", True, False], 7),   # le compte repart de zéro
+    ([True, "panne", "panne", "panne"], 4),
+    (["panne", False], 2),
+])
+def test_un_non_ferme_tout_de_suite_une_panne_attend(monkeypatch, reponses, fermee_a):
+    monkeypatch.setattr(ws_auth, "WS_RECHECK_S", 0)
+    controles, fermetures = [], []
+
+    class Socket:
+        async def close(self, code, reason):
+            fermetures.append(code)
+
+    def still_allowed():
+        reponse = (reponses + [False] * 9)[len(controles)]
+        controles.append(reponse)
+        if reponse == "panne":
+            raise RuntimeError("database is locked")
+        return reponse
+
+    async def scenario():
+        await ws_auth.close_when_revoked(Socket(), still_allowed, code=4003)
+    asyncio.run(scenario())
+    assert (len(controles), fermetures) == (fermee_a, [4003])
 
 
 # --------------------------------------------------------------------------- #

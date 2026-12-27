@@ -1,21 +1,14 @@
 """
 Tests zip-slip / arbitrary-archive-selection sur backup_manager (issue #5).
 
-restore_backup prenait `backup_id` brut → backup_path = backup_dir / f"{backup_id}.tar.gz"
-(sélection d'archive arbitraire via `..`/`/`) puis tar.extractall SANS filtre
-(Python 3.9 n'a pas filter="data") → un membre `../../etc/x` ou un symlink
-écrirait hors du dossier d'extraction.
-
 On teste :
   (a) validation de backup_id (rejet de `/`, `..`)
-  (b) _safe_extract refuse les membres traversants / symlinks / absolus
+  (b) une archive est réécrite en flux vers le conteneur, jamais extraite sur
+      la machine hôte ; les membres traversants ou absolus sont refusés
 """
 
 import io
-import os
 import tarfile
-import tempfile
-from pathlib import Path
 
 import pytest
 
@@ -58,62 +51,56 @@ def test_valid_backup_id_passes_validation_but_not_found():
 
 
 # ---------------------------------------------------------------------------
-# (b) _safe_extract refuse les membres malveillants
+# (b) rien n'est extrait sur l'hôte, les membres malveillants sont refusés
 # ---------------------------------------------------------------------------
 
-def _make_tar_with_member(member_name, *, symlink=False, linkname=None):
-    """Construit un tar en mémoire avec un membre potentiellement malveillant."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tar:
-        if symlink:
-            info = tarfile.TarInfo(name=member_name)
-            info.type = tarfile.SYMTYPE
-            info.linkname = linkname or "/etc/passwd"
+def _archive(tmp_path, member_name, linkname=None):
+    """Sauvegarde contenant un seul membre, potentiellement malveillant."""
+    path = tmp_path / "travail" / "archive.tar.gz"
+    path.parent.mkdir()
+    with tarfile.open(path, "w:gz") as tar:
+        info = tarfile.TarInfo(name=member_name)
+        if linkname:
+            info.type, info.linkname = tarfile.SYMTYPE, linkname
             tar.addfile(info)
         else:
-            data = b"pwned"
-            info = tarfile.TarInfo(name=member_name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    buf.seek(0)
-    return buf
+            info.size = 5
+            tar.addfile(info, io.BytesIO(b"pwned"))
+    return path
 
 
-def test_safe_extract_helper_exists():
-    assert hasattr(backup_manager, "_safe_extract"), "_safe_extract helper attendu"
+def _unwrap(archive):
+    """Renvoie (dossiers du conteneur, membres envoyés, fichiers présents sur l'hôte)."""
+    dest = archive.with_name("restore.tar")
+    folders = backup_manager._unwrap_archive(archive, dest, ["/data"])
+    with tarfile.open(dest) as tar:
+        members = tar.getmembers()
+    return folders, members, sorted(p.name for p in archive.parent.parent.rglob("*"))
 
 
-def test_safe_extract_blocks_parent_traversal():
-    buf = _make_tar_with_member("../../evil.txt")
-    with tempfile.TemporaryDirectory() as dest:
-        with tarfile.open(fileobj=buf, mode="r") as tar:
-            with pytest.raises(Exception):
-                backup_manager._safe_extract(tar, dest)
-        # Le fichier ne doit PAS exister au-dessus de dest
-        parent = Path(dest).resolve().parent
-        assert not (parent / "evil.txt").exists()
+@pytest.mark.parametrize("name", [
+    "save/data/../../evil.txt", "../../evil.txt", "/tmp/omen_zipslip_abs.txt", "/data/x",
+])
+def test_traversal_and_absolute_members_are_refused(tmp_path, name):
+    archive = _archive(tmp_path, name)
+    with pytest.raises(RuntimeError, match="non sûr"):
+        _unwrap(archive)
+    assert sorted(p.name for p in tmp_path.rglob("*")) == ["archive.tar.gz", "restore.tar", "travail"]
 
 
-def test_safe_extract_blocks_absolute_path():
-    buf = _make_tar_with_member("/tmp/omen_zipslip_abs.txt")
-    with tempfile.TemporaryDirectory() as dest:
-        with tarfile.open(fileobj=buf, mode="r") as tar:
-            with pytest.raises(Exception):
-                backup_manager._safe_extract(tar, dest)
-    assert not os.path.exists("/tmp/omen_zipslip_abs.txt")
+@pytest.mark.parametrize("name", ["save/etc/passwd", "save/database/x", "save/x"])
+def test_a_member_outside_the_data_folders_is_refused(tmp_path, name):
+    with pytest.raises(RuntimeError, match="pas sa place dans ce serveur"):
+        _unwrap(_archive(tmp_path, name))
 
 
-def test_safe_extract_blocks_symlink():
-    buf = _make_tar_with_member("link", symlink=True, linkname="/etc/passwd")
-    with tempfile.TemporaryDirectory() as dest:
-        with tarfile.open(fileobj=buf, mode="r") as tar:
-            with pytest.raises(Exception):
-                backup_manager._safe_extract(tar, dest)
+def test_symlink_is_only_forwarded_to_the_container(tmp_path):
+    folders, members, on_host = _unwrap(_archive(tmp_path, "save/data/link", linkname="/etc/passwd"))
+    assert folders == ["/data"]
+    assert [(m.name, m.issym(), m.linkname) for m in members] == [("data/link", True, "/etc/passwd")]
+    assert on_host == ["archive.tar.gz", "restore.tar", "travail"]
 
 
-def test_safe_extract_allows_clean_member():
-    buf = _make_tar_with_member("world/level.dat")
-    with tempfile.TemporaryDirectory() as dest:
-        with tarfile.open(fileobj=buf, mode="r") as tar:
-            backup_manager._safe_extract(tar, dest)
-        assert (Path(dest) / "world" / "level.dat").exists()
+def test_clean_member_keeps_its_path(tmp_path):
+    folders, members, _ = _unwrap(_archive(tmp_path, "save/data/world/level.dat"))
+    assert (folders, [m.name for m in members]) == (["/data"], ["data/world/level.dat"])

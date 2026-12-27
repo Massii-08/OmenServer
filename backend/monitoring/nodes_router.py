@@ -21,6 +21,7 @@ Routes:
 """
 
 import logging
+import math
 import os
 import secrets
 import time
@@ -60,9 +61,12 @@ def _write_key_secure(key: str) -> None:
     Sécurité : la clé agent est un secret → le fichier NAÎT en 0o600 (création
     atomique via os.open, pas de fenêtre world-readable) ; os.fchmod couvre le cas
     d'un fichier pré-existant aux mauvaises permissions. Best-effort sur les FS qui
-    ne supportent pas chmod (le panel ne doit pas crasher au boot pour autant)."""
+    ne supportent pas chmod (le panel ne doit pas crasher au boot pour autant).
+
+    Remplacement atomique : une écriture ratée (disque plein) garde l'ancienne clé."""
     os.makedirs(_KEY_DIR, exist_ok=True)
-    fd = os.open(str(_KEY_FILE), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp = f"{_KEY_FILE}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         try:
             os.fchmod(fd, 0o600)  # fichier pré-existant → force 0o600 sans race
@@ -77,12 +81,15 @@ def _write_key_secure(key: str) -> None:
         except OSError:
             pass
         raise
+    os.replace(tmp, _KEY_FILE)
 
 
 def _get_or_create_api_key() -> str:
-    """Retourne la clé API. La crée si elle n'existe pas encore."""
-    if _KEY_FILE.exists():
-        return _KEY_FILE.read_text().strip()
+    """Retourne la clé API. La crée si elle n'existe pas encore, ou si le fichier est
+    vide : une clé vide accepterait tout le monde."""
+    key = _KEY_FILE.read_text().strip() if _KEY_FILE.exists() else ""
+    if key:
+        return key
 
     key = secrets.token_urlsafe(32)
     _write_key_secure(key)
@@ -96,7 +103,8 @@ def _verify_agent_key(x_agent_key: Optional[str] = Header(None)):
     Comparaison constant-time (secrets.compare_digest) pour ne pas fuiter la clé via
     un timing attack, cohérent avec le reste du projet (bcrypt, Fitch, etc.)."""
     expected = _get_or_create_api_key()
-    if not secrets.compare_digest(x_agent_key or "", expected):
+    # En octets : compare_digest lève une erreur sur un texte accentué.
+    if not secrets.compare_digest((x_agent_key or "").encode(), expected.encode()):
         raise HTTPException(status_code=403, detail="Clé agent invalide")
 
 
@@ -118,6 +126,11 @@ class HeartbeatData(BaseModel):
     uptime_hours: float = 0
 
 
+def _rounded(value: float) -> float:
+    """Arrondie ; 0 si le capteur ne rend pas un vrai nombre, que le JSON refuse."""
+    return round(value, 1) if math.isfinite(value) else 0
+
+
 # --- Routes ---
 
 @router.post("/heartbeat")
@@ -131,22 +144,27 @@ def heartbeat(data: HeartbeatData, _key=Depends(_verify_agent_key)):
     _nodes[data.hostname] = {
         "hostname": data.hostname,
         "os": data.os,
-        "cpu_percent": round(data.cpu_percent, 1),
+        "cpu_percent": _rounded(data.cpu_percent),
         "cpu_count": data.cpu_count,
-        "ram_total_gb": round(data.ram_total_gb, 1),
-        "ram_used_gb": round(data.ram_used_gb, 1),
-        "ram_percent": round(data.ram_percent, 1),
-        "disk_total_gb": round(data.disk_total_gb, 1),
-        "disk_used_gb": round(data.disk_used_gb, 1),
-        "disk_percent": round(data.disk_percent, 1),
-        "temperature": round(data.temperature, 1) if data.temperature else None,
-        "uptime_hours": round(data.uptime_hours, 1),
+        "ram_total_gb": _rounded(data.ram_total_gb),
+        "ram_used_gb": _rounded(data.ram_used_gb),
+        "ram_percent": _rounded(data.ram_percent),
+        "disk_total_gb": _rounded(data.disk_total_gb),
+        "disk_used_gb": _rounded(data.disk_used_gb),
+        "disk_percent": _rounded(data.disk_percent),
+        "temperature": (_rounded(data.temperature) or None) if data.temperature else None,
+        "uptime_hours": _rounded(data.uptime_hours),
         "last_seen": now,
         "last_seen_iso": datetime.now().isoformat(),
     }
 
-    # Vérifier s'il y a des commandes en attente pour ce PC
-    commands = _pending_commands.pop(data.hostname, [])
+    # Commandes en attente pour ce PC. Elles valent pour le PC allumé au moment du
+    # clic : jamais livrée, une extinction ne doit pas l'éteindre à son retour.
+    commands = [
+        {"command": c["command"], "timestamp": c["timestamp"]}
+        for c in _pending_commands.pop(data.hostname, [])
+        if now - c["queued_at"] < _OFFLINE_THRESHOLD
+    ]
 
     return {"status": "ok", "commands": commands}
 
@@ -245,6 +263,7 @@ def reboot_node(hostname: str, current_user: User = Depends(get_current_user)):
     _pending_commands[hostname].append({
         "command": "reboot",
         "timestamp": datetime.now().isoformat(),
+        "queued_at": time.time(),
     })
 
     logger.info(f"🔄 Commande REBOOT envoyée à '{hostname}'")
@@ -273,6 +292,7 @@ def shutdown_node(hostname: str, current_user: User = Depends(get_current_user))
     _pending_commands[hostname].append({
         "command": "shutdown",
         "timestamp": datetime.now().isoformat(),
+        "queued_at": time.time(),
     })
 
     logger.info(f"⏻ Commande SHUTDOWN envoyée à '{hostname}'")

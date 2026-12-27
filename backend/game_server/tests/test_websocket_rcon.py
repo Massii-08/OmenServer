@@ -1,10 +1,8 @@
 """
 Test console WebSocket — RCON gating (issue #3).
 
-La console permet d'envoyer des commandes admin de jeu (op/ban/stop via rcon-cli).
-Avant le fix, le SEUL gate était min_level="view_only" → un user en lecture seule
-pouvait envoyer des commandes. Après : connexion OK en view_only (logs), mais
-l'envoi de commande exige min_level="manage".
+La console montre le journal du jeu et envoie des commandes d'administrateur
+(op/ban/stop via rcon-cli) : elle demande le niveau `manage`, lecture comprise.
 
 On monte une mini-app avec le router WS et on patche SessionLocal/get_user_from_token
 pour pointer vers une DB SQLite in-memory isolée + un faux conteneur Docker.
@@ -86,21 +84,20 @@ def _build_ws_app(monkeypatch, viewer_role_level):
     return TestClient(app)
 
 
-def test_view_only_user_cannot_send_rcon_command(monkeypatch):
-    client = _build_ws_app(monkeypatch, "view_only")
+@pytest.mark.parametrize("niveau", ["view_only", "start"])
+def test_sans_le_niveau_manage_la_console_ne_s_ouvre_pas(monkeypatch, niveau):
+    from starlette.websockets import WebSocketDisconnect
+    touches = []
+    for nom in ("logs", "exec_run"):
+        monkeypatch.setattr(_FakeContainer, nom, lambda self, *a, _n=nom, **k: touches.append(_n))
+    client = _build_ws_app(monkeypatch, niveau)
     with client.websocket_connect("/ws/servers/1/console") as ws:
         ws.send_json({"type": "auth", "token": "valid"})
-        ws.send_json({"type": "command", "data": "op Hacker"})
-        # On doit recevoir un message d'erreur "lecture seule" (pas l'exécution).
-        got_refusal = False
-        for _ in range(10):
-            msg = ws.receive_json()
-            if msg.get("type") == "error" and "lecture seule" in msg.get("message", "").lower():
-                got_refusal = True
-                break
-            if msg.get("type") == "info" and "executed" in str(msg.get("data", "")).lower():
-                pytest.fail("view_only a réussi à exécuter une commande RCON !")
-        assert got_refusal, "view_only aurait dû être refusé l'envoi de commande"
+        assert ws.receive_json()["type"] == "error"
+        with pytest.raises(WebSocketDisconnect) as fin:
+            ws.receive_json()
+    assert fin.value.code == 4003
+    assert touches == []                # ni journal lu, ni commande envoyée
 
 
 def test_manage_user_can_send_rcon_command(monkeypatch):
@@ -111,8 +108,7 @@ def test_manage_user_can_send_rcon_command(monkeypatch):
         executed = False
         for _ in range(10):
             msg = ws.receive_json()
-            if msg.get("type") == "error" and "lecture seule" in msg.get("message", "").lower():
-                pytest.fail("manage a été refusé à tort")
+            assert msg.get("type") != "error", msg
             if msg.get("type") == "info":
                 executed = True
                 break
@@ -141,7 +137,7 @@ def test_console_auth_par_premier_message(monkeypatch):
                 executed = True
                 break
         assert executed
-    assert seen == ["jwt-du-1er-message"]
+    assert set(seen) == {"jwt-du-1er-message"}      # relu à chaque contrôle des droits
 
 
 def test_console_mauvais_token_premier_message_ferme_1008(monkeypatch):

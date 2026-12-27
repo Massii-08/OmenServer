@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from typing import Optional
 from sqlalchemy.orm import Session
 
+from backend.activity.router import log_activity
 from backend.database import get_db
 from backend.auth.models import User
 from backend.auth.utils import get_current_user
@@ -72,7 +73,9 @@ def create_backup(
             docker_id=server.docker_id,
             custom_name=custom_name,
             backup_type="manual",
+            game_type=server.game_type,
         )
+        log_activity(server_id, current_user.username, "Sauvegardé", backup["id"], db=db)
         return backup
     except RuntimeError as e:
         raise HTTPException(
@@ -89,7 +92,7 @@ def list_backups(
 ):
     """Lister toutes les sauvegardes d'un serveur (auto + manual séparés)."""
     _get_server(server_id, db)  # Vérifier que le serveur existe
-    if not can_access_resource(current_user, "server", server_id, db, min_level="view_only"):
+    if not can_access_resource(current_user, "server", server_id, db, min_level="manage"):
         raise HTTPException(status_code=403, detail="Tu n'as pas accès à ce serveur.")
 
     auto_backups = backup_manager.list_backups(server_id, backup_type="auto")
@@ -132,6 +135,7 @@ def restore_backup(
             docker_id=server.docker_id,
             backup_type=backup_type,
         )
+        log_activity(server_id, current_user.username, "Restauré", f"Sauvegarde {backup_id}", db=db)
         return {"message": f"Sauvegarde '{backup_id}' restaurée avec succès"}
     except RuntimeError as e:
         raise HTTPException(
@@ -183,6 +187,7 @@ def delete_backup(
 
     try:
         backup_manager.delete_backup(server_id, backup_id, backup_type=backup_type)
+        log_activity(server_id, current_user.username, "Supprimé", f"Sauvegarde {backup_id}", db=db)
         return {"message": f"Sauvegarde supprimée"}
     except RuntimeError as e:
         raise HTTPException(

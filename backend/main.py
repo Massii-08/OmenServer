@@ -278,6 +278,7 @@ async def startup_event():
             ("game_servers", "owner_id", "INTEGER REFERENCES users(id)"),
             ("game_servers", "connect_alias", "VARCHAR(100)"),
             ("game_servers", "sftp_password", "VARCHAR(50)"),
+            ("game_servers", "desired_status", "VARCHAR(20)"),
             ("bots", "owner_id", "INTEGER REFERENCES users(id)"),
             ("websites", "owner_id", "INTEGER REFERENCES users(id)"),
             # Invitations multi-usage avec échéance temporelle
@@ -292,32 +293,28 @@ async def startup_event():
                 logger.info(f"🔧 Migration: ajouté {table}.{column}")
             except Exception:
                 db.rollback()  # La colonne existe déjà
+        try:
+            # État voulu encore inconnu : l'état que la base a gardé jusqu'ici
+            db.execute(text("UPDATE game_servers SET desired_status = CASE status WHEN 'running' "
+                            "THEN 'running' ELSE 'stopped' END WHERE desired_status IS NULL"))
+            db.commit()
+        except Exception as e:  # noqa: BLE001 — base tenue : à refaire au prochain démarrage
+            db.rollback()
+            logger.error(f"🔧 État voulu des serveurs non rempli : {e}")
+        from backend.scheduler.migration import allow_bot_tasks
+        allow_bot_tasks(db.get_bind())
     finally:
         db.close()
 
-    # Migration RBAC : assigner les serveurs/bots sans owner à l'admin principal
+    # Migration RBAC : ce qui n'a pas (ou plus) de propriétaire passe à l'admin principal
     from backend.database import SessionLocal
-    from backend.auth.models import User
-    from backend.game_server.models import GameServer
-    from backend.bots.models import Bot
+    from backend.auth.accounts import adopt_orphans
     db = SessionLocal()
     try:
-        admin = db.query(User).filter(User.is_admin == True).first()
-        if admin:
-            # Serveurs sans owner → assigner à l'admin
-            orphan_servers = db.query(GameServer).filter(GameServer.owner_id == None).all()
-            for srv in orphan_servers:
-                srv.owner_id = admin.id
-                logger.info(f"🔧 RBAC: serveur '{srv.name}' → owner={admin.username}")
-
-            # Bots sans owner → assigner à l'admin
-            orphan_bots = db.query(Bot).filter(Bot.owner_id == None).all()
-            for bot in orphan_bots:
-                bot.owner_id = admin.id
-                logger.info(f"🔧 RBAC: bot '{bot.name}' → owner={admin.username}")
-
-            if orphan_servers or orphan_bots:
-                db.commit()
+        adopt_orphans(db)
+    except Exception as e:  # noqa: BLE001 — base tenue : le site démarre quand même
+        db.rollback()
+        logger.error(f"🔧 Ressources sans propriétaire non rattachées, à refaire au prochain démarrage : {e}")
     finally:
         db.close()
 
@@ -335,6 +332,9 @@ async def startup_event():
             logger.info(f"🔧 Migration: {admin.username} → role=admin")
         if admins_without_role:
             db.commit()
+    except Exception as e:  # noqa: BLE001 — même raison
+        db.rollback()
+        logger.error(f"🔧 Rôle des admins non corrigé, à refaire au prochain démarrage : {e}")
     finally:
         db.close()
 
@@ -363,8 +363,13 @@ async def startup_event():
         logger.warning(f"🤖 Bots : reprise au démarrage échouée: {e}")
 
     # Démarrer le scheduler (tâches planifiées)
-    from backend.scheduler.engine import start_scheduler
-    start_scheduler()
+    app.state.scheduler_ok = True
+    try:
+        from backend.scheduler.engine import start_scheduler
+        start_scheduler()
+    except Exception:  # noqa: BLE001 — le site démarre quand même, /api/health le dit
+        app.state.scheduler_ok = False
+        logger.error("⏰ Planificateur NON démarré : ni sauvegarde, ni extinction", exc_info=True)
 
     # MC Agent : ré-adopter les sessions bots détachées encore vivantes (un deploy/restart
     # uvicorn ne tue plus la flotte — stdout fichier + registre, cf. mc_agent_manager).
@@ -376,60 +381,20 @@ async def startup_event():
     except Exception as e:  # noqa: BLE001 — l'adoption ne doit jamais bloquer le boot
         logger.warning(f"🤖 MC Agent: adoption des sessions orphelines échouée: {e}")
 
-    # Auto-redémarrage des serveurs de jeux
-    # Quand l'Omen reboot ou OmenServer redémarre (auto-deploy),
-    # on vérifie que tous les conteneurs Docker sont bien running.
+    # Serveurs de jeux : rallumer ceux qu'on veut allumés, après une nuit d'extinction
+    # comme après une mise à jour du site
     try:
         from backend.database import SessionLocal
-        from backend.game_server.models import GameServer
+        from backend.game_server.autostart import start_wanted_servers
         db = SessionLocal()
         try:
-            servers = db.query(GameServer).filter(GameServer.docker_id != None).all()
-            if servers:
-                import docker
-                try:
-                    client = docker.from_env()
-                    client.ping()
-                except Exception as e:
-                    logger.warning(f"🐳 Docker non disponible, skip auto-restart: {e}")
-                    servers = []  # Skip si Docker n'est pas dispo
-
-                started = 0
-                for srv in servers:
-                    try:
-                        container = client.containers.get(srv.docker_id)
-                        if container.status == "running":
-                            # Déjà running → juste sync le statut DB
-                            if srv.status != "running":
-                                srv.status = "running"
-                                logger.info(f"🔄 Sync statut: {srv.name} → running")
-                        elif container.status in ("exited", "created", "paused"):
-                            if srv.status == "running":
-                                # État désiré = allumé → on le restaure après reboot/auto-deploy
-                                container.start()
-                                started += 1
-                                logger.info(f"🚀 Auto-restart: {srv.name} ({container.status} → running)")
-                            else:
-                                # Éteint volontairement (status 'stopped'/'error') → on le LAISSE éteint
-                                srv.status = "stopped"
-                                logger.info(f"💤 {srv.name} laissé éteint (arrêt volontaire respecté)")
-                        else:
-                            # État inconnu (restarting, dead, etc.)
-                            srv.status = container.status
-                            logger.warning(f"⚠️ {srv.name} en état: {container.status}")
-                    except Exception as e:
-                        srv.status = "error"
-                        logger.warning(f"❌ Auto-restart échoué: {srv.name} → {e}")
-
-                db.commit()
-                if started > 0:
-                    logger.info(f"🎮 {started} serveur(s) de jeu redémarré(s) automatiquement")
-                else:
-                    logger.info(f"🎮 {len(servers)} serveur(s) de jeu vérifiés — tous OK")
+            docker_ok = start_wanted_servers(db)
 
             # Démarrer/recréer le conteneur SFTP
             try:
                 from backend.game_server.sftp_manager import rebuild_sftp_container
+                if not docker_ok:
+                    raise RuntimeError("Docker ne répond pas")
                 sftp_result = rebuild_sftp_container(db)
                 logger.info(f"📁 SFTP: {sftp_result.get('status', 'unknown')} ({sftp_result.get('users', 0)} utilisateurs)")
             except Exception as e:
@@ -588,11 +553,14 @@ def _database_ok() -> bool:
 def health_check():
     """
     Route de vérification de santé : 200 si la base répond, 503 sinon.
+    « degraded » = le site répond, mais sans planificateur : l'auto-deploy, qui
+    exige « healthy », remet alors la version précédente.
     Synchrone exprès : une base lente n'occupe qu'un fil, pas la boucle asyncio.
     """
     ok = _database_ok()
+    scheduler_ok = getattr(app.state, "scheduler_ok", True)
     body = {
-        "status": "healthy" if ok else "unhealthy",
+        "status": "unhealthy" if not ok else "healthy" if scheduler_ok else "degraded",
         "server_name": settings.SERVER_NAME,
         "version": "1.0.0",
         "database": "ok" if ok else "error",

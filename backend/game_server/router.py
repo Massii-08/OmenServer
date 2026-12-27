@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from backend.activity.router import log_activity
 from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
@@ -34,7 +35,7 @@ from backend.auth.access_control import (
     require_resource_access,
 )
 from backend.game_server.models import GameServer
-from backend.game_server import docker_manager
+from backend.game_server import backup_manager, docker_manager
 from backend.game_server.games_config import get_all_games, get_game_config
 
 logger = logging.getLogger("omenserver")
@@ -51,6 +52,41 @@ def _clean_jvm_flags(game_type: str, raw: Optional[str]) -> str:
     if flags and game_type != "minecraft":
         raise HTTPException(status_code=400, detail="Les flags JVM ne concernent que Minecraft Java.")
     return " ".join(flags)
+
+
+def _refuse_during_restore(server_id: int):
+    """Démarré sur un monde à moitié remplacé, le serveur le réécrirait."""
+    refusal = backup_manager.restore_refusal(server_id)
+    if refusal:
+        raise HTTPException(status_code=409, detail=refusal)
+
+
+def _forget_server(server_id: int, name: str, db: Session) -> list:
+    """Retire ou met de côté tout ce qui est rangé sous ce numéro : SQLite le
+    redonne au prochain serveur créé, qui peut être à quelqu'un d'autre.
+    Rend une phrase pour chaque chose gardée."""
+    from backend.activity.models import ServerActivity
+    from backend.auth.shared_access import SharedAccess
+    from backend.scheduler import engine
+    from backend.scheduler.models import ScheduledTask
+
+    kept = []
+    database = docker_manager.set_aside_database(server_id)
+    if database:
+        kept.append(f"Sa base de données est gardée, arrêtée, dans le conteneur {database}.")
+    backups = backup_manager.set_aside(server_id, name)
+    if backups:
+        kept.append(f"Ses sauvegardes sont gardées dans data/backups/_supprimes/{backups.name}.")
+
+    for task in db.query(ScheduledTask).filter(ScheduledTask.server_id == server_id).all():
+        engine.remove_task(task.id)
+        db.delete(task)
+    db.query(SharedAccess).filter(
+        SharedAccess.resource_type == "server",
+        SharedAccess.resource_id == server_id,
+    ).delete()
+    db.query(ServerActivity).filter(ServerActivity.server_id == server_id).delete()
+    return kept
 
 
 # --- Schémas ---
@@ -268,6 +304,20 @@ def create_server(
     )
     db.add(server)
     db.commit()
+    try:
+        _forget_server(server.id, "ancien-serveur", db)  # restes d'avant ce nettoyage
+        db.commit()
+    except (RuntimeError, OSError) as e:
+        # Le garder donnerait à son propriétaire les mondes d'un autre
+        logger.error(f"Serveur #{server.id} non créé, restes de l'ancien toujours là: {e}")
+        db.rollback()
+        db.delete(server)
+        db.commit()
+        try:
+            docker_manager.delete_container(result["docker_id"])
+        except RuntimeError:
+            logger.error(f"Conteneur orphelin après échec: {result['container_name']}")
+        raise HTTPException(status_code=500, detail=f"Serveur non créé. {e}")
     db.refresh(server)
 
     # Recréer le conteneur SFTP avec le nouveau serveur
@@ -348,10 +398,13 @@ def start_server(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Conteneur Docker non trouvé")
 
+    _refuse_during_restore(server_id)
+
     try:
         docker_manager.start_container(server.docker_id)
-        server.status = "running"
+        server.status = server.desired_status = "running"
         db.commit()
+        log_activity(server_id, current_user.username, "Allumé", db=db)
         return {"message": f"Serveur '{server.name}' démarré", "status": "running"}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -375,10 +428,14 @@ def stop_server(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Conteneur Docker non trouvé")
 
+    # Noté avant : si Docker répond trop tard, le serveur s'éteint quand même
+    server.desired_status = "stopped"
+    db.commit()
     try:
         docker_manager.stop_container(server.docker_id)
         server.status = "stopped"
         db.commit()
+        log_activity(server_id, current_user.username, "Arrêté", db=db)
         return {"message": f"Serveur '{server.name}' arrêté", "status": "stopped"}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -402,11 +459,14 @@ def restart_server(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Conteneur Docker non trouvé")
 
+    _refuse_during_restore(server_id)
+
     try:
         docker_manager.stop_container(server.docker_id)
         docker_manager.start_container(server.docker_id)
-        server.status = "running"
+        server.status = server.desired_status = "running"
         db.commit()
+        log_activity(server_id, current_user.username, "Relancé", db=db)
         return {"message": f"Serveur '{server.name}' redémarré", "status": "running"}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -434,6 +494,7 @@ def change_server_version(
     if not can_access_resource(current_user, "server", server_id, db, min_level="manage"):
         raise HTTPException(status_code=403, detail="Tu n'as pas le droit de modifier ce serveur.")
 
+    _refuse_during_restore(server_id)
     jvm_flags = _clean_jvm_flags(server.game_type, server.jvm_flags)
 
     def create_new():
@@ -453,6 +514,10 @@ def change_server_version(
     # 1. Remplacer le conteneur (volumes None = l'ancien n'existe plus)
     try:
         volumes = docker_manager.get_container_volumes(server.docker_id) if server.docker_id else None
+        if volumes == [] and not request.reset_data:
+            raise HTTPException(status_code=409, detail=(
+                "Les données de ce serveur ne sont pas dans un volume Docker : changer de version les "
+                "effacerait. Rien n'a été modifié."))
         if volumes is None:
             result = create_new()
         else:
@@ -466,7 +531,7 @@ def change_server_version(
     server.server_type = request.server_type
     server.version = request.version
     server.docker_id = result["docker_id"]
-    server.status = "stopped"
+    server.status = server.desired_status = "stopped"  # à la personne de le démarrer
     db.commit()
     db.refresh(server)
 
@@ -557,22 +622,33 @@ def delete_server(
     if not current_user.is_admin and server.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Seul le propriétaire peut supprimer ce serveur.")
 
-    if server.docker_id:
-        try:
-            docker_manager.delete_container(server.docker_id)
-        except RuntimeError:
-            pass
+    from backend.game_server.sftp_manager import rebuild_sftp_container
 
-    # Supprimer aussi les accès partagés
-    from backend.auth.shared_access import SharedAccess
-    db.query(SharedAccess).filter(
-        SharedAccess.resource_type == "server",
-        SharedAccess.resource_id == server_id,
-    ).delete()
+    name = server.name
+    try:
+        with backup_manager.exclusive(server_id, "suppression"):
+            if server.docker_id:
+                try:
+                    docker_manager.delete_container(server.docker_id)
+                except RuntimeError as e:
+                    # Sans sa ligne en base, le conteneur tournerait sans que personne le voie
+                    raise HTTPException(status_code=500, detail=f"Rien n'a été supprimé. {e}")
+            kept = _forget_server(server_id, name, db)
+            db.delete(server)
+            db.commit()
+    except backup_manager.Busy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except (RuntimeError, OSError) as e:
+        logger.error(f"Suppression du serveur #{server_id} inachevée: {e}")
+        raise HTTPException(status_code=500, detail=f"Suppression inachevée, relance-la. {e}")
 
-    db.delete(server)
-    db.commit()
-    return {"message": f"Serveur '{server.name}' supprimé"}
+    # Son compte SFTP part tout de suite
+    try:
+        rebuild_sftp_container(db)
+    except Exception as e:
+        logger.warning(f"SFTP rebuild échoué (non-bloquant): {e}")
+
+    return {"message": " ".join([f"Serveur '{name}' supprimé."] + kept)}
 
 
 @router.put("/{server_id}/resources")
@@ -676,35 +752,19 @@ def list_worlds(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
 
-    from backend.game_server.settings_router import _docker_exec
+    from backend.game_server import container_files
+    from backend.game_server.settings_router import PROPERTIES_PATH, _http_errors, _parse_properties
 
-    try:
-        # Lister les dossiers de mondes
-        output = _docker_exec(
-            server.docker_id,
-            "sh -c 'for d in /data/world*; do if [ -d \"$d\" ]; then size=$(du -sh \"$d\" 2>/dev/null | cut -f1); echo \"$(basename $d)|$size\"; fi; done'"
-        )
-        worlds = []
-        for line in output.strip().split("\n"):
-            if "|" in line:
-                name, size = line.split("|", 1)
-                worlds.append({"name": name.strip(), "size": size.strip()})
+    with _http_errors():
+        names = sorted(e["name"] for e in container_files.listdir(server.docker_id, "/data") or []
+                       if e["is_dir"] and e["name"].startswith("world"))
+        sizes = container_files.sizes(server.docker_id, [f"/data/{n}" for n in names])
+        raw = container_files.decode(container_files.read(server.docker_id, PROPERTIES_PATH))
 
-        # Lire le seed depuis server.properties
-        seed = ""
-        try:
-            seed_output = _docker_exec(
-                server.docker_id,
-                "grep '^level-seed=' /data/server.properties"
-            )
-            if seed_output:
-                seed = seed_output.strip().split("=", 1)[-1] if "=" in seed_output else seed_output.strip()
-        except Exception:
-            pass
-
-        return {"worlds": worlds, "seed": seed}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {
+        "worlds": [{"name": n, "size": sizes.get(f"/data/{n}", "?")} for n in names],
+        "seed": _parse_properties(raw).get("level-seed", ""),
+    }
 
 
 @router.delete("/{server_id}/worlds/{world_name}")
@@ -722,22 +782,32 @@ def reset_world(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
 
-    # Sécurité : validation STRICTE du nom de monde (anti shell-injection dans
-    # le conteneur — `world_name` est passé à `rm -rf /data/{world_name}` via
-    # `sh -c`). Seuls "world" + alphanum/_/- sont autorisés : pas d'espace,
-    # pas de `;` `$()` `&` etc. qui seraient interprétés par le shell.
+    # Sécurité : validation STRICTE du nom de monde. Seuls "world" + alphanum/_/-
+    # sont autorisés : la suppression ne peut viser qu'un dossier de monde.
     import re as _re
     # \Z (et non $) pour qu'un "world\n..." (newline = $ match en Python) soit rejeté.
     if not _re.match(r'^world[A-Za-z0-9_-]*\Z', world_name):
         raise HTTPException(status_code=400, detail="Nom de monde invalide")
 
-    from backend.game_server.settings_router import _docker_exec
+    from backend.game_server import container_files
+    from backend.game_server.settings_router import _http_errors
 
     try:
-        _docker_exec(server.docker_id, f"rm -rf /data/{world_name}")
-        return {"message": f"Monde '{world_name}' supprimé. Il sera regénéré au prochain démarrage."}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        # Sinon une sauvegarde en cours archiverait le serveur sans ce monde
+        with backup_manager.exclusive(server_id, "réinitialisation"):
+            _refuse_during_restore(server_id)
+            # Allumé, Minecraft réécrirait les morceaux chargés dans le dossier effacé
+            state = docker_manager.get_container_status(server.docker_id)["status"]
+            if state == "unknown":
+                raise HTTPException(status_code=503, detail="Docker ne répond pas, impossible de savoir si le "
+                                    "serveur est éteint : réessaie dans un instant")
+            if state in ("running", "paused", "restarting"):
+                raise HTTPException(status_code=409, detail="Arrête le serveur avant de réinitialiser un monde")
+            with _http_errors():
+                container_files.remove(server.docker_id, f"/data/{world_name}")
+    except backup_manager.Busy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"message": f"Monde '{world_name}' supprimé. Il sera regénéré au prochain démarrage."}
 
 
 # --- Base de données MySQL ---

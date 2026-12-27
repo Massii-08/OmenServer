@@ -38,6 +38,9 @@ class FakeContainer:
         self._docker.log.append(("start", self.id))
         self.status = "running"
 
+    def rename(self, name):
+        self.name = name
+
     def commit(self, **kw):
         self._docker.log.append(("commit", self.id))
         return type("Img", (), {"id": "sha256:temp"})()
@@ -192,6 +195,24 @@ def test_changer_de_version_avec_reset_repart_de_zero(docker):
     assert client.put("/api/servers/1/version", json=dict(VERSION, reset_data=True)).status_code == 200
     (new,) = docker.items.values()
     assert not new.kw.get("volumes")
+
+
+@pytest.mark.parametrize("game_type", ["minecraft", "valheim", "palworld"])
+def test_sans_volume_le_monde_partirait_avec_le_conteneur(docker, game_type):
+    """Un conteneur recréé ne reprend que ses volumes : sans eux, seule la remise à
+    zéro demandée peut le remplacer."""
+    docker.seed("deadbeefcafe", f"omen-{game_type}-ownerserver")
+    client, factory = make(OWNER_ID, game_type=game_type, status="running")
+
+    r = client.put("/api/servers/1/version", json=VERSION)
+
+    assert (r.status_code, list(docker.items), docker.log) == (409, ["deadbeefcafe"], [])
+    assert "volume" in r.json()["detail"]
+    srv = factory().query(GameServer).first()
+    assert (srv.docker_id, srv.status) == ("deadbeefcafe", "running")
+
+    assert client.put("/api/servers/1/version", json=dict(VERSION, reset_data=True)).status_code == 200
+    assert list(docker.items) == [factory().query(GameServer).first().docker_id] != ["deadbeefcafe"]
 
 
 def test_echec_de_creation_laisse_l_ancien_intact(docker):
@@ -367,7 +388,7 @@ def test_sans_flags_pas_de_variable_jvm(docker):
 
 # --- Lectures sans garde (sauvegardes, stats) -----------------------------------
 
-def test_lister_les_sauvegardes_exige_view_only(monkeypatch):
+def test_lister_les_sauvegardes_exige_un_acces(monkeypatch):
     from backend.game_server import backup_router
     monkeypatch.setattr(backup_router.backup_manager, "list_backups", lambda *a, **k: [])
     codes = {}
@@ -377,7 +398,7 @@ def test_lister_les_sauvegardes_exige_view_only(monkeypatch):
     assert codes == {INTRUDER_ID: 403, OWNER_ID: 200, ADMIN_ID: 200}
 
 
-def test_stats_du_conteneur_exigent_view_only(docker):
+def test_stats_du_conteneur_exigent_un_acces(docker):
     from backend.monitoring import container_router
     codes = {}
     for uid in (INTRUDER_ID, OWNER_ID, ADMIN_ID):
@@ -395,3 +416,42 @@ def test_volume_sans_nom_refuse_au_lieu_de_vider_le_monde(monkeypatch):
     monkeypatch.setattr(docker_manager, "_get_docker_client", lambda: client)
     with pytest.raises(RuntimeError, match="/data"):
         docker_manager.get_container_volumes("abc")
+
+
+def test_un_gros_monde_a_le_temps_d_etre_enregistre(monkeypatch):
+    """L'image itzg laisse 60 s au jeu pour enregistrer. Passé `t`, Docker le tue ; le
+    vrai client Docker doit aussi attendre la réponse plus longtemps que ça."""
+    import docker as sdk
+    import requests
+
+    demandes = {}
+
+    def request(self, method, url, params=None, timeout=None, **kw):
+        demandes[url.rsplit("/", 1)[-1]] = params, timeout
+        reponse = requests.Response()
+        reponse.status_code, reponse._content = 200, b'{"Id": "deadbeefcafe"}'
+        return reponse
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    client = sdk.DockerClient(base_url="tcp://127.0.0.1:1", version="1.43")
+    monkeypatch.setattr(docker_manager, "_get_docker_client", lambda: client)
+    assert docker_manager.stop_container("deadbeefcafe") is True
+    params, attente = demandes["stop"]
+    assert params["t"] >= 90
+    assert attente > params["t"]
+
+
+# --- Mémoire -----------------------------------------------------------------
+
+def test_changer_la_memoire_garde_la_marge_de_java(docker, monkeypatch):
+    """La limite couvre Java ET le reste (512 Mo) : sinon Linux tue le serveur."""
+    from docker.utils import parse_bytes
+
+    poses = []
+    monkeypatch.setattr(FakeContainer, "update", lambda self, **kw: poses.append(kw), raising=False)
+    docker_manager.create_game_server("A", port=25565, memory_mb=2048)
+    (cid, cree), = docker.items.items()
+    docker_manager.update_container_resources(cid, memory_mb=2048, cpu_percent=100)
+    change, = poses
+    assert parse_bytes(change["mem_limit"]) == parse_bytes(cree.kw["mem_limit"]) == 2560 * 1024 ** 2
+    assert parse_bytes(change["memswap_limit"]) == 2 * 2560 * 1024 ** 2

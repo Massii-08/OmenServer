@@ -7,7 +7,7 @@
 3. Sur l'Omen, cron lance chaque minute une copie de `tools/auto-deploy.sh`. S'il y a un nouveau commit et que **sa CI est verte**, le script :
    - installe les dépendances si `requirements-prod.txt` a changé ;
    - met les fichiers à jour et redémarre `omenserver` ;
-   - attend jusqu'à 60 s que `/api/health` réponde 200 avec le bon commit.
+   - attend jusqu'à 60 s que `/api/health` réponde `healthy` avec le bon commit (`degraded` = le site tourne, mais pas son planificateur).
 4. Si le contrôle échoue, il remet le commit précédent et ses dépendances, puis n'essaie plus jamais le commit fautif. Pousser un correctif suffit pour repartir.
 
 `data/`, `.env`, `venv/` et tout fichier non suivi par git ne sont jamais touchés. Un commit ou une modification faits directement sur l'Omen sont mis de côté avant d'être écrasés : `git for-each-ref refs/sauvegarde-deploy`.

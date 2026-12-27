@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.auth.models import User
 from backend.auth.utils import (
+    UNKNOWN_USER_HASH,
     hash_password,
     verify_password,
     create_user_token,
@@ -34,8 +35,9 @@ from backend.auth.utils import (
     get_current_user,
 )
 from backend.auth import setup_token
+from backend.auth.accounts import delete_account, new_token_version
+from backend.auth.permissions import VALID_ROLES
 from backend.auth.rate_limiter import check_rate_limit, reset_rate_limit
-from backend.sysdoc.agent_tokens import delete_for_user
 
 router = APIRouter(prefix="/api/auth", tags=["Authentification"])
 
@@ -164,6 +166,7 @@ def register(
         hashed_password=hash_password(request.password),
         is_admin=True,  # Premier utilisateur = toujours admin
         role="admin",
+        token_version=new_token_version(),
     )
     db.add(new_user)
     db.commit()
@@ -194,6 +197,12 @@ def admin_create_user(
             detail="Seul un administrateur peut créer des comptes"
         )
 
+    # Mêmes règles, dans le même ordre, que l'inscription par invitation
+    if len(request.password) < 8:
+        raise HTTPException(status_code=400, detail="Le mot de passe doit contenir au moins 8 caractères.")
+    if len(request.username) < 2:
+        raise HTTPException(status_code=400, detail="Le nom d'utilisateur doit faire au moins 2 caractères")
+
     existing_user = db.query(User).filter(User.username == request.username).first()
     if existing_user:
         raise HTTPException(
@@ -206,6 +215,7 @@ def admin_create_user(
         hashed_password=hash_password(request.password),
         is_admin=request.is_admin,
         role="admin" if request.is_admin else "player",
+        token_version=new_token_version(),
     )
     db.add(new_user)
     db.commit()
@@ -230,7 +240,9 @@ def login(
 
     user = db.query(User).filter(User.username == form_data.username).first()
 
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    # Toujours calculé, même pour un nom inconnu : la durée ne dit pas quels comptes existent
+    password_ok = verify_password(form_data.password, user.hashed_password if user else UNKNOWN_USER_HASH)
+    if not user or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Nom d'utilisateur ou mot de passe incorrect",
@@ -262,19 +274,24 @@ class ChangePasswordRequest(BaseModel):
 @router.put("/change-password")
 def change_password(
     request: ChangePasswordRequest,
+    http_request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
     Changer le mot de passe de l'utilisateur connecté.
     Nécessite le mot de passe actuel pour confirmer l'identité.
+    Même limite que la connexion : une session volée ne sert pas à le deviner.
     """
+    check_rate_limit(http_request, endpoint="password")
+
     # Vérifier l'ancien mot de passe
     if not verify_password(request.current_password, current_user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Mot de passe actuel incorrect"
         )
+    reset_rate_limit(http_request, endpoint="password")
 
     # Vérifier que le nouveau mot de passe est différent
     if request.current_password == request.new_password:
@@ -352,9 +369,8 @@ def change_user_role(
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Accès réservé aux administrateurs")
 
-    valid_roles = ["admin", "moderator", "developer", "money", "player", "spectator"]
-    if request.role not in valid_roles:
-        raise HTTPException(status_code=400, detail=f"Rôle invalide. Choisis parmi: {', '.join(valid_roles)}")
+    if request.role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail=f"Rôle invalide. Choisis parmi: {', '.join(VALID_ROLES)}")
 
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -424,8 +440,6 @@ def delete_user(
         raise HTTPException(status_code=400, detail="Tu ne peux pas te supprimer toi-même")
 
     username = user.username
-    delete_for_user(db, user.id)
-    db.delete(user)
-    db.commit()
+    delete_account(db, user, current_user)
 
     return {"message": f"Utilisateur '{username}' supprimé"}

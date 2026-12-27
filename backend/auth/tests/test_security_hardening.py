@@ -191,7 +191,7 @@ def test_rate_limit_uses_cf_connecting_ip_when_present():
     rl._attempts.clear()
     req = _FakeRequest(
         headers={"CF-Connecting-IP": "9.9.9.9", "X-Forwarded-For": "1.2.3.4"},
-        client_host="10.0.0.1",
+        client_host="127.0.0.1",            # le tunnel, seul pair cru
     )
     rl.check_rate_limit(req, endpoint="login")
     assert "login:9.9.9.9" in rl._attempts, "CF-Connecting-IP doit servir de clé"
@@ -210,7 +210,7 @@ def test_middleware_rate_limit_ignores_spoofed_xff():
 def test_middleware_rate_limit_uses_cf_connecting_ip():
     from backend import rate_limiter as mrl
     req = _FakeRequest(headers={"CF-Connecting-IP": "8.8.8.8", "X-Forwarded-For": "6.6.6.6"},
-                       client_host="172.16.5.5")
+                       client_host="127.0.0.1")
     assert mrl._get_client_ip(req) == "8.8.8.8"
 
 

@@ -9,12 +9,13 @@ Gère le cycle de vie du scheduler :
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
+from backend.activity.router import log_activity
 from backend.database import SessionLocal
 from backend.scheduler.models import ScheduledTask
 from backend.game_server.models import GameServer
@@ -26,6 +27,31 @@ logger = logging.getLogger("omenserver")
 # Instance globale du scheduler
 _scheduler: BackgroundScheduler = None
 
+# Rattrapage au démarrage : laisser le panel et les serveurs se relever, puis une
+# tâche à la fois
+_CATCH_UP_DELAY = timedelta(minutes=10)
+_CATCH_UP_GAP = timedelta(minutes=2)
+
+
+def auto_backup(server: GameServer, db) -> dict:
+    """Sauvegarde que personne ne regarde se faire : ne garde que les 10 dernières, et
+    laisse une trace de son échec dans l'historique du serveur."""
+    try:
+        if not server.docker_id:
+            raise RuntimeError("Ce serveur n'a pas de conteneur Docker associé")
+        result = backup_manager.create_backup(
+            server_id=server.id,
+            server_name=server.name,
+            docker_id=server.docker_id,
+            backup_type="auto",
+            game_type=server.game_type,
+        )
+    except Exception as e:
+        log_activity(server.id, "planificateur", "Erreur", f"Sauvegarde automatique : {e}", db=db)
+        raise
+    backup_manager.cleanup_old_backups(server.id, keep=10, backup_type="auto")
+    return result
+
 
 def _execute_task(task_id: int):
     """
@@ -33,6 +59,7 @@ def _execute_task(task_id: int):
     Appelé par APScheduler à chaque déclenchement.
     """
     db = SessionLocal()
+    done = False
     try:
         task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
         if not task or not task.enabled:
@@ -48,26 +75,25 @@ def _execute_task(task_id: int):
             logger.info(f"⏰ Exécution tâche #{task.id}: {task.task_type} pour '{server.name}'")
 
             if task.task_type == "backup":
-                if server.docker_id:
-                    try:
-                        result = backup_manager.create_backup(
-                            server_id=server.id,
-                            server_name=server.name,
-                            docker_id=server.docker_id,
-                            backup_type="auto",
-                        )
-                        # Rotation auto : garder max 10 backups auto
-                        backup_manager.cleanup_old_backups(server.id, keep=10, backup_type="auto")
-                        logger.info(f"Backup auto réussi: {result.get('filename', '?')}")
-                    except Exception as e:
-                        logger.error(f"❌ Backup auto échoué: {e}")
+                try:
+                    result = auto_backup(server, db)
+                    done = True
+                    logger.info(f"Backup auto réussi: {result.get('filename', '?')}")
+                except Exception as e:
+                    logger.error(f"❌ Backup auto échoué: {e}")
 
             elif task.task_type == "restart":
-                if server.docker_id:
+                refusal = backup_manager.restore_refusal(server.id)
+                if refusal:
+                    logger.warning(f"⏰ Restart auto de '{server.name}' reporté : {refusal}")
+                elif not server.wanted_on:
+                    logger.info(f"⏰ Restart auto de '{server.name}' ignoré : éteint volontairement")
+                elif server.docker_id:
                     try:
                         docker_manager.stop_container(server.docker_id)
                         docker_manager.start_container(server.docker_id)
                         server.status = "running"
+                        done = True
                         logger.info(f"Restart auto réussi: '{server.name}'")
                     except Exception as e:
                         logger.error(f"❌ Restart auto échoué: {e}")
@@ -99,17 +125,17 @@ def _execute_task(task_id: int):
                     _stop_bot_process(bot, db)
                     if _start_bot_process(bot, db):
                         logger.info(f"Bot '{bot.name}' redémarré par scheduler")
+                done = True
 
             except Exception as e:
                 logger.error(f"❌ Tâche bot échouée: {e}")
 
-        # Mettre à jour les timestamps
-        task.last_run = datetime.utcnow()
-        if task.schedule_time:
-            # Mode cron : next_run sera calculé par APScheduler, on met une approximation
-            task.next_run = _calc_next_cron_run(task)
-        elif task.interval_hours:
-            task.next_run = datetime.utcnow() + timedelta(hours=task.interval_hours)
+        # « Dernier » sur le site : une exécution ratée n'en est pas une
+        if done:
+            task.last_run = datetime.utcnow()
+        # L'échéance armée, pas « fin de l'exécution + intervalle »
+        job = _scheduler.get_job(f"task_{task.id}") if _scheduler else None
+        task.next_run = _utc(job.next_run_time) if job else compute_next_run(task)
         db.commit()
 
     except Exception as e:
@@ -229,9 +255,16 @@ def start_scheduler():
     db = SessionLocal()
     try:
         tasks = db.query(ScheduledTask).filter(ScheduledTask.enabled == True).all()
-        for task in tasks:
-            _add_job(task)
+        _resume_tasks(tasks)
+        db.commit()  # les échéances armées sont celles que le site affiche
         logger.info(f"⏰ Scheduler démarré: {len(tasks)} tâche(s) active(s)")
+
+        # Panel coupé pendant une sauvegarde : Minecraft n'enregistre plus tout seul
+        try:
+            backup_manager.resume_autosaves(
+                {s.id: s.docker_id for s in db.query(GameServer) if s.docker_id})
+        except Exception:
+            logger.error("Enregistrement automatique des serveurs non vérifié", exc_info=True)
     finally:
         db.close()
 
@@ -307,26 +340,38 @@ def _build_trigger(task: ScheduledTask):
         return IntervalTrigger(hours=task.interval_hours or 6)
 
 
-def _calc_next_cron_run(task: ScheduledTask) -> datetime:
-    """Estime la prochaine exécution d'une tâche cron."""
-    if not task.schedule_time:
-        return datetime.utcnow() + timedelta(hours=task.interval_hours or 6)
+def compute_next_run(task: ScheduledTask) -> datetime:
+    """Prochaine échéance, lue sur le déclencheur lui-même (UTC sans fuseau, comme
+    en base) : l'heure et les jours choisis sont ceux de l'horloge locale."""
+    trigger = _build_trigger(task)
+    return _utc(trigger.get_next_fire_time(None, datetime.now(trigger.timezone)))
 
-    parts = task.schedule_time.split(":")
-    hour = int(parts[0])
-    minute = int(parts[1]) if len(parts) > 1 else 0
 
+def _utc(due: datetime) -> datetime:
+    """Une échéance d'APScheduler, telle que la base la garde."""
+    return due.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _resume_tasks(tasks):
+    """Arme les tâches au démarrage. L'échéance gardée en base fait foi : sans elle,
+    chaque redémarrage repousserait une tâche de 24 h, qui ne partirait jamais. Déjà
+    passée, elle est rattrapée une fois ; à heure fixe, pour une sauvegarde seulement
+    (un redémarrage ou un bot doit partir à l'heure dite ou pas du tout)."""
     now = datetime.utcnow()
-    today_run = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    slot = now + _CATCH_UP_DELAY
+    for task in sorted(tasks, key=lambda t: t.next_run or now):
+        due = compute_next_run(task)
+        kept = task.next_run
+        if kept and (not task.schedule_time or task.task_type == "backup"):
+            if kept <= now:
+                kept, slot = slot, slot + _CATCH_UP_GAP
+            due = min(due, kept)
+        _add_job(task, due)
 
-    if today_run > now:
-        return today_run
-    else:
-        return today_run + timedelta(days=1)
 
-
-def _add_job(task: ScheduledTask):
-    """Ajoute une tâche au scheduler APScheduler."""
+def _add_job(task: ScheduledTask, due: datetime = None):
+    """Ajoute une tâche au scheduler APScheduler. `due` : première échéance (UTC sans
+    fuseau), sinon celle du déclencheur."""
     global _scheduler
     if not _scheduler:
         return
@@ -341,21 +386,20 @@ def _add_job(task: ScheduledTask):
 
     if task.enabled:
         trigger = _build_trigger(task)
+        task.next_run = due or compute_next_run(task)
         target_label = f"server #{task.server_id}" if task.server_id else f"bot #{task.bot_id}"
         _scheduler.add_job(
             _execute_task,
             trigger=trigger,
+            next_run_time=task.next_run.replace(tzinfo=timezone.utc),
             args=[task.id],
             id=job_id,
             name=f"{task.task_type} - {target_label}",
             replace_existing=True,
+            # Par défaut, une échéance ratée d'une seconde (machine figée) est sautée
+            misfire_grace_time=3600,
+            coalesce=True,
         )
-
-        # Mettre à jour next_run
-        if task.schedule_time:
-            task.next_run = _calc_next_cron_run(task)
-        elif task.interval_hours:
-            task.next_run = datetime.utcnow() + timedelta(hours=task.interval_hours)
 
 
 def add_task(task: ScheduledTask):

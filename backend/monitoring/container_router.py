@@ -77,8 +77,10 @@ def get_stats(
         mem = stats.get("memory_stats", {})
         ram_used = mem.get("usage", 0)
         ram_limit = mem.get("limit", 0)
-        # Soustraire le cache si disponible
-        cache = mem.get("stats", {}).get("cache", 0)
+        # Soustraire le cache disque, comme « docker stats » : ce n'est pas de la RAM
+        # prise au serveur (total_inactive_file en cgroup v1, inactive_file en v2)
+        details = mem.get("stats", {})
+        cache = details.get("total_inactive_file", details.get("inactive_file", 0))
         ram_used_net = ram_used - cache
 
         ram_used_mb = round(ram_used_net / (1024**2), 1)

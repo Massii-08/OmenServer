@@ -61,15 +61,15 @@ def _save_settings(settings: dict):
     SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
 
 
-async def send_discord_notification(title: str, description: str, color: int = 0x3b82f6, server_name: str = ""):
+async def send_discord_notification(title: str, description: str, color: int = 0x3b82f6, server_name: str = "") -> bool:
     """
-    Envoie une notification Discord via webhook.
+    Envoie une notification Discord via webhook. Vrai si Discord l'a acceptée.
     Appelé par les autres modules (game_server, backup, etc.)
     """
     settings = _load_settings()
     webhook_url = settings.get("discord_webhook_url", "")
     if not webhook_url:
-        return
+        return False
 
     embed = {
         "title": f"🖥️ OmenServer — {title}",
@@ -85,10 +85,12 @@ async def send_discord_notification(title: str, description: str, color: int = 0
                 "avatar_url": "https://cdn-icons-png.flaticon.com/512/2950/2950657.png",
                 "embeds": [embed],
             })
-            if r.status_code not in (200, 204):
-                logger.warning(f"Discord webhook error: {r.status_code}")
+            if r.status_code in (200, 204):
+                return True
+            logger.warning(f"Discord webhook error: {r.status_code}")
     except Exception as e:
         logger.error(f"Discord notification error: {e}")
+    return False
 
 
 # --- Colors for Discord embeds ---
@@ -100,8 +102,12 @@ COLOR_YELLOW = 0xf59e0b  # Warning
 
 @router.get("/settings")
 def get_settings(current_user: User = Depends(get_current_user)):
-    """Récupère les réglages de notification."""
-    return _load_settings()
+    """Récupère les réglages de notification. L'adresse du webhook est un secret
+    (elle suffit pour écrire dans le salon) : vide pour un non-administrateur."""
+    settings = _load_settings()
+    if not current_user.is_admin:
+        settings["discord_webhook_url"] = ""
+    return settings
 
 
 @router.put("/settings")
@@ -147,11 +153,14 @@ async def test_webhook(current_user: User = Depends(get_current_user)):
     if not _is_valid_discord_webhook(webhook_url):
         raise HTTPException(status_code=400, detail="URL de webhook Discord invalide")
 
-    await send_discord_notification(
+    sent = await send_discord_notification(
         title="🧪 Test de notification",
         description="Si tu vois ce message, les notifications OmenServer fonctionnent ! 🎉",
         color=COLOR_GREEN,
         server_name="Test",
     )
+    if not sent:
+        raise HTTPException(status_code=400, detail="Discord n'a pas accepté le message. "
+                                                    "Vérifie l'adresse du webhook.")
 
     return {"message": "Notification test envoyée !"}

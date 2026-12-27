@@ -26,7 +26,7 @@ from pydantic import BaseModel
 
 from backend.auth.models import User
 from backend.auth.utils import get_current_user
-from backend.auth.ws_auth import user_from_token, ws_authenticate
+from backend.auth.ws_auth import close_when_revoked, read_user_from_token, user_from_token, ws_authenticate
 from backend.bots import detached_run
 from backend.bots.harvester.config import HarvestConfig
 from backend.bots.harvester.llm import _claude
@@ -149,9 +149,12 @@ async def harvester_vnc(websocket: WebSocket, job_id: str):
     except OSError:
         await websocket.close(code=1011)   # x11vnc indisponible
         return
+    watch = close_when_revoked(websocket, lambda: getattr(
+        read_user_from_token(websocket.state.auth_token), "is_admin", False))
     try:
         await _pump_ws_socket(websocket, reader, writer)
     finally:
+        watch.cancel()
         try:
             await websocket.close()
         except Exception:  # noqa: BLE001

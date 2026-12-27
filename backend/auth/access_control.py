@@ -47,17 +47,21 @@ def _access_level_rank(level: str) -> int:
         return -1
 
 
-def is_owner(user: User, resource_type: str, resource_id: int, db: Session) -> bool:
-    """Vérifie si l'utilisateur est le propriétaire d'une ressource."""
+def get_resource(resource_type: str, resource_id: int, db: Session):
+    """Retourne le serveur ou le bot, None s'il n'existe pas (ou plus)."""
     if resource_type == "server":
         from backend.game_server.models import GameServer
-        srv = db.query(GameServer).filter(GameServer.id == resource_id).first()
-        return srv is not None and srv.owner_id == user.id
+        return db.query(GameServer).filter(GameServer.id == resource_id).first()
     elif resource_type == "bot":
         from backend.bots.models import Bot
-        bot = db.query(Bot).filter(Bot.id == resource_id).first()
-        return bot is not None and bot.owner_id == user.id
-    return False
+        return db.query(Bot).filter(Bot.id == resource_id).first()
+    return None
+
+
+def is_owner(user: User, resource_type: str, resource_id: int, db: Session) -> bool:
+    """Vérifie si l'utilisateur est le propriétaire d'une ressource."""
+    resource = get_resource(resource_type, resource_id, db)
+    return resource is not None and resource.owner_id == user.id
 
 
 def get_shared_access(user: User, resource_type: str, resource_id: int, db: Session):

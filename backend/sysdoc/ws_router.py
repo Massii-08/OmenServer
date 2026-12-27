@@ -28,8 +28,10 @@ gaming + serveur dev). Chaque agent s'identifie par un `machine_id` (default
                       (liste des machines disponibles pour cet user)
 """
 
+import asyncio
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Dict, Iterable, Optional, Set, List
@@ -39,7 +41,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from backend import database
 from backend.auth.models import User
 from backend.auth.utils import decode_token, token_is_current
-from backend.auth.ws_auth import user_from_token, ws_authenticate
+from backend.auth.ws_auth import (close_when_revoked, read_user_from_token,
+                                  user_from_token, ws_authenticate)
 from backend.sysdoc import agent_tokens
 
 logger = logging.getLogger("omenserver.sysdoc")
@@ -96,8 +99,11 @@ def _add_known_machine(username: str, machine: str) -> None:
         lst.append(machine)
         try:
             _KNOWN_MACHINES_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with open(_KNOWN_MACHINES_FILE, "w", encoding="utf-8") as f:
+            # Remplacement atomique : une écriture ratée garde la liste d'avant
+            tmp = f"{_KNOWN_MACHINES_FILE}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, _KNOWN_MACHINES_FILE)
             logger.info(f"[sysdoc] Registered known machine {username}/{machine}")
         except Exception as exc:
             logger.error(f"[sysdoc] Failed to save known machines: {exc}")
@@ -124,19 +130,28 @@ class ConnectionManager:
     def __init__(self):
         self.agents: Dict[str, Dict[str, WebSocket]] = {}
         self.viewers: Dict[str, Set[WebSocket]] = {}
+        self._closing: Set[asyncio.Task] = set()
 
     # ---- Agents ----------------------------------------------------------
 
     async def register_agent(self, username: str, machine: str, ws: WebSocket):
         bucket = self.agents.setdefault(username, {})
         existing = bucket.get(machine)
-        if existing is not None:
-            try:
-                await existing.close(code=1000, reason="Replaced by new agent connection")
-            except Exception:
-                pass
         bucket[machine] = ws
+        if existing is not None:
+            # En arrière-plan : si le PC a changé de réseau, l'ancienne connexion ne
+            # répond plus et sa fermeture attend 20 s.
+            task = asyncio.create_task(self._close_replaced(existing))
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
         logger.info(f"[sysdoc] Agent {username}/{machine} connected (total: {len(bucket)} machines).")
+
+    @staticmethod
+    async def _close_replaced(ws: WebSocket) -> None:
+        try:
+            await ws.close(code=1000, reason="Replaced by new agent connection")
+        except Exception:
+            pass
 
     def unregister_agent(self, username: str, machine: str, ws: WebSocket):
         bucket = self.agents.get(username)
@@ -247,6 +262,25 @@ async def _authenticate_viewer(websocket: WebSocket, path_username: str) -> Opti
     return sub
 
 
+# Relus en cours de route (close_when_revoked) : lèvent si la base ne répond pas.
+
+def _viewer_still_allowed(websocket: WebSocket, path_username: str) -> bool:
+    who = read_user_from_token(websocket.state.auth_token)
+    return who is not None and (who.username == path_username or bool(who.is_admin))
+
+
+def _agent_still_allowed(websocket: WebSocket, username: str, machine: str) -> bool:
+    if websocket.state.agent_token_id is not None:
+        return agent_tokens.authenticate(username, machine, websocket.state.auth_token) is not None
+    # Ancien agent : il re-signe son JWT à chaque connexion, seul le compte est relu.
+    db = database.SessionLocal()
+    try:
+        return (agent_tokens.legacy_jwt_allowed()
+                and db.query(User).filter(User.username == username).first() is not None)
+    finally:
+        db.close()
+
+
 def _legacy_agent_ok(username: str, machine: str, token: str) -> bool:
     """TRANSITION : JWT que l'agent a signé lui-même avec la SECRET_KEY du hub."""
     if not agent_tokens.legacy_jwt_allowed():
@@ -318,6 +352,8 @@ async def agent_endpoint(websocket: WebSocket, username: str, machine: str):
             "data": {"online": True, "machine": machine},
         }),
     )
+    watch = close_when_revoked(
+        websocket, lambda: _agent_still_allowed(websocket, username, machine))
 
     try:
         while True:
@@ -342,6 +378,7 @@ async def agent_endpoint(websocket: WebSocket, username: str, machine: str):
         else:
             raise
     finally:
+        watch.cancel()
         manager.unregister_agent(username, machine, websocket)
         if token_id is not None:
             agent_tokens.touch(token_id)
@@ -404,6 +441,7 @@ async def viewer_endpoint(websocket: WebSocket, username: str):
     except Exception:
         pass
 
+    watch = close_when_revoked(websocket, lambda: _viewer_still_allowed(websocket, username))
     try:
         while True:
             data = await websocket.receive_text()
@@ -452,4 +490,5 @@ async def viewer_endpoint(websocket: WebSocket, username: str):
         else:
             raise
     finally:
+        watch.cancel()
         manager.unregister_viewer(username, websocket)

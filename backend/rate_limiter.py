@@ -7,7 +7,9 @@ Règles :
     - 127.0.0.1 / localhost → EXEMPTÉ (bots de scraping locaux)
     - /api/nodes/heartbeat → EXEMPTÉ (agents envoient toutes les 10s)
     - /api/auth/login → 10 req/min (protection brute-force)
-    - Autres routes /api/* → 120 req/min par IP
+    - Autres routes /api/* → 600 req/min par IP. Un onglet ouvert en fait 80 à 130 à
+      lui seul, et une même IP peut porter plusieurs onglets ou plusieurs personnes
+      (mesure : backend/tests/test_rate_limiters.py)
     - Fichiers statiques (CSS, JS, HTML) → pas limités
 
 La mémoire est nettoyée toutes les 5 minutes pour éviter les fuites.
@@ -25,7 +27,7 @@ logger = logging.getLogger("omenserver")
 # Limites : (nombre max de requêtes, fenêtre en secondes)
 RATE_LIMITS = {
     "login": (10, 60),       # 10 req/min pour le login (anti brute-force)
-    "api": (120, 60),        # 120 req/min pour les autres API
+    "api": (600, 60),        # 600 req/min pour les autres API
 }
 
 # Routes et IPs exemptées
@@ -94,23 +96,20 @@ _store = RateLimitStore()
 
 def _get_client_ip(request: Request) -> str:
     """
-    IP de confiance pour la clé de rate-limit.
+    IP du visiteur, clé des deux limiteurs.
 
-    Sécurité : on ne fait PLUS confiance à `X-Forwarded-For` — en accès direct à
-    l'origine (hors Cloudflare), il est forgeable à chaque requête → un attaquant
-    contournait le rate-limit (chaque requête = une clé différente). On utilise
-    `CF-Connecting-IP` (posé par Cloudflare en prod) sinon l'IP TCP réelle.
+    Sécurité : le tunnel Cloudflare arrive depuis la machine elle-même, c'est la seule
+    connexion dont on croit `CF-Connecting-IP`. Un appareil du réseau local ou un
+    conteneur, qui joint le port 8000 en direct, écrit ce qu'il veut dans ses
+    en-têtes : pour lui, seule l'adresse TCP compte.
 
-    ⚠️ Déploiement : firewaller l'origine (port 8000) aux ranges IP Cloudflare pour
-    que `CF-Connecting-IP` soit fiable ; sinon un client direct peut le falsifier.
+    (Derrière le tunnel, uvicorn a déjà remplacé 127.0.0.1 par l'IP du visiteur ;
+    l'en-tête sert de repli s'il ne l'a pas fait.)
     """
-    # Cloudflare envoie l'IP réelle dans CF-Connecting-IP
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip:
-        return cf_ip
-
-    # IP directe (non falsifiable). On n'utilise volontairement pas X-Forwarded-For.
-    return request.client.host if request.client else "unknown"
+    host = request.client.host if request.client else "unknown"
+    if host in LOCAL_IPS:
+        return request.headers.get("CF-Connecting-IP") or host
+    return host
 
 
 async def rate_limit_middleware(request: Request, call_next):

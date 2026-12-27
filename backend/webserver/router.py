@@ -9,18 +9,24 @@ Endpoints:
     GET    /api/websites           — Liste des sites
     POST   /api/websites           — Créer un site
     GET    /api/websites/{id}      — Détails d'un site
-    DELETE /api/websites/{id}      — Supprimer un site
+    DELETE /api/websites/{id}      — Supprimer un site (ses fichiers sont mis de côté)
     POST   /api/websites/{id}/start  — Démarrer
     POST   /api/websites/{id}/stop   — Arrêter
     GET    /api/websites/{id}/logs   — Logs du conteneur
 """
 
 import os
+import re
+import html
+import json
+import uuid
+import shutil
 import logging
 import docker
 import subprocess
 import threading
 from collections import defaultdict
+from datetime import datetime
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
@@ -96,6 +102,106 @@ def _get_container(client, site_id):
         return None
 
 
+def _set_aside(site_id, name):
+    """Range à part les fichiers d'un site supprimé : SQLite redonne son numéro au
+    prochain site créé, qui peut être à quelqu'un d'autre. Rend le nom de leur
+    nouveau dossier, s'il y en avait."""
+    source = os.path.join(WEBSITES_DIR, str(site_id))
+    if not os.path.isdir(source):
+        return None
+    label = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:40] or "site"
+    kept = f"{site_id}-{label}-{datetime.now():%Y%m%d_%H%M%S}"
+    os.makedirs(os.path.join(WEBSITES_DIR, "_supprimes"), exist_ok=True)
+    os.rename(source, os.path.join(WEBSITES_DIR, "_supprimes", kept))
+    logger.info(f"Fichiers du site #{site_id} mis de côté : _supprimes/{kept}")
+    return kept
+
+
+def _pick_port(db, user):
+    """Le port du prochain site de ce compte, ou une erreur claire (quota, ports épuisés)."""
+    from backend.game_server.models import GameServer
+
+    # Quota : developers = max 1 site web
+    if not user.is_admin and getattr(user, 'role', 'player') == 'developer':
+        owned_count = db.query(Website).filter(Website.owner_id == user.id).count()
+        if owned_count >= 1:
+            raise HTTPException(status_code=403, detail="Tu as atteint ta limite de 1 site web. Supprime l'existant pour en créer un nouveau.")
+
+    # Auto-assigner un port libre (range 3000-3099)
+    port = 3000
+    used_web_ports = {w.port for w in db.query(Website.port).all()}
+    used_game_ports = {g.port for g in db.query(GameServer.port).all()}
+    used_ports = used_web_ports | used_game_ports
+    while port in used_ports and port < 3100:
+        port += 1
+    if port >= 3100:
+        raise HTTPException(status_code=409, detail="Plus de ports disponibles (3000-3099). Supprime un site existant.")
+    return port
+
+
+def _clone_repo(git_url, site_dir):
+    """Clone le dépôt dans le dossier (vide) du site."""
+    try:
+        git_bin = "/usr/bin/git"
+        # Chercher git dans les emplacements courants
+        for p in ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]:
+            if os.path.exists(p):
+                git_bin = p
+                break
+        result = subprocess.run(
+            [git_bin, "clone", "--depth", "1", git_url, "."],
+            cwd=site_dir, capture_output=True, text=True, timeout=120
+        )
+        if result.returncode != 0:
+            logger.error(f"Git clone échoué: {result.stderr}")
+            raise HTTPException(status_code=400, detail=f"Erreur git clone: {result.stderr[:200]}")
+        logger.info(f"📦 Repo cloné: {git_url}")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=408, detail="Timeout: le clone a pris trop de temps (>120s)")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Erreur git: {str(e)}")
+
+
+def _write_welcome_page(site_dir, site_type, name):
+    """Page d'accueil d'un site créé sans dépôt Git. Le nom est libre : échappé pour
+    le HTML, puis écrit comme un texte valide du langage (JSON pour JS, repr pour Python)."""
+    title = html.escape(name)
+    if site_type in ("static", "php"):  # l'image PHP sert index.html tant qu'il n'y a pas d'index.php
+        with open(os.path.join(site_dir, "index.html"), "w", encoding="utf-8") as f:
+            f.write(f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{title}</title>
+<style>body{{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#0f172a;color:white;}}
+h1{{font-size:2em;}}</style></head>
+<body><div style="text-align:center"><h1>🌐 {title}</h1><p>Site hébergé par OmenServer</p></div></body></html>""")
+    elif site_type == "node":
+        page = json.dumps(f"<h1>⚡ {title}</h1><p>App Node.js sur OmenServer</p>")
+        with open(os.path.join(site_dir, "index.js"), "w", encoding="utf-8") as f:
+            f.write(f"""const http = require('http');
+const server = http.createServer((req, res) => {{
+    res.writeHead(200, {{'Content-Type': 'text/html; charset=utf-8'}});
+    res.end({page});
+}});
+server.listen(3000, () => console.log('Serveur Node.js sur le port 3000'));
+""")
+    elif site_type == "python":
+        page = f"<h1>🐍 {title}</h1><p>App Python sur OmenServer</p>"
+        with open(os.path.join(site_dir, "app.py"), "w", encoding="utf-8") as f:
+            f.write(f"""from http.server import HTTPServer, SimpleHTTPRequestHandler
+import os
+
+class Handler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-type', 'text/html; charset=utf-8')
+        self.end_headers()
+        self.wfile.write({page!r}.encode('utf-8'))
+
+HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
+""")
+
+
 def _sync_status(db, site, client=None):
     """Synchronise le statut du site avec Docker."""
     if not client:
@@ -152,7 +258,6 @@ def list_websites(db: Session = Depends(get_db), user=Depends(get_current_user))
 def create_website(req: CreateWebsite, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """Créer un nouveau site web (réservé aux développeurs et admins)."""
     from backend.auth.permissions import has_permission
-    from backend.game_server.models import GameServer
 
     # RBAC : vérifier la permission create_website
     if not has_permission(user, "create_website"):
@@ -161,107 +266,55 @@ def create_website(req: CreateWebsite, db: Session = Depends(get_db), user=Depen
     if req.site_type not in SITE_IMAGES:
         raise HTTPException(status_code=400, detail=f"Type non supporté. Types : {', '.join(SITE_IMAGES.keys())}")
 
-    with _create_lock:
-        # Quota : developers = max 1 site web
-        if not user.is_admin and getattr(user, 'role', 'player') == 'developer':
-            owned_count = db.query(Website).filter(Website.owner_id == user.id).count()
-            if owned_count >= 1:
-                raise HTTPException(status_code=403, detail="Tu as atteint ta limite de 1 site web. Supprime l'existant pour en créer un nouveau.")
-
-        # Auto-assigner un port libre (range 3000-3099)
-        port = 3000
-        used_web_ports = {w.port for w in db.query(Website.port).all()}
-        used_game_ports = {g.port for g in db.query(GameServer.port).all()}
-        used_ports = used_web_ports | used_game_ports
-        while port in used_ports and port < 3100:
-            port += 1
-        if port >= 3100:
-            raise HTTPException(status_code=409, detail="Plus de ports disponibles (3000-3099). Supprime un site existant.")
-
-        # Créer le site en base avec owner_id
-        site = Website(
-            name=req.name,
-            site_type=req.site_type,
-            port=port,
-            description=req.description,
-            owner_id=user.id,
+    # Validation de sécurité : seuls les repos HTTPS de domaines connus sont autorisés
+    git_url = req.git_url.strip()
+    if git_url and not re.match(r'^https://(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/', git_url):
+        raise HTTPException(
+            status_code=400,
+            detail="Seuls les repos HTTPS de GitHub, GitLab, Bitbucket et Codeberg sont autorisés"
         )
-        db.add(site)
-        db.commit()
-        db.refresh(site)
 
-    # Créer le dossier source
-    site_dir = os.path.join(WEBSITES_DIR, str(site.id))
-    os.makedirs(site_dir, exist_ok=True)
+    _pick_port(db, user)  # quota ou ports épuisés : le dire avant deux minutes de clone
 
-    # Si une URL Git est fournie, cloner le repo
-    if req.git_url and req.git_url.strip():
-        # Validation de sécurité : seuls les repos HTTPS de domaines connus sont autorisés
-        import re
-        git_url = req.git_url.strip()
-        if not re.match(r'^https://(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/', git_url):
-            raise HTTPException(
-                status_code=400,
-                detail="Seuls les repos HTTPS de GitHub, GitLab, Bitbucket et Codeberg sont autorisés"
+    # Les fichiers d'abord, la ligne en base ensuite : une création ratée ne laisse rien
+    new_dir = os.path.join(WEBSITES_DIR, f".nouveau-{uuid.uuid4().hex}")
+    try:
+        os.makedirs(new_dir)
+        if git_url:
+            _clone_repo(git_url, new_dir)
+        else:
+            _write_welcome_page(new_dir, req.site_type, req.name)
+
+        with _create_lock:
+            site = Website(
+                name=req.name,
+                site_type=req.site_type,
+                port=_pick_port(db, user),
+                description=req.description,
+                owner_id=user.id,
             )
-        try:
-            git_bin = "/usr/bin/git"
-            # Chercher git dans les emplacements courants
-            for p in ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"]:
-                if os.path.exists(p):
-                    git_bin = p
-                    break
-            result = subprocess.run(
-                [git_bin, "clone", "--depth", "1", git_url, "."],
-                cwd=site_dir, capture_output=True, text=True, timeout=120
-            )
-            if result.returncode != 0:
-                logger.error(f"Git clone échoué: {result.stderr}")
-                raise HTTPException(status_code=400, detail=f"Erreur git clone: {result.stderr[:200]}")
-            logger.info(f"📦 Repo cloné: {git_url} → {site_dir}")
-        except subprocess.TimeoutExpired:
-            raise HTTPException(status_code=408, detail="Timeout: le clone a pris trop de temps (>120s)")
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Erreur git: {str(e)}")
-    else:
-        # Créer un fichier index par défaut selon le type
-        if req.site_type == "static":
-            with open(os.path.join(site_dir, "index.html"), "w") as f:
-                f.write(f"""<!DOCTYPE html>
-<html><head><title>{req.name}</title>
-<style>body{{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#0f172a;color:white;}}
-h1{{font-size:2em;}}</style></head>
-<body><div style="text-align:center"><h1>🌐 {req.name}</h1><p>Site hébergé par OmenServer</p></div></body></html>""")
-        elif req.site_type == "node":
-            with open(os.path.join(site_dir, "index.js"), "w") as f:
-                f.write(f"""const http = require('http');
-const server = http.createServer((req, res) => {{
-    res.writeHead(200, {{'Content-Type': 'text/html'}});
-    res.end('<h1>⚡ {req.name}</h1><p>App Node.js sur OmenServer</p>');
-}});
-server.listen(3000, () => console.log('Serveur Node.js sur le port 3000'));
-""")
-        elif req.site_type == "python":
-            with open(os.path.join(site_dir, "app.py"), "w") as f:
-                f.write(f"""from http.server import HTTPServer, SimpleHTTPRequestHandler
-import os
+            db.add(site)
+            db.flush()  # donne son numéro au site
+            _set_aside(site.id, "ancien-site")  # restes d'avant cette règle
+            site.source_path = os.path.join(WEBSITES_DIR, str(site.id))
+            os.rename(new_dir, site.source_path)
+            db.commit()
+    except OSError as e:
+        db.rollback()  # sinon la base reste bloquée en écriture jusqu'à la fin de la requête
+        logger.error(f"Site '{req.name}' non créé: {e}")
+        raise HTTPException(status_code=500, detail="Site non créé : écriture impossible sur le disque du serveur.")
+    finally:
+        shutil.rmtree(new_dir, ignore_errors=True)  # déjà renommé si tout s'est bien passé
 
-class Handler(SimpleHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header('Content-type', 'text/html')
-        self.end_headers()
-        self.wfile.write(b'<h1>🐍 {req.name}</h1><p>App Python sur OmenServer</p>')
+    # Le conteneur d'un ancien site du même numéro répondrait à la place du nouveau
+    try:
+        container = _get_container(_get_docker_client(), site.id)
+        if container:
+            container.remove(force=True)
+    except Exception as e:
+        logger.warning(f"Conteneur d'un ancien site #{site.id} non vérifié: {e}")
 
-HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
-""")
-
-    site.source_path = site_dir
-    db.commit()
-
-    logger.info(f"🌐 Site créé: {req.name} (type={req.site_type}, port={req.port})")
+    logger.info(f"🌐 Site créé: {site.name} (type={site.site_type}, port={site.port})")
 
     return {
         "id": site.id,
@@ -274,7 +327,7 @@ HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
 
 @router.delete("/{site_id}")
 def delete_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """Supprimer un site web et son conteneur."""
+    """Supprimer un site web et son conteneur ; ses fichiers sont mis de côté."""
     site = db.query(Website).filter(Website.id == site_id).first()
     if not site:
         raise HTTPException(status_code=404, detail="Site non trouvé.")
@@ -282,23 +335,32 @@ def delete_website(site_id: int, db: Session = Depends(get_db), user=Depends(get
     # RBAC : seul le propriétaire ou un admin peut supprimer
     _require_site_owner(user, site, "Tu n'as pas le droit de supprimer ce site.")
 
-    # Arrêter et supprimer le conteneur Docker
-    try:
-        client = _get_docker_client()
-        container = _get_container(client, site_id)
-        if container:
-            if container.status == "running":
-                container.stop(timeout=5)
-            container.remove()
-    except Exception as e:
-        logger.warning(f"Erreur suppression conteneur: {e}")
+    name = site.name
+    with _start_locks[site_id]:  # un démarrage en cours recréerait le conteneur juste après
+        # Le conteneur d'abord : sans sa ligne en base, il tournerait sans que personne le voie
+        try:
+            container = _get_container(_get_docker_client(), site_id)
+            if container:
+                container.remove(force=True)
+        except HTTPException as e:
+            raise HTTPException(status_code=e.status_code, detail=f"Rien n'a été supprimé. {e.detail}")
+        except Exception as e:
+            logger.error(f"Conteneur du site #{site_id} non supprimé: {e}")
+            raise HTTPException(status_code=500, detail=f"Rien n'a été supprimé. {e}")
+        try:
+            kept = _set_aside(site_id, name)
+        except OSError as e:
+            logger.error(f"Suppression du site #{site_id} inachevée: {e}")
+            raise HTTPException(status_code=500, detail="Suppression inachevée, relance-la : ses fichiers n'ont pas pu être mis de côté.")
 
-    # Supprimer de la base
-    db.delete(site)
-    db.commit()
+        db.delete(site)
+        db.commit()
 
-    logger.info(f"🗑️ Site supprimé: {site.name}")
-    return {"success": True, "message": f"Site '{site.name}' supprimé."}
+    logger.info(f"🗑️ Site supprimé: {name}")
+    message = f"Site '{name}' supprimé."
+    if kept:
+        message += f" Ses fichiers sont gardés dans ~/omenserver/websites/_supprimes/{kept}."
+    return {"success": True, "message": message}
 
 
 @router.post("/{site_id}/start")
@@ -312,6 +374,9 @@ def start_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_
     _require_site_owner(user, site, "Tu n'as pas le droit de gérer ce site.")
 
     with _start_locks[site_id]:
+        # Supprimé pendant l'attente du verrou : ne pas lui recréer un conteneur
+        if not db.query(Website.id).filter(Website.id == site_id).first():
+            raise HTTPException(status_code=404, detail="Site non trouvé.")
         return _start_site(site, db)
 
 
@@ -325,7 +390,10 @@ def _start_site(site, db):
     if container:
         if container.status == "running":
             return {"message": "Le site est déjà en cours d'exécution."}
-        container.start()
+        try:
+            container.start()
+        except docker.errors.APIError as e:
+            raise HTTPException(status_code=500, detail=f"Erreur: {e}")
         site.status = "running"
         db.commit()
         return {"message": f"Site '{site.name}' démarré !", "url": f"http://localhost:{site.port}"}
@@ -406,7 +474,7 @@ def stop_website(site_id: int, db: Session = Depends(get_db), user=Depends(get_c
     client = _get_docker_client()
     container = _get_container(client, site_id)
 
-    if container and container.status == "running":
+    if container:  # « restarting » compris : un site qui plante en boucle doit pouvoir s'arrêter
         container.stop(timeout=5)
 
     site.status = "stopped"

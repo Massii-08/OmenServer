@@ -111,11 +111,13 @@ def can_access(state: Dict[str, Any], user) -> bool:
     if getattr(user, "is_admin", False):
         return True
     owner_id = state.get("owner_id")
-    if owner_id is not None:
-        return owner_id == getattr(user, "id", None)
-    # Scans d'avant ``owner_id`` : seul le nom (unique) avait été noté.
     name = state.get("user")
-    return bool(name) and name != "?" and name == getattr(user, "username", None)
+    same_name = bool(name) and name != "?" and name == getattr(user, "username", None)
+    if owner_id is not None:
+        # Le numéro ne suffit pas : SQLite redonne celui d'un compte supprimé.
+        return owner_id == getattr(user, "id", None) and (same_name or name in (None, "", "?"))
+    # Scans d'avant ``owner_id`` : seul le nom (unique) avait été noté.
+    return same_name
 
 
 def recent_states(base, limit: int) -> List[Tuple[Path, Dict[str, Any]]]:
