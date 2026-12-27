@@ -339,3 +339,17 @@ test('un jeton neuf redemande la fiche sans attendre le refus de l’ancien', as
   assert.strictEqual(state.brief && state.brief.symbol, 'AAPL');
   assert.ok(!('token_expired' in state.banners), 'le bandeau « session expirée » est revenu');
 });
+
+/* ------------------------------------------------------------------ */
+/* Messages poussés par le serveur                                     */
+/* ------------------------------------------------------------------ */
+
+test('une alerte poussée par le serveur dit laquelle', async () => {
+  await remise();
+  /* La forme exacte de ``newswatch`` : le texte est sous ``message``. */
+  pousse({ type: 'ws', payload: { type: 'alert', symbol: 'KO', payload: {
+    id: 'a1', op: 'above', price: 70, current_price: 70.4,
+    message: 'KO est passé au-dessus de 70' } } });
+  assert.deepStrictEqual(state.toasts.map(function (x) { return x.text; }),
+                         ['KO est passé au-dessus de 70']);
+});

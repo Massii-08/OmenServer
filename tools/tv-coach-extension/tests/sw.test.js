@@ -434,3 +434,32 @@ test('sans jeton, aucune connexion', async () => {
   await minutes(w, 3);
   assert.strictEqual(w.omen().length, 0);
 });
+
+/* ------------------------------------------------------------------ */
+/* Ce que le serveur pousse                                            */
+/* ------------------------------------------------------------------ */
+
+/* Les formes EXACTES de ``paper_ws.emit`` : ``convergence.maybe_fire`` pour la
+   menace, ``newswatch`` pour l'alerte de prix. */
+const MENACE = {
+  type: 'threat', symbol: null, ts: '2026-12-27T10:00:00+00:00',
+  payload: { factors: ['vix'], n_items: 4, llm: true, ts: '2026-12-27T10:00:00+00:00',
+             digest: 'CONVERGENCE\nLe VIX dépasse 30 et les futures décrochent.' }
+};
+const ALERTE = {
+  type: 'alert', symbol: 'KO', ts: '2026-12-27T10:00:00+00:00',
+  payload: { id: 'a1', op: 'above', price: 70, current_price: 70.4,
+             message: 'KO est passé au-dessus de 70' }
+};
+
+test('une menace et une alerte poussées arrivent avec leur texte', async () => {
+  const w = monde();
+  w.reveil();
+  await w.avance(SECONDE);
+  w.vivants()[0].recoit(MENACE);
+  w.vivants()[0].recoit(ALERTE);
+  await w.avance(SECONDE);
+  assert.strictEqual(w.notifications.length, 2);
+  assert.match(w.notifications[0].message, /VIX dépasse 30/);
+  assert.match(w.notifications[1].message, /KO est passé au-dessus de 70/);
+});

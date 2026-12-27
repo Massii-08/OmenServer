@@ -335,7 +335,9 @@ function notifyPush(payload) {
 function summarize(payload) {
   if (!payload) { return ''; }
   var body = payload.payload || {};
-  var text = body.text || body.title || body.message || '';
+  /* ``message`` = alerte de prix, ``digest`` = menace : les deux seuls textes
+     que le serveur pousse vraiment. Sans eux la notification s'ouvrait vide. */
+  var text = body.message || body.digest || body.text || body.title || '';
   var symbol = payload.symbol ? String(payload.symbol) + ' — ' : '';
   return (symbol + String(text)).slice(0, 200);
 }

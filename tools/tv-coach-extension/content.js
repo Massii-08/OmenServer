@@ -2880,8 +2880,8 @@
         refreshBrief(true);
       }
       if (message.payload && message.payload.type === 'alert') {
-        toast(String((message.payload.payload && message.payload.payload.text)
-          || t('section.alerts')), 'alert');
+        var pushed = message.payload.payload || {};
+        toast(String(pushed.message || pushed.text || t('section.alerts')), 'alert');
       }
       return;
     }
