@@ -826,13 +826,14 @@ const PaperModule = {
     // Champs du brouillon : liste FERMÉE. Rien d'autre n'est ni écrit ni relu —
     // un stockage est éditable à la main, il n'a pas à décider de ce qui existe.
     _DRAFT_FIELDS: ['side', 'kind', 'qty', 'limit_price', 'stop_price',
-        'stop_loss', 'target', 'thesis', 'fee_profile', 'setup', 'emotion'],
+        'stop_loss', 'target', 'thesis', 'fee_profile', 'setup', 'emotion', 'macro_theme'],
 
     // Identifiants des champs de l'ordre → sauvegarde du brouillon à la frappe.
     _FORM_IDS: {
         'paper-side': 1, 'paper-kind': 1, 'paper-qty': 1, 'paper-limit': 1,
         'paper-stop': 1, 'paper-sl': 1, 'paper-target': 1, 'paper-thesis': 1,
         'paper-feeprofile': 1, 'paper-setup': 1, 'paper-emotion': 1,
+        'paper-macro': 1,
     },
 
     // Journal niveau pro (LOT 2, B2/B3) — whitelists FERMÉES, MÊMES valeurs et
@@ -841,6 +842,9 @@ const PaperModule = {
     // et les autres tables de ce fichier, jamais servies par une API dédiée).
     _SETUPS: ['breakout', 'pullback', 'news', 'coach_idea', 'trend', 'contrarian', 'other'],
     _EMOTIONS: ['calme', 'fomo', 'revanche', 'doute', 'euphorie'],
+    // weekly_improvement : thème macro, OBLIGATOIRE à l'ouverture (miroir de models.MACRO_THEMES).
+    _MACRO_THEMES: ['fed', 'bce', 'boj', 'taux', 'inflation', 'tarifs',
+        'energie', 'chine', 'recession', 'autre'],
 
     _draftTimer: null,
 
@@ -2303,6 +2307,14 @@ const PaperModule = {
                   opt('', 'paper.setup_none', f.setup || '') +
                   this._SETUPS.map((s) => opt(s, 'paper.setup_' + s, f.setup || '')).join('') +
                 '</select>') +
+              '<div style="flex:1 1 150px;min-width:0;max-width:260px;">' +
+                '<label class="form-label">' + esc(this._label('paper.form_macro_theme', 'Thème macro (obligatoire)')) + '</label>' +
+                '<select id="paper-macro" class="form-input" required>' +
+                  '<option value="">' + esc(this._label('paper.macro_none', 'Choisir un thème…')) + '</option>' +
+                  this._MACRO_THEMES.map((m) => '<option value="' + esc(m) + '"' +
+                    ((f.macro_theme || '') === m ? ' selected' : '') + '>' +
+                    esc(this._label('paper.macro_' + m, m)) + '</option>').join('') +
+                '</select></div>' +
               field('paper.form_emotion',
                 '<select id="paper-emotion" class="form-input">' +
                   opt('', 'paper.emotion_none', f.emotion || '') +
@@ -2498,6 +2510,7 @@ const PaperModule = {
         const fp = val('paper-feeprofile'); if (fp !== undefined) f.fee_profile = fp;
         const su = val('paper-setup'); if (su !== undefined) f.setup = su;
         const em = val('paper-emotion'); if (em !== undefined) f.emotion = em;
+        const mt = val('paper-macro'); if (mt !== undefined) f.macro_theme = mt;
         // Formulaire d'alerte (A1) : ephemere (pas un brouillon persiste par
         // titre) -- capture seulement pour survivre a un re-rendu incident.
         const aop = val('paper-alert-op'); if (aop !== undefined) f.alert_op = aop;
@@ -2625,6 +2638,7 @@ const PaperModule = {
         if (tg !== null) body.target = tg;
         if (this._form.setup) body.setup = this._form.setup;
         if (this._form.emotion) body.emotion = this._form.emotion;
+        if (this._form.macro_theme) body.macro_theme = this._form.macro_theme;
         if (forceConfirm) body.confirmed = true;
         // weekly_improvement : la justification écrite voyage dès que le
         // panneau de confirmation est ouvert -- ``undefined`` sinon (jamais
