@@ -958,6 +958,7 @@ canvas {
     transition: all var(--transition-fast);
     text-decoration: none;
 }
+#power-save:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .btn-primary {
     background: var(--accent-green);

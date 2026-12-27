@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { refus } = require('./outils/site.js');
-const { ouvrirServeur } = require('./outils/serveur.js');
+const { differee, ouvrirServeur } = require('./outils/serveur.js');
 
 const MOTIF = 'Motif donné par le serveur';
 const API = {
@@ -134,3 +134,36 @@ test('réglages de notification illisibles : pas de formulaire vide à enregistr
     assert.ok(site.contenu().textContent.includes(MOTIF));
     assert.ok(!site.id('sv-notif-webhook'), 'le formulaire est affiché');
 });
+
+test('réglages de notification : rien à enregistrer avant de les avoir lus, puis tout ce qu\'ils valent', async () => {
+    const lente = differee();
+    const LUS = { discord_webhook_url: 'https://discord.test/abc', notify_server_start: false, notify_server_stop: true, notify_server_crash: false, notify_backup_created: true, notify_player_join: true, notify_player_leave: false };
+    const site = await ouvrirServeur('notifications', { ...API, 'GET /api/notifications/settings': lente.reponse });
+    assert.ok(!site.bouton('_saveNotifSettings'), 'le formulaire est là avant ses valeurs');
+    lente.rendre(LUS);
+    await site.horloge.avancer(50);
+    site.bouton('_saveNotifSettings').click();
+    await site.horloge.avancer(50);
+    assert.deepEqual(site.ecritures().map(e => e.corps), [LUS]);
+});
+
+test('notifications Discord : l\'onglet n\'est montré qu\'à un administrateur, seul à pouvoir les régler', async () => {
+    const onglet = site => site.contenu().querySelectorAll('.sv-tab').some(a => a.textContent.includes(site.lire('Lang').t('sv.notifications')));
+    assert.ok(onglet(await ouvrirServeur(null, API)), 'administrateur');
+    const ami = { id: 9, username: 'ami', role: 'player', is_admin: false, allowed_modules: null };
+    assert.ok(!onglet(await ouvrirServeur(null, API, { compte: ami })), 'propriétaire du serveur');
+});
+
+for (const [nom, reponse] of [['réussie', { message: 'ok' }], ['ratée', refus(500, MOTIF)]]) {
+    test(`restauration ${nom} : la perte est annoncée avant, et la liste est relue après`, async () => {
+        const questions = [], SAUVEGARDE = { id: 'monde_20261226_010000', created_at: '2026-12-26 01:00', size_mb: 12, backup_type: 'manual' };
+        const site = await ouvrirServeur('backups', { ...API, 'GET /api/servers/{}/backups': { manual: [SAUVEGARDE], auto: [] }, 'POST /api/servers/{}/restore/{}': reponse }, { dialogues: { confirm: q => { questions.push(q); return true; } } });
+        const lectures = () => site.appels.filter(a => a.methode === 'GET' && a.url.endsWith('/backups')).length;
+        const avant = lectures();
+        site.bouton('_restoreBackup').click();
+        await site.horloge.avancer(100);
+        assert.match(questions.join(), /sera perdu/);
+        assert.equal(lectures(), avant + 1);
+        assert.ok(site.id('sv-backup-msg').textContent.trim(), 'le résultat est effacé');
+    });
+}

@@ -132,3 +132,76 @@ test('la fin d\'un envoi ne referme pas le fichier en cours de modification', as
     await site.horloge.avancer(50); await fini;
     assert.equal(site.id('sv-file-editor')?.value, 'texte en cours');
 });
+
+// Un nom déjà pris : la liste à l'écran peut manquer encore, ou être celle d'un autre dossier ---------------
+
+const CONTENU = { path: '/ops.json', filename: 'ops.json', content: '[{"name":"Ada"}]' };
+
+test('fichier ouvert avant l\'arrivée de la liste : « Nouveau fichier » du même nom ne le vide pas', async () => {
+    const lente = differee();
+    let lectures = 0;
+    const site = await ouvrirFichiers({
+        'GET /api/servers/{}/files': () => (lectures++ ? DOSSIER : lente.reponse()),
+        'GET /api/servers/{}/files/content': CONTENU,
+    }, { dialogues: { prompt: () => 'ops.json' } });
+    const F = site.lire('SvFiles');
+    await F._openFile('/ops.json');
+    lente.rendre(DOSSIER);
+    await F._promptNewFile();
+    await site.horloge.avancer(50);
+    assert.deepEqual(site.ecritures().map(e => e.corps), []);
+    assert.ok(site.toasts().some(t => t.includes('ops.json')), 'aucun message');
+});
+
+test('un nom pris dans le dossier d\'avant est libre dans celui-ci', async () => {
+    const site = await ouvrirFichiers({ 'GET /api/servers/{}/files': appel => (appel.url.includes('plugins') ? { files: [], path: '/plugins' } : DOSSIER) }, { dialogues: { prompt: () => 'motd.txt' } });
+    const F = site.lire('SvFiles');
+    F._navigate('/plugins');
+    await F._promptNewFile();
+    await site.horloge.avancer(50);
+    assert.deepEqual(site.ecritures().map(e => e.corps), [{ path: '/plugins/motd.txt', content: '' }]);
+});
+
+test('dossier illisible : rien n\'est créé à l\'aveugle, et le motif s\'affiche', async () => {
+    const site = await ouvrirFichiers({ 'GET /api/servers/{}/files': appel => (appel.url.includes('plugins') ? refus(503, 'Docker ne répond pas') : DOSSIER) }, { dialogues: { prompt: () => 'motd.txt' } });
+    const F = site.lire('SvFiles');
+    F._navigate('/plugins');
+    await F._promptNewFile();
+    await site.horloge.avancer(50);
+    assert.deepEqual(site.ecritures(), []);
+    assert.deepEqual(site.toasts().filter(t => !t.includes('Docker ne répond pas')), []);
+    assert.equal(site.toasts().length, 1);
+});
+
+test('nom avec un dossier devant : c\'est dans CE dossier qu\'il doit être libre', async () => {
+    const site = await ouvrirFichiers({ 'GET /api/servers/{}/files': appel => (appel.url.includes('plugins') ? { files: [{ name: 'config.yml', is_dir: false, size: 1, modified: '' }], path: '/plugins' } : DOSSIER) }, { dialogues: { prompt: () => 'plugins/config.yml' } });
+    await site.lire('SvFiles')._promptNewFile();
+    await site.horloge.avancer(50);
+    assert.deepEqual(site.ecritures(), []);
+});
+
+test('serveur changé pendant la vérification du nom : le fichier va sur celui de départ', async () => {
+    const lente = differee();
+    let lectures = 0;
+    const site = await ouvrirFichiers({ 'GET /api/servers/{}/files': () => (++lectures === 2 ? lente.reponse() : DOSSIER) }, { dialogues: { prompt: () => 'neuf.txt' } });
+    const F = site.lire('SvFiles');
+    const creation = F._promptNewFile();
+    F._serverId = 4;
+    lente.rendre(DOSSIER);
+    await creation;
+    assert.deepEqual(site.ecritures().map(e => e.url), ['/api/servers/3/files/content']);
+});
+
+for (const [nom, geste] of [['fichier', '_promptNewFile'], ['dossier', '_promptMkdir']]) {
+    test(`nouveau ${nom} pendant qu'un fichier est ouvert : on le dit, et la saisie reste`, async () => {
+        const site = await ouvrirFichiers({ 'GET /api/servers/{}/files/content': CONTENU }, { dialogues: { prompt: () => 'neuf' } });
+        const F = site.lire('SvFiles');
+        await F._openFile('/ops.json');
+        site.id('sv-file-editor').value = 'en cours';
+        await F[geste]();
+        await site.horloge.avancer(50);
+        assert.equal(site.ecritures().length, 1);
+        assert.ok(site.toasts().some(t => t.includes('neuf')), 'aucun message');
+        assert.equal(site.id('sv-file-editor').value, 'en cours');
+    });
+}

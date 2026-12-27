@@ -230,3 +230,14 @@ test('changer de version : pendant la demande, un second clic n\'en envoie pas u
     await site.horloge.avancer(2000);              // le retour prévu sur l'onglet Version ne dérange plus la page ouverte
     assert.ok(!site.id('sv-ver-type'));
 });
+
+for (const act of ['start', 'stop', 'restart']) {
+    test(`${act} : la demande n'atteint pas le serveur, on ne dit pas que c'est fait`, async () => {
+        const site = await ouvrirServeur(null, { ...FICHES(act === 'start' ? { status: 'exited', ready: false } : {}), [`POST /api/servers/{}/${act}`]: new Error('réseau coupé') });
+        site.bouton(`action('${act}')`).click();
+        const lus = new Set();   // un message s'efface après quelques secondes
+        for (let s = 0; s < 200; s++) { await site.horloge.avancer(1000); site.toasts().forEach(t => lus.add(t)); }
+        assert.deepEqual([...lus], [site.lire('Lang').t('common.error')]);
+        assert.ok(site.bouton(`action('${act}')`), 'le bouton ne revient pas');
+    });
+}
