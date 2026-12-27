@@ -1284,7 +1284,7 @@ const App = {
  const role = document.getElementById('new-user-role')?.value || 'player';
  const msg = document.getElementById('create-user-msg');
  if (!name || !pass) { if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = Lang.t('users.fill_fields'); } return; }
- if (pass.length < 4) { if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = Lang.t('users.pass_too_short'); } return; }
+ if (pass.length < 8) { if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = Lang.t('users.pass_too_short'); } return; }
 
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('users.creating'); }
  const r = await Auth.apiCall('/api/auth/admin/create-user', {

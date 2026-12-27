@@ -110,3 +110,12 @@ test('nouveau mot de passe : le minimum annoncé est celui du serveur (8)', asyn
     assert.deepEqual(site.ecritures(), []);
     assert.match(site.id('password-message').textContent, /8/);
 });
+
+test('compte créé par l\'admin : le minimum annoncé est celui du serveur (8)', async () => {
+    const { site } = await pageComptes({}, {});
+    const avant = site.ecritures().length;
+    site.id('new-user-name').value = 'max'; site.id('new-user-pass').value = 'court12';
+    await site.lire('App').createUser();
+    assert.equal(site.ecritures().length, avant);
+    assert.match(site.id('create-user-msg').textContent, /8/);
+});
