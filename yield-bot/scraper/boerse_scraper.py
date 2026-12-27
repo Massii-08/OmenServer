@@ -426,19 +426,20 @@ class BoerseScraper:
         - scadenza (maturity, maturityDate, expirationDate)
         - ecc.
 
-        Prima le risposte chieste per QUESTO ISIN, poi quelle senza titolo (testata
-        del sito) ; mai quelle di un altro titolo, come una risposta in ritardo
-        della pagina precedente.
+        Solo le risposte che parlano di QUESTO ISIN ; in loro assenza, quelle senza
+        titolo (testata del sito). Mai quelle di un altro titolo, come una risposta
+        in ritardo della pagina precedente.
         """
+        isin = bond.isin.upper()
         ours, anonymous = [], []
         for url, data in responses.items():
             asked = _ISIN_RE.findall(unquote(url).upper())
-            if bond.isin.upper() in asked:
+            if isin in asked or (not asked and isin in json.dumps(data).upper()):
                 ours.append((url, data))
             elif not asked:
                 anonymous.append((url, data))
 
-        for url, data in ours + anonymous:
+        for url, data in ours or anonymous:
             if not isinstance(data, dict):
                 continue
 
@@ -463,8 +464,8 @@ class BoerseScraper:
         
         if isinstance(data, dict):
             # L'oggetto di un altro titolo (elenco di simili) non ci riguarda.
-            if any(key.lower() in ('isin', 'isincode') and value
-                   and str(value).strip().upper() != bond.isin.upper()
+            if any(key.lower() in ('isin', 'isincode') and isinstance(value, str)
+                   and value.strip().upper() not in ('', bond.isin.upper())
                    for key, value in data.items()):
                 return
             for key, value in data.items():

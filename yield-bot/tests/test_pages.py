@@ -95,6 +95,13 @@ def test_les_chiffres_d_un_autre_titre_sont_ignores(api):
     assert (bond.current_price, bond.coupon_rate) == (101.0, 3.0)
 
 
+def test_une_obligation_non_cotee_ne_prend_pas_le_prix_du_bandeau():
+    bond, = lire({NOUS: {"texte": "Last price\n-", "api": [
+        (API + "header", {"name": "Euro-Bund-Future", "last": 130.5}),
+        (cotation(NOUS), {"lastPrice": None, "coupon": 3.0})]}}, NOUS)
+    assert bond.current_price is None and bond.error
+
+
 def test_une_reponse_anonyme_sert_encore_a_defaut():
     bond, = lire({NOUS: {"api": [(API + "price", {"lastPrice": 99.0})]}}, NOUS)
     assert bond.current_price == 99.0
