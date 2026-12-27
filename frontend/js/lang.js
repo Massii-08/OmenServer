@@ -2358,7 +2358,6 @@ const Lang = {
             'sv.db.plugin_hint': 'Utilisez ces infos dans la config de vos plugins MySQL. Ex pour LuckPerms :',
             // Worlds
             'sv.worlds.title': 'Gestion des mondes', 'sv.worlds.desc': 'Gérez les mondes de votre serveur Minecraft',
-            'sv.worlds.cant_load': "Impossible de charger les mondes. Le serveur doit être en cours d'exécution.",
             'sv.worlds.seed': 'Seed du monde', 'sv.worlds.random': 'Aléatoire', 'sv.worlds.count': 'Mondes',
             'sv.worlds.none': 'Aucun monde trouvé. Démarrez le serveur pour générer les mondes.',
             'sv.worlds.folder': 'Dossier', 'sv.worlds.size': 'Taille', 'sv.worlds.reset': 'Réinitialiser',
@@ -4961,7 +4960,6 @@ const Lang = {
             'sv.db.plugin_hint': 'Use this info in your MySQL plugin config. E.g. for LuckPerms:',
             // Worlds
             'sv.worlds.title': 'World management', 'sv.worlds.desc': 'Manage your Minecraft server worlds',
-            'sv.worlds.cant_load': 'Cannot load worlds. The server must be running.',
             'sv.worlds.seed': 'World seed', 'sv.worlds.random': 'Random', 'sv.worlds.count': 'Worlds',
             'sv.worlds.none': 'No worlds found. Start the server to generate worlds.',
             'sv.worlds.folder': 'Folder', 'sv.worlds.size': 'Size', 'sv.worlds.reset': 'Reset',
@@ -7562,7 +7560,6 @@ const Lang = {
             'sv.db.plugin_hint': 'Usa queste info nella config dei tuoi plugin MySQL. Es. per LuckPerms:',
             // Worlds
             'sv.worlds.title': 'Gestione mondi', 'sv.worlds.desc': 'Gestisci i mondi del tuo server Minecraft',
-            'sv.worlds.cant_load': 'Impossibile caricare i mondi. Il server deve essere in esecuzione.',
             'sv.worlds.seed': 'Seed del mondo', 'sv.worlds.random': 'Casuale', 'sv.worlds.count': 'Mondi',
             'sv.worlds.none': 'Nessun mondo trovato. Avvia il server per generare i mondi.',
             'sv.worlds.folder': 'Cartella', 'sv.worlds.size': 'Dimensione', 'sv.worlds.reset': 'Reimposta',

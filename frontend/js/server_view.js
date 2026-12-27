@@ -1165,7 +1165,7 @@ const ServerView = {
  if (!el) return;
 
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/database`);
- if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger);">${Lang.t('common.error')}</div>`; return; }
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadDatabase()'); return; }
  const data = await r.json();
 
  if (!data.exists) {
@@ -1230,10 +1230,7 @@ const ServerView = {
  if (!el) return;
 
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/worlds`);
- if (!r || !r.ok) {
- el.innerHTML = `<div style="color:var(--danger);padding:20px;">${Lang.t('sv.worlds.cant_load')}</div>`;
- return;
- }
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadWorlds()'); return; }
 
  const data = await r.json();
  const worlds = data.worlds || [];
@@ -1576,17 +1573,6 @@ const ServerView = {
  const verEl = document.querySelector('[data-version-display]');
  if (verEl) verEl.textContent = `${this.serverData?.server_type || 'VANILLA'} · v${this._resolvedVersion}`;
  return;
- }
- }
- // Fallback: try Minecraft version API
- const mcr = await fetch('https://launchermeta.mojang.com/mc/game/version_manifest.json');
- if (mcr.ok) {
- const manifest = await mcr.json();
- const release = manifest.latest?.release;
- if (release) {
- this._resolvedVersion = release;
- const verEl = document.querySelector('[data-version-display]');
- if (verEl) verEl.textContent = `${this.serverData?.server_type || 'VANILLA'} · v${this._resolvedVersion}`;
  }
  }
  } catch(e) { /* silent */ }

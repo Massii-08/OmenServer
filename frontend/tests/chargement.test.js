@@ -47,3 +47,9 @@ test('sans session, la page renvoie à la connexion', async () => {
     await demarrer(site);
     assert.deepEqual(site.navigations, ['/login']);
 });
+
+test('aucun script n\'appelle un autre site : la CSP (connect-src \'self\') le refuserait', () => {
+    const dehors = fs.readdirSync(path.join(RACINE, 'js')).filter(f => f.endsWith('.js'))
+        .flatMap(f => [...lire('js/' + f).matchAll(/(?:fetch|apiCall)\(\s*['"`]https?:[^'"`]*/g)].map(m => `${f} : ${m[0]}`));
+    assert.deepEqual(dehors, []);
+});

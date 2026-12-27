@@ -98,6 +98,20 @@ test('listes en panne : « erreur », jamais « rien d\'installé »', async () 
     }
 });
 
+for (const [nom, onglet, route, zone, contenu] of [
+    ['base de données', 'database', 'GET /api/servers/{}/database', 'sv-db-content', { exists: false }],
+    ['mondes', 'worlds', 'GET /api/servers/{}/worlds', 'sv-worlds-content', { worlds: [{ name: 'world', size: '1M' }], seed: '1' }],
+]) {
+    test(`${nom} illisible : le motif et « Réessayer », puis le contenu revient`, async () => {
+        const site = await ouvrirServeur(onglet, { ...API, [route]: refus(500, MOTIF) });
+        assert.ok(site.id(zone).textContent.includes(MOTIF), site.id(zone).textContent);
+        site.api[route] = contenu;
+        site.bouton('ServerView._load', site.id(zone)).click();
+        await site.horloge.avancer(50);
+        assert.ok(!site.id(zone).textContent.includes(MOTIF));
+    });
+}
+
 test('fichiers d\'un mod illisibles : le motif s\'affiche', async () => {
     const site = await ouvrirServeur('mods', { ...API, 'GET /api/mods/{}/files': refus(500, MOTIF) }, { fiche: { server_type: 'FABRIC' } });
     await V(site)._showModFiles(1, 'Mod');
