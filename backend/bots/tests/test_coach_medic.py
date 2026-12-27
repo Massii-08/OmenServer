@@ -325,11 +325,11 @@ def test_build_dossier_contains_the_forbidden_zones():
     assert "pip install" in dossier
 
 
-def test_build_dossier_contains_the_push_gates():
+def test_build_dossier_contains_the_exit_gates():
     failure = medic.Failure(medic.FAIL_LLM, "llm_failed:abc", "détail")
     dossier = medic.build_dossier(failure, {}, "2026-08-30T10:00:00")
     assert "TDD" in dossier
-    assert "git push origin medic-fix:main" in dossier
+    assert "NE POUSSE PAS" in dossier and "git push" not in dossier
     assert "rapport.md" in dossier
 
 
