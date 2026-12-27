@@ -4133,7 +4133,8 @@ select:-webkit-autofill {
     font-weight: 600;
 }
 
-.install-content { color: var(--text-muted); font-size: 13px; line-height: 1.6; }
+/* width : sans elle, la plus longue commande élargit le guide, coupé des deux côtés */
+.install-content { width: 100%; color: var(--text-muted); font-size: 13px; line-height: 1.6; }
 .install-steps {
     margin: 0;
     padding-left: var(--s-5);
