@@ -6,18 +6,21 @@ const SvFiles = {
     _serverId: null,
     _currentPath: '/',
     _editing: null,
+    _noms: [],          // noms du dossier affiché : évite d'écraser un fichier existant
+    _lecture: null,     // dernière lecture demandée (dossier ou fichier) : les précédentes sont ignorées
 
     render(serverId) {
         this._serverId = serverId;
         this._currentPath = '/';
         this._editing = null;
+        this._noms = [];
         setTimeout(() => this._loadDir(), 50);
         return `
         <h2>${Lang.t('sv.files.title')}</h2>
         <p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${Lang.t('sv.files.desc')}</p>
         <div id="sv-files-quickaccess" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
-            ${['server.properties','spigot.yml','bukkit.yml','paper-global.yml','ops.json','whitelist.json'].map(f =>
-                `<button class="btn btn-secondary btn-sm" onclick="SvFiles._openFile('/${f}')" style="font-size:11px;">${this._fileIcon(f)} ${f}</button>`
+            ${['server.properties','spigot.yml','bukkit.yml','config/paper-global.yml','ops.json','whitelist.json'].map(f =>
+                `<button class="btn btn-secondary btn-sm" onclick="SvFiles._openFile('/${f}')" style="font-size:11px;">${this._fileIcon(f)} ${f.split('/').pop()}</button>`
             ).join('')}
         </div>
         <div id="sv-files-toolbar" style="display:flex;gap:8px;margin-bottom:12px;align-items:center;">
@@ -46,14 +49,17 @@ const SvFiles = {
     async _loadDir() {
         const el = document.getElementById('sv-files-content');
         const bc = document.getElementById('sv-files-breadcrumb');
-        if (!el) return;
+        if (!el || this._editing) return;   // un fichier est ouvert : ne pas jeter ce qu'on y écrit
         if (bc) bc.innerHTML = this._breadcrumb();
         el.innerHTML = `<div style="color:var(--text-muted)">⏳ ${Lang.t('common.loading')}</div>`;
 
+        const lecture = this._lecture = {};
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/files?path=${encodeURIComponent(this._currentPath)}`);
-        if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger)">${Lang.t('common.error')}</div>`; return; }
-        const data = await r.json();
+        const data = r && r.ok ? await r.json() : { error: await Auth.motif(r) };
+        if (lecture !== this._lecture) return;
+        if (data.error) { el.innerHTML = `<div style="color:var(--danger)">${esc(data.error)}</div>`; return; }
         const files = data.files || [];
+        this._noms = files.map(f => f.name);
 
         if (files.length === 0) {
             el.innerHTML = `<div style="text-align:center;padding:30px;color:var(--text-muted);">${Lang.t('sv.files.empty')}</div>`;
@@ -130,12 +136,15 @@ const SvFiles = {
         if (bc) bc.innerHTML = this._breadcrumb() + ` <span style="color:var(--text-muted);">/</span> <span style="color:var(--accent);">${esc(fileName)}</span>`;
         el.innerHTML = `<div style="color:var(--text-muted)">${Lang.t('sv.files.loading_file')}</div>`;
 
+        const lecture = this._lecture = {};
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/files/content?path=${encodeURIComponent(path)}`);
+        if (lecture !== this._lecture) return;
         if (!r || !r.ok) {
             el.innerHTML = `<div style="color:var(--danger)">${Lang.t('sv.files.cant_read')}</div><br><button class="btn btn-secondary btn-sm" onclick="SvFiles._navigate(SvFiles._currentPath)">${Lang.t('sv.files.back')}</button>`;
             return;
         }
         const data = await r.json();
+        if (lecture !== this._lecture) return;
         const lineCount = (data.content || '').split('\n').length;
 
         el.innerHTML = `
@@ -204,42 +213,50 @@ const SvFiles = {
             if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.files.saved'); }
             setTimeout(() => { if (msg) msg.textContent = ''; }, 2000);
         } else {
-            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
         }
     },
 
     async _delete(path) {
         if (!confirm(`${Lang.t('sv.files.delete_confirm')} ${path.split('/').pop()} ?`)) return;
-        await Auth.apiCall(`/api/servers/${this._serverId}/files?path=${encodeURIComponent(path)}`, {method: 'DELETE'});
+        await this._changer(`?path=${encodeURIComponent(path)}`, 'DELETE');
+    },
+
+    /** Modifie un fichier ou un dossier, montre un éventuel refus, puis relit le dossier. */
+    async _changer(suite, method, corps) {
+        const r = await Auth.apiCall(`/api/servers/${this._serverId}/files${suite}`, {
+            method, ...(corps ? {body: JSON.stringify(corps)} : {})
+        });
+        if (!r || !r.ok) Toast.error(await Auth.motif(r));
         this._loadDir();
     },
 
-    _rename(path, oldName) {
-        const newName = prompt(Lang.t('sv.files.rename_prompt'), oldName);
-        if (!newName || newName === oldName) return;
-        const dir = path.substring(0, path.lastIndexOf('/'));
-        const newPath = dir + '/' + newName;
-        Auth.apiCall(`/api/servers/${this._serverId}/files/rename`, {
-            method: 'POST', body: JSON.stringify({old_path: path, new_path: newPath})
-        }).then(() => this._loadDir());
+    /** Le serveur écrase sans prévenir : un nom déjà pris est refusé ici. */
+    _nomLibre(name) {
+        if (!this._noms.includes(name)) return true;
+        Toast.error(Lang.t('sv.files.exists').replace('{name}', () => name));
+        return false;
     },
 
-    _promptMkdir() {
+    async _rename(path, oldName) {
+        const newName = prompt(Lang.t('sv.files.rename_prompt'), oldName);
+        if (!newName || newName === oldName || !this._nomLibre(newName)) return;
+        const dir = path.substring(0, path.lastIndexOf('/'));
+        await this._changer('/rename', 'POST', {old_path: path, new_path: dir + '/' + newName});
+    },
+
+    async _promptMkdir() {
         const name = prompt(Lang.t('sv.files.new_folder_prompt'));
         if (!name) return;
         const path = (this._currentPath === '/' ? '' : this._currentPath) + '/' + name;
-        Auth.apiCall(`/api/servers/${this._serverId}/files/mkdir`, {
-            method: 'POST', body: JSON.stringify({path})
-        }).then(() => this._loadDir());
+        await this._changer('/mkdir', 'POST', {path});
     },
 
-    _promptNewFile() {
+    async _promptNewFile() {
         const name = prompt(Lang.t('sv.files.new_file_prompt'));
-        if (!name) return;
+        if (!name || !this._nomLibre(name)) return;
         const path = (this._currentPath === '/' ? '' : this._currentPath) + '/' + name;
-        Auth.apiCall(`/api/servers/${this._serverId}/files/content`, {
-            method: 'PUT', body: JSON.stringify({path, content: ''})
-        }).then(() => this._loadDir());
+        await this._changer('/content', 'PUT', {path, content: ''});
     },
 
     _formatSize(bytes) {
@@ -259,7 +276,9 @@ const SvFiles = {
         const prog = document.getElementById('sv-upload-progress');
         if (prog) { prog.style.display = 'block'; }
 
-        let success = 0, fail = 0;
+        // Figés au départ : on peut changer de dossier (ou de serveur) pendant l'envoi
+        const url = `/api/servers/${this._serverId}/files/upload`, dossier = this._currentPath;
+        let success = 0, fail = 0, motif = '';
         for (let i = 0; i < fileList.length; i++) {
             const f = fileList[i];
             if (prog) {
@@ -270,17 +289,11 @@ const SvFiles = {
 
             const formData = new FormData();
             formData.append('file', f);
-            formData.append('path', this._currentPath);
+            formData.append('path', dossier);
 
-            try {
-                const token = Auth.getToken();
-                const r = await fetch(`/api/servers/${this._serverId}/files/upload`, {
-                    method: 'POST',
-                    headers: { 'Authorization': `Bearer ${token}` },
-                    body: formData,
-                });
-                if (r.ok) success++; else fail++;
-            } catch { fail++; }
+            const r = await Auth.apiCall(url, { method: 'POST', body: formData });
+            if (r && r.ok) success++;
+            else { fail++; motif = `${f.name} : ${await Auth.motif(r)}`; }
         }
 
         const inp = document.getElementById('sv-file-upload');
@@ -289,9 +302,9 @@ const SvFiles = {
         if (prog) {
             const color = fail === 0 ? 'var(--accent)' : 'var(--danger)';
             prog.innerHTML = `<div style="padding:8px 12px;background:var(--bg-elev-1);border-radius:6px;font-size:12px;color:${color};">
-                ${fail === 0 ? '' : ''} ${success} ${Lang.t('sv.files.uploaded')}${fail > 0 ? `, ${fail} ${Lang.t('sv.files.upload_errors')}` : ''}
+                ${success} ${Lang.t('sv.files.uploaded')}${fail > 0 ? `, ${fail} ${Lang.t('sv.files.upload_errors')} — ${esc(motif)}` : ''}
             </div>`;
-            setTimeout(() => { prog.style.display = 'none'; }, 4000);
+            if (fail === 0) setTimeout(() => { prog.style.display = 'none'; }, 4000);
         }
 
         this._loadDir();
