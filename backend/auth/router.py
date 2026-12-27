@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.auth.models import User
 from backend.auth.utils import (
+    UNKNOWN_USER_HASH,
     hash_password,
     verify_password,
     create_user_token,
@@ -233,7 +234,9 @@ def login(
 
     user = db.query(User).filter(User.username == form_data.username).first()
 
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    # Toujours calculé, même pour un nom inconnu : la durée ne dit pas quels comptes existent
+    password_ok = verify_password(form_data.password, user.hashed_password if user else UNKNOWN_USER_HASH)
+    if not user or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Nom d'utilisateur ou mot de passe incorrect",

@@ -31,6 +31,10 @@ from backend.auth.models import User
 # bcrypt est l'algorithme recommandé : lent exprès pour résister au bruteforce
 # On utilise bcrypt directement (pas passlib) pour compatibilité Python 3.14+
 
+# Aucun mot de passe n'y correspond. Même coût (12) que hash_password : vérifier un
+# nom inconnu demande autant de calcul qu'un nom connu.
+UNKNOWN_USER_HASH = "$2b$12$" + "." * 53
+
 
 def hash_password(password: str) -> str:
     """
