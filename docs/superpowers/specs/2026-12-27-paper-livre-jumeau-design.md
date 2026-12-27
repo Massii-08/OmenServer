@@ -75,8 +75,13 @@ week-end : pas de bougie nouvelle, donc rien ne se passe.
 **Résultat** : formule exacte de `paper_router._close_leg` (taux de change de la sortie sur
 les deux jambes, frais de l'aller et du retour). Un test compare les deux moteurs.
 
-**Réseau** : 4 titres au plus par passage, chacun relu au plus toutes les 15 minutes
-(6 heures marché fermé). La reconstitution se fait donc toute seule, en moins d'une heure.
+**Réseau** : 4 titres au plus par passage, chacun relu au plus une fois par heure (6 heures
+marché fermé). Le rejeu repart de la dernière bougie lue : une lecture par heure ne perd
+aucun stop. La reconstitution se fait donc toute seule, en moins d'une heure.
+
+**Taux de change** : lus dans les bougies journalières de la paire, jamais par
+`quotes.fx_to_chf`. Cette fonction remplit un cache partagé avec le vrai compte : le jumeau
+pourrait alors changer le taux d'une exécution réelle.
 
 ## 6. Ce qu'on affiche — `view(...)` (PUR)
 
