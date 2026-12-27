@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.database as database
+import backend.sysdoc.models  # noqa: F401 — table à créer avec les autres
 from backend.agentchat import store
 from backend.auth.access_control import can_access_resource, get_accessible_resource_ids
 from backend.auth.models import Invitation, User
@@ -184,3 +185,16 @@ def test_le_claude_personnel_s_en_va_avec_le_compte(client, sf, admin, route):
     assert store.find_identity(cle) is None
     assert store.get_room("salon")["users"] == []       # un nouveau « bob » n'y entre pas
     assert store.list_personal() == []
+
+
+def test_les_travaux_yield_et_scanner_ne_suivent_pas_le_numero():
+    """Leur fiche est un fichier : personne ne la réécrit quand le compte disparaît."""
+    from backend.bots.detached_run import can_access
+    fiche = {"owner_id": 3, "user": "carol"}
+    assert can_access(fiche, User(id=3, username="carol", is_admin=False))
+    assert not can_access(fiche, User(id=3, username="dave", is_admin=False))
+    assert not can_access(fiche, User(id=4, username="carol", is_admin=False))
+    assert can_access(fiche, User(id=1, username="admin", is_admin=True))
+    # Fiche sans nom exploitable : le numéro seul fait foi, comme avant.
+    for nom in (None, "?"):
+        assert can_access({"owner_id": 3, "user": nom}, User(id=3, username="carol", is_admin=False))
