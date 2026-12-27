@@ -31,8 +31,7 @@ import typing
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
-from backend.bots.harvester.fetch import (
-    FetchError, PushbackError, RateLimiter, TransientError)
+from backend.bots.harvester.fetch import FetchError, PushbackError, RateLimiter
 
 # Human pacing bounds between requests (anti speed-flag); overridable via env.
 PACE_MIN = float(os.environ.get("FEEDSMITH_PACE_MIN", "3.0"))
@@ -263,20 +262,6 @@ class StealthFetcher:
         except Exception as e:  # UnsafeUrlError ou autre
             raise FetchError("URL bloquée (SSRF guard): {0}".format(type(e).__name__))
 
-    def _goto(self, session: "BrowserSession", url: str) -> None:
-        """Navigation contrôlée. Un délai dépassé ou une erreur réseau du navigateur
-        est une panne passagère ; le reste (Chrome absent, écran manquant) remonte."""
-        self._check(url)
-        try:
-            session.goto(url)
-        except FetchError:
-            raise
-        except Exception as e:
-            if "net::ERR_" not in str(e) and type(e).__name__ != "TimeoutError":
-                raise
-            raise TransientError("GET {0} failed: {1}".format(
-                url, (str(e).splitlines() or [""])[0][:200]))
-
     def _read(self, session: "BrowserSession") -> str:
         """HTML affiché, une fois contrôlée l'adresse où le navigateur a fini : il
         suit les redirections tout seul."""
@@ -318,7 +303,8 @@ class StealthFetcher:
         """Load the ORIGIN ROOT once to obtain a hot, domain-wide cf_clearance
         cookie (N2), with a touch of behavioural noise (N1)."""
         if self.warm_url and not self._warmed:
-            self._goto(session, origin_of(self.warm_url))
+            self._check(origin_of(self.warm_url))
+            session.goto(origin_of(self.warm_url))
             self._wait_resolved(session)
             _interact(session)
             self._warmed = True
@@ -356,7 +342,8 @@ class StealthFetcher:
         """Un essai : goto + bruit + attente ; si le challenge persiste, auto-click
         GÉNÉRIQUE de la case puis ré-attente. Retourne le HTML propre, ou None.
         Mémorise la cause dans ``self._attempt_error``."""
-        self._goto(session, url)
+        self._check(url)
+        session.goto(url)
         _interact(session)  # N1: look human before reading the DOM
         if self._wait_resolved(session):
             html = self._read(session)

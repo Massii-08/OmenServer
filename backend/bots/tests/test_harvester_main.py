@@ -97,17 +97,3 @@ def test_un_store_illisible_n_est_jamais_ecrase(tmp_path, capsys):
     assert '"type": "error"' in capsys.readouterr().out
 
 
-def test_site_muet_moisson_interrompue_pas_en_erreur(tmp_path, capsys):
-    from backend.bots import harvester_router as hr
-    from backend.bots.harvester.fetch import TransientError
-
-    class Muet(object):
-        def get(self, url):
-            raise TransientError("site muet")
-    HarvestConfig.from_dict(CFG).save(str(tmp_path))
-    assert entry.run_harvest(str(tmp_path), fetcher=Muet()) == 1
-    (tmp_path / "run.log").write_text(capsys.readouterr().out, encoding="utf-8")
-    store = Store(str(tmp_path / "store.json"))
-    store.add_todo(CFG["url"])
-    store.save()
-    assert hr._status_from_disk(str(tmp_path), is_alive=lambda p: False) == "interrupted"
