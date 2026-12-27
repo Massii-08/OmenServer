@@ -38,6 +38,13 @@ def test_un_isin_mal_presente_est_compris(tmp_path, saisi):
     assert [b["isin"] for b in BondExcelProcessor(chemin).get_all_bonds()] == ["XS2644423035"]
 
 
+@pytest.mark.parametrize("saisi", [
+    "ISIN XS2644423035", "ISIN: xs2644423035", "Eni XS2644423035", "XS2644423035 Eni"])
+def test_un_isin_a_cote_d_un_mot_est_compris(tmp_path, saisi):
+    chemin = classeur(tmp_path / "lista.xlsx", [ligne(saisi)])
+    assert [b["isin"] for b in BondExcelProcessor(chemin).get_all_bonds()] == ["XS2644423035"]
+
+
 def test_une_feuille_graphique_n_arrete_pas_tout(tmp_path):
     chemin = classeur(tmp_path / "lista.xlsx", [ligne(ISINS[0])])
     wb = openpyxl.load_workbook(chemin)
