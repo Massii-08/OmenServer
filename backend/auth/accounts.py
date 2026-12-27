@@ -34,8 +34,11 @@ def _owned_models():
 def delete_account(db: Session, user: User, admin: User) -> None:
     """Supprime ``user`` (commit compris). Ses serveurs, bots et sites passent à
     l'admin qui le supprime ; ses accès, invitations et clés disparaissent."""
-    # En premier : si la suite échoue, il ne manque qu'une clé, à régénérer.
-    agentchat_store.forget_user(user.username)
+    try:
+        agentchat_store.forget_user(user.username)
+    except (agentchat_store.StoreError, OSError) as e:
+        # Ne bloque pas : la clé est refusée tant que son compte n'existe pas.
+        logger.error("Agent Chat : accès de '%s' non effacé : %s", user.username, e)
     for model in _owned_models():
         db.query(model).filter(model.owner_id == user.id).update(
             {"owner_id": admin.id}, synchronize_session=False)

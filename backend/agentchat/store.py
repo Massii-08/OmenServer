@@ -164,16 +164,24 @@ def _append_line(path: Path, line: str) -> None:
         f.write(line + "\n")
 
 
-def _load_rooms() -> Dict[str, Any]:
-    p = _dir() / "rooms.json"
+def _load_json(name: str) -> Dict[str, Any]:
+    """{} tant que le fichier n'existe pas. Illisible : une erreur, jamais {} — la
+    prochaine écriture effacerait tout ce qu'il contenait."""
+    p = _dir() / name
     if not p.is_file():
         return {}
     try:
         with open(str(p), "r", encoding="utf-8") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    except (OSError, ValueError) as e:
+        raise StoreError("Fichier %s illisible : à réparer sur le serveur" % name) from e
+    if not isinstance(d, dict):
+        raise StoreError("Fichier %s illisible : à réparer sur le serveur" % name)
+    return d
+
+
+def _load_rooms() -> Dict[str, Any]:
+    return _load_json("rooms.json")
 
 
 def _save_rooms(rooms: Dict[str, Any]) -> None:
@@ -374,17 +382,7 @@ def find_identity(key: Any) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------- Claude personnels
 
 def _load_personal() -> Dict[str, Any]:
-    p = _dir() / "claudes.json"
-    if not p.is_file():
-        return {}
-    try:
-        with open(str(p), "r", encoding="utf-8") as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(d, dict):
-        return {}
-    return {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, dict)}
+    return {k: v for k, v in _load_json("claudes.json").items() if isinstance(v, dict)}
 
 
 def _save_personal(personal: Dict[str, Any]) -> None:
@@ -498,10 +496,9 @@ def forget_user(username: str) -> None:
     """Compte du site supprimé : sa clé personnelle disparaît et son nom quitte tous
     les salons (un nouveau compte du même nom n'y entre pas)."""
     with _LOCK:
-        personal = _load_personal()
+        personal, rooms = _load_personal(), _load_rooms()
         if personal.pop(username, None) is not None:
             _save_personal(personal)
-        rooms = _load_rooms()
         changed = False
         for room in rooms.values():
             if username in (room.get("users") or []):

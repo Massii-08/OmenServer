@@ -198,3 +198,13 @@ def test_les_travaux_yield_et_scanner_ne_suivent_pas_le_numero():
     # Fiche sans nom exploitable : le numéro seul fait foi, comme avant.
     for nom in (None, "?"):
         assert can_access({"owner_id": 3, "user": nom}, User(id=3, username="carol", is_admin=False))
+
+
+def test_un_salon_illisible_n_empeche_pas_de_supprimer(client, sf, admin):
+    store.create_room("salon", "Salon", ["bob"])
+    (store.AGENTCHAT_DIR / "rooms.json").write_text("{", encoding="utf-8")
+    _supprimer(client, admin, ROUTES[0], 2)
+    db = sf()
+    assert db.get(User, 2) is None
+    db.close()
+    assert (store.AGENTCHAT_DIR / "rooms.json").read_text(encoding="utf-8") == "{"
