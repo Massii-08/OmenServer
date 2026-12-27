@@ -390,7 +390,6 @@ def main(argv=None) -> int:
 
     snap = build_snapshot(lambda s: client.get_chart(s, args.range_), DEFAULT_WATCHLIST, now)
     snap_path = os.path.join(args.out, "snapshot.json")
-    _write_json(snap_path, snap)
 
     print("=== MARKET PULSE — %s mercati, %s errori ===" % (len(snap["markets"]), len(snap["errors"])))
     for region in ("europe", "usa", "asia", "global"):
@@ -402,11 +401,14 @@ def main(argv=None) -> int:
             print(_fmt_market(m))
     for err in snap["errors"]:
         print("  ERRORE %s: %s" % (err["symbol"], err["error"]))
-    print("-> %s" % snap_path)
 
     if not snap["markets"]:
+        # Rien n'est écrit : le panel prendrait un relevé vide pour une réussite
+        # et l'afficherait à la place du dernier bon.
         print("!! nessun mercato recuperato — run fallito")
         return 2
+    _write_json(snap_path, snap)
+    print("-> %s" % snap_path)
 
     hist = None
     if args.stats or args.report or args.excel:
