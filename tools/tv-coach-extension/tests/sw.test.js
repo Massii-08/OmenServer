@@ -463,3 +463,72 @@ test('une menace et une alerte poussées arrivent avec leur texte', async () => 
   assert.match(w.notifications[0].message, /VIX dépasse 30/);
   assert.match(w.notifications[1].message, /KO est passé au-dessus de 70/);
 });
+
+/* ------------------------------------------------------------------ */
+/* Le sommeil du service worker                                        */
+/* ------------------------------------------------------------------ */
+
+const FICHE_CHANGEE = { type: 'brief_changed', symbol: null, payload: { reason: 'order' } };
+
+test('après un sommeil, les onglets ouverts reçoivent encore les poussées', async () => {
+  const w = monde();
+  w.onglets[7] = true;
+  w.onglets[8] = true;
+  await w.message({ type: 'ws:subscribe' }, 7);
+  await w.message({ type: 'ws:subscribe' }, 8);
+  await w.avance(5 * SECONDE);
+  w.sommeil();
+  w.recus.length = 0;
+
+  await w.avance(MINUTE);
+  w.alarme();
+  await w.avance(5 * SECONDE);
+  w.vivants()[0].recoit(FICHE_CHANGEE);
+  await w.avance(SECONDE);
+  const touches = w.recus.filter(function (r) {
+    return r.message.type === 'ws' && r.message.payload.payload.reason === 'order';
+  }).map(function (r) { return r.tab; }).sort();
+  assert.deepStrictEqual(touches, [7, 8]);
+});
+
+test('après un sommeil, un onglet fermé n’est plus appelé', async () => {
+  const w = monde();
+  w.onglets[7] = true;
+  await w.message({ type: 'ws:subscribe' }, 7);
+  await w.avance(5 * SECONDE);
+  w.ongletFerme(7);
+  await w.avance(SECONDE);
+  w.sommeil();
+  w.alarme();
+  await w.avance(5 * SECONDE);
+  assert.deepStrictEqual(Object.keys(w.contexte.subscribers), []);
+});
+
+test('après un sommeil, le flux Bitcoin reprend pour l’onglet qui le demande', async () => {
+  const w = monde();
+  w.onglets[7] = true;
+  await w.message({ type: 'ws:subscribe' }, 7);
+  await w.message({ type: 'btc:scalp', on: true }, 7);
+  await w.avance(5 * SECONDE);
+  assert.strictEqual(w.binance().length, 1);
+  w.sommeil();
+  await w.avance(MINUTE);
+  w.alarme();
+  await w.avance(5 * SECONDE);
+  assert.strictEqual(w.binance().length, 2, 'le flux Bitcoin n’a pas repris');
+});
+
+test('un onglet réveille le service worker sans faire oublier les autres', async () => {
+  const w = monde();
+  w.onglets[7] = true;
+  w.onglets[8] = true;
+  await w.message({ type: 'ws:subscribe' }, 7);
+  await w.avance(5 * SECONDE);
+  w.sommeil();
+  await w.message({ type: 'ws:subscribe' }, 8);
+  await w.avance(5 * SECONDE);
+  w.sommeil();
+  w.alarme();
+  await w.avance(5 * SECONDE);
+  assert.deepStrictEqual(Object.keys(w.contexte.subscribers).sort(), ['7', '8']);
+});

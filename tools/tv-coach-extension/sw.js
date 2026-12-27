@@ -155,6 +155,22 @@ function fetchApi(message) {
 
 var subscribers = {};      /* tabId -> {btc_scalp: bool} */
 
+/* Un panneau ne s'abonne qu'une fois, au chargement de sa page. Le service
+   worker, lui, s'endort et perd ses variables : la liste est donc gardée en
+   mémoire de session, et relue au réveil avant toute connexion. */
+var subscribersReady = sessionGet('subscribers').then(function (stored) {
+  var keys = stored ? Object.keys(stored) : [];
+  for (var i = 0; i < keys.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(subscribers, keys[i])) {
+      subscribers[keys[i]] = stored[keys[i]];
+    }
+  }
+});
+
+function rememberSubscribers() {
+  subscribersReady.then(function () { sessionSet('subscribers', subscribers); });
+}
+
 function subscribe(tabId, patch) {
   if (tabId === null || tabId === undefined) { return; }
   var key = String(tabId);
@@ -162,12 +178,14 @@ function subscribe(tabId, patch) {
   var keys = patch ? Object.keys(patch) : [];
   for (var i = 0; i < keys.length; i += 1) { entry[keys[i]] = patch[keys[i]]; }
   subscribers[key] = entry;
+  rememberSubscribers();
 }
 
 function unsubscribe(tabId) {
   var key = String(tabId);
   if (Object.prototype.hasOwnProperty.call(subscribers, key)) {
     delete subscribers[key];
+    rememberSubscribers();
   }
 }
 
@@ -244,7 +262,7 @@ function connectOmenSocket() {
   }
   var attempt = {};
   omenAttempt = attempt;
-  Promise.all([settings(), refusedAt()]).then(function (read) {
+  Promise.all([settings(), refusedAt(), subscribersReady]).then(function (read) {
     if (omenAttempt !== attempt) { return; }      /* relancée entre-temps */
     omenAttempt = null;
     var conf = read[0];
@@ -359,6 +377,11 @@ function closeBtcSocket() {
 }
 
 function connectBtcSocket() {
+  /* Au réveil, on attend de savoir quels onglets le demandent. */
+  subscribersReady.then(openBtcSocket);
+}
+
+function openBtcSocket() {
   if (!btcWanted()) { closeBtcSocket(); return; }
   if (btcSocket && (btcSocket.readyState === 0 || btcSocket.readyState === 1)) { return; }
   var socket;
@@ -503,8 +526,10 @@ chrome.storage.onChanged.addListener(function (changes, area) {
 });
 
 chrome.tabs.onRemoved.addListener(function (tabId) {
-  unsubscribe(tabId);
-  if (!btcWanted()) { closeBtcSocket(); }
+  subscribersReady.then(function () {
+    unsubscribe(tabId);
+    if (!btcWanted()) { closeBtcSocket(); }
+  });
 });
 
 /* Le service worker MV3 s'endort : l'alarme le réveille et rouvre le WS. */
