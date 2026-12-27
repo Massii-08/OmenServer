@@ -300,6 +300,11 @@ const SvSettings = {
         </div>`;
     },
 
+    /** Mémoire et options Java attendent le prochain (re)démarrage ; sinon, le texte `fait`. */
+    _quand(moment, fait) {
+        return Lang.t({ restart: 'sv.cfg.at_restart', start: 'sv.cfg.at_start' }[moment] || fait);
+    },
+
     async _saveResources() {
         const ramGb = parseFloat(document.getElementById('sv-ram-slider').value);
         const ram = Math.round(ramGb * 1024);
@@ -310,7 +315,7 @@ const SvSettings = {
             method: 'PUT', body: JSON.stringify({memory_mb: ram, cpu_percent: cpu})
         });
         if (r && r.ok) {
-            if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.cfg.res_applied'); }
+            if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = this._quand((await r.json()).applies_at, 'sv.cfg.res_applied'); }
             Object.assign(this._serverData, {memory_mb: ram, cpu_percent: cpu});
         } else {
             if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
@@ -385,7 +390,7 @@ const SvSettings = {
         });
         if (r && r.ok) {
             const data = await r.json();
-            if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.cfg.jvm_saved'); }
+            if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = this._quand(data.applies_at, 'sv.cfg.jvm_saved'); }
             this._serverData.jvm_flags = data.jvm_flags;
         } else {
             const err = r ? await r.json().catch(() => ({})) : {};

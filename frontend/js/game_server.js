@@ -395,6 +395,8 @@ const GameServer = {
  const response = await Auth.apiCall(`/api/servers/${id}/start`, { method: 'POST' });
  if (response && response.ok) {
  this._pollUntilState(id, 'running', 'starting');
+ const { warning } = await response.json().catch(() => ({}));
+ if (warning) Toast.warn(warning, 15000);
  } else {
  Toast.error(await Auth.motif(response));
  delete this._pendingStates[id];
@@ -421,6 +423,8 @@ const GameServer = {
  const response = await Auth.apiCall(`/api/servers/${id}/restart`, { method: 'POST' });
  if (response && response.ok) {
  this._pollUntilState(id, 'running', 'restarting');
+ const { warning } = await response.json().catch(() => ({}));
+ if (warning) Toast.warn(warning, 15000);
  } else {
  Toast.error(await Auth.motif(response));
  delete this._pendingStates[id];

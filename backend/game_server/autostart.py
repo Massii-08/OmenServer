@@ -1,14 +1,62 @@
-"""Remet en route les serveurs que leur propriétaire veut allumés (GameServer.desired_status).
+"""Démarre les serveurs de jeux, avec les réglages enregistrés sur le site.
 
-Appelé au démarrage du site, et quand l'extinction de l'Omen échoue après avoir tout arrêté.
+`start_server` sert à tout ce qui démarre ou redémarre un serveur. `start_wanted_servers`
+remet en route ceux que leur propriétaire veut allumés (GameServer.desired_status) : au
+démarrage du site, et quand l'extinction de l'Omen échoue après avoir tout arrêté.
 """
 
 import logging
+import threading
+from collections import defaultdict
+from typing import Optional
 
-from backend.game_server import backup_manager
+from backend.activity.router import log_activity
+from backend.game_server import backup_manager, docker_manager
 from backend.game_server.models import GameServer
 
 logger = logging.getLogger("omenserver")
+
+# Un démarrage à la fois par serveur : deux copies ne doivent pas tourner sur le même monde
+_starting = defaultdict(threading.Lock)
+
+
+def start_server(server: GameServer, db, *, restart: bool = False) -> Optional[str]:
+    """Démarre (ou redémarre) un serveur avec la mémoire et les options Java de la base. Si
+    elles ont changé, son conteneur est recréé sur les mêmes données et `docker_id` enregistré.
+
+    Si c'est impossible, il démarre avec ses anciens réglages et la raison est rendue.
+    Lève RuntimeError s'il ne démarre pas du tout.
+    """
+    with _starting[server.id]:
+        db.refresh(server, ["docker_id", "memory_mb", "jvm_flags"])
+        old, failure, replacing = server.docker_id, None, False
+        try:
+            env = docker_manager.pending_settings(
+                old, server.game_type, server.memory_mb, server.jvm_flags, restart)
+            if env:
+                # Une sauvegarde lit peut-être ce conteneur
+                with backup_manager.exclusive(server.id, "mise à jour des réglages"):
+                    replacing = True
+                    server.docker_id = docker_manager.recreate_with_settings(
+                        old, server.game_type, server.name, server.memory_mb, env,
+                        repository=f"omen-temp-{server.id}")["docker_id"]
+                    db.commit()
+                logger.info(f"Réglages appliqués à {server.name} : {', '.join(env)}")
+                return None
+        except Exception as e:
+            if replacing and docker_manager.get_container_status(old)["status"] != "running":
+                raise RuntimeError(f"Impossible de démarrer avec les nouveaux réglages : {e}") from e
+            failure = e
+        if not replacing:
+            if restart:
+                docker_manager.stop_container(old)
+            docker_manager.start_container(old)
+        if failure is None:
+            return None
+        notice = f"Démarré avec ses anciens réglages de mémoire et de Java : {failure}"
+        logger.warning(f"{server.name} : {notice}")
+        log_activity(server.id, "OmenServer", "Erreur", notice, db=db)
+        return notice
 
 
 def start_wanted_servers(db) -> bool:
@@ -40,7 +88,7 @@ def start_wanted_servers(db) -> bool:
                     # Il réécrirait un monde à moitié remplacé
                     logger.warning(f"⚠️ {srv.name} laissé éteint : {refusal}")
                 elif srv.wanted_on:
-                    container.start()
+                    start_server(srv, db)
                     srv.status = "running"
                     started += 1
                     logger.info(f"🚀 Auto-restart: {srv.name} ({container.status} → running)")

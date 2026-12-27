@@ -25,7 +25,7 @@ from docker.errors import ImageNotFound, NotFound
 from docker.models.containers import Container
 from sqlalchemy.orm import Session
 
-from backend.game_server import backup_manager, container_files, docker_manager, sftp_manager
+from backend.game_server import autostart, backup_manager, container_files, docker_manager, sftp_manager
 from backend.game_server.models import GameServer
 from backend.game_server.tests.conftest import make_engine
 
@@ -472,6 +472,47 @@ def test_changer_de_port_garde_le_monde_et_les_reglages(creer, client):
     assert list(conteneur.attrs["HostConfig"]["PortBindings"]) == ["25565/tcp"]
     assert container_files.read(neuf, "/data/level.dat") == b"monde"
     assert container_files.read(neuf, "/etc/regle") == b"regle"
+
+
+def test_la_memoire_choisie_arrive_au_jeu_et_le_monde_reste(serveur, creer, client, monkeypatch):
+    """Vraies recréations par `start_server` : monter la mémoire, puis retirer les options Java."""
+    copier = docker_manager.clone_container
+    monkeypatch.setattr(docker_manager, "clone_container",
+                        lambda *a, **k: copier(*a[:4], creer.depot, **k))  # image effacée à la fin
+    serveur.sh("printf monde > /data/level.dat; printf regle > /etc/regle")
+    volumes = serveur.volumes
+
+    def variables(docker_id):
+        code, sortie = client.containers.get(docker_id).exec_run(["env"])  # ce que verra Java
+        assert code == 0
+        return dict(ligne.split("=", 1) for ligne in sortie.decode().splitlines() if "=" in ligne)
+
+    with Session(make_engine()) as db:
+        jeu = GameServer(id=1, name="Essai", game_type="minecraft", docker_id=serveur.id,
+                         memory_mb=2048, jvm_flags="-XX:+UseG1GC")
+        db.add(jeu)
+        db.commit()
+        for memoire, options, vu in ((2048, "-XX:+UseG1GC", ("2G", "-XX:+UseG1GC")), (3072, "", ("3G", ""))):
+            avant, jeu.memory_mb, jeu.jvm_flags = jeu.docker_id, memoire, options
+            db.commit()
+            assert autostart.start_server(jeu, db, restart=True) is None
+            assert jeu.docker_id != avant
+            with pytest.raises(NotFound):
+                client.containers.get(avant)
+            conteneur = client.containers.get(jeu.docker_id)
+            assert conteneur.status == "running"
+            env = variables(jeu.docker_id)
+            assert (env["MEMORY"], env["JVM_XX_OPTS"]) == vu
+            assert conteneur.attrs["HostConfig"]["Memory"] == (memoire + 512) * 1024 ** 2
+            assert [m["Name"] for m in conteneur.attrs["Mounts"]] == volumes
+            assert container_files.read(jeu.docker_id, "/data/level.dat") == b"monde"
+            assert container_files.read(jeu.docker_id, "/etc/regle") == b"regle"
+
+        # Rien de changé : le même conteneur redémarre
+        avant = jeu.docker_id
+        assert autostart.start_server(jeu, db, restart=True) is None
+        assert jeu.docker_id == avant
+        assert client.containers.get(avant).status == "running"
 
 
 # --- SFTP ---------------------------------------------------------------------

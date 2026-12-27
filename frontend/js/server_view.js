@@ -1047,6 +1047,8 @@ const ServerView = {
  if (suivi === this._suivi) this._finAction();
  return;
  }
+ const { warning } = await r.json().catch(() => ({}));
+ if (warning) Toast.warn(warning, 15000);
 
  // Poll jusqu'au vrai statut (ready=true pour start/restart)
  const initialDelay = (act === 'start' || act === 'restart') ? 5000 : 2000;

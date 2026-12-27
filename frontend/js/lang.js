@@ -2164,8 +2164,10 @@ const Lang = {
             'sv.cfg.delete_name_mismatch': 'Le nom ne correspond pas',
             'sv.cfg.deleting': '⏳ Suppression en cours...',
             'sv.cfg.res_applied': 'Appliqué !',
+            'sv.cfg.at_restart': 'Enregistré. La mémoire et les options Java seront prises au prochain redémarrage du serveur.',
+            'sv.cfg.at_start': 'Enregistré. La mémoire et les options Java seront prises au prochain démarrage du serveur.',
             // JVM
-            'sv.cfg.jvm_info': 'Les flags JVM optimisent les performances du serveur Minecraft. Ils sont pris en compte à la prochaine création du conteneur (changement de version) : un simple redémarrage ne suffit pas.',
+            'sv.cfg.jvm_info': 'Les flags JVM optimisent les performances du serveur Minecraft. Ils sont pris en compte au prochain démarrage ou redémarrage du serveur.',
             'sv.cfg.jvm_presets': 'Presets recommandés',
             'sv.cfg.jvm_aikar': "Aikar's Flags (recommandé)",
             'sv.cfg.jvm_aikar_desc': 'Optimisé pour Paper/Spigot — utilisé par 90% des serveurs',
@@ -2179,7 +2181,7 @@ const Lang = {
             'sv.cfg.jvm_hint': 'Séparez les flags par des espaces. Ex: -XX:+UseG1GC -XX:MaxGCPauseMillis=200',
             'sv.cfg.jvm_save': 'Sauvegarder les flags JVM',
             'sv.cfg.jvm_saving': '⏳ Sauvegarde...',
-            'sv.cfg.jvm_saved': 'Flags JVM enregistrés. Pris en compte au prochain changement de version, pas au redémarrage.',
+            'sv.cfg.jvm_saved': 'Flags JVM enregistrés.',
 
             // Access tab
             'sv.acc.title': 'Accès',
@@ -4768,8 +4770,10 @@ const Lang = {
             'sv.cfg.delete_name_mismatch': 'Name does not match',
             'sv.cfg.deleting': '⏳ Deleting...',
             'sv.cfg.res_applied': 'Applied!',
+            'sv.cfg.at_restart': 'Saved. Memory and Java options will apply at the next server restart.',
+            'sv.cfg.at_start': 'Saved. Memory and Java options will apply the next time the server starts.',
             // JVM
-            'sv.cfg.jvm_info': 'JVM flags optimize Minecraft server performance. They are applied the next time the container is created (version change): a simple restart is not enough.',
+            'sv.cfg.jvm_info': 'JVM flags optimize Minecraft server performance. They are applied the next time the server starts or restarts.',
             'sv.cfg.jvm_presets': 'Recommended presets',
             'sv.cfg.jvm_aikar': "Aikar's Flags (recommended)",
             'sv.cfg.jvm_aikar_desc': 'Optimized for Paper/Spigot — used by 90% of servers',
@@ -4783,7 +4787,7 @@ const Lang = {
             'sv.cfg.jvm_hint': 'Separate flags with spaces. Ex: -XX:+UseG1GC -XX:MaxGCPauseMillis=200',
             'sv.cfg.jvm_save': 'Save JVM flags',
             'sv.cfg.jvm_saving': '⏳ Saving...',
-            'sv.cfg.jvm_saved': 'JVM flags saved. Applied at the next version change, not on restart.',
+            'sv.cfg.jvm_saved': 'JVM flags saved.',
 
             // Access tab
             'sv.acc.title': 'Access',
@@ -7370,8 +7374,10 @@ const Lang = {
             'sv.cfg.delete_name_mismatch': 'Il nome non corrisponde',
             'sv.cfg.deleting': '⏳ Eliminazione in corso...',
             'sv.cfg.res_applied': 'Applicato!',
+            'sv.cfg.at_restart': 'Salvato. La memoria e le opzioni Java saranno applicate al prossimo riavvio del server.',
+            'sv.cfg.at_start': 'Salvato. La memoria e le opzioni Java saranno applicate al prossimo avvio del server.',
             // JVM
-            'sv.cfg.jvm_info': 'I flag JVM ottimizzano le prestazioni del server Minecraft. Vengono applicati alla prossima creazione del container (cambio di versione): un semplice riavvio non basta.',
+            'sv.cfg.jvm_info': 'I flag JVM ottimizzano le prestazioni del server Minecraft. Vengono applicati al prossimo avvio o riavvio del server.',
             'sv.cfg.jvm_presets': 'Preset consigliati',
             'sv.cfg.jvm_aikar': "Aikar's Flags (consigliato)",
             'sv.cfg.jvm_aikar_desc': 'Ottimizzato per Paper/Spigot — usato dal 90% dei server',
@@ -7385,7 +7391,7 @@ const Lang = {
             'sv.cfg.jvm_hint': 'Separare i flag con spazi. Es: -XX:+UseG1GC -XX:MaxGCPauseMillis=200',
             'sv.cfg.jvm_save': 'Salva flag JVM',
             'sv.cfg.jvm_saving': '⏳ Salvataggio...',
-            'sv.cfg.jvm_saved': 'Flag JVM salvati. Applicati al prossimo cambio di versione, non al riavvio.',
+            'sv.cfg.jvm_saved': 'Flag JVM salvati.',
 
             // Access tab
             'sv.acc.title': 'Accesso',

@@ -121,6 +121,35 @@ test('ressources appliquées : l\'onglet rouvert montre les nouvelles valeurs', 
     assert.equal(Number(site.id('sv-ram-slider').value), 4);
 });
 
+for (const [langue, redemarrage, demarrage, applique] of [
+    ['fr', /prochain redémarrage/, /prochain démarrage/, /^Appliqué/], ['en', /next server restart/, /next time the server starts/, /^Applied/],
+    ['it', /prossimo riavvio/, /prossimo avvio/, /^Applicato/],
+]) test(`mémoire et options Java (${langue}) : l'écran dit quand elles seront prises`, async () => {
+    let moment;
+    const reponse = () => ({ applies_at: moment, jvm_flags: '' });
+    const site = await ouvrirServeur('settings', reglages(PROPS, { 'PUT /api/servers/{}/resources': reponse, 'PUT /api/servers/{}/jvm-flags': reponse }), { langue });
+    const S = site.lire('SvSettings');
+    for (const [quand, attendu] of [['restart', redemarrage], ['start', demarrage], [null, applique]]) {
+        moment = quand;
+        S.switchSub('hosting');
+        await S._saveResources();
+        assert.match(site.id('sv-res-msg').textContent, attendu);
+        S.switchSub('jvm');
+        await S._saveJvm();
+        if (quand) assert.match(site.id('sv-jvm-msg').textContent, attendu);
+        else assert.doesNotMatch(site.id('sv-jvm-msg').textContent, /prochain|next|prossimo/);
+    }
+});
+
+test('démarré avec les anciens réglages : l\'avertissement s\'affiche', async () => {
+    for (const lancer of [s => s.lire('ServerView').action('restart'), s => s.lire('GameServer').startServer(3), s => s.lire('GameServer').restartServer(3)]) {
+        const avertissement = { status: 'running', warning: 'Démarré avec ses anciens réglages' };
+        const site = await ouvrirServeur('settings', reglages(PROPS, { 'POST /api/servers/{}/restart': avertissement, 'POST /api/servers/{}/start': avertissement }));
+        await lancer(site);
+        assert.match(site.document.body.textContent, /anciens réglages/);
+    }
+});
+
 test('la fin de la lecture des réglages n\'efface pas ce qu\'on règle déjà dans « Hébergement »', async () => {
     const lente = differee();
     const site = await ouvrirServeur('settings', { 'GET /api/servers/{}/properties': lente.reponse });

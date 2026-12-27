@@ -26,7 +26,8 @@ class FakeContainer:
         self._docker, self.id, self.name, self.kw = docker, cid, name, kw
         self.short_id = cid[:12]
         self.status = "created"
-        self.attrs = {"Mounts": kw.get("mounts", [])}
+        self.attrs = {"Mounts": kw.get("mounts", []),
+                      "Config": {"Env": [f"{k}={v}" for k, v in kw.get("environment", {}).items()]}}
 
     def stop(self, **kw):
         self._docker.log.append(("stop", self.id))
@@ -335,8 +336,7 @@ def test_flags_jvm_message_honnete():
     body = client.put("/api/servers/1/jvm-flags",
                       json={"jvm_flags": "  -XX:+UseG1GC   -Dfoo=bar "}).json()
     assert body["jvm_flags"] == "-XX:+UseG1GC -Dfoo=bar"
-    assert "Redémarrez" not in body["note"]
-    assert "changement de version" in body["note"]
+    assert body["applies_at"] == "start"     # serveur éteint
 
 
 @pytest.mark.parametrize("bad", [
@@ -451,7 +451,7 @@ def test_changer_la_memoire_garde_la_marge_de_java(docker, monkeypatch):
     monkeypatch.setattr(FakeContainer, "update", lambda self, **kw: poses.append(kw), raising=False)
     docker_manager.create_game_server("A", port=25565, memory_mb=2048)
     (cid, cree), = docker.items.items()
-    docker_manager.update_container_resources(cid, memory_mb=2048, cpu_percent=100)
+    docker_manager.update_container_resources(cid, "minecraft", memory_mb=2048, cpu_percent=100)
     change, = poses
     assert parse_bytes(change["mem_limit"]) == parse_bytes(cree.kw["mem_limit"]) == 2560 * 1024 ** 2
     assert parse_bytes(change["memswap_limit"]) == 2 * 2560 * 1024 ** 2

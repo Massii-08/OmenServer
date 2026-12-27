@@ -24,7 +24,8 @@ DISPARU = ErreurDocker(404, "No such container: deadbeefcafe")
 @pytest.fixture
 def conteneur(monkeypatch):
     """Le conteneur du serveur 1 ; `panne` : ce que Docker répond à sa place."""
-    c = SimpleNamespace(status="exited", panne=None, refus=None, demarrages=0, stats=lambda **k: {})
+    c = SimpleNamespace(status="exited", panne=None, refus=None, demarrages=0, stats=lambda **k: {},
+                        short_id="deadbeefcafe", attrs={"Config": {"Env": ["MEMORY=2G"]}})
 
     def start():
         if c.refus:

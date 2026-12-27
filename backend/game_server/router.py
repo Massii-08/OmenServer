@@ -35,7 +35,7 @@ from backend.auth.access_control import (
     require_resource_access,
 )
 from backend.game_server.models import GameServer
-from backend.game_server import backup_manager, docker_manager
+from backend.game_server import autostart, backup_manager, docker_manager
 from backend.game_server.games_config import get_all_games, get_game_config
 
 logger = logging.getLogger("omenserver")
@@ -59,6 +59,18 @@ def _refuse_during_restore(server_id: int):
     refusal = backup_manager.restore_refusal(server_id)
     if refusal:
         raise HTTPException(status_code=409, detail=refusal)
+
+
+def _applies_at(server: GameServer) -> Optional[str]:
+    """Quand la mémoire et les options Java enregistrées seront prises : au prochain
+    "restart" (allumé) ou "start" (éteint) ; None si le conteneur les a déjà."""
+    try:
+        if not docker_manager.pending_settings(
+                server.docker_id, server.game_type, server.memory_mb, server.jvm_flags):
+            return None
+    except Exception as e:
+        logger.warning(f"Réglages du conteneur de {server.name} illisibles: {e}")
+    return "restart" if server.status == "running" else "start"
 
 
 def _forget_server(server_id: int, name: str, db: Session) -> list:
@@ -401,11 +413,11 @@ def start_server(
     _refuse_during_restore(server_id)
 
     try:
-        docker_manager.start_container(server.docker_id)
+        warning = autostart.start_server(server, db)
         server.status = server.desired_status = "running"
         db.commit()
         log_activity(server_id, current_user.username, "Allumé", db=db)
-        return {"message": f"Serveur '{server.name}' démarré", "status": "running"}
+        return {"message": f"Serveur '{server.name}' démarré", "status": "running", "warning": warning}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -462,12 +474,11 @@ def restart_server(
     _refuse_during_restore(server_id)
 
     try:
-        docker_manager.stop_container(server.docker_id)
-        docker_manager.start_container(server.docker_id)
+        warning = autostart.start_server(server, db, restart=True)
         server.status = server.desired_status = "running"
         db.commit()
         log_activity(server_id, current_user.username, "Relancé", db=db)
-        return {"message": f"Serveur '{server.name}' redémarré", "status": "running"}
+        return {"message": f"Serveur '{server.name}' redémarré", "status": "running", "warning": warning}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -660,7 +671,8 @@ def update_resources(
 ):
     """
     Modifie les ressources (RAM + CPU) d'un serveur.
-    Les changements sont appliqués immédiatement au conteneur Docker.
+    Le CPU s'applique tout de suite ; la mémoire d'un jeu Java, au prochain (re)démarrage
+    (`applies_at`).
     """
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
@@ -685,6 +697,7 @@ def update_resources(
         try:
             docker_manager.update_container_resources(
                 docker_id=server.docker_id,
+                game_type=server.game_type,
                 memory_mb=request.memory_mb,
                 cpu_percent=request.cpu_percent,
             )
@@ -700,6 +713,7 @@ def update_resources(
         "message": f"Ressources de '{server.name}' mises à jour",
         "memory_mb": server.memory_mb,
         "cpu_percent": server.cpu_percent,
+        "applies_at": _applies_at(server),
     }
 
 
@@ -715,11 +729,7 @@ def update_jvm_flags(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Enregistre les flags JVM d'un serveur.
-
-    L'environnement d'un conteneur Docker est figé à sa création : un simple
-    redémarrage ne peut pas les appliquer, ils partent à la prochaine
-    (re)création (changement de version)."""
+    """Enregistre les flags JVM d'un serveur, pris au prochain (re)démarrage (`applies_at`)."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
@@ -731,8 +741,7 @@ def update_jvm_flags(
     return {
         "message": f"Flags JVM de '{server.name}' mis à jour",
         "jvm_flags": server.jvm_flags,
-        "note": "Pris en compte à la prochaine création du conteneur (changement de version). "
-                "Un simple redémarrage ne suffit pas.",
+        "applies_at": _applies_at(server),
     }
 
 

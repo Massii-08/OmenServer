@@ -68,7 +68,8 @@ class FauxConteneur:
 
     @property
     def attrs(self):
-        return {"Mounts": [{"Type": "volume", "Name": f"volume-{i}", "Destination": chemin, "RW": True}
+        return {"Config": {"Env": ["MEMORY=2G"]},  # comme le serveur de conftest
+                "Mounts": [{"Type": "volume", "Name": f"volume-{i}", "Destination": chemin, "RW": True}
                            for i, chemin in enumerate(self.volumes)]}
 
     # --- Ce que voit le test ---
