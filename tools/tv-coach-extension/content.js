@@ -484,7 +484,10 @@
       state.bid = null;
       state.ask = null;
       resetBars();
-      state.advice = { status: 'idle', text: '', error: '' };
+      /* Une demande en route reste affichée : sa réponse va arriver. */
+      if (state.advice.status !== 'pending') {
+        state.advice = { status: 'idle', text: '', error: '' };
+      }
       /* Une alerte se pose sur le titre où on a cliqué, jamais sur le suivant. */
       state.alert_draft = null;
       /* Ses alertes non plus : gardées jusqu'à la fiche suivante, elles étaient
@@ -1344,10 +1347,13 @@
     var ticket = state.ticket;
     if (!client || !ticket || !state.symbol) { return; }
     if (!state.server_ok) { toast(t('ticket.locked'), 'warn'); return; }
+    if (ticket.sending) { return; }          /* un double clic = un seul ordre */
     var payload = buildOrderPayload(state, confirmed);
+    ticket.sending = true;
     ticket.status = t('ticket.computing');
     render();
     client.post('/orders', payload).then(function (data) {
+      ticket.sending = false;
       markServer(true);
       if (data && data.needs_confirm) {
         ticket.needs_confirm = Array.isArray(data.warnings) ? data.warnings : [];
@@ -1359,8 +1365,11 @@
       closeTicket();
       refreshBrief(true);
     }).catch(function (error) {
+      ticket.sending = false;
       noteError(error);
-      ticket.status = t('ticket.error', { error: (error && error.detail) || '' });
+      /* Sans réponse, l'ordre est peut-être passé : ne pas dire « refusé ». */
+      ticket.status = (error && error.status)
+        ? t('ticket.error', { error: error.detail || '' }) : t('ticket.no_answer');
       render();
     });
   }
@@ -1632,7 +1641,8 @@
 
   function askCoach(path, body) {
     var client = apiClient();
-    if (!client) { return; }
+    /* Une demande à la fois : chacune est un appel IA payant. */
+    if (!client || state.advice.status === 'pending') { return; }
     state.advice = { status: 'pending', text: '', error: '' };
     render();
     client.job(path, body, { intervalMs: 3000 }).then(function (result) {
@@ -1874,8 +1884,9 @@
     }
 
     out.push('<div class="omen-actions">');
-    out.push(button('ask', t('coach.ask'), 'omen-primary'));
-    if (state.mode === 'scalp') { out.push(button('review', t('coach.review'), '')); }
+    var asking = state.advice.status === 'pending' ? ' disabled' : '';
+    out.push(button('ask', t('coach.ask'), 'omen-primary', asking));
+    if (state.mode === 'scalp') { out.push(button('review', t('coach.review'), '', asking)); }
     out.push(button('draw-bets', t('draw.bets'), ''));
     out.push(button('draw-clear', t('draw.clear'), 'omen-ghost'));
     out.push('</div>');
@@ -2089,7 +2100,7 @@
     out.push('<div class="omen-actions">');
     out.push(button(ticket.needs_confirm ? 'confirm-forced' : 'confirm',
       ticket.needs_confirm ? t('ticket.confirm_anyway') : t('ticket.confirm'),
-      'omen-primary'));
+      'omen-primary', ticket.sending ? ' disabled' : ''));
     out.push(button('cancel', t('ticket.cancel'), 'omen-ghost'));
     out.push(button('draw-levels', t('draw.levels'), 'omen-ghost'));
     out.push('</div>');

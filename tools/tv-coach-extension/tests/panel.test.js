@@ -200,7 +200,10 @@ async function remise(routes) {
   }, routes);
 }
 
-test.after(function () { coach.stopTimers(); });
+test.after(function () {
+  coach.stopTimers();
+  appels.forEach(function (appel) { appel.refuse(499, 'fin des tests'); });
+});
 
 test('le panneau démarre avec ses réglages et s’abonne à la poussée', async () => {
   await repos();
@@ -472,4 +475,91 @@ test('juste après un changement de graphique, le pont n’annonce pas le prix d
   /* Même nom court sur deux places : après trois secondes, on fait confiance au titre. */
   symbole = 'BITSTAMP:AAPL';
   assert.deepStrictEqual([prix(), prix(), prix(), prix()].slice(-1), [202.1]);
+});
+
+/* ------------------------------------------------------------------ */
+/* Un seul envoi à la fois par bouton                                   */
+/* ------------------------------------------------------------------ */
+
+async function ticketApple(routes) {
+  await remise(Object.assign({}, ROUTES_SCALP, routes));
+  titre('NASDAQ:AAPL', '60');
+  await repos();
+  tick(200);
+  clic(ACT('buy'));
+  state.ticket.qty = 3;
+}
+const boutonActif = function (action) {
+  const html = racine().innerHTML.match(new RegExp('<button[^>]*data-omen-act="' + action + '"[^>]*>'));
+  assert.ok(html, 'bouton ' + action + ' absent');
+  return html[0].indexOf(' disabled') === -1;
+};
+
+test('un double clic n’envoie qu’un ordre, et le bouton revient après la réponse', async () => {
+  await ticketApple();
+  clic(ACT('confirm'));
+  clic(ACT('confirm'));
+  await repos();
+  const ordres = function () { return faits(/POST \/orders$/); };
+  assert.strictEqual(ordres().length, 1, 'le double clic a envoyé deux ordres');
+  assert.strictEqual(boutonActif('confirm'), false);
+
+  ordres()[0].refuse(400, 'Capital insuffisant');          /* une erreur le libère */
+  await repos();
+  assert.strictEqual(boutonActif('confirm'), true);
+  clic(ACT('confirm'));
+  await repos();
+  assert.strictEqual(ordres().length, 2);
+
+  ordres()[1].rend({ needs_confirm: true, warnings: ['spread'] });   /* une réponse aussi */
+  await repos();
+  assert.strictEqual(boutonActif('confirm-forced'), true);
+  clic(ACT('confirm-forced'));
+  clic(ACT('confirm-forced'));
+  await repos();
+  assert.strictEqual(ordres().length, 3);
+  assert.strictEqual(ordres()[2].corps.confirmed, true);
+});
+
+test('un double clic ne pose qu’une question au coach, même en changeant de titre', async () => {
+  await ticketApple();
+  const questions = function () { return faits(/POST \/coach\/ask$/); };
+  clic(ACT('ask'));
+  clic(ACT('ask'));
+  await repos();
+  assert.strictEqual(questions().length, 1, 'le double clic a payé deux réponses');
+  assert.strictEqual(boutonActif('ask'), false);
+  titre('NYSE:KO', '60');
+  await repos();
+  assert.match(racine().innerHTML, /Le coach réfléchit/);
+  clic(ACT('ask'));
+  await repos();
+  assert.strictEqual(questions().length, 1);
+
+  questions()[0].refuse(502, 'muet');
+  await repos();
+  assert.strictEqual(boutonActif('ask'), true);
+  clic(ACT('ask'));
+  await repos();
+  assert.strictEqual(questions().length, 2);
+  questions()[1].rend({ answer: 'Attends.' });
+  await repos();
+  assert.strictEqual(state.advice.text, 'Attends.');
+  assert.strictEqual(boutonActif('ask'), true);
+});
+
+test('sans réponse du tout, les deux boutons reviennent au bout de deux minutes', async (t) => {
+  await ticketApple();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  clic(ACT('confirm'));
+  clic(ACT('ask'));
+  await repos();
+  t.mock.timers.tick(119000);
+  await repos();
+  assert.deepStrictEqual([boutonActif('confirm'), boutonActif('ask')], [false, false]);
+  t.mock.timers.tick(1000);
+  await repos();
+  assert.deepStrictEqual([boutonActif('confirm'), boutonActif('ask')], [true, true]);
+  /* L'ordre est peut-être passé : le panneau ne dit pas « refusé ». */
+  assert.match(racine().innerHTML, /vérifie ton portefeuille avant de renvoyer/);
 });
