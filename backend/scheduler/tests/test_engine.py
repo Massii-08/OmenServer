@@ -7,6 +7,9 @@ attente, et les échéances se lisent directement sur les déclencheurs.
 import pytest
 from sqlalchemy.orm import sessionmaker
 
+import backend.bots.router as bots
+from backend.activity import router as historique
+from backend.bots.models import Bot
 from backend.game_server.tests.conftest import make_engine, seed_db
 from backend.scheduler import db_backup, engine, power_manager
 from backend.scheduler.models import ScheduledTask
@@ -80,3 +83,68 @@ def test_redemarrage_planifie_reporte_pendant_une_restauration(base, monkeypatch
     db.commit()
     engine._execute_task(7)
     assert actions == []
+
+
+# --- Une tâche ratée se voit -------------------------------------------------
+
+def executer(base, **tache):
+    """Lance la tâche et la rend telle que le site la lira."""
+    db = base()
+    db.query(engine.GameServer).update({"status": "running"})
+    db.add(Bot(id=1, name="B", script_path="b.py"))
+    db.add(ScheduledTask(id=7, interval_hours=6, **tache))
+    db.commit()
+    engine._execute_task(7)
+    db.expire_all()
+    return db.get(ScheduledTask, 7)
+
+
+@pytest.fixture
+def actions(monkeypatch):
+    """Toutes les actions réussissent, sauf celles que le test fait échouer."""
+    monkeypatch.setattr(historique, "_activity_store", {})
+    monkeypatch.setattr(engine.backup_manager, "create_backup", lambda **kw: {"filename": "auto.tar.gz"})
+    monkeypatch.setattr(engine.backup_manager, "cleanup_old_backups", lambda *a, **kw: None)
+    monkeypatch.setattr(engine.docker_manager, "stop_container", lambda docker_id: True)
+    monkeypatch.setattr(engine.docker_manager, "start_container", lambda docker_id: True)
+    monkeypatch.setattr(bots, "_stop_bot_process", lambda bot, db: None)
+    monkeypatch.setattr(bots, "_start_bot_process", lambda bot, db: True)
+
+
+def en_panne(*a, **kw):
+    raise RuntimeError("Docker en panne")
+
+
+@pytest.mark.parametrize("tache,module,action", [
+    (dict(server_id=1, task_type="backup"), engine.backup_manager, "create_backup"),
+    (dict(server_id=1, task_type="restart"), engine.docker_manager, "stop_container"),
+    (dict(bot_id=1, task_type="bot_restart"), bots, "_stop_bot_process"),
+])
+def test_la_derniere_execution_affichee_est_une_execution_reussie(base, actions, monkeypatch, tache, module, action):
+    monkeypatch.setattr(module, action, en_panne)
+    ratee = executer(base, **tache)
+    assert ratee.last_run is None and ratee.next_run is not None
+
+
+@pytest.mark.parametrize("tache", [
+    dict(server_id=1, task_type="backup"), dict(server_id=1, task_type="restart"),
+    dict(bot_id=1, task_type="bot_restart"),
+])
+def test_une_execution_reussie_est_datee(base, actions, tache):
+    assert executer(base, **tache).last_run is not None
+    assert historique._activity_store == {}
+
+
+def test_une_sauvegarde_planifiee_ratee_est_dans_l_historique_du_serveur(base, actions, monkeypatch):
+    monkeypatch.setattr(engine.backup_manager, "create_backup", en_panne)
+    executer(base, server_id=1, task_type="backup")
+    entree, = historique._activity_store[1]
+    assert "Erreur" in entree["action"] and "Docker en panne" in entree["details"]
+
+
+def test_une_sauvegarde_sans_conteneur_n_est_pas_une_sauvegarde(base, actions):
+    db = base()
+    db.query(engine.GameServer).update({"docker_id": None})
+    db.commit()
+    assert executer(base, server_id=1, task_type="backup").last_run is None
+    assert len(historique._activity_store[1]) == 1

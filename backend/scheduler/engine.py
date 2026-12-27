@@ -15,6 +15,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
+from backend.activity.router import log_activity
 from backend.database import SessionLocal
 from backend.scheduler.models import ScheduledTask
 from backend.game_server.models import GameServer
@@ -27,12 +28,33 @@ logger = logging.getLogger("omenserver")
 _scheduler: BackgroundScheduler = None
 
 
+def auto_backup(server: GameServer) -> dict:
+    """Sauvegarde que personne ne regarde se faire : ne garde que les 10 dernières, et
+    laisse une trace de son échec dans l'historique du serveur."""
+    try:
+        if not server.docker_id:
+            raise RuntimeError("Ce serveur n'a pas de conteneur Docker associé")
+        result = backup_manager.create_backup(
+            server_id=server.id,
+            server_name=server.name,
+            docker_id=server.docker_id,
+            backup_type="auto",
+            game_type=server.game_type,
+        )
+    except Exception as e:
+        log_activity(server.id, "planificateur", "Erreur de sauvegarde automatique", str(e))
+        raise
+    backup_manager.cleanup_old_backups(server.id, keep=10, backup_type="auto")
+    return result
+
+
 def _execute_task(task_id: int):
     """
     Exécute une tâche planifiée.
     Appelé par APScheduler à chaque déclenchement.
     """
     db = SessionLocal()
+    done = False
     try:
         task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
         if not task or not task.enabled:
@@ -48,20 +70,12 @@ def _execute_task(task_id: int):
             logger.info(f"⏰ Exécution tâche #{task.id}: {task.task_type} pour '{server.name}'")
 
             if task.task_type == "backup":
-                if server.docker_id:
-                    try:
-                        result = backup_manager.create_backup(
-                            server_id=server.id,
-                            server_name=server.name,
-                            docker_id=server.docker_id,
-                            backup_type="auto",
-                            game_type=server.game_type,
-                        )
-                        # Rotation auto : garder max 10 backups auto
-                        backup_manager.cleanup_old_backups(server.id, keep=10, backup_type="auto")
-                        logger.info(f"Backup auto réussi: {result.get('filename', '?')}")
-                    except Exception as e:
-                        logger.error(f"❌ Backup auto échoué: {e}")
+                try:
+                    result = auto_backup(server)
+                    done = True
+                    logger.info(f"Backup auto réussi: {result.get('filename', '?')}")
+                except Exception as e:
+                    logger.error(f"❌ Backup auto échoué: {e}")
 
             elif task.task_type == "restart":
                 if backup_manager.is_restoring(server.id):
@@ -71,6 +85,7 @@ def _execute_task(task_id: int):
                         docker_manager.stop_container(server.docker_id)
                         docker_manager.start_container(server.docker_id)
                         server.status = "running"
+                        done = True
                         logger.info(f"Restart auto réussi: '{server.name}'")
                     except Exception as e:
                         logger.error(f"❌ Restart auto échoué: {e}")
@@ -102,12 +117,14 @@ def _execute_task(task_id: int):
                     _stop_bot_process(bot, db)
                     if _start_bot_process(bot, db):
                         logger.info(f"Bot '{bot.name}' redémarré par scheduler")
+                done = True
 
             except Exception as e:
                 logger.error(f"❌ Tâche bot échouée: {e}")
 
-        # Mettre à jour les timestamps
-        task.last_run = datetime.utcnow()
+        # « Dernier » sur le site : une exécution ratée n'en est pas une
+        if done:
+            task.last_run = datetime.utcnow()
         task.next_run = compute_next_run(task)
         db.commit()
 

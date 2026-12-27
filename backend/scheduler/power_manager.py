@@ -199,8 +199,9 @@ def graceful_shutdown() -> dict:
     """
     from backend.database import SessionLocal
     from backend.game_server.models import GameServer
-    from backend.game_server import docker_manager, backup_manager
+    from backend.game_server import docker_manager
     from backend.bots.models import Bot
+    from backend.scheduler.engine import auto_backup
 
     summary = {
         "backups_created": 0,
@@ -216,13 +217,7 @@ def graceful_shutdown() -> dict:
         for server in servers:
             if server.docker_id:
                 try:
-                    backup_manager.create_backup(
-                        server_id=server.id,
-                        server_name=server.name,
-                        docker_id=server.docker_id,
-                        backup_type="auto",
-                        game_type=server.game_type,
-                    )
+                    auto_backup(server)
                     summary["backups_created"] += 1
                     logger.info(f"🌙 Backup pré-extinction: '{server.name}'")
                 except Exception as e:
