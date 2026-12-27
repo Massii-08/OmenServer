@@ -11,7 +11,8 @@ from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from backend.bots.harvester.crawl import next_page_url
-from backend.bots.harvester.fetch import FetchError, PushbackError
+from backend.bots.harvester.fetch import (
+    FetchError, PushbackError, TransientError, unresolved)
 
 
 def _same_host_public_filter(url, source_url):
@@ -26,8 +27,8 @@ def _same_host_public_filter(url, source_url):
         from backend import net_guard
     except Exception:  # pragma: no cover — defensive
         return False
-    if not net_guard.is_public_url(url):
-        return False
+    if not net_guard.is_public_url(url) and not unresolved(url):
+        return False        # un DNS muet n'est pas un refus : le fetcher recontrôle
     try:
         return urlparse(url).hostname == urlparse(source_url).hostname
     except (ValueError, AttributeError):
@@ -43,6 +44,7 @@ class Engine(object):
                  error_backoff_s: float = 10.0,
                  pacer=None, max_pushback_retries: int = 5,
                  recommend_after: int = 5,
+                 max_transient_retries: int = 8,
                  on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
                  url_filter: Optional[Callable[[str, str], bool]] = None) -> None:
         self.store = store
@@ -62,7 +64,9 @@ class Engine(object):
         self._pacer = pacer
         self.max_pushback_retries = max_pushback_retries
         self.recommend_after = recommend_after
+        self.max_transient_retries = max_transient_retries
         self._pushbacks = {}  # type: Dict[str, int]
+        self._transient = {}  # type: Dict[str, int]
         self._empty = {}  # type: Dict[str, int]   # pages 0-record (B)
         # reco de tier : blocages consécutifs SANS progrès (remis à 0 sur tout
         # fetch réussi) ; l'événement n'est émis qu'UNE fois par run.
@@ -104,6 +108,22 @@ class Engine(object):
         elif self._jitter is not None:
             self._sleep(self._jitter())
 
+    def _retry_later(self, url: str, error: TransientError) -> bool:
+        """Panne passagère : l'URL reste dans la frontière et on la réessaie, de plus
+        en plus tard (~30 min en tout). Si la panne dure, ou si rien n'a encore été
+        récolté, on s'arrête là : la moisson reste à reprendre au lieu de se dire
+        terminée. store.json n'est pas réécrit : sa date reste celle du dernier
+        progrès, dont dépend la reprise au démarrage."""
+        n = self._transient.get(url, 0) + 1
+        if n > (self.max_transient_retries if self.store.counts()["done"] else 0):
+            raise error
+        self._transient[url] = n
+        wait = min(self.error_backoff_s * 2 ** (n - 1), 600.0)
+        self._event({"type": "fetch_retry", "url": url, "attempt": n,
+                     "wait_s": wait, "message": str(error)[:200]})
+        self._sleep(wait)
+        return True
+
     def step(self) -> bool:
         if self._should_stop():
             return False
@@ -137,10 +157,12 @@ class Engine(object):
             self._progress()
             self._sleep(self.error_backoff_s)
             return True
-        except FetchError:
+        except FetchError as e:
             # échec NON-blocage (4xx/5xx/timeout) -> casse le streak de blocages :
             # 'consécutifs' = strictement des PushbackError d'affilée (reco fiable).
             self._consec_pushbacks = 0
+            if isinstance(e, TransientError):
+                return self._retry_later(url, e)
             self.store.add_error()
             self.store.mark_done(url)
             self.store.save()
@@ -171,11 +193,14 @@ class Engine(object):
                 self.store.add_error()   # abandon après N essais -> on poursuit
 
         if self.plan.get("mode") == "pagination":
-            nxt = next_page_url(html, url, self.plan.get("next_selector") or {})
+            # le lien part de la page AFFICHÉE : après une redirection (/liste ->
+            # /liste/, site -> www.site), l'adresse demandée n'est plus la bonne base.
+            base = getattr(self.fetcher, "last_url", None) or url
+            nxt = next_page_url(html, base, self.plan.get("next_selector") or {})
             # filtre anti-SSRF : un next-link interne / hors-host n'entre pas dans
             # le frontier (sinon un site malveillant pourrait nous faire viser
             # 127.0.0.1 ou un domaine arbitraire via la pagination).
-            if nxt and self._url_filter(nxt, url):
+            if nxt and self._url_filter(nxt, base):
                 self.store.add_todo(nxt)
             elif nxt:
                 self._event({"type": "url_skipped", "url": nxt, "reason": "ssrf_filter"})

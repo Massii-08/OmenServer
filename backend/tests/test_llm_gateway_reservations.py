@@ -254,6 +254,16 @@ def test_append_ledger_signale_l_echec(ready):
     assert gw._append_ledger(str(ready.state_dir), {"a": 1}, T0) is False
 
 
+def test_une_ligne_coupee_n_avale_pas_la_depense_suivante(ready):
+    """Disque plein, coupure de courant : le journal finit au milieu d'une ligne."""
+    ready.seed_spend(1.0)
+    with open(str(ready.state_dir / ("usage-%s.jsonl" % MONTH)), "a") as f:
+        f.write('{"ts": 1, "backend": "api", "cost_')
+    paid = _call(Factory(FakeClient())).cost_usd
+    assert paid > 0
+    assert gw.status(now=Clock())["spent_usd"] == pytest.approx(1.0 + paid)
+
+
 def test_threads_du_meme_processus(ready):
     ready.seed_spend(9.60)
     gate, flying = threading.Event(), []

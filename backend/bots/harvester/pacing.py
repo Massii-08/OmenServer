@@ -10,7 +10,9 @@ class AdaptivePacer(object):
     def __init__(self, base_interval_s, max_interval_s=300.0,
                  backoff_factor=2.0, recover_factor=0.5):
         self.base = float(base_interval_s)
-        self.max = float(max_interval_s)
+        # un plancher au-dessus du plafond (Crawl-delay de 10 min) l'emporte : une
+        # pénalité ne doit jamais faire accélérer
+        self.max = max(float(max_interval_s), self.base)
         self.backoff_factor = float(backoff_factor)
         self.recover_factor = float(recover_factor)
         self.current = self.base

@@ -9,6 +9,7 @@ Chemin complet du binaire car le service systemd a un PATH minimal."""
 import json
 import os
 import subprocess
+import tempfile
 from typing import Any, Callable, Dict, Optional
 
 from backend import llm_gateway as gw
@@ -42,8 +43,11 @@ def _cli_text(prompt: str, model: str, timeout: int, run: Callable,
     if model:
         cmd += ["--model", model]
     extra = {} if env is None else {"env": env}
-    proc = run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
-               **extra)
+    # Dossier VIDE : ni CLAUDE.md ni fichiers du projet, le prompt contient le HTML
+    # d'un site extérieur.
+    with tempfile.TemporaryDirectory(prefix="harvester-llm-") as cwd:
+        proc = run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
+                   cwd=cwd, **extra)
     if proc.returncode != 0:
         raise RuntimeError("claude cli rc={0}: {1}".format(
             proc.returncode, (proc.stderr or "")[:200]))

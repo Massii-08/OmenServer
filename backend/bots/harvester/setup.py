@@ -45,7 +45,7 @@ def build_setup_prompt(url: str, instructions: str, sample_html: str, tier: str)
         '    "item_selector": {{"tag": "...", "class": "..."}},   // the repeating record container\n'
         '    "fields": {{ "<field_name>": {{"selector": <sel>, "extract": "<how>"}} , ... }}\n'
         "  }},\n"
-        '  "plan": {{"mode": "pagination"|"sitemap", "next_selector": {{"tag": "...", "class": "..."}} }},\n'
+        '  "plan": {{"mode": "pagination", "next_selector": <sel of the "next page" link> }},\n'
         '  "pacing": {{"min_interval_s": <float>, "jitter": [<lo>, <hi>]}}\n'
         "}}\n\n"
         "=== SELECTOR RULES ===\n"

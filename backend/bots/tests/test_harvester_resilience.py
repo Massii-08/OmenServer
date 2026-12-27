@@ -109,3 +109,39 @@ def test_rehydrate_does_not_clobber_inmemory_job(tmp_path, monkeypatch):
     R.rehydrate_jobs(is_alive=lambda p: True)
     assert R._harvester_jobs["a1"] is sentinel       # live handle preserved
 
+
+
+# --- une moisson en échec se dit en échec, et n'en bloque aucune autre ----------------
+
+def _log(rd, *events):
+    with open(os.path.join(rd, "run.log"), "a", encoding="utf-8") as f:
+        for ev in events:
+            f.write((ev if isinstance(ev, str) else json.dumps(ev)) + "\n")
+
+
+def test_status_error_quand_la_moisson_a_fini_en_erreur(tmp_path):
+    def mort(p):
+        return False
+    rd = _seed_run(tmp_path, "e1", pid=4242)
+    _log(rd, {"type": "progress", "counts": {}}, {"type": "error", "message": "recette"})
+    assert R._status_from_disk(rd, is_alive=mort) == "error"
+    # Relancée puis tuée par un redémarrage : l'erreur d'avant ne compte plus.
+    _log(rd, {"type": "progress", "counts": {}})
+    assert R._status_from_disk(rd, is_alive=mort) == "interrupted"
+    # Arrêtée à la main : c'est « arrêtée ».
+    _log(rd, {"type": "error", "message": "x"})
+    open(os.path.join(rd, "stop.flag"), "w").close()
+    assert R._status_from_disk(rd, is_alive=mort) == "stopped"
+
+
+def test_un_dossier_illisible_ne_bloque_ni_reprise_ni_purge(tmp_path, monkeypatch, caplog):
+    for job_id in ("a-illisible", "b-tuee"):
+        _seed_run(tmp_path, job_id, pid=4242)
+    (tmp_path / "a-illisible" / "config.json").write_text('{"url": "ht')
+    monkeypatch.setattr(R, "HARVESTER_RUNS_DIR", str(tmp_path))
+    monkeypatch.setattr(R, "_harvester_jobs", {})
+    lancees = []
+    assert R.resume_interrupted_runs(launch=lambda rd, job: lancees.append(rd),
+                                     is_alive=lambda p: False) == ["b-tuee"]
+    assert [os.path.basename(rd) for rd in lancees] == ["b-tuee"]
+    assert "a-illisible" in caplog.text

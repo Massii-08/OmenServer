@@ -30,6 +30,7 @@ from backend.bots.harvester.fetch import (
     FetchError,
     PushbackError,
     RateLimiter,
+    TransientError,
     _parse_retry_after,
     is_challenge,
 )
@@ -166,7 +167,8 @@ class UnblockerFetcher(object):
         if st is not None and st >= 400:
             if st in (429, 503):
                 raise PushbackError("unblocker target HTTP {0}".format(st), status=st)
-            raise FetchError("unblocker target HTTP {0}".format(st))
+            raise (TransientError if st >= 500 else FetchError)(
+                "unblocker target HTTP {0}".format(st))
         val = data.get(self.result_field)
         if isinstance(val, str) and val:
             return val
@@ -183,6 +185,7 @@ class UnblockerFetcher(object):
                 "HARVESTER_UNBLOCKER_ENDPOINT) dans .env")
         client = self._get_client()
         last = None  # type: Optional[str]
+        failure = FetchError
         for attempt in range(self.retries):
             self.rate.wait()
             try:
@@ -192,7 +195,7 @@ class UnblockerFetcher(object):
                 # exception de requête à son nom de classe — jamais repr(e), qui
                 # porterait l'URL (donc la clé si key_in='query'). Couvre aussi
                 # les exceptions httpx hors HTTPError (InvalidURL, etc.).
-                last = type(e).__name__
+                last, failure = type(e).__name__, TransientError
             else:
                 sc = resp.status_code
                 # pushback : 429, ou 503 avec Retry-After -> l'engine recule
@@ -202,6 +205,7 @@ class UnblockerFetcher(object):
                         retry_after=_parse_retry_after(resp.headers.get("Retry-After")))
                 if sc >= 400:
                     last = "HTTP {0}".format(sc)
+                    failure = TransientError if sc >= 500 else FetchError
                 else:
                     # _read_body peut lever (enveloppe d'erreur / vide) -> pas
                     # de faux succès ; ces exceptions ne sont PAS rattrapées ici.
@@ -214,4 +218,4 @@ class UnblockerFetcher(object):
                     return html
             if attempt < self.retries - 1:
                 self._sleep(1.0 * (attempt + 1))  # back-off linéaire (transitoire)
-        raise FetchError("GET {0} via unblocker failed: {1}".format(url, last))
+        raise failure("GET {0} via unblocker failed: {1}".format(url, last))

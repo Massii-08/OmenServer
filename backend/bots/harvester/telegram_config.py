@@ -6,6 +6,7 @@ pas le code. Stockée côté serveur dans ``data/harvester_telegram.json`` en ch
 injectable (``DEFAULT_PATH`` surchargeable) -> tests offline."""
 import json
 import os
+import tempfile
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -26,18 +27,19 @@ def load(path=None):
 
 
 def save(cfg, path=None):
-    """Écrit la config. Le token est un secret -> le fichier NAÎT en 0o600
-    (création atomique via ``os.open``, pas de fenêtre world-readable) ;
-    ``os.fchmod`` couvre un fichier pré-existant aux autres permissions."""
+    """Écrit la config d'un coup : une écriture interrompue laisse l'ancienne intacte.
+    Le token est un secret -> le temporaire NAÎT en 0o600 (``mkstemp``) et remplace
+    le fichier, permissions comprises."""
     p = Path(path or DEFAULT_PATH)
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp = tempfile.mkstemp(prefix="." + p.name, suffix=".tmp", dir=str(p.parent))
     try:
-        os.fchmod(fd, 0o600)
-    except (AttributeError, OSError):
-        pass
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, str(p))
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def clear(path=None):
