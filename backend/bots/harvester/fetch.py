@@ -13,6 +13,10 @@ class FetchError(Exception):
     pass
 
 
+class TransientError(FetchError):
+    """Panne passagère (réseau, DNS, 5xx) : la même URL répondra sans doute plus tard."""
+
+
 class PushbackError(FetchError):
     """Le serveur demande de ralentir (429/Retry-After) ou nous challenge.
     Porte le status + un éventuel délai Retry-After (secondes)."""
@@ -67,11 +71,32 @@ class RateLimiter(object):
         self._last = now
 
 
+def unresolved(url):
+    """True si l'hôte ne se résout pas en ce moment (DNS ou réseau en panne) — à ne
+    pas confondre avec une adresse interdite, refusée pour de bon."""
+    import socket
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(url).hostname
+        if host:
+            socket.getaddrinfo(host, None)
+    except ValueError:      # adresse mal formée (UnicodeError compris)
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def _default_url_guard(url):
     """Garde anti-SSRF par défaut : lève si l'URL vise une cible interne/privée
-    ou un schéma non-http(s). Importé paresseusement pour rester découplé du
-    package backend en test (le guard est injectable)."""
+    ou un schéma non-http(s) ; ``TransientError`` si c'est le DNS qui ne répond pas.
+    Importé paresseusement pour rester découplé du package backend en test (le
+    guard est injectable)."""
     from backend import net_guard
+    if net_guard.is_public_url(url):
+        return
+    if unresolved(url):
+        raise TransientError("DNS : hôte introuvable pour {0}".format(url))
     net_guard.assert_public_url(url)
 
 
@@ -125,6 +150,8 @@ class HttpxFetcher(object):
             # garde anti-SSRF AVANT chaque requête (URL de départ + chaque hop)
             try:
                 self._url_guard(current)
+            except FetchError:
+                raise
             except Exception as e:  # UnsafeUrlError ou autre -> erreur de fetch propre
                 raise FetchError("URL bloquée (SSRF guard): {0}".format(type(e).__name__))
             resp = client.get(current)
@@ -141,6 +168,7 @@ class HttpxFetcher(object):
         import httpx  # lazy
         client = self._get_client()
         last = None  # type: Optional[str]
+        failure = FetchError
         for attempt in range(self.retries):
             self.rate.wait()
             try:
@@ -150,7 +178,7 @@ class HttpxFetcher(object):
                 # surfacé directement (le guard est déterministe).
                 raise
             except httpx.HTTPError as e:
-                last = repr(e)
+                last, failure = repr(e), TransientError
             else:
                 sc = resp.status_code
                 # pushback : surfacé tout de suite (l'engine adapte le pacing)
@@ -160,6 +188,7 @@ class HttpxFetcher(object):
                         retry_after=_parse_retry_after(resp.headers.get("Retry-After")))
                 if sc >= 400:
                     last = "HTTP {0}".format(sc)
+                    failure = TransientError if sc >= 500 else FetchError
                 else:
                     text = resp.text
                     if is_challenge(text):
@@ -167,7 +196,7 @@ class HttpxFetcher(object):
                     return text
             if attempt < self.retries - 1:
                 self._sleep(1.0 * (attempt + 1))  # linear back-off (transient errors)
-        raise FetchError("GET {0} failed: {1}".format(url, last))
+        raise failure("GET {0} failed: {1}".format(url, last))
 
 
 def get_once(url, timeout=20.0):
