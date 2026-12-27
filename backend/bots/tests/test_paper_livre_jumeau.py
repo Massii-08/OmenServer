@@ -592,7 +592,7 @@ def test_a_half_written_candle_is_not_a_crash():
 
 
 def test_a_lot_without_a_stop_only_leaves_at_its_deadline():
-    crash = bar("2026-11-05T09:00:00", 50, 51, 40, 45)
+    crash = bar("2026-11-05T09:00:00", 75, 76, 40, 45)
     out = replay(a_lot(stop=None), "long", [crash], "2026-11-05T12:00:00")
     assert (out["status"], out["mark"]) == ("open", 45)
 
@@ -621,11 +621,189 @@ def test_a_lot_earns_to_the_centime_what_the_real_engine_pays():
         real.book.cash_chf = 1e9
         real.enter(opened, symbol, side, qty, entry, None, days=2, fx=fx)
         trade = real.leave(closed, symbol, left_at, "manual", fx=fx)
+        halfway = math.sqrt(entry * left_at)
         out = twin.advance(
             twin._new_lot(qty, entry, 1.0, opened, None, plus_days(opened, 2), False),
-            side, symbol, [bar("2026-11-04T10:00:00", left_at, left_at, left_at, left_at)],
+            side, symbol, [bar(at, price, price, price, price) for at, price in (
+                ("2026-11-03T10:00:00", halfway), ("2026-11-04T10:00:00", left_at))],
             900, closed, lambda _instant: fx, profile)
         assert out["pnl_chf"] == trade["pnl_chf"], (symbol, side, qty, entry, left_at, fx)
+
+
+# =========================================================================== #
+#  Un cours qui saute d'un coup : division d'actions, pas résultat
+# =========================================================================== #
+
+@pytest.mark.parametrize("opening, split", [
+    (72, False), (140, False),                 # un vrai krach de 28 %, une offre d'achat
+    (71, True), (66.7, True), (10, True),      # 3 pour 2, 10 pour 1
+    (141, True), (1000, True),                 # regroupement
+])
+def test_an_impossible_jump_is_not_a_result(opening, split):
+    """Ni le stop ni l'échéance ne sont regardés : rien de cette bougie ne compte.
+    Yahoo oublie parfois l'ouverture : la clôture la remplace."""
+    for at, first in (("2026-11-03T09:00:00", opening), ("2026-11-03T09:00:00", None),
+                      ("2026-11-13T09:00:00", opening), ("2026-11-13T09:00:00", None)):
+        rows = [bar("2026-11-02T10:15:00", 100, 101, 99, 100),
+                bar(at, first, opening, opening, opening)]
+        out = replay(a_lot(stop=99.5), "long", [rows[1]], "2026-11-13T12:00:00")
+        assert (out["status"] == "unmeasured", out["split"]) == (split, split)
+        out = replay(a_lot(stop=5000.0), "short", rows, "2026-11-13T12:00:00")
+        assert (out["status"] == "unmeasured", out["split"]) == (split, split)
+        if split:
+            assert (out["mark"], out["checked_until"], out["checked_price"]) == (
+                100, "2026-11-02T10:30:00", 100)
+
+
+def test_a_price_is_compared_with_the_last_one_known():
+    """Le titre double en deux semaines : aucun saut. Revenu d'un coup à son prix
+    d'entrée, c'en est un, même lu un autre jour."""
+    climb = [bar("2026-11-%02dT10:00:00" % (3 + day), p, p, p, p)
+             for day, p in enumerate((120, 150, 180, 200))]
+    lot = a_lot(days=30)
+    out = replay(lot, "long", climb, "2026-11-06T12:00:00")
+    assert (out["status"], out["mark"], out["checked_price"]) == ("open", 200, 200)
+    back = bar("2026-11-09T09:00:00", 100, 100, 100, 100)
+    for start, rows in ((lot, climb + [back]), (out, [back])):
+        fallen = replay(start, "long", rows, "2026-11-09T12:00:00")
+        assert (fallen["split"], fallen["mark"], fallen["checked_price"]) == (
+            True, 200, 200)
+    onward = bar("2026-11-09T09:00:00", 210, 210, 210, 210)
+    assert replay(out, "long", [onward], "2026-11-09T12:00:00")["mark"] == 210
+
+
+def test_a_price_still_moving_is_not_the_one_kept_for_later():
+    """La clôture d'une bougie en cours sert à la suivante, dans la même lecture ;
+    seule celle d'une bougie FINIE s'écrit."""
+    rows = [bar("2026-11-02T10:15:00", 100, 101, 99, 100),
+            bar("2026-11-02T10:30:00", 100, 130, 100, 130),
+            bar("2026-11-02T10:45:00", 170, 170, 170, 170)]
+    for now, until, kept in (("2026-11-02T10:59:00", None, None),
+                             ("2026-11-02T11:00:00", "2026-11-02T10:30:00", 100),
+                             ("2026-11-02T11:15:00", "2026-11-02T10:45:00", 130)):
+        out = replay(a_lot(), "long", rows, now)
+        assert (out["status"], out["mark"]) == ("open", 170)
+        assert (out["checked_until"], out["checked_price"]) == (until, kept)
+
+
+FLAT = [("2026-11-02T09:00", 100.0), ("2026-11-30T12:00", 100.0)]
+
+
+@pytest.mark.parametrize("scale", [0.1, 10.0])
+@pytest.mark.parametrize("side, stop", [("long", 95.0), ("short", 105.0)])
+@pytest.mark.parametrize("seen", ["between two readings", "inside one reading",
+                                  "at the first reading"])
+def test_a_share_split_leaves_the_line_unmeasured(desk, side, stop, seen, scale):
+    """Dix pour un le jeudi 5, cours économiquement IMMOBILE. Yahoo réécrit tout le
+    passé à la nouvelle échelle, ou fait tomber le cours d'un coup : le stop « saute »
+    et l'écart vaudrait 1 350 CHF sur 1 500."""
+    rewritten = [(at, price * scale) for at, price in FLAT]
+    sudden = FLAT[:1] + [("2026-11-05T08:59", 100.0), ("2026-11-05T09:00", 100.0 * scale),
+                         ("2026-11-30T12:00", 100.0 * scale)]
+    desk.yahoo.add("SPLT.SW", "europe", "CHF", FLAT)
+    desk.enter("2026-11-02T10:00:00", "SPLT.SW", side, 15, 100.0, stop, days=10)
+    desk.run("2026-11-02T10:05:00")
+    desk.leave("2026-11-03T11:00:00", "SPLT.SW", 100.0, "threat")
+    if seen == "between two readings":
+        desk.run("2026-11-04T12:00:00")
+        assert lots()[0]["mark"] == 100.0
+    desk.yahoo.add("SPLT.SW", "europe", "CHF",
+                   sudden if seen == "inside one reading" else rewritten)
+    desk.run("2026-11-05T10:00:00")
+
+    def told(at):
+        view = desk.view(at, prices={"SPLT.SW": 100.0 * scale})
+        (row,) = view["rows"]
+        assert (row["twin"]["status"], row["twin"]["why"]) == ("unmeasured", "split")
+        assert (row["twin"]["pnl_chf"], row["diff_chf"], row["matured"]) == (
+            None, None, False)
+        assert (view["n_split"], view["n_unmeasured"], view["n_pending_scan"]) == (
+            1, 0, 0)
+        assert [view[k]["n"] for k in ("total", "matured", "judged")] == [0, 0, 0]
+    told("2026-11-05T10:00:00")
+    (first,) = lots()
+    assert first["checked_price"] == (None if seen == "at the first reading" else 100.0)
+
+    desk.yahoo.calls.clear()
+    desk.run("2026-11-05T15:55:00")
+    assert desk.yahoo.calls == []                      # comme tout lot non mesuré
+    desk.run("2026-11-05T16:00:00")
+    assert desk.yahoo.titles_read() == ["SPLT.SW"]
+    assert lots() == [dict(first, tried_at="2026-11-05T16:00:00")]
+    for day in range(6, 21):
+        desk.run("2026-11-%02dT12:00:00" % day)
+    told("2026-11-20T12:00:00")
+
+
+def test_a_wrong_price_of_one_day_heals(desk):
+    """Yahoo se trompe parfois sur UNE bougie, et la corrige : la ligne redevient
+    mesurée, et son résultat est celui d'un jumeau qui n'a rien vu."""
+    def story(wrong):
+        store.twin_path(COACH).unlink(missing_ok=True)
+        desk.yahoo.add("NESN.SW", "europe", "CHF", FLAT)
+        desk.run("2026-11-04T12:00:00")
+        if wrong:
+            desk.yahoo.add("NESN.SW", "europe", "CHF", [
+                ("2026-11-05T08:59", 100.0), ("2026-11-05T09:00", 10.0),
+                ("2026-11-05T09:14", 10.0), ("2026-11-05T09:15", 100.0)])
+        desk.run("2026-11-05T10:00:00")
+        seen = desk.view("2026-11-05T10:00:00")["n_split"]
+        desk.yahoo.add("NESN.SW", "europe", "CHF", FLAT)
+        desk.run("2026-11-05T16:00:00")
+        healed = desk.view("2026-11-05T16:00:00")
+        for hour in range(9, 15):
+            desk.run("2026-11-12T%02d:05:00" % hour)
+        return seen, healed, desk.view("2026-11-17T10:00:00"), lots()
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=10)
+    desk.leave("2026-11-03T11:00:00", "NESN.SW", 101.0, "threat")
+    quiet, shaken = story(False), story(True)
+    assert (quiet[0], shaken[0]) == (0, 1)
+    assert shaken[1:] == quiet[1:]
+    assert (shaken[1]["n_split"], shaken[1]["rows"][0]["twin"]["why"]) == (0, None)
+    assert (shaken[2]["matured"]["n"], lots()[0]["exit_reason"]) == (1, "deadline")
+
+
+def test_a_wrong_price_erased_leaves_no_trace():
+    """La bougie fausse a disparu, et rien ne l'a remplacée : le lot redevient ce
+    qu'il était, il n'est pas « sans cours »."""
+    before = replay(a_lot(), "long", [bar("2026-11-02T10:15:00", 100, 101, 99, 100)],
+                    "2026-11-02T12:00:00")
+    wrong = [bar("2026-11-03T09:00:00", 10, 10, 10, 10)]
+    shaken = replay(before, "long", wrong, "2026-11-03T12:00:00")
+    assert shaken == dict(before, status="unmeasured", split=True)
+    assert replay(shaken, "long", [bar("2026-11-02T10:00:00", 100, 101, 99, 100)],
+                  "2026-11-03T18:00:00") == before
+
+
+def test_a_real_crash_of_a_quarter_is_measured(desk):
+    desk.yahoo.add("NESN.SW", "europe", "CHF", FLAT[:1] + [
+        ("2026-11-05T08:59", 100.0), ("2026-11-05T09:00", 75.0),
+        ("2026-11-30T12:00", 75.0)])
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=10)
+    desk.leave("2026-11-03T11:00:00", "NESN.SW", 100.0, "threat")
+    desk.run("2026-11-05T10:00:00")
+    assert exit_of(lots()[0]) == ("stop", 75.0, "2026-11-05T09:00:00", -253.0)
+    view = desk.view("2026-11-17T10:00:00")
+    assert (view["n_split"], view["matured"]["n"]) == (0, 1)
+    assert view["rows"][0]["approx"] is False
+
+
+def test_a_split_line_nobody_touched_is_still_copied(desk):
+    """À l'échéance, le jumeau lit une division ; le vrai compte sort cinq minutes
+    plus tard, au même cours faux. Le coach n'a rien changé : l'écart vaut 0."""
+    desk.yahoo.add("SPLT.SW", "europe", "CHF", FLAT)
+    desk.enter("2026-11-02T10:00:00", "SPLT.SW", "long", 15, 100.0, 5.0, days=3)
+    desk.run("2026-11-02T10:05:00")
+    desk.yahoo.add("SPLT.SW", "europe", "CHF", [(at, p / 10) for at, p in FLAT])
+    desk.run("2026-11-05T10:20:00")
+    assert desk.view("2026-11-05T10:20:00")["n_split"] == 1
+    desk.leave("2026-11-05T10:25:00", "SPLT.SW", 10.0, "deadline")
+    desk.run("2026-11-05T10:25:00")
+    view = desk.view("2026-11-10T10:25:00")
+    (row,) = view["rows"]
+    assert (row["twin"]["mirrored"], row["twin"]["why"]) == (True, None)
+    assert row["diff_chf"] == 0.0
+    assert (view["n_split"], view["matured"]["n"], lots()[0]["split"]) == (0, 1, False)
 
 
 # =========================================================================== #
@@ -663,7 +841,8 @@ def test_what_was_there_before_the_twin_is_rebuilt(desk):
     desk.position("NESN.SW").stop_loss = 101.0
     line = only_line(observed(desk, "2026-11-02T10:00:00"))
     assert line["reconstructed"] is True
-    assert [(l["qty"], l["price"], l["stop"]) for l in line["lots"]] == [(10, 100.07, 95.0)]
+    assert [(l["qty"], l["price"], l["stop"]) for l in line["lots"]] == [
+        (10, 100.07, 95.0)]
 
 
 @pytest.mark.parametrize("horizon, deadline, assumed", [
@@ -722,10 +901,38 @@ def test_a_line_reinforced_then_closed_between_two_passes(desk):
     state = observed(desk, "2026-11-02T10:00:00")
     desk.enter("2026-11-04T11:30:00", "NESN.SW", "long", 5, 104.0, 96.0)
     desk.leave("2026-11-05T09:30:00", "NESN.SW", 96.0, "stop")
+    # Le passage d'avant date de cinq minutes : le jumeau n'a rien manqué, mais il
+    # ne saura jamais QUAND la ligne a été renforcée.
+    state["updated_at"] = "2026-11-05T11:55:00"
     first, second = only_line(observed(desk, "2026-11-05T12:00:00", state))["lots"]
     assert (second["qty"], second["price"], second["stop"]) == (5, 104.0, 96.0)
     assert second["opened_at"] == "2026-11-05T09:30:00"
     assert (second["mirrored"], first["mirrored"]) == (True, False)
+    assert (second["guessed"], first["guessed"]) == (True, False)
+
+
+@pytest.mark.parametrize("last_pass, guessed", [
+    ("2026-11-04T11:25:00", False), ("2026-11-04T08:30:00", False),
+    ("2026-11-04T08:29:59", True), (None, True),
+    ("2026-11-04T11:35:00", False), ("2027-11-04T11:30:00", True),   # horloge en avance
+])
+def test_a_reinforcement_is_dated_by_the_pass_before_it(desk, last_pass, guessed):
+    """Trois heures sans passage : ni la date du renfort, ni le stop qu'il avait
+    alors ne sont connus."""
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 15, 100.0, 94.0)
+    state = dict(observed(desk, "2026-11-02T10:00:00"), updated_at=last_pass)
+    desk.enter("2026-11-04T11:28:00", "NESN.SW", "long", 5, 104.0, 96.0)
+    first, second = only_line(observed(desk, "2026-11-04T11:30:00", state))["lots"]
+    assert (first["guessed"], second["guessed"]) == (False, guessed)
+
+
+@pytest.mark.parametrize("seen_at, reconstructed", [
+    ("2026-11-02T13:00:00", False), ("2026-11-02T13:00:01", True)])
+def test_a_line_first_seen_hours_later_is_rebuilt(desk, seen_at, reconstructed):
+    """Un renfort fait entre-temps s'est fondu dans son prix moyen."""
+    state = observed(desk, "2026-11-02T09:00:00")
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0)
+    assert only_line(observed(desk, seen_at, state))["reconstructed"] is reconstructed
 
 
 def test_more_shares_sold_in_one_pass_than_were_held_before_it(desk):
@@ -767,6 +974,18 @@ def test_a_real_line_without_a_stop_protects_only_a_lot_without_one(desk, stop,
     desk.position("NESN.SW").stop_loss = None
     (lot,) = only_line(observed(desk, "2026-11-03T10:00:00", state))["lots"]
     assert (lot["stop"], lot["diverged"]) == (stop, diverged)
+
+
+@pytest.mark.parametrize("side, start, moved, freed", [
+    ("long", 95.0, 97.0, False), ("long", 95.0, 90.0, True),
+    ("short", 105.0, 103.0, False), ("short", 105.0, 110.0, True)])
+def test_only_a_stop_wider_than_its_own_frees_a_lot(desk, side, start, moved, freed):
+    """Tant qu'un stop au moins aussi serré tient dans le vrai compte, celui du lot
+    n'a pas pu sauter : rien à télécharger."""
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", side, 10, 100.0, start)
+    desk.position("NESN.SW").stop_loss = moved
+    (lot,) = only_line(observed(desk, "2026-11-02T10:05:00"))["lots"]
+    assert (lot["stop"], lot["diverged"]) == (start, freed)
 
 
 def test_a_partial_exit_leaves_the_twin_whole(desk):
@@ -815,15 +1034,68 @@ def test_a_file_from_another_version_is_forgotten(desk):
     assert again["started_at"] == "2026-11-03T10:00:00"
 
 
-@pytest.mark.parametrize("field", ["fails", "fx", "mark", "mark_fx"])
-def test_a_number_that_is_not_one_rebuilds_the_line(desk, field):
-    """Relu tel quel, il arrêterait chaque passage, et tous les titres avec lui."""
+@pytest.mark.parametrize("bad", ["x", 1e308, True])
+@pytest.mark.parametrize("field", ["fails", "fx", "mark", "mark_fx", "stop",
+                                   "checked_price", "pnl_chf", "qty", "price"])
+def test_a_number_that_is_not_one_rebuilds_the_line(desk, field, bad):
+    """Relu tel quel, il arrêterait chaque passage, et tous les titres avec lui.
+    Trop grand, il rendrait la carte impossible à écrire."""
     _orphans(desk, 1)
     desk.run("2026-11-03T10:00:00")
     state = store.load_twin(COACH)
-    only_line(state)["lots"][0][field] = "x"
+    only_line(state)["lots"][0][field] = bad
     again = observed(desk, "2026-11-03T10:05:00", state)
     assert only_line(again) == only_line(observed(desk, "2026-11-03T10:05:00"))
+
+
+@pytest.mark.parametrize("bad", [None, 1, "x", float("nan")])
+@pytest.mark.parametrize("field", ["reconstructed", "repaired", "deadline_assumed",
+                                   "guessed", "diverged", "mirrored", "split",
+                                   "fx_assumed", "last_price"])
+def test_a_flag_that_is_not_one_rebuilds_the_line(desk, field, bad):
+    _orphans(desk, 1)
+    desk.run("2026-11-03T10:00:00")
+    state = store.load_twin(COACH)
+    line = only_line(state)
+    (line if field in line else line["lots"][0])[field] = bad
+    again = observed(desk, "2026-11-03T10:05:00", state)
+    assert only_line(again) == only_line(observed(desk, "2026-11-03T10:05:00"))
+
+
+def _places(node, path=()):
+    """Tous les endroits d'un fichier JSON, branches comprises."""
+    for key in (node if isinstance(node, dict) else range(len(node))):
+        yield path + (key,)
+        if isinstance(node[key], (dict, list)):
+            yield from _places(node[key], path + (key,))
+
+
+def test_no_damage_ever_hides_the_card(desk):
+    """Chaque valeur du fichier remplacée par n'importe quoi : la carte s'écrit
+    toujours en JSON strict, tout de suite, et le passage suivant va au bout."""
+    _abroad(desk)                                         # sorti seul, sur son stop
+    _orphans(desk, 1)                                     # ouvert, détaché
+    desk.enter("2026-11-03T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0)
+    desk.run("2026-11-03T10:00:00")
+    desk.enter("2026-11-04T10:00:00", "NESN.SW", "long", 5, 103.0, 98.0)
+    for at in ("2026-11-04T10:00:00", "2026-11-06T10:00:00"):
+        desk.run(at)
+    state, book, damages = store.load_twin(COACH), desk.book.to_dict(), 0
+    assert sorted(lot["status"] for lot in lots()) == ["closed", "open", "open", "open"]
+    for path in list(_places(state)):
+        for bad in (None, float("nan"), 1e308, -1, True, "x", [], {}):
+            broken = json.loads(json.dumps(state))
+            target = broken
+            for step in path[:-1]:
+                target = target[step]
+            target[path[-1]], damages = bad, damages + 1
+            view = twin.view(broken, book, {}, {}, "2026-11-06T10:05:00")
+            json.dumps(view, allow_nan=False)
+            assert view["n_lines"] == 3, (path, bad)
+            if damages % 7 == 0:
+                store.save_twin(COACH, broken)
+                assert twin.run("2026-11-06T10:05:00")["ran"] is True, (path, bad)
+    assert damages > 800
 
 
 def test_a_damaged_line_is_rebuilt_whatever_is_missing(desk):
@@ -885,8 +1157,10 @@ def test_the_deadline_is_copied(desk):
     desk.enter("2026-11-02T10:00:00", "NESN.SW", "short", 10, 100.0, 105.0, days=3)
     desk.leave("2026-11-05T10:00:00", "NESN.SW", 97.31, "deadline")
     desk.run("2026-11-05T10:00:00")
-    (row,) = desk.view("2026-11-05T10:05:00")["rows"]
-    assert (row["diff_chf"], row["intervention"], row["matured"]) == (0.0, "none", True)
+    for at, matured in (("2026-11-05T10:05:00", False), ("2026-11-10T10:00:00", True)):
+        (row,) = desk.view(at)["rows"]
+        assert (row["diff_chf"], row["intervention"], row["matured"]) == (
+            0.0, "none", matured)
 
 
 def test_a_reinforced_line_nobody_touched_is_worth_zero(desk):
@@ -1002,6 +1276,128 @@ def test_a_lot_stopped_on_its_own_never_copies_the_real_exit(desk, asleep):
 
 
 # =========================================================================== #
+#  Le VRAI moteur (``run_tick``) face au jumeau
+# =========================================================================== #
+
+def _tick(desk, at, candles=None):
+    """Un vrai tick : les objectifs d'abord, les stops ensuite. Puis le jumeau."""
+    desk.yahoo.now = ep(at)
+    pr.run_tick(desk.book, at, candles or (
+        lambda symbol: quotes.get_candles(symbol, pr.TICK_RANGE, pr.TICK_INTERVAL)),
+        lambda currency: 1.0)
+    desk.run(at, **({} if candles is None
+                    else {"fetch_candles": lambda symbol, _r, _i: candles(symbol)}))
+
+
+@pytest.mark.parametrize("side, moved, why", [
+    ("long", None, ["both"]), ("short", None, ["both"]),
+    ("long", 97.0, ["both"]), ("short", 103.0, ["both"]),        # resserré : lui aussi
+    ("long", 90.0, []), ("short", 110.0, []),                    # desserré : son choix
+])
+def test_a_target_and_a_stop_in_the_same_candle_prove_nothing(desk, rome_clock, side,
+                                                              moved, why):
+    """La bougie de 11:00 touche les deux. Le vrai moteur encaisse l'objectif avant de
+    regarder le stop, le jumeau garde la perte : personne ne sait lequel fut premier."""
+    up = 1 if side == "long" else -1
+    tape = [bar("2026-11-02T%s:00" % at, 100, 100.5, 99.5, 100)
+            for at in ("10:15", "10:30", "10:45")]
+    wide = (111, 94) if side == "long" else (106, 89)
+    tape += [bar("2026-11-02T11:00:00", 100, *wide, 100 + 10 * up),
+             bar("2026-11-02T11:15:00", 100 + 10 * up, 100 + 10 * up, 100 + 10 * up,
+                 100 + 10 * up)]
+    desk.enter("2026-11-02T10:05:00", "NESN.SW", side, 15, 100.0, 100.0 - 5 * up, days=5)
+    pr._append_target_order(desk.book, models.Order(
+        id="e", symbol="NESN.SW", side="buy" if side == "long" else "short",
+        kind="market", qty=15, created_at="2026-11-02T10:05:00", currency="CHF"),
+        100.0 + 10 * up, 15, "2026-11-02T10:05:00")
+    if moved:
+        desk.position("NESN.SW").stop_loss = moved
+    _tick(desk, "2026-11-02T11:20:00", lambda symbol: tape)
+    view = desk.view("2026-11-12T10:05:00")
+    (row,) = view["rows"]
+    assert (row["real"]["exit_reason"], row["twin"]["exit_reason"]) == (
+        "limit_fill", "stop")
+    assert (row["real"]["pnl_chf"], row["twin"]["pnl_chf"]) == (147.0, -78.0)
+    assert (row["approx_why"], row["matured"]) == (why, not why)
+    assert view["judged"]["n"] == (0 if why else 1)
+    desk.book.trades[-1].final_stop = None                       # avant le 11/11/2026
+    assert desk.view("2026-11-12T10:05:00")["rows"][0]["approx_why"] == ["both"]
+
+
+@pytest.mark.parametrize("stop, seen_open, second_exit, why", [
+    (101.0, True, ("deadline", 108.0, "2026-11-11T10:00:00", 37.0), []),
+    (101.0, False, ("stop", 98.56, "2026-11-03T14:05:00", -57.4), ["late"]),
+    (95.0, True, ("stop", 95.0, "2026-11-04T14:05:00", -93.0), []),
+])
+def test_a_reinforcement_ignores_a_fall_from_before_it(desk, rome_clock, stop, seen_open,
+                                                       second_exit, why):
+    """Creux à 98,50 le matin, renfort à 14:00 et à 104. Son stop de 101 devient celui
+    de TOUTE la ligne, et le vrai moteur le compare aux bougies du matin (défaut
+    81c a) : il vend tout à tort. Le lot neuf ne copie pas cette vente, sauf si le
+    jumeau ne l'a découvert qu'ensuite : la ligne sort alors du verdict. Au stop du
+    premier lot, rien de tel : la copie reste juste."""
+    desk.yahoo.add("NESN.SW", "europe", "CHF", [
+        ("2026-11-02T09:00", 100.0), ("2026-11-03T10:00", 98.5),
+        ("2026-11-03T14:00", 104.0), ("2026-11-04T09:00", 106.0),
+        ("2026-11-04T10:00", 106.0 if stop > 100 else 94.0),
+        ("2026-11-11T10:00", 108.0), ("2026-11-20T09:00", 108.0)])
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=9)
+    _tick(desk, "2026-11-02T10:05:00")
+    _tick(desk, "2026-11-03T13:55:00")
+    desk.enter("2026-11-03T14:00:00", "NESN.SW", "long", 10, 104.0, stop)
+    if seen_open:
+        desk.run("2026-11-03T14:00:00")        # le même cycle que le renfort
+    for day in range(3, 12):
+        for clock in ("09:20", "14:05", "17:50"):
+            if (day, clock) > (3, "09:20"):
+                _tick(desk, "2026-11-%02dT%s:00" % (day, clock))
+    (trade,) = desk.book.trades
+    assert (trade.exit_reason, trade.final_stop, trade.qty) == ("stop", stop, 20)
+    first, second = lots()
+    assert exit_of(second) == second_exit
+    copied = second_exit[0] == "stop"
+    assert (second["mirrored"], first["mirrored"]) == (copied, stop == 95.0)
+    (row,) = desk.view("2026-11-17T12:00:00")["rows"]
+    assert (row["approx_why"], row["matured"]) == (why, not why)
+    assert row["intervention"] == ("none" if stop == 95.0 else "tight_stop")
+
+
+def test_a_late_reinforcement_keeps_the_copy(desk):
+    """Même vente, mais le lot a été vu quatre heures après : sa date est inconnue,
+    le rejouer depuis elle n'aurait pas de sens."""
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=9)
+    desk.run("2026-11-03T10:00:00")
+    desk.enter("2026-11-03T14:00:00", "NESN.SW", "long", 10, 104.0, 101.0)
+    desk.run("2026-11-03T18:00:00")
+    desk.leave("2026-11-04T10:00:00", "NESN.SW", 101.0, "stop")
+    desk.run("2026-11-04T10:00:00")
+    first, second = lots()
+    assert (second["guessed"], second["mirrored"]) == (True, True)
+    assert first["mirrored"] is False
+
+
+@pytest.mark.parametrize("left_at, reason, why", [
+    ("2026-11-03T12:00:00", "limit_fill", []), ("2026-11-04T08:59:59", "limit_fill", []),
+    ("2026-11-04T09:00:00", "limit_fill", ["both"]),
+    ("2026-11-04T09:05:00", "threat", []),               # une décision, pas un objectif
+])
+def test_only_a_target_taken_once_the_stop_is_hit_is_a_doubt(desk, left_at, reason, why):
+    """Le stop du jumeau saute le 4 à l'ouverture. Un objectif pris avant est un vrai
+    gain du coach."""
+    desk.yahoo.add("NESN.SW", "europe", "CHF", [
+        ("2026-11-02T09:00", 100.0), ("2026-11-03T12:00", 110.0),
+        ("2026-11-04T12:00", 90.0), ("2026-11-30T12:00", 90.0)])
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=5)
+    desk.leave(left_at, "NESN.SW", 110.0, reason)
+    desk.run("2026-11-04T12:00:00")
+    assert exit_of(lots()[0])[::2] == ("stop", "2026-11-04T09:00:00")
+    view = desk.view("2026-11-12T10:00:00")
+    (row,) = view["rows"]
+    assert row["intervention"] == ("early" if reason == "threat" else "target")
+    assert (row["approx_why"], view["judged"]["n"]) == (why, 0 if why else 1)
+
+
+# =========================================================================== #
 #  Le lot détaché vit sa vie — ``run``
 # =========================================================================== #
 
@@ -1027,7 +1423,7 @@ def test_a_tightened_stop_leaves_the_twin_alone_until_its_deadline(desk):
     left_at = desk.yahoo.price("NESN.SW", ep("2026-11-12T10:00:00"))
     assert exit_of(lots()[0]) == ("deadline", left_at, "2026-11-12T10:00:00",
                                   round((left_at - 100.0) * 10 - 3.0, 2))
-    view = desk.view("2026-11-12T11:00:00")
+    view = desk.view("2026-11-17T10:00:00")
     row = view["rows"][0]
     assert (row["matured"], row["intervention"]) == (True, "tight_stop")
     assert row["diff_chf"] == round(57.0 - row["twin"]["pnl_chf"], 2) < 0
@@ -1084,6 +1480,53 @@ def test_a_loosened_stop_frees_the_lot_while_the_real_line_lives(desk):
     assert second["mark_at"] > first["mark_at"] and second["mark"] != first["mark"]
     row = desk.view("2026-11-04T17:00:00")["rows"][0]
     assert row["twin"]["pnl_chf"] == round(-53.0 + (second["mark"] - 97) * 5 - 3.0, 2)
+
+
+@pytest.mark.parametrize("cut, why", [
+    (None, []),
+    (("2026-11-04T10:45:00", "2026-11-04T11:15:00"), []),     # un simple redémarrage
+    (("2026-11-04T10:15:00", "2026-11-06T13:00:00"), ["late"]),
+])
+def test_a_reinforcement_made_while_the_twin_slept(desk, monkeypatch, cut, why):
+    """Renfort le 4 au stop de 96, stop resserré à 104 le 6. Rallumé après, le jumeau
+    donne au lot neuf ce stop-là et la date du jour : la ligne le dit."""
+    desk.yahoo.add("NESN.SW", "europe", "CHF", [
+        ("2026-11-02T09:00", 100.0), ("2026-11-04T11:00", 104.0),
+        ("2026-11-06T12:00", 110.0), ("2026-11-09T12:00", 108.0),
+        ("2026-11-10T09:00", 102.0), ("2026-11-30T12:00", 115.0)])
+    todo = {
+        "2026-11-02T10:00:00": lambda at: desk.enter(
+            at, "NESN.SW", "long", 15, 100.0, 94.0, days=9),
+        "2026-11-04T11:00:00": lambda at: desk.enter(
+            at, "NESN.SW", "long", 10, 104.0, 96.0),
+        "2026-11-06T12:00:00": lambda at: setattr(
+            desk.position("NESN.SW"), "stop_loss", 104.0),
+        "2026-11-09T12:00:00": lambda at: desk.leave(at, "NESN.SW", 108.0, "threat")}
+    for half_hours in range(0, 48 * 10):
+        at = plus_days("2026-11-02T10:00:00", half_hours / 48.0)
+        todo.get(at, lambda _at: None)(at)
+        monkeypatch.setattr(twin, "TWIN_BOOK", not (cut and cut[0] <= at < cut[1]))
+        desk.run(at)
+    view = desk.view("2026-11-16T10:00:00")
+    (row,) = view["rows"]
+    assert (row["lots"], row["twin"]["status"], row["approx_why"]) == (2, "closed", why)
+    assert [lot["stop"] for lot in lots()] == ([94.0, 104.0] if why else [94.0, 96.0])
+    assert (row["matured"], view["judged"]["n"]) == ((False, 0) if why else (True, 1))
+
+
+def test_a_late_reinforcement_is_told_even_when_it_is_copied(desk):
+    """Le stop de départ a sauté pour toute la ligne : l'écart vaut 0, mais le prix
+    et la date du second lot restent une déduction."""
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=5)
+    desk.run("2026-11-02T10:00:00")
+    desk.enter("2026-11-03T10:00:00", "NESN.SW", "long", 5, 103.0, 95.0)
+    desk.run("2026-11-03T14:00:00")
+    desk.leave("2026-11-04T10:00:00", "NESN.SW", 95.0, "stop")
+    desk.run("2026-11-04T10:00:00")
+    view = desk.view("2026-11-20T10:00:00")
+    (row,) = view["rows"]
+    assert (row["twin"]["mirrored"], row["diff_chf"]) == (True, 0.0)
+    assert (row["approx_why"], view["matured"]["n"]) == (["late"], 0)
 
 
 def test_a_line_from_last_summer_is_replayed_on_hourly_candles(desk):
@@ -1218,7 +1661,7 @@ def test_a_rate_missing_for_one_pass_is_asked_again(desk, monkeypatch, trouble):
     heures plus tard il a le bon, au centime du passage sain."""
     _abroad(desk)
     desk.run("2026-11-09T11:00:00")
-    (healthy,), row = lots(), desk.view("2026-11-09T11:00:00")["rows"][0]
+    (healthy,), row = lots(), desk.view("2026-11-12T10:00:00")["rows"][0]
     assert (row["matured"], row["approx"]) == (True, False)
     store.twin_path(COACH).unlink()
     desk.yahoo.calls.clear()
@@ -1235,10 +1678,10 @@ def test_a_rate_missing_for_one_pass_is_asked_again(desk, monkeypatch, trouble):
     else:
         desk.run("2026-11-09T11:00:00", fetch_candles=slow)
         assert desk.yahoo.pairs_read() == []           # les 30 s sont passées
-    (lot,), view = lots(), desk.view("2026-11-09T11:00:00")
+    (lot,), view = lots(), desk.view("2026-11-12T10:00:00")
     assert (lot["exit_fx"], lot["fx_assumed"]) == (0.92, True)
-    assert view["rows"][0]["approx"] is True
-    assert view["matured"]["n"] == 1                   # elle compte quand même
+    assert view["rows"][0]["approx_why"] == ["fx"]
+    assert view["matured"]["n"] == 0                   # en attendant, hors du verdict
 
     desk.yahoo.down.clear()
     desk.yahoo.calls.clear()
@@ -1247,7 +1690,7 @@ def test_a_rate_missing_for_one_pass_is_asked_again(desk, monkeypatch, trouble):
     desk.run("2026-11-09T17:00:00")
     assert desk.yahoo.calls == [("EURCHF=X", "2y", "1d")]
     assert lots() == [dict(healthy, tried_at="2026-11-09T17:00:00")]
-    assert desk.view("2026-11-09T17:00:00")["rows"] == [row]
+    assert desk.view("2026-11-12T10:00:00")["rows"] == [row]
 
 
 def test_a_rate_still_missing_is_tried_every_six_hours(desk):
@@ -1335,9 +1778,12 @@ def test_a_title_the_real_account_sold_is_still_priced(desk):
     row = desk.view("2026-11-04T12:00:00")["rows"][0]
     assert row["twin"]["pnl_chf"] == round(
         (lot["mark"] - 200.0) * 7 * lot["mark_fx"] - 3.0, 2)
-    assert (row["twin"]["stale"], row["approx"]) == (False, False)
-    row = desk.view("2026-11-20T12:00:00")["rows"][0]
-    assert (row["twin"]["stale"], row["approx"]) == (True, True)
+    # Un long week-end n'est pas un cours périmé : quatre jours pile vont encore.
+    for at, stale in (("2026-11-04T12:00:00", False), ("2026-11-08T12:00:00", False),
+                      ("2026-11-08T12:00:01", True)):
+        row = desk.view(at)["rows"][0]
+        assert (row["twin"]["stale"], row["approx"], row["approx_why"]) == (
+            stale, stale, ["old_price"] if stale else [])
 
 
 # =========================================================================== #
@@ -1473,6 +1919,8 @@ def test_the_limits_are_the_agreed_ones():
     assert (twin.SCAN_EVERY_S, twin.SCAN_CLOSED_S) == (3600, 21600)
     assert (twin.MIN_SAMPLE, twin.DEFAULT_HORIZON_D) == (30, 20)
     assert (twin.MAX_FAILS, twin.GIVE_UP_S) == (8, 10 * 86400)
+    assert (twin.LOOK_RISK, twin.WAIT_ALL_S, twin.JUMP) == (0.01, 5 * 86400, 1.4)
+    assert (twin.WATCH_GAP_S, twin.HEARTBEAT_S) == (3 * 3600, 3600)
     assert newswatch._TWIN_MAX_CYCLE_S == 150
 
 
@@ -1489,18 +1937,51 @@ def test_one_reading_per_currency_and_per_pass(desk):
     assert (len(desk.yahoo.titles_read()), len(desk.yahoo.pairs_read())) == (3, 1)
 
 
-@pytest.mark.parametrize("days", [["02"], ["02", "05"]])
-def test_a_window_too_short_is_widened(desk, days):
-    """Cinq jours de crypto sont cinq jours CIVILS : après cinq jours et demi
-    d'arrêt, le stop touché le premier soir serait resté invisible. Une ligne
-    plus récente lue avec elle n'y change rien : on part de la plus ancienne."""
-    desk.yahoo.add("SOL-USD", "crypto", "CHF", [
+def _needs_two_windows(desk, symbol, days=("02",)):
+    """Une crypto dont le stop a sauté le premier soir. Le 8, cinq jours CIVILS ne
+    remontent plus jusque-là : il faut une seconde lecture, plus large."""
+    desk.yahoo.add(symbol, "crypto", "CHF", [
         ("2026-11-02T12:00", 100.0), ("2026-11-02T18:00", 90.0),
         ("2026-11-03T06:00", 100.0)])
     for day in days:
-        desk.enter("2026-11-%sT12:00:00" % day, "SOL-USD", "long", 10, 99.0, 95.0,
-                   days=20)
-        desk.leave("2026-11-%sT12:05:00" % day, "SOL-USD", 99.0, "threat")
+        desk.enter("2026-11-%sT12:00:00" % day, symbol, "long", 10, 99.0, 95.0, days=20)
+        desk.leave("2026-11-%sT12:05:00" % day, symbol, 99.0, "threat")
+
+
+def test_a_title_cut_between_its_two_windows_waits_its_turn(desk, monkeypatch):
+    """Yahoo met 31 s à répondre : le temps manque pour la seconde fenêtre. Noté
+    « essayé », le titre laisse passer les autres ; il ne barre plus la route."""
+    _needs_two_windows(desk, "SOL-USD")
+    _orphans(desk, 1)
+    clock = [0.0]
+    monkeypatch.setattr(twin, "_clock", lambda: clock[0])
+
+    def slow(*args):
+        clock[0] += 31.0
+        return quotes.get_candles(*args)
+    assert desk.run("2026-11-08T00:30:00", fetch_candles=slow)["scanned"] == []
+    (lot,) = lots("SOL-USD")
+    assert (lot["status"], lot["mark"], lot["fails"]) == ("open", None, 0)
+    assert desk.run("2026-11-08T00:35:00", fetch_candles=slow)["scanned"] == ["T00.PA"]
+    assert desk.yahoo.titles_read() == ["SOL-USD", "T00.PA"]
+    assert desk.run("2026-11-08T01:30:00")["scanned"] == ["SOL-USD"]   # une heure après
+    assert exit_of(lots("SOL-USD")[0])[:2] == ("stop", 95.0)
+
+
+def test_a_title_once_started_is_finished_beyond_the_quota(desk):
+    names = _orphans(desk, 3) + ["ZEC-USD"]
+    _needs_two_windows(desk, "ZEC-USD")
+    assert desk.run("2026-11-08T00:30:00")["scanned"] == names
+    assert desk.yahoo.calls[3:] == [("ZEC-USD", "5d", "15m"), ("ZEC-USD", "1mo", "15m")]
+    assert exit_of(lots("ZEC-USD")[0])[:2] == ("stop", 95.0)
+
+
+@pytest.mark.parametrize("days", [["02"], ["02", "05"]])
+def test_a_window_too_short_is_widened(desk, days):
+    """Après cinq jours et demi d'arrêt, le stop du premier soir serait resté
+    invisible. Une ligne plus récente lue avec elle n'y change rien : on part de
+    la plus ancienne."""
+    _needs_two_windows(desk, "SOL-USD", days)
     desk.run("2026-11-08T00:30:00")
     assert [c[1:] for c in desk.yahoo.calls] == [("5d", "15m"), ("1mo", "15m")]
     first, others = lots()[0], lots()[1:]
@@ -1520,9 +2001,11 @@ def test_a_line_without_any_candle_is_unmeasured_and_heals(desk, trouble):
     getattr(desk.yahoo, trouble).add(name)
     desk.run("2026-11-03T10:00:00")
     view = desk.view("2026-11-03T10:00:00", prices={name: 101.0})
-    assert view["rows"][0]["twin"]["status"] == "unmeasured"
+    twin_side = view["rows"][0]["twin"]
+    assert (twin_side["status"], twin_side["why"]) == ("unmeasured", "no_data")
     assert view["rows"][0]["diff_chf"] is None
     assert (view["n_unmeasured"], view["n_pending_scan"], view["total"]["n"]) == (1, 0, 0)
+    assert view["n_split"] == 0
 
     getattr(desk.yahoo, trouble).clear()
     desk.run("2026-11-03T15:00:00")                 # pas avant 6 heures
@@ -1571,7 +2054,8 @@ def test_a_delisted_title_leaves_at_its_last_price(desk):
                             round((seen["mark"] - 100.0) * 10 - 3.0, 2))
     assert (lot["last_price"], lot["fx_assumed"]) == (True, False)
     view = desk.view("2026-12-02T16:00:00")
-    assert (view["rows"][0]["approx"], view["matured"]["n"]) == (True, 1)
+    assert (view["rows"][0]["approx_why"], view["total"]["n"], view["matured"]["n"]) == (
+        ["old_price"], 1, 0)
     desk.yahoo.calls.clear()
     desk.run("2026-12-20T10:00:00")
     assert desk.yahoo.calls == []                      # plus une lecture en vain
@@ -1669,13 +2153,36 @@ def test_switched_off_there_is_no_file_and_no_network(desk, monkeypatch):
     assert desk.view("2026-11-03T10:00:00") == {"enabled": False}
 
 
-def test_nothing_new_nothing_written(desk):
+def test_nothing_new_is_written_once_an_hour(desk):
+    """La date du dernier passage dit si un renfort est vu à temps, et si le jumeau
+    tourne encore : elle reste fraîche. Entre-temps, rien n'est écrit."""
     desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0)
     assert desk.run("2026-11-02T10:00:00")["saved"] is True
-    before = store.twin_path(COACH).read_bytes()
-    assert desk.run("2026-11-02T10:05:00")["saved"] is False
-    assert store.twin_path(COACH).read_bytes() == before
-    assert store.load_twin(COACH)["updated_at"] == "2026-11-02T10:00:00"
+    before, state = store.twin_path(COACH).read_bytes(), store.load_twin(COACH)
+    for at in ("2026-11-02T10:00:00", "2026-11-02T10:05:00", "2026-11-02T10:59:59"):
+        assert desk.run(at)["saved"] is False
+        assert store.twin_path(COACH).read_bytes() == before
+    assert state["updated_at"] == "2026-11-02T10:00:00"
+    assert desk.run("2026-11-02T11:00:00")["saved"] is True
+    assert store.load_twin(COACH) == dict(state, updated_at="2026-11-02T11:00:00")
+
+
+def test_a_date_of_the_future_is_written_again(desk):
+    """Un passage joué à la mauvaise heure : la date attendrait un an."""
+    desk.run("2026-11-02T10:00:00")
+    twin.run("2027-11-02T10:00:00")
+    assert desk.view("2026-11-02T10:05:00")["behind"] is True
+    assert desk.run("2026-11-02T10:05:00")["saved"] is True
+    assert store.load_twin(COACH)["updated_at"] == "2026-11-02T10:05:00"
+
+
+def test_the_page_knows_when_the_twin_no_longer_runs(desk):
+    """Un cycle de veille toujours trop long l'arrête sans un bruit."""
+    assert desk.view("2026-11-02T09:00:00")["behind"] is True          # jamais passé
+    desk.run("2026-11-02T10:00:00")
+    assert [desk.view(at)["behind"] for at in (
+        "2026-11-02T10:00:00", "2026-11-02T13:00:00", "2026-11-02T13:00:01")] == [
+        False, False, True]
 
 
 def test_the_first_pass_dates_the_start_even_on_an_empty_book(desk):
@@ -1876,28 +2383,47 @@ def test_a_broken_twin_never_breaks_the_page(tmp_path, monkeypatch):
     assert answer.json()["twin"] is None and answer.json()["capital"]
 
 
-@pytest.mark.parametrize("field", ["updated_at", "repaired", "deadline_assumed"])
-def test_a_damaged_twin_file_only_hides_its_card(tmp_path, monkeypatch, caplog, field):
+def test_a_block_json_cannot_write_only_hides_its_card(tmp_path, monkeypatch, caplog):
     """JSON strict ne sait pas écrire un NaN : sans contrôle, la réponse ENTIÈRE
     échoue, et plus une donnée du vrai compte n'arrive à l'écran."""
     client, _market = make_client(tmp_path, monkeypatch)
     account = Desk()
     account.enter("2026-08-03T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0)
+    store.save_portfolio(COACH, account.book.to_dict())
+    monkeypatch.setattr(twin, "view",
+                        lambda *a: {"enabled": True, "n_lines": float("nan")})
+    answer = client.get("/api/paper/coach-trader")
+    assert (answer.status_code, answer.json()["twin"]) == (200, None)
+    assert "livre jumeau" in caplog.text
+    monkeypatch.undo()
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path / "autre")
+    client, _market = make_client(tmp_path / "bis", monkeypatch)
+    store.save_portfolio(COACH, account.book.to_dict())
+    monkeypatch.setattr(twin, "TWIN_BOOK", False)
+    off = client.get("/api/paper/coach-trader").json()
+    assert dict(answer.json(), twin=None) == dict(off, twin=None)
+
+
+@pytest.mark.parametrize("field", ["updated_at", "repaired", "deadline_assumed",
+                                   "exit_reason"])
+def test_a_damaged_twin_file_gives_its_card_back(tmp_path, monkeypatch, field):
+    """Un NaN écrit dans le fichier masquait la carte, et pour toujours."""
+    client, _market = make_client(tmp_path, monkeypatch)
+    account = Desk()
+    account.enter("2026-08-03T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0)
+    account.leave("2026-08-04T10:00:00", "NESN.SW", 95.0, "stop")
     book = account.book.to_dict()
     store.save_portfolio(COACH, book)
-    state = twin.observe(None, book, "2026-08-03T10:00:00")
+    state = twin.observe(None, book, "2026-08-04T10:00:00")
     store.save_twin(COACH, state)
-    assert client.get("/api/paper/coach-trader").json()["twin"]["n_lines"] == 1
+    healthy = client.get("/api/paper/coach-trader").json()["twin"]
 
     (line,) = state["lines"].values()
     next(d for d in (state, line, line["lots"][0]) if field in d)[field] = float("nan")
     store.save_twin(COACH, state)
     answer = client.get("/api/paper/coach-trader")
-    assert (answer.status_code, answer.json()["twin"]) == (200, None)
-    assert "livre jumeau" in caplog.text
-    monkeypatch.setattr(twin, "TWIN_BOOK", False)
-    off = client.get("/api/paper/coach-trader").json()
-    assert dict(answer.json(), twin=None) == dict(off, twin=None)
+    assert (answer.status_code, answer.json()["twin"]) == (200, healthy)
+    assert healthy["n_lines"] == 1
 
 
 # =========================================================================== #
@@ -1905,19 +2431,20 @@ def test_a_damaged_twin_file_only_hides_its_card(tmp_path, monkeypatch, caplog, 
 # =========================================================================== #
 
 CONTRACT = {
-    "": ["enabled", "min_sample", "started_at", "updated_at", "since", "n_lines",
-         "n_reconstructed", "n_unmeasured", "n_pending_scan", "total", "matured",
-         "verdict", "by_intervention", "rows"],
+    "": ["enabled", "min_sample", "started_at", "updated_at", "behind", "since",
+         "n_lines", "n_reconstructed", "n_unmeasured", "n_split", "n_pending_scan",
+         "total", "matured", "verdict", "judged", "by_intervention", "rows"],
     "total": ["n", "real_chf", "twin_chf", "diff_chf"],
     "matured": ["n", "real_chf", "twin_chf", "diff_chf", "real_wins", "twin_wins",
-                "mean_diff_chf", "ci_low_chf", "ci_high_chf", "real_days",
-                "twin_days"],
+                "real_days", "twin_days"],
+    "judged": ["n", "next", "look"],
+    "look": ["n", "at", "mean_diff_chf", "low_chf", "high_chf", "confidence_pct"],
     "row": ["id", "symbol", "side", "currency", "qty", "opened_at", "reconstructed",
-            "repaired", "lots", "matured", "approx", "intervention", "real",
-            "twin", "diff_chf"],
+            "repaired", "lots", "matured", "approx", "approx_why", "intervention",
+            "real", "twin", "diff_chf"],
     "real": ["status", "pnl_chf", "exit_at", "exit_price", "exit_reason", "days"],
-    "twin": ["status", "pnl_chf", "exit_at", "exit_price", "exit_reason", "days",
-             "stop", "deadline", "deadline_assumed", "mirrored", "stale"],
+    "twin": ["status", "why", "pnl_chf", "exit_at", "exit_price", "exit_reason",
+             "days", "stop", "deadline", "deadline_assumed", "mirrored", "stale"],
 }
 
 
@@ -1925,10 +2452,12 @@ def test_the_view_keeps_the_contract_with_the_screen(desk):
     _tightened_and_stopped(desk)
     desk.run("2026-11-12T11:00:00")
     desk.enter("2026-11-12T11:00:00", "SAP.DE", "short", 3, 200.0, 210.0, days=5)
-    view = desk.view("2026-11-12T12:00:00", prices={"SAP.DE": 199.0})
+    view = desk.view("2026-11-17T12:00:00", prices={"SAP.DE": 199.0})
     assert list(view) == CONTRACT[""]
-    assert list(view["total"]) == CONTRACT["total"]
-    assert list(view["matured"]) == CONTRACT["matured"]
+    for name in ("total", "matured", "judged"):
+        assert list(view[name]) == CONTRACT[name]
+    look = _judged([1.0] * 30)["judged"]["look"]
+    assert list(look) == CONTRACT["look"] and look["at"] == "2026-10-14T10:00:00"
     for row in view["rows"]:
         assert list(row) == CONTRACT["row"]
         assert list(row["real"]) == CONTRACT["real"]
@@ -1951,8 +2480,10 @@ def test_an_empty_book_has_an_empty_view():
     view = twin.view(None, empty, {}, {}, "2026-11-02T10:00:00")
     assert (view["n_lines"], view["rows"], view["since"]) == (0, [], None)
     assert (view["verdict"], view["by_intervention"]) == ("too_few", {})
-    assert (view["matured"]["mean_diff_chf"], view["matured"]["ci_low_chf"]) == (None, None)
+    assert view["judged"] == {"n": 0, "next": 30, "look": None}
+    assert (view["matured"]["n"], view["matured"]["real_days"]) == (0, None)
     assert view["started_at"] == "2026-11-02T10:00:00" and view["updated_at"] is None
+    assert (view["behind"], view["n_split"]) == (True, 0)
 
 
 def test_the_screen_never_lags_behind_the_real_book(desk):
@@ -1991,7 +2522,8 @@ def test_an_early_loss_of_the_twin_waits_for_its_deadline(desk):
     assert view["rows"][0]["twin"]["status"] == "closed"
     assert (view["total"]["n"], view["matured"]["n"]) == (1, 0)
     assert view["by_intervention"] == {}
-    assert desk.view("2026-11-12T10:00:00")["matured"]["n"] == 1
+    assert [desk.view(at)["matured"]["n"] for at in (
+        "2026-11-12T10:00:00", "2026-11-17T09:59:59", "2026-11-17T10:00:00")] == [0, 0, 1]
 
 
 def test_an_assumed_deadline_never_counts_in_the_verdict(desk):
@@ -2005,7 +2537,8 @@ def test_an_assumed_deadline_never_counts_in_the_verdict(desk):
     view = desk.view("2026-11-02T10:00:00")
     (row,) = view["rows"]
     assert (row["twin"]["status"], row["twin"]["deadline_assumed"]) == ("closed", True)
-    assert (row["matured"], row["approx"]) == (False, True)
+    assert (row["matured"], row["approx"], row["approx_why"]) == (
+        False, True, ["deadline"])
     assert (view["total"]["n"], view["total"]["diff_chf"]) == (1, row["diff_chf"])
     assert (view["matured"]["n"], view["by_intervention"]) == (0, {})
 
@@ -2016,6 +2549,50 @@ def test_an_assumed_deadline_never_counts_in_the_verdict(desk):
     copied = desk.view("2026-11-02T10:00:00")["rows"][0]
     assert (copied["matured"], copied["approx"], copied["diff_chf"]) == (
         False, False, 0.0)
+
+
+def test_an_approximate_line_says_why_and_never_counts(desk):
+    """Trois suppositions à la fois, toujours dans le même ordre : échéance de notre
+    choix, titre radié sorti à son dernier cours, taux du jour introuvable."""
+    _abroad(desk)
+    desk.book.trades[0].thesis_deadline = desk.book.trades[0].horizon_days = None
+    desk.yahoo.add("SAP.DE", "europe", "EUR", [("2026-11-02T00:00", 200.0),
+                                                ("2026-11-05T09:00", 204.0)])
+    desk.yahoo.down.add("EURCHF=X")
+    desk.run("2026-11-04T12:00:00")
+    desk.yahoo.unknown.add("SAP.DE")
+    for quarter in range(0, 10):
+        desk.run(plus_days("2026-12-03T10:00:00", quarter / 4.0))
+    view = desk.view("2026-12-10T10:00:00")
+    (row,) = view["rows"]
+    assert (row["approx"], row["approx_why"]) == (True, ["deadline", "old_price", "fx"])
+    assert (view["total"]["n"], view["matured"]["n"]) == (1, 0)
+    assert view["by_intervention"] == {}
+
+
+def test_a_real_line_still_open_after_its_deadline_does_not_count(desk):
+    """Le coach garde le titre : le jumeau est sorti, mais son écart bouge encore."""
+    desk.yahoo.add("NESN.SW", "europe", "CHF", [("2026-11-02T09:00", 100.0),
+                                                ("2026-11-20T09:00", 110.0)])
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=3)
+    desk.run("2026-11-05T11:00:00")
+    view = desk.view("2026-11-19T10:00:00", prices={"NESN.SW": 109.0})
+    (row,) = view["rows"]
+    assert (row["real"]["status"], row["twin"]["status"]) == ("open", "closed")
+    assert row["diff_chf"] is not None and row["approx"] is False
+    assert (row["matured"], view["matured"]["n"], view["total"]["n"]) == (False, 0, 1)
+
+
+def test_a_twin_not_read_since_its_deadline_does_not_count(desk):
+    """Le jumeau ne tourne plus : son lot attend toujours, au cours de l'écran. Ce
+    latent n'est pas un résultat."""
+    _tightened_and_stopped(desk)
+    desk.run("2026-11-10T12:00:00")
+    view = desk.view("2026-11-20T10:00:00", prices={"NESN.SW": 104.0})
+    (row,) = view["rows"]
+    assert (row["real"]["status"], row["twin"]["status"]) == ("closed", "open")
+    assert (row["approx"], view["behind"]) == (False, True)
+    assert (row["matured"], view["total"]["n"], view["matured"]["n"]) == (False, 1, 0)
 
 
 def test_an_old_line_is_judged_with_the_fees_it_really_paid(desk):
@@ -2079,50 +2656,217 @@ def test_what_the_coach_changed_is_named(desk, side, exits, kind):
     assert desk.view("2026-11-03T10:00:00")["rows"][0]["intervention"] == kind
 
 
-def _portfolio_of(diffs):
-    """Un compte sans frais dont chaque ligne ``i`` vaut ``diffs[i]`` d'écart :
-    le réel sort à 100 + écart, le jumeau à 100, à l'échéance."""
+@pytest.mark.parametrize("dip, kind, judged", [(93.0, "mixed", 1), (97.0, "none", 0)])
+def test_a_stop_moved_away_by_a_reinforcement_is_an_intervention(desk, dip, kind, judged):
+    """Le renfort éloigne le stop de toute la ligne, de 95 à 90. Le creux emporte le
+    premier lot du jumeau ; le vrai compte tient, et sort à l'échéance. Sa sortie est
+    conforme, l'écart est pourtant l'œuvre du coach : étiquetée « rien changé », la
+    ligne ne compterait que les fois où ce pari échoue."""
+    desk.yahoo.add("NESN.SW", "europe", "CHF", [
+        ("2026-11-02T09:00", 100.0), ("2026-11-03T10:00", 98.0),
+        ("2026-11-04T12:00", dip), ("2026-11-06T12:00", 104.0),
+        ("2026-11-12T09:00", 108.0), ("2026-11-30T12:00", 108.0)])
+    desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0, days=10)
+    desk.run("2026-11-02T10:00:00")
+    desk.run("2026-11-03T09:55:00")
+    desk.enter("2026-11-03T10:00:00", "NESN.SW", "long", 5, 98.0, 90.0)
+    for day in range(3, 12):
+        desk.run("2026-11-%02dT10:00:00" % day)
+    desk.leave("2026-11-12T10:00:00", "NESN.SW", 108.0, "deadline")
+    desk.run("2026-11-12T10:05:00")
+    view = desk.view("2026-11-17T10:00:00")
+    (row,) = view["rows"]
+    assert (row["lots"], row["matured"], row["approx_why"]) == (2, True, [])
+    assert (row["intervention"], view["judged"]["n"]) == (kind, judged)
+    assert (row["diff_chf"] == 0.0) is (kind == "none")
+
+
+# =========================================================================== #
+#  Le verdict — à des paliers fixés d'avance
+# =========================================================================== #
+
+def _portfolio_of(diffs, days=None):
+    """Un compte sans frais dont la ligne ``i`` vaut ``diffs[i]`` d'écart : le réel
+    sort le lendemain à 100 + écart, le jumeau à 100, à l'échéance (``days[i]``
+    jours, sinon 4). ``None`` : le coach n'y touche pas, le stop de départ saute."""
+    store.twin_path(COACH).unlink(missing_ok=True)
     desk = Desk("tv_paper")
-    tape = {}
+    days = days or [4] * len(diffs)
+    tape = [bar(plus_days("2026-10-05T10:00:00", day), 100, 101, 99, 100)
+            for day in range(0, max(days) + 1)]
     for i, diff in enumerate(diffs):
         name = "T%02d.PA" % i
-        desk.enter("2026-10-05T10:00:00", name, "long", 1, 100.0, 50.0, days=4)
-        desk.leave("2026-10-06T10:00:00", name, 100.0 + diff, "threat")
-        tape[name] = [bar("2026-10-05T09:00:00", 100, 101, 99, 100),
-                      bar("2026-10-09T10:00:00", 100, 101, 99, 100)]
+        desk.enter("2026-10-05T10:00:00", name, "long", 1, 100.0, 50.0, days=days[i])
+        desk.leave("2026-10-06T10:00:00", name, 50.0 if diff is None else 100.0 + diff,
+                   "stop" if diff is None else "threat")
+    end = plus_days("2026-10-05T10:00:00", max(days) + 1)
     for minutes in range(0, 5 * (len(diffs) // 4 + 1), 5):
-        desk.run(plus_days("2026-11-02T10:00:00", minutes / 1440.0),
-                 fetch_candles=lambda symbol, _range, _interval: tape[symbol])
-    return desk.view("2026-11-02T12:00:00")
+        desk.run(plus_days(end, minutes / 1440.0), fetch_candles=lambda *a: tape)
+    return desk
+
+
+def _judged(diffs, days=None):
+    """Ce que dit la carte, une fois tout le monde arrivé."""
+    return _portfolio_of(diffs, days).view("2027-03-01T10:00:00")
+
+
+# Les écarts d'un coach SANS aucun avantage : moyenne EXACTEMENT nulle, et
+# dissymétrique comme les vrais (beaucoup de petits gains, quelques grosses
+# occasions manquées).
+NO_EDGE = [-529, -330, -255, -207, -173, -146, -123, -104, -88, -74, -61, -49, -38,
+           -29, -20, -11, -3, 4, 11, 16, 22, 28, 34, 40, 46, 52, 59, 66, 74, 82, 91,
+           101, 112, 124, 138, 155, 177, 206, 251, 351]
+
+
+def test_without_any_edge_the_card_hardly_ever_names_a_winner():
+    """3 000 comptes de 240 trades. Un intervalle à 95 % relu à chaque trade finit
+    par désigner un gagnant imaginaire dans plus d'un compte sur sept : c'est la
+    raison des paliers. Avec eux, moins d'un sur vingt, sur toute la vie."""
+    assert sum(NO_EDGE) == 0
+    rng, worlds, fooled, fooled_before = random.Random(20261227), 3000, 0, 0
+    t95 = {n: twin._student(n - 1, 0.05) for n in range(30, 121)}
+    for _ in range(worlds):
+        diffs = rng.choices(NO_EDGE, k=240)
+        fooled += any(twin._verdict(diffs[:n])[0] in ("active_better", "twin_better")
+                      for n in (30, 60, 120, 240))
+        total = squares = 0
+        for n, diff in enumerate(diffs[:120], start=1):
+            total, squares = total + diff, squares + diff * diff
+            if n >= 30 and abs(total / n) > t95[n] * math.sqrt(
+                    (squares - total * total / n) / (n - 1) / n):
+                fooled_before += 1
+                break
+    assert fooled / worlds <= 0.05
+    assert fooled_before / worlds > 0.15
 
 
 @pytest.mark.parametrize("count, shift, verdict", [
-    (29, 9.0, "too_few"), (30, 0.5, "unclear"),
-    (30, 9.0, "active_better"), (30, -9.0, "twin_better"),
+    (29, 9.0, "too_few"), (30, 0.5, "unclear"), (30, 9.0, "active_better"),
+    (30, -9.0, "twin_better"), (60, 9.0, "active_better"),
 ])
 def test_the_verdict_and_its_interval(count, shift, verdict):
     diffs = [shift + (10.0 if i % 2 else -10.0) for i in range(count)]
-    view = _portfolio_of(diffs)
-    matured, mean = view["matured"], sum(diffs) / count
-    spread = math.sqrt(sum((d - mean) ** 2 for d in diffs) / (count - 1))
-    t = {29: 2.04841, 30: 2.04523}[count]                    # tables de Student
-    assert (matured["n"], view["verdict"]) == (count, verdict)
-    assert matured["mean_diff_chf"] == round(mean, 2)
-    assert matured["ci_low_chf"] == round(mean - t * spread / math.sqrt(count), 2)
-    assert matured["ci_high_chf"] == round(mean + t * spread / math.sqrt(count), 2)
+    view, mean = _judged(diffs), sum(diffs) / count
+    matured, judged = view["matured"], view["judged"]
+    assert (matured["n"], judged["n"], view["verdict"]) == (count, count, verdict)
     assert matured["real_wins"] == sum(1 for d in diffs if d > 0)
-    assert (matured["twin_wins"], matured["real_days"], matured["twin_days"]) == (0, 1.0, 4.0)
+    assert (matured["twin_wins"], matured["real_days"], matured["twin_days"]) == (
+        0, 1.0, 4.0)
     assert view["by_intervention"]["early"]["n"] == count
+    if count < 30:
+        assert (judged["look"], judged["next"]) == (None, 30)
+        return
+    spread = math.sqrt(sum((d - mean) ** 2 for d in diffs) / (count - 1))
+    t, confidence = {30: (2.75639, 99.0), 60: (2.91644, 99.5)}[count]     # tables
+    assert judged == {"n": count, "next": 2 * count, "look": {
+        "n": count, "at": "2026-10-14T10:00:00", "mean_diff_chf": round(mean, 2),
+        "low_chf": round(mean - t * spread / math.sqrt(count), 2),
+        "high_chf": round(mean + t * spread / math.sqrt(count), 2),
+        "confidence_pct": confidence}}
 
 
-def test_thirty_untouched_trades_prove_nothing():
-    """Trente écarts nuls : intervalle réduit à 0, qui CONTIENT 0."""
-    view = _portfolio_of([0.0] * 30)
-    assert (view["verdict"], view["matured"]["ci_low_chf"]) == ("unclear", 0.0)
+def test_nothing_moves_between_two_looks():
+    """Du 31e au 59e trade, même énormes, le verdict et son intervalle restent ceux
+    du 30e. Au 60e, tout est rejugé, sur les 60 et un risque deux fois plus petit."""
+    diffs = [9.0 + (10.0 if i % 2 else -10.0) for i in range(30)] + [-5000.0] * 30
+    first = twin._verdict(diffs[:30])
+    assert (first[0], first[1]["n"], first[2]) == ("active_better", 30, 60)
+    for count in range(31, 60):
+        assert twin._verdict(diffs[:count]) == first
+    verdict, look, following = twin._verdict(diffs)
+    assert (verdict, look["n"], look["confidence_pct"], following) == (
+        "twin_better", 60, 99.5, 120)
+    assert [twin._verdict([1.0, -1.0] * 480)[1][k] for k in ("n", "confidence_pct")] == [
+        960, 99.96875]
 
 
-@pytest.mark.parametrize("nu, t", [
-    (1, 12.7062), (2, 4.3027), (3, 3.1824), (5, 2.5706), (10, 2.2281), (20, 2.0860),
-    (29, 2.0452), (60, 2.0003), (120, 1.9799)])
-def test_the_student_quantile_matches_the_tables(nu, t):
-    assert twin._t95(nu) == pytest.approx(t, rel=0.002)
+def test_a_look_is_dated_from_the_trade_that_completes_it():
+    """La ligne ``i`` arrive à échéance le jour 4 + i : à chaque date, on sait
+    combien de trades comptent. Le palier s'ouvre cinq jours après le 30e."""
+    desk = _portfolio_of([9.0 + (10.0 if i % 2 else -10.0) for i in range(60)],
+                         [4 + i for i in range(60)])
+
+    def on(count, late_s=0):
+        """La carte à la seconde où le trade ``count`` compte (``late_s`` plus tard)."""
+        view = desk.view(iso_of(ep(plus_days("2026-10-05T10:00:00", 3 + count + 5))
+                                + late_s))
+        look = view["judged"]["look"]
+        return (view["judged"]["n"], view["judged"]["next"], view["verdict"],
+                look and (look["n"], look["at"]))
+    assert on(30, late_s=-1) == (29, 30, "too_few", None)
+    first = "2026-11-12T10:00:00"
+    assert on(30) == (30, 60, "active_better", (30, first))
+    assert on(45) == (45, 60, "active_better", (30, first))
+    assert on(60, late_s=-1) == (59, 60, "active_better", (30, first))
+    assert on(60) == (60, 120, "active_better", (60, "2026-12-12T10:00:00"))
+
+
+def test_an_untouched_trade_proves_nothing_about_the_coach():
+    """26 trades que le coach n'a pas touchés valent 0 par construction : comptés,
+    ils serreraient l'intervalle autour de quatre petits gains égaux."""
+    view = _judged([None] * 26 + [4.0] * 4)
+    assert (view["matured"]["n"], view["judged"]["n"]) == (30, 4)
+    assert (view["verdict"], view["judged"]["look"]) == ("too_few", None)
+    assert {kind: group["n"] for kind, group in view["by_intervention"].items()} == {
+        "early": 4, "none": 26}
+
+
+def test_thirty_changes_without_effect_prove_nothing():
+    """Trente décisions du coach qui n'ont rien changé : elles comptent, elles.
+    L'intervalle se réduit à 0, qui CONTIENT 0."""
+    view = _judged([0.0] * 30)
+    assert (view["judged"]["n"], view["verdict"]) == (30, "unclear")
+    assert view["judged"]["look"]["low_chf"] == view["judged"]["look"]["high_chf"] == 0.0
+
+
+@pytest.mark.parametrize("nu, risk, t", [
+    (29, 0.01, 2.75639), (59, 0.005, 2.91644), (119, 0.0025, 3.08903),
+    (239, 0.00125, 3.26617), (479, 0.000625, 3.44334), (29, 0.05, 2.04523)])
+def test_the_student_quantile_matches_the_tables(nu, risk, t):
+    assert twin._student(nu, risk) == pytest.approx(t, abs=1e-5)
+
+
+@pytest.mark.parametrize("shuffled", [False, True])
+def test_the_trades_are_judged_in_the_order_they_ended(shuffled):
+    """Une énorme perte arrivée APRÈS les trente premiers ne les touche pas, où
+    qu'elle soit dans le livre. Arrivée avant eux, elle en fait partie. En même
+    temps qu'eux, l'identifiant tranche : elle est T00 ou T30."""
+    diffs = [9.0 + (10.0 if i % 2 else -10.0) for i in range(30)]
+    for days, verdict in ((9, "active_better"), (3, "unclear"),
+                          (4, "unclear" if shuffled else "active_better")):
+        book = [(diff, 4) for diff in diffs]
+        book.insert(0 if shuffled else 30, (-5000.0, days))
+        view = _judged([d for d, _day in book], [day for _d, day in book])
+        assert (view["judged"]["n"], view["verdict"]) == (31, verdict)
+
+
+def test_the_last_real_exit_also_delays_a_trade():
+    """Le coach garde une ligne au-delà de son échéance : elle est finie le jour où
+    il en sort, pas avant."""
+    desk = _portfolio_of([5.0, 5.0])
+    desk.book.trades[0].exit_at = "2026-10-20T10:00:00"
+    counted = [desk.view(at)["matured"]["n"] for at in (
+        "2026-10-14T09:59:59", "2026-10-14T10:00:00",
+        "2026-10-25T08:59:59", "2026-10-25T09:00:00")]      # l'heure d'hiver, le 25
+    assert counted == [0, 1, 1, 2]
+
+
+def test_a_stopped_twin_and_a_waiting_one_count_on_the_same_day(desk):
+    """Échéance un samedi. Compter le jumeau stoppé dès le samedi, et le gagnant
+    seulement à la réouverture, laisserait tout un week-end aux seuls perdants."""
+    for name, low in (("PERD.SW", 94.0), ("GAGN.SW", 98.0)):
+        desk.yahoo.add(name, "europe", "CHF", [
+            ("2026-11-02T09:00", 100.0), ("2026-11-04T12:00", low),
+            ("2026-11-06T09:00", 100.0), ("2026-11-20T09:00", 105.0)])
+        desk.enter("2026-11-02T10:00:00", name, "long", 10, 100.0, 95.0, days=12)
+        desk.leave("2026-11-03T10:00:00", name, 100.0, "risk")
+    counted = {}
+    for at in ("03T10:05:00", "05T12:00:00", "13T12:00:00", "14T10:05:00",
+               "15T20:00:00", "16T09:20:00", "16T10:25:00", "19T09:59:59",
+               "19T10:00:00"):
+        desk.run("2026-11-" + at)
+        view = desk.view("2026-11-" + at)
+        counted[at] = ([r["twin"]["status"] for r in view["rows"]], view["matured"]["n"])
+    assert counted["15T20:00:00"] == (["closed", "open"], 0)
+    assert counted["16T10:25:00"] == counted["19T09:59:59"] == (["closed"] * 2, 0)
+    assert counted["19T10:00:00"] == (["closed"] * 2, 2)
