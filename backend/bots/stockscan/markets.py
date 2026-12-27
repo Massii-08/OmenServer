@@ -88,20 +88,18 @@ EUR_PER_UNIT: Dict[str, float] = {
 
 
 def eur_rate(currency: Any, market: Optional[Market] = None) -> Optional[float]:
-    """≈ EUR pour une unité de ``currency`` ; devise inconnue -> taux du marché.
+    """≈ EUR pour une unité de ``currency`` ; devise ABSENTE -> taux du marché.
 
     ``GBp`` (la forme « pence » de certains flux) est lue comme ``GBX``. Une
-    devise inconnue SANS marché de repli rend ``None`` : mieux vaut un montant
-    absent qu'un montant faux d'un facteur cent.
+    devise INCONNUE rend ``None``, marché ou pas (comptes en yuans d'une société
+    cotée à New York) : mieux vaut un montant absent qu'un montant faux.
     """
     if isinstance(currency, str) and currency.strip():
         code = currency.strip()
         # AVANT la mise en majuscules : « GBp » en majuscules deviendrait
         # « GBP », des livres, soit un montant cent fois trop gros.
         code = "GBX" if code == "GBp" else code.upper()
-        rate = EUR_PER_UNIT.get(code)
-        if rate is not None:
-            return rate
+        return EUR_PER_UNIT.get(code)
     if market is not None:
         return market.eur_per_unit
     return None

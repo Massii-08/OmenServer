@@ -188,6 +188,20 @@ def test_parse_value_traded_is_never_in_pence_without_accounting_currency():
     assert rows[0]["value_traded_meur"] == round(181710071.13 * mk.eur_rate("GBP") / 1e6, 2)
 
 
+def test_parse_never_converts_an_unknown_currency_at_the_market_rate():
+    # Une société chinoise cotée à New York tient ses comptes en yuans : la
+    # capitalisation convertie comme des dollars serait sept fois trop grosse.
+    # Une devise sans taux connu ne donne pas de montant du tout.
+    payload = {"totalCount": 1, "data": [{"s": "NASDAQ:PDD", "d": _values(
+        name="PDD", currency="USD", fundamental_currency_code="CNY", close=100.0,
+        average_volume_10d_calc=1.0e7, market_cap_basic=1.0e12)}]}
+    rows, _ = sc.parse_response(payload, mk.by_id("america"))
+    assert rows[0]["market_cap_meur"] is None
+    assert rows[0]["avg_value_meur"] == 920.0       # le cours, lui, est en dollars
+    # devise ABSENTE : celle du marché, comme avant
+    assert mk.eur_rate("", mk.by_id("uk")) == mk.eur_rate("GBP")
+
+
 def test_parse_dedups_symbols_and_tolerates_short_rows():
     payload = {"totalCount": 2, "data": [
         {"s": "MIL:ENI", "d": ["ENI", "Eni", "stock", ["common"], "MIL", "EUR", 15.0]},
