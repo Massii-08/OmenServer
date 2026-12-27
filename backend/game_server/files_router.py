@@ -25,7 +25,7 @@ from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
 from backend.game_server import container_files
-from backend.game_server.settings_router import _get_server_or_404, _http_errors
+from backend.game_server.settings_router import _get_server_or_404, _get_writable_server, _http_errors
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ def write_file(
 ):
     """Écrit du contenu dans un fichier."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     full_path = _safe_path(request.path)
 
     with _http_errors():
@@ -137,7 +137,7 @@ def make_directory(
 ):
     """Crée un nouveau dossier."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     full_path = _safe_path(request.path)
 
     with _http_errors():
@@ -154,7 +154,7 @@ def delete_file(
 ):
     """Supprime un fichier ou dossier."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     full_path = _safe_path(path)
 
     # Interdire la suppression de la racine
@@ -175,7 +175,7 @@ def rename_file(
 ):
     """Renomme un fichier ou dossier."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     old = _safe_path(request.old_path)
     new = _safe_path(request.new_path)
 
@@ -196,7 +196,7 @@ def upload_file(
     import os as _os_up
 
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
 

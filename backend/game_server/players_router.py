@@ -30,8 +30,8 @@ from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
-from backend.game_server import container_files
-from backend.game_server.settings_router import _get_server_or_404, _http_errors
+from backend.game_server import backup_manager, container_files
+from backend.game_server.settings_router import _get_server_or_404, _get_writable_server, _http_errors
 
 logger = logging.getLogger(__name__)
 
@@ -113,13 +113,17 @@ def _check_name(name: str):
 
 def _ask_game(docker_id: str, command: str, name: str, reason: str = "") -> Optional[str]:
     """Réponse du jeu à une commande sur ce joueur, ou None si le serveur est éteint."""
-    code, output = 1, b""
+    code, output = answered = 1, b""
     with _http_errors(), container_files._container(docker_id) as container:
         if container.status not in ("running", "paused", "restarting"):
             return None
         _check_name(name)
         if container.status == "running":
-            code, output = container.exec_run(["rcon-cli", f"{command} {name} {reason}".strip()])
+            answered = backup_manager.ask_game(container, f"{command} {name} {reason}".strip())
+            if answered is not None:
+                code, output = answered
+    if answered is None:
+        raise HTTPException(status_code=409, detail=backup_manager.NO_ANSWER)
     # Sans les couleurs
     answer = re.sub(r"\x1b\[[0-9;]*m|§.", "", (output or b"").decode("utf-8", "replace")).strip()
     if code != 0:
@@ -198,7 +202,7 @@ def add_op(
 ):
     """Ajouter un opérateur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     _add_player(server.docker_id, "ops", request.name, "Ce joueur est déjà opérateur",
                 level=4, bypassesPlayerLimit=False)
     return {"message": f"{request.name} ajouté comme opérateur"}
@@ -213,7 +217,7 @@ def remove_op(
 ):
     """Retirer un opérateur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     _remove_player(server.docker_id, "ops", name)
     return {"message": f"{name} retiré des opérateurs"}
 
@@ -242,7 +246,7 @@ def add_whitelist(
 ):
     """Ajouter un joueur à la whitelist."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     _add_player(server.docker_id, "whitelist", request.name, "Ce joueur est déjà dans la whitelist")
     return {"message": f"{request.name} ajouté à la whitelist"}
 
@@ -256,7 +260,7 @@ def remove_whitelist(
 ):
     """Retirer un joueur de la whitelist."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     _remove_player(server.docker_id, "whitelist", name)
     return {"message": f"{name} retiré de la whitelist"}
 
@@ -285,7 +289,7 @@ def ban_player(
 ):
     """Bannir un joueur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     reason = " ".join(request.reason.split())[:200]  # le jeu coupe une commande trop longue
     _add_player(server.docker_id, "banned", request.name, "Ce joueur est déjà banni",
                 reason=reason, source="OmenServer")
@@ -301,6 +305,6 @@ def unban_player(
 ):
     """Débannir un joueur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     _remove_player(server.docker_id, "banned", name)
     return {"message": f"{name} débanni"}

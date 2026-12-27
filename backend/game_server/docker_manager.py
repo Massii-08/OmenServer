@@ -168,6 +168,43 @@ def _memory_limit(memory_mb: int) -> int:
     return (memory_mb + 512) * 1024 * 1024
 
 
+def _settings_env(game_type: str, memory_mb: int, jvm_flags: str) -> dict:
+    """Variables du conteneur qui portent la mémoire et les options Java choisies sur le
+    site ; "" = aucune option. Docker les fige à la création du conteneur."""
+    env = {}
+    memory_env = get_game_config(game_type).get("memory_env")
+    if memory_env and memory_mb:
+        env[memory_env] = f"{memory_mb}M" if memory_mb % 1024 else f"{memory_mb // 1024}G"
+    # La JVM veut les -XX avant les autres : l'image itzg a donc deux variables.
+    if game_type == "minecraft":
+        flags = parse_jvm_flags(jvm_flags)
+        env["JVM_XX_OPTS"] = " ".join(f for f in flags if f.startswith("-XX:"))
+        env["JVM_OPTS"] = " ".join(f for f in flags if not f.startswith("-XX:"))
+    return env
+
+
+def _container_env(container) -> dict:
+    """Environnement d'un conteneur ; illisible lève une erreur, ce n'est pas « vide »."""
+    config = container.attrs.get("Config")
+    if not config:
+        raise RuntimeError("réglages du conteneur illisibles")
+    return dict(line.partition("=")[::2] for line in config.get("Env") or [])
+
+
+def pending_settings(docker_id: str, game_type: str, memory_mb: int, jvm_flags: str,
+                     restart: bool = True) -> dict:
+    """Variables que ce démarrage doit changer, donc en recréant le conteneur ; {} si rien
+    ne diffère. Sans ``restart``, {} aussi pour un serveur allumé : on ne le coupe pas."""
+    client = _get_docker_client()
+    if not client:
+        raise RuntimeError("Docker non disponible")
+    container = client.containers.get(docker_id)
+    if not restart and container.status in ("running", "paused"):
+        return {}
+    current = _container_env(container)
+    return {k: v for k, v in _settings_env(game_type, memory_mb, jvm_flags).items() if current.get(k, "") != v}
+
+
 def _unique_container_name(game_type: str, name: str) -> str:
     """Nom lisible + suffixe aléatoire : deux serveurs homonymes ne se heurtent
     jamais. Le nom n'est qu'une étiquette, tout le reste du code passe par docker_id."""
@@ -203,20 +240,24 @@ def get_container_volumes(docker_id: str):
     return volumes
 
 
-def replace_container(docker_id: str, create_new, *, stop_first: bool = False, start_new: bool = False) -> dict:
+def replace_container(docker_id: str, create_new, save, *, stop_first: bool = False,
+                      start_new: bool = False, want_running: bool = False) -> dict:
     """Remplace un conteneur sans jamais laisser le serveur sans conteneur.
 
     ``create_new()`` crée le remplaçant et retourne {"docker_id", "container_name", …}.
-    L'ancien n'est supprimé (volumes gardés) qu'une fois le nouveau créé, et
-    démarré si ``start_new`` et que l'ancien tournait. Au moindre échec : le
-    nouveau est supprimé, l'ancien relancé s'il tournait, et l'erreur remonte.
+    ``save(nouveau)`` enregistre son numéro en base, ou lève une erreur.
+    L'ancien n'est supprimé (volumes gardés) qu'une fois le nouveau créé, démarré
+    si ``start_new`` et que l'ancien tournait, et enregistré. Au moindre échec avant :
+    le nouveau est supprimé, l'ancien relancé s'il tournait, et l'erreur remonte.
+    Après, plus de retour arrière : un ancien impossible à supprimer reste, arrêté.
     ``stop_first`` arrête l'ancien avant la création (état figé à copier).
+    ``want_running`` : à la fin l'un des deux doit tourner, même si l'ancien était éteint.
     """
     client = _get_docker_client()
     if not client:
         raise RuntimeError("Docker non disponible")
     try:
-        was_running = client.containers.get(docker_id).status in ("running", "restarting")
+        was_running = want_running or client.containers.get(docker_id).status in ("running", "restarting")
     except Exception as e:
         raise RuntimeError(f"Conteneur illisible: {e}")
     new = None
@@ -228,25 +269,30 @@ def replace_container(docker_id: str, create_new, *, stop_first: bool = False, s
             stop_container(docker_id)
         if start_new and was_running:
             start_container(new["docker_id"])
-        try:
-            delete_container(docker_id)
-        except RuntimeError:
-            # Réponse perdue mais suppression faite : le nouveau est le seul restant.
-            if _container_exists(client, docker_id):
-                raise
-        return new
+        save(new)
     except Exception:
         _rollback_replacement(client, docker_id, new, was_running)
         raise
-
-
-def _container_exists(client, docker_id: str) -> bool:
-    """Faux seulement si Docker affirme que le conteneur n'existe pas."""
     try:
-        client.containers.get(docker_id)
-        return True
+        delete_container(docker_id)
+    except RuntimeError:
+        _keep_stopped(client, docker_id)
+    return new
+
+
+def _keep_stopped(client, docker_id: str):
+    """Ancien conteneur impossible à supprimer : il reste, mais ne doit jamais repartir sur
+    les données du nouveau. Ne lève pas."""
+    try:
+        old = client.containers.get(docker_id)
+        old.stop(timeout=_STOP_TIMEOUT)
+        # `unless-stopped` ne suffit pas s'il s'était éteint sans qu'on le demande
+        old.update(restart_policy={"Name": "no"})
+        logger.error(f"Ancien conteneur {docker_id[:12]} non supprimé : il reste, arrêté")
     except Exception as e:
-        return getattr(e, "status_code", None) != 404
+        # 404 : réponse perdue mais suppression faite
+        if getattr(e, "status_code", None) != 404:
+            logger.error(f"Ancien conteneur {docker_id[:12]} non supprimé, à vérifier à la main : {e}")
 
 
 def _rollback_replacement(client, docker_id: str, new, was_running: bool):
@@ -270,8 +316,22 @@ def _rollback_replacement(client, docker_id: str, new, was_running: bool):
             logger.error(f"Impossible de relancer l'ancien conteneur {docker_id[:12]}: {e}")
 
 
-def clone_container(docker_id: str, game_type: str, name: str, port_bindings: dict, repository: str) -> dict:
-    """Crée (sans le démarrer) une copie d'un conteneur, sur d'autres ports.
+def recreate_with_settings(docker_id: str, game_type: str, name: str, memory_mb: int, env: dict,
+                           repository: str, save) -> dict:
+    """Remplace un conteneur par sa copie, avec ces variables (cf. pending_settings) et la
+    limite mémoire qui va avec, puis la démarre et l'enregistre (``save``, cf.
+    replace_container). En cas d'échec, l'ancien est démarré."""
+    def create_new():
+        host = _get_docker_client().containers.get(docker_id).attrs.get("HostConfig") or {}
+        return clone_container(docker_id, game_type, name, host.get("PortBindings") or {}, repository,
+                               env=env, memory_mb=memory_mb)
+    return replace_container(docker_id, create_new, save, stop_first=True, start_new=True, want_running=True)
+
+
+def clone_container(docker_id: str, game_type: str, name: str, port_bindings: dict, repository: str,
+                    env: dict = None, memory_mb: int = None) -> dict:
+    """Crée (sans le démarrer) une copie d'un conteneur, sur d'autres ports, et au besoin
+    avec d'autres variables (``env``) et une autre limite mémoire.
 
     Reprend la configuration telle que Docker la rend (env, commande, limites,
     redémarrage, labels, réseaux) et les MÊMES volumes ; l'état du système de
@@ -292,6 +352,13 @@ def clone_container(docker_id: str, game_type: str, name: str, port_bindings: di
         del config["Hostname"]
     config["ExposedPorts"] = {**(config.get("ExposedPorts") or {}), **{p: {} for p in port_bindings}}
     host["PortBindings"] = port_bindings
+    if env:
+        # Une option retirée reste, vide : absente, Docker la reprendrait de l'image `commit`
+        config["Env"] = [line for line in config.get("Env") or [] if line.partition("=")[0] not in env]
+        config["Env"] += [f"{k}={v}" for k, v in env.items()]
+    if memory_mb:
+        host["Memory"] = _memory_limit(memory_mb)
+        host["MemorySwap"] = host["Memory"] * 2
     # Tous les montages passent par Binds ; seuls les tmpfs restent dans Mounts.
     host["Binds"] = volumes
     host["VolumesFrom"] = None
@@ -437,21 +504,8 @@ def create_game_server(
     if game_config.get("version_env") and version:
         env[game_config["version_env"]] = version
 
-    # Ajouter la mémoire si le jeu le supporte
-    if game_config.get("memory_env"):
-        memory_str = f"{memory_mb // 1024}G" if memory_mb >= 1024 else f"{memory_mb}M"
-        env[game_config["memory_env"]] = memory_str
-
-    # Flags JVM : la JVM veut les -XX avant les autres, l'image itzg a donc
-    # deux variables distinctes.
-    if game_type == "minecraft":
-        flags = parse_jvm_flags(jvm_flags)
-        xx_flags = [f for f in flags if f.startswith("-XX:")]
-        other_flags = [f for f in flags if not f.startswith("-XX:")]
-        if xx_flags:
-            env["JVM_XX_OPTS"] = " ".join(xx_flags)
-        if other_flags:
-            env["JVM_OPTS"] = " ".join(other_flags)
+    # Ajouter la mémoire et les options Java si le jeu les supporte
+    env.update({k: v for k, v in _settings_env(game_type, memory_mb, jvm_flags).items() if v})
 
     # Configuration des ports
     protocol = game_config.get("port_protocol", "tcp")
@@ -610,12 +664,14 @@ def set_aside_database(server_id: int) -> Optional[str]:
         raise RuntimeError(f"Impossible de mettre de côté la base de données: {e}")
 
 
-def update_container_resources(docker_id: str, memory_mb: int, cpu_percent: int) -> dict:
+def update_container_resources(docker_id: str, game_type: str, memory_mb: int, cpu_percent: int) -> dict:
     """
-    Met à jour les ressources (RAM + CPU) d'un conteneur Docker.
+    Met à jour les limites (RAM + CPU) d'un conteneur Docker. La mémoire que Java
+    demande ne change qu'à la recréation du conteneur : d'ici là, la limite ne descend pas.
 
     Args:
         docker_id:    ID du conteneur Docker
+        game_type:    Type de jeu
         memory_mb:    RAM en Mo (ex: 2048 = 2 Go)
         cpu_percent:  % CPU (100 = 1 cœur, 200 = 2 cœurs)
 
@@ -631,16 +687,17 @@ def update_container_resources(docker_id: str, memory_mb: int, cpu_percent: int)
 
         # Convertir en unités Docker
         mem_bytes = _memory_limit(memory_mb)
+        if get_game_config(game_type).get("memory_env") in pending_settings(docker_id, game_type, memory_mb, ""):
+            current = container.attrs["HostConfig"]["Memory"]
+            mem_bytes = max(mem_bytes, current) if current else None  # 0 = sans limite
         # cpu_period = 100000 µs (par défaut), cpu_quota = période * (percent / 100)
         cpu_period = 100000
         cpu_quota = int(cpu_period * cpu_percent / 100)
 
-        container.update(
-            mem_limit=mem_bytes,
-            memswap_limit=mem_bytes * 2,  # Swap = 2x la RAM
-            cpu_period=cpu_period,
-            cpu_quota=cpu_quota,
-        )
+        limits = {"cpu_period": cpu_period, "cpu_quota": cpu_quota}
+        if mem_bytes:
+            limits.update(mem_limit=mem_bytes, memswap_limit=mem_bytes * 2)  # Swap = 2x la RAM
+        container.update(**limits)
 
         logger.info(f"Ressources mises à jour: {container.short_id} → {memory_mb}Mo RAM, {cpu_percent}% CPU")
         return {

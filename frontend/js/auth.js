@@ -77,7 +77,7 @@ const Auth = {
             text-align: center; font-size: 13px; font-weight: 600;
             animation: fadeIn 0.3s ease;
         `;
-        banner.textContent = 'Connexion au serveur perdue. Vérification en cours...';
+        banner.textContent = Lang.t('auth.lost');
         document.body.appendChild(banner);
 
         // Réessayer toutes les 3 secondes
@@ -87,7 +87,7 @@ const Auth = {
                 if (res.ok) {
                     clearInterval(retry);
                     banner.style.background = '#2ecc71';
-                    banner.textContent = 'Connexion rétablie !';
+                    banner.textContent = Lang.t('auth.back');
                     setTimeout(() => {
                         banner.remove();
                         this._networkErrorVisible = false;
@@ -119,11 +119,14 @@ const Auth = {
 
             // Si 401 (non autorisé), le token est expiré → message + déconnexion
             if (response.status === 401) {
-                if (typeof Toast !== 'undefined') Toast.warn('Ta session a expiré. Reconnecte-toi.');
-                else alert('Ta session a expiré. Reconnecte-toi.');
+                if (typeof Toast !== 'undefined') Toast.warn(Lang.t('auth.expired'));
+                else alert(Lang.t('auth.expired'));
                 this.logout();
                 return null;
             }
+
+            // Saisie refusée : FastAPI rend une LISTE d'erreurs, les écrans attendent une phrase
+            if (response.status === 422) return await this._saisieRefusee(response);
 
             return response;
         } catch (error) {
@@ -132,6 +135,34 @@ const Auth = {
             this.showNetworkError();
             return null;
         }
+    },
+
+    /** 422 : remplace la liste d'erreurs par « champ : motif » (sinon l'écran affiche « [object Object] »). */
+    async _saisieRefusee(response) {
+        const corps = await response.json().catch(() => ({}));
+        if (Array.isArray(corps.detail)) {
+            corps.detail = corps.detail.map(e => `${(e.loc || []).slice(1).join('.')} : ${e.msg}`).join(' · ');
+        }
+        return new Response(JSON.stringify(corps), { status: 422, headers: { 'Content-Type': 'application/json' } });
+    },
+
+    /** Motif d'un refus à montrer à l'utilisateur : celui du serveur, sinon « Erreur ». */
+    async motif(response) {
+        const corps = response ? await response.json().catch(() => ({})) : {};
+        return corps.detail || Lang.t('common.error');
+    },
+
+    /** Double clic : le bouton reste désactivé jusqu'à la fin de l'envoi, réussi ou non. */
+    async unSeulEnvoi(bouton, envoi) {
+        if (bouton.disabled) return;
+        bouton.disabled = true;
+        try { await envoi(); } finally { bouton.disabled = false; }
+    },
+
+    /** Lecture impossible : le motif et « Réessayer », à la place d'un « Chargement… » sans fin. `action` = code du clic. */
+    async echec(response, action) {
+        return `<div style="text-align:center;padding:24px;"><p style="color:var(--danger);margin:0 0 12px;">${esc(await this.motif(response))}</p>
+            <button class="btn btn-secondary btn-sm" onclick="${esc(action)}">${Lang.t('common.retry')}</button></div>`;
     },
 
     /**
@@ -155,7 +186,7 @@ const Auth = {
             return { success: true };
 
         } catch (error) {
-            return { success: false, error: 'Impossible de contacter le serveur. Vérifie qu\'il est bien lancé.' };
+            return { success: false, error: Lang.t('auth.unreachable') };
         }
     },
 
@@ -187,7 +218,7 @@ const Auth = {
             return { success: true };
 
         } catch (error) {
-            return { success: false, error: 'Impossible de contacter le serveur. Vérifie qu\'il est bien lancé.' };
+            return { success: false, error: Lang.t('auth.unreachable') };
         }
     },
 

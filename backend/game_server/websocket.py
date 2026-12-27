@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from backend.database import SessionLocal
 from backend.auth.models import User
 from backend.auth.ws_auth import close_when_revoked, read_user_from_token, ws_authenticate
+from backend.game_server import backup_manager
 from backend.game_server.models import GameServer
 
 logger = logging.getLogger(__name__)
@@ -68,13 +69,14 @@ def _open_container(docker_id: str):
 
 def _run_rcon(container, cmd: str):
     """Bloquant : envoie ``cmd`` via rcon-cli. Retourne (état, sortie) ; la sortie
-    est None si le conteneur ne tourne pas (restarting/paused…)."""
+    est None si le conteneur ne tourne pas (restarting/paused…). Lève TimeoutError si
+    le jeu ne répond pas."""
     container.reload()
     if container.status != "running":
         return container.status, None
-    # En liste : une chaîne serait redécoupée comme par un shell (apostrophe refusée,
-    # guillemets d'un tellraw mangés).
-    result = container.exec_run(["rcon-cli", cmd], detach=False)
+    result = backup_manager.ask_game(container, cmd)
+    if result is None:
+        raise TimeoutError(backup_manager.NO_ANSWER)
     output = result.output.decode("utf-8", errors="replace").strip() if result.output else ""
     return container.status, output
 
@@ -222,6 +224,8 @@ async def console_websocket(
                                     "type": "info",
                                     "data": f"→ Commande envoyée: {cmd}"
                                 })
+                        except TimeoutError as e:
+                            await websocket.send_json({"type": "error", "message": str(e)})
                         except Exception as e:
                             await websocket.send_json({
                                 "type": "error",

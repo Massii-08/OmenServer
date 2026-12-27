@@ -35,10 +35,9 @@ const App = {
  ? 'trading'
  : (this._getViewFromHash() || 'hub');
 
- // Charger la vue initiale (sans push dans l'historique)
- this._skipPush = true;
- await this.navigateTo(initialView);
- this._skipPush = false;
+ // Charger la vue initiale (sans push dans l'historique). Pas d'attente : si elle
+ // tarde ou échoue, le thème, la langue et la surveillance démarrent quand même.
+ this._sansHistorique(initialView);
 
  // Remplacer l'état initial (pas push) pour que le premier back fonctionne
  history.replaceState({ view: initialView }, '', `#${initialView}`);
@@ -67,53 +66,39 @@ const App = {
  // ============ PR32 — Background jobs tracker (cross-page) ============
  _activeJobs: {},
  _bgJobsInterval: null,
+ _sondage: false,
  _startBgJobsPoller() {
  if (this._bgJobsInterval) return;
  this._bgJobsInterval = setInterval(() => this._pollBgJobs(), 5000);
  this._pollBgJobs();
  },
  async _pollBgJobs() {
+ if (this._sondage) return; // le précédent n'a pas fini : sa réponse, plus ancienne, arriverait après
+ this._sondage = true;
  try {
- const fetchActive = (endpoint) => Auth.apiCall(endpoint)
- .then(r => r && r.ok ? r.json() : { found: false })
- .catch(() => ({ found: false }));
- const [yieldJob, scannerJob, stocksJob] = await Promise.all([
- fetchActive('/api/bots/yield/active'),
- fetchActive('/api/bots/scanner/active'),
- fetchActive('/api/bots/stocks/active'),
- ]);
- const newActive = {};
- if (yieldJob.found) newActive.yield = yieldJob;
- if (scannerJob.found) newActive.scanner = scannerJob;
- // Scanner d'actions : /active rend le run le plus RÉCENT quel que soit son
- // statut — seul un run en cours compte dans le badge (spec §8).
- if (stocksJob && stocksJob.found && stocksJob.status === 'running') newActive.stocks = stocksJob;
- // Détection transition running → completed
- const prev = this._activeJobs || {};
- for (const [type, prevJob] of Object.entries(prev)) {
- const cur = newActive[type];
- if (prevJob.status === 'running' && (!cur || cur.status !== 'running')) {
- if (typeof Toast === 'undefined') continue;
- if (type === 'stocks') {
- // Un arrêt reste un arrêt, une erreur reste une erreur (jamais « terminé »).
- // /active rend toujours le run le plus récent : sans statut final, c'est
- // le sondage qui a échoué (403/réseau) — pas de faux « terminé ».
- const label = Lang.t('stocks.title');
- const final = (stocksJob && stocksJob.found) ? stocksJob.status : null;
- if (!final) continue;
- if (final === 'error') Toast.error(`${label} — ${Lang.t('bots.error')}`);
- else if (final === 'stopped') Toast.info(`${label} — ${Lang.t('bots.stopped')}`);
- else Toast.success(`${label} — ${Lang.t('bots.completed')}`);
- continue;
- }
- const label = type === 'yield' ? Lang.t('yield.title') : Lang.t('scanner.title');
- Toast.success(`${label} — ${Lang.t('bots.completed') || 'terminé'}`);
- }
- }
- this._activeJobs = newActive;
+ const titres = { yield: 'yield.title', scanner: 'scanner.title', stocks: 'stocks.title' };
+ // null = l'API n'a pas répondu, on ne sait rien ; un refus (droit retiré) = plus rien à suivre
+ const lire = (type) => Auth.apiCall(`/api/bots/${type}/active`)
+ .then(r => !r || r.status >= 500 ? null : r.ok ? r.json() : { found: false })
+ .catch(() => null);
+ const lus = await Promise.all(Object.keys(titres).map(lire));
+ const actifs = {};
+ Object.entries(titres).forEach(([type, titre], i) => {
+ const avant = this._activeJobs[type], job = lus[i];
+ if (!job) { if (avant) actifs[type] = avant; return; }
+ // /active rend aussi le dernier travail FINI : seul un travail en cours compte dans la pastille
+ if (job.found && job.status === 'running') { actifs[type] = job; return; }
+ if (!avant || !job.found || job.job_id !== avant.job_id) return;
+ // Un arrêt reste un arrêt, une erreur reste une erreur (jamais « terminé »)
+ const [genre, cle] = { error: ['error', 'bots.error'], stopped: ['info', 'bots.stopped'] }[job.status] || ['success', 'bots.completed'];
+ Toast.show(`${Lang.t(titre)} — ${Lang.t(cle)}`, genre);
+ });
+ this._activeJobs = actifs;
  this._updateJobsBadge();
  } catch (e) {
  // Silent fail — pas envie de spam la console pour un poll qui foire
+ } finally {
+ this._sondage = false;
  }
  },
  _updateJobsBadge() {
@@ -156,11 +141,20 @@ const App = {
  const state = event.state;
  const view = state?.view || this._getViewFromHash() || 'hub';
 
- // Naviguer sans re-pusher dans l'historique
+ this._sansHistorique(view, state?.data);
+ },
+
+ /** Navigue sans nouvelle étape dans l'historique. navigateTo lit _skipPush avant sa première attente. */
+ _sansHistorique(view, data) {
  this._skipPush = true;
- this.navigateTo(view).then(() => {
+ const chargement = this.navigateTo(view, data);
  this._skipPush = false;
- });
+ return chargement;
+ },
+
+ /** Redessine la vue ouverte (changement de langue), sur le même serveur. */
+ redessiner() {
+ return this._sansHistorique(this.currentView, history.state?.data);
  },
 
  // === BENTO TECH ACCENT (PR 3) ===
@@ -577,7 +571,7 @@ const App = {
  renderHub(content) {
  const t = (k) => Lang.t(k);
  content.innerHTML = `
- <div class="page-header"><h1 class="page-title">${t('dashboard.title')}</h1><p class="page-subtitle">${t('dashboard.overview')}</p></div><!-- Diagnostic strip (PR 4) — system health checks via /api/diagnostic --><div class="diag-strip" id="diag-strip"><div class="d-head"><div class="d-title">System diagnostic</div><div class="d-summary" id="diag-summary">${t('dashboard.analyzing')}</div></div><div class="diag-grid" id="diag-grid"><!-- populated by App._loadDiagnostic() --></div></div><!-- Stats monitoring — Bento overview (4-col single row).
+ <div class="page-header"><h1 class="page-title">${t('dashboard.title')}</h1><p class="page-subtitle">${t('dashboard.overview')}</p></div><!-- Diagnostic strip (PR 4) — system health checks via /api/diagnostic --><div class="diag-strip" id="diag-strip"><div class="d-head"><div class="d-title">${t('dashboard.diagnostic')}</div><div class="d-summary" id="diag-summary">${t('dashboard.analyzing')}</div></div><div class="diag-grid" id="diag-grid"><!-- populated by App._loadDiagnostic() --></div></div><!-- Stats monitoring — Bento overview (4-col single row).
  IDs preserved so monitoring.js continues to write here unchanged. --><div class="bento-overview" style="grid-template-columns:1.6fr 1fr 1fr 1fr;grid-template-rows:1fr;"><div class="stat-card main"><div class="label">CPU <span style="color:var(--text-dim);font-size:11px;">${t('dashboard.disk_combined')}</span><span class="blive"><span class="bdot"></span>LIVE</span></div><div class="value"><span id="stat-cpu-value">--</span><span class="unit">%</span></div><div id="stat-cpu-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-cpu-bar"></div><svg class="spark" id="hub-cpu-spark" viewBox="0 0 300 48" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="omen-agrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-opacity=".16"/><stop offset="100%" stop-opacity="0"/></linearGradient></defs><polygon class="area" points="" fill="url(#omen-agrad)"></polygon><polyline points=""></polyline><circle class="tip" r="2.5"></circle></svg></div><div class="stat-card"><div class="label">${t('dashboard.memory')} <span style="color:var(--text-dim);font-size:11px;">${t('dashboard.disk_combined')}</span></div><div class="value"><span id="stat-memory-value">--</span><span class="unit">%</span></div><div id="stat-memory-detail" class="footer">-- / -- Go</div><div id="stat-memory-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-memory-bar"></div></div><div class="stat-card"><div class="label">${t('dashboard.disk')} <span style="color:var(--text-dim);font-size:11px;">${t('dashboard.disk_combined')}</span></div><div class="value"><span id="stat-disk-value">--</span><span class="unit">%</span></div><div id="stat-disk-detail" class="footer">-- / -- Go</div><div id="stat-disk-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-disk-bar"></div></div><div class="stat-card"><div class="label">${t('dashboard.temp')} <span style="color:var(--text-dim);font-size:11px;">max</span></div><div class="value"><span id="stat-temp-value">--</span><span class="unit">°C</span></div><div id="stat-temp-machines" class="stat-machines-list"></div><div class="stat-bar" id="stat-temp-bar"></div></div></div><!-- Network of machines (PR24 — was modules-grid emoji cards before) --><div class="page-header" style="margin-top:24px;margin-bottom:12px;"><h2 style="font-size: 18px; font-weight: 700;">${t('nodes.title')} <span id="nodes-count" style="font-size:13px;font-weight:400;color:var(--text-dim);font-family:var(--font-mono);font-feature-settings:'tnum';"></span></h2></div><div id="nodes-grid" class="machines-grid"><div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--text-dim);font-size:13px;">
  ${t('common.loading')}
  </div></div><!-- Game servers row-list (PR24 — Bento compact rows like MASTER §5) --><div class="page-header" style="margin-top:28px;margin-bottom:12px;"><h2 style="font-size: 18px; font-weight: 700;">${t('gs.title')}</h2></div><div id="hub-servers-list" class="row-list">${typeof Anim!=='undefined'?Anim.skeleton('row',3):`<div style="text-align:center;padding:16px;color:var(--text-dim);font-size:13px;">${t('common.loading')}</div>`}</div><!-- Planification globale --><div class="page-header" style="margin-top:28px;"><h2 style="font-size: 18px; font-weight: 700;">${t('scheduler.title')}</h2><p class="page-subtitle">${t('scheduler.subtitle')}</p></div><div id="hub-scheduler" style="background:var(--bg-elev-1);border-radius:var(--r-lg);padding:20px;border:1px solid var(--border);"><div style="text-align:center;padding:20px;color:var(--text-muted);font-size:13px;">${t('scheduler.loading')}</div></div>
@@ -608,7 +602,7 @@ const App = {
  const r = await Auth.apiCall('/api/monitoring/stats');
  if (r && r.ok) Monitoring._lastServerData = await r.json();
  }
- const r = await Auth.apiCall('/api/nodes/');
+ const r = await Auth.apiCall('/api/nodes');
  const nodes = (r && r.ok) ? await r.json() : [];
  Monitoring.renderNodes(Array.isArray(nodes) ? nodes : []);
  } catch (e) {
@@ -623,10 +617,11 @@ const App = {
  const listEl = document.getElementById('hub-servers-list');
  if (!listEl) return;
  try {
- const r = await Auth.apiCall('/api/servers');
- const servers = (r && r.ok) ? await r.json() : [];
+ const r = await Auth.apiCall('/api/servers/');
+ if (!r || !r.ok) { listEl.innerHTML = await Auth.echec(r, 'App._loadHubServers()'); return; }
+ const servers = await r.json();
  if (!servers.length) {
- listEl.innerHTML = `<div style="text-align:center;padding:16px;color:var(--text-dim);font-size:13px;">${Lang.t('gs.no_servers') || 'Aucun serveur'}</div>`;
+ listEl.innerHTML = `<div style="text-align:center;padding:16px;color:var(--text-dim);font-size:13px;">${Lang.t('gs.no_servers')}</div>`;
  return;
  }
  // Type → 3-letter ticker for the .game-ico (text, not emoji)
@@ -637,7 +632,7 @@ const App = {
  listEl.innerHTML = servers.map(s => {
  const isRunning = (s.status || '').toLowerCase() === 'running';
  const badgeClass = isRunning ? 'badge online' : 'badge';
- const statusText = isRunning ? Lang.t('gs.status_running') || 'online' : Lang.t('gs.status_stopped') || 'offline';
+ const statusText = Lang.t(isRunning ? 'gs.online' : 'gs.offline');
  return `
  <div class="row" onclick="App.navigateTo('server_view', ${s.id})" style="cursor:pointer;"><div class="row-ico game-ico" style="background:var(--bg-elev-3);color:var(--text);font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:0.05em;width:42px;height:42px;display:flex;align-items:center;justify-content:center;border-radius:var(--r-sm);border:1px solid var(--border);">${esc(ticker(s.game_type || s.type))}</div><div class="row-info" style="flex:1;min-width:0;"><div class="name" style="font-weight:600;font-size:14px;">${esc(s.name)}</div><div class="meta" style="font-size:12px;color:var(--text-dim);">${esc(s.game_type || s.type || '')} ${s.version ? '· ' + esc(s.version) : ''}</div></div><span class="${badgeClass}">${statusText}</span></div>
  `;
@@ -693,16 +688,22 @@ const App = {
 
  // Charger serveurs + bots en parallèle
  const [sr, br] = await Promise.all([
- Auth.apiCall('/api/servers'),
+ Auth.apiCall('/api/servers/'),
  Auth.apiCall('/api/bots'),
  ]);
- const servers = (sr && sr.ok) ? await sr.json() : [];
+ // Un compte sans droit sur les bots (403) voit quand même les tâches de ses serveurs
+ const panne = r => !r || (!r.ok && r.status !== 403);
+ if (panne(sr) || panne(br)) { schedEl.innerHTML = await Auth.echec(panne(sr) ? sr : br, 'App._loadGlobalSchedule()'); return; }
+ const servers = sr.ok ? await sr.json() : [];
  const bots = (br && br.ok) ? await br.json() : [];
 
  if (servers.length === 0 && bots.length === 0) {
  schedEl.innerHTML = `<div style="color:var(--text-muted);text-align:center;padding:20px;">${Lang.t('scheduler.no_servers')}</div>`;
  return;
  }
+
+ // Un accès « voir » ou « démarrer » lit les tâches, sans pouvoir y toucher
+ const gerables = servers.filter(s => ['owner', 'manage'].includes(s.access_level));
 
  // Charger toutes les tâches (serveurs + bots)
  let allTasks = [];
@@ -712,7 +713,7 @@ const App = {
  const data = await tr.json();
  const tasks = data.tasks || data || [];
  if (Array.isArray(tasks)) {
- tasks.forEach(t => allTasks.push({...t, targetName: s.name, targetIcon: '', targetType: 'server'}));
+ tasks.forEach(t => allTasks.push({...t, targetName: s.name, targetIcon: '', targetType: 'server', gerable: gerables.includes(s)}));
  }
  }
  }
@@ -722,22 +723,22 @@ const App = {
  const data = await tr.json();
  const tasks = data.tasks || data || [];
  if (Array.isArray(tasks)) {
- tasks.forEach(t => allTasks.push({...t, targetName: b.name, targetIcon: '', targetType: 'bot'}));
+ tasks.forEach(t => allTasks.push({...t, targetName: b.name, targetIcon: '', targetType: 'bot', gerable: true}));
  }
  }
  }
 
  // Options pour le formulaire
- const serverOptions = servers.map(s => `<option value="server_${s.id}">${esc(s.name)}</option>`).join('');
+ const serverOptions = gerables.map(s => `<option value="server_${s.id}">${esc(s.name)}</option>`).join('');
  const botOptions = bots.map(b => `<option value="bot_${b.id}">${esc(b.name)}</option>`).join('');
  const targetOptions = serverOptions + botOptions;
 
- const formHTML = `
- <div id="hub-schedule-form" style="display:none;margin-bottom:12px;padding:14px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.target')}</label><select id="hub-sched-target" class="form-input" style="margin-top:4px;" onchange="App._onScheduleTargetChange()">${targetOptions}</select></div><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.type')}</label><select id="hub-sched-type" class="form-input" style="margin-top:4px;"><option value="backup">${Lang.t('scheduler.backup')}</option><option value="restart">${Lang.t('scheduler.restart')}</option></select></div><div style="flex:1;min-width:110px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.mode')}</label><select id="hub-sched-mode" class="form-input" style="margin-top:4px;" onchange="App._onScheduleModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="hub-sched-interval-row" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px;"><div style="flex:1;min-width:100px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.interval')}</label><select id="hub-sched-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option><option value="168">${Lang.t('scheduler.week')}</option></select></div><button class="btn btn-primary" onclick="App._createScheduledTask()">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="hub-sched-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.time')}</label><input type="time" id="hub-sched-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="App._createScheduledTask()">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="hub-day-daily" checked onchange="App._onDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div><div id="hub-sched-msg" style="font-size:12px;margin-top:8px;"></div><div style="text-align:right;margin-top:8px;"><button class="btn btn-sm btn-secondary" onclick="App._toggleScheduleForm()">${Lang.t('common.cancel')}</button></div></div>`;
+ const formHTML = !targetOptions ? '' : `
+ <div id="hub-schedule-form" style="display:none;margin-bottom:12px;padding:14px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.target')}</label><select id="hub-sched-target" class="form-input" style="margin-top:4px;" onchange="App._onScheduleTargetChange()">${targetOptions}</select></div><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.type')}</label><select id="hub-sched-type" class="form-input" style="margin-top:4px;"><option value="backup">${Lang.t('scheduler.backup')}</option><option value="restart">${Lang.t('scheduler.restart')}</option></select></div><div style="flex:1;min-width:110px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.mode')}</label><select id="hub-sched-mode" class="form-input" style="margin-top:4px;" onchange="App._onScheduleModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="hub-sched-interval-row" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px;"><div style="flex:1;min-width:100px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.interval')}</label><select id="hub-sched-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option><option value="168">${Lang.t('scheduler.week')}</option></select></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => App._createScheduledTask())">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="hub-sched-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.time')}</label><input type="time" id="hub-sched-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => App._createScheduledTask())">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="hub-day-daily" checked onchange="App._onDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div><div id="hub-sched-msg" style="font-size:12px;margin-top:8px;"></div><div style="text-align:right;margin-top:8px;"><button class="btn btn-sm btn-secondary" onclick="App._toggleScheduleForm()">${Lang.t('common.cancel')}</button></div></div>`;
 
  if (allTasks.length === 0) {
  schedEl.innerHTML = `
- <div style="text-align:center;padding:20px;"><div style="font-size:32px;margin-bottom:8px;"></div><div style="color:var(--text-muted);font-size:13px;">${Lang.t('scheduler.no_tasks')}</div><button class="btn btn-primary btn-sm" style="margin-top:12px;" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.create')}</button></div>
+ <div style="text-align:center;padding:20px;"><div style="font-size:32px;margin-bottom:8px;"></div><div style="color:var(--text-muted);font-size:13px;">${Lang.t('scheduler.no_tasks')}</div>${targetOptions ? `<button class="btn btn-primary btn-sm" style="margin-top:12px;" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.create')}</button>` : ''}</div>
  ${formHTML}`;
  // Initialiser les options du type en fonction de la cible
  setTimeout(() => this._onScheduleTargetChange(), 50);
@@ -752,11 +753,11 @@ const App = {
  };
 
  schedEl.innerHTML = `
- <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><div style="font-size:13px;color:var(--text-muted);">${allTasks.length} ${Lang.t('scheduler.tasks_count')} ${servers.length + bots.length} ${Lang.t('scheduler.servers_count')}</div><button class="btn btn-primary btn-sm" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.new_task')}</button></div>
+ <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><div style="font-size:13px;color:var(--text-muted);">${allTasks.length} ${Lang.t('scheduler.tasks_count')} ${servers.length + bots.length} ${Lang.t('scheduler.servers_count')}</div>${targetOptions ? `<button class="btn btn-primary btn-sm" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.new_task')}</button>` : ''}</div>
  ${formHTML}
  <div style="display:flex;flex-direction:column;gap:6px;">
  ${allTasks.map(t => `
- <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskIcons[t.task_type] || ''}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${taskLabels[t.task_type] || t.task_type}</div><div style="font-size:11px;color:var(--text-muted);">${t.targetIcon} ${esc(t.targetName)} · ${t.schedule_time ? ('' + Lang.t('scheduler.at') + ' ' + esc(t.schedule_time) + ' (' + esc(t.schedule_days || 'daily') + ')') : ('' + Lang.t('scheduler.every') + ' ' + esc(t.interval_hours) + 'h')}</div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled !== false ? 'var(--accent-dim)' : 'rgba(255,255,255,0.05)'};color:${t.enabled !== false ? 'var(--accent)' : 'var(--text-muted)'};">${t.enabled !== false ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}</span><button class="btn btn-sm btn-secondary" onclick="App._toggleHubTask(${t.id})" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled !== false ? Lang.t('common.pause') : Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="App._deleteHubTask(${t.id})" title="Delete">${Lang.t('common.delete')}</button></div></div>
+ <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskIcons[t.task_type] || ''}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${esc(taskLabels[t.task_type] || t.task_type)}</div><div style="font-size:11px;color:var(--text-muted);">${t.targetIcon} ${esc(t.targetName)} · ${esc(Lang.horaire(t))}</div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled !== false ? 'var(--accent-dim)' : 'rgba(255,255,255,0.05)'};color:${t.enabled !== false ? 'var(--accent)' : 'var(--text-muted)'};">${t.enabled !== false ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}</span>${t.gerable ? `<button class="btn btn-sm btn-secondary" onclick="Auth.unSeulEnvoi(this, () => App._toggleHubTask(${t.id}))" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled !== false ? Lang.t('common.pause') : Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="Auth.unSeulEnvoi(this, () => App._deleteHubTask(${t.id}))" title="Delete">${Lang.t('common.delete')}</button>` : ''}</div></div>
  `).join('')}
  </div>`;
  // Initialiser les options du type en fonction de la cible
@@ -843,19 +844,21 @@ const App = {
  setTimeout(() => this._loadGlobalSchedule(), 500);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
  async _toggleHubTask(taskId) {
- await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
- this._loadGlobalSchedule();
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
+ await this._loadGlobalSchedule();
  },
 
  async _deleteHubTask(taskId) {
- if (!confirm(Lang.t('gs.delete_warn'))) return;
- await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
- this._loadGlobalSchedule();
+ if (!confirm(Lang.t('bots.delete_task_confirm'))) return;
+ const r = await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
+ await this._loadGlobalSchedule();
  },
 
  /**
@@ -894,10 +897,10 @@ const App = {
  * Kill All — arrête tous les services d'urgence.
  */
  async killAllServers() {
- if (!confirm('ARRÊT D\'URGENCE\n\nCela va arrêter TOUS les serveurs de jeux en cours.\n\nContinuer ?')) return;
+ if (!confirm(Lang.t('dashboard.kill_confirm'))) return;
 
- const r = await Auth.apiCall('/api/servers');
- if (!r || !r.ok) { if (typeof Toast !== 'undefined') Toast.error('Erreur'); return; }
+ const r = await Auth.apiCall('/api/servers/');
+ if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
  const servers = await r.json();
 
  let stopped = 0;
@@ -905,11 +908,11 @@ const App = {
  if (s.status === 'running') {
  const sr = await Auth.apiCall(`/api/servers/${s.id}/stop`, { method: 'POST' });
  if (sr && sr.ok) stopped++;
+ else Toast.error(`${s.name} — ${await Auth.motif(sr)}`, 10000); // il tourne encore : le dire
  }
  }
 
- if (typeof Toast !== 'undefined') Toast.success(`${stopped} serveur(s) arrêté(s)`);
- else alert(`${stopped} serveur(s) arrêté(s)`);
+ Toast.show(Lang.t('dashboard.kill_done').replace('{n}', stopped), stopped ? 'success' : 'info');
  if (this.currentView === 'hub') {
  this.navigateTo('hub');
  }
@@ -924,16 +927,16 @@ const App = {
  const t = (k) => Lang.t(k);
 
  content.innerHTML = `
- <div class="page-header"><h1 class="page-title">${t('settings.title')}</h1><p class="page-subtitle">${t('settings.subtitle')}</p></div><div style="display: flex; flex-direction: column; gap: 20px; max-width: 600px;"><div class="card"><h3 class="card-title">${t('settings.account')}</h3><div style="margin-top: 12px;"><p><strong>${t('settings.user_label')}</strong> ${user ? user.username : '—'}</p><p><strong>${t('settings.role_label')}</strong> ${(Lang.t('users.role_' + (user?.role || 'player')))}</p></div><button class="btn btn-danger mt-4" onclick="Auth.logout()">
+ <div class="page-header"><h1 class="page-title">${t('settings.title')}</h1><p class="page-subtitle">${t('settings.subtitle')}</p></div><div style="display: flex; flex-direction: column; gap: 20px; max-width: 600px;"><div class="card"><h3 class="card-title">${t('settings.account')}</h3><div style="margin-top: 12px;"><p><strong>${t('settings.user_label')}</strong> ${esc(user ? user.username : '—')}</p><p><strong>${t('settings.role_label')}</strong> ${(Lang.t('users.role_' + (user?.role || 'player')))}</p></div><button class="btn btn-danger mt-4" onclick="Auth.logout()">
  ${t('settings.logout')}
  </button></div><div class="card"><h3 class="card-title">${t('settings.change_password')}</h3><div style="margin-top: 16px;"><div class="form-group"><label class="form-label">${t('settings.current_password')}</label><input type="password" class="form-input" id="current-password" placeholder="••••••••" /></div><div class="form-group"><label class="form-label">${t('settings.new_password')}</label><input type="password" class="form-input" id="new-password" placeholder="••••••••" /></div><div class="form-group"><label class="form-label">${t('settings.confirm_password')}</label><input type="password" class="form-input" id="confirm-password" placeholder="••••••••" /></div><div id="password-message" style="font-size: 13px; margin-bottom: 12px;"></div><button class="btn btn-primary" onclick="App.changePassword()">
  ${t('settings.change_btn')}
  </button></div></div><div class="card"><h3 class="card-title">${t('settings.language')}</h3><p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${t('settings.lang_desc')}</p><div style="display: flex; gap: 8px; margin-top: 12px;"><button class="btn ${Lang.current === 'fr' ? 'btn-primary' : 'btn-secondary'}" onclick="Lang.set('fr')" style="flex:1;">Français</button><button class="btn ${Lang.current === 'en' ? 'btn-primary' : 'btn-secondary'}" onclick="Lang.set('en')" style="flex:1;">English</button><button class="btn ${Lang.current === 'it' ? 'btn-primary' : 'btn-secondary'}" onclick="Lang.set('it')" style="flex:1;">Italiano</button></div></div>
 
  ${isAdmin ? `
- <div class="card" id="power-schedule-card"><div style="display:flex;justify-content:space-between;align-items:center;"><div><h3 class="card-title" style="margin:0;">${t('power.title')}</h3><p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${t('power.desc')}</p></div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><span id="power-status-label" style="font-size:12px;color:var(--text-muted);">--</span><input type="checkbox" id="power-enabled" onchange="App._onPowerToggle()" style="width:18px;height:18px;cursor:pointer;" /></label></div><div id="power-config" style="margin-top:16px;"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><label class="form-label">⏻ ${t('power.shutdown_time')}</label><input type="time" id="power-shutdown-hour" class="form-input" value="01:00" /></div><div><label class="form-label">${t('power.wake_time')}</label><input type="time" id="power-wake-hour" class="form-input" value="05:00" /></div></div><div style="margin-top:12px;padding:10px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="font-size:12px;color:var(--text-muted);">${t('power.graceful_info')}</div></div><div id="power-rtcwake-warn" style="display:none;margin-top:8px;padding:8px 12px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);border-radius:8px;font-size:12px;color:var(--warning);">
- rtcwake non détecté — le réveil automatique ne fonctionnera pas. Installez util-linux.
- </div><div id="power-last-info" style="margin-top:12px;font-size:12px;color:var(--text-muted);"></div><div style="display:flex;gap:8px;margin-top:16px;align-items:center;"><button class="btn btn-primary" onclick="App._savePowerSchedule()">${t('power.save')}</button><button class="btn btn-secondary" onclick="App._testPower()" title="${t('power.test_desc')}">${t('power.test')}</button><button class="btn btn-secondary" onclick="App._cancelPowerWake()" style="font-size:12px;">${t('power.cancel')}</button><span id="power-msg" style="font-size:12px;margin-left:8px;"></span></div></div></div>
+ <div class="card" id="power-schedule-card"><div style="display:flex;justify-content:space-between;align-items:center;"><div><h3 class="card-title" style="margin:0;">${t('power.title')}</h3><p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${t('power.desc')}</p></div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><span id="power-status-label" style="font-size:12px;color:var(--text-muted);">--</span><input type="checkbox" id="power-enabled" disabled onchange="App._onPowerToggle()" style="width:18px;height:18px;cursor:pointer;" /></label></div><div id="power-config" style="margin-top:16px;"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><label class="form-label">⏻ ${t('power.shutdown_time')}</label><input type="time" id="power-shutdown-hour" class="form-input" disabled /></div><div><label class="form-label">${t('power.wake_time')}</label><input type="time" id="power-wake-hour" class="form-input" disabled /></div></div><div style="margin-top:12px;padding:10px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="font-size:12px;color:var(--text-muted);">${t('power.graceful_info')}</div></div><div id="power-rtcwake-warn" style="display:none;margin-top:8px;padding:8px 12px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);border-radius:8px;font-size:12px;color:var(--warning);">
+ rtcwake : ${t('power.not_supported')}
+ </div><div id="power-last-info" style="margin-top:12px;font-size:12px;color:var(--text-muted);"></div><div style="display:flex;gap:8px;margin-top:16px;align-items:center;"><button id="power-save" class="btn btn-primary" onclick="App._savePowerSchedule()" disabled>${t('power.save')}</button><button class="btn btn-secondary" onclick="App._testPower()" title="${t('power.test_desc')}">${t('power.test')}</button><button class="btn btn-secondary" onclick="App._cancelPowerWake()" style="font-size:12px;">${t('power.cancel')}</button><span id="power-msg" style="font-size:12px;margin-left:8px;"></span></div></div></div>
  ` : ''}
 
  ${isAdmin ? `
@@ -969,7 +972,7 @@ const App = {
  msgEl.textContent = Lang.t('settings.pwd_mismatch');
  return;
  }
- if (newPwd.length < 4) {
+ if (newPwd.length < 8) {
  msgEl.style.color = 'var(--danger)';
  msgEl.textContent = Lang.t('settings.pwd_min');
  return;
@@ -992,10 +995,9 @@ const App = {
  document.getElementById('current-password').value = '';
  document.getElementById('new-password').value = '';
  document.getElementById('confirm-password').value = '';
- } else if (response) {
- const err = await response.json();
+ } else {
  msgEl.style.color = 'var(--danger)';
- msgEl.textContent = `${err.detail || Lang.t('common.error')}`;
+ msgEl.textContent = await Auth.motif(response);
  }
  },
 
@@ -1041,6 +1043,8 @@ const App = {
  </button></div>
  `;
  this.loadInvitations();
+ } else if (resultEl) {
+ resultEl.textContent = await Auth.motif(response);
  }
  },
 
@@ -1049,7 +1053,7 @@ const App = {
  if (!listEl) return;
 
  const response = await Auth.apiCall('/api/auth/invitations');
- if (!response) return;
+ if (!response || !response.ok) { listEl.innerHTML = await Auth.echec(response, 'App.loadInvitations()'); return; }
  const data = await response.json();
  const invites = data.invitations || [];
 
@@ -1072,54 +1076,56 @@ const App = {
  async deleteInvitation(id) {
  const response = await Auth.apiCall(`/api/auth/invitations/${id}`, { method: 'DELETE' });
  if (response && response.ok) this.loadInvitations();
+ else Toast.error(await Auth.motif(response));
  },
 
  // --- Power Schedule (extinction/réveil automatique) ---
 
+ _power: {},   // réglages enregistrés
+
+ /** Les champs restent grisés jusqu'à la lecture : enregistrer avant écraserait les vrais horaires. */
  async _loadPowerSchedule() {
  const r = await Auth.apiCall('/api/power/schedule');
- if (!r || !r.ok) return;
- const config = await r.json();
-
- const enabledCb = document.getElementById('power-enabled');
- const shutdownInput = document.getElementById('power-shutdown-hour');
- const wakeInput = document.getElementById('power-wake-hour');
- const statusLabel = document.getElementById('power-status-label');
- const configDiv = document.getElementById('power-config');
- const lastInfo = document.getElementById('power-last-info');
-
- if (enabledCb) enabledCb.checked = config.enabled;
- if (shutdownInput) shutdownInput.value = config.shutdown_hour || '01:00';
- if (wakeInput) wakeInput.value = config.wake_hour || '05:00';
-
- if (statusLabel) {
- statusLabel.textContent = config.enabled ? Lang.t('power.enabled') : Lang.t('power.disabled');
- statusLabel.style.color = config.enabled ? 'var(--accent)' : 'var(--text-muted)';
+ const msg = document.getElementById('power-msg');
+ if (!msg) return;
+ if (!r || !r.ok) {
+ msg.style.color = 'var(--danger)';
+ msg.innerHTML = `${esc(await Auth.motif(r))} <button class="btn btn-secondary btn-sm" onclick="App._loadPowerSchedule()">${Lang.t('common.retry')}</button>`;
+ return;
  }
+ const config = this._power = await r.json();
+ msg.textContent = '';
 
- if (configDiv) {
- configDiv.style.opacity = config.enabled ? '1' : '0.5';
- }
-
- // Info dernière extinction
- if (lastInfo) {
- let html = '';
- if (config.enabled) {
- html += `<span style="color:var(--accent);"> ${Lang.t('power.next_shutdown')}: ${Lang.t('power.tonight')} ${config.shutdown_hour}</span>`;
- }
- if (config.last_shutdown) {
- const d = new Date(config.last_shutdown);
- html += ` · ${Lang.t('power.last_shutdown')}: ${d.toLocaleDateString()} ${d.toLocaleTimeString().slice(0,5)} `;
- } else {
- html += ` · ${Lang.t('power.last_shutdown')}: ${Lang.t('power.never')}`;
- }
- lastInfo.innerHTML = html;
- }
+ const [enabledCb, shutdownInput, wakeInput, save] = ['power-enabled', 'power-shutdown-hour', 'power-wake-hour', 'power-save'].map(id => document.getElementById(id));
+ enabledCb.checked = config.enabled;
+ shutdownInput.value = config.shutdown_hour || '01:00';
+ wakeInput.value = config.wake_hour || '05:00';
+ enabledCb.disabled = shutdownInput.disabled = wakeInput.disabled = save.disabled = false;
+ this._onPowerToggle();
+ this._powerInfos();
 
  // Avertissement si rtcwake non disponible
  if (config.rtcwake_available === false) {
  const warn = document.getElementById('power-rtcwake-warn');
  if (warn) warn.style.display = 'block';
+ }
+ },
+
+ /** Prochaine et dernière extinction, d'après les réglages enregistrés. */
+ _powerInfos() {
+ const config = this._power, lastInfo = document.getElementById('power-last-info');
+ if (lastInfo) {
+ let html = '';
+ if (config.enabled) {
+ html += `<span style="color:var(--accent);"> ${Lang.t('power.next_shutdown')}: ${Lang.t('power.tonight')} ${esc(config.shutdown_hour)}</span>`;
+ }
+ if (config.last_shutdown) {
+ const d = new Date(config.last_shutdown), locale = Lang.t('common.locale');
+ html += ` · ${Lang.t('power.last_shutdown')}: ${d.toLocaleDateString(locale)} ${d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })} `;
+ } else {
+ html += ` · ${Lang.t('power.last_shutdown')}: ${Lang.t('power.never')}`;
+ }
+ lastInfo.innerHTML = html;
  }
  },
 
@@ -1153,16 +1159,17 @@ const App = {
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('power.saved'); }
  if (typeof Toast !== 'undefined') Toast.success(Lang.t('power.saved'));
- // Recharger pour mettre à jour les infos
- setTimeout(() => this._loadPowerSchedule(), 500);
+ // Les champs ne sont pas relus : une autre heure peut déjà y être en cours de saisie
+ Object.assign(this._power, body);
+ this._powerInfos();
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
  async _testPower() {
- if (!confirm(Lang.t('power.test_desc') + '\n\nContinuer ?')) return;
+ if (!confirm(Lang.t('power.test_desc'))) return;
 
  const msg = document.getElementById('power-msg');
  const r = await Auth.apiCall('/api/power/test', { method: 'POST' });
@@ -1172,7 +1179,7 @@ const App = {
  if (typeof Toast !== 'undefined') Toast.info(Lang.t('power.test_launched'));
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
@@ -1185,7 +1192,7 @@ const App = {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = data.message; }
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || 'Erreur'}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
  },
 
@@ -1196,12 +1203,16 @@ const App = {
 
  async _loadNodesKey() {
  const r = await Auth.apiCall('/api/nodes/key');
- if (!r || !r.ok) return;
- const data = await r.json();
- this._nodesKeyReal = data.key;
- this._nodesKeyVisible = false;
  const el = document.getElementById('nodes-api-key');
- if (el) el.textContent = '•'.repeat(40);
+ if (!r || !r.ok) { if (el) el.textContent = await Auth.motif(r); return; }
+ this._nouvelleCle((await r.json()).key);
+ },
+
+ /** Garde la clé et l'affiche masquée, bouton « Afficher » compris. */
+ _nouvelleCle(cle) {
+ this._nodesKeyReal = cle;
+ this._nodesKeyVisible = true;
+ this._toggleNodesKeyVisibility();
  },
 
  _toggleNodesKeyVisibility() {
@@ -1229,7 +1240,7 @@ const App = {
  window.getSelection().removeAllRanges();
  window.getSelection().addRange(range);
  document.execCommand('copy');
- if (!wasVisible) el.textContent = '';
+ if (!wasVisible) el.textContent = '•'.repeat(40);
  if (typeof Toast !== 'undefined') Toast.success(Lang.t('nodes.copied'));
  }
  }
@@ -1240,11 +1251,10 @@ const App = {
  const r = await Auth.apiCall('/api/nodes/key/reset', { method: 'POST' });
  if (r && r.ok) {
  const data = await r.json();
- this._nodesKeyReal = data.key;
- this._nodesKeyVisible = false;
- const el = document.getElementById('nodes-api-key');
- if (el) el.textContent = '';
- if (typeof Toast !== 'undefined') Toast.warn(data.message);
+ this._nouvelleCle(data.key);
+ Toast.warn(data.message);
+ } else {
+ Toast.error(await Auth.motif(r));
  }
  },
 
@@ -1269,7 +1279,7 @@ const App = {
  const role = document.getElementById('new-user-role')?.value || 'player';
  const msg = document.getElementById('create-user-msg');
  if (!name || !pass) { if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = Lang.t('users.fill_fields'); } return; }
- if (pass.length < 4) { if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = Lang.t('users.pass_too_short'); } return; }
+ if (pass.length < 8) { if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = Lang.t('users.pass_too_short'); } return; }
 
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('users.creating'); }
  const r = await Auth.apiCall('/api/auth/admin/create-user', {
@@ -1282,9 +1292,13 @@ const App = {
  // Si le r\u00f4le n'est pas admin, on doit aussi changer le r\u00f4le
  if (role !== 'admin' && role !== 'player') {
  const data = await r.json();
- await Auth.apiCall(`/api/auth/admin/users/${data.id}/role`, {
+ const r2 = await Auth.apiCall(`/api/auth/users/${data.id}/role`, {
  method: 'PUT', body: JSON.stringify({ role })
  });
+ if (!r2 || !r2.ok) {
+ // Le compte existe, mais reste « joueur » : le dire
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('users.update_error')} — ${await Auth.motif(r2)}`; }
+ }
  }
  this._loadUsersAdmin();
  } else {
@@ -1298,7 +1312,7 @@ const App = {
  if (!listEl) return;
 
  const response = await Auth.apiCall('/api/auth/admin/users');
- if (!response || !response.ok) { listEl.innerHTML = '<div style="color:var(--danger);">' + Lang.t('common.error') + '</div>'; return; }
+ if (!response || !response.ok) { listEl.innerHTML = await Auth.echec(response, 'App._loadUsersAdmin()'); return; }
  const users = await response.json();
  const currentUser = Auth.getUser();
 
@@ -1313,14 +1327,18 @@ const App = {
  logs: Lang.t('users.perm_logs'), create_server: Lang.t('users.perm_create_server'), create_bot: Lang.t('users.perm_create_bot'),
  delete: Lang.t('users.perm_delete'), settings: Lang.t('users.perm_settings'), invite: Lang.t('users.perm_invite'),
  manage_users: Lang.t('users.perm_manage_users'), yield_bot: Lang.t('users.perm_yield_bot'),
+ create_website: Lang.t('users.perm_create_website'), paper_trading: Lang.t('users.perm_paper_trading'),
+ mc_capture: Lang.t('users.perm_mc_capture'), clipping: Lang.t('users.perm_clipping'),
  };
+ // Copie de ROLE_PERMISSIONS (backend/auth/permissions.py) : un test compare les deux
  const rolePerms = {
  spectator: ['view'],
+ rectester: ['view','mc_capture'],
  player: ['view','start'],
- money: ['view','start','yield_bot'],
- trader: ['view'],
+ money: ['view','start','yield_bot','paper_trading'],
+ trader: ['view','paper_trading'],
  moderator: ['view','start','stop','restart','console','backup','logs','create_server','delete','invite'],
- developer: ['view','start','stop','restart','console','backup','logs','create_server','create_bot','delete','invite'],
+ developer: ['view','start','stop','restart','console','backup','logs','create_server','create_bot','create_website','delete','invite','clipping'],
  admin: Object.keys(permLabels)
  };
 
@@ -1345,7 +1363,7 @@ const App = {
  }).join('');
  const moduleBadges = allModules.map(function(m) {
  const hasAccess = userModules === null || userModules.includes(m.id);
- return '<span data-module="' + m.id + '" data-user="' + u.id + '"'
+ return '<span data-module="' + m.id + '" data-user="' + u.id + '" data-active="' + (hasAccess ? '1' : '0') + '"'
  + ' onclick="event.stopPropagation();App._toggleUserModule(' + u.id + ', \'' + m.id + '\', this)"'
  + ' style="font-size:11px;padding:3px 8px;border-radius:5px;cursor:pointer;user-select:none;transition:all .15s;'
  + 'background:' + (hasAccess ? 'rgba(96,165,250,0.15)' : 'rgba(255,255,255,0.04)') + ';'
@@ -1355,7 +1373,7 @@ const App = {
  }).join('');
 
  return '<div style="padding:12px 0;border-bottom:1px solid var(--border);">'
- + '<div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;" onclick="App._toggleUserDetails(' + u.id + ')">'
+ + '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;cursor:pointer;" onclick="App._toggleUserDetails(' + u.id + ')">'
  + '<div style="display:flex;align-items:center;gap:12px;">'
  + '<div style="width:36px;height:36px;border-radius:50%;background:' + (u.is_admin ? 'var(--violet)' : 'var(--bg-elev-1)') + ';display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:' + (u.is_admin ? 'white' : 'var(--text-muted)') + '">' + esc((u.username || '?').charAt(0).toUpperCase()) + '</div>'
  + '<div>'
@@ -1380,7 +1398,7 @@ const App = {
  + '</select>'
  + '<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();App._confirmDeleteUser(' + u.id + ')" style="padding:4px 8px;font-size:12px;">' + Lang.t('users.delete_btn') + '</button>'
  : '<span style="font-size:12px;color:var(--accent);font-weight:600;">' + Lang.t('users.you') + '</span>')
- + '<span id="user-chevron-' + u.id + '" style="font-size:10px;color:var(--text-muted);transition:transform .2s;"></span>'
+ + '<span id="user-chevron-' + u.id + '" style="display:inline-block;font-size:12px;color:var(--text-muted);transition:transform .2s;">▾</span>'
  + '</div>'
  + '</div>'
  // Collapsible details
@@ -1424,7 +1442,7 @@ const App = {
 
  badges.forEach(badge => {
  const mid = badge.dataset.module;
- const isActive = badge.textContent.includes('');
+ const isActive = badge.dataset.active === '1';
  if (mid === moduleId) {
  // Toggle celui qu'on clique
  if (!isActive) currentModules.push(mid);
@@ -1439,18 +1457,16 @@ const App = {
  const payload = currentModules.length === allModuleIds.length ? null : currentModules;
 
  // Feedback visuel immédiat
- const isNowActive = el.textContent.includes(''); // était inactif, va devenir actif
- const moduleIcon = el.textContent.split(' ').slice(1).join(' ');
+ const isNowActive = el.dataset.active !== '1'; // était inactif, va devenir actif
+ el.dataset.active = isNowActive ? '1' : '0';
  if (isNowActive) {
  el.style.background = 'rgba(96,165,250,0.15)';
  el.style.color = 'var(--info)';
  el.style.borderColor = 'rgba(96,165,250,0.3)';
- el.textContent = ' ' + moduleIcon;
  } else {
  el.style.background = 'rgba(255,255,255,0.04)';
  el.style.color = 'rgba(255,255,255,0.2)';
  el.style.borderColor = 'rgba(255,255,255,0.06)';
- el.textContent = ' ' + moduleIcon;
  }
 
  // Appel API
@@ -1466,11 +1482,20 @@ const App = {
  }
  },
 
+ /** Accès retiré, mais l'ancien mot de passe SFTP peut encore servir : le serveur le dit. */
+ async _avertirSftp(reponse) {
+ const { sftp_warning } = await reponse.json().catch(() => ({}));
+ if (sftp_warning) Toast.warn(sftp_warning, 15000);
+ },
+
  async _changeRoleAdmin(userId, role) {
- const r = await Auth.apiCall(`/api/auth/admin/users/${userId}/role`, {
+ // Cette route-ci accepte tous les rôles du menu (celle de /admin/users en refuse deux)
+ const r = await Auth.apiCall(`/api/auth/users/${userId}/role`, {
  method: 'PUT', body: JSON.stringify({ role })
  });
- if (r && r.ok) this._loadUsersAdmin();
+ if (r && r.ok) await this._avertirSftp(r);
+ else Toast.error(await Auth.motif(r));
+ this._loadUsersAdmin();
  },
 
  _confirmDeleteUser(userId) {
@@ -1479,7 +1504,8 @@ const App = {
 
  async _deleteUserAdmin(userId) {
  const r = await Auth.apiCall(`/api/auth/admin/users/${userId}`, { method: 'DELETE' });
- if (r && r.ok) this._loadUsersAdmin();
+ if (r && r.ok) { await this._avertirSftp(r); this._loadUsersAdmin(); }
+ else Toast.error(await Auth.motif(r));
  },
 
 };
@@ -1544,7 +1570,9 @@ const SharingModal = {
  async _searchUsers(query) {
  const r = await Auth.apiCall(`/api/sharing/users/search?q=${encodeURIComponent(query)}`);
  const el = document.getElementById('sharing-search-results');
- if (!r || !r.ok || !el) return;
+ // Recherche effacée ou changée entre-temps : cette réponse n'est plus la bonne
+ if (!el || document.getElementById('sharing-search-input').value !== query) return;
+ if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger);padding:8px;font-size:12px;">${esc(await Auth.motif(r))}</div>`; return; }
  const users = await r.json();
  if (users.length === 0) {
  el.innerHTML = '<div style="text-align:center;padding:8px;color:var(--text-muted);font-size:12px;">—</div>';
@@ -1579,7 +1607,8 @@ const SharingModal = {
  })
  });
  if (r && r.ok) {
- Toast.success(username + ' \u2192 ' + level);
+ Toast.success(username + ' \u2192 ' + this._niveaux()[level]);
+ await App._avertirSftp(r);
  document.getElementById('sharing-grant-form').style.display = 'none';
  document.getElementById('sharing-search-input').value = '';
  this._selectedUserId = null;
@@ -1590,20 +1619,25 @@ const SharingModal = {
  }
  },
 
+ /** Noms des niveaux d'accès : un bot n'en a que deux. */
+ _niveaux() {
+ return this._resourceType === 'bot'
+ ? { start: Lang.t('sharing.bot_use'), manage: Lang.t('sharing.bot_edit') }
+ : { view_only: Lang.t('sharing.view_only'), start: Lang.t('sharing.start'), manage: Lang.t('sharing.manage') };
+ },
+
  async _loadAccessList() {
  const el = document.getElementById('sharing-access-list');
  if (!el) return;
  const r = await Auth.apiCall(`/api/sharing/resource/${this._resourceType}/${this._resourceId}`);
- if (!r || !r.ok) { el.innerHTML = '<div style="color:var(--danger);font-size:12px;">Error</div>'; return; }
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'SharingModal._loadAccessList()'); return; }
  const accesses = await r.json();
  if (accesses.length === 0) {
  el.innerHTML = `<div style="text-align:center;padding:16px;color:var(--text-muted);font-size:12px;">${Lang.t('sharing.no_access')}</div>`;
  return;
  }
  const isBot = this._resourceType === 'bot';
- const ll = isBot
- ? { start: Lang.t('sharing.bot_use'), manage: Lang.t('sharing.bot_edit') }
- : { view_only: Lang.t('sharing.view_only'), start: Lang.t('sharing.start'), manage: Lang.t('sharing.manage') };
+ const ll = this._niveaux();
  el.innerHTML = accesses.map(a => `
  <div class="sharing-user-item" style="margin-bottom:6px;"><div class="sharing-user-info"><div class="sharing-user-avatar">${esc((a.username||'?').charAt(0).toUpperCase())}</div><div><div style="font-weight:600;font-size:13px;">${esc(a.username)}</div><div style="font-size:10px;color:var(--text-muted);">${Lang.t('sharing.granted_by')} ${esc(a.granted_by)}</div></div></div><div style="display:flex;align-items:center;gap:8px;"><select class="sharing-access-select" onchange="SharingModal._updateAccess(${a.id}, this.value)">
  ${isBot ? `
@@ -1617,8 +1651,8 @@ const SharingModal = {
 
  async _updateAccess(accessId, newLevel) {
  const r = await Auth.apiCall(`/api/sharing/${accessId}`, { method: 'PUT', body: JSON.stringify({ access_level: newLevel }) });
- if (r && r.ok) Toast.success('OK');
- else { Toast.error(Lang.t('common.error')); this._loadAccessList(); }
+ if (r && r.ok) { Toast.success('OK'); await App._avertirSftp(r); }
+ else { Toast.error(await Auth.motif(r)); this._loadAccessList(); }
  },
 
  // XSS : on lit accessId + username depuis les data-* du bouton (jamais
@@ -1631,8 +1665,8 @@ const SharingModal = {
 
  async _revokeAccess(accessId, username) {
  const r = await Auth.apiCall(`/api/sharing/${accessId}`, { method: 'DELETE' });
- if (r && r.ok) { Toast.success(Lang.t('sharing.revoke') + ' \u2190 ' + username); this._loadAccessList(); }
- else Toast.error(Lang.t('common.error'));
+ if (r && r.ok) { Toast.success(Lang.t('sharing.revoke') + ' \u2190 ' + username); await App._avertirSftp(r); this._loadAccessList(); }
+ else Toast.error(await Auth.motif(r));
  },
 };
 

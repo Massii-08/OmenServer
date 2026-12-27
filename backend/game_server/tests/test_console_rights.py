@@ -20,7 +20,7 @@ INVITE = 2
 
 class _Conteneur:
     """Conteneur factice : note les commandes que Minecraft recevrait."""
-    status = "running"
+    id, status = "abc", "running"
 
     def __init__(self):
         self.commandes = []

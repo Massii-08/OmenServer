@@ -5,7 +5,8 @@
  * hébergés via Docker (Nginx, Node.js, PHP, Python).
  */
 const WebModule = {
-    _sites: [],
+    _sites: null,               // null = liste pas encore lue
+    _journal: null,             // dernier journal demandé
     _refreshInterval: null,
 
     async render(container) {
@@ -27,8 +28,10 @@ const WebModule = {
             <div id="web-site-detail" style="display:none;margin-top:20px;"></div>
         `;
 
-        await this.loadSites();
+        this._sites = null;
+        // Armé avant l'attente : page quittée pendant le chargement, unload() l'arrête.
         this._refreshInterval = setInterval(() => this.loadSites(), 6000);
+        await this.loadSites();
     },
 
     unload() {
@@ -40,7 +43,11 @@ const WebModule = {
 
     async loadSites() {
         const r = await Auth.apiCall('/api/websites');
-        if (!r || !r.ok) return;
+        if (!r || !r.ok) {
+            const grid = document.getElementById('web-sites-grid');
+            if (grid && !this._sites) grid.innerHTML = await Auth.echec(r, 'WebModule.loadSites()');
+            return;                          // une liste déjà affichée reste
+        }
         this._sites = await r.json();
         this._renderGrid();
     },
@@ -50,8 +57,10 @@ const WebModule = {
         if (!grid) return;
 
         const typeIcons = { static: '', node: '', php: '', python: '' };
-        const statusColors = { running: 'var(--accent)', stopped: '#6b7280', error: 'var(--danger)' };
-        const statusLabels = { running: Lang.t('web.status_running'), stopped: Lang.t('web.status_stopped'), error: Lang.t('web.status_error') };
+        // L'état vient de Docker : « restarting » = un site qui plante en boucle (il doit pouvoir s'arrêter) ; « exited », « created »… = éteint
+        const etat = s => ['running', 'restarting', 'error'].includes(s.status) ? s.status : 'stopped';
+        const statusColors = { running: 'var(--accent)', stopped: '#6b7280', error: 'var(--danger)', restarting: 'var(--warning)' };
+        const statusLabels = { running: Lang.t('web.status_running'), stopped: Lang.t('web.status_stopped'), error: Lang.t('web.status_error'), restarting: Lang.t('sv.restarting') };
 
         if (this._sites.length === 0) {
             grid.innerHTML = `
@@ -77,8 +86,8 @@ const WebModule = {
                                     <div style="font-size:11px;color:var(--text-muted);">${esc(s.type_label || s.site_type)} · Port ${esc(s.port)}</div>
                                 </div>
                             </div>
-                            <span style="font-size:11px;padding:2px 8px;border-radius:4px;color:${statusColors[s.status]};background:${statusColors[s.status]}15;font-weight:600;">
-                                ${esc(statusLabels[s.status] || s.status)}
+                            <span style="font-size:11px;padding:2px 8px;border-radius:4px;color:${statusColors[etat(s)]};background:${statusColors[etat(s)]}15;font-weight:600;">
+                                ${statusLabels[etat(s)]}
                             </span>
                         </div>
                         ${s.description ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">${esc(s.description)}</div>` : ''}
@@ -90,9 +99,9 @@ const WebModule = {
                             </div>
                         ` : ''}
                         <div style="display:flex;gap:6px;">
-                            ${s.status === 'running'
-                                ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();WebModule.stopSite(${s.id})" style="font-size:11px;padding:4px 12px;">Stop</button>`
-                                : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();WebModule.startSite(${s.id})" style="font-size:11px;padding:4px 12px;">Start</button>`
+                            ${['running', 'restarting'].includes(s.status)
+                                ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();WebModule.stopSite(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('common.stop')}</button>`
+                                : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();WebModule.startSite(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('common.start')}</button>`
                             }
                             <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();WebModule.showLogs(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('web.logs_title')}</button>
                             <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();WebModule.deleteSite(${s.id})" style="font-size:11px;padding:4px 8px;color:var(--danger);">${Lang.t('common.delete')}</button>
@@ -112,7 +121,7 @@ const WebModule = {
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;">
                     <div>
                         <label class="form-label">${Lang.t('web.site_name')}</label>
-                        <input id="web-name" class="form-input" placeholder="Mon site" />
+                        <input id="web-name" class="form-input" placeholder="${Lang.t('web.name_hint')}" />
                     </div>
                     <div>
                         <label class="form-label">${Lang.t('web.site_type')}</label>
@@ -125,7 +134,7 @@ const WebModule = {
                     </div>
                     <div>
                         <label class="form-label">${Lang.t('web.description')}</label>
-                        <input id="web-desc" class="form-input" placeholder="Mon projet..." />
+                        <input id="web-desc" class="form-input" placeholder="${Lang.t('web.desc_hint')}" />
                     </div>
                 </div>
                 <div style="margin-bottom:12px;">
@@ -143,7 +152,6 @@ const WebModule = {
     async createSite() {
         const name = document.getElementById('web-name')?.value?.trim();
         const type = document.getElementById('web-type')?.value || 'static';
-        const port = parseInt(document.getElementById('web-port')?.value) || 3000;
         const desc = document.getElementById('web-desc')?.value?.trim() || '';
         const gitUrl = document.getElementById('web-git')?.value?.trim() || '';
         const msg = document.getElementById('web-create-msg');
@@ -159,7 +167,7 @@ const WebModule = {
 
         if (r && r.ok) {
             document.getElementById('web-create-form').style.display = 'none';
-            if (typeof Toast !== 'undefined') Toast.success(`${name} `);
+            Toast.success(`${name} — ${Lang.t('web.created')}`);
             await this.loadSites();
         } else {
             const err = r ? await r.json().catch(() => ({})) : {};
@@ -176,14 +184,20 @@ const WebModule = {
     async stopSite(id) {
         const r = await Auth.apiCall(`/api/websites/${id}/stop`, { method: 'POST' });
         if (r && r.ok) await this.loadSites();
+        else Toast.error(await Auth.motif(r));
     },
 
     async deleteSite(id) {
         if (!confirm(Lang.t('web.delete_confirm'))) return;
         const r = await Auth.apiCall(`/api/websites/${id}`, { method: 'DELETE' });
         if (r && r.ok) {
-            document.getElementById('web-site-detail').style.display = 'none';
+            const { message } = await r.json().catch(() => ({}));
+            Toast.success(message || Lang.t('common.success'), 15000); // il dit où sont gardés les fichiers : le temps d'être lu
+            const detail = document.getElementById('web-site-detail');
+            if (detail) detail.style.display = 'none';
             await this.loadSites();
+        } else {
+            Toast.error(await Auth.motif(r));
         }
     },
 
@@ -192,14 +206,18 @@ const WebModule = {
         if (!detail) return;
         detail.style.display = 'block';
 
+        const demande = this._journal = {};
         const lr = await Auth.apiCall(`/api/websites/${id}/logs`);
-        const data = lr && lr.ok ? await lr.json() : { logs: [] };
-        const site = this._sites.find(s => s.id === id);
+        const lu = !!(lr && lr.ok);
+        const data = lu ? await lr.json() : await Auth.echec(lr, `WebModule.showLogs(${id})`);
+        if (demande !== this._journal) return;       // un autre journal a été demandé entre-temps
+        if (!lu) { detail.innerHTML = `<div class="card">${data}</div>`; return; }
+        const site = (this._sites || []).find(s => s.id === id);
 
         detail.innerHTML = `
             <div class="card">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-                    <h3 style="margin:0;">${Lang.t('web.logs_title')} — ${site?.name || 'Site'}</h3>
+                    <h3 style="margin:0;">${Lang.t('web.logs_title')} — ${esc(site?.name || 'Site')}</h3>
                     <div style="display:flex;gap:8px;align-items:center;">
                         <span style="font-size:11px;color:var(--text-muted);">${data.logs.length} ${Lang.t('web.lines')}</span>
                         <button class="btn btn-secondary btn-sm" onclick="WebModule.showLogs(${id})">${Lang.t('web.refresh')}</button>

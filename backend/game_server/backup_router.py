@@ -3,13 +3,21 @@ Routes de sauvegarde des serveurs de jeux.
 
 Routes:
     POST   /api/servers/{id}/backup         → Créer une sauvegarde manuelle
+    GET    /api/servers/{id}/backup-status   → Opération en cours et dernier résultat
     GET    /api/servers/{id}/backups         → Lister les sauvegardes (auto + manual)
     POST   /api/servers/{id}/restore/{bid}   → Restaurer une sauvegarde
     PUT    /api/servers/{id}/backups/{bid}    → Renommer une sauvegarde
     DELETE /api/servers/{id}/backups/{bid}    → Supprimer une sauvegarde
 """
 
+import logging
+import threading
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Optional
 from sqlalchemy.orm import Session
@@ -22,7 +30,33 @@ from backend.auth.access_control import can_access_resource
 from backend.game_server.models import GameServer
 from backend.game_server import backup_manager
 
-router = APIRouter(prefix="/api/servers", tags=["Sauvegardes"])
+logger = logging.getLogger("omenserver")
+
+# Cloudflare coupe une requête restée 125 s sans réponse
+ANSWER_PATIENCE = 60
+
+# Dernier résultat par serveur, avec sa date de création : SQLite redonne le numéro
+# d'un serveur supprimé, et le suivant ne doit pas voir ce résultat
+_last = {}
+
+# Opérations que l'arrêt du site doit attendre
+_threads = set()
+
+
+def _wait_threads():
+    for thread in list(_threads):
+        thread.join()
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """À l'arrêt, uvicorn attend les requêtes, pas les fils : sans cette attente, un
+    redémarrage du site couperait une restauration à laquelle il a déjà répondu 202."""
+    yield
+    await run_in_threadpool(_wait_threads)
+
+
+router = APIRouter(prefix="/api/servers", tags=["Sauvegardes"], lifespan=_lifespan)
 
 
 class CreateBackupRequest(BaseModel):
@@ -42,6 +76,56 @@ def _get_server(server_id: int, db: Session) -> GameServer:
             detail="Serveur non trouvé"
         )
     return server
+
+
+def _run(server: GameServer, operation: str, work, action: str, username: str, db: Session):
+    """Lance `work` dans un fil à part et rend sa réponse, ou une 202 si elle tarde trop.
+
+    `work` rend (réponse, message pour le site, détail pour l'historique). Ni lui ni le
+    fil ne touchent à `server` ou à `db` : cette session appartient à la requête."""
+    server_id, created_at, bind = server.id, server.created_at, db.get_bind()
+    outcome = {}
+
+    def run():
+        ok, message = False, "Erreur interne, le détail est dans le journal du site"
+        try:
+            outcome["answer"], message, details = work()
+            ok = True
+            with Session(bind) as own:
+                log_activity(server_id, username, action, details, db=own)
+        except BaseException as e:  # noqa: BLE001 — rendue à la requête si elle attend encore
+            outcome["error"] = e
+            known = isinstance(e, RuntimeError)
+            if known and not ok:
+                message = str(e)
+            state = "faite, mais pas notée dans l'historique" if ok else "échouée"
+            logger.error(f"Serveur #{server_id} : {operation} {state}: {e}", exc_info=not known)
+        finally:
+            _last[server_id] = (created_at, {
+                "operation": operation, "ok": ok, "message": message,
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            })
+            lock.__exit__(None, None, None)
+            _threads.discard(thread)
+
+    thread = threading.Thread(target=run, name=f"{operation}-{server_id}")
+    # Pris ici et rendu par le fil : « déjà en cours » est dit tout de suite
+    lock = backup_manager.exclusive(server_id, operation)
+    lock.__enter__()
+    _threads.add(thread)
+    try:
+        thread.start()
+    except BaseException:
+        _threads.discard(thread)
+        lock.__exit__(None, None, None)
+        raise
+
+    thread.join(ANSWER_PATIENCE)
+    if thread.is_alive():
+        return JSONResponse({"status": "running", "operation": operation}, status.HTTP_202_ACCEPTED)
+    if "answer" not in outcome:  # une activité non notée n'annule pas une opération faite
+        raise outcome["error"]
+    return outcome["answer"]
 
 
 @router.post("/{server_id}/backup")
@@ -64,24 +148,45 @@ def create_backup(
             detail="Ce serveur n'a pas de conteneur Docker associé"
         )
 
-    custom_name = request.backup_name if request else None
+    params = dict(
+        server_id=server.id,
+        server_name=server.name,
+        docker_id=server.docker_id,
+        custom_name=request.backup_name if request else None,
+        backup_type="manual",
+        game_type=server.game_type,
+    )
+
+    def work():
+        # __wrapped__ : sans son propre verrou, _run l'a déjà pris
+        backup = backup_manager.create_backup.__wrapped__(**params)
+        return backup, f"Sauvegarde '{backup['id']}' créée", backup["id"]
 
     try:
-        backup = backup_manager.create_backup(
-            server_id=server.id,
-            server_name=server.name,
-            docker_id=server.docker_id,
-            custom_name=custom_name,
-            backup_type="manual",
-            game_type=server.game_type,
-        )
-        log_activity(server_id, current_user.username, "Sauvegardé", backup["id"], db=db)
-        return backup
+        return _run(server, "sauvegarde", work, "Sauvegardé", current_user.username, db)
     except RuntimeError as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
         )
+
+
+@router.get("/{server_id}/backup-status")
+def backup_status(
+    server_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Ce qui tourne sur les données du serveur, et comment a fini la dernière
+    sauvegarde ou restauration demandée ici (oublié au redémarrage du site)."""
+    server = _get_server(server_id, db)
+    if not can_access_resource(current_user, "server", server_id, db, min_level="manage"):
+        raise HTTPException(status_code=403, detail="Tu n'as pas accès à ce serveur.")
+
+    # Dans cet ordre : « plus rien ne tourne » doit venir avec le résultat qui va avec
+    operation = backup_manager.running_operation(server_id)
+    created_at, last = _last.get(server_id, (None, None))
+    return {"operation": operation, "last": last if created_at == server.created_at else None}
 
 
 @router.get("/{server_id}/backups")
@@ -128,15 +233,15 @@ def restore_backup(
             detail="Ce serveur n'a pas de conteneur Docker associé"
         )
 
+    docker_id = server.docker_id
+
+    def work():
+        backup_manager.restore_backup.__wrapped__(server_id, backup_id, docker_id, backup_type)
+        message = f"Sauvegarde '{backup_id}' restaurée avec succès"
+        return {"message": message}, message, f"Sauvegarde {backup_id}"
+
     try:
-        backup_manager.restore_backup(
-            server_id=server.id,
-            backup_id=backup_id,
-            docker_id=server.docker_id,
-            backup_type=backup_type,
-        )
-        log_activity(server_id, current_user.username, "Restauré", f"Sauvegarde {backup_id}", db=db)
-        return {"message": f"Sauvegarde '{backup_id}' restaurée avec succès"}
+        return _run(server, "restauration", work, "Restauré", current_user.username, db)
     except RuntimeError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

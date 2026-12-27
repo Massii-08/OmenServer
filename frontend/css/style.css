@@ -958,6 +958,7 @@ canvas {
     transition: all var(--transition-fast);
     text-decoration: none;
 }
+#power-save:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .btn-primary {
     background: var(--accent-green);
@@ -3460,6 +3461,7 @@ table tr:hover td {
     min-width: 0;
 }
 .bot-card-bento .b-name {
+    overflow-wrap: anywhere;   /* un long nom sans espace passait sous l'état du bot */
     font-weight: 600;
     font-size: 14px;
     color: var(--text);
@@ -3771,11 +3773,8 @@ select:-webkit-autofill {
 }
 .proc-table tr.group-header:hover td { background: var(--bg-elev-3); }
 .proc-table tr.group-header td { font-weight: 500; }
-.proc-table tr.group-header td.gh-name {
-    display: flex;
-    align-items: center;
-    gap: var(--s-2);
-}
+/* Pas de flex ici : la cellule ne prendrait plus la hauteur de sa ligne */
+.proc-table tr.group-header td.gh-name > * { vertical-align: middle; }
 .proc-table .caret {
     display: inline-block;
     width: 10px;
@@ -4135,7 +4134,8 @@ select:-webkit-autofill {
     font-weight: 600;
 }
 
-.install-content { color: var(--text-muted); font-size: 13px; line-height: 1.6; }
+/* width : sans elle, la plus longue commande élargit le guide, coupé des deux côtés */
+.install-content { width: 100%; color: var(--text-muted); font-size: 13px; line-height: 1.6; }
 .install-steps {
     margin: 0;
     padding-left: var(--s-5);

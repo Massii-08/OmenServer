@@ -23,6 +23,8 @@
 const SysDocModule = {
     _socket: null,
     _reconnectTimer: null,
+    _echap: null,               // écouteur « Échap » de la fenêtre de confirmation
+    _clic: false,               // la prochaine réponse de commande répond à un clic (sinon : demande automatique)
     _openGroups: new Set(),
     _username: null,
     // États reçus de l'agent (séparés volontairement) :
@@ -39,7 +41,7 @@ const SysDocModule = {
     // Panneau d'install. Le panneau est re-rendu à chaque évènement WS : ce qui est
     // saisi et le jeton (montré une seule fois par le serveur) vivent donc ici.
     // created = { token, username, machine } ; tokens = null tant que non chargés
-    _install: { os: null, machine: '', username: '', created: null, tokens: null, busy: false },
+    _install: { os: null, machine: '', username: '', created: null, tokens: null, erreur: '', busy: false },
     // Résultat de la dernière exécution par action_id (pour afficher
     // "Dernière exécution : ..." sous le bouton et éviter le doute UX
     // "j'ai cliqué, mais l'option est toujours là").
@@ -60,7 +62,7 @@ const SysDocModule = {
                     <h1 style="margin:0;">${t('sysdoc.title') || 'Diagnostic système'}</h1>
                     <p style="color:var(--text-muted);font-size:13px;margin-top:4px;">
                         ${t('sysdoc.subtitle') || "RAM, processus, indice de souffrance — agent local"}
-                        · <span class="mono" id="sysdoc-username">${this._username}</span>
+                        · <span class="mono" id="sysdoc-username">${this._escape(this._username)}</span>
                     </p>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center;">
@@ -144,21 +146,21 @@ const SysDocModule = {
                             <span class="kit-col-title">🟢 ${t('sysdoc.tier_safe') || 'Safe — auto'}</span>
                             <span class="kit-col-sub">${t('sysdoc.tier_safe_hint') || 'exécuté direct'}</span>
                         </div>
-                        <div id="sysdoc-kit-safe" class="kit-empty">${t('common.loading') || 'Chargement…'}</div>
+                        <div id="sysdoc-kit-safe" class="kit-empty">—</div>
                     </div>
                     <div class="kit-col moderate">
                         <div class="kit-col-header">
                             <span class="kit-col-title">🟡 ${t('sysdoc.tier_moderate') || 'Modéré — confirmer'}</span>
                             <span class="kit-col-sub">${t('sysdoc.tier_moderate_hint') || 'interrompt une session'}</span>
                         </div>
-                        <div id="sysdoc-kit-moderate" class="kit-empty">${t('common.loading') || 'Chargement…'}</div>
+                        <div id="sysdoc-kit-moderate" class="kit-empty">—</div>
                     </div>
                     <div class="kit-col risky">
                         <div class="kit-col-header">
                             <span class="kit-col-title">🔴 ${t('sysdoc.tier_risky') || 'Risqué — instructions'}</span>
                             <span class="kit-col-sub">${t('sysdoc.tier_risky_hint') || "agent n'exécute pas"}</span>
                         </div>
-                        <div id="sysdoc-kit-risky" class="kit-empty">${t('common.loading') || 'Chargement…'}</div>
+                        <div id="sysdoc-kit-risky" class="kit-empty">—</div>
                     </div>
                 </div>
             </div>
@@ -394,6 +396,7 @@ const SysDocModule = {
         return `
             <details class="install-advanced" open>
                 <summary>${t('token_list')}</summary>
+                ${this._install.erreur || ''}
                 ${tokens && !tokens.length ? `<p>${t('token_none')}</p>` : `<ul class="install-token-list">${rows}</ul>`}
             </details>
         `;
@@ -402,8 +405,9 @@ const SysDocModule = {
     async _loadTokens() {
         if (!(this._config && this._config.is_admin)) return;
         const r = await Auth.apiCall('/api/sysdoc/agent-tokens');
-        if (!r || !r.ok) return;
-        this._install.tokens = (await r.json()).tokens;
+        const lu = !!(r && r.ok);
+        if (lu) this._install.tokens = (await r.json()).tokens;
+        this._install.erreur = lu ? '' : await Auth.echec(r, 'SysDocModule._loadTokens()');
         this._refreshOverlay();
     },
 
@@ -440,7 +444,7 @@ const SysDocModule = {
         if (!confirm(`${machine} : ${Lang.t('sysdoc.token_revoke_confirm')}`)) return;
         const r = await Auth.apiCall(`/api/sysdoc/agent-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (r && r.ok) Toast.success(Lang.t('sysdoc.token_revoked'));
-        else Toast.error(Lang.t('common.error'));
+        else Toast.error(await Auth.motif(r));
         this._loadTokens();
     },
 
@@ -764,7 +768,7 @@ python3 -m venv venv
                 return;
             }
             this._logEvent('info', `→ START_MONITORING demandé pour ${machineId}`);
-            if (this._send({ command: 'START_MONITORING', target_machine: machineId })) {
+            if (this._commander({ command: 'START_MONITORING', target_machine: machineId })) {
                 btn.disabled = true;
                 btn.textContent = '⏳ Démarrage…';
             }
@@ -846,10 +850,12 @@ python3 -m venv venv
             try { this._socket.close(1000, 'view changed'); } catch (_) {}
             this._socket = null;
         }
+        document.removeEventListener('keydown', this._echap);
         this._openGroups.clear();
         this._machines = {};
         this._selectedMachine = null;
-        this._install = { os: null, machine: '', username: '', created: null, tokens: null, busy: false };
+        this._lastResults = {};
+        this._install = { os: null, machine: '', username: '', created: null, tokens: null, erreur: '', busy: false };
     },
 
     // ---------- Machine selection ----------
@@ -942,6 +948,13 @@ python3 -m venv venv
         reset('sysdoc-group-count', '0 groupes');
         const tbody = document.getElementById('sysdoc-proc-tbody');
         if (tbody) tbody.innerHTML = '<tr class="empty-row"><td colspan="5">En attente des données…</td></tr>';
+        // La trousse et ses résultats sont ceux d'UN PC : rien de l'ancien ne reste proposé
+        this._lastResults = {};
+        const enLigne = this._machines[this._selectedMachine]?.agentOnline;
+        ['safe', 'moderate', 'risky'].forEach(tier => {
+            const col = document.getElementById(`sysdoc-kit-${tier}`);
+            if (col) { col.className = 'kit-empty'; col.textContent = enLigne ? Lang.t('common.loading') : '—'; }
+        });
     },
 
     // ---------- WS lifecycle ----------
@@ -956,34 +969,42 @@ python3 -m venv venv
         // le PREMIER message, dès l'ouverture (cf. backend/auth/ws_auth.py).
         const url = `${wsBase}/ws/sysdoc/viewer/${encodeURIComponent(this._username)}`;
         this._setConn('', 'Connexion…');
+        let socket;
         try {
-            this._socket = new WebSocket(url);
+            socket = this._socket = new WebSocket(url);
         } catch (err) {
             this._logEvent('err', `Erreur WS : ${err.message || err}`);
             this._scheduleReconnect();
             return;
         }
-        this._socket.onopen = () => {
+        socket.onopen = () => {
             // Auth AVANT toute commande (le hub lit le 1er message comme jeton).
-            this._socket.send(JSON.stringify({ type: 'auth', token: token }));
+            socket.send(JSON.stringify({ type: 'auth', token: token }));
             this._setConn('online', `Hub OK · ${this._username}`);
             this._logEvent('ok', `Connecté au hub en tant que viewer ${this._username}`);
             // Demande l'état du monitoring à l'agent (pour savoir s'il faut
             // afficher le bouton "Démarrer" ou directement les données).
+            // Sans PC choisi, c'est la liste des machines qui le fera.
+            if (!this._selectedMachine) return;
             this._send({ command: 'QUERY_STATE' });
             this._send({ command: 'LIST_ACTIONS' });
         };
-        this._socket.onmessage = (e) => {
+        socket.onmessage = (e) => {
+            if (this._socket !== socket) return;
             let msg;
             try { msg = JSON.parse(e.data); } catch (_) { return; }
             this._handleMessage(msg);
         };
-        this._socket.onerror = () => {
+        socket.onerror = () => {
             this._logEvent('err', 'Erreur WebSocket');
         };
-        this._socket.onclose = (e) => {
+        socket.onclose = (e) => {
+            // Annoncée après coup pour une connexion déjà remplacée (retour rapide, langue changée)
+            if (this._socket !== socket) return;
             this._logEvent('warn', `Socket fermée (code ${e.code})`);
             this._socket = null;
+            // 1008 = jeton refusé : l'API tranche, une session finie ramène à la page de connexion
+            if (e.code === 1008) this._fetchConfig();
             // Ne pas reconnecter si on est sorti du module (unload a tout nettoyé)
             if (App && App.currentView === 'sysdoc') this._scheduleReconnect();
         };
@@ -1014,6 +1035,13 @@ python3 -m venv venv
         }
         this._socket.send(JSON.stringify(obj));
         return true;
+    },
+
+    /** Commande lancée d'un clic : si elle n'est pas partie, on le dit au lieu de laisser attendre. */
+    _commander(obj) {
+        this._clic = this._send(obj);
+        if (!this._clic) Toast.error(Lang.t('sysdoc.not_connected'));
+        return this._clic;
     },
 
     // ---------- Message handlers ----------
@@ -1118,11 +1146,15 @@ python3 -m venv venv
                 break;
             }
             case 'actions_catalog':
+                if (!isForSelected) break;
                 this._renderCatalog(((msg.data || {}).actions) || []);
                 break;
             case 'command_result': {
                 const r = msg.result || {};
                 this._logEvent(r.status === 'success' ? 'ok' : 'err', r.message || JSON.stringify(r));
+                // Réponse à un clic : le journal est tout en bas de la page, on ne le voit pas
+                if (this._clic && r.message) Toast.show(r.message, r.status === 'success' ? 'success' : 'error');
+                this._clic = false;
                 break;
             }
             case 'action_result': {
@@ -1134,9 +1166,11 @@ python3 -m venv venv
                 this._logEvent(success ? 'ok' : 'err', line);
                 // Toast immédiat — sinon l'utilisateur ne voit rien si le journal est hors viewport
                 if (typeof Toast !== 'undefined') {
-                    const toastMsg = r.message || `Action ${aid} ${success ? 'OK' : 'KO'}`;
-                    (success ? Toast.success : Toast.error)(toastMsg);
+                    const toastMsg = (isForSelected ? '' : `[${fromMachine}] `) + (r.message || `Action ${aid} ${success ? 'OK' : 'KO'}`);
+                    if (success) Toast.success(toastMsg); else Toast.error(toastMsg);
                 }
+                this._clic = false;
+                if (!isForSelected) break;   // lancée sur un autre PC : elle n'a rien à faire sous l'action de celui-ci
                 // Mémoriser le résultat pour affichage inline sous le bouton
                 this._lastResults[aid] = {
                     when: Date.now(),
@@ -1338,11 +1372,11 @@ python3 -m venv venv
         if (isRunning) {
             btn.className = 'btn warn';
             btn.textContent = 'Geler';
-            btn.onclick = () => this._send({ command: 'SUSPEND_PROCESS', payload: { pid: proc.pid } });
+            btn.onclick = () => this._commander({ command: 'SUSPEND_PROCESS', payload: { pid: proc.pid } });
         } else {
             btn.className = 'btn success';
             btn.textContent = 'Reprendre';
-            btn.onclick = () => this._send({ command: 'RESUME_PROCESS', payload: { pid: proc.pid } });
+            btn.onclick = () => this._commander({ command: 'RESUME_PROCESS', payload: { pid: proc.pid } });
         }
         tdAction.appendChild(btn);
         tr.appendChild(tdAction);
@@ -1350,6 +1384,7 @@ python3 -m venv venv
     },
 
     _runAction(actionId, btn) {
+        if (!this._commander({ command: 'RUN_ACTION', payload: { action_id: actionId } })) return;
         // Feedback immédiat : spinner sur le bouton, disabled le temps du round-trip
         if (btn) {
             btn.disabled = true;
@@ -1359,7 +1394,6 @@ python3 -m venv venv
         if (typeof Toast !== 'undefined') {
             Toast.info(`Action ${actionId} en cours…`);
         }
-        this._send({ command: 'RUN_ACTION', payload: { action_id: actionId } });
         // Safety net : si l'agent ne répond pas dans 30s, on restaure le bouton
         setTimeout(() => this._restoreActionButton(actionId), 30000);
     },
@@ -1394,7 +1428,7 @@ python3 -m venv venv
 
     _bulkSuspend(pids, groupName) {
         if (!pids || pids.length === 0) return;
-        if (this._send({ command: 'BULK_SUSPEND', payload: { pids } })) {
+        if (this._commander({ command: 'BULK_SUSPEND', payload: { pids } })) {
             this._logEvent('info', `→ BULK_SUSPEND ${pids.length} PIDs du groupe « ${groupName} »`);
         }
     },
@@ -1458,7 +1492,7 @@ python3 -m venv venv
                 block.className = 'kit-action-setup';
                 const labelHtml = sc.label ? `<div class="kit-action-setup-label">${this._escape(sc.label)}</div>` : '';
                 const noteHtml = sc.note ? `<div class="kit-action-setup-note">${this._escape(sc.note)}</div>` : '';
-                const cmdId = `cmd-${action.id}-${Math.random().toString(36).slice(2, 8)}`;
+                const cmdId = `cmd-${this._escape(action.id)}-${Math.random().toString(36).slice(2, 8)}`;
                 block.innerHTML = `
                     ${labelHtml}
                     <div class="install-code-block kit-action-setup-block">
@@ -1579,8 +1613,9 @@ python3 -m venv venv
         back.addEventListener('click', (e) => {
             if (e.target === back) this._closeModal();
         });
-        document.addEventListener('keydown', (e) => {
+        this._echap = (e) => {
             if (e.key === 'Escape' && back.classList.contains('open')) this._closeModal();
-        });
+        };
+        document.addEventListener('keydown', this._echap);   // retiré par unload()
     },
 };

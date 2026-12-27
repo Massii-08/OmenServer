@@ -190,7 +190,7 @@ def reboot_server(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail="sudo non trouvé sur ce système")
 
     def _delayed_reboot():
-        """Arrêt gracieux + reboot après 15 secondes."""
+        """Arrêt gracieux (plusieurs minutes si une sauvegarde tourne), puis reboot."""
         logger.info("🔄 Reboot demandé — arrêt gracieux des services...")
         time.sleep(3)
         try:
@@ -218,7 +218,7 @@ def reboot_server(current_user: User = Depends(get_current_user)):
     thread = threading.Thread(target=_delayed_reboot, daemon=True)
     thread.start()
 
-    return {"message": "🔄 Reboot en cours — arrêt gracieux des services puis redémarrage dans ~15 secondes."}
+    return {"message": "Redémarrage demandé : sauvegardes et arrêt des services d'abord, cela peut prendre plus de 10 minutes."}
 
 
 @router.post("/shutdown")
@@ -249,7 +249,7 @@ def shutdown_server(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail="sudo non trouvé sur ce système")
 
     def _delayed_shutdown():
-        """Arrêt gracieux + extinction après 15 secondes."""
+        """Arrêt gracieux (plusieurs minutes si une sauvegarde tourne), puis extinction."""
         logger.info("⏻ Shutdown demandé — arrêt gracieux des services...")
         time.sleep(3)
         try:
@@ -277,6 +277,6 @@ def shutdown_server(current_user: User = Depends(get_current_user)):
     thread = threading.Thread(target=_delayed_shutdown, daemon=True)
     thread.start()
 
-    return {"message": "⏻ Extinction en cours — arrêt gracieux des services puis extinction dans ~15 secondes."}
+    return {"message": "Extinction demandée : sauvegardes et arrêt des services d'abord, cela peut prendre plus de 10 minutes."}
 
 

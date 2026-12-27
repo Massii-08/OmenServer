@@ -35,7 +35,8 @@ from backend.auth.utils import (
     get_current_user,
 )
 from backend.auth import setup_token
-from backend.auth.accounts import delete_account, new_token_version
+from backend.auth.access_control import managed_server_ids
+from backend.auth.accounts import commit_access_change, delete_account, new_token_version
 from backend.auth.permissions import VALID_ROLES
 from backend.auth.rate_limiter import check_rate_limit, reset_rate_limit
 
@@ -379,11 +380,12 @@ def change_user_role(
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail="Tu ne peux pas changer ton propre rôle")
 
+    managed = managed_server_ids(user, db)
     user.role = request.role
     user.is_admin = (request.role == "admin")
-    db.commit()
+    warning = commit_access_change(db, managed, user)
 
-    return {"message": f"Rôle de '{user.username}' changé en '{request.role}'"}
+    return {"message": f"Rôle de '{user.username}' changé en '{request.role}'", "sftp_warning": warning}
 
 
 class UpdateModulesRequest(BaseModel):
@@ -440,6 +442,6 @@ def delete_user(
         raise HTTPException(status_code=400, detail="Tu ne peux pas te supprimer toi-même")
 
     username = user.username
-    delete_account(db, user, current_user)
+    warning = delete_account(db, user, current_user)
 
-    return {"message": f"Utilisateur '{username}' supprimé"}
+    return {"message": f"Utilisateur '{username}' supprimé", "sftp_warning": warning}

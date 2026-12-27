@@ -19,7 +19,7 @@ from backend.activity.router import log_activity
 from backend.database import SessionLocal
 from backend.scheduler.models import ScheduledTask
 from backend.game_server.models import GameServer
-from backend.game_server import backup_manager, docker_manager
+from backend.game_server import autostart, backup_manager, docker_manager
 from backend.bots.models import Bot
 
 logger = logging.getLogger("omenserver")
@@ -90,8 +90,7 @@ def _execute_task(task_id: int):
                     logger.info(f"⏰ Restart auto de '{server.name}' ignoré : éteint volontairement")
                 elif server.docker_id:
                     try:
-                        docker_manager.stop_container(server.docker_id)
-                        docker_manager.start_container(server.docker_id)
+                        autostart.start_server(server, db, restart=True)
                         server.status = "running"
                         done = True
                         logger.info(f"Restart auto réussi: '{server.name}'")

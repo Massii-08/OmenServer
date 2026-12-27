@@ -24,6 +24,7 @@ from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
 from backend.game_server import container_files
+from backend.game_server.router import _refuse_during_restore
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,13 @@ def _get_server_or_404(server_id: int, db: Session) -> GameServer:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Conteneur Docker non trouvé")
+    return server
+
+
+def _get_writable_server(server_id: int, db: Session) -> GameServer:
+    """Comme _get_server_or_404, pour une route qui écrit : refusée pendant une restauration."""
+    server = _get_server_or_404(server_id, db)
+    _refuse_during_restore(server_id)
     return server
 
 
@@ -148,7 +156,7 @@ def update_properties(
     Seules les clés envoyées sont modifiées, les autres restent intactes.
     """
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     with _http_errors():
         # Lire l'original (illisible = on s'arrête : réécrire perdrait tout le reste)
         raw = container_files.decode(container_files.read(server.docker_id, PROPERTIES_PATH))
@@ -207,7 +215,7 @@ def update_config_file(
     if filename not in allowed:
         raise HTTPException(status_code=400, detail="Fichier non autorisé")
 
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
     with _http_errors():
         container_files.write_text(server.docker_id, f"/data/{filename}", request.content)
     return {"message": f"{filename} mis à jour"}

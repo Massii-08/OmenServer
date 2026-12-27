@@ -114,6 +114,7 @@ def actions(monkeypatch):
     """Toutes les actions réussissent, sauf celles que le test fait échouer."""
     monkeypatch.setattr(engine.backup_manager, "create_backup", lambda **kw: {"filename": "auto.tar.gz"})
     monkeypatch.setattr(engine.backup_manager, "cleanup_old_backups", lambda *a, **kw: None)
+    monkeypatch.setattr(engine.docker_manager, "pending_settings", lambda *a: {})
     monkeypatch.setattr(engine.docker_manager, "stop_container", lambda docker_id: True)
     monkeypatch.setattr(engine.docker_manager, "start_container", lambda docker_id: True)
     monkeypatch.setattr(bots, "_stop_bot_process", lambda bot, db: None)

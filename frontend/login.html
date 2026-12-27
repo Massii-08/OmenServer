@@ -19,8 +19,8 @@
         .mono, code { font-family: ui-monospace, SFMono-Regular, 'Geist Mono', monospace; font-feature-settings: "tnum"; }
     </style>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
-    <link rel="stylesheet" href="/css/style.css?v=138">
-    <script src="/js/lang.js?v=318"></script>
+    <link rel="stylesheet" href="/css/style.css?v=139">
+    <script src="/js/lang.js?v=335"></script>
 </head>
 <body>
     <div class="login-page">
@@ -151,7 +151,7 @@
         </div>
     </div>
 
-    <script src="/js/auth.js?v=89"></script>
+    <script src="/js/auth.js?v=100"></script>
     <script>
         const LoginPage = {
             serverName: 'OmenServer',
@@ -208,15 +208,15 @@
 
             async _checkInviteCode(code) {
                 try {
-                    const r = await fetch(`/api/auth/invite-info/${code}`);
+                    const r = await fetch(`/api/auth/invite-info/${encodeURIComponent(code)}`);
                     const info = document.getElementById('join-role-info');
                     if (r.ok) {
                         const data = await r.json();
-                        if (info) info.textContent = `Invitation valide — Rôle : ${data.role_name}`;
+                        if (info) info.textContent = `${Lang.t('login.invite_valid')} ${data.role_name}`;
                         if (info) info.style.color = 'var(--accent)';
                     } else {
                         const err = await r.json().catch(() => ({}));
-                        if (info) info.textContent = `${err.detail || 'Code invalide'}`;
+                        if (info) info.textContent = err.detail || Lang.t('login.invite_invalid');
                         if (info) info.style.color = 'var(--danger)';
                     }
                 } catch (e) { /* silencieux */ }
@@ -235,7 +235,7 @@
                 if (password.length < 8) { errorEl.textContent = Lang.t('login.password_min'); errorEl.classList.add('show'); return; }
 
                 try {
-                    const r = await fetch(`/api/auth/join/${code}`, {
+                    const r = await fetch(`/api/auth/join/${encodeURIComponent(code)}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ username, password }),
@@ -243,7 +243,7 @@
 
                     if (r.ok) {
                         const data = await r.json();
-                        localStorage.setItem('omen_token', data.access_token);
+                        Auth.setSession(data.access_token, data.user);
                         window.location.href = '/';
                     } else {
                         const err = await r.json().catch(() => ({}));

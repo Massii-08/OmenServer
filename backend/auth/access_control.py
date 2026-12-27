@@ -162,6 +162,20 @@ def get_accessible_resource_ids(user: User, resource_type: str, db: Session) -> 
     return list(ids)
 
 
+def managed_server_ids(user: User, db: Session) -> set:
+    """Serveurs de jeux au niveau `manage` : ceux dont ce compte voit le mot de passe SFTP."""
+    from backend.game_server.models import GameServer
+    owned = db.query(GameServer.id)
+    if not user.is_admin:
+        owned = owned.filter(GameServer.owner_id == user.id)
+    shared = db.query(SharedAccess.resource_id).filter(
+        SharedAccess.resource_type == "server",
+        SharedAccess.user_id == user.id,
+        SharedAccess.access_level == "manage",
+    )
+    return {r[0] for r in owned} | {r[0] for r in shared}
+
+
 def get_bot_count(user: User, db: Session) -> int:
     """Retourne le nombre de bots créés par un utilisateur."""
     from backend.bots.models import Bot

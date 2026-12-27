@@ -14,56 +14,65 @@ const ServerView = {
  },
 
  async open(id) {
+ this.close(); // rien du serveur précédent ne doit rester à l'écran, ni partir avec celui-ci
  this.serverId = id;
- this.currentTab = 'dashboard';
  const content = document.getElementById('module-content');
  content.innerHTML = `<div style="text-align:center;padding:60px;color:var(--text-muted)">${Lang.t('common.loading')}</div>`;
- await this.refreshServer();
+ const [r] = await Promise.all([
+ this.refreshServer(),
+ GameServer._serverIP || GameServer.loadConnectionInfo(), // pas encore lues si on vient du tableau de bord
+ GameServer._games.length || GameServer.loadGames(),
+ ]);
+ const echec = this.serverData ? '' : await Auth.echec(r, `ServerView.open(${Number(id)})`);
+ if (this.serverId !== id) return; // une autre page a été ouverte entre-temps
+ if (echec) { content.innerHTML = echec; return; }
  this.render();
  },
 
+ /** Relit la fiche du serveur affiché. Rend la réponse, pour dire pourquoi elle manque. */
  async refreshServer() {
- const r = await Auth.apiCall(`/api/servers/${this.serverId}`);
- if (r && r.ok) this.serverData = await r.json();
+ const id = this.serverId;
+ const r = await Auth.apiCall(`/api/servers/${id}`);
+ const data = r && r.ok ? await r.json() : null;
+ if (data && id === this.serverId) this.serverData = data;
+ return r;
  },
 
  render() {
- const s = this.serverData;
- if (!s) return;
  const content = document.getElementById('module-content');
- const isPending = !!this._pendingAction;
- const isRunning = !isPending && s.status === 'running';
- const isStopped = !isPending && s.status !== 'running';
-
- const u = Auth.getUser();
- const al = s.access_level || 'view_only';
- const canManage = al === 'owner' || al === 'manage';
- const canStart = canManage || al === 'start';
-
- let statusColor, statusText, actionBtns;
- if (isPending) {
- const labels = { start: Lang.t('sv.starting'), stop: Lang.t('sv.stopping'), restart: Lang.t('sv.restarting') };
- statusColor = 'var(--warning)';
- statusText = ` ${labels[this._pendingAction] || '…'}`;
- actionBtns = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.5;width:100%;">${Lang.t('sv.wait')}</button>`;
- } else if (isRunning) {
- statusColor = 'var(--accent)';
- statusText = ' ' + Lang.t('sv.running');
- actionBtns = canManage ? `
- <button class="btn btn-sm btn-secondary" onclick="ServerView.action('stop')">Stop</button><button class="btn btn-sm btn-secondary" onclick="ServerView.action('restart')">Restart</button>` : '';
- } else {
- statusColor = 'var(--text-muted)';
- statusText = ' ' + Lang.t('sv.stopped');
- actionBtns = canStart ? `<button class="btn btn-sm btn-primary" onclick="ServerView.action('start')">${Lang.t('common.start')}</button>` : '';
- }
-
  content.innerHTML = `
- <div class="sv-layout"><div id="sv-sidebar" class="sv-sidebar"><div class="sv-server-card"><div class="sv-server-name">${esc(s.name || 'Serveur')}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>
+ <div class="sv-layout"><div id="sv-sidebar" class="sv-sidebar">${this._carte()}
  ${this._sidebarItems()}
  </div><div id="sv-content" class="sv-main">
  ${this._tabContent()}
  </div></div>`;
  this._bindEvents();
+ },
+
+ /** Haut de la colonne : nom, état et boutons du serveur. */
+ _carte() {
+ const s = this.serverData;
+ const al = s.access_level || 'view_only';
+ const canManage = al === 'owner' || al === 'manage';
+ const canStart = canManage || al === 'start';
+
+ let statusColor, statusText, actionBtns;
+ if (this._pendingAction) {
+ const labels = { start: Lang.t('sv.starting'), stop: Lang.t('sv.stopping'), restart: Lang.t('sv.restarting') };
+ statusColor = 'var(--warning)';
+ statusText = ` ${labels[this._pendingAction] || '…'}`;
+ actionBtns = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.5;width:100%;">${Lang.t('sv.wait')}</button>`;
+ } else if (s.status === 'running') {
+ statusColor = 'var(--accent)';
+ statusText = ' ' + Lang.t('sv.running');
+ actionBtns = canManage ? `
+ <button class="btn btn-sm btn-secondary" onclick="ServerView.action('stop')">${Lang.t('common.stop')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView.action('restart')">${Lang.t('common.restart')}</button>` : '';
+ } else {
+ statusColor = 'var(--text-muted)';
+ statusText = ' ' + Lang.t('sv.stopped');
+ actionBtns = canStart ? `<button class="btn btn-sm btn-primary" onclick="ServerView.action('start')">${Lang.t('common.start')}</button>` : '';
+ }
+ return `<div class="sv-server-card"><div class="sv-server-name">${esc(s.name || 'Serveur')}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>`;
  },
 
  _sidebarItems() {
@@ -120,10 +129,10 @@ const ServerView = {
  tabs.push({id:'database',label:Lang.t('sv.database')});
  tabs.push({id:'version',label:Lang.t('sv.version')});
  }
- tabs.push({id:'notifications',label:Lang.t('sv.notifications')});
+ if (u && u.is_admin) tabs.push({id:'notifications',label:Lang.t('sv.notifications')}); // réglages de tout OmenServer
 
  let deleteBtn = '';
- if (canManage) {
+ if (al === 'owner') { // propriétaire ou admin : le serveur refuse les autres
  deleteBtn = `
  <div class="sv-nav-divider"></div><a class="sv-tab danger" onclick="ServerView._deleteServerPrompt()">
  ${Lang.t('sv.delete')}
@@ -147,6 +156,7 @@ const ServerView = {
  },
 
  switchTab(tab) {
+ this._arreterSuiviOperation();
  if (this._ws) { this._ws.close(); this._ws = null; }
  if (typeof SvMonitoring !== 'undefined') SvMonitoring.stop();
  // position de l'onglet actif AVANT le re-render (le pill .sv-ind animera depuis là)
@@ -154,31 +164,7 @@ const ServerView = {
  const _prevPos = _prevTab ? { top: _prevTab.offsetTop, h: _prevTab.offsetHeight } : null;
  this.currentTab = tab;
 
- const isPending = !!this._pendingAction;
- const isRunning = !isPending && this.serverData?.status === 'running';
- const u = Auth.getUser();
- const al = this.serverData?.access_level || 'view_only';
- const canManage = al === 'owner' || al === 'manage';
- const canStart = canManage || al === 'start';
- let statusColor, statusText, actionBtns;
- if (isPending) {
- const labels = { start: Lang.t('sv.starting'), stop: Lang.t('sv.stopping'), restart: Lang.t('sv.restarting') };
- statusColor = 'var(--warning)';
- statusText = ` ${labels[this._pendingAction] || '…'}`;
- actionBtns = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.5;width:100%;">${Lang.t('sv.wait')}</button>`;
- } else if (isRunning) {
- statusColor = 'var(--accent)';
- statusText = ' ' + Lang.t('sv.running');
- actionBtns = canManage ? `
- <button class="btn btn-sm btn-secondary" onclick="ServerView.action('stop')">Stop</button><button class="btn btn-sm btn-secondary" onclick="ServerView.action('restart')">Restart</button>` : '';
- } else {
- statusColor = 'var(--text-muted)';
- statusText = ' ' + Lang.t('sv.stopped');
- actionBtns = canStart ? `<button class="btn btn-sm btn-primary" onclick="ServerView.action('start')">${Lang.t('common.start')}</button>` : '';
- }
-
- document.getElementById('sv-sidebar').innerHTML = `
- <div class="sv-server-card"><div class="sv-server-name">${this.serverData?.name||'Serveur'}</div><div class="sv-status-text" style="color:${statusColor};">${statusText}</div><div class="sv-action-btns">${actionBtns}</div></div>
+ document.getElementById('sv-sidebar').innerHTML = `${this._carte()}
  ${this._sidebarItems()}`;
  document.getElementById('sv-content').innerHTML = this._tabContent();
  this._bindEvents();
@@ -253,26 +239,26 @@ const ServerView = {
  return `
  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;"><h2 style="margin:0;">${Lang.t('sv.dashboard')}</h2><button class="btn btn-secondary btn-sm" onclick="App.navigateTo('game_server')">${Lang.t('sv.back')}</button></div><!-- Boutons de contrôle --><div style="display:flex;gap:8px;margin-bottom:20px;">
  ${controlBtns}
- </div><!-- Stats principales --><div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;">${gameIcon}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.game')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;">${gameName}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.status')}</div><div style="font-size:14px;margin-top:2px;">${uptimeHtml}</div></div><div style="background:${isRunning ? 'rgba(96,165,250,0.1)' : 'var(--bg-elev-1)'};padding:16px;border-radius:10px;text-align:center;border:${isRunning ? '1px solid rgba(96,165,250,0.2)' : 'none'};"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.players')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;color:${isRunning ? 'var(--info)' : 'var(--text-muted)'};" id="sv-dash-players">${isRunning ? `${s.player_count || 0}/${s.player_max || 20}` : '—'}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">RAM</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-ram">${((s.memory_mb||1024) / 1024).toFixed(1).replace(/\.0$/, '')} Go</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">CPU</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-cpu">${s.cpu_percent||100}%</div></div></div><!-- Infos connexion (style Minestrator) --><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;display:flex;align-items:center;gap:14px;"><div style="width:44px;height:44px;border-radius:50%;background:rgba(74,222,128,0.1);display:flex;align-items:center;justify-content:center;flex-shrink:0;"></div><div style="flex:1;min-width:0;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${addr}');this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:15px;font-weight:700;color:var(--accent);">${addr}</span></div><div style="display:flex;align-items:center;gap:8px;">
+ </div><!-- Stats principales --><div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;">${gameIcon}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.game')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;">${esc(gameName)}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.status')}</div><div style="font-size:14px;margin-top:2px;">${uptimeHtml}</div></div><div style="background:${isRunning ? 'rgba(96,165,250,0.1)' : 'var(--bg-elev-1)'};padding:16px;border-radius:10px;text-align:center;border:${isRunning ? '1px solid rgba(96,165,250,0.2)' : 'none'};"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.players')}</div><div style="font-size:14px;font-weight:600;margin-top:2px;color:${isRunning ? 'var(--info)' : 'var(--text-muted)'};" id="sv-dash-players">${isRunning ? `${s.player_count || 0}/${s.player_max || 20}` : '—'}</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">RAM</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-ram">${((s.memory_mb||1024) / 1024).toFixed(1).replace(/\.0$/, '')} Go</div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;text-align:center;"><div style="font-size:24px;margin-bottom:4px;"></div><div style="font-size:12px;color:var(--text-muted);">CPU</div><div style="font-size:14px;font-weight:600;margin-top:2px;" id="sv-dash-cpu">${s.cpu_percent||100}%</div></div></div><!-- Infos connexion (style Minestrator) --><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px;"><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;display:flex;align-items:center;gap:14px;"><div style="width:44px;height:44px;border-radius:50%;background:rgba(74,222,128,0.1);display:flex;align-items:center;justify-content:center;flex-shrink:0;"></div><div style="flex:1;min-width:0;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${addr}');this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:15px;font-weight:700;color:var(--accent);">${addr}</span></div><div style="display:flex;align-items:center;gap:8px;">
  ${displayAlias ? `
- <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${displayAlias}');this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:14px;color:var(--text);">${displayAlias}</span>
+ <button class="btn btn-secondary btn-sm" data-alias="${esc(displayAlias)}" onclick="navigator.clipboard.writeText(this.dataset.alias);this.textContent=Lang.t('common.copied');setTimeout(()=>this.textContent=Lang.t('common.copy'),1200)" style="padding:2px 6px;font-size:11px;">${Lang.t('common.copy')}</button><span style="font-family:monospace;font-size:14px;color:var(--text);">${esc(displayAlias)}</span>
  ` : `
  <span style="font-size:12px;color:var(--text-muted);font-style:italic;">${Lang.t('sv.no_alias')}</span>
  `}
  ${isOwnerOrAdmin ? `<button class="btn btn-secondary btn-sm" onclick="ServerView._editAlias()" style="padding:3px 10px;font-size:11px;color:var(--accent);border-color:var(--accent);">${Lang.t('sv.edit_alias')}</button>` : ''}
- </div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">Version</div><div style="font-size:16px;font-weight:600;" data-version-display>${(s.server_type||'VANILLA')} · v${s.version === 'LATEST' ? (this._resolvedVersion || 'latest') : (s.version||'?')}</div></div></div><!-- Raccourcis rapides -->
+ </div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">Version</div><div style="font-size:16px;font-weight:600;" data-version-display>${esc(s.server_type||'VANILLA')} · v${esc(s.version === 'LATEST' ? (this._resolvedVersion || 'latest') : (s.version||'?'))}</div></div></div><!-- Raccourcis rapides -->
  ${canManage ? `
  <div style="margin-bottom:20px;"><div style="font-size:13px;font-weight:600;margin-bottom:10px;color:var(--text-muted);">${Lang.t('sv.quick_actions')}</div><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;"><button class="btn btn-secondary" onclick="ServerView.switchTab('console')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.console')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('files')" style="padding:12px 8px;font-size:12px;"> ${Lang.t('sv.files')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('backups')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.backups')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('players')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.players')}</button></div></div>` : ''}
 
- <!-- Stats Docker live --><div id="sv-dash-docker" style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;font-weight:600;margin-bottom:8px;"> Docker — Ressources en temps réel</div><div style="color:var(--text-muted);font-size:12px;">${Lang.t('common.loading')}</div></div>
+ <!-- Stats Docker live --><div id="sv-dash-docker" style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;font-weight:600;margin-bottom:8px;"> ${Lang.t('sv.dash.docker')}</div><div style="color:var(--text-muted);font-size:12px;">${Lang.t('common.loading')}</div></div>
 
- ${canManage ? `<!-- Mini-logs (manage only) --><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><span style="font-size:13px;font-weight:600;">${Lang.t('sv.last_logs')}</span><div style="display:flex;gap:6px;align-items:center;"><button class="btn btn-secondary btn-sm" onclick="ServerView._refreshDashLogs()" style="font-size:11px;padding:3px 8px;">${Lang.t('common.refresh')}</button><button class="btn btn-secondary btn-sm" onclick="ServerView.switchTab('console')" style="font-size:11px;padding:3px 8px;">${Lang.t('sv.open_console')}</button></div></div><div id="sv-dash-logs" style="background:#0d1117;color:#c9d1d9;font-family:'Courier New',monospace;font-size:11px;padding:10px;border-radius:6px;height:180px;overflow-y:auto;white-space:pre-wrap;line-height:1.5;">${Lang.t('common.loading')}</div></div>` : ''}`;
+ ${canManage ? `<!-- Mini-logs (manage only) --><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><span style="font-size:13px;font-weight:600;">${Lang.t('sv.last_logs')}</span><div style="display:flex;gap:6px;align-items:center;"><span id="sv-dash-logs-time" style="font-size:10px;color:var(--text-muted);"></span><button class="btn btn-secondary btn-sm" onclick="ServerView._refreshDashLogs()" style="font-size:11px;padding:3px 8px;">${Lang.t('common.refresh')}</button><button class="btn btn-secondary btn-sm" onclick="ServerView.switchTab('console')" style="font-size:11px;padding:3px 8px;">${Lang.t('sv.open_console')}</button></div></div><div id="sv-dash-logs" style="background:#0d1117;color:#c9d1d9;font-family:'Courier New',monospace;font-size:11px;padding:10px;border-radius:6px;height:180px;overflow-y:auto;white-space:pre-wrap;line-height:1.5;">${Lang.t('common.loading')}</div></div>` : ''}`;
  },
 
  _consoleTab() {
  setTimeout(() => this._startConsoleWS(), 100);
  return `
- <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;"><h2 style="margin:0;">Console</h2><div style="display:flex;gap:8px;"><span id="sv-console-status" style="font-size:11px;padding:4px 8px;border-radius:4px;background:var(--bg-elev-1);color:var(--text-muted);">⏳ ${Lang.t('gs.connecting')}</span><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-console-logs').innerHTML=''">${Lang.t('sv.console_clear')}</button></div></div><div id="sv-console-logs" style="background:#0d1117;color:#c9d1d9;font-family:'Courier New',monospace;font-size:12px;padding:12px;border-radius:8px;height:400px;overflow-y:auto;white-space:pre-wrap;line-height:1.5;"></div><div style="display:flex;gap:8px;margin-top:8px;"><input id="sv-console-input" class="form-input" placeholder="${Lang.t('gs.send_cmd')}" style="flex:1;font-family:monospace;" onkeydown="if(event.key==='Enter')ServerView.sendCommand()"/><button class="btn btn-primary" onclick="ServerView.sendCommand()">${Lang.t('gs.send')}</button></div><p style="font-size:11px;color:var(--text-muted);margin-top:8px;">Les commandes sont envoyées via rcon-cli. Exemples : <code>say Bonjour</code>, <code>list</code>, <code>op Massii_08</code></p>`;
+ <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;"><h2 style="margin:0;">Console</h2><div style="display:flex;gap:8px;"><span id="sv-console-status" style="font-size:11px;padding:4px 8px;border-radius:4px;background:var(--bg-elev-1);color:var(--text-muted);">⏳ ${Lang.t('gs.connecting')}</span><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-console-logs').innerHTML=''">${Lang.t('sv.console_clear')}</button></div></div><div id="sv-console-logs" style="background:#0d1117;color:#c9d1d9;font-family:'Courier New',monospace;font-size:12px;padding:12px;border-radius:8px;height:400px;overflow-y:auto;white-space:pre-wrap;line-height:1.5;"></div><div style="display:flex;gap:8px;margin-top:8px;"><input id="sv-console-input" class="form-input" placeholder="${Lang.t('gs.send_cmd')}" style="flex:1;font-family:monospace;" onkeydown="if(event.key==='Enter')ServerView.sendCommand()"/><button class="btn btn-primary" onclick="ServerView.sendCommand()">${Lang.t('gs.send')}</button></div><p style="font-size:11px;color:var(--text-muted);margin-top:8px;">${Lang.t('sv.console_hint')} <code>say Bonjour</code>, <code>list</code>, <code>op Massii_08</code></p>`;
  },
 
  async _editAlias() {
@@ -333,6 +319,7 @@ const ServerView = {
  },
 
  _startConsoleWS() {
+ if (!document.getElementById('sv-console-logs')) return; // onglet déjà quitté
  if (this._ws) this._ws.close();
  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
  const token = Auth.getToken();
@@ -344,13 +331,14 @@ const ServerView = {
 
  this._ws.onopen = () => {
  this._ws.send(JSON.stringify({ type: 'auth', token: token || '' }));
- if (statusEl) { statusEl.textContent = 'Connecté'; statusEl.style.color = 'var(--accent)'; }
- this._appendLog('--- Console connectée ---', 'var(--accent)');
+ if (statusEl) { statusEl.textContent = Lang.t('common.connected'); statusEl.style.color = 'var(--accent)'; }
+ this._appendLog(`--- ${Lang.t('sv.console_on')} ---`, 'var(--accent)');
  };
 
  this._ws.onmessage = (e) => {
  try {
  const msg = JSON.parse(e.data);
+ if (msg.type === 'ping') return; // signal de présence, toutes les 30 s
  if (msg.type === 'log') {
  this._appendLog(msg.data);
  } else if (msg.type === 'info') {
@@ -367,12 +355,12 @@ const ServerView = {
  };
 
  this._ws.onclose = () => {
- if (statusEl) { statusEl.textContent = 'Déconnecté'; statusEl.style.color = 'var(--danger)'; }
- this._appendLog('--- Console déconnectée ---', 'var(--danger)');
+ if (statusEl) { statusEl.textContent = Lang.t('gs.disconnected'); statusEl.style.color = 'var(--danger)'; }
+ this._appendLog(`--- ${Lang.t('sv.console_off')} ---`, 'var(--danger)');
  };
 
  this._ws.onerror = () => {
- this._appendLog('--- Erreur de connexion WebSocket ---', 'var(--danger)');
+ this._appendLog(`--- ${Lang.t('sv.console_error')} ---`, 'var(--danger)');
  };
  },
 
@@ -389,8 +377,8 @@ const ServerView = {
  },
 
  _backupsTab() {
- setTimeout(() => this._loadBackups(), 50);
- return `<h2>${Lang.t('sv.bk.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${Lang.t('sv.bk.desc')}</p><!-- Formulaire de création manuelle --><div style="background:var(--bg-elev-1);padding:14px;border-radius:10px;margin-bottom:16px;"><div style="font-size:13px;font-weight:600;margin-bottom:8px;">${Lang.t('sv.bk.new')}</div><div style="display:flex;gap:8px;align-items:center;"><input id="sv-backup-name" class="form-input" placeholder="${Lang.t('sv.bk.name_hint')}" style="flex:1;" /><button class="btn btn-primary btn-sm" id="sv-backup-btn" onclick="ServerView._createBackup()">${Lang.t('sv.bk.create')}</button></div></div><!-- Tabs Auto / Manuel --><div style="display:flex;gap:4px;margin-bottom:12px;"><button class="btn btn-sm" id="sv-bk-tab-manual" onclick="ServerView._switchBackupTab('manual')" style="font-weight:600;">${Lang.t('sv.bk.tab_manual')}</button><button class="btn btn-sm btn-secondary" id="sv-bk-tab-auto" onclick="ServerView._switchBackupTab('auto')">${Lang.t('sv.bk.tab_auto')}</button></div><div id="sv-backups-list"><div style="color:var(--text-muted)">${Lang.t('common.loading')}</div></div>`;
+ setTimeout(() => { this._loadBackups(); this._suivreOperation(); }, 50);
+ return `<h2>${Lang.t('sv.bk.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${Lang.t('sv.bk.desc')}</p><!-- Formulaire de création manuelle --><div style="background:var(--bg-elev-1);padding:14px;border-radius:10px;margin-bottom:16px;"><div style="font-size:13px;font-weight:600;margin-bottom:8px;">${Lang.t('sv.bk.new')}</div><div style="display:flex;gap:8px;align-items:center;"><input id="sv-backup-name" class="form-input" placeholder="${Lang.t('sv.bk.name_hint')}" style="flex:1;" /><button class="btn btn-primary btn-sm" id="sv-backup-btn" onclick="ServerView._createBackup()">${Lang.t('sv.bk.create')}</button></div><span id="sv-backup-msg" style="font-size:12px;display:block;margin-top:6px;"></span></div><!-- Tabs Auto / Manuel --><div style="display:flex;gap:4px;margin-bottom:12px;"><button class="btn btn-sm" id="sv-bk-tab-manual" onclick="ServerView._switchBackupTab('manual')" style="font-weight:600;">${Lang.t('sv.bk.tab_manual')}</button><button class="btn btn-sm btn-secondary" id="sv-bk-tab-auto" onclick="ServerView._switchBackupTab('auto')">${Lang.t('sv.bk.tab_auto')}</button></div><div id="sv-backups-list"><div style="color:var(--text-muted)">${Lang.t('common.loading')}</div></div>`;
  },
 
  _backupTab: 'manual',
@@ -413,8 +401,8 @@ const ServerView = {
  },
 
  async _loadBackups() {
+ const el = document.getElementById('sv-backups-list'); // avant l'attente : celle de CE serveur
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups`);
- const el = document.getElementById('sv-backups-list');
  if (!el) return;
  if (!r || !r.ok) { el.innerHTML=`<p style="color:var(--danger)">${Lang.t('common.error')}</p>`; return; }
  const data = await r.json();
@@ -454,10 +442,67 @@ const ServerView = {
  const safeId = esc(String(b.id == null ? '' : b.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
  const safeDisplay = esc(String(displayName == null ? '' : displayName).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
  return `
- <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;" id="sv-bk-${safeId}"><div style="flex:1;min-width:0;"><div style="font-weight:600;font-size:14px;">${isAuto ? '' : ''} ${esc(displayName)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(b.size_mb||'?')} Mo · ${esc(b.created_at||'')}</div></div><div style="display:flex;gap:6px;flex-shrink:0;">
- ${!isAuto ? `<button class="btn btn-sm btn-secondary" onclick="ServerView._renameBackup('${safeId}','${safeDisplay}','${btype}')" >${Lang.t('sv.files.rename')}</button>` : ''}
- <button class="btn btn-sm btn-secondary" onclick="ServerView._restoreBackup('${safeId}','${btype}')" >${Lang.t('common.restore')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._confirmDeleteBackup('${safeId}','${btype}')" >${Lang.t('common.delete')}</button></div></div>`;
+ <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;" id="sv-bk-${esc(b.id)}"><div style="flex:1;min-width:0;"><div style="font-weight:600;font-size:14px;">${isAuto ? '' : ''} ${esc(displayName)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(b.size_mb||'?')} Mo · ${esc(b.created_at||'')}</div></div><div style="display:flex;gap:6px;flex-shrink:0;">
+ ${!isAuto ? `<button class="btn btn-sm btn-secondary" onclick="ServerView._renameBackup('${safeId}','${safeDisplay}','${esc(btype)}')" >${Lang.t('sv.files.rename')}</button>` : ''}
+ <button class="btn btn-sm btn-secondary sv-bk-restore" onclick="Auth.unSeulEnvoi(this, () => ServerView._restoreBackup('${safeId}','${esc(btype)}'))" >${Lang.t('common.restore')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._confirmDeleteBackup('${safeId}','${esc(btype)}')" >${Lang.t('common.delete')}</button></div></div>`;
  }).join('');
+ this._bloquerSauvegardes();
+ },
+
+ /** Sauvegarde ou restauration en cours sur ce serveur : 'sauvegarde', 'restauration' ou null. */
+ _operation: null,
+ _suiviOperation: null,
+
+ _bloquerSauvegardes() {
+ document.querySelectorAll('#sv-backup-btn, .sv-bk-restore').forEach(b => { b.disabled = !!this._operation; });
+ },
+
+ _arreterSuiviOperation() {
+ clearTimeout(this._suiviOperation?.minuterie);
+ this._suiviOperation = this._operation = null;
+ },
+
+ /** Suit une opération longue toutes les 5 s, jusqu'à sa fin. Sans `operation` : regarde d'abord s'il y en a une. */
+ _suivreOperation(operation) {
+ const msg = document.getElementById('sv-backup-msg'); // celui de CE serveur
+ if (!msg) return;
+ this._arreterSuiviOperation();
+ const suivi = this._suiviOperation = {};
+ const id = this.serverId;
+ const dire = (couleur, texte) => { msg.style.color = couleur; msg.textContent = texte; };
+ const enCours = nom => {
+ if (this._operation === nom) return;
+ this._operation = nom;
+ dire('var(--info)', Lang.t(nom === 'restauration' ? 'sv.bk.long_restore' : 'sv.bk.long_backup'));
+ this._bloquerSauvegardes();
+ };
+ const demander = async () => {
+ if (!msg.isConnected) return;
+ const r = await Auth.apiCall(`/api/servers/${id}/backup-status`);
+ const etat = r && r.ok ? await r.json().catch(() => null) : null;
+ const refus = r && (r.status === 403 || r.status === 404) ? await Auth.motif(r) : '';
+ if (suivi !== this._suiviOperation || !msg.isConnected) return; // onglet, page ou serveur quitté
+ if (refus || (etat && !etat.operation)) {
+ const suivie = this._operation;
+ this._arreterSuiviOperation();
+ if (!suivie) return; // rien en cours à l'ouverture de l'onglet
+ this._bloquerSauvegardes();
+ // Une opération planifiée ne laisse pas de résultat : celui d'avant n'est pas le sien
+ const last = etat && etat.last?.finished_at !== suivi.ancien ? etat.last : null;
+ if (refus) dire('var(--danger)', refus);
+ else if (!last) dire('var(--warning)', Lang.t('sv.bk.unknown_end')); // site redémarré entre-temps
+ else {
+ const titre = Lang.t(!last.ok ? 'common.error' : last.operation === 'restauration' ? 'sv.bk.restored' : 'sv.bk.created');
+ dire(last.ok ? 'var(--accent)' : 'var(--danger)', last.message ? `${titre} ${last.message}` : titre);
+ }
+ this._loadBackups();
+ return;
+ }
+ if (etat) { enCours(etat.operation); suivi.ancien = etat.last?.finished_at; }
+ suivi.minuterie = setTimeout(demander, 5000); // panne passagère : on redemande
+ };
+ if (operation) { enCours(operation); suivi.minuterie = setTimeout(demander, 5000); }
+ else demander();
  },
 
  async _createBackup() {
@@ -474,14 +519,18 @@ const ServerView = {
  if (body) opts.body = body;
  
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/backup`, opts);
- if (r && r.ok) {
+ if (msg && !msg.isConnected) return; // onglet ou page quittés
+ if (btn) btn.disabled = false;
+ if (r && r.status === 202) {
+ if (nameInput) nameInput.value = '';
+ this._suivreOperation('sauvegarde');
+ } else if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.bk.created'); }
  if (nameInput) nameInput.value = '';
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
- if (btn) btn.disabled = false;
  this._loadBackups();
  },
 
@@ -490,7 +539,7 @@ const ServerView = {
  if (!newName || newName.trim() === '' || newName.trim() === currentName) return;
  
  const msg = document.getElementById('sv-backup-msg');
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${id}?backup_type=${backupType || 'manual'}`, {
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${encodeURIComponent(id)}?backup_type=${backupType || 'manual'}`, {
  method: 'PUT',
  body: JSON.stringify({new_name: newName.trim()})
  });
@@ -508,13 +557,17 @@ const ServerView = {
  if (!confirm(Lang.t('sv.bk.restore_confirm'))) return;
  const msg = document.getElementById('sv-backup-msg');
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.bk.restoring'); }
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/restore/${id}?backup_type=${backupType || 'manual'}`,{method:'POST'});
- if (r && r.ok) {
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/restore/${encodeURIComponent(id)}?backup_type=${backupType || 'manual'}`,{method:'POST'});
+ if (msg && !msg.isConnected) return; // onglet ou page quittés
+ if (r && r.status === 202) {
+ this._suivreOperation('restauration');
+ } else if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.bk.restored'); }
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
+ await this._loadBackups(); // une restauration coupée laisse une copie de l'état d'avant dans la liste
  },
 
  _confirmDeleteBackup(id, backupType) {
@@ -524,25 +577,25 @@ const ServerView = {
  row.style.background = 'rgba(248,113,113,0.15)';
  row.style.border = '1px solid rgba(248,113,113,0.3)';
  row.innerHTML = `
- <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('gs.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('gs.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" onclick="ServerView._deleteBackup('${id}','${backupType}')">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
+ <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('sv.bk.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.bk.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" data-id="${esc(id)}" data-type="${esc(backupType)}" onclick="Auth.unSeulEnvoi(this, () => ServerView._deleteBackup(this.dataset.id,this.dataset.type))">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
  },
 
  async _deleteBackup(id, backupType) {
  const msg = document.getElementById('sv-backup-msg');
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.bk.deleting'); }
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${id}?backup_type=${backupType || 'manual'}`,{method:'DELETE'});
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/backups/${encodeURIComponent(id)}?backup_type=${backupType || 'manual'}`,{method:'DELETE'});
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.bk.deleted'); }
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
- this._loadBackups();
+ await this._loadBackups();
  },
 
  _schedulerTab() {
  setTimeout(() => this._loadTasks(), 50);
- return `<h2>${Lang.t('sv.sched.title')}</h2><div style="background:var(--bg-elev-1);padding:14px;border-radius:8px;margin-bottom:14px;"><div class="flex gap-2" style="align-items:flex-end;flex-wrap:wrap;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.type')}</label><select id="sv-task-type" class="form-input" style="margin-top:4px;"><option value="backup">Backup</option><option value="restart">Restart</option></select></div><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.mode')}</label><select id="sv-task-mode" class="form-input" style="margin-top:4px;" onchange="ServerView._onTaskModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="sv-task-interval-row" style="display:flex;gap:8px;align-items:flex-end;margin-top:8px;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.interval')}</label><select id="sv-task-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option></select></div><button class="btn btn-primary" onclick="ServerView._createTask()">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="sv-task-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;"><div><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.time')}</label><input type="time" id="sv-task-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="ServerView._createTask()">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="sv-day-daily" checked onchange="ServerView._onSvDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div></div><div id="sv-tasks-list"><div style="color:var(--text-muted)">⏳</div></div>`;
+ return `<h2>${Lang.t('sv.sched.title')}</h2><div style="background:var(--bg-elev-1);padding:14px;border-radius:8px;margin-bottom:14px;"><div class="flex gap-2" style="align-items:flex-end;flex-wrap:wrap;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.type')}</label><select id="sv-task-type" class="form-input" style="margin-top:4px;"><option value="backup">Backup</option><option value="restart">Restart</option></select></div><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.mode')}</label><select id="sv-task-mode" class="form-input" style="margin-top:4px;" onchange="ServerView._onTaskModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="sv-task-interval-row" style="display:flex;gap:8px;align-items:flex-end;margin-top:8px;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.interval')}</label><select id="sv-task-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option></select></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => ServerView._createTask())">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="sv-task-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;"><div><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.time')}</label><input type="time" id="sv-task-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => ServerView._createTask())">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="sv-day-daily" checked onchange="ServerView._onSvDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div></div><div id="sv-tasks-list"><div style="color:var(--text-muted)">⏳</div></div>`;
  },
 
  _onTaskModeChange() {
@@ -558,17 +611,16 @@ const ServerView = {
  },
 
  async _loadTasks() {
+ const el = document.getElementById('sv-tasks-list'); // avant l'attente : celle de CE serveur
+ if (!el) return;
  const r = await Auth.apiCall(`/api/scheduler/server/${this.serverId}`);
- const el = document.getElementById('sv-tasks-list');
- if (!r||!r.ok||!el) return;
+ if (!r||!r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadTasks()'); return; }
  const tasks = await r.json();
  if (tasks.length===0) { el.innerHTML=`<p style="color:var(--text-muted)">${Lang.t('sv.sched.none')}</p>`; return; }
  el.innerHTML = tasks.map(t => {
- const schedInfo = t.schedule_time
- ? `${Lang.t('scheduler.at')} ${t.schedule_time} (${t.schedule_days || 'daily'})`
- : `${Lang.t('sv.sched.every')} ${t.interval_hours}h`;
+ const schedInfo = esc(Lang.horaire(t));
  return `
- <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${t.task_type==='backup'?'Backup':'Restart'}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="ServerView._toggleTask(${t.id})">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._deleteTask(${t.id})">${Lang.t('common.delete')}</button></div></div>`;
+ <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${Lang.t(t.task_type==='backup'?'scheduler.backup':'scheduler.restart')}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="Auth.unSeulEnvoi(this, () => ServerView._toggleTask(${t.id}))">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="Auth.unSeulEnvoi(this, () => ServerView._deleteTask(${t.id}))">${Lang.t('common.delete')}</button></div></div>`;
  }).join('');
  },
 
@@ -590,12 +642,18 @@ const ServerView = {
  body.interval_hours = parseInt(document.getElementById('sv-task-interval').value);
  }
 
- await Auth.apiCall('/api/scheduler/',{method:'POST',body:JSON.stringify(body)});
- this._loadTasks();
+ await this._demander('/api/scheduler/',{method:'POST',body:JSON.stringify(body)});
+ await this._loadTasks();
  },
 
- async _toggleTask(id) { await Auth.apiCall(`/api/scheduler/${id}/toggle`,{method:'POST'}); this._loadTasks(); },
- async _deleteTask(id) { await Auth.apiCall(`/api/scheduler/${id}`,{method:'DELETE'}); this._loadTasks(); },
+ async _toggleTask(id) { await this._demander(`/api/scheduler/${id}/toggle`,{method:'POST'}); await this._loadTasks(); },
+ async _deleteTask(id) { await this._demander(`/api/scheduler/${id}`,{method:'DELETE'}); await this._loadTasks(); },
+
+ /** Demande une modification ; un refus s'affiche, une réussite se voit dans la liste relue ensuite. */
+ async _demander(url, options) {
+ const r = await Auth.apiCall(url, options);
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
+ },
 
  // ============================================================
  // STEAM WORKSHOP
@@ -613,7 +671,7 @@ const ServerView = {
 
  return `
  <h2>${Lang.t('sv.workshop.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">
- ${Lang.t('sv.workshop.desc')} — <strong>${gameName}</strong><span style="font-size:11px;padding:2px 8px;background:rgba(96,165,250,0.15);color:#60a5fa;border-radius:20px;margin-left:8px;">App ID ${appId}</span></p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;"><button class="${btnSearch}" onclick="ServerView._workshopMode='search';ServerView.switchTab('workshop')">
+ ${Lang.t('sv.workshop.desc')} — <strong>${esc(gameName)}</strong><span style="font-size:11px;padding:2px 8px;background:rgba(96,165,250,0.15);color:#60a5fa;border-radius:20px;margin-left:8px;">App ID ${appId}</span></p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;"><button class="${btnSearch}" onclick="ServerView._workshopMode='search';ServerView.switchTab('workshop')">
  ${Lang.t('sv.mod.search')}
  </button><button class="${btnInstalled}" onclick="ServerView._workshopMode='installed';ServerView.switchTab('workshop')">
  ${Lang.t('sv.workshop.installed_tab')}
@@ -640,7 +698,7 @@ const ServerView = {
  onkeydown="if(event.key==='Enter') ServerView._fetchWorkshopItem()" /><button class="btn btn-primary" onclick="ServerView._fetchWorkshopItem()">
  ${Lang.t('sv.workshop.search_btn')}
  </button></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
- Depuis Steam : page du mod → barre d'adresse → copiez le lien complet ou juste le numéro
+ ${Lang.t('sv.workshop.steam_hint')}
  </div></div><div id="sv-workshop-result"></div>`;
  },
 
@@ -656,7 +714,7 @@ const ServerView = {
  const r = await Auth.apiCall(`/api/mods/steam/item/${encoded}`);
  if (!r || !r.ok) {
  const err = r ? await r.json().catch(()=>({})) : {};
- el.innerHTML = `<div style="color:var(--danger)">${err.detail || Lang.t('sv.workshop.invalid_id')}</div>`;
+ el.innerHTML = `<div style="color:var(--danger)">${esc(err.detail || Lang.t('sv.workshop.invalid_id'))}</div>`;
  return;
  }
 
@@ -679,11 +737,11 @@ const ServerView = {
  }
  <div style="flex:1;min-width:0;"><div style="font-size:16px;font-weight:700;margin-bottom:4px;">${esc(item.title || 'Mod Workshop')}</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">${esc(item.description || '')}</div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;margin-bottom:6px;">
  ${item.file_size_mb ? `<span style="color:var(--text-muted);">${esc(item.file_size_mb)} Mo</span>` : ''}
- <span style="color:var(--text-muted);">⭐ ${esc(subs)} ${Lang.t('sv.workshop.subscriptions')}</span><a href="${esc(ServerView._safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer" style="color:var(--info);font-size:11px;">Voir sur Steam</a></div><div style="margin-bottom:8px;">${tags}</div><div style="font-size:11px;color:var(--text-muted);">ID: <code style="background:var(--bg-elev-3);padding:1px 5px;border-radius:3px;">${esc(item.id)}</code></div></div></div><div style="padding:12px 16px;border-top:1px solid rgba(255,255,255,0.05);display:flex;align-items:center;gap:12px;"><button class="btn btn-primary" id="sv-workshop-install-btn"
+ <span style="color:var(--text-muted);">⭐ ${esc(subs)} ${Lang.t('sv.workshop.subscriptions')}</span><a href="${esc(ServerView._safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer" style="color:var(--info);font-size:11px;">${Lang.t('sv.workshop.view')}</a></div><div style="margin-bottom:8px;">${tags}</div><div style="font-size:11px;color:var(--text-muted);">ID: <code style="background:var(--bg-elev-3);padding:1px 5px;border-radius:3px;">${esc(item.id)}</code></div></div></div><div style="padding:12px 16px;border-top:1px solid rgba(255,255,255,0.05);display:flex;align-items:center;gap:12px;"><button class="btn btn-primary" id="sv-workshop-install-btn"
  onclick="ServerView._installWorkshopMod('${esc(String(item.id == null ? '' : item.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}', '${esc(String(item.title || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}')"
  style="min-width:130px;">
  ${Lang.t('sv.workshop.install_btn')}
- </button></div></div>`;
+ </button><span id="sv-workshop-install-msg" style="font-size:13px;"></span></div></div>`;
  },
 
  async _installWorkshopMod(workshopId, name) {
@@ -699,7 +757,7 @@ const ServerView = {
 
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = `${name} — ${Lang.t('sv.workshop.installed')}`; }
- if (typeof Toast !== 'undefined') Toast.success(`${name} installé !`);
+ if (typeof Toast !== 'undefined') Toast.success(`${name} — ${Lang.t('sv.workshop.installed')}`);
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
@@ -728,9 +786,9 @@ const ServerView = {
 
  el.innerHTML = `<p style="color:var(--text-muted);font-size:12px;margin-bottom:10px;">${mods.length} ${Lang.t('sv.workshop.installed_list')}</p>` +
  mods.map(m => `
- <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div style="display:flex;align-items:center;gap:10px;"><div><div style="font-weight:600;font-size:13px;">Workshop ID: ${m.workshop_id}</div><div style="font-size:11px;color:var(--text-muted);">${m.size_mb} Mo</div></div></div><div style="display:flex;gap:6px;"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${m.workshop_id}" target="_blank"
- class="btn btn-sm btn-secondary" title="Voir sur Steam"></a><button class="btn btn-sm btn-danger"
- onclick="ServerView._removeWorkshopMod('${m.workshop_id}')">
+ <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div style="display:flex;align-items:center;gap:10px;"><div><div style="font-weight:600;font-size:13px;">Workshop ID: ${esc(m.workshop_id)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(m.size_mb)} Mo</div></div></div><div style="display:flex;gap:6px;"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${encodeURIComponent(m.workshop_id)}" target="_blank"
+ class="btn btn-sm btn-secondary">${Lang.t('sv.workshop.view')}</a><button class="btn btn-sm btn-danger"
+ data-id="${esc(m.workshop_id)}" onclick="ServerView._removeWorkshopMod(this.dataset.id)">
  ${Lang.t('sv.mod.remove')}
  </button></div></div>`).join('');
  },
@@ -739,7 +797,7 @@ const ServerView = {
  if (!confirm(`${Lang.t('sv.workshop.remove_confirm')} (ID: ${workshopId}) ?`)) return;
  const r = await Auth.apiCall(`/api/mods/steam/server/${this.serverId}/${workshopId}`, { method: 'DELETE' });
  if (r && r.ok) {
- if (typeof Toast !== 'undefined') Toast.success(`Mod ${workshopId} supprimé`);
+ if (typeof Toast !== 'undefined') Toast.success(`${workshopId} — ${Lang.t('sv.workshop.removed')}`);
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (typeof Toast !== 'undefined') Toast.error(err.detail || Lang.t('common.error'));
@@ -774,7 +832,7 @@ const ServerView = {
  <button class="btn btn-sm ${this._modMode==='mods'?'btn-primary':'btn-secondary'}" onclick="ServerView._modMode='mods';ServerView.switchTab('mods')"> ${Lang.t('sv.mod.search')}</button><button class="btn btn-sm ${this._modMode==='installed'?'btn-primary':'btn-secondary'}" onclick="ServerView._modMode='installed';ServerView.switchTab('mods')">${Lang.t('sv.mod.installed')}</button>`;
  }
 
- return `<h2>${title}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${desc}</p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;">
+ return `<h2>${title}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${esc(desc)}</p><div style="display:flex;gap:4px;margin-bottom:16px;background:var(--bg-elev-1);padding:4px;border-radius:8px;width:fit-content;">
  ${buttons}
  </div><div id="sv-mods-content">${this._modModeContent()}</div>`;
  },
@@ -828,7 +886,7 @@ const ServerView = {
  const versions = data.versions || [];
 
  el.innerHTML = `
- <button class="btn btn-secondary btn-sm" onclick="ServerView._searchPlugins()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;font-size:15px;">${name}</span><div style="margin-top:12px;">
+ <button class="btn btn-secondary btn-sm" onclick="ServerView._searchPlugins()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;font-size:15px;">${esc(name)}</span><span id="sv-plugin-install-msg" style="font-size:12px;margin-left:8px;"></span><div style="margin-top:12px;">
  ${versions.map(v => {
  const loaders = (v.loaders||[]).map(l => `<span style="font-size:10px;padding:1px 5px;background:var(--info);color:#fff;border-radius:3px;margin-right:3px;">${esc(l)}</span>`).join('');
  const gameVers = (v.game_versions||[]).slice(-3).join(', ');
@@ -838,13 +896,18 @@ const ServerView = {
  </div>`;
  },
 
- async _installPlugin(name, url, filename) {
- const msg = document.getElementById('sv-plugin-install-msg');
+ _installPlugin(name, url, filename) {
+ return this._installer('/api/plugins/install', 'sv-plugin-install-msg', name, {plugin_name: name, download_url: url, filename});
+ },
+
+ /** Installe un plugin, un mod ou un datapack, et dit à l'écran où on en est. */
+ async _installer(route, idMsg, name, contenu) {
+ const msg = document.getElementById(idMsg);
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.mod.installing'); }
 
- const r = await Auth.apiCall('/api/plugins/install', {
+ const r = await Auth.apiCall(route, {
  method: 'POST',
- body: JSON.stringify({server_id: this.serverId, plugin_name: name, download_url: url, filename: filename})
+ body: JSON.stringify({server_id: this.serverId, ...contenu})
  });
 
  if (r && r.ok) {
@@ -861,9 +924,11 @@ const ServerView = {
  const el = document.getElementById('sv-installed-list');
  if (!el) return;
 
- // Charger plugins depuis le conteneur
- const r = await Auth.apiCall(`/api/plugins/server/${this.serverId}`);
- const plugins = (r && r.ok) ? ((await r.json()).plugins || []) : [];
+ // Charger depuis le conteneur : plugins (Paper…) ou mods (Fabric, Forge…)
+ const r = await Auth.apiCall(this._routeInstalles());
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadInstalledPlugins()'); return; }
+ const data = await r.json();
+ const plugins = data.plugins || data.mods || [];
 
  if (plugins.length === 0) {
  el.innerHTML = `<div style="text-align:center;padding:30px;color:var(--text-muted);">${Lang.t('sv.mod.no_plugins')}<br><span style="font-size:12px;">${Lang.t('sv.mod.no_plugins_hint')}</span></div>`;
@@ -877,8 +942,13 @@ const ServerView = {
 
  async _removePlugin(filename) {
  if (!confirm(`${Lang.t('sv.mod.remove_confirm')} "${filename}" ?`)) return;
- await Auth.apiCall(`/api/plugins/server/${this.serverId}/${encodeURIComponent(filename)}`, {method: 'DELETE'});
+ await this._demander(`${this._routeInstalles()}/${encodeURIComponent(filename)}`, {method: 'DELETE'});
  this._loadInstalledPlugins();
+ },
+
+ _routeInstalles() {
+ const mods = ['FORGE','FABRIC','NEOFORGE','QUILT'].includes((this.serverData?.server_type || '').toUpperCase());
+ return `/api/${mods ? 'mods' : 'plugins'}/server/${this.serverId}`;
  },
 
  // ============ MODS (CurseForge) ============
@@ -887,7 +957,7 @@ const ServerView = {
  const ver = this.serverData?.version || '';
  const verHint = ver && ver !== 'LATEST' ? ` MC ${ver}` : '';
  return `
- <div style="display:flex;gap:8px;margin-bottom:12px;"><input id="sv-mods-q" class="form-input" placeholder="${Lang.t('sv.mod.search_mod_hint')}${verHint}" style="flex:1;" onkeydown="if(event.key==='Enter')ServerView._searchMods()" /><button class="btn btn-primary" onclick="ServerView._searchMods()">${Lang.t('sv.mod.search')}</button></div><div id="sv-mods-results"><div style="color:var(--text-muted)">${Lang.t('sv.mod.search_mod_desc')}</div></div>`;
+ <div style="display:flex;gap:8px;margin-bottom:12px;"><input id="sv-mods-q" class="form-input" placeholder="${Lang.t('sv.mod.search_mod_hint')}${esc(verHint)}" style="flex:1;" onkeydown="if(event.key==='Enter')ServerView._searchMods()" /><button class="btn btn-primary" onclick="ServerView._searchMods()">${Lang.t('sv.mod.search')}</button></div><div id="sv-mods-results"><div style="color:var(--text-muted)">${Lang.t('sv.mod.search_mod_desc')}</div></div>`;
  },
 
  async _searchMods() {
@@ -912,10 +982,10 @@ const ServerView = {
  const el = document.getElementById('sv-mods-results');
  if (!el) return;
  const r = await Auth.apiCall(`/api/mods/${modId}/files`);
- if (!r||!r.ok) return;
+ if (!r||!r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._searchMods()'); return; }
  const files = (await r.json()).files||[];
  const safeNameJs = esc(String(name == null ? '' : name).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
- el.innerHTML = `<button class="btn btn-secondary btn-sm" onclick="ServerView._searchMods()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;">${esc(name)}</span><br><br>` +
+ el.innerHTML = `<button class="btn btn-secondary btn-sm" onclick="ServerView._searchMods()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;">${esc(name)}</span><span id="sv-mod-install-msg" style="font-size:12px;margin-left:8px;"></span><br><br>` +
  files.slice(0,8).map(f => {
  const safeFnameJs = esc(String(f.name == null ? '' : f.name).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
  const safeDlJs = esc(String(ServerView._safeHttpUrl(f.download_url)).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
@@ -979,7 +1049,7 @@ const ServerView = {
 
  const safeNameJs = esc(String(name == null ? '' : name).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
  el.innerHTML = `
- <button class="btn btn-secondary btn-sm" onclick="ServerView._searchDatapacks()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;font-size:15px;">${esc(name)}</span><div style="margin-top:12px;">
+ <button class="btn btn-secondary btn-sm" onclick="ServerView._searchDatapacks()">${Lang.t('sv.mod.back')}</button><span style="font-weight:600;margin-left:8px;font-size:15px;">${esc(name)}</span><span id="sv-dp-install-msg" style="font-size:12px;margin-left:8px;"></span><div style="margin-top:12px;">
  ${files.slice(0,10).map(f => {
  const mcVers = (f.game_versions||[]).filter(v => /^\d/.test(v)).join(', ') || '?';
  const type = f.release_type || '';
@@ -994,21 +1064,8 @@ const ServerView = {
  </div>`;
  },
 
- async _installDatapack(name, url, filename) {
- const msg = document.getElementById('sv-dp-install-msg');
- if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.mod.installing'); }
-
- const r = await Auth.apiCall('/api/mods/datapacks/install', {
- method: 'POST',
- body: JSON.stringify({server_id: this.serverId, mod_name: name, download_url: url, filename: filename})
- });
-
- if (r && r.ok) {
- if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = `${name} ${Lang.t('sv.mod.installed_restart')}`; }
- } else {
- const err = r ? await r.json().catch(()=>({})) : {};
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
- }
+ _installDatapack(name, url, filename) {
+ return this._installer('/api/mods/datapacks/install', 'sv-dp-install-msg', name, {mod_name: name, download_url: url, filename});
  },
 
  async _loadInstalledDatapacks() {
@@ -1016,7 +1073,8 @@ const ServerView = {
  if (!el) return;
 
  const r = await Auth.apiCall(`/api/mods/datapacks/${this.serverId}`);
- const datapacks = (r && r.ok) ? ((await r.json()).datapacks || []) : [];
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadInstalledDatapacks()'); return; }
+ const datapacks = (await r.json()).datapacks || [];
 
  if (datapacks.length === 0) {
  el.innerHTML = `<div style="text-align:center;padding:30px;color:var(--text-muted);">${Lang.t('sv.dp.no_installed')}<br><span style="font-size:12px;">${Lang.t('sv.dp.no_installed_hint')}</span></div>`;
@@ -1030,47 +1088,49 @@ const ServerView = {
 
  async _removeDatapack(filename) {
  if (!confirm(`${Lang.t('sv.dp.remove_confirm')} "${filename}" ?`)) return;
- await Auth.apiCall(`/api/mods/datapacks/${this.serverId}/${encodeURIComponent(filename)}`, {method: 'DELETE'});
+ await this._demander(`/api/mods/datapacks/${this.serverId}/${encodeURIComponent(filename)}`, {method: 'DELETE'});
  this._loadInstalledDatapacks();
  },
 
- async _installMod(name, url, filename) {
- await Auth.apiCall('/api/mods/install',{method:'POST',body:JSON.stringify({server_id:this.serverId,mod_name:name,download_url:url,filename:filename})});
+ _installMod(name, url, filename) {
+ return this._installer('/api/mods/install', 'sv-mod-install-msg', name, {mod_name: name, download_url: url, filename});
  },
 
  _pendingAction: null,
 
  async action(act) {
+ const suivi = this._suivi = {}; // remplacé dès qu'on quitte ce serveur : le suivi s'arrête
  this._pendingAction = act;
  this._updateHeaderStatus();
 
- if (act === 'start') await Auth.apiCall(`/api/servers/${this.serverId}/start`, { method: 'POST' });
- else if (act === 'stop') await Auth.apiCall(`/api/servers/${this.serverId}/stop`, { method: 'POST' });
- else if (act === 'restart') await Auth.apiCall(`/api/servers/${this.serverId}/restart`, { method: 'POST' });
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/${act}`, { method: 'POST' });
+ const refus = !r || !r.ok; // sans réponse non plus, rien ne dit que c'est fait
+ if (refus) Toast.error(await Auth.motif(r));
+ if (suivi !== this._suivi) return;
+ if (refus) {
+ await this.refreshServer();
+ if (suivi === this._suivi) this._finAction();
+ return;
+ }
+ const { warning } = await r.json().catch(() => ({}));
+ if (warning) Toast.warn(warning, 15000);
 
  // Poll jusqu'au vrai statut (ready=true pour start/restart)
- const targetState = (act === 'stop') ? 'exited' : 'running';
  const initialDelay = (act === 'start' || act === 'restart') ? 5000 : 2000;
  let attempts = 0;
  setTimeout(() => {
  const poll = setInterval(async () => {
- attempts++;
- await this.refreshServer();
+ if (suivi === this._suivi) { attempts++; await this.refreshServer(); }
+ if (suivi !== this._suivi) { clearInterval(poll); return; }
  const s = this.serverData;
- let isReady;
- if (targetState === 'exited') {
- isReady = s?.status !== 'running';
- } else {
- isReady = s?.status === 'running' && s?.ready === true;
- }
+ const isReady = act === 'stop' ? s?.status !== 'running' : s?.status === 'running' && s?.ready === true;
  if (isReady || attempts >= 40) {
  clearInterval(poll);
- this._pendingAction = null;
- this.render();
- if (isReady && typeof Toast !== 'undefined') {
+ this._finAction();
+ if (isReady) {
  const labels = { start: Lang.t('sv.dash.started'), stop: Lang.t('sv.dash.stopped'), restart: Lang.t('sv.dash.restarted') };
  Toast.success(labels[act] || 'OK');
- } else if (attempts >= 40 && typeof Toast !== 'undefined') {
+ } else {
  Toast.error(Lang.t('sv.dash.timeout'));
  }
  } else {
@@ -1080,25 +1140,20 @@ const ServerView = {
  }, initialDelay);
  },
 
+ _finAction() {
+ this._pendingAction = null;
+ this._suivi = null;
+ // Le flux de la console s'arrête avec le conteneur : on la rouvre
+ if (this.currentTab === 'console') this.switchTab('console');
+ else this._updateHeaderStatus();
+ },
+
+ /** Redessine l'état : la carte, et le tableau de bord s'il est ouvert. Jamais les autres onglets : une saisie peut y être en cours. */
  _updateHeaderStatus() {
- // Mise à jour sidebar
- const statusEl = document.querySelector('#sv-sidebar .sv-status-text');
- const btnContainer = document.querySelector('#sv-sidebar .sv-action-btns');
- if (statusEl) {
- const labels = { start: Lang.t('sv.starting'), stop: Lang.t('sv.stopping'), restart: Lang.t('sv.restarting') };
- statusEl.innerHTML = ` ${labels[this._pendingAction] || '…'}`;
- statusEl.style.color = 'var(--warning)';
- }
- if (btnContainer) {
- btnContainer.innerHTML = `<button class="btn btn-sm btn-secondary" disabled style="opacity:0.5;width:100%;">${Lang.t('sv.wait')}</button>`;
- }
- // Mise à jour du dashboard si visible
- if (this.currentTab === 'dashboard') {
- const dashContent = document.getElementById('sv-content');
- if (dashContent) {
- dashContent.innerHTML = this._dashboardTab();
- }
- }
+ const carte = document.querySelector('#sv-sidebar .sv-server-card');
+ if (carte) carte.outerHTML = this._carte();
+ const dashContent = this.currentTab === 'dashboard' && document.getElementById('sv-content');
+ if (dashContent) dashContent.innerHTML = this._dashboardTab();
  },
 
  _deleteServerPrompt() {
@@ -1106,12 +1161,14 @@ const ServerView = {
  if (!s) return;
  const content = document.getElementById('sv-content');
  if (!content) return;
+ this._arreterSuiviOperation();
+ this.currentTab = 'delete'; // la fin d'une action ne redessine que le tableau de bord
 
  content.innerHTML = `
  <div style="max-width:500px;margin:40px auto;"><div style="text-align:center;margin-bottom:24px;"><div style="font-size:48px;margin-bottom:12px;"></div><h2 style="color:var(--danger);margin:0;">${Lang.t('sv.delete_title')}</h2><p style="color:var(--text-muted);margin-top:8px;font-size:13px;">
  ${Lang.t('sv.delete_warning')}
  </p></div><div style="background:rgba(248,113,113,0.05);border:1px solid rgba(248,113,113,0.3);border-radius:10px;padding:20px;"><p style="font-size:13px;color:var(--text);margin-bottom:12px;">
- ${Lang.t('sv.delete_confirm_text')} <strong style="color:var(--danger);">${esc(s.name)}</strong></p><input id="sv-delete-input" class="form-input" placeholder="Nom du serveur..." style="border-color:rgba(248,113,113,0.3);margin-bottom:12px;" autocomplete="off" /><div style="display:flex;gap:8px;"><button class="btn" style="background:var(--danger);color:white;flex:1;" onclick="ServerView._confirmDeleteServer()">
+ ${Lang.t('sv.delete_confirm_text')} <strong style="color:var(--danger);">${esc(s.name)}</strong></p><input id="sv-delete-input" class="form-input" placeholder="${Lang.t('gs.server_name')}" style="border-color:rgba(248,113,113,0.3);margin-bottom:12px;" autocomplete="off" /><div style="display:flex;gap:8px;"><button class="btn" style="background:var(--danger);color:white;flex:1;" onclick="Auth.unSeulEnvoi(this, () => ServerView._confirmDeleteServer())">
  ${Lang.t('sv.delete_btn')}
  </button><button class="btn btn-secondary" onclick="ServerView.switchTab('dashboard')">
  ${Lang.t('gs.cancel')}
@@ -1133,14 +1190,21 @@ const ServerView = {
 
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.deleting'); }
 
- const r = await Auth.apiCall(`/api/servers/${this.serverId}`, { method: 'DELETE' });
+ const id = this.serverId;
+ const r = await Auth.apiCall(`/api/servers/${id}`, { method: 'DELETE' });
  if (r && r.ok) {
- if (typeof Toast !== 'undefined') Toast.success(`Serveur '${s.name}' supprimé`);
- App.navigateTo('game_server');
+ await this._serveurSupprime(r, id);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
+ },
+
+ /** Le message de l'API dit où sont gardées les sauvegardes : il reste affiché le temps d'être lu. */
+ async _serveurSupprime(response, id) {
+ const { message } = await response.json().catch(() => ({}));
+ Toast.success(message || Lang.t('sv.deleted'), 15000);
+ if (this.serverId === id) App.navigateTo('game_server'); // parti ailleurs entre-temps : on l'y laisse
  },
 
  _bindEvents() {
@@ -1148,9 +1212,15 @@ const ServerView = {
  },
 
  close() {
+ this._arreterSuiviOperation();
  if (this._ws) { this._ws.close(); this._ws = null; }
+ SvMonitoring.stop();
  this.serverId = null;
  this.serverData = null;
+ this.currentTab = 'dashboard';
+ this._pendingAction = this._suivi = this._resolvedVersion = null;
+ this._modMode = this._workshopMode = this._dpMode = null;
+ this._backupTab = 'manual';
  },
 
  // --- Base de données MySQL ---
@@ -1165,20 +1235,20 @@ const ServerView = {
  if (!el) return;
 
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/database`);
- if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger);">${Lang.t('common.error')}</div>`; return; }
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadDatabase()'); return; }
  const data = await r.json();
 
  if (!data.exists) {
  // Formulaire de création
  el.innerHTML = `
- <div style="background:rgba(192,132,252,0.1);padding:20px;border-radius:10px;margin-bottom:16px;border:1px solid rgba(192,132,252,0.2);"><div style="font-size:14px;font-weight:600;margin-bottom:8px;">${Lang.t('sv.db.no_db')}</div><div style="font-size:13px;color:var(--text-muted);">${Lang.t('sv.db.no_db_desc')}</div></div><div class="card"><h3 style="margin:0 0 16px;">${Lang.t('sv.db.create')}</h3><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><label class="form-label">${Lang.t('sv.db.name')}</label><input id="sv-db-name" class="form-input" value="minecraft" /></div><div><label class="form-label">${Lang.t('sv.db.user')}</label><input id="sv-db-user" class="form-input" value="mc_user" /></div><div><label class="form-label">${Lang.t('sv.db.password')}</label><input id="sv-db-pass" class="form-input" type="password" value="mc_pass" /></div><div><label class="form-label">${Lang.t('sv.db.root_pass')}</label><input id="sv-db-root" class="form-input" type="password" value="root_pass" /></div></div><div style="margin-top:16px;display:flex;align-items:center;gap:12px;"><button class="btn btn-primary" onclick="ServerView._createDB()">${Lang.t('sv.db.create_btn')}</button></div></div>`;
+ <div style="background:rgba(192,132,252,0.1);padding:20px;border-radius:10px;margin-bottom:16px;border:1px solid rgba(192,132,252,0.2);"><div style="font-size:14px;font-weight:600;margin-bottom:8px;">${Lang.t('sv.db.no_db')}</div><div style="font-size:13px;color:var(--text-muted);">${Lang.t('sv.db.no_db_desc')}</div></div><div class="card"><h3 style="margin:0 0 16px;">${Lang.t('sv.db.create')}</h3><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><label class="form-label">${Lang.t('sv.db.name')}</label><input id="sv-db-name" class="form-input" value="minecraft" /></div><div><label class="form-label">${Lang.t('sv.db.user')}</label><input id="sv-db-user" class="form-input" value="mc_user" /></div><div><label class="form-label">${Lang.t('sv.db.password')}</label><input id="sv-db-pass" class="form-input" type="password" value="mc_pass" /></div><div><label class="form-label">${Lang.t('sv.db.root_pass')}</label><input id="sv-db-root" class="form-input" type="password" value="root_pass" /></div></div><div style="margin-top:16px;display:flex;align-items:center;gap:12px;"><button class="btn btn-primary" onclick="ServerView._createDB()">${Lang.t('sv.db.create_btn')}</button><span id="sv-db-msg" style="font-size:13px;"></span></div></div>`;
  } else {
  // Affichage statut
  const isRunning = data.status === 'running';
  el.innerHTML = `
- <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;"><div><div style="font-size:16px;font-weight:700;">MariaDB</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${data.container_name}</div></div><span class="status-badge ${isRunning ? 'online' : 'offline'}">
+ <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;"><div><div style="font-size:16px;font-weight:700;">MariaDB</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${esc(data.container_name)}</div></div><span class="status-badge ${isRunning ? 'online' : 'offline'}">
  ${isRunning ? Lang.t('gs.online') : Lang.t('gs.offline')}
- </span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.host')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${data.host}</div></div><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.port')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${data.port}</div></div></div><div style="margin-top:16px;display:flex;gap:8px;align-items:center;"><button class="btn btn-danger btn-sm" onclick="ServerView._confirmDeleteDB()">${Lang.t('sv.db.delete')}</button></div><div id="sv-db-del-confirm" style="display:none;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:8px;padding:12px;margin-top:8px;"><div style="font-size:13px;color:var(--danger);font-weight:600;margin-bottom:8px;">${Lang.t('sv.db.delete_confirm')}</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${Lang.t('sv.db.delete_warn')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-db-del-confirm').style.display='none'">${Lang.t('common.cancel')}</button><button class="btn btn-sm" style="background:var(--danger);color:white;" onclick="ServerView._deleteDB()">${Lang.t('sv.db.delete_yes')}</button></div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;color:var(--text-muted);"><strong>${Lang.t('sv.db.plugin_hint')}</strong><br><code style="font-size:12px;color:var(--info);">address: ${data.host}:${data.port}</code></div></div>`;
+ </span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.host')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${esc(data.host)}</div></div><div style="background:var(--bg-elev-1);padding:12px;border-radius:8px;"><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.db.port')}</div><div style="font-family:monospace;font-size:14px;font-weight:600;margin-top:4px;">${esc(data.port)}</div></div></div><div style="margin-top:16px;display:flex;gap:8px;align-items:center;"><button class="btn btn-danger btn-sm" onclick="ServerView._confirmDeleteDB()">${Lang.t('sv.db.delete')}</button><span id="sv-db-msg" style="font-size:13px;"></span></div><div id="sv-db-del-confirm" style="display:none;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:8px;padding:12px;margin-top:8px;"><div style="font-size:13px;color:var(--danger);font-weight:600;margin-bottom:8px;">${Lang.t('sv.db.delete_confirm')}</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${Lang.t('sv.db.delete_warn')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-db-del-confirm').style.display='none'">${Lang.t('common.cancel')}</button><button class="btn btn-sm" style="background:var(--danger);color:white;" onclick="ServerView._deleteDB()">${Lang.t('sv.db.delete_yes')}</button></div></div></div><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;color:var(--text-muted);"><strong>${Lang.t('sv.db.plugin_hint')}</strong><br><code style="font-size:12px;color:var(--info);">address: ${esc(data.host)}:${esc(data.port)}</code></div></div>`;
  }
  },
 
@@ -1198,7 +1268,7 @@ const ServerView = {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.db.created'); }
  setTimeout(() => this._loadDatabase(), 1500);
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 
@@ -1214,7 +1284,7 @@ const ServerView = {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.db.deleted'); }
  setTimeout(() => this._loadDatabase(), 1500);
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 
@@ -1230,10 +1300,7 @@ const ServerView = {
  if (!el) return;
 
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/worlds`);
- if (!r || !r.ok) {
- el.innerHTML = `<div style="color:var(--danger);padding:20px;">${Lang.t('sv.worlds.cant_load')}</div>`;
- return;
- }
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'ServerView._loadWorlds()'); return; }
 
  const data = await r.json();
  const worlds = data.worlds || [];
@@ -1246,7 +1313,7 @@ const ServerView = {
  };
 
  el.innerHTML = `
- <!-- Seed --><div style="background:var(--accent-dim);padding:16px;border-radius:10px;margin-bottom:16px;border:1px solid rgba(74,222,128,0.2);"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.worlds.seed')}</div><div style="font-family:monospace;font-size:16px;font-weight:600;color:var(--accent);">${seed || Lang.t('sv.worlds.random')}</div></div><!-- Liste des mondes --><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.worlds.count')} (${worlds.length})</div>
+ <!-- Seed --><div style="background:var(--accent-dim);padding:16px;border-radius:10px;margin-bottom:16px;border:1px solid rgba(74,222,128,0.2);"><div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.worlds.seed')}</div><div style="font-family:monospace;font-size:16px;font-weight:600;color:var(--accent);">${esc(seed || Lang.t('sv.worlds.random'))}</div></div><!-- Liste des mondes --><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.worlds.count')} (${worlds.length})</div>
  ${worlds.length === 0 ? `
  <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;color:var(--text-muted);text-align:center;">
  ${Lang.t('sv.worlds.none')}
@@ -1254,7 +1321,7 @@ const ServerView = {
  ` : worlds.map((w, wi) => {
  const label = worldIcons[w.name] || ` ${esc(w.name)}`;
  return `
- <div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;"><div><div style="font-size:14px;font-weight:600;">${label}</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${Lang.t('sv.worlds.folder')}: ${esc(w.name)}/ · ${Lang.t('sv.worlds.size')}: ${esc(w.size)}</div></div><div style="display:flex;gap:6px;align-items:center;"><button class="btn btn-secondary btn-sm" data-world="${esc(w.name)}" data-wi="${wi}" onclick="ServerView._confirmResetWorld(this.dataset.world, this.dataset.wi)" style="font-size:12px;">${Lang.t('sv.worlds.reset')}</button></div></div><div id="sv-w-confirm-${wi}" style="display:none;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:10px;padding:12px;margin-bottom:8px;"><div style="font-size:13px;color:var(--danger);font-weight:600;margin-bottom:8px;">${Lang.t('sv.worlds.reset_confirm')} "${label}" ?</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${Lang.t('sv.worlds.reset_warn')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-w-confirm-${wi}').style.display='none'">${Lang.t('common.cancel')}</button><button class="btn btn-sm" style="background:var(--danger);color:white;" data-world="${esc(w.name)}" data-wi="${wi}" onclick="ServerView._resetWorld(this.dataset.world, this.dataset.wi)">${Lang.t('sv.worlds.reset_yes')}</button></div></div>`;
+ <div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;"><div><div style="font-size:14px;font-weight:600;">${label}</div><div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${Lang.t('sv.worlds.folder')}: ${esc(w.name)}/ · ${Lang.t('sv.worlds.size')}: ${esc(w.size)}</div></div><div style="display:flex;gap:6px;align-items:center;"><span id="sv-w-msg-${wi}" style="font-size:12px;"></span><button class="btn btn-secondary btn-sm" data-world="${esc(w.name)}" data-wi="${wi}" onclick="ServerView._confirmResetWorld(this.dataset.world, this.dataset.wi)" style="font-size:12px;">${Lang.t('sv.worlds.reset')}</button></div></div><div id="sv-w-confirm-${wi}" style="display:none;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:10px;padding:12px;margin-bottom:8px;"><div style="font-size:13px;color:var(--danger);font-weight:600;margin-bottom:8px;">${Lang.t('sv.worlds.reset_confirm')} "${label}" ?</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${Lang.t('sv.worlds.reset_warn')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-w-confirm-${wi}').style.display='none'">${Lang.t('common.cancel')}</button><button class="btn btn-sm" style="background:var(--danger);color:white;" data-world="${esc(w.name)}" data-wi="${wi}" onclick="ServerView._resetWorld(this.dataset.world, this.dataset.wi)">${Lang.t('sv.worlds.reset_yes')}</button></div></div>`;
  }).join('')}
 
  <div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="font-size:13px;color:var(--text-muted);"><strong>${Lang.t('sv.worlds.tip')}</strong></div></div>`;
@@ -1275,7 +1342,7 @@ const ServerView = {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = `${Lang.t('sv.db.deleted')}`; }
  setTimeout(() => this._loadWorlds(), 1500);
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 
@@ -1302,9 +1369,11 @@ const ServerView = {
 
  if (!isMinecraft) {
  return `
- <h2>${Lang.t('sv.ver.version')}</h2><p style="color:var(--text-muted);font-size:13px;">${Lang.t('sv.ver.only_mc')}</p><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="font-size:14px;">${Lang.t('sv.ver.game')} : <strong>${s.game_type}</strong></div><div style="font-size:14px;margin-top:4px;">${Lang.t('sv.ver.version')} : <strong>${s.version || 'LATEST'}</strong></div></div>`;
+ <h2>${Lang.t('sv.ver.version')}</h2><p style="color:var(--text-muted);font-size:13px;">${Lang.t('sv.ver.only_mc')}</p><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="font-size:14px;">${Lang.t('sv.ver.game')} : <strong>${esc(s.game_type)}</strong></div><div style="font-size:14px;margin-top:4px;">${Lang.t('sv.ver.version')} : <strong>${esc(s.version || 'LATEST')}</strong></div></div>`;
  }
 
+ // L'onglet s'ouvre sur « Vierge » : un modpack choisi plus tôt ne doit pas partir avec la demande
+ this._verPageUrl = this._verFileId = this._verModpack = this._changeVersionPending = null;
  const current = types.find(t => t.id === currentType) || types[0];
 
  const versionOptions = [
@@ -1323,14 +1392,15 @@ const ServerView = {
  ${types.map(t => `<option value="${esc(t.id)}" ${t.id === currentType ? 'selected' : ''}>${esc(t.name)} — ${esc(t.desc)}</option>`).join('')}
  </select></div><!-- Version Minecraft --><div id="sv-ver-version-group" style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.mc_version')}</div><select id="sv-ver-version" class="form-input" style="font-size:14px;" onchange="document.getElementById('sv-ver-version-custom').style.display=this.value==='CUSTOM'?'block':'none'"><option value="LATEST" ${currentVer === 'LATEST' ? 'selected' : ''}>${Lang.t('sv.ver.latest')}</option>
  ${versionOptions.filter(v => v !== 'LATEST').map(v => `<option value="${v}" ${v === currentVer ? 'selected' : ''}>${v}</option>`).join('')}
- <option value="CUSTOM" ${!isKnownVersion && currentVer !== 'LATEST' ? 'selected' : ''}>${Lang.t('sv.ver.custom')}</option></select><input id="sv-ver-version-custom" class="form-input" value="${!isKnownVersion && currentVer !== 'LATEST' ? currentVer : ''}" placeholder="Ex: 1.12.2, 23w13a (snapshot)..." style="display:${!isKnownVersion && currentVer !== 'LATEST' ? 'block' : 'none'};margin-top:8px;" /></div><!-- Modpack CurseForge (affiché pour Forge/Fabric/NeoForge/Quilt) --><div id="sv-ver-modpack-group" style="display:${['FORGE','NEOFORGE','FABRIC','QUILT'].includes(currentType) ? 'block' : 'none'};"><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.content_mode')}</div><div style="display:flex;gap:8px;margin-bottom:12px;"><button type="button" id="sv-ver-mp-blank" class="btn btn-primary btn-sm" onclick="ServerView._setVerModpackMode('blank')" style="flex:1;padding:10px;">
+ <option value="CUSTOM" ${!isKnownVersion && currentVer !== 'LATEST' ? 'selected' : ''}>${Lang.t('sv.ver.custom')}</option></select><input id="sv-ver-version-custom" class="form-input" value="${!isKnownVersion && currentVer !== 'LATEST' ? esc(currentVer) : ''}" placeholder="Ex: 1.12.2, 23w13a (snapshot)..." style="display:${!isKnownVersion && currentVer !== 'LATEST' ? 'block' : 'none'};margin-top:8px;" /></div><!-- Modpack CurseForge (affiché pour Forge/Fabric/NeoForge/Quilt) --><div id="sv-ver-modpack-group" style="display:${['FORGE','NEOFORGE','FABRIC','QUILT'].includes(currentType) ? 'block' : 'none'};"><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.content_mode')}</div><div style="display:flex;gap:8px;margin-bottom:12px;"><button type="button" id="sv-ver-mp-blank" class="btn btn-primary btn-sm" onclick="ServerView._setVerModpackMode('blank')" style="flex:1;padding:10px;">
  ${Lang.t('sv.ver.blank')}<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('sv.ver.blank_desc')}</span></button><button type="button" id="sv-ver-mp-modpack" class="btn btn-secondary btn-sm" onclick="ServerView._setVerModpackMode('modpack')" style="flex:1;padding:10px;">
- Modpack CurseForge<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('sv.ver.modpack_desc')}</span></button></div><div id="sv-ver-mp-search" style="display:none;"><div style="display:flex;gap:6px;margin-bottom:8px;"><input id="sv-ver-mp-q" class="form-input" placeholder="${Lang.t('sv.ver.search_modpack')}" style="flex:1;" onkeydown="if(event.key==='Enter')ServerView._searchVerModpacks()" /><button class="btn btn-primary btn-sm" onclick="ServerView._searchVerModpacks()">${Lang.t('sv.mod.search')}</button></div><div id="sv-ver-mp-results" style="max-height:180px;overflow-y:auto;"></div><div id="sv-ver-mp-selected" style="display:none;background:var(--accent-dim);border:1px solid rgba(74,222,128,0.3);border-radius:8px;padding:10px;margin-top:8px;"></div></div></div></div><!-- Option réinstallation --><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.install_mode')}</div><label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px;border-radius:8px;border:2px solid var(--accent);background:rgba(74,222,128,0.08);margin-bottom:8px;"><input type="radio" name="sv-ver-mode" value="keep" checked /><div><div style="font-size:13px;font-weight:600;">${Lang.t('sv.ver.keep_files')}</div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.ver.keep_desc')}</div></div></label><label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px;border-radius:8px;border:2px solid var(--border);"><input type="radio" name="sv-ver-mode" value="reset" /><div><div style="font-size:13px;font-weight:600;color:var(--danger);">${Lang.t('sv.ver.reset_all')}</div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.ver.reset_desc')}</div></div></label></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button id="sv-ver-apply-btn" class="btn btn-primary" onclick="ServerView._changeVersion()" style="padding:10px 24px;font-size:14px;">${Lang.t('sv.ver.apply')}</button></div><div id="sv-ver-confirm" style="display:none;margin-top:12px;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:10px;padding:16px;"><div style="font-weight:600;color:var(--danger);margin-bottom:8px;">${Lang.t('sv.ver.confirm_reset')}</div><div style="font-size:13px;color:var(--text-muted);margin-bottom:12px;">${Lang.t('sv.ver.confirm_reset_desc')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="document.getElementById('sv-ver-confirm').style.display='none';document.getElementById('sv-ver-apply-btn').style.display='';">${Lang.t('common.cancel')}</button><button class="btn" style="background:var(--danger);color:white;" onclick="ServerView._changeVersionConfirmed()">${Lang.t('sv.ver.confirm_reset_yes')}</button></div></div>`;
+ Modpack CurseForge<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('sv.ver.modpack_desc')}</span></button></div><div id="sv-ver-mp-search" style="display:none;"><div style="display:flex;gap:6px;margin-bottom:8px;"><input id="sv-ver-mp-q" class="form-input" placeholder="${Lang.t('sv.ver.search_modpack')}" style="flex:1;" onkeydown="if(event.key==='Enter')ServerView._searchVerModpacks()" /><button class="btn btn-primary btn-sm" onclick="ServerView._searchVerModpacks()">${Lang.t('sv.mod.search')}</button></div><div id="sv-ver-mp-results" style="max-height:180px;overflow-y:auto;"></div><div id="sv-ver-mp-selected" style="display:none;background:var(--accent-dim);border:1px solid rgba(74,222,128,0.3);border-radius:8px;padding:10px;margin-top:8px;"></div></div></div></div><!-- Option réinstallation --><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:10px;">${Lang.t('sv.ver.install_mode')}</div><label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px;border-radius:8px;border:2px solid var(--accent);background:rgba(74,222,128,0.08);margin-bottom:8px;"><input type="radio" name="sv-ver-mode" value="keep" checked /><div><div style="font-size:13px;font-weight:600;">${Lang.t('sv.ver.keep_files')}</div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.ver.keep_desc')}</div></div></label><label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px;border-radius:8px;border:2px solid var(--border);"><input type="radio" name="sv-ver-mode" value="reset" /><div><div style="font-size:13px;font-weight:600;color:var(--danger);">${Lang.t('sv.ver.reset_all')}</div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.ver.reset_desc')}</div></div></label></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button id="sv-ver-apply-btn" class="btn btn-primary" onclick="ServerView._changeVersion()" style="padding:10px 24px;font-size:14px;">${Lang.t('sv.ver.apply')}</button><span id="sv-ver-msg" style="font-size:13px;"></span></div><div id="sv-ver-confirm" style="display:none;margin-top:12px;background:rgba(248,113,113,0.1);border:2px solid var(--danger);border-radius:10px;padding:16px;"><div style="font-weight:600;color:var(--danger);margin-bottom:8px;">${Lang.t('sv.ver.confirm_reset')}</div><div style="font-size:13px;color:var(--text-muted);margin-bottom:12px;">${Lang.t('sv.ver.confirm_reset_desc')}</div><div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="document.getElementById('sv-ver-confirm').style.display='none';document.getElementById('sv-ver-apply-btn').style.display='';">${Lang.t('common.cancel')}</button><button class="btn" style="background:var(--danger);color:white;" onclick="ServerView._changeVersionConfirmed()">${Lang.t('sv.ver.confirm_reset_yes')}</button></div></div>`;
  },
 
  _changeVersionPending: null,
  _verPageUrl: null,
  _verFileId: null,
+ _verModpack: null,
 
  _initVersionListeners() {
  const typeSelect = document.getElementById('sv-ver-type');
@@ -1391,6 +1461,7 @@ const ServerView = {
  },
 
  async _selectVerModpack(id, name, iconUrl, pageUrl) {
+ this._verModpack = [id, name, iconUrl, pageUrl];
  this._verPageUrl = pageUrl;
  this._verFileId = null;
  const el = document.getElementById('sv-ver-mp-selected');
@@ -1407,19 +1478,18 @@ const ServerView = {
  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;"><img src="${esc(ServerView._safeHttpUrl(iconUrl))}" style="width:36px;height:36px;border-radius:8px;" onerror="this.style.display='none'" /><div style="flex:1;"><div style="font-size:14px;font-weight:700;">${esc(name)}</div><div style="font-size:10px;color:var(--text-muted);">${Lang.t('common.loading')}</div></div><button class="btn btn-secondary btn-sm" onclick="ServerView._clearVerModpack()" style="font-size:10px;">${Lang.t('nodes.remove')}</button></div><div id="sv-ver-mp-versions"><div style="color:var(--text-muted);font-size:12px;">${Lang.t('common.loading')}</div></div>`;
 
  // Charger les fichiers du modpack
+ const versEl = document.getElementById('sv-ver-mp-versions');
  const r = await Auth.apiCall(`/api/mods/${id}/files`);
  if (!r || !r.ok) {
- document.getElementById('sv-ver-mp-versions').innerHTML = `<div style="color:var(--danger);">${Lang.t('common.error')}</div>`;
+ versEl.innerHTML = `<div style="color:var(--danger);">${esc(await Auth.motif(r))}</div>`;
  return;
  }
  const files = (await r.json()).files || [];
  if (files.length === 0) {
- document.getElementById('sv-ver-mp-versions').innerHTML = `<div style="color:var(--text-muted);">${Lang.t('sv.ver.no_versions')}</div>`;
+ versEl.innerHTML = `<div style="color:var(--text-muted);">${Lang.t('sv.ver.no_versions')}</div>`;
  return;
  }
 
- const versEl = document.getElementById('sv-ver-mp-versions');
- if (!versEl) return;
  versEl.innerHTML = `<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">${files.length} ${Lang.t('sv.ver.versions_available')}</div>` +
  files.map(f => {
  const mcVers = (f.game_versions||[]).filter(v => /^\d/.test(v)).join(', ') || '?';
@@ -1439,7 +1509,7 @@ const ServerView = {
  const versEl = document.getElementById('sv-ver-mp-versions');
  if (versEl) {
  versEl.innerHTML = `
- <div style="background:rgba(74,222,128,0.1);border:1px solid rgba(74,222,128,0.3);border-radius:6px;padding:10px;display:flex;align-items:center;gap:8px;"><div><div style="font-size:13px;font-weight:600;color:var(--accent);">${fileName}</div><div style="font-size:10px;color:var(--text-muted);">Minecraft ${mcVersion} — ${Lang.t('sv.ver.will_install')}</div></div><button class="btn btn-secondary btn-sm" onclick="ServerView._selectVerModpack(0,'','','${this._verPageUrl}')" style="font-size:9px;margin-left:auto;">${Lang.t('sv.ver.change')}</button></div>`;
+ <div style="background:rgba(74,222,128,0.1);border:1px solid rgba(74,222,128,0.3);border-radius:6px;padding:10px;display:flex;align-items:center;gap:8px;"><div><div style="font-size:13px;font-weight:600;color:var(--accent);">${esc(fileName)}</div><div style="font-size:10px;color:var(--text-muted);">Minecraft ${esc(mcVersion)} — ${Lang.t('sv.ver.will_install')}</div></div><button class="btn btn-secondary btn-sm" onclick="ServerView._selectVerModpack(...ServerView._verModpack)" style="font-size:9px;margin-left:auto;">${Lang.t('sv.ver.change')}</button></div>`;
  }
  },
 
@@ -1497,10 +1567,15 @@ const ServerView = {
  if (this._verPageUrl) body.cf_page_url = this._verPageUrl;
  if (this._verFileId) body.cf_file_id = this._verFileId;
 
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/version`, {
+ // Recréer le serveur peut prendre des minutes : pas de seconde demande pendant ce temps
+ const btn = document.getElementById('sv-ver-apply-btn');
+ if (btn) btn.disabled = true;
+ const id = this.serverId;
+ const r = await Auth.apiCall(`/api/servers/${id}/version`, {
  method: 'PUT',
  body: JSON.stringify(body)
  });
+ if (btn) btn.disabled = false;
 
  if (r && r.ok) {
  const data = await r.json();
@@ -1509,10 +1584,11 @@ const ServerView = {
  msg.style.color = 'var(--accent)';
  msg.textContent = data.message + (kept.length ? ` — ${Lang.t('sv.ver.kept_volumes')} ${kept.join(', ')}` : '');
  }
+ if (id !== this.serverId) return;
  this._verPageUrl = null;
  this._verFileId = null;
  await this.refreshServer();
- setTimeout(() => this.switchTab('version'), 1000);
+ setTimeout(() => { if (id === this.serverId && this.currentTab === 'version') this.switchTab('version'); }, 1000);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
@@ -1535,11 +1611,11 @@ const ServerView = {
  }
  
  try {
- const r = await Auth.apiCall(`/api/containers/${this.serverData?.docker_id}/stats`);
- if (r && r.ok) {
- const stats = await r.json();
+ const r = await Auth.apiCall(`/api/servers/${this.serverId}/stats`);
+ const stats = r && r.ok ? await r.json() : {};
+ if (stats.status === 'running') {
  el.innerHTML = `
- <div style="font-size:13px;font-weight:600;margin-bottom:10px;">${Lang.t('sv.dash.docker')}</div><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;"><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.cpu_used')}</div><div style="font-size:18px;font-weight:700;color:var(--info);">${(stats.cpu_percent||0).toFixed(1)}%</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--info);height:100%;border-radius:2px;width:${Math.min(stats.cpu_percent||0,100)}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.ram_used')}</div><div style="font-size:18px;font-weight:700;color:var(--accent);">${stats.memory_mb ? stats.memory_mb.toFixed(0) : '?'} Mo</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--accent);height:100%;border-radius:2px;width:${stats.memory_percent ? Math.min(stats.memory_percent,100) : 0}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.network')}</div><div style="font-size:14px;font-weight:600;">↑ ${stats.net_tx_mb ? stats.net_tx_mb.toFixed(1) : '0'} Mo</div><div style="font-size:14px;font-weight:600;">↓ ${stats.net_rx_mb ? stats.net_rx_mb.toFixed(1) : '0'} Mo</div></div></div>`;
+ <div style="font-size:13px;font-weight:600;margin-bottom:10px;">${Lang.t('sv.dash.docker')}</div><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;"><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.cpu_used')}</div><div style="font-size:18px;font-weight:700;color:var(--info);">${(stats.cpu_percent||0).toFixed(1)}%</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--info);height:100%;border-radius:2px;width:${Math.min(stats.cpu_percent||0,100)}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.ram_used')}</div><div style="font-size:18px;font-weight:700;color:var(--accent);">${stats.ram_used_mb ? stats.ram_used_mb.toFixed(0) : '?'} Mo</div><div style="background:var(--bg-elev-3);height:4px;border-radius:2px;margin-top:4px;"><div style="background:var(--accent);height:100%;border-radius:2px;width:${stats.ram_percent ? Math.min(stats.ram_percent,100) : 0}%;"></div></div></div><div><div style="font-size:11px;color:var(--text-muted);">${Lang.t('sv.dash.network')}</div><div style="font-size:14px;font-weight:600;">↑ ${stats.net_tx_mb ? stats.net_tx_mb.toFixed(1) : '0'} Mo</div><div style="font-size:14px;font-weight:600;">↓ ${stats.net_rx_mb ? stats.net_rx_mb.toFixed(1) : '0'} Mo</div></div></div>`;
  } else {
  el.innerHTML = `
  <div style="font-size:13px;font-weight:600;margin-bottom:8px;"> Docker</div><div style="color:var(--text-muted);font-size:12px;">${Lang.t('sv.dash.docker_offline')}</div>`;
@@ -1551,11 +1627,13 @@ const ServerView = {
  },
 
  async _resolveLatestVersion() {
+ const id = this.serverId;
  try {
  // Try to get version from server logs or properties
- const r = await Auth.apiCall(`/api/servers/${this.serverId}/logs?tail=50`);
+ const r = await Auth.apiCall(`/api/servers/${id}/logs?tail=50`);
  if (r && r.ok) {
  const data = await r.json();
+ if (id !== this.serverId) return; // journal d'un autre serveur
  const logs = data.logs || '';
  // Look for version pattern in Minecraft logs: "Starting minecraft server version X.Y.Z"
  const match = logs.match(/version\s+(\d+\.\d+(?:\.\d+)?)/i);
@@ -1565,17 +1643,6 @@ const ServerView = {
  const verEl = document.querySelector('[data-version-display]');
  if (verEl) verEl.textContent = `${this.serverData?.server_type || 'VANILLA'} · v${this._resolvedVersion}`;
  return;
- }
- }
- // Fallback: try Minecraft version API
- const mcr = await fetch('https://launchermeta.mojang.com/mc/game/version_manifest.json');
- if (mcr.ok) {
- const manifest = await mcr.json();
- const release = manifest.latest?.release;
- if (release) {
- this._resolvedVersion = release;
- const verEl = document.querySelector('[data-version-display]');
- if (verEl) verEl.textContent = `${this.serverData?.server_type || 'VANILLA'} · v${this._resolvedVersion}`;
  }
  }
  } catch(e) { /* silent */ }
@@ -1631,42 +1698,41 @@ const ServerView = {
  _notificationsTab() {
  setTimeout(() => this._loadNotifSettings(), 50);
  return `
- <h2>${Lang.t('sv.notif.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:16px;">${Lang.t('sv.notif.desc')}</p><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.webhook')}</div><div style="display:flex;gap:8px;align-items:center;"><input id="sv-notif-webhook" class="form-input" placeholder="https://discord.com/api/webhooks/..." style="flex:1;font-family:monospace;font-size:12px;" /></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
- ${Lang.t('sv.notif.webhook_hint')}
- </div></div><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.events')}</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-start" checked /> ${Lang.t('sv.notif.start')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-stop" checked /> ${Lang.t('sv.notif.stop')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-crash" checked /> ${Lang.t('sv.notif.crash')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-backup" checked /> ${Lang.t('sv.notif.backup')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-join" /> ${Lang.t('sv.notif.join')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-leave" /> ${Lang.t('sv.notif.leave')}
- </label></div></div><div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" onclick="ServerView._saveNotifSettings()">${Lang.t('sv.notif.save')}</button><button class="btn btn-secondary" onclick="ServerView._testNotif()">${Lang.t('sv.notif.test')}</button></div>`;
+ <h2>${Lang.t('sv.notif.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:16px;">${Lang.t('sv.notif.desc')}</p><div id="sv-notif-form"><p style="color:var(--text-muted)">${Lang.t('common.loading')}</p></div>`;
  },
 
- async _loadNotifSettings() {
- const r = await Auth.apiCall('/api/notifications/settings');
- if (!r || !r.ok) return;
- const s = await r.json();
+ _notifForm(s) {
+ const coche = oui => (oui ? 'checked' : '');
+ return `
+ <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.webhook')}</div><div style="display:flex;gap:8px;align-items:center;"><input id="sv-notif-webhook" class="form-input" value="${esc(s.discord_webhook_url || '')}" placeholder="https://discord.com/api/webhooks/..." style="flex:1;font-family:monospace;font-size:12px;" /></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
+ ${Lang.t('sv.notif.webhook_hint')}
+ </div></div><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.events')}</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-start" ${coche(s.notify_server_start !== false)} /> ${Lang.t('sv.notif.start')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-stop" ${coche(s.notify_server_stop !== false)} /> ${Lang.t('sv.notif.stop')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-crash" ${coche(s.notify_server_crash !== false)} /> ${Lang.t('sv.notif.crash')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-backup" ${coche(s.notify_backup_created !== false)} /> ${Lang.t('sv.notif.backup')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-join" ${coche(s.notify_player_join === true)} /> ${Lang.t('sv.notif.join')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-leave" ${coche(s.notify_player_leave === true)} /> ${Lang.t('sv.notif.leave')}
+ </label></div></div><div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" onclick="ServerView._saveNotifSettings()">${Lang.t('sv.notif.save')}</button><button class="btn btn-secondary" onclick="ServerView._testNotif()">${Lang.t('sv.notif.test')}</button><span id="sv-notif-msg" style="font-size:12px;"></span></div>`;
+ },
 
- const el = (id) => document.getElementById(id);
- if (el('sv-notif-webhook')) el('sv-notif-webhook').value = s.discord_webhook_url || '';
- if (el('sv-notif-start')) el('sv-notif-start').checked = s.notify_server_start !== false;
- if (el('sv-notif-stop')) el('sv-notif-stop').checked = s.notify_server_stop !== false;
- if (el('sv-notif-crash')) el('sv-notif-crash').checked = s.notify_server_crash !== false;
- if (el('sv-notif-backup')) el('sv-notif-backup').checked = s.notify_backup_created !== false;
- if (el('sv-notif-join')) el('sv-notif-join').checked = s.notify_player_join === true;
- if (el('sv-notif-leave')) el('sv-notif-leave').checked = s.notify_player_leave === true;
+ /** Le formulaire n'apparaît qu'une fois les réglages lus : l'enregistrer avant les effacerait. */
+ async _loadNotifSettings() {
+ const el = document.getElementById('sv-notif-form');
+ if (!el) return;
+ const r = await Auth.apiCall('/api/notifications/settings');
+ el.innerHTML = r && r.ok ? this._notifForm(await r.json()) : await Auth.echec(r, 'ServerView._loadNotifSettings()');
  },
 
  async _saveNotifSettings() {
- const msg = document.getElementById('sv-notif-msg');
+ const msg = document.getElementById('sv-notif-msg'), coche = id => document.getElementById(id).checked;
  const body = {
- discord_webhook_url: document.getElementById('sv-notif-webhook')?.value || '',
- notify_server_start: document.getElementById('sv-notif-start')?.checked ?? true,
- notify_server_stop: document.getElementById('sv-notif-stop')?.checked ?? true,
- notify_server_crash: document.getElementById('sv-notif-crash')?.checked ?? true,
- notify_backup_created: document.getElementById('sv-notif-backup')?.checked ?? true,
- notify_player_join: document.getElementById('sv-notif-join')?.checked ?? false,
- notify_player_leave: document.getElementById('sv-notif-leave')?.checked ?? false,
+ discord_webhook_url: document.getElementById('sv-notif-webhook').value,
+ notify_server_start: coche('sv-notif-start'),
+ notify_server_stop: coche('sv-notif-stop'),
+ notify_server_crash: coche('sv-notif-crash'),
+ notify_backup_created: coche('sv-notif-backup'),
+ notify_player_join: coche('sv-notif-join'),
+ notify_player_leave: coche('sv-notif-leave'),
  };
 
  const r = await Auth.apiCall('/api/notifications/settings', {
@@ -1676,7 +1742,7 @@ const ServerView = {
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.notif.saved'); }
  } else {
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('common.error')}`; }
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
  }
  },
 

@@ -29,7 +29,8 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.auth.models import User, Invitation
-from backend.auth.accounts import delete_account, new_token_version
+from backend.auth.access_control import managed_server_ids
+from backend.auth.accounts import commit_access_change, delete_account, new_token_version
 from backend.auth.utils import get_current_user, hash_password, create_user_token
 from backend.auth.permissions import VALID_ROLES, ROLE_NAMES
 
@@ -359,9 +360,10 @@ def change_user_role(
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail="Tu ne peux pas changer ton propre rôle")
 
+    managed = managed_server_ids(user, db)
     user.role = request.role
     user.is_admin = (request.role == "admin")
-    db.commit()
+    warning = commit_access_change(db, managed, user)
 
     return {
         "message": f"Rôle de '{user.username}' changé en {ROLE_NAMES.get(request.role)}",
@@ -370,7 +372,8 @@ def change_user_role(
             "username": user.username,
             "role": user.role,
             "is_admin": user.is_admin,
-        }
+        },
+        "sftp_warning": warning,
     }
 
 
@@ -392,5 +395,5 @@ def delete_user(
         raise HTTPException(status_code=400, detail="Tu ne peux pas te supprimer toi-même")
 
     username = user.username
-    delete_account(db, user, current_user)
-    return {"message": f"Utilisateur '{username}' supprimé"}
+    warning = delete_account(db, user, current_user)
+    return {"message": f"Utilisateur '{username}' supprimé", "sftp_warning": warning}

@@ -18,6 +18,7 @@ import backend.main as main
 from backend.auth.models import User
 from backend.auth.shared_access import SharedAccess
 from backend.bots.models import Bot
+from backend.game_server import docker_manager
 from backend.game_server.models import GameServer
 from backend.webserver.models import Website
 
@@ -65,6 +66,8 @@ def demarrage(monkeypatch, tmp_path):
     client = types.SimpleNamespace(
         ping=note("docker"), containers=types.SimpleNamespace(get=lambda i: conteneurs[i]))
     monkeypatch.setattr(docker, "from_env", lambda *a, **k: client)
+    # Un client gardé par un test précédent passerait devant celui-ci
+    monkeypatch.setattr(docker_manager, "_docker_client", None)
 
     db = fabrique()
     db.add(User(id=1, username="admin", hashed_password="x", is_admin=True, role="admin"))
@@ -214,7 +217,8 @@ def test_base_d_avant_l_etat_voulu_part_de_l_etat_connu(demarrage):
     db.commit()
     db.close()
     for i in ("abc", "def"):
-        c = demarrage.conteneurs[i] = types.SimpleNamespace(status="exited")
+        c = demarrage.conteneurs[i] = types.SimpleNamespace(
+            status="exited", short_id=i, attrs={"Config": {"Env": ["MEMORY=2G"]}})
         c.start = lambda c=c: setattr(c, "status", "running")
 
     demarrage.lancer()

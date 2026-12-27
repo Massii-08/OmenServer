@@ -21,7 +21,7 @@ from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
-from backend.game_server import docker_manager
+from backend.game_server import autostart, docker_manager
 from backend.game_server.router import _refuse_during_restore
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def _get_port_bindings(container) -> dict:
 def _rebuild_container_with_ports(server, new_bindings: dict, db: Session):
     """Recrée le conteneur à l'identique (mêmes volumes) avec d'autres ports.
 
-    L'ancien n'est supprimé qu'une fois le nouveau prêt ; au moindre échec il
+    L'ancien n'est supprimé qu'une fois le nouveau prêt et enregistré ; avant, au moindre échec il
     est relancé s'il tournait (cf. docker_manager.replace_container).
     """
     result = docker_manager.replace_container(
@@ -56,11 +56,10 @@ def _rebuild_container_with_ports(server, new_bindings: dict, db: Session):
             server.docker_id, server.game_type, server.name,
             new_bindings, repository=f"omen-temp-{server.id}",
         ),
+        autostart.save_container(server, db),
         stop_first=True,
         start_new=True,
     )
-    server.docker_id = result["docker_id"]
-    db.commit()
     logger.info(f"Conteneur recréé avec nouveaux ports: {result['container_name']}")
 
 

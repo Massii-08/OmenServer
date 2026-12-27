@@ -22,7 +22,7 @@ from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
-from backend.game_server.settings_router import _get_server_or_404, _http_errors
+from backend.game_server.settings_router import _get_writable_server, _http_errors
 from backend.mods import plugin_manager
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ def install_plugin(
 ):
     """Télécharge et installe un plugin sur un serveur."""
     require_resource_access(current_user, "server", request.server_id, db, min_level="manage")
-    server = _get_server_or_404(request.server_id, db)
+    server = _get_writable_server(request.server_id, db)
 
     with _http_errors():
         plugin_manager.install_plugin(server.docker_id, request.download_url, request.filename)
@@ -111,7 +111,7 @@ def remove_plugin(
 ):
     """Supprime un plugin d'un serveur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
 
     with _http_errors():
         plugin_manager.remove_plugin(server.docker_id, filename)
