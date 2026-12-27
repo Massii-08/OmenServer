@@ -18,6 +18,7 @@ from datetime import date, datetime
 from typing import List, Dict
 
 import openpyxl
+from openpyxl.comments import Comment
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
@@ -98,6 +99,8 @@ def _format_as_k(value) -> str:
         k_value = int(num / 1000)
         if k_value == 0:
             return str(int(num))
+        if num < 1_000_000 and num % 1000:
+            return f"{num:,.0f}"  # Un taglio da 1500 non è « 1k »
         return f"{k_value:,}k"
     except (ValueError, TypeError):
         return str(value) if value else ""
@@ -324,6 +327,14 @@ class ReportGenerator:
             # legge "≈ 4.12%".
             ws[f'F{row}'].number_format = (
                 '"≈ "0.00%' if bond.maturity_approx else '0.00%')
+        else:
+            # Mai una casella vuota senza motivo.
+            manca = "la cedola" if bond.coupon_rate is None else "la scadenza"
+            ws[f'F{row}'] = 'n/d'
+            ws[f'F{row}'].comment = Comment(
+                f"Yield non calcolabile: il sito non indica {manca} "
+                "(titolo perpetuo, zero coupon o tasso variabile?).",
+                'Bond Scanner', height=90, width=300)
         ws[f'F{row}'].font = font
         ws[f'F{row}'].alignment = CENTER_ALIGN
         ws[f'F{row}'].border = THIN_BORDER
@@ -357,7 +368,14 @@ class ReportGenerator:
             ws[f'J{row}'] = (f"≈ {bond.maturity_date.year} (appross.)"
                              if bond.maturity_approx
                              else bond.maturity_date.strftime('%d.%m.%Y'))
+        else:
+            ws[f'J{row}'] = 'non indicata'
         ws[f'J{row}'].font = font
         ws[f'J{row}'].alignment = CENTER_ALIGN
         ws[f'J{row}'].border = THIN_BORDER
+
+        # Testi venuti dal web : mai una formula, anche se cominciano per « = ».
+        for col in 'BDGHI':
+            if ws[f'{col}{row}'].data_type == 'f':
+                ws[f'{col}{row}'].data_type = 's'
 
