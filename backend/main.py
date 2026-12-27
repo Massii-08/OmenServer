@@ -295,29 +295,12 @@ async def startup_event():
     finally:
         db.close()
 
-    # Migration RBAC : assigner les serveurs/bots sans owner à l'admin principal
+    # Migration RBAC : ce qui n'a pas (ou plus) de propriétaire passe à l'admin principal
     from backend.database import SessionLocal
-    from backend.auth.models import User
-    from backend.game_server.models import GameServer
-    from backend.bots.models import Bot
+    from backend.auth.accounts import adopt_orphans
     db = SessionLocal()
     try:
-        admin = db.query(User).filter(User.is_admin == True).first()
-        if admin:
-            # Serveurs sans owner → assigner à l'admin
-            orphan_servers = db.query(GameServer).filter(GameServer.owner_id == None).all()
-            for srv in orphan_servers:
-                srv.owner_id = admin.id
-                logger.info(f"🔧 RBAC: serveur '{srv.name}' → owner={admin.username}")
-
-            # Bots sans owner → assigner à l'admin
-            orphan_bots = db.query(Bot).filter(Bot.owner_id == None).all()
-            for bot in orphan_bots:
-                bot.owner_id = admin.id
-                logger.info(f"🔧 RBAC: bot '{bot.name}' → owner={admin.username}")
-
-            if orphan_servers or orphan_bots:
-                db.commit()
+        adopt_orphans(db)
     finally:
         db.close()
 

@@ -494,6 +494,28 @@ def revoke_personal(username: str) -> Dict[str, Any]:
         return public_personal(username, c)
 
 
+def forget_user(username: str) -> None:
+    """Compte du site supprimé : sa clé personnelle disparaît et son nom quitte tous
+    les salons (un nouveau compte du même nom n'y entre pas)."""
+    with _LOCK:
+        personal = _load_personal()
+        if personal.pop(username, None) is not None:
+            _save_personal(personal)
+        rooms = _load_rooms()
+        changed = False
+        for room in rooms.values():
+            if username in (room.get("users") or []):
+                room["users"] = [u for u in room["users"] if u != username]
+                changed = True
+            if room.get("created_by") == username:
+                del room["created_by"]
+                changed = True
+            if _sync_room(room, personal):
+                changed = True
+        if changed:
+            _save_rooms(rooms)
+
+
 def _sync_room(room: Dict[str, Any], personal: Dict[str, Any]) -> bool:
     """Aligne les membres ``owner`` d'un salon (dict modifié en place, SANS verrou
     ni écriture : l'appelant tient ``_LOCK`` et sauvegarde). Renvoie True si

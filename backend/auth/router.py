@@ -34,8 +34,8 @@ from backend.auth.utils import (
     get_current_user,
 )
 from backend.auth import setup_token
+from backend.auth.accounts import delete_account, new_token_version
 from backend.auth.rate_limiter import check_rate_limit, reset_rate_limit
-from backend.sysdoc.agent_tokens import delete_for_user
 
 router = APIRouter(prefix="/api/auth", tags=["Authentification"])
 
@@ -164,6 +164,7 @@ def register(
         hashed_password=hash_password(request.password),
         is_admin=True,  # Premier utilisateur = toujours admin
         role="admin",
+        token_version=new_token_version(),
     )
     db.add(new_user)
     db.commit()
@@ -206,6 +207,7 @@ def admin_create_user(
         hashed_password=hash_password(request.password),
         is_admin=request.is_admin,
         role="admin" if request.is_admin else "player",
+        token_version=new_token_version(),
     )
     db.add(new_user)
     db.commit()
@@ -424,8 +426,6 @@ def delete_user(
         raise HTTPException(status_code=400, detail="Tu ne peux pas te supprimer toi-même")
 
     username = user.username
-    delete_for_user(db, user.id)
-    db.delete(user)
-    db.commit()
+    delete_account(db, user, current_user)
 
     return {"message": f"Utilisateur '{username}' supprimé"}

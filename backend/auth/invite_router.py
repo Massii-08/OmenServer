@@ -27,8 +27,8 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.auth.models import User, Invitation
+from backend.auth.accounts import delete_account, new_token_version
 from backend.auth.utils import get_current_user, hash_password, create_user_token
-from backend.sysdoc.agent_tokens import delete_for_user
 from backend.auth.permissions import VALID_ROLES, ROLE_NAMES
 
 router = APIRouter(prefix="/api/auth", tags=["Invitations & Utilisateurs"])
@@ -258,6 +258,7 @@ def join_with_invite(
         is_admin=False,
         role=invitation.role,
         invited_by=invitation.created_by,
+        token_version=new_token_version(),
     )
     db.add(new_user)
 
@@ -371,7 +372,6 @@ def delete_user(
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail="Tu ne peux pas te supprimer toi-même")
 
-    delete_for_user(db, user.id)
-    db.delete(user)
-    db.commit()
-    return {"message": f"Utilisateur '{user.username}' supprimé"}
+    username = user.username
+    delete_account(db, user, current_user)
+    return {"message": f"Utilisateur '{username}' supprimé"}
