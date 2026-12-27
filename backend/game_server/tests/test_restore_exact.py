@@ -502,3 +502,21 @@ def test_un_serveur_neuf_n_herite_pas_de_la_marque(panel):
     garde = backup_manager.set_aside(1, "Survie")
     assert (garde / "manual" / f"{copie}.tar.gz").exists()
     assert panel.appeler("post", "/start")[0] == 200
+
+
+# --- Réinitialiser un monde pendant sa sauvegarde --------------------------------------------
+
+def test_reinitialiser_un_monde_attend_la_fin_de_sa_sauvegarde(panel):
+    """L'archive serait sans le monde, et annoncée bonne."""
+    lundi, reponses = panel.conteneur.arbre(), []
+
+    def pendant():
+        panel.conteneur.avant_copie = None
+        reponses.append(panel.appeler("delete", "/worlds/world"))
+    panel.conteneur.avant_copie = pendant
+    ident = backup_manager.create_backup(1, "Survie", CID)["id"]
+
+    assert reponses[0][0] == 409 and "sauvegarde" in reponses[0][1]
+    assert panel.appeler("delete", "/worlds/world")[0] == 200
+    assert not panel.conteneur.existe("/data/world")
+    assert panel.restaurer(ident)[0] == 200 and panel.conteneur.arbre() == lundi

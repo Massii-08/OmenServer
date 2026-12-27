@@ -786,20 +786,24 @@ def reset_world(
     if not _re.match(r'^world[A-Za-z0-9_-]*\Z', world_name):
         raise HTTPException(status_code=400, detail="Nom de monde invalide")
 
-    _refuse_during_restore(server_id)
-    # Allumé, Minecraft réécrirait les morceaux chargés dans le dossier effacé
-    state = docker_manager.get_container_status(server.docker_id)["status"]
-    if state == "unknown":
-        raise HTTPException(status_code=503, detail="Docker ne répond pas, impossible de savoir si le serveur "
-                            "est éteint : réessaie dans un instant")
-    if state in ("running", "paused", "restarting"):
-        raise HTTPException(status_code=409, detail="Arrête le serveur avant de réinitialiser un monde")
-
     from backend.game_server import container_files
     from backend.game_server.settings_router import _http_errors
 
-    with _http_errors():
-        container_files.remove(server.docker_id, f"/data/{world_name}")
+    try:
+        # Sinon une sauvegarde en cours archiverait le serveur sans ce monde
+        with backup_manager.exclusive(server_id, "réinitialisation"):
+            _refuse_during_restore(server_id)
+            # Allumé, Minecraft réécrirait les morceaux chargés dans le dossier effacé
+            state = docker_manager.get_container_status(server.docker_id)["status"]
+            if state == "unknown":
+                raise HTTPException(status_code=503, detail="Docker ne répond pas, impossible de savoir si le "
+                                    "serveur est éteint : réessaie dans un instant")
+            if state in ("running", "paused", "restarting"):
+                raise HTTPException(status_code=409, detail="Arrête le serveur avant de réinitialiser un monde")
+            with _http_errors():
+                container_files.remove(server.docker_id, f"/data/{world_name}")
+    except backup_manager.Busy as e:
+        raise HTTPException(status_code=409, detail=str(e))
     return {"message": f"Monde '{world_name}' supprimé. Il sera regénéré au prochain démarrage."}
 
 
