@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
+from backend.auth.access_control import get_accessible_resource_ids
 from backend.game_server.models import GameServer
 from backend.game_server import docker_manager
 
@@ -87,11 +88,19 @@ def run_diagnostic(
             "value": f"{disk_pct}% ({disk_free_gb} Go libre)",
             "message": "Espace disque suffisant."})
 
+    # Chacun ne voit que les serveurs auxquels il a accès, compteurs compris (None = admin)
+    visible = get_accessible_resource_ids(current_user, "server", db)
+    query = db.query(GameServer)
+    servers = (query if visible is None else query.filter(GameServer.id.in_(visible))).all()
+
     # --- Docker ---
     client = docker_manager._get_docker_client()
     if client:
         try:
             containers = client.containers.list(all=True)
+            if visible is not None:
+                mine = {s.docker_id for s in servers}
+                containers = [c for c in containers if c.id in mine]
             running = [c for c in containers if c.status == "running"]
             stopped = [c for c in containers if c.status != "running"]
             checks.append({"id": "docker", "name": "Docker", "icon": "🐳", "level": "ok",
@@ -107,7 +116,6 @@ def run_diagnostic(
             "suggestion": "Lancez Docker Desktop ou vérifiez le socket Docker."})
 
     # --- Serveurs de jeux ---
-    servers = db.query(GameServer).all()
     crashed = []
     for s in servers:
         if s.docker_id and client:
