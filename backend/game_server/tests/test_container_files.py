@@ -42,6 +42,16 @@ def eteint(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def sans_volume(eteint):
+    """Image choisie à la main : /data n'est pas un volume, il vit dans le conteneur."""
+    eteint.volumes = ()
+    eteint.ecrire("/data/Mes réglages.ini", b"port=1", mode=0o640)
+    eteint.ecrire("/data/world/region/r.0.0.mca", b"x" * 5000)
+    os.symlink("world", eteint.hote("/data/actuel"))
+    return eteint
+
+
+@pytest.fixture
 def client():
     tout = APIRouter()
     for module in (files_router, settings_router, players_router, gs):
@@ -110,6 +120,36 @@ def test_ouvrir_un_dossier_ne_copie_pas_le_monde(eteint, client):
     assert [m["name"] for m in mondes] == ["world"] and mondes[0]["size"]
     copies = [j for j in eteint.journal if j == "copie" or j[0] == "cp"]
     assert not [j for j in copies if j != "copie" and j[1].endswith("/.")], copies
+
+
+def test_eteint_et_sans_volume_ses_fichiers_se_voient_quand_meme(sans_volume, client):
+    liste = {f["name"]: f for f in client.get(f"{BASE}/files", params={"path": "/"}).json()["files"]}
+    assert sorted(liste) == ["Mes réglages.ini", "actuel", "world"]
+    assert [liste["Mes réglages.ini"][c] for c in ("is_dir", "size", "permissions")] == [False, 6, "-rw-r-----"]
+    assert [liste["world"][c] for c in ("is_dir", "size", "permissions")] == [True, 0, "drwxr-xr-x"]
+    assert not liste["actuel"]["is_dir"] and liste["actuel"]["permissions"].startswith("l")
+    assert noms(client, "/world") == ["region", "level.dat"]
+    assert client.get(f"{BASE}/files", params={"path": "/absent"}).json()["error"] == "Dossier introuvable"
+
+    assert enregistrer(client, "/Mes réglages.ini", "port=2").status_code == 200
+    assert lire(client, "/Mes réglages.ini").json()["content"] == "port=2"
+
+
+def test_eteint_un_lien_qui_sort_du_volume_ne_mene_pas_a_un_dossier_vide(eteint, client):
+    eteint.ecrire("/mods/carte.jar", b"jar")
+    os.symlink("../mods", eteint.hote("/data/mods"))
+    assert noms(client, "/mods") == ["carte.jar"]
+
+
+def test_eteint_et_sans_volume_le_panel_demande_d_allumer(sans_volume, client):
+    """Rien ne peut agir sur le conteneur : ne pas laisser croire à une panne."""
+    demandes = [
+        client.request("DELETE", f"{BASE}/files", params={"path": "/world"}),
+        client.post(f"{BASE}/files/rename", json={"old_path": "/world", "new_path": "/monde"}),
+        client.delete(f"{BASE}/worlds/world"),
+    ]
+    assert [(r.status_code, "Allume le serveur" in r.json()["detail"]) for r in demandes] == [(400, True)] * 3
+    assert sans_volume.lire("/data/world/level.dat") == b"monde"
 
 
 # --- Écrire -----------------------------------------------------------------

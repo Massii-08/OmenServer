@@ -13,6 +13,7 @@ Deux sortes d'échec, à ne pas confondre avec « le fichier n'existe pas » (No
 import io
 import logging
 import posixpath
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -30,6 +31,8 @@ MAX_EDIT = 1024 * 1024
 
 # Bit « dossier » du champ `mode` rendu par Docker (os.ModeDir de Go)
 _IS_DIR = 1 << 31
+
+_TURN_ON = "Allume le serveur d'abord : éteint, on ne peut modifier que les fichiers de ses volumes"
 
 
 @contextmanager
@@ -99,6 +102,14 @@ def _member(container, path: str, content: bool = False):
 
 def _is_dir(info: dict) -> bool:
     return bool(info["mode"] & _IS_DIR)
+
+
+def _reachable(container, *paths) -> bool:
+    """`_run` peut-il agir sur ces chemins ? Éteint, seulement dans les volumes :
+    ailleurs, `rm` réussirait dans le conteneur jetable sans rien supprimer ici."""
+    volumes = [mount["Destination"] for mount in container.attrs.get("Mounts") or []]
+    return container.status == "running" or all(
+        any(f"{path}/".startswith(f"{volume}/") for volume in volumes) for path in paths)
 
 
 def _run(container, args: List[str]):
@@ -192,9 +203,41 @@ def write_text(docker_id: str, path: str, text: str):
     write(docker_id, path, data)
 
 
+def _entry(perms: str, size: int, mtime: float, name: str) -> dict:
+    is_dir = perms.startswith("d")
+    return {
+        "name": posixpath.basename(name),
+        "is_dir": is_dir,
+        "size": 0 if is_dir else size,
+        "modified": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"),
+        "permissions": perms,
+    }
+
+
+def _list_archive(container, path: str) -> List[dict]:
+    """Entrées d'un dossier d'après son archive : elle est lue en entier, mais Docker
+    ne donne rien d'autre d'un serveur éteint, hors de ses volumes."""
+    chunks, _ = container.get_archive(path)
+    entries = []
+    with tarfile.open(fileobj=_Stream(chunks), mode="r|") as tar:
+        for member in tar:
+            if member.name.count("/") == 1:
+                kind = "d" if member.isdir() else "l" if member.issym() else "-"
+                entries.append(_entry(kind + stat.filemode(member.mode)[1:],
+                                      member.size, member.mtime, member.name))
+    return entries
+
+
 def listdir(docker_id: str, path: str) -> Optional[List[dict]]:
     """Entrées d'un dossier, ou None s'il n'existe pas."""
     with _container(docker_id) as container:
+        if container.status != "running":
+            found = _stat(container, path)
+            if found is None:
+                return None
+            path = found[0]  # un lien peut mener hors des volumes
+            if not _reachable(container, path):
+                return _list_archive(container, path)
         code, out, err = _run(container, ["find", "-H", path, "-mindepth", "1", "-maxdepth", "1",
                                           "-exec", "stat", "-c", "%A|%s|%Y|%n", "{}", "+"])
         entries = []
@@ -203,14 +246,7 @@ def listdir(docker_id: str, path: str) -> Optional[List[dict]]:
             if len(parts) < 4:
                 continue
             perms, size, mtime, name = parts
-            is_dir = perms.startswith("d")
-            entries.append({
-                "name": posixpath.basename(name),
-                "is_dir": is_dir,
-                "size": 0 if is_dir else int(size),
-                "modified": datetime.fromtimestamp(int(mtime)).strftime("%Y-%m-%d %H:%M"),
-                "permissions": perms,
-            })
+            entries.append(_entry(perms, int(size), int(mtime), name))
         # Un fichier disparu pendant la liste donne aussi un code d'erreur
         if code != 0 and not entries:
             if _stat(container, path) is None:
@@ -247,6 +283,8 @@ def mkdir(docker_id: str, path: str):
 def remove(docker_id: str, path: str):
     """Supprime un fichier ou un dossier entier."""
     with _container(docker_id) as container:
+        if not _reachable(container, path):
+            raise ValueError(_TURN_ON)
         code, _, err = _run(container, ["rm", "-rf", path])
         if code != 0 or _stat(container, path):
             raise RuntimeError(f"Suppression impossible: {err or 'le fichier est toujours là'}")
@@ -255,6 +293,8 @@ def remove(docker_id: str, path: str):
 def rename(docker_id: str, old: str, new: str):
     """Renomme ou déplace, sans jamais écraser."""
     with _container(docker_id) as container:
+        if not _reachable(container, old, new):
+            raise ValueError(_TURN_ON)
         if _stat(container, new):
             raise AlreadyExists("Un fichier ou un dossier de ce nom existe déjà")
         code, _, err = _run(container, ["mv", old, new])

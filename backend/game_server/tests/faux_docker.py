@@ -8,7 +8,8 @@ Il reprend les règles de Docker et de Linux dont dépendent les données :
   lien qui sort de ce chemin arrête tout, sans défaire ce qui est déjà écrit ;
 - une commande lancée dans le conteneur y tourne en root, le jeu non ;
 - Linux refuse un argument de commande de 128 Kio ou plus ;
-- un conteneur arrêté n'exécute rien : il faut un conteneur jetable à côté.
+- un conteneur arrêté n'exécute rien : il faut un conteneur jetable à côté, qui
+  ne voit que les volumes de l'autre.
 """
 
 import io
@@ -215,7 +216,12 @@ class FauxConteneur:
             return r
         assert args[:6] == ["docker", "run", "--rm", "--volumes-from", self.id, "busybox"], args
         self.journal.append(args[6:])
-        code, sortie, erreur = self._commande(args[6:])
+        vus = [self._cible(a) if args[6] == "find" else a for a in args[6:] if a.startswith("/")]
+        hors_volume = [a for a in vus if not any(f"{a}/".startswith(f"{v}/") for v in self.volumes)]
+        if hors_volume:
+            code, sortie, erreur = int(args[6] != "rm"), b"", f"{hors_volume[0]}: No such file or directory".encode()
+        else:
+            code, sortie, erreur = self._commande(args[6:])
         if kw.get("text"):
             sortie, erreur = sortie.decode(), erreur.decode()
         r = subprocess.CompletedProcess(args, code, sortie, erreur)
