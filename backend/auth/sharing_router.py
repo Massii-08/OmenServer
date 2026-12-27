@@ -23,7 +23,7 @@ from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.shared_access import SharedAccess, VALID_ACCESS_LEVELS
-from backend.auth.access_control import is_owner
+from backend.auth.access_control import get_resource, is_owner
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,11 @@ def grant_access(
     # Vérifier que l'utilisateur est propriétaire (ou admin)
     if not current_user.is_admin and not is_owner(current_user, data.resource_type, data.resource_id, db):
         raise HTTPException(403, "Seul le propriétaire peut partager cette ressource.")
+
+    # SQLite redonne les numéros libérés : un accès posé sur une ressource disparue
+    # vaudrait pour la prochaine créée.
+    if get_resource(data.resource_type, data.resource_id, db) is None:
+        raise HTTPException(404, "Ressource introuvable.")
 
     # Trouver l'utilisateur cible par pseudo
     target_user = db.query(User).filter(User.username == data.username).first()
@@ -192,10 +197,11 @@ def search_users(
     db: Session = Depends(get_db),
 ):
     """Rechercher un utilisateur par pseudo (pour le partage)."""
-    # Sécurité : échapper les caractères spéciaux LIKE pour éviter l'énumération
-    safe_q = q.replace("%", "\\%").replace("_", "\\_")
+    # Sécurité : échapper les caractères spéciaux LIKE pour éviter l'énumération.
+    # SQLite n'a pas de caractère d'échappement par défaut : il faut le lui donner.
+    safe_q = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     users = db.query(User).filter(
-        User.username.ilike(f"%{safe_q}%"),
+        User.username.ilike(f"%{safe_q}%", escape="\\"),
         User.id != current_user.id,  # Exclure soi-même
     ).limit(10).all()
 
