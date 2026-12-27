@@ -115,3 +115,18 @@ test('split rend l’exchange et le ticker, ou null', () => {
   assert.deepStrictEqual(symbols.split('SIX:NESN'), { exchange: 'SIX', ticker: 'NESN' });
   assert.strictEqual(symbols.split('NESN'), null);
 });
+
+test('toutes les places que l’Omen suit sont reconnues ici aussi', () => {
+  /* Les entrées de ``brief.py`` (TV_EXCHANGE_SUFFIX, TV_CRYPTO_EXCHANGES,
+     TV_FOREX_EXCHANGES) que le panneau annonçait « non suivies ». */
+  const attendu = {
+    'ARCA:SPY': 'SPY', 'OTC:RHHBY': 'RHHBY', 'TRADEGATE:SAP': 'SAP.DE',
+    'BYBIT:BTCUSDT.P': 'BTC-USD', 'OKX:ETHUSDT': 'ETH-USD',
+    'BITFINEX:BTCUSD': 'BTC-USD', 'GEMINI:SOLUSD': 'SOL-USD',
+    'FOREXCOM:EURUSD': 'EURUSD=X', 'SAXO:USDCHF': 'USDCHF=X'
+  };
+  Object.keys(attendu).forEach(function (tv) {
+    assert.strictEqual(symbols.tvToYahoo(tv), attendu[tv], tv);
+  });
+  assert.strictEqual(symbols.isPerp('BYBIT:BTCUSDT.P'), true);
+});
