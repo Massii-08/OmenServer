@@ -24,7 +24,7 @@ import logging
 import time
 import urllib.request
 from datetime import datetime, timedelta
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
@@ -162,7 +162,8 @@ def get_network_status(user=Depends(get_current_user)):
 
 
 @router.get("/history")
-def get_history(hours: int = 24, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def get_history(hours: int = Query(24, ge=1, le=8760), db: Session = Depends(get_db),
+                user=Depends(get_current_user)):
     """Historique des mesures réseau sur les dernières heures."""
     since = datetime.utcnow() - timedelta(hours=hours)
     logs = db.query(NetworkLog).filter(
