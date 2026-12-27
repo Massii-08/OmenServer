@@ -3,6 +3,9 @@
 Une seule page de navigateur sert à toutes les obligations. Un chargement raté, une
 page d'erreur ou la réponse d'un autre titre ne doivent jamais donner un prix."""
 import asyncio
+import json
+from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -29,6 +32,8 @@ class Reponse:
 
 class Page:
     """La page Playwright : garde l'ancien document si la navigation échoue."""
+    h1 = None
+
     def __init__(self, sites):
         self.sites, self.url, self.texte, self.ecouteurs = sites, "about:blank", "", []
 
@@ -42,7 +47,7 @@ class Page:
         site = self.sites[url.rsplit("/", 1)[1].upper()]
         if isinstance(site, Exception):
             raise site
-        self.url, self.texte = url, site.get("texte", "")
+        self.url, self.texte, self.h1 = url, site.get("texte", ""), site.get("h1")
         for adresse, corps in site.get("api", ()):
             for f in list(self.ecouteurs):
                 await f(Reponse(adresse, corps))
@@ -57,7 +62,14 @@ class Page:
         return self.texte
 
     def locator(self, selecteur):
-        raise RuntimeError("pas de titre")
+        page = self
+
+        class H1:
+            async def inner_text(self, **kwargs):
+                if page.h1 is None:
+                    raise TimeoutError("pas de titre")
+                return page.h1
+        return type("Selection", (), {"first": H1()})
 
 
 def lire(sites, *isins):
@@ -79,6 +91,29 @@ def test_une_page_qui_ne_charge_pas_ne_rend_pas_le_prix_de_la_precedente():
 def test_une_page_d_erreur_n_est_pas_lue(status):
     bond, = lire({NOUS: {"status": status, "texte": "Page not found\nPopular bonds, last price\n101.25"}}, NOUS)
     assert bond.current_price is None and str(status) in bond.error
+
+
+def test_un_titre_absent_du_site_ne_laisse_rien_dans_le_classeur():
+    """Vraie page du site pour un ISIN inconnu : 404 et ce titre-là."""
+    bond, = lire({NOUS: {"status": 404, "h1": "Content not available",
+                         "texte": "Content not available"}}, NOUS)
+    assert (bond.name, bond.currency, bond.current_price) == ("", None, None)
+    assert "404" in bond.error
+
+
+BUND_ZERO = "DE0001102580"
+VRAIES = json.loads((Path(__file__).parent / "fixtures" / f"deutsche_boerse_{BUND_ZERO}.json")
+                    .read_text(encoding="utf-8"))
+
+
+def test_vraies_reponses_du_site():
+    """Aucune des quatre ne donne le prix : il vient toujours du texte de la page."""
+    bond, = lire({BUND_ZERO: {"api": VRAIES.items(), "texte": "Last price\n81.25"}}, BUND_ZERO)
+    assert (bond.name, bond.currency) == ("Deutschland, Bundesrepublik", "EUR")
+    assert (bond.issue_date, bond.maturity_date) == (date(2022, 1, 7), date(2032, 2, 15))
+    assert (bond.current_price, bond.volume) == (81.25, "31000000000.0")
+    assert bond.coupon_rate is None         # le site dit null : inconnu, pas 0 %
+    assert bond.min_piece is None           # « 0 » n'est pas une coupure
 
 
 @pytest.mark.parametrize("api", [
