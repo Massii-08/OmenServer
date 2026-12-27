@@ -129,7 +129,7 @@ const ServerView = {
  tabs.push({id:'database',label:Lang.t('sv.database')});
  tabs.push({id:'version',label:Lang.t('sv.version')});
  }
- tabs.push({id:'notifications',label:Lang.t('sv.notifications')});
+ if (u && u.is_admin) tabs.push({id:'notifications',label:Lang.t('sv.notifications')}); // réglages de tout OmenServer
 
  let deleteBtn = '';
  if (canManage) {
@@ -1629,47 +1629,41 @@ const ServerView = {
  _notificationsTab() {
  setTimeout(() => this._loadNotifSettings(), 50);
  return `
- <h2>${Lang.t('sv.notif.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:16px;">${Lang.t('sv.notif.desc')}</p><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.webhook')}</div><div style="display:flex;gap:8px;align-items:center;"><input id="sv-notif-webhook" class="form-input" placeholder="https://discord.com/api/webhooks/..." style="flex:1;font-family:monospace;font-size:12px;" /></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
+ <h2>${Lang.t('sv.notif.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:16px;">${Lang.t('sv.notif.desc')}</p><div id="sv-notif-form"><p style="color:var(--text-muted)">${Lang.t('common.loading')}</p></div>`;
+ },
+
+ _notifForm(s) {
+ const coche = oui => (oui ? 'checked' : '');
+ return `
+ <div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.webhook')}</div><div style="display:flex;gap:8px;align-items:center;"><input id="sv-notif-webhook" class="form-input" value="${esc(s.discord_webhook_url || '')}" placeholder="https://discord.com/api/webhooks/..." style="flex:1;font-family:monospace;font-size:12px;" /></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
  ${Lang.t('sv.notif.webhook_hint')}
- </div></div><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.events')}</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-start" checked /> ${Lang.t('sv.notif.start')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-stop" checked /> ${Lang.t('sv.notif.stop')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-crash" checked /> ${Lang.t('sv.notif.crash')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-backup" checked /> ${Lang.t('sv.notif.backup')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-join" /> ${Lang.t('sv.notif.join')}
- </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-leave" /> ${Lang.t('sv.notif.leave')}
+ </div></div><div style="background:var(--bg-elev-1);padding:20px;border-radius:10px;margin-bottom:16px;"><div style="font-weight:600;margin-bottom:12px;">${Lang.t('sv.notif.events')}</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-start" ${coche(s.notify_server_start !== false)} /> ${Lang.t('sv.notif.start')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-stop" ${coche(s.notify_server_stop !== false)} /> ${Lang.t('sv.notif.stop')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-crash" ${coche(s.notify_server_crash !== false)} /> ${Lang.t('sv.notif.crash')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-backup" ${coche(s.notify_backup_created !== false)} /> ${Lang.t('sv.notif.backup')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-join" ${coche(s.notify_player_join === true)} /> ${Lang.t('sv.notif.join')}
+ </label><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="sv-notif-leave" ${coche(s.notify_player_leave === true)} /> ${Lang.t('sv.notif.leave')}
  </label></div></div><div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" onclick="ServerView._saveNotifSettings()">${Lang.t('sv.notif.save')}</button><button class="btn btn-secondary" onclick="ServerView._testNotif()">${Lang.t('sv.notif.test')}</button><span id="sv-notif-msg" style="font-size:12px;"></span></div>`;
  },
 
+ /** Le formulaire n'apparaît qu'une fois les réglages lus : l'enregistrer avant les effacerait. */
  async _loadNotifSettings() {
+ const el = document.getElementById('sv-notif-form');
+ if (!el) return;
  const r = await Auth.apiCall('/api/notifications/settings');
- if (!r || !r.ok) {
- // Pas de formulaire par défaut : l'enregistrer effacerait les vrais réglages
- const echec = await Auth.echec(r, "ServerView.switchTab('notifications')");
- if (this.currentTab === 'notifications' && document.getElementById('sv-notif-webhook')) document.getElementById('sv-content').innerHTML = echec;
- return;
- }
- const s = await r.json();
-
- const el = (id) => document.getElementById(id);
- if (el('sv-notif-webhook')) el('sv-notif-webhook').value = s.discord_webhook_url || '';
- if (el('sv-notif-start')) el('sv-notif-start').checked = s.notify_server_start !== false;
- if (el('sv-notif-stop')) el('sv-notif-stop').checked = s.notify_server_stop !== false;
- if (el('sv-notif-crash')) el('sv-notif-crash').checked = s.notify_server_crash !== false;
- if (el('sv-notif-backup')) el('sv-notif-backup').checked = s.notify_backup_created !== false;
- if (el('sv-notif-join')) el('sv-notif-join').checked = s.notify_player_join === true;
- if (el('sv-notif-leave')) el('sv-notif-leave').checked = s.notify_player_leave === true;
+ el.innerHTML = r && r.ok ? this._notifForm(await r.json()) : await Auth.echec(r, 'ServerView._loadNotifSettings()');
  },
 
  async _saveNotifSettings() {
- const msg = document.getElementById('sv-notif-msg');
+ const msg = document.getElementById('sv-notif-msg'), coche = id => document.getElementById(id).checked;
  const body = {
- discord_webhook_url: document.getElementById('sv-notif-webhook')?.value || '',
- notify_server_start: document.getElementById('sv-notif-start')?.checked ?? true,
- notify_server_stop: document.getElementById('sv-notif-stop')?.checked ?? true,
- notify_server_crash: document.getElementById('sv-notif-crash')?.checked ?? true,
- notify_backup_created: document.getElementById('sv-notif-backup')?.checked ?? true,
- notify_player_join: document.getElementById('sv-notif-join')?.checked ?? false,
- notify_player_leave: document.getElementById('sv-notif-leave')?.checked ?? false,
+ discord_webhook_url: document.getElementById('sv-notif-webhook').value,
+ notify_server_start: coche('sv-notif-start'),
+ notify_server_stop: coche('sv-notif-stop'),
+ notify_server_crash: coche('sv-notif-crash'),
+ notify_backup_created: coche('sv-notif-backup'),
+ notify_player_join: coche('sv-notif-join'),
+ notify_player_leave: coche('sv-notif-leave'),
  };
 
  const r = await Auth.apiCall('/api/notifications/settings', {
