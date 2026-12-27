@@ -3725,7 +3725,7 @@ const PaperModule = {
         const note = (text) => '<div style="font-size:13px;color:var(--text-muted);margin-top:6px;">' +
             esc(text) + '</div>';
         let html = this._head(Lang.t('paper.ct_twin_title'),
-                Lang.t('paper.ct_twin_trades') + ' : ' + n) +
+                Lang.t('paper.ct_twin_trades').replace('{n}', this._num(n, 0))) +
             '<div style="font-size:14px;color:var(--text-muted);margin-bottom:10px;">' +
               esc(Lang.t('paper.ct_twin_intro')) + '</div>';
         const pending = (this._n(tw.n_pending_scan) || 0) > 0
@@ -3747,12 +3747,17 @@ const PaperModule = {
               '</div>' +
               '<div class="footer">' + esc(footer) + '</div>' +
             '</div>';
-        const scope = Lang.t('paper.ct_twin_foot').replace('{n}', this._num(done, 0));
+        // Sous chaque total (positions ouvertes comprises), le chiffre qui
+        // sert au verdict : les trades arrivés à échéance seulement.
+        const foot = (v) => done
+            ? Lang.t('paper.ct_twin_foot')
+                .replace('{n}', this._num(done, 0)).replace('{chf}', this._signedChf(v, 2))
+            : Lang.t('paper.ct_twin_foot_none');
         html += '<div class="bento-overview" style="grid-template-columns:' +
                 'repeat(auto-fit,minmax(150px,1fr));grid-template-rows:auto;margin-bottom:8px;">' +
-              cell('paper.ct_twin_real', total.real_chf, scope) +
-              cell('paper.ct_twin_twin', total.twin_chf, scope) +
-              cell('paper.ct_twin_diff', total.diff_chf, Lang.t('paper.ct_twin_diff_foot')) +
+              cell('paper.ct_twin_real', total.real_chf, foot(matured.real_chf)) +
+              cell('paper.ct_twin_twin', total.twin_chf, foot(matured.twin_chf)) +
+              cell('paper.ct_twin_diff_label', total.diff_chf, foot(matured.diff_chf)) +
             '</div>';
 
         if (done < min) {
