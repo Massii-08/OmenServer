@@ -57,8 +57,10 @@ const WebModule = {
         if (!grid) return;
 
         const typeIcons = { static: '', node: '', php: '', python: '' };
-        const statusColors = { running: 'var(--accent)', stopped: '#6b7280', error: 'var(--danger)' };
-        const statusLabels = { running: Lang.t('web.status_running'), stopped: Lang.t('web.status_stopped'), error: Lang.t('web.status_error') };
+        // L'état vient de Docker : « restarting » = un site qui plante en boucle (il doit pouvoir s'arrêter) ; « exited », « created »… = éteint
+        const etat = s => ['running', 'restarting', 'error'].includes(s.status) ? s.status : 'stopped';
+        const statusColors = { running: 'var(--accent)', stopped: '#6b7280', error: 'var(--danger)', restarting: 'var(--warning)' };
+        const statusLabels = { running: Lang.t('web.status_running'), stopped: Lang.t('web.status_stopped'), error: Lang.t('web.status_error'), restarting: Lang.t('sv.restarting') };
 
         if (this._sites.length === 0) {
             grid.innerHTML = `
@@ -84,8 +86,8 @@ const WebModule = {
                                     <div style="font-size:11px;color:var(--text-muted);">${esc(s.type_label || s.site_type)} · Port ${esc(s.port)}</div>
                                 </div>
                             </div>
-                            <span style="font-size:11px;padding:2px 8px;border-radius:4px;color:${statusColors[s.status]};background:${statusColors[s.status]}15;font-weight:600;">
-                                ${esc(statusLabels[s.status] || s.status)}
+                            <span style="font-size:11px;padding:2px 8px;border-radius:4px;color:${statusColors[etat(s)]};background:${statusColors[etat(s)]}15;font-weight:600;">
+                                ${statusLabels[etat(s)]}
                             </span>
                         </div>
                         ${s.description ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">${esc(s.description)}</div>` : ''}
@@ -97,7 +99,7 @@ const WebModule = {
                             </div>
                         ` : ''}
                         <div style="display:flex;gap:6px;">
-                            ${s.status === 'running'
+                            ${['running', 'restarting'].includes(s.status)
                                 ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();WebModule.stopSite(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('common.stop')}</button>`
                                 : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();WebModule.startSite(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('common.start')}</button>`
                             }
@@ -189,6 +191,8 @@ const WebModule = {
         if (!confirm(Lang.t('web.delete_confirm'))) return;
         const r = await Auth.apiCall(`/api/websites/${id}`, { method: 'DELETE' });
         if (r && r.ok) {
+            const { message } = await r.json().catch(() => ({}));
+            Toast.success(message || Lang.t('common.success'), 15000); // il dit où sont gardés les fichiers : le temps d'être lu
             const detail = document.getElementById('web-site-detail');
             if (detail) detail.style.display = 'none';
             await this.loadSites();

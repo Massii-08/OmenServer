@@ -64,3 +64,40 @@ test('formulaire ouvert : le bouton « Nouveau site » suit la permission de l\'
         assert.equal(!!site.bouton('WebModule.showCreateForm'), visible, compte.role);
     }
 });
+
+test('supprimer un site : le message du serveur, qui dit où sont les fichiers, reste le temps d\'être lu', async () => {
+    const message = "Site 'Vitrine' supprimé. Ses fichiers sont gardés dans ~/omenserver/websites/_supprimes/2-vitrine.";
+    const site = await ouvrirWeb({ 'DELETE /api/websites/{}': () => { site.api['GET /api/websites'] = []; return { success: true, message }; } });
+    site.bouton('WebModule.deleteSite').click();
+    await site.horloge.avancer(8000);
+    assert.ok(dit(site, message), JSON.stringify(site.toasts()));
+    assert.ok(!site.id('web-sites-grid').textContent.includes('Vitrine'));
+});
+
+test('la question dit, dans les trois langues, que les fichiers sont mis de côté', async () => {
+    for (const [langue, motif] of [['fr', /mis de côté/], ['en', /set aside/], ['it', /messi da parte/]]) {
+        const site = ouvrir({ langue, dialogues: { confirm: () => false }, api: { 'GET /api/websites': [SITE] } });
+        site.lire('App').navigateTo('web');
+        await site.horloge.avancer(100);
+        site.bouton('WebModule.deleteSite').click();
+        await site.horloge.avancer(50);
+        assert.match(site.dialogues.messages.join(), motif, langue);
+        assert.deepEqual(site.ecritures(), []);
+    }
+});
+
+test('un site qui plante en boucle peut être arrêté, un site éteint se lit « arrêté » et non « exited »', async () => {
+    const site = await ouvrirWeb({ 'GET /api/websites': [{ ...SITE, status: 'restarting' }], 'POST /api/websites/{}/stop': { message: 'ok' } });
+    assert.ok(site.id('web-sites-grid').textContent.includes(site.lire('Lang').t('sv.restarting')), site.id('web-sites-grid').textContent);
+    site.bouton('WebModule.stopSite').click();
+    await site.horloge.avancer(50);
+    assert.deepEqual(site.ecritures().map(e => `${e.methode} ${e.url}`), ['POST /api/websites/2/stop']);
+    for (const status of ['exited', 'created', 'dead', 'stopped']) {
+        site.api['GET /api/websites'] = [{ ...SITE, status }];
+        await site.lire('WebModule').loadSites();
+        const texte = site.id('web-sites-grid').textContent;
+        assert.ok(texte.includes(site.lire('Lang').t('web.status_stopped')), `${status} : ${texte}`);
+        assert.ok(!site.id('web-sites-grid').innerHTML.includes('undefined'), status);
+        assert.ok(site.bouton('WebModule.startSite'), status);
+    }
+});

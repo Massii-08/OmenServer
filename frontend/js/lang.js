@@ -2428,7 +2428,7 @@ const Lang = {
             'web.git_url': 'URL Git (optionnel — clone un repo au lieu de créer un dossier vide)',
             'web.name_required': 'Nom requis',
             'web.cloning': '⏳ Clonage en cours...', 'web.creating': '⏳ Création...',
-            'web.delete_confirm': 'Supprimer ce site web ?',
+            'web.delete_confirm': 'Supprimer ce site web ? Il disparaît du panneau ; ses fichiers sont mis de côté.',
             'web.logs_title': 'Logs', 'web.lines': 'ligne(s)', 'web.refresh': 'Rafraîchir',
             'web.logs_empty': 'Aucun log — Démarre le site pour voir les logs',
 
@@ -5002,7 +5002,7 @@ const Lang = {
             'web.git_url': 'Git URL (optional — clone a repo instead of creating an empty folder)',
             'web.name_required': 'Name required',
             'web.cloning': '⏳ Cloning...', 'web.creating': '⏳ Creating...',
-            'web.delete_confirm': 'Delete this website?',
+            'web.delete_confirm': 'Delete this website? It disappears from the panel; its files are set aside.',
             'web.logs_title': 'Logs', 'web.lines': 'line(s)', 'web.refresh': 'Refresh',
             'web.logs_empty': 'No logs — Start the site to see logs',
 
@@ -7549,7 +7549,7 @@ const Lang = {
             'web.git_url': 'URL Git (opzionale — clona un repo invece di creare una cartella vuota)',
             'web.name_required': 'Nome obbligatorio',
             'web.cloning': '⏳ Clonazione in corso...', 'web.creating': '⏳ Creazione...',
-            'web.delete_confirm': 'Eliminare questo sito web?',
+            'web.delete_confirm': 'Eliminare questo sito web? Scompare dal pannello; i suoi file vengono messi da parte.',
             'web.logs_title': 'Log', 'web.lines': 'riga/e', 'web.refresh': 'Aggiorna',
             'web.logs_empty': 'Nessun log — Avvia il sito per vedere i log',
 
