@@ -141,7 +141,7 @@ def test_console_auth_par_premier_message(monkeypatch):
                 executed = True
                 break
         assert executed
-    assert seen == ["jwt-du-1er-message"]
+    assert set(seen) == {"jwt-du-1er-message"}      # relu à chaque contrôle des droits
 
 
 def test_console_mauvais_token_premier_message_ferme_1008(monkeypatch):

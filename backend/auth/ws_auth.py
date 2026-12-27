@@ -131,4 +131,7 @@ async def ws_authenticate(
         logger.info("[%s] WebSocket refusé : jeton invalide", label)
         await _close(websocket, CLOSE_POLICY, "jeton invalide")
         return None
+    # Une connexion peut durer des jours : l'endpoint s'en sert pour revérifier que
+    # ce jeton vaut toujours. Ne JAMAIS le journaliser.
+    websocket.state.auth_token = token
     return who

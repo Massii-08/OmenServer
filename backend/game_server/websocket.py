@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+HEARTBEAT_S = 30        # ping et contrôle des droits (surchargeable en test)
+
 
 def get_user_from_token(token: str) -> Optional[User]:
     """Vérifie le token JWT et retourne l'utilisateur."""
@@ -111,13 +113,23 @@ async def console_websocket(
     #      plus bas, à chaque commande). Une console en lecture seule ne doit PAS
     #      permettre d'exécuter des commandes admin de jeu.
     from backend.auth.access_control import can_access_resource
-    db_check = SessionLocal()
-    try:
-        has_access = can_access_resource(user, "server", server_id, db_check, min_level="view_only")
-        can_send_commands = can_access_resource(user, "server", server_id, db_check, min_level="manage")
-    finally:
-        db_check.close()
-    if not has_access:
+
+    def _allowed(min_level: str) -> bool:
+        """Relu à chaque fois : le compte, sa session ou le partage ont pu changer
+        depuis l'ouverture. Dans le doute (base en erreur), non."""
+        try:
+            who = get_user_from_token(websocket.state.auth_token)
+            db_check = SessionLocal()
+            try:
+                return bool(who) and can_access_resource(who, "server", server_id, db_check,
+                                                         min_level=min_level)
+            finally:
+                db_check.close()
+        except Exception as e:
+            logger.warning(f"Console WS : droits illisibles: {e}")
+            return False
+
+    if not await asyncio.to_thread(_allowed, "view_only"):
         await websocket.send_json({"type": "error", "message": "Accès refusé à ce serveur"})
         await websocket.close(code=4003, reason="Accès refusé")
         return
@@ -183,7 +195,7 @@ async def console_websocket(
                         # SECURITE : envoyer une commande RCON (op/ban/stop...) exige
                         # le niveau `manage`. Une console en view_only/start ne peut
                         # QUE lire les logs, pas exécuter des commandes admin de jeu.
-                        if not can_send_commands:
+                        if not await asyncio.to_thread(_allowed, "manage"):
                             await websocket.send_json({
                                 "type": "error",
                                 "message": "Accès en lecture seule : envoi de commandes interdit (niveau 'manage' requis)."
@@ -222,11 +234,15 @@ async def console_websocket(
             stop_event.set()
 
     async def heartbeat():
-        """Envoie un ping toutes les 30s pour garder le WebSocket ouvert (Cloudflare Tunnel timeout)."""
+        """Envoie un ping toutes les 30s pour garder le WebSocket ouvert (Cloudflare Tunnel timeout),
+        et ferme la console si l'accès a été retiré entre-temps."""
         while not stop_event.is_set():
             try:
-                await asyncio.sleep(30)
-                if not stop_event.is_set():
+                await asyncio.sleep(HEARTBEAT_S)
+                if not await asyncio.to_thread(_allowed, "view_only"):
+                    stop_event.set()
+                    await websocket.close(code=4003, reason="Accès retiré")
+                elif not stop_event.is_set():
                     await websocket.send_json({"type": "ping"})
             except Exception:
                 break
