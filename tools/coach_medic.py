@@ -799,18 +799,21 @@ def load_medic_state(path=None):
 
 
 def save_medic_state(state, path=None):
-    """Écriture atomique-safe 0o600 (création via ``os.open``, jamais
+    """Écriture atomique en 0o600 (création via ``os.open``, jamais
     ``open()``+``chmod()``) — même doctrine que ``store``/``weekly`` côté
-    backend, appliquée ici sans les importer."""
+    backend, appliquée ici sans les importer. Un disque plein laisse l'ancien
+    état en place : tronqué, il ferait oublier les sessions du jour."""
     p = Path(path or MEDIC_STATE_PATH)
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp = p.with_name(p.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.fchmod(fd, 0o600)
     except (AttributeError, OSError):
         pass
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(dict(state or {}), f, ensure_ascii=False, indent=2)
+    os.replace(str(tmp), str(p))
 
 
 # --------------------------------------------------------------------------- #
@@ -945,26 +948,31 @@ def _run_medic_locked(now, disabled_path, ledger_path, coach_state_path,
         send(end_message(outcome, chosen.signature,
                          consecutive_failures(new_history), error), cfg)
 
-    if not _work_dir_ok(wd):
-        _record(OUTCOME_FAILED, None, "no_work_dir")
+    def _abort(error):
+        """La session n'aura pas lieu : le noter et le dire."""
+        _record(OUTCOME_FAILED, None, error)
         return {"action": kind, "signature": chosen.signature, "pushed": False,
-                "rc": None, "outcome": OUTCOME_FAILED, "error": "no_work_dir"}
+                "rc": None, "outcome": OUTCOME_FAILED, "error": error}
+
+    if not _work_dir_ok(wd):
+        return _abort("no_work_dir")
 
     prep_error = prepare_work_dir(wd, git_run)
     if prep_error is not None:
-        _record(OUTCOME_FAILED, None, prep_error)
-        return {"action": kind, "signature": chosen.signature, "pushed": False,
-                "rc": None, "outcome": OUTCOME_FAILED, "error": prep_error}
+        return _abort(prep_error)
+
+    run_dir = Path(runs_dir or MEDIC_RUNS_DIR) / now_iso.replace(":", "-")
+    dossier_path = run_dir / "dossier.md"
+    log_path = run_dir / "session.log"
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        dossier_path.write_text(build_dossier(chosen, {}, now_iso), encoding="utf-8")
+    except OSError as exc:      # disque plein, par exemple
+        return _abort("dossier: %s" % last_error_line(str(exc)))
 
     # Comptée AVANT d'être lancée : si le cron est tué pendant la session, les
     # plafonds la voient quand même. ``_record`` remplace cette ligne à la fin.
     _save(OUTCOME_STARTED, None, "")
-
-    run_dir = Path(runs_dir or MEDIC_RUNS_DIR) / now_iso.replace(":", "-")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    dossier_path = run_dir / "dossier.md"
-    dossier_path.write_text(build_dossier(chosen, {}, now_iso), encoding="utf-8")
-    log_path = run_dir / "session.log"
 
     verb = "réparation" if kind == "repair" else "amélioration"
     send("Le coach s'ouvre une session de %s : %s" % (verb, chosen.signature), cfg)

@@ -101,6 +101,34 @@ def test_sans_pouvoir_noter_la_session_on_ne_la_lance_pas(tmp_path):
     assert lancees == []
 
 
+def test_sans_dossier_la_panne_est_annoncee_puis_reprise(tmp_path):
+    """Disque plein : la session restait « started », et la panne ignorée 24 h."""
+    (tmp_path / "runs").write_text("un fichier à la place du dossier", encoding="utf-8")
+    lancees, sent = [], []
+    out = _passe(tmp_path, _popen(lancees, lambda: 0), MIDI, sent=sent)
+    assert out["outcome"] == "failed" and lancees == []
+    assert [s["outcome"] for s in _sessions(tmp_path)] == ["failed"]
+    assert "ÉCHEC de session" in sent[-1] and "dossier" in sent[-1]
+    (tmp_path / "runs").unlink()
+    _passe(tmp_path, _popen(lancees, lambda: 0), MIDI + timedelta(minutes=30))
+    assert len(lancees) == 1
+
+
+def test_un_etat_impossible_a_ecrire_garde_l_ancien(tmp_path, monkeypatch):
+    """Tronqué par un disque plein, il faisait oublier les sessions du jour."""
+    etat = tmp_path / "etat.json"
+    medic.save_medic_state({"sessions": [{"signature": "s", "outcome": "failed"}]}, etat)
+
+    def plein(*a, **k):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(medic.json, "dump", plein)
+        with pytest.raises(OSError):
+            medic.save_medic_state({"sessions": []}, etat)
+    assert len(_sessions(tmp_path)) == 1
+    assert etat.stat().st_mode & 0o777 == 0o600
+
+
 def test_une_session_normale_ne_compte_qu_une_fois(tmp_path):
     out = _passe(tmp_path, _popen([], lambda: 0), MIDI)
     assert out["outcome"] == "reported"
