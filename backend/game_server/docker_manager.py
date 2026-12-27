@@ -11,6 +11,8 @@ import os
 import re
 import secrets
 import socket
+from datetime import datetime
+from typing import Optional
 
 from backend.config import settings
 from backend.game_server.games_config import get_game_config
@@ -573,6 +575,25 @@ def delete_container(docker_id: str) -> bool:
             return True
         logger.error(f"Erreur suppression: {e}")
         raise RuntimeError(f"Impossible de supprimer: {e}")
+
+
+def set_aside_database(server_id: int) -> Optional[str]:
+    """Met de côté la base MySQL d'un serveur supprimé : arrêtée, données gardées,
+    sous un nom que le prochain serveur de même numéro ne trouvera pas."""
+    client = _get_docker_client()
+    if not client:
+        raise RuntimeError("Docker non disponible")
+    try:
+        database = client.containers.get(f"omen-mysql-{server_id}")
+        name = f"omen-mysql-supprime-{server_id}-{datetime.now():%Y%m%d-%H%M%S}"
+        database.rename(name)
+        database.stop(timeout=30)
+        logger.info(f"Base MySQL du serveur #{server_id} mise de côté: {name}")
+        return name
+    except Exception as e:
+        if getattr(e, "status_code", None) == 404:
+            return None
+        raise RuntimeError(f"Impossible de mettre de côté la base de données: {e}")
 
 
 def update_container_resources(docker_id: str, memory_mb: int, cpu_percent: int) -> dict:

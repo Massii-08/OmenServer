@@ -12,6 +12,7 @@ Ce module permet de :
 Structure de stockage :
     data/backups/{server_id}/auto/    → Backups automatiques (scheduler)
     data/backups/{server_id}/manual/  → Backups manuels (bouton)
+    data/backups/_supprimes/          → Ceux des serveurs supprimés, gardés à part
 """
 
 import os
@@ -25,7 +26,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from backend.config import settings
 
@@ -51,21 +52,31 @@ _running: Dict[int, str] = {}
 _running_lock = threading.Lock()
 
 
+class Busy(RuntimeError):
+    """Une autre opération est en cours sur les données de ce serveur."""
+
+
+@contextmanager
+def exclusive(server_id: int, operation: str):
+    """Une seule sauvegarde, restauration ou suppression à la fois par serveur."""
+    with _running_lock:
+        if server_id in _running:
+            raise Busy(f"Une {_running[server_id]} est déjà en cours sur ce serveur, "
+                       "réessaie quand elle sera finie")
+        _running[server_id] = operation
+    try:
+        yield
+    finally:
+        with _running_lock:
+            _running.pop(server_id, None)
+
+
 def _exclusive(operation: str):
-    """Une seule sauvegarde ou restauration à la fois par serveur."""
     def decorate(func):
         @wraps(func)
         def wrapper(server_id: int, *args, **kwargs):
-            with _running_lock:
-                if server_id in _running:
-                    raise RuntimeError(f"Une {_running[server_id]} est déjà en cours sur ce serveur, "
-                                       "réessaie quand elle sera finie")
-                _running[server_id] = operation
-            try:
+            with exclusive(server_id, operation):
                 return func(server_id, *args, **kwargs)
-            finally:
-                with _running_lock:
-                    _running.pop(server_id, None)
         return wrapper
     return decorate
 
@@ -508,6 +519,21 @@ def delete_backup(server_id: int, backup_id: str, backup_type: str = "manual") -
     backup_path.unlink()
     logger.info(f"Sauvegarde supprimée [{backup_type}]: {backup_id}")
     return True
+
+
+def set_aside(server_id: int, server_name: str) -> Optional[Path]:
+    """Range à part, d'un bloc, les sauvegardes d'un serveur supprimé : le prochain
+    serveur créé reprendra son numéro. Rend leur nouveau dossier, s'il y en avait."""
+    source = BACKUPS_DIR / str(server_id)
+    (source / _AUTOSAVE_MARKER).unlink(missing_ok=True)
+    if not any(path.is_file() for path in source.rglob("*")):
+        return None
+    dest = BACKUPS_DIR / "_supprimes" / (
+        f"{server_id}-{_safe_label(server_name.lower())}-{datetime.now():%Y%m%d_%H%M%S}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(dest)
+    logger.info(f"Sauvegardes du serveur #{server_id} mises de côté : {dest}")
+    return dest
 
 
 def cleanup_old_backups(server_id: int, keep: int = 10, backup_type: str = "auto"):

@@ -63,6 +63,34 @@ def _refuse_during_restore(server_id: int):
         )
 
 
+def _forget_server(server_id: int, name: str, db: Session) -> list:
+    """Retire ou met de côté tout ce qui est rangé sous ce numéro : SQLite le
+    redonne au prochain serveur créé, qui peut être à quelqu'un d'autre.
+    Rend une phrase pour chaque chose gardée."""
+    from backend.activity.router import _activity_store
+    from backend.auth.shared_access import SharedAccess
+    from backend.scheduler import engine
+    from backend.scheduler.models import ScheduledTask
+
+    kept = []
+    database = docker_manager.set_aside_database(server_id)
+    if database:
+        kept.append(f"Sa base de données est gardée, arrêtée, dans le conteneur {database}.")
+    backups = backup_manager.set_aside(server_id, name)
+    if backups:
+        kept.append(f"Ses sauvegardes sont gardées dans data/backups/_supprimes/{backups.name}.")
+
+    for task in db.query(ScheduledTask).filter(ScheduledTask.server_id == server_id).all():
+        engine.remove_task(task.id)
+        db.delete(task)
+    db.query(SharedAccess).filter(
+        SharedAccess.resource_type == "server",
+        SharedAccess.resource_id == server_id,
+    ).delete()
+    _activity_store.pop(server_id, None)
+    return kept
+
+
 # --- Schémas ---
 
 class CreateServerRequest(BaseModel):
@@ -278,6 +306,20 @@ def create_server(
     )
     db.add(server)
     db.commit()
+    try:
+        _forget_server(server.id, "ancien-serveur", db)  # restes d'avant ce nettoyage
+        db.commit()
+    except (RuntimeError, OSError) as e:
+        # Le garder donnerait à son propriétaire les mondes d'un autre
+        logger.error(f"Serveur #{server.id} non créé, restes de l'ancien toujours là: {e}")
+        db.rollback()
+        db.delete(server)
+        db.commit()
+        try:
+            docker_manager.delete_container(result["docker_id"])
+        except RuntimeError:
+            logger.error(f"Conteneur orphelin après échec: {result['container_name']}")
+        raise HTTPException(status_code=500, detail=f"Serveur non créé. {e}")
     db.refresh(server)
 
     # Recréer le conteneur SFTP avec le nouveau serveur
@@ -571,23 +613,33 @@ def delete_server(
     if not current_user.is_admin and server.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Seul le propriétaire peut supprimer ce serveur.")
 
-    if server.docker_id:
-        try:
-            docker_manager.delete_container(server.docker_id)
-        except RuntimeError as e:
-            # Sans sa ligne en base, le conteneur tournerait sans que personne le voie
-            raise HTTPException(status_code=500, detail=f"Rien n'a été supprimé. {e}")
+    from backend.game_server.sftp_manager import rebuild_sftp_container
 
-    # Supprimer aussi les accès partagés
-    from backend.auth.shared_access import SharedAccess
-    db.query(SharedAccess).filter(
-        SharedAccess.resource_type == "server",
-        SharedAccess.resource_id == server_id,
-    ).delete()
+    name = server.name
+    try:
+        with backup_manager.exclusive(server_id, "suppression"):
+            if server.docker_id:
+                try:
+                    docker_manager.delete_container(server.docker_id)
+                except RuntimeError as e:
+                    # Sans sa ligne en base, le conteneur tournerait sans que personne le voie
+                    raise HTTPException(status_code=500, detail=f"Rien n'a été supprimé. {e}")
+            kept = _forget_server(server_id, name, db)
+            db.delete(server)
+            db.commit()
+    except backup_manager.Busy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except (RuntimeError, OSError) as e:
+        logger.error(f"Suppression du serveur #{server_id} inachevée: {e}")
+        raise HTTPException(status_code=500, detail=f"Suppression inachevée, relance-la. {e}")
 
-    db.delete(server)
-    db.commit()
-    return {"message": f"Serveur '{server.name}' supprimé"}
+    # Son compte SFTP part tout de suite
+    try:
+        rebuild_sftp_container(db)
+    except Exception as e:
+        logger.warning(f"SFTP rebuild échoué (non-bloquant): {e}")
+
+    return {"message": " ".join([f"Serveur '{name}' supprimé."] + kept)}
 
 
 @router.put("/{server_id}/resources")

@@ -38,6 +38,9 @@ class FakeContainer:
         self._docker.log.append(("start", self.id))
         self.status = "running"
 
+    def rename(self, name):
+        self.name = name
+
     def commit(self, **kw):
         self._docker.log.append(("commit", self.id))
         return type("Img", (), {"id": "sha256:temp"})()
