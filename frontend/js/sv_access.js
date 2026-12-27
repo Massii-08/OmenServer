@@ -10,8 +10,6 @@ const SvAccess = {
         this._serverId = serverId;
         this._serverData = serverData;
         setTimeout(() => this._loadPorts(), 50);
-        const ip = GameServer._serverIP || 'localhost';
-        const user = `server_${serverId}`;
         const u = Auth.getUser();
         const al = serverData?.access_level || 'view_only';
         const canManage = al === 'owner' || al === 'manage';
@@ -86,6 +84,13 @@ const SvAccess = {
         setTimeout(() => { temoin.textContent = Lang.t('common.copy'); }, 1500);
     },
 
+    _voirMotDePasse(bouton) {
+        const el = document.getElementById('sv-sftp-pw');
+        const cache = el.textContent === '••••••••';
+        el.textContent = cache ? this._sftp.password : '••••••••';
+        bouton.textContent = Lang.t(cache ? 'nodes.hide' : 'nodes.show');
+    },
+
     async _loadSftpInfo() {
         const el = document.getElementById('sv-sftp-section');
         if (!el) return;
@@ -93,24 +98,10 @@ const SvAccess = {
         try {
             const r = await Auth.apiCall(`/api/servers/${this._serverId}/sftp-info`);
             if (!r || !r.ok) {
-                const ip = GameServer._serverIP || 'localhost';
-                const username = `mc_${this._serverId}`;
-                el.innerHTML = `
-                    <div style="padding:12px;background:rgba(251,191,36,0.1);border-radius:8px;border-left:3px solid var(--warning);">
-                        <div style="font-weight:600;margin-bottom:6px;color:var(--warning);">${Lang.t('sv.acc.sftp_not_ready') || 'Service SFTP en cours de configuration'}</div>
-                        <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
-                            ${Lang.t('sv.acc.sftp_not_ready_desc') || 'Le conteneur SFTP sera disponible après le prochain redémarrage du serveur.'}
-                        </div>
-                        <div style="font-size:12px;color:var(--text-muted);">
-                            <strong>${Lang.t('sv.acc.host')}</strong>: ${esc(ip)} · <strong>Port</strong>: 2222 · <strong>User</strong>: ${username}
-                        </div>
-                        <button class="btn btn-secondary btn-sm" onclick="SvAccess._loadSftpInfo()" style="margin-top:10px;">${Lang.t('common.retry') || 'Réessayer'}</button>
-                    </div>
-                `;
+                el.innerHTML = await Auth.echec(r, 'SvAccess._loadSftpInfo()');
                 return;
             }
-            const info = await r.json();
-            const { host, port, username, password, winscp_url } = info;
+            const { host, port, username, password, winscp_url } = this._sftp = await r.json();
 
             el.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
@@ -126,10 +117,10 @@ const SvAccess = {
                     <div>
                         <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">${Lang.t('sv.acc.password')}</div>
                         <div class="form-input" style="font-family:monospace;font-size:13px;display:flex;justify-content:space-between;align-items:center;">
-                            <span id="sv-sftp-pw" data-pw="${esc(password)}">••••••••</span>
+                            <span id="sv-sftp-pw">••••••••</span>
                             <div style="display:flex;gap:6px;">
-                                <span style="font-size:11px;color:var(--text-muted);cursor:pointer;" onclick="const el=document.getElementById('sv-sftp-pw');el.textContent=el.textContent==='••••••••'?el.dataset.pw:'••••••••'"></span>
-                                <span style="font-size:11px;color:var(--text-muted);cursor:pointer;" onclick="navigator.clipboard.writeText(document.getElementById('sv-sftp-pw').dataset.pw);this.textContent='';setTimeout(()=>this.textContent='',1500)"></span>
+                                <button class="btn btn-secondary btn-sm" onclick="SvAccess._voirMotDePasse(this)">${Lang.t('nodes.show')}</button>
+                                <button class="btn btn-secondary btn-sm" onclick="SvAccess._copier(SvAccess._sftp.password, this)">${Lang.t('common.copy')}</button>
                             </div>
                         </div>
                     </div>
@@ -155,16 +146,7 @@ const SvAccess = {
                 </p>
             `;
         } catch(e) {
-            const ip = GameServer._serverIP || 'localhost';
-            el.innerHTML = `
-                <div style="padding:12px;background:rgba(251,191,36,0.1);border-radius:8px;border-left:3px solid var(--warning);">
-                    <div style="font-weight:600;margin-bottom:6px;color:var(--warning);">${Lang.t('sv.acc.sftp_not_ready') || 'Service SFTP en cours de configuration'}</div>
-                    <div style="font-size:12px;color:var(--text-muted);">
-                        ${Lang.t('sv.acc.sftp_not_ready_desc') || 'Le conteneur SFTP sera disponible après le prochain redémarrage du serveur.'}
-                    </div>
-                    <button class="btn btn-secondary btn-sm" onclick="SvAccess._loadSftpInfo()" style="margin-top:10px;">${Lang.t('common.retry') || 'Réessayer'}</button>
-                </div>
-            `;
+            el.innerHTML = await Auth.echec(null, 'SvAccess._loadSftpInfo()');
         }
     },
 
@@ -199,8 +181,7 @@ const SvAccess = {
             document.getElementById('sv-acc-add-form').style.display = 'none';
             this._loadPorts();
         } else {
-            const err = r ? await r.json() : {};
-            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
+            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
         }
     },
 
@@ -208,6 +189,7 @@ const SvAccess = {
         if (!confirm(`${Lang.t('sv.acc.ports')} ${hostPort} ?`)) return;
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/ports/${hostPort}`, {method: 'DELETE'});
         if (r && r.ok) this._loadPorts();
+        else Toast.error(await Auth.motif(r));
     },
 
     async _loadPorts() {
@@ -215,7 +197,7 @@ const SvAccess = {
         if (!el) return;
 
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/ports`);
-        if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger)">${Lang.t('common.error')}</div>`; return; }
+        if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'SvAccess._loadPorts()'); return; }
 
         const data = await r.json();
         const ports = data.ports || [];
@@ -251,10 +233,8 @@ const SvAccess = {
     },
 
     _copyAll() {
-        const pwEl = document.getElementById('sv-sftp-pw');
-        const pw = pwEl ? pwEl.dataset.pw : '???';
-        const ip = GameServer._serverIP || 'localhost';
-        const text = `SFTP\nHost: ${ip}\nPort: 2222\nUser: mc_${this._serverId}\nPassword: ${pw}`;
+        const { host, port, username, password } = this._sftp;
+        const text = `SFTP\nHost: ${host}\nPort: ${port}\nUser: ${username}\nPassword: ${password}`;
         navigator.clipboard.writeText(text);
         Toast.success(Lang.t('sv.acc.copied') || 'Copié !');
     },
@@ -266,7 +246,7 @@ const SvAccess = {
             Toast.success(Lang.t('sv.acc.reset_ok') || 'Mot de passe SFTP régénéré !');
             this._loadSftpInfo();
         } else {
-            Toast.error(Lang.t('common.error'));
+            Toast.error(await Auth.motif(r));
         }
     },
 };
