@@ -761,8 +761,8 @@
       price: fmtPrice(state.price)
     });
     toast(text, 'alert');
-    ext.send({ type: 'notify', title: t('section.alerts'), message: text,
-               symbol: state.symbol })
+    ext.send({ type: 'notify', id: 'alert-' + alertId, title: t('section.alerts'),
+               message: text, symbol: state.symbol })
       .catch(function (error) { debug('notification refusée', error && error.message); });
 
     var client = apiClient();
@@ -2911,6 +2911,9 @@
       }
       if (message.payload && message.payload.type === 'alert') {
         var pushed = message.payload.payload || {};
+        /* La même alerte, vue ici et par le serveur, ne se signale qu'une fois. */
+        if (pushed.id && state.fired[pushed.id]) { return; }
+        if (pushed.id) { state.fired[pushed.id] = true; }
         toast(String(pushed.message || pushed.text || t('section.alerts')), 'alert');
       }
       return;

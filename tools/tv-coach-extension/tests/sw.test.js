@@ -550,3 +550,43 @@ test('le jeton ne part que vers l’adresse réglée', async () => {
   const origines = w.requetes.map(function (r) { return new URL(r.url).origin; });
   assert.deepStrictEqual(origines, [OMEN, OMEN, OMEN, OMEN]);
 });
+
+/* ------------------------------------------------------------------ */
+/* Une alerte = une notification                                       */
+/* ------------------------------------------------------------------ */
+
+const VUE_PAR_UN_ONGLET = { type: 'notify', id: 'alert-a1', title: 'Alertes',
+                            message: 'KO au-dessus de 70' };
+
+test('deux onglets sur le même titre ne notifient l’alerte qu’une fois', async () => {
+  const w = monde();
+  w.sommeil();                                  /* les deux messages le réveillent */
+  await Promise.all([w.message(VUE_PAR_UN_ONGLET, 7), w.message(VUE_PAR_UN_ONGLET, 8)]);
+  await w.avance(SECONDE);
+  assert.strictEqual(w.notifications.length, 1);
+
+  await w.message(Object.assign({}, VUE_PAR_UN_ONGLET, { id: 'alert-a2' }), 7);
+  await w.message({ type: 'notify', title: 'Bilan', message: 'fini' }, 7);
+  await w.message({ type: 'notify', title: 'Bilan', message: 'fini' }, 7);
+  await w.avance(SECONDE);
+  assert.strictEqual(w.notifications.length, 4, 'une autre alerte et un bilan passent toujours');
+});
+
+test('l’alerte vue par le serveur puis par un onglet ne sonne qu’une fois, même après un sommeil', async () => {
+  const w = monde();
+  w.reveil();
+  await w.avance(SECONDE);
+  w.vivants()[0].recoit(ALERTE);
+  await w.avance(SECONDE);
+  assert.strictEqual(w.notifications.length, 1);
+  w.sommeil();
+  await w.avance(35 * SECONDE);
+  await w.message(VUE_PAR_UN_ONGLET, 7);
+  await w.avance(SECONDE);
+  assert.strictEqual(w.notifications.length, 1, 'le réveil a fait oublier l’alerte déjà montrée');
+
+  await w.avance(MINUTE);
+  await w.message(VUE_PAR_UN_ONGLET, 7);
+  await w.avance(SECONDE);
+  assert.strictEqual(w.notifications.length, 2, 'au-delà d’une minute, elle repasse');
+});

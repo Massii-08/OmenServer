@@ -347,7 +347,8 @@ function notifyPush(payload) {
     var i18n = (globalThis.OmenLib && globalThis.OmenLib.i18n) || null;
     var key = payload.type === 'threat' ? 'section.coach' : 'section.alerts';
     var title = i18n ? i18n.t(key, conf.lang) : 'OmenServer Coach';
-    notify(title, summarize(payload));
+    var alertId = payload.type === 'alert' && payload.payload && payload.payload.id;
+    notify(title, summarize(payload), alertId ? 'alert-' + alertId : null);
   });
 }
 
@@ -431,7 +432,36 @@ function openBtcSocket() {
 /* Notifications                                                       */
 /* ------------------------------------------------------------------ */
 
-function notify(title, message) {
+/* Deux onglets, ou un onglet et le serveur, voient passer la même alerte : une
+   seule notification suffit. id -> heure, en mémoire de session comme
+   ``subscribers`` : le sommeil ne doit pas la faire oublier. */
+var NOTIFY_ONCE_MS = 60 * 1000;
+var notified = {};
+var notifiedReady = sessionGet('notified').then(function (stored) {
+  if (stored) { notified = stored; }
+});
+
+function firstTime(id) {
+  var now = Date.now();
+  var keys = Object.keys(notified);
+  for (var i = 0; i < keys.length; i += 1) {
+    if (now - notified[keys[i]] >= NOTIFY_ONCE_MS) { delete notified[keys[i]]; }
+  }
+  if (Object.prototype.hasOwnProperty.call(notified, id)) { return false; }
+  notified[id] = now;
+  sessionSet('notified', notified);
+  return true;
+}
+
+/** ``id`` est facultatif : sans lui, la notification est toujours montrée. */
+function notify(title, message, id) {
+  if (!id) { showNotification(title, message); return; }
+  notifiedReady.then(function () {
+    if (firstTime(String(id))) { showNotification(title, message); }
+  });
+}
+
+function showNotification(title, message) {
   try {
     chrome.notifications.create('', {
       type: 'basic',
@@ -462,7 +492,7 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
   }
 
   if (message.type === 'notify') {
-    notify(message.title, message.message);
+    notify(message.title, message.message, message.id);
     sendResponse({ ok: true });
     return true;
   }

@@ -563,3 +563,42 @@ test('sans réponse du tout, les deux boutons reviennent au bout de deux minutes
   /* L'ordre est peut-être passé : le panneau ne dit pas « refusé ». */
   assert.match(racine().innerHTML, /vérifie ton portefeuille avant de renvoyer/);
 });
+
+/* ------------------------------------------------------------------ */
+/* Une alerte = un signalement                                         */
+/* ------------------------------------------------------------------ */
+
+test('une alerte déjà poussée par le serveur ne resonne pas au tick suivant', async () => {
+  const alerte = { id: 'a1', symbol: 'KO', op: 'above', price: 70, status: 'armed' };
+  const poussee = { type: 'ws', payload: { type: 'alert', symbol: 'KO', payload: {
+    id: 'a1', op: 'above', price: 70, current_price: 70.4,
+    message: 'KO est passé au-dessus de 70' } } };
+  const signalements = function () {
+    return [messages.filter(function (m) { return m.type === 'notify'; }).length,
+            state.toasts.length, faits(/fire$/).length];
+  };
+  const routes = {
+    'GET /brief': function (appel) { appel.rend(fiche('KO', { alerts: [alerte] })); },
+    'POST /alerts/a1/fire': function (appel) { appel.rend({ ok: true }); }
+  };
+  await remise(routes);
+  titre('NYSE:KO');
+  await repos();
+  tick(69.9);
+  pousse(poussee);
+  tick(70.4);
+  await repos();
+  assert.deepStrictEqual(signalements(), [0, 1, 0]);
+
+  /* Dans l'autre sens : l'onglet l'a vue le premier. */
+  await remise(routes);
+  titre('NYSE:KO');
+  await repos();
+  tick(69.9);
+  tick(70.4);
+  pousse(poussee);
+  await repos();
+  assert.deepStrictEqual(signalements(), [1, 1, 1]);
+  assert.strictEqual(messages.filter(function (m) { return m.type === 'notify'; })[0].id,
+                     'alert-a1');
+});
