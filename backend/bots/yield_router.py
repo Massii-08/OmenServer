@@ -59,7 +59,8 @@ _restore_lock = threading.Lock()
 _restored_from: Optional[Path] = None
 _RESTORE_MAX = 20
 _PERSISTED = ("status", "filename", "input_path", "output_path", "bonds_count",
-              "sheets", "mode", "created_at", "user", "owner_id", "closing")
+              "sheets", "mode", "created_at", "finished_at", "user", "owner_id",
+              "closing")
 
 
 def _state(job: dict) -> dict:
@@ -96,6 +97,7 @@ def _close_job(job_id: str, job: dict, status: str, closing: Optional[str] = Non
     (un service tué entre les deux ne se contredit pas au redémarrage)."""
     if closing:
         job["closing"] = closing
+    job["finished_at"] = datetime.utcnow().isoformat()
     _save_job(job_id, dict(job, status=status))
     if closing:
         _log(job, closing)
@@ -491,20 +493,19 @@ async def get_active_yield_job(
                 "result_file": os.path.basename(job["output_path"]) if job.get("output_path") else None,
             }
 
-    # Priorité 2: job terminé récemment (< 30 min) — pour récupérer le résultat
+    # Priorité 2: job terminé récemment (< 30 min) — pour récupérer le résultat.
+    # Compté depuis la FIN : un long travail dure plus que ça à lui seul.
     from datetime import timedelta
-    now = datetime.utcnow()
-    recent_cutoff = now - timedelta(minutes=30)
+    latest = datetime.utcnow() - timedelta(minutes=30)
 
     best_job = None
     best_job_id = None
     for job_id, job in jobs:
         if job["status"] in ("completed", "error", "stopped"):
-            created = datetime.fromisoformat(job["created_at"]) if job.get("created_at") else None
-            if created and created > recent_cutoff:
-                if best_job is None or (created > datetime.fromisoformat(best_job["created_at"])):
-                    best_job = job
-                    best_job_id = job_id
+            ended = job.get("finished_at") or job.get("created_at")
+            if ended and datetime.fromisoformat(ended) > latest:
+                best_job, best_job_id = job, job_id
+                latest = datetime.fromisoformat(ended)
 
     if best_job:
         processed = best_job.get("_processed", 0)
