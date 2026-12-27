@@ -17,6 +17,7 @@ déjà écrite ailleurs est APPELÉE, pas recopiée —
 * le R vient de :func:`risk.r_multiple` (signé, ``None`` si le stop est du
   mauvais côté) ;
 * les avertissements pré-ordre viennent de :func:`risk.preorder_warnings` ;
+* ``stop_kept`` vient de :func:`coach_trader._line_stop` et ``_widens_stop`` ;
 * les frais viennent de :mod:`fees` (``compute_fees``/``round_trip_pct``) ;
 * ``fee_ratio``/``stop_in_noise``/``concentration``/``cash_floor`` rejouent
   les contrôles de :func:`coach_trader.gate_decision` en appelant SES helpers
@@ -104,6 +105,8 @@ _TEXTS = {
     "risk_high": "Risque planifié au-delà de %.1f %% du capital." % risk.PREORDER_RISK_PCT,
     "reward_risk_below_1": "La cible rapporte moins que le stop ne risque.",
     "oversize": "Ligne projetée au-delà de %.0f %% de l'équité." % risk.PREORDER_SIZE_PCT,
+    "stop_kept": ("Stop gardé à %s : celui du ticket (%s) protège moins, et le "
+                  "stop vaut pour toute la ligne."),
     "fee_ratio": ("L'objectif ne rapporte pas %.0f x le coût d'un aller-retour "
                   "(%.2f %%)."),
     "stop_in_noise": ("Stop à %.2f %% du cours : sous le bruit ordinaire du "
@@ -528,6 +531,20 @@ def evaluate(order: Any, *, portfolio: Any = None, trades: Any = None,
         if code == "no_thesis" and "thesis" not in order:
             continue
         _warn(warnings, code, LEVEL_AMBER, _TEXTS.get(code, code))
+
+    # Renfort au stop plus large : le moteur garde celui de la ligne, on le dit
+    # avant l'ordre. Même devise des deux côtés (celle du titre). Un scalp a son
+    # propre registre : il ne renforce aucune ligne.
+    line_side = {"buy": "long", "sell": "short", "short": "short"}.get(side)
+    if mode != "scalp" and line_side and stop is not None \
+            and isinstance(portfolio, dict):
+        kept = coach_trader._line_stop(_rows(portfolio.get("positions")),
+                                       symbol, line_side)
+        if coach_trader._widens_stop(line_side, stop, kept):
+            digits = 4 if "%.2f" % kept == "%.2f" % stop else 2
+            _warn(warnings, "stop_kept", LEVEL_AMBER,
+                  _TEXTS["stop_kept"] % ("%.*f" % (digits, kept),
+                                         "%.*f" % (digits, stop)))
 
     if mode == "scalp":
         _scalp_guards(warnings, now=now, price=price, round_trip=round_trip,

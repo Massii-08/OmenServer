@@ -504,3 +504,80 @@ def test_une_source_illisible_ne_fait_pas_tomber_le_ticket():
                             calendar="pas une liste", news={"ts": "?"},
                             scalps_today=42, btc="?", now=NOW)
     assert out["qty"] == 50
+
+
+# --- renfort au stop plus large : le stop de la ligne est gardé ----------- #
+
+def _ligne(side="long", stop=95.0, symbol="AAPL"):
+    return {"symbol": symbol, "side": side, "qty": 5, "avg_price": 100.0,
+            "fx_rate": 1.0, "currency": "USD", "stop_loss": stop}
+
+
+def _stop_garde(positions, **order):
+    out = precheck.evaluate(_order(**order),
+                            portfolio=_portfolio(positions=positions), now=NOW)
+    return [w for w in out["warnings"] if w["code"] == "stop_kept"]
+
+
+@pytest.mark.parametrize("side,sens,en_place,ticket", [
+    ("buy", "long", 95.0, 90.0),
+    ("sell", "short", 105.0, 110.0),
+    ("short", "short", 105.0, 110.0),
+])
+def test_stop_kept_quand_le_ticket_elargit_le_stop(side, sens, en_place,
+                                                   ticket):
+    got = _stop_garde([_ligne(sens, en_place)], side=side, stop=ticket)
+    assert got == [{
+        "code": "stop_kept", "level": "amber",
+        "text": "Stop gardé à %.2f : celui du ticket (%.2f) protège moins, et "
+                "le stop vaut pour toute la ligne." % (en_place, ticket)}]
+
+
+def test_stop_kept_montre_quatre_decimales_quand_deux_les_confondent():
+    got = _stop_garde([_ligne(stop=1.0850, symbol="EURUSD=X")],
+                      symbol="EURUSD=X", price=1.09, stop=1.0840)
+    assert "à 1.0850" in got[0]["text"] and "(1.0840)" in got[0]["text"]
+
+
+@pytest.mark.parametrize("positions,order", [
+    ([_ligne()], {"stop": 97.0}),
+    ([_ligne()], {"stop": 95.0}),
+    ([], {"stop": 90.0}),
+    ([_ligne("short", 105.0)], {"stop": 90.0}),
+    ([_ligne()], {"side": "sell", "stop": 110.0}),
+    ([_ligne(symbol="MSFT")], {"stop": 90.0}),
+    ([_ligne(stop=None)], {"stop": 90.0}),
+    ([_ligne()], {"stop": None}),
+    ([_ligne()], {"side": "cover", "stop": 90.0}),
+    ([_ligne()], {"side": None, "stop": 90.0}),
+    ([_ligne()], {"mode": "scalp", "stop": 90.0}),   # registre à part
+])
+def test_stop_kept_se_tait_quand_rien_n_est_ecarte(positions, order):
+    assert _stop_garde(positions, **order) == []
+
+
+@pytest.mark.parametrize("portfolio", [
+    None, "n'importe quoi", {}, {"positions": "x"}, {"positions": 3},
+    {"positions": [None, "x", {}, {"symbol": 8001, "side": 4}]},
+    {"positions": [_ligne(stop="abc")]},
+])
+def test_stop_kept_ne_leve_jamais_sur_un_portefeuille_illisible(portfolio):
+    out = precheck.evaluate(_order(stop=90.0), portfolio=portfolio, now=NOW)
+    assert "stop_kept" not in _codes(out["warnings"])
+
+
+def test_stop_kept_par_la_route_precheck(tmp_path, monkeypatch):
+    from backend.bots.paper import store
+    from backend.bots.tests.test_tvcoach_brief import make_client
+
+    client = make_client(tmp_path, monkeypatch)
+    store.save_portfolio("tester", {"cash_chf": 10000.0,
+                                    "initial_capital": 10000.0,
+                                    "fee_profile": "ibkr",
+                                    "positions": [_ligne()], "orders": [],
+                                    "trades": []})
+    got = client.post("/api/paper/precheck",
+                      json={"symbol": "AAPL", "side": "buy", "price": 100.0,
+                            "stop": 90.0})
+    assert got.status_code == 200
+    assert "stop_kept" in _codes(got.json()["warnings"])
