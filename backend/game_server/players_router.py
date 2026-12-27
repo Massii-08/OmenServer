@@ -30,7 +30,7 @@ from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
-from backend.game_server import container_files
+from backend.game_server import backup_manager, container_files
 from backend.game_server.settings_router import _get_server_or_404, _http_errors
 
 logger = logging.getLogger(__name__)
@@ -113,13 +113,17 @@ def _check_name(name: str):
 
 def _ask_game(docker_id: str, command: str, name: str, reason: str = "") -> Optional[str]:
     """Réponse du jeu à une commande sur ce joueur, ou None si le serveur est éteint."""
-    code, output = 1, b""
+    code, output = answered = 1, b""
     with _http_errors(), container_files._container(docker_id) as container:
         if container.status not in ("running", "paused", "restarting"):
             return None
         _check_name(name)
         if container.status == "running":
-            code, output = container.exec_run(["rcon-cli", f"{command} {name} {reason}".strip()])
+            answered = backup_manager.ask_game(container, f"{command} {name} {reason}".strip())
+            if answered is not None:
+                code, output = answered
+    if answered is None:
+        raise HTTPException(status_code=409, detail=backup_manager.NO_ANSWER)
     # Sans les couleurs
     answer = re.sub(r"\x1b\[[0-9;]*m|§.", "", (output or b"").decode("utf-8", "replace")).strip()
     if code != 0:

@@ -29,6 +29,7 @@ import logging
 import threading
 import time
 import unicodedata
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from functools import wraps
@@ -66,6 +67,15 @@ _PREVIOUS_STATE = "avant-restauration"
 TOGGLE_PATIENCE = 30    # save-off et save-on
 FLUSH_PATIENCE = 300    # un gros monde s'écrit lentement
 STARTUP_PATIENCE = 10   # le site attend pour démarrer : pour tous les serveurs ensemble
+CLICK_PATIENCE = 10     # quelqu'un attend devant sa page
+
+# Commandes demandées par un clic qui peuvent attendre en même temps, par serveur
+MAX_WAITING = 4
+_waiting = Counter()
+_waiting_lock = threading.Lock()
+
+NO_ANSWER = ("Le jeu ne répond pas : rien ne dit que la commande est passée. "
+             "Réessaie dans un instant, ou redémarre le serveur")
 
 # backup_id : alphanum + . _ - uniquement (pas de `/`, `..`, NUL → anti path-traversal)
 _BACKUP_ID_RE = re.compile(r'^[A-Za-z0-9._-]+\Z')
@@ -290,22 +300,54 @@ def _unwrap_archive(archive: Path, dest: Path, folders, missing=()) -> list:
     return found
 
 
-def _rcon(container, command: str, patience: Optional[float]) -> Optional[bool]:
-    """True : acceptée ; False : refusée, ou pas de RCON ; None : pas de réponse à temps."""
+def _ask(container, command: str, patience: Optional[float], finished=lambda: None):
+    """Le résultat d'exec_run, ou None : pas de réponse à temps. `finished` est appelé
+    quand le fil s'arrête, même bien après."""
     answer = []
 
     def ask():
         try:
-            answer.append(container.exec_run(["rcon-cli", command])[0] == 0)
-        except Exception:
-            answer.append(False)
+            answer.append(container.exec_run(["rcon-cli", command]))
+        except Exception as e:
+            answer.append(e)
+        finally:
+            finished()
 
     # La réponse d'exec_run est lue sans aucun délai, quel que soit celui du
     # client : seul un fil à part borne l'attente d'un jeu figé
     thread = threading.Thread(target=ask, daemon=True)
     thread.start()
     thread.join(patience)
+    if answer and isinstance(answer[0], Exception):
+        raise answer[0]
     return answer[0] if answer else None
+
+
+def _rcon(container, command: str, patience: Optional[float]) -> Optional[bool]:
+    """True : acceptée ; False : refusée, ou pas de RCON ; None : pas de réponse à temps."""
+    try:
+        answer = _ask(container, command, patience)
+    except Exception:
+        return False
+    return None if answer is None else answer[0] == 0
+
+
+def ask_game(container, command: str):
+    """Une commande demandée par un clic : le résultat d'exec_run, ou None si le jeu ne
+    répond pas. Les fils encore bloqués sont comptés : au-delà de MAX_WAITING, rien
+    n'est envoyé."""
+    with _waiting_lock:
+        if _waiting[container.id] >= MAX_WAITING:
+            return None
+        _waiting[container.id] += 1
+
+    def finished():
+        with _waiting_lock:
+            _waiting[container.id] -= 1
+            if not _waiting[container.id]:
+                del _waiting[container.id]
+
+    return _ask(container, command, CLICK_PATIENCE, finished)
 
 
 @contextmanager

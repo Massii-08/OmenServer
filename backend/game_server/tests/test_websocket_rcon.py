@@ -31,6 +31,8 @@ class _FakeExecResult:
 
 
 class _FakeContainer:
+    id = "abc"
+
     def __init__(self):
         self.status = "running"
 
