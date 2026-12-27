@@ -47,6 +47,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -541,17 +542,53 @@ def git_remote_head(ref="origin/main", run=subprocess.run, cwd=None):
 
 SESSION_MAX_SECONDS = 3 * 3600   # choix large : la durée réelle n'a pas été mesurée
 SESSION_STOP_GRACE = 10.0        # le temps pour git de ranger ses verrous
+# Posée dans l'environnement de la session : tout ce qu'elle lance en hérite.
+SESSION_MARK = "COACH_MEDIC_SESSION"
 
 
-def _stop_session(proc):
-    """Arrête la session ET ce qu'elle a lancé (``start_new_session`` lui a
-    donné son propre groupe) : poliment, puis de force."""
+def _session_processes(proc, mark):
+    """Ce que la session a lancé et qui tourne encore : ses descendants, et ce qui
+    s'est détaché d'eux mais porte sa marque. Le CLI lance chaque commande Bash dans
+    sa propre session, viser le groupe du CLI ne les atteint donc pas."""
+    found = set()
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        time.sleep(SESSION_STOP_GRACE)
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, AttributeError):
-        pass      # plus personne dans le groupe
+        import psutil      # venv du site ; sans lui, seul le groupe est arrêté
+        for p in psutil.process_iter():
+            try:
+                if p.environ().get(SESSION_MARK) == mark:
+                    found.add(p)
+            except Exception:      # noqa: BLE001 — fini entre-temps, ou à un autre compte
+                continue
+        found.update(psutil.Process(proc.pid).children(recursive=True))
+    except Exception:      # noqa: BLE001 — l'arrêt du groupe doit avoir lieu quand même
+        pass
+    return found
+
+
+def _signal_session(proc, processes, sig):
+    """Envoie ``sig`` au groupe de la session et à ``processes``. Vrai s'il restait
+    quelqu'un."""
+    reached = False
+    for send in [lambda: os.killpg(proc.pid, sig)] + [
+            lambda p=p: p.send_signal(sig) for p in processes]:
+        try:
+            send()
+            reached = True
+        except Exception:      # noqa: BLE001 — celui-là est déjà fini
+            continue
+    return reached
+
+
+def _stop_session(proc, mark):
+    """Arrête la session ET tout ce qu'elle a lancé : poliment, puis de force."""
+    processes = _session_processes(proc, mark)
+    _signal_session(proc, processes, signal.SIGTERM)
+    time.sleep(SESSION_STOP_GRACE)
+    for _ in range(5):      # l'un d'eux a pu en lancer un autre entre-temps
+        processes |= _session_processes(proc, mark)
+        if not _signal_session(proc, processes, signal.SIGKILL):
+            break
+        time.sleep(0.1)
 
 
 def run_repair_session(dossier_path, log_path, model="sonnet",
@@ -581,15 +618,17 @@ def run_repair_session(dossier_path, log_path, model="sonnet",
         "%s --model %s --dangerously-skip-permissions -p < %s"
         % (shlex.quote(binp), shlex.quote(model), shlex.quote(str(dossier_path))),
     ])
+    mark = uuid.uuid4().hex
     with open(str(log_path), "a", encoding="utf-8") as logf:
         proc = popen(["bash", "-c", script], cwd=str(cwd or WORK_DIR),
                      stdout=logf, stderr=subprocess.STDOUT,
+                     env=dict(os.environ, **{SESSION_MARK: mark}),
                      start_new_session=True)
         expired = threading.Event()
 
         def _expire():
             expired.set()
-            _stop_session(proc)
+            _stop_session(proc, mark)
 
         timer = threading.Timer(SESSION_MAX_SECONDS, _expire)
         timer.daemon = True
@@ -598,7 +637,7 @@ def run_repair_session(dossier_path, log_path, model="sonnet",
             rc = proc.wait()
         finally:
             timer.cancel()
-            timer.join()      # s'il est en train d'arrêter le groupe, il finit
+            timer.join()      # s'il est en train de tout arrêter, il finit
         if expired.is_set():
             logf.write("\nsession arrêtée : plus de %d min\n" % (SESSION_MAX_SECONDS // 60))
         return rc
@@ -652,6 +691,24 @@ def push_detected(base, head, remote):
     satisfait jamais cette règle."""
     return bool(base) and bool(head) and bool(remote) \
         and head != base and remote == head
+
+
+def reread_main(base, head, remote, wd, git_run=subprocess.run):
+    """``(origin/main, ce qu'il faut en dire)`` après une session. Un envoi accepté
+    juste avant l'arrêt n'est pas connu du clone : si la session a fait un commit qui
+    n'y paraît pas poussé, ``main`` est relu auprès du serveur."""
+    if head == base or push_detected(base, head, remote):
+        return remote, ""
+    try:
+        proc = git_run(["git", "fetch", "origin"], cwd=str(wd), capture_output=True,
+                       text=True, timeout=120)
+        read = getattr(proc, "returncode", 0) == 0
+    except Exception:      # noqa: BLE001
+        read = False
+    if not read:
+        return remote, "main n'a pas pu être relu"
+    remote = git_remote_head("origin/main", run=git_run, cwd=wd)
+    return remote, "" if remote in (base, head) else "main a changé pendant la session"
 
 
 def prepare_work_dir(wd, git_run=subprocess.run):
@@ -922,12 +979,15 @@ def _run_medic_locked(now, disabled_path, ledger_path, coach_state_path,
         rc, launch_error = None, "launch: %s" % last_error_line(str(exc))
     head = git_remote_head("HEAD", run=git_run, cwd=wd)
     remote = git_remote_head("origin/main", run=git_run, cwd=wd)
+    remote, about_main = reread_main(base, head, remote, wd, git_run)
     pushed = push_detected(base, head, remote)
 
     log_text = _read_text(log_path)
     outcome = classify_outcome(rc, pushed, log_text)
     error = launch_error or (
         last_error_line(log_text) if (outcome == OUTCOME_FAILED or rc != 0) else "")
+    if outcome == OUTCOME_FAILED and about_main:
+        error = "%s ; %s" % (error, about_main) if error else about_main
     _record(outcome, rc, error)
     return {"action": kind, "signature": chosen.signature,
             "pushed": outcome == OUTCOME_PUSHED, "rc": rc,
