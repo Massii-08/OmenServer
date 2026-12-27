@@ -487,6 +487,9 @@
       state.advice = { status: 'idle', text: '', error: '' };
       /* Une alerte se pose sur le titre où on a cliqué, jamais sur le suivant. */
       state.alert_draft = null;
+      /* Ses alertes non plus : gardées jusqu'à la fiche suivante, elles étaient
+         comparées au prix du NOUVEAU titre et consommées pour rien. */
+      state.alerts = [];
       state.brief = null;
       refreshBrief(true);
       sendFocus();
@@ -622,6 +625,12 @@
     }
   }
 
+  /** Le titre sous le nom que l'Omen lui donne : il en renomme quelques-uns
+   *  (``ROG.SW`` -> ``RO.SW``), et ses alertes portent ce nom-là. */
+  function serverSymbol() {
+    return (state.brief && state.brief.symbol) || state.symbol;
+  }
+
   /**
    * Les paramètres de ``GET /brief``.
    *
@@ -670,7 +679,7 @@
         state.degraded = (data && Array.isArray(data.degraded)) ? data.degraded : [];
         var alerts = lib('alerts');
         state.alerts = (data && Array.isArray(data.alerts))
-          ? (alerts ? alerts.forSymbol(data.alerts, state.symbol) : data.alerts)
+          ? (alerts ? alerts.forSymbol(data.alerts, serverSymbol()) : data.alerts)
           : [];
         if (state.mode === 'scalp') { loadScalpHistory(); }
         render();
@@ -798,7 +807,7 @@
     var rows = (data && Array.isArray(data.alerts)) ? data.alerts : null;
     if (!rows) { refreshBrief(true); return; }
     var alertsLib = lib('alerts');
-    state.alerts = alertsLib ? alertsLib.forSymbol(rows, state.symbol) : rows;
+    state.alerts = alertsLib ? alertsLib.forSymbol(rows, serverSymbol()) : rows;
   }
 
   /**

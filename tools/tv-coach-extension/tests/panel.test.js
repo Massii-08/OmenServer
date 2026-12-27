@@ -1,0 +1,279 @@
+'use strict';
+
+/**
+ * tests/panel.test.js — ``content.js`` face à un service worker et un pont
+ * BOUCHONS : les réponses du serveur arrivent quand le test le décide.
+ *
+ * ``smoke.test.js`` démarre le panneau SANS objet ``chrome`` (la voie
+ * dégradée). Ici ``chrome`` existe avant le chargement, pour rejouer ce qui
+ * dépend de l'ORDRE des réponses : changer de titre pendant qu'une fiche est
+ * en route, cliquer deux fois, perdre un message.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+
+const ORIGIN = 'https://www.tradingview.com';
+
+function makeElement(tag) {
+  const attributes = {};
+  const element = {
+    tagName: String(tag || 'div').toUpperCase(),
+    children: [], style: {}, dataset: {}, innerHTML: '', textContent: '',
+    offsetLeft: 0, offsetTop: 0, listeners: {}, attributes: attributes,
+    appendChild: function (child) { element.children.push(child); return child; },
+    setAttribute: function (name, value) { attributes[name] = String(value); },
+    getAttribute: function (name) { return name in attributes ? attributes[name] : null; },
+    addEventListener: function (type, fn) {
+      (element.listeners[type] = element.listeners[type] || []).push(fn);
+    },
+    removeEventListener: function () {},
+    querySelector: function () { return null; },
+    querySelectorAll: function () { return []; },
+    attachShadow: function () {
+      element.shadowRoot = makeElement('#shadow');
+      return element.shadowRoot;
+    },
+    remove: function () {}
+  };
+  return element;
+}
+
+const pageListeners = {};
+const versLePont = [];
+global.window = {
+  addEventListener: function (type, fn) {
+    (pageListeners[type] = pageListeners[type] || []).push(fn);
+  },
+  postMessage: function (message) { versLePont.push(message); },
+  location: { origin: ORIGIN }
+};
+global.document = {
+  documentElement: makeElement('html'), body: makeElement('body'), title: '',
+  visibilityState: 'visible', createElement: makeElement,
+  addEventListener: function () {},
+  querySelector: function () { return null; },
+  querySelectorAll: function () { return []; }
+};
+global.location = { origin: ORIGIN };
+
+/* ------------------------------------------------------------------ */
+/* Le service worker bouchon                                           */
+/* ------------------------------------------------------------------ */
+
+const stockage = { token: 'jeton-1', fee_profile: 'kraken_spot', scalp_auto: true,
+                   ads_auto_close: false };
+const ecouteurs = { message: [], storage: [] };
+let appels = [];            /* les appels HTTP demandés par le panneau */
+let messages = [];          /* tout le reste (notify, ws:subscribe...) */
+let serveur = {};           /* 'GET /brief' -> fonction(appel) -> données */
+
+function copie(value) { return value === undefined ? undefined : JSON.parse(JSON.stringify(value)); }
+
+/** Un appel reste EN VOL tant que ni ``rend`` ni ``refuse`` n'est appelé. */
+function nouvelAppel(message, cb) {
+  const [chemin, requete] = message.path.split('?');
+  const appel = {
+    route: message.method + ' ' + chemin, chemin: chemin, corps: copie(message.body),
+    query: Object.fromEntries(new URLSearchParams(requete || '')),
+    rend: function (data) { cb({ ok: true, status: 200, data: copie(data) }); },
+    refuse: function (status, detail) {
+      cb({ ok: false, status: status, error: 'HTTP ' + status, detail: copie(detail) || '' });
+    }
+  };
+  appels.push(appel);
+  const route = serveur[appel.route];
+  if (route) { Promise.resolve().then(function () { route(appel); }); }
+}
+
+global.chrome = {
+  runtime: {
+    lastError: null,
+    onMessage: { addListener: function (fn) { ecouteurs.message.push(fn); } },
+    getURL: function (file) { return 'chrome-extension://bouchon/' + file; },
+    sendMessage: function (message, cb) {
+      if (message.type === 'api') { nouvelAppel(message, cb); return; }
+      messages.push(copie(message));
+      Promise.resolve().then(function () { cb({ ok: true }); });
+    }
+  },
+  storage: {
+    local: {
+      get: function (defaults, cb) {
+        const out = copie(defaults);
+        Object.keys(out).forEach(function (key) {
+          if (key in stockage) { out[key] = copie(stockage[key]); }
+        });
+        Promise.resolve().then(function () { cb(out); });
+      },
+      set: function (patch, cb) {
+        const changes = {};
+        Object.keys(patch).forEach(function (key) {
+          if (JSON.stringify(stockage[key]) === JSON.stringify(patch[key])) { return; }
+          changes[key] = { oldValue: copie(stockage[key]), newValue: copie(patch[key]) };
+          stockage[key] = copie(patch[key]);
+        });
+        Promise.resolve().then(function () {
+          if (Object.keys(changes).length) {
+            ecouteurs.storage.forEach(function (fn) { fn(changes, 'local'); });
+          }
+          if (cb) { cb(); }
+        });
+      }
+    },
+    onChanged: { addListener: function (fn) { ecouteurs.storage.push(fn); } }
+  }
+};
+
+['i18n', 'symbols', 'alerts', 'api', 'draw', 'bars', 'guards', 'ledger', 'sizing',
+ 'outage', 'note', 'idle', 'price_axis', 'watchlist'].forEach(function (name) {
+  require('../lib/' + name + '.js');
+});
+const coach = require('../content.js');
+const state = coach.state;
+
+/* ------------------------------------------------------------------ */
+/* Raccourcis                                                          */
+/* ------------------------------------------------------------------ */
+
+/** Laisse passer les réponses déjà en route. */
+async function repos() {
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise(function (resolve) { setImmediate(resolve); });
+  }
+}
+
+function pont(payload) {
+  pageListeners.message[0]({
+    source: global.window, origin: ORIGIN,
+    data: Object.assign({ omen: true, to: 'content', nonce: state.nonce }, payload)
+  });
+}
+function titre(tvSymbol, resolution) {
+  pont({ type: 'tv:symbol', tv_symbol: tvSymbol, resolution: resolution || '60' });
+}
+function tick(price, bid, ask) {
+  pont({ type: 'tv:tick', price: price, bid: bid === undefined ? null : bid,
+         ask: ask === undefined ? null : ask, ts: Date.now() });
+}
+
+const racine = function () { return global.document.body.children[0].shadowRoot; };
+/** Un clic sur un bouton du panneau (délégation par ``data-act``). */
+function clic(attributs) {
+  const bouton = {
+    getAttribute: function (name) { return name in attributs ? attributs[name] : null; },
+    parentNode: null
+  };
+  racine().listeners.click[0]({ target: bouton, preventDefault: function () {},
+                                stopPropagation: function () {} });
+}
+function pousse(message) { ecouteurs.message.forEach(function (fn) { fn(copie(message)); }); }
+function faits(route) {
+  return appels.filter(function (appel) { return route.test(appel.route); });
+}
+
+function fiche(symbol, plus) {
+  return Object.assign({
+    symbol: symbol, quote: { price: 1, fx_to_chf: 1 }, alerts: [], news: [], calendar: [],
+    ideas: [], hypotheses: [], degraded: [], fees: { round_trip_pct: 0.52 },
+    defaults: { equity_chf: 100000, risk_pct: 1 }, ta: {}
+  }, plus);
+}
+
+/** Repart d'un panneau sans titre, sans appel en vol ni alerte tirée. */
+async function remise(routes) {
+  serveur = {};
+  appels.forEach(function (appel) { appel.refuse(499, 'abandonné par le test'); });
+  await repos();
+  coach.markServer(true);
+  titre('INCONNU:RIEN');
+  await repos();
+  state.fired = {};
+  state.toasts = [];
+  state.scalp = { open: false, handle: null, guards: [], result: null, queued: 0, status: '' };
+  stockage.scalp_queue = [];
+  appels = [];
+  messages = [];
+  versLePont.length = 0;
+  serveur = Object.assign({
+    'POST /focus': function (appel) { appel.rend({ ok: true }); },
+    'GET /scalps': function (appel) { appel.rend({ items: [] }); }
+  }, routes);
+}
+
+test.after(function () { coach.stopTimers(); });
+
+test('le panneau démarre avec ses réglages et s’abonne à la poussée', async () => {
+  await repos();
+  assert.strictEqual(state.settings.fee_profile, 'kraken_spot');
+  assert.deepStrictEqual(messages.filter(function (m) { return m.type === 'ws:subscribe'; }).length, 1);
+});
+
+/* ------------------------------------------------------------------ */
+/* Changer de titre pendant qu'une réponse est en route                 */
+/* ------------------------------------------------------------------ */
+
+const ALERTE_EUR = { id: 'a-eur', symbol: 'EURUSD=X', op: 'above', price: 1.2, status: 'armed' };
+
+test('une alerte du titre quitté ne part jamais sur le prix du suivant', async () => {
+  await remise({
+    'GET /brief': function (appel) {
+      /* La fiche du second titre n'arrive pas : c'est la fenêtre du test. */
+      if (appel.query.symbol === 'EURUSD=X') {
+        appel.rend(fiche('EURUSD=X', { alerts: [ALERTE_EUR] }));
+      }
+    }
+  });
+  titre('FX:EURUSD');
+  await repos();
+  assert.strictEqual(state.alerts.length, 1);
+  tick(1.16);
+
+  titre('COINBASE:BTCUSD');
+  tick(77203);
+  await repos();
+  assert.deepStrictEqual(faits(/fire$/).map(function (a) { return a.route; }), [],
+                         'l’alerte EURUSD a été tirée au prix du bitcoin');
+  assert.deepStrictEqual(messages.filter(function (m) { return m.type === 'notify'; }), []);
+
+  /* Même chose sur un titre que l'Omen ne suit pas (aucune fiche ne viendra). */
+  titre('FX:EURUSD');
+  await repos();
+  titre('WTF:XYZ');
+  tick(500);
+  await repos();
+  assert.strictEqual(faits(/fire$/).length, 0);
+});
+
+test('l’alerte du titre affiché part toujours, une seule fois', async () => {
+  await remise({
+    'GET /brief': function (appel) {
+      appel.rend(fiche(appel.query.symbol, { alerts: [ALERTE_EUR] }));
+    },
+    'POST /alerts/a-eur/fire': function (appel) { appel.rend({ ok: true }); }
+  });
+  titre('FX:EURUSD');
+  await repos();
+  tick(1.16);
+  tick(1.21);
+  tick(1.22);
+  await repos();
+  assert.strictEqual(faits(/fire$/).length, 1);
+  assert.strictEqual(faits(/fire$/)[0].corps.price, 1.21);
+});
+
+test('les alertes d’un titre que le serveur renomme restent affichées', async () => {
+  /* Roche : ``SIX:ROG`` chez TradingView, ``RO.SW`` dans les fiches de l'Omen. */
+  const alerte = { id: 'a-ro', symbol: 'RO.SW', op: 'above', price: 300, status: 'armed' };
+  await remise({
+    'GET /brief': function (appel) { appel.rend(fiche('RO.SW', { alerts: [alerte] })); },
+    'POST /alerts': function (appel) { appel.rend({ alert: alerte, alerts: [alerte] }); }
+  });
+  titre('SIX:ROG');
+  await repos();
+  assert.deepStrictEqual(state.alerts.map(function (a) { return a.id; }), ['a-ro']);
+  tick(290);
+  state.alert_draft = { price: 300, op: 'above', status: '' };
+  coach.createAlert();
+  await repos();
+  assert.deepStrictEqual(state.alerts.map(function (a) { return a.id; }), ['a-ro']);
+});
