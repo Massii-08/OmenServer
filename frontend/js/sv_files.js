@@ -6,14 +6,12 @@ const SvFiles = {
     _serverId: null,
     _currentPath: '/',
     _editing: null,
-    _noms: [],          // noms du dossier affiché : évite d'écraser un fichier existant
     _lecture: null,     // dernière lecture demandée (dossier ou fichier) : les précédentes sont ignorées
 
     render(serverId) {
         this._serverId = serverId;
         this._currentPath = '/';
         this._editing = null;
-        this._noms = [];
         setTimeout(() => this._loadDir(), 50);
         return `
         <h2>${Lang.t('sv.files.title')}</h2>
@@ -59,7 +57,6 @@ const SvFiles = {
         if (lecture !== this._lecture) return;
         if (data.error) { el.innerHTML = `<div style="color:var(--danger)">${esc(data.error)}</div>`; return; }
         const files = data.files || [];
-        this._noms = files.map(f => f.name);
 
         if (files.length === 0) {
             el.innerHTML = `<div style="text-align:center;padding:30px;color:var(--text-muted);">${Lang.t('sv.files.empty')}</div>`;
@@ -219,44 +216,56 @@ const SvFiles = {
 
     async _delete(path) {
         if (!confirm(`${Lang.t('sv.files.delete_confirm')} ${path.split('/').pop()} ?`)) return;
-        await this._changer(`?path=${encodeURIComponent(path)}`, 'DELETE');
+        await this._changer(this._serverId, `?path=${encodeURIComponent(path)}`, 'DELETE');
     },
 
-    /** Modifie un fichier ou un dossier, montre un éventuel refus, puis relit le dossier. */
-    async _changer(suite, method, corps) {
-        const r = await Auth.apiCall(`/api/servers/${this._serverId}/files${suite}`, {
+    /** Modifie un fichier ou un dossier, montre un éventuel refus, puis relit le dossier. Vrai si c'est fait. */
+    async _changer(serveur, suite, method, corps) {
+        const r = await Auth.apiCall(`/api/servers/${serveur}/files${suite}`, {
             method, ...(corps ? {body: JSON.stringify(corps)} : {})
         });
-        if (!r || !r.ok) Toast.error(await Auth.motif(r));
+        const fait = !!r && r.ok;
+        if (!fait) Toast.error(await Auth.motif(r));
         this._loadDir();
+        return fait;
     },
 
-    /** Le serveur écrase sans prévenir : un nom déjà pris est refusé ici. */
-    _nomLibre(name) {
-        if (!this._noms.includes(name)) return true;
+    /**
+     * Le serveur écrase sans prévenir : un nom déjà pris est refusé ici.
+     * On relit le dossier visé : la liste à l'écran peut manquer encore, ou être celle d'un autre dossier.
+     */
+    async _nomLibre(serveur, path) {
+        const coupe = path.lastIndexOf('/'), name = path.slice(coupe + 1);
+        const r = await Auth.apiCall(`/api/servers/${serveur}/files?path=${encodeURIComponent(path.slice(0, coupe) || '/')}`);
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return false; }
+        if (!((await r.json()).files || []).some(f => f.name === name)) return true;
         Toast.error(Lang.t('sv.files.exists').replace('{name}', () => name));
         return false;
     },
 
     async _rename(path, oldName) {
         const newName = prompt(Lang.t('sv.files.rename_prompt'), oldName);
-        if (!newName || newName === oldName || !this._nomLibre(newName)) return;
-        const dir = path.substring(0, path.lastIndexOf('/'));
-        await this._changer('/rename', 'POST', {old_path: path, new_path: dir + '/' + newName});
+        if (!newName || newName === oldName) return;
+        const serveur = this._serverId, new_path = path.slice(0, path.lastIndexOf('/') + 1) + newName;
+        if (await this._nomLibre(serveur, new_path)) await this._changer(serveur, '/rename', 'POST', {old_path: path, new_path});
+    },
+
+    /** Crée un fichier ou un dossier, et le dit : un fichier ouvert cache la liste. */
+    async _creer(name, suite, method, corps) {
+        const serveur = this._serverId, path = (this._currentPath === '/' ? '' : this._currentPath) + '/' + name;
+        if (await this._nomLibre(serveur, path) && await this._changer(serveur, suite, method, {path, ...corps})) {
+            Toast.success(Lang.t('sv.files.created').replace('{name}', () => name));
+        }
     },
 
     async _promptMkdir() {
         const name = prompt(Lang.t('sv.files.new_folder_prompt'));
-        if (!name) return;
-        const path = (this._currentPath === '/' ? '' : this._currentPath) + '/' + name;
-        await this._changer('/mkdir', 'POST', {path});
+        if (name) await this._creer(name, '/mkdir', 'POST');
     },
 
     async _promptNewFile() {
         const name = prompt(Lang.t('sv.files.new_file_prompt'));
-        if (!name || !this._nomLibre(name)) return;
-        const path = (this._currentPath === '/' ? '' : this._currentPath) + '/' + name;
-        await this._changer('/content', 'PUT', {path, content: ''});
+        if (name) await this._creer(name, '/content', 'PUT', {content: ''});
     },
 
     _formatSize(bytes) {
