@@ -123,7 +123,8 @@ def node_matches(node: Node, sel: Dict[str, str]) -> bool:
         return False
     if tag and node.tag.lower() != tag.lower():
         return False
-    if cls and cls not in node.classes():
+    # « next page-numbers » = les deux classes, dans n'importe quel ordre
+    if cls and not all(c in node.classes() for c in cls.split()):
         return False
     return True
 

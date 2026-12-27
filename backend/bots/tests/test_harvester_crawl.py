@@ -47,3 +47,29 @@ def test_next_page_url_found():
 def test_next_page_url_absent_returns_none():
     assert next_page_url(PAGE_NO_NEXT, "https://x.test/catalogue/page-1.html",
                          {"tag": "li", "class": "next"}) is None
+
+
+# --- lien « suivant » : toutes les formes qu'un sélecteur peut prendre ----------------
+
+WORDPRESS = ('<a class="page-numbers" href="/page/3">3</a>'
+             '<a class="next page-numbers" href="/page/2">Suivant</a>')
+
+
+def test_next_page_url_quand_le_selecteur_vise_le_lien_lui_meme():
+    assert next_page_url(WORDPRESS, "https://x.test/", {"tag": "a", "class": "next"}) == \
+        "https://x.test/page/2"
+
+
+def test_next_page_url_plusieurs_classes_dans_n_importe_quel_ordre():
+    for cls in ("next page-numbers", "page-numbers next"):
+        assert next_page_url(WORDPRESS, "https://x.test/", {"class": cls}) == \
+            "https://x.test/page/2"
+    assert next_page_url(WORDPRESS, "https://x.test/", {"class": "next autre"}) is None
+
+
+def test_next_page_url_accepte_une_chaine_comme_les_champs():
+    html = '<a href="/ailleurs">x</a><li class="next"><a href="/2">Suivant</a></li>'
+    chaine = [{"tag": "li", "class": "next"}, {"tag": "a"}]
+    assert next_page_url(html, "https://x.test/", chaine) == "https://x.test/2"
+    for vide in ([], {}, None):         # sans sélecteur : surtout pas le premier lien venu
+        assert next_page_url(html, "https://x.test/", vide) is None
