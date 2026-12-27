@@ -108,7 +108,7 @@ CHARGE vraiment `content.js` et `bridge.js` avec un DOM bouchon — sans objet
 | `manifest.json` | MV3. `bridge.js` en `world: "MAIN"`, le panneau en monde isolé, `content-omen.js` sur OmenServer. |
 | `bridge.js` | Monde MAIN : lit `TradingViewApi` (symbole, intervalle, prix du titre, bid/ask des pastilles), exécute les commandes de dessin, renvoie les déplacements de lignes. Ne voit ni token ni réseau. |
 | `content.js` | Le panneau `omen-coach` en shadow DOM : état, rendu, alertes live, ticket, ledger, garde-fous, file de scalps. |
-| `sw.js` | Service worker : token, appels HTTP, WebSocket `/ws/paper` (reconnexion 1→30 s), WebSocket Binance en mode scalp BTC, notifications. |
+| `sw.js` | Service worker : token, appels HTTP, WebSocket `/ws/paper` (reconnexion 1→30 s après une coupure ; jeton refusé : une tentative toutes les 5 min, immédiate dès qu'il change), WebSocket Binance en mode scalp BTC, notifications. |
 | `content-omen.js` | Le bouton « Connecter l'extension coach » sur omenserver.org. |
 | `lib/symbols.js` | `BATS:AAPL → AAPL`, `SIX:NESN → NESN.SW`, `BINANCE:BTCUSDT.P → BTC-USD`, inconnu → `null`. Miroir de `brief.tv_to_yahoo`. |
 | `lib/alerts.js` | Franchissement avec hystérésis 0,05 %, one-shot. |

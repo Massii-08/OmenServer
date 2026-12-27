@@ -25,6 +25,11 @@ var WS_PATH = '/ws/paper';
 var BINANCE_WS = 'wss://fstream.binance.com/ws/btcusdt@markPrice@1s/btcusdt@forceOrder';
 var WS_BACKOFF_MIN_MS = 1000;
 var WS_BACKOFF_MAX_MS = 30000;
+/* 1008 = le serveur refuse : jeton périmé, ou déjà quatre connexions ouvertes
+   pour ce compte. Insister n'y change rien, d'où une attente bien plus longue
+   que celle d'une coupure réseau. */
+var WS_CLOSE_REFUSED = 1008;
+var WS_REFUSED_WAIT_MS = 5 * 60 * 1000;
 var KEEPALIVE_ALARM = 'omen-keepalive';
 
 /* Icône de notification : Chrome exige une image bitmap ; ce PNG 1x1 évite
@@ -63,6 +68,29 @@ function settings() {
 function saveSettings(patch) {
   return new Promise(function (resolve) {
     chrome.storage.local.set(patch, function () { resolve(true); });
+  });
+}
+
+/* Mémoire de la SESSION du navigateur : elle survit au sommeil du service
+   worker (les variables, non), s'efface avec Chrome, et les pages ne la voient
+   pas. Si elle manque, on se contente des variables. */
+function sessionGet(key) {
+  return new Promise(function (resolve) {
+    if (!chrome.storage.session) { resolve(null); return; }
+    chrome.storage.session.get(key, function (stored) {
+      resolve(stored && stored[key] !== undefined ? stored[key] : null);
+    });
+  });
+}
+
+function sessionSet(key, value) {
+  if (!chrome.storage.session) { return; }
+  var patch = {};
+  patch[key] = value;
+  chrome.storage.session.set(patch, function () {
+    if (chrome.runtime.lastError) {
+      debug('mémoire de session refusée', chrome.runtime.lastError.message);
+    }
   });
 }
 
@@ -173,6 +201,8 @@ function btcWanted() {
 var omenSocket = null;
 var omenBackoff = WS_BACKOFF_MIN_MS;
 var omenTimer = null;
+var omenAttempt = null;        /* la tentative qui lit encore les réglages */
+var omenRefusedAt = null;      /* null = pas encore relu depuis le réveil */
 
 function wsUrl(base) {
   var clean = String(base || DEFAULTS.api_base).replace(/\/+$/, '');
@@ -191,12 +221,39 @@ function scheduleOmenReconnect() {
   }, delay);
 }
 
+/** L'heure du dernier refus (0 = aucun), gardée d'un réveil à l'autre. */
+function markRefused(at) {
+  omenRefusedAt = at;
+  sessionSet('ws_refused_at', at);
+}
+
+function refusedAt() {
+  if (omenRefusedAt !== null) { return Promise.resolve(omenRefusedAt); }
+  return sessionGet('ws_refused_at').then(function (at) {
+    if (omenRefusedAt === null) { omenRefusedAt = at || 0; }
+    return omenRefusedAt;
+  });
+}
+
 function connectOmenSocket() {
+  /* Au réveil, le script PUIS l'alarme (ou un onglet) passent ici avant que les
+     réglages soient lus : ``omenAttempt`` évite d'ouvrir deux connexions. */
+  if (omenAttempt !== null) { return; }
   if (omenSocket && (omenSocket.readyState === 0 || omenSocket.readyState === 1)) {
     return;
   }
-  settings().then(function (conf) {
+  var attempt = {};
+  omenAttempt = attempt;
+  Promise.all([settings(), refusedAt()]).then(function (read) {
+    if (omenAttempt !== attempt) { return; }      /* relancée entre-temps */
+    omenAttempt = null;
+    var conf = read[0];
     if (!conf.token) { debug('WS : pas de token, on attend'); return; }
+    var sinceRefusal = Date.now() - read[1];
+    if (sinceRefusal >= 0 && sinceRefusal < WS_REFUSED_WAIT_MS) {
+      debug('WS : jeton refusé il y a peu, on attend');
+      return;
+    }
     var url = wsUrl(conf.api_base);
     var socket;
     try {
@@ -209,13 +266,16 @@ function connectOmenSocket() {
     omenSocket = socket;
 
     socket.onopen = function () {
-      omenBackoff = WS_BACKOFF_MIN_MS;
       /* Auth par PREMIER MESSAGE, jamais en query string (spec §5.3). */
       try { socket.send(JSON.stringify({ token: conf.token })); }
       catch (e) { debug('envoi du token refusé', e); }
     };
 
     socket.onmessage = function (event) {
+      /* Un message = jeton accepté. À l'ouverture, le serveur ne l'avait pas
+         encore lu : c'est donc ICI que les attentes repartent de zéro. */
+      omenBackoff = WS_BACKOFF_MIN_MS;
+      if (omenRefusedAt) { markRefused(0); }
       var payload = null;
       try { payload = JSON.parse(event.data); }
       catch (e) { debug('message WS illisible', e); return; }
@@ -230,12 +290,36 @@ function connectOmenSocket() {
       }
     };
 
-    socket.onclose = function () { omenSocket = null; scheduleOmenReconnect(); };
+    socket.onclose = function (event) {
+      if (omenSocket !== socket) { return; }      /* déjà remplacée */
+      omenSocket = null;
+      if (event && event.code === WS_CLOSE_REFUSED) {
+        /* L'alarme d'une minute réessaiera, une fois l'attente passée. */
+        markRefused(Date.now());
+        return;
+      }
+      scheduleOmenReconnect();
+    };
     socket.onerror = function () {
       debug('WS en erreur');
       try { socket.close(); } catch (e) { /* déjà fermé */ }
     };
   });
+}
+
+/** Jeton ou adresse changés, ou clic sur « Connecter » : on repart de zéro,
+ *  tout de suite, avec une seule connexion. */
+function restartOmenSocket() {
+  var old = omenSocket;
+  omenSocket = null;
+  omenAttempt = null;
+  if (omenTimer !== null) { clearTimeout(omenTimer); omenTimer = null; }
+  omenBackoff = WS_BACKOFF_MIN_MS;
+  markRefused(0);
+  if (old) {
+    try { old.close(); } catch (e) { debug('fermeture WS refusée', e); }
+  }
+  connectOmenSocket();
 }
 
 /** Titre de notification dans la langue réglée (d'où l'``importScripts``). */
@@ -377,17 +461,16 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     var patch = { token: String(message.token || '') };
     if (message.api_base) { patch.api_base = String(message.api_base); }
     settings().then(function (conf) {
+      var same = patch.token === conf.token
+        && (!patch.api_base || patch.api_base === conf.api_base);
       /* La langue du site ne sert de défaut qu'à la PREMIÈRE connexion : une
          reconnexion (jeton expiré) ne doit pas écraser celle des options. */
       if (message.lang && !conf.token) { patch.lang = String(message.lang); }
-      return saveSettings(patch);
-    }).then(function () {
-      try {
-        if (omenSocket) { omenSocket.close(); }
-      } catch (e) { debug('fermeture WS refusée', e); }
-      omenSocket = null;
-      omenBackoff = WS_BACKOFF_MIN_MS;
-      connectOmenSocket();
+      return saveSettings(patch).then(function () { return same; });
+    }).then(function (same) {
+      /* Un jeton NOUVEAU relance déjà la connexion (``storage.onChanged``, plus
+         bas). Le même jeton n'y passe pas, mais un clic est un geste explicite. */
+      if (same) { restartOmenSocket(); }
       broadcast({ type: 'settings', settings: patch });
       sendResponse({ ok: true });
     });
@@ -407,6 +490,14 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
   }
 
   return false;
+});
+
+/* La page d'options écrit le jeton et l'adresse directement dans le stockage :
+   c'est ici que le service worker l'apprend. */
+chrome.storage.onChanged.addListener(function (changes, area) {
+  if (area === 'local' && changes && (changes.token || changes.api_base)) {
+    restartOmenSocket();
+  }
 });
 
 chrome.tabs.onRemoved.addListener(function (tabId) {
