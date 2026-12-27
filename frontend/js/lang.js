@@ -945,6 +945,10 @@ const Lang = {
             'paper.confirm_no_stop': "Pas de stop de protection — ta perte n'a pas de plancher.",
             'paper.confirm_risk_high': 'Risque planifié au-delà de 2 % du capital — plus que ce que la méthode recommande par trade.',
             'paper.confirm_oversize': "Position au-delà d'un quart du portefeuille — une seule ligne pèserait trop dans le total.",
+            'paper.confirm_oversized': 'Tu risques plus de 2 % de ton capital de départ sur cet ordre.',
+            'paper.confirm_concentration': 'Cette ligne pèse plus d\'un quart de ton portefeuille.',
+            'paper.confirm_reward_risk_below_1': 'Ton objectif rapporte moins que ce que ton stop risque.',
+            'paper.confirm_stop_kept': 'Stop gardé à {stop} : celui que tu as tapé ({asked}) protège moins, et le stop vaut pour toute la ligne.',
             // weekly_improvement — justification écrite quand plusieurs avertissements se cumulent
             'paper.confirm_justification_label': 'Pourquoi quand même ? (obligatoire, plusieurs avertissements cumulés)',
             'paper.confirm_justification_ph': "Explique par écrit pourquoi tu passes cet ordre malgré ces avertissements.",
@@ -3553,6 +3557,10 @@ const Lang = {
             'paper.confirm_no_stop': "No protective stop — your loss has no floor.",
             'paper.confirm_risk_high': 'Planned risk above 2% of capital — more than the method recommends per trade.',
             'paper.confirm_oversize': 'Position above a quarter of the portfolio — one line would weigh too much in the total.',
+            'paper.confirm_oversized': 'You are risking more than 2% of your starting capital on this order.',
+            'paper.confirm_concentration': 'This line weighs more than a quarter of your portfolio.',
+            'paper.confirm_reward_risk_below_1': 'Your target earns less than your stop puts at risk.',
+            'paper.confirm_stop_kept': 'Stop kept at {stop}: the one you typed ({asked}) protects less, and the stop covers the whole line.',
             // weekly_improvement — written justification when several warnings stack up
             'paper.confirm_justification_label': 'Why anyway? (required, several warnings stacked up)',
             'paper.confirm_justification_ph': 'Explain in writing why you are placing this order despite these warnings.',
@@ -6159,6 +6167,10 @@ const Lang = {
             'paper.confirm_no_stop': 'Nessuno stop di protezione — la tua perdita non ha un fondo.',
             'paper.confirm_risk_high': 'Rischio pianificato oltre il 2% del capitale — più di quanto il metodo raccomandi per operazione.',
             'paper.confirm_oversize': 'Posizione oltre un quarto del portafoglio — una sola riga peserebbe troppo sul totale.',
+            'paper.confirm_oversized': 'Con questo ordine rischi più del 2% del tuo capitale iniziale.',
+            'paper.confirm_concentration': 'Questa riga pesa più di un quarto del tuo portafoglio.',
+            'paper.confirm_reward_risk_below_1': 'Il tuo obiettivo rende meno di quanto rischia il tuo stop.',
+            'paper.confirm_stop_kept': 'Stop mantenuto a {stop}: quello che hai scritto ({asked}) protegge meno, e lo stop vale per tutta la riga.',
             // weekly_improvement — giustificazione scritta quando più avvisi si cumulano
             'paper.confirm_justification_label': 'Perché comunque? (obbligatorio, più avvisi cumulati)',
             'paper.confirm_justification_ph': 'Spiega per scritto perché passi questo ordine nonostante questi avvisi.',

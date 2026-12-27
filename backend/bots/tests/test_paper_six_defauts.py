@@ -8,18 +8,24 @@
   (f) le risque noté devenait celui du seul renfort.
 
 100 % hors ligne, aucun disque réel."""
+import inspect
+import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from backend.bots import paper_router as pr
 from backend.bots.paper import coach_trader as ct, convergence, llm, models, quotes
+from backend.bots.paper import risk
 from backend.bots.tests import test_paper_convergence as conv
 from backend.bots.tests.test_paper_convergence import (  # noqa: F401 — fixtures
     _isolate_data_dir, _no_market_mood_network, _no_telegram_channel, alice,
     sources)
+from backend.bots.tests.test_paper_router import buy, make_client, portfolio_of
 
 THESIS = "rupture de la résistance portée par le secteur"
 INVALIDATION = "retour sous le support en clôture"
@@ -631,3 +637,81 @@ def test_f_cloture_partielle_apres_renfort():
     assert pf.positions[0].risk_chf == pytest.approx(105.0)
     pr.close_position(pf, line, 15, 106.0, 1.0, "2026-11-04T11:00:00")
     assert pf.trades[1].risk_chf == pytest.approx(105.0)
+
+
+# =========================================================================== #
+# (e, suite) — l'humain dont le stop plus large est écarté doit le savoir
+# =========================================================================== #
+def _renfort(tmp_path, monkeypatch, side="buy", premier=95.0, second=90.0,
+             **ordre):
+    client, _ = make_client(tmp_path, monkeypatch)
+    buy(client, side=side, stop_loss=premier)
+    out = buy(client, side=side, stop_loss=second, **ordre)
+    return client, out
+
+
+def _gardes(out):
+    return [w for w in out["warnings"]
+            if isinstance(w, dict) and w.get("code") == "stop_kept"]
+
+
+@pytest.mark.parametrize("side,premier,second", [("buy", 95.0, 90.0),
+                                                 ("short", 105.0, 110.0)])
+def test_e_un_stop_plus_large_ecarte_est_signale(tmp_path, monkeypatch, side,
+                                                 premier, second):
+    client, out = _renfort(tmp_path, monkeypatch, side, premier, second)
+    assert _gardes(out) == [{"code": "stop_kept", "stop": premier,
+                             "asked": second, "currency": "CHF"}]
+    line = portfolio_of(client)["portfolio"]["positions"][0]
+    assert (line["qty"], line["stop_loss"]) == (20, premier)
+
+
+@pytest.mark.parametrize("side,premier,second", [
+    ("buy", 95.0, 95.0), ("buy", 95.0, 97.0), ("buy", None, 90.0),
+    ("buy", 95.0, None), ("short", 105.0, 105.0), ("short", 105.0, 103.0),
+    ("short", None, 110.0), ("short", 105.0, None),
+])
+def test_e_rien_a_signaler_quand_rien_n_est_ecarte(tmp_path, monkeypatch, side,
+                                                  premier, second):
+    assert _gardes(_renfort(tmp_path, monkeypatch, side, premier, second)[1]) == []
+
+
+def test_e_premiere_entree_et_sortie_sans_signalement(tmp_path, monkeypatch):
+    client, _ = make_client(tmp_path, monkeypatch)
+    assert _gardes(buy(client, stop_loss=90.0)) == []
+    assert _gardes(buy(client, side="sell", qty=5, stop_loss=80.0)) == []
+
+
+@pytest.mark.parametrize("kind,prix", [("limit", {"limit_price": 98.0}),
+                                       ("stop", {"stop_price": 103.0})])
+def test_e_un_ordre_en_attente_est_signale_quand_il_est_passe(
+        tmp_path, monkeypatch, kind, prix):
+    client, out = _renfort(tmp_path, monkeypatch, kind=kind, **prix)
+    assert out["fill"] is None
+    assert [w["asked"] for w in _gardes(out)] == [90.0]
+
+
+def test_e_la_porte_de_confirmation_n_en_parle_pas(tmp_path, monkeypatch):
+    client, _ = make_client(tmp_path, monkeypatch)
+    buy(client, stop_loss=95.0)
+    out = buy(client, stop_loss=90.0, confirmed=False)
+    assert out["needs_confirm"] is True
+    assert "stop_kept" not in json.dumps(out["warnings"])
+
+
+def test_e_chaque_code_d_avertissement_a_son_libelle_en_trois_langues():
+    codes = {"stop_kept"}
+    for fonction in (pr.compute_warnings, risk.preorder_warnings):
+        codes.update(re.findall(r'out\.append\("(\w+)"\)',
+                                inspect.getsource(fonction)))
+    assert {"no_thesis", "no_stop", "oversized", "concentration", "risk_high",
+            "oversize", "reward_risk_below_1"} <= codes
+    js = (Path(__file__).resolve().parents[3]
+          / "frontend" / "js" / "lang.js").read_text(encoding="utf-8")
+    blocs = re.split(r"^ {8}(?:fr|en|it): \{", js, flags=re.M)[1:]
+    assert len(blocs) == 3
+    for bloc in blocs:
+        for code in codes:
+            assert "'paper.confirm_%s':" % code in bloc, code
+        ligne = re.search(r"'paper\.confirm_stop_kept':.*", bloc).group(0)
+        assert "{stop}" in ligne and "{asked}" in ligne

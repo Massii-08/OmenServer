@@ -2347,7 +2347,15 @@ const PaperModule = {
         const label = Lang.t(key);
         // Un code que le frontend ne connaît pas encore reste lisible : la
         // clé elle-même vaut mieux qu'un texte vide (piège i18n #12).
-        return label.indexOf('paper.confirm_') === 0 ? String(code || '') : label;
+        if (label.indexOf('paper.confirm_') === 0) return String(code || '');
+        if (code !== 'stop_kept') return label;
+        // Deux stops très proches (devises à 4 décimales) ne doivent pas
+        // s'afficher identiques.
+        const stop = this._n(item.stop);
+        const asked = this._n(item.asked);
+        const dec = this._num(stop, 2) === this._num(asked, 2) ? 4 : 2;
+        return label.replace('{stop}', () => this._num(stop, dec))
+            .replace('{asked}', () => this._num(asked, dec));
     },
 
     _orderConfirmPanel(state) {
@@ -2650,12 +2658,12 @@ const PaperModule = {
         }
         this._orderConfirm = null;
 
-        // Les avertissements du backend (thèse vide, pas de stop, risque > 2 %)
-        // sont affichés — on AVERTIT, on ne bloque JAMAIS.
+        // Les avertissements du backend (thèse vide, pas de stop, risque > 2 %,
+        // stop plus large écarté) sont affichés — on AVERTIT, on ne bloque JAMAIS.
         const warnings = (d && Array.isArray(d.warnings)) ? d.warnings : [];
         warnings.forEach((w) => {
-            const txt = (w && typeof w === 'object') ? (w.message || w.detail || w.code || '') : w;
-            if (txt) this._toast('warn', String(txt));
+            const txt = w ? this._confirmMessage(w) : '';
+            if (txt) this._toast('warn', txt);
         });
         this._toast('success', Lang.t('paper.order_ok'));
         // L'ordre est PASSÉ : le brouillon a fait son travail, il disparaît.

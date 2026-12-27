@@ -5072,14 +5072,22 @@ def paper_place_order(data: OrderPayload,
     # Avertissements calculés sur la PROJECTION (avant exécution) : une position
     # en attente doit être avertie comme une position exécutée.
     projected = None
+    line_side = "long" if side == "buy" else "short"
+    existing = (_find_position(portfolio, symbol, line_side)
+                if side in ("buy", "short") else None)
     if side in ("buy", "short") and entry_estimate is not None:
-        existing = _find_position(portfolio, symbol,
-                                  "long" if side == "buy" else "short")
         held = existing.qty if existing is not None else 0
         projected = (held + qty) * entry_estimate * fx_rate
     equity = _coach_equity_chf(portfolio)
     warnings = compute_warnings(side, order.thesis, data.stop_loss, risk_chf,
                                 portfolio.initial_capital, projected, equity)
+    # Un renfort au stop plus large : ``_average_into`` garde celui de la ligne,
+    # il faut le dire. Lu AVANT ``execute_order``, qui modifie la ligne.
+    if existing is not None and data.stop_loss is not None \
+            and coach_trader._widens_stop(line_side, data.stop_loss,
+                                          existing.stop_loss):
+        warnings.append({"code": "stop_kept", "stop": existing.stop_loss,
+                         "asked": data.stop_loss, "currency": currency})
 
     # Porte de confirmation (LOT 3, C3) — AVANT toute exécution ou mise en
     # attente. ``level`` = le même prix de référence que ``risk_chf``/
