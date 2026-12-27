@@ -45,6 +45,8 @@ Un menu Minecraft ne se redessine pas tout seul : il y a donc un écran par tail
 
 - Essayé le 27/12/2026 avec le vrai jeu en 26.4.1 (Paper build 92), par un joueur sans droits d'admin : choix de la
   taille, création par lien, lien d'envoi dans le tchat, reprise d'une image, pose sur les cadres. Page d'envoi essayée à part.
+- GIF animés : même menu, essayé dans le jeu par lien. Un GIF chargé de 3 s en 8×6 a coûté environ 5 Mo d'envoi au joueur
+  à la pose, puis environ 70 Ko/s, sans ralentir le serveur (mesuré avec un seul joueur). Plus long ou plus grand = plus lourd.
 - Au démarrage, ImageFrame télécharge ses traductions depuis `api.loohpjames.com`. Si ce site est injoignable,
   le tchat affiche des codes comme `imageframe.messages.upload_link` et le lien d'envoi n'apparaît pas.
 - C'est le serveur qui télécharge les liens collés. S'il est ouvert à des inconnus, activer `RestrictImageUrl`.

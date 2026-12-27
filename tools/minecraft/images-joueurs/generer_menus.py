@@ -76,7 +76,7 @@ def dessin(l, h):
 def menus():
     ecrire("menu", {
         "type": "minecraft:multi_action", "title": "Mettre une image", "columns": 1,
-        "body": [message("C'est gratuit et illimité.")],
+        "body": [message("C'est gratuit et illimité. Images fixes et GIF animés.")],
         "actions": [
             bouton("Créer une image", ouvrir("taille/%dx%d" % DEPART)),
             bouton("Reprendre une image déjà faite", ouvrir("reprendre")),
@@ -94,6 +94,9 @@ def menus():
         "exit_action": bouton("Retour", ouvrir("menu"), 200)})
 
     fin = "Tu reçois un seul objet. Prends-le en main, puis clic droit sur un de tes cadres vides : tout le mur se remplit."
+    gif = {"text": "GIF animé : prends-le court, et pas trop grand au mur.", "color": "aqua"}
+    gif_lien = {"text": "GIF animé : le lien doit finir par .gif. Sinon, télécharge-le et passe par "
+                        "« Image de mon ordinateur ». Prends-le court, et pas trop grand au mur.", "color": "aqua"}
     for l in range(1, LARGEUR_MAX + 1):
         for h in range(1, HAUTEUR_MAX + 1):
             def vers(texte, nl, nh):
@@ -124,7 +127,7 @@ def menus():
                 "body": [choisie, message(
                     "1. Pose tes cadres au mur et donne un nom à l'image.\n"
                     "2. Après « Créer », ferme le menu avec Échap, ouvre le tchat et clique sur le lien jaune.\n"
-                    "3. Glisse ton image sur la page et valide. Tu as 5 minutes."), message(fin)],
+                    "3. Glisse ton image ou ton GIF sur la page et valide. Tu as 5 minutes."), message(gif), message(fin)],
                 "inputs": [nom],
                 "actions": [bouton("Créer", commande(f"imageframe create $(nom) upload {l} {h} combined"))],
                 "exit_action": retour})
@@ -132,7 +135,7 @@ def menus():
                 "type": "minecraft:multi_action", "title": "Image depuis un lien", "columns": 1,
                 "body": [choisie, message(
                     "Pose tes cadres au mur. Sur Internet : clic droit sur l'image, puis "
-                    "« Copier l'adresse de l'image ». Colle-la ici avec Ctrl+V."), message(fin)],
+                    "« Copier l'adresse de l'image ». Colle-la ici avec Ctrl+V."), message(gif_lien), message(fin)],
                 "inputs": [{"type": "minecraft:text", "key": "lien", "label": "Lien de l'image",
                             "width": 310, "max_length": 1500, "initial": ""}, nom],
                 "actions": [bouton("Créer", commande(f"imageframe create $(nom) $(lien) {l} {h} combined"))],
