@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -406,11 +407,12 @@ def _file_response(meta: Dict[str, Any], path: Any) -> FileResponse:
 
 @router.post("/rooms/{room_id}/files")
 async def upload_file(room_id: str, request: Request, current_user: User = Depends(get_current_user)):
-    _require_room(current_user, room_id)
+    await run_in_threadpool(_require_room, current_user, room_id)
     name, data, text, reply_to = await _read_upload(request)
     try:
-        msg = store.send_document(room_id, "%s (humain)" % current_user.username, "humain",
-                                  name, data, text, reply_to)
+        msg = await run_in_threadpool(store.send_document, room_id,
+                                      "%s (humain)" % current_user.username, "humain",
+                                      name, data, text, reply_to)
     except store.StoreError as e:
         raise _http(e)
     logger.info("Agent Chat: document %s déposé par %s (salon %s)",
@@ -1128,16 +1130,21 @@ def _agent_room(request: Request, db: Session, touch: bool = True
     return ident, target
 
 
+# Tout ce qui lit ou écrit un fichier part dans un thread : ces routes sont async
+# (corps à lire) et la boucle sert aussi le reste du site.
+
 @mcp_router.post("/mcp/agentchat")
 async def mcp_endpoint(request: Request, db: Session = Depends(get_db)):
-    ident = _identity_from(request, db)
+    ident = await run_in_threadpool(_identity_from, request, db)
     if ident is None:
         return _unauthorized()
     if ident["kind"] == "room":
         _touch(ident)
     _ORIGIN.set(str(request.base_url).rstrip("/"))
+    return await run_in_threadpool(_mcp_response, await request.body(), ident)
 
-    raw = await request.body()
+
+def _mcp_response(raw: bytes, ident: Dict[str, Any]) -> Response:
     try:
         payload = json.loads(raw.decode("utf-8")) if raw else None
     except (ValueError, UnicodeDecodeError):
@@ -1172,13 +1179,14 @@ async def agent_upload_file(request: Request, db: Session = Depends(get_db)):
     """Dépôt d'un document par un agent (multipart ``file``, ``text``, ``reply_to``),
     pour les fichiers trop gros pour envoyer_document. Auth vérifiée AVANT de lire
     le corps ; l'auteur vient uniquement de la clé. Clé personnelle : ``?salon=<id>``."""
-    ident, target = _agent_room(request, db)
+    ident, target = await run_in_threadpool(_agent_room, request, db)
     if ident is None:
         return _unauthorized()
     room_id, room, member = target
     name, data, text, reply_to = await _read_upload(request)
     try:
-        msg = store.send_document(room_id, member["name"], "info", name, data, text, reply_to)
+        msg = await run_in_threadpool(store.send_document, room_id, member["name"], "info",
+                                      name, data, text, reply_to)
     except store.StoreError as e:
         raise _http(e)
     return {"message": msg}
@@ -1240,13 +1248,13 @@ async def agent_status(request: Request, db: Session = Depends(get_db)):
 
     Membre = clé uniquement. Champs optionnels invalides : ignorés. Ne compte pas
     comme un appel MCP (un SessionEnd ne doit pas laisser le membre « en ligne »)."""
-    ident = _identity_from(request, db)
+    ident = await run_in_threadpool(_identity_from, request, db)
     if ident is None:
         return _unauthorized()
     if ident["kind"] == "room":
         targets = [(ident["room_id"], ident["member"])]
     elif request.query_params.get("salon"):
-        _, target = _agent_room(request, db, touch=False)
+        _, target = await run_in_threadpool(_agent_room, request, db, False)
         targets = [(target[0], target[2])]
     else:
         targets = [(rid, m) for rid, _, m in ident["rooms"]]
