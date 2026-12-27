@@ -134,6 +134,20 @@ def _calc_wake_timestamp(wake_hour: str) -> int:
     return int(wake_time.timestamp())
 
 
+def _program_wake(wake_ts: int) -> bool:
+    """Programme le réveil dans le BIOS, sans suspendre. False si rtcwake refuse."""
+    logger.info(f"🌙 rtcwake: réveil prévu à {datetime.fromtimestamp(wake_ts):%H:%M} (timestamp {wake_ts})")
+    # -m no : programme seulement le réveil ; -l : heure locale ; -t : timestamp
+    result = subprocess.run(
+        ["sudo", "rtcwake", "-m", "no", "-l", "-t", str(wake_ts)],
+        capture_output=True, text=True, timeout=10,
+    )
+    if result.returncode != 0:
+        logger.error(f"⚡ rtcwake -m no échoué: {result.stderr}")
+        return False
+    return True
+
+
 def shutdown_with_rtcwake(wake_hour: str) -> bool:
     """
     Met la machine en veille (suspend-to-RAM) et programme le réveil via rtcwake.
@@ -152,21 +166,9 @@ def shutdown_with_rtcwake(wake_hour: str) -> bool:
     Retourne False si la machine reste allumée.
     """
     wake_ts = _calc_wake_timestamp(wake_hour)
-    wake_dt = datetime.fromtimestamp(wake_ts)
-
     try:
-        logger.info(f"🌙 rtcwake: réveil prévu à {wake_dt.strftime('%H:%M')} (timestamp {wake_ts})")
-
         # Étape 1 : Programmer le timer RTC du BIOS (sans suspendre)
-        # -m no : programme seulement le réveil, ne suspend pas
-        # -l : utilise l'heure locale
-        # -t : timestamp de réveil
-        result = subprocess.run(
-            ["sudo", "rtcwake", "-m", "no", "-l", "-t", str(wake_ts)],
-            capture_output=True, text=True, timeout=10,
-        )
-        if result.returncode != 0:
-            logger.error(f"⚡ rtcwake -m no échoué: {result.stderr}")
+        if not _program_wake(wake_ts):
             return False
 
         logger.info("🌙 Timer RTC programmé — lancement du suspend via systemd")
@@ -305,9 +307,10 @@ def execute_scheduled_shutdown():
 
     Séquence complète :
     1. Vérifier que c'est bien activé
-    2. Arrêt gracieux de tous les services
-    3. Mettre à jour last_shutdown
-    4. Éteindre la machine avec rtcwake (réveil BIOS programmé)
+    2. Programmer le réveil ; refusé, rien n'est arrêté
+    3. Arrêt gracieux de tous les services
+    4. Mettre à jour last_shutdown
+    5. Mettre la machine en veille
     """
     config = get_power_schedule()
 
@@ -317,19 +320,31 @@ def execute_scheduled_shutdown():
 
     logger.info("🌙 === EXTINCTION PROGRAMMÉE DÉMARRÉE ===")
 
-    # 1. Arrêt gracieux de tous les services
-    summary = graceful_shutdown()
+    # 1. Le réveil d'abord : sans lui, on n'arrête rien
+    wake_hour = config["wake_hour"]
+    wake_ts = _calc_wake_timestamp(wake_hour)
+    try:
+        if not _program_wake(wake_ts):
+            logger.error("⚡ Réveil refusé : l'Omen reste allumé, rien n'est arrêté")
+            return
+    except Exception as e:  # rtcwake absent ou muet : shutdown_with_rtcwake a son repli
+        logger.error(f"⚡ Réveil non programmé: {e}")
 
-    # 2. Mettre à jour la config
-    config["last_shutdown"] = datetime.now().isoformat()
-    _save_config(config)
+    # 2. Arrêt gracieux de tous les services, puis mise à jour de la config
+    try:
+        graceful_shutdown()
+        config["last_shutdown"] = datetime.now().isoformat()
+        _save_config(config)
+    except Exception as e:
+        logger.error(f"⚡ Extinction abandonnée: {e}")
+        resume_after_failed_shutdown()
+        return
 
     # 3. Petit délai avant l'extinction pour s'assurer que tout est bien arrêté
     import time
     time.sleep(5)
 
-    # 4. Éteindre avec rtcwake (programme le réveil BIOS automatiquement)
-    wake_hour = config["wake_hour"]
+    # 4. Mettre en veille ; le réveil est reprogrammé, l'arrêt a pu durer
     logger.info(f"🌙 Extinction complète — Réveil BIOS prévu à {wake_hour}")
     if not shutdown_with_rtcwake(wake_hour):
         resume_after_failed_shutdown()
