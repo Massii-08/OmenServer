@@ -176,3 +176,14 @@ def test_coupure_minimale(tmp_path, champs, attendu):
 def test_devise_d_emission_pas_de_cotation(champs, attendu):
     bond, = lire({NOUS: {"api": [(cotation(NOUS), {"lastPrice": 99.0, **champs})]}}, NOUS)
     assert bond.currency == attendu
+
+
+@pytest.mark.parametrize("texte, coupon", [
+    ("Coupon\n-\nAccrued interest\n1.23 %", None),      # l'intérêt couru n'est pas le coupon
+    ("Coupon\nAccrued interest 1.23 %", None),
+    ("Kupon\n-\nStückzinsen 1,23 %", None),
+    ("Accrued interest\n1.23 %\nCoupon\n3.5 %", 3.5),
+    ("Interest rate 3,5 %", 3.5), ("Kupon\n3,5 %", 3.5)])
+def test_coupon_lu_dans_le_texte_de_la_page(texte, coupon):
+    bond, = lire({NOUS: {"texte": f"Last price\n99.50\n{texte}"}}, NOUS)
+    assert (bond.current_price, bond.coupon_rate) == (99.5, coupon)

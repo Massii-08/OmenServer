@@ -603,18 +603,16 @@ class BoerseScraper:
                 line_clean = line.strip()
                 line_lower = line_clean.lower()
                 
-                # Cerca la cedola
-                if bond.coupon_rate is None:
+                # Cerca la cedola (il rateo maturato, « accrued interest », non lo è)
+                if bond.coupon_rate is None and 'accrued' not in line_lower:
                     if any(kw in line_lower for kw in ['coupon', 'kupon', 'interest']):
-                        pct = self._extract_percentage_from_text(line_clean)
-                        if pct:
-                            bond.coupon_rate = pct
-                        else:
-                            for j in range(i, min(len(lines), i+2)):
-                                pct = self._extract_percentage_from_text(lines[j])
-                                if pct:
-                                    bond.coupon_rate = pct
-                                    break
+                        for near in lines[i:i+2]:
+                            if 'accrued' in near.lower():
+                                break
+                            pct = self._extract_percentage_from_text(near)
+                            if pct:
+                                bond.coupon_rate = pct
+                                break
                 
                 # Cerca la scadenza
                 if bond.maturity_date is None:
