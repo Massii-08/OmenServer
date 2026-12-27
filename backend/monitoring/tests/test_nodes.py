@@ -81,3 +81,20 @@ def test_une_ecriture_ratee_garde_l_ancienne_cle(panel, monkeypatch):
         m.setattr(nr.os, "fdopen", disque_plein)
         assert panel.client.post("/api/nodes/key/reset").status_code == 500
     assert panel.battement("pc").status_code == 200
+
+
+@pytest.mark.parametrize("valeur", ["NaN", "Infinity"])
+def test_une_mesure_impossible_ne_cache_pas_les_autres_pc(panel, valeur):
+    """Un capteur muet sur un PC ne doit pas vider le tableau de bord de tout le monde."""
+    panel.battement("pc-salon")
+    r = panel.client.post(
+        "/api/nodes/heartbeat",
+        content='{"hostname": "pc-bureau", "ram_percent": 40, "cpu_percent": %s, "temperature": %s}' % (valeur, valeur),
+        headers={"X-Agent-Key": panel.cle, "Content-Type": "application/json"})
+    assert r.status_code == 200
+    liste = panel.client.get("/api/nodes")
+    assert liste.status_code == 200
+    pcs = {pc["hostname"]: pc for pc in liste.json()}
+    assert sorted(pcs) == ["pc-bureau", "pc-salon"]
+    assert (pcs["pc-bureau"]["cpu_percent"], pcs["pc-bureau"]["temperature"]) == (0, None)
+    assert pcs["pc-bureau"]["ram_percent"] == 40

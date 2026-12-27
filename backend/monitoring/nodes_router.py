@@ -21,6 +21,7 @@ Routes:
 """
 
 import logging
+import math
 import os
 import secrets
 import time
@@ -125,6 +126,11 @@ class HeartbeatData(BaseModel):
     uptime_hours: float = 0
 
 
+def _rounded(value: float) -> float:
+    """Arrondie ; 0 si le capteur ne rend pas un vrai nombre, que le JSON refuse."""
+    return round(value, 1) if math.isfinite(value) else 0
+
+
 # --- Routes ---
 
 @router.post("/heartbeat")
@@ -138,16 +144,16 @@ def heartbeat(data: HeartbeatData, _key=Depends(_verify_agent_key)):
     _nodes[data.hostname] = {
         "hostname": data.hostname,
         "os": data.os,
-        "cpu_percent": round(data.cpu_percent, 1),
+        "cpu_percent": _rounded(data.cpu_percent),
         "cpu_count": data.cpu_count,
-        "ram_total_gb": round(data.ram_total_gb, 1),
-        "ram_used_gb": round(data.ram_used_gb, 1),
-        "ram_percent": round(data.ram_percent, 1),
-        "disk_total_gb": round(data.disk_total_gb, 1),
-        "disk_used_gb": round(data.disk_used_gb, 1),
-        "disk_percent": round(data.disk_percent, 1),
-        "temperature": round(data.temperature, 1) if data.temperature else None,
-        "uptime_hours": round(data.uptime_hours, 1),
+        "ram_total_gb": _rounded(data.ram_total_gb),
+        "ram_used_gb": _rounded(data.ram_used_gb),
+        "ram_percent": _rounded(data.ram_percent),
+        "disk_total_gb": _rounded(data.disk_total_gb),
+        "disk_used_gb": _rounded(data.disk_used_gb),
+        "disk_percent": _rounded(data.disk_percent),
+        "temperature": (_rounded(data.temperature) or None) if data.temperature else None,
+        "uptime_hours": _rounded(data.uptime_hours),
         "last_seen": now,
         "last_seen_iso": datetime.now().isoformat(),
     }
