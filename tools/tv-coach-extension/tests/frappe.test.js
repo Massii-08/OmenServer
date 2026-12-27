@@ -148,7 +148,12 @@ function inputValue(name) {
   return found && found[1];
 }
 
-test.after(function () { coach.stopTimers(); });
+/* Une demande sans réponse garderait le processus en vie. */
+const held = [];
+test.after(function () {
+  coach.stopTimers();
+  held.forEach((one) => one.resolve({}));
+});
 
 test('keydown, keypress et keyup ne sortent pas d’un champ', async () => {
   await openBuy();
@@ -333,7 +338,10 @@ test('réponses dans le désordre : la dernière demande gagne', async () => {
 /* Pré-contrôles en attente : chacun se résout ou échoue à la main. */
 function holdPrechecks() {
   const pending = [];
-  precheckReply = () => new Promise((resolve, reject) => { pending.push({ resolve, reject }); });
+  precheckReply = () => new Promise((resolve, reject) => {
+    pending.push({ resolve, reject });
+    held.push({ resolve });
+  });
   return pending;
 }
 
