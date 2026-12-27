@@ -138,8 +138,17 @@ const ECRANS = {
         await B.showScheduler(2); controler('tâches');
         await B.openEditor(2); controler('éditeur');
         assert.equal(site.id('bot-code-editor').value, P);
-        B._yieldState = { ...B._yieldState, file: { name: P }, jobId: 'j' };
-        if (B._renderYieldRunning) { B._yieldContainer = site.contenu(); B._renderYieldRunning({ progress: 1, total: 2, logs: [P], status: 'running', current: P }); controler('calcul en cours'); }
+        await B.openYieldBot(); B._handleYieldFile({ name: P + '.xlsx', size: 10 }); controler('fichier choisi');
+        assert.ok(site.id('yield-dropzone').textContent.includes(P));
+        const fin = { status: 'completed', progress: P, progress_percent: 100, filename: P, result_file: P, stats: {}, logs: [P] };
+        for (const [nom, ouvreur] of [['yield', 'openYieldBot'], ['scanner', 'openBondScanner']]) {
+            site.api[`GET /api/bots/${nom}/active`] = { found: true, job_id: 'j', status: 'running', filename: P, mode: 'all' };
+            site.api[`GET /api/bots/${nom}/status/{}`] = fin;
+            await B[ouvreur](); await site.horloge.avancer(50); controler(`${nom} en cours`);
+            assert.ok(site.contenu().textContent.includes(P));
+            await site.horloge.avancer(1500); controler(`${nom} terminé`);
+            assert.ok(site.contenu().textContent.includes(P));
+        }
     }],
     'sites web': [P => ({
         'GET /api/websites': [{ id: 2, name: P, description: P, site_type: P, status: P, port: 80, git_url: P, url: P, owner_id: 1 }],
