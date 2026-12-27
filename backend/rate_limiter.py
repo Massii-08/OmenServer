@@ -94,23 +94,20 @@ _store = RateLimitStore()
 
 def _get_client_ip(request: Request) -> str:
     """
-    IP de confiance pour la clé de rate-limit.
+    IP du visiteur, clé des deux limiteurs.
 
-    Sécurité : on ne fait PLUS confiance à `X-Forwarded-For` — en accès direct à
-    l'origine (hors Cloudflare), il est forgeable à chaque requête → un attaquant
-    contournait le rate-limit (chaque requête = une clé différente). On utilise
-    `CF-Connecting-IP` (posé par Cloudflare en prod) sinon l'IP TCP réelle.
+    Sécurité : le tunnel Cloudflare arrive depuis la machine elle-même, c'est la seule
+    connexion dont on croit `CF-Connecting-IP`. Un appareil du réseau local ou un
+    conteneur, qui joint le port 8000 en direct, écrit ce qu'il veut dans ses
+    en-têtes : pour lui, seule l'adresse TCP compte.
 
-    ⚠️ Déploiement : firewaller l'origine (port 8000) aux ranges IP Cloudflare pour
-    que `CF-Connecting-IP` soit fiable ; sinon un client direct peut le falsifier.
+    (Derrière le tunnel, uvicorn a déjà remplacé 127.0.0.1 par l'IP du visiteur ;
+    l'en-tête sert de repli s'il ne l'a pas fait.)
     """
-    # Cloudflare envoie l'IP réelle dans CF-Connecting-IP
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip:
-        return cf_ip
-
-    # IP directe (non falsifiable). On n'utilise volontairement pas X-Forwarded-For.
-    return request.client.host if request.client else "unknown"
+    host = request.client.host if request.client else "unknown"
+    if host in LOCAL_IPS:
+        return request.headers.get("CF-Connecting-IP") or host
+    return host
 
 
 async def rate_limit_middleware(request: Request, call_next):

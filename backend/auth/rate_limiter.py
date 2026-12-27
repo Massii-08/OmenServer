@@ -10,11 +10,14 @@ Sécurité :
     - Thread-safe via threading.Lock
 """
 
+import ipaddress
 import time
 import threading
 import logging
 from collections import defaultdict
 from fastapi import Request, HTTPException
+
+from backend.rate_limiter import _get_client_ip
 
 logger = logging.getLogger("omenserver")
 
@@ -31,25 +34,16 @@ _last_cleanup = time.time()
 
 def _client_ip(request: Request) -> str:
     """
-    IP de confiance pour la clé de rate-limit.
-
-    Sécurité : on n'utilise PLUS `X-Forwarded-For` comme source de vérité — en accès
-    direct à l'origine (hors Cloudflare), n'importe quel client peut le forger à chaque
-    requête, ce qui neutralisait totalement le rate-limit login (brute-force illimité).
-
-    On fait confiance à `CF-Connecting-IP` UNIQUEMENT (Cloudflare le pose toujours en
-    prod et un client direct ne gagne rien à l'usurper — il ne ferait que se créer une
-    clé arbitraire sans dé-corréler des autres clients direct, mais surtout le panel
-    DOIT être firewallé aux IP Cloudflare en prod pour que ce header soit fiable).
-    À défaut, on retombe sur `request.client.host` (l'IP TCP réelle, non falsifiable).
-
-    ⚠️ Déploiement : firewaller l'origine (port 8000) aux ranges IP Cloudflare, sinon
-    un attaquant accédant directement à l'origine peut poser un faux CF-Connecting-IP.
+    Même adresse que le limiteur général, sauf en IPv6 : une connexion Internet y
+    dispose de tout un réseau /64, on compte donc par /64 (changer d'adresse ne
+    remet pas les tentatives à zéro).
     """
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip:
-        return cf_ip
-    return request.client.host if request.client else "unknown"
+    ip = _get_client_ip(request)
+    try:
+        addr = ipaddress.IPv6Address(ip)
+    except ValueError:
+        return ip
+    return ip if addr.ipv4_mapped else str(ipaddress.IPv6Network((addr, 64), strict=False))
 
 
 def _cleanup_old_entries():
