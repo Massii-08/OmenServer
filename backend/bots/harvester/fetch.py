@@ -125,6 +125,7 @@ class HttpxFetcher(object):
         # un no-op pour ne pas toucher au DNS.
         self._url_guard = url_guard if url_guard is not None else _default_url_guard
         self.max_redirects = max_redirects
+        self.last_url = None  # type: Optional[str]   # adresse finale (redirections)
 
     def _get_client(self):
         if self._client is not None:
@@ -193,6 +194,7 @@ class HttpxFetcher(object):
                     text = resp.text
                     if is_challenge(text):
                         raise PushbackError("challenge page", status=sc, retry_after=None)
+                    self.last_url = str(resp.url)
                     return text
             if attempt < self.retries - 1:
                 self._sleep(1.0 * (attempt + 1))  # linear back-off (transient errors)

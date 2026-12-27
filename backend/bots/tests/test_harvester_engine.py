@@ -216,3 +216,53 @@ def test_engine_paces_by_pacer_interval_on_success(tmp_path):
                  sleep=lambda s: slept.append(s), pacer=pacer)
     eng.run()
     assert 3.0 in slept   # paced by pacer.interval(), not jitter
+
+
+# --- lien « suivant » : il part de la page affichée, pas de l'adresse demandée -------
+
+def _moisson(tmp_path, monkeypatch, depart, reponses):
+    """Moissonne ``depart`` sur un site factice : {adresse: html ou redirection}."""
+    import socket
+
+    import httpx
+
+    from backend.bots.harvester.fetch import HttpxFetcher, RateLimiter
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))])
+
+    def handler(request):
+        rep = reponses.get(str(request.url))
+        if rep is None:
+            return httpx.Response(404)
+        if rep.startswith("http"):
+            return httpx.Response(301, headers={"Location": rep})
+        return httpx.Response(200, text=rep)
+    store = _store(tmp_path)
+    store.add_todo(depart)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    Engine(store, Recipe.from_dict(LISTING_RECIPE),
+           HttpxFetcher(RateLimiter(0.0), client=client, sleep=lambda s: None),
+           FieldPolicy(allowed=["title", "price"]), PLAN, sleep=lambda s: None).run()
+    return [r["title"] for r in store.records()]
+
+
+def test_lien_suivant_relatif_apres_redirection(tmp_path, monkeypatch):
+    assert _moisson(tmp_path, monkeypatch, "https://x.test/liste", {
+        "https://x.test/liste": "https://x.test/liste/",
+        "https://x.test/liste/": PAGE1,                    # suivant : page-2.html
+        "https://x.test/liste/page-2.html": PAGE2}) == ["A", "B"]
+
+
+def test_lien_suivant_absolu_apres_redirection_vers_www(tmp_path, monkeypatch):
+    absolu = PAGE1.replace("page-2.html", "https://www.x.test/page-2.html")
+    assert _moisson(tmp_path, monkeypatch, "https://x.test/", {
+        "https://x.test/": "https://www.x.test/",
+        "https://www.x.test/": absolu,
+        "https://www.x.test/page-2.html": PAGE2}) == ["A", "B"]
+
+
+def test_lien_suivant_vers_un_autre_site_reste_refuse(tmp_path, monkeypatch):
+    ailleurs = PAGE1.replace("page-2.html", "https://autre.test/page-2.html")
+    assert _moisson(tmp_path, monkeypatch, "https://x.test/", {
+        "https://x.test/": ailleurs,
+        "https://autre.test/page-2.html": PAGE2}) == ["A"]

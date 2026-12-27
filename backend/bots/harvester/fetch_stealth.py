@@ -221,6 +221,7 @@ class StealthFetcher:
         self.solve_poll_s = solve_poll_s
         self._clock = clock
         self._url_guard = url_guard     # None = pas de contrôle (tests offline)
+        self.last_url = None  # type: Optional[str]   # adresse finale (redirections)
         if should_stop is not None:
             self._should_stop = should_stop
         elif run_dir:
@@ -281,7 +282,8 @@ class StealthFetcher:
         suit les redirections tout seul."""
         landed = getattr(session, "url", None)
         if callable(landed):
-            self._check(landed())
+            self.last_url = landed()
+            self._check(self.last_url)
         return session.content()
 
     def _dump_block(self, session: "BrowserSession", url: str) -> None:
