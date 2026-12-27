@@ -1378,7 +1378,7 @@ const App = {
  }).join('');
 
  return '<div style="padding:12px 0;border-bottom:1px solid var(--border);">'
- + '<div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;" onclick="App._toggleUserDetails(' + u.id + ')">'
+ + '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;cursor:pointer;" onclick="App._toggleUserDetails(' + u.id + ')">'
  + '<div style="display:flex;align-items:center;gap:12px;">'
  + '<div style="width:36px;height:36px;border-radius:50%;background:' + (u.is_admin ? 'var(--violet)' : 'var(--bg-elev-1)') + ';display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:' + (u.is_admin ? 'white' : 'var(--text-muted)') + '">' + esc((u.username || '?').charAt(0).toUpperCase()) + '</div>'
  + '<div>'
@@ -1403,7 +1403,7 @@ const App = {
  + '</select>'
  + '<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();App._confirmDeleteUser(' + u.id + ')" style="padding:4px 8px;font-size:12px;">' + Lang.t('users.delete_btn') + '</button>'
  : '<span style="font-size:12px;color:var(--accent);font-weight:600;">' + Lang.t('users.you') + '</span>')
- + '<span id="user-chevron-' + u.id + '" style="font-size:10px;color:var(--text-muted);transition:transform .2s;"></span>'
+ + '<span id="user-chevron-' + u.id + '" style="display:inline-block;font-size:12px;color:var(--text-muted);transition:transform .2s;">▾</span>'
  + '</div>'
  + '</div>'
  // Collapsible details

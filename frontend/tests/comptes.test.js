@@ -119,3 +119,10 @@ test('compte créé par l\'admin : le minimum annoncé est celui du serveur (8)'
     assert.equal(site.ecritures().length, avant);
     assert.match(site.id('create-user-msg').textContent, /8/);
 });
+
+test('la ligne d\'un compte montre qu\'elle se déplie, et passe à la ligne sur un téléphone', async () => {
+    const { site } = await pageComptes({}, {});
+    const fleche = site.document.querySelector('[id^="user-chevron-"]');
+    assert.equal(fleche.textContent, '▾');
+    assert.match(fleche.parentElement.parentElement.getAttribute('style'), /flex-wrap:\s*wrap/);
+});
