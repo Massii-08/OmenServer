@@ -315,6 +315,10 @@
   color: var(--omen-text);
 }
 
+.omen-field select {
+  width: 160px;
+}
+
 /* Note rapide au carnet d'idées : deux lignes, jamais redimensionnable en
    largeur (le panneau fait 320 px et doit le rester). */
 .omen-textarea {

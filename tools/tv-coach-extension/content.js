@@ -2413,9 +2413,12 @@
     }
     if (field === 'macro_theme') {
       var theme = String(target.value);
-      if (state.ticket) { state.ticket.macro_theme = MACRO_THEMES.indexOf(theme) === -1 ? '' : theme; }
+      if (state.ticket) {
+        state.ticket.macro_theme = MACRO_THEMES.indexOf(theme) === -1 ? '' : theme;
+        if (state.ticket.macro_theme) { state.ticket.status = ''; }
+      }
       /* Choix fait : le menu rend la main, les rendus reprennent. */
-      if (event.type === 'change' && typeof target.blur === 'function') { target.blur(); }
+      if (event.type === 'change' && typeof target.blur === 'function') { target.blur(); render(); }
       return;
     }
     if (!state.ticket) { return; }

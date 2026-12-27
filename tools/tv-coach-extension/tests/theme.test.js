@@ -173,7 +173,7 @@ test('confirmer un achat sans thème ne part pas ; avec « fed », il part', asy
   const select = choose('fed');
   assert.strictEqual(coach.state.ticket.macro_theme, 'fed');
   assert.ok(select.blurred, 'le menu doit rendre la main après le choix');
-  coach.render();
+  assert.strictEqual(coach.state.ticket.status, '', 'l’avertissement reste affiché');
   html = shadow().innerHTML;
   assert.ok(html.indexOf('<option value="fed" selected>') !== -1,
             'le choix ne survit pas au rendu');
