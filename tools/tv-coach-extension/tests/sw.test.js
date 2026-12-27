@@ -532,3 +532,21 @@ test('un onglet réveille le service worker sans faire oublier les autres', asyn
   await w.avance(5 * SECONDE);
   assert.deepStrictEqual(Object.keys(w.contexte.subscribers).sort(), ['7', '8']);
 });
+
+/* ------------------------------------------------------------------ */
+/* Appels HTTP                                                         */
+/* ------------------------------------------------------------------ */
+
+test('le jeton ne part que vers l’adresse réglée', async () => {
+  const w = monde();
+  w.reveil();
+  for (const chemin of ['/brief?symbol=KO', 'https://ailleurs.invalid/api/paper/brief',
+                        'HTTP://ailleurs.invalid/x', '//ailleurs.invalid/x']) {
+    await w.message({ type: 'api', path: chemin, method: 'GET' }, 7);
+  }
+  assert.strictEqual(w.requetes.length, 4);
+  assert.strictEqual(w.requetes[0].url, OMEN + '/api/paper/brief?symbol=KO');
+  assert.strictEqual(w.requetes[0].init.headers.Authorization, 'Bearer jeton-1');
+  const origines = w.requetes.map(function (r) { return new URL(r.url).origin; });
+  assert.deepStrictEqual(origines, [OMEN, OMEN, OMEN, OMEN]);
+});

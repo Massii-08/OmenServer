@@ -98,9 +98,10 @@ function sessionSet(key, value) {
 /* Appels HTTP                                                         */
 /* ------------------------------------------------------------------ */
 
+/** Toujours sous l'adresse réglée : c'est là, et nulle part ailleurs, que
+ *  ``fetchApi`` envoie le jeton. Une adresse complète n'est pas suivie. */
 function apiUrl(base, path) {
   var clean = String(path || '');
-  if (/^https?:\/\//i.test(clean)) { return clean; }
   if (clean.indexOf(API_PREFIX) !== 0) { clean = API_PREFIX + clean; }
   return String(base || DEFAULTS.api_base).replace(/\/+$/, '') + clean;
 }
