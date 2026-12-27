@@ -274,19 +274,24 @@ class ChangePasswordRequest(BaseModel):
 @router.put("/change-password")
 def change_password(
     request: ChangePasswordRequest,
+    http_request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
     Changer le mot de passe de l'utilisateur connecté.
     Nécessite le mot de passe actuel pour confirmer l'identité.
+    Même limite que la connexion : une session volée ne sert pas à le deviner.
     """
+    check_rate_limit(http_request, endpoint="password")
+
     # Vérifier l'ancien mot de passe
     if not verify_password(request.current_password, current_user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Mot de passe actuel incorrect"
         )
+    reset_rate_limit(http_request, endpoint="password")
 
     # Vérifier que le nouveau mot de passe est différent
     if request.current_password == request.new_password:

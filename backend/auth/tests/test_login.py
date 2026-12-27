@@ -56,3 +56,33 @@ def test_un_nom_inconnu_coute_le_meme_calcul_qu_un_mauvais_mot_de_passe(client, 
 def test_le_bon_mot_de_passe_ouvre_toujours(client, calculs):
     assert client.post("/api/auth/login", data={"username": "ada", "password": "motdepasse"}).status_code == 200
     assert len(calculs) == 1
+
+
+# Une session volée ne doit pas servir à deviner le mot de passe du compte ----------
+
+@pytest.fixture
+def changer(client):
+    """``changer(actuel, nouveau)`` → statut HTTP, avec la session d'ada."""
+    session = client.post("/api/auth/login", data={"username": "ada", "password": "motdepasse"}).json()
+
+    def f(actuel, nouveau="nouveau-mot"):
+        r = client.put("/api/auth/change-password",
+                       headers={"Authorization": "Bearer " + session["access_token"]},
+                       json={"current_password": actuel, "new_password": nouveau})
+        session.update(r.json())
+        return r.status_code
+    return f
+
+
+def test_changer_de_mot_de_passe_a_la_limite_de_la_connexion(changer, calculs):
+    assert [changer("faux-%d" % i) for i in range(5)] == [400] * 5
+    del calculs[:]
+    assert changer("motdepasse") == 429         # même le bon : on ne sait pas qui essaie
+    assert calculs == []
+
+
+def test_le_bon_mot_de_passe_remet_le_compteur_a_zero(changer):
+    assert [changer("faux") for _ in range(4)] == [400] * 4
+    assert changer("motdepasse", "court") == 400        # reconnu, mais le nouveau est refusé
+    assert changer("motdepasse") == 200
+    assert [changer("faux") for _ in range(6)] == [400] * 5 + [429]
