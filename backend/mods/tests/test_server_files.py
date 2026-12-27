@@ -16,10 +16,11 @@ from backend.config import settings
 from backend.game_server.models import GameServer
 from backend.game_server.tests.conftest import OWNER_ID, build_client
 from backend.game_server.tests.faux_docker import ErreurDocker, FauxConteneur, brancher
-from backend.mods import plugin_router
+from backend.mods import plugin_router, server_files
 from backend.mods import router as mods_router
 
 CDN = "https://mediafilez.forgecdn.net/files/1/2/fichier"
+EDGE = "https://edge.forgecdn.net/files/1/2/depart"
 
 # route d'installation, champ du nom, route de la liste, clé de la liste, dossier du jeu, extension
 SORTES = [
@@ -147,6 +148,45 @@ def test_un_telechargement_rate_n_installe_rien(serveur, client, cdn, route, cha
         cdn[CDN] = (code, {}, b"")
         assert installer(client, route, champ, f"a{ext}").status_code == 500
     assert client.get(liste).json()["count"] == 0
+
+
+@pytest.mark.parametrize("route, champ, liste, cle, dossier, ext", SORTES)
+@pytest.mark.parametrize("suite", [CDN, "/files/1/2/fichier"])
+def test_curseforge_redirige_vers_le_vrai_fichier(serveur, client, cdn, suite, route, champ, liste, cle, dossier, ext):
+    """L'adresse que donne CurseForge (edge.forgecdn.net) répond toujours 302."""
+    cdn[EDGE] = (302, {"Location": suite}, b"")
+    cdn["https://edge.forgecdn.net/files/1/2/fichier"] = cdn[CDN]
+    r = installer(client, route, champ, f"a{ext}", EDGE)
+    assert r.status_code == 200, r.text
+    assert serveur.lire(f"{dossier}/a{ext}") == b"PK contenu"
+
+
+@pytest.mark.parametrize("ailleurs", [
+    "http://127.0.0.1:8000/x", "http://169.254.169.254/", "https://evil.com/x.jar", "//evil.com/x.jar",
+    "file:///etc/passwd"])
+def test_une_redirection_ne_mene_que_vers_un_cdn_permis(serveur, client, cdn, ailleurs):
+    cdn[EDGE] = (302, {"Location": ailleurs}, b"")
+    assert installer(client, "/api/mods/install", "mod_name", "a.jar", EDGE).status_code == 400
+    assert cdn.vues == [EDGE]
+
+
+def test_une_redirection_en_boucle_s_arrete(serveur, client, cdn):
+    cdn[EDGE] = (302, {"Location": EDGE}, b"")
+    r = installer(client, "/api/mods/install", "mod_name", "a.jar", EDGE)
+    assert r.status_code == 500 and "redirections" in r.json()["detail"]
+    assert client.get("/api/mods/server/1").json()["count"] == 0
+
+
+def test_un_fichier_coupe_ou_trop_gros_n_est_pas_installe(serveur, client, cdn, monkeypatch):
+    def coupe(self, taille):
+        yield b"PK"
+        raise requests.exceptions.ChunkedEncodingError("IncompleteRead(2 bytes read, 8 more expected)")
+    with monkeypatch.context() as m:
+        m.setattr(requests.Response, "iter_content", coupe)
+        assert installer(client, "/api/mods/install", "mod_name", "a.jar").status_code == 500
+    monkeypatch.setattr(server_files, "MAX_DOWNLOAD_MB", 0)
+    assert installer(client, "/api/mods/install", "mod_name", "a.jar").status_code == 400
+    assert client.get("/api/mods/server/1").json()["count"] == 0
 
 
 def test_les_mods_restes_sur_la_machine_sont_comptes_pas_effaces(serveur, client, hote, caplog):

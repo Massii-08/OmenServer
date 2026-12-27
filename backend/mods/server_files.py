@@ -11,6 +11,7 @@ RuntimeError = le CDN ou Docker n'a pas répondu.
 import logging
 import re
 import tempfile
+from urllib.parse import urljoin
 
 import requests
 
@@ -54,19 +55,27 @@ def _check_name(filename: str):
 
 
 def _download(url: str, target):
-    """Copie le fichier dans `target`, sans le garder en mémoire."""
-    _check_url(url)
+    """Copie le fichier dans `target`, sans le garder en mémoire. CurseForge
+    redirige toujours (edge → mediafilez) : chaque étape repasse la garde, une
+    redirection ne mène donc que vers un CDN permis."""
     try:
-        with requests.get(url, stream=True, timeout=30, allow_redirects=False,
-                          headers={"User-Agent": USER_AGENT}) as r:
-            if r.status_code != 200:
-                raise RuntimeError(f"Téléchargement impossible : le site a répondu {r.status_code}")
-            for chunk in r.iter_content(64 * 1024):
-                target.write(chunk)
-                if target.tell() > MAX_DOWNLOAD_MB * 1024 * 1024:
-                    raise ValueError(f"Fichier trop volumineux (max {MAX_DOWNLOAD_MB} Mo)")
+        for _ in range(5):
+            _check_url(url)
+            with requests.get(url, stream=True, timeout=30, allow_redirects=False,
+                              headers={"User-Agent": USER_AGENT}) as r:
+                if r.is_redirect:
+                    url = urljoin(url, r.headers["Location"])
+                    continue
+                if r.status_code != 200:
+                    raise RuntimeError(f"Téléchargement impossible : le site a répondu {r.status_code}")
+                for chunk in r.iter_content(64 * 1024):
+                    target.write(chunk)
+                    if target.tell() > MAX_DOWNLOAD_MB * 1024 * 1024:
+                        raise ValueError(f"Fichier trop volumineux (max {MAX_DOWNLOAD_MB} Mo)")
+                return
     except OSError as e:  # réseau (requests) ou disque plein
         raise RuntimeError(f"Téléchargement impossible : {e}")
+    raise RuntimeError("Téléchargement impossible : trop de redirections")
 
 
 def install(docker_id: str, folder: str, download_url: str, filename: str):
