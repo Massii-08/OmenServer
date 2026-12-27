@@ -574,8 +574,9 @@ def delete_server(
     if server.docker_id:
         try:
             docker_manager.delete_container(server.docker_id)
-        except RuntimeError:
-            pass
+        except RuntimeError as e:
+            # Sans sa ligne en base, le conteneur tournerait sans que personne le voie
+            raise HTTPException(status_code=500, detail=f"Rien n'a été supprimé. {e}")
 
     # Supprimer aussi les accès partagés
     from backend.auth.shared_access import SharedAccess

@@ -556,16 +556,21 @@ def get_container_logs(docker_id: str, tail: int = 100) -> str:
 
 
 def delete_container(docker_id: str) -> bool:
-    """Supprime un conteneur Docker (l'arrête d'abord si nécessaire)."""
+    """Supprime un conteneur Docker (l'arrête d'abord si nécessaire). Déjà absent =
+    déjà fait. Ses volumes restent : le journal garde leur nom, seul moyen de les
+    retrouver ensuite."""
     client = _get_docker_client()
     if not client:
         raise RuntimeError("Docker non disponible")
     try:
         container = client.containers.get(docker_id)
+        volumes = [m.get("Name") or m.get("Source") or "?" for m in container.attrs.get("Mounts") or []]
         container.remove(force=True)
-        logger.info(f"Conteneur supprimé: {container.short_id}")
+        logger.info(f"Conteneur supprimé: {container.short_id} (volumes gardés: {', '.join(volumes) or 'aucun'})")
         return True
     except Exception as e:
+        if getattr(e, "status_code", None) == 404:
+            return True
         logger.error(f"Erreur suppression: {e}")
         raise RuntimeError(f"Impossible de supprimer: {e}")
 
