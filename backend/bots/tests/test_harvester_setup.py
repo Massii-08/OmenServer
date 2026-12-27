@@ -103,3 +103,9 @@ def test_build_setup_caps_sample_to_ten():
 
     out = build_setup("u", "x", fetch_full=fake_fetch_full, claude=fake_claude)
     assert len(out["sample"]) == 10
+
+
+def test_le_setup_ne_propose_que_ce_que_le_moteur_sait_faire():
+    """Un plan « sitemap » était moissonné sur une seule page puis dit terminé."""
+    p = build_setup_prompt("https://x.test/p1", "titre", "<p>x</p>", "facile")
+    assert '"mode": "pagination"' in p and "sitemap" not in p

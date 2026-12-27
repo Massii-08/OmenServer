@@ -155,3 +155,84 @@ def _filter(url, source_url):
         return _same_host_public_filter(url, source_url)
     finally:
         ng._default_resolver = orig
+
+
+# ============================================================================
+#  robots.txt, échantillon du setup, navigateur : la même garde que les pages
+# ============================================================================
+
+PUBLIC, INTERNE = "http://93.184.216.34", "http://127.0.0.1:8000"
+
+
+@pytest.fixture
+def reseau(monkeypatch):
+    """httpx sans réseau : l'adresse publique renvoie vers une adresse interne."""
+    vus = []
+
+    def handler(request):
+        vus.append(request.url.host)
+        if request.url.host == "127.0.0.1":
+            return httpx.Response(200, text="User-agent: *\nCrawl-delay: 42\nINTERNE")
+        return httpx.Response(302, headers={"Location": INTERNE + "/api"})
+    vrai = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: vrai(
+        transport=httpx.MockTransport(handler), **kw))
+    return vus
+
+
+def test_robots_ne_suit_pas_une_redirection_interne(reseau):
+    from backend.bots.harvester import __main__ as entry
+    from backend.bots.harvester.robots import resolve_base_interval
+    assert resolve_base_interval(1.5, PUBLIC + "/p", entry._default_robots_get) == 1.5
+    assert resolve_base_interval(1.5, INTERNE + "/p", entry._default_robots_get) == 1.5
+    assert "127.0.0.1" not in reseau
+
+
+def test_setup_ne_lit_jamais_une_page_interne(reseau):
+    from backend.bots import harvester_router as hr
+    for url in (PUBLIC + "/", INTERNE + "/"):
+        with pytest.raises(FetchError):
+            hr._fetch_full(url)
+    assert "127.0.0.1" not in reseau
+
+
+class _Navigateur(object):
+    """Le navigateur suit les redirections tout seul : ``arrivee`` = où il finit."""
+
+    def __init__(self, arrivee=None):
+        self.arrivee = arrivee
+        self.visites = []
+
+    def goto(self, url):
+        self.visites.append(url)
+
+    def title(self):
+        return "Page"
+
+    def content(self):
+        return "<html>INTERNE</html>"
+
+    def url(self):
+        return self.arrivee or self.visites[-1]
+
+
+def _furtif(depart, session):
+    from backend.bots.harvester import __main__ as entry
+    f = entry._build_fetcher("stealth", _silent_rate(), depart)
+    f._session, f._sleep = session, lambda s: None
+    return f
+
+
+def test_navigateur_ne_part_pas_vers_une_adresse_interne():
+    nav = _Navigateur()
+    with pytest.raises(FetchError):
+        _furtif(INTERNE + "/", nav).get(INTERNE + "/")
+    assert nav.visites == []
+
+
+def test_navigateur_redirige_vers_une_adresse_interne_ne_rend_rien():
+    with pytest.raises(FetchError):
+        _furtif(PUBLIC + "/", _Navigateur(INTERNE + "/admin")).get(PUBLIC + "/")
+    # Une redirection publique reste suivie.
+    f = _furtif(PUBLIC + "/", _Navigateur("http://8.8.8.8/liste/"))
+    assert f.get(PUBLIC + "/") == "<html>INTERNE</html>"

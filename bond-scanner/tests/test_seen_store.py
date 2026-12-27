@@ -1,4 +1,5 @@
 """Unit tests for scanner/seen_store.py — mémoire des rejetés (TTL 60j)."""
+import json
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -38,7 +39,7 @@ class TestSeenStore(unittest.TestCase):
         s.add_many(['XX'])
         # Backdate au-delà des 60j
         s._data['XX']['date'] = (date.today() - timedelta(days=61)).isoformat()
-        s._save()
+        s.path.write_text(json.dumps(s._data))
         s2 = SeenStore(self.path)
         self.assertFalse(s2.contains('XX'))  # expiré → re-évaluable
 
@@ -46,7 +47,7 @@ class TestSeenStore(unittest.TestCase):
         s = SeenStore(self.path)
         s.add_many(['YY'])
         s._data['YY']['date'] = (date.today() - timedelta(days=59)).isoformat()
-        s._save()
+        s.path.write_text(json.dumps(s._data))
         s2 = SeenStore(self.path)
         self.assertTrue(s2.contains('YY'))  # 59j < 60j → encore skippé
 
@@ -54,7 +55,7 @@ class TestSeenStore(unittest.TestCase):
         s = SeenStore(self.path)
         s.add_many(['FRESH'])
         s._data['OLD'] = {'date': (date.today() - timedelta(days=70)).isoformat(), 'reason': ''}
-        s._save()
+        s.path.write_text(json.dumps(s._data))
         removed = s.prune()
         self.assertEqual(removed, 1)
         self.assertTrue(s.contains('FRESH'))

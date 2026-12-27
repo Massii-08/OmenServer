@@ -16,15 +16,20 @@ prix courant (coupon fixe + prix variable). Un bond rejeté à 3,6% aujourd'hui
 peut passer 4% si son prix baisse. 60j = on évite le re-scan inutile à court
 terme mais on rattrape les opportunités si le marché bouge.
 
-Stockage : ~/.cache/bond-scanner-seen.json {isin: {date, reason}}.
+Un rejet ne vaut que pour les critères du scan qui l'a prononcé : un scan plus
+LARGE (rating plus bas, yield plus bas…) revoit le titre. Une entrée sans critères
+(écrite avant le 27/12/2026) reste valable jusqu'à son expiration.
+
+Stockage : ~/.cache/bond-scanner-seen.json {isin: {date, reason, criteria}}.
 """
 from __future__ import annotations
 
-import json
 import logging
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Iterable, Optional
+
+from scanner import json_store
 
 logger = logging.getLogger(__name__)
 
@@ -41,19 +46,11 @@ class SeenStore:
         self._load()
 
     def _load(self):
-        try:
-            self._data = json.loads(self.path.read_text())
-            if not isinstance(self._data, dict):
-                self._data = {}
-        except (FileNotFoundError, json.JSONDecodeError):
-            self._data = {}
+        self._data = json_store.load(self.path)
 
-    def _save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
-
-    def contains(self, isin: str) -> bool:
-        """True si cet ISIN a été rejeté il y a MOINS de 60j (donc à skipper)."""
+    def contains(self, isin: str, criteria=None) -> bool:
+        """True si cet ISIN a été rejeté il y a MOINS de 60j (donc à skipper),
+        et que `criteria` (ScanCriteria) le rejetterait encore."""
         if not isin:
             return False
         entry = self._data.get(isin)
@@ -65,20 +62,20 @@ class SeenStore:
             return False
         if date.today() - seen_date > SEEN_TTL:
             return False  # expiré → re-évaluable (le prix a pu bouger)
-        return True
+        old = entry.get('criteria')
+        return not (criteria and old and criteria.wider_than(old))
 
-    def add_many(self, isins: Iterable[str], reason: str = '') -> int:
+    def add_many(self, isins: Iterable[str], reason: str = '', criteria=None) -> int:
         """Enregistre des ISINs rejetés (date du jour). Returns nb nouveaux/MAJ."""
-        today = date.today().isoformat()
-        n = 0
-        for isin in isins:
-            if not isin:
-                continue
-            self._data[isin] = {'date': today, 'reason': reason[:40]}
-            n += 1
-        if n:
-            self._save()
-        return n
+        entry = {'date': date.today().isoformat(), 'reason': reason[:40]}
+        if criteria:
+            entry['criteria'] = criteria.to_dict()
+        new = {isin: entry for isin in isins if isin}
+        data = json_store.change(self.path, lambda d: d.update(new))
+        if data is None:
+            return 0
+        self._data = data
+        return len(new)
 
     def count(self) -> int:
         return len(self._data)
@@ -86,19 +83,22 @@ class SeenStore:
     def prune(self) -> int:
         """Supprime les entrées expirées (> 60j). Returns nb supprimés."""
         today = date.today()
-        before = len(self._data)
-        kept = {}
-        for isin, entry in self._data.items():
-            try:
-                if today - date.fromisoformat(entry.get('date', '')) <= SEEN_TTL:
-                    kept[isin] = entry
-            except ValueError:
-                continue
-        self._data = kept
-        removed = before - len(self._data)
-        if removed:
-            self._save()
-        return removed
+        removed = []
+
+        def edit(data):
+            for isin, entry in list(data.items()):
+                try:
+                    if today - date.fromisoformat(entry.get('date', '')) <= SEEN_TTL:
+                        continue
+                except ValueError:
+                    pass
+                removed.append(data.pop(isin))
+
+        data = json_store.change(self.path, edit)
+        if data is None:
+            return 0
+        self._data = data
+        return len(removed)
 
     def reset(self) -> int:
         n = len(self._data)

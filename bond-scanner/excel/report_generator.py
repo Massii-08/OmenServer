@@ -18,6 +18,7 @@ from datetime import date, datetime
 from typing import List, Dict
 
 import openpyxl
+from openpyxl.comments import Comment
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
@@ -98,6 +99,8 @@ def _format_as_k(value) -> str:
         k_value = int(num / 1000)
         if k_value == 0:
             return str(int(num))
+        if num < 1_000_000 and num % 1000:
+            return f"{num:,.0f}"  # Un taglio da 1500 non è « 1k »
         return f"{k_value:,}k"
     except (ValueError, TypeError):
         return str(value) if value else ""
@@ -165,36 +168,34 @@ class ReportGenerator:
             timed_out: Se True, prepende un banner ai criteri segnalando
                        che la scansione è stata interrotta dal timeout
                        45 min (Task 18) e che i risultati sono parziali.
-            quota_exhausted: Se True, prepende un banner sull'esaurimento
-                       della quota Brave Search API (1000 req/mese free
-                       dépassées). Lo scan è stato interrotto perché
-                       impossibile recuperare altri rating Fitch.
+            quota_exhausted: Se True, prepende un banner : Fitch non risponde
+                       più, lo scan è stato interrotto perché impossibile
+                       recuperare altri rating.
 
         Returns:
             Percorso del file generato
         """
+        avviso = ""     # riga 1 di ogni foglio : dichiara i risultati parziali
         if quota_exhausted:
-            # Banner prioritario : se la quota è esaurita c'est probablement
-            # la cause principale de l'interruption, à signaler en premier.
-            criteria_info = (
-                "🚫 BRAVE SEARCH API QUOTA ESAURITA — IMPOSSIBILE RECUPERARE "
-                "ALTRI RATING FITCH. RISULTATI PARZIALI (solo i bond rated "
-                "prima dell'esaurimento + quelli già in cache). Pose une "
-                "nouvelle clé via le panel admin OR upgrade le plan Brave. "
-                + criteria_info
+            # Banner prioritario : è la causa dell'interruzione.
+            avviso = (
+                "🚫 FITCH NON RISPONDE — SCANSIONE INTERROTTA, RISULTATI "
+                "PARZIALI (solo i bond con un rating già ottenuto). Rilancia "
+                "la scansione più tardi. "
+                + avviso
             )
         if quota_low:
             # Réserve Brave ≤ 50 → arrêt préventif (garde-fou Massii).
-            criteria_info = (
+            avviso = (
                 "🛑 RÉSERVE BRAVE ≤ 50 REQUÊTES — SCAN ARRÊTÉ POUR PRÉSERVER "
                 "LA QUOTA. RÉSULTATS PARTIELS. Attends le reset mensuel ou "
                 "augmente le plan Brave pour scanner plus. "
-                + criteria_info
+                + avviso
             )
         if timed_out:
-            criteria_info = (
+            avviso = (
                 "⏱ SCANSIONE INTERROTTA A 45 MIN — RISULTATI PARZIALI. "
-                + criteria_info
+                + avviso
             )
 
         # Raggruppa per valuta
@@ -224,7 +225,7 @@ class ReportGenerator:
                     key=lambda b: b.calculated_yield or 0,
                     reverse=True,
                 )
-            self._create_standard_sheet(sheet_name, currency, sheet_bonds, criteria_info)
+            self._create_standard_sheet(sheet_name, currency, sheet_bonds, avviso)
 
         # Salva
         self.wb.properties.creator = 'Bond Scanner — OmenServer'
@@ -241,7 +242,7 @@ class ReportGenerator:
 
     def _create_standard_sheet(
         self, sheet_name: str, currency: str,
-        bonds: List[ScannedBond], criteria_info: str
+        bonds: List[ScannedBond], avviso: str
     ):
         """Crea un foglio standard (Euro, USD, GBP)."""
         ws = self.wb.create_sheet(title=sheet_name)
@@ -252,7 +253,10 @@ class ReportGenerator:
         for col, width in col_widths.items():
             ws.column_dimensions[col].width = width
 
-        # Riga 1: vuota
+        # Riga 1: vuota, salvo l'avviso di risultati parziali
+        if avviso:
+            ws['A1'] = avviso.strip()
+            ws['A1'].font = RED_FONT
         # Riga 2: titolo valuta
         ws.merge_cells('E2:F2')
         ws['E2'] = currency
@@ -323,6 +327,14 @@ class ReportGenerator:
             # legge "≈ 4.12%".
             ws[f'F{row}'].number_format = (
                 '"≈ "0.00%' if bond.maturity_approx else '0.00%')
+        else:
+            # Mai una casella vuota senza motivo.
+            manca = "la cedola" if bond.coupon_rate is None else "la scadenza"
+            ws[f'F{row}'] = 'n/d'
+            ws[f'F{row}'].comment = Comment(
+                f"Yield non calcolabile: il sito non indica {manca} "
+                "(titolo perpetuo, zero coupon o tasso variabile?).",
+                'Bond Scanner', height=90, width=300)
         ws[f'F{row}'].font = font
         ws[f'F{row}'].alignment = CENTER_ALIGN
         ws[f'F{row}'].border = THIN_BORDER
@@ -356,7 +368,14 @@ class ReportGenerator:
             ws[f'J{row}'] = (f"≈ {bond.maturity_date.year} (appross.)"
                              if bond.maturity_approx
                              else bond.maturity_date.strftime('%d.%m.%Y'))
+        else:
+            ws[f'J{row}'] = 'non indicata'
         ws[f'J{row}'].font = font
         ws[f'J{row}'].alignment = CENTER_ALIGN
         ws[f'J{row}'].border = THIN_BORDER
+
+        # Testi venuti dal web : mai una formula, anche se cominciano per « = ».
+        for col in 'BDGHI':
+            if ws[f'{col}{row}'].data_type == 'f':
+                ws[f'{col}{row}'].data_type = 's'
 

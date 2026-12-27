@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
-import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
@@ -29,6 +28,7 @@ from backend.auth.utils import get_current_user
 from backend.auth.ws_auth import user_from_token, ws_authenticate
 from backend.bots import detached_run
 from backend.bots.harvester.config import HarvestConfig
+from backend.bots.harvester.fetch import get_once, page_text
 from backend.bots.harvester.llm import _claude
 from backend.bots.harvester.policy import PII_FIELDS
 from backend.bots.harvester.recipe import Recipe
@@ -201,14 +201,29 @@ def _is_running(run_dir, is_alive=None) -> bool:
 
 def _status_from_disk(run_dir, is_alive=None) -> str:
     """Statut reconstruit depuis le disque. Process vivant -> running, même arrêt
-    demandé (il n'est « stopped » qu'une fois mort) ; stop.flag -> stopped ; pid mort -> interrupted s'il reste du todo (tué par
+    demandé (il n'est « stopped » qu'une fois mort) ; stop.flag -> stopped ; dernier
+    événement du log = erreur -> error ; pid mort -> interrupted s'il reste du todo (tué par
     un restart ; repris au prochain boot s'il est récent, cf. RESUME_MAX_AGE_S),
     sinon completed (a fini de lui-même)."""
     if _is_running(run_dir, is_alive):
         return "running"
     if (Path(run_dir) / "stop.flag").is_file():
         return "stopped"
+    if _failed(run_dir):
+        return "error"
     return "interrupted" if _has_pending(run_dir) else "completed"
+
+
+def _failed(run_dir) -> bool:
+    """La moisson a-t-elle fini sur une erreur ? (dernier événement de run.log)"""
+    for line in reversed(detached_run.log_tail(run_dir, 20)):
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and msg.get("type"):
+            return msg["type"] == "error"
+    return False
 
 
 # run.log n'est PAS borné (1 ligne/page) -> on ne lit que la fin pour la reco.
@@ -380,16 +395,16 @@ def resume_interrupted_runs(launch=None, is_alive=None, now=None):
         return []
     resumed = []
     for d in sorted(base.iterdir()):
-        if not d.is_dir() or not _should_resume(str(d), is_alive, now):
-            continue
-        job = _job_from_disk(str(d), d.name, is_alive) or {"job_id": d.name, "logs": []}
-        job["status"] = "running"
-        _harvester_jobs[d.name] = job
-        try:
+        try:                 # un dossier illisible ou qui refuse de relancer ne bloque pas les autres
+            if not d.is_dir() or not _should_resume(str(d), is_alive, now):
+                continue
+            job = _job_from_disk(str(d), d.name, is_alive) or {"job_id": d.name, "logs": []}
+            job["status"] = "running"
+            _harvester_jobs[d.name] = job
             launch(str(d), job)           # reprend depuis la frontière
             resumed.append(d.name)
-        except Exception:  # noqa: BLE001 — un run qui refuse de relancer ne bloque pas les autres
-            pass
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[Harvester] moisson %s non reprise : %r", d.name, e)
     return resumed
 
 
@@ -468,10 +483,8 @@ def _launch_subprocess(run_dir: str, job: Dict[str, Any]) -> None:
 
 def _fetch_full(url):
     """Un GET httpx unique pour l'échantillon de setup → (status, headers, text)."""
-    with httpx.Client(timeout=20.0, follow_redirects=True,
-                      headers={"User-Agent": "OmenHarvester/0.1 (+https://omenserver.org)"}) as client:
-        resp = client.get(url)
-        return resp.status_code, dict(resp.headers), resp.text
+    resp = get_once(url)
+    return resp.status_code, dict(resp.headers), page_text(resp)
 
 
 def _run_setup(url, instructions):
@@ -490,6 +503,7 @@ def run_harvester(data: RunRequest, current_user: User = Depends(get_current_use
     # no-PII gate sur les NOMS de champ de la recette (fail fast au lancement)
     try:
         recipe = Recipe.from_dict(data.recipe)
+        recipe.check()
     except (KeyError, TypeError):
         raise HTTPException(status_code=400, detail="Recette invalide")
     for name in recipe.field_names():
@@ -550,6 +564,7 @@ def setup_harvester(data: SetupRequest, current_user: User = Depends(get_current
     # no-PII gate sur la recette générée par Claude
     try:
         recipe = Recipe.from_dict(preview["recipe"])
+        recipe.check()
     except (KeyError, TypeError):
         raise HTTPException(status_code=502, detail="Recette générée invalide")
     for name in recipe.field_names():
@@ -648,6 +663,40 @@ def clear_telegram_config(current_user: User = Depends(get_current_user)):
     return {"configured": False}
 
 
+# 🔒 retirés du plan livré : la clé débloqueur et le proxy de l'admin (le client met
+# les SIENS, cf. .env.example et README du zip) ET les options de résolution manuelle
+# (manual_solve* n'ont aucun sens côté client — ni dashboard, ni noVNC, ni Telegram
+# pour résoudre — et stalleraient une cible challengée jusqu'au timeout).
+_CLIENT_STRIP = ("unblocker_key", "proxy", "manual_solve", "manual_solve_timeout")
+_SECRET_NAME = re.compile(
+    r"key|token|secret|pass|pwd|auth|credential|user|login|session|cookie|header",
+    re.IGNORECASE)
+# Une option de débloqueur tient en un oui/non, un nombre court ou quelques mots. Le
+# reste (en-têtes, adresse, texte avec des chiffres) peut cacher un identifiant.
+_PLAIN_OPTION = re.compile(r"\d{1,6}(\.\d{1,3})?|(?=.{1,30}\Z)[A-Za-z]+([ _-][A-Za-z]+)*")
+
+
+def _is_plain_option(name, value) -> bool:
+    return (not _SECRET_NAME.search(str(name)) and isinstance(value, (bool, int, float, str))
+            and bool(_PLAIN_OPTION.fullmatch(str(value))))
+
+
+def _client_plan(plan) -> Dict[str, Any]:
+    """Plan livré au client : ni clé, ni identifiant, ni option propre à ce serveur."""
+    out = {k: v for k, v in (plan or {}).items() if k not in _CLIENT_STRIP}
+    if out.get("unblocker_endpoint"):      # reste, sans identifiants ni paramètres
+        p = urlparse(str(out["unblocker_endpoint"]))
+        out["unblocker_endpoint"] = "{0}://{1}{2}".format(
+            p.scheme, p.netloc.rsplit("@", 1)[-1], p.path)
+    params = out.pop("unblocker_params", None)
+    if isinstance(params, dict):
+        out["unblocker_params"] = {k: v for k, v in params.items() if _is_plain_option(k, v)}
+        removed = sorted(str(k) for k in params if k not in out["unblocker_params"])
+        if removed:                        # les noms seulement : au client de les remettre
+            out["unblocker_params_removed"] = removed
+    return out
+
+
 @router.post("/export/{job_id}")
 def export_harvester(job_id: str, current_user: User = Depends(get_current_user)):
     """Génère le package client STANDALONE (zip) à partir d'un harvest validé :
@@ -664,18 +713,10 @@ def export_harvester(job_id: str, current_user: User = Depends(get_current_user)
             raise HTTPException(
                 status_code=400,
                 detail="Recette PII, export refusé: '{0}'".format(name))
-    # 🔒 ne JAMAIS livrer la clé débloqueur de l'admin au client (si posée dans le
-    # plan par-run) — le client met la SIENNE via .env (cf. .env.example du zip).
-    # secrets/serveur-only retirés du plan livré : la clé débloqueur de l'admin
-    # ET les options de résolution manuelle (manual_solve* n'ont aucun sens côté
-    # client — ni dashboard, ni noVNC, ni Telegram pour résoudre — et stalleraient
-    # une cible challengée jusqu'au timeout).
-    _client_strip = ("unblocker_key", "manual_solve", "manual_solve_timeout")
-    safe_plan = {k: v for k, v in (cfg.plan or {}).items() if k not in _client_strip}
     client_config = {
         "url": cfg.url,
         "recipe": cfg.recipe.to_dict(),
-        "plan": safe_plan,
+        "plan": _client_plan(cfg.plan),
         "pacing": cfg.pacing,
         "feed_key": secrets.token_urlsafe(24),   # clé dédiée au client
     }
@@ -784,11 +825,16 @@ def harvester_data(job_id: str, format: str = "json",
     if not cfg_path.is_file():
         raise HTTPException(status_code=404, detail="Harvest introuvable")
     cfg = HarvestConfig.load(str(run_dir))
-    if not x_feed_key or not secrets.compare_digest(x_feed_key, cfg.feed_key):
+    # en octets : compare_digest refuse les textes non ASCII
+    if not x_feed_key or not secrets.compare_digest(x_feed_key.encode(), cfg.feed_key.encode()):
         raise HTTPException(status_code=401, detail="Clé de feed invalide")
 
     store_path = run_dir / "store.json"
-    records = Store.load(str(store_path)).records() if store_path.is_file() else []
+    try:
+        records = Store.load(str(store_path), strict=True).records()
+    except (ValueError, OSError):
+        # surtout pas « 0 enregistrement » : le client viderait sa copie
+        raise HTTPException(status_code=503, detail="Données momentanément illisibles")
 
     # Consommation = activité : repousse la rétention. Un feed encore tiré par un
     # client externe ne doit JAMAIS être auto-purgé, même si la moisson a fini

@@ -97,7 +97,7 @@ class BondScanner:
             'total_errors': 0,
             'by_currency': {},
             'timed_out': False,        # True se _scan_timed_out() ha sparato
-            'quota_exhausted': False,  # True se Brave Search ha sparato 429 quota
+            'quota_exhausted': False,  # True se Fitch non risponde più (nome storico)
             'elapsed_seconds': 0,      # tempo totale della fase scan
         }
         self._stopped = False
@@ -168,9 +168,6 @@ class BondScanner:
         logger.info(f"📂 Output: {output_path}")
         logger.info("")
 
-        # Registra la scansione
-        record_scan()
-
         # Task 18 — avvia il cronometro per il timeout 45 min
         self._scan_start = time.monotonic()
         logger.info(f"⏱ Timeout scan impostato a {self.scan_timeout_seconds // 60} min")
@@ -191,6 +188,7 @@ class BondScanner:
         currency_quota = dict(zip(currencies_list, quotas)) if quotas else {}
 
         async with MarketScraper(headless=self.headless) as scraper:
+            record_scan()       # browser pronto : solo ora la scansione conta
             for currency in self.criteria.currencies:
                 if self._stopped:
                     logger.info("⏹ Scansione interrotta dall'utente")
@@ -209,6 +207,8 @@ class BondScanner:
                         currency=currency,
                         max_pages=15,
                     )
+                    if not raw_bonds:       # il listing non è mai vuoto
+                        raise RuntimeError("nessun bond letto, Deutsche Börse non risponde")
 
                     currency_stats = {
                         'scanned': len(raw_bonds),
@@ -236,7 +236,8 @@ class BondScanner:
                             skipped_known += 1
                             currency_stats['discarded'] += 1
                             continue
-                        if self.seen_store and self.seen_store.contains(bond.isin):
+                        if self.seen_store and self.seen_store.contains(
+                                bond.isin, self.criteria):
                             skipped_known += 1
                             currency_stats['discarded'] += 1
                             continue
@@ -320,7 +321,7 @@ class BondScanner:
                             if not pre_match:
                                 currency_stats['discarded'] += 1
                                 self.stats['total_discarded'] += 1
-                                rejected_isins.add(bond.isin)  # skip 60j (seen_store)
+                                self._remember_rejected(bond, rejected_isins)
                                 logger.info(f"    ⊘ Pre-scartato: {pre_reason}")
                                 continue
 
@@ -340,16 +341,23 @@ class BondScanner:
                             # Respect Brave 1 req/sec (évite les 429 transitoires).
                             self._rating_calls += 1
                             await asyncio.sleep(self._brave_min_interval)
-                            await scraper.fetch_ratings(bond)
+                            try:
+                                await scraper.fetch_ratings(bond)
+                            except Exception as e:
+                                # Nessuna risposta ≠ nessun rating : è un errore,
+                                # non uno scarto (niente 60 giorni nel seen_store).
+                                logger.warning(f"    ❌ Errore: {e}")
+                                currency_stats['errors'] += 1
+                                self.stats['total_errors'] += 1
+                                if not scraper.quota_exhausted:
+                                    continue
 
-                            # Task post-15:30 (2026-05-28) — Brave quota check.
-                            # Se Brave ha sparato un 429 "quota exhausted"
-                            # (1000 req/mese free dépassées), interrompi tutto
-                            # subito e genera l'Excel con i bond raccolti fin
-                            # qui + banner d'avvertimento.
+                            # Fitch non risponde più (5 richieste fallite di fila) :
+                            # interrompi tutto subito e genera l'Excel con i bond
+                            # raccolti fin qui + banner d'avvertimento.
                             if scraper.quota_exhausted:
                                 logger.error(
-                                    "\n🚫 BRAVE QUOTA ÉPUISÉE — interrompo lo "
+                                    "\n🚫 FITCH NON RISPONDE — interrompo lo "
                                     "scan, genero l'Excel parziale."
                                 )
                                 self._stopped = True
@@ -395,7 +403,7 @@ class BondScanner:
                             else:
                                 currency_stats['discarded'] += 1
                                 self.stats['total_discarded'] += 1  # ← Aggiornamento IMMEDIATO
-                                rejected_isins.add(bond.isin)  # skip 60j (seen_store)
+                                self._remember_rejected(bond, rejected_isins)
                                 logger.info(f"    ❌ Scartato: {reason}")
 
                         except Exception as e:
@@ -455,9 +463,11 @@ class BondScanner:
             # Dédup persistante : enregistre les bonds LIVRÉS (top-N final) pour
             # qu'ils ne réapparaissent jamais dans un scan futur. On enregistre
             # APRÈS génération de l'Excel pour ne marquer que ce qui a vraiment
-            # été délivré à l'utilisateur.
+            # été délivré à l'utilisateur. Sans rendement (coupon illisible ce
+            # jour-là), il n'a pas pu être jugé : il pourra revenir, complet.
             if self.found_store:
-                added = self.found_store.add_many(all_filtered_bonds)
+                added = self.found_store.add_many(
+                    [b for b in all_filtered_bonds if b.calculated_yield is not None])
                 self.stats['newly_recorded'] = added
                 logger.info(
                     f"  ♻️  Dédup : {added} nouveaux bond enregistrés "
@@ -472,7 +482,8 @@ class BondScanner:
         # S'exécute même si 0 trouvé. L'overflow (valides hors top-N) n'est PAS
         # dedans → il revient concourir au prochain scan.
         if self.seen_store and rejected_isins:
-            n_seen = self.seen_store.add_many(rejected_isins, reason=self.criteria.min_rating or '')
+            n_seen = self.seen_store.add_many(
+                rejected_isins, reason=self.criteria.min_rating or '', criteria=self.criteria)
             self.stats['newly_seen'] = n_seen
             logger.info(
                 f"  🚫 {n_seen} bonds rejetés mémorisés (skip 60j ; "
@@ -497,6 +508,16 @@ class BondScanner:
         # Task 18 — registra il tempo totale della fase scan
         if self._scan_start is not None:
             self.stats['elapsed_seconds'] = int(time.monotonic() - self._scan_start)
+
+        # Una fonte muta non è « nessuna opportunità » : il processo esce in errore,
+        # senza il riepilogo che prova al sito una scansione arrivata in fondo.
+        if not all_filtered_bonds and not self._user_stopped:
+            if self.stats['total_scanned'] == 0:
+                self.stats['error'] = "Deutsche Börse non risponde: nessun bond letto"
+            elif self.stats['quota_exhausted']:
+                self.stats['error'] = "Fitch non risponde: scansione interrotta senza risultati"
+            if 'error' in self.stats:
+                return self.stats
 
         # Riepilogo finale
         self._print_summary(all_filtered_bonds)
@@ -523,6 +544,12 @@ class BondScanner:
         # Ordine delle valute = quello dei criteri ; dentro, score decrescente.
         return [bond for currency in self.criteria.currencies
                 for bond in top.get(currency.upper(), [])]
+
+    def _remember_rejected(self, bond: ScannedBond, rejected_isins: set) -> None:
+        """Skip 60j (seen_store), salvo un titolo di un'altra valuta : non è un
+        cattivo titolo, lo scan della SUA valuta deve ancora vederlo."""
+        if (bond.currency or '').upper() in [c.upper() for c in self.criteria.currencies]:
+            rejected_isins.add(bond.isin)
 
     @staticmethod
     def _too_short_to_guess(bond: ScannedBond) -> bool:
@@ -581,7 +608,7 @@ class BondScanner:
                 matches, reason = self.criteria.matches(bond)
                 if not matches or bond.calculated_yield is None:
                     pool.remove(bond)
-                    rejected_isins.add(bond.isin)
+                    self._remember_rejected(bond, rejected_isins)
                     self.stats['total_discarded'] += 1
                     logger.info(f"    ❌ {bond.isin}: scartato con la data esatta "
                                 f"({reason or 'yield non calcolabile'})")

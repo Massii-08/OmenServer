@@ -22,11 +22,14 @@ import logging
 import re
 from datetime import date, datetime
 from typing import List, Dict, Any, Optional
+from urllib.parse import unquote
 
 from scanner.models import ScannedBond, RatingInfo
 from scanner.fitch_isin import FitchIsinClient
 
 logger = logging.getLogger(__name__)
+
+_ISIN_RE = re.compile(r'\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b')
 
 
 class MarketScraper:
@@ -521,21 +524,20 @@ class MarketScraper:
 
         Returns:
             ScannedBond avec bond.ratings/rating/rating_display/rating_url MAJ.
+
+        Raises:
+            FitchNoAnswer: Fitch n'a pas répondu — aucun verdict sur ce titre.
         """
         # Lazy init du client, réutilisé entre les bonds (session curl_cffi +
         # cache + flag `unreachable` persistants).
         if not hasattr(self, '_fitch_client') or self._fitch_client is None:
             self._fitch_client = FitchIsinClient()
 
-        try:
-            # curl_cffi est synchrone → on l'exécute dans un thread pour ne pas
-            # bloquer la boucle asyncio (Playwright).
-            rating_info = await asyncio.to_thread(
-                self._fitch_client.fetch, bond.isin, bond.name,
-            )
-        except Exception as e:
-            logger.debug(f"    ⚠️  Errore FitchIsinClient: {e}")
-            rating_info = None
+        # curl_cffi est synchrone → on l'exécute dans un thread pour ne pas
+        # bloquer la boucle asyncio (Playwright).
+        rating_info = await asyncio.to_thread(
+            self._fitch_client.fetch, bond.isin, bond.name,
+        )
 
         if rating_info:
             bond.ratings = [rating_info]
@@ -751,8 +753,21 @@ class MarketScraper:
         return True
 
     def _enrich_from_api(self, bond: ScannedBond, responses: Dict[str, Any]):
-        """Arricchisce un bond con dati dalle API della pagina dettaglio."""
+        """Arricchisce un bond con dati dalle API della pagina dettaglio.
+
+        Solo le risposte che parlano di QUESTO ISIN ; in loro assenza, quelle senza
+        titolo (testata del sito). Mai quelle di un altro titolo, come una risposta
+        in ritardo della pagina precedente.
+        """
+        isin = bond.isin.upper()
+        ours, anonymous = [], []
         for url, data in responses.items():
+            asked = _ISIN_RE.findall(unquote(url).upper())
+            if isin in asked or (not asked and isin in json.dumps(data).upper()):
+                ours.append(data)
+            elif not asked:
+                anonymous.append(data)
+        for data in ours or anonymous:
             if isinstance(data, dict):
                 self._extract_fields_recursive(bond, data, depth=0, max_depth=5)
 
@@ -825,6 +840,11 @@ class MarketScraper:
             return
 
         if isinstance(data, dict):
+            # L'oggetto di un altro titolo (elenco di simili) non ci riguarda.
+            if any(key.lower() in ('isin', 'isincode') and isinstance(value, str)
+                   and value.strip().upper() not in ('', bond.isin.upper())
+                   for key, value in data.items()):
+                return
             for key, value in data.items():
                 key_lower = key.lower()
 

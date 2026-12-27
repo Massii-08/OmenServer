@@ -8,6 +8,7 @@ import io
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -808,8 +809,9 @@ def test_nothing_is_caught_up_when_the_group_already_ran_today(tmp_path, monkeyp
     _enable(tmp_path)
     me.save_prefs({"borse": ["jpx"]}, str(tmp_path / "prefs.json"))
     now = datetime(2026, 7, 30, 6, 0, tzinfo=ZoneInfo("Europe/Rome"))
-    mr.run_exchange_group(["jpx"], today=now)
-    _kill_pid(tmp_path, mr._run_dirs()[0].name)
+    fini = mr.run_exchange_group(["jpx"], today=now)
+    _kill_pid(tmp_path, fini)
+    (tmp_path / "runs" / fini / "snapshot.json").write_text(json.dumps(SNAP), encoding="utf-8")
     assert mr.catch_up_exchange_groups(now=now) == []
 
 
@@ -850,3 +852,197 @@ def test_startup_installs_the_opening_jobs_too(tmp_path, monkeypatch):
     monkeypatch.setattr(mr, "catch_up_exchange_groups", lambda *a, **k: [])
     mr.register_startup_job()
     assert "groups" in seen, "les réveils d'ouverture n'ont pas été installés au boot"
+
+
+# --- au démarrage du service, personne ne donne l'heure ----------------------
+# Les tests ci-dessus passent un `now` avec son fuseau ; le service, lui, appelle
+# les rattrapages SANS argument.
+
+@pytest.fixture
+def horloge(monkeypatch):
+    """Règle l'heure de la machine (l'Omen vit à l'heure de Rome)."""
+    from datetime import datetime
+    avant = os.environ.get("TZ")
+    os.environ["TZ"] = "Europe/Rome"
+    time.tzset()
+
+    def regler(*moment):
+        class Horloge(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                ici = datetime(*moment)
+                return ici.astimezone(tz) if tz else ici
+        monkeypatch.setattr(mr, "datetime", Horloge)
+
+    yield regler
+    if avant is None:
+        del os.environ["TZ"]
+    else:
+        os.environ["TZ"] = avant
+    time.tzset()
+
+
+def _au_demarrage(tmp_path, monkeypatch, borse):
+    from backend.bots import market_engine as me
+    _c, launched = _prefs_client(tmp_path, monkeypatch)
+    _enable(tmp_path)
+    me.save_prefs({"borse": borse}, str(tmp_path / "prefs.json"))
+    return launched
+
+
+def test_au_reveil_l_ouverture_de_tokyo_est_rattrapee(tmp_path, monkeypatch, horloge):
+    """06:00 à Rome = 13:00 à Tokyo : la place a ouvert pendant la veille."""
+    launched = _au_demarrage(tmp_path, monkeypatch, ["euronext", "nyse", "jpx"])
+    horloge(2026, 7, 30, 6, 0)
+    mr.catch_up_exchange_groups()
+    assert launched.get("opts") == {"borse": ["jpx"]}
+
+
+def test_un_redemarrage_du_matin_ne_lance_pas_new_york(tmp_path, monkeypatch, horloge):
+    """10:00 à Rome = 04:00 à New York : cinq heures avant l'ouverture."""
+    launched = _au_demarrage(tmp_path, monkeypatch, ["nyse"])
+    horloge(2026, 7, 30, 10, 0)
+    assert mr.catch_up_exchange_groups() == [] and not launched
+
+
+def _run_du_jour(tmp_path, nom, date, groups=(), exchanges=(), snapshot=True):
+    d = tmp_path / "runs" / (nom * 32)
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({
+        "date": date, "groups": list(groups), "exchanges": list(exchanges)}), encoding="utf-8")
+    if snapshot:
+        (d / "snapshot.json").write_text(json.dumps(SNAP), encoding="utf-8")
+
+
+def test_une_ouverture_de_la_nuit_ne_remplace_pas_le_rapport_du_matin(tmp_path, monkeypatch, horloge):
+    """L'hiver, Tokyo sonne à 00:45 : ce run porte déjà la date du jour."""
+    launched = _au_demarrage(tmp_path, monkeypatch, ["euronext", "jpx"])
+    _run_du_jour(tmp_path, "a", "2026-12-28", ["0000"], ["jpx"])
+    horloge(2026, 12, 28, 8, 0)             # panel relancé après 07:30
+    assert mr.catch_up_if_needed()
+    assert launched["opts"] is None         # le rapport complet, pas une seule place
+    assert mr.last_run_date() == "2026-12-28"
+
+
+def test_un_releve_en_echec_laisse_le_creneau_a_refaire(tmp_path, monkeypatch, horloge):
+    launched = _au_demarrage(tmp_path, monkeypatch, ["jpx"])
+    _run_du_jour(tmp_path, "a", "2026-07-30", snapshot=False)
+    _run_du_jour(tmp_path, "b", "2026-07-30", ["0000"], ["jpx"], snapshot=False)
+    horloge(2026, 7, 30, 6, 5)
+    assert mr.catch_up_exchange_groups() == ["0000"]
+    _kill_pid(tmp_path, Path(launched["run_dir"]).name)
+    horloge(2026, 7, 30, 8, 0)
+    assert mr.catch_up_if_needed()
+
+
+def test_un_rapport_coupe_est_un_echec_et_se_refait(tmp_path, monkeypatch, horloge):
+    """Limite de temps, plantage, courant : le relevé est là, pas les briefings ni
+    l'Excel. Il passait pour terminé, et le rapport du jour ne venait jamais."""
+    _au_demarrage(tmp_path, monkeypatch, ["jpx"])
+    _run_du_jour(tmp_path, "a", "2026-07-30")
+    coupe = tmp_path / "runs" / ("a" * 32)
+    (coupe / mr.UNFINISHED_FLAG).touch()
+    assert mr._status_from_disk(coupe) == "error"
+    horloge(2026, 7, 30, 8, 0)
+    assert mr.catch_up_if_needed()
+
+
+def test_la_marque_du_rapport_coupe_est_celle_du_moteur():
+    moteur = (mr.MARKET_PULSE_DIR / "main.py").read_text(encoding="utf-8")
+    assert 'UNFINISHED_FLAG = "%s"' % mr.UNFINISHED_FLAG in moteur
+
+
+# --- deux gestes au même moment ----------------------------------------------
+
+def test_deux_clics_ne_lancent_qu_un_releve(tmp_path, monkeypatch):
+    _c, _launched = make_client(tmp_path, monkeypatch)
+    lancer, partis = mr._launch_subprocess, []
+
+    def lent(run_dir, opts=None):
+        partis.append(run_dir)
+        time.sleep(0.2)             # le pid n'est écrit qu'une fois le process né
+        lancer(run_dir, opts)
+
+    monkeypatch.setattr(mr, "_launch_subprocess", lent)
+    with ThreadPoolExecutor(2) as fils:
+        ids = {r["job_id"] for r in fils.map(mr._start_run, ["a", "b"])}
+    assert len(partis) == 1 and len(ids) == 1
+
+
+def test_arreter_un_releve_deja_fini_ne_le_dit_pas_arrete(tmp_path, monkeypatch):
+    """La page ne relit l'état que toutes les 3 s : le bouton reste cliquable
+    quand le relevé vient de finir."""
+    c, _ = make_client(tmp_path, monkeypatch)
+    job_id = _start(c)
+    _kill_pid(tmp_path, job_id)
+    (tmp_path / "runs" / job_id / "snapshot.json").write_text(json.dumps(SNAP), encoding="utf-8")
+    monkeypatch.setattr(mr.detached_run, "stop", lambda d: False)
+    assert c.post("/api/bots/market/stop/" + job_id).json()["status"] == "completed"
+    assert c.get("/api/bots/market/status/" + job_id).json()["status"] == "completed"
+
+
+# --- l'ouverture d'une place complète la page, elle ne la vide pas ------------
+
+MATIN = 1785389400                  # rapport complet
+OUVERTURE = MATIN + 75 * 60         # une seule place
+NUIT = MATIN - 7 * 3600             # une seule place, AVANT le rapport complet
+
+
+def _fini(tmp_path, nom, ts, exchanges=(), report=None, **fichiers):
+    d = tmp_path / "runs" / (nom * 32)
+    d.mkdir(parents=True)
+    for name, contenu in dict(fichiers, meta={"exchanges": list(exchanges)}).items():
+        (d / (name + ".json")).write_text(json.dumps(contenu), encoding="utf-8")
+    if report:
+        (d / "report.txt").write_text(report, encoding="utf-8")
+    os.utime(str(d), (ts, ts))
+
+
+def _places(ts, *ids):
+    return {i: {"exchange": i, "generated_at": ts} for i in ids}
+
+
+def _releve(ts, **prix):
+    return {"generated_at": ts, "errors": [],
+            "markets": [{"symbol": s, "price": p} for s, p in prix.items()]}
+
+
+def _quand(element):
+    """L'instant de ``as_of``, qui doit porter son fuseau."""
+    from datetime import datetime
+    moment = datetime.fromisoformat(element["as_of"])
+    assert moment.tzinfo
+    return moment.timestamp()
+
+
+def test_l_ouverture_d_une_place_garde_les_briefings_des_autres(tmp_path, monkeypatch):
+    c, _ = _prefs_client(tmp_path, monkeypatch)
+    _fini(tmp_path, "a", NUIT, ["jpx", "hkex"], briefings=_places(NUIT, "jpx", "hkex"))
+    _fini(tmp_path, "b", MATIN, briefings=_places(MATIN, "jpx", "euronext", "nyse"))
+    _fini(tmp_path, "c", OUVERTURE, ["euronext"], briefings=_places(OUVERTURE, "euronext"))
+    places = c.get("/api/bots/market/briefings").json()["briefings"]
+    assert sorted(places) == ["euronext", "jpx", "nyse"]
+    assert {p: _quand(b) for p, b in places.items()} == {
+        "jpx": MATIN, "euronext": OUVERTURE, "nyse": MATIN}
+
+
+def test_un_marche_muet_a_l_ouverture_garde_sa_derniere_valeur(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    _fini(tmp_path, "a", NUIT, ["jpx"], snapshot=_releve(NUIT, N225=1, HSI=9))
+    _fini(tmp_path, "b", MATIN, snapshot=_releve(MATIN, N225=2, FTSE=5))
+    _fini(tmp_path, "c", OUVERTURE, ["lse"], snapshot=_releve(OUVERTURE, N225=3))
+    snap = c.get("/api/bots/market/snapshot").json()["snapshot"]
+    assert {m["symbol"]: m["price"] for m in snap["markets"]} == {"N225": 3, "FTSE": 5}
+    assert {m["symbol"]: _quand(m) for m in snap["markets"]} == {
+        "N225": OUVERTURE, "FTSE": MATIN}
+    assert snap["generated_at"] == OUVERTURE
+
+
+def test_un_releve_en_cours_ne_vide_ni_le_rapport_ni_les_nouvelles(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    _fini(tmp_path, "b", MATIN, snapshot=_releve(MATIN, FTSE=5), history={"stats": {}},
+          news={"items": [{"title": "T"}]}, report="RAPPORTO")
+    _fini(tmp_path, "c", OUVERTURE, snapshot=_releve(OUVERTURE, FTSE=6))
+    body = c.get("/api/bots/market/snapshot").json()
+    assert body["report"] == "RAPPORTO" and body["news"]["items"] and body["history"]
+    assert body["job_id"] == "c" * 32 and body["snapshot"]["markets"][0]["price"] == 6

@@ -171,11 +171,14 @@ class Engine(object):
                 self.store.add_error()   # abandon après N essais -> on poursuit
 
         if self.plan.get("mode") == "pagination":
-            nxt = next_page_url(html, url, self.plan.get("next_selector") or {})
+            # le lien part de la page AFFICHÉE : après une redirection (/liste ->
+            # /liste/, site -> www.site), l'adresse demandée n'est plus la bonne base.
+            base = getattr(self.fetcher, "last_url", None) or url
+            nxt = next_page_url(html, base, self.plan.get("next_selector") or {})
             # filtre anti-SSRF : un next-link interne / hors-host n'entre pas dans
             # le frontier (sinon un site malveillant pourrait nous faire viser
             # 127.0.0.1 ou un domaine arbitraire via la pagination).
-            if nxt and self._url_filter(nxt, url):
+            if nxt and self._url_filter(nxt, base):
                 self.store.add_todo(nxt)
             elif nxt:
                 self._event({"type": "url_skipped", "url": nxt, "reason": "ssrf_filter"})

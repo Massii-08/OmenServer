@@ -116,3 +116,29 @@ def test_fetcher_raises_pushback_on_challenge_body_even_with_200():
 
 def test_pushback_is_a_fetcherror_subclass():
     assert issubclass(PushbackError, FetchError)
+
+
+# --- encodage : une page qui le déclare dans son <meta> garde ses accents -----------
+
+def _page(contenu, entete, encodage):
+    def handler(request):
+        return httpx.Response(200, content=contenu.encode(encodage),
+                              headers={"Content-Type": entete})
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return HttpxFetcher(rate=_silent_rate(), client=client, sleep=lambda s: None,
+                        url_guard=lambda u: None).get("https://x.test/")
+
+
+def test_encodage_declare_par_la_page():
+    meta = '<html><head><meta charset="iso-8859-1"></head><b>Città à Genève</b>'
+    assert "Città à Genève" in _page(meta, "text/html", "latin-1")
+    vieux = ('<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=windows-1252">'
+             "<b>10 € – l’été</b>")
+    assert "10 € – l’été" in _page(vieux, "text/html", "cp1252")
+
+
+def test_encodage_l_entete_prime_et_l_inconnu_reste_en_utf8():
+    menteur = '<meta charset="iso-8859-1"><b>été</b>'
+    assert "été" in _page(menteur, "text/html; charset=utf-8", "utf-8")
+    assert "été" in _page('<meta charset="n-importe-quoi"><b>été</b>', "text/html", "utf-8")
+    assert "été" in _page("<b>été</b>", "text/html", "utf-8")

@@ -25,7 +25,7 @@ def test_extract_json_raises_when_absent():
 def test_claude_parses_envelope_result():
     captured = {}
 
-    def fake_run(cmd, input=None, capture_output=None, text=None, timeout=None):
+    def fake_run(cmd, input=None, capture_output=None, text=None, timeout=None, cwd=None):
         captured["cmd"] = cmd
         captured["input"] = input
         return FakeProc(0, stdout='{"is_error": false, "result": "here: {\\"recipe\\": 1}"}')
@@ -85,3 +85,18 @@ def test_le_repli_cli_ne_recoit_aucune_cle_api(monkeypatch):
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert _claude("p") == {"x": 1}
     assert "ANTHROPIC_API_KEY" not in seen["env"]
+
+
+def test_le_cli_travaille_dans_un_dossier_vide(monkeypatch):
+    """Ni CLAUDE.md du projet, ni ses fichiers : le prompt contient du HTML d'ailleurs."""
+    import os
+    vu = {}
+
+    def fake_run(cmd, **kw):
+        vu.update(kw, contenu=os.listdir(kw.get("cwd") or os.getcwd()))
+        return FakeProc(0, stdout='{"result": "{\\"x\\": 1}"}')
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert _claude("p") == {"x": 1}
+    assert vu["contenu"] == []
+    assert not os.path.exists(vu["cwd"])        # et il disparaît après l'appel

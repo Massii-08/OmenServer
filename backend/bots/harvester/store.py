@@ -85,14 +85,21 @@ class Store(object):
         os.replace(tmp, self.path)
 
     @classmethod
-    def load(cls, path: str, dedupe: bool = False) -> "Store":
+    def load(cls, path: str, dedupe: bool = False, strict: bool = False) -> "Store":
+        """``strict`` : un fichier présent mais illisible lève au lieu de passer pour
+        une moisson vide. À utiliser dès qu'on va RÉÉCRIRE le fichier, ou livrer son
+        contenu à un tiers."""
         s = cls(path, dedupe=dedupe)
         if not os.path.isfile(path):
             return s
         try:
             with open(path, "r", encoding="utf-8") as f:
                 d = json.load(f)
+            if not isinstance(d, dict):
+                raise ValueError("store.json : contenu inattendu")
         except (ValueError, OSError):
+            if strict:
+                raise
             return s
         s._todo = list(d.get("todo", []))
         s._done = list(d.get("done", []))

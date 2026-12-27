@@ -22,10 +22,17 @@ import logging
 import re
 from datetime import date, datetime
 from typing import Optional, List, Dict, Any
+from urllib.parse import unquote
 
 from scraper.models import BondData
 
 logger = logging.getLogger(__name__)
+
+_ISIN_RE = re.compile(r'\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b')
+
+
+class PageUnavailable(Exception):
+    """Il sito ha risposto con un errore HTTP : in quella pagina non c'è niente da leggere."""
 
 
 class BoerseScraper:
@@ -189,6 +196,10 @@ class BoerseScraper:
             if bond.current_price is not None:
                 logger.info(f"  ✅ Dati recuperati via API diretta")
                 return bond
+        except PageUnavailable as e:
+            bond.error = f"Deutsche Börse ha risposto {e}"
+            logger.warning(f"  ⚠️ {isin}: {bond.error}")
+            return bond
         except Exception as e:
             logger.debug(f"  API diretta fallita: {e}")
         
@@ -260,11 +271,14 @@ class BoerseScraper:
             bond_url = f"{self.BASE_URL}/bond/{bond.isin.lower()}"
             logger.debug(f"  Navigazione diretta: {bond_url}")
             
-            await self._page.goto(
+            response = await self._page.goto(
                 bond_url,
                 wait_until="domcontentloaded",
                 timeout=self.timeout
             )
+            if response is not None and response.status >= 400:
+                raise PageUnavailable(f"HTTP {response.status}" + (
+                    " (titolo sconosciuto)" if response.status == 404 else ""))
             
             # Aspetta che JavaScript carichi i dati
             await self._page.wait_for_load_state("networkidle")
@@ -412,8 +426,21 @@ class BoerseScraper:
         - cedola (coupon, couponRate, interestRate)
         - scadenza (maturity, maturityDate, expirationDate)
         - ecc.
+
+        Solo le risposte che parlano di QUESTO ISIN ; in loro assenza, quelle senza
+        titolo (testata del sito). Mai quelle di un altro titolo, come una risposta
+        in ritardo della pagina precedente.
         """
+        isin = bond.isin.upper()
+        ours, anonymous = [], []
         for url, data in responses.items():
+            asked = _ISIN_RE.findall(unquote(url).upper())
+            if isin in asked or (not asked and isin in json.dumps(data).upper()):
+                ours.append((url, data))
+            elif not asked:
+                anonymous.append((url, data))
+
+        for url, data in ours or anonymous:
             if not isinstance(data, dict):
                 continue
 
@@ -437,6 +464,11 @@ class BoerseScraper:
             return
         
         if isinstance(data, dict):
+            # L'oggetto di un altro titolo (elenco di simili) non ci riguarda.
+            if any(key.lower() in ('isin', 'isincode') and isinstance(value, str)
+                   and value.strip().upper() not in ('', bond.isin.upper())
+                   for key, value in data.items()):
+                return
             for key, value in data.items():
                 key_lower = key.lower()
                 
@@ -493,11 +525,11 @@ class BoerseScraper:
                                     f"    🚫 Nom rejeté (slug suspect): {value!r}"
                                 )
                 
-                # --- VALUTA ---
-                if key_lower in ('currency', 'tradingcurrency', 'issuecurrency',
-                                 'curr', 'ccy'):
+                # --- VALUTA (di emissione : 'currency' e 'tradingCurrency' sono
+                #     la valuta di NEGOZIAZIONE sulla borsa) ---
+                if key_lower == 'issuecurrency':
                     if isinstance(value, str) and len(value) == 3:
-                        bond.currency = value
+                        bond.currency = value.upper()
                 
                 # --- VOLUME ---
                 if bond.volume is None:
@@ -513,13 +545,17 @@ class BoerseScraper:
                         if isinstance(value, str) and 1 <= len(value) <= 10:
                             bond.rating = value
                 
-                # --- MIN PIECE ---
+                # --- MIN PIECE --- ('lotsize' e 'minlot' sono un numero di LOTTI ;
+                #     sotto 100 non è un taglio : stessa regola del Bond Scanner)
                 if bond.min_piece is None:
                     if key_lower in ('minimumdenomination', 'smallestunit', 'minpiece',
-                                     'minimumtradableunit', 'lotsize', 'minlot',
+                                     'minimumtradableunit',
                                      'smallesttransferableunit', 'denomination'):
-                        if value is not None:
-                            bond.min_piece = str(value)
+                        try:
+                            if float(str(value).replace(',', '').replace("'", '')) >= 100:
+                                bond.min_piece = str(value)
+                        except ValueError:
+                            pass
                 
                 # Ricorsione nei sotto-oggetti
                 if isinstance(value, (dict, list)):
@@ -544,6 +580,11 @@ class BoerseScraper:
             # Leggi tutto il testo della pagina
             page_text = await page.inner_text('body')
             
+            # Navigazione fallita : il browser mostra ancora il titolo PRECEDENTE.
+            if bond.isin.lower() not in f"{page.url} {page_text}".lower():
+                logger.warning(f"  ⚠️ La pagina aperta non è quella di {bond.isin}: ignorata")
+                return bond
+            
             # Cerca il nome nel titolo
             try:
                 h1 = await page.locator('h1').first.inner_text(timeout=3000)
@@ -554,32 +595,24 @@ class BoerseScraper:
             
             # Analizza il testo cercando pattern
             lines = page_text.split('\n')
+            if bond.current_price is None:
+                bond.current_price = (
+                    self._price_near(lines, ['last price'])
+                    or self._price_near(lines, ['price', 'kurs', 'close']))
             for i, line in enumerate(lines):
                 line_clean = line.strip()
                 line_lower = line_clean.lower()
                 
-                # Cerca il prezzo
-                if bond.current_price is None:
-                    if any(kw in line_lower for kw in ['last price', 'price', 'kurs', 'close']):
-                        # Prova le righe vicine per il valore
-                        for j in range(max(0, i-1), min(len(lines), i+3)):
-                            price = self._extract_number_from_text(lines[j])
-                            if price and 10 < price < 300:
-                                bond.current_price = price
-                                break
-                
-                # Cerca la cedola
-                if bond.coupon_rate is None:
+                # Cerca la cedola (il rateo maturato, « accrued interest », non lo è)
+                if bond.coupon_rate is None and 'accrued' not in line_lower:
                     if any(kw in line_lower for kw in ['coupon', 'kupon', 'interest']):
-                        pct = self._extract_percentage_from_text(line_clean)
-                        if pct:
-                            bond.coupon_rate = pct
-                        else:
-                            for j in range(i, min(len(lines), i+2)):
-                                pct = self._extract_percentage_from_text(lines[j])
-                                if pct:
-                                    bond.coupon_rate = pct
-                                    break
+                        for near in lines[i:i+2]:
+                            if 'accrued' in near.lower():
+                                break
+                            pct = self._extract_percentage_from_text(near)
+                            if pct:
+                                bond.coupon_rate = pct
+                                break
                 
                 # Cerca la scadenza
                 if bond.maturity_date is None:
@@ -596,6 +629,17 @@ class BoerseScraper:
             logger.debug(f"  DOM scraping errore: {e}")
         
         return bond
+
+    def _price_near(self, lines: List[str], labels: List[str]) -> Optional[float]:
+        """Il primo prezzo plausibile sulla riga dell'etichetta o nelle due dopo.
+        Mai su quella prima : è il valore dell'etichetta precedente (il volume)."""
+        for i, line in enumerate(lines):
+            if any(label in line.lower() for label in labels):
+                for near in lines[i:i+3]:
+                    price = self._extract_number_from_text(near)
+                    if price and 10 < price < 300:
+                        return price
+        return None
 
     # ================================================================
     #  LIVELLO 3: FONTI ALTERNATIVE (secondo fallback)
@@ -652,13 +696,13 @@ class BoerseScraper:
         return None
     
     def _extract_number_from_text(self, text: str) -> Optional[float]:
-        """Estrae un numero decimale dal testo."""
-        matches = re.findall(r'(\d+[.,]\d+)', text)
-        for m in matches:
-            try:
-                return float(m.replace(',', '.'))
-            except ValueError:
+        """Estrae un numero decimale dal testo (non una data, non le migliaia)."""
+        for number in re.findall(r'\d+(?:[.,]\d+)+', text):
+            marks = re.findall(r'[.,]', number)
+            if len(marks) > 1 and marks[-1] == marks[0]:    # 27.12.2026, 1,000,000
                 continue
+            *whole, decimals = re.split(r'[.,]', number)
+            return float(f"{''.join(whole)}.{decimals}")
         return None
     
     def _extract_percentage_from_text(self, text: str) -> Optional[float]:

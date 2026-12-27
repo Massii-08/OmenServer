@@ -11,7 +11,8 @@ from typing import Any, Dict, Optional
 
 from backend.bots.harvester.config import HarvestConfig
 from backend.bots.harvester.engine import Engine
-from backend.bots.harvester.fetch import DEFAULT_UA, HttpxFetcher, RateLimiter
+from backend.bots.harvester.fetch import (
+    HttpxFetcher, RateLimiter, _default_url_guard, get_once)
 from backend.bots.harvester.pacing import AdaptivePacer
 from backend.bots.harvester.policy import FieldPolicy
 from backend.bots.harvester.robots import resolve_base_interval
@@ -125,26 +126,38 @@ def _build_fetcher(tier, rate, url, plan=None, run_dir=None):
             manual_solve=ms,
             manual_solve_timeout=ms_timeout,
             notify=_make_telegram_notifier(),
+            url_guard=_default_url_guard,
         )
     return HttpxFetcher(rate)
 
 
 def _default_robots_get(url):
     """GET robots.txt en httpx (prod). Best-effort -> '' si erreur/4xx-5xx."""
-    import httpx
-    with httpx.Client(timeout=10.0, follow_redirects=True,
-                      headers={"User-Agent": DEFAULT_UA}) as c:
-        r = c.get(url)
-        return r.text if r.status_code < 400 else ""
+    r = get_once(url, timeout=10.0)
+    return r.text if r.status_code < 400 else ""
 
 
 def run_harvest(run_dir: str, fetcher: Optional[Any] = None,
                 robots_get: Optional[Any] = None) -> int:
+    # Tout est DANS le try : config ou store illisible, option de plan invalide (proxy
+    # mal formé…), erreur du moteur -> {"type":"error"} dans le log, jamais un
+    # subprocess mort en silence.
+    try:
+        counts = _harvest(run_dir, fetcher, robots_get)
+    except Exception as e:  # noqa: BLE001 — toute erreur (config/proxy/run) -> log
+        _emit({"type": "error", "message": repr(e)})
+        return 1
+    _emit({"type": "done", "counts": counts})
+    return 0
+
+
+def _harvest(run_dir, fetcher, robots_get) -> Dict[str, int]:
     cfg = HarvestConfig.load(run_dir)
     # strict `is True` : le seul producteur légitime (frontend) envoie un booléen
     # JSON true ; évite qu'un plan édité à la main avec "dedupe":"false" l'active.
+    # `strict=True` : un store illisible arrête la moisson, il n'est jamais écrasé.
     store = Store.load(os.path.join(run_dir, "store.json"),
-                       dedupe=(cfg.plan or {}).get("dedupe") is True)
+                       dedupe=(cfg.plan or {}).get("dedupe") is True, strict=True)
     if store.next_todo() is None and not store.counts()["done"]:
         store.add_todo(cfg.url)
 
@@ -164,25 +177,17 @@ def run_harvest(run_dir: str, fetcher: Optional[Any] = None,
     def on_progress(counts):
         _emit({"type": "progress", "counts": counts})
 
-    # Build du fetcher DANS le try : une option de plan invalide (proxy mal formé,
-    # etc.) est surfacée en {"type":"error"} au lieu de tuer le subprocess en
-    # silence avant le démarrage du moteur.
-    try:
-        if fetcher is None:
-            # le pacer gouverne l'espacement -> RateLimiter plancher a 0.
-            rate = RateLimiter(0.0)
-            tier = (cfg.plan or {}).get("fetch_tier", "httpx")
-            fetcher = _build_fetcher(tier, rate, cfg.url, cfg.plan, run_dir)
-        eng = Engine(store, cfg.recipe, fetcher,
-                     FieldPolicy(allowed=cfg.recipe.field_names()), cfg.plan,
-                     on_progress=on_progress, should_stop=should_stop, pacer=pacer,
-                     on_event=_emit)
-        eng.run()
-    except Exception as e:  # noqa: BLE001 — toute erreur (config/proxy/run) -> log
-        _emit({"type": "error", "message": repr(e)})
-        return 1
-    _emit({"type": "done", "counts": store.counts()})
-    return 0
+    if fetcher is None:
+        # le pacer gouverne l'espacement -> RateLimiter plancher a 0.
+        rate = RateLimiter(0.0)
+        tier = (cfg.plan or {}).get("fetch_tier", "httpx")
+        fetcher = _build_fetcher(tier, rate, cfg.url, cfg.plan, run_dir)
+    eng = Engine(store, cfg.recipe, fetcher,
+                 FieldPolicy(allowed=cfg.recipe.field_names()), cfg.plan,
+                 on_progress=on_progress, should_stop=should_stop, pacer=pacer,
+                 on_event=_emit)
+    eng.run()
+    return store.counts()
 
 
 def main(argv=None) -> int:

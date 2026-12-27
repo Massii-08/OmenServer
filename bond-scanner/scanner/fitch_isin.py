@@ -72,6 +72,18 @@ _HEADERS = {
 }
 
 
+class FitchNoAnswer(Exception):
+    """Fitch n'a pas répondu (réseau, blocage, erreur). À ne JAMAIS confondre avec
+    « Fitch ne note pas ce titre » : un titre écarté disparaît pour 60 jours."""
+
+
+def is_answer(data) -> bool:
+    """Une vraie réponse de recherche (même vide). Avec ``errors``, GraphQL rend ce
+    qu'il a pu lire : une note absente peut simplement manquer."""
+    return isinstance(data, dict) and not data.get("errors") and isinstance(
+        (data.get("data") or {}).get("search"), dict)
+
+
 # ============================================================================
 #  Parsing pur (testable sans réseau)
 # ============================================================================
@@ -174,7 +186,8 @@ def select_rating(response: dict, isin: str,
 class FitchIsinClient:
     """
     Client Fitch par ISIN. Réutilise une session curl_cffi (impersonate chrome)
-    et un cache JSON 30j. `fetch(isin)` → dict select_rating() ou None.
+    et un cache JSON 30j. `fetch(isin)` → RatingInfo, None si Fitch répond qu'il
+    ne note pas ce titre, FitchNoAnswer s'il ne répond pas.
 
     Le flag `unreachable` passe à True si Cloudflare/TLS bloque (curl_cffi
     indisponible ou handshake refusé) → le bond_scanner peut arrêter proprement
@@ -196,8 +209,8 @@ class FitchIsinClient:
             self._session = creq.Session(impersonate="chrome")
         return self._session
 
-    def _query_with_retry(self, isin: str, attempts: int = 3) -> Optional[dict]:
-        """POST GraphQL avec retry. Renvoie le dict réponse (clé 'data') ou None.
+    def _query_with_retry(self, isin: str, attempts: int = 3) -> dict:
+        """POST GraphQL avec retry. Renvoie le dict réponse, ou lève FitchNoAnswer.
 
         La 1ère requête d'une session curl_cffi reçoit parfois un challenge
         Cloudflare HTML (status 200 mais pas de JSON) → on réessaie. On ne lève
@@ -209,7 +222,7 @@ class FitchIsinClient:
         except ImportError:
             logger.warning("    ⚠️  curl_cffi non installé — `pip install curl_cffi`")
             self.unreachable = True
-            return None
+            raise FitchNoAnswer("curl_cffi non installato")
         payload = {"query": _SEARCH_QUERY, "variables": {"t": isin, "i": "IDENTIFIERS"}}
         for i in range(attempts):
             try:
@@ -218,17 +231,14 @@ class FitchIsinClient:
             except Exception as e:
                 # Exception réseau/TLS → Cloudflare bloque au handshake (persistant)
                 logger.warning(f"    ⚠️  Fitch connexion KO ({isin}): {e!r}")
-                self._consecutive_fail += 1
-                if self._consecutive_fail >= 5:
-                    self.unreachable = True
-                return None
+                break
             if r.status_code == 200:
                 try:
                     data = r.json()
                 except Exception:
                     time.sleep(0.6 * (i + 1))  # 200 sans JSON = challenge → retry
                     continue
-                if isinstance(data, dict) and "data" in data:
+                if is_answer(data):
                     self._consecutive_fail = 0  # succès → reset
                     return data
                 time.sleep(0.6 * (i + 1))
@@ -237,13 +247,13 @@ class FitchIsinClient:
                 time.sleep(0.8 * (i + 1))  # rate-limit/challenge transitoire → retry
                 continue
             logger.debug(f"    ⚠️  Fitch status={r.status_code} ({isin})")
-            return None
-        # tous les essais épuisés sans réponse JSON valide
+            break
+        # aucune réponse de recherche valide
         self._consecutive_fail += 1
         if self._consecutive_fail >= 5:
             logger.warning(f"    🚫 Fitch injoignable (5 échecs consécutifs) — arrêt.")
             self.unreachable = True
-        return None
+        raise FitchNoAnswer(f"Fitch non risponde per {isin}")
 
     def fetch(self, isin: str, bond_name: str = None) -> Optional[RatingInfo]:
         """bond_name est ignoré (recherche par ISIN). Présent pour compat d'API."""
@@ -265,14 +275,11 @@ class FitchIsinClient:
             return None  # sentinelle négative Fitch
 
         if self.unreachable:
-            return None
+            raise FitchNoAnswer("Fitch non raggiungibile")
 
         # 2. Appel GraphQL Fitch (avec retry : la 1ère requête d'une session
         #    fraîche reçoit parfois un challenge Cloudflare HTML au lieu du JSON).
         data = self._query_with_retry(isin)
-        if data is None:
-            return None
-
         result = select_rating(data, isin, prefer_security=self.prefer_security)
         if result:
             logger.info(

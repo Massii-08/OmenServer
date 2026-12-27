@@ -1,4 +1,5 @@
 """Bots génériques : VRAIS process (petits scripts), jamais de double de Popen."""
+import json
 import os
 import signal
 import subprocess
@@ -342,3 +343,48 @@ def test_tache_planifiee_regarde_le_vrai_process(ctx, monkeypatch, task_type):
     assert (second == first) is (task_type == "bot_start")
     assert task_type == "bot_start" or not bp._is_alive(first)
     bp.stop(bot, ctx.db)
+
+
+def test_deux_bots_crees_ensemble_ont_chacun_leur_fichier(ctx):
+    """Double-clic sur « Enregistrer » : supprimer le doublon ne doit pas
+    emporter le code de l'autre."""
+    ids = [ctx.client.post("/api/bots", json={"name": "b", "code": "print(%d)" % i}).json()["id"]
+           for i in range(3)]
+    codes = [ctx.client.get("/api/bots/%d/code" % i).json()["code"] for i in ids]
+    assert codes == ["print(0)", "print(1)", "print(2)"]
+    ctx.client.delete("/api/bots/%d" % ids[0])
+    assert ctx.client.get("/api/bots/%d/code" % ids[1]).json()["code"] == "print(1)"
+
+
+def test_un_bot_neuf_n_herite_pas_des_taches_d_un_bot_supprime(ctx, monkeypatch):
+    """SQLite redonne l'identifiant libéré : une tâche oubliée viserait le suivant."""
+    from backend.scheduler import engine
+    from backend.scheduler.models import ScheduledTask
+    retirees = []
+    monkeypatch.setattr(engine, "remove_task", retirees.append)
+    bot = ctx.make()
+    ctx.db.add(ScheduledTask(id=7, bot_id=bot.id, task_type="bot_start", interval_hours=6))
+    ctx.db.add(ScheduledTask(id=8, server_id=bot.id, task_type="backup", interval_hours=6))
+    ctx.db.commit()
+    ancien = bot.id
+    assert ctx.client.delete("/api/bots/%d" % ancien).status_code == 200
+    neuf = ctx.client.post("/api/bots", json={"name": "neuf"}).json()["id"]
+    assert neuf == ancien
+    assert [t.id for t in ctx.db.query(ScheduledTask).all()] == [8]
+    assert retirees == [7]
+
+    # Tâche déjà orpheline en base (bot supprimé avant ce nettoyage).
+    ctx.db.add(ScheduledTask(id=9, bot_id=neuf + 1, task_type="bot_stop", interval_hours=6))
+    ctx.db.commit()
+    assert ctx.client.post("/api/bots", json={"name": "b"}).json()["id"] == neuf + 1
+    assert [t.id for t in ctx.db.query(ScheduledTask).all()] == [8]
+
+
+@pytest.mark.parametrize("corps", [{}, {"code": None}, {"code": 3}, {"code": "x\ud800"}])
+def test_un_enregistrement_refuse_garde_le_code(ctx, corps):
+    client = TestClient(ctx.client.app, raise_server_exceptions=False)
+    bot = ctx.make(code="print('mon code')")
+    r = client.put("/api/bots/%d/code" % bot.id, content=json.dumps(corps),
+                   headers={"Content-Type": "application/json"})
+    assert (bp.BOTS_DIR / bot.script_path).read_text() == "print('mon code')"
+    assert r.status_code == 400

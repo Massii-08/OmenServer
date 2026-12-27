@@ -24,6 +24,12 @@ class Instrument:
 #   volatility             → niveau + variation en %, lu comme un thermomètre
 
 
+# Durée maximale d'un relevé (il prend quelques minutes). Les délais réseau ne
+# bornent que l'attente entre deux octets : une source qui répond au compte-gouttes
+# le retiendrait sans fin, et le panel n'en lance pas d'autre tant qu'il vit. Reste
+# sous l'écart entre deux réveils (75 min entre 07:30 et l'ouverture de l'Europe).
+MAX_RUN_S = 45 * 60
+
 DEFAULT_WATCHLIST: List[Instrument] = [
     # — Indici USA —
     Instrument("^GSPC", "S&P 500", "usa", "index"),

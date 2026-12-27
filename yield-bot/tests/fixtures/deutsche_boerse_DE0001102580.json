@@ -1,0 +1,83 @@
+{
+ "https://api.live.deutsche-boerse.com/v1/data/frankfurt_trading_parameter?isin=DE0001102580": {
+  "ccpEligibleCode": true,
+  "instrumentAuctionType": {
+   "originalValue": "SpecialAuction",
+   "translations": {}
+  },
+  "isin": "DE0001102580",
+  "minimumTradableUnit": 0,
+  "specialist": "ICF BANK AG WERTPAPIERHANDELSBANK",
+  "tradingModel": {
+   "originalValue": "ContinuousAuctionSpecialist",
+   "translations": {
+    "de": "Fortlaufende Auktion",
+    "en": "Continuous auction"
+   }
+  }
+ },
+ "https://api.live.deutsche-boerse.com/v1/data/interest_rate_widget?isin=DE0001102580": {
+  "coupon": null,
+  "firstAnnualPayDate": "2023-02-15",
+  "interestPaymentCycle": {
+   "originalValue": "1",
+   "translations": {
+    "de": "Jährlich",
+    "en": "yearly"
+   }
+  },
+  "isin": "DE0001102580",
+  "startInterestPayment": "2022-01-07"
+ },
+ "https://api.live.deutsche-boerse.com/v1/bonds/api/v1/data_for_datasheet?isin=DE0001102580": {
+  "accruedInterest": 0.0,
+  "accruedInterestDays": 317,
+  "duration": 5.134246575342465,
+  "flatNotation": null,
+  "modifiedDuration": 4.394857578078269,
+  "yieldAsk": null,
+  "yieldBid": null,
+  "yieldLastPrice": 3.0768489667338184
+ },
+ "https://api.live.deutsche-boerse.com/v1/data/master_data_bond?isin=DE0001102580": {
+  "circulatingVolume": 31000000000.0,
+  "cupon": null,
+  "extraordinaryCancellation": null,
+  "firstAnnualPayDate": "2023-02-15",
+  "firstTradingDay": "2022-01-05",
+  "flatNotation": null,
+  "interestPaymentPeriod": null,
+  "isin": "DE0001102580",
+  "issueCurrency": "EUR",
+  "issueDate": "2022-01-07",
+  "issueVolume": 31000000000.0,
+  "issuer": "Deutschland, Bundesrepublik",
+  "market": {
+   "originalValue": "REGULATED",
+   "translations": {
+    "de": "Regulierter Markt",
+    "en": "Regulated Market"
+   }
+  },
+  "maturity": "2032-02-15",
+  "minimumInvestmentAmount": 0.01,
+  "noticeType": null,
+  "portfolioCurrency": "EUR",
+  "quotationType": {
+   "originalValue": "2",
+   "translations": {
+    "de": "Prozentnotiert",
+    "en": "Percent"
+   }
+  },
+  "subSegment": null,
+  "subordinated": null,
+  "type": {
+   "originalValue": "21",
+   "translations": {
+    "de": "Bundesanleihen",
+    "en": "Federal bonds"
+   }
+  }
+ }
+}

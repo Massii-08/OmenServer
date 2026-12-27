@@ -16,7 +16,7 @@ class BondData:
     
     # Dati di prezzo
     current_price: Optional[float] = None
-    currency: str = "EUR"
+    currency: Optional[str] = None  # Valuta di emissione, None se sconosciuta
     
     # Dati master
     coupon_rate: Optional[float] = None  # Tasso cedola (es: 3.375)

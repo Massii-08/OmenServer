@@ -16,19 +16,27 @@ Codes de sortie :
         snapshot["errors"], ce n'est PAS un échec de run — un marché en panne
         ne doit pas priver le lecteur des dix-neuf autres.
     2 → échec total : aucun marché récupéré (réseau coupé, Yahoo qui bloque).
+    3 → temps maximal dépassé : ce qui était déjà écrit reste lisible.
+
+`unfinished.flag` reste dans le dossier d'un run qui n'est pas allé au bout.
 """
 import argparse
 import datetime
 import json
 import os
 import sys
+import threading
 import time
 
-from pulse.config import DEFAULT_WATCHLIST
+from pulse.config import DEFAULT_WATCHLIST, MAX_RUN_S
 from pulse.fetcher import YahooChartClient
 from pulse.snapshot import build_history_stats, build_snapshot
 
 STATUS_IT = {"open": "APERTO", "closed": "chiuso", "unknown": "?"}
+
+# Posée au départ, retirée à la fin : elle reste quelle que soit la coupure (temps
+# maximal, plantage, courant). Le panneau y voit un rapport à refaire.
+UNFINISHED_FLAG = "unfinished.flag"
 
 
 def _fmt_market(m: dict) -> str:
@@ -385,12 +393,19 @@ def main(argv=None) -> int:
     args = _parser().parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
+    flag = os.path.join(args.out, UNFINISHED_FLAG)
+    open(flag, "w").close()
+    code = _run(args)
+    os.remove(flag)
+    return code
+
+
+def _run(args) -> int:
     client = YahooChartClient()
     now = int(time.time())
 
     snap = build_snapshot(lambda s: client.get_chart(s, args.range_), DEFAULT_WATCHLIST, now)
     snap_path = os.path.join(args.out, "snapshot.json")
-    _write_json(snap_path, snap)
 
     print("=== MARKET PULSE — %s mercati, %s errori ===" % (len(snap["markets"]), len(snap["errors"])))
     for region in ("europe", "usa", "asia", "global"):
@@ -402,11 +417,14 @@ def main(argv=None) -> int:
             print(_fmt_market(m))
     for err in snap["errors"]:
         print("  ERRORE %s: %s" % (err["symbol"], err["error"]))
-    print("-> %s" % snap_path)
 
     if not snap["markets"]:
+        # Rien n'est écrit : le panel prendrait un relevé vide pour une réussite
+        # et l'afficherait à la place du dernier bon.
         print("!! nessun mercato recuperato — run fallito")
         return 2
+    _write_json(snap_path, snap)
+    print("-> %s" % snap_path)
 
     hist = None
     if args.stats or args.report or args.excel:
@@ -459,5 +477,17 @@ def main(argv=None) -> int:
     return 0
 
 
+def _limit_run(seconds):
+    """Termine le process au bout de `seconds`, où qu'il soit bloqué."""
+    def stop():
+        print("!! tempo massimo superato (%d min) — run interrotto" % (seconds // 60),
+              flush=True)
+        os._exit(3)
+    timer = threading.Timer(seconds, stop)
+    timer.daemon = True         # ne retient pas un run qui finit à l'heure
+    timer.start()
+
+
 if __name__ == "__main__":
+    _limit_run(MAX_RUN_S)
     sys.exit(main())

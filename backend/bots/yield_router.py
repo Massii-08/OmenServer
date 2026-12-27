@@ -59,7 +59,8 @@ _restore_lock = threading.Lock()
 _restored_from: Optional[Path] = None
 _RESTORE_MAX = 20
 _PERSISTED = ("status", "filename", "input_path", "output_path", "bonds_count",
-              "sheets", "mode", "created_at", "user", "owner_id", "closing")
+              "sheets", "mode", "created_at", "finished_at", "user", "owner_id",
+              "closing")
 
 
 def _state(job: dict) -> dict:
@@ -87,7 +88,7 @@ def _log(job: dict, line: str) -> None:
 def _reset_progress(job: dict) -> None:
     job["logs"] = []
     job["stats"] = {"total": job["bonds_count"], "updated": 0, "skipped": 0, "errors": 0}
-    for key in ("_processed", "_in_summary", "closing"):
+    for key in ("_processed", "_price_failed", "_in_summary", "closing"):
         job.pop(key, None)
 
 
@@ -96,6 +97,7 @@ def _close_job(job_id: str, job: dict, status: str, closing: Optional[str] = Non
     (un service tué entre les deux ne se contredit pas au redémarrage)."""
     if closing:
         job["closing"] = closing
+    job["finished_at"] = datetime.utcnow().isoformat()
     _save_job(job_id, dict(job, status=status))
     if closing:
         _log(job, closing)
@@ -338,13 +340,27 @@ def _parse_progress(job: dict, line: str):
       Mode recalc: "  [Sheet:row] Bond Name"
       Yield OK:    "   📈 Yield calcolato: ..."  ou  "    Yield: old → new"
       Skip:        "   ⚠️ Nessun prezzo" / "⚠️ Dati insufficienti" / "⚠️ Prezzo non numerico"
-      Error:       "   ❌ Errore: ..."  ou  "⚠️ Errore: ..."
+      Error:       "   ❌ Errore: ..."  ou  "⚠️ Errore: ..."  ou  "⚠️ Scraping fallito: ..."
       Summary:     "  ✅ Aggiornate:       X"
     """
     # Détecter une nouvelle obligation traitée: "[SheetName:row]"
     # Le nom de feuille peut contenir espaces, accents, tirets, etc.
     if re.search(r'\[.+?:\d+\]', line):
         job["_processed"] = job.get("_processed", 0) + 1
+        job["_price_failed"] = False
+
+    # Reprise : celles d'avant l'arrêt sont déjà faites
+    resumed = re.search(r'Skip dei primi (\d+) bond', line)
+    if resumed:
+        job["_processed"] = int(resumed.group(1))
+
+    # Prix non lu : erreur, comme dans le résumé. Ce qui suit pour cette ligne
+    # (rendement refait avec l'ANCIEN prix) ne compte plus.
+    if "Scraping fallito" in line:
+        job["_price_failed"] = True
+        job["stats"]["errors"] = job["stats"].get("errors", 0) + 1
+    if job.get("_price_failed") and "RIEPILOGO" not in line and not job.get("_in_summary"):
+        return
 
     # Incrémenter les stats en temps réel
     if "Yield calcolato:" in line or ("Yield:" in line and "→" in line):
@@ -355,14 +371,13 @@ def _parse_progress(job: dict, line: str):
         job["stats"]["updated"] = job["stats"].get("updated", 0) + 1
 
     # Détecter les skips (obligations sans données suffisantes pour calculer le yield)
-    # Note: "Scraping fallito" n'est PAS un skip — le yield est calculé avec les données existantes
     if ("⚠️ Nessun prezzo" in line
             or "⚠️ Dati insufficienti" in line
             or "⚠️ Prezzo non numerico" in line):
         job["stats"]["skipped"] = job["stats"].get("skipped", 0) + 1
 
     # Détecter les erreurs
-    if "❌ Errore:" in line or "⚠️ Errore:" in line or "⚠️  Errore:" in line:
+    if any(x in line for x in ("❌ Errore:", "⚠️ Errore:", "⚠️  Errore:", "⚠️ Errore calcolo yield:")):
         job["stats"]["errors"] = job["stats"].get("errors", 0) + 1
 
     # Détecter le résumé final — écraser avec les chiffres exacts
@@ -478,20 +493,19 @@ async def get_active_yield_job(
                 "result_file": os.path.basename(job["output_path"]) if job.get("output_path") else None,
             }
 
-    # Priorité 2: job terminé récemment (< 30 min) — pour récupérer le résultat
+    # Priorité 2: job terminé récemment (< 30 min) — pour récupérer le résultat.
+    # Compté depuis la FIN : un long travail dure plus que ça à lui seul.
     from datetime import timedelta
-    now = datetime.utcnow()
-    recent_cutoff = now - timedelta(minutes=30)
+    latest = datetime.utcnow() - timedelta(minutes=30)
 
     best_job = None
     best_job_id = None
     for job_id, job in jobs:
         if job["status"] in ("completed", "error", "stopped"):
-            created = datetime.fromisoformat(job["created_at"]) if job.get("created_at") else None
-            if created and created > recent_cutoff:
-                if best_job is None or (created > datetime.fromisoformat(best_job["created_at"])):
-                    best_job = job
-                    best_job_id = job_id
+            ended = job.get("finished_at") or job.get("created_at")
+            if ended and datetime.fromisoformat(ended) > latest:
+                best_job, best_job_id = job, job_id
+                latest = datetime.fromisoformat(ended)
 
     if best_job:
         processed = best_job.get("_processed", 0)

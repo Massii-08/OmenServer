@@ -15,6 +15,7 @@ from typing import List, Dict, Optional, Tuple
 import re
 
 import openpyxl
+from openpyxl.comments import Comment
 from openpyxl.styles import PatternFill, Font, Alignment
 
 from scraper.models import BondData
@@ -40,6 +41,12 @@ def save_workbook(wb, output_path: str) -> None:
 # Sfondo blu per le righe con errori da controllare
 BLUE_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
 NO_FILL = PatternFill(fill_type=None)  # Per rimuovere il blu
+
+# Pastilles : couleur, auteur du commentaire qui dit pourquoi (les commentaires de
+# l'utilisateur ne sont pas à nous), et mention d'un prix que le site n'a pas donné
+ORANGE, RED = "FF8C00", "FF0000"
+DOT_AUTHOR = "Yield Bot"
+STALE_PRICE = "Prezzo non aggiornato"
 
 # Fonts pour la coloration prix (seuil configurable, défaut 101)
 RED_FONT = Font(color="FF0000")    # Prix < seuil → rouge (bonne affaire)
@@ -77,6 +84,22 @@ def _format_date_italian(d) -> str:
     return str(d)
 
 
+ISIN_RE = re.compile(r'[A-Z]{2}[A-Z0-9]{9}[0-9]')
+# Un ISIN complet à côté d'un mot : « Eni XS2211134790 »
+_ISIN_WORD_RE = re.compile(r'(?<![A-Z0-9])' + ISIN_RE.pattern + r'(?![A-Z0-9])')
+# Un ISIN mal tapé (un caractère en trop ou en moins) : à signaler, pas à ignorer.
+_ALMOST_ISIN_RE = re.compile(r'[A-Z]{2}(?=(?:[A-Z]*[0-9]){3})[A-Z0-9]{8,12}')
+# « TOTALE 2026 » sans son espace ressemble à un ISIN : un vrai mot devant, c'est un titre.
+_TITLE_RE = re.compile(r'\s*[A-Za-z]{3,}\s')
+
+
+def _set_text(cell, value) -> None:
+    """Texte venu du web : jamais une formule, même s'il commence par « = »."""
+    cell.value = value
+    if isinstance(value, str):
+        cell.data_type = 's'
+
+
 def _format_as_k(value) -> str:
     """Formate un nombre en notation 'Xk': 2000→'2k', 500000000→'500,000k'."""
     try:
@@ -84,6 +107,8 @@ def _format_as_k(value) -> str:
         k_value = int(num / 1000)
         if k_value == 0:
             return str(int(num))  # Nombres < 1000 : afficher tel quel
+        if num < 1_000_000 and num % 1000:
+            return f"{num:,.0f}"  # Une coupure de 1500 n'est pas « 1k »
         # Formater avec séparateur de milliers + 'k'
         return f"{k_value:,}k"
     except (ValueError, TypeError):
@@ -162,8 +187,8 @@ class BondExcelProcessor:
         """
         all_bonds = []
         
-        for sheet_name in self.wb.sheetnames:
-            ws = self.wb[sheet_name]
+        for ws in self.wb.worksheets:  # senza i fogli grafico, che non hanno righe
+            sheet_name = ws.title
             cols = self._get_columns(sheet_name)
             
             for row in range(cols['data_start'], ws.max_row + 1):
@@ -173,11 +198,15 @@ class BondExcelProcessor:
                 # Salta righe vuote o senza ISIN
                 if not isin_cell.value:
                     continue
-                
-                isin = str(isin_cell.value).strip()
-                
-                # Verifica che sia un ISIN valido (inizia con 2 lettere + 10 caratteri)
-                if len(isin) < 12:
+                text = str(isin_cell.value).upper()
+                word = _ISIN_WORD_RE.search(text)
+                if not word and _TITLE_RE.match(text):
+                    continue
+
+                # Un ISIN, o quasi : quello sbagliato sarà segnalato. Il resto è un
+                # titolo di sezione o una nota.
+                isin = word.group() if word else re.sub(r'\s+', '', text)
+                if not ISIN_RE.fullmatch(isin) and not _ALMOST_ISIN_RE.fullmatch(isin):
                     continue
                 
                 bond_info = {
@@ -260,7 +289,7 @@ class BondExcelProcessor:
         
         cell = ws[f"{cols['rating']}{row}"]
         if cell.value in (None, '?', '? '):
-            cell.value = rating
+            _set_text(cell, rating)
             cell.alignment = CENTER_ALIGN
             logger.info(f"  Rating aggiornato: {sheet_name} riga {row}: {rating}")
     
@@ -318,7 +347,7 @@ class BondExcelProcessor:
         volume_cell = ws[f"{cols['volume']}{row}"]
         if volume_cell.value is None and bond_data.volume is not None:
             formatted_vol = _format_as_k(bond_data.volume)
-            volume_cell.value = formatted_vol
+            _set_text(volume_cell, formatted_vol)
             volume_cell.alignment = CENTER_ALIGN
             logger.info(f"  📝 Volume rempli: {sheet_name}:{row} → {formatted_vol}")
         
@@ -326,7 +355,7 @@ class BondExcelProcessor:
         min_piece_cell = ws[f"{cols['min_piece']}{row}"]
         if min_piece_cell.value is None and bond_data.min_piece is not None:
             formatted_mp = _format_as_k(bond_data.min_piece)
-            min_piece_cell.value = formatted_mp
+            _set_text(min_piece_cell, formatted_mp)
             min_piece_cell.alignment = CENTER_ALIGN
             logger.info(f"  📝 Min piece rempli: {sheet_name}:{row} → {formatted_mp}")
         
@@ -334,7 +363,7 @@ class BondExcelProcessor:
         if sheet_name == 'Vale' and 'currency' in cols:
             currency_cell = ws[f"{cols['currency']}{row}"]
             if currency_cell.value is None and bond_data.currency:
-                currency_cell.value = bond_data.currency
+                _set_text(currency_cell, bond_data.currency)
                 currency_cell.alignment = CENTER_ALIGN
                 logger.info(f"  📝 Valuta remplie: {sheet_name}:{row} → {bond_data.currency}")
     
@@ -368,7 +397,7 @@ class BondExcelProcessor:
         # Comparer : corriger si le nom actuel est vide ou significativement différent
         if not current_name or self._name_needs_correction(current_name, formatted_name):
             old_name = current_name or '(vide)'
-            name_cell.value = formatted_name
+            _set_text(name_cell, formatted_name)
             logger.info(f"  ✏️  Nom corrigé: {sheet_name}:{row}")
             logger.info(f"     Ancien: {old_name}")
             logger.info(f"     Nouveau: {formatted_name}")
@@ -490,43 +519,54 @@ class BondExcelProcessor:
         color_name = 'rouge' if price > threshold else 'noir'
         logger.info(f"  🎨 Couleur {color_name}: {sheet_name}:{row} (prix={price}, seuil={threshold})")
     
-    def mark_orange_dot(self, sheet_name: str, row: int):
+    def mark_orange_dot(self, sheet_name: str, row: int, reason: str = ""):
         """
         Pallino arancione (●) → bond sauté (données insuffisantes).
         Colonne J (ou K pour Vale).
         """
-        ws = self.wb[sheet_name]
-        dot_col = 'K' if sheet_name == 'Vale' else 'J'
-        cell = ws[f"{dot_col}{row}"]
-        cell.value = "●"
-        cell.fill = PatternFill(start_color="FF8C00", end_color="FF8C00", fill_type="solid")
-        cell.font = Font(color="FF8C00")
-        cell.alignment = CENTER_ALIGN
+        self._mark(sheet_name, row, ORANGE, reason)
         logger.info(f"  🟠 {sheet_name}:{row} pallino arancione (skip)")
     
-    def mark_red_dot(self, sheet_name: str, row: int):
+    def mark_red_dot(self, sheet_name: str, row: int, reason: str = ""):
         """
         Pallino rosso (●) → erreur (ISIN non trouvé, scraping échoué).
         Colonne J (ou K pour Vale).
         """
-        ws = self.wb[sheet_name]
-        dot_col = 'K' if sheet_name == 'Vale' else 'J'
-        cell = ws[f"{dot_col}{row}"]
-        cell.value = "●"
-        cell.fill = PatternFill(start_color="FF0000", end_color="FF0000", fill_type="solid")
-        cell.font = Font(color="FF0000")
-        cell.alignment = CENTER_ALIGN
+        self._mark(sheet_name, row, RED, reason)
         logger.info(f"  🔴 {sheet_name}:{row} pallino rosso (erreur)")
     
-    def clear_dot(self, sheet_name: str, row: int):
+    def _dot_cell(self, sheet_name: str, row: int):
+        return self.wb[sheet_name][f"{'K' if sheet_name == 'Vale' else 'J'}{row}"]
+    
+    def _mark(self, sheet_name: str, row: int, color: str, reason: str):
+        """Il pallino, con il motivo in commento. Una nota dell'utente in questa
+        colonna resta com'è : cambia solo lo sfondo."""
+        cell = self._dot_cell(sheet_name, row)
+        if cell.value in (None, "", "●"):
+            cell.value = "●"
+            cell.font = Font(color=color)
+            cell.alignment = CENTER_ALIGN
+        cell.fill = PatternFill(start_color=color, end_color=color, fill_type="solid")
+        if cell.comment is None or cell.comment.author == DOT_AUTHOR:
+            cell.comment = Comment(reason, DOT_AUTHOR, height=90, width=300) if reason else None
+    
+    def clear_dot(self, sheet_name: str, row: int, price_read: bool = True):
         """
-        Enlève le pallino (orange ou rouge) quand tout est OK.
+        Enlève le pallino (orange ou rouge) quand tout est OK. Au recalcul
+        (``price_read=False``), un prix que le site n'a pas donné reste signalé.
         """
-        ws = self.wb[sheet_name]
-        dot_col = 'K' if sheet_name == 'Vale' else 'J'
-        cell = ws[f"{dot_col}{row}"]
-        cell.value = None
+        cell = self._dot_cell(sheet_name, row)
+        color = str(cell.fill.start_color.rgb)[-6:] if cell.fill.fill_type == "solid" else ""
+        if cell.value != "●" and color not in (ORANGE, RED):
+            return  # Rien à nous dans cette case
+        reason = cell.comment.text if cell.comment and cell.comment.author == DOT_AUTHOR else None
+        if not price_read and color == RED and (reason is None or STALE_PRICE in reason):
+            return
+        if cell.value == "●":
+            cell.value = None
         cell.fill = NO_FILL
+        if reason is not None:
+            cell.comment = None
         logger.info(f"  ✅ {sheet_name}:{row} pallino enlevé (tout OK)")
     
     # Rétrocompatibilité

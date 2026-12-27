@@ -48,10 +48,15 @@ TEMI = [
 ]
 
 def w(path, text):
+    """Cree une note, sans jamais toucher a une note deja la : elles grossissent chaque
+    jour, et relancer le script (pour en recreer une perdue) ne doit rien effacer."""
     d = os.path.dirname(path)
     if d: os.makedirs(d, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    try:
+        with open(path, "x", encoding="utf-8") as f:
+            f.write(text)
+    except FileExistsError:
+        print("Gardee telle quelle :", os.path.relpath(path, ROOT))
 
 for d in ("10 - Borse","20 - Giornaliero","30 - Temi","40 - Fonti","90 - Meta"):
     os.makedirs(os.path.join(ROOT, d), exist_ok=True)

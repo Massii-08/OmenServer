@@ -177,7 +177,7 @@ class TestCacheTTL(unittest.TestCase):
         cache.set('XX', 'A', 'Fitch', 'src')
         # Manually backdate the entry past TTL
         cache._data['XX']['date'] = (date.today() - timedelta(days=31)).isoformat()
-        cache._save()
+        cache.path.write_text(json.dumps(cache._data))
         cache2 = _Cache(self.path)  # reload
         self.assertIsNone(cache2.get('XX'))
 

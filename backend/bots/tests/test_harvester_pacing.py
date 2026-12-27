@@ -41,3 +41,21 @@ def test_relax_decays_toward_base_never_below():
     p.relax(); assert p.interval() == 4.0
     p.relax(); assert p.interval() == 2.0
     p.relax(); assert p.interval() == 2.0     # floor at base
+
+
+def test_jamais_plus_vite_que_le_plancher_meme_tres_lent():
+    """Un « Crawl-delay » de 10 min dépasse le plafond : une pénalité ne doit pas
+    faire repartir PLUS VITE."""
+    p = AdaptivePacer(600.0)
+    p.penalize()
+    assert p.interval() >= 600.0
+    p.penalize(retry_after=30.0)
+    assert p.interval() >= 600.0
+
+
+def test_attente_non_finie_ignoree():
+    from backend.bots.harvester.fetch import _parse_retry_after
+    from backend.bots.harvester.robots import parse_crawl_delay
+    for valeur in ("nan", "inf", "-inf", "1e999"):
+        assert _parse_retry_after(valeur) is None
+        assert parse_crawl_delay("User-agent: *\nCrawl-delay: " + valeur) is None

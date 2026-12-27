@@ -644,9 +644,15 @@ def _append_ledger(state_dir: str, record: Dict[str, Any], t: float) -> bool:
     path = _ledger_path(state_dir, _month_of(t))
     try:
         _ensure_dir(state_dir)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | _O_CLOEXEC, 0o600)
         try:
             _fchmod_600(fd)
+            # Ligne précédente coupée (disque plein, coupure de courant) : sans ce saut,
+            # la nôtre s'y collerait et sa dépense ne compterait plus.
+            if os.fstat(fd).st_size:
+                os.lseek(fd, -1, os.SEEK_END)
+                if os.read(fd, 1) != b"\n":
+                    data = b"\n" + data
             written = os.write(fd, data)
             if written != len(data):   # disque plein… : on termine la ligne
                 logger.warning("llm_gateway : écriture partielle du journal (%d/%d octets)",
@@ -1020,18 +1026,24 @@ def _text_ledger(cfg: _Config) -> str:
             ).format(cfg.state_dir)
 
 
+def _budget_key(name: str, month: str, cfg: _Config) -> str:
+    return "%s:%s:%g" % (name, month, cfg.budget)
+
+
 def _budget_alerts(cfg: _Config, notify: Optional[Callable[[str], None]], spend: float,
                    t: float, month: str) -> None:
-    """Alerte à 80 % puis à 100 % du budget, une fois par mois et par seuil.
-    Passé directement à 100 %, seule l'alerte 100 % part (le 80 % est marqué)."""
+    """Alerte à 80 % puis à 100 % du budget, une fois par mois et par seuil ; un
+    plafond modifié en cours de mois a ses propres alertes. Passé directement à
+    100 %, seule l'alerte 100 % part (le 80 % est marqué)."""
     if cfg.budget <= 0:
         return   # budget nul = API coupée volontairement : pas d'alerte
     ratio = spend / cfg.budget
     if ratio >= 1.0:
-        _alert(cfg, notify, "budget100:" + month, _text_budget100(cfg, spend), t, None,
-               also_mark=("budget80:" + month,))
+        _alert(cfg, notify, _budget_key("budget100", month, cfg), _text_budget100(cfg, spend),
+               t, None, also_mark=(_budget_key("budget80", month, cfg),))
     elif ratio >= 0.8:
-        _alert(cfg, notify, "budget80:" + month, _text_budget80(cfg, spend), t, None)
+        _alert(cfg, notify, _budget_key("budget80", month, cfg), _text_budget80(cfg, spend),
+               t, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1309,7 +1321,7 @@ def complete(prompt: str, *, label: str, cli: Callable[[], str], tier: str = "so
             if rid is None:
                 reason = "budget_reached"
                 if held <= 0 and spent < cfg.budget:
-                    _alert(cfg, notify, "budgetlast:" + month,
+                    _alert(cfg, notify, _budget_key("budgetlast", month, cfg),
                            _text_budget_last(cfg, spent), t, None)
     if reason == "ledger_unavailable":
         _alert(cfg, notify, "ledger_unavailable:" + month, _text_ledger(cfg), t, None)

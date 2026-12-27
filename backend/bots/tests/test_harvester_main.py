@@ -86,3 +86,14 @@ def test_run_harvest_emits_tier_recommendation(tmp_path, capsys):
     out = capsys.readouterr().out
     assert '"recommend_tier"' in out
     assert '"tier": "unblocker"' in out
+
+
+def test_un_store_illisible_n_est_jamais_ecrase(tmp_path, capsys):
+    HarvestConfig.from_dict(CFG).save(str(tmp_path))
+    coupe = '{"todo": ["https://x.test/9"], "records": [{"title": "A"}, {"ti'
+    (tmp_path / "store.json").write_text(coupe, encoding="utf-8")
+    assert entry.run_harvest(str(tmp_path), fetcher=FakeFetcher()) == 1
+    assert (tmp_path / "store.json").read_text(encoding="utf-8") == coupe
+    assert '"type": "error"' in capsys.readouterr().out
+
+

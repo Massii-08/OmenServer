@@ -9,10 +9,12 @@ Il ricalcolo yield (senza scraping) è illimitato.
 """
 
 import asyncio
+import json
 import logging
 import os
+import time
 from datetime import date
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from calculator.yield_calculator import (
     calculate_yield_at_current_price,
@@ -20,13 +22,30 @@ from calculator.yield_calculator import (
     calculate_yield_perpetual,
     extract_coupon_from_name,
     extract_maturity_from_name,
+    has_unreadable_maturity,
 )
-from excel.processor import BondExcelProcessor
+from excel.processor import ISIN_RE, STALE_PRICE, BondExcelProcessor, save_workbook
 from scraper.boerse_scraper import BoerseScraper
 from scraper.models import BondData
 from bot.rate_limiter import check_rate_limit, record_run, get_usage_info
 
 logger = logging.getLogger(__name__)
+
+NO_PRICE = "Yield non calcolato: nessun prezzo nel file."
+
+
+def _bad_price(price) -> str:
+    return f"Yield non calcolato: il prezzo nel file non è un numero ({price})."
+
+
+def _missing_data(coupon) -> str:
+    """Perché manca il yield, e cosa scrivere per averlo. Il sito rende null sia per
+    uno zero coupon sia per un tasso variabile : non si indovina 0%."""
+    if coupon is None:
+        return ("Yield non calcolato: cedola sconosciuta (il sito non la dà per uno zero "
+                "coupon o un tasso variabile). Scriverla nel nome, per esempio 0% o 3,375%.")
+    return ("Yield non calcolato: scadenza mancante o illeggibile. "
+            "Scriverla nel nome come GG.MM.AA.")
 
 
 class YieldBot:
@@ -68,10 +87,11 @@ class YieldBot:
         # de charger scrapling au boot quand on n'en a pas besoin.
         self._rating_fetcher = None
 
-    def _fetch_rating_fallback(self, isin: str, issuer: str) -> Optional[str]:
+    def _fetch_rating_fallback(self, isin: str, issuer: str) -> Tuple[Optional[str], bool]:
         """
         Récupère un rating depuis les sources fallback (Fitch/DDG/SEC) quand
-        Deutsche Börse n'en expose pas. Retourne None si rien trouvé.
+        Deutsche Börse n'en expose pas. Retourne (rating, réponse obtenue ?) :
+        (None, True) = Fitch ne note pas ce titre, (None, False) = on ne sait pas.
 
         Lazy-loaded — n'importe scrapling qu'au premier appel.
         Cache 30j par ISIN via ~/.cache/yield-bot-ratings.json.
@@ -94,13 +114,61 @@ class YieldBot:
             rating, agency = self._rating_fetcher.fetch_rating(isin, issuer)
             if rating:
                 logger.info(f"   📊 Rating récupéré: {rating} ({agency})")
-            return rating
+            return rating, True
         except ImportError:
             logger.debug("   scrapling non installé, skip rating fallback")
-            return None
+            return None, False
         except Exception as e:
             logger.warning(f"   ⚠️ Rating fetcher exception: {e!r}")
-            return None
+            return None, False
+
+    # ----------------------------------------------------------------
+    #  Ripresa dopo uno stop
+    # ----------------------------------------------------------------
+    # Il file finale si scrive solo alla fine : senza questa copia, « Reprendre »
+    # ripartiva dall'originale e le obbligazioni già lette restavano vecchie.
+
+    def _partial_path(self) -> str:
+        return f"{os.path.splitext(self.excel_path)[0]}_PARZIALE.xlsx"
+
+    def _save_partial(self, done: int):
+        """Dopo ogni obbligazione : il lavoro fatto, poi (solo poi) il conteggio."""
+        path = self._partial_path()
+        try:
+            save_workbook(self.processor.wb, path)
+            with open(path + ".json.tmp", "w") as f:
+                json.dump({"done": done, "stats": self.stats}, f)
+            os.replace(path + ".json.tmp", path + ".json")
+        except Exception as e:
+            logger.warning(f"   ⚠️ Copia di ripresa non salvata: {e}")
+
+    def _load_partial(self, attempts: int = 3) -> int:
+        """Riprende il lavoro salvato. Restituisce quante obbligazioni sono già
+        fatte (0 : niente da riprendere, si riparte dall'inizio). Un disco occupato
+        non è una copia rovinata : si riprova, poi OSError senza buttarla."""
+        path = self._partial_path()
+        try:
+            with open(path + ".json") as f:
+                saved = json.load(f)
+            done, stats = int(saved["done"]), dict(saved["stats"])
+            processor = BondExcelProcessor(path, self.processor.price_threshold)
+        except Exception as e:
+            if isinstance(e, OSError) and not isinstance(e, FileNotFoundError):
+                if attempts <= 1:
+                    raise
+                time.sleep(1)
+                return self._load_partial(attempts - 1)
+            logger.warning(f"⚠️ Nessun lavoro da riprendere ({e}): si riparte dall'inizio")
+            return 0
+        processor.filepath = self.excel_path    # il risultato tiene il suo nome
+        self.processor = processor
+        self.stats.update(stats)
+        return done
+
+    def _drop_partial(self):
+        for path in (self._partial_path() + ".json", self._partial_path()):
+            if os.path.exists(path):
+                os.unlink(path)
 
     def _check_scraping_allowed(self) -> bool:
         """Verifica se lo scraping è permesso (max 5/giorno)."""
@@ -121,7 +189,8 @@ class YieldBot:
         Args:
             update_price: Se True, aggiorna anche il prezzo dal mercato
             save: Se True, salva il file alla fine
-            skip_count: Numero di bond da saltare (per resume)
+            skip_count: > 0 = ripresa dopo uno stop. Il numero esatto viene dalla
+                copia di ripresa : chi chiama conta anche quella interrotta a metà.
         
         Returns:
             Statistiche dell'operazione
@@ -134,21 +203,25 @@ class YieldBot:
         logger.info("🚀 Avvio aggiornamento yield per tutte le obbligazioni")
         logger.info("=" * 60)
         
+        done = self._load_partial() if skip_count > 0 and update_price else 0
+        if not done:
+            self._drop_partial()
         all_bonds = self.processor.get_all_bonds()
-        
-        if skip_count > 0:
-            logger.info(f"⏭️  Skip dei primi {skip_count} bond (reprise)")
-            all_bonds = all_bonds[skip_count:]
-        
         self.stats['total'] = len(all_bonds)
+        if done:
+            logger.info(f"⏭️  Skip dei primi {done} bond (reprise)")
+            all_bonds = all_bonds[done:]
         logger.info(self.processor.get_summary())
         
         if update_price:
-            record_run()  # Registra l'esecuzione
             consecutive_fails = 0
             async with BoerseScraper(headless=self.headless) as scraper:
+                record_run()  # Dopo l'avvio : un browser che non parte non costa niente
                 for bond_info in all_bonds:
                     result = await self._process_bond(bond_info, scraper, update_price=True)
+                    done += 1
+                    if save:
+                        self._save_partial(done)
                     
                     # Fast-fail: si 3+ scraping échouent d'affilée, accélérer
                     if result == 'scrape_failed':
@@ -167,6 +240,7 @@ class YieldBot:
         
         if save:
             self.processor.save(backup=True)
+            self._drop_partial()
         
         self._print_summary()
         return self.stats
@@ -182,8 +256,8 @@ class YieldBot:
         self.stats['total'] = len(bonds)
         
         if update_price:
-            record_run()
             async with BoerseScraper(headless=self.headless) as scraper:
+                record_run()
                 for bond_info in bonds:
                     await self._process_bond(bond_info, scraper, update_price=True)
                     await asyncio.sleep(self.delay)
@@ -208,7 +282,7 @@ class YieldBot:
         target = None
         
         for bond_info in all_bonds:
-            if bond_info['isin'].strip() == isin.strip():
+            if bond_info['isin'] == isin.strip().upper():
                 target = bond_info
                 break
         
@@ -219,8 +293,8 @@ class YieldBot:
         self.stats['total'] = 1
         
         if update_price:
-            record_run()
             async with BoerseScraper(headless=self.headless) as scraper:
+                record_run()
                 await self._process_bond(target, scraper, update_price=True)
         else:
             self._recalculate_yield(target)
@@ -249,39 +323,42 @@ class YieldBot:
         logger.info(f"   ISIN: {isin}")
         
         market_data = None
+        scrape_ok = True
         
         try:
             # 1. Recupera prezzo dal mercato
             if update_price:
-                market_data = await scraper.get_bond_data(isin)
+                if ISIN_RE.fullmatch(isin):
+                    market_data = await scraper.get_bond_data(isin)
+                else:
+                    market_data = BondData(isin=isin, error=f"ISIN non valido ({isin}), da correggere")
                 
                 if market_data.error:
                     logger.warning(f"   ⚠️ Scraping fallito: {market_data.error}")
                     # Usa il prezzo esistente nel file
                     current_price = bond_info.get('price')
                     scrape_ok = False
+                    self.stats['errors'] += 1
                     # Pallino rosso = ISIN non trouvé / erreur scraping
-                    self.processor.mark_red_dot(sheet, row)
+                    self.processor.mark_red_dot(
+                        sheet, row, f"{STALE_PRICE}: {market_data.error}.")
+                    if not current_price:
+                        return 'scrape_failed'
                 else:
                     current_price = market_data.current_price or bond_info.get('price')
-                    scrape_ok = True
             else:
                 current_price = bond_info.get('price')
             
             if not current_price:
                 logger.warning(f"   ⚠️ Nessun prezzo disponibile")
-                self.processor.mark_orange_dot(sheet, row)
-                self.stats['skipped'] += 1
-                return 'skipped'
+                return self._skip(sheet, row, scrape_ok, NO_PRICE)
             
             # Controlla se il prezzo è testo (es: "rimborsata?")
             try:
                 price_float = float(current_price)
             except (ValueError, TypeError):
                 logger.warning(f"   ⚠️ Prezzo non numerico: '{current_price}'")
-                self.processor.mark_orange_dot(sheet, row)
-                self.stats['skipped'] += 1
-                return 'skipped'
+                return self._skip(sheet, row, scrape_ok, _bad_price(current_price))
             
             # 2. Estrai cedola e scadenza dal nome Excel
             coupon = extract_coupon_from_name(name)
@@ -322,9 +399,12 @@ class YieldBot:
                     market_data.rating and market_data.rating != '?'
                 )
                 if not scraper_has_rating and cell_is_empty and market_data.name:
-                    rating_extra = self._fetch_rating_fallback(isin, market_data.name)
+                    rating_extra, answered = self._fetch_rating_fallback(isin, market_data.name)
                     if rating_extra:
                         market_data.rating = rating_extra
+                    elif not answered:
+                        logger.info(f"   ❔ Fitch n'a pas répondu pour {isin} → cellule "
+                                    f"laissée vide, nouvel essai au prochain run")
                     else:
                         # Marker durable pour skip aux runs futurs
                         market_data.rating = '?'
@@ -354,7 +434,8 @@ class YieldBot:
                     logger.info(f"   📊 Zero-coupon: Prezzo: {current_price}, Scadenza: {maturity}")
                     logger.info(f"   📈 Yield zero-coupon: {new_yield:.6f} ({new_yield*100:.4f}%)")
                 
-                elif coupon is not None and coupon > 0 and not maturity:
+                elif (coupon is not None and coupon > 0 and not maturity
+                      and not has_unreadable_maturity(name)):
                     # Obbligazione perpetua
                     new_yield = calculate_yield_perpetual(
                         coupon_rate=coupon,
@@ -375,9 +456,7 @@ class YieldBot:
                 
                 else:
                     logger.warning(f"   ⚠️ Dati insufficienti (cedola={coupon}, scadenza={maturity})")
-                    self.processor.mark_orange_dot(sheet, row)
-                    self.stats['skipped'] += 1
-                    return 'skipped'
+                    return self._skip(sheet, row, scrape_ok, _missing_data(coupon))
                 
                 # 5. Aggiorna il yield nel file Excel
                 self.processor.update_yield(sheet, row, new_yield)
@@ -390,18 +469,38 @@ class YieldBot:
                 if update_price and scrape_ok:
                     self.processor.clear_dot(sheet, row)
                 
+                if not scrape_ok:
+                    return 'scrape_failed'      # vecchio prezzo : già contato in errore
                 self.stats['updated'] += 1
-                return 'scrape_failed' if (update_price and not scrape_ok) else 'ok'
+                return 'ok'
                 
             except ValueError as e:
                 logger.warning(f"   ⚠️ Errore calcolo yield: {e}")
-                self.stats['errors'] += 1
-                return 'error'
+                return self._fail(sheet, row, e, scrape_ok)
             
         except Exception as e:
             logger.error(f"   ❌ Errore: {e}")
-            self.stats['errors'] += 1
-            return 'error'
+            return self._fail(sheet, row, e, scrape_ok)
+    
+    def _skip(self, sheet: str, row: int, scrape_ok: bool, reason: str) -> str:
+        """Dati insufficienti : pallino arancione, salvo se è già rosso."""
+        if not scrape_ok:
+            return 'scrape_failed'
+        self.processor.mark_orange_dot(sheet, row, reason)
+        self.stats['skipped'] += 1
+        return 'skipped'
+    
+    def _fail(self, sheet: str, row: int, error, scrape_ok: bool = True) -> str:
+        """Yield non calcolabile : la riga si vede (pallino rosso), altrimenti il
+        vecchio yield resterebbe accanto al prezzo nuovo senza avviso."""
+        if not scrape_ok:
+            return 'scrape_failed'
+        self.stats['errors'] += 1
+        try:
+            self.processor.mark_red_dot(sheet, row, f"Yield non calcolato: {error}.")
+        except Exception as e:
+            logger.warning(f"   ⚠️ Pallino non scritto: {e}")
+        return 'error'
     
     def _recalculate_yield(self, bond_info: dict):
         """
@@ -419,16 +518,14 @@ class YieldBot:
         # Controlla prezzo
         if not price:
             logger.warning(f"    ⚠️ Nessun prezzo")
-            self.processor.mark_orange_dot(sheet, row)
-            self.stats['skipped'] += 1
+            self._skip(sheet, row, True, NO_PRICE)
             return
         
         try:
             price_float = float(price)
         except (ValueError, TypeError):
             logger.warning(f"    ⚠️ Prezzo non numerico: '{price}'")
-            self.processor.mark_orange_dot(sheet, row)
-            self.stats['skipped'] += 1
+            self._skip(sheet, row, True, _bad_price(price))
             return
         
         coupon = extract_coupon_from_name(name)
@@ -443,7 +540,8 @@ class YieldBot:
                 )
                 logger.info(f"    Zero-coupon: Yield={new_yield:.6f} ({new_yield*100:.4f}%)")
             
-            elif coupon is not None and coupon > 0 and not maturity:
+            elif (coupon is not None and coupon > 0 and not maturity
+                  and not has_unreadable_maturity(name)):
                 # Perpetua
                 new_yield = calculate_yield_perpetual(
                     coupon_rate=coupon,
@@ -463,17 +561,17 @@ class YieldBot:
             
             else:
                 logger.warning(f"    ⚠️ Dati insufficienti (cedola={coupon}, scadenza={maturity})")
-                self.processor.mark_orange_dot(sheet, row)
-                self.stats['skipped'] += 1
+                self._skip(sheet, row, True, _missing_data(coupon))
                 return
             
             self.processor.update_yield(sheet, row, new_yield)
             self.processor.apply_price_color(sheet, row, price_float)
+            self.processor.clear_dot(sheet, row, price_read=False)
             self.stats['updated'] += 1
             
         except ValueError as e:
             logger.warning(f"    ⚠️ Errore: {e}")
-            self.stats['errors'] += 1
+            self._fail(sheet, row, e)
     
     def _print_summary(self):
         """Stampa il riepilogo delle operazioni."""

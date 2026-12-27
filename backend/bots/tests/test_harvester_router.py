@@ -507,6 +507,41 @@ def test_export_strips_manual_solve_from_plan(tmp_path, monkeypatch):
     assert cfg["plan"].get("fetch_tier") == "stealth"
 
 
+def test_export_ne_livre_aucun_identifiant_du_plan(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    c, _ = make_client(tmp_path, monkeypatch)
+    body = json.loads(json.dumps(GOOD_BODY))
+    body["plan"] = {
+        "fetch_tier": "stealth",
+        "proxy": {"server": "http://proxy.test:8000", "username": "FACTICE-u",
+                  "password": "FACTICE-p"},
+        "unblocker_endpoint": "https://FACTICE-e:x@api.test/v1/?apikey=FACTICE-q",
+        "unblocker_params": {"js_render": "true", "session_token": "FACTICE-t",
+                             "own_proxy": "http://FACTICE-o:x@proxy.test",
+                             "pwd": "FACTICE", "zone": "FACTICE-z7",
+                             "headers": {"Authorization": "Bearer FACTICE-h"},
+                             "extra": {"a": ["FACTICE-l"]}, "account": 9912345678,
+                             "premium": True, "wait": 5000, "geo": "United States"},
+    }
+    job_id = c.post("/api/bots/harvester/run", json=body).json()["job_id"]
+    r = c.post("/api/bots/harvester/export/{0}".format(job_id))
+    assert r.status_code == 200
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    livre = "\n".join(z.read(n).decode("utf-8") for n in z.namelist())
+    assert "FACTICE" not in livre
+    plan = json.loads(z.read("config.json"))["plan"]
+    assert "proxy" not in plan
+    # Ce qui n'est pas secret reste : le client sait quel fournisseur et quelles options.
+    assert plan["unblocker_endpoint"] == "https://api.test/v1/"
+    assert plan["unblocker_params"] == {
+        "js_render": "true", "premium": True, "wait": 5000, "geo": "United States"}
+    # Une option utile a pu partir avec le reste : le client sait laquelle remettre.
+    assert plan["unblocker_params_removed"] == [
+        "account", "extra", "headers", "own_proxy", "pwd", "session_token", "zone"]
+    assert "unblocker_params_removed" in z.read("README.md").decode("utf-8")
+
+
 # ---- faille #5 : job_id assaini (uuid hex 32) sur status/data/stop --------
 
 def test_status_rejects_malformed_job_id(tmp_path, monkeypatch):
@@ -535,6 +570,55 @@ def test_valid_hex_job_id_still_works(tmp_path, monkeypatch):
     job_id = c.post("/api/bots/harvester/run", json=GOOD_BODY).json()["job_id"]
     assert len(job_id) == 32
     assert c.get("/api/bots/harvester/status/{0}".format(job_id)).status_code == 200
+
+
+def test_data_illisible_n_est_pas_un_feed_vide(tmp_path, monkeypatch):
+    """Un client externe qui reçoit « 0 enregistrement » peut vider sa copie."""
+    c, _ = make_client(tmp_path, monkeypatch)
+    lance = c.post("/api/bots/harvester/run", json=GOOD_BODY).json()
+    (tmp_path / lance["job_id"] / "store.json").write_text('{"records": [{"ti', encoding="utf-8")
+    r = c.get("/api/bots/harvester/data/{0}".format(lance["job_id"]),
+              headers={"X-Feed-Key": lance["feed_key"]})
+    assert r.status_code == 503
+
+
+def test_data_cle_avec_accent_refusee_proprement(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    job_id = c.post("/api/bots/harvester/run", json=GOOD_BODY).json()["job_id"]
+    r = c.get("/api/bots/harvester/data/{0}".format(job_id),
+              headers={"X-Feed-Key": "clé".encode("latin-1")})
+    assert r.status_code == 401
+
+
+def test_recette_mal_formee_refusee_au_lancement(tmp_path, monkeypatch):
+    c, launched = make_client(tmp_path, monkeypatch)
+    champ = {"selector": {"tag": "a"}, "extract": "text"}
+    for recette in ({"item_selector": {"tag": "article"}, "fields": ["title"]},
+                    {"item_selector": {"tag": "article"}, "fields": {}},
+                    {"item_selector": {"tag": "article"}, "fields": {"title": "h3"}},
+                    {"item_selector": "article.product", "fields": {"title": champ}},
+                    {"item_selector": {"tag": "article"},
+                     "fields": {"title": {"selector": "h3 a", "extract": "text"}}}):
+        r = c.post("/api/bots/harvester/run", json=dict(GOOD_BODY, recipe=recette))
+        assert r.status_code == 400, recette
+    assert launched == {} and list(tmp_path.iterdir()) == []
+    # Ce qu'une IA écrit souvent et que l'extraction accepte : « class » à null,
+    # une clé en trop, « extract » ou « selector » absents.
+    souple = {"item_selector": {"tag": "article", "class": None},
+              "fields": {"title": {"selector": {"tag": "a", "class": None, "rang": 1}},
+                         "rating": {"selector": None, "extract": "class:1"}}}
+    assert c.post("/api/bots/harvester/run",
+                  json=dict(GOOD_BODY, recipe=souple)).status_code == 200
+
+
+def test_setup_recette_mal_formee_se_dit(tmp_path, monkeypatch):
+    """L'IA peut répondre un sélecteur en texte ou une liste de champs."""
+    c, _ = make_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(hr, "_run_setup", lambda url, ins: {
+        "recipe": {"item_selector": {"tag": "article"}, "fields": ["title"]}})
+    r = c.post("/api/bots/harvester/setup",
+               json={"url": GOOD_BODY["url"], "instructions": "titre"})
+    assert r.status_code == 502
 
 
 # ---- Task B3 : events solve + awaiting_solve dans /status & /active --------

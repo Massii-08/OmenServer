@@ -22,11 +22,12 @@ l'endpoint admin POST /api/bots/scanner/reset-found.
 """
 from __future__ import annotations
 
-import json
 import logging
 from datetime import date
 from pathlib import Path
 from typing import Iterable, Optional
+
+from scanner import json_store
 
 logger = logging.getLogger(__name__)
 
@@ -42,16 +43,7 @@ class FoundStore:
         self._load()
 
     def _load(self):
-        try:
-            self._data = json.loads(self.path.read_text())
-            if not isinstance(self._data, dict):
-                self._data = {}
-        except (FileNotFoundError, json.JSONDecodeError):
-            self._data = {}
-
-    def _save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
+        self._data = json_store.load(self.path)
 
     def contains(self, isin: str) -> bool:
         """True si cet ISIN a déjà été livré dans un Excel précédent."""
@@ -67,21 +59,26 @@ class FoundStore:
         Returns:
             Nombre de NOUVEAUX ISINs ajoutés (les déjà-présents ne comptent pas).
         """
-        added = 0
+        added = []
         today = date.today().isoformat()
-        for b in bonds:
-            isin = getattr(b, 'isin', None)
-            if not isin or isin in self._data:
-                continue
-            self._data[isin] = {
-                'date': today,
-                'name': (getattr(b, 'name', '') or '')[:80],
-                'rating': getattr(b, 'rating', None),
-            }
-            added += 1
-        if added:
-            self._save()
-        return added
+
+        def edit(data):
+            for b in bonds:
+                isin = getattr(b, 'isin', None)
+                if not isin or isin in data:
+                    continue
+                data[isin] = {
+                    'date': today,
+                    'name': (getattr(b, 'name', '') or '')[:80],
+                    'rating': getattr(b, 'rating', None),
+                }
+                added.append(isin)
+
+        data = json_store.change(self.path, edit)
+        if data is None:
+            return 0
+        self._data = data
+        return len(added)
 
     def count(self) -> int:
         """Nombre total d'ISINs enregistrés."""

@@ -16,10 +16,11 @@ import logging
 import os
 import re
 import sys
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -46,6 +47,9 @@ PREFS_PATH = str(_project_root / "data" / "market_pulse" / "prefs.json")
 
 RUN_RETENTION_DAYS = 30
 
+# Laissée par le moteur dans le dossier d'un run coupé (même nom dans market-pulse/main.py)
+UNFINISHED_FLAG = "unfinished.flag"
+
 _JOB_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 
 
@@ -71,10 +75,11 @@ def _status_from_disk(run_dir) -> str:
         return "running"
     if (run_dir / "stop.flag").is_file():
         return "stopped"
-    # Process mort : le snapshot fait foi. Pas de snapshot = le moteur n'a
-    # rien pu produire, c'est un échec — le dire plutôt que d'afficher
-    # « terminé » sur un run vide.
-    return "completed" if (run_dir / "snapshot.json").is_file() else "error"
+    # Process mort : sans snapshot, le moteur n'a rien pu produire ; avec la
+    # marque, il a été coupé avant les briefings ou l'Excel. Un échec dans les
+    # deux cas : le dire, et laisser le rattrapage le refaire.
+    done = (run_dir / "snapshot.json").is_file() and not (run_dir / UNFINISHED_FLAG).is_file()
+    return "completed" if done else "error"
 
 
 def _excel_name(run_dir) -> Optional[str]:
@@ -129,6 +134,31 @@ def _meta(run_dir) -> Dict[str, Any]:
     return _read_json(Path(run_dir) / "meta.json") or {}
 
 
+def _since_last_report(name: str) -> Iterator[Tuple[Path, Any]]:
+    """Le fichier `name` de chaque run, du plus récent au dernier rapport COMPLET
+    compris. L'ouverture d'une place COMPLÈTE la page : elle n'en efface pas les
+    autres places. Ce qui précède le rapport complet est périmé."""
+    read = _read_text if name.endswith(".txt") else _read_json
+    for d in _run_dirs():
+        content = read(d / name)
+        if content is None:             # pas encore écrit, ou à moitié
+            continue
+        yield d, content
+        if not _meta(d).get("exchanges"):
+            return
+
+
+def _latest(name: str) -> Optional[Any]:
+    return next((content for _d, content in _since_last_report(name)), None)
+
+
+def _as_of(run_dir: Path, content: Dict[str, Any]) -> str:
+    """Heure du relevé, fuseau compris. Des chiffres d'heures différentes se
+    côtoient sur la page : chacun doit dire la sienne."""
+    ts = content.get("generated_at") or run_dir.stat().st_mtime
+    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+
+
 # ================================================================
 #  LANCEMENT
 # ================================================================
@@ -170,9 +200,21 @@ def _live_job_id() -> Optional[str]:
     return None
 
 
+_start_lock = threading.Lock()
+
+
 def _start_run(username: str, opts: Optional[Dict[str, Any]] = None,
                groups: Optional[List[str]] = None,
                today: Optional[datetime] = None) -> Dict[str, Any]:
+    """Un démarrage à la fois : deux clics d'affilée verraient sinon tous les
+    deux que rien ne tourne."""
+    with _start_lock:
+        return _start_or_join(username, opts, groups, today)
+
+
+def _start_or_join(username: str, opts: Optional[Dict[str, Any]],
+                   groups: Optional[List[str]],
+                   today: Optional[datetime]) -> Dict[str, Any]:
     """Démarre un run, ou rend celui qui tourne déjà.
 
     On vérifie AVANT de créer le dossier : empiler deux relevés simultanés
@@ -214,12 +256,33 @@ def _start_run(username: str, opts: Optional[Dict[str, Any]] = None,
 #  PLANIFICATION — rattrapage
 # ================================================================
 
+def _now() -> datetime:
+    """L'heure de la machine AVEC son fuseau. Sans lui, « 06:00 » serait lu comme
+    06:00 à Tokyo ou à New York par le rattrapage de ces places."""
+    return datetime.now().astimezone()
+
+
 def last_run_date() -> Optional[str]:
-    """Date locale du run le plus récent (pour décider d'un rattrapage)."""
+    """Date locale du run le plus récent (affichée avec la planification)."""
     for d in _run_dirs():
         day = _meta(d).get("date")
         if day:
             return str(day)
+    return None
+
+
+def _done_metas() -> Iterator[Dict[str, Any]]:
+    """Les runs qui comptent pour un rattrapage, du plus récent au plus ancien :
+    un échec total laisse son créneau à refaire."""
+    return (_meta(d) for d in _run_dirs() if _status_from_disk(d) != "error")
+
+
+def _last_report_date() -> Optional[str]:
+    """Date du dernier rapport COMPLET : l'ouverture d'une place (Tokyo sonne la
+    nuit) ne tient pas lieu de rapport du matin."""
+    for meta in _done_metas():
+        if meta.get("date") and not meta.get("exchanges"):
+            return str(meta["date"])
     return None
 
 
@@ -239,7 +302,7 @@ def catch_up_if_needed(now: Optional[datetime] = None) -> Optional[str]:
     seulement ici, que le rapport du matin est récupéré.
     """
     cfg = ms.load(ms.DEFAULT_PATH)
-    if not ms.should_catch_up(cfg, last_run_date(), now or datetime.now()):
+    if not ms.should_catch_up(cfg, _last_report_date(), now or _now()):
         return None
     logger.info("[Market Pulse] créneau du matin manqué → rattrapage")
     return run_scheduled()
@@ -312,8 +375,7 @@ def last_run_dates() -> Dict[str, str]:
     de la machine ne serait jamais récupérée.
     """
     out = {}   # type: Dict[str, str]
-    for d in _run_dirs():                      # du plus récent au plus ancien
-        meta = _meta(d)
+    for meta in _done_metas():
         day = meta.get("date")
         if not day:
             continue
@@ -336,7 +398,7 @@ def catch_up_exchange_groups(now: Optional[datetime] = None) -> List[str]:
         cfg = ms.load(ms.DEFAULT_PATH)
         groups = _selected_groups()
         todo = ms.groups_to_catch_up(cfg, groups, last_run_dates(),
-                                     now or datetime.now())
+                                     now or _now())
     except Exception as e:
         logger.warning("[Market Pulse] rattrapage des ouvertures impossible: %r", e)
         return []
@@ -470,14 +532,15 @@ def market_stop(job_id: str,
     if not run_dir.is_dir():
         raise HTTPException(status_code=404, detail="Job introuvable")
     try:
-        (run_dir / "stop.flag").write_text("1", encoding="utf-8")
-    except OSError:
-        pass
-    try:
-        detached_run.stop(run_dir)
+        stopped = detached_run.stop(run_dir)
     except detached_run.StopFailed as e:
         raise HTTPException(status_code=500, detail="Arrêt impossible : %s" % e)
-    return {"status": "stopped", "job_id": job_id}
+    if stopped:                         # sinon il venait de finir de lui-même
+        try:
+            (run_dir / "stop.flag").write_text("1", encoding="utf-8")
+        except OSError:
+            pass
+    return {"status": _status_from_disk(run_dir), "job_id": job_id}
 
 
 @router.get("/snapshot")
@@ -485,25 +548,29 @@ def market_snapshot(current_user: User = Depends(require_role("admin", "money"))
     """Tout ce que l'UI affiche, en un appel : dernier relevé exploitable.
 
     On saute les runs qui n'ont pas encore de snapshot (un run en cours ne
-    doit pas masquer la photographie de ce matin).
+    doit pas masquer la photographie de ce matin). Un marché que le dernier
+    relevé n'a pas obtenu garde sa valeur précédente ; `as_of` date chacun.
     """
-    for d in _run_dirs():
-        if not (d / "snapshot.json").is_file():
-            continue
-        meta = _meta(d)
-        return {
-            "job_id": d.name,
-            "snapshot": _read_json(d / "snapshot.json"),
-            "history": _read_json(d / "history.json"),
-            "news": _read_json(d / "news.json"),
-            "report": _read_text(d / "report.txt"),
-            "files": _files_of(d),
-            "status": _status_from_disk(d),
-            "ran_at": meta.get("created_at") or datetime.fromtimestamp(
-                d.stat().st_mtime).isoformat(timespec="seconds"),
-        }
-    return {"job_id": None, "snapshot": None, "history": None, "news": None,
-            "report": None, "files": None, "status": None, "ran_at": None}
+    runs = list(_since_last_report("snapshot.json"))
+    if not runs:
+        return {"job_id": None, "snapshot": None, "history": None, "news": None,
+                "report": None, "files": None, "status": None, "ran_at": None}
+    markets = {}    # type: Dict[Any, Dict[str, Any]]
+    for run, snap in reversed(runs):
+        for m in snap.get("markets") or []:
+            markets[m.get("symbol")] = dict(m, as_of=_as_of(run, snap))
+    d, latest = runs[0]
+    return {
+        "job_id": d.name,
+        "snapshot": dict(latest, markets=list(markets.values())),
+        "history": _latest("history.json"),
+        "news": _latest("news.json"),
+        "report": _latest("report.txt"),
+        "files": _files_of(d),
+        "status": _status_from_disk(d),
+        "ran_at": _meta(d).get("created_at") or datetime.fromtimestamp(
+            d.stat().st_mtime).isoformat(timespec="seconds"),
+    }
 
 
 @router.get("/download/{job_id}")
@@ -533,25 +600,30 @@ def market_report(job_id: str,
 
 @router.get("/briefings")
 def market_briefings(current_user: User = Depends(require_role("admin", "money"))):
-    """Les briefings par bourse du dernier run qui en a produit.
+    """Le dernier briefing de CHAQUE bourse depuis le rapport complet : à
+    l'ouverture d'une place, un run ne refait que le sien. `as_of` date chacun.
 
     On saute les runs sans `briefings.json` : un relevé en cours ne doit pas
     vider la page pendant ses deux minutes de travail.
     """
-    for d in _run_dirs():
-        if not (d / "briefings.json").is_file():
-            continue
-        meta = _meta(d)
-        return {
-            "job_id": d.name,
-            "briefings": _read_json(d / "briefings.json"),
-            "exchanges": meta.get("exchanges") or [],
-            "status": _status_from_disk(d),
-            "ran_at": meta.get("created_at") or datetime.fromtimestamp(
-                d.stat().st_mtime).isoformat(timespec="seconds"),
-        }
-    return {"job_id": None, "briefings": None, "exchanges": [],
-            "status": None, "ran_at": None}
+    runs = list(_since_last_report("briefings.json"))
+    if not runs:
+        return {"job_id": None, "briefings": None, "exchanges": [],
+                "status": None, "ran_at": None}
+    briefings = {}  # type: Dict[str, Dict[str, Any]]
+    for run, places in reversed(runs):
+        for place, brief in places.items():
+            briefings[place] = dict(brief, as_of=_as_of(run, brief))
+    d = runs[0][0]
+    meta = _meta(d)
+    return {
+        "job_id": d.name,
+        "briefings": briefings,
+        "exchanges": meta.get("exchanges") or [],
+        "status": _status_from_disk(d),
+        "ran_at": meta.get("created_at") or datetime.fromtimestamp(
+            d.stat().st_mtime).isoformat(timespec="seconds"),
+    }
 
 
 def _prefs_view(clean: Dict[str, Any], warnings: List[str]) -> Dict[str, Any]:
