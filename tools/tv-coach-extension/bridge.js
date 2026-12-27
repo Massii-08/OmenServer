@@ -680,6 +680,7 @@
     var resolution = currentResolution();
     if (lastSymbol !== null && symbol !== lastSymbol) {
       lastPrice = null;
+      badges.at = 0;                 /* ses pastilles bid/ask sont à rechercher */
       leaving = { name: lastName, until: Date.now() + TITLE_LAG_MS };
     }
     lastSymbol = symbol;

@@ -437,6 +437,7 @@ test('juste après un changement de graphique, le pont n’annonce pas le prix d
   let horloge = 1000;
   let battement = null;
   let symbole = 'COINBASE:BTCUSD';
+  let pastille = { textContent: '77,200.00' };
   const page = {
     TradingViewApi: { activeChart: function () {
       return { symbol: function () { return symbole; }, resolution: function () { return '1'; } };
@@ -447,7 +448,7 @@ test('juste après un changement de graphique, le pont n’annonce pas le prix d
   const document_ = {
     title: 'BTCUSD 77,203.00 ▲ +0.5%', body: makeElement('body'),
     documentElement: Object.assign(makeElement('html'), { dataset: { omenNonce: 'n1' } }),
-    addEventListener: function () {}, querySelector: function () { return null; },
+    addEventListener: function () {}, querySelector: function () { return pastille; },
     querySelectorAll: function () { return []; }
   };
   document_.documentElement.setAttribute('data-omen-nonce', 'n1');
@@ -458,19 +459,23 @@ test('juste après un changement de graphique, le pont n’annonce pas le prix d
     setTimeout: function () {}, setInterval: function (fn) { battement = fn; return 1; },
     clearInterval: function () {}
   });
-  const prix = function () {
+  const releve = function () {
     envois.length = 0;
     horloge += 1000;
     battement();
-    return envois.filter(function (m) { return m.type === 'tv:tick'; })[0].price;
+    return envois.filter(function (m) { return m.type === 'tv:tick'; })[0];
   };
+  const prix = function () { return releve().price; };
   assert.strictEqual(prix(), 77203);
+  assert.strictEqual(releve().bid, 77200);
+  pastille = { textContent: '202.05' };          /* le nouveau graphique a ses pastilles */
   symbole = 'NASDAQ:AAPL';                       /* le titre d'onglet n'a pas encore bougé */
   assert.strictEqual(prix(), null, 'le prix du bitcoin est annoncé pour Apple');
   document_.title = 'AAPL';                      /* ni quand il n'a pas encore de prix */
   assert.strictEqual(prix(), null, 'le dernier prix du bitcoin est resservi pour Apple');
   document_.title = 'AAPL 202.10 ▲ +0.1%';
   assert.strictEqual(prix(), 202.1);
+  assert.strictEqual(releve().bid, 202.05, 'le bid du bitcoin est resservi pour Apple');
 
   /* Même nom court sur deux places : après trois secondes, on fait confiance au titre. */
   symbole = 'BITSTAMP:AAPL';
