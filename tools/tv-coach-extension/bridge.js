@@ -25,6 +25,7 @@
   var RETRY_MAX = 40;          /* 500 ms x 40 = 20 s d'attente maximum */
   var TICK_MS = 1000;          /* le prix du titre est échantillonné à 1 Hz */
   var BADGE_RESOLVE_MS = 30000;
+  var TITLE_LAG_MS = 3000;     /* retard toléré du titre d'onglet sur le graphique */
 
   /*
    * SÉLECTEURS DOM TRADINGVIEW — la SEULE constante qui dépende du balisage de
@@ -230,6 +231,8 @@
   var lastSymbol = null;
   var lastResolution = null;
   var lastPrice = null;
+  var lastName = null;         /* le nom que portait l'onglet au dernier relevé */
+  var leaving = null;          /* {name, until} : l'onglet n'a pas encore suivi */
   var badges = { sell: null, buy: null, at: 0 };
   var createdIds = [];          /* ids des FORMES posées par l'extension */
   var orderLines = {};          /* clef -> ligne d'ordre déplaçable */
@@ -330,9 +333,18 @@
     }
   }
 
+  /** Le nom court en tête du titre d'onglet (« AAPL 234.56 ▲ … »). */
+  function titleName() {
+    return String(document.title || '').trim().split(/\s+/)[0];
+  }
+
   function readTick(nowMs) {
     resolveBadges(nowMs);
-    var price = priceFromTitle(document.title);
+    var name = titleName();
+    if (leaving && (name !== leaving.name || nowMs >= leaving.until)) { leaving = null; }
+    lastName = name;
+    /* Tant que l'onglet porte encore le nom du graphique quitté, son prix aussi. */
+    var price = leaving ? null : priceFromTitle(document.title);
     if (price === null) { price = lastPrice; }
     lastPrice = price;
     return {
@@ -666,6 +678,10 @@
   function postSymbol() {
     var symbol = currentSymbol();
     var resolution = currentResolution();
+    if (lastSymbol !== null && symbol !== lastSymbol) {
+      lastPrice = null;
+      leaving = { name: lastName, until: Date.now() + TITLE_LAG_MS };
+    }
     lastSymbol = symbol;
     lastResolution = resolution;
     post('tv:symbol', {

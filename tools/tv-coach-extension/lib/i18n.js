@@ -124,6 +124,8 @@
       'scalp.filled_at': 'Rempli à {price} ({side_label})',
       'scalp.side_bid': 'au SELL',
       'scalp.side_ask': 'au BUY',
+      'scalp.elsewhere': 'Scalp ouvert sur {symbol} : affiche son graphique pour le fermer à son vrai prix.',
+      'scalp.no_price': 'Le prix de {symbol} n’est pas encore arrivé : réessaie dans un instant.',
 
       'guard.all_clear': 'Rien ne s’oppose à ce scalp.',
       'guard.event_risk': 'Événement macro imminent — écarte-toi.',
@@ -314,6 +316,8 @@
       'scalp.filled_at': 'Eseguito a {price} ({side_label})',
       'scalp.side_bid': 'al SELL',
       'scalp.side_ask': 'al BUY',
+      'scalp.elsewhere': 'Scalp aperto su {symbol}: apri il suo grafico per chiuderlo al suo vero prezzo.',
+      'scalp.no_price': 'Il prezzo di {symbol} non è ancora arrivato: riprova tra un istante.',
 
       'guard.all_clear': 'Niente osta a questo scalp.',
       'guard.event_risk': 'Evento macro imminente — stai fuori.',
@@ -504,6 +508,8 @@
       'scalp.filled_at': 'Filled at {price} ({side_label})',
       'scalp.side_bid': 'at SELL',
       'scalp.side_ask': 'at BUY',
+      'scalp.elsewhere': 'Scalp open on {symbol}: show its chart to close it at its real price.',
+      'scalp.no_price': 'The price of {symbol} has not arrived yet: try again in a moment.',
 
       'guard.all_clear': 'Nothing stands against this scalp.',
       'guard.event_risk': 'Macro event imminent — stay out.',

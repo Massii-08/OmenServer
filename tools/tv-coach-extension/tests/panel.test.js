@@ -353,3 +353,123 @@ test('une alerte poussée par le serveur dit laquelle', async () => {
   assert.deepStrictEqual(state.toasts.map(function (x) { return x.text; }),
                          ['KO est passé au-dessus de 70']);
 });
+
+/* ------------------------------------------------------------------ */
+/* Un scalp appartient au titre sur lequel il a été ouvert              */
+/* ------------------------------------------------------------------ */
+
+const ACT = function (action) { return { 'data-omen-act': action }; };
+const ROUTES_SCALP = {
+  'GET /brief': function (appel) { appel.rend(fiche(appel.query.symbol)); },
+  'POST /precheck': function (appel) { appel.rend({ qty: 2, warnings: [] }); },
+  'POST /scalps': function (appel) { appel.rend({ id: 's1' }); }
+};
+const prixPris = function () {
+  return state.scalp.handle.samples.map(function (point) { return point[1]; });
+};
+
+/** Un achat de 2 Apple à 200, ouvert depuis le graphique 1 minute. */
+async function scalpApple() {
+  await remise(ROUTES_SCALP);
+  titre('NASDAQ:AAPL', '1');
+  await repos();
+  tick(200);
+  state.ticket.qty = 2;
+  clic(ACT('scalp-buy'));
+  assert.strictEqual(state.scalp.open, true);
+  tick(201);
+}
+
+test('un scalp n’enregistre jamais le prix d’un autre graphique', async () => {
+  await scalpApple();
+  titre('COINBASE:BTCUSD', '1');
+  await repos();
+  tick(77203, 77200, 77206);
+  tick(77210, 77207, 77213);
+  assert.deepStrictEqual(prixPris(), [200, 201], 'le bitcoin est entré dans le scalp d’Apple');
+
+  titre('NASDAQ:AAPL', '1');
+  await repos();
+  tick(202);
+  assert.deepStrictEqual(prixPris(), [200, 201, 202], 'de retour sur Apple, le suivi reprend');
+});
+
+test('fermer un scalp depuis un autre graphique est refusé, et le panneau dit pourquoi', async () => {
+  await scalpApple();
+  titre('COINBASE:BTCUSD', '1');
+  await repos();
+  tick(77203, 77200, 77206);
+  assert.match(racine().innerHTML, /Scalp ouvert sur NASDAQ:AAPL/);
+
+  clic(ACT('scalp-close'));
+  await repos();
+  assert.deepStrictEqual(faits(/POST \/scalps$/).map(function (a) {
+    return [a.corps.symbol, a.corps.exit.price];
+  }), [], 'le scalp d’Apple a été vendu au prix du bitcoin');
+  assert.strictEqual(state.scalp.open, true);
+  assert.match(state.toasts.map(function (x) { return x.text; }).join(), /Scalp ouvert sur NASDAQ:AAPL/);
+
+  /* De retour sur Apple, mais son prix n'est pas encore arrivé. */
+  titre('NASDAQ:AAPL', '1');
+  await repos();
+  clic(ACT('scalp-close'));
+  await repos();
+  assert.strictEqual(state.scalp.open, true, 'fermé sans aucun prix');
+
+  tick(202);
+  clic(ACT('scalp-close'));
+  await repos();
+  assert.strictEqual(state.scalp.open, false);
+  const envoye = faits(/POST \/scalps$/)[0].corps;
+  assert.deepStrictEqual([envoye.symbol, envoye.tv_symbol, envoye.exit.price],
+                         ['AAPL', 'NASDAQ:AAPL', 202]);
+  assert.deepStrictEqual(envoye.samples.map(function (point) { return point[1]; }),
+                         [200, 201, 202, 202]);
+});
+
+test('juste après un changement de graphique, le pont n’annonce pas le prix du précédent', () => {
+  /* Le titre d'onglet, d'où vient le prix, suit le graphique avec un retard. */
+  const vm = require('node:vm');
+  const envois = [];
+  let horloge = 1000;
+  let battement = null;
+  let symbole = 'COINBASE:BTCUSD';
+  const page = {
+    TradingViewApi: { activeChart: function () {
+      return { symbol: function () { return symbole; }, resolution: function () { return '1'; } };
+    } },
+    addEventListener: function () {},
+    postMessage: function (message) { envois.push(message); }
+  };
+  const document_ = {
+    title: 'BTCUSD 77,203.00 ▲ +0.5%', body: makeElement('body'),
+    documentElement: Object.assign(makeElement('html'), { dataset: { omenNonce: 'n1' } }),
+    addEventListener: function () {}, querySelector: function () { return null; },
+    querySelectorAll: function () { return []; }
+  };
+  document_.documentElement.setAttribute('data-omen-nonce', 'n1');
+  const Horloge = class extends Date { static now() { return horloge; } };
+  vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../bridge.js'), 'utf8'), {
+    window: page, document: document_, location: { origin: ORIGIN }, Date: Horloge,
+    console: { log: function () {}, debug: function () {}, warn: function () {} },
+    setTimeout: function () {}, setInterval: function (fn) { battement = fn; return 1; },
+    clearInterval: function () {}
+  });
+  const prix = function () {
+    envois.length = 0;
+    horloge += 1000;
+    battement();
+    return envois.filter(function (m) { return m.type === 'tv:tick'; })[0].price;
+  };
+  assert.strictEqual(prix(), 77203);
+  symbole = 'NASDAQ:AAPL';                       /* le titre d'onglet n'a pas encore bougé */
+  assert.strictEqual(prix(), null, 'le prix du bitcoin est annoncé pour Apple');
+  document_.title = 'AAPL';                      /* ni quand il n'a pas encore de prix */
+  assert.strictEqual(prix(), null, 'le dernier prix du bitcoin est resservi pour Apple');
+  document_.title = 'AAPL 202.10 ▲ +0.1%';
+  assert.strictEqual(prix(), 202.1);
+
+  /* Même nom court sur deux places : après trois secondes, on fait confiance au titre. */
+  symbole = 'BITSTAMP:AAPL';
+  assert.deepStrictEqual([prix(), prix(), prix(), prix()].slice(-1), [202.1]);
+});

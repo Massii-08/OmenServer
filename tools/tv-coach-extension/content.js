@@ -1437,6 +1437,12 @@
     return quote;
   }
 
+  /** Le scalp ouvert l'a-t-il été sur un AUTRE graphique que celui affiché ? */
+  function scalpElsewhere() {
+    var handle = state.scalp.handle;
+    return Boolean(handle) && handle.tv_symbol !== state.tv_symbol;
+  }
+
   function openScalp(side) {
     /* Sans profil de frais, le ticket REFUSE d'ouvrir un scalp (spec §6.4). */
     if (!state.settings.fee_profile) { toast(t('scalp.no_profile'), 'warn'); return; }
@@ -1467,6 +1473,9 @@
         fee_profile: state.settings.fee_profile,
         fee_pct_per_side: feePctPerSide()
       });
+      /* Il appartient à CE graphique : lui seul donne ses prix et sa sortie. */
+      state.scalp.handle.tv_symbol = state.tv_symbol;
+      state.scalp.handle.symbol = state.symbol;
       state.scalp.open = true;
       state.scalp.result = null;
       state.scalp.status = '';
@@ -1480,6 +1489,7 @@
 
   function sampleScalp(price, tsMs) {
     if (!state.scalp.open || price === null || !state.scalp.handle) { return; }
+    if (scalpElsewhere()) { return; }
     var mod = ledgerModule();
     if (!mod || typeof mod.sample !== 'function') { return; }
     try {
@@ -1493,6 +1503,11 @@
     var mod = ledgerModule();
     var handle = state.scalp.handle;
     if (!state.scalp.open || !mod || !handle) { return; }
+    if (scalpElsewhere() || state.price === null) {
+      toast(t(scalpElsewhere() ? 'scalp.elsewhere' : 'scalp.no_price',
+              { symbol: handle.tv_symbol }), 'warn');
+      return;
+    }
     var result = null;
     try {
       result = mod.close(handle, fillPrice(handle.side, 'close'), Date.now());
@@ -1515,8 +1530,8 @@
     /* ``client_id`` vient du ledger ; s'il manque on en pose un : c'est LUI
        qui garantit qu'un scalp rejoué depuis la file n'est jamais dupliqué. */
     payload.client_id = payload.client_id || uuid();
-    payload.tv_symbol = state.tv_symbol;
-    payload.symbol = state.symbol;
+    payload.tv_symbol = handle.tv_symbol;
+    payload.symbol = handle.symbol;
     payload.fee_profile = state.settings.fee_profile;
     state.scalp.handle = null;
     sendScalp(payload);
@@ -2163,7 +2178,11 @@
       /* Le prix RÉELLEMENT pris (bid/ask, ``fillPrice``) — jamais le
          dernier échange, que ``handle.entryPrice`` ne porte plus depuis
          cette même retouche. */
-      if (state.scalp.handle) {
+      if (scalpElsewhere()) {
+        out.push('<p class="omen-note omen-warn">' + esc(t('scalp.elsewhere', {
+          symbol: state.scalp.handle.tv_symbol
+        })) + '</p>');
+      } else if (state.scalp.handle) {
         var filledSideKey = state.scalp.handle.side === 'sell'
           ? 'scalp.side_bid' : 'scalp.side_ask';
         out.push('<p class="omen-note">' + esc(t('scalp.filled_at', {
