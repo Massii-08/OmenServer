@@ -10,9 +10,10 @@ import backend.database
 from backend.activity.models import ServerActivity
 from backend.game_server import backup_manager, docker_manager
 from backend.game_server.models import GameServer
-from backend.game_server.tests.conftest import make_engine, seed_db
+from backend.game_server.tests.conftest import ADMIN_ID, build_client, make_engine, seed_db
 from backend.game_server.tests.faux_docker import FauxConteneur, brancher
-from backend.scheduler import power_manager
+from backend.scheduler import engine, power_manager, power_router
+from backend.scheduler.tests.test_engine import FauxPlanificateur
 
 
 @pytest.fixture
@@ -54,3 +55,22 @@ def test_une_sauvegarde_de_la_nuit_ratee_se_voit_le_matin(nuit):
 
     entree, = base().query(ServerActivity).filter_by(server_id=1)
     assert "Erreur" in entree.action and "/absent" in entree.details
+
+
+# --- Réglage de l'heure sur le site --------------------------------------------
+
+@pytest.mark.parametrize("champ", ["shutdown_hour", "wake_hour"])
+@pytest.mark.parametrize("heure", ["", "24:00", "midi"])
+def test_une_heure_refusee_n_est_pas_enregistree(tmp_path, monkeypatch, champ, heure):
+    monkeypatch.setattr(power_manager, "_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(power_manager, "_CONFIG_FILE", tmp_path / "power_schedule.json")
+    monkeypatch.setattr(engine, "_scheduler", FauxPlanificateur())
+    client, _ = build_client(power_router.router, lambda: ADMIN_ID)
+    bon = {"enabled": True, "shutdown_hour": "01:00", "wake_hour": "06:00"}
+    assert client.put("/api/power/schedule", json=bon).status_code == 200
+
+    assert client.put("/api/power/schedule", json={champ: heure}).status_code == 400
+
+    garde = power_manager.get_power_schedule()
+    assert {k: garde[k] for k in bon} == bon
+    assert "auto_power_shutdown" in engine._scheduler.jobs  # l'extinction reste armée
