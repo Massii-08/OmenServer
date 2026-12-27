@@ -149,7 +149,7 @@ def shutdown_with_rtcwake(wake_hour: str) -> bool:
     Args:
         wake_hour: Heure de réveil au format "HH:MM"
 
-    Retourne True si la commande a été lancée.
+    Retourne False si la machine reste allumée.
     """
     wake_ts = _calc_wake_timestamp(wake_hour)
     wake_dt = datetime.fromtimestamp(wake_ts)
@@ -173,8 +173,15 @@ def shutdown_with_rtcwake(wake_hour: str) -> bool:
 
         # Étape 2 : Suspend via systemd (déclenche les hooks system-sleep)
         # Au réveil, /etc/systemd/system-sleep/omen-resume.sh restart les services
-        subprocess.Popen(["sudo", "systemctl", "suspend"])
-        logger.info("🌙 systemctl suspend lancé — mise en veille imminente")
+        logger.info("🌙 systemctl suspend — mise en veille imminente")
+        try:
+            result = subprocess.run(["sudo", "systemctl", "suspend"],
+                                    capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            return True  # demande passée, systemd s'en occupe
+        if result.returncode != 0:
+            logger.error(f"⚡ systemctl suspend échoué: {result.stderr}")
+            return False
         return True
 
     except Exception as e:
@@ -277,6 +284,21 @@ def graceful_shutdown() -> dict:
     return summary
 
 
+def resume_after_failed_shutdown():
+    """L'Omen reste allumé alors que tout est arrêté : rallumer les serveurs qu'on veut allumés."""
+    from backend.database import SessionLocal
+    from backend.game_server.autostart import start_wanted_servers
+
+    logger.error("⚡ L'Omen ne s'est pas éteint : ses serveurs de jeux sont rallumés")
+    db = SessionLocal()
+    try:
+        start_wanted_servers(db)
+    except Exception as e:
+        logger.error(f"⚡ Serveurs non rallumés: {e}")
+    finally:
+        db.close()
+
+
 def execute_scheduled_shutdown():
     """
     Fonction appelée par le scheduler à l'heure d'extinction.
@@ -309,4 +331,5 @@ def execute_scheduled_shutdown():
     # 4. Éteindre avec rtcwake (programme le réveil BIOS automatiquement)
     wake_hour = config["wake_hour"]
     logger.info(f"🌙 Extinction complète — Réveil BIOS prévu à {wake_hour}")
-    shutdown_with_rtcwake(wake_hour)
+    if not shutdown_with_rtcwake(wake_hour):
+        resume_after_failed_shutdown()

@@ -26,7 +26,10 @@ class GameServer(Base):
         docker_id:     ID du conteneur Docker (rempli quand le serveur est créé)
         port:          Port du serveur (ex: 25565 pour Minecraft)
         memory_mb:     RAM allouée en Mo (ex: 2048 = 2 Go)
-        status:        État actuel: "stopped", "running", "starting", "error"
+        status:        État observé: "stopped", "running", "starting", "error"
+        desired_status: État voulu: "running" ou "stopped". Écrit seulement quand quelqu'un
+                       démarre, arrête, redémarre ou change de version : l'extinction de la
+                       nuit et la lecture de Docker n'y touchent pas
         created_at:    Date de création
     """
     __tablename__ = "game_servers"
@@ -42,6 +45,7 @@ class GameServer(Base):
     cpu_percent = Column(Integer, default=100)  # % CPU alloué (100 = 1 cœur)
     jvm_flags = Column(String(500), default="")  # Flags JVM personnalisés
     status = Column(String(20), default="stopped")
+    desired_status = Column(String(20), default="stopped")
     connect_alias = Column(String(100), nullable=True)  # Alias de connexion (remplace l'IP réelle)
     sftp_password = Column(String(50), nullable=True)  # Mot de passe SFTP auto-généré
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -49,3 +53,7 @@ class GameServer(Base):
 
     # Relations
     owner = relationship("User", foreign_keys=[owner_id])
+
+    @property
+    def wanted_on(self) -> bool:
+        return (self.desired_status or self.status) == "running"

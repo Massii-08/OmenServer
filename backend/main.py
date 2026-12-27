@@ -278,6 +278,7 @@ async def startup_event():
             ("game_servers", "owner_id", "INTEGER REFERENCES users(id)"),
             ("game_servers", "connect_alias", "VARCHAR(100)"),
             ("game_servers", "sftp_password", "VARCHAR(50)"),
+            ("game_servers", "desired_status", "VARCHAR(20)"),
             ("bots", "owner_id", "INTEGER REFERENCES users(id)"),
             ("websites", "owner_id", "INTEGER REFERENCES users(id)"),
             # Invitations multi-usage avec échéance temporelle
@@ -292,6 +293,14 @@ async def startup_event():
                 logger.info(f"🔧 Migration: ajouté {table}.{column}")
             except Exception:
                 db.rollback()  # La colonne existe déjà
+        try:
+            # État voulu encore inconnu : l'état que la base a gardé jusqu'ici
+            db.execute(text("UPDATE game_servers SET desired_status = CASE status WHEN 'running' "
+                            "THEN 'running' ELSE 'stopped' END WHERE desired_status IS NULL"))
+            db.commit()
+        except Exception as e:  # noqa: BLE001 — base tenue : à refaire au prochain démarrage
+            db.rollback()
+            logger.error(f"🔧 État voulu des serveurs non rempli : {e}")
         from backend.scheduler.migration import allow_bot_tasks
         allow_bot_tasks(db.get_bind())
     finally:
@@ -372,68 +381,14 @@ async def startup_event():
     except Exception as e:  # noqa: BLE001 — l'adoption ne doit jamais bloquer le boot
         logger.warning(f"🤖 MC Agent: adoption des sessions orphelines échouée: {e}")
 
-    # Auto-redémarrage des serveurs de jeux
-    # Quand l'Omen reboot ou OmenServer redémarre (auto-deploy),
-    # on vérifie que tous les conteneurs Docker sont bien running.
+    # Serveurs de jeux : rallumer ceux qu'on veut allumés, après une nuit d'extinction
+    # comme après une mise à jour du site
     try:
         from backend.database import SessionLocal
-        from backend.game_server import backup_manager
-        from backend.game_server.models import GameServer
+        from backend.game_server.autostart import start_wanted_servers
         db = SessionLocal()
         try:
-            servers = db.query(GameServer).filter(GameServer.docker_id != None).all()
-            docker_ok = True
-            if servers:
-                import docker
-                try:
-                    # Sonde courte : un démon figé ferait attendre 60 s par appel, tout
-                    # le délai que l'auto-deploy laisse au site pour répondre.
-                    docker.from_env(timeout=10).ping()
-                    client = docker.from_env()
-                except Exception as e:
-                    logger.warning(f"🐳 Docker non disponible, skip auto-restart: {e}")
-                    servers = []  # Skip si Docker n'est pas dispo
-                    docker_ok = False
-
-                started = 0
-                for srv in servers:
-                    try:
-                        container = client.containers.get(srv.docker_id)
-                        if container.status == "running":
-                            # Déjà running → juste sync le statut DB
-                            if srv.status != "running":
-                                srv.status = "running"
-                                logger.info(f"🔄 Sync statut: {srv.name} → running")
-                        elif container.status in ("exited", "created", "paused"):
-                            refusal = backup_manager.restore_refusal(srv.id)
-                            if refusal:
-                                # Il réécrirait un monde à moitié remplacé
-                                srv.status = "stopped"
-                                logger.warning(f"⚠️ {srv.name} laissé éteint : {refusal}")
-                            elif srv.status == "running":
-                                # État désiré = allumé → on le restaure après reboot/auto-deploy
-                                container.start()
-                                started += 1
-                                logger.info(f"🚀 Auto-restart: {srv.name} ({container.status} → running)")
-                            else:
-                                # Éteint volontairement (status 'stopped'/'error') → on le LAISSE éteint
-                                srv.status = "stopped"
-                                logger.info(f"💤 {srv.name} laissé éteint (arrêt volontaire respecté)")
-                        else:
-                            # État passager (restarting, dead, etc.) : l'état voulu reste en base
-                            logger.warning(f"⚠️ {srv.name} en état: {container.status}")
-                    except Exception as e:
-                        # Panne passagère : l'état voulu reste en base, sinon le serveur ne
-                        # serait plus rallumé au démarrage suivant. Seul un 404 dit « disparu »
-                        if getattr(e, "status_code", None) == 404:
-                            srv.status = "error"
-                        logger.warning(f"❌ Auto-restart échoué: {srv.name} → {e}")
-
-                db.commit()
-                if started > 0:
-                    logger.info(f"🎮 {started} serveur(s) de jeu redémarré(s) automatiquement")
-                else:
-                    logger.info(f"🎮 {len(servers)} serveur(s) de jeu vérifiés — tous OK")
+            docker_ok = start_wanted_servers(db)
 
             # Démarrer/recréer le conteneur SFTP
             try:

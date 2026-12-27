@@ -88,7 +88,7 @@ def panel(conteneur, demarrer):  # noqa: F811
     """Le vrai démarrage du panel, avec un serveur qui doit être allumé."""
     remplir(demarrer.moteur)
     with database.SessionLocal() as db:
-        db.query(GameServer).update({"docker_id": "deadbeefcafe", "status": "running"})
+        db.query(GameServer).update({"docker_id": "deadbeefcafe", "status": "running", "desired_status": "running"})
         db.commit()
 
     def _panel():
@@ -102,7 +102,7 @@ def panel(conteneur, demarrer):  # noqa: F811
                                    {"refus": ErreurDocker(500, "port is already allocated")}])
 def test_un_serveur_allume_est_rallume_au_demarrage_suivant(conteneur, panel, souci):
     vars(conteneur).update(souci)
-    assert panel() == "running"
+    panel()
     vars(conteneur).update(panne=None, refus=None, status="exited")
     assert panel() == "running"
     assert conteneur.demarrages == 1

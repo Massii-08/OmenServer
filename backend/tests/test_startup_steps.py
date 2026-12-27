@@ -9,7 +9,7 @@ import types
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 import backend.auth.accounts as comptes
@@ -201,4 +201,25 @@ def test_un_docker_bloque_ne_retarde_pas_le_site(demarrage, monkeypatch):
     assert "market" in demarrage.appels
     db = demarrage.session()
     assert db.get(GameServer, 1).status == "running"    # état voulu gardé pour la prochaine fois
+    db.close()
+
+
+def test_base_d_avant_l_etat_voulu_part_de_l_etat_connu(demarrage):
+    """Première mise à jour : ce qui tournait doit revenir, ce qui était éteint non."""
+    _un_serveur(demarrage)
+    db = demarrage.session()
+    db.add(GameServer(id=2, name="éteint", owner_id=1, docker_id="def", status="stopped"))
+    db.commit()
+    db.execute(text("ALTER TABLE game_servers DROP COLUMN desired_status"))
+    db.commit()
+    db.close()
+    for i in ("abc", "def"):
+        c = demarrage.conteneurs[i] = types.SimpleNamespace(status="exited")
+        c.start = lambda c=c: setattr(c, "status", "running")
+
+    demarrage.lancer()
+
+    assert [demarrage.conteneurs[i].status for i in ("abc", "def")] == ["running", "exited"]
+    db = demarrage.session()
+    assert [s.desired_status for s in db.query(GameServer).order_by(GameServer.id)] == ["running", "stopped"]
     db.close()

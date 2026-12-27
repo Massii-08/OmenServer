@@ -402,7 +402,7 @@ def start_server(
 
     try:
         docker_manager.start_container(server.docker_id)
-        server.status = "running"
+        server.status = server.desired_status = "running"
         db.commit()
         log_activity(server_id, current_user.username, "Allumé", db=db)
         return {"message": f"Serveur '{server.name}' démarré", "status": "running"}
@@ -428,6 +428,9 @@ def stop_server(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Conteneur Docker non trouvé")
 
+    # Noté avant : si Docker répond trop tard, le serveur s'éteint quand même
+    server.desired_status = "stopped"
+    db.commit()
     try:
         docker_manager.stop_container(server.docker_id)
         server.status = "stopped"
@@ -461,7 +464,7 @@ def restart_server(
     try:
         docker_manager.stop_container(server.docker_id)
         docker_manager.start_container(server.docker_id)
-        server.status = "running"
+        server.status = server.desired_status = "running"
         db.commit()
         log_activity(server_id, current_user.username, "Relancé", db=db)
         return {"message": f"Serveur '{server.name}' redémarré", "status": "running"}
@@ -528,7 +531,7 @@ def change_server_version(
     server.server_type = request.server_type
     server.version = request.version
     server.docker_id = result["docker_id"]
-    server.status = "stopped"
+    server.status = server.desired_status = "stopped"  # à la personne de le démarrer
     db.commit()
     db.refresh(server)
 
