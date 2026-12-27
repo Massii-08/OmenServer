@@ -539,7 +539,7 @@ def git_remote_head(ref="origin/main", run=subprocess.run, cwd=None):
     return out or None
 
 
-SESSION_MAX_SECONDS = 3 * 3600   # large : une vraie réparation tient bien en dessous
+SESSION_MAX_SECONDS = 3 * 3600   # choix large : la durée réelle n'a pas été mesurée
 SESSION_STOP_GRACE = 10.0        # le temps pour git de ranger ses verrous
 
 
