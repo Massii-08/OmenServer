@@ -232,7 +232,7 @@ def get_suspensible_processes():
             info = proc.info
             name = info.get('name')
             exe = info.get('exe') or ''
-            if is_process_safe(name, exe):
+            if is_process_safe(name, exe) or info['pid'] == os.getpid():
                 continue
             mem_info = info.get('memory_info')
             rss = mem_info.rss if mem_info else 0
@@ -281,6 +281,8 @@ def suspend_process(pid: int) -> dict:
     """
     Suspend (freeze) un processus au lieu de le tuer (Gaming Mode).
     """
+    if pid == os.getpid():
+        return {"status": "error", "message": "C'est l'agent Diagnostic : gelé, il ne pourrait plus rien reprendre."}
     try:
         proc = psutil.Process(pid)
         # Vérification Safe List de dernière minute

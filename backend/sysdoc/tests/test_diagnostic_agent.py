@@ -111,3 +111,35 @@ def test_les_installateurs_ne_demandent_plus_la_cle_du_hub(name):
     src = (AGENT_DIR / name).read_text(encoding="utf-8")
     assert "configure.py" in src
     assert "SECRET_KEY" not in src and "OMEN_JWT_SECRET" not in src
+
+
+# --- Geler les applications ---------------------------------------------------
+
+def test_l_agent_ne_se_gele_jamais_lui_meme(monkeypatch):
+    """Gelé, il ne recevrait plus la commande « Reprendre » : ce PC serait perdu."""
+    pm = _load("diag_agent_process_manager", "modules/process_manager.py", monkeypatch)
+    moi, autre = os.getpid(), os.getpid() + 1
+    geles = []
+
+    class FauxProcess:
+        def __init__(self, pid):
+            self.pid = pid
+            self.info = {"pid": pid, "name": self.name(), "exe": self.exe(),
+                         "status": "running", "memory_info": None}
+
+        def name(self):
+            return "python3"
+
+        def exe(self):
+            return "/opt/venv/python3"
+
+        def suspend(self):
+            geles.append(self.pid)
+
+    monkeypatch.setattr(pm.psutil, "Process", FauxProcess)
+    monkeypatch.setattr(pm.psutil, "process_iter", lambda _champs: [FauxProcess(moi), FauxProcess(autre)])
+
+    assert [p["pid"] for p in pm.get_suspensible_processes()] == [autre]
+    bilan = pm.bulk_suspend([moi, autre])
+    assert geles == [autre]
+    assert [r["status"] for r in bilan["results"]] == ["error", "success"]
