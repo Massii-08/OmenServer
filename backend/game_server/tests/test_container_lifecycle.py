@@ -388,7 +388,7 @@ def test_sans_flags_pas_de_variable_jvm(docker):
 
 # --- Lectures sans garde (sauvegardes, stats) -----------------------------------
 
-def test_lister_les_sauvegardes_exige_view_only(monkeypatch):
+def test_lister_les_sauvegardes_exige_un_acces(monkeypatch):
     from backend.game_server import backup_router
     monkeypatch.setattr(backup_router.backup_manager, "list_backups", lambda *a, **k: [])
     codes = {}
@@ -398,7 +398,7 @@ def test_lister_les_sauvegardes_exige_view_only(monkeypatch):
     assert codes == {INTRUDER_ID: 403, OWNER_ID: 200, ADMIN_ID: 200}
 
 
-def test_stats_du_conteneur_exigent_view_only(docker):
+def test_stats_du_conteneur_exigent_un_acces(docker):
     from backend.monitoring import container_router
     codes = {}
     for uid in (INTRUDER_ID, OWNER_ID, ADMIN_ID):

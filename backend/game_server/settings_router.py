@@ -129,7 +129,7 @@ def get_properties(
     db: Session = Depends(get_db),
 ):
     """Lire toutes les propriétés du server.properties."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
     with _http_errors():
         raw = container_files.decode(container_files.read(server.docker_id, PROPERTIES_PATH))
@@ -175,7 +175,7 @@ def get_config_file(
     Fichiers autorisés : server.properties, spigot.yml, bukkit.yml,
     paper-global.yml, paper-world-defaults.yml
     """
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     allowed = [
         "server.properties", "spigot.yml", "bukkit.yml",
         "paper-global.yml", "paper-world-defaults.yml",

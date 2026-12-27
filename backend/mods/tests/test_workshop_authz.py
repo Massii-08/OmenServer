@@ -48,10 +48,11 @@ LISTS = [
 
 
 @pytest.mark.parametrize("router,url", LISTS)
-def test_lister_exige_view_only(router, url, docker_calls):
-    assert make(INTRUDER_ID, router=router).get(url).status_code == 403
+def test_lister_exige_manage(router, url, docker_calls):
+    for level in (None, "view_only", "start"):
+        assert make(INTRUDER_ID, level, router).get(url).status_code == 403
     assert docker_calls == []
-    assert make(INTRUDER_ID, "view_only", router).get(url).status_code == 200
+    assert make(INTRUDER_ID, "manage", router).get(url).status_code == 200
     assert make(OWNER_ID, router=router).get(url).status_code == 200
     assert make(ADMIN_ID, router=router).get(url).status_code == 200
 

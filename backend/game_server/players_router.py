@@ -183,7 +183,7 @@ def get_ops(
     db: Session = Depends(get_db),
 ):
     """Liste des opérateurs du serveur."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
     players = _read_player_file(server.docker_id, "ops")
     return {"players": players}
@@ -227,7 +227,7 @@ def get_whitelist(
     db: Session = Depends(get_db),
 ):
     """Liste blanche du serveur."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
     players = _read_player_file(server.docker_id, "whitelist")
     return {"players": players}
@@ -270,7 +270,7 @@ def get_banned(
     db: Session = Depends(get_db),
 ):
     """Liste des joueurs bannis."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
     players = _read_player_file(server.docker_id, "banned")
     return {"players": players}

@@ -116,7 +116,7 @@ def list_installed_mods(
     db: Session = Depends(get_db),
 ):
     """Liste les mods installés sur un serveur."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")
@@ -185,7 +185,7 @@ def list_installed_datapacks(
     """Liste les datapacks installés sur un serveur."""
     from backend.mods.datapack_manager import list_installed_datapacks as _list
 
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")
@@ -291,7 +291,7 @@ def list_workshop_mods(
     db: Session = Depends(get_db),
 ):
     """Liste les mods Steam Workshop installés sur un serveur."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé.")

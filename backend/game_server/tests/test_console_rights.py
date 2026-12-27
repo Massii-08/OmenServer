@@ -130,7 +130,8 @@ def test_plus_aucune_commande_des_que_le_droit_est_retire(base, conteneur, ouvri
     assert conteneur.commandes == ["say bonjour"]
 
 
-@pytest.mark.parametrize("changement", [_retire, _supprime_le_compte, _change_le_mot_de_passe])
+@pytest.mark.parametrize("changement", [
+    _retire, _baisse, _supprime_le_compte, _change_le_mot_de_passe])
 def test_la_lecture_s_arrete_aussi(base, conteneur, controles, ouvrir, changement):
     ws = ouvrir()
     connexion = controles.connexion()
@@ -138,11 +139,10 @@ def test_la_lecture_s_arrete_aussi(base, conteneur, controles, ouvrir, changemen
     assert controles.code_de_fermeture(connexion, ws) == 4003
 
 
-def test_une_console_en_regle_reste_ouverte(base, conteneur, controles, ouvrir):
+def test_une_console_en_regle_reste_ouverte(conteneur, controles, ouvrir):
     ws = ouvrir()
-    _applique(base, _baisse)                    # la lecture reste permise
     assert controles.reste_ouverte(controles.connexion())
-    assert "lecture seule" in _commande(ws, "op invite")["message"]
+    assert _commande(ws, "say bonjour")["type"] == "info"
 
 
 def test_une_base_occupee_un_instant_ne_coupe_pas_la_console(base, conteneur, controles, ouvrir):

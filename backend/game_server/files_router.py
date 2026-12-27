@@ -78,7 +78,7 @@ def list_files(
     db: Session = Depends(get_db),
 ):
     """Liste les fichiers et dossiers à un chemin donné."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
     full_path = _safe_path(path)
 
@@ -100,7 +100,7 @@ def read_file(
     db: Session = Depends(get_db),
 ):
     """Lit le contenu d'un fichier texte."""
-    require_resource_access(current_user, "server", server_id, db, min_level="view_only")
+    require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
     full_path = _safe_path(path)
 

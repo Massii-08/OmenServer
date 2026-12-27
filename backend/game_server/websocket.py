@@ -107,33 +107,31 @@ async def console_websocket(
         await websocket.close(code=4004, reason="Serveur non trouvé")
         return
 
-    # 3. RBAC : vérifier que l'utilisateur a accès à ce serveur.
-    #    - Connexion (lecture des logs) : view_only suffit.
-    #    - Envoi de commandes RCON (op/ban/stop...) : exige `manage` (vérifié
-    #      plus bas, à chaque commande). Une console en lecture seule ne doit PAS
-    #      permettre d'exécuter des commandes admin de jeu.
+    # 3. RBAC : la console fait partie du panneau, lecture comprise (`manage`) : le
+    #    journal montre ce que les joueurs écrivent, et une commande est un ordre
+    #    d'administrateur du jeu.
     from backend.auth.access_control import can_access_resource
 
-    def _allowed(min_level: str) -> bool:
+    def _allowed() -> bool:
         """Relu à chaque fois : le compte, sa session ou le partage ont pu changer
         depuis l'ouverture. Lève si la base ne répond pas."""
         who = get_user_from_token(websocket.state.auth_token)
         db_check = SessionLocal()
         try:
             return bool(who) and can_access_resource(who, "server", server_id, db_check,
-                                                     min_level=min_level)
+                                                     min_level="manage")
         finally:
             db_check.close()
 
-    async def _surely_allowed(min_level: str) -> bool:
+    async def _surely_allowed() -> bool:
         """Pour ouvrir ou envoyer une commande : dans le doute, non."""
         try:
-            return await asyncio.to_thread(_allowed, min_level)
+            return await asyncio.to_thread(_allowed)
         except Exception as e:
             logger.warning(f"Console WS : droits illisibles: {e}")
             return False
 
-    if not await _surely_allowed("view_only"):
+    if not await _surely_allowed():
         await websocket.send_json({"type": "error", "message": "Accès refusé à ce serveur"})
         await websocket.close(code=4003, reason="Accès refusé")
         return
@@ -196,13 +194,12 @@ async def console_websocket(
                 if data.get("type") == "command":
                     cmd = data.get("data", "").strip()
                     if cmd:
-                        # SECURITE : envoyer une commande RCON (op/ban/stop...) exige
-                        # le niveau `manage`. Une console en view_only/start ne peut
-                        # QUE lire les logs, pas exécuter des commandes admin de jeu.
-                        if not await _surely_allowed("manage"):
+                        # Relu à chaque commande : la console n'est refermée qu'au
+                        # prochain contrôle, une commande ne doit pas passer d'ici là.
+                        if not await _surely_allowed():
                             await websocket.send_json({
                                 "type": "error",
-                                "message": "Accès en lecture seule : envoi de commandes interdit (niveau 'manage' requis)."
+                                "message": "Commande refusée : tu n'as plus accès à cette console."
                             })
                             continue
                         try:
@@ -251,7 +248,7 @@ async def console_websocket(
     try:
         log_task = asyncio.create_task(forward_logs())
         ping_task = asyncio.create_task(heartbeat())
-        watch_task = close_when_revoked(websocket, lambda: _allowed("view_only"), code=4003)
+        watch_task = close_when_revoked(websocket, _allowed, code=4003)
         await receive_commands()
     except Exception as e:
         logger.warning(f"Console WS fermée: {e}")

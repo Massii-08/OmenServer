@@ -1,96 +1,72 @@
 """
-Tests de granularité des niveaux d'accès partagé (shared_access).
+Ce que chaque niveau de partage ouvre, tel que ``auth/shared_access.py`` le décrit :
+``view_only`` voit le statut, ``start`` allume aussi, ``manage`` a tout le panneau.
 
-On vérifie que le gate ne se contente pas d'un "tout ou rien" :
-  - un user partagé en `view_only` PEUT lire (GET) mais PAS écrire (PUT/POST/DELETE)
-  - un user partagé en `start` ne peut PAS faire d'action `manage`
-  - un user partagé en `manage` PASSE le gate manage
+Les fichiers d'un serveur contiennent des secrets (mot de passe RCON, jetons des
+plugins) et son journal ce que les joueurs écrivent : ils ne sont pas du « statut ».
 """
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from backend.database import Base, get_db
-import backend.auth.models  # noqa: F401
-import backend.auth.shared_access  # noqa: F401
-import backend.game_server.models  # noqa: F401
-import backend.bots.models  # noqa: F401
-from backend.auth.models import User
+from backend.activity import router as activity
 from backend.auth.shared_access import SharedAccess
-from backend.game_server.models import GameServer
-from backend.auth.utils import get_current_user
+from backend.game_server import (
+    access_router, backup_router, files_router, players_router, router as serveurs,
+    settings_router,
+)
+from backend.game_server.tests.conftest import INTRUDER_ID, OWNER_ID, build_client
+from backend.monitoring import container_router
+from backend.scheduler import router as taches
+
+CONTENU = [
+    (files_router, "/api/servers/1/files"),
+    (files_router, "/api/servers/1/files/content?path=/server.properties"),
+    (settings_router, "/api/servers/1/properties"),
+    (settings_router, "/api/servers/1/config/server.properties"),
+    (serveurs, "/api/servers/1/logs"),
+    (backup_router, "/api/servers/1/backups"),
+    (players_router, "/api/servers/1/players/ops"),
+    (players_router, "/api/servers/1/players/whitelist"),
+    (players_router, "/api/servers/1/players/banned"),
+]
+STATUT = [
+    (serveurs, "/api/servers/1"),
+    (container_router, "/api/servers/1/stats"),
+    (access_router, "/api/servers/1/ports"),
+    (activity, "/api/servers/1/activity"),
+    (taches, "/api/scheduler/server/1"),
+]
 
 
-def _client_with_shared(level):
-    """User id=2 reçoit un shared access de niveau `level` sur le serveur 1 (owner=1)."""
-    from backend.game_server import players_router
-
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    SF = sessionmaker(bind=engine)
-
-    db = SF()
-    db.add(User(id=1, username="owner", hashed_password="x", is_admin=False, role="player"))
-    db.add(User(id=2, username="shared", hashed_password="x", is_admin=False, role="player"))
-    db.add(GameServer(id=1, name="S", game_type="minecraft", docker_id="abc", port=25565, owner_id=1, status="stopped"))
-    db.add(SharedAccess(resource_type="server", resource_id=1, user_id=2,
-                        access_level=level, granted_by=1))
-    db.commit()
-    db.close()
-
-    app = FastAPI()
-    app.include_router(players_router.router)
-
-    def override_db():
-        d = SF()
-        try:
-            yield d
-        finally:
-            d.close()
-
-    def override_user():
-        d = SF()
-        try:
-            u = d.query(User).filter(User.id == 2).first()
-            d.expunge(u)
-            return u
-        finally:
-            d.close()
-
-    app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_current_user] = override_user
-    return TestClient(app, raise_server_exceptions=False)
+def _client(module, niveau):
+    client, sessions = build_client(module.router, lambda: INTRUDER_ID)
+    if niveau:
+        db = sessions()
+        db.add(SharedAccess(resource_type="server", resource_id=1, user_id=INTRUDER_ID,
+                            access_level=niveau, granted_by=OWNER_ID))
+        db.commit()
+        db.close()
+    return client
 
 
-def test_view_only_can_read():
-    client = _client_with_shared("view_only")
-    resp = client.get("/api/servers/1/players/ops")
-    assert resp.status_code != 403, f"view_only should read, got {resp.status_code}"
+@pytest.mark.parametrize("module, url", CONTENU)
+def test_le_contenu_du_serveur_demande_manage(module, url):
+    codes = {n: _client(module, n).get(url).status_code
+             for n in (None, "view_only", "start", "manage")}
+    assert codes.pop("manage") != 403
+    assert codes == {None: 403, "view_only": 403, "start": 403}
 
 
-def test_view_only_cannot_write():
-    client = _client_with_shared("view_only")
-    resp = client.post("/api/servers/1/players/ops", json={"name": "Bob"})
-    assert resp.status_code == 403, f"view_only should NOT write (manage), got {resp.status_code}"
+@pytest.mark.parametrize("module, url", STATUT)
+def test_le_statut_se_voit_des_le_premier_niveau(module, url):
+    assert _client(module, None).get(url).status_code == 403
+    for niveau in ("view_only", "start", "manage"):
+        assert _client(module, niveau).get(url).status_code != 403
 
 
-def test_start_level_cannot_manage():
-    client = _client_with_shared("start")
-    resp = client.post("/api/servers/1/players/ops", json={"name": "Bob"})
-    assert resp.status_code == 403, f"start should NOT manage, got {resp.status_code}"
-
-
-def test_start_level_can_read():
-    client = _client_with_shared("start")
-    resp = client.get("/api/servers/1/players/ops")
-    assert resp.status_code != 403
-
-
-def test_manage_level_passes_gate():
-    client = _client_with_shared("manage")
-    resp = client.post("/api/servers/1/players/ops", json={"name": "Bob"})
-    assert resp.status_code != 403, f"manage should pass gate, got {resp.status_code}"
+def test_ecrire_demande_manage():
+    codes = {n: _client(players_router, n).post(
+        "/api/servers/1/players/ops", json={"name": "Bob"}).status_code
+        for n in ("view_only", "start", "manage")}
+    assert codes.pop("manage") != 403
+    assert codes == {"view_only": 403, "start": 403}
