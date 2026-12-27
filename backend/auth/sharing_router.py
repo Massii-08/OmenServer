@@ -23,7 +23,8 @@ from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.shared_access import SharedAccess, VALID_ACCESS_LEVELS
-from backend.auth.access_control import get_resource, is_owner
+from backend.auth.access_control import get_resource, is_owner, managed_server_ids
+from backend.auth.accounts import commit_access_change
 
 logger = logging.getLogger(__name__)
 
@@ -87,10 +88,12 @@ def grant_access(
 
     if existing:
         # Mettre à jour le niveau d'accès
+        managed = managed_server_ids(target_user, db)
         existing.access_level = data.access_level
-        db.commit()
+        warning = commit_access_change(db, managed, target_user)
         logger.info(f"🔄 Accès mis à jour: {data.resource_type}#{data.resource_id} → {target_user.username} ({data.access_level})")
-        return {"message": f"Accès de {target_user.username} mis à jour → {data.access_level}"}
+        return {"message": f"Accès de {target_user.username} mis à jour → {data.access_level}",
+                "sftp_warning": warning}
 
     # Créer l'accès
     access = SharedAccess(
@@ -162,9 +165,10 @@ def update_access(
     if not current_user.is_admin and not is_owner(current_user, access.resource_type, access.resource_id, db):
         raise HTTPException(403, "Seul le propriétaire peut modifier les accès.")
 
+    managed = managed_server_ids(access.user, db) if access.user else set()
     access.access_level = data.access_level
-    db.commit()
-    return {"message": f"Niveau d'accès mis à jour → {data.access_level}"}
+    warning = commit_access_change(db, managed, access.user)
+    return {"message": f"Niveau d'accès mis à jour → {data.access_level}", "sftp_warning": warning}
 
 
 @router.delete("/{access_id}")
@@ -182,12 +186,15 @@ def revoke_access(
     if not current_user.is_admin and not is_owner(current_user, access.resource_type, access.resource_id, db):
         raise HTTPException(403, "Seul le propriétaire peut révoquer un accès.")
 
-    username = access.user.username if access.user else "?"
+    user = access.user
+    username = user.username if user else "?"
+    resource = f"{access.resource_type}#{access.resource_id}"
+    managed = managed_server_ids(user, db) if user else set()
     db.delete(access)
-    db.commit()
+    warning = commit_access_change(db, managed, user)
 
-    logger.info(f"❌ Accès révoqué: {access.resource_type}#{access.resource_id} ← {username}")
-    return {"message": f"Accès de {username} révoqué"}
+    logger.info(f"❌ Accès révoqué: {resource} ← {username}")
+    return {"message": f"Accès de {username} révoqué", "sftp_warning": warning}
 
 
 @router.get("/users/search")
