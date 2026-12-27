@@ -303,7 +303,8 @@
   color: var(--omen-muted);
 }
 
-.omen-field input {
+.omen-field input,
+.omen-field select {
   font: inherit;
   font-variant-numeric: tabular-nums;
   width: 120px;
@@ -312,6 +313,10 @@
   border: 1px solid var(--omen-border);
   background: var(--omen-elev-3);
   color: var(--omen-text);
+}
+
+.omen-field select {
+  width: 160px;
 }
 
 /* Note rapide au carnet d'idées : deux lignes, jamais redimensionnable en

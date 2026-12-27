@@ -83,6 +83,20 @@
     return isFinite(parsed) ? parsed : null;
   }
 
+  /** Nombre TAPÉ à la main : ``null`` = champ vidé, ``undefined`` = illisible. */
+  function typedNum(text) {
+    var raw = String(text === null || text === undefined ? '' : text).replace(/[\s'’]/g, '');
+    if (raw === '') { return null; }
+    var comma = raw.lastIndexOf(',');
+    var dot = raw.lastIndexOf('.');
+    if (comma !== -1 && dot !== -1) {
+      /* Les deux : le dernier est le décimal, l'autre groupe les milliers. */
+      raw = comma > dot ? raw.replace(/\./g, '') : raw.replace(/,/g, '');
+    }
+    raw = raw.replace(',', '.');
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(raw) ? Number(raw) : undefined;
+  }
+
   function uuid() {
     try {
       if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
@@ -326,8 +340,14 @@
 
   var root = null;         /* racine d'ombre (ou hôte si attachShadow absent) */
   var host = null;
+  var styleKept = false;   /* panel.css posée sur la racine d'ombre */
   var timers = [];
   var precheckTimer = null;
+  var precheckSeq = 0;     /* seule la réponse à la DERNIÈRE demande compte */
+  var precheckAwait = null; /* dernière demande sans réponse : {ticket, at} */
+  var redrawFor = null;    /* ticket à redessiner à la fin du minuteur */
+  var typed = null;        /* dernière frappe : {field, text, value, owner} */
+  var renderPending = false;
   var drawRequests = {};
   var flushing = false;
   var lastBtcWanted = null;
@@ -1215,6 +1235,20 @@
   /* Ticket (mode swing)                                              */
   /* --------------------------------------------------------------- */
 
+  /* Copie de ``MACRO_THEMES`` (``backend/bots/paper/models.py``). */
+  var MACRO_THEMES = ['fed', 'bce', 'boj', 'taux', 'inflation', 'tarifs',
+                      'energie', 'chine', 'recession', 'autre'];
+
+  /* = ``paper_router.CONFIRM_JUSTIFICATION_MIN_LEN``. */
+  var CONFIRM_JUSTIFICATION_MIN_LEN = 20;
+
+  /** Le serveur exige un thème pour tout achat qui OUVRE une ligne. */
+  function needsTheme(current) {
+    if (current.ticket && current.ticket.side === 'sell') { return false; }
+    var position = current.brief && current.brief.position;
+    return !position || position.side === 'short';
+  }
+
   function openTicket(side, autoDraw) {
     var price = state.price;
     state.ticket = {
@@ -1228,6 +1262,7 @@
       needs_confirm: null,
       status: '',
       thesis: '',
+      macro_theme: '',
       /* Le titre POUR LEQUEL ce ticket a été ouvert : ``onTick`` s'en sert
          pour détecter un ticket resté de l'ancien titre (bug du 11/09 —
          stop/cible posés au prix d'un autre marché). */
@@ -1256,8 +1291,19 @@
     if (precheckTimer !== null) { clearTimeout(precheckTimer); }
     precheckTimer = setTimeout(function () {
       precheckTimer = null;
+      var redraw = redrawFor !== null && redrawFor === state.ticket;
+      redrawFor = null;
       runPrecheck();
+      if (redraw) { drawTicketLevels(); }
     }, PRECHECK_DEBOUNCE_MS);
+  }
+
+  /** La quantité affichée va encore changer : un ordre partirait avec l'ancienne.
+   *  Au-delà de 20 s sans réponse, on ne bloque plus. */
+  function precheckBusy() {
+    if (precheckTimer !== null) { return true; }
+    return precheckAwait !== null && precheckAwait.ticket === state.ticket
+      && Date.now() - precheckAwait.at <= 20000;
   }
 
   function runPrecheck() {
@@ -1279,9 +1325,13 @@
     };
     ticket.status = t('ticket.computing');
     render();
+    precheckSeq += 1;
+    var seq = precheckSeq;
+    precheckAwait = { ticket: ticket, at: Date.now() };
     client.post('/precheck', payload).then(function (data) {
       markServer(true);
-      if (state.ticket !== ticket) { return; }
+      if (seq === precheckSeq) { precheckAwait = null; }
+      if (seq !== precheckSeq || state.ticket !== ticket) { return; }
       ticket.precheck = data || null;
       ticket.qty = data ? num(data.qty) : null;
       ticket.warnings = (data && Array.isArray(data.warnings)) ? data.warnings : [];
@@ -1289,7 +1339,8 @@
       render();
     }).catch(function (error) {
       noteError(error);
-      if (state.ticket !== ticket) { return; }
+      if (seq === precheckSeq) { precheckAwait = null; }
+      if (seq !== precheckSeq || state.ticket !== ticket) { return; }
       ticket.status = t('ticket.error', { error: (error && error.detail) || '' });
       render();
     });
@@ -1305,7 +1356,7 @@
   function buildOrderPayload(current, confirmed) {
     var ticket = current.ticket || {};
     var qty = num(ticket.qty);
-    return {
+    var payload = {
       symbol: current.symbol,
       side: ticket.side === 'sell' ? 'sell' : 'buy',
       kind: 'market',
@@ -1316,12 +1367,35 @@
       fee_profile: current.settings.fee_profile || null,
       confirmed: confirmed === true
     };
+    if (ticket.macro_theme && needsTheme(current)) { payload.macro_theme = ticket.macro_theme; }
+    var why = payload.thesis.trim();
+    if (payload.confirmed && payload.side === 'buy' && why) { payload.confirm_justification = why; }
+    return payload;
+  }
+
+  /** Un avertissement du serveur (code, ou ``{code, message}``) en mots. */
+  function warningWords(warning) {
+    if (warning && warning.message) { return String(warning.message).replace(/\.$/, ''); }
+    var code = String((warning && warning.code) || warning);
+    var words = t('warn.' + code);
+    /* ``t`` rend la clé quand elle manque. */
+    return words === 'warn.' + code ? code : words.replace(/\.$/, '');
   }
 
   function submitOrder(confirmed) {
     var client = apiClient();
     var ticket = state.ticket;
     if (!client || !ticket || !state.symbol) { return; }
+    if (needsTheme(state) && !ticket.macro_theme) {
+      ticket.status = t('ticket.theme_required');
+      render();
+      return;
+    }
+    if (precheckBusy()) {
+      ticket.status = t('ticket.computing');
+      render();
+      return;
+    }
     if (!state.server_ok) { toast(t('ticket.locked'), 'warn'); return; }
     var payload = buildOrderPayload(state, confirmed);
     ticket.status = t('ticket.computing');
@@ -1330,7 +1404,12 @@
       markServer(true);
       if (data && data.needs_confirm) {
         ticket.needs_confirm = Array.isArray(data.warnings) ? data.warnings : [];
-        ticket.status = t('ticket.needs_confirm', { codes: ticket.needs_confirm.join(', ') });
+        var codes = ticket.needs_confirm.map(warningWords).join(' · ');
+        var tooShort = data.justification_required
+          && String(ticket.thesis || '').trim().length < CONFIRM_JUSTIFICATION_MIN_LEN;
+        ticket.status = tooShort
+          ? t('ticket.justify', { codes: codes, n: CONFIRM_JUSTIFICATION_MIN_LEN })
+          : t('ticket.needs_confirm', { codes: codes });
         render();
         return;
       }
@@ -2122,6 +2201,8 @@
       '<label class="omen-field"><span>' + esc(t('ticket.target')) + '</span>',
       '<input type="text" data-omen-field="target" value="',
       esc(ticket.target === null ? '' : fmtPrice(ticket.target)), '"></label>',
+      state.mode !== 'scalp' && needsTheme(state) ? renderThemeField(ticket) : '',
+      state.mode !== 'scalp' && ticket.side !== 'sell' ? renderThesisField(ticket) : '',
       row(t('ticket.risk'), fmtNum(precheck.risk_chf, 2) + ' CHF'),
       row(t('ticket.fees'), fmtNum(precheck.fees_chf, 2) + ' CHF ('
         + fmtPct(precheck.fees_pct_round_trip, 2) + ')'),
@@ -2130,6 +2211,26 @@
       renderWarnings(precheck.warnings),
       renderWarnings(precheck.refusals)
     ].join('');
+  }
+
+  function renderThemeField(ticket) {
+    var out = '<label class="omen-field"><span>' + esc(t('ticket.theme')) + '</span>'
+      + '<select data-omen-field="macro_theme"><option value="">'
+      + esc(t('ticket.theme_none')) + '</option>';
+    for (var i = 0; i < MACRO_THEMES.length; i += 1) {
+      var code = MACRO_THEMES[i];
+      out += '<option value="' + esc(code) + '"'
+        + (ticket.macro_theme === code ? ' selected' : '') + '>'
+        + esc(t('theme.' + code)) + '</option>';
+    }
+    return out + '</select></label>';
+  }
+
+  function renderThesisField(ticket) {
+    return '<label><span class="omen-dim">' + esc(t('ticket.thesis')) + '</span>'
+      + '<textarea class="omen-textarea" rows="2" maxlength="500" data-omen-field="thesis"'
+      + ' placeholder="' + esc(t('ticket.thesis_hint')) + '">'
+      + esc(ticket.thesis) + '</textarea></label>';
   }
 
   function renderScalp() {
@@ -2226,7 +2327,30 @@
     return out.join('');
   }
 
+  /* Une feuille posée sur la racine survit à ``innerHTML`` ; la <link>, elle,
+     recréée à chaque rendu, laisse le panneau une image sans mise en page. */
+  function keepStyle() {
+    var url = ext.getURL('panel.css');
+    if (!url || !root.adoptedStyleSheets || typeof CSSStyleSheet === 'undefined'
+        || typeof fetch !== 'function') { return; }
+    /* ``new Promise`` : un ``fetch`` qui lève aussitôt finit dans le ``catch``. */
+    new Promise(function (resolve) { resolve(fetch(url)); })
+      .then(function (response) {
+        if (!response.ok) { throw new Error('réponse ' + response.status); }
+        return response.text();
+      })
+      .then(function (css) {
+        if (!String(css).trim()) { throw new Error('feuille vide'); }
+        var sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        root.adoptedStyleSheets = [sheet];
+        styleKept = true;
+      })
+      .catch(function (error) { debug('panel.css : <link> gardée', error && error.message); });
+  }
+
   function styleTag() {
+    if (styleKept) { return ''; }
     var url = ext.getURL('panel.css');
     if (url) { return '<link rel="stylesheet" href="' + esc(url) + '">'; }
     /* Repli minimal quand ``chrome.runtime`` n'est pas là (tests, page nue). */
@@ -2235,6 +2359,11 @@
 
   function render() {
     if (!root) { return; }
+    /* Reconstruire refermerait le menu des thèmes : la boucle 1 s repeindra. */
+    var active = root.activeElement;
+    renderPending = !!(active && active.getAttribute
+      && active.getAttribute('data-omen-field') === 'macro_theme');
+    if (renderPending) { return; }
     /* ``root.innerHTML = html`` reconstruit TOUT le panneau (spec « ça a
        l'air d'avoir rafraîchi la page ») : ``.omen-body`` (overflow-y auto)
        perd sa position de défilement et remonte en haut à chaque clic qui
@@ -2247,6 +2376,17 @@
       var previousBody = root.querySelector('.omen-body');
       if (previousBody) { scrollTop = previousBody.scrollTop; }
     } catch (e) { debug('lecture du scrollTop impossible', e); }
+
+    /* Même raison : la zone de texte en cours de frappe est remplacée. */
+    var typing = null;
+    try {
+      if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')
+          && active.getAttribute('data-omen-field')) {
+        typing = { tag: active.tagName, field: active.getAttribute('data-omen-field'),
+                   start: active.selectionStart, end: active.selectionEnd,
+                   scroll: active.scrollTop };
+      }
+    } catch (e) { debug('lecture du curseur impossible', e); }
 
     var html;
     if (state.collapsed) {
@@ -2272,6 +2412,29 @@
         if (nextBody) { nextBody.scrollTop = scrollTop; }
       } catch (e) { debug('report du scrollTop impossible', e); }
     }
+
+    if (typing) {
+      try {
+        var field = root.querySelector('[data-omen-field="' + typing.field + '"]');
+        if (field) {
+          field.focus({ preventScroll: true });
+          var raw = typing.tag === 'INPUT' ? typedText(typing.field) : null;
+          if (raw !== null) { field.value = raw; }
+          field.selectionStart = typing.start;
+          field.selectionEnd = typing.end;
+          field.scrollTop = typing.scroll;
+        }
+      } catch (e) { debug('report du curseur impossible', e); }
+    }
+  }
+
+  /** Le texte tapé, tant que l'état porte encore la valeur qu'il a donnée. */
+  function typedText(field) {
+    if (!typed || typed.field !== field) { return null; }
+    var alert = field === 'alert_price';
+    var owner = alert ? state.alert_draft : state.ticket;
+    if (typed.owner !== owner || owner[alert ? 'price' : field] !== typed.value) { return null; }
+    return typed.text;
   }
 
   /** Mise à jour à 1 Hz SANS reconstruire le panneau (les champs de saisie
@@ -2367,24 +2530,53 @@
       state.note.text = String(target.value === undefined ? '' : target.value);
       return;
     }
-    if (field === 'alert_price') {
-      /* La condition N'EST PAS recalculée : elle a pu être choisie à la main. */
-      if (state.alert_draft) { state.alert_draft.price = num(target.value); }
+    if (field === 'thesis') {
+      if (state.ticket) {
+        state.ticket.thesis = String(target.value === undefined ? '' : target.value);
+      }
       return;
     }
-    if (!state.ticket) { return; }
-    var value = num(target.value);
-    if (field === 'stop') { state.ticket.stop = value; }
-    else if (field === 'target') { state.ticket.target = value; }
-    else if (field === 'qty') { state.ticket.qty = value; }
-    schedulePrecheck();
-    drawTicketLevels();
+    if (field === 'macro_theme') {
+      var theme = String(target.value);
+      if (state.ticket) {
+        state.ticket.macro_theme = MACRO_THEMES.indexOf(theme) === -1 ? '' : theme;
+        if (state.ticket.macro_theme) { state.ticket.status = ''; }
+      }
+      /* Choix fait : le menu rend la main, les rendus reprennent. */
+      if (event.type === 'change' && typeof target.blur === 'function') { target.blur(); render(); }
+      return;
+    }
+    var alert = field === 'alert_price';
+    if (!alert && field !== 'stop' && field !== 'target' && field !== 'qty') { return; }
+    var owner = alert ? state.alert_draft : state.ticket;
+    if (!owner) { return; }
+    var key = alert ? 'price' : field;
+    var value = typedNum(target.value);
+    /* La condition d'une alerte N'EST PAS recalculée : choisie à la main. */
+    var changed = value !== undefined && value !== owner[key];
+    if (changed) { owner[key] = value; }
+    typed = { field: field, text: String(target.value), value: owner[key], owner: owner };
+    if (alert) { return; }
+    /* Même valeur (« 73, ») : on ne fait que repousser un minuteur en attente. */
+    if (changed || (precheckTimer !== null && redrawFor === owner)) {
+      redrawFor = owner;
+      schedulePrecheck();
+    }
+  }
+
+  /** Sinon TradingView prend la frappe pour un raccourci (ou sa recherche). */
+  function keepKey(event) {
+    var target = event && event.target;
+    if (target && typeof target.getAttribute === 'function'
+        && target.getAttribute('data-omen-field')
+        && typeof event.stopPropagation === 'function') { event.stopPropagation(); }
   }
 
   /** Ctrl/Cmd+Entrée dans la note = envoi (Entrée seule saute une ligne). */
   function onKeyDown(event) {
     var target = event && event.target;
     if (!target || typeof target.getAttribute !== 'function') { return; }
+    keepKey(event);
     if (target.getAttribute('data-omen-field') !== 'note') { return; }
     var noteLib = lib('note');
     if (!noteLib || !noteLib.isSendKey(event)) { return; }
@@ -2454,12 +2646,15 @@
       root.addEventListener('input', onInput, false);
       root.addEventListener('change', onInput, false);
       root.addEventListener('keydown', onKeyDown, false);
+      root.addEventListener('keypress', keepKey, false);
+      root.addEventListener('keyup', keepKey, false);
       root.addEventListener('pointerdown', onPointerDown, false);
     }
     if (typeof document.addEventListener === 'function') {
       document.addEventListener('pointermove', onPointerMove, false);
       document.addEventListener('pointerup', onPointerUp, false);
     }
+    keepStyle();
     render();
   }
 
@@ -2928,6 +3123,7 @@
     every(QUEUE_FLUSH_MS, function () { flushScalpQueue(); });
     every(AD_SWEEP_MS, adSweep);
     every(1000, function () {
+      if (renderPending) { render(); }
       pruneToasts();
       pruneDrawNote();
       if (state.mode === 'scalp') { refreshGuards(); checkIdleReview(); }
@@ -2945,10 +3141,14 @@
   var exported = {
     esc: esc,
     fmtPrice: fmtPrice,
+    typedNum: typedNum,
     fmtPct: fmtPct,
     fmtTime: fmtTime,
     modeFor: modeFor,
     buildOrderPayload: buildOrderPayload,
+    needsTheme: needsTheme,
+    MACRO_THEMES: MACRO_THEMES,
+    CONFIRM_JUSTIFICATION_MIN_LEN: CONFIRM_JUSTIFICATION_MIN_LEN,
     guardState: guardState,
     briefQuery: briefQuery,
     scalpSizing: scalpSizing,
