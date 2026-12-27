@@ -61,7 +61,11 @@ def senza_attese(monkeypatch):
 @pytest.mark.parametrize("guasto", [
     ConnectionError("TLS"), Risposta(None, 403), Risposta(None, 500), Risposta(None),
     Risposta({"data": None, "errors": [{"message": "x"}]}),
-    Risposta({"data": {"search": None}, "errors": [{"message": "x"}]})])
+    Risposta({"data": {"search": None}, "errors": [{"message": "x"}]}),
+    Risposta({"data": {"search": {"totalHits": 3, "entity": None, "issue": None}},
+              "errors": [{"message": "x"}]}),
+    Risposta({"data": {"search": {"totalHits": 1, "issue": [], "entity": [
+        {"name": "X", "ratings": None}]}}, "errors": [{"message": "x"}]})])
 def test_senza_risposta_non_si_sa_niente(tmp_path, guasto):
     client = _client(tmp_path, {A: guasto})
     with pytest.raises(Exception) as errore:        # None vorrebbe dire « non coperto »

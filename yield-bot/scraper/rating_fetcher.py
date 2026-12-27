@@ -183,9 +183,9 @@ class FitchNoAnswer(Exception):
 
 
 def is_answer(data) -> bool:
-    """Une vraie réponse de recherche (même vide). ``{"data": null}`` ou
-    ``{"search": null}`` accompagnent une erreur GraphQL."""
-    return isinstance(data, dict) and isinstance(
+    """Une vraie réponse de recherche (même vide). Avec ``errors``, GraphQL rend ce
+    qu'il a pu lire : une note absente peut simplement manquer."""
+    return isinstance(data, dict) and not data.get("errors") and isinstance(
         (data.get("data") or {}).get("search"), dict)
 
 

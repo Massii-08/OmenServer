@@ -48,6 +48,11 @@ PANNES = {
     "page HTML": Reponse(None),
     "GraphQL en erreur": Reponse({"data": None, "errors": [{"message": "x"}]}),
     "recherche en erreur": Reponse({"data": {"search": None}, "errors": [{"message": "x"}]}),
+    "résultats en erreur": Reponse({"data": {"search": {
+        "totalHits": 3, "entity": None, "issue": None}}, "errors": [{"message": "x"}]}),
+    "notes en erreur": Reponse({"data": {"search": {
+        "totalHits": 1, "entity": [{"name": "X", "ratings": None}], "issue": []}},
+        "errors": [{"message": "x"}]}),
 }
 
 
