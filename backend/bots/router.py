@@ -62,6 +62,16 @@ def _write_script(bot: Bot, code) -> None:
     bot_process.write_atomic(bot_process.BOTS_DIR / bot.script_path, code)
 
 
+def _drop_tasks(bot_id: int, db: Session) -> None:
+    """Retire les tâches planifiées de cet identifiant. SQLite le redonnera au
+    prochain bot créé : elles le lanceraient ou l'arrêteraient à sa place."""
+    from backend.scheduler import engine
+    from backend.scheduler.models import ScheduledTask
+    for task in db.query(ScheduledTask).filter(ScheduledTask.bot_id == bot_id).all():
+        engine.remove_task(task.id)
+        db.delete(task)
+
+
 @router.get("")
 def list_bots(
     current_user: User = Depends(get_current_user),
@@ -127,6 +137,8 @@ def create_bot(
     )
     _write_script(bot, data.code)
     db.add(bot)
+    db.flush()
+    _drop_tasks(bot.id, db)     # restes d'un bot supprimé avant ce nettoyage
     db.commit()
     db.refresh(bot)
 
@@ -222,6 +234,7 @@ def delete_bot(
         SharedAccess.resource_type == "bot",
         SharedAccess.resource_id == bot_id,
     ).delete()
+    _drop_tasks(bot_id, db)
 
     db.delete(bot)
     db.commit()
