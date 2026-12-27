@@ -303,7 +303,8 @@
   color: var(--omen-muted);
 }
 
-.omen-field input {
+.omen-field input,
+.omen-field select {
   font: inherit;
   font-variant-numeric: tabular-nums;
   width: 120px;

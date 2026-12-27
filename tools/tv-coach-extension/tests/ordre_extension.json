@@ -1,0 +1,12 @@
+{
+  "symbol": "NESN.SW",
+  "side": "buy",
+  "kind": "market",
+  "qty": 10,
+  "stop_loss": 95,
+  "target": 112,
+  "thesis": "Rebond sur support, résultats solides.",
+  "fee_profile": "yuh",
+  "confirmed": false,
+  "macro_theme": "taux"
+}

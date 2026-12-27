@@ -328,6 +328,7 @@
   var host = null;
   var timers = [];
   var precheckTimer = null;
+  var renderPending = false;
   var drawRequests = {};
   var flushing = false;
   var lastBtcWanted = null;
@@ -1215,6 +1216,17 @@
   /* Ticket (mode swing)                                              */
   /* --------------------------------------------------------------- */
 
+  /* Copie de ``MACRO_THEMES`` (``backend/bots/paper/models.py``). */
+  var MACRO_THEMES = ['fed', 'bce', 'boj', 'taux', 'inflation', 'tarifs',
+                      'energie', 'chine', 'recession', 'autre'];
+
+  /** Le serveur exige un thème pour tout achat qui OUVRE une ligne. */
+  function needsTheme(current) {
+    if (current.ticket && current.ticket.side === 'sell') { return false; }
+    var position = current.brief && current.brief.position;
+    return !position || position.side === 'short';
+  }
+
   function openTicket(side, autoDraw) {
     var price = state.price;
     state.ticket = {
@@ -1228,6 +1240,7 @@
       needs_confirm: null,
       status: '',
       thesis: '',
+      macro_theme: '',
       /* Le titre POUR LEQUEL ce ticket a été ouvert : ``onTick`` s'en sert
          pour détecter un ticket resté de l'ancien titre (bug du 11/09 —
          stop/cible posés au prix d'un autre marché). */
@@ -1305,7 +1318,7 @@
   function buildOrderPayload(current, confirmed) {
     var ticket = current.ticket || {};
     var qty = num(ticket.qty);
-    return {
+    var payload = {
       symbol: current.symbol,
       side: ticket.side === 'sell' ? 'sell' : 'buy',
       kind: 'market',
@@ -1316,12 +1329,19 @@
       fee_profile: current.settings.fee_profile || null,
       confirmed: confirmed === true
     };
+    if (ticket.macro_theme && needsTheme(current)) { payload.macro_theme = ticket.macro_theme; }
+    return payload;
   }
 
   function submitOrder(confirmed) {
     var client = apiClient();
     var ticket = state.ticket;
     if (!client || !ticket || !state.symbol) { return; }
+    if (needsTheme(state) && !ticket.macro_theme) {
+      ticket.status = t('ticket.theme_required');
+      render();
+      return;
+    }
     if (!state.server_ok) { toast(t('ticket.locked'), 'warn'); return; }
     var payload = buildOrderPayload(state, confirmed);
     ticket.status = t('ticket.computing');
@@ -2122,6 +2142,7 @@
       '<label class="omen-field"><span>' + esc(t('ticket.target')) + '</span>',
       '<input type="text" data-omen-field="target" value="',
       esc(ticket.target === null ? '' : fmtPrice(ticket.target)), '"></label>',
+      state.mode !== 'scalp' && needsTheme(state) ? renderThemeField(ticket) : '',
       row(t('ticket.risk'), fmtNum(precheck.risk_chf, 2) + ' CHF'),
       row(t('ticket.fees'), fmtNum(precheck.fees_chf, 2) + ' CHF ('
         + fmtPct(precheck.fees_pct_round_trip, 2) + ')'),
@@ -2130,6 +2151,19 @@
       renderWarnings(precheck.warnings),
       renderWarnings(precheck.refusals)
     ].join('');
+  }
+
+  function renderThemeField(ticket) {
+    var out = '<label class="omen-field"><span>' + esc(t('ticket.theme')) + '</span>'
+      + '<select data-omen-field="macro_theme"><option value="">'
+      + esc(t('ticket.theme_none')) + '</option>';
+    for (var i = 0; i < MACRO_THEMES.length; i += 1) {
+      var code = MACRO_THEMES[i];
+      out += '<option value="' + esc(code) + '"'
+        + (ticket.macro_theme === code ? ' selected' : '') + '>'
+        + esc(t('theme.' + code)) + '</option>';
+    }
+    return out + '</select></label>';
   }
 
   function renderScalp() {
@@ -2235,6 +2269,11 @@
 
   function render() {
     if (!root) { return; }
+    /* Reconstruire refermerait le menu des thèmes : la boucle 1 s repeindra. */
+    var active = root.activeElement;
+    renderPending = !!(active && active.getAttribute
+      && active.getAttribute('data-omen-field') === 'macro_theme');
+    if (renderPending) { return; }
     /* ``root.innerHTML = html`` reconstruit TOUT le panneau (spec « ça a
        l'air d'avoir rafraîchi la page ») : ``.omen-body`` (overflow-y auto)
        perd sa position de défilement et remonte en haut à chaque clic qui
@@ -2370,6 +2409,13 @@
     if (field === 'alert_price') {
       /* La condition N'EST PAS recalculée : elle a pu être choisie à la main. */
       if (state.alert_draft) { state.alert_draft.price = num(target.value); }
+      return;
+    }
+    if (field === 'macro_theme') {
+      var theme = String(target.value);
+      if (state.ticket) { state.ticket.macro_theme = MACRO_THEMES.indexOf(theme) === -1 ? '' : theme; }
+      /* Choix fait : le menu rend la main, les rendus reprennent. */
+      if (event.type === 'change' && typeof target.blur === 'function') { target.blur(); }
       return;
     }
     if (!state.ticket) { return; }
@@ -2928,6 +2974,7 @@
     every(QUEUE_FLUSH_MS, function () { flushScalpQueue(); });
     every(AD_SWEEP_MS, adSweep);
     every(1000, function () {
+      if (renderPending) { render(); }
       pruneToasts();
       pruneDrawNote();
       if (state.mode === 'scalp') { refreshGuards(); checkIdleReview(); }
@@ -2949,6 +2996,8 @@
     fmtTime: fmtTime,
     modeFor: modeFor,
     buildOrderPayload: buildOrderPayload,
+    needsTheme: needsTheme,
+    MACRO_THEMES: MACRO_THEMES,
     guardState: guardState,
     briefQuery: briefQuery,
     scalpSizing: scalpSizing,
