@@ -90,6 +90,8 @@ jobs:
           cache-dependency-path: mc-agent/package-lock.json
       - name: Syntaxe du frontend
         run: find frontend -name '*.js' -print0 | xargs -0 -n 1 node --check
+      - name: Tests du site
+        run: node --test "frontend/tests/*.test.js"
       - name: Extension TradingView
         run: node --test "tools/tv-coach-extension/tests/*.test.js"
       - name: MC Agent
