@@ -66,3 +66,29 @@ test('mot de passe : serveur injoignable ou en panne, l\'attente se termine par 
         assert.ok(texte && texte !== site.lire('Lang').t('settings.pwd_changing'), texte);
     }
 });
+
+test('extinction programmée : rien à saisir tant qu\'elle n\'est pas lue, « Réessayer » rend la main', async () => {
+    const site = await ouvrirParametres({ 'GET /api/power/schedule': refus(502, MOTIF) });
+    const champs = () => [...['power-enabled', 'power-shutdown-hour', 'power-wake-hour'].map(id => site.id(id)), site.bouton('_savePowerSchedule')];
+    assert.deepEqual(champs().map(c => c.disabled), [true, true, true, true]);
+    site.api['GET /api/power/schedule'] = ARRET;
+    site.id('power-msg').querySelector('button').click();
+    await site.horloge.avancer(100);
+    assert.deepEqual(champs().map(c => c.disabled), [false, false, false, false]);
+    assert.equal(site.id('power-shutdown-hour').value, '02:30');
+    assert.equal(site.id('power-msg').textContent, '');
+});
+
+test('extinction programmée : deux enregistrements coup sur coup partent tous les deux, et la saisie reste', async () => {
+    const site = await ouvrirParametres({ 'PUT /api/power/schedule': appel => ({ message: 'ok', config: { ...ARRET, ...appel.corps } }) });
+    // Une relecture après l'enregistrement remettrait l'ancienne heure sur celle qu'on retape
+    site.api['GET /api/power/schedule'] = ARRET;
+    for (const heure of ['23:00', '23:30']) {
+        site.id('power-shutdown-hour').value = heure;
+        site.bouton('_savePowerSchedule').click();
+        await site.horloge.avancer(600);
+    }
+    assert.deepEqual(site.ecritures().map(e => e.corps.shutdown_hour), ['23:00', '23:30']);
+    assert.equal(site.id('power-shutdown-hour').value, '23:30');
+    assert.match(site.id('power-last-info').textContent, /23:30/);
+});

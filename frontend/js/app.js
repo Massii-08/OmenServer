@@ -931,9 +931,9 @@ const App = {
  </button></div></div><div class="card"><h3 class="card-title">${t('settings.language')}</h3><p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${t('settings.lang_desc')}</p><div style="display: flex; gap: 8px; margin-top: 12px;"><button class="btn ${Lang.current === 'fr' ? 'btn-primary' : 'btn-secondary'}" onclick="Lang.set('fr')" style="flex:1;">Français</button><button class="btn ${Lang.current === 'en' ? 'btn-primary' : 'btn-secondary'}" onclick="Lang.set('en')" style="flex:1;">English</button><button class="btn ${Lang.current === 'it' ? 'btn-primary' : 'btn-secondary'}" onclick="Lang.set('it')" style="flex:1;">Italiano</button></div></div>
 
  ${isAdmin ? `
- <div class="card" id="power-schedule-card"><div style="display:flex;justify-content:space-between;align-items:center;"><div><h3 class="card-title" style="margin:0;">${t('power.title')}</h3><p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${t('power.desc')}</p></div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><span id="power-status-label" style="font-size:12px;color:var(--text-muted);">--</span><input type="checkbox" id="power-enabled" onchange="App._onPowerToggle()" style="width:18px;height:18px;cursor:pointer;" /></label></div><div id="power-config" style="margin-top:16px;"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><label class="form-label">⏻ ${t('power.shutdown_time')}</label><input type="time" id="power-shutdown-hour" class="form-input" value="01:00" /></div><div><label class="form-label">${t('power.wake_time')}</label><input type="time" id="power-wake-hour" class="form-input" value="05:00" /></div></div><div style="margin-top:12px;padding:10px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="font-size:12px;color:var(--text-muted);">${t('power.graceful_info')}</div></div><div id="power-rtcwake-warn" style="display:none;margin-top:8px;padding:8px 12px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);border-radius:8px;font-size:12px;color:var(--warning);">
+ <div class="card" id="power-schedule-card"><div style="display:flex;justify-content:space-between;align-items:center;"><div><h3 class="card-title" style="margin:0;">${t('power.title')}</h3><p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${t('power.desc')}</p></div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><span id="power-status-label" style="font-size:12px;color:var(--text-muted);">--</span><input type="checkbox" id="power-enabled" disabled onchange="App._onPowerToggle()" style="width:18px;height:18px;cursor:pointer;" /></label></div><div id="power-config" style="margin-top:16px;"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><label class="form-label">⏻ ${t('power.shutdown_time')}</label><input type="time" id="power-shutdown-hour" class="form-input" disabled /></div><div><label class="form-label">${t('power.wake_time')}</label><input type="time" id="power-wake-hour" class="form-input" disabled /></div></div><div style="margin-top:12px;padding:10px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="font-size:12px;color:var(--text-muted);">${t('power.graceful_info')}</div></div><div id="power-rtcwake-warn" style="display:none;margin-top:8px;padding:8px 12px;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);border-radius:8px;font-size:12px;color:var(--warning);">
  rtcwake : ${t('power.not_supported')}
- </div><div id="power-last-info" style="margin-top:12px;font-size:12px;color:var(--text-muted);"></div><div style="display:flex;gap:8px;margin-top:16px;align-items:center;"><button class="btn btn-primary" onclick="App._savePowerSchedule()">${t('power.save')}</button><button class="btn btn-secondary" onclick="App._testPower()" title="${t('power.test_desc')}">${t('power.test')}</button><button class="btn btn-secondary" onclick="App._cancelPowerWake()" style="font-size:12px;">${t('power.cancel')}</button><span id="power-msg" style="font-size:12px;margin-left:8px;"></span></div></div></div>
+ </div><div id="power-last-info" style="margin-top:12px;font-size:12px;color:var(--text-muted);"></div><div style="display:flex;gap:8px;margin-top:16px;align-items:center;"><button id="power-save" class="btn btn-primary" onclick="App._savePowerSchedule()" disabled>${t('power.save')}</button><button class="btn btn-secondary" onclick="App._testPower()" title="${t('power.test_desc')}">${t('power.test')}</button><button class="btn btn-secondary" onclick="App._cancelPowerWake()" style="font-size:12px;">${t('power.cancel')}</button><span id="power-msg" style="font-size:12px;margin-left:8px;"></span></div></div></div>
  ` : ''}
 
  ${isAdmin ? `
@@ -1078,40 +1078,39 @@ const App = {
 
  // --- Power Schedule (extinction/réveil automatique) ---
 
- _powerLu: false,
+ _power: {},   // réglages enregistrés
 
+ /** Les champs restent grisés jusqu'à la lecture : enregistrer avant écraserait les vrais horaires. */
  async _loadPowerSchedule() {
- this._powerLu = false;
  const r = await Auth.apiCall('/api/power/schedule');
- if (!r || !r.ok) {
  const msg = document.getElementById('power-msg');
- if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = await Auth.motif(r); }
+ if (!msg) return;
+ if (!r || !r.ok) {
+ msg.style.color = 'var(--danger)';
+ msg.innerHTML = `${esc(await Auth.motif(r))} <button class="btn btn-secondary btn-sm" onclick="App._loadPowerSchedule()">${Lang.t('common.retry')}</button>`;
  return;
  }
- const config = await r.json();
- this._powerLu = true;
+ const config = this._power = await r.json();
+ msg.textContent = '';
 
- const enabledCb = document.getElementById('power-enabled');
- const shutdownInput = document.getElementById('power-shutdown-hour');
- const wakeInput = document.getElementById('power-wake-hour');
- const statusLabel = document.getElementById('power-status-label');
- const configDiv = document.getElementById('power-config');
- const lastInfo = document.getElementById('power-last-info');
+ const [enabledCb, shutdownInput, wakeInput, save] = ['power-enabled', 'power-shutdown-hour', 'power-wake-hour', 'power-save'].map(id => document.getElementById(id));
+ enabledCb.checked = config.enabled;
+ shutdownInput.value = config.shutdown_hour || '01:00';
+ wakeInput.value = config.wake_hour || '05:00';
+ enabledCb.disabled = shutdownInput.disabled = wakeInput.disabled = save.disabled = false;
+ this._onPowerToggle();
+ this._powerInfos();
 
- if (enabledCb) enabledCb.checked = config.enabled;
- if (shutdownInput) shutdownInput.value = config.shutdown_hour || '01:00';
- if (wakeInput) wakeInput.value = config.wake_hour || '05:00';
-
- if (statusLabel) {
- statusLabel.textContent = config.enabled ? Lang.t('power.enabled') : Lang.t('power.disabled');
- statusLabel.style.color = config.enabled ? 'var(--accent)' : 'var(--text-muted)';
+ // Avertissement si rtcwake non disponible
+ if (config.rtcwake_available === false) {
+ const warn = document.getElementById('power-rtcwake-warn');
+ if (warn) warn.style.display = 'block';
  }
+ },
 
- if (configDiv) {
- configDiv.style.opacity = config.enabled ? '1' : '0.5';
- }
-
- // Info dernière extinction
+ /** Prochaine et dernière extinction, d'après les réglages enregistrés. */
+ _powerInfos() {
+ const config = this._power, lastInfo = document.getElementById('power-last-info');
  if (lastInfo) {
  let html = '';
  if (config.enabled) {
@@ -1124,12 +1123,6 @@ const App = {
  html += ` · ${Lang.t('power.last_shutdown')}: ${Lang.t('power.never')}`;
  }
  lastInfo.innerHTML = html;
- }
-
- // Avertissement si rtcwake non disponible
- if (config.rtcwake_available === false) {
- const warn = document.getElementById('power-rtcwake-warn');
- if (warn) warn.style.display = 'block';
  }
  },
 
@@ -1148,8 +1141,6 @@ const App = {
  },
 
  async _savePowerSchedule() {
- // Pas encore lus : l'écran montre des heures par défaut, les enregistrer écraserait les vraies
- if (!this._powerLu) return this._loadPowerSchedule();
  const msg = document.getElementById('power-msg');
  const body = {
  enabled: document.getElementById('power-enabled')?.checked || false,
@@ -1165,8 +1156,9 @@ const App = {
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('power.saved'); }
  if (typeof Toast !== 'undefined') Toast.success(Lang.t('power.saved'));
- // Recharger pour mettre à jour les infos
- setTimeout(() => this._loadPowerSchedule(), 500);
+ // Les champs ne sont pas relus : une autre heure peut déjà y être en cours de saisie
+ Object.assign(this._power, body);
+ this._powerInfos();
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
