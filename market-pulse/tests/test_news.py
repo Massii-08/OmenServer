@@ -244,3 +244,13 @@ def test_no_reddit_in_the_default_feeds():
     """Les endpoints .json publics de Reddit répondent 403 depuis 2026 (sondé
     le 2026-07-28) : les garder donnerait une source morte à chaque run."""
     assert not any("reddit" in f["url"].lower() for f in FEEDS)
+
+
+def test_un_flux_illisible_n_emporte_pas_les_autres():
+    """Un encodage que l'analyseur ne sait pas lire n'est pas une erreur XML :
+    il faisait perdre toutes les nouvelles et tous les briefings du run."""
+    for encodage in ("Shift_JIS", "x-sconosciuto"):
+        flux = ('<?xml version="1.0" encoding="%s"?><rss/>' % encodage).encode("ascii")
+        out = collect_news(fetch=_fetch_map({"a": flux, "b": ILSOLE}),
+                           feeds=_feeds("a", "b"), now_ts=NOW, pacing_s=0)
+        assert out["items"] and out["stale_sources"] == ["a"]

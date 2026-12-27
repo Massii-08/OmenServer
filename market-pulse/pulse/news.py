@@ -95,7 +95,7 @@ def parse_feed(data: Any, source: str, lang: str) -> List[Dict[str, Any]]:
         return []
     try:
         root = ET.fromstring(data)
-    except ET.ParseError:
+    except (ET.ParseError, ValueError, LookupError):    # encodage non géré, inconnu
         return []
 
     nodes = root.findall(".//item") or root.findall(".//" + _ATOM + "entry")
