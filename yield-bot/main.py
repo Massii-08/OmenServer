@@ -154,21 +154,28 @@ Esempi:
     save = not args.no_save
     
     # Esegui la modalità selezionata
+    result = None
     if args.recalculate:
         logger.info("📝 Modalità: Ricalcolo yield (senza scraping)")
-        await bot.run_all(update_price=False, save=save, skip_count=args.skip)
+        result = await bot.run_all(update_price=False, save=save, skip_count=args.skip)
     
     elif args.all:
         logger.info("🌐 Modalità: Aggiornamento completo (scraping + yield)")
-        await bot.run_all(update_price=True, save=save, skip_count=args.skip)
+        result = await bot.run_all(update_price=True, save=save, skip_count=args.skip)
     
     elif args.sheet:
         logger.info(f"📑 Modalità: Foglio {args.sheet}")
-        await bot.run_sheet(args.sheet, update_price=True, save=save)
+        result = await bot.run_sheet(args.sheet, update_price=True, save=save)
     
     elif args.isin:
         logger.info(f"🎯 Modalità: ISIN {args.isin}")
-        await bot.run_single(args.isin, update_price=True, save=save)
+        result = await bot.run_single(args.isin, update_price=True, save=save)
+    
+    # Niente è stato fatto (limite del giorno, ISIN assente) : il panel deve
+    # mostrare un fallimento, non un lavoro « terminato » senza file.
+    if result and result.get('error'):
+        logger.error(f"❌ {result['error']}")
+        sys.exit(1)
 
 
 if __name__ == '__main__':

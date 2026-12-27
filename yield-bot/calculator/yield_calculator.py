@@ -234,6 +234,19 @@ def extract_coupon_from_name(bond_name: str) -> Optional[float]:
     return None
 
 
+def has_unreadable_maturity(bond_name: str) -> bool:
+    """Il nome porta una scadenza che non sappiamo leggere ("2033", "31.02.2033",
+    "07/33") : non è una perpetua, il suo yield « a vita » sarebbe falso."""
+    import re
+    
+    if extract_maturity_from_name(bond_name) or re.search(r'\bperp', bond_name, re.I):
+        return False
+    # La cedola in frazione ("5 11/16%") non è una data
+    rest = re.sub(r'\s\d+\s+\d+/(2|4|8|16|32)(?=[\s%]|$)', ' ', bond_name)
+    return bool(re.search(
+        r'\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\b20\d{2}\b|\b\d{1,2}/\d{2}\b', rest))
+
+
 def extract_maturity_from_name(bond_name: str) -> Optional[date]:
     """
     Estrae la data di scadenza dal nome dell'obbligazione.

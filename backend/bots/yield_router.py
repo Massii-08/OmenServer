@@ -87,7 +87,7 @@ def _log(job: dict, line: str) -> None:
 def _reset_progress(job: dict) -> None:
     job["logs"] = []
     job["stats"] = {"total": job["bonds_count"], "updated": 0, "skipped": 0, "errors": 0}
-    for key in ("_processed", "_in_summary", "closing"):
+    for key in ("_processed", "_price_failed", "_in_summary", "closing"):
         job.pop(key, None)
 
 
@@ -338,18 +338,27 @@ def _parse_progress(job: dict, line: str):
       Mode recalc: "  [Sheet:row] Bond Name"
       Yield OK:    "   📈 Yield calcolato: ..."  ou  "    Yield: old → new"
       Skip:        "   ⚠️ Nessun prezzo" / "⚠️ Dati insufficienti" / "⚠️ Prezzo non numerico"
-      Error:       "   ❌ Errore: ..."  ou  "⚠️ Errore: ..."
+      Error:       "   ❌ Errore: ..."  ou  "⚠️ Errore: ..."  ou  "⚠️ Scraping fallito: ..."
       Summary:     "  ✅ Aggiornate:       X"
     """
     # Détecter une nouvelle obligation traitée: "[SheetName:row]"
     # Le nom de feuille peut contenir espaces, accents, tirets, etc.
     if re.search(r'\[.+?:\d+\]', line):
         job["_processed"] = job.get("_processed", 0) + 1
+        job["_price_failed"] = False
 
     # Reprise : celles d'avant l'arrêt sont déjà faites
     resumed = re.search(r'Skip dei primi (\d+) bond', line)
     if resumed:
         job["_processed"] = int(resumed.group(1))
+
+    # Prix non lu : erreur, comme dans le résumé. Ce qui suit pour cette ligne
+    # (rendement refait avec l'ANCIEN prix) ne compte plus.
+    if "Scraping fallito" in line:
+        job["_price_failed"] = True
+        job["stats"]["errors"] = job["stats"].get("errors", 0) + 1
+    if job.get("_price_failed") and "RIEPILOGO" not in line and not job.get("_in_summary"):
+        return
 
     # Incrémenter les stats en temps réel
     if "Yield calcolato:" in line or ("Yield:" in line and "→" in line):
@@ -360,14 +369,13 @@ def _parse_progress(job: dict, line: str):
         job["stats"]["updated"] = job["stats"].get("updated", 0) + 1
 
     # Détecter les skips (obligations sans données suffisantes pour calculer le yield)
-    # Note: "Scraping fallito" n'est PAS un skip — le yield est calculé avec les données existantes
     if ("⚠️ Nessun prezzo" in line
             or "⚠️ Dati insufficienti" in line
             or "⚠️ Prezzo non numerico" in line):
         job["stats"]["skipped"] = job["stats"].get("skipped", 0) + 1
 
     # Détecter les erreurs
-    if "❌ Errore:" in line or "⚠️ Errore:" in line or "⚠️  Errore:" in line:
+    if any(x in line for x in ("❌ Errore:", "⚠️ Errore:", "⚠️  Errore:", "⚠️ Errore calcolo yield:")):
         job["stats"]["errors"] = job["stats"].get("errors", 0) + 1
 
     # Détecter le résumé final — écraser avec les chiffres exacts

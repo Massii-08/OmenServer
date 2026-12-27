@@ -21,6 +21,7 @@ from calculator.yield_calculator import (
     calculate_yield_perpetual,
     extract_coupon_from_name,
     extract_maturity_from_name,
+    has_unreadable_maturity,
 )
 from excel.processor import BondExcelProcessor, save_workbook
 from scraper.boerse_scraper import BoerseScraper
@@ -189,9 +190,9 @@ class YieldBot:
         logger.info(self.processor.get_summary())
         
         if update_price:
-            record_run()  # Registra l'esecuzione
             consecutive_fails = 0
             async with BoerseScraper(headless=self.headless) as scraper:
+                record_run()  # Dopo l'avvio : un browser che non parte non costa niente
                 for bond_info in all_bonds:
                     result = await self._process_bond(bond_info, scraper, update_price=True)
                     done += 1
@@ -231,8 +232,8 @@ class YieldBot:
         self.stats['total'] = len(bonds)
         
         if update_price:
-            record_run()
             async with BoerseScraper(headless=self.headless) as scraper:
+                record_run()
                 for bond_info in bonds:
                     await self._process_bond(bond_info, scraper, update_price=True)
                     await asyncio.sleep(self.delay)
@@ -268,8 +269,8 @@ class YieldBot:
         self.stats['total'] = 1
         
         if update_price:
-            record_run()
             async with BoerseScraper(headless=self.headless) as scraper:
+                record_run()
                 await self._process_bond(target, scraper, update_price=True)
         else:
             self._recalculate_yield(target)
@@ -298,6 +299,7 @@ class YieldBot:
         logger.info(f"   ISIN: {isin}")
         
         market_data = None
+        scrape_ok = True
         
         try:
             # 1. Recupera prezzo dal mercato
@@ -309,11 +311,13 @@ class YieldBot:
                     # Usa il prezzo esistente nel file
                     current_price = bond_info.get('price')
                     scrape_ok = False
+                    self.stats['errors'] += 1
                     # Pallino rosso = ISIN non trouvé / erreur scraping
                     self.processor.mark_red_dot(sheet, row)
+                    if not current_price:
+                        return 'scrape_failed'
                 else:
                     current_price = market_data.current_price or bond_info.get('price')
-                    scrape_ok = True
             else:
                 current_price = bond_info.get('price')
             
@@ -328,9 +332,7 @@ class YieldBot:
                 price_float = float(current_price)
             except (ValueError, TypeError):
                 logger.warning(f"   ⚠️ Prezzo non numerico: '{current_price}'")
-                self.processor.mark_orange_dot(sheet, row)
-                self.stats['skipped'] += 1
-                return 'skipped'
+                return self._skip(sheet, row, scrape_ok)
             
             # 2. Estrai cedola e scadenza dal nome Excel
             coupon = extract_coupon_from_name(name)
@@ -403,7 +405,8 @@ class YieldBot:
                     logger.info(f"   📊 Zero-coupon: Prezzo: {current_price}, Scadenza: {maturity}")
                     logger.info(f"   📈 Yield zero-coupon: {new_yield:.6f} ({new_yield*100:.4f}%)")
                 
-                elif coupon is not None and coupon > 0 and not maturity:
+                elif (coupon is not None and coupon > 0 and not maturity
+                      and not has_unreadable_maturity(name)):
                     # Obbligazione perpetua
                     new_yield = calculate_yield_perpetual(
                         coupon_rate=coupon,
@@ -424,9 +427,7 @@ class YieldBot:
                 
                 else:
                     logger.warning(f"   ⚠️ Dati insufficienti (cedola={coupon}, scadenza={maturity})")
-                    self.processor.mark_orange_dot(sheet, row)
-                    self.stats['skipped'] += 1
-                    return 'skipped'
+                    return self._skip(sheet, row, scrape_ok)
                 
                 # 5. Aggiorna il yield nel file Excel
                 self.processor.update_yield(sheet, row, new_yield)
@@ -439,18 +440,38 @@ class YieldBot:
                 if update_price and scrape_ok:
                     self.processor.clear_dot(sheet, row)
                 
+                if not scrape_ok:
+                    return 'scrape_failed'      # vecchio prezzo : già contato in errore
                 self.stats['updated'] += 1
-                return 'scrape_failed' if (update_price and not scrape_ok) else 'ok'
+                return 'ok'
                 
             except ValueError as e:
                 logger.warning(f"   ⚠️ Errore calcolo yield: {e}")
-                self.stats['errors'] += 1
-                return 'error'
+                return self._fail(sheet, row, scrape_ok)
             
         except Exception as e:
             logger.error(f"   ❌ Errore: {e}")
-            self.stats['errors'] += 1
-            return 'error'
+            return self._fail(sheet, row, scrape_ok)
+    
+    def _skip(self, sheet: str, row: int, scrape_ok: bool) -> str:
+        """Dati insufficienti : pallino arancione, salvo se è già rosso."""
+        if not scrape_ok:
+            return 'scrape_failed'
+        self.processor.mark_orange_dot(sheet, row)
+        self.stats['skipped'] += 1
+        return 'skipped'
+    
+    def _fail(self, sheet: str, row: int, scrape_ok: bool = True) -> str:
+        """Yield non calcolabile : la riga si vede (pallino rosso), altrimenti il
+        vecchio yield resterebbe accanto al prezzo nuovo senza avviso."""
+        if not scrape_ok:
+            return 'scrape_failed'
+        self.stats['errors'] += 1
+        try:
+            self.processor.mark_red_dot(sheet, row)
+        except Exception as e:
+            logger.warning(f"   ⚠️ Pallino non scritto: {e}")
+        return 'error'
     
     def _recalculate_yield(self, bond_info: dict):
         """
@@ -492,7 +513,8 @@ class YieldBot:
                 )
                 logger.info(f"    Zero-coupon: Yield={new_yield:.6f} ({new_yield*100:.4f}%)")
             
-            elif coupon is not None and coupon > 0 and not maturity:
+            elif (coupon is not None and coupon > 0 and not maturity
+                  and not has_unreadable_maturity(name)):
                 # Perpetua
                 new_yield = calculate_yield_perpetual(
                     coupon_rate=coupon,
@@ -522,7 +544,7 @@ class YieldBot:
             
         except ValueError as e:
             logger.warning(f"    ⚠️ Errore: {e}")
-            self.stats['errors'] += 1
+            self._fail(sheet, row)
     
     def _print_summary(self):
         """Stampa il riepilogo delle operazioni."""
