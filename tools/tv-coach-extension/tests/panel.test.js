@@ -493,6 +493,7 @@ async function ticketApple(routes) {
   tick(200);
   clic(ACT('buy'));
   state.ticket.qty = 3;
+  state.ticket.macro_theme = 'fed';                       /* obligatoire à l'ouverture */
 }
 const boutonActif = function (action) {
   const html = racine().innerHTML.match(new RegExp('<button[^>]*data-omen-act="' + action + '"[^>]*>'));
