@@ -41,7 +41,12 @@ class Omen:
                                  "8123/tcp": [{"HostIp": "127.0.0.1", "HostPort": "30001"}]}},
             Mounts=[{"Type": "volume", "Name": "v" * 64, "Destination": "/data", "RW": True}])
         self.limites = []
-        monkeypatch.setattr(FakeContainer, "update", lambda c, **kw: self.limites.append(kw), raising=False)
+        poser = FakeContainer.update
+
+        def update(conteneur, **kw):
+            self.limites.append(kw)
+            poser(conteneur, **kw)
+        monkeypatch.setattr(FakeContainer, "update", update)
         monkeypatch.setattr(sdk, "from_env", lambda *a, **k: faux)
         faux.ping = lambda: True
         self.client, self.session = build_client(gs.router, lambda: OWNER_ID)
@@ -208,7 +213,7 @@ def test_le_site_sait_quand_le_changement_sera_pris(omen):
 
 # --- Échecs -------------------------------------------------------------------
 
-@pytest.mark.parametrize("panne", ["fail_create", "fail_start_new", "fail_remove"])
+@pytest.mark.parametrize("panne", ["fail_create", "fail_start_new"])
 def test_recreation_ratee_l_ancien_tourne_et_c_est_dit(omen, demarrage, panne):
     status, demarrer = demarrage
     o = omen(status)
@@ -240,6 +245,7 @@ def test_jamais_l_ancien_a_cote_d_un_nouveau_qu_on_n_arrive_pas_a_arreter(omen, 
     def refuse(*a):
         raise RuntimeError("daemon muet")
     arreter = docker_manager.stop_container
+    monkeypatch.setattr(autostart, "save_container", lambda *a: refuse)
     monkeypatch.setattr(docker_manager, "delete_container", refuse)
     monkeypatch.setattr(docker_manager, "stop_container", lambda i: arreter(i) if i == OLD else refuse())
     o.appeler("post", "restart", code=500)

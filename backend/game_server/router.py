@@ -493,7 +493,7 @@ def change_server_version(
     """
     Change la version et/ou le type de serveur (ex: VANILLA → PAPER).
     Crée le nouveau conteneur sur les volumes de l'ancien (mondes, configs et
-    plugins conservés), PUIS arrête et supprime l'ancien : un échec laisse le
+    plugins conservés), PUIS arrête et supprime l'ancien ; un échec laisse le
     serveur tel quel. Si reset_data=True, repart sur un volume vide ;
     `kept_volumes` liste les anciens volumes qui n'ont pas été supprimés.
     """
@@ -522,7 +522,11 @@ def change_server_version(
             volumes=None if request.reset_data else volumes,
         )
 
-    # 1. Remplacer le conteneur (volumes None = l'ancien n'existe plus)
+    save = autostart.save_container(
+        server, db, server_type=request.server_type, version=request.version,
+        status="stopped", desired_status="stopped")  # à la personne de le démarrer
+
+    # 1. Remplacer le conteneur et l'enregistrer (volumes None = l'ancien n'existe plus)
     try:
         volumes = docker_manager.get_container_volumes(server.docker_id) if server.docker_id else None
         if volumes == [] and not request.reset_data:
@@ -530,23 +534,20 @@ def change_server_version(
                 "Les données de ce serveur ne sont pas dans un volume Docker : changer de version les "
                 "effacerait. Rien n'a été modifié."))
         if volumes is None:
-            result = create_new()
+            new = create_new()
+            try:
+                save(new)
+            except RuntimeError:
+                docker_manager.delete_container(new["docker_id"])
+                raise
         else:
-            result = docker_manager.replace_container(server.docker_id, create_new)
+            docker_manager.replace_container(server.docker_id, create_new, save)
     except docker_manager.ContainerNameConflict as e:
         raise HTTPException(status_code=409, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-    # 2. Mettre à jour la base de données
-    server.server_type = request.server_type
-    server.version = request.version
-    server.docker_id = result["docker_id"]
-    server.status = server.desired_status = "stopped"  # à la personne de le démarrer
-    db.commit()
-    db.refresh(server)
-
-    # 3. Reset réussi : supprimer l'ancien volume, sauf s'il ne vient pas de nous
+    # 2. Reset réussi : supprimer l'ancien volume, sauf s'il ne vient pas de nous
     kept_volumes = []
     if request.reset_data and volumes:
         # Le conteneur SFTP monte les volumes des serveurs : le recréer les libère.

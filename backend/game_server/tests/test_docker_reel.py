@@ -458,12 +458,19 @@ def test_changer_de_port_garde_le_monde_et_les_reglages(creer, client):
     serveur.sh("printf monde > /data/level.dat; printf regle > /etc/regle")
     volumes = serveur.volumes
 
+    enregistres = []
+
+    def enregistrer(nouveau):
+        assert client.containers.get(serveur.id).status == "exited"  # arrêté, pas encore supprimé
+        enregistres.append(nouveau["docker_id"])
+
     neuf = docker_manager.replace_container(
         serveur.id,
         lambda: docker_manager.clone_container(
             serveur.id, "custom", "Essai", {"25565/tcp": [{"HostPort": ""}]}, repository=creer.depot),
-        stop_first=True, start_new=True)["docker_id"]
+        enregistrer, stop_first=True, start_new=True)["docker_id"]
 
+    assert enregistres == [neuf]
     with pytest.raises(NotFound):
         client.containers.get(serveur.id)
     conteneur = client.containers.get(neuf)
@@ -472,6 +479,24 @@ def test_changer_de_port_garde_le_monde_et_les_reglages(creer, client):
     assert list(conteneur.attrs["HostConfig"]["PortBindings"]) == ["25565/tcp"]
     assert container_files.read(neuf, "/data/level.dat") == b"monde"
     assert container_files.read(neuf, "/etc/regle") == b"regle"
+
+
+def test_un_ancien_impossible_a_supprimer_ne_repart_jamais(serveur, creer, client, monkeypatch):
+    """Docker accepte de changer la politique d'un conteneur arrêté, et le nouveau garde la sienne."""
+    serveur.conteneur.update(restart_policy={"Name": "unless-stopped"})
+
+    def refuse(docker_id):
+        raise RuntimeError("suppression impossible")
+    monkeypatch.setattr(docker_manager, "delete_container", refuse)
+
+    neuf = docker_manager.replace_container(
+        serveur.id,
+        lambda: docker_manager.clone_container(serveur.id, "custom", "Essai", {}, repository=creer.depot),
+        lambda nouveau: None, stop_first=True, start_new=True)["docker_id"]
+
+    etats = [(c.status, c.attrs["HostConfig"]["RestartPolicy"]["Name"])
+             for c in (serveur.conteneur, client.containers.get(neuf))]
+    assert etats == [("exited", "no"), ("running" if serveur.allume else "created", "unless-stopped")]
 
 
 def test_la_memoire_choisie_arrive_au_jeu_et_le_monde_reste(serveur, creer, client, monkeypatch):

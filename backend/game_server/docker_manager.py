@@ -240,14 +240,16 @@ def get_container_volumes(docker_id: str):
     return volumes
 
 
-def replace_container(docker_id: str, create_new, *, stop_first: bool = False, start_new: bool = False,
-                      want_running: bool = False) -> dict:
+def replace_container(docker_id: str, create_new, save, *, stop_first: bool = False,
+                      start_new: bool = False, want_running: bool = False) -> dict:
     """Remplace un conteneur sans jamais laisser le serveur sans conteneur.
 
     ``create_new()`` crée le remplaçant et retourne {"docker_id", "container_name", …}.
-    L'ancien n'est supprimé (volumes gardés) qu'une fois le nouveau créé, et
-    démarré si ``start_new`` et que l'ancien tournait. Au moindre échec : le
-    nouveau est supprimé, l'ancien relancé s'il tournait, et l'erreur remonte.
+    ``save(nouveau)`` enregistre son numéro en base, ou lève une erreur.
+    L'ancien n'est supprimé (volumes gardés) qu'une fois le nouveau créé, démarré
+    si ``start_new`` et que l'ancien tournait, et enregistré. Au moindre échec avant :
+    le nouveau est supprimé, l'ancien relancé s'il tournait, et l'erreur remonte.
+    Après, plus de retour arrière : un ancien impossible à supprimer reste, arrêté.
     ``stop_first`` arrête l'ancien avant la création (état figé à copier).
     ``want_running`` : à la fin l'un des deux doit tourner, même si l'ancien était éteint.
     """
@@ -267,25 +269,30 @@ def replace_container(docker_id: str, create_new, *, stop_first: bool = False, s
             stop_container(docker_id)
         if start_new and was_running:
             start_container(new["docker_id"])
-        try:
-            delete_container(docker_id)
-        except RuntimeError:
-            # Réponse perdue mais suppression faite : le nouveau est le seul restant.
-            if _container_exists(client, docker_id):
-                raise
-        return new
+        save(new)
     except Exception:
         _rollback_replacement(client, docker_id, new, was_running)
         raise
-
-
-def _container_exists(client, docker_id: str) -> bool:
-    """Faux seulement si Docker affirme que le conteneur n'existe pas."""
     try:
-        client.containers.get(docker_id)
-        return True
+        delete_container(docker_id)
+    except RuntimeError:
+        _keep_stopped(client, docker_id)
+    return new
+
+
+def _keep_stopped(client, docker_id: str):
+    """Ancien conteneur impossible à supprimer : il reste, mais ne doit jamais repartir sur
+    les données du nouveau. Ne lève pas."""
+    try:
+        old = client.containers.get(docker_id)
+        old.stop(timeout=_STOP_TIMEOUT)
+        # `unless-stopped` ne suffit pas s'il s'était éteint sans qu'on le demande
+        old.update(restart_policy={"Name": "no"})
+        logger.error(f"Ancien conteneur {docker_id[:12]} non supprimé : il reste, arrêté")
     except Exception as e:
-        return getattr(e, "status_code", None) != 404
+        # 404 : réponse perdue mais suppression faite
+        if getattr(e, "status_code", None) != 404:
+            logger.error(f"Ancien conteneur {docker_id[:12]} non supprimé, à vérifier à la main : {e}")
 
 
 def _rollback_replacement(client, docker_id: str, new, was_running: bool):
@@ -310,14 +317,15 @@ def _rollback_replacement(client, docker_id: str, new, was_running: bool):
 
 
 def recreate_with_settings(docker_id: str, game_type: str, name: str, memory_mb: int, env: dict,
-                           repository: str) -> dict:
+                           repository: str, save) -> dict:
     """Remplace un conteneur par sa copie, avec ces variables (cf. pending_settings) et la
-    limite mémoire qui va avec, puis la démarre. En cas d'échec, l'ancien est démarré."""
+    limite mémoire qui va avec, puis la démarre et l'enregistre (``save``, cf.
+    replace_container). En cas d'échec, l'ancien est démarré."""
     def create_new():
         host = _get_docker_client().containers.get(docker_id).attrs.get("HostConfig") or {}
         return clone_container(docker_id, game_type, name, host.get("PortBindings") or {}, repository,
                                env=env, memory_mb=memory_mb)
-    return replace_container(docker_id, create_new, stop_first=True, start_new=True, want_running=True)
+    return replace_container(docker_id, create_new, save, stop_first=True, start_new=True, want_running=True)
 
 
 def clone_container(docker_id: str, game_type: str, name: str, port_bindings: dict, repository: str,

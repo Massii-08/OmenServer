@@ -80,7 +80,7 @@ def test_serveur_arrete_reste_arrete(docker):  # noqa: F811
     assert [e[0] for e in docker.log] == ["commit", "create", "remove"]
 
 
-@pytest.mark.parametrize("failure", ["fail_create", "fail_start_new", "fail_remove"])
+@pytest.mark.parametrize("failure", ["fail_create", "fail_start_new"])
 @pytest.mark.parametrize("status", ["running", "exited"])
 def test_echec_laisse_l_ancien_utilisable(docker, failure, status):  # noqa: F811
     if failure == "fail_start_new" and status == "exited":
@@ -141,6 +141,7 @@ def test_jamais_deux_serveurs_actifs_sur_les_memes_donnees(docker, monkeypatch):
     def refuse(*a):
         raise RuntimeError("daemon muet")
     stop = docker_manager.stop_container
+    monkeypatch.setattr(access_router.autostart, "save_container", lambda *a: refuse)
     monkeypatch.setattr(docker_manager, "delete_container", refuse)
     monkeypatch.setattr(docker_manager, "stop_container", lambda i: stop(i) if i == OLD else refuse())
     assert add(client).status_code == 500

@@ -20,6 +20,21 @@ logger = logging.getLogger("omenserver")
 _starting = defaultdict(threading.Lock)
 
 
+def save_container(server: GameServer, db, **fields):
+    """Le `save` de docker_manager.replace_container : enregistre le nouveau conteneur, et
+    `fields` avec lui. Si la base refuse, le serveur garde partout son ancien numéro."""
+    def save(new: dict):
+        try:
+            for field, value in {"docker_id": new["docker_id"], **fields}.items():
+                setattr(server, field, value)
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            logger.error(f"Nouveau conteneur {new['docker_id'][:12]} non enregistré : {e}")
+            raise RuntimeError("La base de données est occupée, réessaie dans un instant") from e
+    return save
+
+
 def start_server(server: GameServer, db, *, restart: bool = False) -> Optional[str]:
     """Démarre (ou redémarre) un serveur avec la mémoire et les options Java de la base. Si
     elles ont changé, son conteneur est recréé sur les mêmes données et `docker_id` enregistré.
@@ -37,10 +52,9 @@ def start_server(server: GameServer, db, *, restart: bool = False) -> Optional[s
                 # Une sauvegarde lit peut-être ce conteneur
                 with backup_manager.exclusive(server.id, "mise à jour des réglages"):
                     replacing = True
-                    server.docker_id = docker_manager.recreate_with_settings(
+                    docker_manager.recreate_with_settings(
                         old, server.game_type, server.name, server.memory_mb, env,
-                        repository=f"omen-temp-{server.id}")["docker_id"]
-                    db.commit()
+                        repository=f"omen-temp-{server.id}", save=save_container(server, db))
                 logger.info(f"Réglages appliqués à {server.name} : {', '.join(env)}")
                 return None
         except Exception as e:
@@ -75,21 +89,23 @@ def start_wanted_servers(db) -> bool:
         logger.warning(f"🐳 Docker non disponible, serveurs non rallumés: {e}")
         return False
 
+    # Posé à la fin : un rollback dans start_server effacerait l'état des serveurs déjà vus
+    seen = {}
     started = 0
     for srv in servers:
         try:
             container = client.containers.get(srv.docker_id)
             if container.status == "running":
-                srv.status = "running"
+                seen[srv] = "running"
             elif container.status in ("exited", "created", "paused"):
-                srv.status = "stopped"
+                seen[srv] = "stopped"
                 refusal = backup_manager.restore_refusal(srv.id)
                 if refusal:
                     # Il réécrirait un monde à moitié remplacé
                     logger.warning(f"⚠️ {srv.name} laissé éteint : {refusal}")
                 elif srv.wanted_on:
                     start_server(srv, db)
-                    srv.status = "running"
+                    seen[srv] = "running"
                     started += 1
                     logger.info(f"🚀 Auto-restart: {srv.name} ({container.status} → running)")
                 else:
@@ -100,9 +116,11 @@ def start_wanted_servers(db) -> bool:
         except Exception as e:
             # Seul un 404 dit « disparu » ; une panne passagère se retente au prochain démarrage
             if getattr(e, "status_code", None) == 404:
-                srv.status = "error"
+                seen[srv] = "error"
             logger.warning(f"❌ Auto-restart échoué: {srv.name} → {e}")
 
+    for srv, status in seen.items():
+        srv.status = status
     db.commit()
     logger.info(f"🎮 {len(servers)} serveur(s) de jeu vérifié(s), {started} rallumé(s)")
     return True
