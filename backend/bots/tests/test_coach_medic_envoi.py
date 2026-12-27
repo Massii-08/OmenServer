@@ -315,4 +315,8 @@ def test_le_verrou_suit_la_session(banc, interrompu):
     finally:
         lances[0].kill()
         lances[0].wait()
-    assert _libre(banc.tmp / "verrou")
+    # Le système peut rendre le verrou un peu après la fin du processus
+    limite = time.monotonic() + 2
+    while not _libre(banc.tmp / "verrou"):
+        assert time.monotonic() < limite, "le verrou n'est jamais rendu"
+        time.sleep(0.01)
