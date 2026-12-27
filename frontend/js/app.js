@@ -969,7 +969,7 @@ const App = {
  msgEl.textContent = Lang.t('settings.pwd_mismatch');
  return;
  }
- if (newPwd.length < 4) {
+ if (newPwd.length < 8) {
  msgEl.style.color = 'var(--danger)';
  msgEl.textContent = Lang.t('settings.pwd_min');
  return;
@@ -1041,6 +1041,8 @@ const App = {
  </button></div>
  `;
  this.loadInvitations();
+ } else if (resultEl) {
+ resultEl.textContent = await Auth.motif(response);
  }
  },
 
@@ -1049,7 +1051,7 @@ const App = {
  if (!listEl) return;
 
  const response = await Auth.apiCall('/api/auth/invitations');
- if (!response) return;
+ if (!response || !response.ok) { listEl.textContent = Lang.t('common.error'); return; }
  const data = await response.json();
  const invites = data.invitations || [];
 
@@ -1072,6 +1074,7 @@ const App = {
  async deleteInvitation(id) {
  const response = await Auth.apiCall(`/api/auth/invitations/${id}`, { method: 'DELETE' });
  if (response && response.ok) this.loadInvitations();
+ else Toast.error(await Auth.motif(response));
  },
 
  // --- Power Schedule (extinction/réveil automatique) ---
@@ -1282,9 +1285,13 @@ const App = {
  // Si le r\u00f4le n'est pas admin, on doit aussi changer le r\u00f4le
  if (role !== 'admin' && role !== 'player') {
  const data = await r.json();
- await Auth.apiCall(`/api/auth/admin/users/${data.id}/role`, {
+ const r2 = await Auth.apiCall(`/api/auth/users/${data.id}/role`, {
  method: 'PUT', body: JSON.stringify({ role })
  });
+ if (!r2 || !r2.ok) {
+ // Le compte existe, mais reste « joueur » : le dire
+ if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${Lang.t('users.update_error')} — ${await Auth.motif(r2)}`; }
+ }
  }
  this._loadUsersAdmin();
  } else {
@@ -1345,7 +1352,7 @@ const App = {
  }).join('');
  const moduleBadges = allModules.map(function(m) {
  const hasAccess = userModules === null || userModules.includes(m.id);
- return '<span data-module="' + m.id + '" data-user="' + u.id + '"'
+ return '<span data-module="' + m.id + '" data-user="' + u.id + '" data-active="' + (hasAccess ? '1' : '0') + '"'
  + ' onclick="event.stopPropagation();App._toggleUserModule(' + u.id + ', \'' + m.id + '\', this)"'
  + ' style="font-size:11px;padding:3px 8px;border-radius:5px;cursor:pointer;user-select:none;transition:all .15s;'
  + 'background:' + (hasAccess ? 'rgba(96,165,250,0.15)' : 'rgba(255,255,255,0.04)') + ';'
@@ -1424,7 +1431,7 @@ const App = {
 
  badges.forEach(badge => {
  const mid = badge.dataset.module;
- const isActive = badge.textContent.includes('');
+ const isActive = badge.dataset.active === '1';
  if (mid === moduleId) {
  // Toggle celui qu'on clique
  if (!isActive) currentModules.push(mid);
@@ -1439,18 +1446,16 @@ const App = {
  const payload = currentModules.length === allModuleIds.length ? null : currentModules;
 
  // Feedback visuel immédiat
- const isNowActive = el.textContent.includes(''); // était inactif, va devenir actif
- const moduleIcon = el.textContent.split(' ').slice(1).join(' ');
+ const isNowActive = el.dataset.active !== '1'; // était inactif, va devenir actif
+ el.dataset.active = isNowActive ? '1' : '0';
  if (isNowActive) {
  el.style.background = 'rgba(96,165,250,0.15)';
  el.style.color = 'var(--info)';
  el.style.borderColor = 'rgba(96,165,250,0.3)';
- el.textContent = ' ' + moduleIcon;
  } else {
  el.style.background = 'rgba(255,255,255,0.04)';
  el.style.color = 'rgba(255,255,255,0.2)';
  el.style.borderColor = 'rgba(255,255,255,0.06)';
- el.textContent = ' ' + moduleIcon;
  }
 
  // Appel API
@@ -1467,10 +1472,12 @@ const App = {
  },
 
  async _changeRoleAdmin(userId, role) {
- const r = await Auth.apiCall(`/api/auth/admin/users/${userId}/role`, {
+ // Cette route-ci accepte tous les rôles du menu (celle de /admin/users en refuse deux)
+ const r = await Auth.apiCall(`/api/auth/users/${userId}/role`, {
  method: 'PUT', body: JSON.stringify({ role })
  });
- if (r && r.ok) this._loadUsersAdmin();
+ if (!r || !r.ok) Toast.error(await Auth.motif(r));
+ this._loadUsersAdmin();
  },
 
  _confirmDeleteUser(userId) {
@@ -1480,6 +1487,7 @@ const App = {
  async _deleteUserAdmin(userId) {
  const r = await Auth.apiCall(`/api/auth/admin/users/${userId}`, { method: 'DELETE' });
  if (r && r.ok) this._loadUsersAdmin();
+ else Toast.error(await Auth.motif(r));
  },
 
 };
