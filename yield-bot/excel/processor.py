@@ -87,6 +87,8 @@ def _format_date_italian(d) -> str:
 ISIN_RE = re.compile(r'[A-Z]{2}[A-Z0-9]{9}[0-9]')
 # Un ISIN mal tapé (un caractère en trop ou en moins) : à signaler, pas à ignorer.
 _ALMOST_ISIN_RE = re.compile(r'[A-Z]{2}(?=(?:[A-Z]*[0-9]){3})[A-Z0-9]{8,12}')
+# « TOTALE 2026 » sans son espace ressemble à un ISIN : un vrai mot devant, c'est un titre.
+_TITLE_RE = re.compile(r'\s*[A-Za-z]{3,}\s')
 
 
 def _set_text(cell, value) -> None:
@@ -192,9 +194,9 @@ class BondExcelProcessor:
                 name_cell = ws[f"{cols['name']}{row}"]
                 
                 # Salta righe vuote o senza ISIN
-                if not isin_cell.value:
+                if not isin_cell.value or _TITLE_RE.match(str(isin_cell.value)):
                     continue
-                
+
                 # Un ISIN, o quasi : quello sbagliato sarà segnalato. Il resto è un
                 # titolo di sezione o una nota.
                 isin = re.sub(r'\s+', '', str(isin_cell.value)).upper()

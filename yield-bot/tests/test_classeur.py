@@ -25,7 +25,8 @@ def test_un_isin_mal_tape_se_voit(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("texte", [
-    "Obbligazioni bancarie", "TOTALE", "-", "ISIN", "Obbligazioni 2026", 2026, "XS / da cercare"])
+    "Obbligazioni bancarie", "TOTALE", "-", "ISIN", "Obbligazioni 2026", 2026, "XS / da cercare",
+    "TOTALE 2026", "Cedole 2026", "SCADENZA 2027", "BUND 10Y 2036"])
 def test_un_titre_de_section_n_est_pas_une_obligation(tmp_path, texte):
     chemin = classeur(tmp_path / "lista.xlsx", [[None, None, None, texte], ligne(ISINS[0])])
     assert [b["isin"] for b in BondExcelProcessor(chemin).get_all_bonds()] == [ISINS[0]]
