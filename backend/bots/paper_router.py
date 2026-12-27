@@ -5222,6 +5222,17 @@ def paper_coach_trader(
             logger.warning("paper coach: ligne positions_view illisible pour %s (%s)",
                            position.symbol, type(e).__name__)
 
+    # Livre jumeau (27/12/2026) — ce que la gestion du coach apporte, face à un
+    # double géré par la règle la plus simple. Lecture seule, aux cours DÉJÀ
+    # chargés ci-dessus ; en panne -> ``None``, l'écran masque la carte.
+    try:
+        from backend.bots.paper import twin
+        twin_view = twin.view(store.load_twin(coach_trader.COACH_USERNAME),
+                              portfolio.to_dict(), prices, fx_rates, _now_iso())
+    except Exception as e:                  # noqa: BLE001
+        logger.warning("paper coach: livre jumeau illisible (%s)", type(e).__name__)
+        twin_view = None
+
     return {
         "username": coach_trader.COACH_USERNAME,
         "display": COACH_DISPLAY,
@@ -5265,6 +5276,7 @@ def paper_coach_trader(
             "last_pass": last_pass,
         },
         "capital": coach_trader.COACH_CAPITAL,
+        "twin": twin_view,
     }
 
 

@@ -2816,6 +2816,8 @@ def _discover_portfolios() -> List[Tuple[str, Dict[str, Any]]]:
                 # portefeuilles.
                 or name.endswith(".ledger.json")
                 or name.endswith(".equity.json")
+                # Livre jumeau mécanique (27/12/2026) — une mesure, pas un compte.
+                or name.endswith(".twin.json")
                 # Fichiers de RÉGLAGE (26/08) : leur radical ne porte pas de
                 # point, donc l'allowlist de store ne les rejette PAS — ils
                 # doivent être nommés explicitement.

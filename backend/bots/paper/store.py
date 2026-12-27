@@ -417,6 +417,28 @@ def save_equity(username: str, points: List[Dict[str, Any]]) -> None:
     _atomic_write_json(equity_path(username), {"points": list(points or [])})
 
 
+def twin_path(username: str) -> Path:
+    """Chemin du livre jumeau mécanique (27/12/2026, username validé).
+
+    Fichier SÉPARÉ du portefeuille (``<user>.twin.json``), même raison que
+    :func:`ledger_path` plus haut : le jumeau n'écrit jamais dans le vrai livre.
+    """
+    safe = _sanitize_username(username)
+    return DATA_DIR / f"{safe}.twin.json"
+
+
+def load_twin(username: str) -> Optional[Dict[str, Any]]:
+    """L'état du livre jumeau. Absent/corrompu -> ``None`` : ``twin.observe``
+    repart alors d'un état neuf, déduit du vrai livre."""
+    raw = _load_json(twin_path(username))
+    return raw if isinstance(raw, dict) else None
+
+
+def save_twin(username: str, state: Dict[str, Any]) -> None:
+    """Persiste l'état du livre jumeau de façon atomique, 0o600."""
+    _atomic_write_json(twin_path(username), state)
+
+
 def postmortem_auto_path(username: str) -> Path:
     """Chemin du compteur anti-rafale des post-mortems AUTOMATIQUES (LOT 3,
     C1) de l'utilisateur (username validé) — ``<user>.postmortem_auto.json``,
