@@ -145,6 +145,8 @@ class Evenement {
 
 class Noeud extends Cible {
     constructor(doc) { super(); this.ownerDocument = doc; this.parentNode = null; this.childNodes = []; }
+    /** Dans un message d'échec : court, jamais toute la page (le test se figerait). */
+    [Symbol.for('nodejs.util.inspect.custom')]() { return `<${this.nodeName || 'document'}${this.id ? ' #' + this.id : ''}>`; }
 
     get parentElement() { return this.parentNode instanceof Element ? this.parentNode : null; }
     get firstChild() { return this.childNodes[0] || null; }
