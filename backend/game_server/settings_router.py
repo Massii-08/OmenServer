@@ -49,9 +49,11 @@ class ConfigFileUpdateRequest(BaseModel):
 
 @contextmanager
 def _http_errors():
-    """Échecs de container_files → réponse de l'API : refusé (400, 409) ou en panne (500)."""
+    """Échecs de container_files → réponse de l'API : refusé (400, 404, 409) ou en panne (500)."""
     try:
         yield
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
     except container_files.AlreadyExists as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:

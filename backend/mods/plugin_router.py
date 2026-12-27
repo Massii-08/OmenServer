@@ -22,8 +22,8 @@ from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
+from backend.game_server.settings_router import _get_server_or_404, _http_errors
 from backend.mods import plugin_manager
-from backend.mods.router import _validate_download_url
 
 logger = logging.getLogger(__name__)
 
@@ -73,26 +73,14 @@ def install_plugin(
 ):
     """Télécharge et installe un plugin sur un serveur."""
     require_resource_access(current_user, "server", request.server_id, db, min_level="manage")
-    server = db.query(GameServer).filter(GameServer.id == request.server_id).first()
-    if not server:
-        raise HTTPException(status_code=404, detail="Serveur non trouvé")
-    if not server.docker_id:
-        raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
+    server = _get_server_or_404(request.server_id, db)
 
-    _validate_download_url(request.download_url)
-
-    try:
-        filename = plugin_manager.install_plugin(
-            docker_id=server.docker_id,
-            download_url=request.download_url,
-            filename=request.filename,
-        )
-        return {
-            "message": f"Plugin '{request.plugin_name}' installé !",
-            "filename": filename,
-        }
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with _http_errors():
+        plugin_manager.install_plugin(server.docker_id, request.download_url, request.filename)
+    return {
+        "message": f"Plugin '{request.plugin_name}' installé !",
+        "filename": request.filename,
+    }
 
 
 @router.get("/server/{server_id}")
@@ -109,7 +97,8 @@ def list_installed_plugins(
     if not server.docker_id:
         return {"plugins": [], "count": 0}
 
-    plugins = plugin_manager.list_installed_plugins(server.docker_id)
+    with _http_errors():
+        plugins = plugin_manager.list_installed_plugins(server.docker_id)
     return {"plugins": plugins, "count": len(plugins)}
 
 
@@ -122,14 +111,8 @@ def remove_plugin(
 ):
     """Supprime un plugin d'un serveur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = db.query(GameServer).filter(GameServer.id == server_id).first()
-    if not server:
-        raise HTTPException(status_code=404, detail="Serveur non trouvé")
-    if not server.docker_id:
-        raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
+    server = _get_server_or_404(server_id, db)
 
-    try:
+    with _http_errors():
         plugin_manager.remove_plugin(server.docker_id, filename)
-        return {"message": f"Plugin '{filename}' supprimé"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {"message": f"Plugin '{filename}' supprimé"}

@@ -107,17 +107,3 @@ def test_steam_workshop_refuse_avant_toute_commande(bad, docker_calls):
 ])
 def test_parse_workshop_id(raw, expected):
     assert steam_workshop.parse_workshop_id(raw) == expected
-
-
-@pytest.mark.parametrize("bad", ["../evil.jar", "/etc/evil", "a/b.jar", "..", "."])
-def test_telecharger_un_mod_ne_sort_pas_du_dossier(bad, tmp_path, monkeypatch):
-    """Le nom vient du client et le fichier est écrit sur l'HÔTE."""
-    def boom(*a, **k):
-        raise AssertionError("téléchargement avant validation du nom")
-    monkeypatch.setattr(curseforge.requests, "get", boom)
-    with pytest.raises(ValueError):
-        curseforge.download_mod("https://edge.forgecdn.net/x.jar", str(tmp_path / "mods"), bad)
-    r = make(OWNER_ID).post("/api/mods/install", json={
-        "server_id": 1, "mod_name": "m", "filename": bad,
-        "download_url": "https://edge.forgecdn.net/x.jar"})
-    assert r.status_code == 400

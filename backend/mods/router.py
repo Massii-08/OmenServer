@@ -15,8 +15,8 @@ Routes Steam Workshop:
     DELETE /api/mods/steam/server/{server_id}/{wid}  → Supprimer un mod Workshop
 """
 
-import os
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -31,39 +31,22 @@ from backend.game_server.models import GameServer
 from backend.mods import curseforge
 from backend.mods import steam_workshop
 from backend.game_server.games_config import get_game_config
+from backend.game_server.settings_router import _get_server_or_404, _http_errors
 from backend.config import settings
-from backend import net_guard
 
 logger = logging.getLogger("omenserver")
 
 router = APIRouter(prefix="/api/mods", tags=["Mods CurseForge"])
 
-# Hôtes autorisés pour les URLs de téléchargement (anti-SSRF).
-# Le client envoie un download_url ; on n'accepte QUE ces CDN légitimes.
-# Voir la directive CSP img-src de backend/main.py pour la source de vérité.
-ALLOWED_DOWNLOAD_HOSTS = [
-    "forgecdn.net",      # CurseForge CDN (edge/media/*.forgecdn.net)
-    "cdn.modrinth.com",  # Modrinth CDN
-    "modrinth.com",      # Modrinth (api.modrinth.com etc.)
-    "spigotmc.org",      # Spigot plugins CDN
-]
 
-
-def _validate_download_url(download_url: str) -> None:
-    """Garde anti-SSRF sur une URL de téléchargement fournie par le client.
-
-    Lève HTTPException(400) si l'URL ne vise pas un CDN allowlisté OU si elle
-    pointe (par IP littérale) vers une destination interne/privée.
-    """
-    if not download_url:
-        raise HTTPException(status_code=400, detail="URL de téléchargement manquante")
-    if not net_guard.host_allowed(download_url, ALLOWED_DOWNLOAD_HOSTS):
-        raise HTTPException(status_code=400, detail="Hôte de téléchargement non autorisé")
-    # Defense-in-depth : rejette une éventuelle IP privée littérale + schéma non-http(s)
-    try:
-        net_guard.assert_public_url(download_url)
-    except net_guard.UnsafeUrlError:
-        raise HTTPException(status_code=400, detail="URL de téléchargement non autorisée")
+def _log_host_mods(server: GameServer):
+    """Avant, les mods étaient rangés sur la machine, où aucun serveur ne les
+    voyait. Ils y restent : on dit seulement combien et où."""
+    folder = Path(settings.SERVERS_DATA_DIR, str(server.id), "mods")
+    count = len(list(folder.glob("*.jar")))
+    if count:
+        logger.warning(f"Serveur « {server.name} » : {count} mod(s) téléchargé(s) autrefois dans {folder}, "
+                       "jamais vus par le jeu. À réinstaller depuis le site.")
 
 
 # --- Schémas ---
@@ -116,31 +99,14 @@ def install_mod(
 ):
     """Télécharge et installe un mod sur un serveur."""
     require_resource_access(current_user, "server", request.server_id, db, min_level="manage")
-    server = db.query(GameServer).filter(GameServer.id == request.server_id).first()
-    if not server:
-        raise HTTPException(status_code=404, detail="Serveur non trouvé")
+    server = _get_server_or_404(request.server_id, db)
 
-    _validate_download_url(request.download_url)
-
-    # Dossier mods du serveur
-    server_data_dir = os.path.join(settings.SERVERS_DATA_DIR, str(server.id))
-    mods_dir = os.path.join(server_data_dir, "mods")
-
-    try:
-        filepath = curseforge.download_mod(
-            download_url=request.download_url,
-            dest_dir=mods_dir,
-            filename=request.filename,
-        )
-        return {
-            "message": f"Mod '{request.mod_name}' installé !",
-            "filename": request.filename,
-            "path": filepath,
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with _http_errors():
+        curseforge.install_mod(server.docker_id, request.download_url, request.filename)
+    return {
+        "message": f"Mod '{request.mod_name}' installé !",
+        "filename": request.filename,
+    }
 
 
 @router.get("/server/{server_id}")
@@ -155,9 +121,14 @@ def list_installed_mods(
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")
 
-    server_data_dir = os.path.join(settings.SERVERS_DATA_DIR, str(server.id))
-    mods = curseforge.list_installed_mods(server_data_dir)
+    _log_host_mods(server)
+    if not server.docker_id:
+        return {"mods": [], "count": 0}
+
+    with _http_errors():
+        mods = curseforge.list_installed_mods(server.docker_id)
     return {"mods": mods, "count": len(mods)}
+
 
 @router.delete("/server/{server_id}/{filename}")
 def remove_mod(
@@ -168,16 +139,11 @@ def remove_mod(
 ):
     """Supprime un mod d'un serveur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = db.query(GameServer).filter(GameServer.id == server_id).first()
-    if not server:
-        raise HTTPException(status_code=404, detail="Serveur non trouvé")
+    server = _get_server_or_404(server_id, db)
 
-    server_data_dir = os.path.join(settings.SERVERS_DATA_DIR, str(server.id))
-    try:
-        curseforge.remove_mod(server_data_dir, filename)
-        return {"message": f"Mod '{filename}' supprimé"}
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    with _http_errors():
+        curseforge.remove_mod(server.docker_id, filename)
+    return {"message": f"Mod '{filename}' supprimé"}
 
 
 # --- Routes Datapacks ---
@@ -200,22 +166,14 @@ def install_datapack(
     from backend.mods.datapack_manager import install_datapack as _install
 
     require_resource_access(current_user, "server", request.server_id, db, min_level="manage")
-    server = db.query(GameServer).filter(GameServer.id == request.server_id).first()
-    if not server:
-        raise HTTPException(status_code=404, detail="Serveur non trouvé")
-    if not server.docker_id:
-        raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
+    server = _get_server_or_404(request.server_id, db)
 
-    _validate_download_url(request.download_url)
-
-    try:
+    with _http_errors():
         _install(server.docker_id, request.download_url, request.filename)
-        return {
-            "message": f"Datapack '{request.mod_name}' installé !",
-            "filename": request.filename,
-        }
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {
+        "message": f"Datapack '{request.mod_name}' installé !",
+        "filename": request.filename,
+    }
 
 
 @router.get("/datapacks/{server_id}")
@@ -234,7 +192,8 @@ def list_installed_datapacks(
     if not server.docker_id:
         return {"datapacks": [], "count": 0}
 
-    datapacks = _list(server.docker_id)
+    with _http_errors():
+        datapacks = _list(server.docker_id)
     return {"datapacks": datapacks, "count": len(datapacks)}
 
 
@@ -249,17 +208,11 @@ def remove_datapack(
     from backend.mods.datapack_manager import remove_datapack as _remove
 
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = db.query(GameServer).filter(GameServer.id == server_id).first()
-    if not server:
-        raise HTTPException(status_code=404, detail="Serveur non trouvé")
-    if not server.docker_id:
-        raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
+    server = _get_server_or_404(server_id, db)
 
-    try:
+    with _http_errors():
         _remove(server.docker_id, filename)
-        return {"message": f"Datapack '{filename}' supprimé"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {"message": f"Datapack '{filename}' supprimé"}
 
 
 # ─────────────────────────────────────────────
