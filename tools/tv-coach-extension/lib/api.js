@@ -15,6 +15,7 @@
 
   var DEFAULT_JOB_INTERVAL_MS = 3000;   /* plan Task 13 : sondage 3 s */
   var DEFAULT_JOB_TIMEOUT_MS = 180000;  /* les jobs LLM tiennent 30 s à 2 min */
+  var REQUEST_TIMEOUT_MS = 120000;      /* le tunnel coupe déjà à 100 s */
 
   /** Erreur d'appel : porte le code HTTP et le détail rendu par FastAPI. */
   function ApiError(message, status, detail) {
@@ -45,6 +46,18 @@
       } catch (e) {
         reject(ApiError(String((e && e.message) || e), 0, 'runtime'));
       }
+    });
+  }
+
+  /** Une réponse qui ne vient jamais devient une erreur : le bouton qui
+   *  l'attend redevient utilisable. */
+  function withDeadline(promise) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(ApiError('délai dépassé', 0, 'timeout'));
+      }, REQUEST_TIMEOUT_MS);
+      promise.then(function (value) { clearTimeout(timer); resolve(value); },
+                   function (error) { clearTimeout(timer); reject(error); });
     });
   }
 
@@ -82,7 +95,7 @@
         method: conf.method || 'GET',
         body: conf.body === undefined ? null : conf.body
       };
-      return Promise.resolve(send(message)).then(function (response) {
+      return withDeadline(Promise.resolve(send(message))).then(function (response) {
         if (!response) {
           throw ApiError('aucune réponse du service worker', 0, 'no-response');
         }

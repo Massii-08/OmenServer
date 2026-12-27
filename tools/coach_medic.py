@@ -41,8 +41,11 @@ import logging
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import threading
+import time
 import urllib.request
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
@@ -309,6 +312,7 @@ def detect_code_error(journal_text, needle="backend/bots/paper"):
 COOLDOWN_HOURS = 24.0
 DAILY_CAP = 2
 
+OUTCOME_STARTED = "started"      # notée avant le lancement ; y reste si le cron est tué
 OUTCOME_PUSHED = "pushed"
 OUTCOME_REPORTED = "reported"
 OUTCOME_FAILED = "failed"
@@ -535,6 +539,21 @@ def git_remote_head(ref="origin/main", run=subprocess.run, cwd=None):
     return out or None
 
 
+SESSION_MAX_SECONDS = 3 * 3600   # choix large : la durée réelle n'a pas été mesurée
+SESSION_STOP_GRACE = 10.0        # le temps pour git de ranger ses verrous
+
+
+def _stop_session(proc):
+    """Arrête la session ET ce qu'elle a lancé (``start_new_session`` lui a
+    donné son propre groupe) : poliment, puis de force."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        time.sleep(SESSION_STOP_GRACE)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, AttributeError):
+        pass      # plus personne dans le groupe
+
+
 def run_repair_session(dossier_path, log_path, model="sonnet",
                        claude_bin=None, popen=subprocess.Popen, cwd=None,
                        oauth_env_path=None):
@@ -547,7 +566,10 @@ def run_repair_session(dossier_path, log_path, model="sonnet",
 
     Le script shell ne contient plus de git : ``fetch`` / ``checkout -B
     medic-fix`` sont faits en Python (:func:`prepare_work_dir`) AVANT, et leur
-    échec empêche toute session — pas de réparation à l'aveugle."""
+    échec empêche toute session — pas de réparation à l'aveugle.
+
+    L'attente est BORNÉE (:data:`SESSION_MAX_SECONDS`) : au-delà, la session est
+    arrêtée, sinon elle garderait le verrou et plus aucun médic ne passerait."""
     binp = claude_bin or _claude_bin()
     oauth = oauth_env_path if oauth_env_path is not None else OAUTH_ENV_PATH
     parts = ["set -e"]
@@ -563,7 +585,23 @@ def run_repair_session(dossier_path, log_path, model="sonnet",
         proc = popen(["bash", "-c", script], cwd=str(cwd or WORK_DIR),
                      stdout=logf, stderr=subprocess.STDOUT,
                      start_new_session=True)
-        return proc.wait()
+        expired = threading.Event()
+
+        def _expire():
+            expired.set()
+            _stop_session(proc)
+
+        timer = threading.Timer(SESSION_MAX_SECONDS, _expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            rc = proc.wait()
+        finally:
+            timer.cancel()
+            timer.join()      # s'il est en train d'arrêter le groupe, il finit
+        if expired.is_set():
+            logf.write("\nsession arrêtée : plus de %d min\n" % (SESSION_MAX_SECONDS // 60))
+        return rc
 
 
 # --------------------------------------------------------------------------- #
@@ -838,11 +876,15 @@ def _run_medic_locked(now, disabled_path, ledger_path, coach_state_path,
     send = notifier if notifier is not None else notify
     wd = Path(work_dir) if work_dir is not None else WORK_DIR
 
-    def _record(outcome, rc, error):
+    def _save(outcome, rc, error):
         entry = {"signature": chosen.signature, "ts": now_iso, "kind": kind,
                  "outcome": outcome, "rc": rc, "error": error}
         new_history = list(history) + [entry]
         save_medic_state({"sessions": new_history}, state_path)
+        return new_history
+
+    def _record(outcome, rc, error):
+        new_history = _save(outcome, rc, error)
         send(end_message(outcome, chosen.signature,
                          consecutive_failures(new_history), error), cfg)
 
@@ -857,6 +899,10 @@ def _run_medic_locked(now, disabled_path, ledger_path, coach_state_path,
         return {"action": kind, "signature": chosen.signature, "pushed": False,
                 "rc": None, "outcome": OUTCOME_FAILED, "error": prep_error}
 
+    # Comptée AVANT d'être lancée : si le cron est tué pendant la session, les
+    # plafonds la voient quand même. ``_record`` remplace cette ligne à la fin.
+    _save(OUTCOME_STARTED, None, "")
+
     run_dir = Path(runs_dir or MEDIC_RUNS_DIR) / now_iso.replace(":", "-")
     run_dir.mkdir(parents=True, exist_ok=True)
     dossier_path = run_dir / "dossier.md"
@@ -867,16 +913,21 @@ def _run_medic_locked(now, disabled_path, ledger_path, coach_state_path,
     send("Le coach s'ouvre une session de %s : %s" % (verb, chosen.signature), cfg)
 
     base = git_remote_head("HEAD", run=git_run, cwd=wd)
-    rc = run_repair_session(dossier_path, log_path, model=model,
-                            claude_bin=claude_bin, popen=popen, cwd=wd,
-                            oauth_env_path=oauth_env_path)
+    launch_error = ""
+    try:
+        rc = run_repair_session(dossier_path, log_path, model=model,
+                                claude_bin=claude_bin, popen=popen, cwd=wd,
+                                oauth_env_path=oauth_env_path)
+    except OSError as exc:      # la session n'a pas démarré : elle compte aussi
+        rc, launch_error = None, "launch: %s" % last_error_line(str(exc))
     head = git_remote_head("HEAD", run=git_run, cwd=wd)
     remote = git_remote_head("origin/main", run=git_run, cwd=wd)
     pushed = push_detected(base, head, remote)
 
     log_text = _read_text(log_path)
     outcome = classify_outcome(rc, pushed, log_text)
-    error = last_error_line(log_text) if (outcome == OUTCOME_FAILED or rc != 0) else ""
+    error = launch_error or (
+        last_error_line(log_text) if (outcome == OUTCOME_FAILED or rc != 0) else "")
     _record(outcome, rc, error)
     return {"action": kind, "signature": chosen.signature,
             "pushed": outcome == OUTCOME_PUSHED, "rc": rc,

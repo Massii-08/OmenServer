@@ -17,7 +17,7 @@
 
   /* Places US : le ticker Yahoo est le ticker TradingView tel quel (le point
      des classes d'actions devient un tiret : NYSE:BRK.B -> BRK-B). */
-  var US_EXCHANGES = ['NASDAQ', 'NYSE', 'AMEX', 'BATS'];
+  var US_EXCHANGES = ['NASDAQ', 'NYSE', 'AMEX', 'BATS', 'ARCA', 'OTC'];
 
   /* Places à suffixe Yahoo. EURONEXT couvre plusieurs pays chez TradingView ;
      ``.PA`` est le repli documenté (les cas d'Amsterdam/Bruxelles se règlent
@@ -27,6 +27,7 @@
     BX: '.SW',
     XETR: '.DE',
     FWB: '.DE',
+    TRADEGATE: '.DE',
     EURONEXT: '.PA',
     LSE: '.L',
     MIL: '.MI'
@@ -44,11 +45,12 @@
   /* Places dont AUCUN ticker ne se déduit : seule FULL_OVERRIDES répond. */
   var LOOKUP_ONLY_EXCHANGES = ['TVC', 'CME'];
 
-  var CRYPTO_EXCHANGES = ['BITSTAMP', 'BINANCE', 'KRAKEN', 'COINBASE', 'CRYPTO'];
+  var CRYPTO_EXCHANGES = ['BITSTAMP', 'BINANCE', 'KRAKEN', 'COINBASE', 'CRYPTO',
+                          'BITFINEX', 'GEMINI', 'OKX', 'BYBIT'];
   var CRYPTO_BASES = { BTC: 'BTC', XBT: 'BTC', ETH: 'ETH', SOL: 'SOL', XRP: 'XRP' };
   var CRYPTO_QUOTES = { USD: 'USD', USDT: 'USD', USDC: 'USD' };
 
-  var FX_EXCHANGES = ['FX', 'OANDA', 'FX_IDC'];
+  var FX_EXCHANGES = ['FX', 'OANDA', 'FX_IDC', 'FOREXCOM', 'SAXO'];
 
   /** Nettoyage commun : trim + majuscules. Rend '' pour une entrée vide. */
   function normalize(tvSymbol) {

@@ -312,9 +312,9 @@
     /* Machine à états « Omen injoignable » (lib/outage.js) : un blip isolé
        reste invisible, seule une vraie coupure (2 échecs) lève le bandeau. */
     outage: { status: 'ok', failures: 0, next_probe_at: null },
-    /* Vrai pendant qu'un GET /brief est en vol : évite d'empiler deux sondes
-       (le minuteur périodique ET la sonde de reprise). */
-    brief_inflight: false,
+    /* Le GET /brief en vol ({symbol}, ou null) : évite d'empiler deux sondes
+       (le minuteur périodique ET la sonde de reprise) du même titre. */
+    brief_inflight: null,
     degraded: [],
     /* Alt+clic sur le graphique : la confirmation avant de poser l'alerte. */
     alert_draft: null,
@@ -484,9 +484,15 @@
       state.bid = null;
       state.ask = null;
       resetBars();
-      state.advice = { status: 'idle', text: '', error: '' };
+      /* Une demande en route reste affichée : sa réponse va arriver. */
+      if (state.advice.status !== 'pending') {
+        state.advice = { status: 'idle', text: '', error: '' };
+      }
       /* Une alerte se pose sur le titre où on a cliqué, jamais sur le suivant. */
       state.alert_draft = null;
+      /* Ses alertes non plus : gardées jusqu'à la fiche suivante, elles étaient
+         comparées au prix du NOUVEAU titre et consommées pour rien. */
+      state.alerts = [];
       state.brief = null;
       refreshBrief(true);
       sendFocus();
@@ -622,6 +628,12 @@
     }
   }
 
+  /** Le titre sous le nom que l'Omen lui donne : il en renomme quelques-uns
+   *  (``ROG.SW`` -> ``RO.SW``), et ses alertes portent ce nom-là. */
+  function serverSymbol() {
+    return (state.brief && state.brief.symbol) || state.symbol;
+  }
+
   /**
    * Les paramètres de ``GET /brief``.
    *
@@ -656,13 +668,21 @@
     /* La fiche sert aussi de SONDE de reprise (la boucle 1 s de ``boot()``
        la rappelle quand ``lib/outage.js`` dit qu'un essai est dû) : sans ce
        garde-fou, le minuteur périodique (5 min) ET la sonde pourraient
-       empiler deux ``GET /brief`` en vol en même temps. */
-    if (state.brief_inflight) { return Promise.resolve(state.brief); }
-    state.brief_inflight = true;
+       empiler deux ``GET /brief`` en vol en même temps. Il ne vaut que pour
+       le MÊME titre : changer de graphique demande sa fiche sans attendre. */
+    if (state.brief_inflight && state.brief_inflight.symbol === state.symbol) {
+      return Promise.resolve(state.brief);
+    }
+    var wanted = { symbol: state.symbol };
+    state.brief_inflight = wanted;
     return client.get('/brief', briefQuery())
       .then(function (data) {
-        state.brief_inflight = false;
+        /* Une réponse arrivée trop tard est jetée, jamais rangée sous le titre
+           qui a pris la place entre-temps. */
+        if (state.brief_inflight !== wanted) { return null; }
+        state.brief_inflight = null;
         markServer(true);
+        if (state.symbol !== wanted.symbol) { return null; }
         setBanner('token_expired', false);
         state.brief = data || null;
         state.brief_at = Date.now();
@@ -670,14 +690,18 @@
         state.degraded = (data && Array.isArray(data.degraded)) ? data.degraded : [];
         var alerts = lib('alerts');
         state.alerts = (data && Array.isArray(data.alerts))
-          ? (alerts ? alerts.forSymbol(data.alerts, state.symbol) : data.alerts)
+          ? (alerts ? alerts.forSymbol(data.alerts, serverSymbol()) : data.alerts)
           : [];
         if (state.mode === 'scalp') { loadScalpHistory(); }
         render();
         return data;
       })
       .catch(function (error) {
-        state.brief_inflight = false;
+        if (state.brief_inflight !== wanted) {
+          debug('fiche abandonnée', wanted.symbol, error && error.message);
+          return null;
+        }
+        state.brief_inflight = null;
         noteError(error);
         if (error && error.status === 401) { setBanner('token_expired', true); }
         render();
@@ -737,8 +761,8 @@
       price: fmtPrice(state.price)
     });
     toast(text, 'alert');
-    ext.send({ type: 'notify', title: t('section.alerts'), message: text,
-               symbol: state.symbol })
+    ext.send({ type: 'notify', id: 'alert-' + alertId, title: t('section.alerts'),
+               message: text, symbol: state.symbol })
       .catch(function (error) { debug('notification refusée', error && error.message); });
 
     var client = apiClient();
@@ -798,7 +822,7 @@
     var rows = (data && Array.isArray(data.alerts)) ? data.alerts : null;
     if (!rows) { refreshBrief(true); return; }
     var alertsLib = lib('alerts');
-    state.alerts = alertsLib ? alertsLib.forSymbol(rows, state.symbol) : rows;
+    state.alerts = alertsLib ? alertsLib.forSymbol(rows, serverSymbol()) : rows;
   }
 
   /**
@@ -1323,10 +1347,13 @@
     var ticket = state.ticket;
     if (!client || !ticket || !state.symbol) { return; }
     if (!state.server_ok) { toast(t('ticket.locked'), 'warn'); return; }
+    if (ticket.sending) { return; }          /* un double clic = un seul ordre */
     var payload = buildOrderPayload(state, confirmed);
+    ticket.sending = true;
     ticket.status = t('ticket.computing');
     render();
     client.post('/orders', payload).then(function (data) {
+      ticket.sending = false;
       markServer(true);
       if (data && data.needs_confirm) {
         ticket.needs_confirm = Array.isArray(data.warnings) ? data.warnings : [];
@@ -1338,8 +1365,11 @@
       closeTicket();
       refreshBrief(true);
     }).catch(function (error) {
+      ticket.sending = false;
       noteError(error);
-      ticket.status = t('ticket.error', { error: (error && error.detail) || '' });
+      /* Sans réponse, l'ordre est peut-être passé : ne pas dire « refusé ». */
+      ticket.status = (error && error.status)
+        ? t('ticket.error', { error: error.detail || '' }) : t('ticket.no_answer');
       render();
     });
   }
@@ -1416,6 +1446,12 @@
     return quote;
   }
 
+  /** Le scalp ouvert l'a-t-il été sur un AUTRE graphique que celui affiché ? */
+  function scalpElsewhere() {
+    var handle = state.scalp.handle;
+    return Boolean(handle) && handle.tv_symbol !== state.tv_symbol;
+  }
+
   function openScalp(side) {
     /* Sans profil de frais, le ticket REFUSE d'ouvrir un scalp (spec §6.4). */
     if (!state.settings.fee_profile) { toast(t('scalp.no_profile'), 'warn'); return; }
@@ -1446,6 +1482,9 @@
         fee_profile: state.settings.fee_profile,
         fee_pct_per_side: feePctPerSide()
       });
+      /* Il appartient à CE graphique : lui seul donne ses prix et sa sortie. */
+      state.scalp.handle.tv_symbol = state.tv_symbol;
+      state.scalp.handle.symbol = state.symbol;
       state.scalp.open = true;
       state.scalp.result = null;
       state.scalp.status = '';
@@ -1459,6 +1498,7 @@
 
   function sampleScalp(price, tsMs) {
     if (!state.scalp.open || price === null || !state.scalp.handle) { return; }
+    if (scalpElsewhere()) { return; }
     var mod = ledgerModule();
     if (!mod || typeof mod.sample !== 'function') { return; }
     try {
@@ -1472,6 +1512,11 @@
     var mod = ledgerModule();
     var handle = state.scalp.handle;
     if (!state.scalp.open || !mod || !handle) { return; }
+    if (scalpElsewhere() || state.price === null) {
+      toast(t(scalpElsewhere() ? 'scalp.elsewhere' : 'scalp.no_price',
+              { symbol: handle.tv_symbol }), 'warn');
+      return;
+    }
     var result = null;
     try {
       result = mod.close(handle, fillPrice(handle.side, 'close'), Date.now());
@@ -1494,8 +1539,8 @@
     /* ``client_id`` vient du ledger ; s'il manque on en pose un : c'est LUI
        qui garantit qu'un scalp rejoué depuis la file n'est jamais dupliqué. */
     payload.client_id = payload.client_id || uuid();
-    payload.tv_symbol = state.tv_symbol;
-    payload.symbol = state.symbol;
+    payload.tv_symbol = handle.tv_symbol;
+    payload.symbol = handle.symbol;
     payload.fee_profile = state.settings.fee_profile;
     state.scalp.handle = null;
     sendScalp(payload);
@@ -1596,7 +1641,8 @@
 
   function askCoach(path, body) {
     var client = apiClient();
-    if (!client) { return; }
+    /* Une demande à la fois : chacune est un appel IA payant. */
+    if (!client || state.advice.status === 'pending') { return; }
     state.advice = { status: 'pending', text: '', error: '' };
     render();
     client.job(path, body, { intervalMs: 3000 }).then(function (result) {
@@ -1838,8 +1884,9 @@
     }
 
     out.push('<div class="omen-actions">');
-    out.push(button('ask', t('coach.ask'), 'omen-primary'));
-    if (state.mode === 'scalp') { out.push(button('review', t('coach.review'), '')); }
+    var asking = state.advice.status === 'pending' ? ' disabled' : '';
+    out.push(button('ask', t('coach.ask'), 'omen-primary', asking));
+    if (state.mode === 'scalp') { out.push(button('review', t('coach.review'), '', asking)); }
     out.push(button('draw-bets', t('draw.bets'), ''));
     out.push(button('draw-clear', t('draw.clear'), 'omen-ghost'));
     out.push('</div>');
@@ -2053,7 +2100,7 @@
     out.push('<div class="omen-actions">');
     out.push(button(ticket.needs_confirm ? 'confirm-forced' : 'confirm',
       ticket.needs_confirm ? t('ticket.confirm_anyway') : t('ticket.confirm'),
-      'omen-primary'));
+      'omen-primary', ticket.sending ? ' disabled' : ''));
     out.push(button('cancel', t('ticket.cancel'), 'omen-ghost'));
     out.push(button('draw-levels', t('draw.levels'), 'omen-ghost'));
     out.push('</div>');
@@ -2142,7 +2189,11 @@
       /* Le prix RÉELLEMENT pris (bid/ask, ``fillPrice``) — jamais le
          dernier échange, que ``handle.entryPrice`` ne porte plus depuis
          cette même retouche. */
-      if (state.scalp.handle) {
+      if (scalpElsewhere()) {
+        out.push('<p class="omen-note omen-warn">' + esc(t('scalp.elsewhere', {
+          symbol: state.scalp.handle.tv_symbol
+        })) + '</p>');
+      } else if (state.scalp.handle) {
         var filledSideKey = state.scalp.handle.side === 'sell'
           ? 'scalp.side_bid' : 'scalp.side_ask';
         out.push('<p class="omen-note">' + esc(t('scalp.filled_at', {
@@ -2859,8 +2910,11 @@
         refreshBrief(true);
       }
       if (message.payload && message.payload.type === 'alert') {
-        toast(String((message.payload.payload && message.payload.payload.text)
-          || t('section.alerts')), 'alert');
+        var pushed = message.payload.payload || {};
+        /* La même alerte, vue ici et par le serveur, ne se signale qu'une fois. */
+        if (pushed.id && state.fired[pushed.id]) { return; }
+        if (pushed.id) { state.fired[pushed.id] = true; }
+        toast(String(pushed.message || pushed.text || t('section.alerts')), 'alert');
       }
       return;
     }
@@ -2906,6 +2960,7 @@
       if (Object.prototype.hasOwnProperty.call(changes, 'token') && changes.token.newValue) {
         setBanner('token_expired', false);
         state.brief_at = 0;
+        state.brief_inflight = null;       /* partie avec l'ancien jeton */
         refreshBrief(true);
         sendFocus();
       }

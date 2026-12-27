@@ -262,6 +262,11 @@
   color: var(--omen-accent);
 }
 
+.omen-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .omen-btn.omen-primary {
   border-color: var(--omen-accent);
   background: var(--omen-accent-dim);
