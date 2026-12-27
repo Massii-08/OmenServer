@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from starlette.routing import WebSocketRoute
 
 import backend.main as main
 from backend.agentchat import store
@@ -193,3 +194,18 @@ def test_toute_route_de_ces_modules_est_rangee():
                for m in (getattr(r, "methods", None) or ())}
     assert not set(RESERVEES) & set(OUVERTES)
     assert reelles == set(RESERVEES) | set(OUVERTES)
+
+
+# Une connexion WebSocket peut durer des jours : comment suit-elle un droit retiré ?
+WEBSOCKETS = {
+    "/ws/servers/{server_id}/console": "relu avant chaque commande et toutes les 30 s (test_console_rights)",
+    "/ws/sysdoc/agent/{username}/{machine}": "relu toutes les 30 s (sysdoc/tests/test_open_connections)",
+    "/ws/sysdoc/viewer/{username}": "relu toutes les 30 s (sysdoc/tests/test_open_connections)",
+    "/ws/paper": "contrôlé à l'ouverture seulement ; n'accepte aucune commande",
+    "/api/bots/harvester/vnc/{job_id}": "contrôlé à l'ouverture seulement ; dure le temps d'un blocage",
+}
+
+
+def test_toute_connexion_websocket_est_rangee():
+    assert {r.path for r in routes_a_plat(main.app)
+            if isinstance(getattr(r, "original_route", r), WebSocketRoute)} == set(WEBSOCKETS)

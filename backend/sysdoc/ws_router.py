@@ -40,7 +40,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from backend import database
 from backend.auth.models import User
 from backend.auth.utils import decode_token, token_is_current
-from backend.auth.ws_auth import user_from_token, ws_authenticate
+from backend.auth.ws_auth import close_when_revoked, user_from_token, ws_authenticate
 from backend.sysdoc import agent_tokens
 
 logger = logging.getLogger("omenserver.sysdoc")
@@ -245,16 +245,32 @@ def _is_admin(username: str) -> bool:
         db.close()
 
 
+def _viewer_allowed(sub: Optional[str], path_username: str) -> bool:
+    return bool(sub) and (sub == path_username or _is_admin(sub))
+
+
 async def _authenticate_viewer(websocket: WebSocket, path_username: str) -> Optional[str]:
     # Lookup à l'appel : les tests surchargent ``_resolve_username``.
     sub = await ws_authenticate(websocket, lambda t: _resolve_username(t),
                                 label="sysdoc:viewer")
     if not sub:
         return None
-    if sub != path_username and not _is_admin(sub):
+    if not _viewer_allowed(sub, path_username):
         await websocket.close(code=1008, reason="Username mismatch")
         return None
     return sub
+
+
+def _agent_still_allowed(websocket: WebSocket, username: str, machine: str) -> bool:
+    if websocket.state.agent_token_id is not None:
+        return agent_tokens.authenticate(username, machine, websocket.state.auth_token) is not None
+    # Ancien agent : il re-signe son JWT à chaque connexion, seul le compte est relu.
+    db = database.SessionLocal()
+    try:
+        return (agent_tokens.legacy_jwt_allowed()
+                and db.query(User).filter(User.username == username).first() is not None)
+    finally:
+        db.close()
 
 
 def _legacy_agent_ok(username: str, machine: str, token: str) -> bool:
@@ -328,6 +344,8 @@ async def agent_endpoint(websocket: WebSocket, username: str, machine: str):
             "data": {"online": True, "machine": machine},
         }),
     )
+    watch = close_when_revoked(
+        websocket, lambda: _agent_still_allowed(websocket, username, machine))
 
     try:
         while True:
@@ -352,6 +370,7 @@ async def agent_endpoint(websocket: WebSocket, username: str, machine: str):
         else:
             raise
     finally:
+        watch.cancel()
         manager.unregister_agent(username, machine, websocket)
         if token_id is not None:
             agent_tokens.touch(token_id)
@@ -414,6 +433,8 @@ async def viewer_endpoint(websocket: WebSocket, username: str):
     except Exception:
         pass
 
+    watch = close_when_revoked(websocket, lambda: _viewer_allowed(
+        _resolve_username(websocket.state.auth_token), username))
     try:
         while True:
             data = await websocket.receive_text()
@@ -462,4 +483,5 @@ async def viewer_endpoint(websocket: WebSocket, username: str):
         else:
             raise
     finally:
+        watch.cancel()
         manager.unregister_viewer(username, websocket)

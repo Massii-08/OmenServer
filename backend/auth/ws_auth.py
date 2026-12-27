@@ -16,6 +16,9 @@ Contrat :
 
 Le helper ne décide pas des DROITS (rôle, accès à un serveur, job en attente) :
 c'est le travail de ``resolve``, fourni par chaque endpoint.
+
+Une connexion peut rester ouverte des jours : l'endpoint doit revérifier ses droits
+en cours de route (``close_when_revoked``, ou son propre battement).
 """
 import asyncio
 import json
@@ -27,6 +30,7 @@ from fastapi import WebSocket
 logger = logging.getLogger("omenserver")
 
 WS_AUTH_TIMEOUT_S = 10.0     # surchargeable en test
+WS_RECHECK_S = 30.0          # idem : rythme de ``close_when_revoked``
 CLOSE_POLICY = 1008          # « policy violation »
 
 
@@ -63,6 +67,24 @@ async def _close(websocket: WebSocket, code: int, reason: str) -> None:
         await websocket.close(code=code, reason=reason)
     except Exception:            # noqa: BLE001 — socket déjà parti
         pass
+
+
+def close_when_revoked(websocket: WebSocket, still_allowed: Callable[[], Any]) -> asyncio.Task:
+    """Ferme la connexion (1008) dès que ``still_allowed()`` répond non : compte
+    supprimé, session révoquée, rôle retiré. ``still_allowed`` peut être bloquant (SQL).
+    L'endpoint annule la tâche rendue quand la connexion se termine."""
+    async def _watch() -> None:
+        while True:
+            await asyncio.sleep(WS_RECHECK_S)
+            try:
+                allowed = await asyncio.to_thread(still_allowed)
+            except Exception as e:   # noqa: BLE001 — dans le doute, non : le client reviendra
+                logger.warning("WebSocket : droits illisibles : %s", e)
+                allowed = False
+            if not allowed:
+                await _close(websocket, CLOSE_POLICY, "accès retiré")
+                return
+    return asyncio.create_task(_watch())
 
 
 def _token_from_message(message: Any) -> Optional[str]:

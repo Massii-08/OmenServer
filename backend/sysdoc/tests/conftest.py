@@ -14,7 +14,12 @@ from backend.auth.utils import create_user_token
 
 @pytest.fixture
 def sf(monkeypatch):
+    # Supprimer un compte touche toutes ces tables (backend/auth/accounts.py).
+    import backend.auth.shared_access  # noqa: F401
+    import backend.bots.models  # noqa: F401
+    import backend.game_server.models  # noqa: F401
     import backend.sysdoc.models  # noqa: F401
+    import backend.webserver.models  # noqa: F401
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
     database.Base.metadata.create_all(engine)
@@ -32,6 +37,7 @@ def sf(monkeypatch):
 
 @pytest.fixture
 def client(sf, monkeypatch, tmp_path):
+    from backend.agentchat import store as agentchat_store
     from backend.auth.invite_router import router as invite_router
     from backend.auth.router import router as auth_router
     from backend.sysdoc import ws_router as sd
@@ -39,6 +45,7 @@ def client(sf, monkeypatch, tmp_path):
 
     monkeypatch.setattr(ws_auth, "WS_AUTH_TIMEOUT_S", 0.3)
     monkeypatch.setattr(sd, "_KNOWN_MACHINES_FILE", tmp_path / "known.json")
+    monkeypatch.setattr(agentchat_store, "AGENTCHAT_DIR", tmp_path / "agentchat")
     monkeypatch.setattr(sd, "manager", sd.ConnectionManager())
     monkeypatch.delenv("OMEN_LEGACY_AGENT_JWT", raising=False)
 
