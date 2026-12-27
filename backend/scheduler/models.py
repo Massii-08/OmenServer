@@ -38,7 +38,7 @@ class ScheduledTask(Base):
     server_id = Column(Integer, ForeignKey("game_servers.id", ondelete="CASCADE"), nullable=True)
     bot_id = Column(Integer, ForeignKey("bots.id", ondelete="CASCADE"), nullable=True)
     task_type = Column(String(30), default="backup")   # "backup", "restart", "bot_start", "bot_stop", "bot_restart"
-    interval_hours = Column(Integer, default=6, nullable=True)  # Mode intervalle (toutes les X heures)
+    interval_hours = Column(Integer, nullable=True)     # Mode intervalle (toutes les X heures), NULL à heure fixe
     schedule_time = Column(String(5), nullable=True)    # Mode cron: heure "HH:MM"
     schedule_days = Column(String(50), nullable=True)   # Mode cron: "daily" ou "mon,tue,wed,thu,fri,sat,sun"
     enabled = Column(Boolean, default=True)

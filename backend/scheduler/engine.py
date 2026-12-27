@@ -9,7 +9,7 @@ Gère le cycle de vie du scheduler :
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -107,11 +107,7 @@ def _execute_task(task_id: int):
 
         # Mettre à jour les timestamps
         task.last_run = datetime.utcnow()
-        if task.schedule_time:
-            # Mode cron : next_run sera calculé par APScheduler, on met une approximation
-            task.next_run = _calc_next_cron_run(task)
-        elif task.interval_hours:
-            task.next_run = datetime.utcnow() + timedelta(hours=task.interval_hours)
+        task.next_run = compute_next_run(task)
         db.commit()
 
     except Exception as e:
@@ -233,6 +229,7 @@ def start_scheduler():
         tasks = db.query(ScheduledTask).filter(ScheduledTask.enabled == True).all()
         for task in tasks:
             _add_job(task)
+        db.commit()  # les échéances recalculées sont celles que le site affiche
         logger.info(f"⏰ Scheduler démarré: {len(tasks)} tâche(s) active(s)")
 
         # Panel coupé pendant une sauvegarde : Minecraft n'enregistre plus tout seul
@@ -316,22 +313,12 @@ def _build_trigger(task: ScheduledTask):
         return IntervalTrigger(hours=task.interval_hours or 6)
 
 
-def _calc_next_cron_run(task: ScheduledTask) -> datetime:
-    """Estime la prochaine exécution d'une tâche cron."""
-    if not task.schedule_time:
-        return datetime.utcnow() + timedelta(hours=task.interval_hours or 6)
-
-    parts = task.schedule_time.split(":")
-    hour = int(parts[0])
-    minute = int(parts[1]) if len(parts) > 1 else 0
-
-    now = datetime.utcnow()
-    today_run = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-
-    if today_run > now:
-        return today_run
-    else:
-        return today_run + timedelta(days=1)
+def compute_next_run(task: ScheduledTask) -> datetime:
+    """Prochaine échéance, lue sur le déclencheur lui-même (UTC sans fuseau, comme
+    en base) : l'heure et les jours choisis sont ceux de l'horloge locale."""
+    trigger = _build_trigger(task)
+    due = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
+    return due.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _add_job(task: ScheduledTask):
@@ -360,11 +347,7 @@ def _add_job(task: ScheduledTask):
             replace_existing=True,
         )
 
-        # Mettre à jour next_run
-        if task.schedule_time:
-            task.next_run = _calc_next_cron_run(task)
-        elif task.interval_hours:
-            task.next_run = datetime.utcnow() + timedelta(hours=task.interval_hours)
+        task.next_run = compute_next_run(task)
 
 
 def add_task(task: ScheduledTask):
