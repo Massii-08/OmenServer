@@ -4895,6 +4895,15 @@ def paper_place_order(data: OrderPayload,
     setup = _clean_choice(data.setup, models.SETUPS, "Setup")
     emotion = _clean_choice(data.emotion, models.EMOTIONS, "Émotion")
     macro_theme = _clean_choice(data.macro_theme, models.MACRO_THEMES, "Thème macro")
+    if (side in ("buy", "short") and not macro_theme
+            and _find_position(portfolio, symbol,
+                               "long" if side == "buy" else "short") is None):
+        # weekly_improvement — le thème est obligatoire à l'OUVERTURE d'une
+        # ligne (un renfort ou une clôture le reprend / n'en a pas besoin).
+        raise HTTPException(
+            status_code=400,
+            detail="Thème macro obligatoire à l'ouverture (%s)."
+                   % ", ".join(models.MACRO_THEMES))
 
     try:
         quote = quotes.get_quote(symbol)

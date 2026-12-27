@@ -207,6 +207,9 @@ def order(client, **kwargs):
               "confirmed": True,
               "confirm_justification": "Ordre de test, hors périmètre de la porte de confirmation."}
     payload.update(kwargs)
+    # weekly_improvement : le thème macro est obligatoire à l'ouverture.
+    if payload.get("side") in ("buy", "short"):
+        payload.setdefault("macro_theme", "autre")
     return client.post("/api/paper/orders", json=payload)
 
 
@@ -730,10 +733,27 @@ def test_macro_theme_is_optional_and_validated_against_a_closed_whitelist(
     assert order(c, macro_theme="n-existe-pas").status_code == 400
 
 
-def test_macro_theme_defaults_to_empty_when_not_given(tmp_path, monkeypatch):
+def test_macro_theme_is_required_to_open_a_position(tmp_path, monkeypatch):
     c, _ = make_client(tmp_path, monkeypatch)
-    body = buy(c)
-    assert body["order"]["macro_theme"] == ""
+    for side in ("buy", "short"):
+        r = c.post("/api/paper/orders", json={
+            "symbol": "NESN.SW", "side": side, "kind": "market", "qty": 10,
+            "confirmed": True,
+            "confirm_justification": "Ordre de test, hors périmètre de la porte."})
+        assert r.status_code == 400, r.text
+        assert "macro" in r.json()["detail"].lower()
+    assert portfolio_of(c)["portfolio"]["positions"] == []
+
+
+def test_macro_theme_not_required_to_reinforce_or_to_close(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    buy(c, qty=2, macro_theme="fed")
+    r = c.post("/api/paper/orders", json={
+        "symbol": "NESN.SW", "side": "buy", "kind": "market", "qty": 1,
+        "confirmed": True,
+        "confirm_justification": "Renfort de test, hors périmètre de la porte."})
+    assert r.status_code == 200, r.text
+    assert buy(c, side="sell", qty=3)["order"]["macro_theme"] == ""
 
 
 def test_macro_theme_survives_from_entry_to_the_closed_trade(tmp_path, monkeypatch):
