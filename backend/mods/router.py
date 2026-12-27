@@ -31,7 +31,8 @@ from backend.game_server.models import GameServer
 from backend.mods import curseforge
 from backend.mods import steam_workshop
 from backend.game_server.games_config import get_game_config
-from backend.game_server.settings_router import _get_server_or_404, _http_errors
+from backend.game_server.router import _refuse_during_restore
+from backend.game_server.settings_router import _get_writable_server, _http_errors
 from backend.config import settings
 
 logger = logging.getLogger("omenserver")
@@ -99,7 +100,7 @@ def install_mod(
 ):
     """Télécharge et installe un mod sur un serveur."""
     require_resource_access(current_user, "server", request.server_id, db, min_level="manage")
-    server = _get_server_or_404(request.server_id, db)
+    server = _get_writable_server(request.server_id, db)
 
     with _http_errors():
         curseforge.install_mod(server.docker_id, request.download_url, request.filename)
@@ -139,7 +140,7 @@ def remove_mod(
 ):
     """Supprime un mod d'un serveur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
 
     with _http_errors():
         curseforge.remove_mod(server.docker_id, filename)
@@ -166,7 +167,7 @@ def install_datapack(
     from backend.mods.datapack_manager import install_datapack as _install
 
     require_resource_access(current_user, "server", request.server_id, db, min_level="manage")
-    server = _get_server_or_404(request.server_id, db)
+    server = _get_writable_server(request.server_id, db)
 
     with _http_errors():
         _install(server.docker_id, request.download_url, request.filename)
@@ -208,7 +209,7 @@ def remove_datapack(
     from backend.mods.datapack_manager import remove_datapack as _remove
 
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
-    server = _get_server_or_404(server_id, db)
+    server = _get_writable_server(server_id, db)
 
     with _http_errors():
         _remove(server.docker_id, filename)
@@ -256,6 +257,7 @@ def install_workshop_mod(
         raise HTTPException(status_code=404, detail="Serveur non trouvé.")
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Serveur non démarré (pas de conteneur Docker).")
+    _refuse_during_restore(request.server_id)
 
     # Récupérer le steam_app_id depuis la config du jeu
     game_cfg = get_game_config(server.game_type)
@@ -328,6 +330,7 @@ def remove_workshop_mod(
         raise HTTPException(status_code=404, detail="Serveur non trouvé.")
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker actif.")
+    _refuse_during_restore(server_id)
 
     game_cfg = get_game_config(server.game_type)
     app_id = game_cfg.get("steam_app_id")
