@@ -565,10 +565,10 @@ def macro_theme_risk_groups(positions: List[Dict[str, Any]],
 # PUR, aucun réseau, aucun LLM.
 #
 # ``macro_theme_risk_groups`` ne regroupe que les positions dont un thème a
-# été EXPLICITEMENT déclaré à l'ouverture -- en pratique vide tant que ce
-# champ, optionnel, n'est jamais saisi. ``side`` (long/short), lui, est
-# TOUJOURS renseigné (défaut ``"long"``) : un indicateur fondé dessus ne
-# dépend d'aucune saisie volontaire du trader.
+# été EXPLICITEMENT déclaré à l'ouverture -- obligatoire pour une ouverture à
+# la main, absent des lignes du coach autonome et des lignes plus anciennes.
+# ``side`` (long/short), lui, est TOUJOURS renseigné (défaut ``"long"``) : un
+# indicateur fondé dessus ne dépend d'aucune saisie du trader.
 # --------------------------------------------------------------------------- #
 
 def side_concentration(open_positions: List[Dict[str, Any]],

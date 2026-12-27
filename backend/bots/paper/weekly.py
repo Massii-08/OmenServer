@@ -214,9 +214,9 @@ def build_context(portfolio: Optional[Dict[str, Any]], now: Any,
         # macro, non diversifié.
         "risk_by_macro_theme": risk.macro_theme_risk_groups(open_positions),
         # weekly_improvement — concentration directionnelle (long vs short) :
-        # ``macro_theme`` est optionnel et en pratique jamais saisi
-        # (``risk_by_macro_theme`` reste vide) ; ``side`` est TOUJOURS
-        # renseigné, un indicateur fondé dessus l'est aussi.
+        # ``macro_theme`` manque sur les lignes du coach autonome et sur
+        # celles ouvertes avant qu'il soit obligatoire à la main ; ``side``
+        # est TOUJOURS renseigné, un indicateur fondé dessus l'est aussi.
         "side_concentration": risk.side_concentration(open_positions, week),
         # LOT 12 — la saignée des frais de la semaine (PUR, dérivée des
         # trades DÉJÀ dans ``closed_this_week`` — rien stocké en double).
