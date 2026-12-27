@@ -962,3 +962,70 @@ def test_arreter_un_releve_deja_fini_ne_le_dit_pas_arrete(tmp_path, monkeypatch)
     monkeypatch.setattr(mr.detached_run, "stop", lambda d: False)
     assert c.post("/api/bots/market/stop/" + job_id).json()["status"] == "completed"
     assert c.get("/api/bots/market/status/" + job_id).json()["status"] == "completed"
+
+
+# --- l'ouverture d'une place complète la page, elle ne la vide pas ------------
+
+MATIN = 1785389400                  # rapport complet
+OUVERTURE = MATIN + 75 * 60         # une seule place
+NUIT = MATIN - 7 * 3600             # une seule place, AVANT le rapport complet
+
+
+def _fini(tmp_path, nom, ts, exchanges=(), report=None, **fichiers):
+    d = tmp_path / "runs" / (nom * 32)
+    d.mkdir(parents=True)
+    for name, contenu in dict(fichiers, meta={"exchanges": list(exchanges)}).items():
+        (d / (name + ".json")).write_text(json.dumps(contenu), encoding="utf-8")
+    if report:
+        (d / "report.txt").write_text(report, encoding="utf-8")
+    os.utime(str(d), (ts, ts))
+
+
+def _places(ts, *ids):
+    return {i: {"exchange": i, "generated_at": ts} for i in ids}
+
+
+def _releve(ts, **prix):
+    return {"generated_at": ts, "errors": [],
+            "markets": [{"symbol": s, "price": p} for s, p in prix.items()]}
+
+
+def _quand(element):
+    """L'instant de ``as_of``, qui doit porter son fuseau."""
+    from datetime import datetime
+    moment = datetime.fromisoformat(element["as_of"])
+    assert moment.tzinfo
+    return moment.timestamp()
+
+
+def test_l_ouverture_d_une_place_garde_les_briefings_des_autres(tmp_path, monkeypatch):
+    c, _ = _prefs_client(tmp_path, monkeypatch)
+    _fini(tmp_path, "a", NUIT, ["jpx", "hkex"], briefings=_places(NUIT, "jpx", "hkex"))
+    _fini(tmp_path, "b", MATIN, briefings=_places(MATIN, "jpx", "euronext", "nyse"))
+    _fini(tmp_path, "c", OUVERTURE, ["euronext"], briefings=_places(OUVERTURE, "euronext"))
+    places = c.get("/api/bots/market/briefings").json()["briefings"]
+    assert sorted(places) == ["euronext", "jpx", "nyse"]
+    assert {p: _quand(b) for p, b in places.items()} == {
+        "jpx": MATIN, "euronext": OUVERTURE, "nyse": MATIN}
+
+
+def test_un_marche_muet_a_l_ouverture_garde_sa_derniere_valeur(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    _fini(tmp_path, "a", NUIT, ["jpx"], snapshot=_releve(NUIT, N225=1, HSI=9))
+    _fini(tmp_path, "b", MATIN, snapshot=_releve(MATIN, N225=2, FTSE=5))
+    _fini(tmp_path, "c", OUVERTURE, ["lse"], snapshot=_releve(OUVERTURE, N225=3))
+    snap = c.get("/api/bots/market/snapshot").json()["snapshot"]
+    assert {m["symbol"]: m["price"] for m in snap["markets"]} == {"N225": 3, "FTSE": 5}
+    assert {m["symbol"]: _quand(m) for m in snap["markets"]} == {
+        "N225": OUVERTURE, "FTSE": MATIN}
+    assert snap["generated_at"] == OUVERTURE
+
+
+def test_un_releve_en_cours_ne_vide_ni_le_rapport_ni_les_nouvelles(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    _fini(tmp_path, "b", MATIN, snapshot=_releve(MATIN, FTSE=5), history={"stats": {}},
+          news={"items": [{"title": "T"}]}, report="RAPPORTO")
+    _fini(tmp_path, "c", OUVERTURE, snapshot=_releve(OUVERTURE, FTSE=6))
+    body = c.get("/api/bots/market/snapshot").json()
+    assert body["report"] == "RAPPORTO" and body["news"]["items"] and body["history"]
+    assert body["job_id"] == "c" * 32 and body["snapshot"]["markets"][0]["price"] == 6
