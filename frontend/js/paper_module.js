@@ -1157,9 +1157,9 @@ const PaperModule = {
         'font-size:12px;color:var(--text-dim);font-weight:500;white-space:nowrap;'; },
     _td() { return 'padding:7px 10px;border-bottom:1px solid var(--border);font-size:14px;'; },
 
-    _table(heads, rows) {
+    _table(heads, rows, extra = '') {
         if (!rows) return '';
-        return '<div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;min-width:520px;">' +
+        return '<div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;min-width:520px;' + extra + '">' +
             '<thead><tr>' + heads.map((h) => '<th style="' + this._th() + '">' + esc(h) + '</th>').join('') +
             '</tr></thead><tbody>' + rows + '</tbody></table></div>';
     },
@@ -3871,7 +3871,9 @@ const PaperModule = {
             Lang.t('paper.col_symbol'), Lang.t('paper.ct_twin_col_entry'),
             Lang.t('paper.ct_twin_real'), Lang.t('paper.ct_twin_twin'),
             Lang.t('paper.ct_twin_diff')
-        ], body) + more + '</div>';
+        // Sur téléphone, style.css met « table » en display:block et la fait défiler
+        // DANS le cadre qui défile déjà : la colonne « Écart » restait coupée.
+        ], body, 'display:table;') + more + '</div>';
     },
 
     // LOT 15 — la MESURE du lot « le coach tient ses thèses » : l'économie par
