@@ -340,6 +340,7 @@
 
   var root = null;         /* racine d'ombre (ou hôte si attachShadow absent) */
   var host = null;
+  var styleKept = false;   /* panel.css posée sur la racine d'ombre */
   var timers = [];
   var precheckTimer = null;
   var precheckSeq = 0;     /* seule la réponse à la DERNIÈRE demande compte */
@@ -2326,7 +2327,30 @@
     return out.join('');
   }
 
+  /* Une feuille posée sur la racine survit à ``innerHTML`` ; la <link>, elle,
+     recréée à chaque rendu, laisse le panneau une image sans mise en page. */
+  function keepStyle() {
+    var url = ext.getURL('panel.css');
+    if (!url || !root.adoptedStyleSheets || typeof CSSStyleSheet === 'undefined'
+        || typeof fetch !== 'function') { return; }
+    /* ``new Promise`` : un ``fetch`` qui lève aussitôt finit dans le ``catch``. */
+    new Promise(function (resolve) { resolve(fetch(url)); })
+      .then(function (response) {
+        if (!response.ok) { throw new Error('réponse ' + response.status); }
+        return response.text();
+      })
+      .then(function (css) {
+        if (!String(css).trim()) { throw new Error('feuille vide'); }
+        var sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        root.adoptedStyleSheets = [sheet];
+        styleKept = true;
+      })
+      .catch(function (error) { debug('panel.css : <link> gardée', error && error.message); });
+  }
+
   function styleTag() {
+    if (styleKept) { return ''; }
     var url = ext.getURL('panel.css');
     if (url) { return '<link rel="stylesheet" href="' + esc(url) + '">'; }
     /* Repli minimal quand ``chrome.runtime`` n'est pas là (tests, page nue). */
@@ -2630,6 +2654,7 @@
       document.addEventListener('pointermove', onPointerMove, false);
       document.addEventListener('pointerup', onPointerUp, false);
     }
+    keepStyle();
     render();
   }
 
