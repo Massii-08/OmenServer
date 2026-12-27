@@ -5,7 +5,7 @@ Le joueur passe par un menu (Échap, ou la touche des actions rapides) au lieu d
 
 ## Installation
 
-1. Mettre ImageFrame (version compatible 26.4) dans `plugins/`.
+1. Mettre ImageFrame **2026.1.7** (ou plus récent) dans `plugins/`.
 2. Copier `config.yml` dans `plugins/ImageFrame/`.
 3. Dans ce fichier, remplacer `ADRESSE-DU-SERVEUR` par l'adresse publique du serveur, et ouvrir le port TCP 8517.
    Sans cela, « Un lien trouvé sur Internet » marche, mais pas « Une image de mon ordinateur ».
@@ -37,5 +37,9 @@ lp group default permission set imageframe.get true
 
 ## À savoir
 
+- Essayé le 27/12/2026 sur Paper 26.4.1 (build 92) : les menus se chargent, et la création marche par lien et par envoi
+  de fichier, lancée depuis la console. Pas encore essayé avec un vrai joueur : boutons, droits, pose sur les cadres.
+- Au démarrage, ImageFrame télécharge ses traductions depuis `api.loohpjames.com`. Si ce site est injoignable,
+  le tchat affiche des codes comme `imageframe.messages.upload_link` et le lien d'envoi n'apparaît pas.
 - C'est le serveur qui télécharge les liens collés. S'il est ouvert à des inconnus, activer `RestrictImageUrl`.
 - Si un autre datapack ajoute un menu à la touche Échap, le jeu affiche une liste au lieu d'ouvrir celui-ci directement.
