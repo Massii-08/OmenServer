@@ -47,6 +47,7 @@ from pydantic import BaseModel
 
 from backend.auth.models import User
 from backend.auth.permissions import require_role
+from backend.bots import detached_run
 from backend.bots.stockscan import config as scan_config
 from backend.bots.stockscan import markets as scan_markets
 
@@ -116,11 +117,15 @@ def _pid_path(run_dir) -> Path:
     return Path(run_dir) / "pid"
 
 
-def _read_pid(run_dir) -> Optional[int]:
-    try:
-        return int(_pid_path(run_dir).read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
+def _engine_pid(run_dir) -> Optional[int]:
+    """Le pid du moteur de CE run s'il tourne, sinon None.
+
+    Le pid noté ne suffit pas : après un redémarrage de la machine, il peut
+    être celui d'un tout autre programme, qui passerait pour un scan en cours
+    et qu'un arrêt viserait à sa place. Le moteur se reconnaît au dossier du
+    run, présent dans sa ligne de commande (``--out``).
+    """
+    return detached_run.live_pid(run_dir)
 
 
 def _pid_alive(pid) -> bool:
@@ -162,7 +167,7 @@ def _status_from_disk(run_dir, is_alive=_pid_alive, now: Optional[float] = None)
     # système ne peut plus faire passer un run terminé pour un run en cours.
     if (run_dir / "results.json").is_file():
         return "completed"
-    if is_alive(_read_pid(run_dir)):
+    if is_alive(_engine_pid(run_dir)):
         # Garde anti-PID recyclé : un scan dure quelques minutes. Au-delà de
         # STALE_AFTER_S, un pid « vivant » sans résultat n'est plus le moteur —
         # et le croire bloquerait tout nouveau scan (``/run`` refuse d'empiler).
@@ -462,7 +467,7 @@ def purge_old_runs(max_age_days: int = RUN_RETENTION_DAYS,
     for d in dirs:
         if d.name == keep_newest:
             continue
-        if is_alive(_read_pid(d)):
+        if is_alive(_engine_pid(d)):
             continue
         try:
             if d.stat().st_mtime >= cutoff:
@@ -586,14 +591,17 @@ def stocks_stop(job_id: str,
     code 3) PUIS SIGTERM au groupe du moteur, pid lu sur le DISQUE.
 
     Le drapeau d'abord : si le moteur meurt sur le coup, le run doit déjà
-    s'afficher « stopped » et non « error ».
+    s'afficher « stopped » et non « error ». Un scan qui vient de rendre ses
+    résultats reste « completed » : il n'y a plus rien à arrêter.
     """
     run_dir = _existing_run_dir(job_id)
+    if _status_from_disk(run_dir) == "completed":
+        return {"status": "completed", "job_id": job_id}
     try:
         (run_dir / "stop.flag").write_text("1", encoding="utf-8")
     except OSError as e:
         logger.warning("[Scanner d'actions] stop.flag du run %s non écrit: %r", job_id, e)
-    _signal_group(_read_pid(run_dir))
+    _signal_group(_engine_pid(run_dir))
     job = _stock_jobs.get(job_id)
     if job is not None:
         proc = job.get("process")

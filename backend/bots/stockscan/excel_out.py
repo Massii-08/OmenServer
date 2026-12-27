@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -72,7 +73,7 @@ LABELS: Dict[str, Dict[str, Any]] = {
         "reasons": {
             "news": "{v} news en {h} h", "sources": "{v} sources distinctes",
             "positive": "bonne nouvelle", "upcoming": "catalyseur annoncé",
-            "earnings": "résultats le {v}", "volume": "volume ×{v}",
+            "earnings": "résultats le {v}", "volume": "volume ×{v} vs son marché",
             "aligned": "le cours confirme ({v} %)", "coach_up": "hypothèse du coach : hausse",
             "crowd": "buzz Reddit ({v} mentions)", "filing": "dépôt SEC {v}",
             "awaiting_open": "news après la dernière clôture : pas encore dans le cours",
@@ -89,14 +90,14 @@ LABELS: Dict[str, Dict[str, Any]] = {
             "market_failed": "Marché en échec : {market} ({error})",
             "fallback_universe": "Univers de repli (grandes valeurs) : le screener n'a rien rendu",
             "news_breaker": "Flux de news interrompu : les titres restants ne sont pas vérifiés",
+            "news_partial": "News non lues pour {count} titre(s) : non vérifiés",
             "stopped_early": "Relevé arrêté avant la fin",
             "fallback_failed": "Repli abandonné : Yahoo ne répond pas non plus",
             "excel_failed": "Classeur Excel non produit",
-            "volume_adjusted": "Séance en cours : volume relatif ramené à une journée entière ({markets})",
-            "session_uncertain": "Séance incertaine (jour férié ?) : volume non ajusté ({markets})",
         },
         "session": {
-            "open": "en séance ({p} %)", "closed": "fermée", "unknown": "inconnue",
+            "open": "en séance ({p} %)", "open_now": "en séance", "pre_open": "pré-ouverture",
+            "closed": "fermée", "unknown": "inconnue", "stale": " — chiffres du {date}",
         },
         "info": {
             "criteria": "Critères", "counts": "Compteurs", "markets": "Marchés",
@@ -137,7 +138,7 @@ LABELS: Dict[str, Dict[str, Any]] = {
         "reasons": {
             "news": "{v} news in {h} h", "sources": "{v} distinct sources",
             "positive": "good news", "upcoming": "announced catalyst",
-            "earnings": "earnings on {v}", "volume": "volume ×{v}",
+            "earnings": "earnings on {v}", "volume": "volume ×{v} vs its market",
             "aligned": "price confirms ({v} %)", "coach_up": "coach hypothesis: up",
             "crowd": "Reddit buzz ({v} mentions)", "filing": "SEC filing {v}",
             "awaiting_open": "news after the last close: not in the price yet",
@@ -154,14 +155,14 @@ LABELS: Dict[str, Dict[str, Any]] = {
             "market_failed": "Market failed: {market} ({error})",
             "fallback_universe": "Fallback universe (large caps): the screener returned nothing",
             "news_breaker": "News feed interrupted: remaining stocks were not checked",
+            "news_partial": "News could not be read for {count} stock(s): not checked",
             "stopped_early": "Scan stopped before the end",
             "fallback_failed": "Fallback abandoned: Yahoo is not answering either",
             "excel_failed": "Excel workbook not produced",
-            "volume_adjusted": "Session in progress: relative volume scaled to a full day ({markets})",
-            "session_uncertain": "Uncertain session (holiday?): volume not scaled ({markets})",
         },
         "session": {
-            "open": "in session ({p}%)", "closed": "closed", "unknown": "unknown",
+            "open": "in session ({p}%)", "open_now": "in session", "pre_open": "pre-market",
+            "closed": "closed", "unknown": "unknown", "stale": " — figures from {date}",
         },
         "info": {
             "criteria": "Criteria", "counts": "Counts", "markets": "Markets",
@@ -204,7 +205,7 @@ LABELS: Dict[str, Dict[str, Any]] = {
         "reasons": {
             "news": "{v} notizie in {h} h", "sources": "{v} fonti distinte",
             "positive": "buona notizia", "upcoming": "catalizzatore annunciato",
-            "earnings": "risultati il {v}", "volume": "volume ×{v}",
+            "earnings": "risultati il {v}", "volume": "volume ×{v} rispetto al suo mercato",
             "aligned": "il prezzo conferma ({v} %)", "coach_up": "ipotesi del coach: rialzo",
             "crowd": "buzz Reddit ({v} menzioni)", "filing": "deposito SEC {v}",
             "awaiting_open": "notizia dopo l'ultima chiusura: non ancora nel prezzo",
@@ -221,14 +222,14 @@ LABELS: Dict[str, Dict[str, Any]] = {
             "market_failed": "Mercato in errore: {market} ({error})",
             "fallback_universe": "Universo di riserva (grandi titoli): lo screener non ha reso nulla",
             "news_breaker": "Flusso di notizie interrotto: i titoli restanti non sono verificati",
+            "news_partial": "Notizie non lette per {count} titolo/i: non verificati",
             "stopped_early": "Scansione interrotta prima della fine",
             "fallback_failed": "Riserva abbandonata: nemmeno Yahoo risponde",
             "excel_failed": "Cartella Excel non prodotta",
-            "volume_adjusted": "Seduta in corso: volume relativo riportato a una giornata intera ({markets})",
-            "session_uncertain": "Seduta incerta (festivo?): volume non riportato ({markets})",
         },
         "session": {
-            "open": "in seduta ({p} %)", "closed": "chiusa", "unknown": "sconosciuta",
+            "open": "in seduta ({p} %)", "open_now": "in seduta", "pre_open": "pre-apertura",
+            "closed": "chiusa", "unknown": "sconosciuta", "stale": " — dati del {date}",
         },
         "info": {
             "criteria": "Criteri", "counts": "Contatori", "markets": "Mercati",
@@ -274,6 +275,9 @@ def _safe_text(value: Any) -> Optional[str]:
     if value is None:
         return None
     text = value if isinstance(value, str) else str(value)
+    # Un caractère de contrôle fait lever openpyxl : le classeur entier serait
+    # perdu pour un titre de dépêche mal formé.
+    text = ILLEGAL_CHARACTERS_RE.sub("", text)
     if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + text
     return text
@@ -323,15 +327,27 @@ def reason_text(reason: Dict[str, Any], lang: str) -> str:
               .replace("{h}", str(reason.get("hours") or ""))
 
 
+SESSION_STATES = ("open", "pre_open", "closed", "unknown")
+
+
 def session_text(session: Any, lang: str) -> Optional[str]:
-    """État de la bourse au moment du scan : « en séance (74 %) » / « fermée »."""
+    """La séance que décrivent les chiffres : « en séance (74 %) », « fermée »,
+    « pré-ouverture — chiffres du 16/10/2026 » quand variation, gap et volume
+    datent d'une séance antérieure (``stale``)."""
     if not isinstance(session, dict):
         return None
     lab = labels(lang)["session"]
-    state = session.get("state") if session.get("state") in lab else "unknown"
+    state = session.get("state") if session.get("state") in SESSION_STATES else "unknown"
     elapsed = _num(session.get("elapsed"))
-    pct = str(int(round(elapsed * 100))) if elapsed is not None else "?"
-    return lab[state].replace("{p}", pct)
+    if state == "open":
+        text = lab["open"].replace("{p}", str(int(round(elapsed * 100)))) \
+            if elapsed is not None else lab["open_now"]
+    else:
+        text = lab[state]
+    day = _date(session.get("date")) if session.get("stale") is True else None
+    if day is not None:
+        text += lab["stale"].replace("{date}", day.strftime("%d/%m/%Y"))
+    return text
 
 
 def flag_text(flag: str, lang: str) -> str:
@@ -349,6 +365,7 @@ def warning_text(warning: Dict[str, Any], lang: str) -> str:
     return tpl.replace("{columns}", ", ".join(warning.get("columns") or [])) \
               .replace("{market}", _market_name(market, lang, short=True) if market else "") \
               .replace("{error}", str(warning.get("error") or "")) \
+              .replace("{count}", str(warning.get("count") or "")) \
               .replace("{markets}", ", ".join(_market_name(m, lang, short=True)
                                               for m in warning.get("markets") or []))
 
