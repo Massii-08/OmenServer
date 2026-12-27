@@ -177,6 +177,18 @@ _LT_ANY = "long term"
 FITCH_PREFER_SECURITY = True
 
 
+class FitchNoAnswer(Exception):
+    """Fitch n'a pas répondu (réseau, blocage, erreur). À ne JAMAIS confondre avec
+    « Fitch ne note pas ce titre » : ni cache négatif, ni « ? » dans le classeur."""
+
+
+def is_answer(data) -> bool:
+    """Une vraie réponse de recherche (même vide). ``{"data": null}`` ou
+    ``{"search": null}`` accompagnent une erreur GraphQL."""
+    return isinstance(data, dict) and isinstance(
+        (data.get("data") or {}).get("search"), dict)
+
+
 def select_isin_rating(response: dict, isin: str,
                        prefer_security: bool = FITCH_PREFER_SECURITY):
     """Extrait la note Fitch (str) pour `isin` depuis la réponse GraphQL, ou None.
@@ -341,6 +353,9 @@ class RatingFetcher:
         Returns:
             (rating, 'Fitch') ou (None, None) si Fitch ne note pas l'ISIN
             (→ le yield_bot écrit '?' dans la cellule).
+
+        Raises:
+            FitchNoAnswer: Fitch n'a pas répondu, on ne sait rien.
         """
         if not isin:
             return None, None
@@ -366,19 +381,20 @@ class RatingFetcher:
         return None, None
 
     def _fetch_fitch_isin(self, isin: str) -> Optional[str]:
-        """Note Fitch (str) par ISIN via api.fitchratings.com (curl_cffi), ou None.
+        """Note Fitch (str) par ISIN via api.fitchratings.com (curl_cffi), ou None
+        si Fitch répond qu'il n'en a pas. Sans réponse : FitchNoAnswer.
 
         curl_cffi imite l'empreinte TLS de Chrome → passe Cloudflare (un httpx
         normal est refusé au handshake). Note émetteur Long Term IDR par défaut.
         """
         if self.fitch_unreachable:
-            return None
+            raise FitchNoAnswer("injoignable, plus d'essai pour ce lancement")
         try:
             from curl_cffi import requests as creq
         except ImportError:
             logger.warning("  ⚠️  curl_cffi non installé — `pip install curl_cffi`")
             self.fitch_unreachable = True
-            return None
+            raise FitchNoAnswer("curl_cffi non installé")
         if self._fitch_session is None:
             self._fitch_session = creq.Session(impersonate="chrome")
         payload = {"query": _FITCH_SEARCH_QUERY, "variables": {"t": isin, "i": "IDENTIFIERS"}}
@@ -392,27 +408,24 @@ class RatingFetcher:
                 )
             except Exception as e:
                 logger.warning(f"  ⚠️  Fitch connexion KO ({isin}): {e!r}")
-                self._fitch_fail += 1
-                if self._fitch_fail >= 5:
-                    self.fitch_unreachable = True
-                return None
+                break
             if r.status_code == 200:
                 try:
                     data = r.json()
                 except Exception:
                     import time; time.sleep(0.6 * (i + 1)); continue
-                if isinstance(data, dict) and "data" in data:
+                if is_answer(data):
                     self._fitch_fail = 0
                     return select_isin_rating(data, isin)
                 import time; time.sleep(0.6 * (i + 1)); continue
             if r.status_code in (403, 429, 503):
                 import time; time.sleep(0.8 * (i + 1)); continue
             logger.debug(f"  ⚠️  Fitch status={r.status_code} ({isin})")
-            return None
+            break
         self._fitch_fail += 1
         if self._fitch_fail >= 5:
             self.fitch_unreachable = True
-        return None
+        raise FitchNoAnswer(f"pas de réponse pour {isin}")
 
     # ------------------------------------------------------------------
     #  Source 1 : Fitch direct via Scrapling/Camoufox

@@ -13,7 +13,7 @@ import json
 import logging
 import os
 from datetime import date
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from calculator.yield_calculator import (
     calculate_yield_at_current_price,
@@ -70,10 +70,11 @@ class YieldBot:
         # de charger scrapling au boot quand on n'en a pas besoin.
         self._rating_fetcher = None
 
-    def _fetch_rating_fallback(self, isin: str, issuer: str) -> Optional[str]:
+    def _fetch_rating_fallback(self, isin: str, issuer: str) -> Tuple[Optional[str], bool]:
         """
         Récupère un rating depuis les sources fallback (Fitch/DDG/SEC) quand
-        Deutsche Börse n'en expose pas. Retourne None si rien trouvé.
+        Deutsche Börse n'en expose pas. Retourne (rating, réponse obtenue ?) :
+        (None, True) = Fitch ne note pas ce titre, (None, False) = on ne sait pas.
 
         Lazy-loaded — n'importe scrapling qu'au premier appel.
         Cache 30j par ISIN via ~/.cache/yield-bot-ratings.json.
@@ -96,13 +97,13 @@ class YieldBot:
             rating, agency = self._rating_fetcher.fetch_rating(isin, issuer)
             if rating:
                 logger.info(f"   📊 Rating récupéré: {rating} ({agency})")
-            return rating
+            return rating, True
         except ImportError:
             logger.debug("   scrapling non installé, skip rating fallback")
-            return None
+            return None, False
         except Exception as e:
             logger.warning(f"   ⚠️ Rating fetcher exception: {e!r}")
-            return None
+            return None, False
 
     # ----------------------------------------------------------------
     #  Ripresa dopo uno stop
@@ -373,9 +374,12 @@ class YieldBot:
                     market_data.rating and market_data.rating != '?'
                 )
                 if not scraper_has_rating and cell_is_empty and market_data.name:
-                    rating_extra = self._fetch_rating_fallback(isin, market_data.name)
+                    rating_extra, answered = self._fetch_rating_fallback(isin, market_data.name)
                     if rating_extra:
                         market_data.rating = rating_extra
+                    elif not answered:
+                        logger.info(f"   ❔ Fitch n'a pas répondu pour {isin} → cellule "
+                                    f"laissée vide, nouvel essai au prochain run")
                     else:
                         # Marker durable pour skip aux runs futurs
                         market_data.rating = '?'
