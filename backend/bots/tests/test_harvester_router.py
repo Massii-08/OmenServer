@@ -563,6 +563,16 @@ def test_valid_hex_job_id_still_works(tmp_path, monkeypatch):
     assert c.get("/api/bots/harvester/status/{0}".format(job_id)).status_code == 200
 
 
+def test_data_illisible_n_est_pas_un_feed_vide(tmp_path, monkeypatch):
+    """Un client externe qui reçoit « 0 enregistrement » peut vider sa copie."""
+    c, _ = make_client(tmp_path, monkeypatch)
+    lance = c.post("/api/bots/harvester/run", json=GOOD_BODY).json()
+    (tmp_path / lance["job_id"] / "store.json").write_text('{"records": [{"ti', encoding="utf-8")
+    r = c.get("/api/bots/harvester/data/{0}".format(lance["job_id"]),
+              headers={"X-Feed-Key": lance["feed_key"]})
+    assert r.status_code == 503
+
+
 # ---- Task B3 : events solve + awaiting_solve dans /status & /active --------
 
 def _seed_run(c, tmp_path):

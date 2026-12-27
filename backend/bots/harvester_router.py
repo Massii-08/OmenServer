@@ -800,7 +800,11 @@ def harvester_data(job_id: str, format: str = "json",
         raise HTTPException(status_code=401, detail="Clé de feed invalide")
 
     store_path = run_dir / "store.json"
-    records = Store.load(str(store_path)).records() if store_path.is_file() else []
+    try:
+        records = Store.load(str(store_path), strict=True).records()
+    except (ValueError, OSError):
+        # surtout pas « 0 enregistrement » : le client viderait sa copie
+        raise HTTPException(status_code=503, detail="Données momentanément illisibles")
 
     # Consommation = activité : repousse la rétention. Un feed encore tiré par un
     # client externe ne doit JAMAIS être auto-purgé, même si la moisson a fini
