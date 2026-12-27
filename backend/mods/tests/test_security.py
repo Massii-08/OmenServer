@@ -360,12 +360,25 @@ def test_datapack_tar_member_rejects_traversal(monkeypatch):
             dm.install_datapack("cid", "https://media.forgecdn.net/x.zip", bad)
 
 
-def test_datapack_tar_member_clean_basename(monkeypatch):
+@pytest.mark.parametrize("etat", ["running", "exited"])
+def test_datapack_tar_member_clean_basename(monkeypatch, tmp_path, etat):
+    """Le datapack arrive dans son dossier, créé au besoin, au nom du serveur de
+    jeu ; il est ensuite listé puis supprimé, serveur allumé ou éteint."""
     import backend.mods.datapack_manager as dm
+    from backend.game_server.tests.faux_docker import FauxConteneur, brancher
 
-    captured = {}
+    serveur = FauxConteneur(tmp_path / "conteneur", status=etat)
+    serveur.ecrire("/data/server.properties", b"")
+    brancher(monkeypatch, serveur)
     monkeypatch.setattr(dm.httpx, "get", lambda *a, **k: _FakeResp())
-    _fake_docker(monkeypatch, captured, container_status="running")
 
-    dm.install_datapack("cid", "https://media.forgecdn.net/x.zip", "mypack.zip")
-    assert captured["names"] == ["mypack.zip"], captured.get("names")
+    for nom in ("mypack.zip", "Mon pack for 1.20.zip"):
+        dm.install_datapack(serveur.id, "https://media.forgecdn.net/x.zip", nom)
+        assert serveur.lire(f"/data/world/datapacks/{nom}") == b"DATA"
+    assert serveur.acces("/data/world/datapacks/mypack.zip") == ((1000, 1000), 0o644)
+    assert serveur.acces("/data/world/datapacks") == ((1000, 1000), 0o755)
+    assert [(p["filename"], p["size_bytes"]) for p in dm.list_installed_datapacks(serveur.id)] == [
+        ("Mon pack for 1.20.zip", 4), ("mypack.zip", 4)]
+
+    dm.remove_datapack(serveur.id, "Mon pack for 1.20.zip")
+    assert [p["filename"] for p in dm.list_installed_datapacks(serveur.id)] == ["mypack.zip"]

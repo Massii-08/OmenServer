@@ -24,7 +24,8 @@ from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
-from backend.game_server.settings_router import _docker_exec, _docker_write, _get_server_or_404
+from backend.game_server import container_files
+from backend.game_server.settings_router import _get_server_or_404, _http_errors
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +50,10 @@ class RenameRequest(BaseModel):
 
 
 def _safe_path(path: str) -> str:
-    """Sécurise le chemin pour éviter les path traversal et l'injection shell."""
+    """Sécurise le chemin : il reste sous BASE_PATH, sans caractère spécial."""
     import posixpath
     import re
-    # Bloquer les caractères dangereux pour la shell (protection injection)
+    # Aucun shell derrière (container_files), on bloque quand même ces caractères
     if re.search(r'[;|`$&<>\\!\'"(){}\[\]\x00]', path):
         raise HTTPException(status_code=400, detail="Caractères interdits dans le chemin")
     # Normaliser le chemin
@@ -80,41 +81,14 @@ def list_files(
     server = _get_server_or_404(server_id, db)
     full_path = _safe_path(path)
 
-    try:
-        # ls -la avec format parseable
-        raw = _docker_exec(
-            server.docker_id,
-            f'ls -la --time-style=long-iso "{full_path}" 2>/dev/null || echo "ERROR"'
-        )
-        if raw.strip() == "ERROR" or "No such file" in raw:
-            return {"files": [], "path": path, "error": "Dossier introuvable"}
+    with _http_errors():
+        files = container_files.listdir(server.docker_id, full_path)
+    if files is None:
+        return {"files": [], "path": path, "error": "Dossier introuvable"}
 
-        files = []
-        for line in raw.strip().splitlines():
-            if line.startswith("total") or not line.strip():
-                continue
-            parts = line.split(None, 7)
-            if len(parts) < 8:
-                continue
-            perms, _, owner, group, size, date, time_str, name = parts
-            if name in (".", ".."):
-                continue
-
-            is_dir = perms.startswith("d")
-            files.append({
-                "name": name,
-                "is_dir": is_dir,
-                "size": int(size) if not is_dir else 0,
-                "modified": f"{date} {time_str}",
-                "permissions": perms,
-            })
-
-        # Tri: dossiers d'abord, puis fichiers
-        files.sort(key=lambda f: (not f["is_dir"], f["name"].lower()))
-        return {"files": files, "path": path}
-
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    # Tri: dossiers d'abord, puis fichiers
+    files.sort(key=lambda f: (not f["is_dir"], f["name"].lower()))
+    return {"files": files, "path": path}
 
 
 @router.get("/{server_id}/files/content")
@@ -129,20 +103,11 @@ def read_file(
     server = _get_server_or_404(server_id, db)
     full_path = _safe_path(path)
 
-    # Vérifier la taille (max 1 Mo)
-    try:
-        size_raw = _docker_exec(server.docker_id, f'stat -c %s "{full_path}" 2>/dev/null || echo "0"')
-        size = int(size_raw.strip())
-        if size > 1048576:
-            raise HTTPException(status_code=400, detail="Fichier trop volumineux (max 1 Mo)")
-    except ValueError:
-        pass
-
-    try:
-        content = _docker_exec(server.docker_id, f'cat "{full_path}" 2>/dev/null || echo ""')
-        return {"path": path, "content": content, "filename": path.split("/")[-1]}
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with _http_errors():
+        content = container_files.read(server.docker_id, full_path, container_files.MAX_EDIT)
+    if content is None:
+        raise HTTPException(status_code=404, detail="Fichier introuvable")
+    return {"path": path, "content": container_files.decode(content), "filename": path.split("/")[-1]}
 
 
 @router.put("/{server_id}/files/content")
@@ -157,11 +122,9 @@ def write_file(
     server = _get_server_or_404(server_id, db)
     full_path = _safe_path(request.path)
 
-    try:
-        _docker_write(server.docker_id, full_path, request.content)
-        return {"message": f"Fichier sauvegardé", "path": request.path}
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with _http_errors():
+        container_files.write_text(server.docker_id, full_path, request.content)
+    return {"message": f"Fichier sauvegardé", "path": request.path}
 
 
 @router.post("/{server_id}/files/mkdir")
@@ -176,11 +139,9 @@ def make_directory(
     server = _get_server_or_404(server_id, db)
     full_path = _safe_path(request.path)
 
-    try:
-        _docker_exec(server.docker_id, f'mkdir -p "{full_path}"')
-        return {"message": f"Dossier créé", "path": request.path}
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with _http_errors():
+        container_files.mkdir(server.docker_id, full_path)
+    return {"message": f"Dossier créé", "path": request.path}
 
 
 @router.delete("/{server_id}/files")
@@ -199,11 +160,9 @@ def delete_file(
     if full_path == BASE_PATH or full_path == BASE_PATH + "/":
         raise HTTPException(status_code=400, detail="Impossible de supprimer la racine")
 
-    try:
-        _docker_exec(server.docker_id, f'rm -rf "{full_path}"')
-        return {"message": f"Supprimé", "path": path}
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with _http_errors():
+        container_files.remove(server.docker_id, full_path)
+    return {"message": f"Supprimé", "path": path}
 
 
 @router.post("/{server_id}/files/rename")
@@ -219,15 +178,13 @@ def rename_file(
     old = _safe_path(request.old_path)
     new = _safe_path(request.new_path)
 
-    try:
-        _docker_exec(server.docker_id, f'mv "{old}" "{new}"')
-        return {"message": f"Renommé", "old": request.old_path, "new": request.new_path}
-    except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    with _http_errors():
+        container_files.rename(server.docker_id, old, new)
+    return {"message": f"Renommé", "old": request.old_path, "new": request.new_path}
 
 
 @router.post("/{server_id}/files/upload")
-async def upload_file(
+def upload_file(
     server_id: int,
     path: str = Form("/", description="Dossier destination"),
     file: UploadFile = File(...),
@@ -235,9 +192,6 @@ async def upload_file(
     db: Session = Depends(get_db),
 ):
     """Upload un fichier dans le conteneur Docker (max 100 Mo)."""
-    import docker
-    import tarfile
-    import io
     import os as _os_up
 
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
@@ -245,9 +199,10 @@ async def upload_file(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
 
-    # Lire le fichier (max 100 Mo)
-    content = await file.read()
-    if len(content) > 100 * 1024 * 1024:
+    # Mesurer sans charger en mémoire (max 100 Mo)
+    size = file.file.seek(0, _os_up.SEEK_END)
+    file.file.seek(0)
+    if size > 100 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Fichier trop volumineux (max 100 Mo)")
 
     raw_filename = file.filename or "uploaded_file"
@@ -278,27 +233,13 @@ async def upload_file(
 
     dest_dir = _safe_path(path)
 
-    try:
-        # Créer un tar avec le fichier
-        tar_buffer = io.BytesIO()
-        with tarfile.open(fileobj=tar_buffer, mode='w') as tar:
-            # name = basename uniquement (anti tar member traversal dans le conteneur)
-            info = tarfile.TarInfo(name=_os_up.path.basename(filename))
-            info.size = len(content)
-            tar.addfile(info, io.BytesIO(content))
-        tar_buffer.seek(0)
+    with _http_errors():
+        container_files.write(server.docker_id, f"{dest_dir}/{filename}", file.file, size)
 
-        client = docker.from_env()
-        container = client.containers.get(server.docker_id)
-        container.put_archive(dest_dir, tar_buffer.read())
-
-        size_mb = round(len(content) / (1024 * 1024), 2)
-        logger.info(f"Fichier uploadé: {filename} ({size_mb} Mo) -> {dest_dir}")
-        return {
-            "message": f"{filename} uploadé ({size_mb} Mo)",
-            "filename": filename,
-            "path": path,
-        }
-    except Exception as e:
-        logger.error(f"Erreur upload: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    size_mb = round(size / (1024 * 1024), 2)
+    logger.info(f"Fichier uploadé: {filename} ({size_mb} Mo) -> {dest_dir}")
+    return {
+        "message": f"{filename} uploadé ({size_mb} Mo)",
+        "filename": filename,
+        "path": path,
+    }

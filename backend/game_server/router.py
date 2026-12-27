@@ -690,35 +690,19 @@ def list_worlds(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
 
-    from backend.game_server.settings_router import _docker_exec
+    from backend.game_server import container_files
+    from backend.game_server.settings_router import PROPERTIES_PATH, _http_errors, _parse_properties
 
-    try:
-        # Lister les dossiers de mondes
-        output = _docker_exec(
-            server.docker_id,
-            "sh -c 'for d in /data/world*; do if [ -d \"$d\" ]; then size=$(du -sh \"$d\" 2>/dev/null | cut -f1); echo \"$(basename $d)|$size\"; fi; done'"
-        )
-        worlds = []
-        for line in output.strip().split("\n"):
-            if "|" in line:
-                name, size = line.split("|", 1)
-                worlds.append({"name": name.strip(), "size": size.strip()})
+    with _http_errors():
+        names = sorted(e["name"] for e in container_files.listdir(server.docker_id, "/data") or []
+                       if e["is_dir"] and e["name"].startswith("world"))
+        sizes = container_files.sizes(server.docker_id, [f"/data/{n}" for n in names])
+        raw = container_files.decode(container_files.read(server.docker_id, PROPERTIES_PATH))
 
-        # Lire le seed depuis server.properties
-        seed = ""
-        try:
-            seed_output = _docker_exec(
-                server.docker_id,
-                "grep '^level-seed=' /data/server.properties"
-            )
-            if seed_output:
-                seed = seed_output.strip().split("=", 1)[-1] if "=" in seed_output else seed_output.strip()
-        except Exception:
-            pass
-
-        return {"worlds": worlds, "seed": seed}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {
+        "worlds": [{"name": n, "size": sizes.get(f"/data/{n}", "?")} for n in names],
+        "seed": _parse_properties(raw).get("level-seed", ""),
+    }
 
 
 @router.delete("/{server_id}/worlds/{world_name}")
@@ -736,22 +720,24 @@ def reset_world(
     if not server.docker_id:
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
 
-    # Sécurité : validation STRICTE du nom de monde (anti shell-injection dans
-    # le conteneur — `world_name` est passé à `rm -rf /data/{world_name}` via
-    # `sh -c`). Seuls "world" + alphanum/_/- sont autorisés : pas d'espace,
-    # pas de `;` `$()` `&` etc. qui seraient interprétés par le shell.
+    # Sécurité : validation STRICTE du nom de monde. Seuls "world" + alphanum/_/-
+    # sont autorisés : la suppression ne peut viser qu'un dossier de monde.
     import re as _re
     # \Z (et non $) pour qu'un "world\n..." (newline = $ match en Python) soit rejeté.
     if not _re.match(r'^world[A-Za-z0-9_-]*\Z', world_name):
         raise HTTPException(status_code=400, detail="Nom de monde invalide")
 
-    from backend.game_server.settings_router import _docker_exec
+    _refuse_during_restore(server_id)
+    # Allumé, Minecraft réécrirait les morceaux chargés dans le dossier effacé
+    if docker_manager.get_container_status(server.docker_id)["status"] in ("running", "paused", "restarting"):
+        raise HTTPException(status_code=409, detail="Arrête le serveur avant de réinitialiser un monde")
 
-    try:
-        _docker_exec(server.docker_id, f"rm -rf /data/{world_name}")
-        return {"message": f"Monde '{world_name}' supprimé. Il sera regénéré au prochain démarrage."}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    from backend.game_server import container_files
+    from backend.game_server.settings_router import _http_errors
+
+    with _http_errors():
+        container_files.remove(server.docker_id, f"/data/{world_name}")
+    return {"message": f"Monde '{world_name}' supprimé. Il sera regénéré au prochain démarrage."}
 
 
 # --- Base de données MySQL ---

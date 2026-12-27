@@ -1,9 +1,7 @@
 """Sauvegarde puis restauration d'un serveur : ce qui a été sauvegardé revient à
 sa place, et une archive abîmée, piégée ou d'un autre serveur ne touche à rien.
 
-Le faux conteneur garde ses fichiers dans un vrai dossier et reproduit les deux
-appels Docker utilisés : `get_archive("/data")` rend un tar dont la racine est
-`data/`, `put_archive(chemin, tar)` l'extrait SOUS ce chemin.
+Le faux conteneur (faux_docker.py) garde ses fichiers dans un vrai dossier.
 """
 
 import io
@@ -12,71 +10,15 @@ import tarfile
 import threading
 from datetime import datetime, timedelta
 
-import docker
 import pytest
 
 from backend.game_server import backup_manager, backup_router, router as gs
 from backend.game_server.models import GameServer
 from backend.game_server.tests.conftest import INTRUDER_ID, OWNER_ID, build_client
+from backend.game_server.tests.faux_docker import FauxConteneur, brancher
 
 
-class _NotFound(Exception):
-    status_code = 404
-
-
-class FauxConteneur:
-    """Un serveur : ses fichiers (`racine`), et ce que Minecraft garde encore en
-    mémoire tant que `save-all flush` ne l'a pas écrit (`en_memoire`)."""
-
-    def __init__(self, racine, status="exited", rcon=True):
-        self.racine, self.status, self.rcon = racine, status, rcon
-        self.en_memoire, self.journal, self.recu = {}, [], None
-        self.autosave = True
-        self.avant_copie = self.couper = None
-
-    def ecrire(self, chemin, contenu):
-        cible = self.racine / chemin.lstrip("/")
-        cible.parent.mkdir(parents=True, exist_ok=True)
-        cible.write_bytes(contenu)
-
-    def lire(self, chemin):
-        return (self.racine / chemin.lstrip("/")).read_bytes()
-
-    def existe(self, chemin):
-        return (self.racine / chemin.lstrip("/")).exists()
-
-    def exec_run(self, cmd, **kw):
-        self.journal.append(cmd)
-        if not self.rcon:
-            return 127, b"executable file not found in $PATH"
-        if cmd == ["rcon-cli", "save-all flush"]:
-            for chemin, contenu in self.en_memoire.items():
-                self.ecrire(chemin, contenu)
-        elif cmd in (["rcon-cli", "save-off"], ["rcon-cli", "save-on"]):
-            self.autosave = cmd[1] == "save-on"
-        return 0, b""
-
-    def get_archive(self, chemin, **kw):
-        source = self.racine / chemin.lstrip("/")
-        if not source.exists():
-            raise _NotFound(chemin)
-        if self.avant_copie:
-            self.avant_copie()
-        self.journal.append("copie")
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as tar:
-            tar.add(source, arcname=source.name)
-        contenu = buf.getvalue()
-        if self.couper:
-            contenu = self.couper(contenu)
-        return iter([contenu[i:i + 4096] for i in range(0, len(contenu), 4096)]), {}
-
-    def put_archive(self, chemin, data):
-        self.recu = data
-        contenu = data if isinstance(data, bytes) else data.read()
-        with tarfile.open(fileobj=io.BytesIO(contenu)) as tar:
-            tar.extractall(self.racine / chemin.lstrip("/"), filter="fully_trusted")
-        return True
+CID = FauxConteneur.id
 
 
 @pytest.fixture
@@ -85,14 +27,11 @@ def serveur(tmp_path, monkeypatch):
     conteneur = FauxConteneur(tmp_path / "conteneur")
     conteneur.ecrire("/data/world/level.dat", b"monde du lundi")
     conteneur.ecrire("/data/server.properties", b"level-name=world\n")
-    client = type("Client", (), {"containers": type("C", (), {
-        "get": staticmethod(lambda cid: conteneur)})()})()
-    monkeypatch.setattr(docker, "from_env", lambda *a, **k: client)
-    return conteneur
+    return brancher(monkeypatch, conteneur)
 
 
 def sauver(nom=None, serveur_nom="Survie", type_="manual", server_id=1):
-    return backup_manager.create_backup(server_id, serveur_nom, "cid", nom, type_)
+    return backup_manager.create_backup(server_id, serveur_nom, CID, nom, type_)
 
 
 def dossier(type_="manual", server_id=1):
@@ -111,7 +50,7 @@ def test_restaurer_remet_le_monde_a_sa_place(serveur):
     ident = sauver()["id"]
     serveur.ecrire("/data/world/level.dat", b"monde abime du mardi")
 
-    backup_manager.restore_backup(1, ident, "cid")
+    backup_manager.restore_backup(1, ident, CID)
 
     assert serveur.lire("/data/world/level.dat") == b"monde du lundi"
     assert not serveur.existe("/data/data")
@@ -126,7 +65,7 @@ def test_une_archive_d_avant_la_correction_se_restaure_aussi(serveur, tmp_path):
     with tarfile.open(dossier() / "survie_20261101_120000.tar.gz", "w:gz") as tar:
         tar.add(source, arcname="survie_20261101_120000")
 
-    backup_manager.restore_backup(1, "survie_20261101_120000", "cid")
+    backup_manager.restore_backup(1, "survie_20261101_120000", CID)
 
     assert serveur.lire("/data/world/level.dat") == b"monde de novembre"
     assert not serveur.existe("/data/data")
@@ -138,7 +77,7 @@ def test_les_donnees_reviennent_dans_le_dossier_d_ou_elles_viennent(serveur):
     ident = sauver()["id"]
     serveur.ecrire("/server/server.properties", b"casse")
 
-    backup_manager.restore_backup(1, ident, "cid")
+    backup_manager.restore_backup(1, ident, CID)
 
     assert serveur.lire("/server/server.properties") == b"level-name=world\n"
 
@@ -153,7 +92,7 @@ def test_liens_droits_et_noms_longs_survivent_a_l_aller_retour(serveur):
     (serveur.racine / "data").rename(serveur.racine / "perdu")
     (serveur.racine / "data").mkdir()
 
-    backup_manager.restore_backup(1, ident, "cid")
+    backup_manager.restore_backup(1, ident, CID)
 
     assert serveur.lire(long) == b"region"
     assert os.stat(serveur.racine / "data" / "start.sh").st_mode & 0o777 == 0o750
@@ -161,7 +100,7 @@ def test_liens_droits_et_noms_longs_survivent_a_l_aller_retour(serveur):
 
 
 def test_restaurer_ne_charge_pas_le_monde_en_memoire(serveur):
-    backup_manager.restore_backup(1, sauver()["id"], "cid")
+    backup_manager.restore_backup(1, sauver()["id"], CID)
     assert not isinstance(serveur.recu, bytes)
 
 
@@ -174,7 +113,7 @@ def test_restauration_refusee_si_le_serveur_n_est_pas_arrete(serveur, etat):
     serveur.status = etat
 
     with pytest.raises(RuntimeError, match="Arrête le serveur"):
-        backup_manager.restore_backup(1, ident, "cid")
+        backup_manager.restore_backup(1, ident, CID)
 
     assert serveur.lire("/data/world/level.dat") == b"partie en cours"
 
@@ -188,7 +127,7 @@ def test_une_archive_abimee_ne_touche_pas_au_monde(serveur):
     serveur.ecrire("/data/world/level.dat", b"partie en cours")
 
     with pytest.raises(RuntimeError):
-        backup_manager.restore_backup(1, ident, "cid")
+        backup_manager.restore_backup(1, ident, CID)
 
     assert serveur.recu is None
     assert serveur.lire("/data/world/level.dat") == b"partie en cours"
@@ -213,7 +152,7 @@ def test_une_archive_piegee_n_ecrit_rien_sur_la_machine_hote(serveur, tmp_path):
     serveur.put_archive = lambda chemin, data: True  # Docker confine au conteneur
 
     try:
-        backup_manager.restore_backup(1, "piege_20260101_120000", "cid")
+        backup_manager.restore_backup(1, "piege_20260101_120000", CID)
     except RuntimeError:
         pass
 
@@ -290,7 +229,7 @@ def test_serveur_allume_ecrit_son_monde_avant_la_copie(serveur):
     ident = sauver()["id"]
     serveur.status = "exited"
     serveur.ecrire("/data/world/level.dat", b"autre chose")
-    backup_manager.restore_backup(1, ident, "cid")
+    backup_manager.restore_backup(1, ident, CID)
 
     assert serveur.lire("/data/world/level.dat") == b"construit il y a deux minutes"
     assert etats == [False]          # rien n'est réécrit pendant la copie
@@ -322,10 +261,10 @@ def test_panel_tue_pendant_la_copie_l_enregistrement_revient_au_demarrage(serveu
     assert serveur.autosave is False
 
     serveur.exec_run = vrai
-    backup_manager.resume_autosaves({1: "cid"})
+    backup_manager.resume_autosaves({1: CID})
     assert serveur.autosave is True
     serveur.journal.clear()
-    backup_manager.resume_autosaves({1: "cid"})
+    backup_manager.resume_autosaves({1: CID})
     assert serveur.journal == []  # une seule fois
 
 
@@ -357,7 +296,7 @@ def test_sauvegarde_et_restauration_ne_se_croisent_pas(serveur):
     serveur.avant_copie = None
     try:
         for operation in (lambda: sauver("autre"),
-                          lambda: backup_manager.restore_backup(1, ident, "cid")):
+                          lambda: backup_manager.restore_backup(1, ident, CID)):
             try:
                 operation()
             except RuntimeError as e:
@@ -369,7 +308,7 @@ def test_sauvegarde_et_restauration_ne_se_croisent_pas(serveur):
     assert len(erreurs) == 2 and all("déjà en cours" in e for e in erreurs)
     assert serveur.recu is None
     # Une fois finie, la place est libre — et un autre serveur n'a jamais été bloqué.
-    backup_manager.restore_backup(1, ident, "cid")
+    backup_manager.restore_backup(1, ident, CID)
 
 
 # --- Noms -------------------------------------------------------------------
@@ -387,7 +326,7 @@ def test_toute_sauvegarde_creee_reste_restaurable_renommable_et_supprimable(serv
     ident = sauver(nom, serveur_nom)["id"]
     assert [b["id"] for b in backup_manager.list_backups(1, "manual")] == [ident]
 
-    backup_manager.restore_backup(1, ident, "cid")
+    backup_manager.restore_backup(1, ident, CID)
     nouveau = backup_manager.rename_backup(1, ident, "été 2026 : fini ?")["id"]
     assert [b["id"] for b in backup_manager.list_backups(1, "manual")] == [nouveau]
     assert backup_manager.delete_backup(1, nouveau)
@@ -402,7 +341,7 @@ def test_une_ancienne_sauvegarde_accentuee_redevient_utilisable(serveur):
 
     liste = backup_manager.list_backups(1, "manual")
     assert len(liste) == 1
-    backup_manager.restore_backup(1, liste[0]["id"], "cid")
+    backup_manager.restore_backup(1, liste[0]["id"], CID)
     assert serveur.lire("/data/world/level.dat") == b"monde du lundi"
 
 
@@ -468,7 +407,7 @@ def test_pas_de_demarrage_pendant_une_restauration(serveur, monkeypatch):
         return vrai(chemin, data)
     serveur.put_archive = pendant
 
-    backup_manager.restore_backup(1, ident, "cid")
+    backup_manager.restore_backup(1, ident, CID)
 
     assert codes == [409, 409] and demarrages == []
     assert client.post("/api/servers/1/start").status_code == 200

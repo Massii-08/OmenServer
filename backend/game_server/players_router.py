@@ -28,7 +28,8 @@ from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
-from backend.game_server.settings_router import _docker_exec, _docker_write, _get_server_or_404
+from backend.game_server import container_files
+from backend.game_server.settings_router import _get_server_or_404, _http_errors
 
 logger = logging.getLogger(__name__)
 
@@ -57,23 +58,27 @@ FILES = {
 
 
 def _read_player_file(docker_id: str, file_type: str) -> list:
-    """Lit un fichier JSON de joueurs depuis le conteneur."""
+    """Lit un fichier JSON de joueurs depuis le conteneur (absent = aucun joueur)."""
     path = FILES[file_type]
-    try:
-        raw = _docker_exec(docker_id, f"cat {path} 2>/dev/null || echo '[]'")
-        raw = raw.strip()
-        if not raw or raw == "":
-            return []
-        return json.loads(raw)
-    except (json.JSONDecodeError, RuntimeError):
+    with _http_errors():
+        raw = container_files.read(docker_id, path)
+    if not raw or not raw.strip():
         return []
+    try:
+        players = json.loads(raw)
+    except ValueError:
+        players = None
+    if not isinstance(players, list):
+        # Rendre une liste vide la ferait réécrire : tous les autres joueurs perdus
+        raise HTTPException(status_code=409, detail=f"{path.split('/')[-1]} est abîmé : "
+                            "corrige-le ou supprime-le dans l'onglet Fichiers")
+    return players
 
 
 def _write_player_file(docker_id: str, file_type: str, data: list):
     """Écrit un fichier JSON de joueurs dans le conteneur."""
-    path = FILES[file_type]
-    content = json.dumps(data, indent=2)
-    _docker_write(docker_id, path, content)
+    with _http_errors():
+        container_files.write(docker_id, FILES[file_type], json.dumps(data, indent=2).encode())
 
 
 # --- Routes Opérateurs ---
