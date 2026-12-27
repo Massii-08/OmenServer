@@ -397,6 +397,23 @@ def test_client_gives_up_with_reason():
     assert "forbidden" in exc.value.reason
 
 
+@pytest.mark.parametrize("body", [{"totalCount": 1180}, {"totalCount": 1180, "data": None},
+                                  ["inattendu"], '"ok"'])
+def test_client_an_answer_without_a_list_of_stocks_is_a_failure(body):
+    # Forme changée chez TradingView : ce n'est pas un marché SANS titre, le
+    # moteur doit pouvoir dire que ce marché manque au relevé.
+    c, _ = _client(FakePost([FakeResp(200, body)]))
+    with pytest.raises(sc.ScreenerError):
+        c.scan(ITALY, CFG)
+
+
+@pytest.mark.parametrize("data", [[], None])
+def test_client_an_empty_market_is_not_a_failure(data):
+    c, _ = _client(FakePost([FakeResp(200, {"totalCount": 0, "data": data})]))
+    payload, _ = c.scan(ITALY, CFG)
+    assert sc.parse_response(payload, ITALY)[0] == []
+
+
 def test_client_network_errors_are_retried_then_raise():
     post = FakePost([OSError("reset"), OSError("reset"), OSError("reset")])
     c, _ = _client(post)

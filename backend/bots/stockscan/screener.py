@@ -362,6 +362,12 @@ class ScreenerClient:
                         unknown_retry_done, ignore_unknown = True, True
                         continue
                     raise ScreenerError(last, status)
+                # Un marché sans titre rend une liste vide. Pas de liste du tout :
+                # la forme a changé, et ce marché manquerait au relevé sans le dire.
+                if not isinstance(payload, dict) or (
+                        not isinstance(payload.get("data"), list)
+                        and payload.get("totalCount") != 0):
+                    raise ScreenerError("réponse sans liste de titres", status)
                 return payload, {"status": status, "attempts": attempts,
                                  "ignored_unknown": ignore_unknown}
             last = snippet or ("HTTP %s" % status)
