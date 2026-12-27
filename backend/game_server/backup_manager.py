@@ -302,7 +302,8 @@ def resume_autosaves(docker_ids: Dict[int, str]) -> None:
             continue
         try:
             import docker
-            container = docker.from_env().containers.get(docker_id)
+            # Délai court : le site attend cette ligne pour démarrer
+            container = docker.from_env(timeout=10).containers.get(docker_id)
         except Exception as e:
             logger.warning(f"Serveur #{server_id} : enregistrement automatique à vérifier ({e})")
             continue

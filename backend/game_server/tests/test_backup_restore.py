@@ -8,6 +8,7 @@ import io
 import os
 import tarfile
 import threading
+import types
 from datetime import datetime, timedelta
 
 import pytest
@@ -293,6 +294,26 @@ def test_panel_tue_pendant_la_copie_l_enregistrement_revient_au_demarrage(serveu
     serveur.journal.clear()
     backup_manager.resume_autosaves({1: CID})
     assert serveur.journal == []  # une seule fois
+
+
+def test_un_docker_fige_ne_retient_pas_le_demarrage(serveur, monkeypatch):
+    """Un appel attend 60 s par défaut : tout ce que l'auto-deploy laisse au site."""
+    attente = []
+
+    def client(timeout=60, **_):
+        def get(_id):
+            attente.append(timeout)
+            raise TimeoutError("read timed out")
+        return types.SimpleNamespace(containers=types.SimpleNamespace(get=get))
+    monkeypatch.setattr("docker.from_env", client)
+    marque = backup_manager.BACKUPS_DIR / "1" / "_autosave-coupe"
+    marque.parent.mkdir(parents=True)
+    marque.touch()
+
+    backup_manager.resume_autosaves({1: CID, 2: "autre"})
+
+    assert attente == [10]  # le serveur 2, sans marque, ne coûte rien
+    assert marque.exists()  # à refaire au prochain démarrage
 
 
 def test_un_jeu_sans_rcon_est_sauvegarde_comme_avant(serveur):
