@@ -55,8 +55,8 @@ class Serveur:
         return self.client.containers.get(self.id)
 
     @property
-    def volume(self):
-        return self.conteneur.attrs["Mounts"][0]["Name"]
+    def volumes(self):
+        return [m["Name"] for m in self.conteneur.attrs["Mounts"]]
 
     def sh(self, commande):
         """Commande lancée en root dans le conteneur, remis ensuite dans son état."""
@@ -77,20 +77,19 @@ class Serveur:
 
 @pytest.fixture
 def creer(client, monkeypatch, tmp_path):
-    """creer(allume=…, volume=…) → Serveur ; tout est supprimé à la fin."""
+    """creer(allume=…, volumes=…) → Serveur ; tout est supprimé à la fin."""
     monkeypatch.setattr(docker_manager, "_docker_client", client)
     monkeypatch.setattr(backup_manager, "BACKUPS_DIR", tmp_path / "backups")
     jeton = uuid.uuid4().hex
     a_nous = {"label": f"omen-test={jeton}"}
-    volumes = []
+    a_supprimer = []
 
-    def _creer(allume=True, volume=True, nom=None):
+    def _creer(allume=True, volumes=("/data",), nom=None):
         docker_id = client.api.create_container(
             IMAGE, ["sh", "-c", ATTENDRE], name=nom, labels={"omen-test": jeton},
-            volumes=["/data"] if volume else None)["Id"]
+            volumes=list(volumes) or None)["Id"]
         serveur = Serveur(client, docker_id, allume)
-        if volume:
-            volumes.append(serveur.volume)
+        a_supprimer.extend(serveur.volumes)
         if allume:
             serveur.conteneur.start()
         serveur.sh("mkdir -p /data; chown 1000:1000 /data")
@@ -101,7 +100,7 @@ def creer(client, monkeypatch, tmp_path):
 
     for conteneur in client.containers.list(all=True, filters=a_nous):
         conteneur.remove(force=True, v=True)
-    for nom in volumes:
+    for nom in a_supprimer:
         with suppress(NotFound):
             client.volumes.get(nom).remove()
     with suppress(ImageNotFound):
@@ -204,7 +203,7 @@ def test_les_liens_se_suivent_dans_le_conteneur(serveur):
 @pytest.mark.parametrize("allume", [True, False], ids=["allumé", "éteint"])
 def test_sans_volume(creer, allume):
     """Image choisie à la main : /data vit dans le conteneur, un conteneur jetable ne le voit pas."""
-    serveur = creer(allume, volume=False)
+    serveur = creer(allume, volumes=())
     serveur.sh("mkdir /data/world; printf monde > /data/world/level.dat; chown -R 1000:1000 /data")
     container_files.write(serveur.id, "/data/neuf.txt", b"x")
     assert noms(serveur.id, "/data") == ["neuf.txt", "world"]
@@ -248,14 +247,23 @@ rmdir world/vide
 printf x > world/vide
 rm -r plugins absolu
 chmod 644 world/prive
+mkdir -p mods .cache/a/b
+printf neuf > mods/sodium-0.6.jar
+printf autre > world/region/r.1.0.mca
+printf x > .cache/a/b/.cache
+printf x > '-delete *[é]\nfin'
 """
 
+# Où vit /data : dans un volume, dans le conteneur lui-même, ou dans deux volumes imbriqués
+RANGEMENTS = pytest.mark.parametrize(
+    "volumes", [("/data",), (), ("/data", "/data/world")], ids=["volume", "sans-volume", "imbriqués"])
 
-@pytest.mark.parametrize("volume", [True, False], ids=["volume", "sans-volume"])
+
+@RANGEMENTS
 @pytest.mark.parametrize("allume", [True, False], ids=["allumé", "éteint"])
-def test_une_sauvegarde_restauree_rend_le_meme_monde(creer, allume, volume):
-    serveur = creer(allume, volume)
-    serveur.sh(MONDE)
+def test_une_sauvegarde_restauree_rend_le_meme_monde(creer, allume, volumes):
+    serveur = creer(allume, volumes)
+    serveur.sh(MONDE + "chown 1234:1000 /data; chmod 750 /data")
     avant = serveur.arbre()
     assert len(avant) == 20  # 5 dossiers, 3 liens, 6 fichiers et leurs 6 contenus
 
@@ -272,6 +280,74 @@ def test_une_sauvegarde_restauree_rend_le_meme_monde(creer, allume, volume):
         serveur.allume = False
     backup_manager.restore_backup(1, ident, serveur.id)
     assert serveur.arbre() == avant
+    assert serveur.sh("stat -c '%u:%g %a' /data") == "1234:1000 750\n"  # le dossier lui-même reste
+    assert [b["id"] for b in backup_manager.list_backups(1)] == [ident]
+
+
+def casser_au_milieu(monkeypatch, site_tue=False):
+    """Coupe au milieu la première archive de plus d'un Mo envoyée à Docker : il a déjà
+    écrit ce qui précède. `site_tue` : personne n'est plus là pour voir l'erreur."""
+    entier = Container.put_archive
+
+    def coupe(self, path, data):
+        taille = data.seek(0, os.SEEK_END)
+        data.seek(0)
+        if taille < 1_000_000:
+            return entier(self, path, data)
+        monkeypatch.setattr(Container, "put_archive", entier)
+        try:
+            return entier(self, path, data.read(taille // 2))
+        finally:
+            if site_tue:
+                raise SystemExit
+
+    monkeypatch.setattr(Container, "put_archive", coupe)
+
+
+@RANGEMENTS
+def test_une_restauration_ratee_au_milieu_rend_l_etat_d_avant(creer, monkeypatch, volumes):
+    serveur = creer(allume=False, volumes=volumes)
+    serveur.sh(MONDE)
+    ident = backup_manager.create_backup(1, "Essai", serveur.id)["id"]
+    serveur.sh(DEGATS)
+    abime = serveur.arbre()
+
+    casser_au_milieu(monkeypatch)
+    with pytest.raises(RuntimeError) as erreur:
+        backup_manager.restore_backup(1, ident, serveur.id)
+
+    assert serveur.arbre() == abime
+    assert "revenu à son état d'avant" in str(erreur.value)
+    assert backup_manager.restore_refusal(1) is None
+    assert [b["id"] for b in backup_manager.list_backups(1)] == [ident]
+
+
+@RANGEMENTS
+def test_un_site_tue_au_milieu_laisse_le_serveur_bloque(creer, monkeypatch, volumes):
+    """Bloqué jusqu'à ce que la restauration soit annulée, ou refaite."""
+    serveur = creer(allume=False, volumes=volumes)
+    serveur.sh(MONDE)
+    avant = serveur.arbre()
+    ident = backup_manager.create_backup(1, "Essai", serveur.id)["id"]
+    serveur.sh(DEGATS)
+    abime = serveur.arbre()
+
+    def couper():
+        casser_au_milieu(monkeypatch, site_tue=True)
+        with pytest.raises(SystemExit):
+            backup_manager.restore_backup(1, ident, serveur.id)
+        assert serveur.arbre() not in (avant, abime)
+        copie, = {b["id"] for b in backup_manager.list_backups(1)} - {ident}
+        assert copie in backup_manager.restore_refusal(1)
+        return copie
+
+    backup_manager.restore_backup(1, couper(), serveur.id)
+    assert (serveur.arbre(), backup_manager.restore_refusal(1)) == (abime, None)
+
+    couper()
+    backup_manager.restore_backup(1, ident, serveur.id)
+    assert (serveur.arbre(), backup_manager.restore_refusal(1)) == (avant, None)
+    assert [b["id"] for b in backup_manager.list_backups(1)] == [ident]
 
 
 def test_une_copie_coupee_n_est_jamais_listee(serveur, monkeypatch):
@@ -317,7 +393,7 @@ def test_minecraft_allume_est_copie_entre_flush_et_save_on(creer):
 # --- Suppression et remplacement ------------------------------------------------
 
 def test_supprimer_un_conteneur_garde_son_volume(serveur, client):
-    volume = serveur.volume
+    volume, = serveur.volumes
     assert docker_manager.delete_container(serveur.id)
     with pytest.raises(NotFound):
         client.containers.get(serveur.id)
@@ -346,7 +422,7 @@ def test_la_base_d_un_serveur_supprime_est_mise_de_cote(creer):
 def test_changer_de_port_garde_le_monde_et_les_reglages(creer, client):
     serveur = creer(allume=True)
     serveur.sh("printf monde > /data/level.dat; printf regle > /etc/regle")
-    volume = serveur.volume
+    volumes = serveur.volumes
 
     neuf = docker_manager.replace_container(
         serveur.id,
@@ -358,7 +434,7 @@ def test_changer_de_port_garde_le_monde_et_les_reglages(creer, client):
         client.containers.get(serveur.id)
     conteneur = client.containers.get(neuf)
     assert conteneur.status == "running"
-    assert [m["Name"] for m in conteneur.attrs["Mounts"]] == [volume]
+    assert [m["Name"] for m in conteneur.attrs["Mounts"]] == volumes
     assert list(conteneur.attrs["HostConfig"]["PortBindings"]) == ["25565/tcp"]
     assert container_files.read(neuf, "/data/level.dat") == b"monde"
     assert container_files.read(neuf, "/etc/regle") == b"regle"
