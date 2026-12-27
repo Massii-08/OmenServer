@@ -149,7 +149,9 @@ supprime `store.json` puis relance.
 ## Tier "débloqueur" (optionnel)
 
 Si la config utilise `fetch_tier="unblocker"`, renseigne ta clé provider via les
-variables d'environnement (voir `.env.example`).
+variables d'environnement (voir `.env.example`). Les options qui pouvaient contenir
+un identifiant ne sont pas livrées : `plan.unblocker_params_removed`, dans
+`config.json`, donne leurs noms. Remets les tiennes dans `plan.unblocker_params`.
 
 ## Proxy (optionnel)
 

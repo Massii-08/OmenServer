@@ -518,7 +518,11 @@ def test_export_ne_livre_aucun_identifiant_du_plan(tmp_path, monkeypatch):
                   "password": "FACTICE-p"},
         "unblocker_endpoint": "https://FACTICE-e:x@api.test/v1/?apikey=FACTICE-q",
         "unblocker_params": {"js_render": "true", "session_token": "FACTICE-t",
-                             "own_proxy": "http://FACTICE-o:x@proxy.test"},
+                             "own_proxy": "http://FACTICE-o:x@proxy.test",
+                             "pwd": "FACTICE", "zone": "FACTICE-z7",
+                             "headers": {"Authorization": "Bearer FACTICE-h"},
+                             "extra": {"a": ["FACTICE-l"]}, "account": 9912345678,
+                             "premium": True, "wait": 5000, "geo": "United States"},
     }
     job_id = c.post("/api/bots/harvester/run", json=body).json()["job_id"]
     r = c.post("/api/bots/harvester/export/{0}".format(job_id))
@@ -530,7 +534,12 @@ def test_export_ne_livre_aucun_identifiant_du_plan(tmp_path, monkeypatch):
     assert "proxy" not in plan
     # Ce qui n'est pas secret reste : le client sait quel fournisseur et quelles options.
     assert plan["unblocker_endpoint"] == "https://api.test/v1/"
-    assert plan["unblocker_params"] == {"js_render": "true"}
+    assert plan["unblocker_params"] == {
+        "js_render": "true", "premium": True, "wait": 5000, "geo": "United States"}
+    # Une option utile a pu partir avec le reste : le client sait laquelle remettre.
+    assert plan["unblocker_params_removed"] == [
+        "account", "extra", "headers", "own_proxy", "pwd", "session_token", "zone"]
+    assert "unblocker_params_removed" in z.read("README.md").decode("utf-8")
 
 
 # ---- faille #5 : job_id assaini (uuid hex 32) sur status/data/stop --------

@@ -668,7 +668,17 @@ def clear_telegram_config(current_user: User = Depends(get_current_user)):
 # (manual_solve* n'ont aucun sens côté client — ni dashboard, ni noVNC, ni Telegram
 # pour résoudre — et stalleraient une cible challengée jusqu'au timeout).
 _CLIENT_STRIP = ("unblocker_key", "proxy", "manual_solve", "manual_solve_timeout")
-_SECRET_NAME = re.compile(r"key|token|secret|pass|auth|credential", re.IGNORECASE)
+_SECRET_NAME = re.compile(
+    r"key|token|secret|pass|pwd|auth|credential|user|login|session|cookie|header",
+    re.IGNORECASE)
+# Une option de débloqueur tient en un oui/non, un nombre court ou quelques mots. Le
+# reste (en-têtes, adresse, texte avec des chiffres) peut cacher un identifiant.
+_PLAIN_OPTION = re.compile(r"\d{1,6}(\.\d{1,3})?|(?=.{1,30}\Z)[A-Za-z]+([ _-][A-Za-z]+)*")
+
+
+def _is_plain_option(name, value) -> bool:
+    return (not _SECRET_NAME.search(str(name)) and isinstance(value, (bool, int, float, str))
+            and bool(_PLAIN_OPTION.fullmatch(str(value))))
 
 
 def _client_plan(plan) -> Dict[str, Any]:
@@ -678,10 +688,12 @@ def _client_plan(plan) -> Dict[str, Any]:
         p = urlparse(str(out["unblocker_endpoint"]))
         out["unblocker_endpoint"] = "{0}://{1}{2}".format(
             p.scheme, p.netloc.rsplit("@", 1)[-1], p.path)
-    if isinstance(out.get("unblocker_params"), dict):
-        out["unblocker_params"] = {
-            k: v for k, v in out["unblocker_params"].items()
-            if not _SECRET_NAME.search(str(k)) and "@" not in str(v)}
+    params = out.pop("unblocker_params", None)
+    if isinstance(params, dict):
+        out["unblocker_params"] = {k: v for k, v in params.items() if _is_plain_option(k, v)}
+        removed = sorted(str(k) for k in params if k not in out["unblocker_params"])
+        if removed:                        # les noms seulement : au client de les remettre
+            out["unblocker_params_removed"] = removed
     return out
 
 
