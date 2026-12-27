@@ -343,6 +343,7 @@
   var timers = [];
   var precheckTimer = null;
   var precheckSeq = 0;     /* seule la réponse à la DERNIÈRE demande compte */
+  var precheckAwait = null; /* dernière demande sans réponse : {ticket, at} */
   var redrawFor = null;    /* ticket à redessiner à la fin du minuteur */
   var typed = null;        /* dernière frappe : {field, text, value, owner} */
   var renderPending = false;
@@ -1296,6 +1297,14 @@
     }, PRECHECK_DEBOUNCE_MS);
   }
 
+  /** La quantité affichée va encore changer : un ordre partirait avec l'ancienne.
+   *  Au-delà de 20 s sans réponse, on ne bloque plus. */
+  function precheckBusy() {
+    if (precheckTimer !== null) { return true; }
+    return precheckAwait !== null && precheckAwait.ticket === state.ticket
+      && Date.now() - precheckAwait.at <= 20000;
+  }
+
   function runPrecheck() {
     var client = apiClient();
     var ticket = state.ticket;
@@ -1317,8 +1326,10 @@
     render();
     precheckSeq += 1;
     var seq = precheckSeq;
+    precheckAwait = { ticket: ticket, at: Date.now() };
     client.post('/precheck', payload).then(function (data) {
       markServer(true);
+      if (seq === precheckSeq) { precheckAwait = null; }
       if (seq !== precheckSeq || state.ticket !== ticket) { return; }
       ticket.precheck = data || null;
       ticket.qty = data ? num(data.qty) : null;
@@ -1327,6 +1338,7 @@
       render();
     }).catch(function (error) {
       noteError(error);
+      if (seq === precheckSeq) { precheckAwait = null; }
       if (seq !== precheckSeq || state.ticket !== ticket) { return; }
       ticket.status = t('ticket.error', { error: (error && error.detail) || '' });
       render();
@@ -1375,6 +1387,11 @@
     if (!client || !ticket || !state.symbol) { return; }
     if (needsTheme(state) && !ticket.macro_theme) {
       ticket.status = t('ticket.theme_required');
+      render();
+      return;
+    }
+    if (precheckBusy()) {
+      ticket.status = t('ticket.computing');
       render();
       return;
     }

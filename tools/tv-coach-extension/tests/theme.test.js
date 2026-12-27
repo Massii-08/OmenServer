@@ -178,6 +178,7 @@ test('confirmer un achat sans thème ne part pas ; avec « fed », il part', asy
   assert.ok(html.indexOf('<option value="fed" selected>') !== -1,
             'le choix ne survit pas au rendu');
 
+  await wait(400);   /* fin du pré-contrôle : avant, rien ne part */
   click('confirm');
   assert.strictEqual(orders().length, 1);
   assert.strictEqual(orders()[0].body.macro_theme, 'fed');

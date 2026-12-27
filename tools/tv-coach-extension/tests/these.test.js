@@ -158,6 +158,7 @@ test('le texte part brut dans l’état, survit à render(), échappé, puis par
   assert.strictEqual(coach.state.ticket.stop, stop);
   coach.render();
   assert.ok(shadow().innerHTML.indexOf('>Support &lt;100&gt; tenu </textarea>') !== -1);
+  await wait(400);   /* fin du pré-contrôle : avant, rien ne part */
   click('confirm');
   assert.strictEqual(orders()[0].body.thesis, 'Support <100> tenu ');
   await wait();
@@ -204,6 +205,7 @@ test('deux avertissements et un texte court : dire quoi écrire, ticket ouvert',
   ordersReply = { needs_confirm: true, justification_required: true,
                   warnings: ['no_thesis', 'no_stop'] };
   type('thesis', '  trop court          ');
+  await wait(400);   /* fin du pré-contrôle : avant, rien ne part */
   click('confirm');
   await wait();
   assert.ok(coach.state.ticket, 'ticket fermé');
@@ -217,6 +219,7 @@ test('avec un texte assez long, la deuxième demande porte la justification', as
   openBuy();
   ordersReply = { needs_confirm: true, justification_required: true,
                   warnings: ['no_stop', 'oversize'] };
+  await wait(400);   /* fin du pré-contrôle : avant, rien ne part */
   click('confirm');
   await wait();
   type('thesis', LONG);
@@ -234,6 +237,7 @@ test('un avertissement objet rend son message ; un code inconnu reste le code', 
   openBuy();
   ordersReply = { needs_confirm: true, warnings: [
     { code: 'reward_risk_below_1', message: 'Ratio 0.50 sous 1' }, 'code_neuf'] };
+  await wait(400);   /* fin du pré-contrôle : avant, rien ne part */
   click('confirm');
   await wait();
   assert.strictEqual(coach.state.ticket.status, i18n.t('ticket.needs_confirm', 'fr',

@@ -52,7 +52,7 @@ global.window = {
 global.document = documentStub;
 global.location = global.window.location;
 
-require('../lib/i18n.js');
+const i18n = require('../lib/i18n.js');
 require('../lib/symbols.js');
 require('../lib/alerts.js');
 const apiLib = require('../lib/api.js');
@@ -181,9 +181,10 @@ test('typedNum', () => {
 test('« 73,5 » dans le stop part tel quel à la confirmation', async () => {
   await openBuy();
   type('stop', '73,5');
+  await wait(DEBOUNCE);
   click('confirm');
   assert.strictEqual(calls('/orders')[0].body.stop_loss, 73.5);
-  await wait(DEBOUNCE);
+  await wait();
 });
 
 test('texte et curseur gardés au retour du pré-contrôle (stop et cible)', async () => {
@@ -325,4 +326,112 @@ test('réponses dans le désordre : la dernière demande gagne', async () => {
   await wait();
   assert.strictEqual(coach.state.ticket.qty, 3);
   assert.strictEqual(coach.state.ticket.status, '');
+});
+
+/* ---- Pas d'ordre tant que la quantité affichée n'est pas à jour. ---- */
+
+/* Pré-contrôles en attente : chacun se résout ou échoue à la main. */
+function holdPrechecks() {
+  const pending = [];
+  precheckReply = () => new Promise((resolve, reject) => { pending.push({ resolve, reject }); });
+  return pending;
+}
+
+function blocked(label) {
+  coach.state.ticket.status = '';
+  click('confirm');
+  click('confirm-forced');
+  assert.strictEqual(calls('/orders').length, 0, label);
+  assert.strictEqual(coach.state.ticket.status, i18n.t('ticket.computing', 'fr'), label);
+}
+
+test('clic pendant le minuteur puis la demande : rien ne part', async () => {
+  await openBuy();
+  const pending = holdPrechecks();
+  type('stop', '73,5');
+  blocked('minuteur');
+  await wait(DEBOUNCE);
+  blocked('demande en vol');
+  pending[0].resolve({ qty: 7 });
+  await wait();
+  click('confirm');
+  assert.strictEqual(calls('/orders')[0].body.qty, 7);
+  await wait();
+});
+
+test('« Passer quand même » après la réponse : nouvelle quantité', async () => {
+  await openBuy();
+  precheckReply = () => ({ qty: 4 });
+  type('stop', '73,5');
+  await wait(DEBOUNCE);
+  click('confirm-forced');
+  assert.strictEqual(calls('/orders')[0].body.qty, 4);
+  assert.strictEqual(calls('/orders')[0].body.confirmed, true);
+  await wait();
+});
+
+test('ligne déplacée puis clic : bloqué', async () => {
+  await openBuy();
+  bridge({ type: 'tv:line_moved', key: 'stop', price: 91 });
+  blocked('ligne déplacée');
+  await wait(DEBOUNCE);
+  click('confirm');
+  assert.strictEqual(calls('/orders').length, 1);
+  await wait();
+});
+
+test('recalcul en échec : le clic suivant part', async () => {
+  await openBuy();
+  const pending = holdPrechecks();
+  type('stop', '73,5');
+  await wait(DEBOUNCE);
+  pending[0].reject(new Error('panne'));
+  await wait();
+  click('confirm');
+  assert.strictEqual(calls('/orders').length, 1);
+  await wait();
+});
+
+test('réponse périmée : toujours bloqué', async () => {
+  await openBuy();
+  const pending = holdPrechecks();
+  type('stop', '7');
+  await wait(DEBOUNCE);
+  type('stop', '73');
+  await wait(DEBOUNCE);
+  pending[0].resolve({ qty: 999 });
+  await wait();
+  blocked('périmée');
+  pending[1].resolve({ qty: 3 });
+  await wait();
+});
+
+test('la demande d’un ancien ticket ne bloque pas le nouveau', async () => {
+  await openBuy();
+  holdPrechecks();
+  type('stop', '73,5');
+  await wait(DEBOUNCE);
+  coach.state.ticket = Object.assign({}, coach.state.ticket);
+  click('confirm');
+  assert.strictEqual(calls('/orders').length, 1);
+  await wait();
+});
+
+test('plus de 20 s sans réponse : débloqué', async () => {
+  await openBuy();
+  holdPrechecks();
+  type('stop', '73,5');
+  await wait(DEBOUNCE);
+  const now = Date.now;
+  const later = (ms) => { const at = now() + ms; Date.now = () => at; };
+  try {
+    later(15000);
+    blocked('15 s');
+    later(21000);
+    click('confirm');
+    assert.strictEqual(calls('/orders').length, 1);
+  } finally {
+    Date.now = now;
+  }
+  await wait();
 });
