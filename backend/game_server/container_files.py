@@ -104,12 +104,20 @@ def _is_dir(info: dict) -> bool:
     return bool(info["mode"] & _IS_DIR)
 
 
+def volumes(container) -> List[str]:
+    """Les dossiers du conteneur où un volume est monté."""
+    return [mount["Destination"] for mount in container.attrs.get("Mounts") or []]
+
+
+def inside(path: str, folder: str) -> bool:
+    return f"{path}/".startswith(f"{folder}/")
+
+
 def _reachable(container, *paths) -> bool:
     """`_run` peut-il agir sur ces chemins ? Éteint, seulement dans les volumes :
     ailleurs, `rm` réussirait dans le conteneur jetable sans rien supprimer ici."""
-    volumes = [mount["Destination"] for mount in container.attrs.get("Mounts") or []]
     return container.status == "running" or all(
-        any(f"{path}/".startswith(f"{volume}/") for volume in volumes) for path in paths)
+        any(inside(path, volume) for volume in volumes(container)) for path in paths)
 
 
 def _run(container, args: List[str]):
@@ -124,13 +132,14 @@ def _run(container, args: List[str]):
     return code, (out or b"").decode("utf-8", "replace"), (err or b"").decode("utf-8", "replace").strip()
 
 
-def _put(container, path: str, member: tarfile.TarInfo, source=None):
+def _put(container, path: str, *members: tarfile.TarInfo, source=None):
     """Pose un fichier ou un dossier. Docker remplace ce qui porte déjà ce nom,
     y compris un dossier entier : l'appelant a vérifié avant."""
-    member.name, member.mtime = posixpath.basename(path), int(time.time())
     with tempfile.TemporaryFile() as archive:
         with tarfile.open(fileobj=archive, mode="w") as tar:
-            tar.addfile(member, source)
+            for member in members:
+                member.name, member.mtime = posixpath.basename(path), int(time.time())
+                tar.addfile(member, source)
         archive.seek(0)
         container.put_archive(posixpath.dirname(path), archive)
 
@@ -176,7 +185,7 @@ def write(docker_id: str, path: str, source, size: int = None):
                 raise ValueError("Dossier introuvable")
             member = _owned_like(_member(container, parent[0])[0], 0o644)
         member.size = size
-        _put(container, path, member, source)
+        _put(container, path, member, source=source)
 
 
 def decode(data: Optional[bytes]) -> str:
@@ -288,6 +297,51 @@ def remove(docker_id: str, path: str):
         code, _, err = _run(container, ["rm", "-rf", path])
         if code != 0 or _stat(container, path):
             raise RuntimeError(f"Suppression impossible: {err or 'le fichier est toujours là'}")
+
+
+def empty(container, path: str, dry_run: bool = False):
+    """Vide un dossier d'un serveur ÉTEINT ; le dossier reste, avec son propriétaire et ses
+    droits. `dry_run` : s'assurer qu'on saura le faire, sans rien toucher."""
+    inner = [volume for volume in volumes(container) if volume != path and inside(volume, path)]
+    kept = {path}  # Linux refuse de supprimer un point de montage et les dossiers au-dessus
+    for folder in inner:
+        while folder != path:
+            kept.add(folder)
+            folder = posixpath.dirname(folder)
+
+    if _reachable(container, path):
+        spared = [arg for folder in sorted(kept - {path}) for arg in ("!", "-path", folder)]
+        # Sans délai : couper `docker` laisserait la suppression continuer toute seule, et
+        # emporter ce qu'on repose ensuite. Le nom refuse un second vidage pendant le premier.
+        r = subprocess.run(
+            ["docker", "run", "--rm", "--name", f"omen-vidage-{container.id[:12]}",
+             "--volumes-from", container.id, "busybox", "find", path,
+             *(["-maxdepth", "0"] if dry_run else ["-mindepth", "1", *spared, "-delete"])],
+            capture_output=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"impossible de vider {path} : {r.stderr.decode('utf-8', 'replace').strip()}")
+    elif inner:
+        raise RuntimeError(f"impossible de vider {path} : un volume est monté dedans ({inner[0]})")
+    elif not dry_run:
+        folder, _ = _member(container, path)
+        if folder.isdir():  # une image peut avoir un programme nommé /server
+            # Docker met un fichier à la place du dossier entier, puis un dossier neuf
+            new = _owned_like(folder, folder.mode)
+            new.type = tarfile.DIRTYPE
+            _put(container, path, tarfile.TarInfo(), new)
+    if dry_run:
+        return
+
+    # `find` annonce une réussite même quand un fichier a résisté
+    chunks, _ = container.get_archive(path)
+    try:
+        with tarfile.open(fileobj=_Stream(chunks), mode="r|") as tar:
+            for member in tar:
+                left = posixpath.join(posixpath.dirname(path), member.name)
+                if left not in kept:
+                    raise RuntimeError(f"impossible de vider {path} : {left} est toujours là")
+    finally:
+        chunks.close()
 
 
 def rename(docker_id: str, old: str, new: str):

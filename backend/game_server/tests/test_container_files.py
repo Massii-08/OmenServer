@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, UploadFile
 
 from backend.auth.models import User
 from backend.database import get_db
-from backend.game_server import files_router, players_router, router as gs, settings_router
+from backend.game_server import container_files, files_router, players_router, router as gs, settings_router
 from backend.game_server.tests.conftest import OWNER_ID, build_client
 from backend.game_server.tests.faux_docker import ErreurDocker, FauxConteneur, brancher
 
@@ -372,6 +372,24 @@ def test_un_echec_est_dit(serveur, client):
     assert r.status_code >= 400
     r = client.post(f"{BASE}/files/mkdir", json={"path": "/server.properties"})
     assert r.status_code == 400 and serveur.lire("/data/server.properties") == PROPRIETES
+
+
+@pytest.mark.parametrize("volumes,reste", [
+    (["/data"], []), ([], []), (["/data", "/data/world/region"], ["/data/world", "/data/world/region"]),
+], ids=["volume", "sans-volume", "volumes-imbriqués"])
+def test_vider_un_dossier_le_laisse_a_son_proprietaire(eteint, volumes, reste):
+    eteint.volumes = volumes
+    eteint.ecrire("/data/world/region/r.0.0.mca", b"monde")
+    eteint.ecrire("/data/.cache/x/.y", b"x")
+    eteint.ecrire("/data.txt", b"x")
+    eteint.proprietaires["/data"] = (1234, 1000)
+    eteint.hote("/data").chmod(0o750)
+    avant = eteint.arbre()
+
+    container_files.empty(eteint, "/data", dry_run=True)
+    assert eteint.arbre() == avant
+    container_files.empty(eteint, "/data")
+    assert eteint.arbre() == {chemin: avant[chemin] for chemin in ["/data", "/data.txt", *reste]}
 
 
 # --- Illisible ne veut pas dire vide -----------------------------------------

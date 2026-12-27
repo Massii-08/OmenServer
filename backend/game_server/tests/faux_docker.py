@@ -9,9 +9,13 @@ Il reprend les règles de Docker et de Linux dont dépendent les données :
 - une commande lancée dans le conteneur y tourne en root, le jeu non ;
 - Linux refuse un argument de commande de 128 Kio ou plus ;
 - un conteneur arrêté n'exécute rien : il faut un conteneur jetable à côté, qui
-  ne voit que les volumes de l'autre.
+  ne voit que les volumes de l'autre ;
+- un volume monté dans un dossier ne se supprime pas (« occupé »), ni les dossiers
+  au-dessus ; le reste part quand même, et le `find` de busybox rend 0 malgré tout ;
+- le SDK garde l'état lu au premier appel : seul un `reload` voit le serveur rallumé.
 """
 
+import fnmatch
 import io
 import os
 import posixpath
@@ -50,6 +54,16 @@ class FauxConteneur:
         self.proprietaires = {}   # chemin -> (uid, gid) ; 1000 = le serveur de jeu
         self.refus = {}           # commande -> message d'erreur
         self.plein = False        # disque plein : plus rien ne s'écrit
+        self.a_chaque_fichier = None  # appelé avant chaque fichier posé : pour échouer au milieu
+        self.indestructibles = ()     # chemins que rien n'arrive à supprimer
+        self.docker_run = None    # ce qui empêche `docker run` : un message, ou une exception
+        self.vrai_statut = None   # changé dans Docker, pas encore relu
+
+    def start(self):
+        self.status = "running"
+
+    def reload(self):
+        self.status, self.vrai_statut = self.vrai_statut or self.status, None
 
     @property
     def attrs(self):
@@ -76,6 +90,15 @@ class FauxConteneur:
     def acces(self, chemin):
         """(propriétaire, droits) d'un fichier du conteneur."""
         return self.proprietaires.get(chemin, (1000, 1000)), stat.S_IMODE(self.hote(chemin).stat().st_mode)
+
+    def _chemin(self, entree):
+        return f"/{entree.relative_to(self.racine)}"
+
+    def arbre(self):
+        """Tout le conteneur : chemin → cible d'un lien, ou (contenu, propriétaire, droits)."""
+        return {self._chemin(e): os.readlink(e) if e.is_symlink() else
+                (None if e.is_dir() else e.read_bytes(), *self.acces(self._chemin(e)))
+                for e in self.racine.rglob("*")}
 
     # --- Archives ---
 
@@ -128,6 +151,8 @@ class FauxConteneur:
         contenu = data if isinstance(data, bytes) else data.read()
         with tarfile.open(fileobj=io.BytesIO(contenu)) as tar:
             for membre in tar:
+                if self.a_chaque_fichier:
+                    self.a_chaque_fichier(membre.name)
                 if membre.issym():  # comme `createTarFile` de Docker
                     ici = posixpath.dirname(posixpath.join(chemin, membre.name))
                     if not posixpath.normpath(f"{ici}/{membre.linkname}").startswith(chemin):
@@ -135,16 +160,31 @@ class FauxConteneur:
                 cible = self.hote(chemin) / membre.name
                 if cible.is_symlink() or cible.is_file() or (cible.is_dir() and not membre.isdir()):
                     self._effacer(cible)
+                for absent in [d for d in cible.parents if not d.exists()]:
+                    self.proprietaires[self._chemin(absent)] = (0, 0)  # créé par Docker, en root
                 tar.extract(membre, self.hote(chemin), filter="fully_trusted")
                 self.proprietaires[posixpath.join(chemin, membre.name)] = (membre.uid, membre.gid)
         return True
 
     @staticmethod
-    def _effacer(cible):
-        if cible.is_dir() and not cible.is_symlink():
-            shutil.rmtree(cible)
-        else:
-            cible.unlink()
+    def _contenu(cible):
+        """Tout ce que contient un dossier, chaque dossier après ce qu'il contient."""
+        return sorted(cible.rglob("*"), reverse=True) if cible.is_dir() and not cible.is_symlink() else []
+
+    def _retirer(self, entree) -> bool:
+        """Supprime un fichier ou un dossier vide ; faux s'il résiste."""
+        chemin = self._chemin(entree)
+        dossier = entree.is_dir() and not entree.is_symlink()
+        if chemin in self.volumes or chemin in self.indestructibles or (dossier and any(entree.iterdir())):
+            return False
+        entree.rmdir() if dossier else entree.unlink()
+        self.proprietaires.pop(chemin, None)
+        return True
+
+    def _effacer(self, cible):
+        """Comme `rm -rf` : tout ce qui peut partir part, même après un refus."""
+        if [e for e in [*self._contenu(cible), cible] if not self._retirer(e)]:
+            raise ErreurDocker(500, f"unlinkat {self._chemin(cible)}: device or resource busy")
 
     # --- Commandes ---
 
@@ -165,7 +205,7 @@ class FauxConteneur:
         if cmd[0] in self.refus:
             return 1, b"", self.refus[cmd[0]]
         if cmd[0] == "find":
-            return self._find(cmd)
+            return self._find(cmd) if cmd[1] == "-H" else self._vider(*cmd[1:])
         if cmd[:2] == ["sh", "-c"] and cmd[2].startswith("ls -la --time-style=long-iso"):
             return self._find(["find", "-H", cmd[2].split('"')[1]], ls=True)
         if self.plein and ">" in cmd[-1]:
@@ -202,10 +242,22 @@ class FauxConteneur:
                           else f"{droits}|{i.st_size}|{int(i.st_mtime)}|{posixpath.join(cmd[2], entree.name)}")
         return 0, "\n".join(lignes).encode(), b""
 
+    def _vider(self, dossier, *options):
+        """`find <dossier> -maxdepth 0` regarde seulement ; `-mindepth 1 [! -path <motif>]… -delete` vide."""
+        if not self.hote(dossier).is_dir():
+            return 1, b"", b"No such file or directory"
+        if options == ("-maxdepth", "0"):
+            return 0, dossier.encode(), b""
+        motifs = options[4:-1:3]
+        assert options == ("-mindepth", "1", *(o for m in motifs for o in ("!", "-path", m)), "-delete"), options
+        restes = [self._chemin(e) for e in self._contenu(self.hote(dossier))
+                  if not any(fnmatch.fnmatchcase(self._chemin(e), m) for m in motifs) and not self._retirer(e)]
+        return 0, b"", "".join(f"find: {r}: Resource busy\n" for r in restes).encode()
+
     # --- Le programme `docker` ---
 
     def cli(self, args, **kw):
-        """`docker cp` et `docker run --rm --volumes-from <id> busybox …`."""
+        """`docker cp` et `docker run --rm [--name <nom>] --volumes-from <id> busybox …`."""
         if args[0] != "docker":
             return _vrai_run(args, **kw)
         if args[:2] == ["docker", "cp"]:
@@ -214,14 +266,22 @@ class FauxConteneur:
             if kw.get("check"):
                 r.check_returncode()
             return r
-        assert args[:6] == ["docker", "run", "--rm", "--volumes-from", self.id, "busybox"], args
-        self.journal.append(args[6:])
-        vus = [self._cible(a) if args[6] == "find" else a for a in args[6:] if a.startswith("/")]
+        options, cmd = args[:args.index("busybox")], args[args.index("busybox") + 1:]
+        assert options in (["docker", "run", "--rm", *nom, "--volumes-from", self.id]
+                           for nom in ([], ["--name", f"omen-vidage-{self.id}"])), args
+        # Couper `docker` au bout d'un délai laisserait la suppression continuer toute seule
+        assert "-delete" not in cmd or ("--name" in options and not kw.get("timeout")), (args, kw)
+        self.journal.append(cmd)
+        vus = [self._cible(a) if cmd[0] == "find" else a for a in cmd if a.startswith("/")]
         hors_volume = [a for a in vus if not any(f"{a}/".startswith(f"{v}/") for v in self.volumes)]
-        if hors_volume:
-            code, sortie, erreur = int(args[6] != "rm"), b"", f"{hors_volume[0]}: No such file or directory".encode()
+        if isinstance(self.docker_run, Exception):
+            raise self.docker_run
+        if self.docker_run:
+            code, sortie, erreur = 125, b"", self.docker_run.encode()
+        elif hors_volume:
+            code, sortie, erreur = int(cmd[0] != "rm"), b"", f"{hors_volume[0]}: No such file or directory".encode()
         else:
-            code, sortie, erreur = self._commande(args[6:])
+            code, sortie, erreur = self._commande(cmd)
         if kw.get("text"):
             sortie, erreur = sortie.decode(), erreur.decode()
         r = subprocess.CompletedProcess(args, code, sortie, erreur)
@@ -257,6 +317,7 @@ def brancher(monkeypatch, conteneur):
     def get(docker_id):
         if docker_id != conteneur.id:
             raise ErreurDocker(404, f"No such container: {docker_id}")
+        conteneur.reload()
         return conteneur
 
     client = type("Client", (), {"containers": type("C", (), {"get": staticmethod(get)})(),
