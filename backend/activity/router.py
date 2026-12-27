@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
+from backend.auth.access_control import require_resource_access
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.game_server.models import GameServer
@@ -56,6 +57,7 @@ def get_activity(
     db: Session = Depends(get_db),
 ):
     """Retourne l'historique d'activité du serveur."""
+    require_resource_access(current_user, "server", server_id, db)
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")
@@ -72,6 +74,7 @@ def add_activity(
     db: Session = Depends(get_db),
 ):
     """Ajouter une entrée manuellement."""
+    require_resource_access(current_user, "server", server_id, db, "manage")
     server = db.query(GameServer).filter(GameServer.id == server_id).first()
     if not server:
         raise HTTPException(status_code=404, detail="Serveur non trouvé")

@@ -28,6 +28,7 @@ MODULE_PREFIXES = (
     "backend.webserver.",
     "backend.network.",
     "backend.monitoring.container_router",
+    "backend.activity.",
 )
 
 RESOURCE_IDS = {"server_id", "bot_id", "task_id", "site_id", "device_id"}
