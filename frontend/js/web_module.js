@@ -5,7 +5,8 @@
  * hébergés via Docker (Nginx, Node.js, PHP, Python).
  */
 const WebModule = {
-    _sites: [],
+    _sites: null,               // null = liste pas encore lue
+    _journal: null,             // dernier journal demandé
     _refreshInterval: null,
 
     async render(container) {
@@ -27,8 +28,10 @@ const WebModule = {
             <div id="web-site-detail" style="display:none;margin-top:20px;"></div>
         `;
 
-        await this.loadSites();
+        this._sites = null;
+        // Armé avant l'attente : page quittée pendant le chargement, unload() l'arrête.
         this._refreshInterval = setInterval(() => this.loadSites(), 6000);
+        await this.loadSites();
     },
 
     unload() {
@@ -40,7 +43,11 @@ const WebModule = {
 
     async loadSites() {
         const r = await Auth.apiCall('/api/websites');
-        if (!r || !r.ok) return;
+        if (!r || !r.ok) {
+            const grid = document.getElementById('web-sites-grid');
+            if (grid && !this._sites) grid.innerHTML = await Auth.echec(r, 'WebModule.loadSites()');
+            return;                          // une liste déjà affichée reste
+        }
         this._sites = await r.json();
         this._renderGrid();
     },
@@ -91,8 +98,8 @@ const WebModule = {
                         ` : ''}
                         <div style="display:flex;gap:6px;">
                             ${s.status === 'running'
-                                ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();WebModule.stopSite(${s.id})" style="font-size:11px;padding:4px 12px;">Stop</button>`
-                                : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();WebModule.startSite(${s.id})" style="font-size:11px;padding:4px 12px;">Start</button>`
+                                ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();WebModule.stopSite(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('common.stop')}</button>`
+                                : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();WebModule.startSite(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('common.start')}</button>`
                             }
                             <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();WebModule.showLogs(${s.id})" style="font-size:11px;padding:4px 12px;">${Lang.t('web.logs_title')}</button>
                             <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();WebModule.deleteSite(${s.id})" style="font-size:11px;padding:4px 8px;color:var(--danger);">${Lang.t('common.delete')}</button>
@@ -143,7 +150,6 @@ const WebModule = {
     async createSite() {
         const name = document.getElementById('web-name')?.value?.trim();
         const type = document.getElementById('web-type')?.value || 'static';
-        const port = parseInt(document.getElementById('web-port')?.value) || 3000;
         const desc = document.getElementById('web-desc')?.value?.trim() || '';
         const gitUrl = document.getElementById('web-git')?.value?.trim() || '';
         const msg = document.getElementById('web-create-msg');
@@ -159,7 +165,7 @@ const WebModule = {
 
         if (r && r.ok) {
             document.getElementById('web-create-form').style.display = 'none';
-            if (typeof Toast !== 'undefined') Toast.success(`${name} `);
+            Toast.success(`${name} — ${Lang.t('web.created')}`);
             await this.loadSites();
         } else {
             const err = r ? await r.json().catch(() => ({})) : {};
@@ -176,14 +182,18 @@ const WebModule = {
     async stopSite(id) {
         const r = await Auth.apiCall(`/api/websites/${id}/stop`, { method: 'POST' });
         if (r && r.ok) await this.loadSites();
+        else Toast.error(await Auth.motif(r));
     },
 
     async deleteSite(id) {
         if (!confirm(Lang.t('web.delete_confirm'))) return;
         const r = await Auth.apiCall(`/api/websites/${id}`, { method: 'DELETE' });
         if (r && r.ok) {
-            document.getElementById('web-site-detail').style.display = 'none';
+            const detail = document.getElementById('web-site-detail');
+            if (detail) detail.style.display = 'none';
             await this.loadSites();
+        } else {
+            Toast.error(await Auth.motif(r));
         }
     },
 
@@ -192,9 +202,13 @@ const WebModule = {
         if (!detail) return;
         detail.style.display = 'block';
 
+        const demande = this._journal = {};
         const lr = await Auth.apiCall(`/api/websites/${id}/logs`);
-        const data = lr && lr.ok ? await lr.json() : { logs: [] };
-        const site = this._sites.find(s => s.id === id);
+        const lu = !!(lr && lr.ok);
+        const data = lu ? await lr.json() : await Auth.echec(lr, `WebModule.showLogs(${id})`);
+        if (demande !== this._journal) return;       // un autre journal a été demandé entre-temps
+        if (!lu) { detail.innerHTML = `<div class="card">${data}</div>`; return; }
+        const site = (this._sites || []).find(s => s.id === id);
 
         detail.innerHTML = `
             <div class="card">
