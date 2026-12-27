@@ -9,7 +9,7 @@ Gère le cycle de vie du scheduler :
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -26,6 +26,11 @@ logger = logging.getLogger("omenserver")
 
 # Instance globale du scheduler
 _scheduler: BackgroundScheduler = None
+
+# Rattrapage au démarrage : laisser le panel et les serveurs se relever, puis une
+# tâche à la fois
+_CATCH_UP_DELAY = timedelta(minutes=10)
+_CATCH_UP_GAP = timedelta(minutes=2)
 
 
 def auto_backup(server: GameServer, db) -> dict:
@@ -125,7 +130,9 @@ def _execute_task(task_id: int):
         # « Dernier » sur le site : une exécution ratée n'en est pas une
         if done:
             task.last_run = datetime.utcnow()
-        task.next_run = compute_next_run(task)
+        # L'échéance armée, pas « fin de l'exécution + intervalle »
+        job = _scheduler.get_job(f"task_{task.id}") if _scheduler else None
+        task.next_run = _utc(job.next_run_time) if job else compute_next_run(task)
         db.commit()
 
     except Exception as e:
@@ -245,9 +252,8 @@ def start_scheduler():
     db = SessionLocal()
     try:
         tasks = db.query(ScheduledTask).filter(ScheduledTask.enabled == True).all()
-        for task in tasks:
-            _add_job(task)
-        db.commit()  # les échéances recalculées sont celles que le site affiche
+        _resume_tasks(tasks)
+        db.commit()  # les échéances armées sont celles que le site affiche
         logger.info(f"⏰ Scheduler démarré: {len(tasks)} tâche(s) active(s)")
 
         # Panel coupé pendant une sauvegarde : Minecraft n'enregistre plus tout seul
@@ -335,12 +341,34 @@ def compute_next_run(task: ScheduledTask) -> datetime:
     """Prochaine échéance, lue sur le déclencheur lui-même (UTC sans fuseau, comme
     en base) : l'heure et les jours choisis sont ceux de l'horloge locale."""
     trigger = _build_trigger(task)
-    due = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
+    return _utc(trigger.get_next_fire_time(None, datetime.now(trigger.timezone)))
+
+
+def _utc(due: datetime) -> datetime:
+    """Une échéance d'APScheduler, telle que la base la garde."""
     return due.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _add_job(task: ScheduledTask):
-    """Ajoute une tâche au scheduler APScheduler."""
+def _resume_tasks(tasks):
+    """Arme les tâches au démarrage. L'échéance gardée en base fait foi : sans elle,
+    chaque redémarrage repousserait une tâche de 24 h, qui ne partirait jamais. Déjà
+    passée, elle est rattrapée une fois ; à heure fixe, pour une sauvegarde seulement
+    (un redémarrage ou un bot doit partir à l'heure dite ou pas du tout)."""
+    now = datetime.utcnow()
+    slot = now + _CATCH_UP_DELAY
+    for task in sorted(tasks, key=lambda t: t.next_run or now):
+        due = compute_next_run(task)
+        kept = task.next_run
+        if kept and (not task.schedule_time or task.task_type == "backup"):
+            if kept <= now:
+                kept, slot = slot, slot + _CATCH_UP_GAP
+            due = min(due, kept)
+        _add_job(task, due)
+
+
+def _add_job(task: ScheduledTask, due: datetime = None):
+    """Ajoute une tâche au scheduler APScheduler. `due` : première échéance (UTC sans
+    fuseau), sinon celle du déclencheur."""
     global _scheduler
     if not _scheduler:
         return
@@ -355,17 +383,20 @@ def _add_job(task: ScheduledTask):
 
     if task.enabled:
         trigger = _build_trigger(task)
+        task.next_run = due or compute_next_run(task)
         target_label = f"server #{task.server_id}" if task.server_id else f"bot #{task.bot_id}"
         _scheduler.add_job(
             _execute_task,
             trigger=trigger,
+            next_run_time=task.next_run.replace(tzinfo=timezone.utc),
             args=[task.id],
             id=job_id,
             name=f"{task.task_type} - {target_label}",
             replace_existing=True,
+            # Par défaut, une échéance ratée d'une seconde (machine figée) est sautée
+            misfire_grace_time=3600,
+            coalesce=True,
         )
-
-        task.next_run = compute_next_run(task)
 
 
 def add_task(task: ScheduledTask):

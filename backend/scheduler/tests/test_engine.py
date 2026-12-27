@@ -4,6 +4,8 @@ Le planificateur est un double qui note les jobs posés : aucun fil, aucune
 attente, et les échéances se lisent directement sur les déclencheurs.
 """
 
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy.orm import sessionmaker
 
@@ -27,6 +29,9 @@ class FauxPlanificateur:
 
     def remove_job(self, id):
         del self.jobs[id]
+
+    def get_job(self, id):
+        return SimpleNamespace(**self.jobs[id]) if id in self.jobs else None
 
 
 @pytest.fixture
