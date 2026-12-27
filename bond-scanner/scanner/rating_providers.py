@@ -268,15 +268,17 @@ class _Cache:
         return entry
 
     def set(self, isin: str, rating: str, agency: str, source: str, url: str = ''):
-        with json_store.update(self.path) as data:
-            data[isin] = {
-                'rating': rating,
-                'agency': agency,
-                'source': source,
-                'url': url,  # URL Fitch vérifiable (fix 2026-05-29)
-                'date': date.today().isoformat(),
-            }
-        self._data = data
+        # En mémoire d'abord : la note vaut pour ce scan même si le disque refuse.
+        self._data[isin] = entry = {
+            'rating': rating,
+            'agency': agency,
+            'source': source,
+            'url': url,  # URL Fitch vérifiable (fix 2026-05-29)
+            'date': date.today().isoformat(),
+        }
+        data = json_store.change(self.path, lambda d: d.update({isin: entry}))
+        if data is not None:
+            self._data = data
 
 
 # ============================================================================

@@ -12,7 +12,7 @@ from excel.report_generator import ReportGenerator
 from filter.criteria import ScanCriteria
 from scanner import bond_scanner as module
 from scanner.bond_scanner import BondScanner
-from scanner.fitch_isin import FitchIsinClient, FitchNoAnswer
+from scanner.fitch_isin import FitchIsinClient
 from scanner.market_scraper import MarketScraper
 from scanner.models import ScannedBond
 from scanner.rating_providers import _Cache
@@ -64,8 +64,9 @@ def senza_attese(monkeypatch):
     Risposta({"data": {"search": None}, "errors": [{"message": "x"}]})])
 def test_senza_risposta_non_si_sa_niente(tmp_path, guasto):
     client = _client(tmp_path, {A: guasto})
-    with pytest.raises(FitchNoAnswer):
+    with pytest.raises(Exception) as errore:        # None vorrebbe dire « non coperto »
         client.fetch(A)
+    assert type(errore.value).__name__ == "FitchNoAnswer"
     assert client.cache.get(A) is None
     assert client._consecutive_fail == 1
 

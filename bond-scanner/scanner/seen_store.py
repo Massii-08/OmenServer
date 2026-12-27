@@ -61,16 +61,13 @@ class SeenStore:
 
     def add_many(self, isins: Iterable[str], reason: str = '') -> int:
         """Enregistre des ISINs rejetés (date du jour). Returns nb nouveaux/MAJ."""
-        today = date.today().isoformat()
-        n = 0
-        with json_store.update(self.path) as data:
-            for isin in isins:
-                if not isin:
-                    continue
-                data[isin] = {'date': today, 'reason': reason[:40]}
-                n += 1
+        entry = {'date': date.today().isoformat(), 'reason': reason[:40]}
+        new = {isin: entry for isin in isins if isin}
+        data = json_store.change(self.path, lambda d: d.update(new))
+        if data is None:
+            return 0
         self._data = data
-        return n
+        return len(new)
 
     def count(self) -> int:
         return len(self._data)
@@ -78,18 +75,22 @@ class SeenStore:
     def prune(self) -> int:
         """Supprime les entrées expirées (> 60j). Returns nb supprimés."""
         today = date.today()
-        removed = 0
-        with json_store.update(self.path) as data:
+        removed = []
+
+        def edit(data):
             for isin, entry in list(data.items()):
                 try:
                     if today - date.fromisoformat(entry.get('date', '')) <= SEEN_TTL:
                         continue
                 except ValueError:
                     pass
-                del data[isin]
-                removed += 1
+                removed.append(data.pop(isin))
+
+        data = json_store.change(self.path, edit)
+        if data is None:
+            return 0
         self._data = data
-        return removed
+        return len(removed)
 
     def reset(self) -> int:
         n = len(self._data)

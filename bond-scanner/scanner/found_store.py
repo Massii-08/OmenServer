@@ -59,9 +59,10 @@ class FoundStore:
         Returns:
             Nombre de NOUVEAUX ISINs ajoutés (les déjà-présents ne comptent pas).
         """
-        added = 0
+        added = []
         today = date.today().isoformat()
-        with json_store.update(self.path) as data:
+
+        def edit(data):
             for b in bonds:
                 isin = getattr(b, 'isin', None)
                 if not isin or isin in data:
@@ -71,9 +72,13 @@ class FoundStore:
                     'name': (getattr(b, 'name', '') or '')[:80],
                     'rating': getattr(b, 'rating', None),
                 }
-                added += 1
+                added.append(isin)
+
+        data = json_store.change(self.path, edit)
+        if data is None:
+            return 0
         self._data = data
-        return added
+        return len(added)
 
     def count(self) -> int:
         """Nombre total d'ISINs enregistrés."""

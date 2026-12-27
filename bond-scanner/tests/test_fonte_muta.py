@@ -13,7 +13,6 @@ import main as programma
 from filter.criteria import ScanCriteria
 from scanner import bond_scanner as module
 from scanner.bond_scanner import BondScanner
-from scanner.fitch_isin import FitchNoAnswer
 from scanner.models import ScannedBond
 
 
@@ -99,7 +98,7 @@ def test_deutsche_boerse_giu_non_e_una_scansione_riuscita(mercato, tmp_path, cap
 
 def test_fitch_giu_dall_inizio_non_e_una_scansione_riuscita(mercato, tmp_path):
     mercato.listing = {"EUR": [_bond("XS00000000%02d" % i) for i in range(9)]}
-    mercato.fitch = FitchNoAnswer("TLS")
+    mercato.fitch = ConnectionError("TLS")
     stats = _scan(tmp_path)
     assert "Fitch" in stats["error"] and stats["total_errors"] == 5
 
