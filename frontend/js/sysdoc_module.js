@@ -984,6 +984,8 @@ python3 -m venv venv
             this._logEvent('ok', `Connecté au hub en tant que viewer ${this._username}`);
             // Demande l'état du monitoring à l'agent (pour savoir s'il faut
             // afficher le bouton "Démarrer" ou directement les données).
+            // Sans PC choisi, c'est la liste des machines qui le fera.
+            if (!this._selectedMachine) return;
             this._send({ command: 'QUERY_STATE' });
             this._send({ command: 'LIST_ACTIONS' });
         };

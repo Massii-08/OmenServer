@@ -3771,11 +3771,8 @@ select:-webkit-autofill {
 }
 .proc-table tr.group-header:hover td { background: var(--bg-elev-3); }
 .proc-table tr.group-header td { font-weight: 500; }
-.proc-table tr.group-header td.gh-name {
-    display: flex;
-    align-items: center;
-    gap: var(--s-2);
-}
+/* Pas de flex ici : la cellule ne prendrait plus la hauteur de sa ligne */
+.proc-table tr.group-header td.gh-name > * { vertical-align: middle; }
 .proc-table .caret {
     display: inline-block;
     width: 10px;

@@ -135,3 +135,15 @@ test('visites répétées : Échap ferme la confirmation, sans écouteur de plus
     await site.document.dispatchEvent(Object.assign(new site.fenetre.Event('keydown'), { key: 'Escape' }));
     assert.ok(!site.id('sysdoc-modal-backdrop').classList.contains('open'));
 });
+
+test('ouverture sans aucun PC : rien ne lui est demandé, et le journal ne montre pas d\'erreur', async () => {
+    const site = ouvrir({ api: { 'GET /api/sysdoc/me': { username: 'essai', is_admin: true } } });
+    await site.lire('App').navigateTo('sysdoc');
+    await site.horloge.avancer(200);
+    const prise = site.prises.at(-1);
+    const dire = ouvrirPrise(prise);
+    assert.ok(!/ERR/.test(site.id('sysdoc-events').textContent), site.id('sysdoc-events').textContent);
+    // Le PC qui se connecte ensuite est bien interrogé
+    dire({ type: 'machines_update', data: { machines: ['tour'] } });
+    assert.deepEqual(prise.envois.slice(1).map(e => JSON.parse(e)), [{ command: 'QUERY_STATE', target_machine: 'tour' }, { command: 'LIST_ACTIONS', target_machine: 'tour' }]);
+});
