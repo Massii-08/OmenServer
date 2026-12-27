@@ -208,7 +208,7 @@
 
             async _checkInviteCode(code) {
                 try {
-                    const r = await fetch(`/api/auth/invite-info/${code}`);
+                    const r = await fetch(`/api/auth/invite-info/${encodeURIComponent(code)}`);
                     const info = document.getElementById('join-role-info');
                     if (r.ok) {
                         const data = await r.json();
@@ -235,7 +235,7 @@
                 if (password.length < 8) { errorEl.textContent = Lang.t('login.password_min'); errorEl.classList.add('show'); return; }
 
                 try {
-                    const r = await fetch(`/api/auth/join/${code}`, {
+                    const r = await fetch(`/api/auth/join/${encodeURIComponent(code)}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ username, password }),
@@ -243,7 +243,7 @@
 
                     if (r.ok) {
                         const data = await r.json();
-                        localStorage.setItem('omen_token', data.access_token);
+                        Auth.setSession(data.access_token, data.user);
                         window.location.href = '/';
                     } else {
                         const err = await r.json().catch(() => ({}));

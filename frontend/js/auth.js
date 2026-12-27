@@ -125,6 +125,9 @@ const Auth = {
                 return null;
             }
 
+            // Saisie refusée : FastAPI rend une LISTE d'erreurs, les écrans attendent une phrase
+            if (response.status === 422) return await this._saisieRefusee(response);
+
             return response;
         } catch (error) {
             console.error('Erreur API:', error);
@@ -132,6 +135,21 @@ const Auth = {
             this.showNetworkError();
             return null;
         }
+    },
+
+    /** 422 : remplace la liste d'erreurs par « champ : motif » (sinon l'écran affiche « [object Object] »). */
+    async _saisieRefusee(response) {
+        const corps = await response.json().catch(() => ({}));
+        if (Array.isArray(corps.detail)) {
+            corps.detail = corps.detail.map(e => `${(e.loc || []).slice(1).join('.')} : ${e.msg}`).join(' · ');
+        }
+        return new Response(JSON.stringify(corps), { status: 422, headers: { 'Content-Type': 'application/json' } });
+    },
+
+    /** Motif d'un refus à montrer à l'utilisateur : celui du serveur, sinon « Erreur ». */
+    async motif(response) {
+        const corps = response ? await response.json().catch(() => ({})) : {};
+        return corps.detail || Lang.t('common.error');
     },
 
     /**

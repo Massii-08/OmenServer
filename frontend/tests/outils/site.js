@@ -160,7 +160,7 @@ function ouvrir(o = {}) {
         confirm: dire('confirm'), prompt: dire('prompt'), alert: dire('alert'),
         CSS: { escape: s => String(s).replace(/[^\w-]/g, c => '\\' + c) },
         URL: class extends URL { static createObjectURL() { return 'blob:essai'; } static revokeObjectURL() {} },
-        URLSearchParams, Blob, FormData, TextDecoder, TextEncoder, AbortController, Event: Evenement, CustomEvent: Evenement, KeyboardEvent: Evenement,
+        URLSearchParams, Blob, FormData, Response, TextDecoder, TextEncoder, AbortController, Event: Evenement, CustomEvent: Evenement, KeyboardEvent: Evenement,
         Image: class { constructor() { return document.createElement('img'); } }, open: muet, scrollTo: muet, devicePixelRatio: 2,
         innerWidth: 1280, innerHeight: 800, getSelection: () => ({ removeAllRanges: muet, addRange: muet, toString: () => '' }),
     });
