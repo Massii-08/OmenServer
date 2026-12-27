@@ -4,7 +4,8 @@ Il reprend les règles de Docker et de Linux dont dépendent les données :
 - `get_archive(chemin)` rend un tar dont la racine porte le nom demandé ; un lien
   symbolique est rendu tel quel, avec sa cible résolue DANS le conteneur ;
 - `put_archive(chemin, tar)` extrait SOUS ce chemin, applique le propriétaire et
-  les droits du tar, et REMPLACE ce qui porte déjà le nom (même un dossier) ;
+  les droits du tar, et REMPLACE ce qui porte déjà le nom (même un dossier) ; un
+  lien qui sort de ce chemin arrête tout, sans défaire ce qui est déjà écrit ;
 - une commande lancée dans le conteneur y tourne en root, le jeu non ;
 - Linux refuse un argument de commande de 128 Kio ou plus ;
 - un conteneur arrêté n'exécute rien : il faut un conteneur jetable à côté.
@@ -116,6 +117,10 @@ class FauxConteneur:
         contenu = data if isinstance(data, bytes) else data.read()
         with tarfile.open(fileobj=io.BytesIO(contenu)) as tar:
             for membre in tar:
+                if membre.issym():  # comme `createTarFile` de Docker
+                    ici = posixpath.dirname(posixpath.join(chemin, membre.name))
+                    if not posixpath.normpath(f"{ici}/{membre.linkname}").startswith(chemin):
+                        raise ErreurDocker(500, f"invalid symlink {membre.name} -> {membre.linkname}")
                 cible = self.hote(chemin) / membre.name
                 if cible.is_symlink() or cible.is_file() or (cible.is_dir() and not membre.isdir()):
                     self._effacer(cible)

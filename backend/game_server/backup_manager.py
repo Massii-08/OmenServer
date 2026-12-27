@@ -174,7 +174,7 @@ def _copy_data(container, dest: Path) -> None:
 
 
 def _unwrap_archive(archive: Path, dest: Path) -> str:
-    """Réécrit `<nom>/data/world/…` en `world/…` et rend le dossier du conteneur
+    """Réécrit `<nom>/data/world/…` en `data/world/…` et rend le dossier du conteneur
     qui doit le recevoir (`/data`). Rien n'est extrait sur la machine hôte."""
     root = data_path = None
     with tarfile.open(archive, "r:gz") as source, tarfile.open(dest, "w") as out:
@@ -191,7 +191,7 @@ def _unwrap_archive(archive: Path, dest: Path) -> str:
             for path in [member.name] + ([member.linkname] if member.islnk() else []):
                 if path.startswith("/") or ".." in path.split("/") or not path.startswith(f"{root}/"):
                     raise RuntimeError(f"Membre d'archive non sûr : {path}")
-            _copy_member(source, member, out, lambda path: path[len(root) + 1:])
+            _copy_member(source, member, out, lambda path: data_path[1:] + path[len(root):])
         # Aller au bout du fichier contrôle aussi sa somme de contrôle
         while source.fileobj.read(1 << 20):
             pass
@@ -491,9 +491,11 @@ def restore_backup(server_id: int, backup_id: str, docker_id: str, backup_type: 
         restore_tar = temp_dir / "restore.tar"
         data_path = _unwrap_archive(backup_path, restore_tar)
 
-        # 2. Envoyer au conteneur
+        # 2. Envoyer au conteneur, à partir de sa racine : un lien qui sort du
+        # dossier d'extraction arrêterait Docker au milieu du monde
+        container.get_archive(data_path)[0].close()  # erreur si ce dossier n'existe pas
         with open(restore_tar, "rb") as f:
-            if not container.put_archive(data_path, f):
+            if not container.put_archive("/", f):
                 raise RuntimeError("Docker a refusé les données")
 
         # 3. Nettoyer

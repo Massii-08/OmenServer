@@ -91,10 +91,10 @@ def test_traversal_and_absolute_members_are_refused(tmp_path, name):
 def test_symlink_is_only_forwarded_to_the_container(tmp_path):
     data_path, members, on_host = _unwrap(_archive(tmp_path, "save/data/link", linkname="/etc/passwd"))
     assert data_path == "/data"
-    assert [(m.name, m.issym(), m.linkname) for m in members] == [("link", True, "/etc/passwd")]
+    assert [(m.name, m.issym(), m.linkname) for m in members] == [("data/link", True, "/etc/passwd")]
     assert on_host == ["archive.tar.gz", "restore.tar", "travail"]
 
 
 def test_clean_member_keeps_its_path(tmp_path):
     data_path, members, _ = _unwrap(_archive(tmp_path, "save/data/world/level.dat"))
-    assert (data_path, [m.name for m in members]) == ("/data", ["world/level.dat"])
+    assert (data_path, [m.name for m in members]) == ("/data", ["data/world/level.dat"])

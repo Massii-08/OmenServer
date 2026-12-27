@@ -99,6 +99,31 @@ def test_liens_droits_et_noms_longs_survivent_a_l_aller_retour(serveur):
     assert os.readlink(serveur.racine / "data" / "monde-actuel") == "world"
 
 
+def test_un_lien_qui_sort_de_data_n_arrete_pas_la_restauration_au_milieu(serveur):
+    """Docker n'extrait pas un lien qui sort du dossier d'extraction, et ce qu'il a
+    déjà écrit reste : un monde mi-ancien mi-neuf."""
+    os.symlink("../var/journaux", serveur.racine / "data" / "journaux")
+    ident = sauver()["id"]
+    serveur.ecrire("/data/world/level.dat", b"monde abime du mardi")
+
+    backup_manager.restore_backup(1, ident, CID)
+
+    assert serveur.lire("/data/world/level.dat") == b"monde du lundi"
+    assert os.readlink(serveur.racine / "data" / "journaux") == "../var/journaux"
+
+
+def test_une_sauvegarde_d_un_autre_type_de_serveur_ne_cree_rien(serveur):
+    """Une sauvegarde de proxy (/server) sur un serveur qui range tout dans /data."""
+    os.rename(serveur.racine / "data", serveur.racine / "server")
+    ident = sauver()["id"]
+    os.rename(serveur.racine / "server", serveur.racine / "data")
+
+    with pytest.raises(RuntimeError, match="/server"):
+        backup_manager.restore_backup(1, ident, CID)
+
+    assert not serveur.existe("/server")
+
+
 def test_restaurer_ne_charge_pas_le_monde_en_memoire(serveur):
     backup_manager.restore_backup(1, sauver()["id"], CID)
     assert not isinstance(serveur.recu, bytes)
@@ -227,12 +252,12 @@ def test_serveur_allume_ecrit_son_monde_avant_la_copie(serveur):
     etats = []
 
     ident = sauver()["id"]
+    assert etats == [False]          # rien n'est réécrit pendant la copie
     serveur.status = "exited"
     serveur.ecrire("/data/world/level.dat", b"autre chose")
     backup_manager.restore_backup(1, ident, CID)
 
     assert serveur.lire("/data/world/level.dat") == b"construit il y a deux minutes"
-    assert etats == [False]          # rien n'est réécrit pendant la copie
     assert serveur.autosave is True  # et l'enregistrement automatique revient
 
 
