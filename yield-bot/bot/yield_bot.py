@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import date
 from typing import List, Optional, Tuple
 
@@ -125,9 +126,10 @@ class YieldBot:
         except Exception as e:
             logger.warning(f"   ⚠️ Copia di ripresa non salvata: {e}")
 
-    def _load_partial(self) -> int:
+    def _load_partial(self, attempts: int = 3) -> int:
         """Riprende il lavoro salvato. Restituisce quante obbligazioni sono già
-        fatte (0 : niente di leggibile, si riparte dall'inizio)."""
+        fatte (0 : niente da riprendere, si riparte dall'inizio). Un disco occupato
+        non è una copia rovinata : si riprova, poi OSError senza buttarla."""
         path = self._partial_path()
         try:
             with open(path + ".json") as f:
@@ -135,6 +137,11 @@ class YieldBot:
             done, stats = int(saved["done"]), dict(saved["stats"])
             processor = BondExcelProcessor(path, self.processor.price_threshold)
         except Exception as e:
+            if isinstance(e, OSError) and not isinstance(e, FileNotFoundError):
+                if attempts <= 1:
+                    raise
+                time.sleep(1)
+                return self._load_partial(attempts - 1)
             logger.warning(f"⚠️ Nessun lavoro da riprendere ({e}): si riparte dall'inizio")
             return 0
         processor.filepath = self.excel_path    # il risultato tiene il suo nome
