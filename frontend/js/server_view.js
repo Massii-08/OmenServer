@@ -1038,7 +1038,7 @@ const ServerView = {
  this._updateHeaderStatus();
 
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/${act}`, { method: 'POST' });
- const refus = r && !r.ok;
+ const refus = !r || !r.ok; // sans réponse non plus, rien ne dit que c'est fait
  if (refus) Toast.error(await Auth.motif(r));
  if (suivi !== this._suivi) return;
  if (refus) {
