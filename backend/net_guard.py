@@ -12,18 +12,54 @@ Ce module fournit :
 - ``host_allowed(url, suffixes)`` : allowlist stricte d'hôtes (pour les CDN de
   mods — l'URL de download ne doit pas pouvoir viser une cible arbitraire).
 
+L'hôte jugé ici est toujours celui que la bibliothèque HTTP joindra : une adresse
+qui peut se lire de deux façons est refusée (voir ``_read_host``).
+
 Le resolver DNS est INJECTABLE -> testable offline. ⚠️ La validation
 hostname->IP reste sujette au DNS-rebinding (TOCTOU entre la résolution et la
 connexion) ; pour une cible vraiment hostile, préférer ``host_allowed`` (CDN
 fixes) plutôt qu'une URL arbitraire.
 """
 import ipaddress
+import re
 import socket
-from urllib.parse import urlparse
+
+# « http(s)://hôte », un port au besoin, puis la fin de l'adresse ou « / », « ? », « # »
+_URL_RE = re.compile(r"https?://(?:\[([0-9a-f:.]+)\]|([^/?#@:\[\]]+))(?::[0-9]*)?(?=[/?#]|\Z)",
+                     re.ASCII | re.IGNORECASE)
+_NAME_RE = re.compile(r"[a-z0-9._-]+")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class UnsafeUrlError(ValueError):
     """Levée quand une URL sortante vise une destination interdite."""
+
+
+def _read_host(url):
+    """L'hôte que toute bibliothèque lira dans cette adresse, ou None au moindre doute.
+
+    Antislash, espace, « identifiant@ », « % » dans l'hôte, caractère de contrôle :
+    chaque bibliothèque les comprend à sa façon, donc on ne devine pas.
+    """
+    if not isinstance(url, str) or _CONTROL_RE.search(url):
+        return None
+    match = _URL_RE.match(url)
+    if not match:
+        return None
+    ipv6, name = match.groups()
+    if ipv6:
+        return ipv6.lower()
+    name = name.lower()
+    try:
+        ascii_name = name.encode("idna")
+        # Un nom accentué doit se relire à l'identique : « ß » ou un caractère
+        # invisible n'est pas traduit pareil partout.
+        if not name.isascii() and ascii_name.decode("idna") != name:
+            return None
+    except UnicodeError:  # partie vide ou trop longue
+        return None
+    ascii_name = ascii_name.decode("ascii")
+    return ascii_name if _NAME_RE.fullmatch(ascii_name) else None
 
 
 def _default_resolver(host):
@@ -39,13 +75,15 @@ def _ip_is_public(ip_str):
         ip = ipaddress.ip_address(ip_str.split("%")[0])
     except ValueError:
         return False
-    return not (
+    # is_global écarte aussi 100.64.0.0/10 (réseaux partagés, VPN), que is_private oublie
+    return ip.is_global and not (
         ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
         or ip.is_reserved
         or ip.is_unspecified
+        or getattr(ip, "is_site_local", False)  # fec0::/10, IPv6 seulement
     )
 
 
@@ -55,13 +93,7 @@ def is_public_url(url, *, resolver=None):
     Bloqué si UNE SEULE des IP résolues est non-publique (anti-rebinding partiel).
     """
     resolver = resolver or _default_resolver
-    try:
-        parsed = urlparse(url)
-    except (ValueError, AttributeError):
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    host = parsed.hostname
+    host = _read_host(url)
     if not host:
         return False
     # IP littérale dans l'URL -> valider directement (pas de DNS)
@@ -91,10 +123,7 @@ def host_allowed(url, allowed_suffixes):
     """True si l'hôte de l'URL est exactement un suffixe autorisé ou un
     sous-domaine de celui-ci (``media.forgecdn.net`` ⊂ ``forgecdn.net``).
     Rejette les lookalikes (``forgecdn.net.evil.com``)."""
-    try:
-        host = (urlparse(url).hostname or "").lower()
-    except (ValueError, AttributeError):
-        return False
+    host = _read_host(url)
     if not host:
         return False
     for suf in allowed_suffixes:
