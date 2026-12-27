@@ -11,7 +11,8 @@ from typing import Any, Dict, Optional
 
 from backend.bots.harvester.config import HarvestConfig
 from backend.bots.harvester.engine import Engine
-from backend.bots.harvester.fetch import DEFAULT_UA, HttpxFetcher, RateLimiter
+from backend.bots.harvester.fetch import (
+    HttpxFetcher, RateLimiter, _default_url_guard, get_once)
 from backend.bots.harvester.pacing import AdaptivePacer
 from backend.bots.harvester.policy import FieldPolicy
 from backend.bots.harvester.robots import resolve_base_interval
@@ -125,17 +126,15 @@ def _build_fetcher(tier, rate, url, plan=None, run_dir=None):
             manual_solve=ms,
             manual_solve_timeout=ms_timeout,
             notify=_make_telegram_notifier(),
+            url_guard=_default_url_guard,
         )
     return HttpxFetcher(rate)
 
 
 def _default_robots_get(url):
     """GET robots.txt en httpx (prod). Best-effort -> '' si erreur/4xx-5xx."""
-    import httpx
-    with httpx.Client(timeout=10.0, follow_redirects=True,
-                      headers={"User-Agent": DEFAULT_UA}) as c:
-        r = c.get(url)
-        return r.text if r.status_code < 400 else ""
+    r = get_once(url, timeout=10.0)
+    return r.text if r.status_code < 400 else ""
 
 
 def run_harvest(run_dir: str, fetcher: Optional[Any] = None,

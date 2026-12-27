@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
-import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
@@ -29,6 +28,7 @@ from backend.auth.utils import get_current_user
 from backend.auth.ws_auth import user_from_token, ws_authenticate
 from backend.bots import detached_run
 from backend.bots.harvester.config import HarvestConfig
+from backend.bots.harvester.fetch import get_once
 from backend.bots.harvester.llm import _claude
 from backend.bots.harvester.policy import PII_FIELDS
 from backend.bots.harvester.recipe import Recipe
@@ -468,10 +468,8 @@ def _launch_subprocess(run_dir: str, job: Dict[str, Any]) -> None:
 
 def _fetch_full(url):
     """Un GET httpx unique pour l'échantillon de setup → (status, headers, text)."""
-    with httpx.Client(timeout=20.0, follow_redirects=True,
-                      headers={"User-Agent": "OmenHarvester/0.1 (+https://omenserver.org)"}) as client:
-        resp = client.get(url)
-        return resp.status_code, dict(resp.headers), resp.text
+    resp = get_once(url)
+    return resp.status_code, dict(resp.headers), resp.text
 
 
 def _run_setup(url, instructions):

@@ -168,3 +168,11 @@ class HttpxFetcher(object):
             if attempt < self.retries - 1:
                 self._sleep(1.0 * (attempt + 1))  # linear back-off (transient errors)
         raise FetchError("GET {0} failed: {1}".format(url, last))
+
+
+def get_once(url, timeout=20.0):
+    """Un seul GET hors moisson (robots.txt, échantillon du setup), sous la même garde
+    anti-SSRF que les pages : départ et redirections. Rend la réponse httpx."""
+    f = HttpxFetcher(RateLimiter(0.0), timeout=timeout)
+    with f._get_client() as client:
+        return f._request(client, url)

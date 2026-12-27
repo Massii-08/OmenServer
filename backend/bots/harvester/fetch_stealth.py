@@ -159,6 +159,8 @@ class BrowserSession(typing.Protocol):
 
     def content(self) -> str: ...
 
+    def url(self) -> str: ...  # adresse où le navigateur a fini (redirections)
+
     def interact(self) -> None: ...  # human behavioural noise (mouse/scroll)
 
     def screenshot(self, path: str) -> None: ...  # diagnostic au blocage
@@ -195,6 +197,7 @@ class StealthFetcher:
         solve_poll_s: float = 3.0,
         should_stop: Optional[Callable[[], bool]] = None,
         clock: Callable[[], float] = time.monotonic,
+        url_guard: Optional[Callable[[str], None]] = None,
     ) -> None:
         """Configure pacing, warm URL, challenge wait budget, retries, per-host
         profile, diagnostics run_dir, browser options (proxy/locale/tz/settle),
@@ -216,6 +219,7 @@ class StealthFetcher:
         self.manual_solve_timeout = manual_solve_timeout
         self.solve_poll_s = solve_poll_s
         self._clock = clock
+        self._url_guard = url_guard     # None = pas de contrôle (tests offline)
         if should_stop is not None:
             self._should_stop = should_stop
         elif run_dir:
@@ -245,6 +249,25 @@ class StealthFetcher:
             self._session = PatchrightBrowserSession(profile=profile,
                                                      **self._browser_opts)
         return self._session
+
+    def _check(self, url: str) -> None:
+        """Garde anti-SSRF : le navigateur a le même périmètre que le tier httpx."""
+        if self._url_guard is None:
+            return
+        try:
+            self._url_guard(url)
+        except FetchError:
+            raise
+        except Exception as e:  # UnsafeUrlError ou autre
+            raise FetchError("URL bloquée (SSRF guard): {0}".format(type(e).__name__))
+
+    def _read(self, session: "BrowserSession") -> str:
+        """HTML affiché, une fois contrôlée l'adresse où le navigateur a fini : il
+        suit les redirections tout seul."""
+        landed = getattr(session, "url", None)
+        if callable(landed):
+            self._check(landed())
+        return session.content()
 
     def _dump_block(self, session: "BrowserSession", url: str) -> None:
         """Diagnostic au blocage : enregistre screenshot + HTML dans run_dir/blocks
@@ -278,6 +301,7 @@ class StealthFetcher:
         """Load the ORIGIN ROOT once to obtain a hot, domain-wide cf_clearance
         cookie (N2), with a touch of behavioural noise (N1)."""
         if self.warm_url and not self._warmed:
+            self._check(origin_of(self.warm_url))
             session.goto(origin_of(self.warm_url))
             self._wait_resolved(session)
             _interact(session)
@@ -316,10 +340,11 @@ class StealthFetcher:
         """Un essai : goto + bruit + attente ; si le challenge persiste, auto-click
         GÉNÉRIQUE de la case puis ré-attente. Retourne le HTML propre, ou None.
         Mémorise la cause dans ``self._attempt_error``."""
+        self._check(url)
         session.goto(url)
         _interact(session)  # N1: look human before reading the DOM
         if self._wait_resolved(session):
-            html = session.content()
+            html = self._read(session)
             # B: même si le titre est clean, le corps peut rester un
             # interstitiel / Turnstile -> ne jamais l'accepter comme contenu.
             if not is_challenge_html(html):
@@ -330,7 +355,7 @@ class StealthFetcher:
             self._attempt_error = "Cloudflare challenge unresolved"
         # A: challenge persiste -> auto-click générique de la case + ré-attente.
         if _click_challenge(session) and self._wait_resolved(session):
-            html = session.content()
+            html = self._read(session)
             if not is_challenge_html(html):
                 self._attempt_error = None
                 return html
@@ -387,7 +412,7 @@ class StealthFetcher:
                 return None
             if not is_challenge(session.title()):
                 self._emit_event({"type": "manual_solve_resolved", "url": url})
-                return session.content()
+                return self._read(session)
             self._sleep(self.solve_poll_s)
         self._emit_event({"type": "manual_solve_timeout", "url": url})
         return None
@@ -475,6 +500,11 @@ class PatchrightBrowserSession:
         """Return the current page HTML."""
         self._ensure()
         return self._page.content()
+
+    def url(self) -> str:
+        """Return the current page address (after redirects)."""
+        self._ensure()
+        return self._page.url
 
     def screenshot(self, path: str) -> None:
         """Capture la page (diagnostic au blocage). Best-effort."""
