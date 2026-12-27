@@ -6,6 +6,7 @@ serveur (deux versions d'un mod, deux graines dans un monde, le journal d'une ba
 rejoué sur une autre).
 """
 
+import threading
 from datetime import datetime
 
 import pytest
@@ -15,7 +16,7 @@ from backend.game_server import access_router, backup_manager, backup_router, do
 from backend.game_server.models import GameServer
 from backend.game_server.tests.conftest import OWNER_ID, build_client
 from backend.game_server.tests.faux_docker import ErreurDocker, FauxConteneur, brancher
-from backend.scheduler import engine
+from backend.scheduler import engine, power_manager
 from backend.scheduler.models import ScheduledTask
 from backend.scheduler.tests.test_migration import demarrer, remplir  # noqa: F401
 
@@ -520,3 +521,40 @@ def test_reinitialiser_un_monde_attend_la_fin_de_sa_sauvegarde(panel):
     assert panel.appeler("delete", "/worlds/world")[0] == 200
     assert not panel.conteneur.existe("/data/world")
     assert panel.restaurer(ident)[0] == 200 and panel.conteneur.arbre() == lundi
+
+
+# --- Extinction de la nuit ----------------------------------------------------------------------
+
+@pytest.fixture
+def en_cours(panel, monkeypatch):
+    """Une restauration qui dure jusqu'à `en_cours.set()`."""
+    monkeypatch.setattr(database, "SessionLocal", panel.base)
+    commencee, finir = threading.Event(), threading.Event()
+
+    def restaurer():
+        with backup_manager.exclusive(1, "restauration"):
+            commencee.set()
+            finir.wait(10)
+    fil = threading.Thread(target=restaurer)
+    fil.start()
+    assert commencee.wait(5)
+    yield finir
+    finir.set()
+    fil.join(5)
+
+
+def test_la_nuit_attend_la_fin_d_une_restauration(en_cours):
+    bilans = []
+    nuit = threading.Thread(target=lambda: bilans.append(power_manager.graceful_shutdown()))
+    nuit.start()
+    nuit.join(0.3)
+    assert bilans == []
+    en_cours.set()
+    nuit.join(5)
+    assert [b["errors"] for b in bilans] == [[]]
+
+
+def test_la_nuit_n_attend_pas_pour_toujours(en_cours, monkeypatch, caplog):
+    monkeypatch.setattr(power_manager, "_OPERATIONS_TIMEOUT", 0.05)
+    erreur, = power_manager.graceful_shutdown()["errors"]
+    assert "restauration" in erreur and erreur in caplog.text

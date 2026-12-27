@@ -6,10 +6,11 @@ configurables (par défaut 1h→5h du matin) avec un réveil automatique
 via le timer RTC du BIOS (rtcwake sur Linux).
 
 Avant l'extinction, le système :
-1. Sauvegarde tous les serveurs actifs
-2. Arrête proprement tous les conteneurs Docker
-3. Arrête tous les bots
-4. Log l'événement
+1. Laisse finir les sauvegardes et restaurations en cours
+2. Sauvegarde tous les serveurs actifs
+3. Arrête proprement tous les conteneurs Docker
+4. Arrête tous les bots
+5. Log l'événement
 
 Configuration stockée dans data/power_schedule.json.
 
@@ -31,6 +32,9 @@ logger = logging.getLogger("omenserver")
 # Chemin du fichier de configuration
 _CONFIG_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 _CONFIG_FILE = _CONFIG_DIR / "power_schedule.json"
+
+# Attente maximale d'une sauvegarde ou d'une restauration en cours (secondes)
+_OPERATIONS_TIMEOUT = 600
 
 # Configuration par défaut
 _DEFAULT_CONFIG = {
@@ -190,16 +194,17 @@ def graceful_shutdown() -> dict:
     Arrêt gracieux de tous les services avant l'extinction.
 
     Séquence :
-    1. Sauvegarde automatique de tous les serveurs actifs
-    2. Arrêt de tous les conteneurs Docker (serveurs de jeux)
-    3. Arrêt de tous les bots
-    4. Log de l'événement
+    1. Attente des sauvegardes et restaurations en cours
+    2. Sauvegarde automatique de tous les serveurs actifs
+    3. Arrêt de tous les conteneurs Docker (serveurs de jeux)
+    4. Arrêt de tous les bots
+    5. Log de l'événement
 
     Retourne un résumé des actions effectuées.
     """
     from backend.database import SessionLocal
     from backend.game_server.models import GameServer
-    from backend.game_server import docker_manager
+    from backend.game_server import backup_manager, docker_manager
     from backend.bots.models import Bot
     from backend.scheduler.engine import auto_backup
 
@@ -210,9 +215,15 @@ def graceful_shutdown() -> dict:
         "errors": [],
     }
 
+    # 1. Une restauration coupée laisserait un monde à moitié remplacé
+    for server_id, operation in backup_manager.wait_idle(_OPERATIONS_TIMEOUT).items():
+        error_msg = f"Serveur #{server_id} : {operation} pas finie, l'extinction va la couper"
+        summary["errors"].append(error_msg)
+        logger.warning(f"🌙 {error_msg}")
+
     db = SessionLocal()
     try:
-        # 1. Sauvegarder les serveurs actifs
+        # 2. Sauvegarder les serveurs actifs
         servers = db.query(GameServer).filter(GameServer.status == "running").all()
         for server in servers:
             if server.docker_id:
@@ -225,7 +236,7 @@ def graceful_shutdown() -> dict:
                     summary["errors"].append(error_msg)
                     logger.warning(f"🌙 {error_msg}")
 
-        # 2. Arrêter les serveurs Docker
+        # 3. Arrêter les serveurs Docker
         for server in servers:
             if server.docker_id:
                 try:
@@ -238,7 +249,7 @@ def graceful_shutdown() -> dict:
                     summary["errors"].append(error_msg)
                     logger.warning(f"🌙 {error_msg}")
 
-        # 3. Arrêter les bots
+        # 4. Arrêter les bots
         bots = db.query(Bot).filter(Bot.status == "running").all()
         for bot in bots:
             try:
