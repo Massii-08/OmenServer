@@ -1220,6 +1220,9 @@
   var MACRO_THEMES = ['fed', 'bce', 'boj', 'taux', 'inflation', 'tarifs',
                       'energie', 'chine', 'recession', 'autre'];
 
+  /* = ``paper_router.CONFIRM_JUSTIFICATION_MIN_LEN``. */
+  var CONFIRM_JUSTIFICATION_MIN_LEN = 20;
+
   /** Le serveur exige un thème pour tout achat qui OUVRE une ligne. */
   function needsTheme(current) {
     if (current.ticket && current.ticket.side === 'sell') { return false; }
@@ -1330,7 +1333,18 @@
       confirmed: confirmed === true
     };
     if (ticket.macro_theme && needsTheme(current)) { payload.macro_theme = ticket.macro_theme; }
+    var why = payload.thesis.trim();
+    if (payload.confirmed && payload.side === 'buy' && why) { payload.confirm_justification = why; }
     return payload;
+  }
+
+  /** Un avertissement du serveur (code, ou ``{code, message}``) en mots. */
+  function warningWords(warning) {
+    if (warning && warning.message) { return String(warning.message).replace(/\.$/, ''); }
+    var code = String((warning && warning.code) || warning);
+    var words = t('warn.' + code);
+    /* ``t`` rend la clé quand elle manque. */
+    return words === 'warn.' + code ? code : words.replace(/\.$/, '');
   }
 
   function submitOrder(confirmed) {
@@ -1350,7 +1364,12 @@
       markServer(true);
       if (data && data.needs_confirm) {
         ticket.needs_confirm = Array.isArray(data.warnings) ? data.warnings : [];
-        ticket.status = t('ticket.needs_confirm', { codes: ticket.needs_confirm.join(', ') });
+        var codes = ticket.needs_confirm.map(warningWords).join(' · ');
+        var tooShort = data.justification_required
+          && String(ticket.thesis || '').trim().length < CONFIRM_JUSTIFICATION_MIN_LEN;
+        ticket.status = tooShort
+          ? t('ticket.justify', { codes: codes, n: CONFIRM_JUSTIFICATION_MIN_LEN })
+          : t('ticket.needs_confirm', { codes: codes });
         render();
         return;
       }
@@ -2143,6 +2162,7 @@
       '<input type="text" data-omen-field="target" value="',
       esc(ticket.target === null ? '' : fmtPrice(ticket.target)), '"></label>',
       state.mode !== 'scalp' && needsTheme(state) ? renderThemeField(ticket) : '',
+      state.mode !== 'scalp' && ticket.side !== 'sell' ? renderThesisField(ticket) : '',
       row(t('ticket.risk'), fmtNum(precheck.risk_chf, 2) + ' CHF'),
       row(t('ticket.fees'), fmtNum(precheck.fees_chf, 2) + ' CHF ('
         + fmtPct(precheck.fees_pct_round_trip, 2) + ')'),
@@ -2164,6 +2184,13 @@
         + esc(t('theme.' + code)) + '</option>';
     }
     return out + '</select></label>';
+  }
+
+  function renderThesisField(ticket) {
+    return '<label><span class="omen-dim">' + esc(t('ticket.thesis')) + '</span>'
+      + '<textarea class="omen-textarea" rows="2" maxlength="500" data-omen-field="thesis"'
+      + ' placeholder="' + esc(t('ticket.thesis_hint')) + '">'
+      + esc(ticket.thesis) + '</textarea></label>';
   }
 
   function renderScalp() {
@@ -2287,6 +2314,16 @@
       if (previousBody) { scrollTop = previousBody.scrollTop; }
     } catch (e) { debug('lecture du scrollTop impossible', e); }
 
+    /* Même raison : la zone de texte en cours de frappe est remplacée. */
+    var typing = null;
+    try {
+      if (active && active.tagName === 'TEXTAREA' && active.getAttribute('data-omen-field')) {
+        typing = { field: active.getAttribute('data-omen-field'),
+                   start: active.selectionStart, end: active.selectionEnd,
+                   scroll: active.scrollTop };
+      }
+    } catch (e) { debug('lecture du curseur impossible', e); }
+
     var html;
     if (state.collapsed) {
       html = styleTag() + '<div class="omen-wrap omen-collapsed">'
@@ -2310,6 +2347,18 @@
         var nextBody = root.querySelector('.omen-body');
         if (nextBody) { nextBody.scrollTop = scrollTop; }
       } catch (e) { debug('report du scrollTop impossible', e); }
+    }
+
+    if (typing) {
+      try {
+        var field = root.querySelector('[data-omen-field="' + typing.field + '"]');
+        if (field) {
+          field.focus({ preventScroll: true });
+          field.selectionStart = typing.start;
+          field.selectionEnd = typing.end;
+          field.scrollTop = typing.scroll;
+        }
+      } catch (e) { debug('report du curseur impossible', e); }
     }
   }
 
@@ -2406,6 +2455,12 @@
       state.note.text = String(target.value === undefined ? '' : target.value);
       return;
     }
+    if (field === 'thesis') {
+      if (state.ticket) {
+        state.ticket.thesis = String(target.value === undefined ? '' : target.value);
+      }
+      return;
+    }
     if (field === 'alert_price') {
       /* La condition N'EST PAS recalculée : elle a pu être choisie à la main. */
       if (state.alert_draft) { state.alert_draft.price = num(target.value); }
@@ -2434,6 +2489,9 @@
   function onKeyDown(event) {
     var target = event && event.target;
     if (!target || typeof target.getAttribute !== 'function') { return; }
+    /* Sinon TradingView prend la frappe pour un raccourci. */
+    if (target.getAttribute('data-omen-field')
+        && typeof event.stopPropagation === 'function') { event.stopPropagation(); }
     if (target.getAttribute('data-omen-field') !== 'note') { return; }
     var noteLib = lib('note');
     if (!noteLib || !noteLib.isSendKey(event)) { return; }
@@ -3001,6 +3059,7 @@
     buildOrderPayload: buildOrderPayload,
     needsTheme: needsTheme,
     MACRO_THEMES: MACRO_THEMES,
+    CONFIRM_JUSTIFICATION_MIN_LEN: CONFIRM_JUSTIFICATION_MIN_LEN,
     guardState: guardState,
     briefQuery: briefQuery,
     scalpSizing: scalpSizing,
