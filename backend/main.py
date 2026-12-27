@@ -292,6 +292,8 @@ async def startup_event():
                 logger.info(f"🔧 Migration: ajouté {table}.{column}")
             except Exception:
                 db.rollback()  # La colonne existe déjà
+        from backend.scheduler.migration import allow_bot_tasks
+        allow_bot_tasks(db.get_bind())
     finally:
         db.close()
 
