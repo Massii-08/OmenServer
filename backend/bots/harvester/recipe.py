@@ -60,14 +60,14 @@ class Recipe(object):
         def selector(sel):
             steps = sel if isinstance(sel, list) else [sel]
             return bool(steps) and all(
-                isinstance(s, dict) and all(isinstance(v, str) for v in s.values())
-                for s in steps)
+                isinstance(s, dict) and isinstance(s.get("tag") or "", str)
+                and isinstance(s.get("class") or "", str) for s in steps)
         if not isinstance(self.item_selector, dict) or not selector(self.item_selector):
             raise TypeError("item_selector")
         if not isinstance(self.fields, dict) or not self.fields:
             raise TypeError("fields")
         for name, spec in self.fields.items():
-            if not isinstance(spec, dict) or not isinstance(spec.get("extract", ""), str):
+            if not isinstance(spec, dict) or not isinstance(spec.get("extract") or "", str):
                 raise TypeError(name)
             if spec.get("selector") is not None and not selector(spec["selector"]):
                 raise TypeError(name)

@@ -593,6 +593,13 @@ def test_recette_mal_formee_refusee_au_lancement(tmp_path, monkeypatch):
         r = c.post("/api/bots/harvester/run", json=dict(GOOD_BODY, recipe=recette))
         assert r.status_code == 400, recette
     assert launched == {} and list(tmp_path.iterdir()) == []
+    # Ce qu'une IA écrit souvent et que l'extraction accepte : « class » à null,
+    # une clé en trop, « extract » ou « selector » absents.
+    souple = {"item_selector": {"tag": "article", "class": None},
+              "fields": {"title": {"selector": {"tag": "a", "class": None, "rang": 1}},
+                         "rating": {"selector": None, "extract": "class:1"}}}
+    assert c.post("/api/bots/harvester/run",
+                  json=dict(GOOD_BODY, recipe=souple)).status_code == 200
 
 
 def test_setup_recette_mal_formee_se_dit(tmp_path, monkeypatch):
