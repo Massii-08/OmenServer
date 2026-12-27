@@ -14,8 +14,9 @@ from zoneinfo import ZoneInfo
 
 from .quotes import MarketData
 
-# À partir de cette durée, la séance annoncée ne dit rien de l'ouverture réelle.
-FULL_DAY_SESSION_S = 23 * 3600
+# À partir de cette durée, la séance annoncée ne dit rien de l'ouverture réelle
+# (22 h et non 23 : le dimanche du passage à l'heure d'été ne dure que 22 h 59).
+FULL_DAY_SESSION_S = 22 * 3600
 # Yahoo publie avec une dizaine de minutes de retard, et ces marchés cotent sans
 # arrêt quand ils sont ouverts : au-delà, ils sont fermés.
 STALE_QUOTE_S = 30 * 60

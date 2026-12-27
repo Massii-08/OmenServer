@@ -120,3 +120,9 @@ def test_full_day_session_without_market_time_is_unchanged():
     assert st.status == "open"
     assert st.closes_at == NY_SUN[1]
     assert st.session_open == "00:00" and st.session_close == "23:59"
+
+
+def test_full_day_session_lasts_one_hour_less_when_summer_time_starts():
+    start, end = 1805000400, 1805083140   # dimanche 2027-03-14, New York : 22 h 59
+    st = market_state(_day_md((start, end), start - 2 * 86400), start + 3600)
+    assert st.status == "closed"
