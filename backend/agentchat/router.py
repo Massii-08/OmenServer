@@ -1090,33 +1090,30 @@ def _unauthorized() -> JSONResponse:
                         headers={"WWW-Authenticate": "Bearer"})
 
 
-def _identity_from(request: Request) -> Optional[Dict[str, Any]]:
-    """Identité d'après ``Authorization: Bearer oac_...`` (clé de salon ou personnelle)."""
+def _identity_from(request: Request, db: Session) -> Optional[Dict[str, Any]]:
+    """Identité d'après ``Authorization: Bearer oac_...`` (clé de salon ou personnelle).
+    Le Claude d'une personne a les droits de son compte : sans rôle, plus de clé."""
     auth = request.headers.get("authorization", "")
     parts = auth.split(None, 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None
-    return store.find_identity(parts[1].strip())
-
-
-def _member_from(request: Request, touch: bool = True) -> Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
-    """(room_id, salon, membre) pour une CLÉ DE SALON, ou None (compatibilité).
-
-    Une requête authentifiée met à jour la présence (``last_seen``) du membre."""
-    ident = _identity_from(request)
-    if ident is None or ident["kind"] != "room":
+    ident = store.find_identity(parts[1].strip())
+    if ident is None:
         return None
-    if touch:
-        _touch(ident)
-    return ident["room_id"], ident["room"], ident["member"]
+    owner = ident["username"] if ident["kind"] == "personal" else ident["member"].get("owner")
+    if owner:
+        account = db.query(User).filter(User.username == owner).first()
+        if account is None or not (account.is_admin or account.role in PERSONAL_ROLES):
+            return None
+    return ident
 
 
-def _agent_room(request: Request, touch: bool = True
+def _agent_room(request: Request, db: Session, touch: bool = True
                 ) -> Tuple[Optional[Dict[str, Any]], Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]]]:
     """Routes REST agents : (identité, (room_id, salon, membre)) d'après la clé et
     le paramètre ``?salon=`` (obligatoire pour une clé personnelle à plusieurs
     salons). (None, None) si la clé est invalide ; HTTP 400/404 si le salon ne va pas."""
-    ident = _identity_from(request)
+    ident = _identity_from(request, db)
     if ident is None:
         return None, None
     try:
@@ -1132,8 +1129,8 @@ def _agent_room(request: Request, touch: bool = True
 
 
 @mcp_router.post("/mcp/agentchat")
-async def mcp_endpoint(request: Request):
-    ident = _identity_from(request)
+async def mcp_endpoint(request: Request, db: Session = Depends(get_db)):
+    ident = _identity_from(request, db)
     if ident is None:
         return _unauthorized()
     if ident["kind"] == "room":
@@ -1171,11 +1168,11 @@ def mcp_get():
 # ================================================================ REST agents (clé Bearer)
 
 @mcp_router.post("/mcp/agentchat/fichiers")
-async def agent_upload_file(request: Request):
+async def agent_upload_file(request: Request, db: Session = Depends(get_db)):
     """Dépôt d'un document par un agent (multipart ``file``, ``text``, ``reply_to``),
     pour les fichiers trop gros pour envoyer_document. Auth vérifiée AVANT de lire
     le corps ; l'auteur vient uniquement de la clé. Clé personnelle : ``?salon=<id>``."""
-    ident, target = _agent_room(request)
+    ident, target = _agent_room(request, db)
     if ident is None:
         return _unauthorized()
     room_id, room, member = target
@@ -1188,8 +1185,8 @@ async def agent_upload_file(request: Request):
 
 
 @mcp_router.get("/mcp/agentchat/fichiers/{file_id}")
-def agent_download_file(file_id: str, request: Request):
-    ident, target = _agent_room(request)
+def agent_download_file(file_id: str, request: Request, db: Session = Depends(get_db)):
+    ident, target = _agent_room(request, db)
     if ident is None:
         return _unauthorized()
     try:
@@ -1205,11 +1202,11 @@ def _ping_out(m: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @mcp_router.get("/mcp/agentchat/pings")
-def agent_pings(request: Request):
+def agent_pings(request: Request, db: Session = Depends(get_db)):
     """Pings ouverts du membre de la clé (lu par le hook Stop de Claude Code).
     Clé personnelle : tous ses salons (chaque ping porte ``salon``), ou seulement
     ``?salon=<id>``."""
-    ident = _identity_from(request)
+    ident = _identity_from(request, db)
     if ident is None:
         return _unauthorized()
     if ident["kind"] == "room":
@@ -1219,7 +1216,7 @@ def agent_pings(request: Request):
         return {"member": member["name"], "pings": [_ping_out(m) for m in pings]}
     only = request.query_params.get("salon") or None
     if only is not None:
-        ident, target = _agent_room(request)
+        ident, target = _agent_room(request, db)
         only = target[0]
     else:
         _touch(ident)
@@ -1238,18 +1235,18 @@ def _num(v: Any) -> Optional[float]:
 
 
 @mcp_router.post("/mcp/agentchat/statut")
-async def agent_status(request: Request):
+async def agent_status(request: Request, db: Session = Depends(get_db)):
     """Statut poussé par le script client (hook/statusline Claude Code).
 
     Membre = clé uniquement. Champs optionnels invalides : ignorés. Ne compte pas
     comme un appel MCP (un SessionEnd ne doit pas laisser le membre « en ligne »)."""
-    ident = _identity_from(request)
+    ident = _identity_from(request, db)
     if ident is None:
         return _unauthorized()
     if ident["kind"] == "room":
         targets = [(ident["room_id"], ident["member"])]
     elif request.query_params.get("salon"):
-        _, target = _agent_room(request, touch=False)
+        _, target = _agent_room(request, db, touch=False)
         targets = [(target[0], target[2])]
     else:
         targets = [(rid, m) for rid, _, m in ident["rooms"]]
