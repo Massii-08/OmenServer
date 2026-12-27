@@ -49,7 +49,8 @@ def test_sha_hors_git_ne_plante_pas(monkeypatch):
     assert main._read_git_sha() == "unknown"
 
 
-def test_lifespan_appelle_demarrage_puis_arret(monkeypatch):
+def test_lifespan_appelle_demarrage_puis_arret(monkeypatch, tmp_path, session_local):
+    session_local("sqlite:///%s" % (tmp_path / "x.db"))  # jamais la base de la machine
     calls = []
 
     async def up():
