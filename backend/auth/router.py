@@ -197,6 +197,12 @@ def admin_create_user(
             detail="Seul un administrateur peut créer des comptes"
         )
 
+    # Mêmes règles, dans le même ordre, que l'inscription par invitation
+    if len(request.password) < 8:
+        raise HTTPException(status_code=400, detail="Le mot de passe doit contenir au moins 8 caractères.")
+    if len(request.username) < 2:
+        raise HTTPException(status_code=400, detail="Le nom d'utilisateur doit faire au moins 2 caractères")
+
     existing_user = db.query(User).filter(User.username == request.username).first()
     if existing_user:
         raise HTTPException(
