@@ -271,7 +271,7 @@ const SvSettings = {
             <span id="sv-res-msg" style="font-size:13px;"></span>
         </div>
 
-        <!-- Zone dangereuse -->
+        ${s.access_level === 'owner' ? `<!-- Zone dangereuse : propriétaire ou admin -->
         <div style="margin-top:32px;padding:20px;border-radius:10px;border:1px solid rgba(248,113,113,0.3);background:rgba(248,113,113,0.05);">
             <h3 style="margin:0 0 8px;font-size:15px;color:var(--danger);">${Lang.t('sv.cfg.danger_zone')}</h3>
             <p style="color:var(--text-muted);font-size:12px;margin-bottom:16px;">
@@ -288,7 +288,7 @@ const SvSettings = {
                 </p>
                 <div style="display:flex;gap:8px;align-items:center;">
                     <input id="sv-del-input" class="form-input" placeholder="${esc(s.name)}" style="flex:1;border-color:var(--danger);" />
-                    <button class="btn" style="background:var(--danger);color:white;" data-sname="${esc(s.name)}" onclick="SvSettings._confirmDelete(this.dataset.sname)">
+                    <button class="btn" style="background:var(--danger);color:white;" data-sname="${esc(s.name)}" onclick="Auth.unSeulEnvoi(this, () => SvSettings._confirmDelete(this.dataset.sname))">
                         ${Lang.t('sv.cfg.delete_btn')}
                     </button>
                     <button class="btn btn-secondary" onclick="document.getElementById('sv-del-confirm').style.display='none'">
@@ -297,7 +297,7 @@ const SvSettings = {
                 </div>
                 <div id="sv-del-msg" style="font-size:13px;margin-top:8px;"></div>
             </div>
-        </div>`;
+        </div>` : ''}`;
     },
 
     /** Mémoire et options Java attendent le prochain (re)démarrage ; sinon, le texte `fait`. */

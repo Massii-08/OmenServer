@@ -126,3 +126,12 @@ test('la ligne d\'un compte montre qu\'elle se déplie, et passe à la ligne sur
     assert.equal(fleche.textContent, '▾');
     assert.match(fleche.parentElement.parentElement.getAttribute('style'), /flex-wrap:\s*wrap/);
 });
+
+test('rôle changé ou compte supprimé : l\'avertissement SFTP du serveur s\'affiche', async () => {
+    const reponse = { message: 'ok', sftp_warning: 'Avis SFTP' };
+    for (const geste of [A => A._changeRoleAdmin(2, 'player'), A => A._deleteUserAdmin(2)]) {
+        const { site } = await pageComptes({}, { 'PUT /api/auth/users/{}/role': reponse, 'DELETE /api/auth/admin/users/{}': reponse });
+        await geste(site.lire('App'));
+        assert.equal(site.document.querySelectorAll('.toast.warning').filter(t => t.textContent.includes('Avis SFTP')).length, 1);
+    }
+});

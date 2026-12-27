@@ -379,6 +379,8 @@ const GameServer = {
  },
 
  startStatusRefresh() {
+ clearInterval(this._statusInterval); // jamais deux à la fois
+ if (App.currentView !== 'game_server') return; // page quittée entre-temps
  this._statusInterval = setInterval(() => this.refreshServers(), 5000);
  },
 

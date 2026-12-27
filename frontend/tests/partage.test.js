@@ -64,3 +64,20 @@ test('accès accordé : la notification dit le niveau en clair, serveur ou bot',
         assert.ok(site.toasts().some(t => t.includes('Alice') && t.includes(attendu)), JSON.stringify(site.toasts()));
     }
 });
+
+test('accès retiré ou baissé : l\'avertissement SFTP du serveur s\'affiche, et rien sans lui', async () => {
+    const AVIS = 'L\'ancien mot de passe SFTP peut encore <b>marcher</b>';
+    for (const avis of [AVIS, null]) {
+        const reponse = { message: 'ok', sftp_warning: avis };
+        const site = await ouvrirPartage({ 'PUT /api/sharing/{}': reponse, 'DELETE /api/sharing/{}': reponse, 'POST /api/sharing/grant': reponse });
+        const S = site.lire('SharingModal');
+        const accorder = async () => { await chercher(site, 'ali'); site.id('sharing-search-results').children[0].click(); await S._grantAccess(); };
+        for (const [nom, geste] of [['modifier', () => S._updateAccess(7, 'start')], ['révoquer', () => S._revokeAccess(7, 'Alice')], ['accorder', accorder]]) {
+            const vus = () => site.document.querySelectorAll('.toast.warning').filter(t => t.textContent.includes(AVIS)).length;
+            const avant = vus();
+            await geste();
+            assert.equal(vus() - avant, avis ? 1 : 0, nom);
+            assert.ok(!site.document.querySelectorAll('.toast').some(t => /null|undefined/.test(t.textContent)), nom);
+        }
+    }
+});

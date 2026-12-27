@@ -117,3 +117,24 @@ test('en-tête : le nombre de jeux s\'accorde, dans les trois langues', async ()
         assert.ok(titre.endsWith(attendu), titre);
     }
 });
+
+test('quitter la page arrête la relecture, et y revenir n\'en lance pas deux', async () => {
+    const site = await ouvrirListe();
+    const App = site.lire('App'), G = site.lire('GameServer');
+    await App.navigateTo('settings');
+    const repos = site.horloge.periodiques();
+    // Deux arrivées pendant que la première charge encore
+    const lente = differee();
+    site.api['GET /api/servers/games'] = () => lente.reponse();
+    App.navigateTo('game_server'); await site.horloge.avancer(20);
+    App.navigateTo('settings'); await site.horloge.avancer(20);
+    App.navigateTo('game_server'); await site.horloge.avancer(20);
+    lente.rendre(JEUX);
+    await site.horloge.avancer(100);
+    assert.equal(site.horloge.periodiques(), repos + 1, 'plusieurs relectures en même temps');
+    await App.navigateTo('settings');
+    assert.equal(site.horloge.periodiques(), repos, 'la relecture continue après la page');
+    // Une fenêtre refermée après coup ne la relance pas
+    G.hideDeleteModal();
+    assert.equal(site.horloge.periodiques(), repos, 'relancée hors de la page');
+});

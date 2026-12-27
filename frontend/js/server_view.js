@@ -132,7 +132,7 @@ const ServerView = {
  if (u && u.is_admin) tabs.push({id:'notifications',label:Lang.t('sv.notifications')}); // réglages de tout OmenServer
 
  let deleteBtn = '';
- if (canManage) {
+ if (al === 'owner') { // propriétaire ou admin : le serveur refuse les autres
  deleteBtn = `
  <div class="sv-nav-divider"></div><a class="sv-tab danger" onclick="ServerView._deleteServerPrompt()">
  ${Lang.t('sv.delete')}
@@ -156,6 +156,7 @@ const ServerView = {
  },
 
  switchTab(tab) {
+ this._arreterSuiviOperation();
  if (this._ws) { this._ws.close(); this._ws = null; }
  if (typeof SvMonitoring !== 'undefined') SvMonitoring.stop();
  // position de l'onglet actif AVANT le re-render (le pill .sv-ind animera depuis là)
@@ -376,7 +377,7 @@ const ServerView = {
  },
 
  _backupsTab() {
- setTimeout(() => this._loadBackups(), 50);
+ setTimeout(() => { this._loadBackups(); this._suivreOperation(); }, 50);
  return `<h2>${Lang.t('sv.bk.title')}</h2><p style="color:var(--text-muted);font-size:13px;margin-bottom:12px;">${Lang.t('sv.bk.desc')}</p><!-- Formulaire de création manuelle --><div style="background:var(--bg-elev-1);padding:14px;border-radius:10px;margin-bottom:16px;"><div style="font-size:13px;font-weight:600;margin-bottom:8px;">${Lang.t('sv.bk.new')}</div><div style="display:flex;gap:8px;align-items:center;"><input id="sv-backup-name" class="form-input" placeholder="${Lang.t('sv.bk.name_hint')}" style="flex:1;" /><button class="btn btn-primary btn-sm" id="sv-backup-btn" onclick="ServerView._createBackup()">${Lang.t('sv.bk.create')}</button></div><span id="sv-backup-msg" style="font-size:12px;display:block;margin-top:6px;"></span></div><!-- Tabs Auto / Manuel --><div style="display:flex;gap:4px;margin-bottom:12px;"><button class="btn btn-sm" id="sv-bk-tab-manual" onclick="ServerView._switchBackupTab('manual')" style="font-weight:600;">${Lang.t('sv.bk.tab_manual')}</button><button class="btn btn-sm btn-secondary" id="sv-bk-tab-auto" onclick="ServerView._switchBackupTab('auto')">${Lang.t('sv.bk.tab_auto')}</button></div><div id="sv-backups-list"><div style="color:var(--text-muted)">${Lang.t('common.loading')}</div></div>`;
  },
 
@@ -443,8 +444,65 @@ const ServerView = {
  return `
  <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;" id="sv-bk-${esc(b.id)}"><div style="flex:1;min-width:0;"><div style="font-weight:600;font-size:14px;">${isAuto ? '' : ''} ${esc(displayName)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(b.size_mb||'?')} Mo · ${esc(b.created_at||'')}</div></div><div style="display:flex;gap:6px;flex-shrink:0;">
  ${!isAuto ? `<button class="btn btn-sm btn-secondary" onclick="ServerView._renameBackup('${safeId}','${safeDisplay}','${esc(btype)}')" >${Lang.t('sv.files.rename')}</button>` : ''}
- <button class="btn btn-sm btn-secondary" onclick="ServerView._restoreBackup('${safeId}','${esc(btype)}')" >${Lang.t('common.restore')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._confirmDeleteBackup('${safeId}','${esc(btype)}')" >${Lang.t('common.delete')}</button></div></div>`;
+ <button class="btn btn-sm btn-secondary sv-bk-restore" onclick="Auth.unSeulEnvoi(this, () => ServerView._restoreBackup('${safeId}','${esc(btype)}'))" >${Lang.t('common.restore')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._confirmDeleteBackup('${safeId}','${esc(btype)}')" >${Lang.t('common.delete')}</button></div></div>`;
  }).join('');
+ this._bloquerSauvegardes();
+ },
+
+ /** Sauvegarde ou restauration en cours sur ce serveur : 'sauvegarde', 'restauration' ou null. */
+ _operation: null,
+ _suiviOperation: null,
+
+ _bloquerSauvegardes() {
+ document.querySelectorAll('#sv-backup-btn, .sv-bk-restore').forEach(b => { b.disabled = !!this._operation; });
+ },
+
+ _arreterSuiviOperation() {
+ clearTimeout(this._suiviOperation?.minuterie);
+ this._suiviOperation = this._operation = null;
+ },
+
+ /** Suit une opération longue toutes les 5 s, jusqu'à sa fin. Sans `operation` : regarde d'abord s'il y en a une. */
+ _suivreOperation(operation) {
+ const msg = document.getElementById('sv-backup-msg'); // celui de CE serveur
+ if (!msg) return;
+ this._arreterSuiviOperation();
+ const suivi = this._suiviOperation = {};
+ const id = this.serverId;
+ const dire = (couleur, texte) => { msg.style.color = couleur; msg.textContent = texte; };
+ const enCours = nom => {
+ if (this._operation === nom) return;
+ this._operation = nom;
+ dire('var(--info)', Lang.t(nom === 'restauration' ? 'sv.bk.long_restore' : 'sv.bk.long_backup'));
+ this._bloquerSauvegardes();
+ };
+ const demander = async () => {
+ if (!msg.isConnected) return;
+ const r = await Auth.apiCall(`/api/servers/${id}/backup-status`);
+ const etat = r && r.ok ? await r.json().catch(() => null) : null;
+ const refus = r && (r.status === 403 || r.status === 404) ? await Auth.motif(r) : '';
+ if (suivi !== this._suiviOperation || !msg.isConnected) return; // onglet, page ou serveur quitté
+ if (refus || (etat && !etat.operation)) {
+ const suivie = this._operation;
+ this._arreterSuiviOperation();
+ if (!suivie) return; // rien en cours à l'ouverture de l'onglet
+ this._bloquerSauvegardes();
+ // Une opération planifiée ne laisse pas de résultat : celui d'avant n'est pas le sien
+ const last = etat && etat.last?.finished_at !== suivi.ancien ? etat.last : null;
+ if (refus) dire('var(--danger)', refus);
+ else if (!last) dire('var(--warning)', Lang.t('sv.bk.unknown_end')); // site redémarré entre-temps
+ else {
+ const titre = Lang.t(!last.ok ? 'common.error' : last.operation === 'restauration' ? 'sv.bk.restored' : 'sv.bk.created');
+ dire(last.ok ? 'var(--accent)' : 'var(--danger)', last.message ? `${titre} ${last.message}` : titre);
+ }
+ this._loadBackups();
+ return;
+ }
+ if (etat) { enCours(etat.operation); suivi.ancien = etat.last?.finished_at; }
+ suivi.minuterie = setTimeout(demander, 5000); // panne passagère : on redemande
+ };
+ if (operation) { enCours(operation); suivi.minuterie = setTimeout(demander, 5000); }
+ else demander();
  },
 
  async _createBackup() {
@@ -461,14 +519,18 @@ const ServerView = {
  if (body) opts.body = body;
  
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/backup`, opts);
- if (r && r.ok) {
+ if (msg && !msg.isConnected) return; // onglet ou page quittés
+ if (btn) btn.disabled = false;
+ if (r && r.status === 202) {
+ if (nameInput) nameInput.value = '';
+ this._suivreOperation('sauvegarde');
+ } else if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.bk.created'); }
  if (nameInput) nameInput.value = '';
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
- if (btn) btn.disabled = false;
  this._loadBackups();
  },
 
@@ -496,13 +558,16 @@ const ServerView = {
  const msg = document.getElementById('sv-backup-msg');
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.bk.restoring'); }
  const r = await Auth.apiCall(`/api/servers/${this.serverId}/restore/${encodeURIComponent(id)}?backup_type=${backupType || 'manual'}`,{method:'POST'});
- if (r && r.ok) {
+ if (msg && !msg.isConnected) return; // onglet ou page quittés
+ if (r && r.status === 202) {
+ this._suivreOperation('restauration');
+ } else if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = Lang.t('sv.bk.restored'); }
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
- this._loadBackups(); // une restauration coupée laisse une copie de l'état d'avant dans la liste
+ await this._loadBackups(); // une restauration coupée laisse une copie de l'état d'avant dans la liste
  },
 
  _confirmDeleteBackup(id, backupType) {
@@ -512,7 +577,7 @@ const ServerView = {
  row.style.background = 'rgba(248,113,113,0.15)';
  row.style.border = '1px solid rgba(248,113,113,0.3)';
  row.innerHTML = `
- <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('sv.bk.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.bk.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" data-id="${esc(id)}" data-type="${esc(backupType)}" onclick="ServerView._deleteBackup(this.dataset.id,this.dataset.type)">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
+ <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('sv.bk.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.bk.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" data-id="${esc(id)}" data-type="${esc(backupType)}" onclick="Auth.unSeulEnvoi(this, () => ServerView._deleteBackup(this.dataset.id,this.dataset.type))">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
  },
 
  async _deleteBackup(id, backupType) {
@@ -525,12 +590,12 @@ const ServerView = {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
- this._loadBackups();
+ await this._loadBackups();
  },
 
  _schedulerTab() {
  setTimeout(() => this._loadTasks(), 50);
- return `<h2>${Lang.t('sv.sched.title')}</h2><div style="background:var(--bg-elev-1);padding:14px;border-radius:8px;margin-bottom:14px;"><div class="flex gap-2" style="align-items:flex-end;flex-wrap:wrap;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.type')}</label><select id="sv-task-type" class="form-input" style="margin-top:4px;"><option value="backup">Backup</option><option value="restart">Restart</option></select></div><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.mode')}</label><select id="sv-task-mode" class="form-input" style="margin-top:4px;" onchange="ServerView._onTaskModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="sv-task-interval-row" style="display:flex;gap:8px;align-items:flex-end;margin-top:8px;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.interval')}</label><select id="sv-task-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option></select></div><button class="btn btn-primary" onclick="ServerView._createTask()">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="sv-task-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;"><div><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.time')}</label><input type="time" id="sv-task-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="ServerView._createTask()">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="sv-day-daily" checked onchange="ServerView._onSvDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div></div><div id="sv-tasks-list"><div style="color:var(--text-muted)">⏳</div></div>`;
+ return `<h2>${Lang.t('sv.sched.title')}</h2><div style="background:var(--bg-elev-1);padding:14px;border-radius:8px;margin-bottom:14px;"><div class="flex gap-2" style="align-items:flex-end;flex-wrap:wrap;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.type')}</label><select id="sv-task-type" class="form-input" style="margin-top:4px;"><option value="backup">Backup</option><option value="restart">Restart</option></select></div><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.mode')}</label><select id="sv-task-mode" class="form-input" style="margin-top:4px;" onchange="ServerView._onTaskModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="sv-task-interval-row" style="display:flex;gap:8px;align-items:flex-end;margin-top:8px;"><div style="flex:1"><label style="font-size:12px;color:var(--text-muted)">${Lang.t('sv.sched.interval')}</label><select id="sv-task-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option></select></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => ServerView._createTask())">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="sv-task-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;"><div><label style="font-size:12px;color:var(--text-muted)">${Lang.t('scheduler.time')}</label><input type="time" id="sv-task-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => ServerView._createTask())">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="sv-day-daily" checked onchange="ServerView._onSvDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="sv-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div></div><div id="sv-tasks-list"><div style="color:var(--text-muted)">⏳</div></div>`;
  },
 
  _onTaskModeChange() {
@@ -555,7 +620,7 @@ const ServerView = {
  el.innerHTML = tasks.map(t => {
  const schedInfo = esc(Lang.horaire(t));
  return `
- <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${Lang.t(t.task_type==='backup'?'scheduler.backup':'scheduler.restart')}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="ServerView._toggleTask(${t.id})">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._deleteTask(${t.id})">${Lang.t('common.delete')}</button></div></div>`;
+ <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${Lang.t(t.task_type==='backup'?'scheduler.backup':'scheduler.restart')}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="Auth.unSeulEnvoi(this, () => ServerView._toggleTask(${t.id}))">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="Auth.unSeulEnvoi(this, () => ServerView._deleteTask(${t.id}))">${Lang.t('common.delete')}</button></div></div>`;
  }).join('');
  },
 
@@ -578,11 +643,11 @@ const ServerView = {
  }
 
  await this._demander('/api/scheduler/',{method:'POST',body:JSON.stringify(body)});
- this._loadTasks();
+ await this._loadTasks();
  },
 
- async _toggleTask(id) { await this._demander(`/api/scheduler/${id}/toggle`,{method:'POST'}); this._loadTasks(); },
- async _deleteTask(id) { await this._demander(`/api/scheduler/${id}`,{method:'DELETE'}); this._loadTasks(); },
+ async _toggleTask(id) { await this._demander(`/api/scheduler/${id}/toggle`,{method:'POST'}); await this._loadTasks(); },
+ async _deleteTask(id) { await this._demander(`/api/scheduler/${id}`,{method:'DELETE'}); await this._loadTasks(); },
 
  /** Demande une modification ; un refus s'affiche, une réussite se voit dans la liste relue ensuite. */
  async _demander(url, options) {
@@ -1096,13 +1161,14 @@ const ServerView = {
  if (!s) return;
  const content = document.getElementById('sv-content');
  if (!content) return;
+ this._arreterSuiviOperation();
  this.currentTab = 'delete'; // la fin d'une action ne redessine que le tableau de bord
 
  content.innerHTML = `
  <div style="max-width:500px;margin:40px auto;"><div style="text-align:center;margin-bottom:24px;"><div style="font-size:48px;margin-bottom:12px;"></div><h2 style="color:var(--danger);margin:0;">${Lang.t('sv.delete_title')}</h2><p style="color:var(--text-muted);margin-top:8px;font-size:13px;">
  ${Lang.t('sv.delete_warning')}
  </p></div><div style="background:rgba(248,113,113,0.05);border:1px solid rgba(248,113,113,0.3);border-radius:10px;padding:20px;"><p style="font-size:13px;color:var(--text);margin-bottom:12px;">
- ${Lang.t('sv.delete_confirm_text')} <strong style="color:var(--danger);">${esc(s.name)}</strong></p><input id="sv-delete-input" class="form-input" placeholder="${Lang.t('gs.server_name')}" style="border-color:rgba(248,113,113,0.3);margin-bottom:12px;" autocomplete="off" /><div style="display:flex;gap:8px;"><button class="btn" style="background:var(--danger);color:white;flex:1;" onclick="ServerView._confirmDeleteServer()">
+ ${Lang.t('sv.delete_confirm_text')} <strong style="color:var(--danger);">${esc(s.name)}</strong></p><input id="sv-delete-input" class="form-input" placeholder="${Lang.t('gs.server_name')}" style="border-color:rgba(248,113,113,0.3);margin-bottom:12px;" autocomplete="off" /><div style="display:flex;gap:8px;"><button class="btn" style="background:var(--danger);color:white;flex:1;" onclick="Auth.unSeulEnvoi(this, () => ServerView._confirmDeleteServer())">
  ${Lang.t('sv.delete_btn')}
  </button><button class="btn btn-secondary" onclick="ServerView.switchTab('dashboard')">
  ${Lang.t('gs.cancel')}
@@ -1146,6 +1212,7 @@ const ServerView = {
  },
 
  close() {
+ this._arreterSuiviOperation();
  if (this._ws) { this._ws.close(); this._ws = null; }
  SvMonitoring.stop();
  this.serverId = null;

@@ -152,6 +152,13 @@ const Auth = {
         return corps.detail || Lang.t('common.error');
     },
 
+    /** Double clic : le bouton reste désactivé jusqu'à la fin de l'envoi, réussi ou non. */
+    async unSeulEnvoi(bouton, envoi) {
+        if (bouton.disabled) return;
+        bouton.disabled = true;
+        try { await envoi(); } finally { bouton.disabled = false; }
+    },
+
     /** Lecture impossible : le motif et « Réessayer », à la place d'un « Chargement… » sans fin. `action` = code du clic. */
     async echec(response, action) {
         return `<div style="text-align:center;padding:24px;"><p style="color:var(--danger);margin:0 0 12px;">${esc(await this.motif(response))}</p>

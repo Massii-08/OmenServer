@@ -702,6 +702,9 @@ const App = {
  return;
  }
 
+ // Un accès « voir » ou « démarrer » lit les tâches, sans pouvoir y toucher
+ const gerables = servers.filter(s => ['owner', 'manage'].includes(s.access_level));
+
  // Charger toutes les tâches (serveurs + bots)
  let allTasks = [];
  for (const s of servers) {
@@ -710,7 +713,7 @@ const App = {
  const data = await tr.json();
  const tasks = data.tasks || data || [];
  if (Array.isArray(tasks)) {
- tasks.forEach(t => allTasks.push({...t, targetName: s.name, targetIcon: '', targetType: 'server'}));
+ tasks.forEach(t => allTasks.push({...t, targetName: s.name, targetIcon: '', targetType: 'server', gerable: gerables.includes(s)}));
  }
  }
  }
@@ -720,22 +723,22 @@ const App = {
  const data = await tr.json();
  const tasks = data.tasks || data || [];
  if (Array.isArray(tasks)) {
- tasks.forEach(t => allTasks.push({...t, targetName: b.name, targetIcon: '', targetType: 'bot'}));
+ tasks.forEach(t => allTasks.push({...t, targetName: b.name, targetIcon: '', targetType: 'bot', gerable: true}));
  }
  }
  }
 
  // Options pour le formulaire
- const serverOptions = servers.map(s => `<option value="server_${s.id}">${esc(s.name)}</option>`).join('');
+ const serverOptions = gerables.map(s => `<option value="server_${s.id}">${esc(s.name)}</option>`).join('');
  const botOptions = bots.map(b => `<option value="bot_${b.id}">${esc(b.name)}</option>`).join('');
  const targetOptions = serverOptions + botOptions;
 
- const formHTML = `
- <div id="hub-schedule-form" style="display:none;margin-bottom:12px;padding:14px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.target')}</label><select id="hub-sched-target" class="form-input" style="margin-top:4px;" onchange="App._onScheduleTargetChange()">${targetOptions}</select></div><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.type')}</label><select id="hub-sched-type" class="form-input" style="margin-top:4px;"><option value="backup">${Lang.t('scheduler.backup')}</option><option value="restart">${Lang.t('scheduler.restart')}</option></select></div><div style="flex:1;min-width:110px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.mode')}</label><select id="hub-sched-mode" class="form-input" style="margin-top:4px;" onchange="App._onScheduleModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="hub-sched-interval-row" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px;"><div style="flex:1;min-width:100px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.interval')}</label><select id="hub-sched-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option><option value="168">${Lang.t('scheduler.week')}</option></select></div><button class="btn btn-primary" onclick="App._createScheduledTask()">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="hub-sched-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.time')}</label><input type="time" id="hub-sched-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="App._createScheduledTask()">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="hub-day-daily" checked onchange="App._onDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div><div id="hub-sched-msg" style="font-size:12px;margin-top:8px;"></div><div style="text-align:right;margin-top:8px;"><button class="btn btn-sm btn-secondary" onclick="App._toggleScheduleForm()">${Lang.t('common.cancel')}</button></div></div>`;
+ const formHTML = !targetOptions ? '' : `
+ <div id="hub-schedule-form" style="display:none;margin-bottom:12px;padding:14px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.target')}</label><select id="hub-sched-target" class="form-input" style="margin-top:4px;" onchange="App._onScheduleTargetChange()">${targetOptions}</select></div><div style="flex:1;min-width:140px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.type')}</label><select id="hub-sched-type" class="form-input" style="margin-top:4px;"><option value="backup">${Lang.t('scheduler.backup')}</option><option value="restart">${Lang.t('scheduler.restart')}</option></select></div><div style="flex:1;min-width:110px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.mode')}</label><select id="hub-sched-mode" class="form-input" style="margin-top:4px;" onchange="App._onScheduleModeChange()"><option value="interval">${Lang.t('scheduler.mode_interval')}</option><option value="fixed">${Lang.t('scheduler.mode_fixed')}</option></select></div></div><!-- Mode intervalle --><div id="hub-sched-interval-row" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px;"><div style="flex:1;min-width:100px;"><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.interval')}</label><select id="hub-sched-interval" class="form-input" style="margin-top:4px;"><option value="1">1h</option><option value="6" selected>6h</option><option value="12">12h</option><option value="24">24h</option><option value="168">${Lang.t('scheduler.week')}</option></select></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => App._createScheduledTask())">${Lang.t('scheduler.add')}</button></div><!-- Mode heure fixe --><div id="hub-sched-fixed-row" style="display:none;margin-top:8px;"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;"><div><label style="font-size:12px;color:var(--text-muted);">${Lang.t('scheduler.time')}</label><input type="time" id="hub-sched-time" class="form-input" style="margin-top:4px;" value="08:00" /></div><button class="btn btn-primary" onclick="Auth.unSeulEnvoi(this, () => App._createScheduledTask())">${Lang.t('scheduler.add')}</button></div><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--text-muted);margin-right:4px;">${Lang.t('scheduler.days')}:</label><label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="hub-day-daily" checked onchange="App._onDailyToggle(this)"> ${Lang.t('scheduler.daily')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="mon" disabled> ${Lang.t('scheduler.day_mon')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="tue" disabled> ${Lang.t('scheduler.day_tue')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="wed" disabled> ${Lang.t('scheduler.day_wed')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="thu" disabled> ${Lang.t('scheduler.day_thu')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="fri" disabled> ${Lang.t('scheduler.day_fri')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sat" disabled> ${Lang.t('scheduler.day_sat')}</label><label style="font-size:12px;cursor:pointer;" class="hub-day-cb"><input type="checkbox" class="hub-day-check" value="sun" disabled> ${Lang.t('scheduler.day_sun')}</label></div></div><div id="hub-sched-msg" style="font-size:12px;margin-top:8px;"></div><div style="text-align:right;margin-top:8px;"><button class="btn btn-sm btn-secondary" onclick="App._toggleScheduleForm()">${Lang.t('common.cancel')}</button></div></div>`;
 
  if (allTasks.length === 0) {
  schedEl.innerHTML = `
- <div style="text-align:center;padding:20px;"><div style="font-size:32px;margin-bottom:8px;"></div><div style="color:var(--text-muted);font-size:13px;">${Lang.t('scheduler.no_tasks')}</div><button class="btn btn-primary btn-sm" style="margin-top:12px;" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.create')}</button></div>
+ <div style="text-align:center;padding:20px;"><div style="font-size:32px;margin-bottom:8px;"></div><div style="color:var(--text-muted);font-size:13px;">${Lang.t('scheduler.no_tasks')}</div>${targetOptions ? `<button class="btn btn-primary btn-sm" style="margin-top:12px;" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.create')}</button>` : ''}</div>
  ${formHTML}`;
  // Initialiser les options du type en fonction de la cible
  setTimeout(() => this._onScheduleTargetChange(), 50);
@@ -750,11 +753,11 @@ const App = {
  };
 
  schedEl.innerHTML = `
- <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><div style="font-size:13px;color:var(--text-muted);">${allTasks.length} ${Lang.t('scheduler.tasks_count')} ${servers.length + bots.length} ${Lang.t('scheduler.servers_count')}</div><button class="btn btn-primary btn-sm" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.new_task')}</button></div>
+ <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;"><div style="font-size:13px;color:var(--text-muted);">${allTasks.length} ${Lang.t('scheduler.tasks_count')} ${servers.length + bots.length} ${Lang.t('scheduler.servers_count')}</div>${targetOptions ? `<button class="btn btn-primary btn-sm" onclick="App._toggleScheduleForm()">${Lang.t('scheduler.new_task')}</button>` : ''}</div>
  ${formHTML}
  <div style="display:flex;flex-direction:column;gap:6px;">
  ${allTasks.map(t => `
- <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskIcons[t.task_type] || ''}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${esc(taskLabels[t.task_type] || t.task_type)}</div><div style="font-size:11px;color:var(--text-muted);">${t.targetIcon} ${esc(t.targetName)} · ${esc(Lang.horaire(t))}</div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled !== false ? 'var(--accent-dim)' : 'rgba(255,255,255,0.05)'};color:${t.enabled !== false ? 'var(--accent)' : 'var(--text-muted)'};">${t.enabled !== false ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}</span><button class="btn btn-sm btn-secondary" onclick="App._toggleHubTask(${t.id})" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled !== false ? Lang.t('common.pause') : Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="App._deleteHubTask(${t.id})" title="Delete">${Lang.t('common.delete')}</button></div></div>
+ <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elev-3);border-radius:8px;border:1px solid var(--border);"><span style="font-size:18px;">${taskIcons[t.task_type] || ''}</span><div style="flex:1;"><div style="font-size:13px;font-weight:600;">${esc(taskLabels[t.task_type] || t.task_type)}</div><div style="font-size:11px;color:var(--text-muted);">${t.targetIcon} ${esc(t.targetName)} · ${esc(Lang.horaire(t))}</div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled !== false ? 'var(--accent-dim)' : 'rgba(255,255,255,0.05)'};color:${t.enabled !== false ? 'var(--accent)' : 'var(--text-muted)'};">${t.enabled !== false ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}</span>${t.gerable ? `<button class="btn btn-sm btn-secondary" onclick="Auth.unSeulEnvoi(this, () => App._toggleHubTask(${t.id}))" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled !== false ? Lang.t('common.pause') : Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="Auth.unSeulEnvoi(this, () => App._deleteHubTask(${t.id}))" title="Delete">${Lang.t('common.delete')}</button>` : ''}</div></div>
  `).join('')}
  </div>`;
  // Initialiser les options du type en fonction de la cible
@@ -848,14 +851,14 @@ const App = {
  async _toggleHubTask(taskId) {
  const r = await Auth.apiCall(`/api/scheduler/${taskId}/toggle`, { method: 'POST' });
  if (!r || !r.ok) Toast.error(await Auth.motif(r));
- this._loadGlobalSchedule();
+ await this._loadGlobalSchedule();
  },
 
  async _deleteHubTask(taskId) {
  if (!confirm(Lang.t('bots.delete_task_confirm'))) return;
  const r = await Auth.apiCall(`/api/scheduler/${taskId}`, { method: 'DELETE' });
  if (!r || !r.ok) Toast.error(await Auth.motif(r));
- this._loadGlobalSchedule();
+ await this._loadGlobalSchedule();
  },
 
  /**
@@ -1479,12 +1482,19 @@ const App = {
  }
  },
 
+ /** Accès retiré, mais l'ancien mot de passe SFTP peut encore servir : le serveur le dit. */
+ async _avertirSftp(reponse) {
+ const { sftp_warning } = await reponse.json().catch(() => ({}));
+ if (sftp_warning) Toast.warn(sftp_warning, 15000);
+ },
+
  async _changeRoleAdmin(userId, role) {
  // Cette route-ci accepte tous les rôles du menu (celle de /admin/users en refuse deux)
  const r = await Auth.apiCall(`/api/auth/users/${userId}/role`, {
  method: 'PUT', body: JSON.stringify({ role })
  });
- if (!r || !r.ok) Toast.error(await Auth.motif(r));
+ if (r && r.ok) await this._avertirSftp(r);
+ else Toast.error(await Auth.motif(r));
  this._loadUsersAdmin();
  },
 
@@ -1494,7 +1504,7 @@ const App = {
 
  async _deleteUserAdmin(userId) {
  const r = await Auth.apiCall(`/api/auth/admin/users/${userId}`, { method: 'DELETE' });
- if (r && r.ok) this._loadUsersAdmin();
+ if (r && r.ok) { await this._avertirSftp(r); this._loadUsersAdmin(); }
  else Toast.error(await Auth.motif(r));
  },
 
@@ -1598,6 +1608,7 @@ const SharingModal = {
  });
  if (r && r.ok) {
  Toast.success(username + ' \u2192 ' + this._niveaux()[level]);
+ await App._avertirSftp(r);
  document.getElementById('sharing-grant-form').style.display = 'none';
  document.getElementById('sharing-search-input').value = '';
  this._selectedUserId = null;
@@ -1640,7 +1651,7 @@ const SharingModal = {
 
  async _updateAccess(accessId, newLevel) {
  const r = await Auth.apiCall(`/api/sharing/${accessId}`, { method: 'PUT', body: JSON.stringify({ access_level: newLevel }) });
- if (r && r.ok) Toast.success('OK');
+ if (r && r.ok) { Toast.success('OK'); await App._avertirSftp(r); }
  else { Toast.error(await Auth.motif(r)); this._loadAccessList(); }
  },
 
@@ -1654,7 +1665,7 @@ const SharingModal = {
 
  async _revokeAccess(accessId, username) {
  const r = await Auth.apiCall(`/api/sharing/${accessId}`, { method: 'DELETE' });
- if (r && r.ok) { Toast.success(Lang.t('sharing.revoke') + ' \u2190 ' + username); this._loadAccessList(); }
+ if (r && r.ok) { Toast.success(Lang.t('sharing.revoke') + ' \u2190 ' + username); await App._avertirSftp(r); this._loadAccessList(); }
  else Toast.error(await Auth.motif(r));
  },
 };
