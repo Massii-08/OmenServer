@@ -78,6 +78,8 @@ _AUX_SUFFIXES = (
     # Compte de trading DU COACH (LOT 4) : registre des décisions et courbe de
     # patrimoine — deux fichiers PAR COMPTE, jamais des portefeuilles.
     ".ledger.json", ".equity.json",
+    # Livre jumeau mécanique du coach (27/12/2026) — une mesure, pas un compte.
+    ".twin.json",
 )
 _AUX_NAMES = ("alerts_mode.json", "x_accounts.json", "backup.state.json",
              "backfill.json", "calendar.verdicts.json", "convergence.json",
