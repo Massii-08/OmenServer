@@ -171,6 +171,16 @@ class ScanCriteria:
 
         return True, "OK"
 
+    def wider_than(self, old: dict) -> bool:
+        """True se possono accettare un titolo scartato con i criteri `old`
+        (to_dict). La valuta non conta : chi è scartato per quella non è memorizzato."""
+        return (self.max_price > old['max_price']
+                or self.min_yield < old['min_yield']
+                or self.max_maturity_years > old['max_maturity_years']
+                or _rating_index(self.min_rating) > _rating_index(old['min_rating'])
+                or (self.min_volume, self.max_min_piece)
+                != (old['min_volume'], old['max_min_piece']))
+
     def to_dict(self) -> dict:
         """Serializza i criteri per logging/salvataggio."""
         return {

@@ -146,8 +146,9 @@ def scansione(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "record_scan", lambda: None)
     monkeypatch.setattr(module, "get_usage_info", lambda: "")
 
-    def prepara(*currencies):
-        scanner = BondScanner(ScanCriteria(currencies=list(currencies)), delay=0, dedup=False)
+    def prepara(*currencies, **criteri):
+        scanner = BondScanner(ScanCriteria(currencies=list(currencies), **criteri),
+                              delay=0, dedup=False)
         scanner._brave_min_interval = 0
         scanner.found_store = FoundStore(tmp_path / "found.json")
         scanner.seen_store = SeenStore(tmp_path / "seen.json")
@@ -161,6 +162,35 @@ def test_un_titolo_di_un_altra_valuta_non_sparisce_per_60_giorni(scansione):
     scan()
     assert not scanner.seen_store.contains("XS0000000001")
     assert scanner.seen_store.contains("XS0000000002")  # rendimento troppo basso, lui sì
+
+
+@pytest.mark.parametrize("stretto, largo", [
+    ({"min_rating": "AA"}, {"min_rating": "BBB"}),      # il titolo è « A »…
+    ({"min_yield": 0.06}, {"min_yield": 0.03}),         # …e rende poco più del 5 %
+])
+def test_uno_scan_piu_largo_rivede_i_titoli_scartati(scansione, stretto, largo):
+    scanner, scan = scansione("USD", **stretto)
+    assert scan()["total_filtered"] == 0
+    assert scanner.seen_store.contains("XS0000000001")
+    scanner, scan = scansione("USD", **largo)
+    assert scan()["total_filtered"] == 1
+    assert scanner.found_store.contains("XS0000000001")
+
+
+@pytest.mark.parametrize("criteri", [{}, {"min_rating": "AAA"}, {"min_yield": 0.04},
+                                     {"max_price": 99.0, "max_maturity_years": 8}])
+def test_uno_scan_uguale_o_piu_stretto_non_li_rivede(scansione, criteri):
+    base = {"min_rating": "AA"}
+    scansione("USD", **base)[1]()
+    stats = scansione("USD", **dict(base, **criteri))[1]()
+    assert stats["by_currency"]["USD"]["enriched"] == 1     # solo l'altro titolo
+
+
+def test_un_rifiuto_senza_criteri_vale_fino_alla_scadenza(scansione, tmp_path):
+    """Scritto da una versione precedente : non si sa che cosa lo ha scartato."""
+    (tmp_path / "seen.json").write_text(json.dumps(
+        {"XS0000000001": {"date": date.today().isoformat(), "reason": "AA"}}))
+    assert scansione("USD", min_rating="BBB")[1]()["total_filtered"] == 0
 
 
 @pytest.mark.parametrize("metodo, guasto", [("write_text", _disco_pieno),

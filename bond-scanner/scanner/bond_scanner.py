@@ -236,7 +236,8 @@ class BondScanner:
                             skipped_known += 1
                             currency_stats['discarded'] += 1
                             continue
-                        if self.seen_store and self.seen_store.contains(bond.isin):
+                        if self.seen_store and self.seen_store.contains(
+                                bond.isin, self.criteria):
                             skipped_known += 1
                             currency_stats['discarded'] += 1
                             continue
@@ -479,7 +480,8 @@ class BondScanner:
         # S'exécute même si 0 trouvé. L'overflow (valides hors top-N) n'est PAS
         # dedans → il revient concourir au prochain scan.
         if self.seen_store and rejected_isins:
-            n_seen = self.seen_store.add_many(rejected_isins, reason=self.criteria.min_rating or '')
+            n_seen = self.seen_store.add_many(
+                rejected_isins, reason=self.criteria.min_rating or '', criteria=self.criteria)
             self.stats['newly_seen'] = n_seen
             logger.info(
                 f"  🚫 {n_seen} bonds rejetés mémorisés (skip 60j ; "

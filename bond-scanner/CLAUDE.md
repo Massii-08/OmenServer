@@ -113,7 +113,7 @@ bot obbligation/
 | Store | Fichier | TTL | Rôle |
 |-------|---------|-----|------|
 | **found** | `~/.cache/bond-scanner-found-isins.json` | permanent | bonds LIVRÉS (Excel) → jamais re-livrés |
-| **seen** | `~/.cache/bond-scanner-seen.json` | **60j** | bonds REJETÉS (yield/rating/no-Fitch) → skippés 60j puis ré-évalués (le prix bouge) |
+| **seen** | `~/.cache/bond-scanner-seen.json` | **60j** | bonds REJETÉS (yield/rating/no-Fitch) → skippés 60j puis ré-évalués (le prix bouge) ; un scan aux critères plus LARGES que ceux du rejet les revoit tout de suite |
 | **rating cache** | `~/.cache/bond-scanner-ratings.json` | 30j | ratings (évite de re-payer Brave) |
 - **Overflow** (valides mais hors top-N) → enregistré dans AUCUN store → revient concourir au prochain scan
 - Reset : CLI `--reset-found` (vide found+seen) / endpoint `POST /reset-found` / `--reset-cache`

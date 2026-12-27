@@ -16,7 +16,11 @@ prix courant (coupon fixe + prix variable). Un bond rejeté à 3,6% aujourd'hui
 peut passer 4% si son prix baisse. 60j = on évite le re-scan inutile à court
 terme mais on rattrape les opportunités si le marché bouge.
 
-Stockage : ~/.cache/bond-scanner-seen.json {isin: {date, reason}}.
+Un rejet ne vaut que pour les critères du scan qui l'a prononcé : un scan plus
+LARGE (rating plus bas, yield plus bas…) revoit le titre. Une entrée sans critères
+(écrite avant le 27/12/2026) reste valable jusqu'à son expiration.
+
+Stockage : ~/.cache/bond-scanner-seen.json {isin: {date, reason, criteria}}.
 """
 from __future__ import annotations
 
@@ -44,8 +48,9 @@ class SeenStore:
     def _load(self):
         self._data = json_store.load(self.path)
 
-    def contains(self, isin: str) -> bool:
-        """True si cet ISIN a été rejeté il y a MOINS de 60j (donc à skipper)."""
+    def contains(self, isin: str, criteria=None) -> bool:
+        """True si cet ISIN a été rejeté il y a MOINS de 60j (donc à skipper),
+        et que `criteria` (ScanCriteria) le rejetterait encore."""
         if not isin:
             return False
         entry = self._data.get(isin)
@@ -57,11 +62,14 @@ class SeenStore:
             return False
         if date.today() - seen_date > SEEN_TTL:
             return False  # expiré → re-évaluable (le prix a pu bouger)
-        return True
+        old = entry.get('criteria')
+        return not (criteria and old and criteria.wider_than(old))
 
-    def add_many(self, isins: Iterable[str], reason: str = '') -> int:
+    def add_many(self, isins: Iterable[str], reason: str = '', criteria=None) -> int:
         """Enregistre des ISINs rejetés (date du jour). Returns nb nouveaux/MAJ."""
         entry = {'date': date.today().isoformat(), 'reason': reason[:40]}
+        if criteria:
+            entry['criteria'] = criteria.to_dict()
         new = {isin: entry for isin in isins if isin}
         data = json_store.change(self.path, lambda d: d.update(new))
         if data is None:
