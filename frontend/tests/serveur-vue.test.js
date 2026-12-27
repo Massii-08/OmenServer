@@ -160,6 +160,21 @@ test('surveillance : les quatre courbes se tracent, à la couleur du thème', as
     assert.equal(site.id('sv-mon-cpu-chart').getContext('2d').fillStyle, '#60A5FA');   // --info, thème sombre
 });
 
+test('surveillance : graduations toutes différentes, entières, et heures qui ne se chevauchent pas', async () => {
+    let total = 0;
+    for (const pas of [0.004, 1.7, 40]) {
+        const site = await ouvrirServeur(null, { ...FICHES(), 'GET /api/servers/{}/stats': () => ({ ...MESURE, net_rx_mb: total += pas }) });
+        V(site).switchTab('monitoring');
+        await site.horloge.avancer(24000);
+        const dessin = site.id('sv-mon-rx-chart').appels;
+        const textes = dessin.slice(dessin.findLastIndex(a => a[0] === 'fillRect')).filter(a => a[0] === 'fillText');      // le dernier tracé
+        const graduations = textes.slice(0, 5), heures = textes.slice(5).filter(t => /\d\d:\d\d/.test(t[1])).map(t => t[2]);
+        assert.equal(new Set(graduations.map(t => t[1])).size, 5, JSON.stringify(graduations.map(t => t[1])));
+        for (const [, texte, x] of graduations) assert.ok(x - texte.length * 6 >= 0, `« ${texte} » est coupé (${pas} Mo par mesure)`);     // 6 px par caractère
+        assert.ok(heures.length >= 1 && heures.every((x, i) => i === 0 || x - heures[i - 1] >= 50), JSON.stringify(heures));
+    }
+});
+
 test('fin d\'un arrêt : le formulaire de suppression ouvert entre-temps reste là', async () => {
     const site = await ouvrirServeur(null, FICHES());
     V(site).action('stop');

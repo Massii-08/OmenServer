@@ -133,7 +133,7 @@ const SvMonitoring = {
 
         const rxDeltas = this._calcDeltas(this._history.net_rx);
         const txDeltas = this._calcDeltas(this._history.net_tx);
-        const maxNet = Math.max(0.01, Math.max(...rxDeltas, ...txDeltas));
+        const maxNet = Math.max(0.04, ...rxDeltas, ...txDeltas);   // l'API arrondit à 0,01 Mo : une graduation au moins
         this._drawChart('sv-mon-rx-chart', rxDeltas, '--warning', maxNet, ' Mo');
         this._drawChart('sv-mon-tx-chart', txDeltas, '--violet', maxNet, ' Mo');
     },
@@ -173,10 +173,11 @@ const SvMonitoring = {
             return;
         }
 
-        const pad = {top: 10, right: 10, bottom: 22, left: 42};
+        const pad = {top: 10, right: 10, bottom: 22, left: 48};
         const cw = w - pad.left - pad.right;
         const ch = h - pad.top - pad.bottom;
 
+        const decimales = maxVal <= 1 ? 2 : maxVal <= 10 ? 1 : 0;   // assez pour que deux graduations diffèrent
         ctx.font = '10px Inter, monospace';
         ctx.textAlign = 'right';
         for (let i = 0; i <= 4; i++) {
@@ -185,18 +186,20 @@ const SvMonitoring = {
             ctx.lineWidth = 1;
             ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke();
             ctx.fillStyle = teinte('--text-dim');
-            const label = maxVal <= 1 ? (maxVal - (maxVal * i / 4)).toFixed(2) : Math.round(maxVal - (maxVal * i / 4));
-            ctx.fillText(label + unit, pad.left - 4, y + 3);
+            ctx.fillText((maxVal - (maxVal * i / 4)).toFixed(decimales) + unit, pad.left - 4, y + 3);
         }
 
         const locale = Lang.t('common.locale') || 'fr-FR';
         ctx.textAlign = 'center';
         ctx.fillStyle = teinte('--text-dim');
         const timeLabels = [0, Math.floor(data.length / 2), data.length - 1];
+        let precedente = -Infinity;
         for (const i of timeLabels) {
             if (i < this._timestamps.length) {
                 const t = this._timestamps[i];
                 const x = pad.left + (i / (this._maxPoints - 1)) * cw;
+                if (x - precedente < 60) continue;   // trop près : les deux heures se chevaucheraient
+                precedente = x;
                 ctx.fillText(t.toLocaleTimeString(locale, {hour:'2-digit', minute:'2-digit', second:'2-digit'}), x, h - 4);
             }
         }
