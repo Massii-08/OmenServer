@@ -3,7 +3,7 @@ Implementazione della funzione DAYS360 di Excel.
 Calcola il numero di giorni tra due date usando la convenzione 30/360.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 
 def days360(start_date: date, end_date: date, method_eu: bool = True) -> int:
@@ -38,8 +38,10 @@ def days360(start_date: date, end_date: date, method_eu: bool = True) -> int:
             end_day = 30
     else:
         # Metodo US/NASD (30US/360) — default di Excel
-        # Se il giorno di inizio è 31, diventa 30
-        if start_day == 31:
+        # Dernier jour du mois de DÉPART → 30, février compris (règle NASD d'Excel ;
+        # ici le départ est l'échéance de l'obligation).
+        if start_day == 31 or (
+                start_month == 2 and (start_date + timedelta(days=1)).month == 3):
             start_day = 30
         # Se il giorno di fine è 31 E il giorno di inizio è >= 30, allora fine diventa 30
         if end_day == 31 and start_day >= 30:

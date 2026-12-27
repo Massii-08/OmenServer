@@ -42,6 +42,8 @@ def calculate_yield_at_purchase(
     """
     if purchase_price == 0:
         raise ValueError("Il prezzo d'acquisto non può essere zero")
+    if maturity_date <= purchase_date:
+        raise ValueError("Obbligazione già scaduta: nessun yield")
     
     # D6 = C6/100 → Tasso come decimale
     tasso_decimale = coupon_rate / 100
@@ -98,6 +100,8 @@ def calculate_yield_at_current_price(
     
     if current_price == 0:
         raise ValueError("Il prezzo corrente non può essere zero")
+    if maturity_date <= reference_date:
+        raise ValueError("Obbligazione già scaduta: nessun yield")
     
     # D6 = C6/100 → Tasso come decimale
     tasso_decimale = coupon_rate / 100
@@ -146,6 +150,8 @@ def calculate_yield_zero_coupon(
     if current_price <= 0:
         raise ValueError("Il prezzo non può essere zero o negativo")
     
+    if maturity_date <= reference_date:
+        raise ValueError("Obbligazione già scaduta: nessun yield")
     giorni = abs(days360(maturity_date, reference_date, method_eu=False))
     if giorni == 0:
         raise ValueError("Il tempo alla scadenza non può essere zero")
@@ -197,18 +203,19 @@ def extract_coupon_from_name(bond_name: str) -> Optional[float]:
     """
     import re
     
-    # Pattern 1: percentuale esplicita (es: "3,375%")
-    match = re.search(r'(\d+[,.]?\d*)\s*%', bond_name)
-    if match:
-        return float(match.group(1).replace(',', '.'))
-    
-    # Pattern 2: frazioni tipo "1 1/8" (deve essere prima dei numeri semplici)
-    match = re.search(r'\s(\d+)\s+(\d+)/(\d+)\s', bond_name)
+    # Pattern 1: frazioni tipo "1 1/8" o "1 1/8%" (prima della percentuale : "8%"
+    # da solo darebbe 8). Denominatori reali soltanto, "4 05/12" è una data.
+    match = re.search(r'\s(\d+)\s+(\d+)/(2|4|8|16|32)(?=[\s%])', bond_name)
     if match:
         whole = int(match.group(1))
         numerator = int(match.group(2))
         denominator = int(match.group(3))
         return whole + numerator / denominator
+    
+    # Pattern 2: percentuale esplicita (es: "3,375%")
+    match = re.search(r'(\d+[,.]?\d*)\s*%', bond_name)
+    if match:
+        return float(match.group(1).replace(',', '.'))
     
     # Pattern 3: numero con virgola/punto prima di un trattino e una data
     # es: "Dell 5,3 - 01.10.29" o "POWER FIN 1,841 - 21.09.28"
@@ -221,7 +228,7 @@ def extract_coupon_from_name(bond_name: str) -> Optional[float]:
     match = re.search(r'\s(\d{1,2})\s*[-\u2013]\s*\d{1,2}[./]\d{1,2}', bond_name)
     if match:
         val = int(match.group(1))
-        if 0 < val < 20:  # Range ragionevole per cedola
+        if 0 <= val < 20:  # Range ragionevole per cedola (0 = zero-coupon)
             return float(val)
     
     return None
@@ -243,6 +250,14 @@ def extract_maturity_from_name(bond_name: str) -> Optional[date]:
         Data di scadenza, o None se non trovata
     """
     import re
+    
+    # Pattern 0: YYYY-MM-DD
+    match = re.search(r'\b(\d{4})-(\d{2})-(\d{2})\b', bond_name)
+    if match:
+        try:
+            return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            pass
     
     # Pattern 1: DD.MM.YYYY (4 cifre anno)
     match = re.search(r'(\d{1,2})[./](\d{1,2})[./](\d{4})', bond_name)

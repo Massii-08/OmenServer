@@ -75,6 +75,9 @@ jobs:
       - name: Bond Scanner
         working-directory: bond-scanner
         run: python -m pytest -q
+      - name: Yield Bot
+        working-directory: yield-bot
+        run: python -m pytest -q
 
   javascript:
     runs-on: ubuntu-24.04

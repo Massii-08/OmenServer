@@ -41,6 +41,8 @@ def calculate_yield_at_current_price(
 
     if current_price == 0:
         raise ValueError("Il prezzo corrente non può essere zero")
+    if maturity_date <= reference_date:
+        raise ValueError("Obbligazione già scaduta: nessun yield")
 
     tasso_decimale = coupon_rate / 100
     rendimento = tasso_decimale / (current_price / 100)
@@ -74,6 +76,8 @@ def calculate_yield_zero_coupon(
     if current_price <= 0:
         raise ValueError("Il prezzo non può essere zero o negativo")
 
+    if maturity_date <= reference_date:
+        raise ValueError("Obbligazione già scaduta: nessun yield")
     giorni = abs(days360(maturity_date, reference_date, method_eu=False))
     if giorni == 0:
         raise ValueError("Il tempo alla scadenza non può essere zero")
