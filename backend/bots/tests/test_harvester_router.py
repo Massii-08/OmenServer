@@ -573,6 +573,30 @@ def test_data_illisible_n_est_pas_un_feed_vide(tmp_path, monkeypatch):
     assert r.status_code == 503
 
 
+def test_recette_mal_formee_refusee_au_lancement(tmp_path, monkeypatch):
+    c, launched = make_client(tmp_path, monkeypatch)
+    champ = {"selector": {"tag": "a"}, "extract": "text"}
+    for recette in ({"item_selector": {"tag": "article"}, "fields": ["title"]},
+                    {"item_selector": {"tag": "article"}, "fields": {}},
+                    {"item_selector": {"tag": "article"}, "fields": {"title": "h3"}},
+                    {"item_selector": "article.product", "fields": {"title": champ}},
+                    {"item_selector": {"tag": "article"},
+                     "fields": {"title": {"selector": "h3 a", "extract": "text"}}}):
+        r = c.post("/api/bots/harvester/run", json=dict(GOOD_BODY, recipe=recette))
+        assert r.status_code == 400, recette
+    assert launched == {} and list(tmp_path.iterdir()) == []
+
+
+def test_setup_recette_mal_formee_se_dit(tmp_path, monkeypatch):
+    """L'IA peut répondre un sélecteur en texte ou une liste de champs."""
+    c, _ = make_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(hr, "_run_setup", lambda url, ins: {
+        "recipe": {"item_selector": {"tag": "article"}, "fields": ["title"]}})
+    r = c.post("/api/bots/harvester/setup",
+               json={"url": GOOD_BODY["url"], "instructions": "titre"})
+    assert r.status_code == 502
+
+
 # ---- Task B3 : events solve + awaiting_solve dans /status & /active --------
 
 def _seed_run(c, tmp_path):

@@ -54,6 +54,24 @@ class Recipe(object):
     def from_dict(cls, d: Dict[str, Any]) -> "Recipe":
         return cls(item_selector=d["item_selector"], fields=d["fields"])
 
+    def check(self) -> None:
+        """Lève TypeError si la forme n'est pas celle qu'attend ``extract``. À part de
+        ``from_dict`` : une moisson déjà sur disque doit rester lisible."""
+        def selector(sel):
+            steps = sel if isinstance(sel, list) else [sel]
+            return bool(steps) and all(
+                isinstance(s, dict) and all(isinstance(v, str) for v in s.values())
+                for s in steps)
+        if not isinstance(self.item_selector, dict) or not selector(self.item_selector):
+            raise TypeError("item_selector")
+        if not isinstance(self.fields, dict) or not self.fields:
+            raise TypeError("fields")
+        for name, spec in self.fields.items():
+            if not isinstance(spec, dict) or not isinstance(spec.get("extract", ""), str):
+                raise TypeError(name)
+            if spec.get("selector") is not None and not selector(spec["selector"]):
+                raise TypeError(name)
+
     def to_dict(self) -> Dict[str, Any]:
         return {"item_selector": self.item_selector, "fields": self.fields}
 

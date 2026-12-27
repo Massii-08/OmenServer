@@ -503,6 +503,7 @@ def run_harvester(data: RunRequest, current_user: User = Depends(get_current_use
     # no-PII gate sur les NOMS de champ de la recette (fail fast au lancement)
     try:
         recipe = Recipe.from_dict(data.recipe)
+        recipe.check()
     except (KeyError, TypeError):
         raise HTTPException(status_code=400, detail="Recette invalide")
     for name in recipe.field_names():
@@ -563,6 +564,7 @@ def setup_harvester(data: SetupRequest, current_user: User = Depends(get_current
     # no-PII gate sur la recette générée par Claude
     try:
         recipe = Recipe.from_dict(preview["recipe"])
+        recipe.check()
     except (KeyError, TypeError):
         raise HTTPException(status_code=502, detail="Recette générée invalide")
     for name in recipe.field_names():
