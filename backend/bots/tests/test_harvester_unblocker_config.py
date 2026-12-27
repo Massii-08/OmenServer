@@ -5,6 +5,8 @@ vue publique (masquée). Path injectable -> test offline.
 import os
 import stat
 
+import pytest
+
 from backend.bots.harvester import unblocker_config as uc
 
 
@@ -79,3 +81,23 @@ def test_public_view_not_configured_without_key():
 def test_public_view_not_configured_without_endpoint():
     pv = uc.public_view({"key": "K"})
     assert pv["configured"] is False
+
+
+def test_ecriture_interrompue_l_ancienne_config_reste(tmp_path, monkeypatch):
+    """Disque plein ou service coupé pendant l'enregistrement : la clé n'est pas perdue."""
+    from backend.bots.harvester import telegram_config
+
+    def disque_plein(cfg, f, **kw):
+        f.write('{"key": "nou')
+        raise OSError(28, "No space left on device")
+    for module, cfg in ((uc, {"endpoint": "https://a.test/", "key": "ancienne"}),
+                        (telegram_config, {"chat_id": "1", "token": "ancien"})):
+        p = str(tmp_path / (module.__name__.rsplit(".", 1)[1] + ".json"))
+        module.save(cfg, p)
+        with monkeypatch.context() as m:
+            m.setattr(module.json, "dump", disque_plein)
+            with pytest.raises(OSError):
+                module.save({"key": "nouvelle"}, p)
+        assert module.load(p) == cfg
+        assert os.stat(p).st_mode & 0o777 == 0o600
+    assert len(os.listdir(str(tmp_path))) == 2         # aucun temporaire oublié
