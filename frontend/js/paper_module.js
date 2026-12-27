@@ -84,6 +84,7 @@ const PaperModule = {
     _quote: null,              // {price,currency,change_pct,fx_rate_chf}
     _orderConfirm: null,       // LOT 3, C3 : {warnings:[codes]} en attente de confirmation
     _form: {},                 // survit aux re-rendus du corps
+    _ctTwinAll: false,         // livre jumeau : tableau déplié (survit au repaint)
 
     _ideasJournal: null,       // journal daté : {entries:[{id,ts,kind,...}]}
     _journalOpen: {},          // id d'entrée -> texte déplié
@@ -3532,7 +3533,8 @@ const PaperModule = {
         if (!this._ct) return this._card(this._muted(Lang.t('paper.loading')));
         const intro = this._ctIntroCard();
         if (this._ctVirgin()) return intro + this._card(this._muted(Lang.t('paper.ct_empty')));
-        return intro + this._ctStatCards() + this._ctEconomicsCard() + this._ctEquityCard() +
+        return intro + this._ctStatCards() + this._ctEconomicsCard() + this._ctTwinCard() +
+            this._ctEquityCard() +
             this._ctPositionsCard() + this._ctOrdersCard() + this._ctLedgerCard();
     },
 
@@ -3700,6 +3702,171 @@ const PaperModule = {
             '</div>' +
             this._ctEcoBreakdowns(eco) +
             rtLine);
+    },
+
+    // --- Le livre jumeau mécanique : le coach contre la règle la plus simple -
+    // Même entrée, même taille, mêmes frais ; stop de départ jamais déplacé,
+    // sortie au stop ou à l'échéance. Tout vient du bloc « twin » du serveur
+    // (absent, null ou coupé -> pas de carte). Seul le groupe « matured »
+    // (terminé des deux côtés, échéance passée) autorise une conclusion.
+
+    _ctTwinCard() {
+        const ct = this._ct || {};
+        const tw = (ct.twin && typeof ct.twin === 'object') ? ct.twin : null;
+        if (!tw || !tw.enabled) return '';
+        const obj = (v) => (v && typeof v === 'object') ? v : {};
+        const total = obj(tw.total);
+        const matured = obj(tw.matured);
+        const rows = this._ctList(tw.rows);
+        const n = this._n(total.n) || 0;
+        const done = this._n(matured.n) || 0;
+        const min = this._n(tw.min_sample) || 30;
+
+        const note = (text) => '<div style="font-size:13px;color:var(--text-muted);margin-top:6px;">' +
+            esc(text) + '</div>';
+        let html = this._head(Lang.t('paper.ct_twin_title'),
+                Lang.t('paper.ct_twin_trades') + ' : ' + n) +
+            '<div style="font-size:14px;color:var(--text-muted);margin-bottom:10px;">' +
+              esc(Lang.t('paper.ct_twin_intro')) + '</div>';
+        const pending = (this._n(tw.n_pending_scan) || 0) > 0
+            ? note(Lang.t('paper.ct_twin_pending')) : '';
+        const unmeasured = this._n(tw.n_unmeasured) || 0;
+        const missing = unmeasured > 0
+            ? note(Lang.t('paper.ct_twin_n_unmeasured').replace('{n}', this._num(unmeasured, 0))) : '';
+
+        if (!n) {
+            return this._card(html + this._muted(Lang.t('paper.ct_twin_empty')) +
+                pending + missing + this._ctTwinTable(rows), '', 'paper-ct-twin');
+        }
+
+        const cell = (labelKey, v, footer) =>
+            '<div class="stat-card">' +
+              '<div class="label">' + esc(Lang.t(labelKey)) + '</div>' +
+              '<div class="value" style="color:' + this._color(v) + ';' + this._mono + '">' +
+                esc(this._signed(v, 2, '')) + '<span class="unit">CHF</span>' +
+              '</div>' +
+              '<div class="footer">' + esc(footer) + '</div>' +
+            '</div>';
+        const scope = Lang.t('paper.ct_twin_foot').replace('{n}', this._num(done, 0));
+        html += '<div class="bento-overview" style="grid-template-columns:' +
+                'repeat(auto-fit,minmax(150px,1fr));grid-template-rows:auto;margin-bottom:8px;">' +
+              cell('paper.ct_twin_real', total.real_chf, scope) +
+              cell('paper.ct_twin_twin', total.twin_chf, scope) +
+              cell('paper.ct_twin_diff', total.diff_chf, Lang.t('paper.ct_twin_diff_foot')) +
+            '</div>';
+
+        if (done < min) {
+            html += '<div style="font-size:14px;color:var(--warning);border:1px solid var(--border);' +
+                    'border-radius:var(--r-md);padding:8px 12px;">' +
+                esc(Lang.t('paper.ct_twin_too_few')
+                    .replace('{n}', this._num(done, 0)).replace('{min}', this._num(min, 0))) +
+            '</div>';
+        } else {
+            const verdictKey = {
+                active_better: 'paper.ct_twin_verdict_active',
+                twin_better: 'paper.ct_twin_verdict_twin'
+            }[tw.verdict] || 'paper.ct_twin_verdict_unclear';
+            html += '<div style="font-size:14px;color:var(--text);">' + esc(Lang.t(verdictKey)) + '</div>';
+            if (this._n(matured.mean_diff_chf) !== null) {
+                let mean = Lang.t('paper.ct_twin_mean') + ' ' + this._signedChf(matured.mean_diff_chf, 2);
+                if (this._n(matured.ci_low_chf) !== null && this._n(matured.ci_high_chf) !== null) {
+                    mean += ' ' + Lang.t('paper.ct_twin_range')
+                        .replace('{low}', this._signedChf(matured.ci_low_chf, 2))
+                        .replace('{high}', this._signedChf(matured.ci_high_chf, 2));
+                }
+                html += note(mean);
+            }
+        }
+
+        const realDays = this._n(matured.real_days);
+        const twinDays = this._n(matured.twin_days);
+        if (realDays !== null && twinDays !== null) {
+            html += note(Lang.t('paper.ct_twin_days')
+                .replace('{real}', this._num(realDays, 1)).replace('{twin}', this._num(twinDays, 1)));
+        }
+
+        return this._card(html + this._ctTwinInterventions(obj(tw.by_intervention)) +
+            pending + missing + this._ctTwinTable(rows), '', 'paper-ct-twin');
+    },
+
+    // Où la gestion gagne ou perd (lignes arrivées à échéance seulement).
+    _ctTwinInterventions(groups) {
+        const keys = Object.keys(groups);
+        if (!keys.length) return '';
+        return '<div style="font-size:12px;color:var(--text-dim);margin-top:10px;' +
+                'text-transform:uppercase;letter-spacing:.04em;">' +
+                esc(Lang.t('paper.ct_twin_by_int')) + '</div>' +
+            keys.map((code) => {
+                const row = groups[code] || {};
+                const cells = (this._n(row.n) || 0) + ' · ' +
+                    Lang.t('paper.ct_twin_real') + ' ' + this._signedChf(row.real_chf, 2) + ' · ' +
+                    Lang.t('paper.ct_twin_twin') + ' ' + this._signedChf(row.twin_chf, 2) + ' · ' +
+                    Lang.t('paper.ct_twin_diff') + ' ' + this._signedChf(row.diff_chf, 2);
+                return '<div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px;margin-top:2px;">' +
+                    '<span style="min-width:170px;color:var(--text-muted);">' +
+                      esc(this._ctCodeLabel('paper.ct_twin_int_', code)) + '</span>' +
+                    '<span style="' + this._mono + 'color:var(--text);">' + esc(cells) + '</span>' +
+                '</div>';
+            }).join('');
+    },
+
+    // Trade par trade : 10 lignes, puis tout à la demande (sans re-lecture).
+    _ctTwinTable(rows) {
+        if (!rows.length) return '';
+        const td = this._td();
+        const badge = (cls, key) => ' <span class="badge ' + cls + '" style="font-size:10px;">' +
+            esc(Lang.t(key)) + '</span>';
+        const side = (leg, reason) => {
+            const pnl = this._n(leg.pnl_chf);
+            return '<td style="' + td + '">' +
+                (pnl === null ? '' :
+                    '<div style="' + this._mono + 'white-space:nowrap;color:' + this._color(pnl) + ';">' +
+                      esc(this._signedChf(pnl, 2)) + '</div>') +
+                '<div style="font-size:12px;color:var(--text-dim);">' + esc(reason) + '</div>' +
+            '</td>';
+        };
+        const realReason = (leg) => {
+            if (leg.status === 'open') return Lang.t('paper.ct_twin_open');
+            return leg.exit_reason
+                ? this._ctCodeLabel('paper.ct_exit_', String(leg.exit_reason)) : '—';
+        };
+        const twinReason = (leg) => {
+            if (leg.status === 'unmeasured') return Lang.t('paper.ct_twin_unmeasured');
+            if (leg.status === 'open') return Lang.t('paper.ct_twin_open');
+            if (leg.exit_reason === 'stop') return Lang.t('paper.ct_twin_exit_stop');
+            if (leg.exit_reason === 'deadline') return Lang.t('paper.ct_twin_exit_deadline');
+            return '—';
+        };
+        const all = !!this._ctTwinAll;
+        const body = (all ? rows : rows.slice(0, 10)).map((row) => {
+            const r = row || {};
+            const diff = this._n(r.diff_chf);
+            return '<tr>' +
+                '<td style="' + td + '">' +
+                  '<span style="' + this._mono + 'font-weight:600;">' +
+                    esc(String(r.symbol || '—')) + '</span>' +
+                  (r.side === 'short' ? badge('warn', 'paper.badge_short') : '') +
+                  (r.reconstructed ? badge('muted', 'paper.ct_twin_reconstructed') : '') +
+                  (r.repaired ? badge('muted', 'paper.ct_twin_repaired') : '') +
+                '</td>' +
+                '<td style="' + td + this._mono + '">' + esc(this._date(r.opened_at)) + '</td>' +
+                side(r.real || {}, realReason(r.real || {})) +
+                side(r.twin || {}, twinReason(r.twin || {})) +
+                // Couleur sur un élément INTERNE : « table td » impose la sienne.
+                '<td style="' + td + '"><span style="' + this._mono + 'white-space:nowrap;color:' +
+                  this._color(diff) + ';">' + esc(this._signedChf(diff, 2)) + '</span></td>' +
+            '</tr>';
+        }).join('');
+        const more = rows.length <= 10 ? '' :
+            '<button class="btn btn-ghost btn-sm" data-paper-act="ct-twin-all" style="margin-top:8px;">' +
+              esc(all ? Lang.t('paper.ct_twin_less')
+                      : Lang.t('paper.ct_twin_show_all').replace('{n}', String(rows.length))) +
+            '</button>';
+        return '<div style="margin-top:12px;">' + this._table([
+            Lang.t('paper.col_symbol'), Lang.t('paper.ct_twin_col_entry'),
+            Lang.t('paper.ct_twin_real'), Lang.t('paper.ct_twin_twin'),
+            Lang.t('paper.ct_twin_diff')
+        ], body) + more + '</div>';
     },
 
     // LOT 15 — la MESURE du lot « le coach tient ses thèses » : l'économie par
@@ -10961,6 +11128,7 @@ const PaperModule = {
         if (act === 'whale-pick') { this.openWhale(el.getAttribute('data-whale')); return; }
         if (act === 'radar-run') { this.runRadar(); return; }
         if (act === 'ct-run') { this.runCoachPass(); return; }
+        if (act === 'ct-twin-all') { this._ctTwinAll = !this._ctTwinAll; this._renderBody(); return; }
         if (act === 'plan-add') { this.addPipeline(); return; }
         if (act === 'plan-stage') {
             this.setPipelineStage(el.getAttribute('data-id'), el.getAttribute('data-stage'));
