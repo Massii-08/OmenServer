@@ -7736,7 +7736,7 @@ const Lang = {
         }
         // Re-rendre la vue active pour appliquer les traductions
         if (typeof App !== 'undefined' && App.currentView) {
-            App.navigateTo(App.currentView);
+            App.redessiner();
         }
         if (typeof Toast !== 'undefined') {
             const msgs = { fr: 'Français activé', en: 'English enabled', it: 'Italiano attivato' };

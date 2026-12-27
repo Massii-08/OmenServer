@@ -35,10 +35,9 @@ const App = {
  ? 'trading'
  : (this._getViewFromHash() || 'hub');
 
- // Charger la vue initiale (sans push dans l'historique)
- this._skipPush = true;
- await this.navigateTo(initialView);
- this._skipPush = false;
+ // Charger la vue initiale (sans push dans l'historique). Pas d'attente : si elle
+ // tarde ou échoue, le thème, la langue et la surveillance démarrent quand même.
+ this._sansHistorique(initialView);
 
  // Remplacer l'état initial (pas push) pour que le premier back fonctionne
  history.replaceState({ view: initialView }, '', `#${initialView}`);
@@ -156,11 +155,20 @@ const App = {
  const state = event.state;
  const view = state?.view || this._getViewFromHash() || 'hub';
 
- // Naviguer sans re-pusher dans l'historique
+ this._sansHistorique(view, state?.data);
+ },
+
+ /** Navigue sans nouvelle étape dans l'historique. navigateTo lit _skipPush avant sa première attente. */
+ _sansHistorique(view, data) {
  this._skipPush = true;
- this.navigateTo(view).then(() => {
+ const chargement = this.navigateTo(view, data);
  this._skipPush = false;
- });
+ return chargement;
+ },
+
+ /** Redessine la vue ouverte (changement de langue), sur le même serveur. */
+ redessiner() {
+ return this._sansHistorique(this.currentView, history.state?.data);
  },
 
  // === BENTO TECH ACCENT (PR 3) ===
