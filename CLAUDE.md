@@ -384,3 +384,7 @@ sudo systemctl status cloudflared
 303. **Une tâche « toutes les 24 h » ne part jamais si son compteur repart à chaque démarrage** : l'Omen redémarre chaque nuit. L'échéance est gardée en base (`next_run`) et reprise au démarrage ; manquée, elle est rattrapée une fois (`backend/scheduler/engine.py`).
 
 304. **Tests à plusieurs fils : pas de `sqlite://` avec `StaticPool`**. Tous les fils partagent alors une seule connexion et mélangent leurs lectures. Prendre une base dans un fichier (`tmp_path`).
+
+305. **`put_archive` ajoute et remplace, il ne retire rien**. Remettre un dossier sauvegardé demande de le vider d'abord (`container_files.empty`), sinon l'ancien et le nouveau se mélangent : deux versions d'un mod, deux graines dans un monde. Une restauration peut être coupée entre les deux : elle garde l'état d'avant et pose une marque. Tout ce qui démarre un serveur ou touche à ses données demande donc d'abord `backup_manager.restore_refusal(server_id)`.
+
+306. **`exec_run` attend sans limite**, même avec `docker.from_env(timeout=…)` : un jeu figé bloque l'appelant. Au démarrage du site et avant l'extinction, passer par `backup_manager._rcon(conteneur, commande, secondes)`, où `None` veut dire « pas de réponse ».
