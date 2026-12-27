@@ -1568,7 +1568,9 @@ const SharingModal = {
  async _searchUsers(query) {
  const r = await Auth.apiCall(`/api/sharing/users/search?q=${encodeURIComponent(query)}`);
  const el = document.getElementById('sharing-search-results');
- if (!r || !r.ok || !el) return;
+ // Recherche effacée ou changée entre-temps : cette réponse n'est plus la bonne
+ if (!el || document.getElementById('sharing-search-input').value !== query) return;
+ if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger);padding:8px;font-size:12px;">${esc(await Auth.motif(r))}</div>`; return; }
  const users = await r.json();
  if (users.length === 0) {
  el.innerHTML = '<div style="text-align:center;padding:8px;color:var(--text-muted);font-size:12px;">—</div>';
@@ -1603,7 +1605,7 @@ const SharingModal = {
  })
  });
  if (r && r.ok) {
- Toast.success(username + ' \u2192 ' + level);
+ Toast.success(username + ' \u2192 ' + this._niveaux()[level]);
  document.getElementById('sharing-grant-form').style.display = 'none';
  document.getElementById('sharing-search-input').value = '';
  this._selectedUserId = null;
@@ -1614,20 +1616,25 @@ const SharingModal = {
  }
  },
 
+ /** Noms des niveaux d'accès : un bot n'en a que deux. */
+ _niveaux() {
+ return this._resourceType === 'bot'
+ ? { start: Lang.t('sharing.bot_use'), manage: Lang.t('sharing.bot_edit') }
+ : { view_only: Lang.t('sharing.view_only'), start: Lang.t('sharing.start'), manage: Lang.t('sharing.manage') };
+ },
+
  async _loadAccessList() {
  const el = document.getElementById('sharing-access-list');
  if (!el) return;
  const r = await Auth.apiCall(`/api/sharing/resource/${this._resourceType}/${this._resourceId}`);
- if (!r || !r.ok) { el.innerHTML = '<div style="color:var(--danger);font-size:12px;">Error</div>'; return; }
+ if (!r || !r.ok) { el.innerHTML = await Auth.echec(r, 'SharingModal._loadAccessList()'); return; }
  const accesses = await r.json();
  if (accesses.length === 0) {
  el.innerHTML = `<div style="text-align:center;padding:16px;color:var(--text-muted);font-size:12px;">${Lang.t('sharing.no_access')}</div>`;
  return;
  }
  const isBot = this._resourceType === 'bot';
- const ll = isBot
- ? { start: Lang.t('sharing.bot_use'), manage: Lang.t('sharing.bot_edit') }
- : { view_only: Lang.t('sharing.view_only'), start: Lang.t('sharing.start'), manage: Lang.t('sharing.manage') };
+ const ll = this._niveaux();
  el.innerHTML = accesses.map(a => `
  <div class="sharing-user-item" style="margin-bottom:6px;"><div class="sharing-user-info"><div class="sharing-user-avatar">${esc((a.username||'?').charAt(0).toUpperCase())}</div><div><div style="font-weight:600;font-size:13px;">${esc(a.username)}</div><div style="font-size:10px;color:var(--text-muted);">${Lang.t('sharing.granted_by')} ${esc(a.granted_by)}</div></div></div><div style="display:flex;align-items:center;gap:8px;"><select class="sharing-access-select" onchange="SharingModal._updateAccess(${a.id}, this.value)">
  ${isBot ? `
@@ -1642,7 +1649,7 @@ const SharingModal = {
  async _updateAccess(accessId, newLevel) {
  const r = await Auth.apiCall(`/api/sharing/${accessId}`, { method: 'PUT', body: JSON.stringify({ access_level: newLevel }) });
  if (r && r.ok) Toast.success('OK');
- else { Toast.error(Lang.t('common.error')); this._loadAccessList(); }
+ else { Toast.error(await Auth.motif(r)); this._loadAccessList(); }
  },
 
  // XSS : on lit accessId + username depuis les data-* du bouton (jamais
@@ -1656,7 +1663,7 @@ const SharingModal = {
  async _revokeAccess(accessId, username) {
  const r = await Auth.apiCall(`/api/sharing/${accessId}`, { method: 'DELETE' });
  if (r && r.ok) { Toast.success(Lang.t('sharing.revoke') + ' \u2190 ' + username); this._loadAccessList(); }
- else Toast.error(Lang.t('common.error'));
+ else Toast.error(await Auth.motif(r));
  },
 };
 
