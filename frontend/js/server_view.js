@@ -511,7 +511,7 @@ const ServerView = {
  row.style.background = 'rgba(248,113,113,0.15)';
  row.style.border = '1px solid rgba(248,113,113,0.3)';
  row.innerHTML = `
- <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('gs.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('gs.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" data-id="${esc(id)}" data-type="${esc(backupType)}" onclick="ServerView._deleteBackup(this.dataset.id,this.dataset.type)">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
+ <div style="flex:1;"><div style="font-weight:600;color:var(--danger);">${Lang.t('sv.bk.delete_title')}</div><div style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.bk.delete_warn')}</div></div><div style="display:flex;gap:6px;"><button class="btn btn-sm btn-danger" data-id="${esc(id)}" data-type="${esc(backupType)}" onclick="ServerView._deleteBackup(this.dataset.id,this.dataset.type)">${Lang.t('common.confirm')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView._loadBackups()">${Lang.t('common.cancel')}</button></div>`;
  },
 
  async _deleteBackup(id, backupType) {
@@ -1101,7 +1101,7 @@ const ServerView = {
  <div style="max-width:500px;margin:40px auto;"><div style="text-align:center;margin-bottom:24px;"><div style="font-size:48px;margin-bottom:12px;"></div><h2 style="color:var(--danger);margin:0;">${Lang.t('sv.delete_title')}</h2><p style="color:var(--text-muted);margin-top:8px;font-size:13px;">
  ${Lang.t('sv.delete_warning')}
  </p></div><div style="background:rgba(248,113,113,0.05);border:1px solid rgba(248,113,113,0.3);border-radius:10px;padding:20px;"><p style="font-size:13px;color:var(--text);margin-bottom:12px;">
- ${Lang.t('sv.delete_confirm_text')} <strong style="color:var(--danger);">${esc(s.name)}</strong></p><input id="sv-delete-input" class="form-input" placeholder="Nom du serveur..." style="border-color:rgba(248,113,113,0.3);margin-bottom:12px;" autocomplete="off" /><div style="display:flex;gap:8px;"><button class="btn" style="background:var(--danger);color:white;flex:1;" onclick="ServerView._confirmDeleteServer()">
+ ${Lang.t('sv.delete_confirm_text')} <strong style="color:var(--danger);">${esc(s.name)}</strong></p><input id="sv-delete-input" class="form-input" placeholder="${Lang.t('gs.server_name')}" style="border-color:rgba(248,113,113,0.3);margin-bottom:12px;" autocomplete="off" /><div style="display:flex;gap:8px;"><button class="btn" style="background:var(--danger);color:white;flex:1;" onclick="ServerView._confirmDeleteServer()">
  ${Lang.t('sv.delete_btn')}
  </button><button class="btn btn-secondary" onclick="ServerView.switchTab('dashboard')">
  ${Lang.t('gs.cancel')}
@@ -1123,14 +1123,21 @@ const ServerView = {
 
  if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.deleting'); }
 
- const r = await Auth.apiCall(`/api/servers/${this.serverId}`, { method: 'DELETE' });
+ const id = this.serverId;
+ const r = await Auth.apiCall(`/api/servers/${id}`, { method: 'DELETE' });
  if (r && r.ok) {
- if (typeof Toast !== 'undefined') Toast.success(`Serveur '${s.name}' supprimé`);
- App.navigateTo('game_server');
+ await this._serveurSupprime(r, id);
  } else {
  const err = r ? await r.json().catch(() => ({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
+ },
+
+ /** Le message de l'API dit où sont gardées les sauvegardes : il reste affiché le temps d'être lu. */
+ async _serveurSupprime(response, id) {
+ const { message } = await response.json().catch(() => ({}));
+ Toast.success(message || Lang.t('sv.deleted'), 15000);
+ if (this.serverId === id) App.navigateTo('game_server'); // parti ailleurs entre-temps : on l'y laisse
  },
 
  _bindEvents() {

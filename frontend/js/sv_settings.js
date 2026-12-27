@@ -279,12 +279,12 @@ const SvSettings = {
             </p>
             <div id="sv-del-zone">
                 <button class="btn" style="background:var(--danger);color:white;" onclick="SvSettings._showDeleteConfirm()">
-                    Supprimer ce serveur
+                    ${Lang.t('sv.delete')}
                 </button>
             </div>
             <div id="sv-del-confirm" style="display:none;margin-top:12px;padding:14px;background:rgba(248,113,113,0.1);border-radius:8px;border:1px solid var(--danger);">
                 <p style="font-size:13px;color:var(--danger);margin-bottom:10px;">
-                    Tape <strong>${esc(s.name)}</strong> pour confirmer la suppression :
+                    ${Lang.t('sv.delete_confirm_text')} <strong>${esc(s.name)}</strong>
                 </p>
                 <div style="display:flex;gap:8px;align-items:center;">
                     <input id="sv-del-input" class="form-input" placeholder="${esc(s.name)}" style="flex:1;border-color:var(--danger);" />
@@ -412,10 +412,10 @@ const SvSettings = {
 
         if (msg) { msg.style.color = 'var(--info)'; msg.textContent = Lang.t('sv.cfg.deleting'); }
 
-        const r = await Auth.apiCall(`/api/servers/${this._serverId}`, { method: 'DELETE' });
+        const id = this._serverId;
+        const r = await Auth.apiCall(`/api/servers/${id}`, { method: 'DELETE' });
         if (r && r.ok) {
-            if (typeof Toast !== 'undefined') Toast.success(`Serveur '${serverName}' supprimé`);
-            App.navigateTo('game_server');
+            await ServerView._serveurSupprime(r, id);
         } else {
             const err = r ? await r.json().catch(() => ({})) : {};
             if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
