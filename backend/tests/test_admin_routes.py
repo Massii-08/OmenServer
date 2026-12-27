@@ -202,7 +202,7 @@ WEBSOCKETS = {
     "/ws/sysdoc/agent/{username}/{machine}": "relu toutes les 30 s (sysdoc/tests/test_open_connections)",
     "/ws/sysdoc/viewer/{username}": "relu toutes les 30 s (sysdoc/tests/test_open_connections)",
     "/ws/paper": "contrôlé à l'ouverture seulement ; n'accepte aucune commande",
-    "/api/bots/harvester/vnc/{job_id}": "contrôlé à l'ouverture seulement ; dure le temps d'un blocage",
+    "/api/bots/harvester/vnc/{job_id}": "relu toutes les 30 s (bots/tests/test_harvester_vnc_revoked)",
 }
 
 
