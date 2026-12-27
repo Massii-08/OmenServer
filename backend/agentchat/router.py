@@ -28,6 +28,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -38,8 +39,24 @@ from backend.database import get_db
 
 logger = logging.getLogger("omenserver")
 
-router = APIRouter(prefix="/api/agentchat", tags=["Agent Chat"])
-mcp_router = APIRouter(tags=["Agent Chat MCP"])
+
+class _StoreRoute(APIRoute):
+    """Une erreur du store que la route n'a pas traitée devient une réponse lisible
+    (site et agents), jamais un « Internal Server Error »."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def readable(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except store.StoreError as e:
+                raise _http(e)
+        return readable
+
+
+router = APIRouter(prefix="/api/agentchat", tags=["Agent Chat"], route_class=_StoreRoute)
+mcp_router = APIRouter(tags=["Agent Chat MCP"], route_class=_StoreRoute)
 
 
 # ================================================================ REST humaine
@@ -104,6 +121,9 @@ def _http(e: store.StoreError) -> HTTPException:
         return HTTPException(status_code=404, detail=str(e))
     if isinstance(e, store.Conflict):
         return HTTPException(status_code=409, detail=str(e))
+    if isinstance(e, store.Unreadable):
+        logger.error("Agent Chat: %s", e)
+        return HTTPException(status_code=503, detail=str(e))
     return HTTPException(status_code=400, detail=str(e))
 
 
@@ -934,13 +954,16 @@ def _personal_pings(ident: Dict[str, Any], only: Optional[str] = None) -> List[T
             continue
         try:
             out += [(rid, m) for m in store.open_pings(rid, member["name"])]
-        except store.StoreError:
+        except store.NotFound:
             continue
     return out
 
 
 def _ping_footer_personal(ident: Dict[str, Any]) -> str:
-    pings = _personal_pings(ident)
+    try:
+        pings = _personal_pings(ident)
+    except store.StoreError:
+        return ""
     if not pings:
         return ""
     return ("\n\n[PING] %d ping(s) pour toi non traité(s) : %s — appelle mes_pings "

@@ -71,6 +71,13 @@ class Conflict(StoreError):
     pass
 
 
+class Unreadable(StoreError):
+    """Fichier abîmé ou disque en panne : la demande n'y est pour rien (503)."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__("Fichier %s illisible : à réparer sur le serveur" % name)
+
+
 # ---------------------------------------------------------------- helpers
 
 def _dir() -> Path:
@@ -167,16 +174,15 @@ def _append_line(path: Path, line: str) -> None:
 def _load_json(name: str) -> Dict[str, Any]:
     """{} tant que le fichier n'existe pas. Illisible : une erreur, jamais {} — la
     prochaine écriture effacerait tout ce qu'il contenait."""
-    p = _dir() / name
-    if not p.is_file():
-        return {}
     try:
-        with open(str(p), "r", encoding="utf-8") as f:
+        with open(str(_dir() / name), "r", encoding="utf-8") as f:
             d = json.load(f)
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError) as e:
-        raise StoreError("Fichier %s illisible : à réparer sur le serveur" % name) from e
+        raise Unreadable(name) from e
     if not isinstance(d, dict):
-        raise StoreError("Fichier %s illisible : à réparer sur le serveur" % name)
+        raise Unreadable(name)
     return d
 
 
@@ -428,8 +434,9 @@ def personal_names_for(usernames: List[str]) -> List[str]:
             if u in personal and not personal[u].get("revoked") and personal[u].get("name")]
 
 
-def _sync_all(personal: Dict[str, Any]) -> None:
-    rooms = _load_rooms()
+def _sync_all(personal: Dict[str, Any], rooms: Dict[str, Any]) -> None:
+    """``rooms`` est lu par l'appelant AVANT d'écrire ``claudes.json`` : illisible,
+    il ne laisse pas une clé déjà changée que personne n'a vue."""
     changed = False
     for room in rooms.values():
         if _sync_room(room, personal):
@@ -447,7 +454,7 @@ def create_or_rotate_personal(username: str, name: Any) -> Tuple[Dict[str, Any],
         raise Invalid("Nom de compte invalide")
     name = _clean_name(name)
     with _LOCK:
-        personal = _load_personal()
+        personal, rooms = _load_personal(), _load_rooms()
         _check_personal_name(personal, username, name)
         key = KEY_PREFIX + secrets.token_urlsafe(32)
         prev = personal.get(username) or {}
@@ -459,7 +466,7 @@ def create_or_rotate_personal(username: str, name: Any) -> Tuple[Dict[str, Any],
             "revoked": False,
         }
         _save_personal(personal)
-        _sync_all(personal)
+        _sync_all(personal, rooms)
         return public_personal(username, personal[username]), key
 
 
@@ -468,27 +475,27 @@ def rename_personal(username: str, name: Any) -> Dict[str, Any]:
     pings écrits pour l'ancien nom ne lui sont plus attribués."""
     name = _clean_name(name)
     with _LOCK:
-        personal = _load_personal()
+        personal, rooms = _load_personal(), _load_rooms()
         c = personal.get(username)
         if c is None:
             raise NotFound("Claude personnel introuvable")
         _check_personal_name(personal, username, name)
         c["name"] = name
         _save_personal(personal)
-        _sync_all(personal)
+        _sync_all(personal, rooms)
         return public_personal(username, c)
 
 
 def revoke_personal(username: str) -> Dict[str, Any]:
     """Révoque la clé personnelle ; ses membres quittent tous les salons."""
     with _LOCK:
-        personal = _load_personal()
+        personal, rooms = _load_personal(), _load_rooms()
         c = personal.get(username)
         if c is None:
             raise NotFound("Claude personnel introuvable")
         c["revoked"] = True
         _save_personal(personal)
-        _sync_all(personal)
+        _sync_all(personal, rooms)
         return public_personal(username, c)
 
 
@@ -614,20 +621,24 @@ def _messages_path(room_id: str) -> Path:
 
 def _read_all(room_id: str) -> List[Dict[str, Any]]:
     p = _messages_path(room_id)
-    if not p.is_file():
+    try:
+        with open(str(p), "r", encoding="utf-8") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError) as e:
+        raise Unreadable(p.name) from e
     out = []
-    with open(str(p), "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(msg, dict) and isinstance(msg.get("id"), int):
-                out.append(msg)
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and isinstance(msg.get("id"), int):
+            out.append(msg)
     return out
 
 
