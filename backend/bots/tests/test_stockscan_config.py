@@ -39,6 +39,26 @@ def test_tv_to_yahoo_uses_coach_table():
     assert mk.tv_to_yahoo("LSE:SHEL", "uk") == "SHEL.L"
 
 
+def test_tv_to_yahoo_reads_the_dot_of_a_london_code():
+    # Londres complète d'un point ses codes de deux lettres (« RR. » pour
+    # Rolls-Royce, vu dans la capture réelle du 19/10) : Yahoo l'écrit sans.
+    # Un point INTÉRIEUR annonce une classe d'actions : un tiret chez Yahoo.
+    assert mk.tv_to_yahoo("LSE:RR.", "uk") == "RR.L"
+    assert mk.tv_to_yahoo("LSE:BP.", "uk") == "BP.L"
+    assert mk.tv_to_yahoo("LSE:BT.A", "uk") == "BT-A.L"
+    assert mk.tv_to_yahoo("LSE:.", "uk") is None
+
+
+def test_yahoo_to_tv_gives_back_the_dot_of_a_london_code():
+    # Le chemin inverse sert à l'univers de repli : sans le point, le flux de
+    # news ne connaît pas le titre.
+    assert mk.yahoo_to_tv("RR.L") == "LSE:RR."
+    assert mk.yahoo_to_tv("BT-A.L") == "LSE:BT.A"
+    assert mk.yahoo_to_tv("SHEL.L") == "LSE:SHEL"
+    # la règle des deux lettres est celle de Londres, pas des autres places
+    assert mk.yahoo_to_tv("MC.PA") == "EURONEXT:MC"
+
+
 def test_tv_to_yahoo_euronext_depends_on_scanned_market():
     # la table du coach suppose Paris ; Amsterdam doit donner .AS
     assert mk.tv_to_yahoo("EURONEXT:MC", "france") == "MC.PA"

@@ -175,6 +175,16 @@ def _reference_tv_to_yahoo(tv_symbol: str) -> Optional[str]:
     return ticker + suffix
 
 
+def _yahoo_ticker(ticker: str) -> str:
+    """Le point d'un code de place, écrit à la façon de Yahoo.
+
+    En FIN de code, il ne fait que compléter les codes de deux lettres de
+    Londres (``RR.``, ``BP.``) : Yahoo l'omet. À l'INTÉRIEUR, il annonce une
+    classe d'actions (``BT.A``, ``BRK.B``) : Yahoo l'écrit avec un tiret.
+    """
+    return ticker.rstrip(".").replace(".", "-")
+
+
 def tv_to_yahoo(tv_symbol: Any, market_id: Any = None) -> Optional[str]:
     """Symbole TradingView d'une ligne du screener -> symbole Yahoo canonique.
 
@@ -193,6 +203,12 @@ def tv_to_yahoo(tv_symbol: Any, market_id: Any = None) -> Optional[str]:
     if parts is None:
         return None
     exchange, ticker = parts
+    # Avant la table du coach, qui ne traite le point que des places
+    # américaines. Les paires crypto (``BTCUSDT.P``) gardent le leur.
+    if exchange in _FALLBACK_SUFFIX:
+        ticker = _yahoo_ticker(ticker)
+        if not ticker:
+            return None
     market = by_id(market_id)
     if exchange == "EURONEXT" and market is not None and market.euronext_suffix:
         return _canonical(ticker + market.euronext_suffix)
@@ -243,8 +259,9 @@ def yahoo_to_tv(symbol: Any) -> Optional[str]:
     if not prefix:
         return None
     base = sym if market == "america" else sym[:sym.rfind(".")]
-    if market == "america":
-        base = base.replace("-", ".")
+    base = base.replace("-", ".")
+    if market == "uk" and len(base) == 2:
+        base += "."               # ``RR.L`` -> ``LSE:RR.`` (cf. _yahoo_ticker)
     return "%s:%s" % (prefix, base)
 
 
