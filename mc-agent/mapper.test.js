@@ -11,6 +11,13 @@ const { headingOf, sectorRange, inSector } = require('./sectors');
 
 // rng déterministe cyclant sur une séquence
 function seqRng(seq) { let i = 0; return () => seq[i++ % seq.length]; }
+// tirages fixés par une graine : le test ne dépend pas du hasard
+const mulberry32 = (a) => () => {
+  a |= 0; a = (a + 0x6D2B79F5) | 0;
+  let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 
 // --- cellKey / isOceanCell (purs) ---
 
@@ -144,6 +151,7 @@ test('runMapper #4 : PROGRESSION GLOBALE — pas d\'oscillation ni de cercles (s
     emit: () => {},
     goto: async (wp) => { hops.push({ x: wp.x, z: wp.z }); bot.entity.position = vec3(wp.x, 64, wp.z); if (hops.length >= 12) token.cancelled = true; },
     sleep: async () => {},
+    rng: mulberry32(7),
   }, token);
   assert.ok(hops.length >= 12);
   // progression globale : la position finale est LOIN du départ (pas de boucle sur place)
@@ -601,12 +609,6 @@ test('runMapper (goto PAR DÉFAUT) : terrain VALLONNÉ → le mapper PROGRESSE a
   // (cf. le diagnostic de `migrationLegTo` : « aucun nœud standable n'entre dans le rayon 3D »).
   // Relief : bandes de 32 blocs alternant plaine (surface y=64) et plateau (y=94, +30).
   const surfaceAt = (x) => 64 + (((Math.floor(x / 32) % 2) + 2) % 2) * 30;
-  const mulberry32 = (a) => () => {            // rng déterministe : le test ne dépend pas du hasard
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
   const bot = fakeMapperBot();
   bot.entity.position = vec3(0.5, surfaceAt(0) + 1, 0.5);
   bot.blockAt = (p) => (p.y > surfaceAt(p.x)
