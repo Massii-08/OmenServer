@@ -31,8 +31,12 @@ const MarketModule = {
     async render(container) {
         this.unload();                       // coupe tout timer d'un rendu précédent
         this._container = container;
+        this._data = null;
+        this._briefings = null;
         container.innerHTML = this._shell();
         this._bindClicks();
+        // Armé avant les attentes : page quittée pendant le chargement, unload() l'arrête.
+        this._refreshInterval = setInterval(() => this._loadSnapshot(), 60000);
         await this._loadActive();            // un run tourne déjà ?
         await this._loadSnapshot();
         // Les briefings et le sélecteur vivent dans LEURS conteneurs : le
@@ -41,13 +45,14 @@ const MarketModule = {
         this._loadBriefings();
         this._loadPrefs();
         if (this._isAdmin()) this._loadSchedule();
-        this._refreshInterval = setInterval(() => this._loadSnapshot(), 60000);
     },
 
     unload() {
         if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
         if (this._refreshInterval) { clearInterval(this._refreshInterval); this._refreshInterval = null; }
         if (this._onKey) { document.removeEventListener('keydown', this._onKey); this._onKey = null; }
+        // Le conteneur survit à la vue : sans ce retrait, chaque visite ajoutait un écouteur.
+        if (this._onClick && this._container) this._container.removeEventListener('click', this._onClick);
         document.body.style.overflow = '';
         this._clickBound = false;
     },
@@ -201,7 +206,7 @@ const MarketModule = {
     // sécurité 2026-06-21).
     _bindClicks() {
         if (this._clickBound || !this._container) return;
-        this._container.addEventListener('click', (ev) => {
+        this._onClick = (ev) => {
             const t = (ev.target && ev.target.closest) ? ev.target : null;
             if (!t) return;
             const follow = t.closest('[data-mkt-follow]');
@@ -212,10 +217,13 @@ const MarketModule = {
                                   follow.getAttribute('data-mkt-follow'));
                 return;
             }
-            if (t.closest('[data-mkt-close]')) { ev.preventDefault(); this.closeOverlay(); return; }
+            // Un clic dans la fenêtre remonte jusqu'au fond : le fond ne ferme que si c'est LUI qu'on touche.
+            const ferme = t.closest('[data-mkt-close]');
+            if (ferme && (ferme === t || ferme.localName === 'button')) { ev.preventDefault(); this.closeOverlay(); return; }
             const tile = t.closest('[data-mkt-open]');
             if (tile) { ev.preventDefault(); this.openOverlay(tile.getAttribute('data-mkt-open')); }
-        });
+        };
+        this._container.addEventListener('click', this._onClick);
         // Échap ferme : c'est le réflexe de tout le monde, et sur mobile le
         // bouton ✕ reste le chemin visible.
         this._onKey = (ev) => { if (ev.key === 'Escape') this.closeOverlay(); };
@@ -233,7 +241,7 @@ const MarketModule = {
         const snap = (raw.snapshot && typeof raw.snapshot === 'object') ? raw.snapshot : raw;
         let report = raw.report;
         if (report && typeof report === 'object') report = report.text || report.report || '';
-        let stats = raw.stats;
+        let stats = raw.stats || raw.history;    // l'API l'appelle « history » : { stats: {symbole: …}, errors }
         if (stats && typeof stats === 'object' && stats.stats && typeof stats.stats === 'object') stats = stats.stats;
         if (!stats || typeof stats !== 'object' || Array.isArray(stats)) stats = {};
         return {
@@ -252,12 +260,16 @@ const MarketModule = {
         try { r = await Auth.apiCall('/api/bots/market/snapshot'); } catch (e) { r = null; }
         const body = document.getElementById('mkt-body');
         if (!body) return;                                    // module déchargé entre-temps
-        if (!r) return;                                       // 401 déjà géré par Auth.apiCall
-        if (r.status === 404) { body.innerHTML = this._empty(Lang.t('market.no_data')); return; }
-        if (!r.ok) { body.innerHTML = this._empty(Lang.t('market.error') + ' (' + r.status + ')'); return; }
+        if (r && r.status === 404) { body.innerHTML = this._empty(Lang.t('market.no_data')); return; }
+        if (!r || !r.ok) {                                    // une page déjà affichée reste
+            if (!this._data) body.innerHTML = await Auth.echec(r, 'MarketModule.refresh()');
+            return;
+        }
         let d = null;
         try { d = await r.json(); } catch (e) { body.innerHTML = this._empty(Lang.t('market.error')); return; }
+        const avant = this._reportTs();
         this._data = this._normalize(d);
+        if (avant !== this._reportTs()) this._paintTiles();   // leur heure se lit par rapport à celle du relevé
         if (this._data.job_id && !this._jobId) this._jobId = this._data.job_id;
         if (!this._data.markets.length) { body.innerHTML = this._empty(Lang.t('market.no_data')); }
         else { body.innerHTML = this._page(this._data); }
@@ -270,6 +282,7 @@ const MarketModule = {
         if (!r || !r.ok) return;
         let d = null;
         try { d = await r.json(); } catch (e) { return; }
+        if (!document.getElementById('mkt-body')) return;     // page quittée entre-temps
         if (d && d.job_id) {
             this._jobId = d.job_id;
             this._running = (d.status === 'running' || d.status === undefined);
@@ -341,11 +354,35 @@ const MarketModule = {
         if (!host) return;
         let r = null;
         try { r = await Auth.apiCall('/api/bots/market/briefings'); } catch (e) { r = null; }
-        if (!r || !r.ok) { host.innerHTML = ''; return; }
+        if (!r || !r.ok) {
+            if (!this._briefings) host.innerHTML = await Auth.echec(r, 'MarketModule._loadBriefings()');
+            return;
+        }
         let d = null;
         try { d = await r.json(); } catch (e) { d = null; }
         this._briefings = d || null;
         host.innerHTML = this._briefingsHtml();
+    },
+
+    _paintTiles() {
+        const host = document.getElementById('mkt-briefings');
+        if (host && this._briefings) host.innerHTML = this._briefingsHtml();
+    },
+
+    // --- l'heure d'un cours ---------------------------------------------------
+
+    _reportTs() {
+        return this._data ? Number(this._data.generated_at) || 0 : 0;
+    },
+
+    // Un cours peut être plus ancien que le rapport affiché en haut de page : on écrit alors son
+    // heure. Même minute, champ absent ou illisible : rien.
+    _asOf(m) {
+        const ts = Date.parse((m && m.as_of) || '') / 1000;
+        const report = this._reportTs();
+        if (!isFinite(ts) || !report || Math.abs(ts - report) < 60) return '';
+        return '<div style="font-size:12px;color:var(--text-dim);font-family:var(--font-mono);' +
+            'font-feature-settings:\'tnum\';">' + esc(Lang.t('market.as_of') + ' ' + this._dateTime(ts)) + '</div>';
     },
 
     _briefingKeys() {
@@ -405,6 +442,7 @@ const MarketModule = {
               '<span style="font-size:22px;">' + esc(this._price(m)) + '</span>' +
               '<span style="font-size:15px;color:' + this._color(ch.dir) + ';">' + esc(ch.txt) + '</span>' +
             '</div>' +
+            this._asOf(m) +
             '<div style="font-size:12px;color:' +
               (b.selected === false ? 'var(--text-dim)' : 'var(--accent)') + ';">' +
               esc(b.selected === false ? Lang.t('market.tile_facts_only')
@@ -423,8 +461,8 @@ const MarketModule = {
             '<div data-mkt-close="1" style="position:fixed;inset:0;z-index:9000;' +
                  'background:rgba(0,0,0,.72);display:flex;align-items:flex-start;' +
                  'justify-content:center;padding:24px 12px;overflow:auto;">' +
-              // Le contenu ne ferme PAS au clic : seul le fond et le ✕ ferment.
-              '<div onclick="event.stopPropagation()" class="card" ' +
+              // Le contenu ne ferme PAS au clic : seul le fond et « Fermer » ferment (voir _bindClicks).
+              '<div class="card" ' +
                    'style="max-width:900px;width:100%;margin:0;position:relative;">' +
                 '<button class="btn btn-ghost" data-mkt-close="1" ' +
                         'style="position:absolute;top:10px;right:10px;z-index:1;">' +
@@ -522,7 +560,7 @@ const MarketModule = {
               (gap ? '<span style="font-size:13px;' + mono + 'color:var(--text-muted);">' +
                   esc(m.gap_is_today ? Lang.t('market.gap_today') : Lang.t('market.gap_last')) +
                   ' ' + esc(gap.txt) + '</span>' : '') +
-            '</div>';
+            '</div>' + this._asOf(m);
     },
 
     // --- l'agenda : une date est un fait, une direction n'en est pas un ------
@@ -845,6 +883,7 @@ const MarketModule = {
             '<div style="min-width:130px;text-align:right;' + mono + '">' +
               '<div style="font-size:17px;">' + esc(this._price(m)) + '</div>' +
               '<div style="font-size:14px;color:' + this._color(ch.dir) + ';">' + esc(ch.txt) + '</div>' +
+              this._asOf(m) +
             '</div>' +
             '<div style="min-width:200px;display:flex;flex-direction:column;align-items:flex-end;gap:3px;">' +
               '<span class="' + badgeCls + '">' + esc(badgeTxt) + '</span>' +
@@ -1064,7 +1103,11 @@ const MarketModule = {
         const aiHost0 = document.getElementById('mkt-ai');
         let r = null;
         try { r = await Auth.apiCall('/api/bots/market/prefs'); } catch (e) { r = null; }
-        if (!r || !r.ok) { host.innerHTML = ''; if (aiHost0) aiHost0.innerHTML = ''; return; }
+        if (!r || !r.ok) {
+            if (aiHost0) aiHost0.innerHTML = '';
+            host.innerHTML = await Auth.echec(r, 'MarketModule._loadPrefs()');
+            return;
+        }
         let d = null;
         try { d = await r.json(); } catch (e) { d = null; }
         if (!d) { host.innerHTML = ''; if (aiHost0) aiHost0.innerHTML = ''; return; }
@@ -1074,8 +1117,7 @@ const MarketModule = {
         if (aiHost) aiHost.innerHTML = this._aiSwitchHtml(d);
         // Les briefings s'ordonnent selon les groupes d'ouverture : maintenant
         // qu'on les connaît, on les redessine.
-        const bhost = document.getElementById('mkt-briefings');
-        if (bhost && this._briefings) bhost.innerHTML = this._briefingsHtml();
+        this._paintTiles();
     },
 
     _selectorHtml(d) {
@@ -1225,10 +1267,7 @@ const MarketModule = {
                 body: JSON.stringify({ borse: borse, titoli: titoli, opzioni: opzioni }),
             });
         } catch (e) { r = null; }
-        if (!r || !r.ok) {
-            if (typeof Toast !== 'undefined' && Toast.error) Toast.error(Lang.t('market.error'));
-            return;
-        }
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
         if (typeof Toast !== 'undefined' && Toast.success) Toast.success(Lang.t('market.ai_switch_saved'));
         await this._loadPrefs();
     },
@@ -1244,7 +1283,7 @@ const MarketModule = {
                 { method: 'POST', body: JSON.stringify(body) });
         } catch (e) { r = null; }
         if (!r || !r.ok) {
-            if (msg) msg.textContent = Lang.t('market.error');
+            if (msg) msg.textContent = await Auth.motif(r);
             return;
         }
         if (msg) msg.textContent = Lang.t('market.selector_saved');
@@ -1298,10 +1337,7 @@ const MarketModule = {
                 body: JSON.stringify({ borse: borse, titoli: titoli, opzioni: prefs.opzioni || {} }),
             });
         } catch (e) { r = null; }
-        if (!r || !r.ok) {
-            if (typeof Toast !== 'undefined' && Toast.error) Toast.error(Lang.t('market.error'));
-            return;
-        }
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
         if (typeof Toast !== 'undefined' && Toast.success) {
             Toast.success(Lang.t('market.follow_added') + ' ' + symbol);
         }
@@ -1315,7 +1351,8 @@ const MarketModule = {
         if (!host) return;
         let r = null;
         try { r = await Auth.apiCall('/api/bots/market/schedule'); } catch (e) { r = null; }
-        if (!r || !r.ok) { host.innerHTML = ''; return; }
+        // Jamais un formulaire « Désactivé » quand on n'a pas pu lire le vrai réglage
+        if (!r || !r.ok) { host.innerHTML = await Auth.echec(r, 'MarketModule._loadSchedule()'); return; }
         let d = null;
         try { d = await r.json(); } catch (e) { d = null; }
         host.innerHTML = this._scheduleForm(d || {});
@@ -1367,7 +1404,7 @@ const MarketModule = {
             r = await Auth.apiCall('/api/bots/market/schedule', { method: 'POST', body: JSON.stringify(body) });
         } catch (e) { r = null; }
         if (!r || !r.ok) {
-            if (msg) msg.textContent = Lang.t('market.error');
+            if (msg) msg.textContent = await Auth.motif(r);
             return;
         }
         if (msg) msg.textContent = Lang.t('market.schedule_saved');
@@ -1397,8 +1434,10 @@ const MarketModule = {
 
     async stop() {
         if (!this._jobId) return;
-        try { await Auth.apiCall('/api/bots/market/stop/' + encodeURIComponent(this._jobId), { method: 'POST' }); }
-        catch (e) { /* ignore */ }
+        let r = null;
+        try { r = await Auth.apiCall('/api/bots/market/stop/' + encodeURIComponent(this._jobId), { method: 'POST' }); }
+        catch (e) { r = null; }
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }   // il tourne encore : le suivi continue
         this._running = false;
         if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
         this._paintHeader();
@@ -1416,6 +1455,7 @@ const MarketModule = {
 
     _startPolling() {
         if (this._pollInterval) clearInterval(this._pollInterval);
+        if (!document.getElementById('mkt-body')) return;     // page quittée pendant le lancement
         this._pollInterval = setInterval(() => this._poll(), 3000);
     },
 
@@ -1432,6 +1472,7 @@ const MarketModule = {
             this._running = false;
             if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
             this._paintHeader();
+            if (status === 'error') Toast.error(Lang.t('market.run_failed'));
             this._loadSnapshot();          // le run est fini : on relit les données fraîches
             this._loadBriefings();         // ... y compris les briefings par bourse
         } else {
@@ -1454,10 +1495,7 @@ const MarketModule = {
         if (!this._jobId) return;
         let r = null;
         try { r = await Auth.apiCall(prefix + encodeURIComponent(this._jobId)); } catch (e) { r = null; }
-        if (!r || !r.ok) {
-            if (typeof Toast !== 'undefined' && Toast.error) Toast.error(Lang.t('market.error'));
-            return;
-        }
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
         const blob = await r.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
