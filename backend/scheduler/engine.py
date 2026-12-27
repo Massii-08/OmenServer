@@ -28,7 +28,7 @@ logger = logging.getLogger("omenserver")
 _scheduler: BackgroundScheduler = None
 
 
-def auto_backup(server: GameServer) -> dict:
+def auto_backup(server: GameServer, db) -> dict:
     """Sauvegarde que personne ne regarde se faire : ne garde que les 10 dernières, et
     laisse une trace de son échec dans l'historique du serveur."""
     try:
@@ -42,7 +42,7 @@ def auto_backup(server: GameServer) -> dict:
             game_type=server.game_type,
         )
     except Exception as e:
-        log_activity(server.id, "planificateur", "Erreur de sauvegarde automatique", str(e))
+        log_activity(server.id, "planificateur", "Erreur", f"Sauvegarde automatique : {e}", db=db)
         raise
     backup_manager.cleanup_old_backups(server.id, keep=10, backup_type="auto")
     return result
@@ -71,7 +71,7 @@ def _execute_task(task_id: int):
 
             if task.task_type == "backup":
                 try:
-                    result = auto_backup(server)
+                    result = auto_backup(server, db)
                     done = True
                     logger.info(f"Backup auto réussi: {result.get('filename', '?')}")
                 except Exception as e:

@@ -217,7 +217,7 @@ def graceful_shutdown() -> dict:
         for server in servers:
             if server.docker_id:
                 try:
-                    auto_backup(server)
+                    auto_backup(server, db)
                     summary["backups_created"] += 1
                     logger.info(f"🌙 Backup pré-extinction: '{server.name}'")
                 except Exception as e:

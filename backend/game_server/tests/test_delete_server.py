@@ -6,7 +6,7 @@ compte : tout ce qui est rangé sous ce numéro doit partir avec l'ancien.
 
 import pytest
 
-from backend.activity import router as activity
+from backend.activity.models import ServerActivity
 from backend.auth.models import User
 from backend.auth.shared_access import SharedAccess
 from backend.game_server import backup_manager, router as gs, sftp_manager
@@ -43,9 +43,9 @@ class Panel:
                          access_level="manage", granted_by=OWNER_ID),
             SharedAccess(resource_type="bot", resource_id=numero, user_id=ADMIN_ID,
                          access_level="manage", granted_by=OWNER_ID),
+            ServerActivity(server_id=numero, username="owner", action="Allumé"),
         ])
         db.commit()
-        activity._activity_store[numero] = [{"action": "ancien"}]
 
     def sous(self, numero):
         """Ce que verrait le serveur qui porte ce numéro."""
@@ -55,7 +55,7 @@ class Panel:
             "marque": (self.sauvegardes / str(numero) / backup_manager._AUTOSAVE_MARKER).exists(),
             "taches": [t.id for t in db.query(ScheduledTask).filter_by(server_id=numero)],
             "partages": db.query(SharedAccess).filter_by(resource_type="server", resource_id=numero).count(),
-            "journal": activity._activity_store.get(numero, []),
+            "journal": [e.action for e in db.query(ServerActivity).filter_by(server_id=numero)],
         }
 
     def gardees(self):
@@ -73,7 +73,6 @@ RIEN = {"sauvegardes": [], "marque": False, "taches": [], "partages": 0, "journa
 def panel(docker, monkeypatch, tmp_path):  # noqa: F811
     docker.seed(CID, "omen-minecraft-ownerserver")
     monkeypatch.setattr(backup_manager, "BACKUPS_DIR", tmp_path)
-    monkeypatch.setattr(activity, "_activity_store", {})
     retirees, sftp = [], []
     monkeypatch.setattr(engine, "remove_task", retirees.append)
     monkeypatch.setattr(sftp_manager, "rebuild_sftp_container",

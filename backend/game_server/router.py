@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from backend.activity.router import log_activity
 from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
@@ -67,7 +68,7 @@ def _forget_server(server_id: int, name: str, db: Session) -> list:
     """Retire ou met de côté tout ce qui est rangé sous ce numéro : SQLite le
     redonne au prochain serveur créé, qui peut être à quelqu'un d'autre.
     Rend une phrase pour chaque chose gardée."""
-    from backend.activity.router import _activity_store
+    from backend.activity.models import ServerActivity
     from backend.auth.shared_access import SharedAccess
     from backend.scheduler import engine
     from backend.scheduler.models import ScheduledTask
@@ -87,7 +88,7 @@ def _forget_server(server_id: int, name: str, db: Session) -> list:
         SharedAccess.resource_type == "server",
         SharedAccess.resource_id == server_id,
     ).delete()
-    _activity_store.pop(server_id, None)
+    db.query(ServerActivity).filter(ServerActivity.server_id == server_id).delete()
     return kept
 
 
@@ -406,6 +407,7 @@ def start_server(
         docker_manager.start_container(server.docker_id)
         server.status = "running"
         db.commit()
+        log_activity(server_id, current_user.username, "Allumé", db=db)
         return {"message": f"Serveur '{server.name}' démarré", "status": "running"}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -433,6 +435,7 @@ def stop_server(
         docker_manager.stop_container(server.docker_id)
         server.status = "stopped"
         db.commit()
+        log_activity(server_id, current_user.username, "Arrêté", db=db)
         return {"message": f"Serveur '{server.name}' arrêté", "status": "stopped"}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -463,6 +466,7 @@ def restart_server(
         docker_manager.start_container(server.docker_id)
         server.status = "running"
         db.commit()
+        log_activity(server_id, current_user.username, "Relancé", db=db)
         return {"message": f"Serveur '{server.name}' redémarré", "status": "running"}
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 import backend.bots.router as bots
-from backend.activity import router as historique
+from backend.activity.models import ServerActivity
 from backend.bots.models import Bot
 from backend.game_server.tests.conftest import make_engine, seed_db
 from backend.scheduler import db_backup, engine, power_manager
@@ -99,10 +99,13 @@ def executer(base, **tache):
     return db.get(ScheduledTask, 7)
 
 
+def historique(base):
+    return base().query(ServerActivity).all()
+
+
 @pytest.fixture
 def actions(monkeypatch):
     """Toutes les actions réussissent, sauf celles que le test fait échouer."""
-    monkeypatch.setattr(historique, "_activity_store", {})
     monkeypatch.setattr(engine.backup_manager, "create_backup", lambda **kw: {"filename": "auto.tar.gz"})
     monkeypatch.setattr(engine.backup_manager, "cleanup_old_backups", lambda *a, **kw: None)
     monkeypatch.setattr(engine.docker_manager, "stop_container", lambda docker_id: True)
@@ -132,14 +135,15 @@ def test_la_derniere_execution_affichee_est_une_execution_reussie(base, actions,
 ])
 def test_une_execution_reussie_est_datee(base, actions, tache):
     assert executer(base, **tache).last_run is not None
-    assert historique._activity_store == {}
+    assert historique(base) == []
 
 
 def test_une_sauvegarde_planifiee_ratee_est_dans_l_historique_du_serveur(base, actions, monkeypatch):
     monkeypatch.setattr(engine.backup_manager, "create_backup", en_panne)
     executer(base, server_id=1, task_type="backup")
-    entree, = historique._activity_store[1]
-    assert "Erreur" in entree["action"] and "Docker en panne" in entree["details"]
+    entree, = historique(base)
+    assert entree.server_id == 1
+    assert "Erreur" in entree.action and "Docker en panne" in entree.details
 
 
 def test_une_sauvegarde_sans_conteneur_n_est_pas_une_sauvegarde(base, actions):
@@ -147,4 +151,4 @@ def test_une_sauvegarde_sans_conteneur_n_est_pas_une_sauvegarde(base, actions):
     db.query(engine.GameServer).update({"docker_id": None})
     db.commit()
     assert executer(base, server_id=1, task_type="backup").last_run is None
-    assert len(historique._activity_store[1]) == 1
+    assert len(historique(base)) == 1

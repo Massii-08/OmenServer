@@ -97,4 +97,5 @@ def create_tables():
     import backend.webserver.models    # noqa: Website
     import backend.network.models      # noqa: WolDevice, NetworkLog
     import backend.sysdoc.models       # noqa: AgentToken
+    import backend.activity.models     # noqa: ServerActivity
     Base.metadata.create_all(bind=engine)

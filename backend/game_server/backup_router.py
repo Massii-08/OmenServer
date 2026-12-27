@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from typing import Optional
 from sqlalchemy.orm import Session
 
+from backend.activity.router import log_activity
 from backend.database import get_db
 from backend.auth.models import User
 from backend.auth.utils import get_current_user
@@ -74,6 +75,7 @@ def create_backup(
             backup_type="manual",
             game_type=server.game_type,
         )
+        log_activity(server_id, current_user.username, "Sauvegardé", backup["id"], db=db)
         return backup
     except RuntimeError as e:
         raise HTTPException(
@@ -133,6 +135,7 @@ def restore_backup(
             docker_id=server.docker_id,
             backup_type=backup_type,
         )
+        log_activity(server_id, current_user.username, "Restauré", f"Sauvegarde {backup_id}", db=db)
         return {"message": f"Sauvegarde '{backup_id}' restaurée avec succès"}
     except RuntimeError as e:
         raise HTTPException(
@@ -184,6 +187,7 @@ def delete_backup(
 
     try:
         backup_manager.delete_backup(server_id, backup_id, backup_type=backup_type)
+        log_activity(server_id, current_user.username, "Supprimé", f"Sauvegarde {backup_id}", db=db)
         return {"message": f"Sauvegarde supprimée"}
     except RuntimeError as e:
         raise HTTPException(

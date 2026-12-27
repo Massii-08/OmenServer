@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 import backend.database
-from backend.activity import router as historique
+from backend.activity.models import ServerActivity
 from backend.game_server import backup_manager, docker_manager
 from backend.game_server.models import GameServer
 from backend.game_server.tests.conftest import make_engine, seed_db
@@ -26,7 +26,6 @@ def nuit(tmp_path, monkeypatch):
     db.close()
     monkeypatch.setattr(backend.database, "SessionLocal", factory)
     monkeypatch.setattr(backup_manager, "BACKUPS_DIR", tmp_path / "backups")
-    monkeypatch.setattr(historique, "_activity_store", {})
     monkeypatch.setattr(docker_manager, "stop_container", lambda docker_id: True)
     conteneur = FauxConteneur(tmp_path / "conteneur", status="running")
     conteneur.ecrire("/data/world/level.dat", b"monde")
@@ -48,10 +47,10 @@ def test_les_sauvegardes_de_la_nuit_ne_s_accumulent_pas(nuit):
 
 
 def test_une_sauvegarde_de_la_nuit_ratee_se_voit_le_matin(nuit):
-    conteneur, _ = nuit
+    conteneur, base = nuit
     conteneur.volumes = ["/absent"]
 
     power_manager.graceful_shutdown()
 
-    entree, = historique._activity_store[1]
-    assert "Erreur" in entree["action"] and "/absent" in entree["details"]
+    entree, = base().query(ServerActivity).filter_by(server_id=1)
+    assert "Erreur" in entree.action and "/absent" in entree.details
