@@ -116,6 +116,19 @@ def test_l_invitation_dit_qui_l_a_utilisee(base, client):
         assert db.get(Invitation, 1).used_by == r.json()["user"]["id"]
 
 
+@pytest.mark.parametrize("places, statut", [(1, 410), (3, 200), (0, 200), (None, 200)],
+                         ids=["épuisée", "encore des places", "illimitée", "vieille invitation"])
+def test_une_invitation_epuisee_se_dit_avant_de_remplir_le_formulaire(base, client, places, statut):
+    _inviter(base, 1)
+    with base() as db:
+        # Par une mise à jour : à la création, None deviendrait la valeur par défaut
+        db.query(Invitation).update({"uses": 1, "max_uses": places})
+        db.commit()
+    r = client.get("/api/auth/invite-info/code")
+    assert r.status_code == statut
+    assert statut == 200 or r.json()["detail"] == "Cette invitation est épuisée"
+
+
 @pytest.fixture
 def heure_de_rome(monkeypatch):
     monkeypatch.setenv("TZ", "Europe/Rome")

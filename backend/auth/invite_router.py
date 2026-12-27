@@ -55,6 +55,12 @@ def _is_expired(invitation: Invitation) -> bool:
     return exp <= datetime.now(timezone.utc)
 
 
+def _is_used_up(invitation: Invitation) -> bool:
+    """Plus aucune place. max_uses vide ou <= 0 → illimitée (anciennes invitations)."""
+    max_uses = invitation.max_uses or 0
+    return max_uses > 0 and (invitation.uses or 0) >= max_uses
+
+
 def _purge_expired(db: Session) -> None:
     """Supprime définitivement les invitations échues (disparaissent de la liste)."""
     now = datetime.now(timezone.utc)
@@ -201,6 +207,8 @@ def get_invite_info(code: str, db: Session = Depends(get_db)):
         db.delete(invitation)
         db.commit()
         raise HTTPException(status_code=410, detail="Ce code d'invitation a expiré")
+    if _is_used_up(invitation):
+        raise HTTPException(status_code=410, detail="Cette invitation est épuisée")
 
     return {
         "valid": True,
@@ -241,8 +249,7 @@ def join_with_invite(
     # Sécurité : faire RESPECTER max_uses. max_uses<=0 = illimité (rétro-compat avec
     # les anciennes invitations) ; sinon on rejette dès que le quota est atteint.
     # Ce contrôle évite un calcul inutile ; c'est la réservation plus bas qui fait foi.
-    max_uses = invitation.max_uses or 0
-    if max_uses > 0 and (invitation.uses or 0) >= max_uses:
+    if _is_used_up(invitation):
         raise HTTPException(status_code=400, detail="Cette invitation est épuisée")
 
     # Vérifier le username
