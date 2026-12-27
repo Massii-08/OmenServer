@@ -20,6 +20,7 @@ import re
 import socket
 import struct
 import subprocess
+import threading
 import logging
 import time
 import urllib.request
@@ -207,8 +208,24 @@ def run_ping(db: Session = Depends(get_db), user=Depends(get_current_user)):
     }
 
 
+# Un seul test de débit à la fois : deux en même temps se partagent la ligne.
+_speedtest_lock = threading.Lock()
+
+
 @router.post("/speedtest")
 def run_speedtest(db: Session = Depends(get_db), user=Depends(get_current_user)):
+    """Test de débit : administrateur seulement, un seul à la fois."""
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Seuls les administrateurs peuvent lancer un test de débit.")
+    if not _speedtest_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Un test de débit est déjà en cours. Réessaie dans un instant.")
+    try:
+        return _mesurer_debit(db)
+    finally:
+        _speedtest_lock.release()
+
+
+def _mesurer_debit(db: Session):
     """
     Lance un test de débit simple.
     Utilise un fichier de test pour mesurer le download, et un ping pour la latence.

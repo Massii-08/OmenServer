@@ -2,7 +2,8 @@
 SFTP Manager — Gère le conteneur SFTP dédié pour les serveurs de jeux.
 
 Utilise l'image Docker `atmoz/sftp` pour créer un service SFTP isolé
-avec un utilisateur par serveur de jeux (chrooté dans ses propres données).
+avec un utilisateur par serveur de jeux. L'image l'enferme dans /home/mc_<id> :
+les volumes de son serveur y sont montés, il ne voit rien d'autre.
 
 Le conteneur est recréé à chaque ajout/suppression de serveur.
 """
@@ -10,6 +11,8 @@ Le conteneur est recréé à chaque ajout/suppression de serveur.
 import logging
 import secrets
 import string
+
+from backend.game_server import docker_manager
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +27,28 @@ def generate_sftp_password(length: int = 12) -> str:
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
+def _mounts(server) -> list:
+    """Volumes du serveur, à monter dans le dossier de son utilisateur SFTP.
+
+    /data devient /home/mc_<id>/data. Sans /data (Terraria, ARK…), chaque volume garde
+    son chemin sous ce dossier : /config devient /home/mc_<id>/data/config.
+    """
+    volumes = [v.rsplit(":", 2) for v in docker_manager.get_container_volumes(server.docker_id) or []]
+    home = f"/home/mc_{server.id}"
+    # Un volume rangé à côté de /data reste à côté : dedans, Docker créerait un dossier dans le monde
+    if not any(path == "/data" for _, path, _ in volumes):
+        home += "/data"
+    return [f"{source}:{home}{path}:{mode}" for source, path, mode in volumes]
+
+
 def rebuild_sftp_container(db_session) -> dict:
     """
     Arrête, supprime et recrée le conteneur SFTP avec tous les users actuels.
     
     Chaque serveur de jeux actif (avec un docker_id) obtient un utilisateur
-    SFTP dédié, chrooté dans le volume /data du conteneur du serveur.
-    
+    SFTP dédié, qui ne voit que les volumes de son serveur. Un serveur illisible
+    ou sans volume est sauté, sans priver les autres.
+
     Returns:
         dict avec status et nombre d'utilisateurs configurés
     """
@@ -58,26 +76,27 @@ def rebuild_sftp_container(db_session) -> dict:
     # Construire la liste des utilisateurs SFTP
     # Format atmoz/sftp: "user:password:uid:gid:dir"
     users_args = []
-    volumes_from = []
+    volumes = []
 
     for s in servers:
-        username = f"mc_{s.id}"
-        uid = 1000 + s.id  # UID unique par serveur
-        users_args.append(f"{username}:{s.sftp_password}:{uid}:1000:data")
-        
-        # Ajouter --volumes-from pour accéder aux données du serveur
-        if s.docker_id:
-            try:
-                container = client.containers.get(s.docker_id)
-                volumes_from.append(container.name or s.docker_id)
-            except Exception:
-                logger.warning(f"Conteneur {s.docker_id} introuvable pour SFTP")
+        try:
+            mounts = _mounts(s)
+        except RuntimeError as e:
+            logger.warning(f"SFTP : serveur {s.id} sauté, {e}")
+            continue
+        if not mounts:
+            logger.warning(f"SFTP : serveur {s.id} sauté, conteneur introuvable ou sans volume")
+            continue
+        volumes += mounts
+        # 1000:1000 pour tous, comme les fichiers des images itzg : un autre UID ne
+        # pourrait pas y écrire. C'est l'enfermement qui sépare les utilisateurs.
+        users_args.append(f"mc_{s.id}:{s.sftp_password}:1000:1000:data")
 
     # Arrêter l'ancien conteneur SFTP
     _stop_sftp_container(client)
 
-    if not volumes_from:
-        logger.warning("Aucun conteneur source trouvé, SFTP non créé")
+    if not users_args:
+        logger.warning("Aucun serveur lisible, SFTP non créé")
         return {"status": "no_containers", "users": 0}
 
     try:
@@ -94,7 +113,7 @@ def rebuild_sftp_container(db_session) -> dict:
             command=" ".join(users_args),
             name=SFTP_CONTAINER_NAME,
             ports={"22/tcp": SFTP_PORT},
-            volumes_from=volumes_from,
+            volumes=volumes,
             detach=True,
             restart_policy={"Name": "unless-stopped"},
         )

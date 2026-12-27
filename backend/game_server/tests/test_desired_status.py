@@ -199,3 +199,48 @@ def test_la_tache_redemarrer_relance_un_serveur_plante(omen):
     assert omen.conteneur.status == "running"
     db = omen.session()
     assert db.get(GameServer, 1).status == "running"
+
+
+def test_le_reveil_est_programme_avant_d_arreter_quoi_que_ce_soit(omen, monkeypatch):
+    programmer_la_nuit()
+    omen.appeler("post", "/1/start")
+    omen.refuses.add("rtcwake")
+    arrets = []
+    monkeypatch.setattr(power_manager, "graceful_shutdown", lambda: arrets.append(1))
+
+    omen.nuit()
+
+    assert not arrets
+
+
+def test_un_arret_qui_plante_rallume_les_serveurs(omen, monkeypatch):
+    programmer_la_nuit()
+    omen.appeler("post", "/1/start")
+    vrai = power_manager.graceful_shutdown
+
+    def plante():
+        vrai()
+        raise OSError("disque en panne")
+    monkeypatch.setattr(power_manager, "graceful_shutdown", plante)
+
+    omen.nuit()
+
+    assert omen.conteneur.status == "running"
+
+
+def test_un_reveil_sans_reponse_n_eteint_rien(omen, monkeypatch):
+    programmer_la_nuit()
+    omen.appeler("post", "/1/start")
+    lancees = []
+
+    def muet(cmd, *args, **kwargs):
+        lancees.append(cmd)
+        raise subprocess.TimeoutExpired(cmd, 10)
+    monkeypatch.setattr(subprocess, "run", muet)
+    # Aucun « sudo shutdown » ne doit pouvoir partir d'ici
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, *args, **kwargs: lancees.append(cmd))
+
+    omen.nuit()
+
+    assert [cmd[:2] for cmd in lancees] == [["sudo", "rtcwake"]]
+    assert omen.conteneur.status == "running"

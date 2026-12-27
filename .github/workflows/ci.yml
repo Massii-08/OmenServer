@@ -90,7 +90,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 4
         run: |
-          for image in debian:stable-slim busybox; do
+          for image in debian:stable-slim busybox atmoz/sftp; do
             for essai in 1 2 3; do
               docker pull --quiet "$image" && break
               sleep 15

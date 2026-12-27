@@ -1,12 +1,12 @@
-"""Fichiers, sauvegardes et suppression contre un VRAI Docker.
+"""Fichiers, sauvegardes, suppression et SFTP contre un VRAI Docker.
 
 Les autres tests du module parlent à un faux conteneur (`faux_docker.py`), qui
 peut se tromper sur ce que fait Docker. Ceux-ci tournent dans le job
-« docker-reel » de la CI ; sans Docker ou sans les deux images, ils sont ignorés.
+« docker-reel » de la CI ; sans Docker ou sans les trois images, ils sont ignorés.
 Avec DOCKER_REEL=1, ils échouent au lieu d'être ignorés : jamais un faux vert.
 
 Pour les lancer à la main (rien n'est téléchargé d'ici) :
-    docker pull debian:stable-slim && docker pull busybox
+    docker pull debian:stable-slim && docker pull busybox && docker pull atmoz/sftp
     DOCKER_REEL=1 python -m pytest backend/game_server/tests/test_docker_reel.py
 
 Chaque test a son conteneur, supprimé à la fin avec son volume et son image.
@@ -23,8 +23,11 @@ import docker
 import pytest
 from docker.errors import ImageNotFound, NotFound
 from docker.models.containers import Container
+from sqlalchemy.orm import Session
 
-from backend.game_server import backup_manager, container_files, docker_manager
+from backend.game_server import backup_manager, container_files, docker_manager, sftp_manager
+from backend.game_server.models import GameServer
+from backend.game_server.tests.conftest import make_engine
 
 IMAGE = "debian:stable-slim"
 ATTENDRE = "trap exit TERM; sleep 900 & wait"  # s'arrête dès qu'on le demande
@@ -36,6 +39,7 @@ def client():
         client = docker.from_env()
         client.images.get(IMAGE)
         client.images.get("busybox")  # celle des commandes sur un serveur éteint
+        client.images.get(sftp_manager.SFTP_IMAGE)
     except Exception as e:  # noqa: BLE001
         if os.environ.get("DOCKER_REEL") == "1":
             pytest.fail(f"DOCKER_REEL=1, mais Docker n'est pas prêt : {e}")
@@ -468,3 +472,73 @@ def test_changer_de_port_garde_le_monde_et_les_reglages(creer, client):
     assert list(conteneur.attrs["HostConfig"]["PortBindings"]) == ["25565/tcp"]
     assert container_files.read(neuf, "/data/level.dat") == b"monde"
     assert container_files.read(neuf, "/etc/regle") == b"regle"
+
+
+# --- SFTP ---------------------------------------------------------------------
+
+# `ssh` lit le mot de passe dans la sortie du programme SSH_ASKPASS. BatchMode=no passe
+# avant `-b`, qui interdirait les mots de passe ; ConnectionAttempts attend le service.
+SESSION_SFTP = """
+printf '#!/bin/sh\\nprintenv MOT_DE_PASSE\\n' > /tmp/mot-de-passe
+chmod 700 /tmp/mot-de-passe
+printf %s "$ENVOI" > /tmp/envoi
+printf '%s\\n' "$ORDRES" | sftp -oBatchMode=no -b - -oConnectionAttempts=60 -oLogLevel=ERROR \
+    -oPreferredAuthentications=password -oNumberOfPasswordPrompts=1 \
+    -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null "$COMPTE@127.0.0.1"
+"""
+
+
+@pytest.fixture
+def session_sftp(creer, client, monkeypatch):
+    """session_sftp(compte, mot de passe, ordres, envoi) → lignes rendues par le service SFTP.
+
+    Le conteneur a un nom à nous et un port libre : celui du site n'est pas touché."""
+    monkeypatch.setattr(sftp_manager, "SFTP_CONTAINER_NAME", f"omen-test-sftp-{uuid.uuid4().hex}")
+    monkeypatch.setattr(sftp_manager, "SFTP_PORT", None)
+
+    def _session(compte, mot_de_passe, ordres, envoi=""):
+        code, (sortie, erreur) = client.containers.get(sftp_manager.SFTP_CONTAINER_NAME).exec_run(
+            ["sh", "-c", SESSION_SFTP], demux=True, environment={
+                "COMPTE": compte, "MOT_DE_PASSE": mot_de_passe, "ENVOI": envoi, "ORDRES": "\n".join(ordres),
+                "SSH_ASKPASS": "/tmp/mot-de-passe", "SSH_ASKPASS_REQUIRE": "force", "DISPLAY": ":0"})
+        assert code == 0, (sortie, erreur)
+        # `sftp -b` répète chaque ordre après « sftp> »
+        return [ligne.strip() for ligne in (sortie or b"").decode().splitlines() if not ligne.startswith("sftp>")]
+
+    yield _session
+    with suppress(NotFound):
+        client.containers.get(sftp_manager.SFTP_CONTAINER_NAME).remove(force=True)
+
+
+def test_sftp_chacun_chez_soi_et_les_envois_restent(creer, client, session_sftp):
+    """Vraies connexions SFTP par mot de passe, avec le client `sftp` de l'image, dans son conteneur."""
+    serveurs = {1: creer(allume=True), 2: creer(allume=False)}
+    for i, serveur in serveurs.items():
+        serveur.sh(f"cd /data; printf ancien > monde{i}.txt; chown 1000:1000 monde{i}.txt")
+
+    with Session(make_engine()) as db:
+        db.add_all(GameServer(id=i, name=f"Essai {i}", docker_id=serveur.id, sftp_password=f"motdepasse{i}")
+                   for i, serveur in serveurs.items())
+        db.commit()
+
+        def reconstruire():
+            resultat = sftp_manager.rebuild_sftp_container(db)
+            assert (resultat["status"], resultat["users"]) == ("running", 2), resultat
+            return client.containers.get(sftp_manager.SFTP_CONTAINER_NAME).id
+
+        premier = reconstruire()
+        for i, serveur in serveurs.items():
+            compte = f"mc_{i}", f"motdepasse{i}"
+            assert session_sftp(*compte, ["cd /", "ls -1"]) == ["data"]
+            assert session_sftp(*compte, ["cd /data", "ls -1"]) == [f"monde{i}.txt"]
+            session_sftp(*compte, ["put /tmp/envoi /data/envoi.txt", f"put /tmp/envoi /data/monde{i}.txt"],
+                         envoi=f"envoi {i}")
+            # Arrivé dans le conteneur de jeu, au nom du jeu
+            for nom in ("envoi.txt", f"monde{i}.txt"):
+                assert container_files.read(serveur.id, f"/data/{nom}") == f"envoi {i}".encode()
+            assert serveur.sh("stat -c %u:%g /data/envoi.txt") == "1000:1000\n"
+
+        assert reconstruire() != premier
+        for i, serveur in serveurs.items():
+            assert session_sftp(f"mc_{i}", f"motdepasse{i}", ["cd /data", "ls -1"]) == ["envoi.txt", f"monde{i}.txt"]
+            assert container_files.read(serveur.id, "/data/envoi.txt") == f"envoi {i}".encode()
