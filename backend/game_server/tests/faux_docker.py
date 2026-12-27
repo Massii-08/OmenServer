@@ -41,14 +41,19 @@ class FauxConteneur:
 
     id = "deadbeefcafe"
 
-    def __init__(self, racine, status="exited", rcon=True):
-        self.racine, self.status, self.rcon = racine, status, rcon
+    def __init__(self, racine, status="exited", rcon=True, volumes=("/data",)):
+        self.racine, self.status, self.rcon, self.volumes = racine, status, rcon, volumes
         self.en_memoire, self.journal, self.recu = {}, [], None
         self.autosave = True
         self.avant_copie = self.couper = None
         self.proprietaires = {}   # chemin -> (uid, gid) ; 1000 = le serveur de jeu
         self.refus = {}           # commande -> message d'erreur
         self.plein = False        # disque plein : plus rien ne s'écrit
+
+    @property
+    def attrs(self):
+        return {"Mounts": [{"Type": "volume", "Name": f"volume-{i}", "Destination": chemin, "RW": True}
+                           for i, chemin in enumerate(self.volumes)]}
 
     # --- Ce que voit le test ---
 
@@ -86,6 +91,15 @@ class FauxConteneur:
         source = self.hote(chemin)
         if not source.exists() and not source.is_symlink():
             raise ErreurDocker(404, f"Could not find the file {chemin} in container")
+        infos = source.lstat()
+        mode = stat.S_IMODE(infos.st_mode) | (1 << 31 if stat.S_ISDIR(infos.st_mode) else 0)
+        return self._flux(chemin, source), {
+            "name": source.name, "size": infos.st_size, "mode": mode,
+            "linkTarget": self._cible(chemin) if source.is_symlink() else "",
+        }
+
+    def _flux(self, chemin, source):
+        """Les fichiers sont lus à mesure que l'archive est reçue."""
         if self.avant_copie:
             self.avant_copie()
         self.journal.append("copie")
@@ -101,12 +115,8 @@ class FauxConteneur:
         contenu = buf.getvalue()
         if self.couper:
             contenu = self.couper(contenu)
-        infos = source.lstat()
-        mode = stat.S_IMODE(infos.st_mode) | (1 << 31 if stat.S_ISDIR(infos.st_mode) else 0)
-        return (contenu[i:i + 4096] for i in range(0, len(contenu), 4096)), {
-            "name": source.name, "size": infos.st_size, "mode": mode,
-            "linkTarget": self._cible(chemin) if source.is_symlink() else "",
-        }
+        for i in range(0, len(contenu), 4096):
+            yield contenu[i:i + 4096]
 
     def put_archive(self, chemin, data):
         self.recu = data

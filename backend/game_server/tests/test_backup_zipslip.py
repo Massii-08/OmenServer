@@ -70,12 +70,12 @@ def _archive(tmp_path, member_name, linkname=None):
 
 
 def _unwrap(archive):
-    """Renvoie (dossier du conteneur, membres envoyés, fichiers présents sur l'hôte)."""
+    """Renvoie (dossiers du conteneur, membres envoyés, fichiers présents sur l'hôte)."""
     dest = archive.with_name("restore.tar")
-    data_path = backup_manager._unwrap_archive(archive, dest)
+    folders = backup_manager._unwrap_archive(archive, dest, ["/data"])
     with tarfile.open(dest) as tar:
         members = tar.getmembers()
-    return data_path, members, sorted(p.name for p in archive.parent.parent.rglob("*"))
+    return folders, members, sorted(p.name for p in archive.parent.parent.rglob("*"))
 
 
 @pytest.mark.parametrize("name", [
@@ -88,13 +88,19 @@ def test_traversal_and_absolute_members_are_refused(tmp_path, name):
     assert sorted(p.name for p in tmp_path.rglob("*")) == ["archive.tar.gz", "restore.tar", "travail"]
 
 
+@pytest.mark.parametrize("name", ["save/etc/passwd", "save/database/x", "save/x"])
+def test_a_member_outside_the_data_folders_is_refused(tmp_path, name):
+    with pytest.raises(RuntimeError, match="pas sa place dans ce serveur"):
+        _unwrap(_archive(tmp_path, name))
+
+
 def test_symlink_is_only_forwarded_to_the_container(tmp_path):
-    data_path, members, on_host = _unwrap(_archive(tmp_path, "save/data/link", linkname="/etc/passwd"))
-    assert data_path == "/data"
+    folders, members, on_host = _unwrap(_archive(tmp_path, "save/data/link", linkname="/etc/passwd"))
+    assert folders == ["/data"]
     assert [(m.name, m.issym(), m.linkname) for m in members] == [("data/link", True, "/etc/passwd")]
     assert on_host == ["archive.tar.gz", "restore.tar", "travail"]
 
 
 def test_clean_member_keeps_its_path(tmp_path):
-    data_path, members, _ = _unwrap(_archive(tmp_path, "save/data/world/level.dat"))
-    assert (data_path, [m.name for m in members]) == ("/data", ["data/world/level.dat"])
+    folders, members, _ = _unwrap(_archive(tmp_path, "save/data/world/level.dat"))
+    assert (folders, [m.name for m in members]) == (["/data"], ["data/world/level.dat"])

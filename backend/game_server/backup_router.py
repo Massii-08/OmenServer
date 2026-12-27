@@ -72,6 +72,7 @@ def create_backup(
             docker_id=server.docker_id,
             custom_name=custom_name,
             backup_type="manual",
+            game_type=server.game_type,
         )
         return backup
     except RuntimeError as e:

@@ -221,6 +221,7 @@ def graceful_shutdown() -> dict:
                         server_name=server.name,
                         docker_id=server.docker_id,
                         backup_type="auto",
+                        game_type=server.game_type,
                     )
                     summary["backups_created"] += 1
                     logger.info(f"🌙 Backup pré-extinction: '{server.name}'")

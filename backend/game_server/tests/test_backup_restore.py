@@ -73,6 +73,7 @@ def test_une_archive_d_avant_la_correction_se_restaure_aussi(serveur, tmp_path):
 
 def test_les_donnees_reviennent_dans_le_dossier_d_ou_elles_viennent(serveur):
     """Une image proxy range tout dans /server, pas dans /data."""
+    serveur.volumes = ["/server"]
     os.rename(serveur.racine / "data", serveur.racine / "server")
     ident = sauver()["id"]
     serveur.ecrire("/server/server.properties", b"casse")
@@ -114,6 +115,7 @@ def test_un_lien_qui_sort_de_data_n_arrete_pas_la_restauration_au_milieu(serveur
 
 def test_une_sauvegarde_d_un_autre_type_de_serveur_ne_cree_rien(serveur):
     """Une sauvegarde de proxy (/server) sur un serveur qui range tout dans /data."""
+    serveur.volumes = ["/server"]
     os.rename(serveur.racine / "data", serveur.racine / "server")
     ident = sauver()["id"]
     os.rename(serveur.racine / "server", serveur.racine / "data")

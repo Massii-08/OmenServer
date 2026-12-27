@@ -55,6 +55,7 @@ def _execute_task(task_id: int):
                             server_name=server.name,
                             docker_id=server.docker_id,
                             backup_type="auto",
+                            game_type=server.game_type,
                         )
                         # Rotation auto : garder max 10 backups auto
                         backup_manager.cleanup_old_backups(server.id, keep=10, backup_type="auto")

@@ -16,6 +16,7 @@ Structure de stockage :
 """
 
 import os
+import posixpath
 import re
 import shutil
 import tarfile
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from backend.config import settings
+from backend.game_server.games_config import GAMES, get_game_config
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +39,12 @@ BACKUPS_DIR = Path(settings.BASE_DIR) / "data" / "backups"
 
 BACKUP_TYPES = ("auto", "manual")
 
-# Dossiers de données des images connues, dans l'ordre où on les essaie
+# Dossiers de données habituels : une image choisie à la main peut y ranger son
+# monde sans en faire un volume
 DATA_PATHS = ("/data", "/server", "/ark", "/valheim", "/terraria")
+
+# Tout ce qu'une sauvegarde du panel a pu contenir, volumes à part
+_KNOWN_PATHS = DATA_PATHS + tuple(p for game in GAMES.values() for p in game.get("data_paths", ()))
 
 # Posé tant que l'enregistrement automatique de Minecraft est coupé
 _AUTOSAVE_MARKER = "_autosave-coupe"
@@ -54,6 +60,10 @@ _running_lock = threading.Lock()
 
 class Busy(RuntimeError):
     """Une autre opération est en cours sur les données de ce serveur."""
+
+
+class Unsupported(RuntimeError):
+    """On ne sait pas où sont les données de ce jeu : mieux vaut le dire que copier à côté."""
 
 
 @contextmanager
@@ -148,56 +158,107 @@ def _copy_member(source: tarfile.TarFile, member: tarfile.TarInfo, dest: tarfile
     dest.addfile(_moved(member, rename), source.extractfile(member) if member.isreg() else None)
 
 
-def _copy_data(container, dest: Path) -> None:
-    """Copie le dossier de données du conteneur dans un tar, entier ou pas du tout."""
-    for data_path in DATA_PATHS:
-        try:
-            chunks, _ = container.get_archive(data_path)
-        except Exception as e:
-            # Seul un dossier absent fait essayer le suivant : une autre erreur
-            # (disque plein, Docker en panne) doit être dite telle quelle.
-            if getattr(e, "status_code", None) != 404:
-                raise
-            continue
-        with open(dest, "wb") as f:
-            for chunk in chunks:
-                f.write(chunk)
-        # Un tar se termine par deux blocs vides. tarfile ne dit rien s'ils
-        # manquent : une copie coupée entre deux fichiers passerait pour bonne.
-        with open(dest, "rb") as f:
-            f.seek(max(0, dest.stat().st_size - 1024))
-            if f.read() != bytes(1024):
-                raise RuntimeError("copie des données incomplète")
-        logger.info(f"Données copiées depuis {data_path}")
-        return
-    raise RuntimeError("Impossible de trouver les données du serveur dans le conteneur")
+def check_supported(game_type: str) -> None:
+    """Refuse un jeu dont les données ne sont pas dans un dossier à part."""
+    game = get_game_config(game_type)
+    if game.get("data_paths") == []:
+        raise Unsupported(f"Sauvegarde impossible pour ce jeu : {game['name']} mêle les données "
+                          "du serveur aux fichiers du jeu")
 
 
-def _unwrap_archive(archive: Path, dest: Path) -> str:
-    """Réécrit `<nom>/data/world/…` en `data/world/…` et rend le dossier du conteneur
-    qui doit le recevoir (`/data`). Rien n'est extrait sur la machine hôte."""
-    root = data_path = None
+def _locate(container, path: str) -> Optional[str]:
+    """Le vrai chemin d'un dossier du conteneur : ailleurs si c'est un lien, None s'il
+    n'existe pas."""
+    try:
+        chunks, info = container.get_archive(path)
+    except Exception as e:
+        # Seul un dossier absent est normal : une autre erreur (disque plein,
+        # Docker en panne) doit être dite telle quelle.
+        if getattr(e, "status_code", None) != 404:
+            raise
+        return None
+    chunks.close()
+    return info.get("linkTarget") or path
+
+
+def _inside(path: str, folder: str) -> bool:
+    return f"{path}/".startswith(f"{folder}/")
+
+
+def _volumes(container) -> list:
+    return [mount["Destination"] for mount in container.attrs.get("Mounts") or []]
+
+
+def _data_paths(container, game_type: str) -> list:
+    """Dossiers à sauvegarder : ceux du jeu s'ils sont connus, sinon les volumes de
+    l'image et les dossiers de données habituels qui n'en font pas partie."""
+    paths = get_game_config(game_type).get("data_paths")
+    if paths is None:
+        paths = _volumes(container)
+        for path in DATA_PATHS:
+            found = _locate(container, path)
+            if found and not any(_inside(found, folder) for folder in paths):
+                paths.append(path)
+    if not paths:
+        raise RuntimeError("Impossible de trouver les données du serveur dans le conteneur")
+    for path in paths:
+        found = _locate(container, path)
+        if found is None:
+            raise RuntimeError("Impossible de trouver les données du serveur dans le conteneur "
+                               f"({path} n'existe pas : a-t-il déjà démarré ?)")
+        if found != path:  # Docker ne rendrait que le lien
+            raise RuntimeError(f"{path} est un lien vers {found}, il ne contient pas les données")
+    # Un dossier rangé dans un autre est déjà copié avec lui
+    return [p for p in paths if not any(p != folder and _inside(p, folder) for folder in paths)]
+
+
+def _copy_data(container, path: str, dest: Path) -> None:
+    """Copie un dossier du conteneur dans un tar, entier ou pas du tout."""
+    chunks, _ = container.get_archive(path)
+    with open(dest, "wb") as f:
+        for chunk in chunks:
+            f.write(chunk)
+    # Un tar se termine par deux blocs vides. tarfile ne dit rien s'ils
+    # manquent : une copie coupée entre deux fichiers passerait pour bonne.
+    with open(dest, "rb") as f:
+        f.seek(max(0, dest.stat().st_size - 1024))
+        if f.read() != bytes(1024):
+            raise RuntimeError("copie des données incomplète")
+    logger.info(f"Données copiées depuis {path}")
+
+
+def _unwrap_archive(archive: Path, dest: Path, folders) -> list:
+    """Réécrit `<nom>/data/world/…` en `data/world/…` et rend ceux de `folders` (`/data`)
+    que l'archive contient. Rien n'est extrait sur la machine hôte."""
+    folders = sorted(folders, key=len, reverse=True)  # le plus précis d'abord
+    found = []
+
+    def folder_of(path):
+        if path.startswith("/") or ".." in path.split("/"):
+            raise RuntimeError(f"Membre d'archive non sûr : {path}")
+        target = "/" + path.partition("/")[2]
+        folder = next((f for f in folders if _inside(target, f)), None)
+        if folder is None:
+            raise RuntimeError(f"cette sauvegarde contient {target}, qui n'a pas sa place dans ce serveur")
+        return folder, target == folder
+
     with tarfile.open(archive, "r:gz") as source, tarfile.open(dest, "w") as out:
         for member in source:
-            parts = member.name.split("/")
-            if len(parts) < 2:
+            if "/" not in member.name:
                 continue  # dossier qui emballe toute la sauvegarde
-            if root is None:
-                known = f"/{parts[1]}" in DATA_PATHS
-                root = "/".join(parts[:2]) if known else parts[0]
-                data_path = f"/{parts[1]}" if known else "/data"
-            if member.name == root:
-                continue
-            for path in [member.name] + ([member.linkname] if member.islnk() else []):
-                if path.startswith("/") or ".." in path.split("/") or not path.startswith(f"{root}/"):
-                    raise RuntimeError(f"Membre d'archive non sûr : {path}")
-            _copy_member(source, member, out, lambda path: data_path[1:] + path[len(root):])
+            folder, is_folder = folder_of(member.name)
+            if member.islnk():
+                folder_of(member.linkname)
+            if folder not in found:
+                found.append(folder)
+            if not is_folder:
+                _copy_member(source, member, out, lambda path: path.partition("/")[2])
         # Aller au bout du fichier contrôle aussi sa somme de contrôle
         while source.fileobj.read(1 << 20):
             pass
-    if root is None:
+    if not found:
         raise RuntimeError("Archive vide")
-    return data_path
+    return found
 
 
 def _rcon(container, command: str) -> bool:
@@ -307,6 +368,7 @@ def create_backup(
     docker_id: str,
     custom_name: str = None,
     backup_type: str = "manual",
+    game_type: str = "custom",
 ) -> dict:
     """
     Crée une sauvegarde des données d'un serveur.
@@ -321,7 +383,10 @@ def create_backup(
         docker_id:   ID du conteneur Docker
         custom_name: Nom personnalisé pour la sauvegarde (optionnel)
         backup_type: "auto" ou "manual"
+        game_type:   Jeu du serveur, qui dit où sont ses données (cf. games_config)
     """
+    check_supported(game_type)
+
     # Migration des anciens backups
     _migrate_legacy_backups(server_id)
     _purge_leftovers(server_id)
@@ -355,15 +420,20 @@ def create_backup(
     try:
         # 1. Copier les données du conteneur (seule étape où Minecraft n'enregistre plus)
         temp_dir.mkdir(parents=True, exist_ok=True)
-        raw = temp_dir / "container_data.tar"
+        copies = {path: temp_dir / f"container_data_{i}.tar"
+                  for i, path in enumerate(_data_paths(container, game_type))}
         with _world_on_disk(container, server_id):
-            _copy_data(container, raw)
+            for path, raw in copies.items():
+                _copy_data(container, path, raw)
 
-        # 2. Compresser en .tar.gz
+        # 2. Compresser en .tar.gz, chaque fichier sous son chemin complet
         partial = temp_dir / "archive.tar.gz"
-        with tarfile.open(raw, "r:") as source, tarfile.open(partial, "w:gz") as out:
-            for member in source:
-                _copy_member(source, member, out, lambda path: f"{backup_name}/{path}")
+        with tarfile.open(partial, "w:gz") as out:
+            for path, raw in copies.items():
+                parent = backup_name + posixpath.dirname(path).rstrip("/")
+                with tarfile.open(raw, "r:") as source:
+                    for member in source:
+                        _copy_member(source, member, out, lambda name: f"{parent}/{name}")
         with open(partial, "rb") as f:
             os.fsync(f.fileno())
         os.replace(partial, backup_path)
@@ -489,11 +559,12 @@ def restore_backup(server_id: int, backup_id: str, docker_id: str, backup_type: 
         _purge_leftovers(server_id)
         temp_dir.mkdir(parents=True, exist_ok=True)
         restore_tar = temp_dir / "restore.tar"
-        data_path = _unwrap_archive(backup_path, restore_tar)
+        for path in _unwrap_archive(backup_path, restore_tar, [*_volumes(container), *_KNOWN_PATHS]):
+            if _locate(container, path) != path:
+                raise RuntimeError(f"cette sauvegarde contient {path}, un dossier que ce serveur n'a pas")
 
         # 2. Envoyer au conteneur, à partir de sa racine : un lien qui sort du
         # dossier d'extraction arrêterait Docker au milieu du monde
-        container.get_archive(data_path)[0].close()  # erreur si ce dossier n'existe pas
         with open(restore_tar, "rb") as f:
             if not container.put_archive("/", f):
                 raise RuntimeError("Docker a refusé les données")

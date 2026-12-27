@@ -23,6 +23,7 @@ from backend.database import get_db
 from backend.auth.utils import get_current_user
 from backend.auth.models import User
 from backend.auth.access_control import get_accessible_resource_ids, require_resource_access
+from backend.game_server import backup_manager
 from backend.game_server.models import GameServer
 from backend.bots.models import Bot
 from backend.scheduler.models import ScheduledTask
@@ -217,6 +218,11 @@ def create_task(
         server = db.query(GameServer).filter(GameServer.id == request.server_id).first()
         if not server:
             raise HTTPException(status_code=404, detail="Serveur non trouvé")
+        if request.task_type == "backup":
+            try:
+                backup_manager.check_supported(server.game_type)
+            except backup_manager.Unsupported as e:
+                raise HTTPException(status_code=400, detail=str(e))
         # Vérifier doublon
         existing = db.query(ScheduledTask).filter(
             ScheduledTask.server_id == request.server_id,
