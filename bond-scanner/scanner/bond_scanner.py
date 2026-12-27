@@ -168,9 +168,6 @@ class BondScanner:
         logger.info(f"📂 Output: {output_path}")
         logger.info("")
 
-        # Registra la scansione
-        record_scan()
-
         # Task 18 — avvia il cronometro per il timeout 45 min
         self._scan_start = time.monotonic()
         logger.info(f"⏱ Timeout scan impostato a {self.scan_timeout_seconds // 60} min")
@@ -191,6 +188,7 @@ class BondScanner:
         currency_quota = dict(zip(currencies_list, quotas)) if quotas else {}
 
         async with MarketScraper(headless=self.headless) as scraper:
+            record_scan()       # browser pronto : solo ora la scansione conta
             for currency in self.criteria.currencies:
                 if self._stopped:
                     logger.info("⏹ Scansione interrotta dall'utente")
@@ -209,6 +207,8 @@ class BondScanner:
                         currency=currency,
                         max_pages=15,
                     )
+                    if not raw_bonds:       # il listing non è mai vuoto
+                        raise RuntimeError("nessun bond letto, Deutsche Börse non risponde")
 
                     currency_stats = {
                         'scanned': len(raw_bonds),
@@ -504,6 +504,16 @@ class BondScanner:
         # Task 18 — registra il tempo totale della fase scan
         if self._scan_start is not None:
             self.stats['elapsed_seconds'] = int(time.monotonic() - self._scan_start)
+
+        # Una fonte muta non è « nessuna opportunità » : il processo esce in errore,
+        # senza il riepilogo che prova al sito una scansione arrivata in fondo.
+        if not all_filtered_bonds and not self._user_stopped:
+            if self.stats['total_scanned'] == 0:
+                self.stats['error'] = "Deutsche Börse non risponde: nessun bond letto"
+            elif self.stats['quota_exhausted']:
+                self.stats['error'] = "Fitch non risponde: scansione interrotta senza risultati"
+            if 'error' in self.stats:
+                return self.stats
 
         # Riepilogo finale
         self._print_summary(all_filtered_bonds)
