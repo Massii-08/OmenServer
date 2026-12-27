@@ -1,0 +1,13 @@
+{
+  "pack": {
+    "description": "Menu « Mettre une image »",
+    "min_format": [
+      129,
+      0
+    ],
+    "max_format": [
+      129,
+      99
+    ]
+  }
+}
