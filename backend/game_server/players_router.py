@@ -1,8 +1,8 @@
 """
-Routes Joueurs — Gestion ops, whitelist et bans via les fichiers JSON.
+Routes Joueurs — Gestion ops, whitelist et bans.
 
-Lit et écrit dans ops.json, whitelist.json et banned-players.json
-directement dans le conteneur Docker du serveur.
+Serveur allumé, c'est le jeu qui change ses listes, par une commande ; éteint, le
+panel écrit dans ops.json, whitelist.json et banned-players.json.
 
 Routes:
     GET    /api/servers/{id}/players/ops        → Liste des opérateurs
@@ -18,6 +18,8 @@ Routes:
 
 import json
 import logging
+import re
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -56,6 +58,20 @@ FILES = {
     "banned": "/data/banned-players.json",
 }
 
+# (ajouter, retirer) : allumé, le jeu garde ses listes en mémoire et réécrirait le fichier
+COMMANDS = {
+    "ops": ("op", "deop"),
+    "whitelist": ("whitelist add", "whitelist remove"),
+    "banned": ("ban", "pardon"),
+}
+
+# Pseudo Java, ou Bedrock avec son préfixe : rien d'autre n'entre dans une commande
+_NAME = re.compile(r"[.*]?[A-Za-z0-9_]{1,16}")
+
+# Lignes écrites par les anciennes versions du panel : le jeu reconnaît un joueur à
+# son UUID, elles n'ont aucun effet
+_NO_UUID = "00000000-0000-0000-0000-000000000000"
+
 
 def _read_player_file(docker_id: str, file_type: str) -> list:
     """Lit un fichier JSON de joueurs depuis le conteneur (absent = aucun joueur)."""
@@ -79,6 +95,83 @@ def _write_player_file(docker_id: str, file_type: str, data: list):
     """Écrit un fichier JSON de joueurs dans le conteneur."""
     with _http_errors():
         container_files.write(docker_id, FILES[file_type], json.dumps(data, indent=2).encode())
+
+
+def _named(players: list, name: str) -> list:
+    return [p for p in players if (p.get("name") or "").lower() == name.lower()]
+
+
+def _in_game(players: list, name: str) -> bool:
+    """Le jeu reconnaît-il ce joueur dans cette liste ?"""
+    return any(p.get("uuid") != _NO_UUID for p in _named(players, name))
+
+
+def _check_name(name: str):
+    if not _NAME.fullmatch(name):
+        raise ValueError("Pseudo invalide : des lettres, des chiffres et _ seulement")
+
+
+def _ask_game(docker_id: str, command: str, name: str, reason: str = "") -> Optional[str]:
+    """Réponse du jeu à une commande sur ce joueur, ou None si le serveur est éteint."""
+    code, output = 1, b""
+    with _http_errors(), container_files._container(docker_id) as container:
+        if container.status not in ("running", "paused", "restarting"):
+            return None
+        _check_name(name)
+        if container.status == "running":
+            code, output = container.exec_run(["rcon-cli", f"{command} {name} {reason}".strip()])
+    # Sans les couleurs
+    answer = re.sub(r"\x1b\[[0-9;]*m|§.", "", (output or b"").decode("utf-8", "replace")).strip()
+    if code != 0:
+        logger.warning(f"Commande '{command}' non passée au jeu: {answer or container.status}")
+        raise HTTPException(status_code=409, detail="Le jeu ne répond pas aux commandes, rien n'a changé : "
+                            "réessaie quand le serveur est prêt")
+    return answer
+
+
+def _add_player(docker_id: str, file_type: str, name: str, already: str, **fields):
+    """Ajoute un joueur à une liste, de façon que le jeu le reconnaisse."""
+    with _http_errors():
+        _check_name(name)
+    players = _read_player_file(docker_id, file_type)
+    if _in_game(players, name):
+        raise HTTPException(status_code=400, detail=already)
+
+    answer = _ask_game(docker_id, COMMANDS[file_type][0], name, fields.get("reason", ""))
+    if answer is not None:
+        # La liste fait foi : la réponse change avec la version, les plugins et la langue
+        if not _in_game(_read_player_file(docker_id, file_type), name):
+            raise HTTPException(status_code=409, detail=f"Refusé par le jeu : {answer}")
+        return
+
+    with _http_errors():
+        raw = container_files.read(docker_id, "/data/usercache.json")
+    try:
+        cache = json.loads(raw or b"[]")
+    except ValueError:
+        cache = []
+    known = next(iter(_named(cache, name) if isinstance(cache, list) else []), None)
+    if not known:
+        raise HTTPException(status_code=409, detail="Allume le serveur pour ajouter un joueur "
+                            "qui ne s'y est jamais connecté")
+    old = _named(players, name)
+    _write_player_file(docker_id, file_type, [p for p in players if p not in old] + [
+        {"uuid": known["uuid"], "name": known["name"], **fields}])
+
+
+def _remove_player(docker_id: str, file_type: str, name: str):
+    """Retire un joueur d'une liste."""
+    players = _read_player_file(docker_id, file_type)
+    if _in_game(players, name):
+        answer = _ask_game(docker_id, COMMANDS[file_type][1], name)
+        if answer is not None:
+            players = _read_player_file(docker_id, file_type)
+            if _in_game(players, name):
+                raise HTTPException(status_code=409, detail=f"Refusé par le jeu : {answer}")
+    # Reste à écrire : serveur éteint, ou ligne que le jeu ne reconnaît pas
+    old = _named(players, name)
+    if old:
+        _write_player_file(docker_id, file_type, [p for p in players if p not in old])
 
 
 # --- Routes Opérateurs ---
@@ -106,19 +199,8 @@ def add_op(
     """Ajouter un opérateur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
-    players = _read_player_file(server.docker_id, "ops")
-
-    # Vérifier si déjà op
-    if any(p.get("name", "").lower() == request.name.lower() for p in players):
-        raise HTTPException(status_code=400, detail="Ce joueur est déjà opérateur")
-
-    players.append({
-        "uuid": "00000000-0000-0000-0000-000000000000",
-        "name": request.name,
-        "level": 4,
-        "bypassesPlayerLimit": False,
-    })
-    _write_player_file(server.docker_id, "ops", players)
+    _add_player(server.docker_id, "ops", request.name, "Ce joueur est déjà opérateur",
+                level=4, bypassesPlayerLimit=False)
     return {"message": f"{request.name} ajouté comme opérateur"}
 
 
@@ -132,9 +214,7 @@ def remove_op(
     """Retirer un opérateur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
-    players = _read_player_file(server.docker_id, "ops")
-    players = [p for p in players if p.get("name", "").lower() != name.lower()]
-    _write_player_file(server.docker_id, "ops", players)
+    _remove_player(server.docker_id, "ops", name)
     return {"message": f"{name} retiré des opérateurs"}
 
 
@@ -163,16 +243,7 @@ def add_whitelist(
     """Ajouter un joueur à la whitelist."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
-    players = _read_player_file(server.docker_id, "whitelist")
-
-    if any(p.get("name", "").lower() == request.name.lower() for p in players):
-        raise HTTPException(status_code=400, detail="Ce joueur est déjà dans la whitelist")
-
-    players.append({
-        "uuid": "00000000-0000-0000-0000-000000000000",
-        "name": request.name,
-    })
-    _write_player_file(server.docker_id, "whitelist", players)
+    _add_player(server.docker_id, "whitelist", request.name, "Ce joueur est déjà dans la whitelist")
     return {"message": f"{request.name} ajouté à la whitelist"}
 
 
@@ -186,9 +257,7 @@ def remove_whitelist(
     """Retirer un joueur de la whitelist."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
-    players = _read_player_file(server.docker_id, "whitelist")
-    players = [p for p in players if p.get("name", "").lower() != name.lower()]
-    _write_player_file(server.docker_id, "whitelist", players)
+    _remove_player(server.docker_id, "whitelist", name)
     return {"message": f"{name} retiré de la whitelist"}
 
 
@@ -217,18 +286,9 @@ def ban_player(
     """Bannir un joueur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
-    players = _read_player_file(server.docker_id, "banned")
-
-    if any(p.get("name", "").lower() == request.name.lower() for p in players):
-        raise HTTPException(status_code=400, detail="Ce joueur est déjà banni")
-
-    players.append({
-        "uuid": "00000000-0000-0000-0000-000000000000",
-        "name": request.name,
-        "reason": request.reason,
-        "source": "OmenServer",
-    })
-    _write_player_file(server.docker_id, "banned", players)
+    reason = " ".join(request.reason.split())[:200]  # le jeu coupe une commande trop longue
+    _add_player(server.docker_id, "banned", request.name, "Ce joueur est déjà banni",
+                reason=reason, source="OmenServer")
     return {"message": f"{request.name} banni du serveur"}
 
 
@@ -242,7 +302,5 @@ def unban_player(
     """Débannir un joueur."""
     require_resource_access(current_user, "server", server_id, db, min_level="manage")
     server = _get_server_or_404(server_id, db)
-    players = _read_player_file(server.docker_id, "banned")
-    players = [p for p in players if p.get("name", "").lower() != name.lower()]
-    _write_player_file(server.docker_id, "banned", players)
+    _remove_player(server.docker_id, "banned", name)
     return {"message": f"{name} débanni"}
