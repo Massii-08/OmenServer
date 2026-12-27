@@ -20,9 +20,10 @@ const GameServer = {
  this.loadGames(),
  this.loadConnectionInfo(),
  ]);
+ if (App.currentView !== 'game_server') return; // une autre page a été ouverte entre-temps
  this.renderView();
+ this.startStatusRefresh(); // avant l'attente : quitter la page doit pouvoir l'arrêter
  await this.refreshServers();
- this.startStatusRefresh();
  },
 
  unload() {
@@ -73,7 +74,7 @@ const GameServer = {
  <div class="page-header flex justify-between items-center"><div><h1 class="page-title">${Lang.t('gs.title')}</h1><p class="page-subtitle">${Lang.t('gs.subtitle')} — ${this._games.length} ${Lang.t('gs.game_label')}</p></div><div class="flex gap-2">
  ${(() => {
  const u = Auth.getUser();
- const canCreate = u && (u.is_admin || u.role === 'moderator');
+ const canCreate = u && (u.is_admin || ['moderator', 'developer'].includes(u.role)); // droit create_server de permissions.py
  return canCreate ? `<button class="btn btn-primary" onclick="GameServer.showCreateModal()">
  ${Lang.t('gs.create')}
  </button>` : '';
@@ -143,9 +144,6 @@ const GameServer = {
  const descEl = document.getElementById('game-description');
  if (descEl) descEl.textContent = game.description || '';
 
- const versionGroup = document.getElementById('version-group');
- if (versionGroup) versionGroup.style.display = game.version_env ? 'block' : 'none';
-
  const serverTypeGroup = document.getElementById('server-type-group');
  if (serverTypeGroup) serverTypeGroup.style.display = gameType === 'minecraft' ? 'block' : 'none';
 
@@ -173,7 +171,7 @@ const GameServer = {
  this._cfFileId = null;
  this._modpackMode = 'blank';
  const vg = document.getElementById('version-group');
- if (vg) vg.style.display = 'block';
+ if (vg) vg.style.display = this._games.find(g => g.id === gameType)?.version_env ? 'block' : 'none';
  }
  },
 
@@ -234,19 +232,18 @@ const GameServer = {
  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;"><img src="${/^https?:\/\//i.test(iconUrl||'')?esc(iconUrl):''}" style="width:36px;height:36px;border-radius:8px;" onerror="this.style.display='none'" /><div style="flex:1;"><div style="font-size:14px;font-weight:700;">${esc(name)}</div><div style="font-size:10px;color:var(--text-muted);">${Lang.t('common.loading')}</div></div><button class="btn btn-secondary btn-sm" onclick="GameServer._clearModpack()" style="font-size:10px;">${Lang.t('nodes.remove')}</button></div><div id="modpack-versions"><div style="color:var(--text-muted);font-size:12px;">${Lang.t('common.loading')}</div></div>`;
 
  // Charger les fichiers du modpack
+ const versEl = document.getElementById('modpack-versions');
  const r = await Auth.apiCall(`/api/mods/${id}/files`);
  if (!r || !r.ok) {
- document.getElementById('modpack-versions').innerHTML = '<div style="color:var(--danger);">Erreur</div>';
+ versEl.innerHTML = `<div style="color:var(--danger);">${esc(await Auth.motif(r))}</div>`;
  return;
  }
  const files = (await r.json()).files || [];
  if (files.length === 0) {
- document.getElementById('modpack-versions').innerHTML = '<div style="color:var(--text-muted);">Aucune version</div>';
+ versEl.innerHTML = `<div style="color:var(--text-muted);">${Lang.t('sv.ver.no_versions')}</div>`;
  return;
  }
 
- const versEl = document.getElementById('modpack-versions');
- if (!versEl) return;
  versEl.innerHTML = `<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">${files.length} version(s) :</div>` +
  files.map(f => {
  const mcVers = (f.game_versions||[]).filter(v => /^\d/.test(v)).join(', ') || '?';
@@ -280,7 +277,7 @@ const GameServer = {
 
  async checkDocker() {
  const response = await Auth.apiCall('/api/servers/docker-status');
- if (response) {
+ if (response && response.ok) {
  const data = await response.json();
  const warning = document.getElementById('docker-warning');
  if (warning) warning.classList.toggle('hidden', data.available);
@@ -288,11 +285,15 @@ const GameServer = {
  },
 
  async refreshServers() {
+ const list = document.getElementById('server-list');
  const response = await Auth.apiCall('/api/servers/');
- if (!response) return;
- const servers = await response.json();
- this._servers = servers;
- this.renderServers(servers);
+ if (response && response.ok) {
+ this._servers = await response.json();
+ this.renderServers(this._servers);
+ } else if (list && !list.querySelector('.server-item')) {
+ // Rien d'affiché encore : dire pourquoi. Sinon la dernière liste connue reste en place.
+ list.innerHTML = await Auth.echec(response, 'GameServer.refreshServers()');
+ }
  },
 
  /**
@@ -395,6 +396,7 @@ const GameServer = {
  if (response && response.ok) {
  this._pollUntilState(id, 'running', 'starting');
  } else {
+ Toast.error(await Auth.motif(response));
  delete this._pendingStates[id];
  await this.refreshServers();
  }
@@ -407,6 +409,7 @@ const GameServer = {
  if (response && response.ok) {
  this._pollUntilState(id, 'exited', 'stopping');
  } else {
+ Toast.error(await Auth.motif(response));
  delete this._pendingStates[id];
  await this.refreshServers();
  }
@@ -419,6 +422,7 @@ const GameServer = {
  if (response && response.ok) {
  this._pollUntilState(id, 'running', 'restarting');
  } else {
+ Toast.error(await Auth.motif(response));
  delete this._pendingStates[id];
  await this.refreshServers();
  }
@@ -439,15 +443,16 @@ const GameServer = {
  attempts++;
  try {
  const r = await Auth.apiCall(`/api/servers/${id}`);
+ let ready = false;
  if (r && r.ok) {
  const data = await r.json();
- let ready;
  if (targetState === 'exited') {
  // Pour stop : vérifier que le statut n'est plus running
  ready = data.status !== 'running';
  } else {
  // Pour start/restart : vérifier que le jeu répond (ready=true)
  ready = data.status === 'running' && data.ready === true;
+ }
  }
  if (ready || attempts >= maxAttempts) {
  clearInterval(interval);
@@ -462,7 +467,6 @@ const GameServer = {
  Toast.success(labels[pendingType] || 'OK');
  } else if (attempts >= maxAttempts && typeof Toast !== 'undefined') {
  Toast.error(Lang.t('gs.toast_timeout'));
- }
  }
  }
  } catch (e) {
@@ -1096,9 +1100,8 @@ const GameServer = {
  this._modpackMode = 'blank';
  this.hideCreateModal();
  await this.refreshServers();
- } else if (response) {
- const err = await response.json();
- this.showCreateError(err.detail || 'Erreur lors de la création');
+ } else {
+ this.showCreateError(await Auth.motif(response));
  }
  },
 
