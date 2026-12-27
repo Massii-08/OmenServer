@@ -83,8 +83,9 @@ def _execute_task(task_id: int):
                     logger.error(f"❌ Backup auto échoué: {e}")
 
             elif task.task_type == "restart":
-                if backup_manager.is_restoring(server.id):
-                    logger.warning(f"⏰ Restart auto de '{server.name}' reporté : restauration en cours")
+                refusal = backup_manager.restore_refusal(server.id)
+                if refusal:
+                    logger.warning(f"⏰ Restart auto de '{server.name}' reporté : {refusal}")
                 elif server.docker_id:
                     try:
                         docker_manager.stop_container(server.docker_id)

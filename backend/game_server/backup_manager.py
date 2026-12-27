@@ -13,8 +13,13 @@ Structure de stockage :
     data/backups/{server_id}/auto/    → Backups automatiques (scheduler)
     data/backups/{server_id}/manual/  → Backups manuels (bouton)
     data/backups/_supprimes/          → Ceux des serveurs supprimés, gardés à part
+
+Le temps d'une restauration s'y ajoutent, et y restent si elle est coupée :
+    manual/avant-restauration_<date>.tar.gz → L'état d'avant, pour pouvoir l'annuler
+    _restauration-inachevee                 → La marque qui empêche de démarrer le serveur
 """
 
+import json
 import os
 import posixpath
 import re
@@ -24,12 +29,13 @@ import logging
 import threading
 import unicodedata
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from typing import Dict, Optional
 
 from backend.config import settings
+from backend.game_server import container_files
 from backend.game_server.games_config import GAMES, get_game_config
 
 logger = logging.getLogger(__name__)
@@ -49,13 +55,19 @@ _KNOWN_PATHS = DATA_PATHS + tuple(p for game in GAMES.values() for p in game.get
 # Posé tant que l'enregistrement automatique de Minecraft est coupé
 _AUTOSAVE_MARKER = "_autosave-coupe"
 
+# Posée tant qu'une restauration n'est pas allée au bout
+_RESTORE_MARKER = "_restauration-inachevee"
+
+# Nom de la copie de l'état d'avant une restauration
+_PREVIOUS_STATE = "avant-restauration"
+
 # backup_id : alphanum + . _ - uniquement (pas de `/`, `..`, NUL → anti path-traversal)
 _BACKUP_ID_RE = re.compile(r'^[A-Za-z0-9._-]+\Z')
 
 # Opération en cours par serveur : restaurer pendant une sauvegarde archiverait
 # un monde à moitié remplacé.
 _running: Dict[int, str] = {}
-_running_lock = threading.Lock()
+_running_lock = threading.Condition()
 
 
 class Busy(RuntimeError):
@@ -68,7 +80,7 @@ class Unsupported(RuntimeError):
 
 @contextmanager
 def exclusive(server_id: int, operation: str):
-    """Une seule sauvegarde, restauration ou suppression à la fois par serveur."""
+    """Une seule opération à la fois sur les données d'un serveur."""
     with _running_lock:
         if server_id in _running:
             raise Busy(f"Une {_running[server_id]} est déjà en cours sur ce serveur, "
@@ -79,6 +91,15 @@ def exclusive(server_id: int, operation: str):
     finally:
         with _running_lock:
             _running.pop(server_id, None)
+            _running_lock.notify_all()
+
+
+def wait_idle(timeout: float) -> Dict[int, str]:
+    """Attend la fin des opérations en cours, `timeout` secondes au plus. Rend celles
+    qui durent encore ({server_id: opération})."""
+    with _running_lock:
+        _running_lock.wait_for(lambda: not _running, timeout)
+        return dict(_running)
 
 
 def _exclusive(operation: str):
@@ -91,9 +112,12 @@ def _exclusive(operation: str):
     return decorate
 
 
-def is_restoring(server_id: int) -> bool:
-    """Vrai tant qu'une restauration écrit dans le conteneur de ce serveur."""
-    return _running.get(server_id) == "restauration"
+def restore_refusal(server_id: int) -> Optional[str]:
+    """Pourquoi ce serveur ne doit ni démarrer ni changer de données, ou None : une
+    restauration est en cours, ou a été coupée (même avant un redémarrage du site)."""
+    if _running.get(server_id) == "restauration":
+        return "Restauration en cours : attends qu'elle soit finie."
+    return _cut_message(server_id)
 
 
 def _validate_backup_id(backup_id: str) -> str:
@@ -181,12 +205,9 @@ def _locate(container, path: str) -> Optional[str]:
     return info.get("linkTarget") or path
 
 
-def _inside(path: str, folder: str) -> bool:
-    return f"{path}/".startswith(f"{folder}/")
-
-
-def _volumes(container) -> list:
-    return [mount["Destination"] for mount in container.attrs.get("Mounts") or []]
+def _outermost(paths: list) -> list:
+    """Sans les dossiers rangés dans un autre : ils vont avec lui."""
+    return [p for p in paths if not any(p != folder and container_files.inside(p, folder) for folder in paths)]
 
 
 def _data_paths(container, game_type: str) -> list:
@@ -194,10 +215,10 @@ def _data_paths(container, game_type: str) -> list:
     l'image et les dossiers de données habituels qui n'en font pas partie."""
     paths = get_game_config(game_type).get("data_paths")
     if paths is None:
-        paths = _volumes(container)
+        paths = container_files.volumes(container)
         for path in DATA_PATHS:
             found = _locate(container, path)
-            if found and not any(_inside(found, folder) for folder in paths):
+            if found and not any(container_files.inside(found, folder) for folder in paths):
                 paths.append(path)
     if not paths:
         raise RuntimeError("Impossible de trouver les données du serveur dans le conteneur")
@@ -208,8 +229,7 @@ def _data_paths(container, game_type: str) -> list:
                                f"({path} n'existe pas : a-t-il déjà démarré ?)")
         if found != path:  # Docker ne rendrait que le lien
             raise RuntimeError(f"{path} est un lien vers {found}, il ne contient pas les données")
-    # Un dossier rangé dans un autre est déjà copié avec lui
-    return [p for p in paths if not any(p != folder and _inside(p, folder) for folder in paths)]
+    return _outermost(paths)
 
 
 def _copy_data(container, path: str, dest: Path) -> None:
@@ -237,7 +257,7 @@ def _unwrap_archive(archive: Path, dest: Path, folders) -> list:
         if path.startswith("/") or ".." in path.split("/"):
             raise RuntimeError(f"Membre d'archive non sûr : {path}")
         target = "/" + path.partition("/")[2]
-        folder = next((f for f in folders if _inside(target, f)), None)
+        folder = next((f for f in folders if container_files.inside(target, f)), None)
         if folder is None:
             raise RuntimeError(f"cette sauvegarde contient {target}, qui n'a pas sa place dans ce serveur")
         return folder, target == folder
@@ -362,6 +382,51 @@ def _purge_leftovers(server_id: int):
                 shutil.rmtree(path, ignore_errors=True)
 
 
+def _publish(partial: Path, dest: Path):
+    """Met un fichier terminé à sa place : entier ou absent, même après une coupure de courant."""
+    with open(partial, "rb") as f:
+        os.fsync(f.fileno())
+    os.replace(partial, dest)
+    folder = os.open(dest.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def _archive_folders(container, server_id: int, folders: list, archive: Path, compresslevel: int = 9):
+    """
+    Copie des dossiers du conteneur dans une archive .tar.gz.
+
+    1. Copie les données du conteneur Docker dans un dossier temporaire
+    2. Les compresse, toujours dans ce dossier temporaire
+    3. Publie l'archive : une sauvegarde listée est une sauvegarde complète
+    """
+    name = _backup_id(archive)
+    temp_dir = archive.with_name(f"_temp_{name}")
+    try:
+        # 1. Copier les données du conteneur (seule étape où Minecraft n'enregistre plus)
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        copies = {path: temp_dir / f"container_data_{i}.tar" for i, path in enumerate(folders)}
+        with _world_on_disk(container, server_id):
+            for path, raw in copies.items():
+                _copy_data(container, path, raw)
+
+        # 2. Compresser en .tar.gz, chaque fichier sous son chemin complet
+        partial = temp_dir / "archive.tar.gz"
+        with tarfile.open(partial, "w:gz", compresslevel=compresslevel) as out:
+            for path, raw in copies.items():
+                parent = name + posixpath.dirname(path).rstrip("/")
+                with tarfile.open(raw, "r:") as source:
+                    for member in source:
+                        _copy_member(source, member, out, lambda path: f"{parent}/{path}")
+
+        # 3. Publier
+        _publish(partial, archive)
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 @_exclusive("sauvegarde")
 def create_backup(
     server_id: int,
@@ -374,10 +439,6 @@ def create_backup(
     """
     Crée une sauvegarde des données d'un serveur.
 
-    1. Copie les données du conteneur Docker dans un dossier temporaire
-    2. Les compresse en .tar.gz, toujours dans ce dossier temporaire
-    3. Publie l'archive : une sauvegarde listée est une sauvegarde complète
-
     Args:
         server_id:   ID du serveur en base
         server_name: Nom du serveur (pour le nom du fichier)
@@ -387,6 +448,9 @@ def create_backup(
         game_type:   Jeu du serveur, qui dit où sont ses données (cf. games_config)
     """
     check_supported(game_type)
+    refusal = restore_refusal(server_id)
+    if refusal:  # elle archiverait un monde à moitié remplacé
+        raise RuntimeError(refusal)
 
     # Migration des anciens backups
     _migrate_legacy_backups(server_id)
@@ -416,33 +480,10 @@ def create_backup(
         backup_name = f"{prefix}_{timestamp}"
     
     backup_path = backup_dir / f"{backup_name}.tar.gz"
-    temp_dir = backup_dir / f"_temp_{backup_name}"
 
     try:
-        # 1. Copier les données du conteneur (seule étape où Minecraft n'enregistre plus)
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        copies = {path: temp_dir / f"container_data_{i}.tar"
-                  for i, path in enumerate(_data_paths(container, game_type))}
-        with _world_on_disk(container, server_id):
-            for path, raw in copies.items():
-                _copy_data(container, path, raw)
+        _archive_folders(container, server_id, _data_paths(container, game_type), backup_path)
 
-        # 2. Compresser en .tar.gz, chaque fichier sous son chemin complet
-        partial = temp_dir / "archive.tar.gz"
-        with tarfile.open(partial, "w:gz") as out:
-            for path, raw in copies.items():
-                parent = backup_name + posixpath.dirname(path).rstrip("/")
-                with tarfile.open(raw, "r:") as source:
-                    for member in source:
-                        _copy_member(source, member, out, lambda name: f"{parent}/{name}")
-        with open(partial, "rb") as f:
-            os.fsync(f.fileno())
-        os.replace(partial, backup_path)
-
-        # 3. Nettoyer le dossier temporaire
-        shutil.rmtree(temp_dir, ignore_errors=True)
-
-        # 4. Calculer la taille
         size_bytes = backup_path.stat().st_size
         size_mb = round(size_bytes / (1024 * 1024), 1)
 
@@ -458,8 +499,6 @@ def create_backup(
         }
 
     except Exception as e:
-        # Nettoyer en cas d'erreur
-        shutil.rmtree(temp_dir, ignore_errors=True)
         raise RuntimeError(f"Erreur lors de la sauvegarde: {e}")
 
 
@@ -492,6 +531,13 @@ def list_backups(server_id: int, backup_type: str = None) -> list:
     return results
 
 
+def _refuse_previous_state(server_id: int, backup_id: str):
+    """La copie de l'état d'avant reste en place tant qu'une restauration peut en avoir besoin."""
+    refusal = restore_refusal(server_id)
+    if refusal and backup_id.startswith(f"{_PREVIOUS_STATE}_"):
+        raise RuntimeError(f"Cette sauvegarde garde l'état d'avant la restauration. {refusal}")
+
+
 def rename_backup(server_id: int, backup_id: str, new_name: str, backup_type: str = "manual") -> dict:
     """Renomme une sauvegarde."""
     backup_dir = _get_backup_dir(server_id, backup_type)
@@ -500,6 +546,7 @@ def rename_backup(server_id: int, backup_id: str, new_name: str, backup_type: st
 
     if not old_path.exists():
         raise RuntimeError(f"Sauvegarde '{backup_id}' non trouvée")
+    _refuse_previous_state(server_id, backup_id)
 
     # Le nouveau nom garde la date de la sauvegarde
     new_id = f"{_safe_label(new_name)}_{_created(old_path):%Y%m%d_%H%M%S}"
@@ -520,15 +567,90 @@ def rename_backup(server_id: int, backup_id: str, new_name: str, backup_type: st
     }
 
 
+def _cut_restore(server_id: int) -> Optional[dict]:
+    """Ce que dit la marque d'une restauration coupée, ou None sans marque. Illisible, elle
+    bloque toujours, mais ne dit plus rien (valeurs à None)."""
+    marker = BACKUPS_DIR / str(server_id) / _RESTORE_MARKER
+    try:
+        cut = json.loads(marker.read_text("utf-8"))
+        copy = _resolve_backup_path(marker.parent / "manual", cut["copy"])
+        return {"backup": cut["backup"], "date": datetime.fromisoformat(cut["date"]),
+                "folders": cut["folders"], "copy": copy if copy.exists() else None}
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return dict.fromkeys(("backup", "date", "folders", "copy"))
+
+
+def _cut_message(server_id: int) -> Optional[str]:
+    """Que faire de la restauration coupée de ce serveur, ou None s'il n'y en a pas."""
+    cut = _cut_restore(server_id)
+    if cut is None:
+        return None
+    which, undo = "Une restauration", ""
+    if cut["backup"]:
+        which = f"La restauration de « {cut['backup']} », lancée le {cut['date']:%d/%m/%Y} à {cut['date']:%H:%M},"
+    if cut["copy"]:
+        undo = f"restaure « {_backup_id(cut['copy'])} » pour revenir à l'état d'avant, ou "
+    return (f"{which} a été coupée : les données du serveur sont à moitié remplacées. "
+            f"Dans Sauvegardes, {undo}relance une restauration.")
+
+
+def _require_stopped(container):
+    # En pause ou en redémarrage, il réécrirait son monde par-dessus la restauration
+    if container.status not in ("exited", "created", "dead"):
+        raise RuntimeError("Arrête le serveur avant de restaurer une sauvegarde")
+
+
+def _keep_previous_state(container, server_id: int, backup_id: str, folders: list, temp_dir: Path) -> Path:
+    """Copie ces dossiers dans une sauvegarde listée, puis pose la marque qui bloque le
+    serveur. Rend la copie ; un échec ne laisse ni l'une ni l'autre."""
+    date = datetime.now()
+    while (copy := _get_backup_dir(server_id) / f"{_PREVIOUS_STATE}_{date:%Y%m%d_%H%M%S}.tar.gz").exists():
+        date += timedelta(seconds=1)  # une sauvegarde de l'utilisateur a pris ce nom
+    marker = BACKUPS_DIR / str(server_id) / _RESTORE_MARKER
+    try:
+        # Sans compresser : elle ne sert que le temps de la restauration
+        _archive_folders(container, server_id, folders, copy, compresslevel=0)
+        container.reload()  # la copie a pu durer des minutes
+        _require_stopped(container)
+        partial = temp_dir / _RESTORE_MARKER
+        partial.write_text(json.dumps({"backup": backup_id, "copy": _backup_id(copy), "folders": folders,
+                                       "date": date.isoformat(timespec="seconds")}), "utf-8")
+        _publish(partial, marker)
+    except Exception:
+        marker.unlink(missing_ok=True)
+        copy.unlink(missing_ok=True)
+        raise
+    return copy
+
+
+def _replace_data(container, archive: Path, folders: list, tar: Path):
+    """Vide ces dossiers, puis y pose le contenu de l'archive (déjà dans `tar`, ou à y mettre)."""
+    for path in folders:
+        container_files.empty(container, path)
+    if not tar.exists():
+        _unwrap_archive(archive, tar, folders)
+    # À partir de la racine : un lien qui sort du dossier d'extraction arrêterait
+    # Docker au milieu du monde
+    with open(tar, "rb") as f:
+        if not container.put_archive("/", f):
+            raise RuntimeError("Docker a refusé les données")
+
+
 @_exclusive("restauration")
 def restore_backup(server_id: int, backup_id: str, docker_id: str, backup_type: str = "manual") -> bool:
     """
-    Restaure une sauvegarde dans le conteneur Docker.
+    Remet les dossiers de données d'un serveur exactement dans l'état d'une sauvegarde.
 
     ⚠️ Le serveur DOIT être arrêté avant de restaurer.
 
-    1. Relit l'archive en entier : abîmée, elle ne touche à rien
-    2. Copie les fichiers dans le conteneur
+    1. Vérifie sans rien toucher tout ce qui peut l'être, dont l'archive en entier
+    2. Copie l'état actuel, puis pose une marque : tant qu'elle est là, rien ne démarre
+    3. Vide les dossiers et y pose l'archive ; si ça échoue, remet l'état d'avant
+    4. Retire la marque, puis la copie
+
+    Coupée en route (site tué), elle se refait, ou s'annule en restaurant la copie.
     """
     backup_dir = _get_backup_dir(server_id, backup_type)
     # Validation stricte du backup_id + confinement sous backup_dir (anti
@@ -540,45 +662,69 @@ def restore_backup(server_id: int, backup_id: str, docker_id: str, backup_type: 
 
     try:
         import docker
-        client = docker.from_env()
+        # Délai long : hors volume, Docker ne répond qu'une fois le dossier vidé
+        client = docker.from_env(timeout=600)
         container = client.containers.get(docker_id)
-
-        # Vérifier que le serveur est arrêté (en pause ou en redémarrage, il
-        # réécrirait son monde par-dessus la restauration)
-        if container.status not in ("exited", "created", "dead"):
-            raise RuntimeError("Arrête le serveur avant de restaurer une sauvegarde")
-
-    except RuntimeError:
-        raise
     except Exception as e:
         raise RuntimeError(f"Conteneur Docker non trouvé: {e}")
+    _require_stopped(container)
 
     temp_dir = backup_dir / f"_restore_{backup_id}"
+    restore_tar = temp_dir / "restore.tar"
 
     try:
-        # 1. Relire l'archive en entier
+        # 1. Vérifier
         _purge_leftovers(server_id)
         temp_dir.mkdir(parents=True, exist_ok=True)
-        restore_tar = temp_dir / "restore.tar"
-        for path in _unwrap_archive(backup_path, restore_tar, [*_volumes(container), *_KNOWN_PATHS]):
+        found = _unwrap_archive(backup_path, restore_tar, [*container_files.volumes(container), *_KNOWN_PATHS])
+        folders = sorted(_outermost(found))
+        if len(folders) < len(found):
+            # Un dossier rangé dans un autre sera supprimé avec lui : relire l'archive sans le
+            # mettre à part, sinon Docker le recréerait en root et le jeu n'y écrirait plus
+            _unwrap_archive(backup_path, restore_tar, folders)
+        for path in folders:
             if _locate(container, path) != path:
                 raise RuntimeError(f"cette sauvegarde contient {path}, un dossier que ce serveur n'a pas")
+            container_files.empty(container, path, dry_run=True)
 
-        # 2. Envoyer au conteneur, à partir de sa racine : un lien qui sort du
-        # dossier d'extraction arrêterait Docker au milieu du monde
-        with open(restore_tar, "rb") as f:
-            if not container.put_archive("/", f):
-                raise RuntimeError("Docker a refusé les données")
+        # 2. Garder l'état d'avant : celui de la première tentative si elle a été coupée
+        cut = _cut_restore(server_id)
+        if cut is None:
+            copy = _keep_previous_state(container, server_id, backup_id, folders, temp_dir)
+        else:
+            copy = cut["copy"]
+            if cut["folders"] not in (None, folders):
+                first = f"« {_backup_id(copy)} »" if copy else "une sauvegarde qui les couvre"
+                raise RuntimeError("cette sauvegarde ne couvre pas les mêmes dossiers que la restauration "
+                                   f"coupée ({', '.join(cut['folders'])}) : restaure d'abord {first}")
 
-        # 3. Nettoyer
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        # 3. Remplacer les données ; en cas d'échec, une seconde fois avec la copie
+        failure = None
+        for archive in (backup_path, copy):
+            try:
+                _replace_data(container, archive, folders, restore_tar)
+                break
+            except Exception as e:
+                logger.error(f"Serveur #{server_id} : échec en restaurant {_backup_id(archive)}: {e}")
+                failure = failure or e
+                if copy in (None, archive):
+                    raise RuntimeError(f"{failure}. {_cut_message(server_id)}")
+                restore_tar.unlink()  # la place qu'il faut pour relire la copie
+
+        # 4. Terminé
+        (BACKUPS_DIR / str(server_id) / _RESTORE_MARKER).unlink()
+        if copy:
+            copy.unlink(missing_ok=True)
+        if failure:
+            raise RuntimeError(f"{failure}. Le serveur est revenu à son état d'avant.")
 
         logger.info(f"Sauvegarde restaurée: {backup_id}")
         return True
 
     except Exception as e:
-        shutil.rmtree(temp_dir, ignore_errors=True)
         raise RuntimeError(f"Erreur lors de la restauration: {e}")
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def delete_backup(server_id: int, backup_id: str, backup_type: str = "manual") -> bool:
@@ -589,6 +735,7 @@ def delete_backup(server_id: int, backup_id: str, backup_type: str = "manual") -
 
     if not backup_path.exists():
         raise RuntimeError(f"Sauvegarde '{backup_id}' non trouvée")
+    _refuse_previous_state(server_id, backup_id)
 
     backup_path.unlink()
     logger.info(f"Sauvegarde supprimée [{backup_type}]: {backup_id}")

@@ -55,13 +55,10 @@ def _clean_jvm_flags(game_type: str, raw: Optional[str]) -> str:
 
 
 def _refuse_during_restore(server_id: int):
-    """Démarré au milieu d'une restauration, le serveur réécrirait un monde à
-    moitié remplacé."""
-    if backup_manager.is_restoring(server_id):
-        raise HTTPException(
-            status_code=409,
-            detail="Restauration en cours : attends qu'elle soit finie pour démarrer le serveur.",
-        )
+    """Démarré sur un monde à moitié remplacé, le serveur le réécrirait."""
+    refusal = backup_manager.restore_refusal(server_id)
+    if refusal:
+        raise HTTPException(status_code=409, detail=refusal)
 
 
 def _forget_server(server_id: int, name: str, db: Session) -> list:

@@ -81,7 +81,8 @@ def test_redemarrage_planifie_reporte_pendant_une_restauration(base, monkeypatch
     actions = []
     monkeypatch.setattr(engine.docker_manager, "stop_container", actions.append)
     monkeypatch.setattr(engine.docker_manager, "start_container", actions.append)
-    monkeypatch.setattr(engine.backup_manager, "is_restoring", lambda sid: sid == 1)
+    monkeypatch.setattr(engine.backup_manager, "restore_refusal",
+                        lambda sid: "Restauration en cours" if sid == 1 else None)
     db = base()
     db.query(engine.GameServer).update({"status": "running"})
     db.add(ScheduledTask(id=7, server_id=1, task_type="restart", interval_hours=6))
