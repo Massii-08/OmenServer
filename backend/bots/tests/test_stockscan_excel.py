@@ -122,6 +122,20 @@ def test_formula_injection_and_bad_links_are_neutralised(tmp_path):
     assert ws.cell(row=r, column=6).value is None          # valeur absente = cellule vide
 
 
+def test_a_control_character_in_a_headline_does_not_lose_the_workbook(tmp_path):
+    # Excel n'admet pas les caractères de contrôle : un seul, égaré dans le
+    # titre d'une dépêche, faisait échouer l'écriture du classeur entier.
+    results = _results()
+    results["rows"][0]["news"][0]["title"] = "Eni \x02beats\x1b estimates"
+    results["rows"][1]["name"] = "\x00=1+1"
+    wb = load_workbook(str(xo.write_workbook(results, tmp_path)))
+    values = [c.value for ws in wb for line in ws.iter_rows() for c in line
+              if isinstance(c.value, str)]
+    assert "Eni beats estimates" in values
+    # retiré AVANT le contrôle de formule : il ne peut pas la cacher
+    assert "'=1+1" in values and "=1+1" not in values
+
+
 def test_info_sheet_lists_warnings_and_markets(tmp_path):
     _, wb = _open(tmp_path)
     texts = [c.value for row in wb["Infos"].iter_rows() for c in row if isinstance(c.value, str)]

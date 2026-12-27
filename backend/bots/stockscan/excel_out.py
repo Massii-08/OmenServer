@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -271,6 +272,9 @@ def _safe_text(value: Any) -> Optional[str]:
     if value is None:
         return None
     text = value if isinstance(value, str) else str(value)
+    # Un caractère de contrôle fait lever openpyxl : le classeur entier serait
+    # perdu pour un titre de dépêche mal formé.
+    text = ILLEGAL_CHARACTERS_RE.sub("", text)
     if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + text
     return text
