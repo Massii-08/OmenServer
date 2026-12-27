@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -170,9 +171,21 @@ def _live_job_id() -> Optional[str]:
     return None
 
 
+_start_lock = threading.Lock()
+
+
 def _start_run(username: str, opts: Optional[Dict[str, Any]] = None,
                groups: Optional[List[str]] = None,
                today: Optional[datetime] = None) -> Dict[str, Any]:
+    """Un démarrage à la fois : deux clics d'affilée verraient sinon tous les
+    deux que rien ne tourne."""
+    with _start_lock:
+        return _start_or_join(username, opts, groups, today)
+
+
+def _start_or_join(username: str, opts: Optional[Dict[str, Any]],
+                   groups: Optional[List[str]],
+                   today: Optional[datetime]) -> Dict[str, Any]:
     """Démarre un run, ou rend celui qui tourne déjà.
 
     On vérifie AVANT de créer le dossier : empiler deux relevés simultanés
@@ -490,14 +503,15 @@ def market_stop(job_id: str,
     if not run_dir.is_dir():
         raise HTTPException(status_code=404, detail="Job introuvable")
     try:
-        (run_dir / "stop.flag").write_text("1", encoding="utf-8")
-    except OSError:
-        pass
-    try:
-        detached_run.stop(run_dir)
+        stopped = detached_run.stop(run_dir)
     except detached_run.StopFailed as e:
         raise HTTPException(status_code=500, detail="Arrêt impossible : %s" % e)
-    return {"status": "stopped", "job_id": job_id}
+    if stopped:                         # sinon il venait de finir de lui-même
+        try:
+            (run_dir / "stop.flag").write_text("1", encoding="utf-8")
+        except OSError:
+            pass
+    return {"status": _status_from_disk(run_dir), "job_id": job_id}
 
 
 @router.get("/snapshot")

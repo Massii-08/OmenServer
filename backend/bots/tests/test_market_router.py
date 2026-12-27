@@ -8,6 +8,7 @@ import io
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -932,3 +933,32 @@ def test_un_releve_en_echec_laisse_le_creneau_a_refaire(tmp_path, monkeypatch, h
     _kill_pid(tmp_path, Path(launched["run_dir"]).name)
     horloge(2026, 7, 30, 8, 0)
     assert mr.catch_up_if_needed()
+
+
+# --- deux gestes au même moment ----------------------------------------------
+
+def test_deux_clics_ne_lancent_qu_un_releve(tmp_path, monkeypatch):
+    _c, _launched = make_client(tmp_path, monkeypatch)
+    lancer, partis = mr._launch_subprocess, []
+
+    def lent(run_dir, opts=None):
+        partis.append(run_dir)
+        time.sleep(0.2)             # le pid n'est écrit qu'une fois le process né
+        lancer(run_dir, opts)
+
+    monkeypatch.setattr(mr, "_launch_subprocess", lent)
+    with ThreadPoolExecutor(2) as fils:
+        ids = {r["job_id"] for r in fils.map(mr._start_run, ["a", "b"])}
+    assert len(partis) == 1 and len(ids) == 1
+
+
+def test_arreter_un_releve_deja_fini_ne_le_dit_pas_arrete(tmp_path, monkeypatch):
+    """La page ne relit l'état que toutes les 3 s : le bouton reste cliquable
+    quand le relevé vient de finir."""
+    c, _ = make_client(tmp_path, monkeypatch)
+    job_id = _start(c)
+    _kill_pid(tmp_path, job_id)
+    (tmp_path / "runs" / job_id / "snapshot.json").write_text(json.dumps(SNAP), encoding="utf-8")
+    monkeypatch.setattr(mr.detached_run, "stop", lambda d: False)
+    assert c.post("/api/bots/market/stop/" + job_id).json()["status"] == "completed"
+    assert c.get("/api/bots/market/status/" + job_id).json()["status"] == "completed"
