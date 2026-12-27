@@ -346,8 +346,13 @@ async def startup_event():
         logger.warning(f"🤖 Bots : reprise au démarrage échouée: {e}")
 
     # Démarrer le scheduler (tâches planifiées)
-    from backend.scheduler.engine import start_scheduler
-    start_scheduler()
+    app.state.scheduler_ok = True
+    try:
+        from backend.scheduler.engine import start_scheduler
+        start_scheduler()
+    except Exception:  # noqa: BLE001 — le site démarre quand même, /api/health le dit
+        app.state.scheduler_ok = False
+        logger.error("⏰ Planificateur NON démarré : ni sauvegarde, ni extinction", exc_info=True)
 
     # MC Agent : ré-adopter les sessions bots détachées encore vivantes (un deploy/restart
     # uvicorn ne tue plus la flotte — stdout fichier + registre, cf. mc_agent_manager).
@@ -368,14 +373,18 @@ async def startup_event():
         db = SessionLocal()
         try:
             servers = db.query(GameServer).filter(GameServer.docker_id != None).all()
+            docker_ok = True
             if servers:
                 import docker
                 try:
+                    # Sonde courte : un démon figé ferait attendre 60 s par appel, tout
+                    # le délai que l'auto-deploy laisse au site pour répondre.
+                    docker.from_env(timeout=10).ping()
                     client = docker.from_env()
-                    client.ping()
                 except Exception as e:
                     logger.warning(f"🐳 Docker non disponible, skip auto-restart: {e}")
                     servers = []  # Skip si Docker n'est pas dispo
+                    docker_ok = False
 
                 started = 0
                 for srv in servers:
@@ -413,6 +422,8 @@ async def startup_event():
             # Démarrer/recréer le conteneur SFTP
             try:
                 from backend.game_server.sftp_manager import rebuild_sftp_container
+                if not docker_ok:
+                    raise RuntimeError("Docker ne répond pas")
                 sftp_result = rebuild_sftp_container(db)
                 logger.info(f"📁 SFTP: {sftp_result.get('status', 'unknown')} ({sftp_result.get('users', 0)} utilisateurs)")
             except Exception as e:
@@ -571,11 +582,14 @@ def _database_ok() -> bool:
 def health_check():
     """
     Route de vérification de santé : 200 si la base répond, 503 sinon.
+    « degraded » = le site répond, mais sans planificateur : l'auto-deploy, qui
+    exige « healthy », remet alors la version précédente.
     Synchrone exprès : une base lente n'occupe qu'un fil, pas la boucle asyncio.
     """
     ok = _database_ok()
+    scheduler_ok = getattr(app.state, "scheduler_ok", True)
     body = {
-        "status": "healthy" if ok else "unhealthy",
+        "status": "unhealthy" if not ok else "healthy" if scheduler_ok else "degraded",
         "server_name": settings.SERVER_NAME,
         "version": "1.0.0",
         "database": "ok" if ok else "error",
