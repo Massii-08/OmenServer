@@ -6,6 +6,7 @@ Chaque opération tourne dans un fil à part : bloquée, le test échoue au bout
 """
 
 import threading
+import time
 import types
 
 import pytest
@@ -60,7 +61,7 @@ def console(serveur):
         if erreurs:
             raise erreurs[0]
 
-    yield types.SimpleNamespace(figer=figer, finir=finir)
+    yield types.SimpleNamespace(figer=figer, finir=finir, liberer=liberer)
     # Avant que monkeypatch ne rende les vrais dossiers
     liberer.set()
     for fil in fils:
@@ -132,3 +133,89 @@ def test_au_demarrage_un_serveur_fige_ne_retient_pas_les_autres(
     assert sain.autosave is True
     assert not marque(2).exists()
     assert marque(1).exists()  # à refaire au prochain démarrage
+
+
+@pytest.fixture
+def parc(serveur, tmp_path):
+    """Cinq serveurs à l'enregistrement coupé, le sain (#5) en dernier."""
+    conteneurs = {}
+    for server_id in range(1, 6):
+        conteneur = FauxConteneur(tmp_path / f"serveur{server_id}", status="running")
+        conteneur.id, conteneur.autosave = f"s{server_id}", False
+        conteneurs[conteneur.id] = conteneur
+        marque(server_id).parent.mkdir(parents=True)
+        marque(server_id).touch()
+    return conteneurs
+
+
+def docker_de(monkeypatch, get):
+    client = types.SimpleNamespace(containers=types.SimpleNamespace(get=get))
+    monkeypatch.setattr("docker.from_env", lambda *a, **k: client)
+
+
+def reprendre(console):
+    """Rend la main en à peine plus que l'attente, commune à tous les serveurs."""
+    debut = time.monotonic()
+    console.finir(lambda: backup_manager.resume_autosaves({i: f"s{i}" for i in range(1, 6)}))
+    assert time.monotonic() - debut < 2 * backup_manager.STARTUP_PATIENCE
+
+
+def marques():
+    return [i for i in range(1, 6) if marque(i).exists()]
+
+
+def test_l_attente_au_demarrage_est_commune_aux_jeux_figes(parc, console, monkeypatch):
+    docker_de(monkeypatch, parc.__getitem__)
+    for server_id in range(1, 5):
+        console.figer(parc[f"s{server_id}"], "save-on")
+
+    reprendre(console)
+
+    assert parc["s5"].autosave is True
+    assert marques() == [1, 2, 3, 4]
+
+
+def test_l_attente_est_commune_quand_docker_ne_rend_pas_un_conteneur(parc, console, monkeypatch):
+    def get(docker_id):
+        if docker_id != "s5":
+            console.liberer.wait()
+            raise TimeoutError("read timed out")
+        return parc[docker_id]
+    docker_de(monkeypatch, get)
+
+    reprendre(console)
+
+    assert parc["s5"].autosave is True
+    assert marques() == [1, 2, 3, 4]
+
+
+def test_l_attente_est_commune_quand_docker_ne_repond_pas(parc, console, monkeypatch):
+    def from_env(*a, **k):
+        console.liberer.wait()
+        raise TimeoutError("read timed out")
+    monkeypatch.setattr("docker.from_env", from_env)
+
+    reprendre(console)
+
+    assert marques() == [1, 2, 3, 4, 5]
+
+
+def test_une_reponse_tardive_retablit_quand_meme_le_serveur(serveur, console):
+    reveil, vrai = threading.Event(), serveur.exec_run
+
+    def lente(cmd, **kw):
+        reveil.wait(10)
+        return vrai(cmd, **kw)
+    serveur.exec_run, serveur.autosave = lente, False
+    marque().parent.mkdir(parents=True)
+    marque().touch()
+
+    console.finir(lambda: backup_manager.resume_autosaves({1: CID}))
+    assert marque().exists()
+
+    reveil.set()
+    limite = time.monotonic() + 5
+    while marque().exists() and time.monotonic() < limite:
+        time.sleep(0.01)
+    assert not marque().exists()
+    assert serveur.autosave is True

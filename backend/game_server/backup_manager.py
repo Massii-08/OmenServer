@@ -27,6 +27,7 @@ import shutil
 import tarfile
 import logging
 import threading
+import time
 import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -64,7 +65,7 @@ _PREVIOUS_STATE = "avant-restauration"
 # Attente d'une réponse de la console, en secondes
 TOGGLE_PATIENCE = 30    # save-off et save-on
 FLUSH_PATIENCE = 300    # un gros monde s'écrit lentement
-STARTUP_PATIENCE = 10   # le site attend pour démarrer
+STARTUP_PATIENCE = 10   # le site attend pour démarrer : pour tous les serveurs ensemble
 
 # backup_id : alphanum + . _ - uniquement (pas de `/`, `..`, NUL → anti path-traversal)
 _BACKUP_ID_RE = re.compile(r'^[A-Za-z0-9._-]+\Z')
@@ -289,7 +290,7 @@ def _unwrap_archive(archive: Path, dest: Path, folders, missing=()) -> list:
     return found
 
 
-def _rcon(container, command: str, patience: float) -> Optional[bool]:
+def _rcon(container, command: str, patience: Optional[float]) -> Optional[bool]:
     """True : acceptée ; False : refusée, ou pas de RCON ; None : pas de réponse à temps."""
     answer = []
 
@@ -338,26 +339,40 @@ def _world_on_disk(container, server_id: int):
             logger.error(f"Serveur #{server_id} : enregistrement automatique NON rétabli")
 
 
-def resume_autosaves(docker_ids: Dict[int, str]) -> None:
-    """Au démarrage du panel : rend l'enregistrement automatique aux serveurs
-    dont la sauvegarde a été coupée en pleine copie ({server_id: docker_id})."""
-    for server_id, docker_id in docker_ids.items():
-        marker = BACKUPS_DIR / str(server_id) / _AUTOSAVE_MARKER
-        if not marker.exists():
-            continue
-        try:
-            import docker
-            # Délai court : le site attend cette ligne pour démarrer. Il ne vaut
-            # que pour l'API ; la commande, elle, est bornée par _rcon
-            container = docker.from_env(timeout=STARTUP_PATIENCE).containers.get(docker_id)
-        except Exception as e:
-            logger.warning(f"Serveur #{server_id} : enregistrement automatique à vérifier ({e})")
-            continue
-        # Arrêté : Minecraft le réactive de lui-même au prochain démarrage
-        if container.status != "running" or _rcon(container, "save-on", STARTUP_PATIENCE):
+def _resume_autosave(server_id: int, docker_id: str, marker: Path) -> None:
+    """Rend l'enregistrement automatique à un serveur, aussi tard qu'il réponde."""
+    try:
+        import docker
+        # Délai court : il ne vaut que pour l'API, pas pour la réponse du jeu
+        container = docker.from_env(timeout=STARTUP_PATIENCE).containers.get(docker_id)
+        # Arrêté : Minecraft le réactive de lui-même au prochain démarrage.
+        # Sans limite ici : c'est resume_autosaves qui cesse d'attendre
+        if container.status != "running" or _rcon(container, "save-on", None):
             marker.unlink(missing_ok=True)
         else:
             logger.error(f"Serveur #{server_id} : enregistrement automatique NON rétabli")
+    except Exception as e:
+        logger.warning(f"Serveur #{server_id} : enregistrement automatique à vérifier ({e})")
+
+
+def resume_autosaves(docker_ids: Dict[int, str]) -> None:
+    """Au démarrage du panel : rend l'enregistrement automatique aux serveurs
+    dont la sauvegarde a été coupée en pleine copie ({server_id: docker_id})."""
+    pending = {}
+    for server_id, docker_id in docker_ids.items():
+        marker = BACKUPS_DIR / str(server_id) / _AUTOSAVE_MARKER
+        if marker.exists():
+            # Tous en même temps : un serveur figé ne retarde pas les autres
+            pending[server_id] = threading.Thread(
+                target=_resume_autosave, args=(server_id, docker_id, marker), daemon=True)
+            pending[server_id].start()
+    # Une seule échéance : le site attend cette fonction pour démarrer
+    deadline = time.monotonic() + STARTUP_PATIENCE
+    for server_id, thread in pending.items():
+        thread.join(max(0, deadline - time.monotonic()))
+        if thread.is_alive():
+            logger.error(f"Serveur #{server_id} : pas de réponse à temps, "
+                         "enregistrement automatique NON confirmé")
 
 
 def _get_backup_dir(server_id: int, backup_type: str = "manual") -> Path:
