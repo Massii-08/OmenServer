@@ -193,6 +193,18 @@ def test_un_rifiuto_senza_criteri_vale_fino_alla_scadenza(scansione, tmp_path):
     assert scansione("USD", min_rating="BBB")[1]()["total_filtered"] == 0
 
 
+def test_un_titolo_senza_rendimento_non_e_consegnato_per_sempre(scansione, monkeypatch):
+    """Cedola illeggibile oggi : quando si leggerà, uno scan deve ancora proporlo."""
+    async def senza_cedola(self, bond):
+        bond.coupon_rate = None if bond.isin.endswith("1") else 4.0
+
+    monkeypatch.setattr(Mercato, "enrich_bond", senza_cedola)
+    scanner, scan = scansione("EUR")
+    assert scan()["total_filtered"] == 2
+    assert not scanner.found_store.contains("XS0000000001")
+    assert scanner.found_store.contains("XS0000000002")
+
+
 @pytest.mark.parametrize("metodo, guasto", [("write_text", _disco_pieno),
                                             ("read_text", _troppi_file_aperti)])
 def test_una_memoria_non_scrivibile_non_costa_l_excel(scansione, tmp_path, monkeypatch,

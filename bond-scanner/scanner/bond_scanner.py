@@ -463,9 +463,11 @@ class BondScanner:
             # Dédup persistante : enregistre les bonds LIVRÉS (top-N final) pour
             # qu'ils ne réapparaissent jamais dans un scan futur. On enregistre
             # APRÈS génération de l'Excel pour ne marquer que ce qui a vraiment
-            # été délivré à l'utilisateur.
+            # été délivré à l'utilisateur. Sans rendement (coupon illisible ce
+            # jour-là), il n'a pas pu être jugé : il pourra revenir, complet.
             if self.found_store:
-                added = self.found_store.add_many(all_filtered_bonds)
+                added = self.found_store.add_many(
+                    [b for b in all_filtered_bonds if b.calculated_yield is not None])
                 self.stats['newly_recorded'] = added
                 logger.info(
                     f"  ♻️  Dédup : {added} nouveaux bond enregistrés "
