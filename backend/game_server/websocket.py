@@ -74,7 +74,9 @@ def _run_rcon(container, cmd: str):
     container.reload()
     if container.status != "running":
         return container.status, None
-    result = container.exec_run(f"rcon-cli {cmd}", detach=False)
+    # En liste : une chaîne serait redécoupée comme par un shell (apostrophe refusée,
+    # guillemets d'un tellraw mangés).
+    result = container.exec_run(["rcon-cli", cmd], detach=False)
     output = result.output.decode("utf-8", errors="replace").strip() if result.output else ""
     return container.status, output
 

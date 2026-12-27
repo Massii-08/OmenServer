@@ -1,6 +1,7 @@
 """Console ouverte : les droits suivent le compte et le partage, sans attendre que
 l'onglet soit fermé (une console peut rester ouverte des jours)."""
 import pytest
+from docker.utils import split_command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -19,7 +20,7 @@ INVITE = 2
 
 
 class _Conteneur:
-    """Conteneur factice : note les commandes reçues."""
+    """Conteneur factice : note les commandes que Minecraft recevrait."""
     status = "running"
 
     def __init__(self):
@@ -32,7 +33,9 @@ class _Conteneur:
         pass
 
     def exec_run(self, cmd, **_):
-        self.commandes.append(cmd)
+        args = split_command(cmd) if isinstance(cmd, str) else cmd     # comme docker
+        assert args[0] == "rcon-cli"
+        self.commandes.append(" ".join(args[1:]))                      # comme rcon-cli
         return type("R", (), {"output": b"fait"})()
 
 
@@ -115,7 +118,7 @@ def test_plus_aucune_commande_des_que_le_droit_est_retire(base, conteneur, ouvri
     _applique(base, changement)
     assert _commande(ws, "op invite")["type"] == "error"
     ws.close()
-    assert conteneur.commandes == ["rcon-cli say bonjour"]
+    assert conteneur.commandes == ["say bonjour"]
 
 
 @pytest.mark.parametrize("changement", [_retire, _supprime_le_compte, _change_le_mot_de_passe])
@@ -147,4 +150,12 @@ def test_dans_le_doute_aucune_commande(base, conteneur, ouvrir, monkeypatch):
     monkeypatch.setattr(console, "SessionLocal", en_panne)
     assert _commande(ws, "op invite")["type"] == "error"
     ws.close()
-    assert conteneur.commandes == ["rcon-cli say bonjour"]
+    assert conteneur.commandes == ["say bonjour"]
+
+
+@pytest.mark.parametrize("texte", ["say c'est parti", 'tellraw @a {"text":"bonjour"}', 'say "a  b"'])
+def test_une_commande_arrive_telle_quelle(base, conteneur, ouvrir, texte):
+    ws = ouvrir()
+    assert _commande(ws, texte) == {"type": "info", "data": "[RCON] fait"}
+    ws.close()
+    assert conteneur.commandes == [texte]
