@@ -94,6 +94,20 @@ def test_le_meme_nom_deux_fois_en_meme_temps_ne_coute_pas_de_place(base, client,
     assert _etat(base) == (["admin", "bob"], 1)
 
 
+@pytest.mark.parametrize("champs, statuts", [
+    ({"uses": None, "max_uses": 1}, [200, 400]),
+    ({"uses": None, "max_uses": None}, [200, 200]),         # vide = illimité, comme 0
+])
+def test_une_vieille_invitation_aux_compteurs_vides_marche(base, client, champs, statuts):
+    _inviter(base, places=1)
+    with base() as db:
+        db.query(Invitation).update(champs)
+        db.commit()
+    assert [client.post("/api/auth/join/code", json={"username": nom, "password": "motdepasse"}).status_code
+            for nom in ("bob", "carol")] == statuts
+    assert _etat(base)[1] == statuts.count(200)
+
+
 def test_l_invitation_dit_qui_l_a_utilisee(base, client):
     _inviter(base, places=1)
     r = client.post("/api/auth/join/code", json={"username": "bob", "password": "motdepasse"})

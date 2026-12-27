@@ -23,7 +23,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from pydantic import BaseModel
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -268,10 +268,11 @@ def join_with_invite(
 
     # Une place se réserve en UNE requête, dans la même transaction que le compte :
     # deux inscriptions simultanées ne peuvent pas prendre la même.
+    prises, places = func.coalesce(Invitation.uses, 0), func.coalesce(Invitation.max_uses, 0)
     reservee = db.query(Invitation).filter(
         Invitation.id == invitation.id,
-        or_(Invitation.max_uses <= 0, Invitation.uses < Invitation.max_uses),
-    ).update({"uses": Invitation.uses + 1, "used_at": datetime.now(timezone.utc)},
+        or_(places <= 0, prises < places),
+    ).update({"uses": prises + 1, "used_at": datetime.now(timezone.utc)},
              synchronize_session=False)
     if not reservee:
         db.rollback()
