@@ -163,6 +163,11 @@ _MAX_EVENTS = 300
 _SEEN_MAX_AGE_DAYS = 30          # purge des entrées "seen" trop vieilles
 _PACE_S = 1.1                    # piège #67 : un burst de requêtes = 429
 
+# Livre jumeau du coach : un cycle repart toutes les 300 s, en un seul
+# exemplaire, et un passage du jumeau peut en durer une centaine. Au-delà de ce
+# temps déjà écoulé, il attend le cycle suivant.
+_TWIN_MAX_CYCLE_S = 150
+
 # --- titres NEUTRES du volet par symbole (extension 2026-08-26) ------------- #
 #
 # Mesure du 26/08 sur le compte réel : la toile des connexions affichait **0
@@ -4143,6 +4148,11 @@ def _run_tvcalendar_volet(now_dt: datetime,
         return 0
 
 
+def _monotonic() -> float:
+    """L'horloge qui mesure la durée d'un cycle — remplaçable dans les tests."""
+    return time.monotonic()
+
+
 def run_once(now: Optional[datetime] = None,
             fetch: Optional[Callable[[str], str]] = None,
             notifier: Optional[Callable[[str, Dict[str, Any]], bool]] = None,
@@ -4167,7 +4177,8 @@ def run_once(now: Optional[datetime] = None,
             alert_quote: Optional[Callable[[str], Any]] = None,
             tv_client: Any = None,
             tv_run: Optional[Callable[..., Any]] = None,
-            tv_emit: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+            tv_emit: Optional[Callable[..., Any]] = None,
+            twin_check: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
     """Un cycle de veille news, DIX volets :
 
     1. **politique GLOBAL** (toujours, même sans portefeuille) ;
@@ -4209,7 +4220,7 @@ def run_once(now: Optional[datetime] = None,
     coût reste nul en régime normal : ``convergence.should_fire`` sort avant
     tout appel au modèle tant que les facteurs ne s'alignent pas.
 
-    **Traduction des titres étrangers** (27/08) : EN TOUT DERNIER, un sweep
+    **Traduction des titres étrangers** (27/08) : après la convergence, un sweep
     best-effort (``paper.translate``) traduit vers le français les titres
     ALLEMANDS accumulés dans les dépêches politiques GLOBALES (c'est là que
     la presse mondiale du volet 6 écrit — NZZ/cash.ch/Handelsblatt). Coût nul
@@ -4244,6 +4255,12 @@ def run_once(now: Optional[datetime] = None,
     cycle, photographie le patrimoine de tous les comptes une fois par jour, et
     lance sa passe de gestion en semaine après 17 h locales.
 
+    **Livre jumeau du coach** (27/12, ``paper.twin``) : EN TOUT DERNIER. Il ne
+    fait que LIRE le vrai compte, mais ses lectures de cours prennent du temps :
+    avant la convergence, qui peut passer un VRAI ordre, elles en décaleraient
+    l'heure, donc le prix. Il ne démarre que si le cycle a duré au plus
+    ``_TWIN_MAX_CYCLE_S`` secondes.
+
     Sans config Telegram -> ne fait RIEN du tout (ni disque ni réseau, feature
     opt-in silencieuse) : c'est vérifié EN PREMIER, avant tout accès à data/ —
     y compris la sauvegarde nocturne, le bilan hebdomadaire et les alertes de
@@ -4261,6 +4278,7 @@ def run_once(now: Optional[datetime] = None,
         logger.debug("paper newswatch: Telegram non configuré, rien à faire")
         return counters
 
+    started = _monotonic()
     now_dt = now if now is not None else datetime.now(timezone.utc)
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
@@ -4827,7 +4845,7 @@ def run_once(now: Optional[datetime] = None,
     # ----------------------------------------------------------------- #
     # Volet transverse -- traduction des titres ALLEMANDS accumulés par la
     # presse mondiale (NZZ/cash.ch/Handelsblatt, cf. _run_pressefi_volet),
-    # EN TOUT DERNIER : après la convergence, comme la doc de tête le dit.
+    # après la convergence, comme la doc de tête le dit.
     # ``gov_events`` (déjà en mémoire depuis le volet 1, jamais relu depuis le
     # disque) est la SEULE source de titres allemands -- la presse mondiale
     # écrit dans l'état politique GLOBAL, jamais dans un état par utilisateur.
@@ -4835,6 +4853,12 @@ def run_once(now: Optional[datetime] = None,
     # de traduction, jamais gov_state.
     # ----------------------------------------------------------------- #
     _run_translate_sweep(now_dt, gov_events, counters, translate=translate)
+
+    # ----------------------------------------------------------------- #
+    # Livre jumeau du coach -- EN TOUT DERNIER, et surtout après la
+    # convergence : le temps de ses lectures ne doit retarder AUCUN ordre réel.
+    # ----------------------------------------------------------------- #
+    _run_twin_book(now_dt, _monotonic() - started, twin_check=twin_check)
 
     return counters
 
@@ -5133,6 +5157,36 @@ def _run_coach_trader(now_dt: datetime,
             coach_trader_mod.maybe_run(now=now_dt)
     except Exception as exc:      # noqa: BLE001 — jamais fatal pour le cycle
         logger.warning("paper newswatch: compte de trading du coach en panne (%s)",
+                       type(exc).__name__)
+
+
+def _run_twin_book(now_dt: datetime, elapsed_s: float,
+                   twin_check: Optional[Callable[..., Any]] = None) -> None:
+    """Livre jumeau du coach (27/12, ``paper.twin``) — best-effort STRICT, jamais
+    fatal pour le cycle (même patron que ``_run_coach_trader``), et ne touche PAS
+    ``counters``.
+
+    Un cycle qui dure déjà depuis plus de ``_TWIN_MAX_CYCLE_S`` saute ce volet :
+    lancé si tard, il ferait sauter le tick suivant du VRAI compte. Rien n'est
+    perdu, le jumeau reprend les bougies là où il s'était arrêté.
+
+    Il reçoit l'heure dans la convention du simulateur (celle de
+    ``Position.opened_at``) : heure de Rome, sans fuseau, à la seconde.
+    """
+    if elapsed_s > _TWIN_MAX_CYCLE_S:
+        logger.info("paper newswatch: livre jumeau remis au cycle suivant "
+                    "(celui-ci dure depuis %d s)", elapsed_s)
+        return
+    try:
+        from backend.bots.paper import coach_trader as coach_trader_mod
+        now_iso = coach_trader_mod._naive_local_iso(now_dt)
+        if twin_check is not None:
+            twin_check(now_iso)
+        else:
+            from backend.bots.paper import twin as twin_mod
+            twin_mod.run(now_iso)
+    except Exception as exc:      # noqa: BLE001 — jamais fatal pour le cycle
+        logger.warning("paper newswatch: livre jumeau en panne (%s)",
                        type(exc).__name__)
 
 

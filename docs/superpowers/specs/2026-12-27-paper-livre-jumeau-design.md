@@ -21,9 +21,14 @@ Il n'influence jamais le vrai compte : ni ordre, ni trésorerie, ni taille, ni p
 - Il **lit** `coach.json` depuis le disque, il ne reçoit jamais l'objet `Portfolio` du tick.
 - Il n'écrit qu'un fichier à lui, `data/paper_trading/coach.twin.json` (radical à point :
   jamais pris pour un compte, sauvegardé la nuit avec le reste du dossier).
-- Il tourne en **dernier volet** de `coach_trader.maybe_run`, après le tick, la photo, la
-  passe et le gardien : une lenteur ou une panne du jumeau ne retarde ni ne casse rien.
-- `twin` n'est importé qu'à deux endroits : ce volet et la route `GET /coach-trader`.
+- Il passe en **tout dernier** dans `newswatch.run_once`, après la convergence et la
+  traduction. La convergence peut passer un vrai ordre du coach : placées avant elle, les
+  lectures du jumeau retarderaient cet ordre de quelques secondes, donc changeraient son prix.
+- Il ne démarre que si le cycle a duré 150 secondes au plus (un cycle part toutes les 300
+  secondes, en un seul exemplaire). Sinon il attend le suivant, et rien n'est perdu.
+- `twin` n'est importé qu'à deux endroits : le cycle de veille et la route `GET /coach-trader`.
+- Un fichier du jumeau abîmé ne cache que sa carte. Un bloc que JSON strict ne sait pas
+  écrire (un `NaN`) part à `null` ; le reste de la page arrive normalement.
 - Aucun appel à l'IA. Interrupteur : `twin.TWIN_BOOK`.
 
 ## 3. Le vocabulaire
@@ -75,14 +80,31 @@ week-end : pas de bougie nouvelle, donc rien ne se passe.
 **Résultat** : formule exacte de `paper_router._close_leg` (taux de change de la sortie sur
 les deux jambes, frais de l'aller et du retour). Un test compare les deux moteurs.
 
+**Taux illisible le jour de la sortie** : le lot garde le taux de l'entrée EN ATTENDANT
+(`fx_assumed`). Il redemande celui de son jour de sortie toutes les 6 heures, toujours après
+les titres à lire ; dès qu'il l'a, son résultat est recalculé.
+
+**Titre sans cours** (radié ou suspendu) : plus de 10 jours après l'échéance ET après huit
+lectures de suite qui n'ont rien appris, le lot sort à son dernier cours connu (raison
+`deadline`, drapeau `last_price`). Dix jours, c'est plus long que toute fermeture de Bourse.
+Huit lectures, c'est pour qu'une panne passagère de Yahoo ou un passage joué avec une horloge
+fausse ne ferme rien. Si le vrai compte sort ensuite à l'échéance, sa sortie remplace ce
+dernier cours. Un lot qui n'a jamais eu de cours reste `unmeasured`.
+
 **Réseau** : 4 titres au plus par passage, chacun relu au plus une fois par heure (6 heures
 marché fermé). Le rejeu repart de la dernière bougie lue : une lecture par heure ne perd
 aucun stop. La reconstitution se fait donc toute seule, en moins d'une heure.
 
+**Deux lignes du même titre** partagent une lecture seulement si la même fenêtre et la même
+bougie leur vont. Sinon elles sont lues à part : une ligne de 40 jours imposerait ses bougies
+d'une heure à celle de la semaine, et un stop touché dans l'heure de l'entrée disparaîtrait.
+En régime normal toutes les lignes d'un titre sont à jour, donc une seule lecture suffit.
+
 **Durée bornée** : `newswatch.run_once` ne tourne qu'en un exemplaire. Un passage de plus de
 5 minutes ferait sauter le tick suivant du vrai compte. Dès qu'un téléchargement échoue, le
 passage n'en lance plus d'autre (le titre fautif attend son intervalle normal), et rien
-n'est téléchargé au-delà de 30 secondes.
+n'est téléchargé au-delà de 30 secondes. Un essai daté du futur (un passage joué avec une
+horloge en avance) compte comme jamais fait : le lot ne serait sinon plus relu avant cette date.
 
 **Taux de change** : lus dans les bougies journalières de la paire, jamais par
 `quotes.fx_to_chf`. Cette fonction remplit un cache partagé avec le vrai compte : le jumeau
@@ -94,11 +116,18 @@ pourrait alors changer le taux d'une exécution réelle.
   **et dont l'échéance est passée** ; c'est le seul groupe qui sert au verdict. Sans cette
   condition, les jumeaux stoppés tôt (des pertes) entreraient dans le compte avant les
   jumeaux gagnants, qui attendent leur échéance : le verdict pencherait contre le jumeau.
+- Une échéance **supposée** (les 20 jours par défaut) n'entre jamais dans `matured`, donc ni
+  dans l'intervalle, ni dans le verdict, ni dans `by_intervention` : son résultat dépend d'un
+  nombre que nous avons choisi, pas d'une règle du coach. La ligne reste dans `total` et `rows`.
 - Écart moyen par trade avec son intervalle à 95 %, et un `verdict` : `too_few` sous 30
   trades, puis `unclear` / `active_better` / `twin_better` selon que l'intervalle contient 0.
 - `by_intervention` : où la gestion gagne ou perd (stop resserré, objectif, sortie décidée…).
 - Une ligne sans aucune bougie est `unmeasured` : hors des totaux, comptée à part. Une
   absence de données n'est pas un résultat (piège #77).
+- `approx` (un booléen par ligne) : le résultat du jumeau repose sur une supposition. Vrai si
+  l'échéance est supposée, si un lot est sorti à son dernier cours connu ou au taux de l'entrée
+  (sauf copie du réel), ou si le dernier cours d'un jumeau encore ouvert manque ou a plus de
+  4 jours.
 
 ## 7. Limites assumées
 

@@ -4055,33 +4055,18 @@ def _default_guardian(now_iso: str) -> Any:
     return _router().run_coach_guardian_pass(now_iso)
 
 
-def _default_twin(now_iso: str) -> Any:
-    from backend.bots.paper import twin
-    return twin.run(now_iso)
-
-
-def _run_twin(twin_fn: Optional[Any], now_iso: str) -> None:
-    """Le volet 5 de :func:`maybe_run`, appelé en DERNIER sur ses deux sorties."""
-    try:
-        (twin_fn or _default_twin)(now_iso)
-    except Exception as exc:      # noqa: BLE001
-        logger.warning("paper coach_trader: livre jumeau en panne (%s)",
-                       type(exc).__name__)
-
-
 def maybe_run(now: Any = None,
               tick_fn: Optional[Any] = None,
               snapshot_fn: Optional[Any] = None,
               pass_fn: Optional[Any] = None,
-              guardian_fn: Optional[Any] = None,
-              twin_fn: Optional[Any] = None) -> Dict[str, Any]:
+              guardian_fn: Optional[Any] = None) -> Dict[str, Any]:
     """Le compte du coach, appelé à CHAQUE passage du guetteur (5 min).
 
     NE LÈVE JAMAIS — l'appelant (``newswatch.run_once``) ne doit jamais perdre
     un cycle de veille pour une panne du compte du coach (même doctrine que
     ``weekly.maybe_run``/``backup.maybe_run``).
 
-    **Cinq volets, chacun best-effort STRICT** — aucun ne peut faire tomber
+    **Quatre volets, chacun best-effort STRICT** — aucun ne peut faire tomber
     les autres :
 
     1. **le tick, À CHAQUE PASSAGE** (cf. le commentaire de section ci-dessus :
@@ -4105,10 +4090,6 @@ def maybe_run(now: Any = None,
        redondant dans le même cycle. Ses propres cooldown/plafond quotidien
        (``coach_trader.guardian_decision``) vivent dans SON état
        (``coach_guardian.state.json``), séparé de celui-ci.
-    5. **le livre JUMEAU (27/12/2026), à chaque passage et en DERNIER** : il
-       relit sur le disque ce que les volets d'avant viennent d'écrire et mesure
-       ce que la gestion du coach apporte (``twin.py``). Il n'agit sur rien : sa
-       panne ne change donc pas non plus le dict rendu.
 
     **Un SEUL horodatage local** (``Europe/Rome``) est passé aux trois volets.
     C'est délibéré : la photo se range sous une DATE, et le gate
@@ -4135,7 +4116,7 @@ def maybe_run(now: Any = None,
     la MÊME clé — une divergence rendrait ``pass_due`` toujours vrai, donc une
     passe toutes les 5 minutes après 17 h.
 
-    Les cinq ``*_fn`` sont injectables : les tests n'ont jamais besoin du
+    Les quatre ``*_fn`` sont injectables : les tests n'ont jamais besoin du
     router, du réseau ni du modèle.
 
     Rend ``{"ticked", "snapshotted", "passed", "reason", "guarded"}`` —
@@ -4198,7 +4179,6 @@ def maybe_run(now: Any = None,
         except Exception as exc:      # noqa: BLE001
             logger.warning("paper coach_trader: passe gardien en panne (%s)",
                            type(exc).__name__)
-        _run_twin(twin_fn, local_iso)
         return out
 
     out["slot"] = slot
@@ -4222,5 +4202,4 @@ def maybe_run(now: Any = None,
     except Exception as exc:      # noqa: BLE001
         logger.warning("paper coach_trader: état de passe non persisté (%s)",
                        type(exc).__name__)
-    _run_twin(twin_fn, local_iso)
     return out

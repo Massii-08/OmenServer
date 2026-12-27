@@ -5224,11 +5224,14 @@ def paper_coach_trader(
 
     # Livre jumeau (27/12/2026) — ce que la gestion du coach apporte, face à un
     # double géré par la règle la plus simple. Lecture seule, aux cours DÉJÀ
-    # chargés ci-dessus ; en panne -> ``None``, l'écran masque la carte.
+    # chargés ci-dessus ; en panne -> ``None``, l'écran masque la carte. Un bloc
+    # que JSON strict ne sait pas écrire (un NaN lu dans un fichier abîmé) est une
+    # panne aussi : il ferait échouer la réponse ENTIÈRE, vrai compte compris.
     try:
         from backend.bots.paper import twin
         twin_view = twin.view(store.load_twin(coach_trader.COACH_USERNAME),
                               portfolio.to_dict(), prices, fx_rates, _now_iso())
+        json.dumps(twin_view, allow_nan=False)
     except Exception as e:                  # noqa: BLE001
         logger.warning("paper coach: livre jumeau illisible (%s)", type(e).__name__)
         twin_view = None

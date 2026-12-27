@@ -10,7 +10,9 @@ apporté.
 
 * il LIT ``coach.json`` sur le disque (il ne reçoit jamais le portefeuille du
   tick) et n'écrit qu'un fichier à lui, ``coach.twin.json`` ;
-* il tourne en DERNIER volet de ``coach_trader.maybe_run`` ;
+* il passe en TOUT DERNIER dans ``newswatch.run_once``, après la convergence :
+  celle-ci peut passer un vrai ordre, dont ses lectures décaleraient l'heure,
+  donc le prix ;
 * il n'appelle jamais ``quotes.fx_to_chf`` : ce cache de change est partagé avec
   le vrai compte, le remplir d'ici pourrait changer le taux d'un ordre réel ;
 * la durée d'un passage est bornée (:class:`_Passage`), pour ne jamais retarder
@@ -51,8 +53,10 @@ SCAN_CLOSED_S = 21600         # … et toutes les 6 heures marché fermé
 
 SETTLE_S = 1800               # différé de Yahoo : une bougie n'est FINIE qu'ensuite
 FIRST_CANDLE_WAIT_S = 5 * 86400   # sans bougie après l'entrée : non mesurable
-MAX_FAILS = 8                 # échecs de suite avant de dire « non mesurable »
+MAX_FAILS = 8                 # échecs de suite avant de renoncer à un titre
 STALE_S = 4 * 86400           # un dernier cours plus vieux que ça est signalé
+GIVE_UP_S = 10 * 86400        # échéance passée depuis plus longtemps qu'une Bourse
+                              # ne ferme : un titre encore muet ne cotera plus
 
 _EPS = 1e-9
 _SIDES = ("long", "short")
@@ -237,8 +241,8 @@ def _new_lot(qty: int, price: float, fx: Optional[float], opened_at: str,
             "status": "open", "diverged": False, "mirrored": False,
             "checked_until": None, "mark": None, "mark_at": None, "mark_fx": None,
             "exit_price": None, "exit_at": None, "exit_reason": None,
-            "exit_fx": None, "fx_assumed": False, "pnl_chf": None,
-            "tried_at": None, "fails": 0}
+            "exit_fx": None, "fx_assumed": False, "last_price": False,
+            "pnl_chf": None, "tried_at": None, "fails": 0}
 
 
 _LOT_KEYS = frozenset(_new_lot(1, 1.0, None, "", None, "", False))
@@ -266,8 +270,9 @@ def _sound(line_id: str, line: Any) -> bool:
         if (lot["status"] not in ("open", "closed", "unmeasured")
                 or any((_num(n) or 0) <= 0 for n in needed)
                 or _epoch(lot["opened_at"]) is None
-                or _epoch(lot["deadline"]) is None
-                or (lot["stop"] is not None and _num(lot["stop"]) is None)
+                or _epoch(lot["deadline"]) is None or _num(lot["fails"]) is None
+                or any(n is not None and _num(n) is None for n in (
+                    lot["stop"], lot["fx"], lot["mark"], lot["mark_fx"]))
                 or (lot["status"] == "closed" and _epoch(lot["exit_at"]) is None)):
             return False
     return True
@@ -337,8 +342,6 @@ def _reinforce(line: Dict[str, Any], real: Dict[str, Any], added: int,
     left = seen["held"] - sum(
         int(t["qty"]) for t in new_trades
         if abs(t["entry_price"] - seen["avg"]) <= _EPS * max(1.0, seen["avg"]))
-    if left <= 0:
-        left = seen["held"]
     price = round((photo["avg"] * (left + added) - seen["avg"] * left) / added, 8)
     if not photo["avg"] / 3.0 < price < photo["avg"] * 3.0:
         price = photo["avg"]                 # livre incohérent : pas de prix inventé
@@ -379,11 +382,12 @@ def _mechanical(lot: Dict[str, Any], trade: Dict[str, Any]) -> bool:
 
 
 def _leave(lot: Dict[str, Any], side: str, symbol: str, price: float, at: str,
-           reason: str, fx: Optional[float], profile: str) -> None:
+           reason: str, fx: Optional[float], profile: str,
+           last_price: bool = False) -> None:
     """Le lot sort. Sans taux connu : celui de l'entrée, et on le dit."""
     rate = fx or lot["fx"] or 1.0
     lot.update(status="closed", exit_price=price, exit_at=at, exit_reason=reason,
-               exit_fx=rate, fx_assumed=not fx,
+               exit_fx=rate, fx_assumed=not fx, last_price=last_price,
                pnl_chf=_net(side, symbol, lot["qty"], lot["price"], price, rate,
                             profile))
 
@@ -594,18 +598,35 @@ def _awaits(lot: Dict[str, Any], now: float) -> bool:
         lot["diverged"] or now >= _epoch(lot["deadline"]))
 
 
+def _tried(lot: Dict[str, Any], now: float) -> Optional[float]:
+    """Le dernier essai de ce lot. Daté du futur (un passage joué avec une
+    horloge en avance), il figerait le lot : il ne compte pas."""
+    at = _epoch(lot["tried_at"])
+    return at if at is not None and at <= now else None
+
+
+def _since(lot: Dict[str, Any]) -> float:
+    """D'où relire ce lot : sa dernière bougie finie, à défaut son entrée."""
+    return _epoch(lot["checked_until"]) or _epoch(lot["opened_at"])
+
+
 def _queue(state: Dict[str, Any], now: float) -> List[Tuple[str, List[Any]]]:
     """``[(titre, [(ligne, lot)])]`` à relire maintenant : les jamais lus, puis
-    les plus anciens. Un titre en échec passe APRÈS les autres."""
-    waiting: Dict[str, List[Any]] = {}
+    les plus anciens. Un titre en échec passe APRÈS les autres.
+
+    Deux lots d'un titre ne partagent une lecture que si elle leur va à tous les
+    deux : une ligne de 40 jours imposerait sinon ses bougies d'une heure à celle
+    de la semaine, et un stop touché dans l'heure de l'entrée disparaîtrait."""
+    waiting: Dict[Any, List[Any]] = {}
     for line in state["lines"].values():
         for lot in line["lots"]:
             if _awaits(lot, now):
-                waiting.setdefault(line["symbol"], []).append((line, lot))
+                key = line["symbol"], fetch_plan(_since(lot), now)
+                waiting.setdefault(key, []).append((line, lot))
     due = []
-    for symbol, pairs in waiting.items():
-        tried = [_epoch(lot["tried_at"]) for _line, lot in pairs]
-        fails = max(_num(lot["fails"]) or 0 for _line, lot in pairs)
+    for (symbol, _plan), pairs in waiting.items():
+        tried = [_tried(lot, now) for _line, lot in pairs]
+        fails = max(lot["fails"] for _line, lot in pairs)
         if None in tried:
             due.append((fails, 0.0, symbol, pairs))
             continue
@@ -618,11 +639,48 @@ def _queue(state: Dict[str, Any], now: float) -> List[Tuple[str, List[Any]]]:
     return [(symbol, pairs) for _fails, _last, symbol, pairs in due]
 
 
+def _overdue(lot: Dict[str, Any], now: float) -> bool:
+    """Toujours ouvert, longtemps après son échéance."""
+    return lot["status"] == "open" and now - _epoch(lot["deadline"]) > GIVE_UP_S
+
+
+def _give_up(lot: Dict[str, Any], line: Dict[str, Any], now: float,
+             profile: str) -> None:
+    """Titre radié ou suspendu : après :data:`MAX_FAILS` lectures de suite sans
+    rien de neuf, le lot sort au dernier cours qu'il a lu, et on le dit."""
+    if _overdue(lot, now) and lot["fails"] >= MAX_FAILS and lot["mark"] is not None:
+        _leave(lot, line["side"], line["symbol"], lot["mark"], lot["mark_at"],
+               "deadline", lot["mark_fx"], profile, last_price=True)
+
+
+def _ask_rates_again(state: Dict[str, Any], now: float, passage: _Passage,
+                     profile: Callable[[Dict[str, Any]], str]) -> None:
+    """Un lot sorti au taux de l'entrée, faute de mieux, redemande celui de son
+    jour de sortie. En dernier : un titre à lire passe toujours avant."""
+    waiting: Dict[str, List[Any]] = {}
+    for line in state["lines"].values():
+        for lot in line["lots"]:
+            if (lot["status"] == "closed" and lot["fx_assumed"] and not lot["mirrored"]
+                    and now - (_tried(lot, now) or 0.0) >= SCAN_CLOSED_S):
+                waiting.setdefault(line["currency"], []).append((line, lot))
+    for currency, pairs in waiting.items():
+        if not passage.can_read(title=False):
+            return
+        rate_at = passage.rates(currency)
+        for line, lot in pairs:
+            lot["tried_at"] = _iso(now)
+            rate = _rate(rate_at, _epoch(lot["exit_at"]))
+            if rate is not None:
+                lot.update(exit_fx=rate, fx_assumed=False, pnl_chf=_net(
+                    line["side"], line["symbol"], lot["qty"], lot["price"],
+                    lot["exit_price"], rate, profile(line)))
+
+
 def _missed(pairs: List[Any], now_iso: str, no_data: bool) -> None:
     """Lecture ratée : le titre attendra son tour normal. Sans aucune bougie,
     ses lots jamais lus ne sont pas mesurables — ce n'est pas un résultat nul."""
     for _line, lot in pairs:
-        lot["tried_at"], lot["fails"] = now_iso, int(_num(lot["fails"]) or 0) + 1
+        lot["tried_at"], lot["fails"] = now_iso, int(lot["fails"]) + 1
         if lot["mark"] is None and (no_data or lot["fails"] >= MAX_FAILS):
             lot["status"] = "unmeasured"
 
@@ -632,29 +690,36 @@ def _catch_up(state: Dict[str, Any], book: Dict[str, Any], now: float,
     """Fait avancer (en place) les lots qui attendent des bougies, titre par
     titre, dans les limites du passage. Rend les titres traités."""
     now_iso, real_lines, handled = _iso(now), _real_lines(book), []
+
+    def profile(line: Dict[str, Any]) -> str:
+        return _profile_of(book, real_lines[
+            _line_id(line["symbol"], line["side"], line["opened_at"])])
+
     for symbol, pairs in _queue(state, now):
-        since = min(_epoch(lot["checked_until"]) or _epoch(lot["opened_at"])
-                    for _line, lot in pairs)
         try:
-            read = passage.title(symbol, since, now)
+            read = passage.title(symbol, min(_since(lot) for _line, lot in pairs), now)
             if read is None:
-                break
+                return handled
             candles, bar_s = read
             if not candles:
                 _missed(pairs, now_iso, no_data=True)
             for line, lot in pairs if candles else []:
-                real = real_lines[_line_id(symbol, line["side"], line["opened_at"])]
                 lot.update(advance(lot, line["side"], symbol, candles, bar_s, now,
-                                   passage.rates(line["currency"]),
-                                   _profile_of(book, real)))
-                lot["tried_at"], lot["fails"] = now_iso, 0
+                                   passage.rates(line["currency"]), profile(line)))
+                # Un titre suspendu répond encore : si tard, une lecture qui
+                # n'apprend rien compte comme un échec.
+                lot["fails"] = int(lot["fails"]) + 1 if _overdue(lot, now) else 0
+                lot["tried_at"] = now_iso
                 if (lot["status"] == "open" and lot["mark"] is None
                         and now - _epoch(lot["opened_at"]) > FIRST_CANDLE_WAIT_S):
                     lot["status"] = "unmeasured"
         except Exception as e:           # noqa: BLE001 — un titre n'en casse pas un autre
             logger.warning("paper twin: %s illisible (%s)", symbol, type(e).__name__)
             _missed(pairs, now_iso, no_data=isinstance(e, quotes.UnknownSymbol))
+        for line, lot in pairs:
+            _give_up(lot, line, now, profile(line))
         handled.append(symbol)
+    _ask_rates_again(state, now, passage, profile)
     return handled
 
 
@@ -815,6 +880,8 @@ def _row(line_id: str, line: Dict[str, Any], real: Dict[str, Any], book: Any,
 
     out = [lot for lot in lots if lot["status"] == "closed"]
     twin_closed = len(out) == len(lots)
+    stale = stale and not twin_closed
+    assumed = any(lot["deadline_assumed"] for lot in lots)
     twin_last = max(out, key=lambda lot: _epoch(lot["exit_at"]), default=None)
     kinds = {_kind(t, lots[0], side) for t in trades}
 
@@ -829,8 +896,11 @@ def _row(line_id: str, line: Dict[str, Any], real: Dict[str, Any], book: Any,
         "currency": line["currency"], "qty": sum(lot["qty"] for lot in lots),
         "opened_at": line["opened_at"], "reconstructed": line["reconstructed"],
         "repaired": line["repaired"], "lots": len(lots),
-        "matured": (not position and twin_closed and diff is not None
+        "matured": (not position and twin_closed and diff is not None and not assumed
                     and all(_epoch(lot["deadline"]) <= now for lot in lots)),
+        "approx": stale or any(
+            not lot["mirrored"] and (lot["deadline_assumed"] or lot["last_price"]
+                                     or lot["fx_assumed"]) for lot in lots),
         "intervention": ("open" if position
                          else kinds.pop() if len(kinds) == 1 else "mixed"),
         "real": {
@@ -853,7 +923,7 @@ def _row(line_id: str, line: Dict[str, Any], real: Dict[str, Any], book: Any,
             "stop": lots[0]["stop"], "deadline": lots[0]["deadline"],
             "deadline_assumed": lots[0]["deadline_assumed"],
             "mirrored": all(lot["mirrored"] for lot in lots),
-            "stale": stale and not twin_closed},
+            "stale": stale},
         "diff_chf": diff}
 
 
@@ -897,7 +967,9 @@ def view(state: Any, book: Any, prices: Any, fx_rates: Any,
     ``matured`` ne retient que les lignes closes des DEUX côtés et dont
     l'échéance est passée : c'est le seul groupe qui sert au verdict. Sinon les
     jumeaux stoppés tôt (des pertes) entreraient dans le compte avant les
-    gagnants, qui attendent leur échéance, et le verdict pencherait contre lui."""
+    gagnants, qui attendent leur échéance, et le verdict pencherait contre lui.
+    Une échéance SUPPOSÉE n'y entre jamais : le résultat dépendrait d'un nombre
+    de jours que nous avons choisi, pas d'une règle du coach."""
     if not TWIN_BOOK:
         return {"enabled": False}
     now = _epoch(now_iso)
