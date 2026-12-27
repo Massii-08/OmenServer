@@ -104,6 +104,12 @@ def _is_dir(info: dict) -> bool:
     return bool(info["mode"] & _IS_DIR)
 
 
+def is_folder(container, path: str) -> bool:
+    """Ce chemin porte-t-il un vrai dossier, ni un fichier ni un lien ?"""
+    found = _stat(container, path)
+    return found is not None and found[0] == path and _is_dir(found[1])
+
+
 def volumes(container) -> List[str]:
     """Les dossiers du conteneur où un volume est monté."""
     return [mount["Destination"] for mount in container.attrs.get("Mounts") or []]
@@ -302,6 +308,8 @@ def remove(docker_id: str, path: str):
 def empty(container, path: str, dry_run: bool = False):
     """Vide un dossier d'un serveur ÉTEINT ; le dossier reste, avec son propriétaire et ses
     droits. `dry_run` : s'assurer qu'on saura le faire, sans rien toucher."""
+    if not is_folder(container, path):
+        return  # coupé hors volume, un vidage laisse le dossier supprimé, ou devenu un fichier
     inner = [volume for volume in volumes(container) if volume != path and inside(volume, path)]
     kept = {path}  # Linux refuse de supprimer un point de montage et les dossiers au-dessus
     for folder in inner:
@@ -323,12 +331,11 @@ def empty(container, path: str, dry_run: bool = False):
     elif inner:
         raise RuntimeError(f"impossible de vider {path} : un volume est monté dedans ({inner[0]})")
     elif not dry_run:
+        # Docker met un fichier à la place du dossier entier, puis un dossier neuf
         folder, _ = _member(container, path)
-        if folder.isdir():  # une image peut avoir un programme nommé /server
-            # Docker met un fichier à la place du dossier entier, puis un dossier neuf
-            new = _owned_like(folder, folder.mode)
-            new.type = tarfile.DIRTYPE
-            _put(container, path, tarfile.TarInfo(), new)
+        new = _owned_like(folder, folder.mode)
+        new.type = tarfile.DIRTYPE
+        _put(container, path, tarfile.TarInfo(), new)
     if dry_run:
         return
 

@@ -247,9 +247,10 @@ def _copy_data(container, path: str, dest: Path) -> None:
     logger.info(f"Données copiées depuis {path}")
 
 
-def _unwrap_archive(archive: Path, dest: Path, folders) -> list:
+def _unwrap_archive(archive: Path, dest: Path, folders, missing=()) -> list:
     """Réécrit `<nom>/data/world/…` en `data/world/…` et rend ceux de `folders` (`/data`)
-    que l'archive contient. Rien n'est extrait sur la machine hôte."""
+    que l'archive contient. Rien n'est extrait sur la machine hôte. Seuls ceux de `missing`
+    sont écrits eux-mêmes : en place, un dossier garde son propriétaire et ses droits."""
     folders = sorted(folders, key=len, reverse=True)  # le plus précis d'abord
     found = []
 
@@ -267,11 +268,13 @@ def _unwrap_archive(archive: Path, dest: Path, folders) -> list:
             if "/" not in member.name:
                 continue  # dossier qui emballe toute la sauvegarde
             folder, is_folder = folder_of(member.name)
+            if is_folder and not member.isdir():
+                continue  # une image choisie à la main peut avoir un programme nommé /server
             if member.islnk():
                 folder_of(member.linkname)
             if folder not in found:
                 found.append(folder)
-            if not is_folder:
+            if not is_folder or folder in missing:
                 _copy_member(source, member, out, lambda path: path.partition("/")[2])
         # Aller au bout du fichier contrôle aussi sa somme de contrôle
         while source.fileobj.read(1 << 20):
@@ -629,8 +632,11 @@ def _replace_data(container, archive: Path, folders: list, tar: Path):
     """Vide ces dossiers, puis y pose le contenu de l'archive (déjà dans `tar`, ou à y mettre)."""
     for path in folders:
         container_files.empty(container, path)
-    if not tar.exists():
-        _unwrap_archive(archive, tar, folders)
+    # Un vidage coupé a pu emporter le dossier lui-même : le reprendre dans l'archive, sinon
+    # Docker le recréerait en root et le jeu n'y écrirait plus
+    missing = [path for path in folders if not container_files.is_folder(container, path)]
+    if missing or not tar.exists():
+        _unwrap_archive(archive, tar, folders, missing)
     # À partir de la racine : un lien qui sort du dossier d'extraction arrêterait
     # Docker au milieu du monde
     with open(tar, "rb") as f:
@@ -682,21 +688,22 @@ def restore_backup(server_id: int, backup_id: str, docker_id: str, backup_type: 
             # Un dossier rangé dans un autre sera supprimé avec lui : relire l'archive sans le
             # mettre à part, sinon Docker le recréerait en root et le jeu n'y écrirait plus
             _unwrap_archive(backup_path, restore_tar, folders)
+        cut = _cut_restore(server_id)
+        if cut and cut["folders"] not in (None, folders):
+            first = f"« {_backup_id(cut['copy'])} »" if cut["copy"] else "une sauvegarde qui les couvre"
+            raise RuntimeError("cette sauvegarde ne couvre pas les mêmes dossiers que la restauration "
+                               f"coupée ({', '.join(cut['folders'])}) : restaure d'abord {first}")
         for path in folders:
-            if _locate(container, path) != path:
+            # Absent après une coupure, c'est elle qui l'a emporté : l'archive va le rendre
+            if not cut and not container_files.is_folder(container, path):
                 raise RuntimeError(f"cette sauvegarde contient {path}, un dossier que ce serveur n'a pas")
             container_files.empty(container, path, dry_run=True)
 
         # 2. Garder l'état d'avant : celui de la première tentative si elle a été coupée
-        cut = _cut_restore(server_id)
-        if cut is None:
-            copy = _keep_previous_state(container, server_id, backup_id, folders, temp_dir)
-        else:
+        if cut:
             copy = cut["copy"]
-            if cut["folders"] not in (None, folders):
-                first = f"« {_backup_id(copy)} »" if copy else "une sauvegarde qui les couvre"
-                raise RuntimeError("cette sauvegarde ne couvre pas les mêmes dossiers que la restauration "
-                                   f"coupée ({', '.join(cut['folders'])}) : restaure d'abord {first}")
+        else:
+            copy = _keep_previous_state(container, server_id, backup_id, folders, temp_dir)
 
         # 3. Remplacer les données ; en cas d'échec, une seconde fois avec la copie
         failure = None

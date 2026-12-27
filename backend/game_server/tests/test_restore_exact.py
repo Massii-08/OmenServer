@@ -6,8 +6,13 @@ serveur (deux versions d'un mod, deux graines dans un monde, le journal d'une ba
 rejoué sur une autre).
 """
 
+import itertools
+import os
+import shutil
+import subprocess
 import threading
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -83,6 +88,17 @@ class Panel:
         assert backup_manager._running == {}
         copies = [i for i in self.sauvegardes() if i.startswith("avant-restauration_") and i != ident]
         return copies[0] if copies else None
+
+    def photo(self, ou):
+        """Copie tout ce qui est sur le disque à cet instant."""
+        shutil.copytree(self.conteneur.racine, ou / "conteneur")
+        shutil.copytree(backup_manager.BACKUPS_DIR, ou / "sauvegardes")
+        return ou, self.conteneur.proprietaires.copy()
+
+    def reprendre(self, photo):
+        """Continue à partir de cette copie."""
+        ou, self.conteneur.proprietaires = photo
+        self.conteneur.racine, backup_manager.BACKUPS_DIR = ou / "conteneur", ou / "sauvegardes"
 
     def sauvegardes(self):
         return [b["id"] for b in backup_manager.list_backups(1)]
@@ -228,7 +244,7 @@ def test_une_panne_qui_dure_bloque_le_serveur_et_garde_la_copie(panel):
     copie, = set(panel.sauvegardes()) - {ident}
     assert code == 400 and copie in detail
     assert panel.appeler("post", "/start")[0] == 409
-    panel.conteneur.a_chaque_fichier = None  # de la place a été faite
+    panel.conteneur.a_chaque_fichier = lambda nom: None  # de la place a été faite
     assert panel.restaurer(copie)[0] == 200
     assert panel.conteneur.arbre() == mardi
     assert panel.sur_le_disque() == rien_que(ident)
@@ -296,6 +312,26 @@ def test_un_volume_dans_un_dossier_qui_n_en_est_pas_un_est_refuse_avant(panel):
     assert panel.sur_le_disque() == rien_que(ident)
 
 
+@pytest.mark.parametrize("panel", ["hors-volume"], indirect=True)
+@pytest.mark.parametrize("fichier", [False, True], ids=["absent", "devenu-fichier"])
+def test_un_dossier_que_le_serveur_n_a_plus_est_refuse_sauf_apres_une_coupure(panel, fichier):
+    """Seule une restauration coupée a pu le faire disparaître, même si sa marque ne dit plus rien."""
+    lundi = panel.conteneur.arbre()
+    ident = panel.sauver()
+    shutil.rmtree(panel.conteneur.hote("/config"))
+    if fichier:
+        panel.conteneur.ecrire("/config", b"")
+    avant = panel.conteneur.arbre()
+
+    code, detail = panel.restaurer(ident)
+    assert code == 400 and "/config, un dossier que ce serveur n'a pas" in detail
+    assert (panel.conteneur.arbre(), panel.conteneur.recu, panel.sur_le_disque()) == (avant, None, rien_que(ident))
+
+    (backup_manager.BACKUPS_DIR / "1" / "_restauration-inachevee").write_bytes(b"")
+    assert panel.restaurer(ident)[0] == 200
+    assert (panel.conteneur.arbre(), panel.sur_le_disque()) == (lundi, rien_que(ident))
+
+
 # --- Site tué au milieu ------------------------------------------------------------
 
 @partout
@@ -356,6 +392,76 @@ def test_une_annulation_ratee_n_est_pas_retentee(panel):
     assert code == 400 and copie in detail and "revenu" not in detail
     assert panel.appeler("post", "/start")[0] == 409
     assert panel.restaurer(copie)[0] == 200 and panel.conteneur.arbre() == mardi
+
+
+# --- Site tué, ou Docker en panne, à n'importe quel instant -------------------------------
+
+a_chaque_instant = pytest.mark.parametrize("panel", ["volume", "hors-volume"], indirect=True)
+
+
+def suivre(monkeypatch, agir, conteneur, *appels):
+    """`agir` est appelé avant chacun de ces appels, et à chaque fichier que Docker pose."""
+    monkeypatch.setattr(conteneur, "a_chaque_fichier", agir)
+    for objet, nom in appels:
+        def suivi(*args, _vrai=getattr(objet, nom), _nom=nom, **kwargs):
+            agir(_nom)
+            return _vrai(*args, **kwargs)
+        monkeypatch.setattr(objet, nom, suivi)
+
+
+@a_chaque_instant
+def test_tue_n_importe_quand_le_serveur_est_intact_ou_bloque_avec_une_issue(panel, monkeypatch, tmp_path):
+    """À chaque étape, une photo du disque : ce que laisserait un arrêt brutal à cet instant."""
+    ident = panel.sauver()
+    panel.mardi()
+    mardi, photos = panel.conteneur.arbre(), []
+    with monkeypatch.context() as m:
+        suivre(m, lambda _: photos.append([panel.photo(tmp_path / f"{len(photos)}-{i}") for i in "ab"]),
+               panel.conteneur, (os, "replace"), (Path, "unlink"))
+        backup_manager.restore_backup(1, ident, CID)
+    lundi = panel.conteneur.arbre()
+
+    vus = set()
+    for annuler, refaire in photos:
+        panel.reprendre(annuler)
+        refus, dossier = backup_manager.restore_refusal(1), panel.conteneur.hote(panel.dossier)
+        if refus:
+            vus.add("dossier" if dossier.is_dir() else "fichier" if dossier.exists() else "disparu")
+            copie, = set(panel.sauvegardes()) - {ident}
+            assert copie in refus
+            backup_manager.restore_backup(1, copie, CID)
+            assert (panel.conteneur.arbre(), panel.sur_le_disque()) == (mardi, rien_que(ident))
+        else:
+            assert panel.conteneur.arbre() in (mardi, lundi)
+        panel.reprendre(refaire)
+        backup_manager.restore_backup(1, ident, CID)
+        assert panel.conteneur.arbre() == lundi
+    # Hors volume, Docker ne sait vider un dossier qu'en le supprimant
+    assert vus == ({"dossier"} if panel.conteneur.volumes else {"dossier", "fichier", "disparu"})
+
+
+@a_chaque_instant
+def test_une_panne_passagere_n_importe_quand_rend_l_etat_d_avant(panel, monkeypatch):
+    ident = panel.sauver()
+    panel.mardi()
+    mardi = panel.conteneur.arbre()
+    docker = [(panel.conteneur, "get_archive"), (panel.conteneur, "put_archive"), (subprocess, "run")]
+    for n in itertools.count(1):
+        etapes = []
+
+        def agir(nom):
+            etapes.append(nom)
+            if len(etapes) == n:
+                raise ErreurDocker(500, "panne passagère")
+        with monkeypatch.context() as m:
+            suivre(m, agir, panel.conteneur, *docker)
+            try:
+                backup_manager.restore_backup(1, ident, CID)
+                break  # plus d'étape où tomber en panne
+            except RuntimeError as e:
+                dit = f"étape {n} ({etapes[n - 1]}) : {e}"
+        assert (panel.conteneur.arbre(), panel.sur_le_disque()) == (mardi, rien_que(ident)), dit
+    assert n > 20
 
 
 BLOQUES = {
@@ -434,7 +540,7 @@ def test_la_copie_d_avant_ne_se_supprime_ni_ne_se_renomme(panel):
         for demande in (("delete", f"/backups/{copie}"), ("put", f"/backups/{copie}", {"new_name": "x"})):
             code, detail = panel.appeler(*demande)
             pendant.append((code >= 400, "restauration" in detail))
-        panel.conteneur.a_chaque_fichier = None
+        panel.conteneur.a_chaque_fichier = lambda nom: None
 
     panel.conteneur.a_chaque_fichier = essayer
     assert panel.restaurer(ident)[0] == 200

@@ -54,7 +54,8 @@ class FauxConteneur:
         self.proprietaires = {}   # chemin -> (uid, gid) ; 1000 = le serveur de jeu
         self.refus = {}           # commande -> message d'erreur
         self.plein = False        # disque plein : plus rien ne s'écrit
-        self.a_chaque_fichier = None  # appelé avant chaque fichier posé : pour échouer au milieu
+        # Appelé avant de poser un fichier, entre l'ancien et le nouveau, et une fois tout posé
+        self.a_chaque_fichier = lambda nom: None
         self.indestructibles = ()     # chemins que rien n'arrive à supprimer
         self.docker_run = None    # ce qui empêche `docker run` : un message, ou une exception
         self.vrai_statut = None   # changé dans Docker, pas encore relu
@@ -151,8 +152,7 @@ class FauxConteneur:
         contenu = data if isinstance(data, bytes) else data.read()
         with tarfile.open(fileobj=io.BytesIO(contenu)) as tar:
             for membre in tar:
-                if self.a_chaque_fichier:
-                    self.a_chaque_fichier(membre.name)
+                self.a_chaque_fichier(membre.name)
                 if membre.issym():  # comme `createTarFile` de Docker
                     ici = posixpath.dirname(posixpath.join(chemin, membre.name))
                     if not posixpath.normpath(f"{ici}/{membre.linkname}").startswith(chemin):
@@ -160,10 +160,12 @@ class FauxConteneur:
                 cible = self.hote(chemin) / membre.name
                 if cible.is_symlink() or cible.is_file() or (cible.is_dir() and not membre.isdir()):
                     self._effacer(cible)
+                    self.a_chaque_fichier(membre.name)
                 for absent in [d for d in cible.parents if not d.exists()]:
                     self.proprietaires[self._chemin(absent)] = (0, 0)  # créé par Docker, en root
                 tar.extract(membre, self.hote(chemin), filter="fully_trusted")
                 self.proprietaires[posixpath.join(chemin, membre.name)] = (membre.uid, membre.gid)
+        self.a_chaque_fichier("")
         return True
 
     @staticmethod
@@ -177,7 +179,7 @@ class FauxConteneur:
         dossier = entree.is_dir() and not entree.is_symlink()
         if chemin in self.volumes or chemin in self.indestructibles or (dossier and any(entree.iterdir())):
             return False
-        entree.rmdir() if dossier else entree.unlink()
+        (os.rmdir if dossier else os.unlink)(entree)
         self.proprietaires.pop(chemin, None)
         return True
 

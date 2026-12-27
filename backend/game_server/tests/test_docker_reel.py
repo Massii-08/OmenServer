@@ -304,6 +304,16 @@ def casser_au_milieu(monkeypatch, site_tue=False):
     monkeypatch.setattr(Container, "put_archive", coupe)
 
 
+def couper(serveur, monkeypatch, ident):
+    """Tue le site au milieu de cette restauration ; rend la copie de l'état d'avant."""
+    casser_au_milieu(monkeypatch, site_tue=True)
+    with pytest.raises(SystemExit):
+        backup_manager.restore_backup(1, ident, serveur.id)
+    copie, = {b["id"] for b in backup_manager.list_backups(1)} - {ident}
+    assert copie in backup_manager.restore_refusal(1)
+    return copie
+
+
 @RANGEMENTS
 def test_une_restauration_ratee_au_milieu_rend_l_etat_d_avant(creer, monkeypatch, volumes):
     serveur = creer(allume=False, volumes=volumes)
@@ -332,22 +342,42 @@ def test_un_site_tue_au_milieu_laisse_le_serveur_bloque(creer, monkeypatch, volu
     serveur.sh(DEGATS)
     abime = serveur.arbre()
 
-    def couper():
-        casser_au_milieu(monkeypatch, site_tue=True)
-        with pytest.raises(SystemExit):
-            backup_manager.restore_backup(1, ident, serveur.id)
-        assert serveur.arbre() not in (avant, abime)
-        copie, = {b["id"] for b in backup_manager.list_backups(1)} - {ident}
-        assert copie in backup_manager.restore_refusal(1)
-        return copie
-
-    backup_manager.restore_backup(1, couper(), serveur.id)
+    copie = couper(serveur, monkeypatch, ident)
+    assert serveur.arbre() not in (avant, abime)
+    backup_manager.restore_backup(1, copie, serveur.id)
     assert (serveur.arbre(), backup_manager.restore_refusal(1)) == (abime, None)
 
-    couper()
+    couper(serveur, monkeypatch, ident)
+    assert serveur.arbre() not in (avant, abime)
     backup_manager.restore_backup(1, ident, serveur.id)
     assert (serveur.arbre(), backup_manager.restore_refusal(1)) == (avant, None)
     assert [b["id"] for b in backup_manager.list_backups(1)] == [ident]
+
+
+def test_un_dossier_emporte_par_une_coupure_revient(creer, monkeypatch):
+    """Hors volume, Docker supprime le dossier pour le vider : coupé juste là, il n'y est
+    plus, ou c'est un fichier vide."""
+    serveur = creer(allume=False, volumes=())
+
+    def etat():
+        return serveur.arbre(), serveur.sh("stat -c '%u:%g %a' /data")
+
+    serveur.sh(MONDE + "chown 1234:1000 /data; chmod 750 /data")
+    avant = etat()
+    ident = backup_manager.create_backup(1, "Essai", serveur.id)["id"]
+    serveur.sh(DEGATS + "chown 4321:1000 /data; chmod 700 /data")
+    abime = etat()
+    assert (avant[1], abime[1]) == ("1234:1000 750\n", "4321:1000 700\n")
+
+    copie = couper(serveur, monkeypatch, ident)
+    serveur.sh("rm -r /data")
+    backup_manager.restore_backup(1, copie, serveur.id)
+    assert (etat(), backup_manager.restore_refusal(1)) == (abime, None)
+
+    couper(serveur, monkeypatch, ident)
+    serveur.sh("rm -r /data; : > /data")
+    backup_manager.restore_backup(1, ident, serveur.id)
+    assert (etat(), backup_manager.restore_refusal(1)) == (avant, None)
 
 
 def test_une_copie_coupee_n_est_jamais_listee(serveur, monkeypatch):
