@@ -17,6 +17,8 @@ Endpoints:
 
 import os
 import re
+import html
+import json
 import uuid
 import shutil
 import logging
@@ -163,34 +165,38 @@ def _clone_repo(git_url, site_dir):
 
 
 def _write_welcome_page(site_dir, site_type, name):
-    """Page d'accueil d'un site créé sans dépôt Git."""
+    """Page d'accueil d'un site créé sans dépôt Git. Le nom est libre : échappé pour
+    le HTML, puis écrit comme un texte valide du langage (JSON pour JS, repr pour Python)."""
+    title = html.escape(name)
     if site_type == "static":
-        with open(os.path.join(site_dir, "index.html"), "w") as f:
+        with open(os.path.join(site_dir, "index.html"), "w", encoding="utf-8") as f:
             f.write(f"""<!DOCTYPE html>
-<html><head><title>{name}</title>
+<html><head><meta charset="utf-8"><title>{title}</title>
 <style>body{{font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#0f172a;color:white;}}
 h1{{font-size:2em;}}</style></head>
-<body><div style="text-align:center"><h1>🌐 {name}</h1><p>Site hébergé par OmenServer</p></div></body></html>""")
+<body><div style="text-align:center"><h1>🌐 {title}</h1><p>Site hébergé par OmenServer</p></div></body></html>""")
     elif site_type == "node":
-        with open(os.path.join(site_dir, "index.js"), "w") as f:
+        page = json.dumps(f"<h1>⚡ {title}</h1><p>App Node.js sur OmenServer</p>")
+        with open(os.path.join(site_dir, "index.js"), "w", encoding="utf-8") as f:
             f.write(f"""const http = require('http');
 const server = http.createServer((req, res) => {{
-    res.writeHead(200, {{'Content-Type': 'text/html'}});
-    res.end('<h1>⚡ {name}</h1><p>App Node.js sur OmenServer</p>');
+    res.writeHead(200, {{'Content-Type': 'text/html; charset=utf-8'}});
+    res.end({page});
 }});
 server.listen(3000, () => console.log('Serveur Node.js sur le port 3000'));
 """)
     elif site_type == "python":
-        with open(os.path.join(site_dir, "app.py"), "w") as f:
+        page = f"<h1>🐍 {title}</h1><p>App Python sur OmenServer</p>"
+        with open(os.path.join(site_dir, "app.py"), "w", encoding="utf-8") as f:
             f.write(f"""from http.server import HTTPServer, SimpleHTTPRequestHandler
 import os
 
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
-        self.send_header('Content-type', 'text/html')
+        self.send_header('Content-type', 'text/html; charset=utf-8')
         self.end_headers()
-        self.wfile.write(b'<h1>🐍 {name}</h1><p>App Python sur OmenServer</p>')
+        self.wfile.write({page!r}.encode('utf-8'))
 
 HTTPServer(('0.0.0.0', 8080), Handler).serve_forever()
 """)

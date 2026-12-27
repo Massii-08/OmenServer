@@ -1,7 +1,11 @@
 """Créer et supprimer un site : une création ratée ne laisse rien, un site supprimé
 garde ses fichiers à part, et le suivant, qui reprend son numéro, repart de zéro."""
 
+import http.server
+import io
+import json
 import os
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -341,3 +345,46 @@ def test_un_site_supprime_pendant_l_attente_ne_redemarre_pas(banc, monkeypatch):
 
     assert banc.docker.conteneurs == {}
     assert reponses[0].status_code == 404
+
+
+# --- Page d'accueil d'un site neuf --------------------------------------------
+
+NOM = "L'atelier \"Zoé\" \\ <b>1</b>"
+NOM_HTML = "L&#x27;atelier &quot;Zoé&quot; \\ &lt;b&gt;1&lt;/b&gt;"
+
+
+def test_la_page_python_d_un_site_neuf_repond(banc, monkeypatch):
+    numero = banc.site_neuf(name=NOM, site_type="python")
+    source = (banc.dossier / str(numero) / "app.py").read_text(encoding="utf-8")
+    poignees = []
+
+    class FauxServeur:
+        def __init__(self, _adresse, poignee):
+            poignees.append(poignee)
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setattr(http.server, "HTTPServer", FauxServeur)
+    exec(compile(source, "app.py", "exec"), {})
+    requete = object.__new__(poignees[0])
+    requete.wfile = io.BytesIO()
+    requete.send_response = requete.send_header = lambda *_a: None
+    requete.end_headers = lambda: None
+    requete.do_GET()
+
+    assert f"<h1>🐍 {NOM_HTML}</h1>" in requete.wfile.getvalue().decode("utf-8")
+
+
+def test_la_page_node_d_un_site_neuf_est_un_texte_valide(banc):
+    numero = banc.site_neuf(name=NOM, site_type="node")
+    source = (banc.dossier / str(numero) / "index.js").read_text(encoding="utf-8")
+    texte = re.search(r"res\.end\((.*)\);$", source, re.MULTILINE)[1]
+    assert f"<h1>⚡ {NOM_HTML}</h1>" in json.loads(texte)
+
+
+def test_la_page_statique_d_un_site_neuf_affiche_le_nom(banc):
+    numero = banc.site_neuf(name=NOM)
+    page = (banc.dossier / str(numero) / "index.html").read_text(encoding="utf-8")
+    assert f"<title>{NOM_HTML}</title>" in page
+    assert '<meta charset="utf-8">' in page
