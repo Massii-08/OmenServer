@@ -3707,8 +3707,8 @@ const PaperModule = {
     // --- Le livre jumeau mécanique : le coach contre la règle la plus simple -
     // Même entrée, même taille, mêmes frais ; stop de départ jamais déplacé,
     // sortie au stop ou à l'échéance. Tout vient du bloc « twin » du serveur
-    // (absent, null ou coupé -> pas de carte). Seul le groupe « matured »
-    // (terminé des deux côtés, échéance passée) autorise une conclusion.
+    // (absent, null ou coupé -> pas de carte). Le verdict est celui que le
+    // serveur a rendu à date fixe (« judged.look ») : jamais recalculé ici.
 
     _ctTwinCard() {
         const ct = this._ct || {};
@@ -3720,7 +3720,6 @@ const PaperModule = {
         const rows = this._ctList(tw.rows);
         const n = this._n(total.n) || 0;
         const done = this._n(matured.n) || 0;
-        const min = this._n(tw.min_sample) || 30;
 
         const note = (text) => '<div style="font-size:13px;color:var(--text-muted);margin-top:6px;">' +
             esc(text) + '</div>';
@@ -3728,11 +3727,20 @@ const PaperModule = {
                 Lang.t('paper.ct_twin_trades').replace('{n}', this._num(n, 0))) +
             '<div style="font-size:14px;color:var(--text-muted);margin-bottom:10px;">' +
               esc(Lang.t('paper.ct_twin_intro')) + '</div>';
+        // Jumeau à l'arrêt : dit avant tout chiffre.
+        if (tw.behind) {
+            html += '<div style="font-size:14px;color:var(--warning);margin-bottom:10px;">' +
+                esc(tw.updated_at
+                    ? Lang.t('paper.ct_twin_behind').replace('{d}', this._ctTwinDay(tw.updated_at))
+                    : Lang.t('paper.ct_twin_never')) + '</div>';
+        }
         const pending = (this._n(tw.n_pending_scan) || 0) > 0
             ? note(Lang.t('paper.ct_twin_pending')) : '';
         const unmeasured = this._n(tw.n_unmeasured) || 0;
-        const missing = unmeasured > 0
-            ? note(Lang.t('paper.ct_twin_n_unmeasured').replace('{n}', this._num(unmeasured, 0))) : '';
+        const split = this._n(tw.n_split) || 0;
+        const missing = (unmeasured > 0
+            ? note(Lang.t('paper.ct_twin_n_unmeasured').replace('{n}', this._num(unmeasured, 0))) : '') +
+            (split > 0 ? note(Lang.t('paper.ct_twin_n_split').replace('{n}', this._num(split, 0))) : '');
 
         if (!n) {
             return this._card(html + this._muted(Lang.t('paper.ct_twin_empty')) +
@@ -3748,7 +3756,7 @@ const PaperModule = {
               '<div class="footer">' + esc(footer) + '</div>' +
             '</div>';
         // Sous chaque total (positions ouvertes comprises), le chiffre qui
-        // sert au verdict : les trades arrivés à échéance seulement.
+        // sert au verdict : les trades terminés, sans approximation.
         const foot = (v) => done
             ? Lang.t('paper.ct_twin_foot')
                 .replace('{n}', this._num(done, 0)).replace('{chf}', this._signedChf(v, 2))
@@ -3760,41 +3768,66 @@ const PaperModule = {
               cell('paper.ct_twin_diff_label', total.diff_chf, foot(matured.diff_chf)) +
             '</div>';
 
-        if (done < min) {
-            html += '<div style="font-size:14px;color:var(--warning);border:1px solid var(--border);' +
-                    'border-radius:var(--r-md);padding:8px 12px;">' +
-                esc(Lang.t('paper.ct_twin_too_few')
-                    .replace('{n}', this._num(done, 0)).replace('{min}', this._num(min, 0))) +
-            '</div>';
-        } else {
-            const verdictKey = {
-                active_better: 'paper.ct_twin_verdict_active',
-                twin_better: 'paper.ct_twin_verdict_twin'
-            }[tw.verdict] || 'paper.ct_twin_verdict_unclear';
-            html += '<div style="font-size:14px;color:var(--text);">' + esc(Lang.t(verdictKey)) + '</div>';
-            if (this._n(matured.mean_diff_chf) !== null) {
-                let mean = Lang.t('paper.ct_twin_mean') + ' ' + this._signedChf(matured.mean_diff_chf, 2);
-                if (this._n(matured.ci_low_chf) !== null && this._n(matured.ci_high_chf) !== null) {
-                    mean += ' ' + Lang.t('paper.ct_twin_range')
-                        .replace('{low}', this._signedChf(matured.ci_low_chf, 2))
-                        .replace('{high}', this._signedChf(matured.ci_high_chf, 2));
-                }
-                html += note(mean);
-            }
-        }
+        html += this._ctTwinVerdict(tw);
 
         const realDays = this._n(matured.real_days);
         const twinDays = this._n(matured.twin_days);
         if (realDays !== null && twinDays !== null) {
             html += note(Lang.t('paper.ct_twin_days')
-                .replace('{real}', this._num(realDays, 1)).replace('{twin}', this._num(twinDays, 1)));
+                .replace('{real}', this._num(realDays, 1)).replace('{twin}', this._num(twinDays, 1))) +
+                note(Lang.t('paper.ct_twin_dividends'));
         }
 
         return this._card(html + this._ctTwinInterventions(obj(tw.by_intervention)) +
             pending + missing + this._ctTwinTable(rows), '', 'paper-ct-twin');
     },
 
-    // Où la gestion gagne ou perd (lignes arrivées à échéance seulement).
+    // Date venue du serveur : seule une chaîne est lue, sinon un tiret.
+    _ctTwinDay(v) {
+        return typeof v === 'string' ? this._date(v) : '—';
+    },
+
+    // Le verdict rendu (« judged.look »), sinon l'avertissement « trop peu »
+    // — y compris avec un serveur plus ancien ou un bloc partiel.
+    _ctTwinVerdict(tw) {
+        const judged = (tw.judged && typeof tw.judged === 'object') ? tw.judged : {};
+        const look = (judged.look && typeof judged.look === 'object') ? judged.look : null;
+        const count = this._n(judged.n) || 0;
+        const next = this._n(judged.next) || this._n(tw.min_sample) || 30;
+        if (!look || this._n(look.n) === null) {
+            return '<div style="font-size:14px;color:var(--warning);border:1px solid var(--border);' +
+                    'border-radius:var(--r-md);padding:8px 12px;">' +
+                esc(Lang.t('paper.ct_twin_too_few')
+                    .replace('{n}', this._num(count, 0)).replace('{min}', this._num(next, 0))) +
+            '</div>';
+        }
+        const note = (text) => '<div style="font-size:13px;color:var(--text-muted);margin-top:6px;">' +
+            esc(text) + '</div>';
+        const verdictKey = {
+            active_better: 'paper.ct_twin_verdict_active',
+            twin_better: 'paper.ct_twin_verdict_twin'
+        }[tw.verdict] || 'paper.ct_twin_verdict_unclear';
+        let html = '<div style="font-size:14px;color:var(--text);">' + esc(Lang.t(verdictKey)) + '</div>' +
+            note(Lang.t('paper.ct_twin_judged')
+                .replace('{n}', this._num(look.n, 0))
+                .replace('{d}', this._ctTwinDay(look.at))
+                .replace('{next}', this._num(next, 0))
+                .replace('{count}', this._num(count, 0)));
+        if (this._n(look.mean_diff_chf) !== null) {
+            let mean = Lang.t('paper.ct_twin_mean') + ' ' + this._signedChf(look.mean_diff_chf, 2);
+            const pct = this._n(look.confidence_pct);
+            if (pct !== null && this._n(look.low_chf) !== null && this._n(look.high_chf) !== null) {
+                mean += ' ' + Lang.t('paper.ct_twin_range')
+                    .replace('{pct}', pct.toLocaleString(Lang.current || 'fr', { maximumFractionDigits: 6 }))
+                    .replace('{low}', this._signedChf(look.low_chf, 2))
+                    .replace('{high}', this._signedChf(look.high_chf, 2));
+            }
+            html += note(mean);
+        }
+        return html;
+    },
+
+    // Où la gestion gagne ou perd (trades terminés seulement).
     _ctTwinInterventions(groups) {
         const keys = Object.keys(groups);
         if (!keys.length) return '';
@@ -3819,10 +3852,16 @@ const PaperModule = {
     _ctTwinTable(rows) {
         if (!rows.length) return '';
         const td = this._td();
-        const badge = (cls, key) => ' <span class="badge ' + cls + '" style="font-size:10px;">' +
-            esc(Lang.t(key)) + '</span>';
+        const badge = (cls, key, title) => ' <span class="badge ' + cls + '" style="font-size:10px;"' +
+            (title ? ' title="' + esc(title) + '"' : '') + '>' + esc(Lang.t(key)) + '</span>';
+        // Pourquoi une ligne est approximative (codes du serveur).
+        const codesOf = (row) => (row && row.approx && Array.isArray(row.approx_why))
+            ? row.approx_why.filter((c) => typeof c === 'string' && c) : [];
+        const whyText = (codes) => codes
+            .map((c) => this._ctCodeLabel('paper.ct_twin_why_', c)).join(', ');
         const side = (leg, reason) => {
-            const pnl = this._n(leg.pnl_chf);
+            // Non mesuré : aucun résultat, même si un zéro traînait dans le bloc.
+            const pnl = leg.status === 'unmeasured' ? null : this._n(leg.pnl_chf);
             return '<td style="' + td + '">' +
                 (pnl === null ? '' :
                     '<div style="' + this._mono + 'white-space:nowrap;color:' + this._color(pnl) + ';">' +
@@ -3836,7 +3875,10 @@ const PaperModule = {
                 ? this._ctCodeLabel('paper.ct_exit_', String(leg.exit_reason)) : '—';
         };
         const twinReason = (leg) => {
-            if (leg.status === 'unmeasured') return Lang.t('paper.ct_twin_unmeasured');
+            if (leg.status === 'unmeasured') {
+                return Lang.t(leg.why === 'split'
+                    ? 'paper.ct_twin_unmeasured_split' : 'paper.ct_twin_unmeasured');
+            }
             if (leg.status === 'open') {
                 // Jusqu'à quand il attend, si l'échéance est lisible.
                 return (typeof leg.deadline === 'string' && this._toDate(leg.deadline))
@@ -3851,7 +3893,7 @@ const PaperModule = {
         const shown = all ? rows : rows.slice(0, 10);
         const body = shown.map((row) => {
             const r = row || {};
-            const diff = this._n(r.diff_chf);
+            const diff = (r.twin && r.twin.status === 'unmeasured') ? null : this._n(r.diff_chf);
             return '<tr>' +
                 '<td style="' + td + '">' +
                   '<span style="' + this._mono + 'font-weight:600;">' +
@@ -3859,7 +3901,7 @@ const PaperModule = {
                   (r.side === 'short' ? badge('warn', 'paper.badge_short') : '') +
                   (r.reconstructed ? badge('muted', 'paper.ct_twin_reconstructed') : '') +
                   (r.repaired ? badge('muted', 'paper.ct_twin_repaired') : '') +
-                  (r.approx ? badge('muted', 'paper.ct_twin_approx') : '') +
+                  (r.approx ? badge('muted', 'paper.ct_twin_approx', whyText(codesOf(r))) : '') +
                 '</td>' +
                 '<td style="' + td + this._mono + '">' + esc(this._date(r.opened_at)) + '</td>' +
                 side(r.real || {}, realReason(r.real || {})) +
@@ -3869,10 +3911,15 @@ const PaperModule = {
                   this._color(diff) + ';">' + esc(this._signedChf(diff, 2)) + '</span></td>' +
             '</tr>';
         }).join('');
-        // Expliqué seulement quand un badge « approximatif » est à l'écran.
-        const approxNote = shown.some((row) => row && row.approx)
+        // Expliqué seulement pour les badges « approximatif » à l'écran :
+        // chaque raison une fois, les codes connus dans un ordre fixe.
+        const known = ['deadline', 'old_price', 'fx', 'late', 'both'];
+        const rank = (c) => (known.indexOf(c) + 1) || known.length + 1;
+        const codes = Array.from(new Set([].concat(...shown.map(codesOf))))
+            .sort((a, b) => rank(a) - rank(b));
+        const approxNote = codes.length
             ? '<div style="font-size:13px;color:var(--text-muted);margin-top:6px;">' +
-                esc(Lang.t('paper.ct_twin_approx_note')) + '</div>'
+                esc(Lang.t('paper.ct_twin_approx_note').replace('{why}', () => whyText(codes))) + '</div>'
             : '';
         const more = rows.length <= 10 ? '' :
             '<button class="btn btn-ghost btn-sm" data-paper-act="ct-twin-all" style="margin-top:8px;">' +
