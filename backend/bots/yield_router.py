@@ -346,6 +346,11 @@ def _parse_progress(job: dict, line: str):
     if re.search(r'\[.+?:\d+\]', line):
         job["_processed"] = job.get("_processed", 0) + 1
 
+    # Reprise : celles d'avant l'arrêt sont déjà faites
+    resumed = re.search(r'Skip dei primi (\d+) bond', line)
+    if resumed:
+        job["_processed"] = int(resumed.group(1))
+
     # Incrémenter les stats en temps réel
     if "Yield calcolato:" in line or ("Yield:" in line and "→" in line):
         job["stats"]["updated"] = job["stats"].get("updated", 0) + 1

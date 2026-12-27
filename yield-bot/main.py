@@ -107,7 +107,7 @@ Esempi:
     parser.add_argument('--delay', type=float, default=1.0,
                         help='Pausa tra richieste in secondi (default: 1)')
     parser.add_argument('--skip', type=int, default=0,
-                        help='Salta i primi N bond (per reprendre après arrêt)')
+                        help='> 0: riprende dopo uno stop, da dove era arrivato')
     parser.add_argument('--price-threshold', type=float, default=101,
                         help='Seuil prix pour coloration rouge/noir (défaut: 101)')
     parser.add_argument('-v', '--verbose', action='store_true',

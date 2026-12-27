@@ -9,6 +9,7 @@ Il ricalcolo yield (senza scraping) è illimitato.
 """
 
 import asyncio
+import json
 import logging
 import os
 from datetime import date
@@ -21,7 +22,7 @@ from calculator.yield_calculator import (
     extract_coupon_from_name,
     extract_maturity_from_name,
 )
-from excel.processor import BondExcelProcessor
+from excel.processor import BondExcelProcessor, save_workbook
 from scraper.boerse_scraper import BoerseScraper
 from scraper.models import BondData
 from bot.rate_limiter import check_rate_limit, record_run, get_usage_info
@@ -102,6 +103,48 @@ class YieldBot:
             logger.warning(f"   ⚠️ Rating fetcher exception: {e!r}")
             return None
 
+    # ----------------------------------------------------------------
+    #  Ripresa dopo uno stop
+    # ----------------------------------------------------------------
+    # Il file finale si scrive solo alla fine : senza questa copia, « Reprendre »
+    # ripartiva dall'originale e le obbligazioni già lette restavano vecchie.
+
+    def _partial_path(self) -> str:
+        return f"{os.path.splitext(self.excel_path)[0]}_PARZIALE.xlsx"
+
+    def _save_partial(self, done: int):
+        """Dopo ogni obbligazione : il lavoro fatto, poi (solo poi) il conteggio."""
+        path = self._partial_path()
+        try:
+            save_workbook(self.processor.wb, path)
+            with open(path + ".json.tmp", "w") as f:
+                json.dump({"done": done, "stats": self.stats}, f)
+            os.replace(path + ".json.tmp", path + ".json")
+        except Exception as e:
+            logger.warning(f"   ⚠️ Copia di ripresa non salvata: {e}")
+
+    def _load_partial(self) -> int:
+        """Riprende il lavoro salvato. Restituisce quante obbligazioni sono già
+        fatte (0 : niente di leggibile, si riparte dall'inizio)."""
+        path = self._partial_path()
+        try:
+            with open(path + ".json") as f:
+                saved = json.load(f)
+            done, stats = int(saved["done"]), dict(saved["stats"])
+            processor = BondExcelProcessor(path, self.processor.price_threshold)
+        except Exception as e:
+            logger.warning(f"⚠️ Nessun lavoro da riprendere ({e}): si riparte dall'inizio")
+            return 0
+        processor.filepath = self.excel_path    # il risultato tiene il suo nome
+        self.processor = processor
+        self.stats.update(stats)
+        return done
+
+    def _drop_partial(self):
+        for path in (self._partial_path() + ".json", self._partial_path()):
+            if os.path.exists(path):
+                os.unlink(path)
+
     def _check_scraping_allowed(self) -> bool:
         """Verifica se lo scraping è permesso (max 5/giorno)."""
         allowed, remaining = check_rate_limit()
@@ -121,7 +164,8 @@ class YieldBot:
         Args:
             update_price: Se True, aggiorna anche il prezzo dal mercato
             save: Se True, salva il file alla fine
-            skip_count: Numero di bond da saltare (per resume)
+            skip_count: > 0 = ripresa dopo uno stop. Il numero esatto viene dalla
+                copia di ripresa : chi chiama conta anche quella interrotta a metà.
         
         Returns:
             Statistiche dell'operazione
@@ -134,13 +178,14 @@ class YieldBot:
         logger.info("🚀 Avvio aggiornamento yield per tutte le obbligazioni")
         logger.info("=" * 60)
         
+        done = self._load_partial() if skip_count > 0 and update_price else 0
+        if not done:
+            self._drop_partial()
         all_bonds = self.processor.get_all_bonds()
-        
-        if skip_count > 0:
-            logger.info(f"⏭️  Skip dei primi {skip_count} bond (reprise)")
-            all_bonds = all_bonds[skip_count:]
-        
         self.stats['total'] = len(all_bonds)
+        if done:
+            logger.info(f"⏭️  Skip dei primi {done} bond (reprise)")
+            all_bonds = all_bonds[done:]
         logger.info(self.processor.get_summary())
         
         if update_price:
@@ -149,6 +194,9 @@ class YieldBot:
             async with BoerseScraper(headless=self.headless) as scraper:
                 for bond_info in all_bonds:
                     result = await self._process_bond(bond_info, scraper, update_price=True)
+                    done += 1
+                    if save:
+                        self._save_partial(done)
                     
                     # Fast-fail: si 3+ scraping échouent d'affilée, accélérer
                     if result == 'scrape_failed':
@@ -167,6 +215,7 @@ class YieldBot:
         
         if save:
             self.processor.save(backup=True)
+            self._drop_partial()
         
         self._print_summary()
         return self.stats
