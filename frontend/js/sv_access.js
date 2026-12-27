@@ -101,7 +101,10 @@ const SvAccess = {
                 el.innerHTML = await Auth.echec(r, 'SvAccess._loadSftpInfo()');
                 return;
             }
-            const { host, port, username, password, winscp_url } = this._sftp = await r.json();
+            const acces = await r.json();
+            // Serveur ou onglet quitté entre-temps : « Copier » doit garder ce que l'écran montre
+            if (!el.isConnected) return;
+            const { host, port, username, winscp_url } = this._sftp = acces;
 
             el.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">

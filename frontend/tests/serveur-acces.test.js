@@ -31,6 +31,26 @@ test('« Copier les identifiants » copie ceux qui sont affichés', async () => 
     for (const valeur of ['10.0.0.7', '2299', 'mc_3', 'mot-secret']) assert.ok(site.presse.at(-1).includes(valeur), valeur);
 });
 
+test('mot de passe SFTP : la réponse d\'un serveur quitté ne remplace pas celui de l\'écran', async () => {
+    const lente = differee();
+    const site = await ouvrirServeur('access', { ...API, 'GET /api/servers/{}/sftp-info': a => (a.url.includes('/3/') ? lente.reponse() : { ...SFTP, username: 'mc_4', password: 'secret-du-4' }) });
+    await site.horloge.avancer(300);
+    await site.lire('App').navigateTo('server_view', 4);
+    await site.horloge.avancer(100);
+    site.lire('ServerView').switchTab('access');
+    await site.horloge.avancer(300);
+    lente.rendre(SFTP);
+    await site.horloge.avancer(50);
+    assert.match(site.id('sv-sftp-section').textContent, /mc_4/);
+    const [afficher, copier] = site.id('sv-sftp-pw').parentNode.querySelectorAll('button');
+    copier.click();
+    site.bouton('_copyAll').click();
+    assert.equal(site.presse.at(-2), 'secret-du-4');
+    assert.ok(site.presse.at(-1).includes('mc_4') && site.presse.at(-1).includes('secret-du-4'), site.presse.at(-1));
+    afficher.click();
+    assert.equal(site.id('sv-sftp-pw').textContent, 'secret-du-4');
+});
+
 test('accès : chaque refus se voit', async () => {
     const site = await ouvrirServeur('access', { ...API, 'GET /api/servers/{}/sftp-info': refus(500, MOTIF), 'DELETE /api/servers/{}/ports/{}': refus(409, MOTIF), 'POST /api/servers/{}/ports': { statut: 504, corps: '<html>' } });
     assert.ok(site.id('sv-sftp-section').textContent.includes(MOTIF), 'SFTP');
