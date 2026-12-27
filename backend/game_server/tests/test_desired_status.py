@@ -226,3 +226,21 @@ def test_un_arret_qui_plante_rallume_les_serveurs(omen, monkeypatch):
     omen.nuit()
 
     assert omen.conteneur.status == "running"
+
+
+def test_un_reveil_sans_reponse_n_eteint_rien(omen, monkeypatch):
+    programmer_la_nuit()
+    omen.appeler("post", "/1/start")
+    lancees = []
+
+    def muet(cmd, *args, **kwargs):
+        lancees.append(cmd)
+        raise subprocess.TimeoutExpired(cmd, 10)
+    monkeypatch.setattr(subprocess, "run", muet)
+    # Aucun « sudo shutdown » ne doit pouvoir partir d'ici
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, *args, **kwargs: lancees.append(cmd))
+
+    omen.nuit()
+
+    assert [cmd[:2] for cmd in lancees] == [["sudo", "rtcwake"]]
+    assert omen.conteneur.status == "running"

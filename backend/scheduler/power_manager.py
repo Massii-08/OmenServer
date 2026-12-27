@@ -135,13 +135,17 @@ def _calc_wake_timestamp(wake_hour: str) -> int:
 
 
 def _program_wake(wake_ts: int) -> bool:
-    """Programme le réveil dans le BIOS, sans suspendre. False si rtcwake refuse."""
+    """Programme le réveil dans le BIOS, sans suspendre. False si rtcwake refuse ou se tait."""
     logger.info(f"🌙 rtcwake: réveil prévu à {datetime.fromtimestamp(wake_ts):%H:%M} (timestamp {wake_ts})")
     # -m no : programme seulement le réveil ; -l : heure locale ; -t : timestamp
-    result = subprocess.run(
-        ["sudo", "rtcwake", "-m", "no", "-l", "-t", str(wake_ts)],
-        capture_output=True, text=True, timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            ["sudo", "rtcwake", "-m", "no", "-l", "-t", str(wake_ts)],
+            capture_output=True, text=True, timeout=10,
+        )
+    except Exception as e:
+        logger.error(f"⚡ rtcwake -m no échoué: {e}")
+        return False
     if result.returncode != 0:
         logger.error(f"⚡ rtcwake -m no échoué: {result.stderr}")
         return False
@@ -188,8 +192,8 @@ def shutdown_with_rtcwake(wake_hour: str) -> bool:
 
     except Exception as e:
         logger.error(f"⚡ Erreur rtcwake/suspend: {e}")
-        # Fallback : shutdown simple sans réveil programmé
-        logger.warning("⚡ Fallback: shutdown -h now (sans réveil automatique)")
+        # Fallback : shutdown simple, le réveil est déjà programmé
+        logger.warning("⚡ Fallback: shutdown -h now")
         try:
             subprocess.Popen(["sudo", "shutdown", "-h", "now"])
             return True
@@ -323,12 +327,9 @@ def execute_scheduled_shutdown():
     # 1. Le réveil d'abord : sans lui, on n'arrête rien
     wake_hour = config["wake_hour"]
     wake_ts = _calc_wake_timestamp(wake_hour)
-    try:
-        if not _program_wake(wake_ts):
-            logger.error("⚡ Réveil refusé : l'Omen reste allumé, rien n'est arrêté")
-            return
-    except Exception as e:  # rtcwake absent ou muet : shutdown_with_rtcwake a son repli
-        logger.error(f"⚡ Réveil non programmé: {e}")
+    if not _program_wake(wake_ts):
+        logger.error("⚡ Réveil non programmé : l'Omen reste allumé, rien n'est arrêté")
+        return
 
     # 2. Arrêt gracieux de tous les services, puis mise à jour de la config
     try:
