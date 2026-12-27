@@ -20,11 +20,12 @@ Stockage : ~/.cache/bond-scanner-seen.json {isin: {date, reason}}.
 """
 from __future__ import annotations
 
-import json
 import logging
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Iterable, Optional
+
+from scanner import json_store
 
 logger = logging.getLogger(__name__)
 
@@ -41,16 +42,7 @@ class SeenStore:
         self._load()
 
     def _load(self):
-        try:
-            self._data = json.loads(self.path.read_text())
-            if not isinstance(self._data, dict):
-                self._data = {}
-        except (FileNotFoundError, json.JSONDecodeError):
-            self._data = {}
-
-    def _save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
+        self._data = json_store.load(self.path)
 
     def contains(self, isin: str) -> bool:
         """True si cet ISIN a été rejeté il y a MOINS de 60j (donc à skipper)."""
@@ -71,13 +63,13 @@ class SeenStore:
         """Enregistre des ISINs rejetés (date du jour). Returns nb nouveaux/MAJ."""
         today = date.today().isoformat()
         n = 0
-        for isin in isins:
-            if not isin:
-                continue
-            self._data[isin] = {'date': today, 'reason': reason[:40]}
-            n += 1
-        if n:
-            self._save()
+        with json_store.update(self.path) as data:
+            for isin in isins:
+                if not isin:
+                    continue
+                data[isin] = {'date': today, 'reason': reason[:40]}
+                n += 1
+        self._data = data
         return n
 
     def count(self) -> int:
@@ -86,18 +78,17 @@ class SeenStore:
     def prune(self) -> int:
         """Supprime les entrées expirées (> 60j). Returns nb supprimés."""
         today = date.today()
-        before = len(self._data)
-        kept = {}
-        for isin, entry in self._data.items():
-            try:
-                if today - date.fromisoformat(entry.get('date', '')) <= SEEN_TTL:
-                    kept[isin] = entry
-            except ValueError:
-                continue
-        self._data = kept
-        removed = before - len(self._data)
-        if removed:
-            self._save()
+        removed = 0
+        with json_store.update(self.path) as data:
+            for isin, entry in list(data.items()):
+                try:
+                    if today - date.fromisoformat(entry.get('date', '')) <= SEEN_TTL:
+                        continue
+                except ValueError:
+                    pass
+                del data[isin]
+                removed += 1
+        self._data = data
         return removed
 
     def reset(self) -> int:

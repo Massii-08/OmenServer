@@ -4,6 +4,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
+from scanner import json_store
 from scanner.seen_store import SeenStore
 
 
@@ -38,7 +39,7 @@ class TestSeenStore(unittest.TestCase):
         s.add_many(['XX'])
         # Backdate au-delà des 60j
         s._data['XX']['date'] = (date.today() - timedelta(days=61)).isoformat()
-        s._save()
+        json_store.save(s.path, s._data)
         s2 = SeenStore(self.path)
         self.assertFalse(s2.contains('XX'))  # expiré → re-évaluable
 
@@ -46,7 +47,7 @@ class TestSeenStore(unittest.TestCase):
         s = SeenStore(self.path)
         s.add_many(['YY'])
         s._data['YY']['date'] = (date.today() - timedelta(days=59)).isoformat()
-        s._save()
+        json_store.save(s.path, s._data)
         s2 = SeenStore(self.path)
         self.assertTrue(s2.contains('YY'))  # 59j < 60j → encore skippé
 
@@ -54,7 +55,7 @@ class TestSeenStore(unittest.TestCase):
         s = SeenStore(self.path)
         s.add_many(['FRESH'])
         s._data['OLD'] = {'date': (date.today() - timedelta(days=70)).isoformat(), 'reason': ''}
-        s._save()
+        json_store.save(s.path, s._data)
         removed = s.prune()
         self.assertEqual(removed, 1)
         self.assertTrue(s.contains('FRESH'))

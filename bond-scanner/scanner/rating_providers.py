@@ -22,7 +22,6 @@ Riferimento porting :
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -31,6 +30,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from scanner import json_store
 from scanner.models import RatingInfo
 
 logger = logging.getLogger(__name__)
@@ -253,14 +253,7 @@ class _Cache:
         self._load()
 
     def _load(self):
-        try:
-            self._data = json.loads(self.path.read_text())
-        except (FileNotFoundError, json.JSONDecodeError):
-            self._data = {}
-
-    def _save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self._data, indent=2, sort_keys=True))
+        self._data = json_store.load(self.path)
 
     def get(self, isin: str) -> Optional[dict]:
         entry = self._data.get(isin)
@@ -275,14 +268,15 @@ class _Cache:
         return entry
 
     def set(self, isin: str, rating: str, agency: str, source: str, url: str = ''):
-        self._data[isin] = {
-            'rating': rating,
-            'agency': agency,
-            'source': source,
-            'url': url,  # URL Fitch vérifiable (fix 2026-05-29)
-            'date': date.today().isoformat(),
-        }
-        self._save()
+        with json_store.update(self.path) as data:
+            data[isin] = {
+                'rating': rating,
+                'agency': agency,
+                'source': source,
+                'url': url,  # URL Fitch vérifiable (fix 2026-05-29)
+                'date': date.today().isoformat(),
+            }
+        self._data = data
 
 
 # ============================================================================

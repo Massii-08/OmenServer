@@ -320,7 +320,7 @@ class BondScanner:
                             if not pre_match:
                                 currency_stats['discarded'] += 1
                                 self.stats['total_discarded'] += 1
-                                rejected_isins.add(bond.isin)  # skip 60j (seen_store)
+                                self._remember_rejected(bond, rejected_isins)
                                 logger.info(f"    ⊘ Pre-scartato: {pre_reason}")
                                 continue
 
@@ -402,7 +402,7 @@ class BondScanner:
                             else:
                                 currency_stats['discarded'] += 1
                                 self.stats['total_discarded'] += 1  # ← Aggiornamento IMMEDIATO
-                                rejected_isins.add(bond.isin)  # skip 60j (seen_store)
+                                self._remember_rejected(bond, rejected_isins)
                                 logger.info(f"    ❌ Scartato: {reason}")
 
                         except Exception as e:
@@ -541,6 +541,12 @@ class BondScanner:
         return [bond for currency in self.criteria.currencies
                 for bond in top.get(currency.upper(), [])]
 
+    def _remember_rejected(self, bond: ScannedBond, rejected_isins: set) -> None:
+        """Skip 60j (seen_store), salvo un titolo di un'altra valuta : non è un
+        cattivo titolo, lo scan della SUA valuta deve ancora vederlo."""
+        if (bond.currency or '').upper() in [c.upper() for c in self.criteria.currencies]:
+            rejected_isins.add(bond.isin)
+
     @staticmethod
     def _too_short_to_guess(bond: ScannedBond) -> bool:
         """Scadenza approssimativa che POTREBBE cadere entro 18 mesi."""
@@ -598,7 +604,7 @@ class BondScanner:
                 matches, reason = self.criteria.matches(bond)
                 if not matches or bond.calculated_yield is None:
                     pool.remove(bond)
-                    rejected_isins.add(bond.isin)
+                    self._remember_rejected(bond, rejected_isins)
                     self.stats['total_discarded'] += 1
                     logger.info(f"    ❌ {bond.isin}: scartato con la data esatta "
                                 f"({reason or 'yield non calcolabile'})")

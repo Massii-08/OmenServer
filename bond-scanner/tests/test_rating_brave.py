@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
+from scanner import json_store
 from scanner.rating_providers import (
     FITCH_TITLE_RATING_RE,
     RATING_MAX_AGE_YEARS,
@@ -177,7 +178,7 @@ class TestCacheTTL(unittest.TestCase):
         cache.set('XX', 'A', 'Fitch', 'src')
         # Manually backdate the entry past TTL
         cache._data['XX']['date'] = (date.today() - timedelta(days=31)).isoformat()
-        cache._save()
+        json_store.save(cache.path, cache._data)
         cache2 = _Cache(self.path)  # reload
         self.assertIsNone(cache2.get('XX'))
 
