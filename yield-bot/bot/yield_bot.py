@@ -24,12 +24,28 @@ from calculator.yield_calculator import (
     extract_maturity_from_name,
     has_unreadable_maturity,
 )
-from excel.processor import BondExcelProcessor, save_workbook
+from excel.processor import STALE_PRICE, BondExcelProcessor, save_workbook
 from scraper.boerse_scraper import BoerseScraper
 from scraper.models import BondData
 from bot.rate_limiter import check_rate_limit, record_run, get_usage_info
 
 logger = logging.getLogger(__name__)
+
+NO_PRICE = "Yield non calcolato: nessun prezzo nel file."
+
+
+def _bad_price(price) -> str:
+    return f"Yield non calcolato: il prezzo nel file non è un numero ({price})."
+
+
+def _missing_data(coupon) -> str:
+    """Perché manca il yield, e cosa scrivere per averlo. Il sito rende null sia per
+    uno zero coupon sia per un tasso variabile : non si indovina 0%."""
+    if coupon is None:
+        return ("Yield non calcolato: cedola sconosciuta (il sito non la dà per uno zero "
+                "coupon o un tasso variabile). Scriverla nel nome, per esempio 0% o 3,375%.")
+    return ("Yield non calcolato: scadenza mancante o illeggibile. "
+            "Scriverla nel nome come GG.MM.AA.")
 
 
 class YieldBot:
@@ -321,7 +337,8 @@ class YieldBot:
                     scrape_ok = False
                     self.stats['errors'] += 1
                     # Pallino rosso = ISIN non trouvé / erreur scraping
-                    self.processor.mark_red_dot(sheet, row)
+                    self.processor.mark_red_dot(
+                        sheet, row, f"{STALE_PRICE}: {market_data.error}.")
                     if not current_price:
                         return 'scrape_failed'
                 else:
@@ -331,16 +348,14 @@ class YieldBot:
             
             if not current_price:
                 logger.warning(f"   ⚠️ Nessun prezzo disponibile")
-                self.processor.mark_orange_dot(sheet, row)
-                self.stats['skipped'] += 1
-                return 'skipped'
+                return self._skip(sheet, row, scrape_ok, NO_PRICE)
             
             # Controlla se il prezzo è testo (es: "rimborsata?")
             try:
                 price_float = float(current_price)
             except (ValueError, TypeError):
                 logger.warning(f"   ⚠️ Prezzo non numerico: '{current_price}'")
-                return self._skip(sheet, row, scrape_ok)
+                return self._skip(sheet, row, scrape_ok, _bad_price(current_price))
             
             # 2. Estrai cedola e scadenza dal nome Excel
             coupon = extract_coupon_from_name(name)
@@ -438,7 +453,7 @@ class YieldBot:
                 
                 else:
                     logger.warning(f"   ⚠️ Dati insufficienti (cedola={coupon}, scadenza={maturity})")
-                    return self._skip(sheet, row, scrape_ok)
+                    return self._skip(sheet, row, scrape_ok, _missing_data(coupon))
                 
                 # 5. Aggiorna il yield nel file Excel
                 self.processor.update_yield(sheet, row, new_yield)
@@ -458,28 +473,28 @@ class YieldBot:
                 
             except ValueError as e:
                 logger.warning(f"   ⚠️ Errore calcolo yield: {e}")
-                return self._fail(sheet, row, scrape_ok)
+                return self._fail(sheet, row, e, scrape_ok)
             
         except Exception as e:
             logger.error(f"   ❌ Errore: {e}")
-            return self._fail(sheet, row, scrape_ok)
+            return self._fail(sheet, row, e, scrape_ok)
     
-    def _skip(self, sheet: str, row: int, scrape_ok: bool) -> str:
+    def _skip(self, sheet: str, row: int, scrape_ok: bool, reason: str) -> str:
         """Dati insufficienti : pallino arancione, salvo se è già rosso."""
         if not scrape_ok:
             return 'scrape_failed'
-        self.processor.mark_orange_dot(sheet, row)
+        self.processor.mark_orange_dot(sheet, row, reason)
         self.stats['skipped'] += 1
         return 'skipped'
     
-    def _fail(self, sheet: str, row: int, scrape_ok: bool = True) -> str:
+    def _fail(self, sheet: str, row: int, error, scrape_ok: bool = True) -> str:
         """Yield non calcolabile : la riga si vede (pallino rosso), altrimenti il
         vecchio yield resterebbe accanto al prezzo nuovo senza avviso."""
         if not scrape_ok:
             return 'scrape_failed'
         self.stats['errors'] += 1
         try:
-            self.processor.mark_red_dot(sheet, row)
+            self.processor.mark_red_dot(sheet, row, f"Yield non calcolato: {error}.")
         except Exception as e:
             logger.warning(f"   ⚠️ Pallino non scritto: {e}")
         return 'error'
@@ -500,16 +515,14 @@ class YieldBot:
         # Controlla prezzo
         if not price:
             logger.warning(f"    ⚠️ Nessun prezzo")
-            self.processor.mark_orange_dot(sheet, row)
-            self.stats['skipped'] += 1
+            self._skip(sheet, row, True, NO_PRICE)
             return
         
         try:
             price_float = float(price)
         except (ValueError, TypeError):
             logger.warning(f"    ⚠️ Prezzo non numerico: '{price}'")
-            self.processor.mark_orange_dot(sheet, row)
-            self.stats['skipped'] += 1
+            self._skip(sheet, row, True, _bad_price(price))
             return
         
         coupon = extract_coupon_from_name(name)
@@ -545,17 +558,17 @@ class YieldBot:
             
             else:
                 logger.warning(f"    ⚠️ Dati insufficienti (cedola={coupon}, scadenza={maturity})")
-                self.processor.mark_orange_dot(sheet, row)
-                self.stats['skipped'] += 1
+                self._skip(sheet, row, True, _missing_data(coupon))
                 return
             
             self.processor.update_yield(sheet, row, new_yield)
             self.processor.apply_price_color(sheet, row, price_float)
+            self.processor.clear_dot(sheet, row, price_read=False)
             self.stats['updated'] += 1
             
         except ValueError as e:
             logger.warning(f"    ⚠️ Errore: {e}")
-            self._fail(sheet, row)
+            self._fail(sheet, row, e)
     
     def _print_summary(self):
         """Stampa il riepilogo delle operazioni."""

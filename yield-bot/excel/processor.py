@@ -15,6 +15,7 @@ from typing import List, Dict, Optional, Tuple
 import re
 
 import openpyxl
+from openpyxl.comments import Comment
 from openpyxl.styles import PatternFill, Font, Alignment
 
 from scraper.models import BondData
@@ -40,6 +41,12 @@ def save_workbook(wb, output_path: str) -> None:
 # Sfondo blu per le righe con errori da controllare
 BLUE_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
 NO_FILL = PatternFill(fill_type=None)  # Per rimuovere il blu
+
+# Pastilles : couleur, auteur du commentaire qui dit pourquoi (les commentaires de
+# l'utilisateur ne sont pas à nous), et mention d'un prix que le site n'a pas donné
+ORANGE, RED = "FF8C00", "FF0000"
+DOT_AUTHOR = "Yield Bot"
+STALE_PRICE = "Prezzo non aggiornato"
 
 # Fonts pour la coloration prix (seuil configurable, défaut 101)
 RED_FONT = Font(color="FF0000")    # Prix < seuil → rouge (bonne affaire)
@@ -490,43 +497,54 @@ class BondExcelProcessor:
         color_name = 'rouge' if price > threshold else 'noir'
         logger.info(f"  🎨 Couleur {color_name}: {sheet_name}:{row} (prix={price}, seuil={threshold})")
     
-    def mark_orange_dot(self, sheet_name: str, row: int):
+    def mark_orange_dot(self, sheet_name: str, row: int, reason: str = ""):
         """
         Pallino arancione (●) → bond sauté (données insuffisantes).
         Colonne J (ou K pour Vale).
         """
-        ws = self.wb[sheet_name]
-        dot_col = 'K' if sheet_name == 'Vale' else 'J'
-        cell = ws[f"{dot_col}{row}"]
-        cell.value = "●"
-        cell.fill = PatternFill(start_color="FF8C00", end_color="FF8C00", fill_type="solid")
-        cell.font = Font(color="FF8C00")
-        cell.alignment = CENTER_ALIGN
+        self._mark(sheet_name, row, ORANGE, reason)
         logger.info(f"  🟠 {sheet_name}:{row} pallino arancione (skip)")
     
-    def mark_red_dot(self, sheet_name: str, row: int):
+    def mark_red_dot(self, sheet_name: str, row: int, reason: str = ""):
         """
         Pallino rosso (●) → erreur (ISIN non trouvé, scraping échoué).
         Colonne J (ou K pour Vale).
         """
-        ws = self.wb[sheet_name]
-        dot_col = 'K' if sheet_name == 'Vale' else 'J'
-        cell = ws[f"{dot_col}{row}"]
-        cell.value = "●"
-        cell.fill = PatternFill(start_color="FF0000", end_color="FF0000", fill_type="solid")
-        cell.font = Font(color="FF0000")
-        cell.alignment = CENTER_ALIGN
+        self._mark(sheet_name, row, RED, reason)
         logger.info(f"  🔴 {sheet_name}:{row} pallino rosso (erreur)")
     
-    def clear_dot(self, sheet_name: str, row: int):
+    def _dot_cell(self, sheet_name: str, row: int):
+        return self.wb[sheet_name][f"{'K' if sheet_name == 'Vale' else 'J'}{row}"]
+    
+    def _mark(self, sheet_name: str, row: int, color: str, reason: str):
+        """Il pallino, con il motivo in commento. Una nota dell'utente in questa
+        colonna resta com'è : cambia solo lo sfondo."""
+        cell = self._dot_cell(sheet_name, row)
+        if cell.value in (None, "", "●"):
+            cell.value = "●"
+            cell.font = Font(color=color)
+            cell.alignment = CENTER_ALIGN
+        cell.fill = PatternFill(start_color=color, end_color=color, fill_type="solid")
+        if cell.comment is None or cell.comment.author == DOT_AUTHOR:
+            cell.comment = Comment(reason, DOT_AUTHOR, height=90, width=300) if reason else None
+    
+    def clear_dot(self, sheet_name: str, row: int, price_read: bool = True):
         """
-        Enlève le pallino (orange ou rouge) quand tout est OK.
+        Enlève le pallino (orange ou rouge) quand tout est OK. Au recalcul
+        (``price_read=False``), un prix que le site n'a pas donné reste signalé.
         """
-        ws = self.wb[sheet_name]
-        dot_col = 'K' if sheet_name == 'Vale' else 'J'
-        cell = ws[f"{dot_col}{row}"]
-        cell.value = None
+        cell = self._dot_cell(sheet_name, row)
+        color = str(cell.fill.start_color.rgb)[-6:] if cell.fill.fill_type == "solid" else ""
+        if cell.value != "●" and color not in (ORANGE, RED):
+            return  # Rien à nous dans cette case
+        reason = cell.comment.text if cell.comment and cell.comment.author == DOT_AUTHOR else None
+        if not price_read and color == RED and (reason is None or STALE_PRICE in reason):
+            return
+        if cell.value == "●":
+            cell.value = None
         cell.fill = NO_FILL
+        if reason is not None:
+            cell.comment = None
         logger.info(f"  ✅ {sheet_name}:{row} pallino enlevé (tout OK)")
     
     # Rétrocompatibilité

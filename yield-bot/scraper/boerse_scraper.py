@@ -277,7 +277,8 @@ class BoerseScraper:
                 timeout=self.timeout
             )
             if response is not None and response.status >= 400:
-                raise PageUnavailable(f"HTTP {response.status}")
+                raise PageUnavailable(f"HTTP {response.status}" + (
+                    " (titolo sconosciuto)" if response.status == 404 else ""))
             
             # Aspetta che JavaScript carichi i dati
             await self._page.wait_for_load_state("networkidle")
