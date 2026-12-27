@@ -162,6 +162,12 @@ def parse_jvm_flags(raw) -> list:
     return flags
 
 
+def _memory_limit(memory_mb: int) -> int:
+    """Limite du conteneur, en octets : la RAM choisie va au jeu (à Java), qui a besoin
+    de 512 Mo de plus autour. Sans cette marge, Linux tue le serveur."""
+    return (memory_mb + 512) * 1024 * 1024
+
+
 def _unique_container_name(game_type: str, name: str) -> str:
     """Nom lisible + suffixe aléatoire : deux serveurs homonymes ne se heurtent
     jamais. Le nom n'est qu'une étiquette, tout le reste du code passe par docker_id."""
@@ -471,7 +477,7 @@ def create_game_server(
             ports=ports_config,
             environment=env,
             volumes=volumes or [],
-            mem_limit=f"{memory_mb + 512}m",
+            mem_limit=_memory_limit(memory_mb),
             detach=True,
             restart_policy={"Name": "unless-stopped"},
         )
@@ -620,7 +626,7 @@ def update_container_resources(docker_id: str, memory_mb: int, cpu_percent: int)
         container = client.containers.get(docker_id)
 
         # Convertir en unités Docker
-        mem_bytes = memory_mb * 1024 * 1024
+        mem_bytes = _memory_limit(memory_mb)
         # cpu_period = 100000 µs (par défaut), cpu_quota = période * (percent / 100)
         cpu_period = 100000
         cpu_quota = int(cpu_period * cpu_percent / 100)

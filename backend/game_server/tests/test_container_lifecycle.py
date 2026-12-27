@@ -439,3 +439,19 @@ def test_un_gros_monde_a_le_temps_d_etre_enregistre(monkeypatch):
     params, attente = demandes["stop"]
     assert params["t"] >= 90
     assert attente > params["t"]
+
+
+# --- Mémoire -----------------------------------------------------------------
+
+def test_changer_la_memoire_garde_la_marge_de_java(docker, monkeypatch):
+    """La limite couvre Java ET le reste (512 Mo) : sinon Linux tue le serveur."""
+    from docker.utils import parse_bytes
+
+    poses = []
+    monkeypatch.setattr(FakeContainer, "update", lambda self, **kw: poses.append(kw), raising=False)
+    docker_manager.create_game_server("A", port=25565, memory_mb=2048)
+    (cid, cree), = docker.items.items()
+    docker_manager.update_container_resources(cid, memory_mb=2048, cpu_percent=100)
+    change, = poses
+    assert parse_bytes(change["mem_limit"]) == parse_bytes(cree.kw["mem_limit"]) == 2560 * 1024 ** 2
+    assert parse_bytes(change["memswap_limit"]) == 2 * 2560 * 1024 ** 2
