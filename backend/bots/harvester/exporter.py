@@ -75,18 +75,27 @@ def status():
     return {"url": cfg.url, "counts": counts}
 
 
+def _csv_safe(value):
+    """Une valeur moissonnée n'est jamais une formule pour Excel / Sheets."""
+    s = "" if value is None else str(value)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\\t", "\\r") else s
+
+
 @app.get("/data")
 def data(format: str = "json", x_feed_key: str = Header(default=None)):
-    if not x_feed_key or not secrets.compare_digest(x_feed_key, cfg.feed_key):
+    if not x_feed_key or not secrets.compare_digest(x_feed_key.encode(), cfg.feed_key.encode()):
         raise HTTPException(status_code=401, detail="Invalid feed key")
-    records = Store.load(STORE_PATH).records() if os.path.isfile(STORE_PATH) else []
+    try:
+        records = Store.load(STORE_PATH, strict=True).records()
+    except (ValueError, OSError):
+        raise HTTPException(status_code=503, detail="Data temporarily unreadable")
     if format == "csv":
         buf = io.StringIO()
         w = csv.DictWriter(buf, fieldnames=cfg.recipe.field_names(),
                            extrasaction="ignore")
         w.writeheader()
         for r in records:
-            w.writerow(r)
+            w.writerow({k: _csv_safe(v) for k, v in r.items()})
         return PlainTextResponse(buf.getvalue(), media_type="text/csv")
     return {"count": len(records), "records": records}
 

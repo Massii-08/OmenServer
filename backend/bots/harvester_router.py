@@ -813,7 +813,8 @@ def harvester_data(job_id: str, format: str = "json",
     if not cfg_path.is_file():
         raise HTTPException(status_code=404, detail="Harvest introuvable")
     cfg = HarvestConfig.load(str(run_dir))
-    if not x_feed_key or not secrets.compare_digest(x_feed_key, cfg.feed_key):
+    # en octets : compare_digest refuse les textes non ASCII
+    if not x_feed_key or not secrets.compare_digest(x_feed_key.encode(), cfg.feed_key.encode()):
         raise HTTPException(status_code=401, detail="Clé de feed invalide")
 
     store_path = run_dir / "store.json"

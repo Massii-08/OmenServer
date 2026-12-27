@@ -107,3 +107,38 @@ def test_export_no_unbundled_backend_imports():
                         "{0} importe {1}.{2} non bundlé".format(n, mod, sym)
                 continue
             assert False, "{0} importe {1} (ni module ni package bundlé)".format(n, mod)
+
+
+# --- le feed livré au client se comporte comme celui du serveur ----------------------
+
+def _feed(tmp_path, records=()):
+    """Le serve.py du zip, chargé dans ``tmp_path`` (sans lancer la moisson)."""
+    from fastapi.testclient import TestClient
+
+    from backend.bots.harvester.store import Store
+    z = _zip()
+    (tmp_path / "config.json").write_bytes(z.read("config.json"))
+    st = Store(str(tmp_path / "store.json"))
+    for r in records:
+        st.add_record(r)
+    st.save()
+    ns = {"__file__": str(tmp_path / "serve.py"), "__name__": "serve"}
+    exec(z.read("serve.py").decode(), ns)
+    return TestClient(ns["app"])
+
+
+def test_feed_client_cle_avec_accent_refusee_proprement(tmp_path):
+    assert _feed(tmp_path).get("/data", headers={"X-Feed-Key": "clé".encode("latin-1")}
+                               ).status_code == 401
+
+
+def test_feed_client_csv_sans_formule(tmp_path):
+    csv_txt = _feed(tmp_path, [{"title": "=1+1"}]).get(
+        "/data?format=csv", headers={"X-Feed-Key": "CLIENTKEY123"}).text
+    assert csv_txt.splitlines() == ["title", "'=1+1"]
+
+
+def test_feed_client_illisible_n_est_pas_un_feed_vide(tmp_path):
+    c = _feed(tmp_path)
+    (tmp_path / "store.json").write_text('{"records": [{"ti', encoding="utf-8")
+    assert c.get("/data", headers={"X-Feed-Key": "CLIENTKEY123"}).status_code == 503

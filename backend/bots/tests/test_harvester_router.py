@@ -573,6 +573,14 @@ def test_data_illisible_n_est_pas_un_feed_vide(tmp_path, monkeypatch):
     assert r.status_code == 503
 
 
+def test_data_cle_avec_accent_refusee_proprement(tmp_path, monkeypatch):
+    c, _ = make_client(tmp_path, monkeypatch)
+    job_id = c.post("/api/bots/harvester/run", json=GOOD_BODY).json()["job_id"]
+    r = c.get("/api/bots/harvester/data/{0}".format(job_id),
+              headers={"X-Feed-Key": "clé".encode("latin-1")})
+    assert r.status_code == 401
+
+
 def test_recette_mal_formee_refusee_au_lancement(tmp_path, monkeypatch):
     c, launched = make_client(tmp_path, monkeypatch)
     champ = {"selector": {"tag": "a"}, "extract": "text"}
