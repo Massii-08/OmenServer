@@ -491,6 +491,7 @@ def change_server_version(
     if not can_access_resource(current_user, "server", server_id, db, min_level="manage"):
         raise HTTPException(status_code=403, detail="Tu n'as pas le droit de modifier ce serveur.")
 
+    _refuse_during_restore(server_id)
     jvm_flags = _clean_jvm_flags(server.game_type, server.jvm_flags)
 
     def create_new():

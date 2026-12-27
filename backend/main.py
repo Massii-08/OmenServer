@@ -371,6 +371,7 @@ async def startup_event():
     # on vérifie que tous les conteneurs Docker sont bien running.
     try:
         from backend.database import SessionLocal
+        from backend.game_server import backup_manager
         from backend.game_server.models import GameServer
         db = SessionLocal()
         try:
@@ -398,7 +399,12 @@ async def startup_event():
                                 srv.status = "running"
                                 logger.info(f"🔄 Sync statut: {srv.name} → running")
                         elif container.status in ("exited", "created", "paused"):
-                            if srv.status == "running":
+                            refusal = backup_manager.restore_refusal(srv.id)
+                            if refusal:
+                                # Il réécrirait un monde à moitié remplacé
+                                srv.status = "stopped"
+                                logger.warning(f"⚠️ {srv.name} laissé éteint : {refusal}")
+                            elif srv.status == "running":
                                 # État désiré = allumé → on le restaure après reboot/auto-deploy
                                 container.start()
                                 started += 1

@@ -22,6 +22,7 @@ from backend.auth.models import User
 from backend.auth.access_control import require_resource_access
 from backend.game_server.models import GameServer
 from backend.game_server import docker_manager
+from backend.game_server.router import _refuse_during_restore
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +134,7 @@ def add_port(
     # Validation
     if request.host_port < 1024 or request.host_port > 65535:
         raise HTTPException(status_code=400, detail="Le port doit être entre 1024 et 65535")
+    _refuse_during_restore(server_id)
 
     client = docker_manager._get_docker_client()
     if not client:
@@ -188,6 +190,7 @@ def remove_port(
         raise HTTPException(status_code=400, detail="Pas de conteneur Docker")
     if host_port == server.port:
         raise HTTPException(status_code=400, detail="Impossible de supprimer le port principal")
+    _refuse_during_restore(server_id)
 
     client = docker_manager._get_docker_client()
     if not client:

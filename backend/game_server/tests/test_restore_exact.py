@@ -10,12 +10,14 @@ from datetime import datetime
 
 import pytest
 
-from backend.game_server import backup_manager, backup_router, docker_manager, router as gs
+import backend.database as database
+from backend.game_server import access_router, backup_manager, backup_router, docker_manager, router as gs
 from backend.game_server.models import GameServer
 from backend.game_server.tests.conftest import OWNER_ID, build_client
 from backend.game_server.tests.faux_docker import ErreurDocker, FauxConteneur, brancher
 from backend.scheduler import engine
 from backend.scheduler.models import ScheduledTask
+from backend.scheduler.tests.test_migration import demarrer, remplir  # noqa: F401
 
 CID = FauxConteneur.id
 DISQUE_PLEIN = ErreurDocker(500, "no space left on device")
@@ -110,6 +112,7 @@ def panel(request, tmp_path, monkeypatch):
 
     client, base = build_client(gs.router, lambda: OWNER_ID)
     client.app.include_router(backup_router.router)
+    client.app.include_router(access_router.router)
     db = base()
     db.query(GameServer).update({"game_type": jeu})
     db.commit()
@@ -357,12 +360,18 @@ def test_une_annulation_ratee_n_est_pas_retentee(panel):
 BLOQUES = {
     "démarrer": ("post", "/start", None),
     "redémarrer": ("post", "/restart", None),
+    "changer de version": ("put", "/version", {"server_type": "PAPER", "version": "1.21.4"}),
+    "repartir de zéro": ("put", "/version", {"server_type": "PAPER", "version": "1.21.4", "reset_data": True}),
+    "ajouter un port": ("post", "/ports", {"host_port": 30000, "container_port": 8080}),
+    "retirer un port": ("delete", "/ports/30001", None),
     "réinitialiser le monde": ("delete", "/worlds/world", None),
 }
 
 
 @pytest.mark.parametrize("demande", BLOQUES)
-def test_rien_ne_demarre_ni_ne_touche_aux_donnees_apres_une_coupure(panel, demande):
+def test_rien_ne_demarre_ni_ne_touche_aux_donnees_apres_une_coupure(panel, monkeypatch, demande):
+    monkeypatch.setattr(access_router, "_get_port_bindings", lambda c: {
+        "25565/tcp": [{"HostIp": "", "HostPort": "25565"}], "8123/tcp": [{"HostIp": "", "HostPort": "30001"}]})
     ident = panel.sauver()
     panel.mardi()
     copie = panel.couper(ident)
@@ -397,6 +406,20 @@ def test_pas_de_sauvegarde_manuelle_apres_une_coupure(panel):
     code, detail = panel.appeler("post", "/backup")
     assert code == 500 and copie in detail
     assert sorted(panel.sauvegardes()) == sorted([ident, copie])
+
+
+def test_le_site_ne_rallume_pas_un_serveur_a_moitie_restaure(panel, demarrer, caplog):  # noqa: F811
+    copie = panel.couper(panel.sauver())
+    remplir(demarrer.moteur)
+    with database.SessionLocal() as db:
+        db.query(GameServer).update({"docker_id": CID, "status": "running"})
+        db.commit()
+
+    demarrer()
+
+    with database.SessionLocal() as db:
+        assert (db.get(GameServer, 1).status, panel.conteneur.status) == ("stopped", "exited")
+    assert copie in caplog.text
 
 
 # --- La copie d'avant, tant qu'elle peut servir ----------------------------------------
