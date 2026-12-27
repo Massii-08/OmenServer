@@ -492,6 +492,8 @@ async function ticketApple(routes) {
   await repos();
   tick(200);
   clic(ACT('buy'));
+  await new Promise(function (r) { setTimeout(r, 350); });   /* fin du calcul de quantité (PR 32) */
+  await repos();
   state.ticket.qty = 3;
   state.ticket.macro_theme = 'fed';                       /* obligatoire à l'ouverture */
 }
