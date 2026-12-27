@@ -3,6 +3,7 @@
 RateLimiter et HttpxFetcher prennent clock/sleep/client injectables → test
 offline déterministe (httpx.MockTransport, pas de réseau, pas d'horloge réelle).
 Les tiers curl_cffi / stealth / unblocker arrivent en P3."""
+import math
 import re
 import time
 from typing import Any, Callable, Optional
@@ -65,9 +66,10 @@ def _parse_retry_after(value):
     if not value:
         return None
     try:
-        return float(value)
+        seconds = float(value)
     except (TypeError, ValueError):
         return None  # HTTP-date form ignored (we just fall back to multiplicative)
+    return seconds if math.isfinite(seconds) else None
 
 
 class RateLimiter(object):

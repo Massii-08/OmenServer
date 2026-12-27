@@ -5,6 +5,7 @@ Lit le ``Crawl-delay`` de ``/robots.txt`` et l'impose comme PLANCHER de pacing
 best-effort injectable -> testable offline, et tout échec retombe en silence
 (robots absent / illisible = pas de contrainte ajoutée).
 """
+import math
 from urllib.parse import urlsplit
 
 
@@ -35,9 +36,11 @@ def parse_crawl_delay(robots_txt, user_agent="*"):
             prev_was_directive = True
             if key == "crawl-delay" and cur is not None:
                 try:
-                    cur["delay"] = float(val)
+                    delay = float(val)
                 except (TypeError, ValueError):
-                    pass
+                    continue
+                if math.isfinite(delay):
+                    cur["delay"] = delay
 
     specific = None
     star = None
