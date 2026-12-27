@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 _docker_client = None
 
+# Secondes laissées au jeu pour enregistrer avant que Docker le tue : l'image itzg en
+# demande jusqu'à 60 pour un gros monde. Rester sous les 100 s de Cloudflare.
+_STOP_TIMEOUT = 90
+
 
 def _get_docker_client():
     """Retourne le client Docker, en le créant si nécessaire."""
@@ -510,7 +514,7 @@ def stop_container(docker_id: str) -> bool:
         raise RuntimeError("Docker non disponible")
     try:
         container = client.containers.get(docker_id)
-        container.stop(timeout=30)
+        container.stop(timeout=_STOP_TIMEOUT)
         logger.info(f"Conteneur arrêté: {container.short_id}")
         return True
     except Exception as e:

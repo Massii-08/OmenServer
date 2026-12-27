@@ -416,3 +416,26 @@ def test_volume_sans_nom_refuse_au_lieu_de_vider_le_monde(monkeypatch):
     monkeypatch.setattr(docker_manager, "_get_docker_client", lambda: client)
     with pytest.raises(RuntimeError, match="/data"):
         docker_manager.get_container_volumes("abc")
+
+
+def test_un_gros_monde_a_le_temps_d_etre_enregistre(monkeypatch):
+    """L'image itzg laisse 60 s au jeu pour enregistrer. Passé `t`, Docker le tue ; le
+    vrai client Docker doit aussi attendre la réponse plus longtemps que ça."""
+    import docker as sdk
+    import requests
+
+    demandes = {}
+
+    def request(self, method, url, params=None, timeout=None, **kw):
+        demandes[url.rsplit("/", 1)[-1]] = params, timeout
+        reponse = requests.Response()
+        reponse.status_code, reponse._content = 200, b'{"Id": "deadbeefcafe"}'
+        return reponse
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    client = sdk.DockerClient(base_url="tcp://127.0.0.1:1", version="1.43")
+    monkeypatch.setattr(docker_manager, "_get_docker_client", lambda: client)
+    assert docker_manager.stop_container("deadbeefcafe") is True
+    params, attente = demandes["stop"]
+    assert params["t"] >= 90
+    assert attente > params["t"]
