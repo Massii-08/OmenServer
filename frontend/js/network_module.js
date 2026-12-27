@@ -8,6 +8,11 @@ const NetworkModule = {
     _refreshInterval: null,
     _status: null,
 
+    /** L'API donne ces heures en UTC, sans le dire : lues telles quelles, elles seraient prises pour l'heure locale. */
+    _quand(iso) {
+        return new Date(/Z$|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z');
+    },
+
     async render(container) {
         console.log('[NetworkModule] render() called');
         container.innerHTML = `
@@ -63,14 +68,15 @@ const NetworkModule = {
             <div id="net-wol" style="margin-top:20px;"></div>
         `;
 
-        await this.loadStatus();
-        await this._loadHistory();
-        await this._loadDevices();
-        this._loadNodes();
+        this._status = null;
+        this._renderActions();
+        // Armé avant l'attente : page quittée pendant le chargement, unload() l'arrête.
         this._refreshInterval = setInterval(() => {
             this.loadStatus();
             this._loadNodes();
         }, 10000);
+        // Ensemble : mesurer la latence prend des secondes, le reste n'a pas à l'attendre.
+        await Promise.all([this.loadStatus(), this._loadHistory(), this._loadDevices(), this._loadNodes()]);
     },
 
     unload() {
@@ -104,10 +110,13 @@ const NetworkModule = {
 
     async loadStatus() {
         const r = await Auth.apiCall('/api/network/status');
-        if (!r || !r.ok) return;
+        if (!r || !r.ok) {
+            const el = document.getElementById('net-status-cards');
+            if (el && !this._status) el.innerHTML = await Auth.echec(r, 'NetworkModule.loadStatus()');
+            return;                          // des mesures déjà affichées restent
+        }
         this._status = await r.json();
         this._renderStatusCards();
-        this._renderActions();
     },
 
     _renderStatusCards() {
@@ -177,11 +186,11 @@ const NetworkModule = {
 
     async runPing() {
         const r = await Auth.apiCall('/api/network/ping', { method: 'POST' });
-        if (r && r.ok) {
-            const data = await r.json();
-            await this.loadStatus();
-            await this._loadHistory();
-        }
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
+        const data = await r.json();
+        Toast.info(`${Lang.t('net.latency')} : ${data.latency_ms ?? '--'} ms`);
+        await this.loadStatus();
+        await this._loadHistory();
     },
 
     async runSpeedTest() {
@@ -215,6 +224,8 @@ const NetworkModule = {
                 if (typeof Anim !== 'undefined' && Anim.countUpIn) Anim.countUpIn(st);
             }
             await this._loadHistory();
+        } else {
+            Toast.error(await Auth.motif(r));
         }
 
         if (btn) { btn.disabled = false; btn.textContent = Lang.t('net.speedtest'); }
@@ -225,10 +236,10 @@ const NetworkModule = {
         if (!el) return;
 
         const r = await Auth.apiCall('/api/network/history?hours=24');
-        if (!r || !r.ok) return;
+        if (!r || !r.ok) { el.innerHTML = `<div class="card">${await Auth.echec(r, 'NetworkModule._loadHistory()')}</div>`; return; }
         const data = await r.json();
         const logs = data.logs || [];
-        const locale = Lang.t('common.locale') || 'fr-FR';
+        const locale = Lang.t('common.locale');
 
         if (logs.length === 0) {
             el.innerHTML = `
@@ -255,11 +266,11 @@ const NetworkModule = {
                     ${logs.slice(-60).map(log => {
                         const h = log.latency_ms ? Math.max(4, (log.latency_ms / maxLatency) * 70) : 0;
                         const color = !log.latency_ms ? 'var(--danger)' : log.latency_ms < 30 ? 'var(--accent)' : log.latency_ms < 80 ? 'var(--warning)' : 'var(--danger)';
-                        return `<div style="width:${barWidth}px;height:${h}px;background:${color};border-radius:2px;flex-shrink:0;" title="${log.latency_ms || 'offline'} ms — ${new Date(log.timestamp).toLocaleTimeString(locale)}"></div>`;
+                        return `<div style="width:${barWidth}px;height:${h}px;background:${color};border-radius:2px;flex-shrink:0;" title="${log.latency_ms || 'offline'} ms — ${this._quand(log.timestamp).toLocaleTimeString(locale)}"></div>`;
                     }).join('')}
                 </div>
                 <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-muted);margin-top:4px;">
-                    <span>${logs.length > 0 ? new Date(logs[Math.max(0, logs.length-60)].timestamp).toLocaleTimeString(locale) : ''}</span>
+                    <span>${logs.length > 0 ? this._quand(logs[Math.max(0, logs.length-60)].timestamp).toLocaleTimeString(locale) : ''}</span>
                     <span>${Lang.t('net.now')}</span>
                 </div>
             </div>`;
@@ -270,9 +281,9 @@ const NetworkModule = {
         if (!el) return;
 
         const r = await Auth.apiCall('/api/network/devices');
-        if (!r || !r.ok) return;
+        if (!r || !r.ok) { el.innerHTML = `<div class="card">${await Auth.echec(r, 'NetworkModule._loadDevices()')}</div>`; return; }
         const devices = await r.json();
-        const locale = Lang.t('common.locale') || 'fr-FR';
+        const locale = Lang.t('common.locale');
 
         el.innerHTML = `
             <div class="card">
@@ -295,14 +306,14 @@ const NetworkModule = {
                                 <div style="flex:1;">
                                     <div style="font-size:14px;font-weight:600;">${esc(d.name)}</div>
                                     <div style="font-size:11px;color:var(--text-muted);font-family:monospace;">${esc(d.mac_address)}${d.ip_hint ? ' · ' + esc(d.ip_hint) : ''}</div>
-                                    ${d.last_wake ? `<div style="font-size:10px;color:var(--text-muted);margin-top:2px;">${Lang.t('net.wol_last_wake')}: ${new Date(d.last_wake).toLocaleString(locale)}</div>` : ''}
+                                    ${d.last_wake ? `<div style="font-size:10px;color:var(--text-muted);margin-top:2px;">${Lang.t('net.wol_last_wake')}: ${this._quand(d.last_wake).toLocaleString(locale)}</div>` : ''}
                                 </div>
                                 <div style="display:flex;gap:6px;">
                                     <button class="btn btn-primary btn-sm" onclick="NetworkModule.wakeDevice(${d.id})" style="font-size:12px;padding:6px 14px;">
                                         ${Lang.t('net.wol_wake')}
                                     </button>
                                     <button class="btn btn-secondary btn-sm" onclick="NetworkModule.deleteDevice(${d.id})" style="font-size:11px;padding:4px 8px;color:var(--danger);">
-                                        
+                                        ${Lang.t('common.delete')}
                                     </button>
                                 </div>
                             </div>
@@ -379,6 +390,7 @@ const NetworkModule = {
         if (!confirm(Lang.t('net.wol_delete_confirm'))) return;
         const r = await Auth.apiCall(`/api/network/devices/${id}`, { method: 'DELETE' });
         if (r && r.ok) await this._loadDevices();
+        else Toast.error(await Auth.motif(r));
     },
 
     async exportCSV() {
