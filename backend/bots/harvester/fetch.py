@@ -3,6 +3,7 @@
 RateLimiter et HttpxFetcher prennent clock/sleep/client injectables → test
 offline déterministe (httpx.MockTransport, pas de réseau, pas d'horloge réelle).
 Les tiers curl_cffi / stealth / unblocker arrivent en P3."""
+import re
 import time
 from typing import Any, Callable, Optional
 
@@ -39,6 +40,25 @@ _CHALLENGE_TOKENS = (
 def is_challenge(text):
     t = (text or "").lower()
     return any(tok in t for tok in _CHALLENGE_TOKENS)
+
+
+_META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)""", re.IGNORECASE)
+
+
+def page_text(resp):
+    """Texte de la page. Sans charset dans l'en-tête, c'est celui de son <meta> qui
+    compte, comme dans un navigateur : sinon une page ancienne perd ses accents."""
+    if "charset" not in (resp.headers.get("Content-Type") or "").lower():
+        m = _META_CHARSET.search(resp.content[:4096])
+        name = m.group(1).decode("ascii", "ignore").lower() if m else ""
+        if name in ("iso-8859-1", "latin1", "latin-1", "ascii", "us-ascii"):
+            name = "cp1252"           # règle des navigateurs (« € » et « – » compris)
+        if name and not name.startswith("utf"):
+            try:
+                return resp.content.decode(name, "replace")
+            except LookupError:       # encodage inconnu
+                pass
+    return resp.text
 
 
 def _parse_retry_after(value):
@@ -191,7 +211,7 @@ class HttpxFetcher(object):
                     last = "HTTP {0}".format(sc)
                     failure = TransientError if sc >= 500 else FetchError
                 else:
-                    text = resp.text
+                    text = page_text(resp)
                     if is_challenge(text):
                         raise PushbackError("challenge page", status=sc, retry_after=None)
                     self.last_url = str(resp.url)

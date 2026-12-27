@@ -28,7 +28,7 @@ from backend.auth.utils import get_current_user
 from backend.auth.ws_auth import user_from_token, ws_authenticate
 from backend.bots import detached_run
 from backend.bots.harvester.config import HarvestConfig
-from backend.bots.harvester.fetch import get_once
+from backend.bots.harvester.fetch import get_once, page_text
 from backend.bots.harvester.llm import _claude
 from backend.bots.harvester.policy import PII_FIELDS
 from backend.bots.harvester.recipe import Recipe
@@ -484,7 +484,7 @@ def _launch_subprocess(run_dir: str, job: Dict[str, Any]) -> None:
 def _fetch_full(url):
     """Un GET httpx unique pour l'échantillon de setup → (status, headers, text)."""
     resp = get_once(url)
-    return resp.status_code, dict(resp.headers), resp.text
+    return resp.status_code, dict(resp.headers), page_text(resp)
 
 
 def _run_setup(url, instructions):
