@@ -79,6 +79,11 @@ les deux jambes, frais de l'aller et du retour). Un test compare les deux moteur
 marché fermé). Le rejeu repart de la dernière bougie lue : une lecture par heure ne perd
 aucun stop. La reconstitution se fait donc toute seule, en moins d'une heure.
 
+**Durée bornée** : `newswatch.run_once` ne tourne qu'en un exemplaire. Un passage de plus de
+5 minutes ferait sauter le tick suivant du vrai compte. Dès qu'un téléchargement échoue, le
+passage n'en lance plus d'autre (le titre fautif attend son intervalle normal), et rien
+n'est téléchargé au-delà de 30 secondes.
+
 **Taux de change** : lus dans les bougies journalières de la paire, jamais par
 `quotes.fx_to_chf`. Cette fonction remplit un cache partagé avec le vrai compte : le jumeau
 pourrait alors changer le taux d'une exécution réelle.
