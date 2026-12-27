@@ -23,6 +23,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from pydantic import BaseModel
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
@@ -66,6 +68,11 @@ def _purge_expired(db: Session) -> None:
         db.commit()
 
 
+def _heure_locale(moment: datetime) -> str:
+    """La base garde l'heure UTC, le site affiche ce texte tel quel."""
+    return moment.replace(tzinfo=timezone.utc).astimezone().strftime("%d/%m/%Y %H:%M")
+
+
 def _serialize(inv: Invitation) -> dict:
     """Représentation d'une invitation pour le dashboard."""
     return {
@@ -75,8 +82,8 @@ def _serialize(inv: Invitation) -> dict:
         "role_name": ROLE_NAMES.get(inv.role, inv.role),
         "uses": inv.uses or 0,
         "never_expires": inv.expires_at is None,
-        "expires_at": inv.expires_at.strftime("%d/%m/%Y %H:%M") if inv.expires_at else None,
-        "created_at": inv.created_at.strftime("%d/%m/%Y %H:%M") if inv.created_at else "",
+        "expires_at": _heure_locale(inv.expires_at) if inv.expires_at else None,
+        "created_at": _heure_locale(inv.created_at) if inv.created_at else "",
     }
 
 
@@ -233,9 +240,7 @@ def join_with_invite(
 
     # Sécurité : faire RESPECTER max_uses. max_uses<=0 = illimité (rétro-compat avec
     # les anciennes invitations) ; sinon on rejette dès que le quota est atteint.
-    # Note : la condition est ré-évaluée juste avant le commit (cf. plus bas) pour
-    # limiter la fenêtre de race sur `uses` ; SQLite sérialise de toute façon les
-    # écritures via un lock fichier, donc une race triviale n'est pas exploitable.
+    # Ce contrôle évite un calcul inutile ; c'est la réservation plus bas qui fait foi.
     max_uses = invitation.max_uses or 0
     if max_uses > 0 and (invitation.uses or 0) >= max_uses:
         raise HTTPException(status_code=400, detail="Cette invitation est épuisée")
@@ -260,19 +265,25 @@ def join_with_invite(
         invited_by=invitation.created_by,
         token_version=new_token_version(),
     )
-    db.add(new_user)
 
-    # Re-vérif anti-race juste avant l'incrément : si un autre join concurrent a
-    # épuisé le quota entre-temps, on refuse plutôt que de dépasser max_uses.
-    if max_uses > 0 and (invitation.uses or 0) >= max_uses:
+    # Une place se réserve en UNE requête, dans la même transaction que le compte :
+    # deux inscriptions simultanées ne peuvent pas prendre la même.
+    reservee = db.query(Invitation).filter(
+        Invitation.id == invitation.id,
+        or_(Invitation.max_uses <= 0, Invitation.uses < Invitation.max_uses),
+    ).update({"uses": Invitation.uses + 1, "used_at": datetime.now(timezone.utc)},
+             synchronize_session=False)
+    if not reservee:
         db.rollback()
         raise HTTPException(status_code=400, detail="Cette invitation est épuisée")
 
-    # Incrément du compteur d'utilisation, committé IMMÉDIATEMENT avec la création
-    # du compte (transaction unique) → le quota est durci dès le 1er usage.
-    invitation.uses = (invitation.uses or 0) + 1
+    db.add(new_user)
+    try:
+        db.flush()          # donne son numéro au compte
+    except IntegrityError:  # même nom créé entre-temps
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Ce nom d'utilisateur est déjà pris")
     invitation.used_by = new_user.id
-    invitation.used_at = datetime.now(timezone.utc)
 
     db.commit()
     db.refresh(new_user)
