@@ -388,7 +388,8 @@ def test_moved_remote_ref_is_pushed(tmp_path):
     sent = []
     out = _run(tmp_path, popen, _git("a", "b", "b"), sent=sent)
     assert out["outcome"] == "pushed" and out["pushed"] is True
-    assert sent[-1] == "fix poussé : %s" % out["signature"]
+    assert sent[-1] == ("fix poussé par la session, sans contrôle du médic : %s"
+                        % out["signature"])
 
 
 # --------------------------------------------------------------------------- #
@@ -399,7 +400,7 @@ def test_dossier_gives_the_exact_test_command_with_current_interpreter():
     f = medic.Failure(medic.FAIL_LLM, "llm_failed:abc", "d")
     d = medic.build_dossier(f, {}, "2026-08-30T10:00:00")
     assert "Lance les tests avec : `%s -m pytest backend/bots/tests -q`" % shlex.quote(sys.executable) in d
-    assert "clone dédié" in d and "medic-fix:main" in d
+    assert "clone dédié" in d and "`git commit` sur `medic-fix`" in d
 
 
 # --------------------------------------------------------------------------- #
@@ -465,6 +466,7 @@ def test_session_script_no_longer_contains_git(tmp_path):
     assert cmds[0].startswith("git stash push --include-untracked")
     assert cmds[1] == "git fetch origin"
     assert cmds[2] == "git checkout -B medic-fix origin/main"
+    assert cmds[3].startswith("git config --replace-all remote.origin.pushurl ")
     wd = str(tmp_path / "medic-work")
     assert all(kw["cwd"] == wd for _, kw in git.seen)
 
@@ -502,14 +504,15 @@ def test_foreign_push_during_session_is_not_pushed(tmp_path):
     assert out["outcome"] == "reported" and out["pushed"] is False
 
 
-def test_session_commit_not_on_remote_is_not_pushed(tmp_path):
-    out = _run(tmp_path, _popen_factory(rc=0, log_text="ok\n"), _git("a", "b", "a"))
-    assert out["outcome"] == "reported"
-
-
-def test_session_commit_not_on_remote_after_foreign_push_is_not_pushed(tmp_path):
-    out = _run(tmp_path, _popen_factory(rc=0, log_text="ok\n"), _git("a", "b", "c"))
-    assert out["outcome"] == "reported"
+@pytest.mark.parametrize("remote", ["a", "c"])
+def test_session_commit_that_the_medic_refuses_is_a_failure(tmp_path, remote):
+    """Un commit resté dans le clone n'est plus un « rapport sans fix ». Ici le faux
+    git ne montre aucun fichier changé : le médic refuse (vrais dépôts :
+    ``test_coach_medic_envoi.py``)."""
+    git = _git("a", "b", remote)
+    out = _run(tmp_path, _popen_factory(rc=0, log_text="ok\n"), git)
+    assert out["outcome"] == "failed" and out["pushed"] is False
+    assert not any(" push " in c and "stash" not in c for c in git.commands())
 
 
 def test_pushed_wins_over_nonzero_rc_and_keeps_rc_and_error(tmp_path):
@@ -551,4 +554,4 @@ def test_dossier_exit_gates_compare_with_the_baseline():
     assert "test_paper_*" in d and "test_coach_*" in d and "test_tvcoach_*" in d
     assert "message de commit" in d and "test_mc_agent_*" in d
     assert "au moindre doute" in d.lower() and "rapport.md" in d
-    assert "git push origin medic-fix:main" in d
+    assert "NE POUSSE PAS" in d and "git push" not in d
