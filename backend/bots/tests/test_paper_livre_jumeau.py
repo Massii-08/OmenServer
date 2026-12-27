@@ -711,16 +711,17 @@ def test_a_share_split_leaves_the_line_unmeasured(desk, side, stop, seen, scale)
                    sudden if seen == "inside one reading" else rewritten)
     desk.run("2026-11-05T10:00:00")
 
-    def told(at):
-        view = desk.view(at, prices={"SPLT.SW": 100.0 * scale})
+    def told(at, prices=None):
+        view = desk.view(at, prices=prices)
         (row,) = view["rows"]
         assert (row["twin"]["status"], row["twin"]["why"]) == ("unmeasured", "split")
+        assert (row["approx"], row["approx_why"]) == (False, [])
         assert (row["twin"]["pnl_chf"], row["diff_chf"], row["matured"]) == (
             None, None, False)
         assert (view["n_split"], view["n_unmeasured"], view["n_pending_scan"]) == (
             1, 0, 0)
         assert [view[k]["n"] for k in ("total", "matured", "judged")] == [0, 0, 0]
-    told("2026-11-05T10:00:00")
+    told("2026-11-05T10:00:00", {"SPLT.SW": 100.0 * scale})
     (first,) = lots()
     assert first["checked_price"] == (None if seen == "at the first reading" else 100.0)
 
@@ -732,7 +733,7 @@ def test_a_share_split_leaves_the_line_unmeasured(desk, side, stop, seen, scale)
     assert lots() == [dict(first, tried_at="2026-11-05T16:00:00")]
     for day in range(6, 21):
         desk.run("2026-11-%02dT12:00:00" % day)
-    told("2026-11-20T12:00:00")
+    told("2026-11-20T12:00:00")            # sans cours à l'écran : pas « approximatif »
 
 
 def test_a_wrong_price_of_one_day_heals(desk):
@@ -2003,6 +2004,8 @@ def test_a_line_without_any_candle_is_unmeasured_and_heals(desk, trouble):
     view = desk.view("2026-11-03T10:00:00", prices={name: 101.0})
     twin_side = view["rows"][0]["twin"]
     assert (twin_side["status"], twin_side["why"]) == ("unmeasured", "no_data")
+    # Rien de mesuré, donc rien d'approché : même sans cours à l'écran.
+    assert desk.view("2026-11-03T10:00:00")["rows"][0]["approx_why"] == []
     assert view["rows"][0]["diff_chf"] is None
     assert (view["n_unmeasured"], view["n_pending_scan"], view["total"]["n"]) == (1, 0, 0)
     assert view["n_split"] == 0

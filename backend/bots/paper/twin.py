@@ -988,7 +988,7 @@ def _row(line_id: str, line: Dict[str, Any], real: Dict[str, Any], book: Any,
     twin_closed = len(out) == len(lots)
     unmeasured = any(lot["status"] == "unmeasured" for lot in lots)
     stale = stale and not twin_closed
-    approx_why = _doubts(line, trades, stale)
+    approx_why = _doubts(line, trades, stale and not unmeasured)
     assumed = any(lot["deadline_assumed"] for lot in lots)
     twin_last = max(out, key=lambda lot: _epoch(lot["exit_at"]), default=None)
     kinds = {_kind(t, lots, side) for t in trades}

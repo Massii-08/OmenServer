@@ -207,6 +207,11 @@ simulés, trades indépendants). Avec cette règle : 2 % sur 240 trades. Un test
 - Les 2 % supposent des trades indépendants. Des lignes ouvertes la même semaine bougent
   ensemble : par grappes de trois, corrélées à 0,3, le même calcul donne 7 % (38 % avec
   l'ancienne lecture). Un premier verdict à 30 trades reste donc un indice, pas une preuve.
+- Les défauts connus du vrai moteur (piège 81c) ne touchent que le réel, donc le coach. Le plus
+  fréquent compare un stop resserré aux cours du matin : sur 180 lignes simulées, 6 % sont
+  vendues à tort, soit 0,6 CHF de moins par trade en moyenne (± 0,4). Il ne fait pas un verdict.
+- `both` n'écarte que des écarts favorables au coach (un objectif encaissé contre un stop) : c'est
+  prudent, pas neutre. Ces lignes restent dans le total et à l'écran.
 - Un objectif PARTIEL puis le stop de départ dans la même bougie : le jumeau copie la sortie au
   stop, donc la ligne n'est pas `both` et compte, alors que l'ordre des deux est inconnu.
 - Le seuil de 1,4 arrête une division 3 pour 2 et laisse passer un krach de 28 % en une
