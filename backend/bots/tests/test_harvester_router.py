@@ -507,6 +507,32 @@ def test_export_strips_manual_solve_from_plan(tmp_path, monkeypatch):
     assert cfg["plan"].get("fetch_tier") == "stealth"
 
 
+def test_export_ne_livre_aucun_identifiant_du_plan(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    c, _ = make_client(tmp_path, monkeypatch)
+    body = json.loads(json.dumps(GOOD_BODY))
+    body["plan"] = {
+        "fetch_tier": "stealth",
+        "proxy": {"server": "http://proxy.test:8000", "username": "FACTICE-u",
+                  "password": "FACTICE-p"},
+        "unblocker_endpoint": "https://FACTICE-e:x@api.test/v1/?apikey=FACTICE-q",
+        "unblocker_params": {"js_render": "true", "session_token": "FACTICE-t",
+                             "own_proxy": "http://FACTICE-o:x@proxy.test"},
+    }
+    job_id = c.post("/api/bots/harvester/run", json=body).json()["job_id"]
+    r = c.post("/api/bots/harvester/export/{0}".format(job_id))
+    assert r.status_code == 200
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    livre = "\n".join(z.read(n).decode("utf-8") for n in z.namelist())
+    assert "FACTICE" not in livre
+    plan = json.loads(z.read("config.json"))["plan"]
+    assert "proxy" not in plan
+    # Ce qui n'est pas secret reste : le client sait quel fournisseur et quelles options.
+    assert plan["unblocker_endpoint"] == "https://api.test/v1/"
+    assert plan["unblocker_params"] == {"js_render": "true"}
+
+
 # ---- faille #5 : job_id assaini (uuid hex 32) sur status/data/stop --------
 
 def test_status_rejects_malformed_job_id(tmp_path, monkeypatch):

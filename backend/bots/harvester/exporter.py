@@ -142,6 +142,12 @@ supprime `store.json` puis relance.
 Si la config utilise `fetch_tier="unblocker"`, renseigne ta clé provider via les
 variables d'environnement (voir `.env.example`).
 
+## Proxy (optionnel)
+
+Aucun proxy n'est livré. Pour en utiliser un avec le tier navigateur, ajoute dans
+`plan`, dans `config.json` :
+`"proxy": {"server": "http://hote:port", "username": "...", "password": "..."}`.
+
 ---
 Généré par OmenServer · AI Harvester — runtime 100% déterministe.
 '''

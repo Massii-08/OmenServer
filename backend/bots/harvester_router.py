@@ -648,6 +648,28 @@ def clear_telegram_config(current_user: User = Depends(get_current_user)):
     return {"configured": False}
 
 
+# 🔒 retirés du plan livré : la clé débloqueur et le proxy de l'admin (le client met
+# les SIENS, cf. .env.example et README du zip) ET les options de résolution manuelle
+# (manual_solve* n'ont aucun sens côté client — ni dashboard, ni noVNC, ni Telegram
+# pour résoudre — et stalleraient une cible challengée jusqu'au timeout).
+_CLIENT_STRIP = ("unblocker_key", "proxy", "manual_solve", "manual_solve_timeout")
+_SECRET_NAME = re.compile(r"key|token|secret|pass|auth|credential", re.IGNORECASE)
+
+
+def _client_plan(plan) -> Dict[str, Any]:
+    """Plan livré au client : ni clé, ni identifiant, ni option propre à ce serveur."""
+    out = {k: v for k, v in (plan or {}).items() if k not in _CLIENT_STRIP}
+    if out.get("unblocker_endpoint"):      # reste, sans identifiants ni paramètres
+        p = urlparse(str(out["unblocker_endpoint"]))
+        out["unblocker_endpoint"] = "{0}://{1}{2}".format(
+            p.scheme, p.netloc.rsplit("@", 1)[-1], p.path)
+    if isinstance(out.get("unblocker_params"), dict):
+        out["unblocker_params"] = {
+            k: v for k, v in out["unblocker_params"].items()
+            if not _SECRET_NAME.search(str(k)) and "@" not in str(v)}
+    return out
+
+
 @router.post("/export/{job_id}")
 def export_harvester(job_id: str, current_user: User = Depends(get_current_user)):
     """Génère le package client STANDALONE (zip) à partir d'un harvest validé :
@@ -664,18 +686,10 @@ def export_harvester(job_id: str, current_user: User = Depends(get_current_user)
             raise HTTPException(
                 status_code=400,
                 detail="Recette PII, export refusé: '{0}'".format(name))
-    # 🔒 ne JAMAIS livrer la clé débloqueur de l'admin au client (si posée dans le
-    # plan par-run) — le client met la SIENNE via .env (cf. .env.example du zip).
-    # secrets/serveur-only retirés du plan livré : la clé débloqueur de l'admin
-    # ET les options de résolution manuelle (manual_solve* n'ont aucun sens côté
-    # client — ni dashboard, ni noVNC, ni Telegram pour résoudre — et stalleraient
-    # une cible challengée jusqu'au timeout).
-    _client_strip = ("unblocker_key", "manual_solve", "manual_solve_timeout")
-    safe_plan = {k: v for k, v in (cfg.plan or {}).items() if k not in _client_strip}
     client_config = {
         "url": cfg.url,
         "recipe": cfg.recipe.to_dict(),
-        "plan": safe_plan,
+        "plan": _client_plan(cfg.plan),
         "pacing": cfg.pacing,
         "feed_key": secrets.token_urlsafe(24),   # clé dédiée au client
     }
