@@ -165,7 +165,7 @@ const SvAccess = {
             return;
         }
         if (hostPort < 1024 || hostPort > 65535) {
-            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = 'Port hôte : 1024-65535'; }
+            if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = Lang.t('sv.acc.port_range'); }
             return;
         }
 

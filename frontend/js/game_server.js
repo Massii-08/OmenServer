@@ -87,9 +87,9 @@ const GameServer = {
  ${Lang.t('common.loading')}
  </div></div><!-- Modal création --><div id="create-modal" class="modal-overlay"><div class="modal" style="max-width: 520px;"><h2 class="modal-title">${Lang.t('gs.new_server')}</h2><div class="form-group"><label class="form-label">${Lang.t('gs.game_label')}</label><select class="form-input" id="server-game-type" onchange="GameServer.onGameChange()">
  ${gameOptions}
- </select></div><div id="game-description" style="font-size: 12px; color: var(--text-muted); margin-top: -12px; margin-bottom: 16px;"></div><div class="form-group"><label class="form-label">${Lang.t('gs.server_name')}</label><input type="text" class="form-input" id="server-name" placeholder="Mon serveur" /></div><div class="form-group" id="server-type-group"><label class="form-label">${Lang.t('gs.server_type')}</label><select class="form-input" id="server-type-select"><option value="VANILLA">Vanilla</option><option value="PAPER" selected>Paper (recommandé)</option><option value="SPIGOT">Spigot</option><option value="BUKKIT">Bukkit</option><option value="PURPUR">Purpur</option><option value="FORGE">Forge</option><option value="NEOFORGE">NeoForge</option><option value="FABRIC">Fabric</option><option value="QUILT">Quilt</option><option value="MOHIST">Mohist</option><option value="CATSERVER">CatServer</option><option value="PUFFERFISH">Pufferfish</option></select></div><div class="form-group" id="version-group"><label class="form-label">${Lang.t('gs.version')}</label><select class="form-input" id="server-version"><option value="LATEST">Dernière version (LATEST)</option><option value="1.21.4">1.21.4</option><option value="1.21.3">1.21.3</option><option value="1.21.2">1.21.2</option><option value="1.21.1">1.21.1</option><option value="1.21">1.21</option><option value="1.20.6">1.20.6</option><option value="1.20.4">1.20.4</option><option value="1.20.2">1.20.2</option><option value="1.20.1">1.20.1</option><option value="1.19.4">1.19.4</option><option value="1.19.2">1.19.2</option><option value="1.18.2">1.18.2</option><option value="1.17.1">1.17.1</option><option value="1.16.5">1.16.5</option><option value="1.15.2">1.15.2</option><option value="1.14.4">1.14.4</option><option value="1.13.2">1.13.2</option><option value="1.12.2">1.12.2</option><option value="1.12">1.12</option><option value="1.11.2">1.11.2</option><option value="1.10.2">1.10.2</option><option value="1.9.4">1.9.4</option><option value="1.8.9">1.8.9</option><option value="1.8.8">1.8.8</option><option value="1.7.10">1.7.10</option><option value="CUSTOM">Version personnalisée...</option></select><input type="text" class="form-input" id="server-version-custom" placeholder="Ex: 1.12.2, 23w13a (snapshot)..." style="display:none;margin-top:8px;" /></div><!-- Choix modpack (affiché pour Forge/Fabric/NeoForge/Quilt) --><div id="modpack-choice-group" style="display:none;"><label class="form-label">${Lang.t('gs.install_mode')}</label><div style="display:flex;gap:8px;margin-bottom:12px;"><button type="button" id="modpack-mode-blank" class="btn btn-primary btn-sm" onclick="GameServer.setModpackMode('blank')" style="flex:1;padding:10px;">
+ </select></div><div id="game-description" style="font-size: 12px; color: var(--text-muted); margin-top: -12px; margin-bottom: 16px;"></div><div class="form-group"><label class="form-label">${Lang.t('gs.server_name')}</label><input type="text" class="form-input" id="server-name" placeholder="${Lang.t('gs.name_hint')}" /></div><div class="form-group" id="server-type-group"><label class="form-label">${Lang.t('gs.server_type')}</label><select class="form-input" id="server-type-select"><option value="VANILLA">Vanilla</option><option value="PAPER" selected>Paper (${Lang.t('gs.recommended')})</option><option value="SPIGOT">Spigot</option><option value="BUKKIT">Bukkit</option><option value="PURPUR">Purpur</option><option value="FORGE">Forge</option><option value="NEOFORGE">NeoForge</option><option value="FABRIC">Fabric</option><option value="QUILT">Quilt</option><option value="MOHIST">Mohist</option><option value="CATSERVER">CatServer</option><option value="PUFFERFISH">Pufferfish</option></select></div><div class="form-group" id="version-group"><label class="form-label">${Lang.t('gs.version')}</label><select class="form-input" id="server-version"><option value="LATEST">${Lang.t('gs.version_latest')} (LATEST)</option><option value="1.21.4">1.21.4</option><option value="1.21.3">1.21.3</option><option value="1.21.2">1.21.2</option><option value="1.21.1">1.21.1</option><option value="1.21">1.21</option><option value="1.20.6">1.20.6</option><option value="1.20.4">1.20.4</option><option value="1.20.2">1.20.2</option><option value="1.20.1">1.20.1</option><option value="1.19.4">1.19.4</option><option value="1.19.2">1.19.2</option><option value="1.18.2">1.18.2</option><option value="1.17.1">1.17.1</option><option value="1.16.5">1.16.5</option><option value="1.15.2">1.15.2</option><option value="1.14.4">1.14.4</option><option value="1.13.2">1.13.2</option><option value="1.12.2">1.12.2</option><option value="1.12">1.12</option><option value="1.11.2">1.11.2</option><option value="1.10.2">1.10.2</option><option value="1.9.4">1.9.4</option><option value="1.8.9">1.8.9</option><option value="1.8.8">1.8.8</option><option value="1.7.10">1.7.10</option><option value="CUSTOM">${Lang.t('gs.version_custom')}</option></select><input type="text" class="form-input" id="server-version-custom" placeholder="Ex: 1.12.2, 23w13a (snapshot)..." style="display:none;margin-top:8px;" /></div><!-- Choix modpack (affiché pour Forge/Fabric/NeoForge/Quilt) --><div id="modpack-choice-group" style="display:none;"><label class="form-label">${Lang.t('gs.install_mode')}</label><div style="display:flex;gap:8px;margin-bottom:12px;"><button type="button" id="modpack-mode-blank" class="btn btn-primary btn-sm" onclick="GameServer.setModpackMode('blank')" style="flex:1;padding:10px;">
  ${Lang.t('gs.blank_server')}<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('gs.blank_hint')}</span></button><button type="button" id="modpack-mode-modpack" class="btn btn-secondary btn-sm" onclick="GameServer.setModpackMode('modpack')" style="flex:1;padding:10px;">
- ${Lang.t('gs.modpack_cf')}<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('gs.modpack_hint')}</span></button></div><div id="modpack-search-area" style="display:none;"><div style="display:flex;gap:6px;margin-bottom:8px;"><input id="modpack-search-q" class="form-input" placeholder="${Lang.t('gs.search_modpack')}" style="flex:1;" onkeydown="if(event.key==='Enter')GameServer.searchModpacks()" /><button class="btn btn-primary btn-sm" onclick="GameServer.searchModpacks()">Search</button></div><div id="modpack-results" style="max-height:200px;overflow-y:auto;"></div><div id="modpack-selected" style="display:none;background:var(--accent-dim);border:1px solid rgba(74,222,128,0.3);border-radius:8px;padding:10px;margin-top:8px;"></div></div></div><div class="form-group" id="custom-image-group" style="display: none;"><label class="form-label">${Lang.t('gs.docker_image')}</label><input type="text" class="form-input" id="server-custom-image" placeholder="mon-image:latest" /></div><div style="display: flex; gap: 12px;"><input type="hidden" id="server-port" value="25565" /><div class="form-group" style="flex: 1;"><label class="form-label">${Lang.t('gs.ram')}</label><input type="number" class="form-input" id="server-memory" value="2" step="0.5" min="0.5" /></div></div><div id="create-error" class="login-error"></div><div id="create-loading" class="hidden" style="text-align: center; padding: 12px; color: var(--text-muted); font-size: 13px;">
+ ${Lang.t('gs.modpack_cf')}<br><span style="font-size:10px;font-weight:400;opacity:0.8;">${Lang.t('gs.modpack_hint')}</span></button></div><div id="modpack-search-area" style="display:none;"><div style="display:flex;gap:6px;margin-bottom:8px;"><input id="modpack-search-q" class="form-input" placeholder="${Lang.t('gs.search_modpack')}" style="flex:1;" onkeydown="if(event.key==='Enter')GameServer.searchModpacks()" /><button class="btn btn-primary btn-sm" onclick="GameServer.searchModpacks()">${Lang.t('sv.mod.search')}</button></div><div id="modpack-results" style="max-height:200px;overflow-y:auto;"></div><div id="modpack-selected" style="display:none;background:var(--accent-dim);border:1px solid rgba(74,222,128,0.3);border-radius:8px;padding:10px;margin-top:8px;"></div></div></div><div class="form-group" id="custom-image-group" style="display: none;"><label class="form-label">${Lang.t('gs.docker_image')}</label><input type="text" class="form-input" id="server-custom-image" placeholder="mon-image:latest" /></div><div style="display: flex; gap: 12px;"><input type="hidden" id="server-port" value="25565" /><div class="form-group" style="flex: 1;"><label class="form-label">${Lang.t('gs.ram')}</label><input type="number" class="form-input" id="server-memory" value="2" step="0.5" min="0.5" /></div></div><div id="create-error" class="login-error"></div><div id="create-loading" class="hidden" style="text-align: center; padding: 12px; color: var(--text-muted); font-size: 13px;">
  ${Lang.t('gs.creating')}
  </div><div id="create-buttons" class="flex gap-2 mt-4"><button class="btn btn-primary" onclick="GameServer.createServer()">${Lang.t('gs.create_btn')}</button><button class="btn btn-secondary" onclick="GameServer.hideCreateModal()">${Lang.t('gs.cancel')}</button></div></div></div><!-- Modal console live --><div id="logs-modal" class="modal-overlay"><div class="modal" style="max-width: 800px;"><div class="flex justify-between items-center mb-4"><div class="flex items-center gap-3"><h2 class="modal-title" style="margin: 0;">${Lang.t('gs.console_live')}</h2><span id="console-status" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg-elev-2); color: var(--text-muted);">${Lang.t('gs.disconnected')}</span></div><button class="btn btn-secondary btn-sm" onclick="GameServer.hideLogsModal()">${Lang.t('gs.close')}</button></div><div id="server-logs" class="console" style="height: 400px; overflow-y: auto; font-size: 12px; line-height: 1.6;">${Lang.t('gs.connecting')}</div><div style="display: flex; gap: 8px; margin-top: 8px;"><input type="text" class="form-input" id="console-command" placeholder="${Lang.t('gs.send_cmd')}" style="flex: 1; font-family: monospace; font-size: 13px;" onkeydown="if(event.key==='Enter') GameServer.sendCommand()" /><button class="btn btn-primary" onclick="GameServer.sendCommand()">${Lang.t('gs.send')}</button></div></div></div><!-- Modal sauvegardes --><div id="backups-modal" class="modal-overlay"><div class="modal" style="max-width: 650px;"><div class="flex justify-between items-center mb-4"><h2 class="modal-title" style="margin: 0;">${Lang.t('gs.backups_title')}</h2><div class="flex gap-2"><button class="btn btn-primary btn-sm" id="backup-create-btn" onclick="GameServer.createBackup()">
  ${Lang.t('gs.backup_now')}
@@ -199,13 +199,13 @@ const GameServer = {
  if (!q) return;
  const el = document.getElementById('modpack-results');
  if (!el) return;
- el.innerHTML = '<div style="color:var(--text-muted);font-size:12px;padding:8px;">Recherche…</div>';
+ el.innerHTML = '<div style="color:var(--text-muted);font-size:12px;padding:8px;">' + Lang.t('sv.mod.searching_curseforge') + '</div>';
 
  const r = await Auth.apiCall(`/api/mods/search?q=${encodeURIComponent(q)}&category=modpacks`);
- if (!r || !r.ok) { el.innerHTML = '<div style="color:var(--danger);font-size:12px;">Erreur CurseForge</div>'; return; }
+ if (!r || !r.ok) { el.innerHTML = `<div style="color:var(--danger);font-size:12px;">${esc(await Auth.motif(r))}</div>`; return; }
  const data = await r.json();
  const mods = data.mods || [];
- if (mods.length === 0) { el.innerHTML = '<div style="color:var(--text-muted);font-size:12px;">Aucun résultat</div>'; return; }
+ if (mods.length === 0) { el.innerHTML = `<div style="color:var(--text-muted);font-size:12px;">${Lang.t('sv.mod.no_results')}</div>`; return; }
 
  el.innerHTML = mods.map(m => {
  const dl = m.downloads > 1000000 ? `${(m.downloads/1000000).toFixed(1)}M` : m.downloads > 1000 ? `${Math.round(m.downloads/1000)}k` : m.downloads;
@@ -244,7 +244,7 @@ const GameServer = {
  return;
  }
 
- versEl.innerHTML = `<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">${files.length} version(s) :</div>` +
+ versEl.innerHTML = `<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">${files.length} ${Lang.t('sv.ver.versions_available')}</div>` +
  files.map(f => {
  const mcVers = (f.game_versions||[]).filter(v => /^\d/.test(v)).join(', ') || '?';
  const type = f.release_type || '';
@@ -500,7 +500,7 @@ const GameServer = {
  if (modal) modal.classList.add('active');
  // Reset le bouton au cas où il était resté en "Suppression..."
  const btn = document.getElementById('delete-confirm-btn');
- if (btn) { btn.disabled = false; btn.innerHTML = 'Supprimer'; }
+ if (btn) { btn.disabled = false; btn.innerHTML = Lang.t('gs.delete_btn'); }
  },
 
  hideDeleteModal() {
@@ -509,7 +509,7 @@ const GameServer = {
  this._deleteServerId = null;
  // Reset le bouton
  const btn = document.getElementById('delete-confirm-btn');
- if (btn) { btn.disabled = false; btn.innerHTML = 'Supprimer'; }
+ if (btn) { btn.disabled = false; btn.innerHTML = Lang.t('gs.delete_btn'); }
  // Redémarrer le refresh
  this.startStatusRefresh();
  },
@@ -1046,7 +1046,7 @@ const GameServer = {
  // Si "Personnalisée" est sélectionné, utiliser le champ texte
  if (version === 'CUSTOM') {
  version = versionCustom ? versionCustom.value.trim() : 'LATEST';
- if (!version) { this.showCreateError('Entre une version personnalisée'); return; }
+ if (!version) { this.showCreateError(Lang.t('gs.version_required')); return; }
  }
  const port = parseInt(document.getElementById('server-port').value);
  const memoryGb = parseFloat(document.getElementById('server-memory').value);
@@ -1054,7 +1054,7 @@ const GameServer = {
  const customImage = document.getElementById('server-custom-image')?.value?.trim();
 
  if (!name) {
- this.showCreateError('Entre un nom pour le serveur');
+ this.showCreateError(Lang.t('gs.name_required'));
  return;
  }
 
@@ -1081,9 +1081,7 @@ const GameServer = {
  // Adapter le message de chargement
  const loadingEl = document.getElementById('create-loading');
  if (loadingEl) {
- loadingEl.textContent = this._cfPageUrl
- ? 'Création du serveur + téléchargement du modpack… Ça peut prendre plusieurs minutes.'
- : 'Téléchargement de l\'image Docker… Ça peut prendre quelques minutes la première fois.';
+ loadingEl.textContent = Lang.t(this._cfPageUrl ? 'gs.creating_modpack' : 'gs.creating');
  }
 
  const response = await Auth.apiCall('/api/servers/', {

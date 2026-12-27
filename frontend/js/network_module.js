@@ -332,7 +332,7 @@ const NetworkModule = {
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;">
                     <div>
                         <label class="form-label">${Lang.t('net.wol_name')}</label>
-                        <input id="wol-name" class="form-input" placeholder="PC Bureau" />
+                        <input id="wol-name" class="form-input" placeholder="PC-1" />
                     </div>
                     <div>
                         <label class="form-label">${Lang.t('net.wol_mac')}</label>

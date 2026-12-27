@@ -250,8 +250,8 @@ const BotsModule = {
 
  const actions = [
  b.status === 'running'
- ? `<button class="btn btn-ghost btn-sm danger-action" onclick="event.stopPropagation();BotsModule.stopBot(${b.id})">Stop</button>`
- : `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.startBot(${b.id})">Start</button>`,
+ ? `<button class="btn btn-ghost btn-sm danger-action" onclick="event.stopPropagation();BotsModule.stopBot(${b.id})">${Lang.t('common.stop')}</button>`
+ : `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.startBot(${b.id})">${Lang.t('common.start')}</button>`,
  canManage ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.openEditor(${b.id})">Code</button>` : '',
  canManage ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();BotsModule.showScheduler(${b.id})">${Lang.t('bots.schedule')}</button>` : '',
  isOwner ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();SharingModal.open(${b.id},'bot')" title="${Lang.t('sharing.title')}">${(Lang.t('sharing.share_btn')||'').startsWith('sharing.') ? 'Share' : Lang.t('sharing.share_btn')}</button>` : '',
@@ -292,7 +292,7 @@ const BotsModule = {
  if (!form) return;
  form.style.display = 'block';
  form.innerHTML = `
- <div class="card"><h3 style="margin:0 0 16px;">${Lang.t('bots.create')}</h3><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;"><div><label class="form-label">${Lang.t('bots.name')}</label><input id="bot-name" class="form-input" placeholder="Mon bot trading" /></div><div><label class="form-label">Type</label><select id="bot-type" class="form-input"><option value="custom">Custom</option><option value="trading">Trading</option><option value="gaming">Gaming</option><option value="scraper">Scraper</option><option value="analysis">${Lang.t('bots.analysis')}</option></select></div><div><label class="form-label">Description</label><input id="bot-desc" class="form-input" placeholder="Ce bot fait..." /></div></div><div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" onclick="BotsModule.createBot()">${Lang.t('common.save')}</button><button class="btn btn-secondary" onclick="document.getElementById('bot-create-form').style.display='none'">${Lang.t('common.cancel')}</button><span id="bot-create-msg" style="font-size:13px;"></span></div></div>`;
+ <div class="card"><h3 style="margin:0 0 16px;">${Lang.t('bots.create')}</h3><div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;"><div><label class="form-label">${Lang.t('bots.name')}</label><input id="bot-name" class="form-input" placeholder="${Lang.t('bots.name_hint')}" /></div><div><label class="form-label">Type</label><select id="bot-type" class="form-input"><option value="custom">Custom</option><option value="trading">Trading</option><option value="gaming">Gaming</option><option value="scraper">Scraper</option><option value="analysis">${Lang.t('bots.analysis')}</option></select></div><div><label class="form-label">Description</label><input id="bot-desc" class="form-input" placeholder="Ce bot fait..." /></div></div><div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" onclick="BotsModule.createBot()">${Lang.t('common.save')}</button><button class="btn btn-secondary" onclick="document.getElementById('bot-create-form').style.display='none'">${Lang.t('common.cancel')}</button><span id="bot-create-msg" style="font-size:13px;"></span></div></div>`;
  },
 
  async createBot() {
@@ -421,7 +421,7 @@ const BotsModule = {
  ${t.last_run ? ` · ${Lang.t('bots.last_run')}: ${new Date(t.last_run).toLocaleString(locale)}` : ''}
  </div></div><div style="display:flex;gap:6px;align-items:center;"><span style="font-size:11px;padding:2px 8px;border-radius:4px;background:${t.enabled ? 'rgba(74,222,128,0.15)' : 'rgba(255,255,255,0.05)'};color:${t.enabled ? 'var(--accent)' : 'var(--text-muted)'};">
  ${t.enabled ? ' ' + Lang.t('scheduler.active') : ' ' + Lang.t('scheduler.inactive')}
- </span><button class="btn btn-sm btn-secondary" onclick="BotsModule.toggleBotTask(${t.id}, ${botId})" title="${t.enabled ? 'Pause' : 'Resume'}">${t.enabled ? 'Pause' : 'Resume'}</button><button class="btn btn-sm btn-secondary" onclick="BotsModule.deleteBotTask(${t.id}, ${botId})" style="color:var(--danger);" title="Delete">Del</button></div></div>`;
+ </span><button class="btn btn-sm btn-secondary" onclick="BotsModule.toggleBotTask(${t.id}, ${botId})">${Lang.t(t.enabled ? 'common.pause' : 'common.resume')}</button><button class="btn btn-sm btn-secondary" onclick="BotsModule.deleteBotTask(${t.id}, ${botId})" style="color:var(--danger);">${Lang.t('common.delete')}</button></div></div>`;
  }).join('')}
  </div>
  `}
@@ -922,7 +922,7 @@ const BotsModule = {
  ? data.logs.map((l, i) => `
  <div class="yield-log-line"><span class="yield-log-num">${i + 1}</span><span class="yield-log-content">${l.replace(/</g, '&lt;')}</span></div>
  `).join('')
- : '<div style="color:#6b7280;text-align:center;padding:20px;">No logs</div>'
+ : '<div style="color:#6b7280;text-align:center;padding:20px;">—</div>'
  }
  </div></div>
  `;
@@ -3328,14 +3328,14 @@ const BotsModule = {
  oninput="BotsModule._scannerState.minYield=parseFloat(this.value);document.getElementById('scanner-yield-value').textContent=this.value+'%'"><span style="font-size:11px;color:var(--text-muted);">10%</span></div></div><!-- Task 15 — Target count (renamed from "max results") --><div class="yield-threshold-container" style="margin-bottom:14px;padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><label style="font-size:13px;font-weight:600;"> ${Lang.t('scanner.target_count')}</label><span id="scanner-targetcount-value" style="font-size:14px;font-weight:700;color:var(--accent);">${s.targetCount}</span></div><div style="display:flex;align-items:center;gap:10px;"><span style="font-size:11px;color:var(--text-muted);">1</span><input type="range" id="scanner-targetcount-slider" min="1" max="100" step="1" value="${s.targetCount}"
  style="flex:1;accent-color:var(--accent);cursor:pointer;"
  oninput="BotsModule._scannerState.targetCount=parseInt(this.value);document.getElementById('scanner-targetcount-value').textContent=this.value"><span style="font-size:11px;color:var(--text-muted);">100</span></div><div style="font-size:11px;color:var(--text-muted);margin-top:4px;">${Lang.t('scanner.target_count_hint')}</div></div><!-- Scadenza + Rating + Valute --><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;"><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><label style="font-size:13px;font-weight:600;">${Lang.t('scanner.maturity')}</label><select id="scanner-maturity" class="form-input" style="margin-top:8px;"
- onchange="BotsModule._scannerState.maxMaturity=parseInt(this.value)"><option value="5" ${s.maxMaturity===5?'selected':''}>5 anni</option><option value="7" ${s.maxMaturity===7?'selected':''}>7 anni</option><option value="9" ${s.maxMaturity===9?'selected':''}>9 anni</option><option value="12" ${s.maxMaturity===12?'selected':''}>12 anni</option><option value="15" ${s.maxMaturity===15?'selected':''}>15 anni</option></select></div><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><label style="font-size:13px;font-weight:600;">⭐ ${Lang.t('scanner.rating')}</label><select id="scanner-rating" class="form-input" style="margin-top:8px;"
+ onchange="BotsModule._scannerState.maxMaturity=parseInt(this.value)"><option value="5" ${s.maxMaturity===5?'selected':''}>5 ${Lang.t('scanner.years')}</option><option value="7" ${s.maxMaturity===7?'selected':''}>7 ${Lang.t('scanner.years')}</option><option value="9" ${s.maxMaturity===9?'selected':''}>9 ${Lang.t('scanner.years')}</option><option value="12" ${s.maxMaturity===12?'selected':''}>12 ${Lang.t('scanner.years')}</option><option value="15" ${s.maxMaturity===15?'selected':''}>15 ${Lang.t('scanner.years')}</option></select></div><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);"><label style="font-size:13px;font-weight:600;">⭐ ${Lang.t('scanner.rating')}</label><select id="scanner-rating" class="form-input" style="margin-top:8px;"
  onchange="BotsModule._scannerState.minRating=this.value"><option value="BBB-" ${s.minRating==='BBB-'?'selected':''}>BBB- (IG floor)</option><option value="BBB" ${s.minRating==='BBB'?'selected':''}>BBB</option><option value="BBB+" ${s.minRating==='BBB+'?'selected':''}>BBB+</option><option value="A-" ${s.minRating==='A-'?'selected':''}>A-</option><option value="A" ${s.minRating==='A'?'selected':''}>A</option><option value="A+" ${s.minRating==='A+'?'selected':''}>A+</option><option value="AA-" ${s.minRating==='AA-'?'selected':''}>AA-</option><option value="AA" ${s.minRating==='AA'?'selected':''}>AA</option><option value="AA+" ${s.minRating==='AA+'?'selected':''}>AA+</option><option value="AAA" ${s.minRating==='AAA'?'selected':''}>AAA</option></select></div></div><!-- Valute --><div style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);margin-bottom:20px;"><label style="font-size:13px;font-weight:600;margin-bottom:8px;display:block;"> ${Lang.t('scanner.currencies')}</label><div style="display:flex;gap:12px;"><label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="scanner-eur" ${s.currencies.EUR?'checked':''}
  onchange="BotsModule._scannerState.currencies.EUR=this.checked"> EUR
  </label><label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="scanner-usd" ${s.currencies.USD?'checked':''}
  onchange="BotsModule._scannerState.currencies.USD=this.checked"> USD
  </label><label style="font-size:13px;cursor:pointer;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="scanner-gbp" ${s.currencies.GBP?'checked':''}
  onchange="BotsModule._scannerState.currencies.GBP=this.checked"> GBP
- </label></div></div><!-- Bouton admin : oublier les bonds REJETÉS (seen only ; found préservé) --><div id="scanner-reset-seen" data-admin-only="true" style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);margin-bottom:20px;display:none;"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;"><div style="font-size:12px;color:var(--text-muted);line-height:1.45;">Réévalue au prochain scan les bonds précédemment écartés (rating/yield/∅). Auto-reset 60j de toute façon.</div><button class="btn btn-secondary btn-sm" style="white-space:nowrap;" onclick="BotsModule._scannerResetSeen()">Oublier les rejetés</button></div></div><!-- Launch button --><button id="scanner-launch-btn" class="yield-launch-btn" style="background:var(--accent);"
+ </label></div></div><!-- Bouton admin : oublier les bonds REJETÉS (seen only ; found préservé) --><div id="scanner-reset-seen" data-admin-only="true" style="padding:12px 16px;background:var(--bg-elev-3);border-radius:10px;border:1px solid var(--border);margin-bottom:20px;display:none;"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;"><div style="font-size:12px;color:var(--text-muted);line-height:1.45;">${Lang.t('scanner.reset_seen_hint')}</div><button class="btn btn-secondary btn-sm" style="white-space:nowrap;" onclick="BotsModule._scannerResetSeen()">${Lang.t('scanner.reset_seen')}</button></div></div><!-- Launch button --><button id="scanner-launch-btn" class="yield-launch-btn" style="background:var(--accent);"
  onclick="BotsModule._launchScanner()" ${usage.remaining===0?'disabled':''}>
  ${usage.remaining === 0 ? Lang.t('scanner.rate_limit') : Lang.t('scanner.launch')}
  </button><div id="scanner-error-msg" style="display:none;margin-top:12px;color:var(--danger);font-size:13px;text-align:center;"></div></div>
@@ -3351,16 +3351,10 @@ const BotsModule = {
  },
 
  async _scannerResetSeen() {
-   const ok = confirm('Oublier les bonds rejetés ? Ils reconcourront au prochain scan (sinon auto-reset 60j).');
-   if (!ok) return;
-   try {
-     const resp = await Auth.apiCall('/api/bots/scanner/reset-seen', { method: 'POST' });
-     const data = await resp.json();
-     if (!resp.ok) { (typeof Toast !== 'undefined' && Toast.error) ? Toast.error(data.detail || ('HTTP ' + resp.status)) : alert(data.detail); return; }
-     (typeof Toast !== 'undefined' && Toast.success) ? Toast.success(data.message || 'Rejetés oubliés') : null;
-   } catch (e) {
-     (typeof Toast !== 'undefined' && Toast.error) ? Toast.error('reset error: ' + e.message) : alert('reset error: ' + e.message);
-   }
+   if (!confirm(Lang.t('scanner.reset_seen_confirm'))) return;
+   const r = await Auth.apiCall('/api/bots/scanner/reset-seen', { method: 'POST' });
+   if (r && r.ok) Toast.success((await r.json()).message || Lang.t('common.success'));
+   else Toast.error(await Auth.motif(r));
  },
 
  async _launchScanner() {
@@ -3373,7 +3367,7 @@ const BotsModule = {
  const s = this._scannerState;
  const currencies = Object.entries(s.currencies).filter(([,v]) => v).map(([k]) => k).join(',');
  if (!currencies) {
- if (errMsg) { errMsg.style.display = 'block'; errMsg.textContent = 'Seleziona almeno una valuta'; }
+ if (errMsg) { errMsg.style.display = 'block'; errMsg.textContent = Lang.t('scanner.pick_currency'); }
  if (btn) { btn.disabled = false; btn.textContent = Lang.t('scanner.launch'); }
  return;
  }
@@ -3489,7 +3483,7 @@ const BotsModule = {
  ? data.logs.map((l, i) => `
  <div class="yield-log-line"><span class="yield-log-num">${i + 1}</span><span class="yield-log-content">${l.replace(/</g, '&lt;')}</span></div>
  `).join('')
- : '<div style="color:#6b7280;text-align:center;padding:20px;">No logs</div>'
+ : '<div style="color:#6b7280;text-align:center;padding:20px;">—</div>'
  }
  </div></div>
  `;

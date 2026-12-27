@@ -212,11 +212,11 @@
                     const info = document.getElementById('join-role-info');
                     if (r.ok) {
                         const data = await r.json();
-                        if (info) info.textContent = `Invitation valide — Rôle : ${data.role_name}`;
+                        if (info) info.textContent = `${Lang.t('login.invite_valid')} ${data.role_name}`;
                         if (info) info.style.color = 'var(--accent)';
                     } else {
                         const err = await r.json().catch(() => ({}));
-                        if (info) info.textContent = `${err.detail || 'Code invalide'}`;
+                        if (info) info.textContent = err.detail || Lang.t('login.invite_invalid');
                         if (info) info.style.color = 'var(--danger)';
                     }
                 } catch (e) { /* silencieux */ }

@@ -125,7 +125,7 @@ const SvSettings = {
         return `<div style="margin-top:20px;display:flex;align-items:center;gap:12px;">
             <button class="btn btn-primary" onclick="SvSettings._save()">${Lang.t('sv.set_save')}</button>
             <span id="sv-set-msg" style="font-size:13px;"></span>
-            <span style="font-size:12px;color:var(--text-muted);">Un redémarrage peut être nécessaire</span>
+            <span style="font-size:12px;color:var(--text-muted);">${Lang.t('sv.cfg.restart_maybe')}</span>
         </div>`;
     },
 

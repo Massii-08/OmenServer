@@ -121,7 +121,7 @@ const WebModule = {
                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;">
                     <div>
                         <label class="form-label">${Lang.t('web.site_name')}</label>
-                        <input id="web-name" class="form-input" placeholder="Mon site" />
+                        <input id="web-name" class="form-input" placeholder="${Lang.t('web.name_hint')}" />
                     </div>
                     <div>
                         <label class="form-label">${Lang.t('web.site_type')}</label>
@@ -134,7 +134,7 @@ const WebModule = {
                     </div>
                     <div>
                         <label class="form-label">${Lang.t('web.description')}</label>
-                        <input id="web-desc" class="form-input" placeholder="Mon projet..." />
+                        <input id="web-desc" class="form-input" placeholder="${Lang.t('web.desc_hint')}" />
                     </div>
                 </div>
                 <div style="margin-bottom:12px;">

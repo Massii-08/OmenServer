@@ -66,7 +66,7 @@ const ServerView = {
  statusColor = 'var(--accent)';
  statusText = ' ' + Lang.t('sv.running');
  actionBtns = canManage ? `
- <button class="btn btn-sm btn-secondary" onclick="ServerView.action('stop')">Stop</button><button class="btn btn-sm btn-secondary" onclick="ServerView.action('restart')">Restart</button>` : '';
+ <button class="btn btn-sm btn-secondary" onclick="ServerView.action('stop')">${Lang.t('common.stop')}</button><button class="btn btn-sm btn-secondary" onclick="ServerView.action('restart')">${Lang.t('common.restart')}</button>` : '';
  } else {
  statusColor = 'var(--text-muted)';
  statusText = ' ' + Lang.t('sv.stopped');
@@ -249,7 +249,7 @@ const ServerView = {
  ${canManage ? `
  <div style="margin-bottom:20px;"><div style="font-size:13px;font-weight:600;margin-bottom:10px;color:var(--text-muted);">${Lang.t('sv.quick_actions')}</div><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;"><button class="btn btn-secondary" onclick="ServerView.switchTab('console')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.console')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('files')" style="padding:12px 8px;font-size:12px;"> ${Lang.t('sv.files')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('backups')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.backups')}</button><button class="btn btn-secondary" onclick="ServerView.switchTab('players')" style="padding:12px 8px;font-size:12px;">${Lang.t('sv.players')}</button></div></div>` : ''}
 
- <!-- Stats Docker live --><div id="sv-dash-docker" style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;font-weight:600;margin-bottom:8px;"> Docker — Ressources en temps réel</div><div style="color:var(--text-muted);font-size:12px;">${Lang.t('common.loading')}</div></div>
+ <!-- Stats Docker live --><div id="sv-dash-docker" style="background:var(--bg-elev-1);padding:16px;border-radius:10px;"><div style="font-size:13px;font-weight:600;margin-bottom:8px;"> ${Lang.t('sv.dash.docker')}</div><div style="color:var(--text-muted);font-size:12px;">${Lang.t('common.loading')}</div></div>
 
  ${canManage ? `<!-- Mini-logs (manage only) --><div style="background:var(--bg-elev-1);padding:16px;border-radius:10px;margin-top:16px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><span style="font-size:13px;font-weight:600;">${Lang.t('sv.last_logs')}</span><div style="display:flex;gap:6px;align-items:center;"><span id="sv-dash-logs-time" style="font-size:10px;color:var(--text-muted);"></span><button class="btn btn-secondary btn-sm" onclick="ServerView._refreshDashLogs()" style="font-size:11px;padding:3px 8px;">${Lang.t('common.refresh')}</button><button class="btn btn-secondary btn-sm" onclick="ServerView.switchTab('console')" style="font-size:11px;padding:3px 8px;">${Lang.t('sv.open_console')}</button></div></div><div id="sv-dash-logs" style="background:#0d1117;color:#c9d1d9;font-family:'Courier New',monospace;font-size:11px;padding:10px;border-radius:6px;height:180px;overflow-y:auto;white-space:pre-wrap;line-height:1.5;">${Lang.t('common.loading')}</div></div>` : ''}`;
  },
@@ -257,7 +257,7 @@ const ServerView = {
  _consoleTab() {
  setTimeout(() => this._startConsoleWS(), 100);
  return `
- <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;"><h2 style="margin:0;">Console</h2><div style="display:flex;gap:8px;"><span id="sv-console-status" style="font-size:11px;padding:4px 8px;border-radius:4px;background:var(--bg-elev-1);color:var(--text-muted);">⏳ ${Lang.t('gs.connecting')}</span><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-console-logs').innerHTML=''">${Lang.t('sv.console_clear')}</button></div></div><div id="sv-console-logs" style="background:#0d1117;color:#c9d1d9;font-family:'Courier New',monospace;font-size:12px;padding:12px;border-radius:8px;height:400px;overflow-y:auto;white-space:pre-wrap;line-height:1.5;"></div><div style="display:flex;gap:8px;margin-top:8px;"><input id="sv-console-input" class="form-input" placeholder="${Lang.t('gs.send_cmd')}" style="flex:1;font-family:monospace;" onkeydown="if(event.key==='Enter')ServerView.sendCommand()"/><button class="btn btn-primary" onclick="ServerView.sendCommand()">${Lang.t('gs.send')}</button></div><p style="font-size:11px;color:var(--text-muted);margin-top:8px;">Les commandes sont envoyées via rcon-cli. Exemples : <code>say Bonjour</code>, <code>list</code>, <code>op Massii_08</code></p>`;
+ <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;"><h2 style="margin:0;">Console</h2><div style="display:flex;gap:8px;"><span id="sv-console-status" style="font-size:11px;padding:4px 8px;border-radius:4px;background:var(--bg-elev-1);color:var(--text-muted);">⏳ ${Lang.t('gs.connecting')}</span><button class="btn btn-secondary btn-sm" onclick="document.getElementById('sv-console-logs').innerHTML=''">${Lang.t('sv.console_clear')}</button></div></div><div id="sv-console-logs" style="background:#0d1117;color:#c9d1d9;font-family:'Courier New',monospace;font-size:12px;padding:12px;border-radius:8px;height:400px;overflow-y:auto;white-space:pre-wrap;line-height:1.5;"></div><div style="display:flex;gap:8px;margin-top:8px;"><input id="sv-console-input" class="form-input" placeholder="${Lang.t('gs.send_cmd')}" style="flex:1;font-family:monospace;" onkeydown="if(event.key==='Enter')ServerView.sendCommand()"/><button class="btn btn-primary" onclick="ServerView.sendCommand()">${Lang.t('gs.send')}</button></div><p style="font-size:11px;color:var(--text-muted);margin-top:8px;">${Lang.t('sv.console_hint')} <code>say Bonjour</code>, <code>list</code>, <code>op Massii_08</code></p>`;
  },
 
  async _editAlias() {
@@ -330,8 +330,8 @@ const ServerView = {
 
  this._ws.onopen = () => {
  this._ws.send(JSON.stringify({ type: 'auth', token: token || '' }));
- if (statusEl) { statusEl.textContent = 'Connecté'; statusEl.style.color = 'var(--accent)'; }
- this._appendLog('--- Console connectée ---', 'var(--accent)');
+ if (statusEl) { statusEl.textContent = Lang.t('common.connected'); statusEl.style.color = 'var(--accent)'; }
+ this._appendLog(`--- ${Lang.t('sv.console_on')} ---`, 'var(--accent)');
  };
 
  this._ws.onmessage = (e) => {
@@ -354,12 +354,12 @@ const ServerView = {
  };
 
  this._ws.onclose = () => {
- if (statusEl) { statusEl.textContent = 'Déconnecté'; statusEl.style.color = 'var(--danger)'; }
- this._appendLog('--- Console déconnectée ---', 'var(--danger)');
+ if (statusEl) { statusEl.textContent = Lang.t('gs.disconnected'); statusEl.style.color = 'var(--danger)'; }
+ this._appendLog(`--- ${Lang.t('sv.console_off')} ---`, 'var(--danger)');
  };
 
  this._ws.onerror = () => {
- this._appendLog('--- Erreur de connexion WebSocket ---', 'var(--danger)');
+ this._appendLog(`--- ${Lang.t('sv.console_error')} ---`, 'var(--danger)');
  };
  },
 
@@ -554,7 +554,7 @@ const ServerView = {
  el.innerHTML = tasks.map(t => {
  const schedInfo = esc(Lang.horaire(t));
  return `
- <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${t.task_type==='backup'?'Backup':'Restart'}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="ServerView._toggleTask(${t.id})">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._deleteTask(${t.id})">${Lang.t('common.delete')}</button></div></div>`;
+ <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div><span style="font-weight:600;">${Lang.t(t.task_type==='backup'?'scheduler.backup':'scheduler.restart')}</span> · ${schedInfo} <span style="color:${t.enabled?'var(--accent)':'var(--text-muted)'};">${t.enabled?Lang.t('sv.sched.active'):Lang.t('sv.sched.inactive')}</span></div><div class="flex gap-2"><button class="btn btn-sm btn-secondary" onclick="ServerView._toggleTask(${t.id})">${t.enabled?Lang.t('common.pause'):Lang.t('common.resume')}</button><button class="btn btn-sm btn-danger" onclick="ServerView._deleteTask(${t.id})">${Lang.t('common.delete')}</button></div></div>`;
  }).join('');
  },
 
@@ -632,7 +632,7 @@ const ServerView = {
  onkeydown="if(event.key==='Enter') ServerView._fetchWorkshopItem()" /><button class="btn btn-primary" onclick="ServerView._fetchWorkshopItem()">
  ${Lang.t('sv.workshop.search_btn')}
  </button></div><div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
- Depuis Steam : page du mod → barre d'adresse → copiez le lien complet ou juste le numéro
+ ${Lang.t('sv.workshop.steam_hint')}
  </div></div><div id="sv-workshop-result"></div>`;
  },
 
@@ -671,7 +671,7 @@ const ServerView = {
  }
  <div style="flex:1;min-width:0;"><div style="font-size:16px;font-weight:700;margin-bottom:4px;">${esc(item.title || 'Mod Workshop')}</div><div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">${esc(item.description || '')}</div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;margin-bottom:6px;">
  ${item.file_size_mb ? `<span style="color:var(--text-muted);">${esc(item.file_size_mb)} Mo</span>` : ''}
- <span style="color:var(--text-muted);">⭐ ${esc(subs)} ${Lang.t('sv.workshop.subscriptions')}</span><a href="${esc(ServerView._safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer" style="color:var(--info);font-size:11px;">Voir sur Steam</a></div><div style="margin-bottom:8px;">${tags}</div><div style="font-size:11px;color:var(--text-muted);">ID: <code style="background:var(--bg-elev-3);padding:1px 5px;border-radius:3px;">${esc(item.id)}</code></div></div></div><div style="padding:12px 16px;border-top:1px solid rgba(255,255,255,0.05);display:flex;align-items:center;gap:12px;"><button class="btn btn-primary" id="sv-workshop-install-btn"
+ <span style="color:var(--text-muted);">⭐ ${esc(subs)} ${Lang.t('sv.workshop.subscriptions')}</span><a href="${esc(ServerView._safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer" style="color:var(--info);font-size:11px;">${Lang.t('sv.workshop.view')}</a></div><div style="margin-bottom:8px;">${tags}</div><div style="font-size:11px;color:var(--text-muted);">ID: <code style="background:var(--bg-elev-3);padding:1px 5px;border-radius:3px;">${esc(item.id)}</code></div></div></div><div style="padding:12px 16px;border-top:1px solid rgba(255,255,255,0.05);display:flex;align-items:center;gap:12px;"><button class="btn btn-primary" id="sv-workshop-install-btn"
  onclick="ServerView._installWorkshopMod('${esc(String(item.id == null ? '' : item.id).replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}', '${esc(String(item.title || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}')"
  style="min-width:130px;">
  ${Lang.t('sv.workshop.install_btn')}
@@ -691,7 +691,7 @@ const ServerView = {
 
  if (r && r.ok) {
  if (msg) { msg.style.color = 'var(--accent)'; msg.textContent = `${name} — ${Lang.t('sv.workshop.installed')}`; }
- if (typeof Toast !== 'undefined') Toast.success(`${name} installé !`);
+ if (typeof Toast !== 'undefined') Toast.success(`${name} — ${Lang.t('sv.workshop.installed')}`);
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
@@ -721,7 +721,7 @@ const ServerView = {
  el.innerHTML = `<p style="color:var(--text-muted);font-size:12px;margin-bottom:10px;">${mods.length} ${Lang.t('sv.workshop.installed_list')}</p>` +
  mods.map(m => `
  <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:var(--bg-elev-1);border-radius:8px;margin-bottom:6px;"><div style="display:flex;align-items:center;gap:10px;"><div><div style="font-weight:600;font-size:13px;">Workshop ID: ${esc(m.workshop_id)}</div><div style="font-size:11px;color:var(--text-muted);">${esc(m.size_mb)} Mo</div></div></div><div style="display:flex;gap:6px;"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${encodeURIComponent(m.workshop_id)}" target="_blank"
- class="btn btn-sm btn-secondary" title="Voir sur Steam"></a><button class="btn btn-sm btn-danger"
+ class="btn btn-sm btn-secondary">${Lang.t('sv.workshop.view')}</a><button class="btn btn-sm btn-danger"
  data-id="${esc(m.workshop_id)}" onclick="ServerView._removeWorkshopMod(this.dataset.id)">
  ${Lang.t('sv.mod.remove')}
  </button></div></div>`).join('');
@@ -731,7 +731,7 @@ const ServerView = {
  if (!confirm(`${Lang.t('sv.workshop.remove_confirm')} (ID: ${workshopId}) ?`)) return;
  const r = await Auth.apiCall(`/api/mods/steam/server/${this.serverId}/${workshopId}`, { method: 'DELETE' });
  if (r && r.ok) {
- if (typeof Toast !== 'undefined') Toast.success(`Mod ${workshopId} supprimé`);
+ if (typeof Toast !== 'undefined') Toast.success(`${workshopId} — ${Lang.t('sv.workshop.removed')}`);
  } else {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (typeof Toast !== 'undefined') Toast.error(err.detail || Lang.t('common.error'));

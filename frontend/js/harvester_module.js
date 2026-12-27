@@ -78,7 +78,7 @@ const HarvesterModule = {
           <label class="form-label">${Lang.t('harvester.form_url')}</label>
           <input id="hrv-url" class="form-input" value="https://books.toscrape.com/catalogue/page-1.html" />
           <label class="form-label">${Lang.t('harvester.instructions')}</label>
-          <textarea id="hrv-instructions" class="form-input" rows="2" placeholder="ex: titre, prix, disponibilité de chaque livre"></textarea>
+          <textarea id="hrv-instructions" class="form-input" rows="2" placeholder="${Lang.t('harvester.instructions_hint')}"></textarea>
           <div style="margin:8px 0;display:flex;gap:8px;align-items:center;">
             <button class="btn btn-secondary" id="hrv-gen-btn" onclick="HarvesterModule.generate()">${Lang.t('harvester.generate')}</button>
             <span id="hrv-gen-status" style="font-size:12px;color:var(--text-dim);"></span>

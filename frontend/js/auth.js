@@ -77,7 +77,7 @@ const Auth = {
             text-align: center; font-size: 13px; font-weight: 600;
             animation: fadeIn 0.3s ease;
         `;
-        banner.textContent = 'Connexion au serveur perdue. Vérification en cours...';
+        banner.textContent = Lang.t('auth.lost');
         document.body.appendChild(banner);
 
         // Réessayer toutes les 3 secondes
@@ -87,7 +87,7 @@ const Auth = {
                 if (res.ok) {
                     clearInterval(retry);
                     banner.style.background = '#2ecc71';
-                    banner.textContent = 'Connexion rétablie !';
+                    banner.textContent = Lang.t('auth.back');
                     setTimeout(() => {
                         banner.remove();
                         this._networkErrorVisible = false;
@@ -119,8 +119,8 @@ const Auth = {
 
             // Si 401 (non autorisé), le token est expiré → message + déconnexion
             if (response.status === 401) {
-                if (typeof Toast !== 'undefined') Toast.warn('Ta session a expiré. Reconnecte-toi.');
-                else alert('Ta session a expiré. Reconnecte-toi.');
+                if (typeof Toast !== 'undefined') Toast.warn(Lang.t('auth.expired'));
+                else alert(Lang.t('auth.expired'));
                 this.logout();
                 return null;
             }
@@ -179,7 +179,7 @@ const Auth = {
             return { success: true };
 
         } catch (error) {
-            return { success: false, error: 'Impossible de contacter le serveur. Vérifie qu\'il est bien lancé.' };
+            return { success: false, error: Lang.t('auth.unreachable') };
         }
     },
 
@@ -211,7 +211,7 @@ const Auth = {
             return { success: true };
 
         } catch (error) {
-            return { success: false, error: 'Impossible de contacter le serveur. Vérifie qu\'il est bien lancé.' };
+            return { success: false, error: Lang.t('auth.unreachable') };
         }
     },
 
