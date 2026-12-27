@@ -182,8 +182,12 @@ function monde(options) {
         sendMessage: function (id, message, cb) {
           const present = w.onglets[id] === true;
           if (present) { w.recus.push({ tab: id, message: copie(message) }); }
+          /* Les deux erreurs du vrai Chrome (159). Le panneau ne répond jamais à un
+             message : même bien reçu, l'envoi se termine par une erreur. */
           poser(function () {
-            chrome.runtime.lastError = present ? null : { message: 'onglet absent' };
+            chrome.runtime.lastError = { message: present
+              ? 'The message port closed before a response was received.'
+              : 'Could not establish connection. Receiving end does not exist.' };
             if (cb) { cb(); }
             chrome.runtime.lastError = null;
           }, 0);
@@ -462,6 +466,44 @@ test('une menace et une alerte poussées arrivent avec leur texte', async () => 
   assert.strictEqual(w.notifications.length, 2);
   assert.match(w.notifications[0].message, /VIX dépasse 30/);
   assert.match(w.notifications[1].message, /KO est passé au-dessus de 70/);
+});
+
+/** Le nombre de poussées ``type`` arrivées dans un onglet. */
+function poussees(w, tab, type) {
+  return w.recus.filter(function (r) {
+    return r.tab === tab && r.message.type === 'ws' && r.message.payload.type === type;
+  }).length;
+}
+
+test('un onglet reçoit toutes les poussées, pas seulement la première', async () => {
+  const w = monde();
+  w.onglets[7] = true;
+  await w.message({ type: 'ws:subscribe' }, 7);
+  await w.message({ type: 'btc:scalp', on: true }, 7);
+  await w.avance(5 * SECONDE);
+  for (let i = 0; i < 3; i += 1) {
+    w.vivants()[0].recoit(ALERTE);
+    await w.avance(SECONDE);
+  }
+  assert.strictEqual(poussees(w, 7, 'alert'), 3);
+  w.sommeil();
+  w.alarme();
+  await w.avance(5 * SECONDE);
+  w.vivants()[0].recoit(MENACE);
+  await w.avance(SECONDE);
+  assert.strictEqual(poussees(w, 7, 'threat'), 1);
+  assert.strictEqual(w.binance().length, 2, 'le prix du Bitcoin n’arrive plus');
+});
+
+test('un onglet parti vers un autre site n’est plus appelé', async () => {
+  const w = monde();
+  w.onglets[7] = true;
+  await w.message({ type: 'ws:subscribe' }, 7);
+  await w.avance(5 * SECONDE);
+  delete w.onglets[7];                     /* même onglet, plus de panneau */
+  w.vivants()[0].recoit(ALERTE);
+  await w.avance(SECONDE);
+  assert.deepStrictEqual(Object.keys(w.contexte.subscribers), []);
 });
 
 /* ------------------------------------------------------------------ */

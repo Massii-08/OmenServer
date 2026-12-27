@@ -9,8 +9,8 @@
  *
  * Les onglets destinataires ne sont PAS cherchés par ``chrome.tabs.query``
  * (qui exigerait la permission « tabs ») : chaque panneau s'abonne au démarrage
- * (``ws:subscribe``) et l'onglet est retenu par son id — un envoi qui échoue
- * retire l'abonné.
+ * (``ws:subscribe``) et l'onglet est retenu par son id — un onglet sans panneau
+ * est retiré au premier envoi.
  */
 'use strict';
 
@@ -190,13 +190,18 @@ function unsubscribe(tabId) {
   }
 }
 
+/* Le panneau ne répond jamais : Chrome signale donc une erreur même quand il a
+   bien reçu le message. Seule celle-ci dit que l'onglet n'a plus de panneau. */
+var NO_PANEL = /Receiving end does not exist/i;
+
 function broadcast(message) {
   var keys = Object.keys(subscribers);
   for (var i = 0; i < keys.length; i += 1) {
     (function (key) {
       try {
         chrome.tabs.sendMessage(Number(key), message, function () {
-          if (chrome.runtime.lastError) { unsubscribe(key); }
+          var error = chrome.runtime.lastError;
+          if (error && NO_PANEL.test(error.message)) { unsubscribe(key); }
         });
       } catch (e) {
         unsubscribe(key);
