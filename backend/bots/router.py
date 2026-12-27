@@ -15,6 +15,7 @@ Routes:
 """
 
 import logging
+import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -48,6 +49,17 @@ class BotUpdate(BaseModel):
     description: Optional[str] = None
     bot_type: Optional[str] = None
     auto_restart: Optional[bool] = None
+
+
+def _write_script(bot: Bot, code) -> None:
+    """Remplace le script d'un coup : un enregistrement refusé ou interrompu
+    laisse l'ancien code en place."""
+    try:
+        code.encode("utf-8")
+    except (AttributeError, UnicodeEncodeError):
+        raise HTTPException(400, "Code du bot manquant ou illisible")
+    bot_process.BOTS_DIR.mkdir(parents=True, exist_ok=True)
+    bot_process.write_atomic(bot_process.BOTS_DIR / bot.script_path, code)
 
 
 @router.get("")
@@ -104,24 +116,19 @@ def create_bot(
             detail=f"Quota atteint ({count}/3 bots). Les développeurs peuvent créer max 3 bots."
         )
 
-    # Créer le dossier de stockage
-    bot_process.BOTS_DIR.mkdir(parents=True, exist_ok=True)
-
-    # Créer le bot en DB avec owner_id
+    # Créer le bot en DB avec owner_id. Un fichier par bot, même créés à la
+    # même seconde (double-clic).
     bot = Bot(
         name=data.name,
         description=data.description,
         bot_type=data.bot_type,
-        script_path=f"bot_{int(datetime.utcnow().timestamp())}.py",
+        script_path=f"bot_{int(datetime.utcnow().timestamp())}_{uuid.uuid4().hex[:8]}.py",
         owner_id=current_user.id,
     )
+    _write_script(bot, data.code)
     db.add(bot)
     db.commit()
     db.refresh(bot)
-
-    # Écrire le fichier script
-    script_file = bot_process.BOTS_DIR / bot.script_path
-    script_file.write_text(data.code, encoding="utf-8")
 
     return {"id": bot.id, "name": bot.name, "message": "Bot créé"}
 
@@ -352,9 +359,6 @@ def save_bot_code(
     if not can_access_resource(current_user, "bot", bot_id, db, min_level="manage"):
         raise HTTPException(status_code=403, detail="Tu n'as pas le droit de modifier le code de ce bot.")
 
-    code = data.get("code", "")
-    bot_process.BOTS_DIR.mkdir(parents=True, exist_ok=True)
-    script_file = bot_process.BOTS_DIR / bot.script_path
-    script_file.write_text(code, encoding="utf-8")
+    _write_script(bot, data.get("code"))
 
     return {"message": "Code sauvegardé"}

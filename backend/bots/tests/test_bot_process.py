@@ -1,4 +1,5 @@
 """Bots génériques : VRAIS process (petits scripts), jamais de double de Popen."""
+import json
 import os
 import signal
 import subprocess
@@ -342,3 +343,24 @@ def test_tache_planifiee_regarde_le_vrai_process(ctx, monkeypatch, task_type):
     assert (second == first) is (task_type == "bot_start")
     assert task_type == "bot_start" or not bp._is_alive(first)
     bp.stop(bot, ctx.db)
+
+
+def test_deux_bots_crees_ensemble_ont_chacun_leur_fichier(ctx):
+    """Double-clic sur « Enregistrer » : supprimer le doublon ne doit pas
+    emporter le code de l'autre."""
+    ids = [ctx.client.post("/api/bots", json={"name": "b", "code": "print(%d)" % i}).json()["id"]
+           for i in range(3)]
+    codes = [ctx.client.get("/api/bots/%d/code" % i).json()["code"] for i in ids]
+    assert codes == ["print(0)", "print(1)", "print(2)"]
+    ctx.client.delete("/api/bots/%d" % ids[0])
+    assert ctx.client.get("/api/bots/%d/code" % ids[1]).json()["code"] == "print(1)"
+
+
+@pytest.mark.parametrize("corps", [{}, {"code": None}, {"code": 3}, {"code": "x\ud800"}])
+def test_un_enregistrement_refuse_garde_le_code(ctx, corps):
+    client = TestClient(ctx.client.app, raise_server_exceptions=False)
+    bot = ctx.make(code="print('mon code')")
+    r = client.put("/api/bots/%d/code" % bot.id, content=json.dumps(corps),
+                   headers={"Content-Type": "application/json"})
+    assert (bp.BOTS_DIR / bot.script_path).read_text() == "print('mon code')"
+    assert r.status_code == 400
