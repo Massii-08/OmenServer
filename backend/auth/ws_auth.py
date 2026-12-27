@@ -18,7 +18,7 @@ Le helper ne décide pas des DROITS (rôle, accès à un serveur, job en attente
 c'est le travail de ``resolve``, fourni par chaque endpoint.
 
 Une connexion peut rester ouverte des jours : l'endpoint doit revérifier ses droits
-en cours de route (``close_when_revoked``, ou son propre battement).
+en cours de route (``close_when_revoked``).
 """
 import asyncio
 import json
@@ -31,33 +31,40 @@ logger = logging.getLogger("omenserver")
 
 WS_AUTH_TIMEOUT_S = 10.0     # surchargeable en test
 WS_RECHECK_S = 30.0          # idem : rythme de ``close_when_revoked``
+WS_RECHECK_FAILURES = 3      # lectures ratées de suite avant de fermer quand même
 CLOSE_POLICY = 1008          # « policy violation »
 
 
-def user_from_token(token: Any) -> Optional[Any]:
+def read_user_from_token(token: Any) -> Optional[Any]:
     """JWT -> ``User`` (même validation que ``get_current_user`` : signature,
-    expiration, ``sub`` présent, compte existant, version du jeton), ou ``None``. Ne lève jamais."""
+    expiration, ``sub`` présent, compte existant, version du jeton), ou ``None``.
+    Lève si la base ne répond pas : « pas pu lire » n'est pas « non »."""
     raw = str(token or "").strip()
     if not raw:
         return None
+    from backend.auth.utils import decode_token, token_is_current
+    from backend.auth.models import User
+    from backend.database import SessionLocal
+    payload = decode_token(raw)
+    if not isinstance(payload, dict):
+        return None
+    username = payload.get("sub")
+    if not username:
+        return None
+    db = SessionLocal()
     try:
-        from backend.auth.utils import decode_token, token_is_current
-        from backend.auth.models import User
-        from backend.database import SessionLocal
-        payload = decode_token(raw)
-        if not isinstance(payload, dict):
+        user = db.query(User).filter(User.username == username).first()
+        if user is None or not token_is_current(payload, user.token_version):
             return None
-        username = payload.get("sub")
-        if not username:
-            return None
-        db = SessionLocal()
-        try:
-            user = db.query(User).filter(User.username == username).first()
-            if user is None or not token_is_current(payload, user.token_version):
-                return None
-            return user
-        finally:
-            db.close()
+        return user
+    finally:
+        db.close()
+
+
+def user_from_token(token: Any) -> Optional[Any]:
+    """``read_user_from_token`` qui ne lève jamais : dans le doute, ``None`` (refus)."""
+    try:
+        return read_user_from_token(token)
     except Exception:            # noqa: BLE001 — refus sûr
         return None
 
@@ -69,20 +76,29 @@ async def _close(websocket: WebSocket, code: int, reason: str) -> None:
         pass
 
 
-def close_when_revoked(websocket: WebSocket, still_allowed: Callable[[], Any]) -> asyncio.Task:
-    """Ferme la connexion (1008) dès que ``still_allowed()`` répond non : compte
-    supprimé, session révoquée, rôle retiré. ``still_allowed`` peut être bloquant (SQL).
-    L'endpoint annule la tâche rendue quand la connexion se termine."""
+def close_when_revoked(websocket: WebSocket, still_allowed: Callable[[], Any],
+                       code: int = CLOSE_POLICY) -> asyncio.Task:
+    """Ferme la connexion dès que ``still_allowed()`` répond non : compte supprimé,
+    session révoquée, rôle ou partage retiré.
+
+    Si elle LÈVE (base occupée), on ne sait pas : relue au tour suivant, et la
+    connexion n'est fermée qu'après ``WS_RECHECK_FAILURES`` échecs de suite.
+    Elle peut être bloquante (SQL). L'endpoint annule la tâche rendue quand la
+    connexion se termine."""
     async def _watch() -> None:
+        failures = 0
         while True:
             await asyncio.sleep(WS_RECHECK_S)
             try:
                 allowed = await asyncio.to_thread(still_allowed)
-            except Exception as e:   # noqa: BLE001 — dans le doute, non : le client reviendra
-                logger.warning("WebSocket : droits illisibles : %s", e)
-                allowed = False
+                failures = 0
+            except Exception as e:   # noqa: BLE001 — pas pu lire
+                failures += 1
+                logger.warning("WebSocket : droits illisibles (%d/%d) : %s",
+                               failures, WS_RECHECK_FAILURES, e)
+                allowed = failures < WS_RECHECK_FAILURES
             if not allowed:
-                await _close(websocket, CLOSE_POLICY, "accès retiré")
+                await _close(websocket, code, "accès retiré")
                 return
     return asyncio.create_task(_watch())
 

@@ -6,8 +6,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-from starlette.websockets import WebSocketDisconnect
 
 import backend.database as database
 from backend.auth.models import User
@@ -15,6 +13,7 @@ from backend.auth.shared_access import SharedAccess
 from backend.auth.utils import create_user_token, revoke_user_tokens
 from backend.game_server import websocket as console
 from backend.game_server.models import GameServer
+from backend.tests.connexions_ouvertes import Controles, attendre
 
 INVITE = 2
 
@@ -40,9 +39,11 @@ class _Conteneur:
 
 
 @pytest.fixture
-def base(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
-                           poolclass=StaticPool)
+def base(monkeypatch, tmp_path):
+    # Un fichier : en mémoire, les fils se partageraient une seule connexion.
+    engine = create_engine("sqlite:///%s" % (tmp_path / "omen.db"),
+                           connect_args={"check_same_thread": False})
+    database.configure_sqlite(engine)
     database.Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, autoflush=False)
     with Session() as db:
@@ -56,7 +57,13 @@ def base(monkeypatch):
         db.commit()
     monkeypatch.setattr(database, "SessionLocal", Session)
     monkeypatch.setattr(console, "SessionLocal", Session)
-    return Session
+    yield Session
+    engine.dispose()
+
+
+@pytest.fixture
+def controles(base, monkeypatch):
+    return Controles(monkeypatch, console)
 
 
 @pytest.fixture
@@ -72,15 +79,18 @@ def ouvrir(base):
     app = FastAPI()
     app.include_router(console.router)
     client = TestClient(app)
+    ouvertes = []
 
     def f():
         with base() as db:
             jeton = create_user_token(db.get(User, INVITE))
         ws = client.websocket_connect("/ws/servers/1/console")
-        ws.__enter__()
+        ouvertes.append(ws.__enter__())
         ws.send_json({"type": "auth", "token": jeton})
         return ws
-    return f
+    yield f
+    for ws in ouvertes:
+        ws.__exit__(None, None, None)
 
 
 def _retire(db):
@@ -117,28 +127,39 @@ def test_plus_aucune_commande_des_que_le_droit_est_retire(base, conteneur, ouvri
     assert _commande(ws, "say bonjour") == {"type": "info", "data": "[RCON] fait"}
     _applique(base, changement)
     assert _commande(ws, "op invite")["type"] == "error"
-    ws.close()
     assert conteneur.commandes == ["say bonjour"]
 
 
 @pytest.mark.parametrize("changement", [_retire, _supprime_le_compte, _change_le_mot_de_passe])
-def test_la_lecture_s_arrete_aussi(base, conteneur, ouvrir, monkeypatch, changement):
-    monkeypatch.setattr(console, "HEARTBEAT_S", 0.05)
+def test_la_lecture_s_arrete_aussi(base, conteneur, controles, ouvrir, changement):
     ws = ouvrir()
-    assert ws.receive_json() == {"type": "ping"}
+    connexion = controles.connexion()
     _applique(base, changement)
-    with pytest.raises(WebSocketDisconnect) as fin:
-        for _ in range(20):
-            ws.receive_json()
-    assert fin.value.code == 4003
+    assert controles.code_de_fermeture(connexion, ws) == 4003
 
 
-def test_une_console_en_regle_reste_ouverte(base, conteneur, ouvrir, monkeypatch):
-    monkeypatch.setattr(console, "HEARTBEAT_S", 0.05)
+def test_une_console_en_regle_reste_ouverte(base, conteneur, controles, ouvrir):
     ws = ouvrir()
     _applique(base, _baisse)                    # la lecture reste permise
-    assert [ws.receive_json() for _ in range(4)] == [{"type": "ping"}] * 4
-    ws.close()
+    assert controles.reste_ouverte(controles.connexion())
+    assert "lecture seule" in _commande(ws, "op invite")["message"]
+
+
+def test_une_base_occupee_un_instant_ne_coupe_pas_la_console(base, conteneur, controles, ouvrir):
+    ws = ouvrir()
+    connexion = controles.connexion()
+    controles.pannes[connexion] = 2
+    assert attendre(lambda: controles.pannes[connexion] == 0)
+    assert controles.reste_ouverte(connexion)
+    assert _commande(ws, "say bonjour")["type"] == "info"
+
+
+def test_trois_lectures_ratees_de_suite_ferment_la_console(base, conteneur, controles, ouvrir):
+    ws = ouvrir()
+    connexion = controles.connexion()
+    controles.pannes[connexion] = 100
+    assert controles.code_de_fermeture(connexion, ws) == 4003
+    assert controles.pannes[connexion] == 97
 
 
 def test_dans_le_doute_aucune_commande(base, conteneur, ouvrir, monkeypatch):
@@ -149,7 +170,6 @@ def test_dans_le_doute_aucune_commande(base, conteneur, ouvrir, monkeypatch):
         raise RuntimeError("disk I/O error")
     monkeypatch.setattr(console, "SessionLocal", en_panne)
     assert _commande(ws, "op invite")["type"] == "error"
-    ws.close()
     assert conteneur.commandes == ["say bonjour"]
 
 
@@ -157,5 +177,4 @@ def test_dans_le_doute_aucune_commande(base, conteneur, ouvrir, monkeypatch):
 def test_une_commande_arrive_telle_quelle(base, conteneur, ouvrir, texte):
     ws = ouvrir()
     assert _commande(ws, texte) == {"type": "info", "data": "[RCON] fait"}
-    ws.close()
     assert conteneur.commandes == [texte]

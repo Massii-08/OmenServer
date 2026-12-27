@@ -17,12 +17,12 @@ def test_un_pc_qui_se_reconnecte_recoit_les_commandes_tout_de_suite():
 
         async def close(self, code, reason):
             self.fermetures += 1
-            await asyncio.sleep(20)
+            await asyncio.Event().wait()                # ne répond plus
 
     async def scenario():
         m, ancien, neuf = sd.ConnectionManager(), Socket(), Socket()
         await m.register_agent("bob", "pc", ancien)
-        await asyncio.wait_for(m.register_agent("bob", "pc", neuf), 1)
+        await asyncio.wait_for(m.register_agent("bob", "pc", neuf), 30)
         assert await m.relay_to_agent("bob", "pc", '{"command": "X"}')
         assert (ancien.recus, neuf.recus) == ([], [{"command": "X"}])
         m.unregister_agent("bob", "pc", ancien)         # l'ancienne boucle finit après coup

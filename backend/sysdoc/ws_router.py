@@ -40,7 +40,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from backend import database
 from backend.auth.models import User
 from backend.auth.utils import decode_token, token_is_current
-from backend.auth.ws_auth import close_when_revoked, user_from_token, ws_authenticate
+from backend.auth.ws_auth import (close_when_revoked, read_user_from_token,
+                                  user_from_token, ws_authenticate)
 from backend.sysdoc import agent_tokens
 
 logger = logging.getLogger("omenserver.sysdoc")
@@ -245,20 +246,23 @@ def _is_admin(username: str) -> bool:
         db.close()
 
 
-def _viewer_allowed(sub: Optional[str], path_username: str) -> bool:
-    return bool(sub) and (sub == path_username or _is_admin(sub))
-
-
 async def _authenticate_viewer(websocket: WebSocket, path_username: str) -> Optional[str]:
     # Lookup à l'appel : les tests surchargent ``_resolve_username``.
     sub = await ws_authenticate(websocket, lambda t: _resolve_username(t),
                                 label="sysdoc:viewer")
     if not sub:
         return None
-    if not _viewer_allowed(sub, path_username):
+    if sub != path_username and not _is_admin(sub):
         await websocket.close(code=1008, reason="Username mismatch")
         return None
     return sub
+
+
+# Relus en cours de route (close_when_revoked) : lèvent si la base ne répond pas.
+
+def _viewer_still_allowed(websocket: WebSocket, path_username: str) -> bool:
+    who = read_user_from_token(websocket.state.auth_token)
+    return who is not None and (who.username == path_username or bool(who.is_admin))
 
 
 def _agent_still_allowed(websocket: WebSocket, username: str, machine: str) -> bool:
@@ -433,8 +437,7 @@ async def viewer_endpoint(websocket: WebSocket, username: str):
     except Exception:
         pass
 
-    watch = close_when_revoked(websocket, lambda: _viewer_allowed(
-        _resolve_username(websocket.state.auth_token), username))
+    watch = close_when_revoked(websocket, lambda: _viewer_still_allowed(websocket, username))
     try:
         while True:
             data = await websocket.receive_text()

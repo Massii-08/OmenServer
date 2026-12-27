@@ -9,20 +9,19 @@ import time
 
 import jwt
 import pytest
-from starlette.websockets import WebSocketDisconnect, WebSocketState
 
-from backend.auth import ws_auth
 from backend.auth.models import User
 from backend.auth.utils import revoke_user_tokens
 from backend.config import settings
 from backend.sysdoc import ws_router as sd
+from backend.tests.connexions_ouvertes import Controles, attendre
 
 BOB = 2
 
 
-@pytest.fixture(autouse=True)
-def cadence(monkeypatch):
-    monkeypatch.setattr(ws_auth, "WS_RECHECK_S", 0.05, raising=False)
+@pytest.fixture
+def controles(client, monkeypatch):
+    return Controles(monkeypatch, sd)
 
 
 @contextlib.contextmanager
@@ -37,36 +36,10 @@ def _ecran(client, headers, compte, machines_de):
     return _ouverte(client, "/viewer/" + machines_de, jeton)
 
 
-def _attendre(condition, delai=2.0):
-    """Attente BORNÉE : sans correction, rien n'arrive jamais."""
-    fin = time.monotonic() + delai
-    while time.monotonic() < fin:
-        if condition():
-            return True
-        time.sleep(0.01)
-    return False
-
-
-def _cote_serveur(connexions):
-    assert _attendre(lambda: connexions())
-    return connexions()[0]
-
-
-def _ecran_de(compte):
-    return _cote_serveur(lambda: list(sd.manager.viewers.get(compte, ())))
-
-
-def _agent_de(compte):
-    return _cote_serveur(lambda: list(sd.manager.agents.get(compte, {}).values()))
-
-
-def _fermee_par_le_serveur(ws_serveur, ws_client):
-    if not _attendre(lambda: ws_serveur.application_state is WebSocketState.DISCONNECTED):
-        return None
-    with pytest.raises(WebSocketDisconnect) as fin:
-        while True:
-            ws_client.receive_json()
-    return fin.value.code
+def _agent(client, headers, compte, machine):
+    jeton = client.post("/api/sysdoc/agent-tokens", headers=headers("admin"),
+                        json={"machine": machine, "username": compte}).json()["token"]
+    return _ouverte(client, "/agent/%s/%s" % (compte, machine), jeton)
 
 
 def _dans_la_base(sf, uid, changement):
@@ -80,62 +53,79 @@ def _retrograde(user):
     user.is_admin, user.role = False, "player"
 
 
-def test_l_ecran_se_ferme_quand_le_mot_de_passe_change(client, headers, sf):
+def _supprimer(client, headers, uid):
+    assert client.delete("/api/auth/admin/users/%d" % uid, headers=headers("admin")).status_code == 200
+
+
+def test_l_ecran_se_ferme_quand_le_mot_de_passe_change(client, headers, sf, controles):
     with _ecran(client, headers, "bob", "bob") as ws:
-        serveur = _ecran_de("bob")
+        ecran = controles.connexion()
         _dans_la_base(sf, BOB, revoke_user_tokens)
-        assert _fermee_par_le_serveur(serveur, ws) == 1008
+        assert controles.code_de_fermeture(ecran, ws) == 1008
 
 
-def test_l_ecran_se_ferme_quand_le_compte_est_supprime(client, headers):
+def test_l_ecran_se_ferme_quand_le_compte_est_supprime(client, headers, controles):
     with _ecran(client, headers, "bob", "bob") as ws:
-        serveur = _ecran_de("bob")
-        assert client.delete("/api/auth/admin/users/%d" % BOB, headers=headers("admin")).status_code == 200
-        assert _fermee_par_le_serveur(serveur, ws) == 1008
+        ecran = controles.connexion()
+        _supprimer(client, headers, BOB)
+        assert controles.code_de_fermeture(ecran, ws) == 1008
 
 
-def test_un_admin_retrograde_ne_voit_plus_les_pc_des_autres(client, headers, sf):
-    with _ecran(client, headers, "admin", "bob") as ws, _ecran(client, headers, "admin", "admin") as sien:
-        chez_bob, chez_lui = _ecran_de("bob"), _ecran_de("admin")
-        _dans_la_base(sf, 1, _retrograde)
-        assert _fermee_par_le_serveur(chez_bob, ws) == 1008
-        time.sleep(0.2)
-        assert chez_lui.application_state is WebSocketState.CONNECTED
-        sien.close()
+def test_un_admin_retrograde_ne_voit_plus_les_pc_des_autres(client, headers, sf, controles):
+    with _ecran(client, headers, "admin", "bob") as ws:
+        chez_bob = controles.connexion(0)
+        with _ecran(client, headers, "admin", "admin"):
+            chez_lui = controles.connexion(1)
+            _dans_la_base(sf, 1, _retrograde)
+            assert controles.code_de_fermeture(chez_bob, ws) == 1008
+            assert controles.reste_ouverte(chez_lui)
 
 
-def test_l_agent_d_un_compte_supprime_est_coupe(client, headers):
-    admin = headers("admin")
-    jeton = client.post("/api/sysdoc/agent-tokens", headers=admin,
-                        json={"machine": "pc", "username": "bob"}).json()["token"]
-    with _ouverte(client, "/agent/bob/pc", jeton) as ws:
-        serveur = _agent_de("bob")
-        assert client.delete("/api/auth/admin/users/%d" % BOB, headers=admin).status_code == 200
-        assert _fermee_par_le_serveur(serveur, ws) == 1008
+def test_l_agent_d_un_compte_supprime_est_coupe(client, headers, controles):
+    with _agent(client, headers, "bob", "pc") as ws:
+        agent = controles.connexion()
+        _supprimer(client, headers, BOB)
+        assert controles.code_de_fermeture(agent, ws) == 1008
 
 
-def test_ecran_et_agent_en_regle_restent_ouverts(client, headers):
-    jeton = client.post("/api/sysdoc/agent-tokens", headers=headers("admin"),
-                        json={"machine": "pc", "username": "bob"}).json()["token"]
-    with _ouverte(client, "/agent/bob/pc", jeton) as agent:
-        _agent_de("bob")
-        with _ecran(client, headers, "bob", "bob") as ecran:
-            _ecran_de("bob")
-            time.sleep(0.4)                     # plusieurs contrôles
-            ecran.send_json({"command": "QUERY_STATE", "target_machine": "pc"})
+def test_ecran_et_agent_en_regle_restent_ouverts(client, headers, controles):
+    with _agent(client, headers, "bob", "pc") as agent:
+        pc = controles.connexion(0)
+        with _ecran(client, headers, "bob", "bob") as ws:
+            ecran = controles.connexion(1)
+            assert controles.reste_ouverte(ecran) and controles.reste_ouverte(pc)
+            ws.send_json({"command": "QUERY_STATE", "target_machine": "pc"})
             assert agent.receive_json() == {"command": "QUERY_STATE"}
 
 
-def test_un_ancien_agent_reste_connecte_sans_remplir_le_journal(client, headers, sf, caplog):
+def test_une_base_occupee_un_instant_ne_coupe_ni_l_ecran_ni_les_agents(client, headers, controles):
+    with _agent(client, headers, "bob", "pc"):
+        pc = controles.connexion(0)
+        with _ecran(client, headers, "bob", "bob"):
+            ecran = controles.connexion(1)
+            controles.pannes.update({pc: 2, ecran: 2})
+            assert attendre(lambda: not +controles.pannes)
+            assert controles.reste_ouverte(ecran) and controles.reste_ouverte(pc)
+
+
+@pytest.mark.parametrize("ouvrir, chemin", [(_ecran, "bob"), (_agent, "pc")])
+def test_trois_lectures_ratees_de_suite_ferment(client, headers, controles, ouvrir, chemin):
+    with ouvrir(client, headers, "bob", chemin) as ws:
+        connexion = controles.connexion()
+        controles.pannes[connexion] = 100
+        assert controles.code_de_fermeture(connexion, ws) == 1008
+        assert controles.pannes[connexion] == 97
+
+
+def test_un_ancien_agent_reste_connecte_sans_remplir_le_journal(client, headers, sf, controles, caplog):
     """Il signe lui-même un JWT à chaque connexion : seul son compte est relu."""
     ancien = jwt.encode({"sub": "bob", "exp": int(time.time()) + 3600}, settings.SECRET_KEY,
                         algorithm="HS256")
     with caplog.at_level(logging.WARNING, logger="omenserver.sysdoc"):
         with _ouverte(client, "/agent/bob/vieux", ancien) as ws:
-            serveur = _agent_de("bob")
+            agent = controles.connexion()
             _dans_la_base(sf, BOB, revoke_user_tokens)
-            time.sleep(0.4)
-            assert serveur.application_state is WebSocketState.CONNECTED
+            assert controles.reste_ouverte(agent)
             assert len([r for r in caplog.records if "ancien JWT" in r.message]) == 1
-            client.delete("/api/auth/admin/users/%d" % BOB, headers=headers("admin"))
-            assert _fermee_par_le_serveur(serveur, ws) == 1008
+            _supprimer(client, headers, BOB)
+            assert controles.code_de_fermeture(agent, ws) == 1008
