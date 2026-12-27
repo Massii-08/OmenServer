@@ -651,7 +651,7 @@ def en_cours(panel, monkeypatch):
 
 def test_la_nuit_attend_la_fin_d_une_restauration(en_cours):
     bilans = []
-    nuit = threading.Thread(target=lambda: bilans.append(power_manager.graceful_shutdown()))
+    nuit = threading.Thread(target=lambda: bilans.append(power_manager.graceful_shutdown()), daemon=True)
     nuit.start()
     nuit.join(0.3)
     assert bilans == []
