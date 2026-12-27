@@ -129,3 +129,16 @@ def test_les_messages_d_un_salon_illisibles_se_voient_aussi(salons, appel):
         r = appel("GET", chemin, {})
         assert r.status_code == 503, r.text
         assert "jeu.jsonl illisible" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("reste", [b'{"id": 2, "text": "caf\xc3', b'{"id": 2, "text": "caf'],
+                         ids=["accent coupe", "ligne coupee"])
+def test_une_ligne_coupee_ne_coute_qu_elle_meme(salons, reste):
+    """Coupure de courant pendant un envoi : le salon reste lisible et le message
+    suivant n'est pas collé au reste de la ligne (donc perdu sans le dire)."""
+    store.append_message("jeu", "Pets", "info", "avant")
+    with open(str(salons / "jeu.jsonl"), "ab") as f:
+        f.write(reste)
+    assert [m["text"] for m in store.read_messages("jeu")] == ["avant"]
+    store.append_message("jeu", "Pets", "info", "après")
+    assert [(m["id"], m["text"]) for m in store.read_messages("jeu")] == [(1, "avant"), (2, "après")]

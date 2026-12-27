@@ -162,13 +162,17 @@ def _write_atomic(path: Path, data: str) -> None:
 
 
 def _append_line(path: Path, line: str) -> None:
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         os.fchmod(fd, 0o600)
     except (AttributeError, OSError):
         pass
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    with os.fdopen(fd, "a+b") as f:
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":     # envoi précédent coupé : on ne s'y colle pas
+                line = "\n" + line
+        f.write((line + "\n").encode("utf-8"))
 
 
 def _load_json(name: str) -> Dict[str, Any]:
@@ -622,11 +626,12 @@ def _messages_path(room_id: str) -> Path:
 def _read_all(room_id: str) -> List[Dict[str, Any]]:
     p = _messages_path(room_id)
     try:
-        with open(str(p), "r", encoding="utf-8") as f:
+        # ``replace`` : un caractère abîmé ne coûte que sa ligne, pas tout le salon.
+        with open(str(p), "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
     except FileNotFoundError:
         return []
-    except (OSError, ValueError) as e:
+    except OSError as e:
         raise Unreadable(p.name) from e
     out = []
     for line in lines:
