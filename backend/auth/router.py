@@ -35,6 +35,7 @@ from backend.auth.utils import (
 )
 from backend.auth import setup_token
 from backend.auth.accounts import delete_account, new_token_version
+from backend.auth.permissions import VALID_ROLES
 from backend.auth.rate_limiter import check_rate_limit, reset_rate_limit
 
 router = APIRouter(prefix="/api/auth", tags=["Authentification"])
@@ -354,9 +355,8 @@ def change_user_role(
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Accès réservé aux administrateurs")
 
-    valid_roles = ["admin", "moderator", "developer", "money", "player", "spectator"]
-    if request.role not in valid_roles:
-        raise HTTPException(status_code=400, detail=f"Rôle invalide. Choisis parmi: {', '.join(valid_roles)}")
+    if request.role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail=f"Rôle invalide. Choisis parmi: {', '.join(VALID_ROLES)}")
 
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
