@@ -136,7 +136,7 @@ const ClippingModule = {
     },
 
     async _load() {
-        const gen = this._gen;
+        const gen = ++this._gen;             // la dernière demande gagne, même si une plus ancienne répond après
         const body = document.getElementById('clp-body');
         if (body) body.innerHTML = '<div style="padding:20px;color:var(--text-muted);text-align:center;">' +
             esc(Lang.t('clipping.loading')) + '</div>';

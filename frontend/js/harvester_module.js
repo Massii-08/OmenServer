@@ -8,6 +8,7 @@ const HarvesterModule = {
     _pollInterval: null,
     _rfb: null,
     _rfbJob: null,
+    _vue: null,         // écran ouvert : une réponse qui arrive après son départ ne dessine plus rien
 
     _demoRecipe() {
         return JSON.stringify({
@@ -27,11 +28,13 @@ const HarvesterModule = {
 
     async render(container) {
         this._container = container;
+        const vue = this._vue = {};
         let active = null;
         try {
             const r = await Auth.apiCall('/api/bots/harvester/active');
             if (r && r.ok) active = await r.json();
         } catch (e) { /* ignore */ }
+        if (vue !== this._vue) return;
         if (active && active.job_id) {
             this._jobId = active.job_id;
             this._feedKey = active.feed_key || this._feedKey;  // dispo dès le 1er rendu
@@ -43,6 +46,7 @@ const HarvesterModule = {
     },
 
     unload() {
+        this._vue = null;
         if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
         this._disconnectVnc();
     },
@@ -231,7 +235,7 @@ const HarvesterModule = {
         const r = await Auth.apiCall('/api/bots/harvester/telegram-config', {
             method: 'POST', body: JSON.stringify(body),
         });
-        if (!r || !r.ok) { if (msg) msg.textContent = 'Error'; return; }
+        if (!r || !r.ok) { if (msg) msg.textContent = await Auth.motif(r); return; }
         const tok = document.getElementById('hrv-tg-token');
         if (tok) tok.value = '';                 // ne jamais garder le token en clair
         if (msg) msg.textContent = Lang.t('harvester.telegram_saved');
@@ -315,6 +319,7 @@ const HarvesterModule = {
             else delete plan.manual_solve;
         }
         const url = document.getElementById('hrv-url').value.trim();
+        const vue = this._vue;
         const r = await Auth.apiCall('/api/bots/harvester/run', {
             method: 'POST',
             body: JSON.stringify({ url, recipe, plan }),
@@ -327,6 +332,7 @@ const HarvesterModule = {
         const data = await r.json();
         this._jobId = data.job_id;
         this._feedKey = data.feed_key;
+        if (vue !== this._vue) return;       // page quittée : la récolte se retrouve à la prochaine ouverture
         this._renderRunning({ job_id: data.job_id, counts: { records: 0, done: 0, errors: 0 } });
         this._startPolling();
     },
@@ -518,9 +524,9 @@ const HarvesterModule = {
 
     async stop() {
         if (!this._jobId) return;
-        await Auth.apiCall(`/api/bots/harvester/stop/${this._jobId}`, { method: 'POST' });
-        if (this._pollInterval) { clearInterval(this._pollInterval); this._pollInterval = null; }
-        this._disconnectVnc();
+        const r = await Auth.apiCall(`/api/bots/harvester/stop/${this._jobId}`, { method: 'POST' });
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
+        await this._poll();                  // relit l'état ; c'est lui qui coupe le suivi et la vue distante
     },
 
     async viewData() {
@@ -528,7 +534,7 @@ const HarvesterModule = {
         const r = await Auth.apiCall(`/api/bots/harvester/data/${this._jobId}`, {
             headers: { 'X-Feed-Key': this._feedKey },
         });
-        if (!r || !r.ok) return;
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
         const data = await r.json();
         const el = document.getElementById('hrv-data');
         if (el) el.textContent = JSON.stringify(data.records.slice(0, 20), null, 2);
@@ -547,7 +553,7 @@ const HarvesterModule = {
         const r = await Auth.apiCall(`/api/bots/harvester/data/${this._jobId}?format=${format}`, {
             headers: { 'X-Feed-Key': this._feedKey },
         });
-        if (!r || !r.ok) return;
+        if (!r || !r.ok) { Toast.error(await Auth.motif(r)); return; }
         const blob = await r.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
