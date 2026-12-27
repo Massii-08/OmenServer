@@ -3837,13 +3837,19 @@ const PaperModule = {
         };
         const twinReason = (leg) => {
             if (leg.status === 'unmeasured') return Lang.t('paper.ct_twin_unmeasured');
-            if (leg.status === 'open') return Lang.t('paper.ct_twin_open');
+            if (leg.status === 'open') {
+                // Jusqu'à quand il attend, si l'échéance est lisible.
+                return (typeof leg.deadline === 'string' && this._toDate(leg.deadline))
+                    ? Lang.t('paper.ct_twin_open_until').replace('{d}', this._date(leg.deadline))
+                    : Lang.t('paper.ct_twin_open');
+            }
             if (leg.exit_reason === 'stop') return Lang.t('paper.ct_twin_exit_stop');
             if (leg.exit_reason === 'deadline') return Lang.t('paper.ct_twin_exit_deadline');
             return '—';
         };
         const all = !!this._ctTwinAll;
-        const body = (all ? rows : rows.slice(0, 10)).map((row) => {
+        const shown = all ? rows : rows.slice(0, 10);
+        const body = shown.map((row) => {
             const r = row || {};
             const diff = this._n(r.diff_chf);
             return '<tr>' +
@@ -3853,6 +3859,7 @@ const PaperModule = {
                   (r.side === 'short' ? badge('warn', 'paper.badge_short') : '') +
                   (r.reconstructed ? badge('muted', 'paper.ct_twin_reconstructed') : '') +
                   (r.repaired ? badge('muted', 'paper.ct_twin_repaired') : '') +
+                  (r.approx ? badge('muted', 'paper.ct_twin_approx') : '') +
                 '</td>' +
                 '<td style="' + td + this._mono + '">' + esc(this._date(r.opened_at)) + '</td>' +
                 side(r.real || {}, realReason(r.real || {})) +
@@ -3862,6 +3869,11 @@ const PaperModule = {
                   this._color(diff) + ';">' + esc(this._signedChf(diff, 2)) + '</span></td>' +
             '</tr>';
         }).join('');
+        // Expliqué seulement quand un badge « approximatif » est à l'écran.
+        const approxNote = shown.some((row) => row && row.approx)
+            ? '<div style="font-size:13px;color:var(--text-muted);margin-top:6px;">' +
+                esc(Lang.t('paper.ct_twin_approx_note')) + '</div>'
+            : '';
         const more = rows.length <= 10 ? '' :
             '<button class="btn btn-ghost btn-sm" data-paper-act="ct-twin-all" style="margin-top:8px;">' +
               esc(all ? Lang.t('paper.ct_twin_less')
@@ -3873,7 +3885,7 @@ const PaperModule = {
             Lang.t('paper.ct_twin_diff')
         // Sur téléphone, style.css met « table » en display:block et la fait défiler
         // DANS le cadre qui défile déjà : la colonne « Écart » restait coupée.
-        ], body, 'display:table;') + more + '</div>';
+        ], body, 'display:table;') + approxNote + more + '</div>';
     },
 
     // LOT 15 — la MESURE du lot « le coach tient ses thèses » : l'économie par
