@@ -4,6 +4,7 @@ venv/
 __pycache__/
 *.pyc
 data/
+!tools/minecraft/images-joueurs/datapack-menu-images/data/
 *.db
 mdpdf.log
 *.log

@@ -23,6 +23,12 @@ lp group default permission set imageframe.get true
 **Ne pas donner `imageframe.delete` :** supprimer une image rend des cartes vierges, même quand elle
 était gratuite. Un joueur pourrait donc en fabriquer à l'infini. Les admins suppriment.
 
+## Changer les menus
+
+Un menu Minecraft ne se redessine pas tout seul : il y a donc un écran par taille (1×1 à 8×6), écrit par
+`generer_menus.py`. Pour changer un texte ou la taille maximale, modifier ce script puis lancer
+`python3 generer_menus.py`. Ne pas modifier les fichiers `.json` des menus à la main.
+
 ## Réglages changés par rapport à l'original
 
 | Réglage | Valeur | Pourquoi |
@@ -37,8 +43,8 @@ lp group default permission set imageframe.get true
 
 ## À savoir
 
-- Essayé le 27/12/2026 sur Paper 26.4.1 (build 92) : les menus se chargent, et la création marche par lien et par envoi
-  de fichier, lancée depuis la console. Pas encore essayé avec un vrai joueur : boutons, droits, pose sur les cadres.
+- Essayé le 27/12/2026 avec le vrai jeu en 26.4.1 (Paper build 92), par un joueur sans droits d'admin : choix de la
+  taille, création par lien, lien d'envoi dans le tchat, reprise d'une image, pose sur les cadres. Page d'envoi essayée à part.
 - Au démarrage, ImageFrame télécharge ses traductions depuis `api.loohpjames.com`. Si ce site est injoignable,
   le tchat affiche des codes comme `imageframe.messages.upload_link` et le lien d'envoi n'apparaît pas.
 - C'est le serveur qui télécharge les liens collés. S'il est ouvert à des inconnus, activer `RestrictImageUrl`.
