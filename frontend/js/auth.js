@@ -152,6 +152,12 @@ const Auth = {
         return corps.detail || Lang.t('common.error');
     },
 
+    /** Lecture impossible : le motif et « Réessayer », à la place d'un « Chargement… » sans fin. `action` = code du clic. */
+    async echec(response, action) {
+        return `<div style="text-align:center;padding:24px;"><p style="color:var(--danger);margin:0 0 12px;">${esc(await this.motif(response))}</p>
+            <button class="btn btn-secondary btn-sm" onclick="${esc(action)}">${Lang.t('common.retry')}</button></div>`;
+    },
+
     /**
      * Login avec username + password.
      */

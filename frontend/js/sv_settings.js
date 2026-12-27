@@ -73,11 +73,10 @@ const SvSettings = {
         const lecture = this._lecture = {};
         const r = await Auth.apiCall(`/api/servers/${this._serverId}/properties`);
         const data = r && r.ok ? await r.json() : null;
-        const motif = data ? '' : await Auth.motif(r);
+        const echec = data ? '' : await Auth.echec(r, 'SvSettings._loadProperties()');
         if (lecture !== this._lecture) return;   // un autre serveur a été ouvert entre-temps
         if (data) this._props = data.properties || {};
-        else this._attente = `<div style="color:var(--danger);margin-bottom:12px;">${esc(motif)}</div>
-            <button class="btn btn-secondary btn-sm" onclick="SvSettings._loadProperties()">${Lang.t('common.retry')}</button>`;
+        else this._attente = echec;
         const el = document.getElementById('sv-set-content');
         if (el && !this._sansProps()) el.innerHTML = this._subContent();
     },
