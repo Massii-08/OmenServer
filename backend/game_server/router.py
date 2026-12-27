@@ -513,6 +513,10 @@ def change_server_version(
     # 1. Remplacer le conteneur (volumes None = l'ancien n'existe plus)
     try:
         volumes = docker_manager.get_container_volumes(server.docker_id) if server.docker_id else None
+        if volumes == [] and not request.reset_data:
+            raise HTTPException(status_code=409, detail=(
+                "Les données de ce serveur ne sont pas dans un volume Docker : changer de version les "
+                "effacerait. Rien n'a été modifié."))
         if volumes is None:
             result = create_new()
         else:

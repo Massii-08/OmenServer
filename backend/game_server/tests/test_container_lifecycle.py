@@ -197,6 +197,24 @@ def test_changer_de_version_avec_reset_repart_de_zero(docker):
     assert not new.kw.get("volumes")
 
 
+@pytest.mark.parametrize("game_type", ["minecraft", "valheim", "palworld"])
+def test_sans_volume_le_monde_partirait_avec_le_conteneur(docker, game_type):
+    """Un conteneur recréé ne reprend que ses volumes : sans eux, seule la remise à
+    zéro demandée peut le remplacer."""
+    docker.seed("deadbeefcafe", f"omen-{game_type}-ownerserver")
+    client, factory = make(OWNER_ID, game_type=game_type, status="running")
+
+    r = client.put("/api/servers/1/version", json=VERSION)
+
+    assert (r.status_code, list(docker.items), docker.log) == (409, ["deadbeefcafe"], [])
+    assert "volume" in r.json()["detail"]
+    srv = factory().query(GameServer).first()
+    assert (srv.docker_id, srv.status) == ("deadbeefcafe", "running")
+
+    assert client.put("/api/servers/1/version", json=dict(VERSION, reset_data=True)).status_code == 200
+    assert list(docker.items) == [factory().query(GameServer).first().docker_id] != ["deadbeefcafe"]
+
+
 def test_echec_de_creation_laisse_l_ancien_intact(docker):
     docker.seed("deadbeefcafe", "omen-minecraft-ownerserver", [DATA])
     docker.fail_create = True
