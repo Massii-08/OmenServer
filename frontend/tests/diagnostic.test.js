@@ -143,6 +143,7 @@ test('ouverture sans aucun PC : rien ne lui est demandé, et le journal ne montr
     const prise = site.prises.at(-1);
     const dire = ouvrirPrise(prise);
     assert.ok(!/ERR/.test(site.id('sysdoc-events').textContent), site.id('sysdoc-events').textContent);
+    for (const tier of ['safe', 'moderate', 'risky']) assert.equal(site.id('sysdoc-kit-' + tier).textContent, '—', 'rien ne se charge sans PC');
     // Le PC qui se connecte ensuite est bien interrogé
     dire({ type: 'machines_update', data: { machines: ['tour'] } });
     assert.deepEqual(prise.envois.slice(1).map(e => JSON.parse(e)), [{ command: 'QUERY_STATE', target_machine: 'tour' }, { command: 'LIST_ACTIONS', target_machine: 'tour' }]);

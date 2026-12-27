@@ -146,21 +146,21 @@ const SysDocModule = {
                             <span class="kit-col-title">🟢 ${t('sysdoc.tier_safe') || 'Safe — auto'}</span>
                             <span class="kit-col-sub">${t('sysdoc.tier_safe_hint') || 'exécuté direct'}</span>
                         </div>
-                        <div id="sysdoc-kit-safe" class="kit-empty">${t('common.loading') || 'Chargement…'}</div>
+                        <div id="sysdoc-kit-safe" class="kit-empty">—</div>
                     </div>
                     <div class="kit-col moderate">
                         <div class="kit-col-header">
                             <span class="kit-col-title">🟡 ${t('sysdoc.tier_moderate') || 'Modéré — confirmer'}</span>
                             <span class="kit-col-sub">${t('sysdoc.tier_moderate_hint') || 'interrompt une session'}</span>
                         </div>
-                        <div id="sysdoc-kit-moderate" class="kit-empty">${t('common.loading') || 'Chargement…'}</div>
+                        <div id="sysdoc-kit-moderate" class="kit-empty">—</div>
                     </div>
                     <div class="kit-col risky">
                         <div class="kit-col-header">
                             <span class="kit-col-title">🔴 ${t('sysdoc.tier_risky') || 'Risqué — instructions'}</span>
                             <span class="kit-col-sub">${t('sysdoc.tier_risky_hint') || "agent n'exécute pas"}</span>
                         </div>
-                        <div id="sysdoc-kit-risky" class="kit-empty">${t('common.loading') || 'Chargement…'}</div>
+                        <div id="sysdoc-kit-risky" class="kit-empty">—</div>
                     </div>
                 </div>
             </div>
