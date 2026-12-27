@@ -71,7 +71,7 @@ const GameServer = {
  ).join('');
 
  content.innerHTML = `
- <div class="page-header flex justify-between items-center"><div><h1 class="page-title">${Lang.t('gs.title')}</h1><p class="page-subtitle">${Lang.t('gs.subtitle')} — ${this._games.length} ${Lang.t('gs.game_label')}</p></div><div class="flex gap-2">
+ <div class="page-header flex justify-between items-center"><div><h1 class="page-title">${Lang.t('gs.title')}</h1><p class="page-subtitle">${Lang.t('gs.subtitle')} — ${Lang.t('gs.games_count').replace('{n}', this._games.length)}</p></div><div class="flex gap-2">
  ${(() => {
  const u = Auth.getUser();
  const canCreate = u && (u.is_admin || ['moderator', 'developer'].includes(u.role)); // droit create_server de permissions.py

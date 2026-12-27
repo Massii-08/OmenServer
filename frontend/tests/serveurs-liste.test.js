@@ -109,3 +109,11 @@ test('page quittée pendant son chargement : elle ne s\'affiche pas après coup 
         assert.ok(site.horloge.periodiques() <= avant, `${route} : la liste est encore relue toutes les 5 s`);
     }
 });
+
+test('en-tête : le nombre de jeux s\'accorde, dans les trois langues', async () => {
+    for (const [langue, attendu] of [['fr', '2 jeux'], ['en', '2 games'], ['it', '2 giochi']]) {
+        const site = await ouvrirListe({}, { langue });
+        const titre = site.document.querySelector('.page-subtitle').textContent;
+        assert.ok(titre.endsWith(attendu), titre);
+    }
+});
