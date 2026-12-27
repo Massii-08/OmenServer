@@ -168,7 +168,7 @@ def _write_welcome_page(site_dir, site_type, name):
     """Page d'accueil d'un site créé sans dépôt Git. Le nom est libre : échappé pour
     le HTML, puis écrit comme un texte valide du langage (JSON pour JS, repr pour Python)."""
     title = html.escape(name)
-    if site_type == "static":
+    if site_type in ("static", "php"):  # l'image PHP sert index.html tant qu'il n'y a pas d'index.php
         with open(os.path.join(site_dir, "index.html"), "w", encoding="utf-8") as f:
             f.write(f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{title}</title>
@@ -390,7 +390,10 @@ def _start_site(site, db):
     if container:
         if container.status == "running":
             return {"message": "Le site est déjà en cours d'exécution."}
-        container.start()
+        try:
+            container.start()
+        except docker.errors.APIError as e:
+            raise HTTPException(status_code=500, detail=f"Erreur: {e}")
         site.status = "running"
         db.commit()
         return {"message": f"Site '{site.name}' démarré !", "url": f"http://localhost:{site.port}"}

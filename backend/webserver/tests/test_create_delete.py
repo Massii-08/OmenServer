@@ -306,6 +306,19 @@ def test_un_site_qui_redemarre_en_boucle_s_arrete_et_se_supprime(banc):
 
 # --- Démarrage et suppression en même temps -----------------------------------
 
+def test_un_site_qui_ne_redemarre_pas_dit_pourquoi(banc, monkeypatch):
+    numero = banc.site_neuf()
+    conteneur = banc.docker.poser(f"omenserver-web-{numero}", "exited")
+
+    def port_pris():
+        raise docker.errors.APIError("Bind for 0.0.0.0:8081 failed: port is already allocated")
+    monkeypatch.setattr(conteneur, "start", port_pris)
+
+    r = banc.http.post(f"/api/websites/{numero}/start")
+    assert r.status_code == 500
+    assert "port is already allocated" in r.json()["detail"]
+
+
 def test_supprimer_pendant_un_demarrage_ne_laisse_pas_de_conteneur(banc):
     numero = banc.site_neuf()
     en_cours, suite = threading.Event(), threading.Event()
@@ -383,8 +396,10 @@ def test_la_page_node_d_un_site_neuf_est_un_texte_valide(banc):
     assert f"<h1>⚡ {NOM_HTML}</h1>" in json.loads(texte)
 
 
-def test_la_page_statique_d_un_site_neuf_affiche_le_nom(banc):
-    numero = banc.site_neuf(name=NOM)
+@pytest.mark.parametrize("genre", ["static", "php"])
+def test_la_page_statique_d_un_site_neuf_affiche_le_nom(banc, genre):
+    """L'image PHP sert aussi index.html ; un dossier vide y donnerait « Forbidden »."""
+    numero = banc.site_neuf(name=NOM, site_type=genre)
     page = (banc.dossier / str(numero) / "index.html").read_text(encoding="utf-8")
     assert f"<title>{NOM_HTML}</title>" in page
     assert '<meta charset="utf-8">' in page
