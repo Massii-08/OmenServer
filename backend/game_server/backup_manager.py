@@ -756,7 +756,9 @@ def restore_backup(server_id: int, backup_id: str, docker_id: str, backup_type: 
                     raise RuntimeError(f"{failure}. {_cut_message(server_id)}")
                 restore_tar.unlink()  # la place qu'il faut pour relire la copie
 
-        # 4. Terminé
+        # 4. Terminé, une fois tout écrit sur le disque : sinon une coupure de courant
+        # laisserait des fichiers incomplets, sans marque et sans copie
+        os.sync()
         (BACKUPS_DIR / str(server_id) / _RESTORE_MARKER).unlink()
         if copy:
             copy.unlink(missing_ok=True)

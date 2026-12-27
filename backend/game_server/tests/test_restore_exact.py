@@ -117,6 +117,7 @@ def rien_que(*idents):
 def panel(request, tmp_path, monkeypatch):
     jeu, volumes, dossier, dedans = RANGEMENTS[getattr(request, "param", "volume")]
     monkeypatch.setattr(backup_manager, "BACKUPS_DIR", tmp_path / "backups")
+    monkeypatch.setattr(os, "sync", lambda: None)  # il attendrait tout le disque, à chaque restauration
     conteneur = brancher(monkeypatch, FauxConteneur(tmp_path / "conteneur", volumes=volumes))
     for nom in ("world/level.dat", "world/region/r.0.0.mca", "mods/sodium-0.5.jar", "plugins/base.db", "a/regions/r"):
         conteneur.ecrire(f"{dossier}/{nom}", f"lundi {nom}".encode())
@@ -462,6 +463,26 @@ def test_une_panne_passagere_n_importe_quand_rend_l_etat_d_avant(panel, monkeypa
                 dit = f"étape {n} ({etapes[n - 1]}) : {e}"
         assert (panel.conteneur.arbre(), panel.sur_le_disque()) == (mardi, rien_que(ident)), dit
     assert n > 20
+
+
+@pytest.mark.parametrize("panne", [False, True], ids=["restauration-réussie", "retour-à-l-état-d-avant"])
+def test_la_marque_et_la_copie_restent_tant_que_les_donnees_ne_sont_pas_sur_le_disque(panel, monkeypatch, panne):
+    """Sinon une coupure de courant laisserait des fichiers incomplets, sans rien pour le dire."""
+    ident = panel.sauver()
+    panel.mardi()
+    mardi, ecritures = panel.conteneur.arbre(), []
+    monkeypatch.setattr(os, "sync", lambda: ecritures.append((panel.conteneur.arbre(), panel.sur_le_disque())))
+    if panne:
+        panel.panne(DISQUE_PLEIN)
+
+    assert panel.restaurer(ident)[0] == (400 if panne else 200)
+
+    assert len(ecritures) == 1
+    donnees, disque = ecritures[0]
+    assert donnees == panel.conteneur.arbre() and (donnees == mardi) is panne
+    assert "_restauration-inachevee" in disque
+    assert [nom for nom in disque if nom.startswith("manual/avant-restauration_")]
+    assert panel.sur_le_disque() == rien_que(ident)
 
 
 BLOQUES = {
