@@ -7,7 +7,9 @@ Règles :
     - 127.0.0.1 / localhost → EXEMPTÉ (bots de scraping locaux)
     - /api/nodes/heartbeat → EXEMPTÉ (agents envoient toutes les 10s)
     - /api/auth/login → 10 req/min (protection brute-force)
-    - Autres routes /api/* → 120 req/min par IP
+    - Autres routes /api/* → 600 req/min par IP. Un onglet ouvert en fait 80 à 130 à
+      lui seul, et une même IP peut porter plusieurs onglets ou plusieurs personnes
+      (mesure : backend/tests/test_rate_limiters.py)
     - Fichiers statiques (CSS, JS, HTML) → pas limités
 
 La mémoire est nettoyée toutes les 5 minutes pour éviter les fuites.
@@ -25,7 +27,7 @@ logger = logging.getLogger("omenserver")
 # Limites : (nombre max de requêtes, fenêtre en secondes)
 RATE_LIMITS = {
     "login": (10, 60),       # 10 req/min pour le login (anti brute-force)
-    "api": (120, 60),        # 120 req/min pour les autres API
+    "api": (600, 60),        # 600 req/min pour les autres API
 }
 
 # Routes et IPs exemptées

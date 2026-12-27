@@ -4,6 +4,10 @@ uvicorn (``proxy_headers``), le limiteur général, puis celui de la connexion.
 Deux chemins mènent au port 8000 : le tunnel Cloudflare, qui arrive depuis la
 machine elle-même, et le réseau local (ou un conteneur), en direct.
 """
+import re
+import types
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -87,3 +91,52 @@ def test_changer_d_adresse_dans_son_reseau_ipv6_ne_remet_pas_a_zero(visite):
 def test_les_adresses_ipv4_ecrites_en_ipv6_restent_distinctes(visite):
     assert [visite("::ffff:192.0.2.1") for _ in range(6)] == [200] * 5 + [429]
     assert visite("::ffff:192.0.2.2") == 200
+
+
+# La limite générale laisse le site travailler ------------------------------
+
+JS = Path(__file__).resolve().parents[2] / "frontend" / "js"
+
+
+def _js(fichier, motif):
+    """Un nombre lu dans le JS du site ; échoue si la ligne a changé de forme."""
+    trouve = re.search(motif, (JS / fichier).read_text(encoding="utf-8"))
+    assert trouve, "%s : minuterie introuvable, adapter ce test (%s)" % (fichier, motif)
+    return int(trouve.group(1))
+
+
+def _minute_d_un_onglet(periode_page, adresse_page):
+    """Appels qu'un onglet ouvert fait TOUT SEUL en une minute : [(ms, adresse), ...]."""
+    stats = _js("monitoring.js", r"REFRESH_INTERVAL: (\d+)")
+    noeuds = _js("monitoring.js", r"_nodesCycle % (\d+) === 0[)] [{]\s*this[.]fetchNodes")
+    systeme = _js("monitoring.js", r"_nodesCycle % (\d+) === 0[)] [{]\s*this[.]_fetchHostname")
+    travaux = _js("app.js", r"_pollBgJobs[(][)], (\d+)[)]")
+    suivis = re.findall(r"fetchActive[(]'([^']+)'[)]", (JS / "app.js").read_text(encoding="utf-8"))
+    assert suivis, "app.js : adresses de _pollBgJobs introuvables, adapter ce test"
+    minuteries = [(stats, "/api/monitoring/stats"), (stats * noeuds, "/api/nodes"),
+                  (stats * systeme, "/api/monitoring/system"), (periode_page, adresse_page)]
+    minuteries += [(travaux, adresse) for adresse in suivis]
+    return [(ms, adresse) for periode, adresse in minuteries for ms in range(0, 60_000, periode)]
+
+
+def test_deux_onglets_ouverts_ne_sont_jamais_freines(visite, monkeypatch):
+    """La liste des serveurs dans l'un, les graphiques d'un serveur dans l'autre."""
+    liste = _js("game_server.js", r"refreshServers[(][)], (\d+)[)]")
+    graphiques = _js("sv_monitoring.js", r"_poll[(][)], (\d+)[)]")
+    appels = sorted(_minute_d_un_onglet(liste, "/api/servers/")
+                    + _minute_d_un_onglet(graphiques, "/api/servers/1/stats"))
+    horloge = types.SimpleNamespace(t=0.0)
+    monkeypatch.setattr(general, "time", types.SimpleNamespace(time=lambda: horloge.t))
+    refuses = 0
+    for ms, adresse in appels:
+        horloge.t = 1_000_000 + ms / 1000
+        refuses += visite("127.0.0.1", adresse, **_tunnel("203.0.113.7")) == 429
+    assert (refuses, len(appels)) == (0, len(appels))
+
+
+def test_un_bombardement_est_toujours_arrete(visite):
+    maximum, fenetre = general.RATE_LIMITS["api"]
+    for _ in range(maximum):
+        assert general._store.is_allowed("api:203.0.113.7", maximum, fenetre)
+    assert visite("127.0.0.1", "/api/quelconque", **_tunnel("203.0.113.7")) == 429
+    assert visite("127.0.0.1", "/api/quelconque", **_tunnel("203.0.113.8")) == 200
