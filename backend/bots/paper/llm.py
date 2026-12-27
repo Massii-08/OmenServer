@@ -1188,7 +1188,10 @@ def coach_actions_block(book: Any) -> str:
         "descendre au-dessus d'une vente à découvert). C'est ce qui rend "
         "tenable « laisser courir les gagnants » — protéger un gain sans "
         "solder la ligne. Un stop qui s'éloigne est REFUSÉ : ce ne serait pas "
-        "de la gestion, ce serait annuler une décision que tu as déjà prise.",
+        "de la gestion, ce serait annuler une décision que tu as déjà prise. "
+        # Piège 81c (e) — la porte le refuse : le dire AVANT, pas après.
+        "Le stop d'un RENFORT vaut pour TOUTE la ligne : il ne peut pas être "
+        "plus loin que celui en place (stop_widen).",
         # Directive de Massii : « le but, vu que c'est un test, c'est qu'il
         # gagne le plus possible — cela ne veut pas dire d'oublier toute mesure
         # de sûreté ». La sûreté vit dans le garde-fou DÉTERMINISTE

@@ -1280,6 +1280,14 @@ def test_a_lot_stopped_on_its_own_never_copies_the_real_exit(desk, asleep):
 #  Le VRAI moteur (``run_tick``) face au jumeau
 # =========================================================================== #
 
+def _old_engine_stop(desk, symbol, stop):
+    """La ligne telle que le moteur d'avant le correctif 81c l'écrivait : le stop
+    demandé, même plus large, et aucune trace de son déplacement."""
+    position = desk.position(symbol)
+    position.stop_loss = stop
+    position.stop_set_at, position.stop_before, position.stop_before_at = "", None, ""
+
+
 def _tick(desk, at, candles=None):
     """Un vrai tick : les objectifs d'abord, les stops ensuite. Puis le jumeau."""
     desk.yahoo.now = ep(at)
@@ -1297,8 +1305,10 @@ def _tick(desk, at, candles=None):
 ])
 def test_a_target_and_a_stop_in_the_same_candle_prove_nothing(desk, rome_clock, side,
                                                               moved, why):
-    """La bougie de 11:00 touche les deux. Le vrai moteur encaisse l'objectif avant de
-    regarder le stop, le jumeau garde la perte : personne ne sait lequel fut premier."""
+    """La bougie de 11:00 touche les deux. Le vrai moteur, avant le correctif 81c (c),
+    encaissait l'objectif sans regarder le stop, le jumeau garde la perte : personne ne
+    sait lequel fut premier. Le compte porte encore de ces trades : on écrit celui-ci
+    comme l'ancien moteur."""
     up = 1 if side == "long" else -1
     tape = [bar("2026-11-02T%s:00" % at, 100, 100.5, 99.5, 100)
             for at in ("10:15", "10:30", "10:45")]
@@ -1313,7 +1323,8 @@ def test_a_target_and_a_stop_in_the_same_candle_prove_nothing(desk, rome_clock, 
         100.0 + 10 * up, 15, "2026-11-02T10:05:00")
     if moved:
         desk.position("NESN.SW").stop_loss = moved
-    _tick(desk, "2026-11-02T11:20:00", lambda symbol: tape)
+    desk.leave("2026-11-02T11:20:00", "NESN.SW", 100.0 + 10 * up, "limit_fill")
+    desk.run("2026-11-02T11:20:00", fetch_candles=lambda symbol, _r, _i: tape)
     view = desk.view("2026-11-12T10:05:00")
     (row,) = view["rows"]
     assert (row["real"]["exit_reason"], row["twin"]["exit_reason"]) == (
@@ -1325,6 +1336,29 @@ def test_a_target_and_a_stop_in_the_same_candle_prove_nothing(desk, rome_clock, 
     assert desk.view("2026-11-12T10:05:00")["rows"][0]["approx_why"] == ["both"]
 
 
+@pytest.mark.parametrize("side", ["long", "short"])
+def test_the_fixed_engine_and_the_twin_agree_on_a_target_and_a_stop(desk, rome_clock,
+                                                                    side):
+    """Même bougie, moteur corrigé : le stop de départ des deux côtés, écart 0."""
+    up = 1 if side == "long" else -1
+    wide = (111, 94) if side == "long" else (106, 89)
+    tape = [bar("2026-11-02T10:45:00", 100, 100.5, 99.5, 100),
+            bar("2026-11-02T11:00:00", 100, *wide, 100 + 10 * up)]
+    desk.enter("2026-11-02T10:05:00", "NESN.SW", side, 15, 100.0, 100.0 - 5 * up, days=5)
+    pr._append_target_order(desk.book, models.Order(
+        id="e", symbol="NESN.SW", side="buy" if side == "long" else "short",
+        kind="market", qty=15, created_at="2026-11-02T10:05:00", currency="CHF"),
+        100.0 + 10 * up, 15, "2026-11-02T10:05:00")
+    _tick(desk, "2026-11-02T11:20:00", lambda symbol: tape)
+    (trade,) = desk.book.trades
+    (lot,) = lots()
+    assert (trade.exit_reason, trade.exit_price) == ("stop", 100.0 - 5 * up)
+    assert (lot["exit_reason"], lot["exit_price"]) == ("stop", trade.exit_price)
+    (row,) = desk.view("2026-11-12T10:05:00")["rows"]
+    assert (row["real"]["pnl_chf"], row["twin"]["pnl_chf"]) == (-78.0, -78.0)
+    assert (row["diff_chf"], row["intervention"]) == (0.0, "none")
+
+
 @pytest.mark.parametrize("stop, seen_open, second_exit, why", [
     (101.0, True, ("deadline", 108.0, "2026-11-11T10:00:00", 37.0), []),
     (101.0, False, ("stop", 98.56, "2026-11-03T14:05:00", -57.4), ["late"]),
@@ -1333,8 +1367,8 @@ def test_a_target_and_a_stop_in_the_same_candle_prove_nothing(desk, rome_clock, 
 def test_a_reinforcement_ignores_a_fall_from_before_it(desk, rome_clock, stop, seen_open,
                                                        second_exit, why):
     """Creux à 98,50 le matin, renfort à 14:00 et à 104. Son stop de 101 devient celui
-    de TOUTE la ligne, et le vrai moteur le compare aux bougies du matin (défaut
-    81c a) : il vend tout à tort. Le lot neuf ne copie pas cette vente, sauf si le
+    de TOUTE la ligne, et le vrai moteur d'avant le correctif le compare aux bougies
+    du matin (défaut 81c a) : il vend tout à tort. Le lot neuf ne copie pas cette vente, sauf si le
     jumeau ne l'a découvert qu'ensuite : la ligne sort alors du verdict. Au stop du
     premier lot, rien de tel : la copie reste juste."""
     desk.yahoo.add("NESN.SW", "europe", "CHF", [
@@ -1346,6 +1380,7 @@ def test_a_reinforcement_ignores_a_fall_from_before_it(desk, rome_clock, stop, s
     _tick(desk, "2026-11-02T10:05:00")
     _tick(desk, "2026-11-03T13:55:00")
     desk.enter("2026-11-03T14:00:00", "NESN.SW", "long", 10, 104.0, stop)
+    _old_engine_stop(desk, "NESN.SW", stop)
     if seen_open:
         desk.run("2026-11-03T14:00:00")        # le même cycle que le renfort
     for day in range(3, 12):
@@ -1455,7 +1490,7 @@ def test_a_restart_changes_nothing_even_after_three_days(desk):
 
 
 def test_a_loosened_stop_frees_the_lot_while_the_real_line_lives(desk):
-    """Un renfort peut reculer le stop de toute la ligne : le premier lot n'est
+    """Un renfort pouvait (81c e) reculer le stop de toute la ligne : le premier lot n'est
     plus protégé, il se rejoue seul et saute sur SON stop."""
     desk.yahoo.add("NESN.SW", "europe", "CHF", [
         ("2026-11-02T09:00", 100.0), ("2026-11-04T09:00", 98.0),
@@ -1463,6 +1498,7 @@ def test_a_loosened_stop_frees_the_lot_while_the_real_line_lives(desk):
     desk.enter("2026-11-02T10:00:00", "NESN.SW", "long", 10, 100.0, 95.0)
     desk.run("2026-11-02T10:00:00")
     desk.enter("2026-11-03T10:00:00", "NESN.SW", "long", 5, 97.0, 90.0)
+    _old_engine_stop(desk, "NESN.SW", 90.0)
     desk.run("2026-11-03T10:00:00")
     desk.run("2026-11-04T12:00:00")
     first, second = lots()
@@ -2673,6 +2709,7 @@ def test_a_stop_moved_away_by_a_reinforcement_is_an_intervention(desk, dip, kind
     desk.run("2026-11-02T10:00:00")
     desk.run("2026-11-03T09:55:00")
     desk.enter("2026-11-03T10:00:00", "NESN.SW", "long", 5, 98.0, 90.0)
+    _old_engine_stop(desk, "NESN.SW", 90.0)
     for day in range(3, 12):
         desk.run("2026-11-%02dT10:00:00" % day)
     desk.leave("2026-11-12T10:00:00", "NESN.SW", 108.0, "deadline")

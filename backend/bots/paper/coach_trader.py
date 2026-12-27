@@ -292,7 +292,8 @@ _BLANK_INVALIDATIONS = ("", "(non précisée)", "?")
 #                       refuserait de toute façon, mais trois étages plus bas
 #                       et avec un message technique) ;
 #   ``stop_widen``    — un stop qui S'ÉLOIGNE n'est pas une gestion, c'est
-#                       l'annulation d'une décision déjà prise ;
+#                       l'annulation d'une décision déjà prise (``adjust_stop``,
+#                       et le stop d'un RENFORT, qui vaut pour toute la ligne) ;
 #   ``market_closed`` — le marché DE CE SYMBOLE est fermé à cet instant
 #                       (:func:`tradable_now`, LOT 8 — généralisé depuis le
 #                       simple « créneau du week-end » du LOT 6).
@@ -1141,6 +1142,27 @@ def _held(positions: List[Dict[str, Any]], symbol: str, side: str) -> float:
     return total
 
 
+def _line_stop(positions: List[Dict[str, Any]], symbol: str,
+               side: str) -> Optional[float]:
+    """Le stop en place sur ce symbole DANS CE SENS (le plus protecteur s'il y
+    avait plusieurs lignes), ``None`` si rien ne protège."""
+    stops = [_val(p.get("stop_loss")) for p in positions
+             if _symbol(p.get("symbol")) == symbol and _pos_side(p) == side]
+    known = [s for s in stops if s is not None]
+    if not known:
+        return None
+    return max(known) if side == "long" else min(known)
+
+
+def _widens_stop(side: str, stop: float, current: Optional[float]) -> bool:
+    """``stop`` protège-t-il MOINS que ``current`` ? Sans stop en place, jamais.
+    L'égalité est jugée à 1e-9 près, comme :func:`drop_noop_adjusts`."""
+    if current is None or abs(stop - current) <= 1e-9 * max(abs(stop),
+                                                            abs(current)):
+        return False
+    return stop < current if side == "long" else stop > current
+
+
 def _line_of(positions: List[Dict[str, Any]], symbol: str) -> Optional[Dict[str, Any]]:
     """La PREMIÈRE ligne tenue sur ce symbole, quel qu'en soit le sens.
 
@@ -1888,7 +1910,7 @@ def gate_decision(decision: Any, portfolio: Any, quote: Any,
       7. SORTIE (``sell``/``cover``/``reduce``) : ``no_position``,
          ``qty_over_position``.
       8. ENTRÉE (``buy``/``short``) : ``wrong_side``, ``no_thesis``,
-         ``no_stop``, ``risk_high``, ``too_small``, ``oversize``,
+         ``no_stop``, ``stop_widen`` (renfort seulement), ``risk_high``, ``too_small``, ``oversize``,
          ``too_many_positions``, ``too_many_crypto``, ``cash_floor``,
          puis (LOT 12 et LOT 13, les contrôles les plus fins, en tout dernier)
          ``no_target``, ``fee_ratio``, ``edge_thin``, ``stop_in_noise``, et
@@ -2062,6 +2084,15 @@ def gate_decision(decision: Any, portfolio: Any, quote: Any,
         # c'est l'absence de stop, pas un stop large. Le miroir vaut pour un
         # short, dont l'invalidation est AU-DESSUS.
         return _reject("no_stop")
+
+    # Piège 81c (e) — le stop d'un RENFORT devient celui de TOUTE la ligne : le
+    # poser plus loin que celui en place, c'est desserrer un stop, ce que
+    # ``adjust_stop`` refuse déjà. Égal ou plus serré : accepté. Un stop trop
+    # SERRÉ passe donc ici et reste réparable par :func:`gate_entry`, dont la
+    # version corrigée revient par ce même contrôle.
+    if held > 0 and _widens_stop(wanted, stop,
+                                 _line_stop(positions, symbol, wanted)):
+        return _reject("stop_widen")
 
     equity = _equity_chf(portfolio.get("cash_chf"), positions)
     level_chf = entry * fx

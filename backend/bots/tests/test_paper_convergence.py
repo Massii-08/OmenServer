@@ -2269,7 +2269,8 @@ def test_maybe_fire_execute_apres_l_envoi_et_ne_fuite_le_bloc_NULLE_PART(
     assert order == ["send", "execute"]
     assert runner.calls[0]["actions"] == [ACTION]
     assert runner.calls[0]["source"] == "digest"
-    assert runner.calls[0]["now_iso"] == NOW.isoformat()
+    # Piège 81c (b) : ``NOW`` est de l'UTC, le moteur reçoit l'heure de Rome.
+    assert runner.calls[0]["now_iso"] == "2026-08-24T14:00:00"
     assert runner.calls[0]["parse_error"] is None
 
     # (a) Telegram.
@@ -2404,7 +2405,8 @@ def test_maybe_fire_passes_the_real_now_iso_to_the_runner(sources, alice):
     l'exécuteur (avant LOT 6, il ne passait rien du tout côté univers). C'est
     désormais CE ``now_iso`` — pas un ``crypto_only`` calculé à part — que
     ``coach_trader.gate_decision`` relit via ``tradable_now`` pour juger,
-    symbole par symbole, ce qui s'échange."""
+    symbole par symbole, ce qui s'échange — à l'heure de ROME, la convention du
+    moteur, alors que cette couche compte en UTC (piège 81c, b)."""
     _arm_two_factors(sources)
     runner = _Exec()
 
@@ -2413,7 +2415,7 @@ def test_maybe_fire_passes_the_real_now_iso_to_the_runner(sources, alice):
                                  fetch_state=_radar_state(),
                                  coach_book=COACH_BOOK, execute_actions=runner)
     assert out["fired"] is True
-    assert runner.calls[0]["now_iso"] == SUNDAY.isoformat()
+    assert runner.calls[0]["now_iso"] == "2026-08-23T14:00:00"
     assert "crypto_only" not in runner.calls[0]
 
 
