@@ -3,6 +3,8 @@
 Rien n'est éteint ici : ni Docker, ni sudo, une base SQLite en mémoire.
 """
 
+import types
+
 import pytest
 from sqlalchemy.orm import sessionmaker
 
@@ -74,3 +76,14 @@ def test_une_heure_refusee_n_est_pas_enregistree(tmp_path, monkeypatch, champ, h
     garde = power_manager.get_power_schedule()
     assert {k: garde[k] for k in bon} == bon
     assert "auto_power_shutdown" in engine._scheduler.jobs  # l'extinction reste armée
+
+
+@pytest.mark.parametrize("route", [power_router.reboot_server, power_router.shutdown_server])
+def test_la_duree_annoncee_compte_les_sauvegardes(monkeypatch, route):
+    """L'Omen attend la fin d'une sauvegarde (10 min au plus), puis sauvegarde chaque serveur."""
+    monkeypatch.setattr(power_router.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr(power_router.threading, "Thread", lambda **k: types.SimpleNamespace(start=lambda: None))
+
+    message = route(current_user=types.SimpleNamespace(is_admin=True))["message"]
+
+    assert "plus de 10 minutes" in message and "15 secondes" not in message
