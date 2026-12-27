@@ -198,7 +198,7 @@ def listdir(docker_id: str, path: str) -> Optional[List[dict]]:
         code, out, err = _run(container, ["find", "-H", path, "-mindepth", "1", "-maxdepth", "1",
                                           "-exec", "stat", "-c", "%A|%s|%Y|%n", "{}", "+"])
         entries = []
-        for line in out.splitlines():
+        for line in out.split("\n"):  # pas splitlines() : un nom peut contenir U+2028
             parts = line.split("|", 3)
             if len(parts) < 4:
                 continue
@@ -225,7 +225,7 @@ def sizes(docker_id: str, paths: List[str]) -> dict:
         return {}
     with _container(docker_id) as container:
         _, out, _ = _run(container, ["du", "-sh"] + paths)
-    return {path: size for size, _, path in (line.partition("\t") for line in out.splitlines())}
+    return {path: size for size, _, path in (line.partition("\t") for line in out.split("\n"))}
 
 
 def mkdir(docker_id: str, path: str):

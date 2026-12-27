@@ -50,11 +50,12 @@ class RenameRequest(BaseModel):
 
 
 def _safe_path(path: str) -> str:
-    """Sécurise le chemin : il reste sous BASE_PATH, sans caractère spécial."""
+    """Le chemin dans le conteneur, toujours sous BASE_PATH."""
     import posixpath
     import re
-    # Aucun shell derrière (container_files), on bloque quand même ces caractères
-    if re.search(r'[;|`$&<>\\!\'"(){}\[\]\x00]', path):
+    # Aucun shell derrière (container_files) : les autres signes sont permis, de
+    # vrais noms en ont (« Mod (1).jar »). La liste se lit ligne par ligne.
+    if re.search(r"[\0\r\n]", path):
         raise HTTPException(status_code=400, detail="Caractères interdits dans le chemin")
     # Normaliser le chemin
     clean = posixpath.normpath(path)
@@ -231,13 +232,13 @@ def upload_file(
             detail=f"Extension '{ext}' non autorisée. Extensions permises : {', '.join(sorted(allowed_extensions))}"
         )
 
-    dest_dir = _safe_path(path)
+    dest = _safe_path(f"{path}/{filename}")
 
     with _http_errors():
-        container_files.write(server.docker_id, f"{dest_dir}/{filename}", file.file, size)
+        container_files.write(server.docker_id, dest, file.file, size)
 
     size_mb = round(size / (1024 * 1024), 2)
-    logger.info(f"Fichier uploadé: {filename} ({size_mb} Mo) -> {dest_dir}")
+    logger.info(f"Fichier uploadé ({size_mb} Mo) -> {dest}")
     return {
         "message": f"{filename} uploadé ({size_mb} Mo)",
         "filename": filename,

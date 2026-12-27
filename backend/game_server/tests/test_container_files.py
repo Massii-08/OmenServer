@@ -262,6 +262,59 @@ def test_creer_renommer_supprimer_quel_que_soit_le_nom(serveur, client, nom):
     assert serveur.existe("/data/world/level.dat")
 
 
+@pytest.mark.parametrize("nom", [
+    "Mod (1).jar", "[Fabric] x.jar", "{ancien}.yml", "C'est l'été & co !.yml", 'dit "gras".txt',
+    "prix $5; a|b `c` <d>.txt", "config\\vieux.yml", "deux\u2028lignes.txt",
+])
+def test_un_nom_avec_des_signes_se_renomme_et_se_supprime(serveur, client, nom):
+    """Il s'envoie déjà : il doit pouvoir s'ouvrir, se renommer et repartir."""
+    r = client.post(f"{BASE}/files/upload", data={"path": "/world"}, files={"file": ("a.jar", b"mod")})
+    assert r.status_code == 200
+    for ancien, nouveau in (("a.jar", nom), (nom, "z.txt"), ("z.txt", nom)):
+        r = client.post(f"{BASE}/files/rename",
+                        json={"old_path": f"/world/{ancien}", "new_path": f"/world/{nouveau}"})
+        assert r.status_code == 200, r.text
+        assert sorted(noms(client, "/world")) == sorted([nouveau, "level.dat"])
+    assert lire(client, f"/world/{nom}").json()["content"] == "mod"
+    assert client.delete(f"{BASE}/files", params={"path": f"/world/{nom}"}).status_code == 200
+    assert noms(client, "/world") == ["level.dat"]
+
+
+@pytest.mark.parametrize("chemin, codes", [
+    ("../etc/passwd", {400}), ("%2e%2e/etc/passwd", {400}),
+    ("/a%00b", {400}), ("/a%0Ab", {400}), ("/a%0Db", {400}),
+    # Ramenés sous /data, où ils ne désignent rien
+    ("/world/../../etc/passwd", {400, 404}), ("/world/..%2F..%2Fetc/passwd", {400, 404}),
+])
+def test_un_chemin_ne_mene_jamais_hors_de_data(serveur, client, chemin, codes):
+    serveur.ecrire("/etc/passwd", b"du conteneur")
+    demandes, vrai = [], serveur.get_archive
+    serveur.get_archive = lambda c, **k: demandes.append(c) or vrai(c, **k)
+
+    assert client.get(f"{BASE}/files/content?path={chemin}").status_code in codes
+    liste = client.get(f"{BASE}/files?path={chemin}")
+    assert liste.status_code == 400 or liste.json()["error"] == "Dossier introuvable"
+    client.delete(f"{BASE}/files?path={chemin}")
+    client.put(f"{BASE}/files/content?path=/", json={"path": "/../etc/passwd", "content": "x"})
+    assert serveur.lire("/etc/passwd") == b"du conteneur"
+    assert [c for c in demandes if not c.startswith("/data")] == []
+
+
+def test_la_racine_ne_se_supprime_pas(serveur, client):
+    for chemin in ("/", "/..", "/world/../..", "."):
+        assert client.delete(f"{BASE}/files", params={"path": chemin}).status_code == 400
+    assert serveur.existe("/data/world/level.dat")
+
+
+@pytest.mark.parametrize("nom, dossier", [("a\nb.jar", "/world"), ("a.jar", "/world\n/x")])
+def test_un_envoi_sur_deux_lignes_est_refuse(serveur, client, nom, dossier):
+    corps = (f'--B\r\nContent-Disposition: form-data; name="path"\r\n\r\n{dossier}\r\n'
+             f'--B\r\nContent-Disposition: form-data; name="file"; filename="{nom}"\r\n\r\nmod\r\n--B--\r\n')
+    r = client.post(f"{BASE}/files/upload", content=corps.encode(),
+                    headers={"Content-Type": "multipart/form-data; boundary=B"})
+    assert r.status_code == 400 and noms(client, "/world") == ["level.dat"]
+
+
 def test_renommer_n_ecrase_rien(serveur, client):
     serveur.ecrire("/data/ops.json", b"les operateurs")
     for cible in ("/server.properties", "/world"):
