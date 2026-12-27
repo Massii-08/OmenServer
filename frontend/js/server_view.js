@@ -502,6 +502,7 @@ const ServerView = {
  const err = r ? await r.json().catch(()=>({})) : {};
  if (msg) { msg.style.color = 'var(--danger)'; msg.textContent = `${err.detail || Lang.t('common.error')}`; }
  }
+ this._loadBackups(); // une restauration coupée laisse une copie de l'état d'avant dans la liste
  },
 
  _confirmDeleteBackup(id, backupType) {

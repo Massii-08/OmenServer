@@ -134,3 +134,17 @@ test('réglages de notification illisibles : pas de formulaire vide à enregistr
     assert.ok(site.contenu().textContent.includes(MOTIF));
     assert.ok(!site.id('sv-notif-webhook'), 'le formulaire est affiché');
 });
+
+for (const [nom, reponse] of [['réussie', { message: 'ok' }], ['ratée', refus(500, MOTIF)]]) {
+    test(`restauration ${nom} : la perte est annoncée avant, et la liste est relue après`, async () => {
+        const questions = [], SAUVEGARDE = { id: 'monde_20261226_010000', created_at: '2026-12-26 01:00', size_mb: 12, backup_type: 'manual' };
+        const site = await ouvrirServeur('backups', { ...API, 'GET /api/servers/{}/backups': { manual: [SAUVEGARDE], auto: [] }, 'POST /api/servers/{}/restore/{}': reponse }, { dialogues: { confirm: q => { questions.push(q); return true; } } });
+        const lectures = () => site.appels.filter(a => a.methode === 'GET' && a.url.endsWith('/backups')).length;
+        const avant = lectures();
+        site.bouton('_restoreBackup').click();
+        await site.horloge.avancer(100);
+        assert.match(questions.join(), /sera perdu/);
+        assert.equal(lectures(), avant + 1);
+        assert.ok(site.id('sv-backup-msg').textContent.trim(), 'le résultat est effacé');
+    });
+}
