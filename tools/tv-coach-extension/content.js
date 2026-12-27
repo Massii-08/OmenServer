@@ -83,6 +83,20 @@
     return isFinite(parsed) ? parsed : null;
   }
 
+  /** Nombre TAPÉ à la main : ``null`` = champ vidé, ``undefined`` = illisible. */
+  function typedNum(text) {
+    var raw = String(text === null || text === undefined ? '' : text).replace(/[\s'’]/g, '');
+    if (raw === '') { return null; }
+    var comma = raw.lastIndexOf(',');
+    var dot = raw.lastIndexOf('.');
+    if (comma !== -1 && dot !== -1) {
+      /* Les deux : le dernier est le décimal, l'autre groupe les milliers. */
+      raw = comma > dot ? raw.replace(/\./g, '') : raw.replace(/,/g, '');
+    }
+    raw = raw.replace(',', '.');
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(raw) ? Number(raw) : undefined;
+  }
+
   function uuid() {
     try {
       if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
@@ -328,6 +342,9 @@
   var host = null;
   var timers = [];
   var precheckTimer = null;
+  var precheckSeq = 0;     /* seule la réponse à la DERNIÈRE demande compte */
+  var redrawFor = null;    /* ticket à redessiner à la fin du minuteur */
+  var typed = null;        /* dernière frappe : {field, text, value, owner} */
   var renderPending = false;
   var drawRequests = {};
   var flushing = false;
@@ -1272,7 +1289,10 @@
     if (precheckTimer !== null) { clearTimeout(precheckTimer); }
     precheckTimer = setTimeout(function () {
       precheckTimer = null;
+      var redraw = redrawFor !== null && redrawFor === state.ticket;
+      redrawFor = null;
       runPrecheck();
+      if (redraw) { drawTicketLevels(); }
     }, PRECHECK_DEBOUNCE_MS);
   }
 
@@ -1295,9 +1315,11 @@
     };
     ticket.status = t('ticket.computing');
     render();
+    precheckSeq += 1;
+    var seq = precheckSeq;
     client.post('/precheck', payload).then(function (data) {
       markServer(true);
-      if (state.ticket !== ticket) { return; }
+      if (seq !== precheckSeq || state.ticket !== ticket) { return; }
       ticket.precheck = data || null;
       ticket.qty = data ? num(data.qty) : null;
       ticket.warnings = (data && Array.isArray(data.warnings)) ? data.warnings : [];
@@ -1305,7 +1327,7 @@
       render();
     }).catch(function (error) {
       noteError(error);
-      if (state.ticket !== ticket) { return; }
+      if (seq !== precheckSeq || state.ticket !== ticket) { return; }
       ticket.status = t('ticket.error', { error: (error && error.detail) || '' });
       render();
     });
@@ -2317,8 +2339,9 @@
     /* Même raison : la zone de texte en cours de frappe est remplacée. */
     var typing = null;
     try {
-      if (active && active.tagName === 'TEXTAREA' && active.getAttribute('data-omen-field')) {
-        typing = { field: active.getAttribute('data-omen-field'),
+      if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')
+          && active.getAttribute('data-omen-field')) {
+        typing = { tag: active.tagName, field: active.getAttribute('data-omen-field'),
                    start: active.selectionStart, end: active.selectionEnd,
                    scroll: active.scrollTop };
       }
@@ -2354,12 +2377,23 @@
         var field = root.querySelector('[data-omen-field="' + typing.field + '"]');
         if (field) {
           field.focus({ preventScroll: true });
+          var raw = typing.tag === 'INPUT' ? typedText(typing.field) : null;
+          if (raw !== null) { field.value = raw; }
           field.selectionStart = typing.start;
           field.selectionEnd = typing.end;
           field.scrollTop = typing.scroll;
         }
       } catch (e) { debug('report du curseur impossible', e); }
     }
+  }
+
+  /** Le texte tapé, tant que l'état porte encore la valeur qu'il a donnée. */
+  function typedText(field) {
+    if (!typed || typed.field !== field) { return null; }
+    var alert = field === 'alert_price';
+    var owner = alert ? state.alert_draft : state.ticket;
+    if (typed.owner !== owner || owner[alert ? 'price' : field] !== typed.value) { return null; }
+    return typed.text;
   }
 
   /** Mise à jour à 1 Hz SANS reconstruire le panneau (les champs de saisie
@@ -2461,11 +2495,6 @@
       }
       return;
     }
-    if (field === 'alert_price') {
-      /* La condition N'EST PAS recalculée : elle a pu être choisie à la main. */
-      if (state.alert_draft) { state.alert_draft.price = num(target.value); }
-      return;
-    }
     if (field === 'macro_theme') {
       var theme = String(target.value);
       if (state.ticket) {
@@ -2476,22 +2505,37 @@
       if (event.type === 'change' && typeof target.blur === 'function') { target.blur(); render(); }
       return;
     }
-    if (!state.ticket) { return; }
-    var value = num(target.value);
-    if (field === 'stop') { state.ticket.stop = value; }
-    else if (field === 'target') { state.ticket.target = value; }
-    else if (field === 'qty') { state.ticket.qty = value; }
-    schedulePrecheck();
-    drawTicketLevels();
+    var alert = field === 'alert_price';
+    if (!alert && field !== 'stop' && field !== 'target' && field !== 'qty') { return; }
+    var owner = alert ? state.alert_draft : state.ticket;
+    if (!owner) { return; }
+    var key = alert ? 'price' : field;
+    var value = typedNum(target.value);
+    /* La condition d'une alerte N'EST PAS recalculée : choisie à la main. */
+    var changed = value !== undefined && value !== owner[key];
+    if (changed) { owner[key] = value; }
+    typed = { field: field, text: String(target.value), value: owner[key], owner: owner };
+    if (alert) { return; }
+    /* Même valeur (« 73, ») : on ne fait que repousser un minuteur en attente. */
+    if (changed || (precheckTimer !== null && redrawFor === owner)) {
+      redrawFor = owner;
+      schedulePrecheck();
+    }
+  }
+
+  /** Sinon TradingView prend la frappe pour un raccourci (ou sa recherche). */
+  function keepKey(event) {
+    var target = event && event.target;
+    if (target && typeof target.getAttribute === 'function'
+        && target.getAttribute('data-omen-field')
+        && typeof event.stopPropagation === 'function') { event.stopPropagation(); }
   }
 
   /** Ctrl/Cmd+Entrée dans la note = envoi (Entrée seule saute une ligne). */
   function onKeyDown(event) {
     var target = event && event.target;
     if (!target || typeof target.getAttribute !== 'function') { return; }
-    /* Sinon TradingView prend la frappe pour un raccourci. */
-    if (target.getAttribute('data-omen-field')
-        && typeof event.stopPropagation === 'function') { event.stopPropagation(); }
+    keepKey(event);
     if (target.getAttribute('data-omen-field') !== 'note') { return; }
     var noteLib = lib('note');
     if (!noteLib || !noteLib.isSendKey(event)) { return; }
@@ -2561,6 +2605,8 @@
       root.addEventListener('input', onInput, false);
       root.addEventListener('change', onInput, false);
       root.addEventListener('keydown', onKeyDown, false);
+      root.addEventListener('keypress', keepKey, false);
+      root.addEventListener('keyup', keepKey, false);
       root.addEventListener('pointerdown', onPointerDown, false);
     }
     if (typeof document.addEventListener === 'function') {
@@ -3053,6 +3099,7 @@
   var exported = {
     esc: esc,
     fmtPrice: fmtPrice,
+    typedNum: typedNum,
     fmtPct: fmtPct,
     fmtTime: fmtTime,
     modeFor: modeFor,
