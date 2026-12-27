@@ -242,6 +242,18 @@ def test_stop_flag_stops_before_writing_results(tmp_path):
     assert not (tmp_path / "results.json").exists()
 
 
+def test_unread_news_are_announced_even_without_the_breaker(tmp_path):
+    # Une panne isolée du flux n'ouvre pas le disjoncteur : le titre finissait
+    # compté « sans catalyseur » alors que ses news n'ont jamais été lues.
+    script = dict(NEWS_SCRIPT)
+    script[("MIL:RACE", "en")] = (None, 503)
+    results, _ = _run(tmp_path, deps=_deps(news=_news_fetch(script)))
+    assert "RACE.MI" not in {r["symbol"] for r in results["rows"]}
+    assert {"code": "news_partial", "count": 1} in results["warnings"]
+    assert not any(w["code"] == "news_breaker" for w in results["warnings"])
+    assert "1 " in excel_out.warning_text({"code": "news_partial", "count": 1}, "it")
+
+
 def test_fallback_universe_when_screener_fails_everywhere(tmp_path):
     def chart(symbol):
         closes = [100.0, 101.0, 102.0, 101.5, 103.0, 104.0, 106.0]

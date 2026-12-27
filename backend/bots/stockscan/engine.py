@@ -355,6 +355,10 @@ def run_scan(cfg: Dict[str, Any], username: str, out_dir: Any, deps: Deps,
         counts["news_from_cache"] = nstats["from_cache"]
         if nstats["breaker"]:
             warnings.append({"code": "news_breaker", "status": nstats["breaker_status"]})
+        elif counts["news_failed"]:
+            # Pannes isolées : sans ce mot, ces titres passeraient pour « sans
+            # catalyseur » alors que leurs news n'ont pas été lues.
+            warnings.append({"code": "news_partial", "count": counts["news_failed"]})
         log("News : %d requêtes, %d en cache, %d échecs%s"
             % (nstats["requests"], nstats["from_cache"], counts["news_failed"],
                " (disjoncteur)" if nstats["breaker"] else ""))

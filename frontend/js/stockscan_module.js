@@ -1012,6 +1012,7 @@ const StockScanModule = {
             market: o.market ? this._marketLabel(o.market) : '',
             markets: Array.isArray(o.markets) ? o.markets.map(m => this._marketLabel(m)).join(', ') : '',
             error: err.length > 160 ? err.slice(0, 157) + '…' : err,
+            count: this._isNum(o.count) ? this._num(o.count, 0) : '',
             code: code,
         };
         const key = 'stocks.rwarn.' + code;

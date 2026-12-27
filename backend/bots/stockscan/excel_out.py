@@ -90,6 +90,7 @@ LABELS: Dict[str, Dict[str, Any]] = {
             "market_failed": "Marché en échec : {market} ({error})",
             "fallback_universe": "Univers de repli (grandes valeurs) : le screener n'a rien rendu",
             "news_breaker": "Flux de news interrompu : les titres restants ne sont pas vérifiés",
+            "news_partial": "News non lues pour {count} titre(s) : non vérifiés",
             "stopped_early": "Relevé arrêté avant la fin",
             "fallback_failed": "Repli abandonné : Yahoo ne répond pas non plus",
             "excel_failed": "Classeur Excel non produit",
@@ -154,6 +155,7 @@ LABELS: Dict[str, Dict[str, Any]] = {
             "market_failed": "Market failed: {market} ({error})",
             "fallback_universe": "Fallback universe (large caps): the screener returned nothing",
             "news_breaker": "News feed interrupted: remaining stocks were not checked",
+            "news_partial": "News could not be read for {count} stock(s): not checked",
             "stopped_early": "Scan stopped before the end",
             "fallback_failed": "Fallback abandoned: Yahoo is not answering either",
             "excel_failed": "Excel workbook not produced",
@@ -220,6 +222,7 @@ LABELS: Dict[str, Dict[str, Any]] = {
             "market_failed": "Mercato in errore: {market} ({error})",
             "fallback_universe": "Universo di riserva (grandi titoli): lo screener non ha reso nulla",
             "news_breaker": "Flusso di notizie interrotto: i titoli restanti non sono verificati",
+            "news_partial": "Notizie non lette per {count} titolo/i: non verificati",
             "stopped_early": "Scansione interrotta prima della fine",
             "fallback_failed": "Riserva abbandonata: nemmeno Yahoo risponde",
             "excel_failed": "Cartella Excel non prodotta",
@@ -362,6 +365,7 @@ def warning_text(warning: Dict[str, Any], lang: str) -> str:
     return tpl.replace("{columns}", ", ".join(warning.get("columns") or [])) \
               .replace("{market}", _market_name(market, lang, short=True) if market else "") \
               .replace("{error}", str(warning.get("error") or "")) \
+              .replace("{count}", str(warning.get("count") or "")) \
               .replace("{markets}", ", ".join(_market_name(m, lang, short=True)
                                               for m in warning.get("markets") or []))
 
